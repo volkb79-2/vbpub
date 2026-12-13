@@ -1,8 +1,9 @@
 # Isolated release transactions
 
 `cmru release` is intentionally safe to start from a busy developer checkout.
-It does not build, tag, or publish from that checkout. By default it takes a
-committed snapshot of `origin/main` and performs all release work in a private
+It does not build, tag, or publish from that checkout. By default it takes the
+exact checked-out commit as its source; `--from-origin-main` explicitly selects
+the fetched `origin/main` snapshot instead. All release work happens in a private
 `cmru-release-<YYYYMMDD_HHMMSS>-<scope>-<workspace-id>` worktree (SPEC S-CLI.5b; flat,
 so the branch name and its `.worktrees/` directory name are identical) — one
 project **at a time**, each project's own cycle running to completion before
@@ -10,8 +11,10 @@ the next project starts (see "Transaction order" below).
 
 ## Operator contract
 
-The default origin/main source checks below apply when `--from-worktree` is
-omitted. The alternate `cmru release --from-worktree` mode uses a clean named
+The default checked-out-commit source checks below apply when neither
+`--from-origin-main` nor `--from-worktree` is given. `--from-origin-main` restores
+the explicit fetched-snapshot behavior and remains the only source for which
+`--allow-uncommitted` is valid. The alternate `cmru release --from-worktree` mode uses a clean named
 non-main branch only when its same-named `origin/<branch>` is already at the
 exact same commit. It does not update local or remote `main`, and retains the
 generated origin candidate as a PR branch after publication. The release may
@@ -26,26 +29,22 @@ wrap it in `tee` yourself:
 cmru release <project>
 ```
 
-cmru obtains a local release lock and checks two things about the caller's own
-checkout before it creates the release worktree:
+cmru obtains a local release lock and checks the caller's own checkout before it
+creates the release worktree:
 
-1. **Local `main` must not be ahead of `origin/main`.** Those committed
-   changes are easy to mistake for published release inputs, and the
-   fetched-`origin/main` snapshot would silently omit them. A local `main`
-   that is *behind* is reported but safe — the fetched remote commit is
-   authoritative regardless.
-2. **No uncommitted change may touch a project's own path** for any project in
-   this run's scope (`<name>`, or every orchestrated project
-   otherwise) — whether or not that project would otherwise show as "changed".
-   The release source is the fetched `origin/main` commit, never the caller's
-   working tree, so an uncommitted edit under, say, `ciu/` would be silently
-   left out of the release with no other signal. Commit (and push) it first,
-   or pass `--allow-uncommitted` to proceed and knowingly leave it out. Skipped
-   entirely for `--dry-run`: a preview has no publish step to protect, and
-   having local edits you haven't committed yet is exactly when you'd run one.
-
-Both are fail-closed by default; `--allow-uncommitted` only overrides the
-second one; there is no override for the first (push your commits instead).
+1. **Local-main divergence is advisory, never an upfront refusal.** A HEAD
+   release includes commits that are ahead of `origin/main` and its release
+   branch carries them. A `--from-origin-main` release deliberately omits those
+   commits. Being behind is reported because merging the release back into a
+   newer `origin/main` can conflict.
+2. **No uncommitted change may touch a selected project's own path** for any
+   project in this run's scope (`<name>`, or every orchestrated project
+   otherwise), whether or not that project would otherwise show as
+   "changed". A HEAD release tags a real commit, so the dirty-path check refuses
+   rather than omitting the edits. `--allow-uncommitted` is valid only with
+   `--from-origin-main`, where it knowingly leaves those edits out; it is
+   refused with the default source, a feature-source release, and a resume.
+   The check is skipped for `--dry-run`: a preview publishes nothing.
 
 ## Bootstrap when the release engine changes in the same wave
 
@@ -400,8 +399,9 @@ just-published version, for example) instead of always trailing one run behind.
 
 ```text
 caller checkout
-    │  lock + reject uncommitted release-path edits + report (never refuse) ahead-of-origin
-    │  fetch origin/main → immutable snapshot base
+    │  lock + reject dirty release-path edits + report (never refuse) main divergence
+    │  select checked-out HEAD, fetched origin/main, or the verified feature branch
+    │  record the source mode and exact immutable base
     ▼
 cmru-release-<YYYYMMDD_HHMMSS>-<scope>-<workspace-id> worktree, one project at a time (project_order, changed only):
     ┌─────────────────────────────────────────────────────────────────────┐
@@ -422,9 +422,10 @@ source commit
 There is no in-place release mode. A local lock prevents two releases on one
 clone; each project's final push integrates the exact source commit
 that produced its public artifact. The durable candidate branch is refreshed
-before publication and retained if the final promotion fails. Publication for a
-project therefore does not silently turn into a different source commit through
-an automatic rebase.
+before publication and retained after complete success as the branch carrying
+the tagged commit. It is also retained if final promotion fails. Publication for
+a project therefore does not silently turn into a different source commit
+through an automatic rebase.
 
 ### Promotion when `origin/main` advanced (REL-04)
 
@@ -444,20 +445,16 @@ gated, tagged, built, and published.
 
 This is retried at most three times, in case main keeps moving. Authentication, hook and
 network failures are not a lost race and fail immediately without merging. Promotion stops
-with an error (tag and published state kept, candidate retained) when:
+with a non-zero error (tag and published state kept; origin release branch and candidate
+worktree retained; `origin/main` and local `main` unchanged) when:
 
 - the merge conflicts or otherwise fails (the merge is aborted, the candidate is left unchanged);
 - `origin/main` kept advancing for all three attempts.
 
-The error prints the manual recovery: merge `origin/main` into the candidate branch yourself,
-then `git push origin HEAD:refs/heads/main` from the retained worktree.
-
-> **Never merge a candidate branch into `main` by hand** (REL-08). The candidate branch
-> carries the generated release-inputs commit (marked with a `Cmru-Release-Candidate: <tag>`
-> trailer) and any file-strategy version commit; promotion lands those through the push
-> described above. Merging the branch separately duplicates generated history and was the root
-> cause of a stale generated changelog section (REL-02). Merge `origin/main` into the
-> candidate, never the other way round.
+The error names the exact release branch, tagged commit, and recovery: merge that release branch
+into `main` with a fast-forward or `--no-ff` merge, preserving the tagged SHA, then retire it with
+`cmru abandon <release-branch>`. This is explicitly a post-publication recovery path; CMRU does
+not rewrite `origin/main`, undo the public artifact, or delete the retained evidence.
 
 ### Release history behaviour changes (REL-02, REL-10)
 
@@ -719,10 +716,11 @@ Suppose only these three have real changes this run (`project_order` puts
 End state: `origin/main` is at `<sha C>`; `ciu-v4.9.0` and `nyxloom-v0.2.0` are
 real GitHub Releases with wheels attached; the mdt-cockpit image on GHCR was built
 against those exact wheel versions. The `cmru-release-<YYYYMMDD_HHMMSS>-<scope>-<workspace-id>`
-branch/worktree and its origin candidate branch are removed; your local `main` is synced to `<sha C>`.
-That removal is real here because this run actually pushed the backup once at least one
-project changed; a run that never pushes one (a dry run, "nothing to release", or a refused
-plan) has nothing to remove and prints nothing about it either (SPEC S-CLI.5d).
+worktree is removed and the origin release branch is retained at `<sha C>`; your local `main`
+is synced when possible. The retained branch is the durable record carrying the tagged commits;
+merge it when necessary and retire it with `cmru abandon <branch>` after publication evidence is
+preserved. A run that never pushed one (a dry run, "nothing to release", or a refused plan)
+prints nothing about a branch (SPEC S-CLI.5d).
 
 **Partial failure — before that project's own promotion**
 
@@ -761,13 +759,19 @@ promotion stops:
 [ERROR] release candidate was not promoted to origin/main; the candidate branch was retained
 [ERROR] Release transaction failed; retained .../cmru-release-20260818_195012-all-abc123 on branch
         cmru-release-20260818_195012-all-abc123 for inspection.
+[ERROR] The release artifacts are published and the release branch
+        origin/cmru-release-20260818_195012-all-abc123 carries tagged commit <sha C>;
+        origin/main was NOT advanced. Local main was left untouched. Recovery: merge the
+        release branch into main (fast-forward or --no-ff, preserving the tagged SHA), then
+        run `cmru abandon cmru-release-20260818_195012-all-abc123`.
 ```
 
 `origin/main` remains at `<sha B>` (nyxloom's completed commit); `ciu-v4.9.0`
 and `nyxloom-v0.2.0` are untouched, and the mdt candidate remains on the durable
 branch at `<sha C>`. The artifact is intentionally retained for operator
-resolution. Re-running fresh: ciu and nyxloom show unchanged and are skipped;
-mdt is attempted again from a new snapshot after the retained state is handled.
+resolution together with the release branch and worktree. Follow the printed
+merge-then-abandon recovery; do not repeat the release. After recovery, a fresh run may skip
+already released projects.
 
 **Full abort — the first project fails before promotion**
 

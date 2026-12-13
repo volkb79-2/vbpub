@@ -225,30 +225,31 @@ inventory is not a filesystem-access guarantee; every operation MUST validate th
 checkout through shared lifecycle preflight.
 
 **S-CLI.5 — Isolated release transaction.** `release` MUST NOT publish from the caller's
-working tree. The default source is `origin/main`; `--from-worktree` selects the alternate
-origin-backed branch contract in S-CLI.5e. For each selected project it resolves that project's
+working tree. The default source is the exact checked-out commit; `--from-origin-main` selects
+the fetched `origin/main` snapshot, and `--from-worktree` selects the alternate origin-backed
+branch contract in S-CLI.5e. For each selected project it resolves that project's
 Git family and acquires its exclusive lock; the CMRU orchestration root itself is not used as a
 Git root.
 
-In default mode, CMRU warns — and never refuses — when local `main` is ahead of the remote
-snapshot (KI-238: `refs/heads/main` is shared by every session in the repository, and the release
-never reads it; the warning names the ahead commits' files when they touch a released project,
-since those are the work the caller probably meant to include), warns if local `main` is behind,
-and rejects any uncommitted change (tracked or
+In default mode, CMRU warns — and never refuses — when local `main` diverges from `origin/main`
+(KI-238). Commits ahead are included by a HEAD release and the release branch carries them; when
+local content is behind, CMRU warns that the post-release merge may conflict. CMRU rejects any
+uncommitted change (tracked or
 untracked) under a project's own path for every project in this run's scope (`<name>`, else every
 orchestrated project — the same `project_order`-derived set `release` itself iterates; the
 deprecated, ignored `orchestration.default_projects` plays no part). The dirty-path check is
 skipped entirely for `--dry-run` (nothing is published, so there is nothing to protect).
-`--allow-uncommitted` overrides this second check only; the ahead-of-origin report needs no
-override because it does not gate. CMRU then fetches `origin/main`, creates an ephemeral
-`cmru-release-<YYYYMMDD_HHMMSS>-<scope>-<workspace-id>` worktree (KI-16; see S-CLI.5b) at that
-exact remote commit, and re-execs there. All caller working-tree edits that survive the
-preflight (i.e. that do not touch a released project's path) are still ignored: they cannot
-enter the immutable remote snapshot regardless.
+`--allow-uncommitted` is valid only with `--from-origin-main`, where it knowingly omits selected
+project edits from the fetched snapshot. It MUST refuse with default HEAD mode, feature-source
+release, and resume because a HEAD release tags a real commit. CMRU then records the selected
+source mode and creates an ephemeral
+`cmru-release-<YYYYMMDD_HHMMSS>-<scope>-<workspace-id>` worktree (KI-16; see S-CLI.5b) at the
+exact HEAD or fetched-origin commit, and re-execs there. All caller working-tree edits that
+survive the preflight are outside that immutable source.
 
 Feature-source mode uses the exact fetched feature-branch commit and its retained candidate
-worktree/branch instead of the default `origin/main` source and ephemeral lifecycle in S-CLI.5e.
-It does not apply the default local-main guard or fetch `origin/main` during release.
+worktree/branch instead of the default checked-out-commit or explicit origin-main sources in
+S-CLI.5e. It does not apply the default local-main comparison or fetch `origin/main` during release.
 The child MUST resolve each selected project's `cmru.toml` from the isolated
 snapshot. If the loaded orchestration paths already point inside that snapshot,
 it MUST use them relative to the snapshot root directly; if the central
@@ -260,9 +261,9 @@ and exact workspace ID, path, source root, branch, and base commit against the s
 context. Incomplete context or a recordless secondary checkout MUST fail closed; branch names
 and environment variables alone MUST NOT authorize publishing or promotion.
 
-#### S-CLI.5a — Default origin/main projects release one after another, not in a shared batch
+#### S-CLI.5a — Default-source projects release one after another, not in a shared batch
 
-In the default origin/main mode, each
+In the default HEAD and explicit origin-main modes, each
 Git-family workspace releases every changed project in that family (`orchestration.project_order`,
 filtered to what actually changed) through its full cycle — prepare → gate → tag → build →
 publish → promote — before the next project's cycle begins. Feature-source mode skips promotion
@@ -284,24 +285,24 @@ are kept. Non-race push failures (authentication, hooks, network) fail immediate
 locally and on `origin`, each deletion pinned to the object cmru pushed, and records an
 absence proof so `--resume` proceeds; once the publish (`push`) step has begun the tag is never
 touched and the message prints the tag, its object id and the exact recovery commands.
-The release-inputs commit carries a `Cmru-Release-Candidate: <tag>` trailer (REL-08); in
-default origin/main mode, a candidate branch MUST NOT be merged into `main` by hand because
-CMRU promotion owns that step. Feature-source candidate branches follow the explicit PR
-lifecycle in S-CLI.5e.
+The release-inputs commit carries a `Cmru-Release-Candidate: <tag>` trailer (REL-08). CMRU
+promotion owns the successful path; the explicit post-publication recovery is S-CLI.5f.
+Feature-source candidate branches follow the PR lifecycle in S-CLI.5e.
 If a versioning strategy creates a mechanical version commit after the initial pre-tag gate,
 cmru runs the gate again on that exact candidate before it publishes.
 
 The origin candidate branch is durable. cmru pushes it once up front, refreshes it after every
 prepare or tag commit, and refreshes it before each public build or publish step. A crashed
 machine or lost worktree leaves the exact candidate on that branch for inspection. The branch
-is removed after a complete default-mode transaction; on failure it stays with the retained
-worktree. Feature-source transactions retain the candidate after successful publication as the
+is retained after a complete default-mode transaction because it carries the tagged commit;
+the local worktree is removed. On failure the branch stays with the retained worktree.
+Feature-source transactions retain the candidate after successful publication as the
 PR branch (S-CLI.5e). This ordering lets a later project (e.g. an OCI image) resolve an earlier project's
 (e.g. a wheel) brand-new release within the same `cmru release` run, instead of always trailing
 one run behind.
 
-On default-mode success: the origin candidate branch and the local worktree/branch are removed,
-and cmru attempts to sync the caller's local `main` with `origin/main` by fast-forward only.
+On default-mode success: the local worktree/branch is removed, the origin release branch is
+retained, and cmru attempts to sync the caller's local `main` with `origin/main` by fast-forward only.
 When the caller is currently on `main`, cmru first requires the checkout to be clean,
 including tracked and untracked changes (ignored files are not part of this check). A dirty
 checkout returns a false sync result without attempting a merge update, leaves both the
@@ -372,10 +373,10 @@ When the caller is dirty, cleanup refuses before any merge update instead:
   result:          warning with the dirty-checkout reason; local main/ref untouched
 ```
 
-Deleting the release branch on success (both locally and its origin candidate branch) is cleanup of a
-now-redundant ref — A1/B1 are already permanently part of `origin/main`'s history, so the
-branch's job is done. That deletion does nothing to `local main` by itself; `sync_local_main`
-is the only step that touches it. If synchronization returns false, the parent reports
+Retaining the origin release branch on success preserves an explicit origin-side record carrying
+the tagged commits A1/B1, even though those commits are also in `origin/main`. The branch is
+retired only by the explicit `abandon` lifecycle after its merge state is resolved.
+`sync_local_main` is the only successful-release step that touches local `main`. If synchronization returns false, the parent reports
 whether the caller was dirty, local main had commits of its own, or a non-current diverged
 local `main` was deliberately not force-moved; it never claims that local main was
 synchronized. The warning is the reason captured by that synchronization call, not a later
@@ -462,7 +463,7 @@ The shared CMRU workspace ownership record MUST also mark this as feature-source
 missing source sidecar is distinguishable from a default transaction. The child invocation MUST
 confirm that its selected source mode matches both records, and each feature-mode candidate push
 MUST refuse if the identity record has disappeared or become invalid. A missing feature identity
-MUST NOT be interpreted as default `origin/main` mode or permit main promotion.
+MUST NOT be interpreted as a default-source transaction or permit main promotion.
 
 After each project's prepare, gate, tag, build, and publication cycle, feature-source mode MUST
 skip promotion to `origin/main`. On complete success, CMRU MUST keep the generated local
@@ -494,6 +495,35 @@ config root lacks its secret and Git's worktree inventory identifies one unambig
 worktree with a corresponding root secret file, CMRU MAY report its canonical path and a rerun
 command. It MUST NOT read that other worktree's file without `--secret-file`. Advice MUST not
 reveal credential values; ambiguous or missing inventory MUST produce no guessed path.
+
+**S-CLI.5f — Release source mode, retained branch, and post-publication promotion recovery.**
+A release MUST select exactly one source mode from the closed vocabulary `head`,
+`origin-main`, and `worktree`. With neither source option, the mode is `head`, the base is the
+exact checked-out commit, and the transaction MUST record `head` before creating its candidate.
+`--from-origin-main` selects the fetched `origin/main` base; `--from-worktree` follows
+S-CLI.5e. The two source options MUST conflict at argument parsing.
+
+A real HEAD release MUST refuse uncommitted changes under selected-project paths and MUST NOT
+accept `--allow-uncommitted`. `--allow-uncommitted` is accepted only with
+`--from-origin-main`, where it preserves the omission semantics of the fetched snapshot. A
+local-main divergence report is advisory and MUST NOT become an upfront release refusal.
+Resume MUST reuse the recorded mode and base and MUST NOT switch source modes. A retained
+transaction without a mode label predates the mode vocabulary and MUST be treated as
+`origin-main`; a conflicting feature-source sidecar MUST still refuse.
+
+`--dry-run` MUST report the selected source mode and base commit and MUST NOT create a release
+branch or publish. Every default-mode candidate that reached a public build or publish MUST
+retain its same-named origin branch after complete success as well as after failure. On
+success CMRU removes the local worktree/branch and reports the retained origin branch and its
+candidate SHA. Retirement is the explicit `cmru abandon <branch>` action, not automatic success
+cleanup.
+
+If publication succeeded but promotion to `origin/main` failed, CMRU MUST preserve the public
+artifacts, retained origin branch and worktree, and exact tagged candidate SHA. It MUST leave
+`origin/main` and local `main` untouched, exit non-zero, and print the branch, SHA, and
+recovery: merge that release branch into `main` with a fast-forward or `--no-ff` merge while
+preserving the tagged SHA, then run `cmru abandon <branch>`. It MUST NOT roll back publication,
+delete the branch/worktree, claim local main was synchronized, or require an automatic retry.
 
 ### File conventions (all `cmru.`-prefixed)
 
@@ -1415,7 +1445,7 @@ Module-adapter rows share the registered implementation named beside them.
 | cmru build | Optional target selects projects; `--config` selects their contract. A normal build uses an isolated snapshot, runs declared prepare/gate/build steps, and retains successful local outputs addressed by source commit. `--dry-run` prints the declared plan without starting project commands. `--show-run-details` and `--log-append` control diagnostic streaming and log retention. | ACCEPTED; `--_transaction-child` is absent from user grammar. A present transaction-child marker requires complete workspace, source-root, branch, base, and workspace-ID facts and an exact shared CMRU ownership record; incomplete, recordless, or mismatched context fails closed instead of falling back to ordinary execution. The manifest records tracked and untracked source changes; any such change makes the retained output ineligible for publication (KI-10). |
 | cmru publish | Optional target and `--config` select projects, each of which must declare a `push` step. Exactly one source is required: `--from-checkout` publishes from the caller's checkout, or `--build-output ID` accepts the exact UTC timestamp plus 40-character commit ID printed by `cmru build`, requires one selected project, validates that retained record and its artifact bytes, and gives the declared push step that record as its artifact input without rebuilding. Retained output with any recorded tracked or untracked source-tree change is refused. `--release-tag TAG` requires `--from-checkout` and exactly one tagged project with a configured final `oci-image-release` command; it requires a clean checkout, an explicit stable `<prefix>-v<version>` local tag at `HEAD`, and on a real run the same peeled commit at origin. It passes the tag and commit as protected identity and runs only that body handler, never rebuilding or pushing the image. `--secret-file PATH` explicitly selects the root credential file. `--dry-run` resolves and displays retained records and publisher commands without credentials or execution; for `--release-tag`, it validates local identity but does not query origin. `--show-run-details` streams output and `--log-append` retains logs. | ACCEPTED; missing push steps fail as a usage/configuration error before credentials or external actions. Built-in publishers require existing GitHub Releases and tags, verify the versioned tag against the recorded source commit, and update assets without creating or moving Git refs. Normal `--from-checkout` publishers that derive release prose from a local tag require origin to have that tag at the same peeled commit; the retry mode additionally pins an explicit tag and refuses before running the handler if the checkout or origin tag differs. The retained inventory stays unchanged; `release` owns source promotion (KI-10). |
 | cmru changelog | Optional target selects projects; required repeatable `--backfill-tag TAG` provides one already-published tag per selected project; `--config` selects the source contract. `--dry-run` prints the exact changelog diff and creates or writes no file. | ACCEPTED; the verb is a post-release migration and refuses ambiguous tag/project matches. |
-| cmru release | Optional target selects projects. `--minor`, `--major`, and `--set-version VER` are mutually exclusive and are rejected for external-version or no-tag projects; `--set-version` additionally requires exactly one selected project (CLI-11). `--dry-run` executes declared external-version preparation inside a disposable managed candidate so it can derive the plan; it does not gate, tag, build, publish, or promote. `--no-build` intentionally stops after tag/push. `--skip-gates REASON` (CMRU-SKIP-01) skips only the execution of every selected project's `run-tests` step: REASON must be non-empty (usage error, exit 2), is recorded in the transaction, printed as `[WARN] release gates skipped by operator: REASON`, shown as `skipped (operator: REASON)` in the plan and `--dry-run`, and published as `Released without gates (operator): REASON` in every CMRU-composed GitHub Release body; a project with no declared `run-tests` step is still refused, and `--resume` uses the recorded choice and refuses the flag (exit 2); REASON is at most 500 characters. `cmru publish --release-tag` restates the fact from the retained transaction, else from an existing body line, else refuses (exit 4) unless given `--gates-ran` or `--gates-skipped REASON`. `--resume WORKTREE` resumes a retained transaction using its recorded project scope when no target is supplied; an explicit target must match, and legacy candidates without scope metadata require an explicit target. A resume reuses the transaction's recorded version plan (D-001): omitting the original version flag keeps the original version, and a conflicting `--minor`/`--major`/`--set-version` exits 4 before any change. `--from-worktree` selects the caller's clean, named non-main branch only when fetched `origin/<branch>` has the exact same commit; it supports one Git family, never pushes the source branch or updates/syncs `main`, and retains the generated origin candidate as the PR branch after publication. The feature PR may be open or blocked while its release is public; merge or fast-forward while preserving the tagged SHA, not squash/rebase. `--allow-uncommitted` and `--ahead-check-ref REF` are invalid with `--from-worktree` and on feature-source resumes; `--ref` remains the deprecated spelling of `--ahead-check-ref`. `--secret-file PATH` explicitly selects the root credential document; advice may name another main worktree's file but never reads it automatically. The parent still uses the private credential handoff. `--allow-uncommitted` permits project edits to be omitted from the default origin/main snapshot. `--allow-tag-ahead-of-head` allows only the strictly-ahead baseline case. `--allow-stale-tool-deps` relaxes freshness only. Repeatable `--discard {logs,artifacts,evidence}` changes successful output retention. Exit code 4 means a release plan or source preflight was refused; code 1 means the operation failed after starting. `--config`, `--show-run-details`, and `--log-append` select config and diagnostics. | ACCEPTED; source-mode branch pinning, PR retention, and secret-file consent are KI-82. Dry-run preparation is confined to the managed candidate; if preparation fails, the candidate remains inspectable. |
+| cmru release | Optional target selects projects. `--minor`, `--major`, and `--set-version VER` are mutually exclusive and are rejected for external-version or no-tag projects; `--set-version` additionally requires exactly one selected project (CLI-11). By default the source is the exact checked-out commit; `--from-origin-main` explicitly selects the fetched origin/main snapshot. `--dry-run` reports the selected source mode and base, then executes declared external-version preparation inside a disposable managed candidate so it can derive the plan; it does not create a release branch, gate, tag, build, publish, or promote. `--no-build` intentionally stops after tag/push. `--skip-gates REASON` (CMRU-SKIP-01) skips only the execution of every selected project's `run-tests` step: REASON must be non-empty (usage error, exit 2), is recorded in the transaction, printed as `[WARN] release gates skipped by operator: REASON`, shown as `skipped (operator: REASON)` in the plan and `--dry-run`, and published as `Released without gates (operator): REASON` in every CMRU-composed GitHub Release body; a project with no declared `run-tests` step is still refused, and `--resume` uses the recorded choice and refuses the flag (exit 2); REASON is at most 500 characters. `cmru publish --release-tag` restates the fact from the retained transaction, else from an existing body line, else refuses (exit 4) unless given `--gates-ran` or `--gates-skipped REASON`. `--resume WORKTREE` resumes a retained transaction using its recorded project scope and source mode/base when no target is supplied; a legacy record without a mode keeps origin-main; an explicit target must match, and legacy candidates without scope metadata require an explicit target. A resume reuses the transaction's recorded version plan (D-001): omitting the original version flag keeps the original version, and a conflicting `--minor`/`--major`/`--set-version` exits 4 before any change. `--from-worktree` selects the caller's clean, named non-main branch only when fetched `origin/<branch>` has the exact same commit; it supports one Git family, never pushes the source branch or updates/syncs `main`, and retains the generated origin candidate as the PR branch after publication. The feature PR may be open or blocked while its release is public; merge or fast-forward while preserving the tagged SHA, not squash/rebase. `--allow-uncommitted` and `--ahead-check-ref REF` are invalid with `--from-worktree` and on feature-source resumes; `--ref` remains the deprecated spelling of `--ahead-check-ref`. `--secret-file PATH` explicitly selects the root credential document; advice may name another main worktree's file but never reads it automatically. The parent still uses the private credential handoff. `--allow-uncommitted` is valid only with explicit `--from-origin-main`, where project edits are omitted from the fetched snapshot; it is refused for HEAD, feature-source, and retained HEAD releases. `--allow-tag-ahead-of-head` allows only the strictly-ahead baseline case. `--allow-stale-tool-deps` relaxes freshness only. Repeatable `--discard {logs,artifacts,evidence}` changes successful output retention. Exit code 4 means a release plan or source preflight was refused; code 1 means the operation failed after starting. `--config`, `--show-run-details`, and `--log-append` select config and diagnostics. | ACCEPTED; source-mode branch pinning, retained default-mode release branches, post-publication promotion recovery, PR retention, and secret-file consent are part of the release transaction contract. Dry-run preparation is confined to the managed candidate; if preparation fails, the candidate remains inspectable. |
 | cmru status | Optional target and `--config` choose the release view. `--minor`, `--major`, and `--set-version VER` are mutually exclusive preview selectors and are rejected for external-version/no-tag projects. `--ref REF` selects the comparison ref. `--json` emits one list with a record for EVERY selected project, changed or not (`project`, `changed`, `last_tag`, `bump`, `next_version`, `note`; `bump`/`next_version` are null when `changed` is false); the text table lists only changed projects. `status` is read-only: it takes neither `--show-run-details` nor `--log-append` and never touches `cmru.release.log` (CLI-01). | ACCEPTED; read-only status has no `--dry-run`, and it no longer accepts a hidden transaction switch. |
 | cmru cleanup | Optional target selects projects. Exactly one explicit mode is REQUIRED (a bare `cleanup` is refused with the mode list, exit 2): `--policy` applies the configured `[cleanup]` policy to the resolved scope (it deletes Releases, tags and GHCR versions, runs `steps.clean`, and commits); `--remove-assets AGE` prunes configured age-based remote Releases/tags/GHCR versions estate-wide under the `[cleanup]` policy and refuses a project target (exit 2, CLI-05); `--delete-unmanaged-release-tag TAG` deletes one exact unmanaged GitHub Release but never its Git tag; `--delete-build-output ID` deletes the exact validated local retained record. Discarding a failed build worktree moved to `abandon`. `--config` selects policy. Every mutating mode displays a captured target plan and asks for confirmation; `--yes` accepts that plan without rediscovery. `--dry-run` displays the plan and performs no deletion. | ACCEPTED; explicit cleanup modes are mutually exclusive, and age cleanup applies only the targets shown before confirmation (S2.5a). |
 | cmru abandon | Optional `branch` must exactly match a managed branch or the absolute path of its worktree; a release branch takes the transaction flow below, a BUILD branch or path discards that one retained failed build worktree (formerly `cleanup --discard-build-worktree`); omission selects the complete retained release set. `--config` selects the project policy used to validate each recorded scope, including externally configured multi-project releases. `--dry-run` reports exact local and known remote candidates without changing them. `--yes` confirms the complete displayed set; otherwise interactive confirmation is required. | ACCEPTED; KI-29 exact selection, publication-evidence refusal, and no-widening semantics remain canonical in S-CLI.8. |
@@ -3673,21 +3703,14 @@ building, and publishing. If the check passes, the ordinary preparation phase va
 commits the declared generated outputs once. If it refuses or preparation fails, no candidate
 scope or origin candidate ref has been written.
 
-**S-CLI.5d — The origin durability backup branch (S-CLI.5a) MUST be deleted only when THIS
-transaction actually pushed it, tracked as transaction state (KI-15).** A dry run, a "nothing
-to release" run, and a refused release plan (S12.2d) all reach a successful exit without ever
-calling the push that creates this backup. Attempting its deletion unconditionally on those
-paths is what made a genuinely successful, side-effect-free run print `error: unable to delete
-'…': remote ref does not exist` / `error: failed to push some refs to '…'` — indistinguishable
-from a real failure, and training operators to read this release tool's `error:` output as
-noise. The transaction MUST instead record, as its own state, whether its own push of this
-branch succeeded, and check that record before ever attempting a delete. When it DID push one,
-the delete MUST still always be attempted — never skipped merely because it might fail, since
-treating a genuine push as "nothing to clean up" is the worse failure: it orphans a real branch
-on origin forever, silently, which is far more expensive to notice than a stray log line. Any
-delete that is attempted remains best-effort (a release that already succeeded MUST NOT fail,
-or appear to fail, over cleanup of a branch whose job is already done) but MUST NOT surface at
-`error:` level even on a genuine failure.
+**S-CLI.5d — The origin durability branch is retained; side-effect-free paths do no branch
+cleanup (KI-15).** A dry run, a "nothing to release" run, and a refused release plan (S12.2d)
+reach a successful exit without pushing an origin branch, so they MUST print no branch-retention
+or branch-delete claim. A transaction that did push the durability branch MUST retain it after
+success and failure and report it; it MUST NOT silently delete that branch on success. The
+explicit `cmru abandon` lifecycle owns retirement after publication and merge state are resolved
+(S-CLI.8). This preserves the exact tagged candidate while avoiding a false `error: unable to
+delete '…': remote ref does not exist` from treating an uncreated branch as cleanup.
 
 **S12.3** Change detection always watches the project directory. Additional project-relative shared paths MAY be listed in `project.version.paths`.
 
@@ -3709,7 +3732,8 @@ or appear to fail, over cleanup of a branch whose job is already done) but MUST 
 **S12.6** Dev builds: when HEAD is untagged, the version MUST be `X.Y.Z.devN+g<hash>`. These MUST NOT produce a `<prefix>-v` tag or immutable release.
 
 **S12.7** `cmru release` MUST use the isolated transaction in S-CLI.5. Default
-origin/main mode rejects dirty release inputs, not unrelated caller paths; feature-source mode
+HEAD mode rejects dirty release inputs, not unrelated caller paths; explicit origin-main mode
+may omit them only with `--allow-uncommitted`; feature-source mode
 requires the complete caller worktree to be clean as specified in S-CLI.5e. The child worktree
 itself MUST remain clean except for declared generated paths at their permitted lifecycle point.
 
