@@ -576,7 +576,11 @@ text; `zswap.max_pool_percent` is a percentage, not a byte count;
 takes that read's own quality (`absent` when the file is gone, `unreadable` when it does not parse)
 rather than publishing a page count under a byte name. `memevl.oom_kill` is the `oom_kill` key of the
 cgroup's own `memory.events.local`; the hierarchical `memory.events` is the `memev.` fact and a
-different semantic.
+different semantic. Only a file a published column reads is opened: `/proc/meminfo`,
+`/proc/vmstat`, the host-wide `/proc/pressure/*` files (`cpu.weight`, `memory.max`, `pids.max` and
+`memory.events`'s siblings included) are not read, because no registered metric publishes them —
+the PSI columns come from each cgroup's own `cpu.pressure`, `memory.pressure` and `io.pressure`
+files — and `AT_PAGESZ` is read once at start-up, not per tick.
 
 Derived metrics are not produced. A selection resolving to no rows is successful with zero rows; only the seq-0
 "no tick yet" state is `unavailable`, and an unregistered requested metric yields no column.

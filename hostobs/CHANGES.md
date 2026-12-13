@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+- **Fixed (P-6a item 3, HOB-76):** `read_cgroup` opened 14 files per cgroup and `read_host`
+  opened `/proc/meminfo`, `/proc/vmstat`, the host-wide `/proc/pressure/*` files and the boot id,
+  although `cpu.weight`, `memory.max`, `pids.max` and every host-wide PSI/meminfo/vmstat fact fed
+  no registered metric — about a third of the per-tick reads. `kernel::cgroup::read_cgroup_files`
+  now reads only the files a caller names (`read_cgroup` delegates with the full
+  `CGROUP_FILES` list), and `sampler.rs` derives that list from `METRIC_MAPPINGS` (eleven cgroup
+  files; a mapped file with no declared absence is a typed start-up refusal). `procfs::HostSnapshot`
+  is narrowed to the two files the tick publishes, `/proc/stat` and `/proc/loadavg`.
+  Witnesses: `a_full_tick_renders_byte_for_byte_the_tick_the_read_cut_back_left` compares a
+  full tick's complete projection (header, entities, rows, every column's value bits and
+  quality) against a golden captured from the tree **before** the cut; and
+  `a_tick_reads_only_the_files_a_published_column_needs` counts, through a recording `Fs`, the
+  exact path set one tick reads and names the nine paths that must stay unread.
+
 - **Fixed (P-6a item 2, HOB-74):** the sampler walk listed and pushed every cgroup past the row
   cap, so a tick cost O(all cgroups) and the DFS stack could hold `depth × max_entries` pairs.
   `sampler.rs`'s `walk` is now bounded by the same `max_rows + 1` the query layer uses: at most
