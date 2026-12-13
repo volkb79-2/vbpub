@@ -2191,10 +2191,12 @@ mod tests {
     #[test]
     fn a_cgroup_name_with_a_control_byte_is_counted_once_and_never_listed() {
         // F6-2: the name is valid UTF-8 with a control byte, so a length-only publishable
-        // test accepts it, publishes it and descends into it — although the model refuses
-        // that name as a label (`identity::label_is_usable`, the rule `Label::new` applies).
-        // The walk asks the same predicate, so the name stops at the parent's frontier: it
-        // is counted once and neither listed nor descended.
+        // test accepts it. `observe` then refuses the label through the model's own rule
+        // (`validate_text`, the rule `Label::new` applies), so nothing is published — but
+        // the walk would still list that directory and descend into it for nothing, and
+        // count the name and its child as two skipped cgroups instead of one. The walk asks
+        // the same predicate (`identity::label_is_usable`), so the name stops at the parent's
+        // frontier: it is counted once and neither listed nor descended.
         let mut fs = MemFs::new();
         fs.directory("/cg", 1);
         fs.directory("/cg/good", 2);
