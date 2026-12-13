@@ -1639,7 +1639,8 @@ def _clean_survivor_evidence(
 ) -> bool:
     """A survivor is reusable only when its whole run was complete and event-free."""
     if (
-        result.get("termination") != "exit"
+        result.get("outcome") != "survived"
+        or result.get("termination") != "exit"
         or result.get("exit_code") != 0
         or result.get("descendants_killed") != 0
         or result.get("resource_limit_advisories") != []
@@ -1847,6 +1848,8 @@ def _resume_results(
     if not _test_manifest_matches(previous_test_manifest, current_test_manifest):
         return [None] * len(jobs)
     previous_assay_source_commit = previous.get("assay_source_commit")
+    if not isinstance(previous_assay_source_commit, str):
+        return [None] * len(jobs)
     if previous_assay_source_commit != assay_source_commit:
         assay_repo_root = assay_git.repo_top(assay_source_root).resolve()
         assay_paths = _assay_source_package_git_paths(

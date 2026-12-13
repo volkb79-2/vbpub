@@ -1879,7 +1879,7 @@ def test_resume_reruns_a_survivor_with_an_event(tmp_path, event):
     assert resume_results() == [None]
 
 
-@pytest.mark.parametrize("fingerprint", ["campaign", "test", "fixture"])
+@pytest.mark.parametrize("fingerprint", ["campaign", "assay-source", "test", "fixture"])
 def test_resume_reruns_a_survivor_when_a_fingerprint_changes(tmp_path, fingerprint):
     evidence, resume_results = _make_resume_case(
         tmp_path, baseline_advisories=[], candidate_advisories=[],
@@ -1888,6 +1888,8 @@ def test_resume_reruns_a_survivor_when_a_fingerprint_changes(tmp_path, fingerpri
     _make_clean_survivor(document)
     if fingerprint == "campaign":
         document["max_mutants"] += 1
+    elif fingerprint == "assay-source":
+        document["assay_source_commit"] = None
     elif fingerprint == "test":
         document["test_manifest"]["pyproject_sha256"] = "changed"
     else:
