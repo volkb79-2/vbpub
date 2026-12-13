@@ -3,12 +3,13 @@ from __future__ import annotations
 import subprocess
 import tomllib
 from contextlib import nullcontext
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from cmru import cli, release_preconditions
+from cmru import cli, release_preconditions, transaction
 
 pytestmark = pytest.mark.real_dind_release_preflight
 
@@ -2310,7 +2311,8 @@ def _prepare_release_launcher_to_workspace(monkeypatch, tmp_path, *, feature=Fal
     monkeypatch.setattr(cli, "_child_release_args", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(cli.transaction, "release_lock", lambda *_args: nullcontext())
     monkeypatch.setattr(
-        cli.transaction, "assert_local_main_not_ahead", lambda *_args, **_kwargs: 0,
+        cli.transaction, "local_main_divergence_report",
+        lambda *_args, **_kwargs: transaction.MainDivergence(),
     )
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",
@@ -2325,6 +2327,95 @@ def _prepare_release_launcher_to_workspace(monkeypatch, tmp_path, *, feature=Fal
         ahead_check_ref=None, allow_tag_ahead_of_head=False,
     )
     return project, configs, args
+
+
+def test_main_divergence_report_shows_more_suffix_only_after_ten_paths(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(cli, "log_warn", warnings.append)
+
+    eleven = transaction.MainDivergence(
+        ahead=1, touched=tuple(f"project/file-{index}.py" for index in range(11)),
+    )
+    cli._report_main_divergence(eleven, label="Local main", verb="release", base="a" * 40)
+    assert "(+1 more)" in warnings[-1]
+
+    ten = transaction.MainDivergence(
+        ahead=1, touched=tuple(f"project/file-{index}.py" for index in range(10)),
+    )
+    cli._report_main_divergence(ten, label="Local main", verb="release", base="a" * 40)
+    assert "(+" not in warnings[-1]
+
+
+def test_main_divergence_report_distinguishes_unknown_paths_from_no_touched_paths(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(cli, "log_warn", warnings.append)
+
+    cli._report_main_divergence(
+        transaction.MainDivergence(ahead=3, touched=None),
+        label="Local main", verb="release", base="a" * 40,
+    )
+    unknown = warnings[-1]
+    assert "could not be determined" in unknown
+    assert "touch no released project" not in unknown
+
+    cli._report_main_divergence(
+        transaction.MainDivergence(ahead=3, touched=()),
+        label="Local main", verb="release", base="a" * 40,
+    )
+    assert "touch no released project" in warnings[-1]
+
+
+@pytest.mark.parametrize(
+    ("check_ref", "expected_label"),
+    [("main", "Local main"), ("HEAD~1", "'HEAD~1'")],
+)
+def test_release_launcher_labels_the_ref_used_for_its_divergence_report(
+    tmp_path, monkeypatch, check_ref, expected_label,
+):
+    _project, configs, args = _prepare_release_launcher_to_workspace(monkeypatch, tmp_path)
+    args.ahead_check_ref = check_ref
+    revision = "e" * 40
+    monkeypatch.setattr(
+        cli, "_release_gate_preconditions_before_dispatch",
+        lambda *_args, **_kwargs: revision,
+    )
+    monkeypatch.setattr(cli.transaction, "fetch_origin_main", lambda *_a, **_k: revision)
+    monkeypatch.setattr(
+        cli.transaction, "local_main_divergence_report",
+        lambda *_a, **_k: transaction.MainDivergence(ahead=1, touched=()),
+    )
+    warnings = []
+    monkeypatch.setattr(cli, "log_warn", warnings.append)
+
+    with pytest.raises(SystemExit) as caught:
+        cli._release_launcher(
+            [], args, tmp_path / "cmru.orchestration.toml", tmp_path, configs, {},
+            ["cmru"], ["cmru"], ["cmru"], None, None, github_config=None,
+        )
+
+    assert caught.value.code == 97
+    assert len(warnings) == 1
+    assert expected_label in warnings[0]
+
+
+def test_ahead_paths_returns_none_on_query_failure_and_empty_list_on_no_matches(
+    tmp_path, monkeypatch,
+):
+    def fail_query(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(transaction, "_git", fail_query)
+    assert transaction.ahead_paths(tmp_path, paths=["cmru"]) is None
+
+    monkeypatch.setattr(transaction, "_git", lambda *_args, **_kwargs: "")
+    assert transaction.ahead_paths(tmp_path, paths=["cmru"]) == []
+
+
+def test_main_divergence_is_immutable():
+    divergence = transaction.MainDivergence(ahead=1)
+
+    with pytest.raises(FrozenInstanceError):
+        divergence.ahead = 2
 
 
 def test_release_launcher_rechecks_origin_snapshot_before_workspace_creation(tmp_path, monkeypatch):

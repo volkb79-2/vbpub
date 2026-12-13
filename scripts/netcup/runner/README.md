@@ -212,6 +212,29 @@ brings `mdt-cockpit-runner` back automatically, so the host-sat queue can launch
 `docker start`. If the cockpit was deliberately stopped before the reboot, it stays stopped; `unless-stopped` does not
 override an explicit `docker stop`.
 
+**The policy is necessary but NOT sufficient — measured on r1002, 2026-12-13.** r1002's cockpit had
+`RestartPolicy=unless-stopped` and was still `Exited (127)` for **46 hours** after its reboot, so every
+`scripts/controller/remote-gate.sh r1002 …` refused at preflight while the other host absorbed the whole queue. The
+container's recorded error was
+
+```text
+failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed:
+unable to start container process: error during container init: failed to fulfil mount request:
+open /run/mdt-buildkitd: no such file or directory
+```
+
+`/run` is tmpfs: the cockpit bind-mounts `/run/mdt-buildkitd`, `/run/docker-api`, `/run/cgprofile/*` and
+`/run/topos/observe`, and those directories did not exist yet at the first boot-time start attempt (they were created
+about a minute later, with mdt-buildkitd's own startup). Docker retries a failing restart with backoff and then **gives
+up permanently**, so a `unless-stopped` cockpit can stay down until a human starts it. `docker start
+mdt-cockpit-runner` then succeeded at once and the host's prerequisites went green again (`run-gate 25.10.0`,
+`tester-unified:local` present, `/workspaces/vbpub` mounted).
+
+So: a host check must verify the cockpit is **`Up`**, not only that the policy is `unless-stopped`, and a host whose
+cockpit is stopped-but-present is recovered by `docker start <cockpit>` alone — no pull, no recreate. The structural
+fix (ordering the tmpfs sources before the container start, or a boot unit that starts the cockpit after they exist) is
+NC-72 in `KNOWN_ISSUES_TODO_BACKLOG.md`.
+
 ### Cockpit PID 1 and the image keepalive CMD
 
 The cockpit runs under `--init`, so PID 1 is tini and the process it keeps alive is the image's own CMD: since MDT-107 the

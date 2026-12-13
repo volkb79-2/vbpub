@@ -77,6 +77,7 @@ use crate::encode::{
 use crate::limits::{ConnLimits, Level};
 use crate::lines::{LineError, LineFeed, LineReader};
 use crate::registry::{SelId, SelectionCaps, SelectionStreams, SubKey};
+use crate::resource_limits::result_json as limits_result;
 use crate::selection::Selection;
 use crate::tick::{query_block, BlockBounds, LiveTick};
 use crate::verbs::served_at;
@@ -1369,6 +1370,14 @@ impl Conn {
                     .push((dispatch.corr, QueryPending::Series(Box::new(args.clone()))));
                 return;
             }
+            Call::ResourceLimits(args) => match backend.resource_limits(args) {
+                Ok(facts) => limits_result(&facts),
+                Err(refusal) => {
+                    let bytes = self.error_bytes(dispatch.corr, refusal.code(), &Detail::Empty);
+                    self.push(hub, bytes, now_ns);
+                    return;
+                }
+            },
             Call::Procs(args) => {
                 self.pending
                     .push((dispatch.corr, QueryPending::Procs(Box::new(args.clone()))));
@@ -2995,7 +3004,7 @@ mod tests {
         assert!(body.contains(codes));
         assert!(body.contains("\"limits\":{\"max_frame_bytes\":16777216,"));
         let observer = text(&ready_hello_body(Level::Observer));
-        assert!(observer.contains("\"verbs\":[\"hello\",\"annotate\"]"));
+        assert!(observer.contains("\"verbs\":[\"hello\",\"annotate\",\"resource-limits\"]"));
         assert!(observer.contains("\"max_subscriptions\":0"));
     }
 

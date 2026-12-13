@@ -56,6 +56,14 @@ pub enum Code {
     WindowLost,
     /// The server failed internally.
     Internal,
+    /// `resource-limits`: systemd cannot resolve the named unit.
+    UnitUnresolvable,
+    /// `resource-limits`: the unit is not `loaded` from an authored fragment root.
+    UnitNotLoaded,
+    /// `resource-limits`: the resolved `ControlGroup` is not absolute.
+    CgroupPathNotAbsolute,
+    /// `resource-limits`: the unit is loaded but has no control group (it is not running).
+    UnitNotRunning,
 }
 
 /// The budget pool named by a `budget` error's `detail` (WIRE.md section 10).
@@ -103,8 +111,15 @@ impl Pool {
 }
 
 impl Code {
-    /// Every code, in the order of WIRE.md section 10.
-    pub const ALL: [Code; 24] = [
+    /// Every code, in the order of `fixtures/registry/error-codes.json`, which is WIRE.md
+    /// section 10's published list.
+    ///
+    /// `tests/error_codes.rs` compares this list's identifiers, `Code::name`'s spellings and
+    /// `Code::message` to that one file, so an added, reordered or misspelled code fails there
+    /// naming the copy. It is a slice, not an array: the count is the registry's and is checked
+    /// against it, rather than a literal repeated here where a reorder of the same length would
+    /// be silent.
+    pub const ALL: &[Code] = &[
         Code::UnknownMode,
         Code::UnsupportedVersion,
         Code::HelloRequired,
@@ -129,6 +144,10 @@ impl Code {
         Code::SessionLost,
         Code::WindowLost,
         Code::Internal,
+        Code::UnitUnresolvable,
+        Code::UnitNotLoaded,
+        Code::CgroupPathNotAbsolute,
+        Code::UnitNotRunning,
     ];
 
     /// The wire spelling of the code.
@@ -159,6 +178,10 @@ impl Code {
             Code::SessionLost => "session-lost",
             Code::WindowLost => "window-lost",
             Code::Internal => "internal",
+            Code::UnitUnresolvable => "unit-unresolvable",
+            Code::UnitNotLoaded => "unit-not-loaded",
+            Code::CgroupPathNotAbsolute => "cgroup-path-not-absolute",
+            Code::UnitNotRunning => "unit-not-running",
         }
     }
 
@@ -215,6 +238,10 @@ impl Code {
             Code::SessionLost => "the session was lost",
             Code::WindowLost => "the window was lost",
             Code::Internal => "the server failed to answer",
+            Code::UnitUnresolvable => "systemd does not resolve the named unit",
+            Code::UnitNotLoaded => "the unit is not loaded from an authored fragment root",
+            Code::CgroupPathNotAbsolute => "the unit's control group is not absolute",
+            Code::UnitNotRunning => "the unit is loaded but is not running",
         }
     }
 }
@@ -258,45 +285,8 @@ mod tests {
     use hostobs_proto::envelope::{check_rep, members_up_to};
 
     #[test]
-    fn the_list_is_the_closed_set_of_section_10() {
-        let names: Vec<&str> = Code::ALL.iter().map(|code| code.name()).collect();
-        assert_eq!(
-            names,
-            [
-                "unknown-mode",
-                "unsupported-version",
-                "hello-required",
-                "bad-frame",
-                "frame-too-large",
-                "deadline",
-                "idle",
-                "slow-client",
-                "shutting-down",
-                "bad-request",
-                "unknown-verb",
-                "forbidden",
-                "binary-required",
-                "too-many-requests",
-                "budget",
-                "rate-limited",
-                "not-found",
-                "data-gap",
-                "cursor-invalid",
-                "span-unknown",
-                "unsupported-feature",
-                "session-lost",
-                "window-lost",
-                "internal",
-            ]
-        );
-        for (index, name) in names.iter().enumerate() {
-            assert!(!names[..index].contains(name), "duplicate {name}");
-        }
-    }
-
-    #[test]
     fn names_round_trip_and_unknown_names_are_none() {
-        for code in Code::ALL {
+        for &code in Code::ALL {
             assert_eq!(Code::from_name(code.name()), Some(code));
         }
         assert_eq!(Code::from_name("busy"), None);

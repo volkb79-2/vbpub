@@ -2,6 +2,124 @@
 
 ## [Unreleased]
 
+- **Fixed (P-4):** `[lanes.assay-r2.judge].source_roots` declared seven roots where
+  `[lanes.assay-r1.judge]` declares eight, so a changed-lines mutation campaign could not
+  reach `bins/probe/src`; the root is now declared in both lanes, and
+  `tools/check-assay-roots.py` in the `lint` lane refuses a root missing from either lane in
+  either direction and any whole-target `judge.targets` entry outside a root, with
+  `--self-test` re-proving each refusal.
+
+- **Fixed (HOB-128, D-HOB128-1):** the closed wire error-code list has one source,
+  `fixtures/registry/error-codes.json` — the Rust identifier, the wire spelling, the fixed
+  `message`, the `detail` keys and the 1-based `position` per code, in WIRE §10's published
+  order — and every copy is compared to it by one test that names the copy and the code (the
+  counts, the first position whose order or spelling disagrees with both sides' text, and every
+  name one side has and the other lacks): `the_enum_list_is_the_registry_in_order`,
+  `the_wire_spellings_are_the_registry_in_order` and
+  `the_fixed_messages_are_the_registrys` (`crates/serve/tests/error_codes.rs`);
+  `the_clients_closed_list_is_the_registry_in_order` (`crates/client/tests/error_codes.rs`);
+  `test_the_python_fixture_is_the_registrys_list`, `test_the_wire_list_is_the_registry_in_order`
+  (membership **and** order) and `test_the_detail_keys_are_the_registrys`
+  (`python/tests/test_closed_vocabularies.py`). §10 was pinned only to the enum, pairwise — a
+  WIRE-side edit and an enum-side edit could agree while the published contract changed with no
+  third, independent copy to disagree — and the fixture was pinned to `Code::name`'s arms,
+  never to §10.
+  The pairwise pins are gone:
+  `Code::ALL` compared to a 28-name literal, `ERROR_CODES` compared to `Code::ALL` and to
+  `Code::from_name`, and this suite's reading of `Code::name`'s arms out of the Rust source.
+  `Code::ALL` and `ERROR_CODES` are
+  now slices (`&[Code]`, `&[&str]`; a `const`'s reference is `'static` implicitly, and the
+  spelled form trips `redundant_static_lifetimes`, which the lint lane denies), so no `28`
+  literal remains and a reorder of the same length is no longer silent; `Code`'s variants are
+  unchanged, so an exhaustive `match` is unaffected. The registry sits under
+  `fixtures/registry/`, not `fixtures/wire/`, so the five hand-maintained non-case allowlists
+  there do not grow a third name, and §5.4's fatality stays out of it (§10 defers it to
+  `Code::fatal()`). Each entry states its 1-based `position`, and both loaders assert the numbers
+  are exactly `1..N` in the file's order, so a reorder that leaves them behind fails before a
+  copy is compared. The file's `version`/`presented_in` header is read too (version 1, and the
+  named section's number and title a heading the document has), and an empty `detail` key fails
+  both loaders.
+  The red pair `517881840`/`7f16c5025` put one code in the registry only and
+  showed all four comparisons failing, then restored the list. Recipe:
+  `docs/ADDING-AN-ERROR-CODE.md`; the rationale and the rejected alternatives are `D-HOB128-1`
+  in `docs/DESIGN-GUIDE.md`.
+
+- **Fixed (HOB-126, D-HOB126-1):** `resource-limits` now resolves a unit at most once per
+  published sampler tick while the tick's cache keeps the name, and answers every request
+  naming that unit inside the tick from that resolution; refusals are kept the same way, so a
+  retry loop cannot multiply the bounded `systemctl show` children either. The slice facts
+  (`memory.current/max/high`, `cpu.max` and the PSI windows) are still read on every request.
+  The per-tick map is capped at `MAX_CACHED_UNITS` (128 distinct names, the observer level's
+  connection count; each name is at most 256 B): past the cap a name is still resolved but
+  not kept, and no entry the tick already served is evicted, so a cached answer stays that
+  tick's answer. A consumer walking
+  many distinct units still pays one bounded resolution per distinct name per tick, with no
+  meter, and a resolution — a refusal included — answers for the rest of the tick while it is
+  kept (up to 60 s);
+  the per-uid credit that would meter that churn is filed as HOB-133. Witnesses:
+  `one_tick_resolves_a_unit_once_however_many_requests_name_it`,
+  `a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resolver`,
+  `the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts` and
+  `the_tick_cache_is_capped_and_never_evicts_an_answer_it_served`.
+
+- **Fixed (HOB-127):** both clients now carry a scripted witness for WIRE §9.1/§10's client
+  MUST: a reply carrying a code outside the closed list (`no-such-code-xyz`) surfaces as
+  `ClientError::Server` / `ServerError` with the raw text, does not close the connection as a
+  protocol error, and the same connection answers the next request. The behaviour was already
+  correct; the witness is what was missing.
+
+- **Added (HOB-129, D-HOB129-1):** the sampler now serves the eight declared names it had no
+  column for: `cpu.busy_pct` from its own two `/proc/stat` readings; four `zswap.*` facts
+  from `/sys/module/zswap/parameters` and `/sys/kernel/debug/zswap` (an unmounted debugfs is
+  `unsupported` by reason, never a zero); `ksm.run`/`ksm.pages_sharing` from
+  `/sys/kernel/mm/ksm` (the on/off fact is a closed `Switch` code, never the file's `Y`/`N`);
+  `zswap.stored_bytes` as `stored_pages × AT_PAGESZ` with the page size read from
+  `/proc/self/auxv`; and `memevl.oom_kill` from the cgroup's own `memory.events.local`.
+  `cpu.busy_pct`'s interval is the tick period widened by a skipped deadline; its first tick
+  is `absent`, an interval with no advanced tick is `not-sampled`, and a backwards tick counter
+  is `reset`. One test,
+  `the_registry_and_the_sampler_publish_one_set_of_names_in_both_directions`, compares the model
+  table's names with `METRIC_MAPPINGS` in both directions, so the drift that hid these names is
+  a test failure from now on. The table declares 54 names and the sampler serves 53, with
+  `derived.cpu_pct` the one designed exception (WIRE §4.7). **A guest host has now answered
+  them** (HOB-131, 2026-12-12, Debian 13 `6.12.121+deb13-cloud-amd64`), in the states
+  `D-HOB129-1` predicts, **on the root row** — WIRE §4.7 makes the host feature facts root-only,
+  so on a cgroup row those cells are `absent` by design: `cpu.busy_pct` `ok` from the first
+  published tick at 4.1–26.8 %, `ksm.run`/`ksm.pages_sharing` `ok = 0` on a kernel with KSM
+  present and switched off, four `zswap.*` `unsupported` because the module parameters and the
+  debugfs directory are both absent on that kernel, and `memevl.oom_kill` `absent` where
+  `/sys/fs/cgroup/memory.events.local` does not exist (it answers `0` on a memory-enabled
+  cgroup). The page-size read is still exercised only at 4096, so a hardcoded literal would
+  pass an oracle on that guest; that limit is stated, not closed (HOB-132 shows the same for the
+  `zswap` value path and `cpu.max`'s readable branch).
+
+- **Removed (HOB-129, D-HOB129-1):** `probe.resets` is un-declared from the model table. The
+  daemon has no reset event to count: the sampler's own skip counters are
+  `probe.cgroups_skipped` and `probe.ticks_skipped`, and the events ring's `displaced`
+  (`crates/store/src/events.rs`) is event loss, not a reset, with no path into the sampler.
+  A counter with no producer would publish a zero that means nothing, which the decision
+  forbids; `crates/model/src/metric.rs` states the reason beside the remaining `probe.*`
+  declarations, and `docs/LIVE-DEMO.md`'s full-table selection no longer names it.
+- **Fixed (HOB-130):** `assay-r1` loads again. M5b's `23c7ffd19` declared
+  `crates/act/src/command.rs` a judged target without adding `crates/act/src` to the lane's
+  `source_roots`, so assay 12.4.1 refused the whole lane with `ERROR/BAD_LANE_CONFIG` before
+  it judged anything — at every head from that commit on, while M5's and HOB-100's packets
+  claimed a four-lane gate that could not have run this lane. `crates/act/src` is declared
+  now, in both lanes: R1's target set is unchanged by HOB-130 (69 at its own head, all inside a
+  root), and `assay-r2`'s changed-lines diff reaches `crates/act/src`, where it previously
+  yielded no mutants. The restacked head judges 70, because HOB-129 added and declared
+  `crates/kernel/src/sysfs.rs`. README, `docs/CONSUMERS.md` and `docs/DESIGN-GUIDE.md` state
+  the eight roots and the 70 targets.
+
+- **Added (HOB-100):** `tools/live-demo.py --assess-transcript PATH --ticks N` judges a
+  **recorded** transcript with the same `assess()` the live demo uses, printing one line,
+  `ASSESS PASS` or `ASSESS FAIL <reason>`, and exiting 0/1/2. It starts no process, opens no
+  socket and creates no temporary directory, so it needs no dev/lane container marker; it
+  refuses to be combined with any run option rather than silently preferring a mode. This is
+  what makes a recorded run re-judgeable: a guest writes its transcript, a host judges it, and
+  a checker that matched substrings cannot pass a duplicated tick, a short tick block or a
+  replayed sequence — the three cases r1's `grep`-based checker let through.
+
 - **Added (HOB-99):** `tools/hob99-overhead.py` measures the probe's own CPU cost over a
   `--ticks`-interval window (`tick_ms = 1000`) and prints one machine-readable block: the
   probe-reported `cpu.usage_usec` delta of the sampled entity (`ENTITY_CPU_USEC`; in a
@@ -25,7 +143,66 @@
   parser/verdict refusals, the resolver's shapes and `main()`'s quiet-tree gate without starting
   a process.
 
-- **Declared (HOB-124):** `resource-limits/1` now has an observer-level consumer contract in WIRE; the verb remains reserved and unserved in this build.
+- **Declared (HOB-124):** `resource-limits/1` gained its observer-level consumer contract in WIRE
+  before it was served; the M5 entries below serve it.
+- **Added (M5 / HOB-124):** `resource-limits/1` is served at `observer`. One request names a
+  systemd unit and answers its absolute `ControlGroup` plus the facts of the slice that contains
+  it and of each slice ancestor, nearest first: memory `current`/`max`/`high`, `cpu.max` kept as
+  separate quota and period (a quota of `max` is no quota, never a large number), and both PSI
+  domains with their kernel-provided `avg10`/`avg60`/`avg300` windows. Each fact is `value` or
+  one of `unsupported` (the kernel does not provide it), `not-implemented` (this build does not
+  read it) or `unknown` (it could not be determined); `budget` never stands for any of them.
+  The refusals are `unit-unresolvable`, `unit-not-loaded`, `unit-not-running` and
+  `cgroup-path-not-absolute`, and a
+  request at `observe`, `operator` or `control` is `forbidden` (WIRE §4.13).
+- **Added (M5 / HOB-124):** the kernel reader (`crates/kernel/src/resource_limits.rs`) reads the
+  six slice files with the four fact states and the one quality→state mapping, and
+  `slice_ancestors` returns each enclosing `.slice` with its own `ControlGroup` (root `-.slice`
+  at `/` last, the requested unit itself when it is a slice).
+- **Added (M5 / HOB-124):** the systemd adapter resolves a unit through the only child the
+  workspace lint allows: one bounded `systemctl show` (three properties, a two-second deadline,
+  a 16 KiB output bound) started in `crates/act`, mapped fail-closed — `not-found` is
+  `unit-unresolvable`; any other state than `loaded`, a relative `FragmentPath` or one under no
+  configured root is `unit-not-loaded`; a relative `ControlGroup` is
+  `cgroup-path-not-absolute`; a child that never answered, or exited non-zero without printing
+  `not-found`, established nothing about the unit and is `internal`. `systemctl show` running
+  here is the configured
+  `[resource_limits].systemctl_path`, never a name looked up in `PATH`.
+- **Added (M5 / HOB-124):** the `[resource_limits]` table is required with both keys: a nonempty
+  `authored_fragment_roots` list and an absolute `systemctl_path`. A configuration without the
+  table, an empty or `..`-bearing root list, or a bare program name is a start-up refusal. The
+  probe never checks that the program exists: a host without a systemd client starts and refuses
+  each request `internal`.
+- **Changed (M5 / HOB-124):** `deploy/hostobsd.toml` ships the table (`/usr/lib/systemd/system`,
+  `/etc/systemd/system`, `/usr/bin/systemctl`); `deploy/systemd/hostobs-probe.service` needed no
+  change, because `ProtectSystem=strict` and `ProtectControlGroups=yes` leave every path the
+  adapter reads readable and `RestrictAddressFamilies=AF_UNIX` already covers the pathname socket
+  (a network namespace does not unshare it) — `python/tests/test_deploy_units.py` pins that
+  argument rather than leaving it prose. README, `docs/CONSUMERS.md`, `docs/DESIGN-GUIDE.md`,
+  `docs/WIRE.md` and `docs/PROBE-PROCESS.md` now say the verb is served and name the key.
+- **Fixed (M5 fix round / HOB-124):** the slice facts are read at `/sys/fs/cgroup<ControlGroup>`
+  — the cgroup mount, where systemd's absolute `ControlGroup` is found — not below
+  `probe.cgroup_root`; and a slice *directory* that is not there now makes that slice's facts
+  `unknown` ("could not be determined"), while a missing file inside a directory that exists keeps
+  its `unsupported`/`absent` meaning. `probe.cgroup_root` is the sampler's subtree root
+  (PROBE-PROCESS.md §(g) licenses it as a subtree or a fixture tree), so re-rooting systemd's
+  absolute paths under it turned every leaf of a healthy slice `unsupported` — a complete,
+  plausible reply that said the kernel lacked six files it has. `[resource_limits]` gains no key:
+  the read root is the cgroup mount, a host fact the adapter states.
+- **Changed (M5 fix round / HOB-124):** WIRE §10's closed list gains `unit-not-running`. A `loaded`
+  unit whose `ControlGroup` is empty — an inactive unit, or a failed one with no processes left —
+  has no cgroup to read, so it is now answered `unit-not-running` instead of
+  `cgroup-path-not-absolute`; the latter keeps its literal meaning, a non-empty `ControlGroup` that
+  is not absolute. The §10 list is wire vocabulary, so the change is recorded here and in WIRE
+  §4.13/§10, `serve::Code::ALL`, `client::ERROR_CODES` (compared by
+  `crates/client/tests/error_codes.rs`), the Python fixture (compared by
+  `python/tests/test_closed_vocabularies.py`) and the adopter trio. `PROTO_MINOR` stays 2, because an
+  error code added to a capability that already exists is not a minor of its own — its minor is the
+  one that introduced the verb — and WIRE §9.1/§10 now state that rule together with the client
+  rule that makes a closed server list safe.
+- **Note (M5 / HOB-124):** no gate runs a real systemd or reads a real cgroup tree. What the lanes
+  prove is the seams, the refusal mapping and the configuration contract; a host or VM acceptance
+  run is still the only proof of a real answer, and none was made.
 - **Changed (HOB-92):** `hostobs-probe` blocks `SIGTERM` before starting the sampler, watches it
   through a signalfd in the existing poll loop, and runs the same graceful close path as an
   internal stop. Every connection is finished and every open span gets its inferred `abandoned`

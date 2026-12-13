@@ -305,11 +305,15 @@ def test_a_release_without_a_declared_gate_is_a_refusal_4(tmp_path):
     assert raised.value.exit_code == exit_codes.REFUSED
 
 
-def test_a_local_main_ahead_of_origin_is_a_refusal_4(tmp_path, monkeypatch):
+def test_a_local_main_ahead_of_origin_is_an_advisory_not_a_refusal(tmp_path, monkeypatch):
+    # KI-238: `refs/heads/main` is shared with every concurrent session, so an
+    # ahead count can no longer refuse a release; it is reported, and only the
+    # released projects' own paths make it a "this will be OMITTED" warning.
     monkeypatch.setattr(transaction, "local_main_divergence", lambda *_a, **_k: (2, 0))
-    with _raises(errors.RefusedBeforeChange, "2 commit.s. ahead of origin/main") as raised:
-        transaction.assert_local_main_not_ahead(tmp_path)
-    assert raised.value.exit_code == exit_codes.REFUSED
+    monkeypatch.setattr(transaction, "_git", lambda *_a, **_k: "demo/pkg/mod.py\n")
+    report = transaction.local_main_divergence_report(tmp_path, paths=["demo"])
+    assert (report.ahead, report.behind) == (2, 0) and report.error is None
+    assert report.touched == ("demo/pkg/mod.py",)
 
 
 def test_a_build_worktree_outside_the_managed_directory_is_a_usage_error_2(tmp_path):
