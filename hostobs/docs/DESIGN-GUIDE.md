@@ -490,9 +490,11 @@ refusal costs one probe restart and names the path; the status bit would cost an
 key and put the burden on every client to notice a fact the server knew before its first tick.
 
 **What the check does not claim.** It is a start-up check: a root that is unmounted while the
-probe runs is not covered, and a plain directory that *contains* a file named
+probe runs is not covered, and a plain directory that *contains* a readable file named
 `cgroup.controllers` passes, because the file's contents are not interpreted (an empty list is a
-legal cgroup-namespace root, and controller names belong to the kernel version). Matching the
+legal cgroup-namespace root, and controller names belong to the kernel version). The read's
+4 KiB bound is the one limit on that: a larger file is not a controller list and the root is
+refused. Matching the
 mount's `cgroup2` type in `/proc/self/mountinfo` instead would have made a fixture tree and a
 bind-mounted subtree depend on mount-table spelling; the kernel's own per-directory file is the
 cheaper witness.
