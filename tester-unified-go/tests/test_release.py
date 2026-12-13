@@ -29,7 +29,7 @@ class ReleaseConfigTests(unittest.TestCase):
     def test_own_base_is_internal_and_zero_age(self) -> None:
         config = tomllib.loads((ROOT / "cmru.toml").read_text(encoding="utf-8"))
         target = config["versions"]["targets"]["oci.tester-base"]
-        self.assertEqual(target["age_window_days"], 0)
+        self.assertNotIn("age_window_days", target)
         self.assertIs(target["oci"]["internal"], True)
         self.assertEqual(target["resolved"]["age_window_days"], 0)
         self.assertIs(target["resolved"]["internal"], True)
