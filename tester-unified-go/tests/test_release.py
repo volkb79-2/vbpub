@@ -117,6 +117,7 @@ class ReleaseConfigTests(unittest.TestCase):
         self.assertLess(base_arg, dockerfile.index("\nFROM "))
         self.assertLess(base_arg, dockerfile.index("FROM ${TESTER_BASE_IMAGE}"))
         self.assertIn("COPY --from=go-toolchain /usr/local/go /usr/local/go", dockerfile)
+        self.assertIn("/usr/sbin", dockerfile)
         self.assertIn('org.vbpub.tester-unified-go.base-image="${TESTER_BASE_IMAGE}"', dockerfile)
         self.assertIn('org.vbpub.tester-unified-go.toolchain-image="${GO_TOOLCHAIN_IMAGE}"', dockerfile)
 
