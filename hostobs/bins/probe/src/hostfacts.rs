@@ -618,8 +618,11 @@ mod tests {
     }
 
     fn config() -> FactsConfig {
+        // Seven milliseconds, not the shipped five seconds: every boundary assertion below
+        // names `config().max_age_ns`, so a compiled 1 s (or 5 s) literal in `is_stale`
+        // answers fresh and fails the test.
         FactsConfig {
-            max_age_ns: 1_000_000_000,
+            max_age_ns: 7_000_000,
             max_entries: 4,
             max_bytes: 64 * 1024,
             reply_max_bytes: 16 * 1024,
@@ -857,6 +860,30 @@ mod tests {
         ));
         drop(handle);
         worker.shutdown();
+    }
+
+    #[test]
+    fn the_max_age_is_the_configured_value_and_two_configs_differ_at_their_own_bounds() {
+        // Two different windows, each checked at its own boundary: no single compiled
+        // age (1 s, 5 s, 7 s) can answer both. This is the worker-side witness that the
+        // age comes from `FactsConfig`, which `Config::facts_config` fills from the keys.
+        for age in [3_000_000, 9_000_000] {
+            let mut map = FactsMap::new(FactsConfig {
+                max_age_ns: age,
+                ..config()
+            });
+            map.publish(
+                "foo.service",
+                Record::Facts(Box::new(fresh_facts("foo.service"))),
+                10,
+            );
+            let entry = map.entries.get("foo.service").expect("published");
+            assert!(!map.is_stale(entry, 10 + age), "exactly the age is fresh");
+            assert!(
+                map.is_stale(entry, 11 + age),
+                "one nanosecond past is stale"
+            );
+        }
     }
 
     #[test]

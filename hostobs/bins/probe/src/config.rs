@@ -783,8 +783,8 @@ mod tests {
 
     use super::{
         decode, map_levels, parse, parse_args, read, Action, Config, Level, LevelMapError, Path,
-        ServerLimits, StoreSettings, KEY_AUTHORED_ROOTS, MAX_CAP_BYTES, MAX_CONFIG_BYTES,
-        MAX_RING_BYTES,
+        ServerLimits, StoreSettings, KEY_AUTHORED_ROOTS, KEY_FACTS_MAX_AGE, KEY_FACTS_MAX_BYTES,
+        KEY_FACTS_MAX_ENTRIES, MAX_CAP_BYTES, MAX_CONFIG_BYTES, MAX_RING_BYTES,
     };
 
     const EXAMPLE: &str = r#"[probe]
@@ -855,6 +855,15 @@ events_ring_bytes = 4194304
         let complete = with_store(text);
         let error = one_line(parse(&complete).expect_err("configuration must be refused"));
         assert!(error.contains(key), "missing key {key:?}: {error}");
+    }
+
+    /// One `[resource_limits]` table from `TEST_RESOURCE_LIMITS` with exactly `omit` removed.
+    fn resource_limits_without(omit: &str) -> String {
+        TEST_RESOURCE_LIMITS
+            .lines()
+            .filter(|line| !line.starts_with(&format!("{omit} =")))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn with_store(text: &str) -> String {
@@ -1179,7 +1188,10 @@ max_rows = 1
             let text = format!(
                 "{without}{TEST_STORE}[resource_limits]\n\
                  systemctl_path = \"/usr/bin/systemctl\"\n\
-                 authored_fragment_roots = {roots}\n"
+                 authored_fragment_roots = {roots}\n\
+                 facts_max_age_ms = 5000\n\
+                 facts_max_entries = 256\n\
+                 facts_max_bytes = 524288\n"
             );
             let error = one_line(parse(&text).expect_err("a bad root list is refused"));
             assert!(
@@ -1195,7 +1207,10 @@ max_rows = 1
                        [limits]\nmax_rows=1\nannotate_rate_per_s=50\nannotate_burst=64\n";
         let base = format!(
             "{without}{TEST_STORE}[resource_limits]\n\
-             authored_fragment_roots = [\"/usr/lib/systemd/system\"]\n"
+             authored_fragment_roots = [\"/usr/lib/systemd/system\"]\n\
+             facts_max_age_ms = 5000\n\
+             facts_max_entries = 256\n\
+             facts_max_bytes = 524288\n"
         );
         let error = one_line(parse(&base).expect_err("a roots-only table is incomplete"));
         assert!(
@@ -1215,6 +1230,57 @@ max_rows = 1
                 "the refusal names the key: {error}"
             );
         }
+    }
+
+    #[test]
+    fn every_facts_key_is_required_and_each_refusal_names_its_key() {
+        let without = "[probe]\nlevels=[\"observe\"]\ntick_ms=100\ncgroup_root=\"/\"\n\
+                       [limits]\nmax_rows=1\nannotate_rate_per_s=50\nannotate_burst=64\n";
+        for field in ["facts_max_age_ms", "facts_max_entries", "facts_max_bytes"] {
+            let table = resource_limits_without(field);
+            let error = one_line(
+                parse(&format!("{without}{TEST_STORE}{table}"))
+                    .expect_err("an absent facts key is a start-up refusal"),
+            );
+            assert!(error.contains(field), "the refusal names {field}: {error}");
+        }
+        for (field, original, above) in [
+            ("facts_max_age_ms", "5000", "60001"),
+            ("facts_max_entries", "256", "4097"),
+            ("facts_max_bytes", "524288", "16777217"),
+        ] {
+            for value in ["0", "-1", "\"5000\"", above] {
+                let text = EXAMPLE.replace(
+                    &format!("{field} = {original}"),
+                    &format!("{field} = {value}"),
+                );
+                let error = one_line(parse(&text).expect_err("an invalid facts bound"));
+                assert!(
+                    error.contains(field),
+                    "the refusal of {field}={value} names the key: {error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_legal_facts_triple_reaches_the_acquisition_worker_config() {
+        // A non-default triple: every value below differs from the shipped one, so a literal
+        // compiled into `facts_config` or into the worker would answer the shipped value here.
+        let text = EXAMPLE
+            .replace("facts_max_age_ms = 5000", "facts_max_age_ms = 250")
+            .replace("facts_max_entries = 256", "facts_max_entries = 3")
+            .replace("facts_max_bytes = 524288", "facts_max_bytes = 32768");
+        let config = parse(&text).expect("a legal facts triple is accepted");
+        let facts = config.facts_config(16_384);
+        assert_eq!(facts.max_age_ns, 250_000_000);
+        assert_eq!(facts.max_entries, 3);
+        assert_eq!(facts.max_bytes, 32_768);
+        assert_eq!(facts.reply_max_bytes, 16_384);
+        assert_ne!(
+            facts.max_age_ns, 5_000_000_000,
+            "the shipped 5 s is not what a configured 250 ms produces"
+        );
     }
 
     #[test]

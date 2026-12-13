@@ -27,6 +27,17 @@ authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
 systemctl_path = "/usr/bin/systemctl"
 # The acquisition worker's publication map. A record stays fresh for this long; the map
 # keeps at most this many entries and this many stored bytes, evicting the oldest first.
+#
+# `facts_max_age_ms` is a derivation, not a taste: the probe publishes one tick per
+# `probe.tick_ms`, and the acquisition timestamp on a record is a publication timestamp, so
+# the window is counted in whole publication windows. Five of them (5 * 1000 ms here) is an
+# integral number of ticks, and it is the longest lag vm-lab's start-admission read may see
+# while still acting on the facts of the tick it observed (vm-lab evaluates the host once,
+# when it admits a guest, not per tick). A non-integral or smaller multiple makes
+# `facts-stale` the normal answer for any read that misses the tick; a larger one lets a
+# limit fact outlive several guest-start decisions. A host that changes `probe.tick_ms`
+# changes this value by the same factor; the two are read together, there is no compiled
+# fallback for either.
 facts_max_age_ms = 5000
 facts_max_entries = 256
 facts_max_bytes = 524288
