@@ -178,6 +178,37 @@ def test_drain_root_may_not_itself_be_a_symlink(tmp_path):
     assert (workspace.path / "demo" / "logs" / "release.log").is_file()
 
 
+def test_relative_drain_root_resolves_against_the_callers_cwd(monkeypatch, tmp_path):
+    root = _repo(tmp_path)
+    workspace = transaction.ReleaseWorkspace(root, root / "internal", "cmru-release-x", BASE)
+    _sources(workspace)
+    drain = tmp_path / "relative-drain"
+    drain.mkdir()
+    monkeypatch.chdir(tmp_path)
+    project = SimpleNamespace(project_root=root / "demo")
+
+    retained = transaction.retain_success_outputs(
+        root, workspace, {"demo": project}, {"demo": "demo-v1"},
+        retain_logs=True, retain_artifacts=False, drain_root=Path("relative-drain"),
+    )
+
+    assert retained == [drain / "demo" / "logs" / "cmru-release" / "demo-v1"]
+    assert retained[0].joinpath("release.log").is_file()
+    assert not (workspace.path / "demo" / "logs").exists()
+
+
+def test_default_retention_entry_with_no_results_returns_an_empty_list(tmp_path):
+    root = _repo(tmp_path)
+    workspace = transaction.ReleaseWorkspace(root, root / "internal", "cmru-release-x", BASE)
+
+    retained = transaction.retain_success_outputs(
+        root, workspace, {}, {},
+        retain_logs=True, retain_artifacts=True, retain_evidence=True,
+    )
+
+    assert retained == []
+
+
 def test_preflight_resolved_drain_root_is_reused_without_resolution(monkeypatch, tmp_path):
     root = _repo(tmp_path)
     workspace = transaction.ReleaseWorkspace(root, tmp_path / "internal", "cmru-release-x", BASE)

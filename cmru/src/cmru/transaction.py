@@ -2314,9 +2314,8 @@ def _resolve_release_drain_root(repo_root: Path, drain_root: Path | str) -> Path
     for part in raw.parts[1:]:
         current /= part
         if current.is_symlink():
-            raise RefusedBeforeChange(
-                f"release drain root path is or crosses a symlink: {current}"
-            )
+            message = f"release drain root path is or crosses a symlink: {current}"
+            raise RefusedBeforeChange(message)
     try:
         resolved = raw.resolve(strict=True)
     except FileNotFoundError as exc:
@@ -2328,15 +2327,15 @@ def _resolve_release_drain_root(repo_root: Path, drain_root: Path | str) -> Path
             f"cannot inspect release drain root {raw}: {exc}"
         ) from exc
     if not resolved.is_dir():
-        raise RefusedBeforeChange(
-            f"release drain root is not a directory: {resolved}"
-        )
+        message = f"release drain root is not a directory: {resolved}"
+        raise RefusedBeforeChange(message)
     caller = repo_root.expanduser().resolve()
     if resolved == caller or caller in resolved.parents:
-        raise RefusedBeforeChange(
+        message = (
             "release drain root must be outside the caller worktree so removing that "
             f"worktree cannot delete retained evidence: caller={caller}, drain={resolved}"
         )
+        raise RefusedBeforeChange(message)
     return resolved
 
 
@@ -2349,11 +2348,12 @@ def _require_release_drain_root_outside_transaction(
         drain_destination == transaction_root
         or transaction_root in drain_destination.parents
     ):
-        raise RefusedBeforeChange(
+        message = (
             "release drain root must be outside the internal release transaction "
             f"worktree, which is removed after success: transaction={transaction_root}, "
             f"drain={drain_destination}"
         )
+        raise RefusedBeforeChange(message)
 
 
 def _retained_coordinate_id(name: str, immutable_id: object) -> str:
