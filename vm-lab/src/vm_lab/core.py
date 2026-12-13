@@ -1468,7 +1468,15 @@ def cmd_console_serial(profile: VmProfile, args: argparse.Namespace) -> int:
 
 
 def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT_SECONDS) -> str:
-    """Request graceful shutdown after a failed post-start check; never force-kill."""
+    """Stop the container of a failed start: graceful first, then a bounded force-stop.
+
+    A start that fails a post-start check must not leave a guest running, but the
+    graceful path is not always available: a placement or network-identity failure
+    can be detected before QMP is usable, and a guest with no working logind
+    ignores ACPI entirely. So the graceful attempt is bounded, and anything still
+    running afterwards is force-stopped. The container is removed either way, and
+    the disk and firmware state are always preserved.
+    """
     inspected = docker_run(["docker", "inspect", name, "--format", "{{json .}}"], check=False)
     if inspected.returncode:
         return "container is already absent"
@@ -1480,13 +1488,19 @@ def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT
         docker_run(["docker", "rm", name], check=False)
         return "stopped container removed; state files preserved"
     socket_path = state_dir / "qmp.sock"
+    graceful_note = ""
     if not socket_path.exists():
-        return f"container {name} remains running because no QMP socket is available"
-    try:
-        qmp_command(socket_path, "system_powerdown")
-    except (OSError, RunnerError, ValueError) as exc:
-        return f"container {name} remains running; graceful QMP shutdown failed: {exc}"
-    deadline = time.monotonic() + timeout
+        graceful_note = "no QMP socket was available"
+    else:
+        try:
+            qmp_command(socket_path, "system_powerdown")
+        except (OSError, RunnerError, ValueError) as exc:
+            graceful_note = f"graceful QMP shutdown failed: {exc}"
+    if graceful_note:
+        # No point waiting out the timeout for a shutdown that was never requested.
+        deadline = time.monotonic()
+    else:
+        deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         inspected = docker_run(["docker", "inspect", name, "--format", "{{json .State}}"], check=False)
         if inspected.returncode == 0:
@@ -1497,7 +1511,23 @@ def cleanup_failed_start(name: str, state_dir: Path, timeout: int = STOP_TIMEOUT
             except json.JSONDecodeError:
                 pass
         time.sleep(1)
-    return f"container {name} remains running after {timeout}s; it was not force-stopped"
+    # Bounded graceful attempt is over and the guest is still up: force-stop the
+    # exact managed container, then remove it. State files are never touched.
+    docker_run(["docker", "kill", name], check=False)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        inspected = docker_run(["docker", "inspect", name, "--format", "{{json .State}}"], check=False)
+        if inspected.returncode:
+            return "container is already absent"
+        try:
+            if not json.loads(inspected.stdout).get("Running"):
+                docker_run(["docker", "rm", name], check=False)
+                reason = f" ({graceful_note})" if graceful_note else " after the graceful timeout"
+                return f"guest force-stopped{reason}; stopped container removed; state files preserved"
+        except json.JSONDecodeError:
+            pass
+        time.sleep(1)
+    return f"container {name} remains running after a force-stop request; it must be removed by hand"
 
 
 def validate_name(value: str) -> None:
@@ -1859,12 +1889,17 @@ def check_runner_manifest(
     *,
     allow_readonly_media_addition: bool = False,
     allow_readonly_media_omission: bool = False,
+    allow_config_disk_omission: bool = False,
 ) -> None:
     """Refuse a resume whose identity differs from the recorded guest.
 
     ``allow_readonly_media_addition`` accepts a start that attaches media to a guest recorded without
     any; ``allow_readonly_media_omission`` accepts a start that attaches none to a guest whose record
     has one (the recorded entry is kept, and the recorded file need not exist).
+    ``allow_config_disk_omission`` is the same allowance for a config disk: the documented workflow is
+    to install from `--iso` plus `--config-disk` and then boot the installed disk media-free, and that
+    second stage has no config disk to attach. ``config_disk`` is an input like any other, so the
+    recorded entry is kept rather than dropped.
     """
     try:
         actual = json.loads(path.read_text())
@@ -1908,6 +1943,12 @@ def check_runner_manifest(
         and "readonly_media" not in comparable_expected
     ):
         comparable_actual.pop("readonly_media")
+    if (
+        allow_config_disk_omission
+        and "config_disk" in comparable_actual
+        and "config_disk" not in comparable_expected
+    ):
+        comparable_actual.pop("config_disk")
 
     firmware_device_changed = False
     for field in ("firmware_code", "firmware_vars_template"):
@@ -2547,6 +2588,7 @@ def _cmd_start(profile: VmProfile, args: argparse.Namespace) -> int:
             expected_manifest,
             allow_readonly_media_addition=readonly_media is not None,
             allow_readonly_media_omission=readonly_media is None,
+            allow_config_disk_omission=config_disk is None,
         )
     elif any(state_dir.iterdir()):
         raise RunnerError(f"state directory is not empty; use a fresh directory or --resume: {state_dir}")
@@ -2822,6 +2864,57 @@ def cmd_terminate_paused(profile: VmProfile, args: argparse.Namespace) -> int:
             return 0
         time.sleep(1)
     raise RunnerError(f"QEMU container {args.name!r} remains running after termination request")
+
+
+def cmd_force_stop(profile: VmProfile, args: argparse.Namespace) -> int:
+    """Terminate a managed guest that does not answer ACPI, preserving its state.
+
+    `stop` only asks the guest to power down. A guest without a working logind
+    (a ZFS boot, a panic, a stuck install) ignores that request, and the operator
+    is then told to intervene by hand. This verb is the explicit, guarded
+    equivalent of that intervention: it verifies the exact managed container and
+    its ownership label first, then terminates the QEMU process. The disk,
+    firmware state and serial log are kept; removing the container stays a
+    separate `destroy`.
+    """
+    validate_name(args.name)
+    item = docker_inspect(args.name)
+    labels = item.get("Config", {}).get("Labels") or {}
+    require_managed_labels(profile, args.name, labels)
+    if not item.get("State", {}).get("Running"):
+        print(f"[aborted] {args.name} is already {item.get('State', {}).get('Status')}")
+        return 0
+
+    state_dir = Path(args.state_dir).resolve(strict=True)
+    if labels.get(profile.state_label) != state_identity(state_dir):
+        raise RunnerError(f"state directory does not match container {args.name!r}")
+
+    # Unlike `terminate-paused` this verb deliberately does NOT require QMP to
+    # report a particular state: the whole point is that the guest may be too
+    # wedged to answer QMP at all. If QMP does answer, the state is printed so
+    # the operator can see what they terminated.
+    status: object = "unavailable"
+    try:
+        status = qmp_command(state_dir / "qmp.sock", "query-status")
+    except (RunnerError, OSError, ValueError) as exc:
+        # ValueError too: qmp_command parses the greeting and replies with json.loads, which raises
+        # JSONDecodeError on a half-crashed QEMU that accepts the socket but emits junk. That is precisely
+        # the wedged-guest case this verb exists for, so it must fall through to the kill, not abort before it.
+        print(f"[force-stop] QMP did not answer ({exc}); terminating anyway", flush=True)
+
+    docker_run(["docker", "kill", args.name])
+    deadline = time.monotonic() + STOP_TIMEOUT_SECONDS
+    while time.monotonic() < deadline:
+        current = docker_inspect(args.name)
+        if not current.get("State", {}).get("Running"):
+            print(
+                f"[force-stopped] {args.name} QEMU process terminated without guest shutdown; "
+                f"state remains at {state_dir} (observed {status!r}); run `destroy` to remove the container",
+                flush=True,
+            )
+            return 0
+        time.sleep(1)
+    raise RunnerError(f"QEMU container {args.name!r} remains running after a force-stop request")
 
 
 def cmd_destroy(profile: VmProfile, args: argparse.Namespace) -> int:
@@ -3216,6 +3309,19 @@ def build_parser(
     terminate_paused.add_argument("--name", required=True)
     add_state_dir(terminate_paused)
     terminate_paused.set_defaults(func=cmd_terminate_paused)
+    force_stop = commands.add_parser(
+        "force-stop",
+        help="terminate an unresponsive managed guest that ignores ACPI; preserves disk state",
+        description=(
+            "For a guest that does not answer ACPI (no working logind, a panic, a wedged install). `stop` only "
+            "requests a power down and refuses to force; this verb terminates the QEMU process after verifying "
+            "the exact managed container and its ownership label. Disk, firmware state and the serial log are "
+            "kept, so a following `destroy` removes the container without losing the disk."
+        ),
+    )
+    force_stop.add_argument("--name", required=True)
+    add_state_dir(force_stop)
+    force_stop.set_defaults(func=cmd_force_stop)
     destroy = commands.add_parser("destroy", help="remove a stopped container but preserve its disk state")
     destroy.add_argument("--name", required=True)
     destroy.set_defaults(func=cmd_destroy)
