@@ -796,11 +796,11 @@ def test_golden_promote_writes_a_private_self_contained_directory(
     assert promote(promote_rig, "truenas-golden", *extra) == 0
     golden = promote_rig.dest / "truenas-golden"
     assert golden.is_dir() and golden.stat().st_mode & 0o777 == 0o700
-    assert sorted(path.name for path in golden.iterdir()) == [
+    assert sorted(path.name for path in golden.iterdir()) == sorted([
         material,
         f"{material}.sha256",
         "secrets.toml",
-    ]
+    ])
     expected = hashlib.sha256((golden / material).read_bytes()).hexdigest()
     assert (golden / f"{material}.sha256").read_text() == f"{expected}  {material}\n"
     assert secret.read_text() not in capsys.readouterr().out
