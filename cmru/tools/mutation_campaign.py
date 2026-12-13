@@ -1634,6 +1634,37 @@ def _test_manifest_matches(previous: Any, current: dict[str, Any]) -> bool:
     return isinstance(previous, dict) and previous == current
 
 
+def _clean_survivor_evidence(
+    result: dict[str, Any], resource_evidence: Any, process_tree_evidence: Any,
+) -> bool:
+    """A survivor is reusable only when its whole run was complete and event-free."""
+    if (
+        result.get("termination") != "exit"
+        or result.get("exit_code") != 0
+        or result.get("descendants_killed") != 0
+        or result.get("resource_limit_advisories") != []
+    ):
+        return False
+    counters = (
+        resource_evidence.pids_events_max,
+        resource_evidence.memory_events_max,
+        resource_evidence.memory_events_oom,
+        resource_evidence.memory_events_oom_kill,
+        resource_evidence.memory_events_oom_group_kill,
+    )
+    if any(counter.delta != 0 for counter in counters):
+        return False
+    return (
+        process_tree_evidence.leader_status == "exited"
+        and process_tree_evidence.group_signalled_before_reap is False
+        and process_tree_evidence.outliving_descendants == 0
+        and process_tree_evidence.descendants_signalled == 0
+        and process_tree_evidence.signal is None
+        and process_tree_evidence.descendants == ()
+        and process_tree_evidence.clean is True
+    )
+
+
 def _copy_frozen_fixture(
     *, template_root: Path, project_prefix: Path, workspace: Path,
 ) -> Path:
@@ -1782,7 +1813,7 @@ def _resume_results(
         (project_prefix / "pyproject.toml").as_posix(),
     ]
     if not isinstance(previous_head, str):
-        raise ValueError("mutation resume evidence has no prior head commit")
+        return [None] * len(jobs)
     from assay.errors import AssayError
 
     try:
@@ -1794,18 +1825,15 @@ def _resume_results(
             "could not verify whether mutation resume evidence is an ancestor of the current HEAD"
         ) from exc
     if not previous_head_is_ancestor:
-        raise ValueError(
-            "mutation resume evidence is from a non-ancestor HEAD; "
-            "start a fresh campaign after rebasing or changing branches"
-        )
+        return [None] * len(jobs)
     if _changed_since(
         repo_root, previous_head, head, source_paths, assay_git=assay_git,
     ):
-        raise ValueError("mutation resume evidence predates a product-source change")
+        return [None] * len(jobs)
     if _changed_since(
         repo_root, previous_head, head, [test_paths[-1]], assay_git=assay_git,
     ):
-        raise ValueError("mutation resume evidence predates a pytest configuration change")
+        return [None] * len(jobs)
     if _campaign_tree_status(repo_root, project_prefix):
         raise ValueError("mutation resume requires committed source, tests, and pytest configuration")
     if _assay_source_tree_status(assay_source_root):
@@ -1815,12 +1843,9 @@ def _resume_results(
     current_test_manifest = _test_manifest(repo_root, project_prefix)
     previous_test_manifest = previous.get("test_manifest")
     if not isinstance(previous_test_manifest, dict):
-        raise ValueError("mutation resume evidence has no exact test and fixture manifest")
+        return [None] * len(jobs)
     if not _test_manifest_matches(previous_test_manifest, current_test_manifest):
-        raise ValueError(
-            "mutation resume requires an unchanged test suite and fixture closure; "
-            "start a new campaign after any test or fixture change"
-        )
+        return [None] * len(jobs)
     previous_assay_source_commit = previous.get("assay_source_commit")
     if previous_assay_source_commit != assay_source_commit:
         assay_repo_root = assay_git.repo_top(assay_source_root).resolve()
@@ -1831,7 +1856,7 @@ def _resume_results(
             assay_repo_root, previous_assay_source_commit, assay_source_commit, assay_paths,
             assay_git=assay_git,
         ):
-            raise ValueError("mutation resume evidence predates an Assay source change")
+            return [None] * len(jobs)
     if (
         previous.get("base") != base
         or previous.get("candidate_count") != len(jobs)
@@ -1844,10 +1869,10 @@ def _resume_results(
         or previous.get("operators") != list(OPERATORS)
         or previous.get("test_argv") != list(test_argv)
     ):
-        raise ValueError("mutation resume evidence does not match this campaign")
+        return [None] * len(jobs)
     prior_results = previous.get("results")
     if not isinstance(prior_results, list) or len(prior_results) > len(jobs):
-        raise ValueError("mutation resume evidence has an invalid result list")
+        return [None] * len(jobs)
     reusable: list[dict[str, Any] | None] = [None] * len(jobs)
     from assay.resource_limits import ResourceLimitEvidence
 
@@ -1855,17 +1880,17 @@ def _resume_results(
         if prior is None:
             continue
         if index not in candidate_indices:
-            raise ValueError(
-                f"mutation resume evidence for shard {shard_document} contains "
-                f"unassigned candidate {index}"
-            )
+            return [None] * len(jobs)
         if not isinstance(prior, dict) or _result_identity(prior) != _job_identity(jobs[index]):
-            raise ValueError(f"mutation resume evidence does not match candidate {index}")
-        _validate_silence_evidence(
-            prior.get("silence_evidence"),
-            source=f"mutation resume candidate {index}",
-            allow_control_window=False,
-        )
+            continue
+        try:
+            _validate_silence_evidence(
+                prior.get("silence_evidence"),
+                source=f"mutation resume candidate {index}",
+                allow_control_window=False,
+            )
+        except ValueError:
+            continue
         candidate_bounds = previous.get("candidate_silence_bounds")
         if prior.get("outcome") != "killed" and (
             not isinstance(candidate_bounds, dict) or any(
@@ -1876,16 +1901,12 @@ def _resume_results(
                 )
             )
         ):
-            raise ValueError(
-                f"mutation resume evidence has mismatched silence bounds for candidate {index}"
-            )
+            continue
         advisories = prior.get("resource_limit_advisories")
         if not isinstance(advisories, list) or any(
             not isinstance(item, str) or not item for item in advisories
         ):
-            raise ValueError(
-                f"mutation resume evidence has invalid resource advisories for candidate {index}"
-            )
+            continue
         try:
             resource_evidence = ResourceLimitEvidence.from_dict(
                 prior["resource_limit_evidence"]
@@ -1893,11 +1914,8 @@ def _resume_results(
             process_tree_evidence = ProcessTreeEvidence.from_dict(
                 prior["process_tree_evidence"]
             )
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError(
-                f"mutation resume evidence has invalid resource or process-tree "
-                f"evidence for candidate {index}"
-            ) from exc
+        except (KeyError, TypeError, ValueError):
+            continue
         if prior.get("outcome") == "killed":
             if (
                 prior.get("termination") != "exit"
@@ -1906,12 +1924,14 @@ def _resume_results(
                 or process_tree_evidence.leader_status != "exited"
                 or process_tree_evidence.outliving_descendants != 0
             ):
-                raise ValueError(
-                    f"mutation resume evidence contains an unsupported kill claim for candidate {index}"
-                )
+                continue
+            reusable[index] = prior
+        elif prior.get("outcome") == "survived" and _clean_survivor_evidence(
+            prior, resource_evidence, process_tree_evidence,
+        ):
             reusable[index] = prior
     if baseline_exit_code != 0 and any(result is not None for result in reusable):
-        raise ValueError("inconclusive mutation resume evidence contains candidate results")
+        return [None] * len(jobs)
     return reusable
 
 
@@ -2397,10 +2417,10 @@ def _run_campaign(
             })
             raise RuntimeError(document["infrastructure_error"])
         existing = results[index]
-        if existing is not None and existing.get("outcome") == "killed":
+        if existing is not None:
             print(
                 f"mutation: candidate {index + 1}/{len(jobs)} reused "
-                "(previously killed)",
+                f"(previously {existing.get('outcome')})",
                 flush=True,
             )
             _append_progress(args.progress, {
@@ -2410,7 +2430,7 @@ def _run_campaign(
                 "path": job.path,
                 "line": job.site.lineno,
                 "operator": job.site.operator,
-                "outcome": "killed",
+                "outcome": existing.get("outcome"),
                 "reused": True,
                 "elapsed_seconds": time.monotonic() - started,
             })
