@@ -272,13 +272,15 @@ cannot be one atomic Git commit. The gate runs in the real gate environment befo
 public artifact. The public artifact is built from the exact gated candidate commit; only after
 that build/publish succeeds does cmru push that same `HEAD` to `origin/main`.
 A non-fast-forward rejection (REL-04) never rewrites the candidate by rebasing it onto a
-different source commit and never force-pushes: cmru fetches, verifies that the new `origin/main`
-commits did not touch the released project's own paths, merges `origin/main` INTO the candidate
-(`--no-ff`, `Merge origin/main into release candidate <tag>`) and pushes again, at most three
-attempts. A conflict (aborted, candidate unchanged), a touched project path, unknown paths or
-exhausted attempts fail closed after publication with manual recovery instructions; the tag and
-published state are kept. Non-race push failures (authentication, hooks, network) fail
-immediately. A failed build (never a failed publish) after the tag push rolls that tag back,
+different source commit and never force-pushes: cmru fetches `origin/main`, merges it INTO the
+candidate (`--no-ff`, `Merge origin/main into release candidate <tag>`) and pushes again, at most
+three attempts. When the new `origin/main` commits changed the released project's own paths,
+cmru reports the affected paths but promotes on a clean merge: the tag points at the candidate
+commit, so main's newer project commits do not change what was gated, built, or published. A
+merge conflict (aborted, candidate unchanged), any other merge failure, or exhausted attempts
+fails closed after publication with manual recovery instructions; the tag and published state
+are kept. Non-race push failures (authentication, hooks, network) fail immediately. A failed build
+(never a failed publish) after the tag push rolls that tag back,
 locally and on `origin`, each deletion pinned to the object cmru pushed, and records an
 absence proof so `--resume` proceeds; once the publish (`push`) step has begun the tag is never
 touched and the message prints the tag, its object id and the exact recovery commands.
@@ -1641,7 +1643,9 @@ may commit; optional `artifact_dirs` lists publishable-output directories eligib
 artifact retention. Optional `evidence_paths` lists commit-bound files or directories
 the successful release gate produces for retention. Evidence paths MUST be project-relative,
 MUST contain no `..` escape, and MUST resolve without symlinks in the isolated worktree;
-they are a bounded declaration, never a glob or an inferred directory.
+they are a bounded declaration, never a glob or an inferred directory. A declared path that is
+absent at retention time produces the degraded outcome in S3.5; it does not discard the other
+available evidence or artifacts.
 
 **S-REL.4c — Optional record step (rigor C-1).** `[project.release].record_step = "<step>"`
 names one more declared `[steps.<name>]` command. It MUST NOT be `push`, `run-tests`,
@@ -2627,8 +2631,8 @@ still work, but anything that opens `/dev/tty` (sudo, ssh or git prompts) fails 
 are non-interactive.
 
 **S3.5 — Transaction evidence lifecycle.** Release failure MUST retain its worktree, logs,
-artifacts, and generated gate evidence for inspection/resume. Successful release MUST remove
-the worktree, but MUST retain its project logs, declared artifacts, and declared gate evidence
+artifacts, and generated gate evidence for inspection/resume. A fully successful release MUST
+remove the worktree, but MUST retain its project logs, declared artifacts, and declared gate evidence
 by default before doing so: logs move to `<project>/logs/cmru-release/<immutable-id>/`, declared
 `project.release.artifact_dirs` move to `<project>/artifacts/<immutable-id>/` with the existing
 `release.json` source-commit and SHA-256 inventory, and declared `project.release.evidence_paths`
@@ -2638,7 +2642,14 @@ SHA-256 hash/byte inventory. `release --discard logs`, `--discard artifacts`,
 and `--discard evidence` are explicit independent opt-outs. A project declaring no
 `artifact_dirs` or no `evidence_paths` has nothing to retain for that half and is skipped
 without error — retention applies uniformly across every orchestrated project, not all of
-which build a local artifact or produce commit-bound evidence. `cmru build` MUST use an isolated
+which build a local artifact or produce commit-bound evidence. When all declared evidence paths
+exist, successful retention keeps its existing output and files byte-for-byte unchanged. When a
+declared evidence path is missing, retention MUST continue collecting every available evidence
+path, log, and built artifact; the evidence manifest records the missing declarations, and the
+release ends with the distinct `SUCCEEDED-WITH-DEGRADED-EVIDENCE` outcome and exit code 6. The
+message MUST lead with the fact that the release was published and promoted successfully, name
+each missing declaration, name each retained destination, and state that the retained set is
+incomplete; the candidate worktree is retained for inspection. `cmru build` MUST use an isolated
 `cmru-build-<YYYYMMDD_HHMMSS>-<scope>-<workspace-id>` worktree (S-CLI.5b) created at the commit
 the invoking checkout or worktree is on (`git rev-parse HEAD`, pushed or not; KI-95). A build
 never publishes, so it performs no fetch and no local-ahead check by default.
@@ -3217,7 +3228,7 @@ instead of inventing a new provenance story for an external tool.
 
 ## S8 — Exit Codes
 
-cmru uses a five-value exit code scheme. Codes 0-3 carry the same meanings as CIU S10.3
+cmru uses an extended exit code scheme. Codes 0-3 carry the same meanings as CIU S10.3
 (`0` success, `1` runtime failure, `2` configuration/validation error, `3` environment
 prerequisite missing); cmru adds `4`, which CIU does not have (CIU S10.3 stops at `3`, and its
 `2` also covers argparse usage errors, as cmru's does). The scheme is therefore a superset of, not
@@ -3230,6 +3241,7 @@ identical to, CIU S10.3 (redesign section E, CLI-16):
 | `2` | Usage or configuration error (missing required field, unknown key, parse error, bad argument) |
 | `3` | Missing prerequisite, including an unavailable registry metadata source, required environment variable, external tool, a `tester-gate` missing its required configuration, and a cmru that is not installed as a distribution |
 | `4` | Refused by policy or verification; nothing was changed. `cmru versions` uses it for an age-window refusal (the release exists but is newer than the target's cutoff) |
+| `6` | Release published and promoted successfully, but declared evidence retention was incomplete (`SUCCEEDED-WITH-DEGRADED-EVIDENCE`); available outputs were retained and the candidate worktree remains for inspection |
 
 A refusal made before anything changed exits `4` in EVERY verb that can refuse; `1` is reserved
 for failure after the operation started. The refusal is one exception type
