@@ -52,7 +52,7 @@ owner set, and treat a peer guest as someone else's work.
 | Target | Install guest RAM | Disk | Installed system |
 |---|---|---|---|
 | btrfs (btrfs-only or combined's btrfs branch) | **2048 MiB** is proven | 20 GiB proven; `ROOT_GIB` sizes the root's END | boots with no media at 2048 MiB |
-| ZFS (ZFS-only or combined's ZFS branch) | **2048 MiB** from images built with D46; **4096 MiB** for an image built before it | 20 GiB proven; one pool partition plus a 512 MiB ESP | boots with no media at 4096 MiB (older images) |
+| ZFS (ZFS-only or combined's ZFS branch) | **2048 MiB** is proven, on images built with D46; **4096 MiB** for an image built before it | 20 GiB proven; one pool partition plus a 512 MiB ESP | boots with no media at 2048 MiB (D46 images); 4096 MiB on older images |
 
 **Why ZFS install needed 4096 MiB, honestly.** The installer builds the OpenZFS
 module with DKMS **on the live system**, and the live system's root is an
@@ -69,7 +69,8 @@ overlay from `overlay-size=`, so both ZFS-capable builders now pass
 `overlay-size=75%` on every live entry: at 2048 MiB the ceiling becomes about
 1536 MiB instead of 983 MiB, which clears the ~113 MiB shortfall. An image
 built from those builders is therefore **expected** to no longer need 4096 MiB
-(pending the proving run below); an image built before them still does. Swap
+(and it is now proven not to: see the "2 GiB claim is **made**" paragraph
+below); an image built before them still does. Swap
 does **not** substitute: a tmpfs `size=` is an
 account limit that a later `swapon` cannot raise (`man 5 tmpfs`), and the
 installer zaps the target and writes only ESP plus pool (D24), so there is no
@@ -77,9 +78,24 @@ target swap partition anyway (D46 states the full reasoning).
 
 Debian ships **no prebuilt ZFS kernel module** for trixie in main, contrib or
 backports (only `zfs-dkms` and userland), so this live build cannot be avoided
-by choosing another package. The 2 GiB claim is **pending a proving run**: it
-counts only after a 2048 MiB install **and** both boot faces on both ZFS
-images (`reports/ZFS-2GIB-FEASIBILITY-20261213.md`).
+by choosing another package. **The 2 GiB claim is MADE.** It requires a
+2048 MiB install **and** both boot faces on **both** ZFS images, and all six
+measurements are now recorded:
+
+| Image | 2048 MiB install | media-free, WITH DHCP | media-free, NO DHCP answer |
+|---|---|---|---|
+| combined | `DR-ZFS-AUTOINSTALL-DONE rc=0`, 2 h 43 m 52 s, 0 ENOSPC/OOM | `enp0s2 10.0.2.15/24` | fixture ARMED from both console sinks |
+| ZFS-only | `DR-ZFS-AUTOINSTALL-DONE rc=0`, 2 h 45 m 57 s, 0 ENOSPC/OOM | `enp0s2 10.0.2.15/24` | fixture ARMED from both console sinks |
+
+The records are `reports/PROOF-A-combined-2048-20261213.md` and
+`reports/PROOF-B-zfs-only-2048-20261213.md` in the controller session directory
+`bd4e7b45-184e-48a6-9f3b-506bfdd0b2c6`. Both installs linked `zfs.ko`
+(`ZFS: Loaded module v2.3.9-0+deb13u1`) at 2048 MiB — the DKMS build is what
+the 983 MiB overlay could not hold, and D46's 75 % ceiling holds it with room
+left. What this does **not** cover: a cold boot of a real physical disk (both
+proofs are TCG guests), and `debian-install-v2`, which is a different product.
+The feasibility analysis behind the fix remains
+`reports/ZFS-2GIB-FEASIBILITY-20261213.md`.
 
 **The installed system's own needs** are ordinary Debian 13: it boots to
 multi-user and a console login with no medium attached, its root filesystem is
@@ -111,13 +127,18 @@ means the device-layer DHCP drop fixture (no DHCP answer at all).
 | combined, ZFS branch | PASS 2026-12-12 | PASS 2026-12-12 | `.controller-state/sessions/bd4e7b45-184e-48a6-9f3b-506bfdd0b2c6/reports/TIER17-combined-zfs-20261212.md` |
 | ZFS-only | PASS 2026-12-12 | PASS 2026-12-12 | `.controller-state/sessions/bd4e7b45-184e-48a6-9f3b-506bfdd0b2c6/reports/TIER18-zfs-only-20261212.md` |
 | combined / btrfs, DR-97 release matrix | 47 PASS, 0 FAIL | — | `.controller-state/rollback/reports/TIER15-dr97-20261210.md` |
+| **combined, ZFS branch at 2048 MiB** (D46) | PASS 2026-12-13 | PASS 2026-12-13 | `.controller-state/sessions/bd4e7b45-184e-48a6-9f3b-506bfdd0b2c6/reports/PROOF-A-combined-2048-20261213.md` |
+| **ZFS-only at 2048 MiB** (D46) | PASS 2026-12-13 | PASS 2026-12-13 | `.controller-state/sessions/bd4e7b45-184e-48a6-9f3b-506bfdd0b2c6/reports/PROOF-B-zfs-only-2048-20261213.md` |
 
-Install guests were 4096 MiB for the ZFS runs and 2048 MiB for the btrfs ones,
+Install guests were 4096 MiB for the 2026-12-12 ZFS runs and 2048 MiB for the btrfs ones,
 where 2048 MiB is also the RAM the corresponding installed disks **booted** at
-(§3). TIER 1.2's no-DHCP run boots the TIER 1.1 installed disk, so its RAM is
-that disk's boot setting, not a separate install. The controller's own session
-directory holds the reports for the 2026-12-12 runs because the central
-`rollback/reports/` tree is frozen.
+(§3). **The two 2026-12-13 rows are the whole point of D46**: install guest, boot
+guest and installed system were all 2048 MiB, on both ZFS images, and the
+no-DHCP face carries `NO-DHCP-FIXTURE-ARMED` from both console sinks in the
+boot's own serial log. TIER 1.2's no-DHCP run boots the TIER 1.1 installed disk,
+so its RAM is that disk's boot setting, not a separate install. The controller's
+own session directory holds the reports for the 2026-12-12 and 2026-12-13 runs
+because the central `rollback/reports/` tree is frozen.
 
 ## 6. Documents this page depends on
 
