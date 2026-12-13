@@ -1061,7 +1061,6 @@ events_ring_bytes = 4194304
         assert_eq!(config.caps(), Caps::NONE);
         assert!(!config.caps().has(Caps::HISTORY));
         assert!(!config.caps().has(Caps::PROCS));
-        assert!(config.caps().is_empty());
     }
 
     #[test]

@@ -503,12 +503,12 @@ impl Caps {
     pub const HISTORY: Caps = Caps { bits: 1 };
     /// A process reader: the source of `procs`.
     pub const PROCS: Caps = Caps { bits: 2 };
-    /// Every optional source this build knows.
-    pub const ALL: Caps = Caps {
-        bits: Caps::HISTORY.bits | Caps::PROCS.bits,
-    };
+    /// Every optional source this build knows: the union of the two source bits, built
+    /// through [`Caps::with`] so the set and its algebra cannot drift apart.
+    pub const ALL: Caps = Caps::HISTORY.with(Caps::PROCS);
 
-    /// This set plus `other`.
+    /// This set plus `other`: the union of the two, and the form `ALL` is built in. A source
+    /// that is added later adds a bit here and nowhere else.
     #[must_use]
     pub const fn with(self, other: Caps) -> Caps {
         Caps {
@@ -520,12 +520,6 @@ impl Caps {
     #[must_use]
     pub const fn has(self, needed: Caps) -> bool {
         self.bits & needed.bits == needed.bits
-    }
-
-    /// Whether this set names no optional source.
-    #[must_use]
-    pub const fn is_empty(self) -> bool {
-        self.bits == 0
     }
 }
 
@@ -905,7 +899,8 @@ mod tests {
 
     #[test]
     fn a_capability_set_is_the_union_of_its_sources() {
-        assert!(Caps::NONE.is_empty());
+        // `ALL` is the union built through `with`; these assertions read the algebra through
+        // `has`, so a `with` (or `has`) that loses or ignores a bit still fails here.
         assert!(!Caps::NONE.has(Caps::HISTORY));
         assert!(!Caps::NONE.has(Caps::PROCS));
         assert!(Caps::HISTORY.has(Caps::HISTORY));
@@ -916,7 +911,6 @@ mod tests {
         assert_eq!(both, Caps::ALL);
         assert!(both.has(Caps::HISTORY));
         assert!(both.has(Caps::PROCS));
-        assert!(!both.is_empty());
         assert!(Caps::ALL.has(Caps::NONE), "an empty need is always met");
         assert_ne!(Caps::NONE, Caps::ALL);
     }
