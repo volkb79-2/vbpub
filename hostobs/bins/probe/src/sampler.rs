@@ -2311,7 +2311,7 @@ mod tests {
     /// Values are their `u64` bits (`f64` cells included) because a percentage's bits, not
     /// its formatting, are the contract: a clean interval must stay bit-identical. The
     /// projection is the HOB-76 witness — it is compared byte for byte with the rendering
-    /// captured from the tree before `read_cgroup`/`read_host` were cut back to the files a
+    /// captured from the tree before `read_cgroup_files`/`read_host` were cut back to the files a
     /// tick publishes.
     fn render(tick: &Tick) -> String {
         let data = tick.data();
@@ -2366,7 +2366,7 @@ mod tests {
     }
 
     /// Every published column's value and quality for a full tick, captured before
-    /// `read_cgroup` stopped reading `cpu.weight`, `memory.max` and `pids.max` and
+    /// `read_cgroup_files` stopped reading `cpu.weight`, `memory.max` and `pids.max` and
     /// `read_host` stopped reading `/proc/meminfo`, `/proc/vmstat` and the host-wide
     /// `/proc/pressure/*` files (HOB-76).
     const RENDERED_TICK_GOLDEN: &str = "\

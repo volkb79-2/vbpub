@@ -31,8 +31,9 @@
   opened `/proc/meminfo`, `/proc/vmstat`, the host-wide `/proc/pressure/*` files and the boot id,
   although `cpu.weight`, `memory.max`, `pids.max` and every host-wide PSI/meminfo/vmstat fact fed
   no registered metric — about a third of the per-tick reads. `kernel::cgroup::read_cgroup_files`
-  now reads only the files a caller names (`read_cgroup` delegates with the full
-  `CGROUP_FILES` list), and `sampler.rs` derives that list from `METRIC_MAPPINGS` (eleven cgroup
+  now reads only the files a caller names, and it is the one reader: the whole `CGROUP_FILES`
+  list is no longer a read set but the declared name→absence table the sampler resolves each
+  derived name against, and `sampler.rs` derives its list from `METRIC_MAPPINGS` (eleven cgroup
   files; a mapped file with no declared absence is a typed start-up refusal). `procfs::HostSnapshot`
   is narrowed to the two files the tick publishes, `/proc/stat` and `/proc/loadavg`.
   Witnesses: `a_full_tick_renders_byte_for_byte_the_tick_the_read_cut_back_left` compares a
