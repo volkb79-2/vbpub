@@ -975,3 +975,41 @@
   ```
 
   Exit code: `0`. `git diff --check` also passed.
+
+## 2026-12-13 — merged-head tester-unified gate and final review receipt
+
+- The final Volker implementation review returned **PASS with no blocking
+  findings** at candidate 28a56508f0e25967aa90e07e0fed64e7056ced8d,
+  against delta base 66168c3e66ddd1ce13d99578d0a0bccf95718b7e and full-series
+  base 846faa9a158d8355639ce1f4f9a5951cd918e441. Its report is
+  /workspaces/vbpub/artifacts/release-program-20261027/pi/reports/nyxloom-NL70-final-implementation-review-2026-12-13-volker.md;
+  the saved invocation record is the adjacent
+  nyxloom-NL70-final-implementation-review-2026-12-13-volker.invocation.txt.
+  The review applies to its named candidate; it is not represented as a review
+  of the merged integration head below. The preceding log entry records the
+  follow-up implementation of its non-blocking findings and recommendations.
+- Successful registered run
+  rgw-20261213T212300-p812892-tester-unified-v1001 ran on host v1001,
+  lane tester-unified, at exact commit
+  9d320ea9611d68cd8b004affae999701a4fee2eb, against base
+  846faa9a158d8355639ce1f4f9a5951cd918e441. This is the clean merge of
+  current main cf917aadbd585239abbfc27e5ab9152ba1077600; that main-only
+  addition is agctl/KNOWN_ISSUES_TODO_BACKLOG.md.
+- Overall PASS, exit 0; R0 PASS and R1 PASS. The R1 changed_lines
+  judgment recorded 2,841/2,841 changed executable lines, 590/590 branches,
+  13 considered changed source files, 100.0%, scope S1. These are changed-line
+  judgment totals, not whole-project coverage. Assay version:
+  12.4.2.dev3038+g9d320ea96; slice_oom_kill_delta=0.
+- Wrapper log:
+  /workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T212300-p812892-tester-unified-v1001.log.
+  Verdict:
+  /workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T212300-p812892-tester-unified-v1001.verdict-1.json.
+- After appending this entry, ran the exact judged-path comparison:
+  git diff --name-only 9d320ea9611d68cd8b004affae999701a4fee2eb -- nyxloom/src nyxloom/tests nyxloom/tools nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md nyxloom/nyxloom-trove/reports/nyxloom-NL70-tester-unified-receipt-2026-12-13.json
+  Output: (empty). Exit code: 0.
+- Then ran the exact full-path comparison:
+  git diff --name-only 9d320ea9611d68cd8b004affae999701a4fee2eb
+  Output:
+    nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md
+  Exit code: 0. git diff --check passed. No tests or gates were run for this
+  log-only append; no push or release occurred.
