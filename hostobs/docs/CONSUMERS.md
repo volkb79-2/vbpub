@@ -83,7 +83,9 @@ slice directory before it reads a file (`WIRE` §4.13), and one missing director
 
 Refusal values are closed: `unit-unresolvable`, `unit-not-loaded`, `unit-not-running`,
 `cgroup-path-not-absolute` and `cgroup-path-not-normalised` identify distinct unit-resolution
-failures. `unit-unresolvable` is only systemd's own `LoadState=not-found`; when the probe cannot
+failures. `unit-unresolvable` means no authored definition exists: systemd reports
+`LoadState=not-found`, or the `FragmentPath` is explicitly empty, which is how systemd synthesises
+`.slice` names while reporting them `loaded` (HOB-134); when the probe cannot
 get an answer at all — no client, a deadline, an oversized or `LoadState`-less answer — the
 refusal is `internal` (WIRE §10), which is a statement about this build rather than about the
 unit. `unit-not-running` means the unit is loaded but was not running when the record was
@@ -342,6 +344,38 @@ The socket paths come from the environment, one variable per level: `HOSTOBS_OBS
 `HOSTOBS_OBSERVE_SOCKET` and `HOSTOBS_OPERATOR_SOCKET`. `HOSTOBS_CTX_RUN`, `HOSTOBS_CTX_LANE`,
 `HOSTOBS_CTX_CANDIDATE`, `HOSTOBS_CTX_TXN` and `HOSTOBS_CTX_SESSION` are the run context
 `context_from_environment()` collects; an unset or empty variable is simply absent from `ctx`.
+
+### Ask only for the verbs the probe answers
+
+`Connection.verbs` is the `hello.verbs` array of WIRE §4.3: the verbs this probe answers at this
+level, not the verbs the client or the server version knows. Check it before a query verb. A verb
+that is absent answers `unknown-verb` forever on this probe; that is a permanent absence, not a
+`budget` refusal to retry.
+
+```python
+import os
+
+from hostobs_client import Connection
+
+SOCKET = os.environ["HOSTOBS_OBSERVE_SOCKET"]
+connection = Connection.open(SOCKET, "observe", client="my-lane", timeout_s=2.0)
+if "snapshot_at" not in connection.verbs:
+    # No history source on this probe: use the live forms (current/subscribe) instead.
+    print("history unavailable here; not retrying")
+```
+
+`budget` is retryable (read your queued blocks, or retry later); `unknown-verb` is not (the probe
+will not grow the source while it runs). A wrong level is `forbidden`, which is a third answer
+again: the level does not know the verb at all.
+
+### The first connection after a start
+
+`deploy/systemd/*.socket` sets `Accept=no`, so on a host where the probe is not already running
+the first connection is the one that starts it under `systemd-socket-activate`. Measured on both
+test hosts: that first connection is consumed (a request sent immediately gets `BrokenPipe`, or
+the connection stalls) and the next connection answers normally. Open once more before declaring
+the probe unreachable, and treat a second failure as the real one. `require_profiling` reports
+the state of the one connection it opened; it does not retry for you.
 
 ### One state per run
 
@@ -785,21 +819,22 @@ installer. Use it from a checkout (`PYTHONPATH=hostobs/python`; the units in `ho
 are installed by hand).
 
 **Available:** the observe and operator sockets; observer `hello` and `annotate`; the observe and
-operator verbs `hello`, `status`, `current`, `subscribe`, `unsubscribe`, `snapshot_at`,
-`series_batch`, `events`, `spans` and `procs` (that is the order of the server's verb table in
-[`crates/serve/src/verbs.rs`](../crates/serve/src/verbs.rs), which is what `hello.verbs` reports);
-fixed-width BLOCK
+operator verbs `hello`, `status`, `current`, `subscribe`, `unsubscribe`, `events` and `spans`
+(that is the order of the server's verb table in
+[`crates/serve/src/verbs.rs`](../crates/serve/src/verbs.rs), which is what `hello.verbs`
+reports); fixed-width BLOCK
 frames with a quality byte per value; the Rust client (`hostobs/crates/client`) and the stdlib-only
 Python `hostobs_client`; the `cgroup_id` selector and the `limit.cpu.max.*` metrics (wire minor 2).
 `deploy/` installs the observer socket.
 
-`snapshot_at`, `series_batch` and `procs` are served at observe and operator, but the live probe has
-no production source behind them yet: no history store, `/proc` reader, cgroup-membership or
-provenance reader exists (P5c, `HOB-62`), so on a live probe they answer `budget`
-(`{"pool":"rows"}` for `snapshot_at` and `series_batch`, `{"pool":"procs"}` for `procs`), not data.
-`procs` accepts the field `cmdline` only at operator; observe refuses it as `forbidden`.
-`hostobs-operator` is the level that serves `procs` with `cmdline`; until P5c lands it returns
-the same data as `hostobs-observe`.
+`snapshot_at`, `series_batch` and `procs` are wired (P5b-3), but the live probe has no production
+source behind them yet: no history store, `/proc` reader, cgroup-membership or provenance reader
+exists (P5c, `HOB-62`). A backend that holds no source does not advertise the verb and answers a
+lawful request `unknown-verb` (permanent), never `budget` (retryable), so the live probe's
+`hello.verbs` is the seven-word list above; when P5c lands, the same capability derivation adds
+the verbs. `procs` accepts the field `cmdline` only at operator; while no process reader is
+installed the verb is absent at both levels, so `hostobs-operator` and `hostobs-observe` answer
+the same verbs.
 
 **Not available yet:** the control level and sessions; the install CLI. Version 0.1.0 follows after M3, once the release
 packages are in.
