@@ -19,7 +19,9 @@
 #      uploads and checks it out on the host, runs run-gate there, streams the log back and collects the artifacts.
 #   5. Reads this invocation's public run directory only after the runner returns and it has meta.json; writes the log and
 #      copies verdict JSON files only from that record. The record stays visible to status/logs/collect/cancel throughout the run.
-# Exit codes: the lane's exit code; 2 usage/refusal; 3 identity or transport failure; 75 PSI refused or slots busy;
+# Exit codes: the lane's exit code; 2 usage/refusal; 3 identity or transport failure, a run-record refusal that
+#    does not bind this run's checkout (an unread PASS or a refused record), or the unreadable record that leaves
+#    `run record: NOT CREATED`; 75 PSI refused or slots busy;
 # 76 INCONCLUSIVE-OOM (an OOM kill in the host's gate slice during the run, measured by the slice oom_kill delta: not a lane
 #    FAIL). A run-gate verdict BUDGET_EXCEEDED (run-gate exits 4) is never 76: it keeps the lane's code. Both are decided
 #    from runner- or run-gate-written evidence only: the slice delta, and run-gate's own verdict line for this lane anchored

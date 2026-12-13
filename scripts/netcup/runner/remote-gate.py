@@ -201,6 +201,9 @@ class Ctx:
     runner: Runner
     hosts: dict
     out_dir: Path
+    # The hosts-file spelling this invocation was started with, so the launch hint can print a command
+    # an operator can actually run (CTL-28/NC-71: the default path does not exist in this estate).
+    hosts_file: Optional[str] = None
     sleep: Callable[[float], None] = time.sleep
     now: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.timezone.utc)
     say: Callable[[str], None] = lambda s: print(s, flush=True)
@@ -1273,7 +1276,11 @@ def cmd_run(ctx: Ctx, a: argparse.Namespace) -> int:
     if r.rc != 0:
         raise GateError(f"{host.name}: could not start the job: {(r.err or r.out).strip()[:200]}", 3)
     ctx.say(f"started: id={name} host={host.name} sha={st['sha'][:12]} lane={lane} dir={run_dir}")
-    ctx.say(f"follow with: remote-gate status {name} | logs {name} | collect {name} | cancel {name}")
+    _hint = f"--hosts-file {ctx.hosts_file}" if ctx.hosts_file else "--hosts-file <the wrapper's hosts file>"
+    ctx.say(
+        f"follow with: remote-gate {_hint} --out-dir {ctx.out_dir} status {name} "
+        f"| logs -f {name} | collect {name} | cancel {name}"
+    )
     if a.detach:
         return 0
     return follow(ctx, host, meta, run_dir, a.poll)
@@ -1560,7 +1567,7 @@ def main(argv: Optional[Sequence[str]] = None, ctx: Optional[Ctx] = None) -> int
     a = parser().parse_args(args)
     try:
         if ctx is None:
-            ctx = Ctx(runner=Runner(), hosts=load_hosts(a.hosts_file), out_dir=Path(a.out_dir))
+            ctx = Ctx(runner=Runner(), hosts=load_hosts(a.hosts_file), out_dir=Path(a.out_dir), hosts_file=a.hosts_file)
         return {"run": cmd_run, "status": cmd_status, "logs": cmd_logs, "collect": cmd_collect, "cancel": cmd_cancel}[a.cmd](ctx, a)
     except GateError as e:
         print(f"remote-gate: {e}", file=sys.stderr)
