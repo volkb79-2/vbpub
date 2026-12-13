@@ -21,8 +21,8 @@
 | KI-232 | FIXED IN THIS BRANCH (filed 2026-12-04: a policy refusal exited 2 `CONFIG_ERROR` although `REFUSED=4` exists — `D-180`: an age-window refusal exits 4 (`33213d1b8`), and one `resolve` now reports every blocker it collected instead of stopping at the first (`03a2ffb40`, witness fixed in `c85cbdbde`); witnesses in `tests/test_versions.py`, docs updated; cmru lane `r0-r1` PASS bound to `bb6ae48e7`) | `33213d1b8`, `03a2ffb40` |
 | KI-233 | FIXED in 8.1.0 (2026-12-09). `versions preview` now gives a record-age verdict: a record whose own `resolved_at` is older than `RECORD_MAX_AGE_DAYS` (28 = 2 x the 14-day default window) is reported `STALE` with the exact `cmru versions resolve --config FILE --target ID`, and `preview` exits 4. Judged on the RECORD, not the target's window, so `age_window_days = 0` targets get it too. `--json` carries `recorded_at` / `stale_record` / `refresh_record`. The estate's fourth hand-kept copy (mdt-cockpit's `RECORD_MAX_AGE_DAYS = 28`) can now defer to this | — |
 | KI-123 | FIXED IN THIS BRANCH (2026-12-04 operator decision: filter pages against the target template and count only matches, so a 9357-tag repository resolves and the newest-first scan can stop early; commit `bb38ecaeb`, docs `98e3ad839`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `bb38ecaeb` |
-| KI-224 | OPEN (final review probe: 24 KILLED, two equivalent, four open under KI-225) | — |
-| KI-225 | OPEN (2026-11-28: recursive transaction mkdir can recreate a removed Git common directory or project root during an in-flight operation) | — |
+| KI-224 | CLOSED/FIXED (all 30 final-probe candidates dispositioned: 24 KILLED, two equivalence-proven, and four directory-removal cases fixed under KI-225) | `aaa91ea7a`, `1d03467b5` |
+| KI-225 | CLOSED/FIXED at `412277871` (recursive transaction mkdir can no longer recreate a removed Git common directory or project root; the final evidence-rollback survivor now has a root-preservation witness and an explicit boundary refusal) | `bc92892b0`, `412277871` |
 | KI-220 | CLOSED BY DESIGN (2026-11-27; controller ruling clarified the timeout contract, and the test now checks group disappearance with bounded polling) | branch |
 | KI-215 | CLOSED BY DESIGN (prose claims are checked by review; the structural test pins each CMRU Assay lane's mode and absence of `judge.base_source`) | — |
 | KI-214 | FIXED IN THIS BRANCH (the campaign test docstring names the repository root `.gitignore` as the source of the output-ignore patterns) | branch |
@@ -38,7 +38,7 @@
 | KI-204 | CLOSED/FIXED at `17545cf91` (filed 2026-11-24, tester-unified/build-image.sh by hand: undeclared env and builder assumptions; `c36bc5a6e` implemented the documented inputs, builder selection and fake-boundary tests, and `17545cf91` fixed the refusal ordering found by the post-merge gate) | `c36bc5a6e`, `17545cf91` |
 | KI-203 | FIXED IN THIS BRANCH (reports main's project-path advances and promotes a clean merge; conflict and merge failure still refuse) | promotion-20261213 |
 | KI-202 | WON'T FIX by operator decision 2026-12-10 (documented as meaningless: the badge names whichever product released last and cannot be cleared — `false` is a no-op, only `true` moves it; prerelease/draft publishing was rejected because the installer's own resolver skips prereleases). The README now says so explicitly. Its installer single-page half is FIXED in this branch | — |
-| KI-201 | OPEN (filed 2026-11-24, test-policy-v0.1.0 push failure) | — |
+| KI-201 | FIXED IN THIS BRANCH (the publish default comes from the built distribution; release preflight rejects a mismatched explicit glob before dispatch) | this branch |
 | KI-200 | OPEN (filed 2026-11-24, Opus design review) | — |
 | KI-199 | OPEN (filed 2026-11-24, Opus design review) | — |
 | KI-198 | OPEN (filed 2026-11-24, Opus design review) | — |
@@ -56,7 +56,7 @@
 | KI-186 | FIXED IN THIS BRANCH (P-core-06; re-scoped close condition, `run_process(capture=True)` adopts procio; remaining sites migrate on touch) | P-core-06 |
 | KI-185 | OPEN (adopt the [cli-extended line-stream renderer proposal](../libraries/cli-extended/docs/DESIGN-LINE-STREAM-RENDERER.md) through CLI-EXT-35/38/39; CLI-EXT-36/37 deferred, CLI-EXT-40 a rule) | — |
 | KI-184 | FIXED 2026-11-18 (every line in one multi-line write is processed at a severity boundary) | `54b9d3b75` |
-| KI-183 | OPEN (the wheel-builder and probe rows and the cmru gate rows of the release preflight run only for a release that includes cmru; solved by KI-190, declared preflight) | — |
+| KI-183 | PARTIALLY FIXED IN THIS BRANCH (the wheel-builder and probe image rows are per-project and keyed on cmru's own verbs; the broader declared-preflight system and Run-Gate/bootstrap rows remain KI-190) | this branch |
 | KI-182 | FIXED 2026-11-18 (the release preflight checks the DinD sidecar image of every project in the scope that has an `--enable-docker` step) | see KI-182 entry |
 | KI-181 | FIXED IN THIS BRANCH (Git-derived staging-path ownership, symlink, and tracked-content refusals; code `23ee9e3f6`, follow-up `2a5d66331`) | `23ee9e3f6`, `2a5d66331` |
 | KI-180 | FIXED IN THIS BRANCH (P-core-06; procio defers signals across spawn and closes pipes in `finally`) | P-core-06 |
@@ -81,12 +81,12 @@
 | KI-159 | FIXED 2026-11-18 (the per-minor KI-79 window is removed; standing release rule, operator decision 2026-11-18) | `0e6e28f8b` |
 | KI-141 | OPEN (pointer since 2026-11-24: R2 owed on the latest release at all times, tracked in the T3 ledger via KI-199 and assay B562; no version upper bound after KI-159) | — |
 | KI-79 | FIXED 2026-11-18 (`gate-provisional` renamed `release-gate`; no version window; R2 owed asynchronously, recorded by marker, manifest and KI-141) | `0e6e28f8b` |
-| KI-158 | OPEN (retained release outputs can disappear with an outer release worktree) | — |
+| KI-158 | FIXED 2026-12-13 (explicit durable drain root; preflight validation before dispatch/workspace creation; dry-run and resume handling; retained-path warning) | `55ab0377e`, `dd62bff05`, `7be38b0b8`, `869d867b4`, `ecc0e35f9`, `2661dfd73`, `561a2f192`; docs `c8c1ef055` |
 | KI-157 | FIXED 2026-11-16 (checked-out main worktree is derived and given its owner-scoped remedy) | `4d36980b8d6f3ed7533da2f900b955c06075cb1f` |
 | KI-155 | FIXED (2026-11-12; tuple resource evidence) | `152ba5c9a5181b128ebf1364a9d57d2524ce4415` |
 | KI-154 | FIXED (2026-11-12; sibling Assay package roots) | `a25c265373e2d010033203ea10dedfb8915aba4c` |
 | KI-153 | FIXED (2026-11-12; process-tree fixture schema) | `152ba5c9a5181b128ebf1364a9d57d2524ce4415` |
-| KI-152 | OPEN (R2 resume reruns non-killed candidates) | — |
+| KI-152 | CLOSED/FIXED at `527bc158a` (R2 resume now reuses only fingerprint-matched clean survivors; a >40-survivor witness proves later candidates advance and changed or eventful results rerun) | `a8d72a678`, `527bc158a` |
 | KI-151 | OPEN (filed; T3 tag bundle authenticity) | — |
 | KI-149 | OPEN (filed; stack-image scope and floating-tag checks) | — |
 | KI-145 | OPEN (planned; assay Rust R-5) | — |
@@ -211,13 +211,13 @@ manifest syntax/source forms outside its supported registry subset.
 
 ### KI-224 — batch 2 transaction R2 survivors
 
-**Status:** OPEN. The final all-30 probe measured 24 KILLED, two equivalent, and four open.
+**Status:** CLOSED/FIXED. The final all-30 probe measured 24 KILLED, two equivalent, and four
+directory-removal survivors. Those four were fixed and regressed under KI-225.
 `ddc55befcd6f` is killed by
 `test_origin_branch_error_prefers_stdout_when_git_has_no_stderr`. `45f04d579d01` is witnessed
 by `test_retention_rollback_preserves_original_artifact_error_after_new_logs_writer`: the
 caller receives the original artifact-publication error, while the concurrent logs sentinel
-survives under either flag value. The d255 witness was withdrawn because it required unsafe
-Git common-directory recreation. The four directory-removal cases remain open under KI-225:
+survives under either flag value. The four directory-removal cases fixed under KI-225 are:
 `d25580fc963e`, `70c7796b6763`, `c2e3338fe004`, and `01735170cf8a`.
 
 Two equivalence proofs remain:
@@ -232,19 +232,20 @@ Two equivalence proofs remain:
   the preceding handler. Reachable return/yield and exception behavior, files and modes are
   unchanged; no caller stderr or undecodable subprocess output is involved.
 
-The final probe confirms 24 KILLED, two equivalent, and four open. `9dd13b6f41a9` and
-`4a724fcc7a5b` remain equivalent only for the specific cases proved above; the four
-directory-removal cases remain open under KI-225.
+The final accounting is 24 KILLED, two equivalence-proven, and four fixed by the root-safety
+changes under KI-225 (`aaa91ea7a`, `1d03467b5`). `9dd13b6f41a9` and `4a724fcc7a5b` remain
+equivalent only for the specific cases proved above.
 The earlier attribution for `14a2f1be5a86` is corrected: its witness is the
 `[trailing-dot]` case. `[trailing-slash]` is still rejected by the later component check.
 
 The original batch probe ran all 30 candidates against the two existing test files. The final
 probe covered all 30 against those files and `tests/test_transaction_r2_survivors_b2.py`:
-24 KILLED, two equivalent survivors, and four open survivors. No product source was changed.
+24 KILLED, two equivalent, and four resolved by the later product root guards. No product source
+was changed by the survivor-test batch itself.
 
 ### KI-225 — transaction directory creation can resurrect removed roots
 
-**Status:** OPEN only for `e2fcfc263ad8`; the four directory-recreation windows and all audited directory-creation sites are fixed in `core-cmru-ki225`. One private helper validates an existing real root with `lstat` and creates missing descendants one level at a time. Retention's root is the resolved caller checkout (`workspace.repo_root`); a missing project directory below it is created as needed, and an in-checkout project symlink is resolved to its target. The 2026-11-28 retention ruling leaves the result-record test's added common-root mkdir in place and replaces the old release-lock assertion that the lock was created under missing parents with missing-root refusal and existing-common-directory behavior. `_release_retention_fixture` is restored to origin/main; its outputs succeed with the now-created project directory. No other existing test changed.
+**Status:** CLOSED/FIXED at `412277871`. The four directory-recreation windows and all audited directory-creation sites are fixed. One private helper validates an existing real root with `lstat` and creates missing descendants one level at a time. Retention's root is the resolved caller checkout (`workspace.repo_root`); a missing project directory below it is created as needed, and an in-checkout project symlink is resolved to its target. The 2026-11-28 retention ruling leaves the result-record test's added common-root mkdir in place and replaces the old release-lock assertion that the lock was created under missing parents with missing-root refusal and existing-common-directory behavior. `_release_retention_fixture` is restored to origin/main; its outputs succeed with the now-created project directory. No other existing test changed.
 
 Source windows and effects:
 
@@ -258,17 +259,20 @@ Source windows and effects:
   source outside it; the named error leaves the root absent.
 - `01735170cf8a` — **fixed**: removal of the caller checkout between retained log-parent and
   artifact-parent creation raises `TransactionDirectoryRootError`; the checkout remains absent.
-- `e2fcfc263ad8`: during release-output rollback with a newly created evidence parent, the
-  loop that removes empty evidence parents changes from `current != project_root and
-  current.exists()` to `or`. It can continue when `current` is the project root and attempt
-  to remove that root if empty. This harmful root-removal behavior is not asserted; the
-  candidate remains open here.
+- `e2fcfc263ad8` — **fixed**: release-output rollback now walks empty evidence parents in a
+  dedicated helper that refuses explicitly if the walk reaches the project root or the
+  filesystem root. The production rollback witness starts with an empty project root, forces
+  the evidence-manifest failure, and proves the root survives while the original error is
+  re-raised. Applying the harmful `and` → `or` mutation makes that witness fail with
+  `TransactionDirectoryRootError` instead, so the candidate is KILLED. A direct boundary
+  witness also exercises the defensive refusal on the correct code.
 
-`e2fcfc263ad8` remains open and untested. The release-lock, release-result, build-retention,
-release-retention, sidecar, worktree-parent and fd-relative staging directory creation sites
-are covered by the same root contract. All retention paths create directories beneath the
-resolved caller checkout, including a missing project directory. An in-checkout project symlink
-continues to retain to its resolved target.
+All five KI-225 candidates are dispositioned: the four windows above are fixed and
+`e2fcfc263ad8` is KILLED. The release-lock, release-result, build-retention, release-retention,
+sidecar, worktree-parent and fd-relative staging directory creation sites are covered by the
+same root contract. All retention paths create directories beneath the resolved caller
+checkout, including a missing project directory. An in-checkout project symlink continues to
+retain to its resolved target.
 
 **Known limit (controller ruling 2026-11-28):** a caller checkout root removed during an already
 running `shutil.copytree` or `shutil.move` may be recreated by that library call. Each call now
@@ -347,10 +351,11 @@ Source window 3467–3590 was not reached in batch 3: no witness or equivalence 
 `7a35e32b950c`, `0b184cf5f680`, `e69a3326b517`, `7a4e19814420`, `661d77d8a79d`, `f9a0fdd5dad2`,
 `5b47a8c147b2`, `431ccdcefc9e`, `40774a450dc5`, `fc580689f1a5` and `4dc4a4bed151`. They are open.
 
-Batch 3 totals over its 30 candidates: 5 killed, 1 equivalent (KI-226), 24 open (`e2fcfc263ad8` under
-KI-225; `9321dbe65f96` and `12657b6dd362` in KI-226; 10 listed above for window 3363–3458 and 11 for
-window 3467–3590). Each kill was measured in the probe run that followed its witness (`9b5abf12b48e` in the initial
-probe; the later `ctypes.set_errno(0)` line of the `a6c9e60614e5` witness was not re-probed); no single
+Batch 3 totals over its 30 candidates: 6 killed (`e2fcfc263ad8` under KI-225 is now the sixth),
+1 equivalent (`64756fcf5c5a` in KI-226), and 23 open (`9321dbe65f96` and `12657b6dd362` in
+KI-226; 10 listed above for window 3363–3458 and 11 for window 3467–3590). Each kill was
+measured in the probe run that followed its witness (`9b5abf12b48e` in the initial probe; the
+later `ctypes.set_errno(0)` line of the `a6c9e60614e5` witness was not re-probed); no single
 final probe over all 30 was run.
 
 ### KI-228 — a failed retained-output deletion can keep artifacts without their logs
@@ -3661,9 +3666,15 @@ Only 10 of the 40 slowest tests use repositories (`test_release_end_to_end_real_
 
 ## KI-152 - R2 resume reruns survivors and timeouts without advancing
 
-**Status:** OPEN (filed 2026-11-11); severity: should-fix (repeated full-suite execution can consume the host window without advancing the campaign).
+**Status:** CLOSED/FIXED 2026-12-13 at `527bc158a`; severity: should-fix (repeated full-suite
+execution could consume the host window without advancing the campaign).
 
-**Finding.** Resume reuses only validated `killed` candidate outcomes (`tools/mutation_campaign.py:957-967`). Every `survived` or `crashed` candidate, including a timed-out candidate, is run again (`:1255-1267`). At the shared 600-second candidate timeout, about 40 early non-killed candidates can fill a seven-hour attempt before later candidate indexes are reached. Shard s12 already recorded 136 survivors. Repeated attempts can spend their available time re-running the same early candidates without completing new work.
+**Finding.** Before this fix, resume reused only validated `killed` candidate outcomes. Every
+`survived` or `crashed` candidate, including a timed-out candidate, was run again. At the
+shared 600-second candidate timeout, about 40 early non-killed candidates could fill a
+seven-hour attempt before later candidate indexes were reached. Shard s12 had already recorded
+136 survivors. Repeated attempts could spend their available time re-running the same early
+candidates without completing new work.
 
 **Proposed minimal solution.** Reuse a prior `survived` result only when the campaign, source, test, and fixture fingerprints match and its evidence proves a complete normal run with no resource or process-tree events. Continue rerunning timed-out, crashed, incomplete, eventful, and unknown outcomes.
 
@@ -3673,7 +3684,21 @@ Only 10 of the 40 slowest tests use repositories (`test_release_end_to_end_real_
 
 **Priority.** Should-fix. Repeating many expensive survivors can prevent an otherwise resumable full R2 campaign from reaching later candidates.
 
-**Close when.** Resume reuses only fingerprint-matched survivors with complete clean evidence, reruns every timeout and incomplete or eventful outcome, and a focused bounded campaign proves progress beyond more than 40 earlier survivors without changing mutation verdict semantics.
+**Fix and oracle.** `_clean_survivor_evidence()` now requires a `survived` outcome, a normal
+zero-exit termination, no descendants or advisories, zero deltas for every cgroup resource
+event counter, and a complete clean process-tree proof with no signal or descendants. `_resume_results()`
+reuses such survivors only after the campaign identity, product source, Assay source, test
+suite, fixture closure, silence policy and candidate identity all match. Missing or mismatched
+fingerprints, timeouts, crashes, malformed or incomplete evidence, and eventful results select
+the candidate for a fresh run.
+
+`test_resume_reuses_41_survivors_and_advances_past_a_timeout` seeds 41 clean leading survivors,
+a timeout, and an unjudged later candidate. Resume reuses indexes 0–40, dispatches only indexes
+41 and 42, and completes both without changing mutation verdict semantics. Separate witnesses
+prove campaign, Assay-source, test, and fixture fingerprint changes rerun the survivor, as do
+resource and process-tree events.
+
+**Close when.** Resume reuses only fingerprint-matched survivors with complete clean evidence, reruns every timeout and incomplete or eventful outcome, and a focused bounded campaign proves progress beyond more than 40 earlier survivors without changing mutation verdict semantics. Closed at `527bc158a`; the clean final code head passed the registered `r0-r1` lane.
 
 ## KI-157 — automatic local-main synchronization reports a non-current ref failure when `main` is checked out elsewhere
 
@@ -3695,7 +3720,7 @@ Only 10 of the 40 slowest tests use repositories (`test_release_end_to_end_real_
 
 ## KI-158 — release outputs retained inside their caller's `rel-*` worktree disappear when that outer worktree is removed
 
-**Status:** OPEN (filed 2026-11-12 from the nyxloom 0.13.0 release incident); severity: should-fix (successful release evidence can be silently destroyed during routine worktree cleanup).
+**Status:** FIXED 2026-12-13; filed 2026-11-12 from the nyxloom 0.13.0 release incident; severity was should-fix (successful release evidence could be silently destroyed during routine worktree cleanup). Implementation and regressions landed in `55ab0377e`, `dd62bff05`, `7be38b0b8`, and `869d867b4`. The review's preflight-ordering defect is fixed in `ecc0e35f9` and `2661dfd73`; the whole-diff self-review added direct resolved-retention witnesses in `561a2f192`, and the synchronized user documentation landed in `c8c1ef055`.
 
 **Problem.** `retain_success_outputs` correctly moves logs, declared artifact directories, and declared gate evidence out of CMRU's internal transaction worktree before removing it. Its destination is relative to the caller's `repo_root`, however. When the whole release is driven from a `rel-*` worktree, successful output is retained under that outer worktree, for example `nyxloom/artifacts/nyxloom-v0.13.0` and project release logs under `logs/cmru-release`. Those paths are Git-ignored, so a later `git worktree remove` sees a clean checkout, removes the directory, and deletes the retained evidence. The nyxloom 0.13.0 incident lost both paths this way.
 
@@ -4035,7 +4060,7 @@ Call: `SOURCE_DATE_EPOCH=1700000000 DEMO_VERSION=1.0.0 cmru handler bundle-build
 
 ## KI-183 the existing image rows of the release preflight do not run for non-cmru releases
 
-**Status:** OPEN (filed 2026-11-18); severity: low.
+**Status:** PARTIALLY FIXED IN THIS BRANCH (filed 2026-11-18); severity: low.
 
 **Amended 2026-11-24 (Opus design review):** Solved by KI-190 (declared preflight), not by widening the cmru-only rows.
 
@@ -4046,6 +4071,20 @@ Call: `SOURCE_DATE_EPOCH=1700000000 DEMO_VERSION=1.0.0 cmru handler bundle-build
 **Wanted.** Evaluate the wheel-builder and probe rows for every project in the release scope against that project's own config, as KI-182 does for the DinD row.
 
 **Close when.** A release scoped to a project other than cmru refuses before dispatch when its probe image is absent, shown by a test.
+
+**Proved (2026-12-13).** The built-in `Wheel-builder image` and `Cgroup probe image` rows now
+run for every project in the release scope and are keyed on the exact argv verbs
+`cmru handler wheel-build` and `cmru tester-gate`; each row uses that project's release-source
+env. `tests/test_release_gate_preconditions.py` proves a non-cmru wheel-build release with an
+absent probe image exits 4 before dispatch and before a workspace exists, and the wheel-build
+case shows both image rows. The per-verb table also proves a wheel-build project gets both
+the wheel-builder and probe rows, a tester-gate project gets only the probe row, and a project
+with neither verb gets no row and no Docker call. A PASS report de-duplicates a project that
+contributes more than one row.
+
+**Remaining.** This bounded fix satisfies KI-183's close condition only. The general
+declared-preflight system, the Run-Gate image-identity row, and the bootstrap-version row
+remain unplanned under KI-190 and were not widened or changed here.
 
 ## KI-185 adopt the cli-extended line-stream renderer in the cmru output layer
 
@@ -4394,7 +4433,7 @@ Source: .controller-state/design-review-2026-11-24/cmru-cli-extended.md M7, M8, 
 
 ## KI-201 - wheel-publish glob is derived from the tag prefix and the dry run never checks it
 
-**Status:** OPEN (filed 2026-11-24); severity: medium.
+**Status:** FIXED IN THIS BRANCH (filed 2026-11-24); severity: medium.
 
 `cmru handler wheel-publish` without `--glob` matches `<prefix with - as _>-*.whl` (`handlers._wheel_glob`), taken from the tag prefix rather than from the distribution the build produced. For test-policy (prefix `test-policy`, distribution `estate-test-policy`), the first release `test-policy-v0.1.0` built `estate_test_policy-0.1.0-py3-none-any.whl`. It then failed at the push step with `No artifact in .../libraries/test-policy/dist (glob: test_policy-*.whl)`, after the tag was already on origin. The preceding `--dry-run` passed, because it never resolves the publish glob against the build's output. Recovery was post-publication: delete the tag by exact object, abandon, and re-release.
 
@@ -4410,6 +4449,18 @@ Review notes for the implementation (2026-11-24):
 - The `_wheel_glob` docstring calls this "PEP 503 dist-name normalisation", which is wrong; it is the wheel-spec escaping.
 - `scm_dist` is optional (`truenas/tnt/cmru.toml` has none), so a derived default needs a fallback.
 - `libraries/test-policy/tests/test_release_contract.py` pairs argv items by position; walk the argv instead.
+
+**Fix (2026-12-13).** `wheel-publish` now derives its default from the retained build record's
+wheel filename, then `[project] scm_dist`, then the single wheel in `dist`; the tag prefix is
+not an input. Its help text and escaping docstring match that contract. Release preflight
+reads each project's `wheel-publish` argv, obtains the project's `scm_dist` and planned
+release version, and refuses an explicit selector that cannot match the resulting wheel with
+exit 4 before dispatch and before any tag exists. The test-policy contract now requires its
+explicit `estate_test_policy-*.whl` selector and walks argv by option name. Witnesses:
+`tests/test_wheel_publish_distribution_glob.py` proves a `test-policy` prefix publishes an
+`estate-test-policy` distribution with no `--glob`; the same file and
+`tests/test_release_gate_preconditions.py` prove a wrong selector stops a dry-run before
+dispatch/workspace creation.
 
 ## KI-202 - every cmru release becomes the repository-wide GitHub "Latest"
 

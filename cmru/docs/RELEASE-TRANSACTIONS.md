@@ -294,6 +294,8 @@ before this record existed resumes only when its committed release-history commi
 version (one new dated changelog section since the base); otherwise CMRU refuses and the
 candidate must be abandoned and released anew.
 
+### Successful-output retention
+
 Do not copy generated files back into the caller's dirty checkout. On a clean retention pass,
 the transaction removes the ephemeral branch/worktree, but retains
 its project logs, declared artifacts, and declared gate evidence by default first: logs move into
@@ -313,6 +315,29 @@ half. A project that declares no `project.release.artifact_dirs` or no
 not an error. Evidence declarations name only project-relative files/directories produced by
 the release gate; escaping or symlinked paths fail retention, while an absent declaration
 degrades only the evidence outcome.
+
+The destination base above is the caller worktree unless `release --drain-root PATH` supplies
+an explicit durable directory. The drain root must already exist and resolve outside the caller
+worktree and CMRU's internal transaction worktree. It must contain no symlinked destination
+coordinate or occupied immutable record. CMRU resolves and validates it once in launcher
+preflight, before family dispatch and transaction-workspace creation, then carries that exact
+path through the successful-release retention step. `--dry-run` runs the same validation and
+reports the resolved destination without changing anything. Resume reuses the preflight result;
+it does not resolve a relative path again after the working directory could have changed, and it
+refuses a destination inside the recorded transaction before dispatching the child. CMRU moves
+the validated logs, artifacts, and evidence directly to the same
+`<project>/logs...`, `<project>/artifacts...`, and `<project>/evidence...` coordinates below
+that root, so the internal transaction and caller worktree contain no second mutable copy.
+Each project's drain-root destination is checked before that project's first output move, and
+any refusal happens before worktree cleanup; the internal candidate remains available for
+inspection. This is the required path for a release driven from a removable `rel-*` worktree.
+
+If no drain root is configured, a successful release still keeps the caller-local coordinates,
+then prints one prominent completion warning naming every retained path and stating that
+removing the caller worktree deletes them. The warning names the supported future-release
+remedy: `cmru release --drain-root <absolute-existing-directory-outside-the-caller-worktree>`
+with the same release arguments. See the
+[consumer workflow](CONSUMERS.md#drain-release-evidence-from-a-rel-worktree).
 
 ### Caller-main cleanup
 

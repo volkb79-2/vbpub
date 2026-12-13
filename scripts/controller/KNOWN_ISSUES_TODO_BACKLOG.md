@@ -48,7 +48,7 @@ together.
 | CTL-37 | A run is ten loose files keyed by a caller name | Must-fix | OPEN 2026-11-24 (Opus design review) |
 | CTL-38 | Auto-continued Codex runs lose the final answer | Must-fix | FIXED 2026-11-24 (0c366bf2fa11743281cf4bbcddb0cc981ebba5d1; r1 follow-ups 93fe8963d, 2f52b9793) |
 | CTL-39 | Routes in about nine places | Should-fix | OPEN 2026-11-24 (Opus design review) |
-| CTL-40 | agctl package; bash frozen | Should-fix | OPEN 2026-11-24 (Opus design review) |
+| CTL-40 | agctl package; bash frozen | Should-fix | REJECTED 2026-12-13 (the freeze was never in force; the package half is done — see `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` section 2) |
 | CTL-41 | ctl-clean treats the symptom | Should-fix | OPEN 2026-11-24 (Opus design review) |
 | CTL-42 | Limit note on the launch path | Should-fix | PARTIAL 2026-11-24 (0c366bf2fa11743281cf4bbcddb0cc981ebba5d1; sol + wrapper wording fixed; limits-reader and OD ordering remain OPEN) |
 | CTL-43 | Live ctx hook untracked, contradicts AG-HANDOVER-PRIORITY | Must-fix | FIXED-pending-wiring 2026-11-24 (P-plat-05: tracked `hooks/ctx-hooks.py`) |
@@ -1605,9 +1605,31 @@ Source: .controller-state/design-review-2026-11-24/controller-tooling.md H2
 
 ## CTL-40 — agctl package; bash frozen
 
-**Status:** OPEN (filed 2026-11-24).
+**Status:** REJECTED 2026-12-13 — the second half is withdrawn; the first half is delivered and tracked as AGC-6/AGC-11/AGC-13.
 
-Stdlib package on cli-extended (`runs`, `routes`, `streams`, `config`). Port opendesign-accounts and ctl-limits first; skills via `register_skills_verbs`.
+The *package* half is right and exists (`agctl` on cli-extended, with `config`, `runs`, `routes`,
+`providers`, `capability`, `sources`, `estate`; the `opendesign-accounts` and `ctl-limits` ports are
+AGC-11 and still open; skills shipping via `register_skills_verbs` is AGC-13 and still open).
+
+The **freeze** half is measurably not in force and must stop being cited. Measured on
+`scripts/controller`, non-test files, since this entry was filed 2026-11-24:
+
+- `+25,665 / −7,274` lines over **346 commits** to non-test controller files; **82 distinct non-test
+  files** changed in December alone (`+10,141/−4,598`);
+- **54 files exceed a 50-line entry-point budget**, **15 exceed 500 lines** (`pi-ctl/core.mjs` 2,328,
+  `h-pi-job.sh` 1,878, `pi-rpc-driver.py` 1,287, `lib.sh` 884);
+- files **added after the freeze**: `ctl`, `account-home.py`, `pi-ctl/{core,bridge,extension}.mjs`,
+  `pi-rpc-driver.py`, `codex-tmux.sh`, `pi-pidns-bash-worker.sh`, `resume-read.sh`, ten `h-*.sh`;
+- nothing enforces it — `tests/test-entrypoints.sh` checks mode bits, not line counts.
+
+**Replacement rule (binding).** No line budget. Instead: (a) new cross-cutting logic goes into `agctl`
+Python, not into another bash heredoc; (b) a file may stay bash only while it is *one harness's
+execution shim* and owns no decision (route, role, mode, default, allowance interpretation); (c) every
+changed file keeps its registered-lane evidence.
+
+Reasoning and the full measurement: `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md`
+section 2. The archive line is recorded when this backlog migrates to `docs/BACKLOG-FORMAT.md`
+(`BACKLOG-FORMAT.md:141` makes migration a one-commit, on-first-touch act; P-plat-16 owns it).
 
 Source: .controller-state/design-review-2026-11-24/controller-tooling.md H3
 
@@ -1823,7 +1845,7 @@ Six small items, none of which blocks the tool:
 3. `--dry-run` shows the image tag in its argv, while a real run uses the host image id. Say so in DEV.md or print "image id resolved at preflight".
 4. The signal test's assertion message "removed only after the client ended" says the opposite of what it checks; reword it.
 5. The docker command is built in two places (`build_docker_argv` for dry-run and tests, `container_command_text` for the run), so the read-only `.git` mount had to be added at both and the `dev-git-ro` mutant covers only one. Derive the run text from the arrays.
-6. `dev` is 552 lines against DESIGN §0's "~250 lines on top of the moved code" and is at the bash freeze limit (CTL-40): grow in Python (`dev_profile.py`), not in the shell.
+6. `dev` is 552 lines against DESIGN §0's "~250 lines on top of the moved code": grow in Python (`dev_profile.py`), not in the shell. (This used to cite a CTL-40 bash freeze; CTL-40 is REJECTED, so the reason is the design target, not a line budget.)
 
 ## CTL-60 — P-plat-20 r1 leftovers
 

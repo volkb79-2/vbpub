@@ -4,6 +4,104 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+### Operator redirection: trust first, framework before rigor (2026-12-13)
+- The ephemeral/atomic Codex-review rewrite was **deleted unmerged** (474 lines; worktree
+  invariance by hashing HEAD/index/modes/diff, atomic report publication, NOT-SETTLED). Operator:
+  *"too complicated, we need to trust"*. The framework states the rule and the **controller
+  decides placement** (temporary → controller-owned territory; persisted → repo/project); it does
+  not prove compliance by measurement.
+- Target shape restated: a small framework that starts harnesses on our config/auths, provides
+  self-compaction, estate information and shared monitors, with templates/prompts carrying the
+  guidelines and policies.
+- **Harness parity is a precondition**: every capability is specified against claude, codex AND
+  pi. A mechanism justified only for Codex does not exist.
+- **A role is a PROMPT, never a sandbox** (operator). A reviewer may run validation and make small
+  correctness fixes because its brief says so; no harness's tools are narrowed to enforce a role.
+  Every harness carries every role; *impossible* is a last resort, not a design position.
+- **A series is a review scope at the merge point**, not a role tier: the whole diff of a completed
+  group (e.g. 2 backlog items x 3 packages, all 6) reviewed once before that group merges to main.
+  The controller declares it; nothing infers it.
+- **Self-restart onto another account is a first-class goal (AGC-20)**: when an account's session
+  limit nears exhaustion the agent is informed, can request/schedule a restart naming a different
+  harness/provider/account/model/effort, and it runs **in the existing persistent tmux pane** via a
+  detached helper — so it outlives the dying session, and is almost lossless from the persisted
+  STATE/HANDOFF/guidance/resume prompt. This corrected a claim: a harness-internal monitor dies with
+  the session, but the **pane does not**.
+- **The whole self-compact becomes ONE call** (record §16.1): pane preflight (present, idle, prompt
+  field clear), persist every element (handover, guidance, resume prompt, rotation), in-tool
+  mechanical checks (caps, totals, a named first action), then `/compact` and the receipt bound to
+  the session id — returning the outcome including tmux state. Atomic meaning one call completes
+  the path or fails naming the step, not a filesystem transaction.
+- **Harness support tiers** (operator, record §16.2): first grade **claude + pi** (a gap is a
+  defect), second grade **codex**, **opencode REMOVED for now** — `ctl` must refuse it explicitly
+  rather than drop the case.
+- **Atomic verbs, not agent-written mini scripts (AGC-21)**: no hand-rolled 3-5-file edits across
+  separate calls, no heredoc `python3` that splits/archives/patches/verifies a state file. If a
+  routine operation needs an agent-written script to be safe, **the tool is missing a verb**.
+- **Snapshot-derived "remaining" is REMOVED** (not downgraded): a number that looks like an
+  allowance and is not one is worse than no number. **Live is the only allowance source** — for
+  OpenAI the Codex app-server JSON-RPC. Anthropic (no usable subscription API) and Open Design
+  (needs reading plus a web-site login) stay **open backlog entries** with allowance unknown.
+- **Analysis belongs on the SESSION FILE, not on account usage.** For estimating the optimal
+  compaction point — dynamic compaction pressure driving self-compaction — read the running
+  transcript (Claude `.jsonl`, pi session, codex rollout). That is `nyxloom-harness` territory
+  (`nyxloom/tools/jsonl-metrics.py`); the controller consumes the signal and does not grow a
+  second parser. Filed as AGC-16.
+- **Rate-limit snapshots are a lower bound, not an allowance**: they cannot attribute consumption
+  across a shared account and are stale by construction. Allowance is **live** (the provider's own
+  channel — Codex's app-server RPC, no inference cost), **stale snapshot** (tie-break only), or
+  **unknown**. Pi/Claude/OpenDesign allowance is per-provider work, not written off.
+- **Prompt text is shared data; skills are pointers**, so the scripts and agctl read one tracked
+  role-template set instead of restating it (restating is what made `controller-handover` stale).
+- **Feature-first, then freeze**: fix the scripts until they are consistent and surprise-free,
+  get core features working, and *then* declare CTL-40 in force for new development. A bash script
+  may call agctl in the interim where that is cheaper than porting.
+- Operator answers: `AGENT_ROLE` **accepted**; reviewer authority **accepted** and
+  `review-prompt-rules.md`'s "execute nothing" ban **removed** — reviewers may run things to
+  validate and make small correctness fixes themselves, and must report suggestions beyond
+  correctness; series review means **reasonably stronger and cost-efficient**, not "strongest
+  available", with the controller deciding deviations; controller-owned policy and
+  resets-first-within-class **accepted**.
+- **A controller launch hint outranks the config default** (impl/review/model for the controller's
+  lifetime). Resolution is hint → policy → default; a suggestion never overrides the hint.
+
+### AGC-9 merged: a Codex review selects its own role
+- `scripts/controller/h-codex-review.sh` now exports `CODEX_RUN_MODE=review` itself. Precedence
+  rule 3 in `lib.sh` (the caller's environment beats the config files) is why the wrapper's own
+  export also beats `.env.controller`'s `implementer` default — previously every Codex review was
+  briefed as an implementer and carried the E-021 yield block.
+- `test-wrappers.sh` now drives the review **wrapper** with `CODEX_RUN_MODE=implementer` set by the
+  caller, so the suite fails if the wrapper stops selecting the mode itself.
+- Lanes: branch head PASS (`rgw-20261213T114517-p2564978-suite-v1001`), merge product PASS
+  (`rgw-20261213T123008-p2658913-suite-v1001`, bound to `run-gate.commit=0d5763a575fa`, exit 0).
+  Scope: both are the `suite` lane against fake-`codex` fixtures, so they prove the merge broke
+  nothing — not that the wrapper selects its role against a live harness.
+- Merge `0d5763a57` resolved three conflicts by keeping both sides' orthogonal additions
+  (`${project_doc_args[@]}` from main, `${codex_exec_flags[@]}` from the branch) at all three
+  `codex exec` invocations. The separate ephemeral-report rewrite that shared that worktree is
+  preserved unmerged on `wip/codex-review-ephemeral-suspend-20261213`, not part of this change.
+
+### Backlog: the role, allowance, selector and skills work is filed (AGC-9..AGC-13)
+- **AGC-9** (high, fix exists unmerged): a Codex review through `h-codex-review.sh` appends the
+  IMPLEMENTER rule set and the E-021 yield block because the wrapper never sets `CODEX_RUN_MODE`;
+  `codex-review-ephemeral-20261212` fixes it, so this is a merge decision. The existing parity test
+  cannot see it (it passes the mode by hand).
+- **AGC-10** (high): one cross-harness `AGENT_ROLE` instead of `PI_RUN_MODE`/`CODEX_RUN_MODE`/
+  nothing, with tracked role templates that carry the workflow contract (implementer self-review;
+  separate review after a non-trivial package; a separate SERIES review when a series completed and
+  a distinct model exists; the reviewer may always make easy fixes under its own trailer and must
+  report quality, not only correctness). `review-prompt-rules.md` contradicts `rules.md` today.
+- **AGC-11**: no allowance reader covers any Pi route (`ctl-limits.sh` enumerates four Codex routes
+  only), and account identity is split three ways; ports to `agctl accounts` / `agctl limits`.
+- **AGC-12**: the deterministic selector — eligibility, controller-owned policy, rank inside an
+  accepted class, explanation out. Explicit route pins survive as audit identities.
+- **AGC-13**: skills ship as package data (`register_skills_verbs`) and the `controller-handover`
+  skill is stale in five load-bearing ways (location, nonexistent verbs, block cap 8000 vs the
+  enforced 3000, DESIGN section numbers, `resume-read` usage line). `agctl` becomes a released
+  project, gated on the wheel installing its skills.
+- The reasoning record for all of the above:
+  `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md`.
+
 ### Added
 - A read-only adapter for persisted Pi session version 3 files, used by
   `agctl context advise --pi-session PATH --role ROLE`. It normalizes finalized

@@ -3504,6 +3504,19 @@
       "signature": "sha256:3c6a9099fc1c1617cd4d68ffedfa88e98a1cdb7991c17a94702d12f34dc9dd82"
     },
     {
+      "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--drain-root/--drain-root",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:cmru/release/--drain-root"
+      ],
+      "route_id": "route:entrypoint:cmru/release",
+      "shape": {
+        "option_id": "option:route:entrypoint:cmru/release/--drain-root",
+        "spelling": "--drain-root"
+      },
+      "signature": "sha256:6b48984b772cf817ff3da2c0f5c41d321069a6c8eb42fcbe139a237d31cebab3"
+    },
+    {
       "id": "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--dry-run/--dry-run",
       "kind": "option-spelling",
       "members": [
@@ -10410,7 +10423,7 @@
           "const": null,
           "default": null,
           "default_present": true,
-          "description": "wheel glob (default: <prefix>-*.whl)",
+          "description": "wheel glob (default: <scm_dist>-*.whl)",
           "dest": "glob",
           "effective_default": null,
           "exclusive_group": null,
@@ -13368,6 +13381,49 @@
         {
           "action": "argparse._StoreAction",
           "before_nested_subcommand": false,
+          "canonical": "--drain-root",
+          "choices": null,
+          "const": null,
+          "default": null,
+          "default_present": true,
+          "description": "move validated successful-release logs, artifacts, and evidence to an existing durable directory outside the caller worktree",
+          "dest": "drain_root",
+          "effective_default": null,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--drain-root"
+          ],
+          "help_group": "OPTIONS",
+          "hidden": false,
+          "id": "option:route:entrypoint:cmru/release/--drain-root",
+          "kind": "option",
+          "metavar": "PATH",
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "default": null,
+            "type": {
+              "callable": "cmru.cli._non_empty"
+            }
+          },
+          "parser_path": [
+            "release"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": {
+            "callable": "cmru.cli._non_empty"
+          }
+        },
+        {
+          "action": "argparse._StoreAction",
+          "before_nested_subcommand": false,
           "canonical": "--ahead-check-ref",
           "choices": null,
           "const": null,
@@ -13477,6 +13533,7 @@
       "kind": "invocation",
       "no_args_action": false,
       "opaque_fields": [
+        "option:route:entrypoint:cmru/release/--drain-root.type",
         "option:route:entrypoint:cmru/release/--log-prefix-time-short.action",
         "option:route:entrypoint:cmru/release/--skip-gates.type"
       ],

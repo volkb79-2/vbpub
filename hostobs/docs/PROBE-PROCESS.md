@@ -69,8 +69,10 @@ archive: `Arc` publish, the sampler's deadline schedule and the stall evidence (
    `kernel::resource_limits`, every read bounded by `Bounds::POLICY`. It projects the widest reply from the resolved strings before reading a slice file and refuses
    an oversized one as `facts-too-large` (WIRE §4.13's arithmetic). It publishes one complete
    record or a typed failure: a resolver that never answered (or answered with output that
-   established nothing about the unit) is `internal`, only `LoadState=not-found` is
-   `unit-unresolvable`, and a missing enclosing-slice directory is `facts-source-lost` before
+   established nothing about the unit) is `internal`, the unit verdicts run in WIRE §4.13's order
+   (an empty `FragmentPath` with no `ControlGroup` is `unit-unresolvable`, with one it is
+   `unit-not-loaded`, and `LoadState=not-found` is `unit-unresolvable`), and a missing
+   enclosing-slice directory is `facts-source-lost` before
    any file is read. The queue is bounded and entered with `try_send` only, one refresh per name
    is in flight, and no request retains a connection, a correlation id or a pending reply.
    `annotate` synchronously calls `Store::record_event` on the
@@ -359,7 +361,15 @@ facts_max_bytes = 524288           # required; 32768..=16777216; the map's proje
 - `cgroup_root` is absolute, has no `..` component and contains no NUL or control character.
 - `authored_fragment_roots` is nonempty and every root is absolute with no `..` component and
   no control character; an empty list is a start-up refusal, because it would accept no unit
-  while the observer advertises `resource-limits`.
+  while the observer advertises `resource-limits`. The list must name **authored unit
+  directories** — the directories an administrator or a package writes unit files into. A unit
+  created at run time (a `systemd-run` transient unit) keeps its unit file under
+  `/run/systemd/transient`, so it is refused `unit-not-loaded` only because that directory is
+  not one of the configured roots: list `/run/systemd` or `/run/systemd/transient` here and the
+  same fragment resolves, and the resolver then answers that ephemeral unit's facts. That
+  refusal is therefore a property of this list, not of the resolver. (A *synthesised* unit — an
+  explicitly empty `FragmentPath`, such as the slices systemd builds from a `Slice=` chain —
+  never reaches this comparison; the earlier fragment rule decides it.)
 - `systemctl_path` is an absolute path with no `..` component and no control character: it is
   the program the resolver executes, so the deployment names it instead of letting a `PATH`
   entry substitute a client (under the installed unit `PATH` begins at `/usr/local/bin`).

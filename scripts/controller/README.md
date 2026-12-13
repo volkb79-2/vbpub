@@ -24,11 +24,16 @@ its run-gate environment's capped, network-less container on a gate host, before
 the commit (house rule 1). Never gate evidence. Guide: [`docs/DEV.md`](docs/DEV.md);
 profiles: `dev-profiles.toml`; contract: `docs/design/agent-dev/DESIGN.md`.
 
-**Bash is frozen** (CTL-40): no new bash beyond ~50-line entry points; new
-logic goes into the `agctl` Python package. The one exception is the generic
-dev tool (`dev`, about 530 lines including the moved host-side scripts; the
-profile resolution is already Python, `dev_profile.py`), whose full Python port
-follows with the fleetd host agent.
+**No new logic in bash.** (This replaces the old "bash is frozen" rule, which CTL-40
+proposed and which was measured to be unenforceable: 346 commits and +25,665 lines to
+non-test files since it was filed, and nothing tests a line budget — CTL-40 is REJECTED,
+see `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md`.) The
+binding rule now: new cross-cutting logic goes into the `agctl` Python package, and a
+file may stay bash only while it is ONE harness's execution shim that owns no decision
+(route, role, mode, default, allowance interpretation). The generic dev tool (`dev`,
+about 530 lines including the moved host-side scripts; `dev_profile.py` is already
+Python) is ported with the fleetd host agent — the reason is its design target, not a
+line budget.
 
 `ctl` is the operator entry point (verbs only: `start resume restart job review
 send status config accounts models doctor harness`), `ctl-<noun>.sh` are tools and
