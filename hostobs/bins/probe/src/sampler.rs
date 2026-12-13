@@ -22,7 +22,7 @@ use hostobs_model::identity::{
     CgroupKey, IdentityError as ModelIdentityError, IncarnationRegistry, DEFAULT_ACTIVE_MAX,
     MAX_LABEL_LEN,
 };
-use hostobs_model::metric::{sampler_baseline, Metric, MetricError, MetricRegistry};
+use hostobs_model::metric::{sampler_baseline, Metric, MetricError, MetricRegistry, ValueType};
 use hostobs_model::quality::Quality;
 use hostobs_model::value::{Sample, Value};
 use hostobs_proto::dict::{Entry, MetricFacts, MetricValueType};
@@ -845,15 +845,22 @@ fn empty_tick_data() -> TickData {
 fn supported_metrics(registry: &MetricRegistry) -> Result<Vec<MetricSpec>, SamplerError> {
     METRIC_MAPPINGS
         .iter()
-        .map(|&(_, _, name)| {
-            let metric = registry.get(name).map_err(SamplerError::Metrics)?;
-            Ok(MetricSpec {
-                name,
-                facts: facts(metric),
-                value_type: value_type(name),
-            })
-        })
+        .map(|&(_, _, name)| metric_spec(registry, name))
         .collect()
+}
+
+/// One mapping row's published facts and column type, read from the registry (HOB-79):
+/// the type is a declaration, never a guess from the name.
+fn metric_spec(
+    registry: &MetricRegistry,
+    name: &'static str,
+) -> Result<MetricSpec, SamplerError> {
+    let metric = registry.get(name).map_err(SamplerError::Metrics)?;
+    Ok(MetricSpec {
+        name,
+        facts: facts(metric),
+        value_type: proto_value_type(metric.value_type()),
+    })
 }
 
 fn facts(metric: Metric) -> MetricFacts {
@@ -865,15 +872,14 @@ fn facts(metric: Metric) -> MetricFacts {
     }
 }
 
-fn value_type(name: &str) -> MetricValueType {
-    if matches!(
-        name,
-        "io.cost.vrate" | "host.load1" | "host.load5" | "host.load15" | "cpu.busy_pct"
-    ) || name.starts_with("psi.") && name.ends_with(".avg10")
-    {
-        MetricValueType::F64
-    } else {
-        MetricValueType::U64
+/// The wire column type of a model value type (the two crates keep their own copies of
+/// the vocabulary, HOB-3/HOB-10; this match is total, so a new model variant cannot
+/// silently become `u64`).
+fn proto_value_type(value_type: ValueType) -> MetricValueType {
+    match value_type {
+        ValueType::U64 => MetricValueType::U64,
+        ValueType::I64 => MetricValueType::I64,
+        ValueType::F64 => MetricValueType::F64,
     }
 }
 
@@ -1381,14 +1387,17 @@ mod tests {
 
     use super::{
         advance_deadline, cgroup_files_for, check_cgroup_root, host_source, is_host_file,
-        is_snapshot_file, pressure_resource, publish, signal, spawn, supported_metrics,
-        validate_host_sources, CgroupRootError, HostSource, MetricMapping, Published, Sampler,
-        SamplerConfig, SamplerError, StopGuard, Tick, Timeline, METRIC_MAPPINGS,
+        is_snapshot_file, metric_spec, pressure_resource, proto_value_type, publish, signal,
+        spawn, supported_metrics, validate_host_sources, CgroupRootError, HostSource,
+        MetricMapping, Published, Sampler, SamplerConfig, SamplerError, StopGuard, Tick,
+        Timeline, METRIC_MAPPINGS,
     };
     use hostobs_kernel::clock::{Clock, ManualClock};
     use hostobs_kernel::procfs::{self, Proc, Roots};
     use hostobs_kernel::sysfs::{Fact, Switch};
-    use hostobs_model::metric::{sampler_baseline, MetricKind, Source};
+    use hostobs_model::metric::{
+        sampler_baseline, MetricKind, Scope, Source, Unit, ValueType,
+    };
     use hostobs_proto::dict::Entry as DictEntry;
     use hostobs_serve::backend::TickData as Data;
 
@@ -1669,6 +1678,69 @@ mod tests {
             sampler_only.is_empty(),
             "METRIC_MAPPINGS publishes names the registry does not declare, so the sampler \
              refuses to start: {sampler_only:?}"
+        );
+    }
+
+    #[test]
+    fn a_value_type_comes_from_the_declaration_not_from_the_metric_name() {
+        // The removed `value_type(name)` returned U64 for every name outside a hand list
+        // of `_pct`/`avg10`/load names. The sampler now reads the declaration, so a metric
+        // whose name says nothing about a fraction publishes the declared F64: this kills
+        // the name-derived function (HOB-79).
+        let mut registry = MetricRegistry::new();
+        registry
+            .declare(
+                "test.rate",
+                MetricKind::Gauge,
+                Unit::Ratio,
+                Scope::Host,
+                Source::ProcFs,
+                ValueType::F64,
+            )
+            .expect("declare a crafted metric");
+        let spec = metric_spec(&registry, "test.rate").expect("the declared metric's spec");
+        assert_eq!(
+            spec.value_type,
+            hostobs_proto::dict::MetricValueType::F64,
+            "the declared type is published, not a guess from `test.rate`"
+        );
+    }
+
+    #[test]
+    fn every_published_column_carries_the_registrys_value_type() {
+        // The sampler's table and the model's table cannot disagree: every registered
+        // metric that is published has a column whose type is its declaration's, and a
+        // newly registered metric inherits its declared type instead of a guess. `filled`
+        // publishing every mapped column (many as an absence) is what makes this total.
+        let registry = sampler_baseline().expect("the compiled metric baseline is valid");
+        let mut sampler = sampler(filled(), "/cg", 16, 64);
+        let tick = sampler.tick();
+        let mut checked = 0;
+        for metric in registry.metrics() {
+            if metric.source() == Source::Derived {
+                // WIRE §4.7: derived metrics are not produced, so they publish no column.
+                assert!(
+                    tick.metric_column(metric.name()).is_none(),
+                    "{} is derived and publishes no column",
+                    metric.name()
+                );
+                continue;
+            }
+            let (_, column) = tick.metric_column(metric.name()).unwrap_or_else(|| {
+                panic!("{} is registered but publishes no column", metric.name())
+            });
+            assert_eq!(
+                column.value_type,
+                proto_value_type(metric.value_type()),
+                "{} publishes its declared type",
+                metric.name()
+            );
+            checked += 1;
+        }
+        assert_eq!(
+            checked,
+            registry.len() - 1,
+            "one column per registered metric, minus the one derived name"
         );
     }
 
