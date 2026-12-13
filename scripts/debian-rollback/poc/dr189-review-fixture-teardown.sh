@@ -15,7 +15,7 @@ if [ -e "$filter_marker" ]; then
   # target's is eth0 — a teardown hard-coded to eth0 leaves the qdisc on a ZFS guest.
   iface=$(sed -n 's/^NO-DHCP-FIXTURE-ARMED iface=\([^ ]*\).*/\1/p' "$filter_marker" 2>/dev/null | head -n1)
   if [ -z "$iface" ]; then
-    iface=$(ip -o link show up 2>/dev/null | awk -F': ' '{print $2}' | grep -v '^lo$' | head -n1)
+    iface=$(ip -o link show up 2>/dev/null | awk -F': ' '{print $2}' | grep -v '^lo$' | head -n1 | sed 's/@.*//')
   fi
   if [ -n "${iface:-}" ] && tc qdisc show dev "$iface" 2>/dev/null | grep -Fq 'qdisc clsact'; then
     tc qdisc del dev "$iface" clsact
