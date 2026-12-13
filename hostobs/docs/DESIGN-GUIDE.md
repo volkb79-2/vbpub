@@ -129,9 +129,11 @@ served at `observer`, where every allowed client may read the same host fact. A 
 map was rejected: it would multiply the children by observers and let two observers attribute
 different acquisitions to the same name with no published event between them.
 
-The public refusal vocabulary is closed: `unit-unresolvable` (no authored definition exists:
-systemd reports `LoadState=not-found`, or the `FragmentPath` is explicitly empty, which is how it
-synthesises `.slice` names), `unit-not-loaded` (a non-empty fragment outside the authored roots, a
+The public refusal vocabulary is closed: `unit-unresolvable` (nothing systemd printed establishes
+a readable unit: `LoadState=not-found`, or an explicitly empty `FragmentPath` **and** an
+explicitly empty `ControlGroup` too, which is how it reports an inactive synthesised `.slice`
+while saying `loaded`), `unit-not-loaded` (a synthesised unit that *is* running — its
+`ControlGroup` was reported — a non-empty fragment outside the authored roots, a
 fragment path that is not normalised absolute, a masked unit, or a transient unit whose
 `/run/systemd/transient/` fragment is not authored), `unit-not-running` (loaded, and its
 `ControlGroup` was explicitly empty because it is not running), `cgroup-path-not-absolute` (the
