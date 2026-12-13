@@ -531,3 +531,19 @@
 - NL-93, NL-95, and NL-96 remain separate follow-on work. Main sync, local
   feature merge, a fresh Volker recheck after this report update, and cleanup
   of the two NL-70 worktrees remain pending. No push or release.
+
+### R3 proof after the first refresh commit
+
+- After report/log refresh commit `cacd7f386c22cb1193919c385e1e997026df9a97`,
+  from code head `fdd2c6983afdfc862bc316ea68209497e9aba4f2`, the exact judged-path
+  command was run:
+  `git diff --name-only fdd2c6983afdfc862bc316ea68209497e9aba4f2..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools`.
+  Output: *(empty; exit 0)*.
+- The full name-only command was also run:
+  `git diff --name-only fdd2c6983afdfc862bc316ea68209497e9aba4f2..HEAD`.
+  Output:
+  `nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md`
+  and
+  `nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md`
+  (exit 0). No judged source, test, or tool path changed after the registered
+  gate's code head.
