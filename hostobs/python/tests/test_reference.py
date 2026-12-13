@@ -52,10 +52,14 @@ MEM_CURRENT_FACTS = {
 
 
 class AnnotationWireDocs(unittest.TestCase):
-    def test_precedence_step_nine_names_level_and_build(self):
+    def test_precedence_step_nine_names_level_build_and_source(self):
+        # P-3: step 9 also covers a verb whose answer needs a source this backend does not
+        # hold. The sentence is the one WIRE states; an editor who drops the source clause
+        # is back to the static-table rule the capability set replaced.
         wire = " ".join(WIRE_DOC.read_text(encoding="utf-8").split())
         self.assertIn(
-            "(9) a verb known at the level but not served there by this build: `unknown-verb`",
+            "(9) a verb known at the level but not served there by this build, or whose "
+            "answer needs a backend source this backend does not hold: `unknown-verb`",
             wire,
         )
 

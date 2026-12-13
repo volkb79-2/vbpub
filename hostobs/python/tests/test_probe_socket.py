@@ -248,7 +248,10 @@ class RealProbeSocket(unittest.TestCase):
                 self.address, "observe", client="p09-real-socket", timeout_s=CHILD_WAIT_S
             )
             self.assertEqual(connection.level, "observe")
-            # The served list, in `crates/serve/src/verbs.rs`'s table order.
+            # The verbs this probe answers, in `crates/serve/src/verbs.rs`'s table order. The
+            # shipped probe holds no history tier and no process reader, so `snapshot_at`,
+            # `series_batch` and `procs` are absent rather than advertised and then refused
+            # with the retryable `budget` (P-3, HOB-135).
             self.assertEqual(
                 connection.verbs,
                 [
@@ -257,11 +260,8 @@ class RealProbeSocket(unittest.TestCase):
                     "current",
                     "subscribe",
                     "unsubscribe",
-                    "snapshot_at",
-                    "series_batch",
                     "events",
                     "spans",
-                    "procs",
                 ],
             )
             self.assertEqual(connection.limits["tick_ms"], 100)
