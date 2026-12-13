@@ -84,6 +84,55 @@ def test_resumed_release_retains_by_default_with_no_flags(monkeypatch, tmp_path,
     out = capsys.readouterr().out
     assert f"Retained release output: {retained[0]}" in out
     assert f"Retained release output: {retained[1]}" in out
+    assert out.count("[WARN] Release evidence was retained only") == 1
+    assert str(retained[0]) in out and str(retained[1]) in out
+    assert "--drain-root" in out and "removable caller worktree" in out
+
+
+def test_resumed_release_with_drain_root_reports_durable_paths_without_warning(
+    monkeypatch, tmp_path, capsys,
+):
+    drain = tmp_path.parent / "durable-release-evidence"
+    drain.mkdir()
+    retained = [drain / "demo" / "logs" / "cmru-release" / "demo-v1"]
+    workspace, seen = _dispatch_fixture(monkeypatch, tmp_path, retained)
+
+    assert cli.main([
+        "release", "--resume", str(workspace.path),
+        "--drain-root", str(drain),
+        "--config", str(tmp_path / "cmru.toml"),
+    ]) == 0
+    assert seen[0][1]["drain_root"] == drain
+    out = capsys.readouterr().out
+    assert f"Drained release output: {retained[0]}" in out
+    assert "[WARN] Release evidence was retained only" not in out
+
+
+def test_drain_refusal_preserves_the_internal_transaction(
+    monkeypatch, tmp_path, capsys,
+):
+    workspace, _seen = _dispatch_fixture(monkeypatch, tmp_path, [])
+    removed = []
+    monkeypatch.setattr(
+        cli.transaction, "retain_success_outputs",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            transaction.RefusedBeforeChange("release drain root is absent")
+        ),
+    )
+    monkeypatch.setattr(
+        cli.transaction, "remove_workspace",
+        lambda *args, **kwargs: removed.append((args, kwargs)),
+    )
+
+    result = cli.main([
+        "release", "--resume", str(workspace.path),
+        "--drain-root", str(tmp_path.parent / "missing-drain"),
+        "--config", str(tmp_path / "cmru.toml"),
+    ])
+
+    assert result == 4
+    assert removed == []
+    assert "release drain root is absent" in capsys.readouterr().err
 
 
 def test_resumed_release_exits_6_for_succeeded_with_degraded_evidence(

@@ -4,6 +4,14 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+- KI-158 FIXED: successful release evidence can now be drained directly to an explicit,
+  existing, durable directory outside the caller worktree with `cmru release --drain-root PATH`.
+  The established logs/artifacts/evidence coordinates and hash manifests move there before
+  transaction cleanup; absent, escaping, symlinked, or occupied destinations refuse with the
+  internal transaction retained. Without a drain root, successful completion now warns once
+  with every caller-local path and the exact future-release remedy instead of letting a later
+  `rel-*` worktree removal silently delete the only evidence.
+
 - `tester-unified` is now a registered `oci-image` project released on `tester-base`. The release regime builds from the committed `oci.tester-base` tag and digest record with no minimum age because the source is an internal target (`internal = true`); the developer regime keeps `tester-base:local` through `build-image.sh`. The existing `resolved_regime` machinery separates the two inputs.
 
 - KI-204 CLOSED/FIXED: `tester-unified/build-image.sh` now names its tester-gate inputs in `--help`, reports every remaining missing input together before downloading or building, exposes `--builder NAME` with the local-versus-remote BuildKit constraint, and is covered at the fake docker/CMRU boundary (`c36bc5a6e`).

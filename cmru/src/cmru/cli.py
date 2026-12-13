@@ -221,6 +221,30 @@ def _sync_local_main_and_report(
     return False
 
 
+def _report_successful_release_retention(
+    retained: Sequence[Path], *, drain_root: Path | None,
+) -> None:
+    """Report where successful-release evidence lives before worktree cleanup."""
+    if not retained:
+        return
+    if drain_root is not None:
+        for path in retained:
+            log_info(f"Drained release output: {path}")
+        return
+    for path in retained:
+        log_info(f"Retained release output: {path}")
+    paths = "\n".join(f"  - {path}" for path in retained)
+    log_warn(
+        "Release evidence was retained only inside the removable caller worktree; "
+        "it will be deleted if that worktree is removed:\n"
+        f"{paths}\n"
+        "Preserve these paths before removing the worktree. For future releases, "
+        "the supported durable remedy is `cmru release --drain-root "
+        "<absolute-existing-directory-outside-the-caller-worktree>` with the same "
+        "release arguments."
+    )
+
+
 def _apply_output_options(args: object) -> None:
     """Carry explicit console/logging choices into all child step processes."""
     if getattr(args, "show_run_details", False):
@@ -7891,18 +7915,32 @@ def _release_launcher(
                     for name in configs
                 )
                 release_results = transaction.read_release_results(transaction_root, workspace)
+                selected_drain_root = (
+                    transaction._resolve_release_drain_root(
+                        repo_root, Path(vargs.drain_root).expanduser(),
+                    )
+                    if getattr(vargs, "drain_root", None) is not None
+                    else None
+                )
                 if retain_logs or retain_artifacts or (retain_evidence and has_declared_evidence):
+                    retention_kwargs = {
+                        "retain_logs": retain_logs,
+                        "retain_artifacts": retain_artifacts,
+                        "retain_evidence": retain_evidence,
+                    }
+                    if selected_drain_root is not None:
+                        retention_kwargs["drain_root"] = selected_drain_root
                     retained = transaction.retain_success_outputs(
                         repo_root,
                         workspace,
                         configs,
                         release_results,
-                        retain_logs=retain_logs,
-                        retain_artifacts=retain_artifacts,
-                        retain_evidence=retain_evidence,
+                        **retention_kwargs,
                     )
-                for path in retained:
-                    log_info(f"Retained release output: {path}")
+                _report_successful_release_retention(
+                    retained,
+                    drain_root=selected_drain_root,
+                )
                 source = transaction.read_release_source(transaction_root, workspace)
                 feature_source = source is not None
                 if feature_source_expected and not feature_source:
@@ -9773,6 +9811,7 @@ def _build_cli():
         OptionSpec(("--skip-gates",), "release WITHOUT running the run-tests gate; the reason is recorded and published in each Release body (not valid with --resume)", metavar="REASON", parser_kwargs={"default": None, "type": _gates_reason}),
         *detail_opts,
         OptionSpec(("--discard",), "do not retain this kind of output after a successful release; repeat for several", metavar="{logs,artifacts,evidence}", parser_kwargs={"action": "append", "choices": ("logs", "artifacts", "evidence"), "default": None}),
+        OptionSpec(("--drain-root",), "move validated successful-release logs, artifacts, and evidence to an existing durable directory outside the caller worktree", metavar="PATH", parser_kwargs={"default": None, "type": _non_empty}),
         OptionSpec(("--ahead-check-ref",), "git ref the advisory ahead-of-origin report compares against (never blocks; snapshot is origin/main)", metavar="REF", parser_kwargs={"default": None}),
         OptionSpec(("--ref",), "DEPRECATED alias of --ahead-check-ref; removed in the next release", metavar="REF", parser_kwargs={"default": None}),
     )
