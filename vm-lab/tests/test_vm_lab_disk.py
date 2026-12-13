@@ -76,6 +76,11 @@ class FakeHost:
             if partial:
                 destination.write_bytes(b"partial")
             return SimpleNamespace(returncode=1, stdout="", stderr=stderr)
+        if argv[0] == "zstd":
+            source = Path(argv[argv.index("--") + 1])
+            destination = Path(argv[argv.index("-o") + 1])
+            shutil.copyfile(source, destination)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         if argv[:2] == ["docker", "run"]:
             raise RunnerError("stop after capturing the run argv")
         if argv[:2] == ["docker", "inspect"]:
@@ -765,6 +770,72 @@ def test_promote_removes_both_files_when_the_digest_cannot_be_written(promote_ri
     monkeypatch.setattr(vm_lab, "sha256_of_file", explode)
     assert promote(promote_rig) == 1
     assert "disk read failed" in capsys.readouterr().err
+    assert list(promote_rig.dest.iterdir()) == []
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_golden_promote_writes_a_private_self_contained_directory(
+    promote_rig, host, capsys, compressed
+):
+    secret = promote_rig.tmp / "secrets.toml"
+    secret.write_text("password = 'never-print-this-golden-secret'\n")
+    secret.chmod(0o600)
+    material = "source.raw.zst" if compressed else "source.raw"
+    extra = ["--golden", "--secrets", str(secret), *(["--zstd"] if compressed else [])]
+    assert promote(promote_rig, "truenas-golden", *extra) == 0
+    golden = promote_rig.dest / "truenas-golden"
+    assert golden.is_dir() and golden.stat().st_mode & 0o777 == 0o700
+    assert sorted(path.name for path in golden.iterdir()) == [
+        material,
+        f"{material}.sha256",
+        "secrets.toml",
+    ]
+    expected = hashlib.sha256((golden / material).read_bytes()).hexdigest()
+    assert (golden / f"{material}.sha256").read_text() == f"{expected}  {material}\n"
+    assert secret.read_text() not in capsys.readouterr().out
+    for path in golden.iterdir():
+        assert path.stat().st_mode & 0o777 == 0o600
+    assert (golden / "secrets.toml").read_text() == secret.read_text()
+
+
+@pytest.mark.parametrize("problem", ["symlink", "mode", "owner"])
+def test_golden_refuses_unsafe_secret_sidecars_without_creating_the_directory(
+    promote_rig, host, monkeypatch, capsys, problem
+):
+    secret = promote_rig.tmp / "secrets.toml"
+    secret.write_text("password = 'secret'\n")
+    secret.chmod(0o600)
+    if problem == "symlink":
+        target = promote_rig.tmp / "secret-content"
+        secret.rename(target)
+        secret.symlink_to(target)
+    elif problem == "mode":
+        secret.chmod(0o640)
+    else:
+        monkeypatch.setattr(vm_lab.os, "geteuid", lambda: secret.stat().st_uid + 1)
+    assert promote(promote_rig, "golden", "--golden", "--secrets", str(secret)) == 1
+    err = capsys.readouterr().err
+    assert {
+        "symlink": "must not be a symlink",
+        "mode": "must have mode 0600",
+        "owner": "owned by uid",
+    }[problem] in err
+    assert host.cp_calls() == [] and not (promote_rig.dest / "golden").exists()
+
+
+def test_golden_refuses_an_existing_destination_directory(promote_rig, host, capsys):
+    (promote_rig.dest / "golden").mkdir()
+    (promote_rig.dest / "golden" / "keep").write_text("precious")
+    assert promote(promote_rig, "golden", "--golden") == 1
+    assert "refusing to overwrite existing" in capsys.readouterr().err
+    assert host.cp_calls() == []
+    assert (promote_rig.dest / "golden" / "keep").read_text() == "precious"
+
+
+def test_golden_failure_removes_its_directory_and_partials(promote_rig, host, capsys):
+    host.cp_plan = [(CROSS_DEVICE, True)]
+    assert promote(promote_rig, "golden", "--golden") == 1
+    assert "cannot reflink" in capsys.readouterr().err
     assert list(promote_rig.dest.iterdir()) == []
 
 
