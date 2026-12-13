@@ -1,0 +1,82 @@
+# NL-70 series follow-up log
+
+## 2026-12-12 — review follow-ups
+
+- Resumed the NL-70 session-family usage-report series at `af672a63e` after Pi
+  Open Design review R25 on GitHub2.
+- R25's medium finding was CSV compatibility: `usage_duplicate` and
+  `usage_unowned` shifted profile columns. Added a test-only commit
+  `02d26102b` with full Claude/Pi CSV header contracts and a boundary-only JSON
+  `null` oracle.
+- Ran the registered `tester-unified` gate on that test-only commit against
+  base `7c5ffdfb`. It failed R0 at the new CSV header contract, as expected for
+  the red-first step.
+- Implemented the CSV ordering and documentation corrections, named the CMRU
+  test oracle in its comment, and corrected the `assay.toml` lane description.
+- Pi Open Design GitHub2 review R26 found a published-schema enum omission for
+  `path_resolution_failed`, inaccurate null-field wording, a stale per-call
+  description in the CLI option matrix, undocumented CSV bool spelling, and
+  undocumented Reasonix usage behavior. These are corrected in this tree.
+- R26 was launched without its supported `--base` argument and therefore
+  rendered from fallback base `1ca9709955555b6a76ba994c51a65ead105d61c6`,
+  including unrelated history. Its actionable findings are recorded as
+  preliminary; R27 will use explicit base `7c5ffdfb5c55e2f7b824bfdd6c10dad59ba7fcc4`.
+- R25-L2 is settled by the registered historical verdict: run
+  `rgw-tester-unified-20261212T221813-v1001` evaluated commit
+  `7c5ffdfb5c55e2f7b824bfdd6c10dad59ba7fcc4` against base
+  `b87b7f8fa96c79c3fbcc0f69c5f6c0944653a108` and failed R0 at
+  `test_mdt_base_opts_out_of_the_age_window_at_target_level`. The target-level
+  pin is absent at that review base, so the unchanged oracle demonstrates that
+  the base was not green; this is pre-existing provenance, not a regression in
+  the NL-70 delta. Evidence: log
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261212T221813-v1001.log`;
+  verdict
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261212T221813-v1001.verdict-1.json`.
+- The Claude adapter now uses the same shared JSONL reader as the session usage
+  projection. Added behavioral oracles cover corrupt UTF-8 bytes that would
+  shift source indexes and valid non-object JSON rows.
+- R26's nonblocking design notes were considered: one ordered header/row
+  specification could prevent CSV drift, and a single usage-state value could
+  reduce future CSV surface. The exact-header oracle already guards the current
+  shape; collapsing the two public booleans changes the CSV contract and fits
+  with the adjacent tool-usage follow-up work, so it remains a separate design
+  change rather than being folded into NL-70.
+- The bounded schema scope amendment is recorded in NL-70: only
+  `src/nyxloom/schemas/session-family-usage-v1.schema.json` is added to scope,
+  because the current emitter's `path_resolution_failed` issue must validate
+  against the published report schema. The test validates that emitted report.
+
+## 2026-12-13 — R27 gate evidence
+
+- R27 ran the registered `tester-unified` gate as
+  `rgw-tester-unified-20261213T025938-v1001` on host `v1001`, at commit
+  `47175598f2db0869a846ced201a209f688ab9cbb` against base
+  `7c5ffdfb5c55e2f7b824bfdd6c10dad59ba7fcc4`.
+- The collected lane log records R0 `FAIL` / `COMMAND_FAILED` (exit 1) and
+  names `test_extract_report_csv_appends_usage_columns_after_existing_columns`
+  as the first failing test. Remote-gate classified the run `INCONCLUSIVE-OOM`
+  because the gate slice reported `slice_oom_kill_delta=3`.
+- Limit: because the run is classified `INCONCLUSIVE-OOM`, it is not usable
+  evidence that the new R27 assertions pass or fail. Only that earlier first
+  R0 failure is identified in the run summary; this run does not establish the
+  outcome of the remaining new assertions. Evidence: log
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261213T025938-v1001.log`;
+  verdict
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261213T025938-v1001.verdict-1.json`.
+
+## Pending
+
+- Resolve the route-trailer audit before adding integration commits. From base
+  `7c5ffdfb5c55e2f7b824bfdd6c10dad59ba7fcc4`, the Nyxloom branch has 55 commits:
+  2 with an exact recognized trailer, 3 with malformed trailers, and 50 with
+  none. The controller branch has four commits and none has a trailer. The
+  visible Nyxloom route files identify review runs but do not map the missing
+  implementation trailers to exact caller-selected routes, so no attribution
+  is inferred here. New commits still need an explicit implementation route;
+  the legacy history needs an operator decision before merge.
+- Run the registered Nyxloom gate on the committed series head.
+- Run the final read-only Pi Open Design GitHub2 review on the exact delta from
+  `7c5ffdfb5c55e2f7b824bfdd6c10dad59ba7fcc4`.
+- Run the final read-only Codex2 GPT-6-Sol medium series review, bound to the
+  exact integrated head.
+- Record gate receipts, review follow-ups, and final commit identifiers here.
