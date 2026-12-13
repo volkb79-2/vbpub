@@ -36,7 +36,7 @@
 | KI-206 | BY DESIGN (filed 2026-11-24, the `release-gate` lane needs GitHub auth: local or release transaction only, never a remote-gate lane) | — |
 | KI-205 | OPEN (filed 2026-11-24, P-core-06 review follow-ups: watchdog escaped PIDs unprinted, SystemExit(143) swallowed by refusal handlers, test gaps, stale 0.3.0 prose) | — |
 | KI-204 | OPEN (filed 2026-11-24, tester-unified/build-image.sh by hand: undeclared env and builder assumptions) | — |
-| KI-203 | OPEN (filed 2026-11-24, operator challenge: promotion refuses a clean merge when main touched the project) | — |
+| KI-203 | FIXED IN THIS BRANCH (reports main's project-path advances and promotes a clean merge; conflict and merge failure still refuse) | promotion-20261213 |
 | KI-202 | WON'T FIX by operator decision 2026-12-10 (documented as meaningless: the badge names whichever product released last and cannot be cleared — `false` is a no-op, only `true` moves it; prerelease/draft publishing was rejected because the installer's own resolver skips prereleases). The README now says so explicitly. Its installer single-page half is FIXED in this branch | — |
 | KI-201 | OPEN (filed 2026-11-24, test-policy-v0.1.0 push failure) | — |
 | KI-200 | OPEN (filed 2026-11-24, Opus design review) | — |
@@ -77,7 +77,7 @@
 | KI-161 | FIXED 2026-11-18 (`cmru versions resolve` and `init` edit only the values and tables they own; comments, blank-line runs and multi-line values stay byte-identical; unsupported shapes are refused with the hand edit named) | `7b3364a7b` (merged into main by `5f862034b`) |
 | KI-176 | FIXED 2026-11-18 (every manifest-contradicting target is reported in one run with the exact `package.json` edit; nothing is written) | `7b3364a7b` (merged into main by `5f862034b`) |
 | KI-177 | FIXED 2026-11-18 (same mechanism as KI-161; the mdt-cockpit ADVISORY comment shape is a regression test) | `7b3364a7b` (merged into main by `5f862034b`) |
-| KI-160 | OPEN (post-promotion evidence retention can exit 1 after a successful release) | — |
+| KI-160 | FIXED IN THIS BRANCH (missing declared evidence degrades to exit 6 while retaining every available log, artifact, and evidence path) | promotion-20261213 |
 | KI-159 | FIXED 2026-11-18 (the per-minor KI-79 window is removed; standing release rule, operator decision 2026-11-18) | `0e6e28f8b` |
 | KI-141 | OPEN (pointer since 2026-11-24: R2 owed on the latest release at all times, tracked in the T3 ledger via KI-199 and assay B562; no version upper bound after KI-159) | — |
 | KI-79 | FIXED 2026-11-18 (`gate-provisional` renamed `release-gate`; no version window; R2 owed asynchronously, recorded by marker, manifest and KI-141) | `0e6e28f8b` |
@@ -3750,7 +3750,7 @@ Only 10 of the 40 slowest tests use repositories (`test_release_end_to_end_real_
 
 ## KI-160 - successful promotion can exit 1 before retaining artifacts when declared gate evidence is missing
 
-**Status:** OPEN (filed 2026-11-12); severity: major (post-promotion reporting and release evidence).
+**Status:** FIXED IN THIS BRANCH `promotion-20261213`; formerly OPEN (filed 2026-11-12); severity: major (post-promotion reporting and release evidence).
 
 **Finding.** The `cmru-v7.3.0` release completed its tag, wheel publication, push, and promotion, then exited 1 while retaining outputs because `cmru/cmru.toml` declared `coverage.json` even though Assay produced it only inside its isolated lane snapshot. The missing path caused the all-or-nothing retention pass to stop before collecting either gate evidence or built artifacts. Correcting CMRU's declaration to `.assay` removes this trigger, but a different missing declared path can still make a publicly promoted release appear to have failed and leave no retained artifact directory.
 
@@ -4463,7 +4463,7 @@ Source: vbpub-edge, via the main controller (get.py investigation), 2026-11-24.
 
 ## KI-203 - promotion refuses a clean merge when origin/main changed the released project's paths
 
-**Status:** OPEN (filed 2026-11-24, operator challenge); severity: medium.
+**Status:** FIXED IN THIS BRANCH `promotion-20261213`; formerly OPEN (filed 2026-11-24, operator challenge); severity: medium.
 
 `transaction._merge_origin_main_into_candidate` (`transaction.py:3609`, the refusal at about :3655-3662) refuses to promote a published release when origin/main advanced AND `git diff merge-base..origin/main -- <project paths>` is non-empty, even when the merge itself is clean. The stated reason is that "merging would land content that differs from what was gated and published". On 2026-11-24 the mdt-cockpit release published, then refused promotion because main had touched `mdt-cockpit/CHANGES.md`, its backlog and `host-setup/*`. The main controller landed it by hand with a clean merge, and the `[Unreleased]` entries from main stayed unreleased.
 

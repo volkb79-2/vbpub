@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+- KI-203 FIXED: promotion now accepts a clean merge when `origin/main` advanced the released project's paths. It reports the touched paths, states that the release tag points at the candidate so the gated and published content is unaffected, and still refuses a conflicting or otherwise failed merge.
+
+- KI-160 FIXED: a missing declared evidence path no longer discards every available retention item. Logs, built artifacts, and present evidence are retained; the evidence manifest names the missing declarations; and the successful publication/promotion reports `SUCCEEDED-WITH-DEGRADED-EVIDENCE` with exit code 6. An all-present retention pass remains exit 0 with unchanged files and output.
+
 - KI-239 FIXED: when cleanup finds the caller on `main`, it now fast-forwards with `git merge --ff-only origin/main` only when local main is strictly behind. Ahead or diverged local main is refused before any Git mutation, with exact ahead/behind counts and the `git push origin main` / `git rebase origin/main` remedies; cmru no longer rewrites the caller's history or runs rebase cleanup.
 
 - KI-202 badge half CLOSED AS WON'T-FIX by operator decision (2026-12-10): the repository-wide "Latest" badge names the newest non-draft, non-prerelease release of any product and can only be moved, never cleared, so cmru documents it as meaningless in the README instead of fighting it. Publishing as prerelease/draft was considered and rejected — the installer's own resolver skips prereleases.
