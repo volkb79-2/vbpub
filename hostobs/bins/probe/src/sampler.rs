@@ -19,8 +19,8 @@ use hostobs_kernel::procfs::{self, HostSnapshot, Proc, Roots};
 use hostobs_kernel::sysfs;
 use hostobs_kernel::Bounds;
 use hostobs_model::identity::{
-    CgroupKey, IdentityError as ModelIdentityError, IncarnationRegistry, DEFAULT_ACTIVE_MAX,
-    MAX_LABEL_LEN,
+    label_is_usable, CgroupKey, IdentityError as ModelIdentityError, IncarnationRegistry,
+    DEFAULT_ACTIVE_MAX,
 };
 use hostobs_model::metric::{sampler_baseline, Metric, MetricError, MetricRegistry};
 use hostobs_model::quality::Quality;
@@ -572,8 +572,10 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
     /// push (`skipped`) is counted once, and so is every cgroup popped after the visit
     /// bound was spent; a subtree below a cgroup the walk never listed is not counted,
     /// which is why `probe.cgroups_skipped` is a lower bound ("at least N"), as WIRE §4.7
-    /// says. A label past `MAX_LABEL_LEN` is not expanded either: every descendant's label
-    /// is only longer, so the subtree cannot be published. A directory whose name is not
+    /// says. A label the model's own rule refuses (`label_is_usable`: longer than
+    /// `MAX_LABEL_LEN`, or carrying a control byte) is not expanded either: a descendant's
+    /// label inherits either defect, so the subtree cannot be published. A directory whose
+    /// name is not
     /// valid UTF-8 has no label at all (D-P6A-2): it is counted once and its subtree is not
     /// listed, because no descendant's label could carry the name.
     fn walk(&mut self) -> WalkReport {
@@ -598,7 +600,7 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                 continue;
             }
             report.visits = report.visits.saturating_add(1);
-            let publishable = report.rows.len() < cap && label.len() <= MAX_LABEL_LEN;
+            let publishable = report.rows.len() < cap && label_is_usable(&label);
             let identity = if publishable {
                 cgroup_identity(&self.fs, &path).ok().and_then(|identity| {
                     CgroupKey::new(identity.device(), identity.inode())
@@ -633,8 +635,8 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
                 report.skipped = report.skipped.saturating_add(1);
             }
             if !publishable {
-                // A row at the cap and a label past its bound both stop the descent here:
-                // nothing below either one can be published this tick.
+                // A row at the cap and a label the model refuses both stop the descent
+                // here: nothing below either one can be published this tick.
                 continue;
             }
 
@@ -2183,6 +2185,54 @@ mod tests {
             lists,
             ["/cg", "/cg/good"],
             "the walk never lists a path it cannot label, so it never descends into one"
+        );
+    }
+
+    #[test]
+    fn a_cgroup_name_with_a_control_byte_is_counted_once_and_never_listed() {
+        // F6-2: the name is valid UTF-8 with a control byte, so a length-only publishable
+        // test accepts it, publishes it and descends into it — although the model refuses
+        // that name as a label (`identity::label_is_usable`, the rule `Label::new` applies).
+        // The walk asks the same predicate, so the name stops at the parent's frontier: it
+        // is counted once and neither listed nor descended.
+        let mut fs = MemFs::new();
+        fs.directory("/cg", 1);
+        fs.directory("/cg/good", 2);
+        fs.directory("/cg/bad\nname", 3);
+        fs.directory("/cg/bad\nname/child", 4);
+        let mut sampler = Sampler::new(
+            CountingFs::new(fs),
+            Roots {
+                proc: "/proc".into(),
+                sys: "/sys".into(),
+                cgroup: "/cg".into(),
+            },
+            ManualClock::new(timeline(), 100, WALL),
+            config("/cg", 16),
+            64,
+        )
+        .expect("the compiled metric baseline is valid");
+        let tick = sampler.tick();
+        assert_eq!(
+            labels(&tick),
+            ["/", "/good"],
+            "a control-byte name is not published"
+        );
+        assert_eq!(
+            value(&tick, "probe.cgroups_skipped", 0).0,
+            1,
+            "it is counted once, at the frontier"
+        );
+        let lists: Vec<String> = sampler
+            .fs
+            .lists()
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        assert_eq!(
+            lists,
+            ["/cg", "/cg/good"],
+            "the walk never lists a name the model refuses, so it never descends into one"
         );
     }
 
