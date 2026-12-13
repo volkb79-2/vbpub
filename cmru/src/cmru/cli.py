@@ -7275,7 +7275,7 @@ def _release_gate_preconditions_before_dispatch(
     repo_root: Path, config_path: Path, configs, project_names: Sequence[str], vargs, *,
     git_auth: GitHubGitAuth | None, report: bool,
 ) -> str | None:
-    """Check CMRU's gate and wheel-build inputs before dispatch or workspace creation."""
+    """Check CMRU's Run-Gate identity and bootstrap rows before dispatch."""
     if (
         getattr(vargs, "resume", None)
         or "cmru" not in project_names
@@ -7285,7 +7285,6 @@ def _release_gate_preconditions_before_dispatch(
 
     from cmru.release_preconditions import (
         GatePrecondition,
-        check_release_build_images_precondition,
         evaluate_release_gate_preconditions,
         format_gate_precondition_report,
     )
@@ -7325,23 +7324,6 @@ def _release_gate_preconditions_before_dispatch(
         if record["changed"] and isinstance(next_tag, str) and next_tag.startswith(prefix)
         else None
     )
-    build_image_rows = []
-    if planned_version is not None:
-        configured_image_env = _orchestration_env_for_release_snapshot(
-            source_git_root, revision, config_path,
-        )
-        configured_image_env.update(dict(getattr(cmru_project, "env", {}) or {}))
-        process_image_env = getattr(vargs, "_cmru_process_build_image_env", None)
-        build_image_rows = check_release_build_images_precondition(
-            configured_image_env,
-            process_env=process_image_env,
-            require_docker=not dry_run,
-        )
-        image_failures = [row for row in build_image_rows if row.status == "FAIL"]
-        if image_failures:
-            print(format_gate_precondition_report(image_failures), file=sys.stderr)
-            log_error("release image preconditions failed; no release workspace was created")
-            raise SystemExit(exit_codes.REFUSED)
     if getattr(vargs, "skip_gates", None) is not None:
         rows = [GatePrecondition(
             "cmru", "Release gate", "SKIPPED",
@@ -7357,8 +7339,6 @@ def _release_gate_preconditions_before_dispatch(
             repo_root, source_git_root, revision, {"cmru": planned_version},
             require_docker=not dry_run,
         )
-    rows.extend(build_image_rows)
-
     if any(row.status == "FAIL" for row in rows):
         print(format_gate_precondition_report(rows), file=sys.stderr)
         log_error("release gate preconditions failed; no release workspace was created")
@@ -7448,15 +7428,16 @@ def _cmru_snapshot_config_text(
     )
 
 
-def _release_dind_image_preconditions(
+def _release_handler_preconditions(
     repo_root: Path, config_path: Path, configs, project_names: Sequence[str], vargs, *,
     git_auth: GitHubGitAuth | None, report: bool | None = None,
 ) -> None:
-    """Refuse a release whose gate needs a DinD sidecar image that is not on this host.
+    """Refuse a release whose declared cmru handlers need absent or mismatched inputs.
 
-    Evaluated independently for EVERY project in the release scope: each project's own
-    release-source config is read, and only a project with an ``--enable-docker`` step gets a
-    ``DinD sidecar image`` row (the sidecar runs ``--pull=never``). Nothing is pulled.
+    Evaluated independently for EVERY project in the release scope. The wheel-builder row is
+    keyed on ``cmru handler wheel-build``; the cgroup-probe row on wheel-build or
+    ``cmru tester-gate``; the DinD row on ``--enable-docker``. An explicit
+    ``wheel-publish --glob`` is checked against the project's ``scm_dist`` and planned version.
     *report* defaults to reporting only when the scope is one Git family (the parent of
     several family dispatches stays quiet).
     """
@@ -7466,9 +7447,11 @@ def _release_dind_image_preconditions(
         )) <= 1
     from cmru.config import _scalar_env
     from cmru.release_preconditions import (
-        check_dind_image_precondition,
+        check_release_handler_images_precondition,
         format_gate_precondition_report,
-        release_config_enables_docker,
+        project_scm_dist,
+        release_config_handler_usage,
+        wheel_publish_selector_precondition,
     )
 
     dry_run = bool(getattr(vargs, "dry_run", False))
@@ -7491,32 +7474,55 @@ def _release_dind_image_preconditions(
         _config_rel, config_text = _project_snapshot_config_text(
             source_git_root, revision, config_path, configs, name,
         )
-        if not release_config_enables_docker(config_text):
-            continue
+        usage = release_config_handler_usage(config_text)
         configured_env = _orchestration_env_for_release_snapshot(
             source_git_root, revision, config_path,
         )
         configured_env.update(_scalar_env(
             tomllib.loads(config_text).get("env", {}), "env", reject_credentials=True,
         ))
-        distinguish = name != "cmru" or len(project_names) > 1
-        rows.append(check_dind_image_precondition(
-            configured_env,
+        rows.extend(check_release_handler_images_precondition(
+            usage, configured_env,
             process_env=getattr(vargs, "_cmru_process_build_image_env", None),
-            require_docker=not dry_run,
-            project=name,
-            label=f"DinD sidecar image ({name})" if distinguish else "DinD sidecar image",
+            require_docker=not dry_run, project=name,
+            distinguish=name != "cmru" or len(project_names) > 1,
         ))
+        if any(selector is not None for selector in usage.wheel_publish_globs):
+            from cmru.version import status_records
+
+            record = status_records(
+                source_git_root,
+                {name: configs[name]},
+                minor=getattr(vargs, "minor", False),
+                major=getattr(vargs, "major", False),
+                set_version=getattr(vargs, "set_version", None),
+                ref=revision,
+            )[0]
+            prefix = getattr(configs[name], "prefix", None) or f"{name}-v"
+            next_tag = record["next_version"]
+            version = (
+                next_tag[len(prefix):]
+                if record["changed"] and isinstance(next_tag, str)
+                and next_tag.startswith(prefix)
+                else None
+            )
+            selector_row = wheel_publish_selector_precondition(
+                usage,
+                project=name,
+                distribution=project_scm_dist(config_text),
+                version=version,
+            )
+            rows.append(selector_row)
 
     if any(row.status == "FAIL" for row in rows):
         print(format_gate_precondition_report(rows), file=sys.stderr)
-        log_error("release image preconditions failed; no release workspace was created")
+        log_error("release handler preconditions failed; no release workspace was created")
         raise SystemExit(exit_codes.REFUSED)
     if report and rows:
         if all(row.status == "PASS" for row in rows):
             log_info(
-                "DinD sidecar image preconditions: PASS ("
-                + ", ".join(row.project for row in rows) + ")."
+                "Release handler preconditions: PASS ("
+                + ", ".join(dict.fromkeys(row.project for row in rows)) + ")."
             )
         else:
             print(format_gate_precondition_report(rows))
@@ -7641,7 +7647,7 @@ def _release_launcher(
 
     if not getattr(vargs, "resume", None):
         try:
-            _release_dind_image_preconditions(
+            _release_handler_preconditions(
                 repo_root, cfg_path, configs, release_scope, vargs, git_auth=git_auth,
             )
         except CmruError as exc:

@@ -726,7 +726,7 @@ The manifest records registered syntax. The review catalog owns expected behavio
 | option:route:entrypoint:cmru/handler/wheel-publish/--log-prefix-time-short | option | --log-prefix-time-short | prefix severity lines with local HH:MM:SS timestamps | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "cmru.cli_support._ShortTimePrefixAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["handler", "wheel-publish"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "OUTPUT CONTROL", "hidden": false} |
 | option:route:entrypoint:cmru/handler/wheel-publish/--prefix | option | --prefix | release prefix without -v | {"metavar": "PREFIX", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | true | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["handler", "wheel-publish"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
 | option:route:entrypoint:cmru/handler/wheel-publish/--cwd | option | --cwd | project directory (dist/ holds the wheel) | {"metavar": "PATH", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | true | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["handler", "wheel-publish"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
-| option:route:entrypoint:cmru/handler/wheel-publish/--glob | option | --glob | wheel glob (default: <prefix>-*.whl) | {"metavar": "GLOB", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["handler", "wheel-publish"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
+| option:route:entrypoint:cmru/handler/wheel-publish/--glob | option | --glob | wheel glob (default: <scm_dist>-*.whl) | {"metavar": "GLOB", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["handler", "wheel-publish"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
 | option:route:entrypoint:cmru/handler/wheel-publish/--notes-env | option | --notes-env | environment variable holding release notes | {"metavar": "NAME", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["handler", "wheel-publish"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
 | option:route:entrypoint:cmru/handler/wheel-publish/--extra-asset | option | --extra-asset | additional file to attach; repeatable | {"metavar": "PATH", "minimum_values": 1} | {"action": "argparse._AppendAction", "const": null, "type": null} | false | {"choices": null, "declared_default": [], "default": [], "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["handler", "wheel-publish"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "OPTIONS", "hidden": false} |
 | option:route:entrypoint:cmru/handler/wheel-validate/--log-prefix-time-short | option | --log-prefix-time-short | prefix severity lines with local HH:MM:SS timestamps | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "cmru.cli_support._ShortTimePrefixAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["handler", "wheel-validate"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "OUTPUT CONTROL", "hidden": false} |
@@ -1452,7 +1452,7 @@ Module-adapter rows share the registered implementation named beside them.
 | cmru versions resolve | Optional target and `--config` select version resolution; normal execution writes the declared version record/native artifacts. `--dry-run` performs the read/derivation path and suppresses every declared file write. | ACCEPTED; no implicit resolution was added to build or release. |
 | cmru versions preview | Optional target and `--config` select the recorded target set; `--json` changes output format and includes age-cutoff declines. Registry reads are fresh and read-only; no `--dry-run` is offered. A record older than 28 days exits 4 with the refresh command. | ACCEPTED; JSON is a real read mode, not a dry-run substitute. |
 | cmru handler wheel-build; python -m cmru.handlers wheel-build | Required `--cwd` identifies the project tree. `--dry-run` validates and displays inputs without running the build. Before any builder `docker run`, and before any stale-wheel deletion, the build slice is proved a real host systemd unit (`LoadState=loaded`, non-empty `FragmentPath`) with the `tester-gate` host probe, using `CMRU_TESTER_CGROUP_PROBE_IMAGE` (digest-pinned) placed in `CMRU_TESTER_CGROUP_PARENT`, which is itself proved first with `tester-gate`'s self-check; a missing probe input, an unverified or typo'd slice (build or gates tier), or an unavailable probe exits 3 with no workload started. A declaration that names `${CGROUP_PARENT_DEV_GATES}` while that variable is unset is a configuration error (exit 2) raised by the config load before any docker call; no slice name is ever substituted. | ACCEPTED; project contracts use this explicit adapter, and the fresh-checkout bootstrap needs it before the CMRU console script exists. It is not a second parser. |
-| cmru handler wheel-publish; python -m cmru.handlers wheel-publish | Required `--prefix` and `--cwd` select the release namespace and source tree; `--glob` overrides the prefix-derived asset selector; `--notes-env` names an environment variable whose text replaces only the body's opening line (the body always ends with the project's exact changelog section for the released version, read from the protected `CMRU_RELEASE_NOTES_SOURCE` declaration; a missing or malformed section, or no declaration, refuses before any upload; KI-75); repeatable `--extra-asset PATH` adds uploads. `--dry-run` shows the full accepted inputs and performs no publication. | ACCEPTED; it remains a low-level declared handler; future glob/asset overlap must retain a fail-closed oracle. |
+| cmru handler wheel-publish; python -m cmru.handlers wheel-publish | Required `--prefix` and `--cwd` select the release namespace and source tree; when omitted, `--glob` defaults to the escaped distribution name from the retained build record or `[project] scm_dist` (and from the one built wheel when `scm_dist` is absent), never from `--prefix`. An explicit `--glob` overrides that selector. `--notes-env` names an environment variable whose text replaces only the body's opening line (the body always ends with the project's exact changelog section for the released version, read from the protected `CMRU_RELEASE_NOTES_SOURCE` declaration; a missing or malformed section, or no declaration, refuses before any upload; KI-75); repeatable `--extra-asset PATH` adds uploads. `--dry-run` shows the full accepted inputs and performs no publication. | ACCEPTED; it remains a low-level declared handler; release preflight rejects an explicit selector that cannot match the project's planned wheel before any tag is pushed. |
 | cmru handler wheel-validate; python -m cmru.handlers wheel-validate | Required `--prefix` selects the latest release to validate. It is read-only, so no `--dry-run` is offered. | ACCEPTED; validation does not accept a meaningless mutation flag. |
 | cmru handler tarball-publish; python -m cmru.handlers tarball-publish | Required `--prefix`, `--cwd`, and `--glob` select the one source; exactly one of `--version-file PATH` or `--version-env NAME` supplies its version; optional `--notes-env` supplies the opening line only; the release body ends with the exact changelog section for the version (KI-75, as for `wheel-publish`). Repeatable `--variant NAME[=LABEL]` switches to multi-variant publication (KI-115, S-REL.6): `--glob` then selects a pool in which every declared variant must be exactly one file named `<prefix>-v<version>-<NAME><--asset-suffix, default .tar.xz>` and nothing else may match; any missing, stale, undeclared or duplicate file refuses the whole publish before any upload, and a repeatable `--extra-asset PATH` adds release-level companions (a project's `get.py`). Every asset, its `.sha256` sidecar and the companions go under the one `<prefix>-v<version>` release, the release's asset list is re-read and checked before `<prefix>-latest` (`latest.json` listing every variant and hash) moves, and a retained build-output record is honoured exactly as for a single asset (inventoried bytes only, staged digest-checked copies, existing release and tag targets only). `--dry-run` displays inputs and skips publication. | ACCEPTED; the mutually exclusive version source is semantically necessary. |
 | cmru handler tarball-validate; python -m cmru.handlers tarball-validate | Required `--prefix` selects the release; `--artifact-suffix` defaults to `.tar.xz` and selects the expected extension. This is read-only and has no `--dry-run`. | ACCEPTED; a future suffix change must preserve non-empty/path-safe validation. |
@@ -1757,48 +1757,54 @@ leaves an incomplete versioned release that the idempotent re-run (same-named as
 replaced) completes.
 
 **S-REL.7 — Release preconditions.** Before dispatching a new tagged CMRU release or
-allocating its candidate worktree, CMRU MUST resolve the wheel-builder image
-(`CMRU_WHEEL_BUILDER_IMAGE`) and digest-pinned cgroup-probe image
-(`CMRU_TESTER_CGROUP_PROBE_IMAGE`) with the same shared resolver used by the build handlers:
-the resolver MUST receive an explicit context. In release context, the effective configured
-value from the exact release-source revision takes precedence over the caller's captured
-process-environment value when the config key is present and not `None`; an empty configured
-string is present and MUST NOT fall through to the caller's value. If the key is absent or
-`None`, the captured caller environment is the fallback. This matches the release runner, which
-applies declared config values before invoking build handlers. In direct-handler context, a
-present process-environment value takes precedence over the enclosing config, which is the
-fallback. An empty effective image value MUST fail preflight naming the variable and directing
-the operator to set a non-empty value in the selected source config or process environment.
-The preflight MUST inspect the selected refs on the local Docker host. The cgroup-probe image
-MUST already be local because its Docker run uses
-`--pull=never`; if absent, preflight MUST fail with exit 4 naming the reference and exact
-`docker pull <ref>` remedy. Independently of the rows above (which run only when cmru is in the
-release scope), for EVERY project in the release scope, except on `--resume`, the preflight MUST
-read that project's own release-source config and, when any `[steps.*]` command argv in it
-(read with a TOML parser, not a text search; any other shape is ignored) contains the element
-`--enable-docker`, add a `DinD sidecar image` row (labelled `DinD sidecar image (<project>)` when
-the scope has several projects or the project is not cmru) for `CMRU_TESTER_DIND_IMAGE`, resolved
-like the probe image from that project's own config with the caller's captured environment as
-fallback, and with the probe's contract: its Docker run uses `--pull=never`, so an empty value or an
-absent image MUST fail preflight before dispatch (exit 4, naming the variable and reference, with
-the exact `docker pull <ref>` remedy), a present image passes, and Docker being unavailable is
-`SKIPPED` on a dry-run and a failure on an actual release. The preflight MUST NOT pull it, MUST
-omit the row (not report it `SKIPPED`) for a project with no such step, and an unreadable project
-config MUST surface the same domain error as the cmru path. The wheel-builder Docker
+allocating its candidate worktree, for EVERY project in the release scope, except on
+`--resume`, the preflight MUST read that project's own release-source config with a TOML
+parser and key cmru-owned image rows on argv verbs, never on the project name:
+
+- `cmru handler wheel-build` adds `Wheel-builder image`
+  (`CMRU_WHEEL_BUILDER_IMAGE`) and `Cgroup probe image`
+  (`CMRU_TESTER_CGROUP_PROBE_IMAGE`);
+- `cmru tester-gate` adds `Cgroup probe image`;
+- an argv element `--enable-docker` adds `DinD sidecar image`
+  (`CMRU_TESTER_DIND_IMAGE`).
+
+Rows carry the project column. A label is suffixed ` (<project>)` when several projects are
+in scope or the row is not for cmru. A project without a matching verb gets no row and no
+unnecessary Docker call. An unreadable project config MUST surface the same domain error as
+the cmru path.
+
+The images share the build handlers' resolver and receive an explicit release context. The
+effective configured value from the exact release-source revision takes precedence over the
+caller's captured process-environment value when the config key is present and not `None`; an
+empty configured string is present and MUST NOT fall through to the caller's value. If the key
+is absent or `None`, the captured caller environment is the fallback. This matches the release
+runner, which applies declared config values before invoking build handlers. In direct-handler
+context, a present process-environment value takes precedence over the enclosing config. An
+empty effective image value MUST fail preflight naming the variable and directing the operator
+to set a non-empty value in the selected source config or process environment.
+
+The preflight MUST inspect the selected refs on the local Docker host. The cgroup-probe and
+DinD images MUST already be local because their Docker runs use `--pull=never`; if absent,
+preflight MUST fail with exit 4 naming the reference and exact `docker pull <ref>` remedy.
+Docker being unavailable is `SKIPPED` on a dry-run and a failure on an actual release. The
+preflight MUST NOT pull either image. The wheel-builder Docker
 run does not use `--pull=never` and pulls an absent image by default. On an actual release, if the builder is absent locally, preflight
 MUST run `docker pull <ref>` with a 600-second timeout and PASS only if that succeeds; a failed
 or timed-out pull MUST fail preflight with the exact remedy and, on timeout, name the timeout.
 A dry-run MUST NOT pull a missing builder and MUST report its pullability as `SKIPPED`, with a
 message that registry availability was not verified. The image checks
 MUST also run when `--skip-gates` is selected because the wheel-build step still uses these
-images. When gates are enabled, the preflight MUST run the selected
+images. When gates are enabled and cmru is in scope, the preflight MUST run the selected
 tester-image identity and bootstrap-version checks against the exact source revision. The
 selected tester-image identity check MUST report a non-empty Run-Gate version and a valid
 64-digit lowercase SHA-256 for the published wheel. An omitted or malformed identity field is
 a failed precondition; CMRU MUST NOT substitute `unknown` or another invented value. A
 Docker-unavailable result MAY be `SKIPPED` only for `--dry-run` and only when the preflight
 positively identifies that unavailable condition; an actual release MUST fail closed.
-`cmru release --dry-run` MUST report these checks before any candidate worktree is allocated.
+An explicit `wheel-publish --glob` MUST be checked against the planned release version and
+the project's `[project] scm_dist`; a selector matching none of the wheel filename forms
+MUST fail with exit 4 before dispatch. `cmru release --dry-run` MUST report these checks
+before any candidate worktree is allocated or any tag is pushed.
 
 ---
 
