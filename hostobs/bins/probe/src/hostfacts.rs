@@ -928,10 +928,17 @@ mod tests {
         );
     }
 
-    struct PanickingResolver;
+    struct PanickingResolver {
+        entered: SyncSender<()>,
+    }
 
     impl UnitResolver for PanickingResolver {
         fn show(&self, _unit: &str) -> Result<Resolution, LimitsRefusal> {
+            // Signal entry before the panic. The test must know the acquisition was entered
+            // rather than hope the worker won a race with `shutdown`: `run` consumes a queued
+            // unit without arming the guard when `stop` is already set, so a test that only
+            // joins can observe the mark left behind by a unit no guard ever covered.
+            self.entered.send(()).expect("test observes entry");
             panic!("the resolver panicked while a name was in flight");
         }
     }
@@ -941,17 +948,31 @@ mod tests {
         // Kills "drop the in-flight guard": without it the panic leaves `foo.service` in
         // `in_flight` for the life of the process, every later request takes the InFlight
         // branch, and the client is told `facts-cold` -- a positive statement about a refresh
-        // that can never happen. The guard clears the mark on the unwind, so the answer is
-        // `internal` instead: the worker is gone, and the map says so.
-        let (handle, worker, _now) = worker(Box::new(PanickingResolver));
+        // that can never happen. It also kills "disarm the guard before the acquisition
+        // returns": with `armed` cleared ahead of `acquire` the unwind clears nothing and the
+        // mark assertion fails the same way. The guard clears the mark on the unwind, so the
+        // answer is `internal` instead: the worker is gone, and the map says so.
+        let (entered_tx, entered_rx) = sync_channel(1);
+        let (handle, worker, _now) = worker(Box::new(PanickingResolver {
+            entered: entered_tx,
+        }));
         // The answer that admits the refresh holds the map lock the unwinding guard needs, so
         // it observes the state it created, not a half-cleared one.
         assert_eq!(
             handle.answer("foo.service", 1),
             FactsAnswer::Retry(FactsState::Cold)
         );
-        // Joining the panicked thread is the wait: the unwind runs the guard's drop and drops
-        // the queue's receiver, so the next answer cannot be an in-flight `facts-cold`.
+        // Wait for the acquisition to be entered, so the test asserts the guard rather than a
+        // schedule. `FactsMap::admit` marks the name in flight when it enqueues the request, not
+        // when the worker takes it, and `run` breaks out of its loop after dequeuing a unit and
+        // before arming the guard when `stop` is already set: shutting down straight after the
+        // answer would leave the mark behind on a loaded host and clear it on an idle one.
+        entered_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("acquisition entered the resolver");
+        // Entering the resolver proves the guard is armed, so the panic necessarily unwinds
+        // through its `Drop`; the join is the only remaining wait, and it also drops the queue's
+        // receiver, so the next answer cannot be an in-flight `facts-cold`.
         worker.shutdown();
         assert!(
             handle.shared.lock().expect("map").in_flight.is_empty(),
