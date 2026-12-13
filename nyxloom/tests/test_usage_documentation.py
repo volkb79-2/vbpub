@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import urllib.parse
+from collections.abc import Iterator
 from pathlib import Path
 
 from nyxloom.session_extract.usage.anchors import COVERAGE_ASSUMPTIONS, KINDS, SOURCES
@@ -15,11 +16,7 @@ DOCS = {
     PROJECT / "docs" / "DESIGN-GUIDE.md",
     PROJECT / "docs" / "CONSUMERS.md",
 }
-SESSION_USAGE_DOCS = (
-    PROJECT / "src" / "nyxloom" / "session_extract" / "README.md",
-    PROJECT / "docs" / "CONSUMERS.md",
-    PROJECT / "docs" / "DESIGN-GUIDE.md",
-)
+SESSION_USAGE_README = PROJECT / "src" / "nyxloom" / "session_extract" / "README.md"
 SESSION_USAGE_SCHEMA = (
     PROJECT
     / "src"
@@ -32,6 +29,8 @@ BACKLOG_TYPE_DOCS = (
     PROJECT / "docs" / "spine-documents-spec.md",
     PROJECT / "docs" / "CLI-REFERENCE.md",
 )
+SESSION_USAGE_ENUM_START = "<!-- BEGIN GENERATED SESSION-FAMILY-USAGE-V1 ENUMS -->"
+SESSION_USAGE_ENUM_END = "<!-- END GENERATED SESSION-FAMILY-USAGE-V1 ENUMS -->"
 
 
 def _slug(heading: str) -> str:
@@ -47,16 +46,42 @@ def _heading_ids(path: Path) -> set[str]:
     return {_slug(heading) for heading in headings}
 
 
-def _schema_enum_strings(node):
+def _read_lf_text(path: Path) -> str:
+    # Newline convention for exact Markdown comparisons: UTF-8 with CRLF and
+    # bare CR normalized to LF before comparing the block.
+    text = path.read_bytes().decode("utf-8")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _json_pointer_escape(segment: str | int) -> str:
+    return str(segment).replace("~", "~0").replace("/", "~1")
+
+
+def _schema_string_enums(
+    node: object, pointer: str = ""
+) -> Iterator[tuple[str, tuple[str, ...]]]:
     if isinstance(node, dict):
         enum_values = node.get("enum")
-        if isinstance(enum_values, list):
-            yield from (value for value in enum_values if isinstance(value, str))
-        for child in node.values():
-            yield from _schema_enum_strings(child)
+        if isinstance(enum_values, list) and all(
+            isinstance(value, str) for value in enum_values
+        ):
+            yield pointer + "/enum", tuple(enum_values)
+        for key, child in node.items():
+            yield from _schema_string_enums(
+                child, pointer + "/" + _json_pointer_escape(key)
+            )
     elif isinstance(node, list):
-        for child in node:
-            yield from _schema_enum_strings(child)
+        for index, child in enumerate(node):
+            yield from _schema_string_enums(child, pointer + "/" + str(index))
+
+
+def _render_session_usage_enum_block(schema: object) -> str:
+    lines = [SESSION_USAGE_ENUM_START]
+    for location, values in sorted(_schema_string_enums(schema)):
+        lines.append(f"- `{location}`")
+        lines.extend(f"  - `{value}`" for value in values)
+    lines.append(SESSION_USAGE_ENUM_END)
+    return "\n".join(lines)
 
 
 def test_usage_docs_resolve_every_cross_document_anchor():
@@ -93,24 +118,32 @@ def test_every_backlog_type_choice_is_documented():
         assert choice in human_docs
 
 
-def test_every_session_family_usage_enum_value_is_documented():
+def test_session_family_usage_enum_block_matches_schema_exactly():
     schema = json.loads(SESSION_USAGE_SCHEMA.read_text(encoding="utf-8"))
-    human_docs = "\n".join(
-        path.read_text(encoding="utf-8") for path in SESSION_USAGE_DOCS
+    readme = _read_lf_text(SESSION_USAGE_README)
+    assert readme.count(SESSION_USAGE_ENUM_START) == 1, (
+        "session-family-usage README must contain exactly one enum block start marker"
     )
-    undocumented = sorted({
-        value
-        for value in _schema_enum_strings(schema)
-        if re.search(
-            rf"`{re.escape(value)}`|"
-            rf"{re.escape(json.dumps(value, ensure_ascii=False))}",
-            human_docs,
-        ) is None
-    })
+    assert readme.count(SESSION_USAGE_ENUM_END) == 1, (
+        "session-family-usage README must contain exactly one enum block end marker"
+    )
 
-    assert undocumented == [], (
-        "session-family-usage-v1 enum values need a standalone inline-code "
-        f"token or quoted JSON value in a human doc: {undocumented}"
+    start = readme.index(SESSION_USAGE_ENUM_START)
+    end = readme.index(SESSION_USAGE_ENUM_END)
+    assert start < end, "session-family-usage enum block markers are out of order"
+    assert start == 0 or readme[start - 1] == "\n", (
+        "session-family-usage enum start marker must occupy its own line"
+    )
+    end_after_marker = end + len(SESSION_USAGE_ENUM_END)
+    assert end_after_marker == len(readme) or readme[end_after_marker] == "\n", (
+        "session-family-usage enum end marker must occupy its own line"
+    )
+
+    actual = readme[start:end_after_marker]
+    expected = _render_session_usage_enum_block(schema)
+    assert actual == expected, (
+        "session-family-usage README enum block must exactly match the "
+        "schema-derived JSON Pointer locations and values"
     )
 
 
