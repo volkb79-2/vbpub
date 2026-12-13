@@ -319,7 +319,8 @@ not block the sync; an ignored file blocks it only when `origin/main` would crea
 file at that exact path, because a checkout would silently overwrite it (the warning then says
 so; move the file away or `git stash -a`). The dirty files
 and local `main` ref stay exactly where they were, and the terminal reports that the caller
-checkout is dirty and tells the operator to make it clean before retrying cleanup.
+checkout is dirty and gives the remedy to commit or stash all changes, then rerun cleanup
+from the clean checkout.
 A clean current `main` that is strictly behind is advanced with
 `git merge --ff-only origin/main`: there is no merge commit and no rebase or rebase hook.
 If local `main` has commits of its own, including when it has diverged, cmru refuses before
