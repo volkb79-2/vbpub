@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use crate::cgroup::{KernelError, Readings};
 use crate::cmdline::{self, CmdlineBound, CmdlineError, ReadCmdline};
 use crate::fs::{Fs, FsError};
-use crate::identity::{parse_stat, BootId, IdentityError, StatLine};
+use crate::identity::{parse_stat, IdentityError, StatLine};
 use crate::parse::{fields, lines, parse_u64, split_key_value, trim};
 use crate::quality::QualityCode;
 use crate::value::{Reading, Value};
@@ -756,26 +756,20 @@ pub fn list_pids<F: Fs>(fs: &F, proc: &Proc, bounds: Bounds) -> Result<Vec<u32>,
     Ok(pids)
 }
 
-/// Read the host-wide files a probe needs from `/proc` in one pass, each with its own
-/// refusal.
+/// Read the host-wide files a tick publishes in one pass, each with its own refusal.
+///
+/// Only the two files a registered metric reads are opened: `/proc/stat` (the `proc.*` and
+/// `cpu.busy_pct` cells) and `/proc/loadavg` (the `host.load*` cells). `/proc/meminfo`,
+/// `/proc/vmstat`, the host-wide `/proc/pressure/*` files and the boot id are deliberately
+/// not read here — no registered metric publishes them (HOB-76), and reading them every tick
+/// was a third of the per-tick I/O for facts nobody could see. Their parsers stay public for
+/// the package that registers such a metric.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostSnapshot {
     /// `/proc/stat`.
     pub stat: Result<Readings, ProcError>,
-    /// `/proc/meminfo`.
-    pub meminfo: Result<Readings, ProcError>,
-    /// `/proc/vmstat`.
-    pub vmstat: Result<Readings, ProcError>,
     /// `/proc/loadavg`.
     pub loadavg: Result<LoadAverage, ProcError>,
-    /// `/proc/pressure/cpu`, or the refusal.
-    pub pressure_cpu: Result<Readings, ProcError>,
-    /// `/proc/pressure/memory`, or the refusal.
-    pub pressure_memory: Result<Readings, ProcError>,
-    /// `/proc/pressure/io`, or the refusal.
-    pub pressure_io: Result<Readings, ProcError>,
-    /// The boot id, or the refusal.
-    pub boot_id: Result<BootId, ProcError>,
 }
 
 impl HostSnapshot {
@@ -789,41 +783,19 @@ impl HostSnapshot {
     }
 }
 
-/// Read the host-wide `/proc` files.
+/// Read the host-wide `/proc` files the tick publishes.
 #[must_use]
 pub fn read_host<F: Fs>(fs: &F, proc: &Proc, bounds: Bounds) -> HostSnapshot {
     let read = |name: &str| -> Result<Vec<u8>, FsError> {
         fs.read(&proc.file(name), bounds.max_file_bytes)
     };
-    let pressure = |resource: &str| -> Result<Readings, ProcError> {
-        let path = proc.dir("pressure").join(resource);
-        let bytes = fs
-            .read(&path, bounds.max_file_bytes)
-            .map_err(ProcError::Read)?;
-        parse_pressure_file(resource, &bytes, bounds)
-    };
     HostSnapshot {
         stat: read("stat")
             .map_err(ProcError::from)
             .and_then(|bytes| parse_proc_stat(&bytes, bounds)),
-        meminfo: read("meminfo")
-            .map_err(ProcError::from)
-            .and_then(|bytes| parse_meminfo(&bytes, bounds)),
-        vmstat: read("vmstat")
-            .map_err(ProcError::from)
-            .and_then(|bytes| parse_vmstat(&bytes, bounds)),
         loadavg: read("loadavg")
             .map_err(ProcError::from)
             .and_then(|bytes| parse_loadavg(&bytes)),
-        pressure_cpu: pressure("cpu"),
-        pressure_memory: pressure("memory"),
-        pressure_io: pressure("io"),
-        boot_id: crate::identity::read_boot_id(
-            fs,
-            &proc.dir("sys").join("kernel/random/boot_id"),
-            bounds.max_file_bytes,
-        )
-        .map_err(ProcError::from),
     }
 }
 
@@ -1167,30 +1139,21 @@ mod tests {
     }
 
     #[test]
-    fn a_host_snapshot_reads_every_file_and_keeps_each_refusal_separate() {
+    fn a_host_snapshot_reads_only_the_two_files_the_tick_publishes() {
         let mut fs = tree();
         fs.file("/proc/stat", "cpu 1 2 3 4 5 6 7 8 9 10\nbtime 1000\n", 20);
-        fs.file("/proc/meminfo", "MemTotal: 10 kB\n", 21);
-        fs.file("/proc/vmstat", "pgfault 5\n", 22);
         fs.file("/proc/loadavg", "0.5 0.4 0.3 1/10 20\n", 23);
-        fs.file(
-            "/proc/pressure/cpu",
-            "some avg10=1.00 avg60=0.00 avg300=0.00 total=5\n",
-            24,
-        );
+        // The files no registered metric publishes are present but unparseable. The
+        // snapshot has no field for them and does not open them (HOB-76); the probe's own
+        // read-set witness (`bins/probe/src/sampler.rs`) counts every path a tick reads.
+        fs.file("/proc/meminfo", "this is not a meminfo\n", 21);
+        fs.file("/proc/vmstat", "nor a vmstat\n", 22);
+        fs.file("/proc/pressure/cpu", "nor a pressure line\n", 24);
         let proc = Proc::new("/proc");
         let host = read_host(&fs, &proc, Bounds::POLICY);
         assert_eq!(host.boot_epoch(), Some(1000));
-        assert!(host.meminfo.is_ok());
-        assert!(host.vmstat.is_ok());
+        assert!(host.stat.is_ok());
         assert!(host.loadavg.is_ok());
-        assert!(host.pressure_cpu.is_ok());
-        assert_eq!(
-            host.pressure_memory,
-            Err(ProcError::Read(crate::fs::FsError::NotFound)),
-            "a missing PSI file is its own refusal, not a zero pressure"
-        );
-        assert!(host.boot_id.is_ok());
         assert_eq!(Path::new("/proc"), proc.root());
     }
 }
