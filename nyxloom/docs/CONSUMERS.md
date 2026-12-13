@@ -1107,7 +1107,7 @@ compaction token count) or a non-token value such as cost, model, or duration;
 a measured duration ends in `s`. Codex exec thread totals show the latest
 cumulative snapshot, and earlier snapshots are superseded, so a dimension the
 latest snapshot omits is unknown, not zero, and renders
-`— (latest snapshot omitted; K snapshots observed)` instead of a zero subtotal;
+`— (latest snapshot omitted; K snapshot(s) observed)` instead of a zero subtotal;
 a one-snapshot thread renders `1 snapshot observed`, and the thread-totals header
 singularizes its turn count the same way (`1 observed turn`). The table's legend
 repeats these forms. Claude assistant rows with the same safe

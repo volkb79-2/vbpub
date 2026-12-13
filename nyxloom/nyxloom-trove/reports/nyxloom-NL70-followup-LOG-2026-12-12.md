@@ -64,6 +64,27 @@
   verdict
   `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-tester-unified-20261213T025938-v1001.verdict-1.json`.
 
+## 2026-12-13 — cumulative token polish
+
+- Applied the low-risk notes from the bound Pi review of the cumulative-token
+  follow-up (`2fbd1a62`, candidate head `5c63879e`; no blockers): corrected the
+  cumulative-render property in the direct test's docstring, documented the
+  shared no-records guard's precedence over a supplied total, stated both
+  source-field arms in `_token_text`'s docstring, labelled the deliberately
+  inconsistent test dimensions as impossible producer states, and added a
+  Hypothesis property test for the complete cumulative contract while keeping
+  the direct examples.
+- Reworded the legend's snapshot placeholder from `K snapshots observed` to
+  `K snapshot(s) observed` in the renderer and the three documents that quote
+  the sentence, so the legend does not imply every observed count is plural.
+- Considered the review's enum/state-dispatch suggestion: one closed `CellState`
+  (`NO_RECORDS` / `ALL_MISSING` / `PARTIAL` / `LATEST_OMITTED` / `NOT_REPORTED`)
+  driving every count-like cell and generating the legend from the same states.
+  It is the structurally better end state -- it would make guard precedence and
+  legend/cell coupling mechanical rather than review-dependent -- but it changes
+  the shape and is a deliberate output-text decision. It stays out of this
+  polish commit; the output remains with the single `_token_text` helper.
+
 ## Pending
 
 - Resolve the route-trailer audit before adding integration commits. From base

@@ -14,6 +14,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
 from nyxloom.cli_harness import main as harness_main
 from nyxloom.session_extract import locate, stats, usage_report
 from nyxloom.session_extract.locate import FamilyIssue, FamilyMember, SessionFamily
@@ -2158,7 +2161,7 @@ def test_codex_exec_thread_totals_use_latest_snapshot_and_render_usage_records_l
         f"omitting the dimension; {glyph} (K unknown) = every observed usage record omitted it. "
         "Codex exec thread totals show the latest cumulative snapshot; earlier snapshots are superseded, "
         "so a dimension the latest snapshot omits is unknown, not zero, and renders as "
-        f"{glyph} (latest snapshot omitted; K snapshots observed)."
+        f"{glyph} (latest snapshot omitted; K snapshot(s) observed)."
     )
     assert token_legend in rendered.splitlines()
     other_legend = (
@@ -2230,11 +2233,17 @@ def test_cumulative_token_text_keeps_the_no_records_guard_and_plain_counts():
 
 
 def test_cumulative_token_text_reads_the_published_total_field():
-    """F2 property: a cumulative cell is unknown iff its published total is null."""
+    """F2 property: a cumulative cell is unknown when its total is null or no
+    record was observed; the shared no-records guard deliberately wins even when
+    a stale total is supplied.
+    """
     glyph = stats._display_count(None)
     cases = [
-        # Deliberately stale `missing_records` values prove the renderer follows
-        # the published `total`, not the accumulator's private gap count.
+        # These bookkeeping combinations are impossible producer states
+        # (`_token_dimension` publishes total=None iff a record is missing, and
+        # recorded_total == total when none is). They are constructed
+        # deliberately to prove the renderer follows its published input, not
+        # the accumulator's private gap count; do not normalise them.
         (
             {"total": None, "recorded_total": 5, "missing_records": 0},
             2,
@@ -2275,6 +2284,42 @@ def test_cumulative_token_text_reads_the_published_total_field():
         assert usage_report._token_text(
             dimension, observed, cumulative=True,
         ) == expected
+
+
+@given(
+    total=st.one_of(st.none(), st.integers(min_value=0)),
+    recorded_total=st.integers(min_value=0),
+    missing_records=st.integers(min_value=0),
+    observed=st.integers(min_value=0),
+)
+@settings(max_examples=50, deadline=None)
+def test_cumulative_token_text_contract_over_total_and_observed(
+    total, recorded_total, missing_records, observed,
+):
+    """Property: unknown iff the total is null or no record was observed.
+
+    Stale `recorded_total` and `missing_records` bookkeeping must never leak
+    into the cumulative arm, so a non-null total always renders as its value.
+    """
+    glyph = stats._display_count(None)
+    rendered = usage_report._token_text(
+        {
+            "total": total,
+            "recorded_total": recorded_total,
+            "missing_records": missing_records,
+        },
+        observed,
+        cumulative=True,
+    )
+    if observed == 0:
+        assert rendered == glyph
+    elif total is None:
+        snapshots = "1 snapshot" if observed == 1 else f"{observed} snapshots"
+        assert rendered == (
+            f"{glyph} (latest snapshot omitted; {snapshots} observed)"
+        )
+    else:
+        assert rendered == f"{total:,}"
 
 
 def test_question_mark_legend_covers_nullable_compaction_token_counts(tmp_path):
