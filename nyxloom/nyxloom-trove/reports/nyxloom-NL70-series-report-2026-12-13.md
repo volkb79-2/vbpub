@@ -77,3 +77,23 @@ is listed separately with NL-93 and NL-95. The final Volker recheck and main
 sync, merge, and cleanup remain pending. The post-commit R3 name-only proof is
 recorded in the append-only follow-up log after it is run. Only this report
 and that log are in scope for the refresh.
+
+## Post-commit R3 path proof
+
+After the first documentation commit `dc50f1c28a393ca3e28ed95b9db01d49a024062a`,
+the exact judged-path comparison was run:
+
+```text
+git diff --name-only 256ef7b6ca1a4b96523829d667b93cbc951cf3ad..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools
+```
+
+Output: *(empty; exit 0)*. The full code-head-to-HEAD name-only diff at that
+point contained exactly:
+
+```text
+nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md
+nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md
+```
+
+The append-only log records the same command and output. No judged source,
+test, or tool path changed after the registered gate's code head.

@@ -452,3 +452,12 @@
   release is recorded.
 - The post-commit R3 command and its observed output will be appended to this
   entry after the first documentation commit.
+- Post-commit R3 proof, run after the first documentation commit
+  `dc50f1c28a393ca3e28ed95b9db01d49a024062a`:
+  `git diff --name-only 256ef7b6ca1a4b96523829d667b93cbc951cf3ad..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools`.
+  Output: *(empty; exit 0)*. The full code-head-to-HEAD name-only diff at
+  that point contained exactly:
+  `nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md`
+  and
+  `nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md`.
+  No judged source, test, or tool path changed after the gated code head.
