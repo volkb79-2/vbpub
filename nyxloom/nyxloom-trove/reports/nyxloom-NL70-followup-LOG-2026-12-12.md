@@ -116,9 +116,9 @@
   the resumed work; it does not retroactively attribute the earlier 55-commit
   history whose per-invocation route records are incomplete. No missing route
   trailers were backfilled by inference.
-- Merged current `main` through `9ce471cb9` into the integration worktree at
-  `9d95595`. The intervening main change contains only hostobs backlog and
-  receipt files; it adds no Nyxloom paths.
+- Synced the integration worktree with primary `main` through `97d579c`. The
+  intervening main commits add only hostobs records and the controller backlog;
+  they add no Nyxloom paths.
 - The final code head for this continuation is `fff0c4d26288f7279a45e7f9126ea20fe4b147f8`.
   The registered `tester-unified` lane passed on v1001 as
   `rgw-20261213T093039-p2305376-tester-unified-v1001`, with explicit

@@ -3,7 +3,7 @@
 Date: 2026-12-13
 
 Code head: `fff0c4d26288f7279a45e7f9126ea20fe4b147f8`
-Prepared from the integration worktree after merging primary `main` through `9ce471cb9`; the independent review receipt will bind the exact final record commit.
+Prepared from the integration worktree after merging primary `main` through `97d579c`; the independent review receipt will bind the exact final record commit.
 
 ## Result
 
@@ -59,8 +59,8 @@ for resumed implementation work. That decision applies to the resumed work;
 it does not retroactively attribute earlier commits whose individual route
 records are incomplete. No route trailers are inferred or backfilled.
 
-The integration worktree includes primary `main` through `9ce471cb9`. That
-main update touched hostobs records only and added no Nyxloom paths. No push has
+The integration worktree includes primary `main` through `97d579c`. The intervening main commits
+touched hostobs and controller backlog records only and added no Nyxloom paths. No push has
 been performed. The final merge will be local after the Codex2 review.
 
 ## Remaining close-out
