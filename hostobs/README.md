@@ -40,6 +40,9 @@ functional:
   Every file access goes through one
   root-anchored, read-only `Fs` trait carrying a byte bound, a line bound and an
   entry bound; every parse failure is a typed error carrying a quality code, never a zero.
+  A cgroup directory whose name is not valid UTF-8 has no path label: the sampler counts it in
+  `probe.cgroups_skipped` and publishes nothing for it or its subtree, never a lossy or escaped
+  spelling ([design rationale](docs/DESIGN-GUIDE.md#data-model-why-a-cgroup-name-that-is-not-utf-8-is-counted-not-escaped)).
 - **`store`** — the on-disk history and events store: a segment file is a sequence of
   `proto` payloads inside a checksummed record envelope (64-byte header, records with their
   own lengths and body CRCs, a 64-byte footer), with tier directories bounded by `keep_s`

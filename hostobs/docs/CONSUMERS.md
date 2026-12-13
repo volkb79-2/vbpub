@@ -755,7 +755,10 @@ host's answer, not the column's presence: the host/daemon facts are `absent` on 
 the root (WIRE §4.7), and a host without zswap debugfs, without KSM or without a readable
 `/proc/self/auxv` answers `unsupported`/`absent` in those cells with its reason. A narrower
 entity selector (`{"path":"/system.slice"}`, `{"prefix":"/system.slice"}`, an `inc`, or the
-`cgroup_id` pair above) reads the same columns for its rows.
+`cgroup_id` pair above) reads the same columns for its rows. A cgroup whose directory name is
+not valid UTF-8 has no label, so it is in no block: the probe counts it in
+`probe.cgroups_skipped` and publishes no row for it or its subtree (WIRE §4.7, D-P6A-2). There
+is no escaped or lossy spelling to select by.
 
 ## Status: the live slice
 
