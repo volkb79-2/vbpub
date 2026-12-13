@@ -216,7 +216,9 @@ subject names an entity when the block carries no dictionary, so only the decode
 
 3.9 **Quality** (`quality.rs`, `fixtures/wire/quality.json`): 0 ok, 1 absent, 2 unreadable, 3 stale,
 4 reset, 5 not-sampled, 6 unsupported, 7 unknown-topology; any other byte is `unknown-quality`. Only 0
-is a measurement. Codes are append-only and announced in `hello.quality_codes`.
+is a measurement. `reset` is always about one raw counter: a counter lower than its previous reading is
+not a measurement, even when a sum it contributes to grew. Codes are append-only and announced in
+`hello.quality_codes`.
 
 3.10 **Decoder error kinds** are the `ProtoError::kind()` names (`ProtoError::kind`), e.g.
 `truncated`, `oversized-frame`, `section-order`, `stale-dictionary-generation`,
@@ -545,9 +547,15 @@ facts; host readings from `/proc` and `/sys` and daemon `probe.*` metrics appear
 readings of the aggregate `cpu` row; its interval is the sampler's tick period widened by any skipped
 deadline. The first tick publishes `absent` (there is no previous reading to subtract), as does a
 `/proc/stat` with no aggregate `cpu` row at all (only per-CPU rows, so the aggregate keys the
-percentage needs are not there). An interval in which no tick advanced publishes `not-sampled`, a
-tick counter that went backwards publishes `reset`, and a known tick column the file does not list
-(an older kernel writes fewer than ten) publishes `unsupported`, never an invented zero.
+percentage needs are not there). An interval in which no tick advanced publishes `not-sampled`; an interval in which any of
+the eight tick fields (`user`, `nice`, `system`, `irq`, `softirq`, `steal`, `idle`, `iowait`)
+decreased publishes `reset`, even when the busy or the total sum grew — the comparison is per
+component, because `iowait` is not monotonic and `nice` moves when a task is reniced. A known tick
+column the file does not list (an older kernel writes fewer than ten) publishes `unsupported`,
+never an invented zero. `guest` and `guest_nice` are left out of both sums: the kernel counts
+them inside `user`/`nice`, so adding them would double-count a guest's time. When every field is
+monotonic the cell is `Δbusy / Δtotal × 100` over the interval, and because `Δbusy` then cannot
+exceed `Δtotal` it is never above 100.
 `/proc/self/auxv` carries `AT_PAGESZ`, the base page size the zswap byte fact multiplies a
 page count by. `/sys` carries the optional kernel features: `zswap.enabled` and
 `zswap.max_pool_percent` from `/sys/module/zswap/parameters/{enabled,max_pool_percent}`,
