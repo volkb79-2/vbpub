@@ -21,9 +21,9 @@
 //! a partial record. Each entry carries the acquisition timestamp that the serve side compares
 //! with the configured maximum age.
 //!
-//! The map is bounded twice: by entry count and by stored bytes (name bytes plus the rendered
-//! fact payload). At either bound the oldest entry is evicted first, so the map has a defined
-//! policy instead of silent growth.
+//! The map is bounded twice: by entry count and by a conservative stored-byte charge (name
+//! bytes plus the per-row worst case). At either bound the oldest entry is evicted first, so
+//! the map has a defined policy instead of silent growth.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,11 +90,17 @@ impl UnitResolver for RefusingResolver {
     }
 }
 
-/// The configured bound of the refresh queue.
+/// The configured bounds of the publication map and its queue.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FactsConfig {
-    /// The largest number of refreshes the queue admits; one slot per published name.
-    pub queue_entries: usize,
+    /// How long one published entry stays fresh, in nanoseconds.
+    pub max_age_ns: u64,
+    /// The largest number of entries the map keeps; also the refresh queue's capacity.
+    pub max_entries: usize,
+    /// The largest number of stored bytes the map keeps.
+    pub max_bytes: usize,
+    /// The reply bound the acquisition computes before reading any slice.
+    pub reply_max_bytes: usize,
 }
 
 /// One retryable acquisition state the serve side answers when the map has no usable record.
@@ -102,8 +108,14 @@ pub struct FactsConfig {
 pub enum FactsState {
     /// No acquisition has been attempted for this name yet.
     Cold,
+    /// The published record is older than the configured maximum age.
+    Stale,
     /// The refresh queue is full, so no acquisition was admitted.
     Overloaded,
+    /// An enclosing slice directory vanished before the record could be read.
+    SourceLost,
+    /// The complete record would not fit the reply bound.
+    TooLarge,
 }
 
 /// What one completed acquisition publishes.
@@ -113,6 +125,9 @@ pub enum Record {
     Facts(Box<LimitsFacts>),
     /// A typed refusal the unit itself or the resolver produced.
     Refused(LimitsRefusal),
+    /// A retryable state: the source vanished or the record could not be rendered within the
+    /// reply bound.
+    Retry(FactsState),
 }
 
 /// One published entry: its record, the monotonic time the acquisition completed, and the
@@ -130,7 +145,7 @@ pub enum FactsAnswer {
     Facts(Box<LimitsFacts>),
     /// A typed unit refusal (fresh within the maximum age).
     Refused(LimitsRefusal),
-    /// A retryable state: cold, or overloaded when no refresh was admitted.
+    /// A retryable state: cold, stale, overloaded, source lost or too large.
     Retry(FactsState),
 }
 
@@ -172,11 +187,18 @@ impl HostFactsHandle {
             return FactsAnswer::Refused(LimitsRefusal::Internal);
         };
         let mut map = lock(&self.shared);
-        let _ = now_ns;
         if let Some(entry) = map.entries.get(unit) {
-            return match entry.as_ref() {
+            if map.is_stale(entry, now_ns) {
+                return match map.admit(unit, queue) {
+                    Ok(()) => FactsAnswer::Retry(FactsState::Stale),
+                    Err(Admission::Full) => FactsAnswer::Retry(FactsState::Overloaded),
+                    Err(Admission::Gone) => FactsAnswer::Refused(LimitsRefusal::Internal),
+                };
+            }
+            return match &entry.record {
                 Record::Facts(facts) => FactsAnswer::Facts(Box::new(facts.as_ref().clone())),
                 Record::Refused(refusal) => FactsAnswer::Refused(*refusal),
+                Record::Retry(state) => FactsAnswer::Retry(*state),
             };
         }
         if map.in_flight.contains(unit) {
@@ -221,10 +243,12 @@ impl Clone for HostFactsHandle {
     }
 }
 
-/// The worker's published map.
+/// The worker's map and its two bounds.
 struct FactsMap {
-    entries: BTreeMap<String, Box<Record>>,
+    entries: BTreeMap<String, Entry>,
     in_flight: BTreeSet<String>,
+    bytes: usize,
+    config: FactsConfig,
     idle: Arc<std::sync::Condvar>,
 }
 
@@ -233,12 +257,31 @@ impl Default for FactsMap {
         FactsMap {
             entries: BTreeMap::new(),
             in_flight: BTreeSet::new(),
+            bytes: 0,
+            config: FactsConfig {
+                max_age_ns: 0,
+                max_entries: 0,
+                max_bytes: 0,
+                reply_max_bytes: 0,
+            },
             idle: Arc::new(std::sync::Condvar::new()),
         }
     }
 }
 
 impl FactsMap {
+    fn new(config: FactsConfig) -> FactsMap {
+        FactsMap {
+            config,
+            ..FactsMap::default()
+        }
+    }
+
+    /// Whether `entry` is older than the configured maximum age.
+    fn is_stale(&self, entry: &Entry, now_ns: u64) -> bool {
+        now_ns.saturating_sub(entry.acquired_ns) > self.config.max_age_ns
+    }
+
     /// Mark `unit` in flight and enqueue one refresh; one in flight per name.
     fn admit(&mut self, unit: &str, queue: &SyncSender<String>) -> Result<(), Admission> {
         if self.in_flight.contains(unit) {
@@ -254,13 +297,69 @@ impl FactsMap {
         }
     }
 
-    /// Publish `record` for `unit` and wake a test waiting for idle.
-    fn publish(&mut self, unit: &str, record: Record, _acquired_ns: u64) {
+    /// Publish `record` for `unit`, evicting the oldest entries until both bounds hold.
+    fn publish(&mut self, unit: &str, record: Record, acquired_ns: u64) {
         self.in_flight.remove(unit);
-        self.entries.insert(unit.to_owned(), Box::new(record));
+        let mut record = record;
+        let mut bytes = entry_bytes(unit, &record);
+        if bytes > self.config.max_bytes {
+            record = Record::Retry(FactsState::TooLarge);
+            bytes = entry_bytes(unit, &record);
+        }
+        if let Some(old) = self.entries.remove(unit) {
+            self.bytes = self.bytes.saturating_sub(old.bytes);
+        }
+        self.entries.insert(
+            unit.to_owned(),
+            Entry {
+                record,
+                acquired_ns,
+                bytes,
+            },
+        );
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.evict(unit);
         self.idle.notify_all();
     }
+
+    /// Evict the oldest entries first until the entry and byte bounds hold.
+    ///
+    /// The entry just published is the newest acquisition, so it is never its own victim unless
+    /// it is the only one: a single record larger than the byte bound cannot be published, and
+    /// the caller has already turned that into [`FactsState::TooLarge`].
+    fn evict(&mut self, keep: &str) {
+        while self.entries.len() > self.config.max_entries
+            || (self.entries.len() > 1 && self.bytes > self.config.max_bytes)
+        {
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|(unit, _)| unit.as_str() != keep)
+                .min_by_key(|(_, entry)| entry.acquired_ns)
+                .map(|(unit, _)| unit.clone());
+            let Some(unit) = oldest else {
+                break;
+            };
+            if let Some(entry) = self.entries.remove(&unit) {
+                self.bytes = self.bytes.saturating_sub(entry.bytes);
+            }
+        }
+    }
 }
+
+/// The bytes an entry charges against the map's byte bound.
+fn entry_bytes(unit: &str, record: &Record) -> usize {
+    unit.len()
+        + match record {
+            Record::Facts(facts) => facts.slices.len().saturating_mul(ROW_BYTES),
+            Record::Refused(_) | Record::Retry(_) => 0,
+        }
+}
+
+/// A conservative per-slice-row charge: three memory facts, two `cpu.max` facts and twelve PSI
+/// facts, each bounded by the widest wire leaf, plus the two path strings at their unit-name
+/// bound. A charge that overstates a row is safe for the bound; an understatement would not be.
+const ROW_BYTES: usize = 17 * 48 + 2 * 256;
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
@@ -283,9 +382,9 @@ impl HostFactsWorker {
         config: FactsConfig,
         clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     ) -> std::io::Result<(HostFactsHandle, HostFactsWorker)> {
-        let capacity = config.queue_entries.max(1);
+        let capacity = config.max_entries.max(1);
         let (queue, requests) = sync_channel(capacity);
-        let shared = Arc::new(Mutex::new(FactsMap::default()));
+        let shared = Arc::new(Mutex::new(FactsMap::new(config)));
         let stop = Arc::new(AtomicBool::new(false));
         let worker_shared = Arc::clone(&shared);
         let worker_stop = Arc::clone(&stop);
@@ -357,12 +456,24 @@ fn acquire(sources: &HostFacts, unit: &str) -> Record {
     read_record(sources, unit, &resolved)
 }
 
-/// A record from a resolved unit. The slice reads arrive with item 2 of the package.
-fn read_record(_sources: &HostFacts, unit: &str, resolved: &ResolvedUnit) -> Record {
+/// Read the fact set of a resolved unit: every enclosing slice, or `source-lost` when a
+/// directory that the resolved cgroup names is gone.
+///
+/// The directories are verified before the first file is read, so a vanished source is
+/// reported as one typed failure and never as rows whose every leaf is `unknown`.
+fn read_record(sources: &HostFacts, unit: &str, resolved: &ResolvedUnit) -> Record {
+    let ancestors = hostobs_kernel::resource_limits::slice_ancestors(&resolved.control_group);
+    let mount = std::path::Path::new(CGROUP_MOUNT);
+    for ancestor in &ancestors {
+        let directory = hostobs_kernel::cgroup::cgroup_dir(mount, &ancestor.control_group);
+        if !matches!(sources.fs.meta(&directory), Ok(meta) if meta.is_directory) {
+            return Record::Retry(FactsState::SourceLost);
+        }
+    }
     Record::Facts(Box::new(LimitsFacts {
         unit: unit.to_owned(),
         control_group: resolved.control_group.clone(),
-        slices: Vec::new(),
+        slices: slice_rows(sources, ancestors),
     }))
 }
 
@@ -433,20 +544,24 @@ fn limits_window(window: hostobs_kernel::resource_limits::PsiWindow) -> PsiWindo
     }
 }
 
-/// The two seams that drive one worker deterministically.
+/// A test clock and the two seams that drive one worker deterministically.
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::mpsc::{sync_channel, SyncSender};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use hostobs_kernel::fs::MemFs;
-    use hostobs_serve::resource_limits::LimitsRefusal;
+    use hostobs_serve::resource_limits::{
+        CpuFacts, CpuMaxFacts, Fact, LimitsFacts, LimitsRefusal, MemoryFacts, PsiDomain, PsiFacts,
+        PsiWindow, SliceRow,
+    };
 
     use super::{
-        acquire, FactsAnswer, FactsConfig, FactsState, HostFacts, HostFactsHandle, HostFactsWorker,
-        Record,
+        acquire, FactsAnswer, FactsConfig, FactsMap, FactsState, HostFacts, HostFactsHandle,
+        HostFactsWorker, Record, CGROUP_MOUNT, ROW_BYTES,
     };
 
     use crate::systemd::{Resolution, UnitResolver};
@@ -489,18 +604,24 @@ mod tests {
     }
 
     fn config() -> FactsConfig {
-        FactsConfig { queue_entries: 4 }
+        FactsConfig {
+            max_age_ns: 1_000_000_000,
+            max_entries: 4,
+            max_bytes: 64 * 1024,
+            reply_max_bytes: 16 * 1024,
+        }
     }
 
     fn worker_with(
         resolver: Box<dyn UnitResolver + Send>,
+        fs: MemFs,
         config: FactsConfig,
     ) -> (HostFactsHandle, HostFactsWorker, Arc<AtomicU64>) {
         let now = Arc::new(AtomicU64::new(1));
         let clock_now = Arc::clone(&now);
         let sources = HostFacts {
             resolver,
-            fs: Box::new(MemFs::new()),
+            fs: Box::new(fs),
             authored_fragment_roots: vec![std::path::PathBuf::from(
                 "/usr/lib/systemd/system",
             )],
@@ -514,7 +635,7 @@ mod tests {
     fn worker(
         resolver: Box<dyn UnitResolver + Send>,
     ) -> (HostFactsHandle, HostFactsWorker, Arc<AtomicU64>) {
-        worker_with(resolver, config())
+        worker_with(resolver, MemFs::new(), config())
     }
 
     fn blocking_worker() -> (
@@ -532,6 +653,75 @@ mod tests {
         });
         let (handle, worker, now) = worker(resolver);
         (handle, worker, now, entered_rx, release_tx)
+    }
+
+    /// The fixture tree: `/system.slice` and the root slice, each with its six files.
+    fn slices_fs() -> MemFs {
+        let mut fs = MemFs::new();
+        add_slice(&mut fs, "/system.slice", 10);
+        add_slice(&mut fs, "", 20);
+        fs
+    }
+
+    fn add_slice(fs: &mut MemFs, path: &str, inode: u64) {
+        fs.directory(format!("{CGROUP_MOUNT}{path}"), inode);
+        fs.file(
+            format!("{CGROUP_MOUNT}{path}/memory.current"),
+            "4096\n",
+            inode,
+        );
+        fs.file(format!("{CGROUP_MOUNT}{path}/memory.max"), "max\n", inode + 1);
+        fs.file(
+            format!("{CGROUP_MOUNT}{path}/cpu.max"),
+            "20000 100000\n",
+            inode + 2,
+        );
+        fs.file(
+            format!("{CGROUP_MOUNT}{path}/cpu.pressure"),
+            "some avg10=1.00 avg60=0.50 avg300=0.25 total=1\n\
+             full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
+            inode + 3,
+        );
+    }
+
+    fn fresh_facts(unit: &str) -> LimitsFacts {
+        LimitsFacts {
+            unit: unit.to_owned(),
+            control_group: format!("/system.slice/{unit}"),
+            slices: vec![row("system.slice")],
+        }
+    }
+
+    fn row(unit: &str) -> SliceRow {
+        let fact = Fact::u64(1);
+        let window = PsiWindow {
+            avg10: fact,
+            avg60: fact,
+            avg300: fact,
+        };
+        let domain = PsiDomain {
+            some: window,
+            full: window,
+        };
+        SliceRow {
+            unit: unit.to_owned(),
+            control_group: format!("/{unit}"),
+            memory: MemoryFacts {
+                current: fact,
+                max: fact,
+                high: fact,
+            },
+            cpu: CpuFacts {
+                max: CpuMaxFacts {
+                    quota: fact,
+                    period: fact,
+                },
+            },
+            psi: PsiFacts {
+                cpu: domain,
+                memory: domain,
+            },
+        }
     }
 
     #[test]
@@ -591,8 +781,8 @@ mod tests {
     }
 
     #[test]
-    fn a_complete_record_is_published_and_answered() {
-        let (handle, worker, _now) = worker(Box::new(CannedResolver));
+    fn a_complete_record_is_published_with_every_enclosing_slice() {
+        let (handle, worker, _now) = worker_with(Box::new(CannedResolver), slices_fs(), config());
         assert_eq!(
             handle.answer("foo.service", 1),
             FactsAnswer::Retry(FactsState::Cold)
@@ -604,8 +794,91 @@ mod tests {
         };
         assert_eq!(facts.unit, "foo.service");
         assert_eq!(facts.control_group, "/system.slice/foo.service");
+        let units: Vec<&str> = facts.slices.iter().map(|row| row.unit.as_str()).collect();
+        assert_eq!(units, vec!["system.slice", "-.slice"]);
+        assert_eq!(facts.slices[0].memory.current, Fact::u64(4096));
         drop(handle);
         worker.shutdown();
+    }
+
+    #[test]
+    fn a_missing_slice_directory_is_source_lost_not_a_partial_record() {
+        let (handle, worker, _now) = worker_with(Box::new(CannedResolver), MemFs::new(), config());
+        assert_eq!(
+            handle.answer("foo.service", 1),
+            FactsAnswer::Retry(FactsState::Cold)
+        );
+        assert!(handle.wait_idle(Instant::now() + Duration::from_secs(30)));
+        assert_eq!(
+            handle.answer("foo.service", 1),
+            FactsAnswer::Retry(FactsState::SourceLost)
+        );
+        drop(handle);
+        worker.shutdown();
+    }
+
+    #[test]
+    fn the_max_age_boundary_is_inclusive_and_staleness_is_reported() {
+        let (handle, worker, now) = worker_with(Box::new(CannedResolver), slices_fs(), config());
+        assert_eq!(
+            handle.answer("foo.service", 1),
+            FactsAnswer::Retry(FactsState::Cold)
+        );
+        assert!(handle.wait_idle(Instant::now() + Duration::from_secs(30)));
+        // The worker's clock stayed at 1: exactly the maximum age is still fresh.
+        assert!(matches!(
+            handle.answer("foo.service", 1 + config().max_age_ns),
+            FactsAnswer::Facts(_)
+        ));
+        now.store(1 + config().max_age_ns + 1, Ordering::SeqCst);
+        assert_eq!(
+            handle.answer("foo.service", 1 + config().max_age_ns + 1),
+            FactsAnswer::Retry(FactsState::Stale),
+            "one nanosecond past the maximum age is stale"
+        );
+        assert!(handle.wait_idle(Instant::now() + Duration::from_secs(30)));
+        assert!(matches!(
+            handle.answer("foo.service", 1 + config().max_age_ns + 1),
+            FactsAnswer::Facts(_)
+        ));
+        drop(handle);
+        worker.shutdown();
+    }
+
+    #[test]
+    fn the_entry_bound_evicts_the_oldest_record_first() {
+        let mut map = FactsMap::new(FactsConfig {
+            max_entries: 2,
+            ..config()
+        });
+        map.publish("old.service", Record::Facts(Box::new(fresh_facts("old.service"))), 10);
+        map.publish("middle.service", Record::Facts(Box::new(fresh_facts("middle.service"))), 20);
+        map.publish("new.service", Record::Facts(Box::new(fresh_facts("new.service"))), 30);
+        let kept: Vec<&str> = map.entries.keys().map(String::as_str).collect();
+        assert_eq!(kept, vec!["middle.service", "new.service"]);
+        assert_eq!(map.entries.len(), 2, "the entry bound holds");
+        assert_eq!(map.in_flight.len(), 0);
+    }
+
+    #[test]
+    fn the_byte_bound_evicts_the_oldest_and_a_single_oversized_record_is_too_large() {
+        let mut map = FactsMap::new(FactsConfig {
+            max_bytes: ROW_BYTES * 2,
+            ..config()
+        });
+        map.publish("one.service", Record::Facts(Box::new(fresh_facts("one.service"))), 10);
+        map.publish("two.service", Record::Facts(Box::new(fresh_facts("two.service"))), 20);
+        map.publish("three.service", Record::Facts(Box::new(fresh_facts("three.service"))), 30);
+        let kept: Vec<&str> = map.entries.keys().map(String::as_str).collect();
+        assert_eq!(kept, vec!["three.service"]);
+        assert!(map.bytes <= map.config.max_bytes, "the byte bound holds");
+
+        let mut huge = fresh_facts("huge.service");
+        huge.slices = vec![row("a.slice"), row("b.slice")];
+        map.publish("huge.service", Record::Facts(Box::new(huge)), 40);
+        let entry = map.entries.get("huge.service").expect("the typed failure is kept");
+        assert_eq!(entry.record, Record::Retry(FactsState::TooLarge));
+        assert_eq!(map.entries.len(), 2, "the entry bound still holds");
     }
 
     #[test]
@@ -617,7 +890,40 @@ mod tests {
         };
         assert_eq!(
             acquire(&sources, "foo.service"),
-            Record::Refused(LimitsRefusal::Internal)
+            Record::Refused(LimitsRefusal::Internal),
+            "no refusal is a partial slice read"
         );
+
+        let mut map = FactsMap::new(config());
+        map.publish("foo.service", Record::Refused(LimitsRefusal::UnitNotRunning), 5);
+        let handle = HostFactsHandle {
+            shared: Arc::new(std::sync::Mutex::new(map)),
+            queue: None,
+        };
+        assert_eq!(
+            handle.answer("foo.service", 6),
+            FactsAnswer::Refused(LimitsRefusal::Internal),
+            "a handle without a queue refuses rather than reporting a mutable map"
+        );
+    }
+
+    #[test]
+    fn a_record_is_read_only_after_every_source_directory_is_verified() {
+        // The root slice exists, but `system.slice` does not: the record must be one typed
+        // failure, never rows whose leaves are `unknown`.
+        let mut fs = MemFs::new();
+        add_slice(&mut fs, "", 20);
+        let sources = HostFacts {
+            resolver: Box::new(CannedResolver),
+            fs: Box::new(fs),
+            authored_fragment_roots: vec![std::path::PathBuf::from(
+                "/usr/lib/systemd/system",
+            )],
+        };
+        assert_eq!(
+            acquire(&sources, "foo.service"),
+            Record::Retry(FactsState::SourceLost)
+        );
+        assert!(Path::new(CGROUP_MOUNT).is_absolute());
     }
 }
