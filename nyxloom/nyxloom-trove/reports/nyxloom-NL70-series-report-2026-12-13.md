@@ -2,19 +2,22 @@
 
 Date: 2026-12-13
 
-Implementation candidate described (latest gated code head):
-`7aa1d28384864382711bf48469802c8467a8d789`
+Current implementation candidate (not yet gated or reviewed):
+`b843bfc1a138125076b751be6e1278371571e561`
 
-Latest completed tester-unified receipt:
+Latest completed registered tester-unified gate (prior gate evidence):
 `rgw-20261213T194342-p542614-tester-unified-v1001` at code head
 `7aa1d28384864382711bf48469802c8467a8d789` (R0/R1 PASS).
 
-Status as of this report: the final Volker review returned PASS with no
-blockers at candidate
-`28a56508f0e25967aa90e07e0fed64e7056ced8d`. This implementation candidate is
-awaiting a controller gate and a subsequent Volker recheck; neither is claimed
-here. Estate R3 means canary rejection; R3 canary rejection was not run. This
-pass did not run tests or a gate.
+Latest completed Volker review: PASS with no blockers at candidate
+`28a56508f0e25967aa90e07e0fed64e7056ced8d` (prior review evidence).
+
+Status as of this report: current implementation candidate
+`b843bfc1a138125076b751be6e1278371571e561` has not received a registered
+controller gate or a Volker review; both are pending. The gate receipt remains
+bound to `7aa1d28384864382711bf48469802c8467a8d789`. Estate R3 means canary
+rejection; R3 canary rejection was not run. This report update did not run tests
+or a gate.
 
 ## Result
 
@@ -117,7 +120,8 @@ paths plus both fixture paths:
 `nyxloom/nyxloom-trove/reports/nyxloom-NL70-tester-unified-receipt-2026-12-13.json`.
 The controller will append the exact command outputs to the follow-up log and
 confirm all five paths remain unchanged afterward. No post-receipt proof for
-this implementation candidate is claimed here.
+the current implementation candidate
+`b843bfc1a138125076b751be6e1278371571e561` is claimed here.
 
 ## Route and integration status
 
@@ -140,6 +144,11 @@ this report use saved invocation records, never `Co-Authored-By` trailers.
 The prior focused Volker recheck returned PASS with no blockers at candidate
 `096e46616b09fa89e744b79759da32a37629b356`. The final-close-out review then
 returned PASS with no blockers at candidate
-`66168c3e66ddd1ce13d99578d0a0bccf95718b7e`. Main sync, local feature merge,
-and cleanup of the two NL-70 worktrees remain pending. No push or release has
-occurred.
+`66168c3e66ddd1ce13d99578d0a0bccf95718b7e`. The latest completed Volker review
+returned PASS with no blockers at candidate
+`28a56508f0e25967aa90e07e0fed64e7056ced8d`. Current implementation candidate
+`b843bfc1a138125076b751be6e1278371571e561` has no registered controller gate
+or Volker review yet; both remain pending. The latest completed tester-unified
+receipt remains at `7aa1d28384864382711bf48469802c8467a8d789`. Main sync, local
+feature merge, and cleanup of the two NL-70 worktrees remain pending. No push or
+release has occurred.
