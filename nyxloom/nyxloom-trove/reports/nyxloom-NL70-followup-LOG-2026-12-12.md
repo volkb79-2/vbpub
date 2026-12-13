@@ -349,3 +349,52 @@
 - This appended continuation supersedes the earlier `Pending` and `Remaining`
   entries as descriptions of current state. Those dated entries remain intact
   as historical records, per the append-only log contract.
+
+## 2026-12-13 — no-usage witness, corrected receipt history, and R3 proof
+
+- Test-only witness commit `903b2a0f4430ba4c13ba51b6a8a64355da3b20de`
+  adds `test_claude_no_usage_message_ids_do_not_make_reused_uuid_ambiguous` to
+  `nyxloom/tests/test_session_extract_usage_report.py`. Three assistant rows
+  with distinct message IDs share one UUID; only the first has usage. The
+  witness asserts three calls, one observed usage record, null total, recorded
+  input total 10, two missing records, complete family status, and no
+  `ambiguous_claude_usage` issue. It adds no production changes.
+- The already-completed registered `nyxloom:tester-unified` gate is bound to
+  that exact commit: run `rgw-20261213T152544-p4043006-tester-unified-v1001`,
+  host `v1001`, requested base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`, exit 0, OOM delta 0.
+  `meta.json` binds the SHA and base; `result.json` says PASS, exit 0. The
+  structured verdict at
+  `/home/vscode/controller/remote-gates/rgw-20261213T152544-p4043006-tester-unified-v1001/artifacts/.assay/verdict-tester-unified.json`
+  reports R0 PASS and R1 PASS, 2,727/2,727 executable lines and 550/550
+  branches (100.0%) as whole measured coverage, and `considered: 12` as the
+  changed-line R1 judgment scope. Those quantities describe different scopes.
+  No cockpit test or gate was run during this documentation-only refresh.
+- **Correction to the preceding continuation's R2 sentence:** the earlier
+  2,729/2,729 executable lines and 552/552 branches were supported by the
+  earlier gate `rgw-20261213T141213-p2967459-tester-unified-v1001`, bound in
+  `meta.json` to `5fa920e99071a0c043eb2c0ec2f9af55fd79bc03` with the same
+  requested base, and PASS/exit 0. That is a valid earlier receipt, not the
+  current head's total. The `903b2a0` receipt reports 2,727/2,727 and 550/550;
+  the preceding `5c11ea50` receipt reported the same current totals. The old
+  “unsupported” sentence above is preserved as historical text; this entry
+  corrects it without rewriting the append-only log.
+- Volker follow-up disposition: the report bound to candidate
+  `530062197847f29bafdca7e6e9eb9d5672febfac` returned PASS with four low
+  follow-ups. R1 is addressed by the witness commit. R2 is corrected here and
+  in the current-state series report. R3 is closed by the empty judged-path
+  comparison below.
+  The coverage wording now explicitly distinguishes whole measured line and
+  branch coverage from `considered: 12`, the changed-line judgment scope.
+  Volker's recheck of all four points remains pending; no re-review is claimed.
+- R3 post-commit proof is recorded after the documentation commit. Command:
+  `git diff --name-only 903b2a0f4430ba4c13ba51b6a8a64355da3b20de..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools`.
+  Output: *(empty)*. The full diff from the code head contains only
+  `nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md`
+  and this append-only log. This is the documentation-only delta; no judged
+  source, test, or tool path changed after the gated code head.
+- Local `main` remains `cf917aadbd585239abbfc27e5ab9152ba1077600`; integration
+  contains it through `846faa9a158d8355639ce1f4f9a5951cd918e441`. The one
+  intervening AGC commit has no Nyxloom paths. Main sync, local feature merge,
+  Volker's follow-up recheck, and cleanup of the two NL-70 worktrees remain
+  pending. No push or release. NL-93 and NL-95 remain outside this series.

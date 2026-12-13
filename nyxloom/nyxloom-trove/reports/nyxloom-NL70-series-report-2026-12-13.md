@@ -2,8 +2,8 @@
 
 Date: 2026-12-13
 
-Code head: `5c11ea50e5084ed465f40c204c87a6d66be96000`
-Prepared from the integration worktree, which contains local `main` through `846faa9a158d8355639ce1f4f9a5951cd918e441`. Local `main` is now `cf917aadbd585239abbfc27e5ab9152ba1077600`; its one-commit delta is AGC-22/AGC-23 and has no Nyxloom paths. The exact-head R0/R1 receipt below is bound to this code head. The Volker high follow-up review, main sync, local feature merge, and cleanup of the two NL-70 worktrees remain pending. No push or release has occurred.
+Code head: `903b2a0f4430ba4c13ba51b6a8a64355da3b20de`
+Prepared from the integration worktree, which contains local `main` through `846faa9a158d8355639ce1f4f9a5951cd918e441`. Local `main` is `cf917aadbd585239abbfc27e5ab9152ba1077600`; its one-commit delta is AGC-22/AGC-23 and has no Nyxloom paths. The exact-head R0/R1 receipt below is bound to this code head. The Pi Open Design Volker high follow-up report returned PASS on candidate `530062197847f29bafdca7e6e9eb9d5672febfac` with four low follow-ups; recheck of all four against the current code and documentation remains pending. Main sync, local feature merge, and cleanup of the two NL-70 worktrees also remain pending. No push or release has occurred.
 
 ## Result
 
@@ -19,11 +19,16 @@ two gate failures from outdated parser/escape assertions were corrected in
 `7b7e88d9` and `5fa920e9`. The first full-series Pi Volker review passed the
 code review but required an exact-head gate receipt in this report (F1) and
 identified low-severity items. The surrogate, observation-flag, and
-marker-documentation fixes are in `5c11ea50`; the exact-head gate now passes.
-The F1 evidence gap is closed by the exact-head receipt below; F2/F3/F5 were
-fixed at `5c11ea50`. The Volker high follow-up review, main sync, local merge,
-and NL-70 worktree cleanup remain pending. NL-93 and NL-95 remain separate
-follow-on backlog items outside this series.
+marker-documentation fixes are in `5c11ea50`; test-only commit
+`903b2a0f4430ba4c13ba51b6a8a64355da3b20de` adds the three-row Claude no-usage
+marker witness requested as R1 by the latest Volker follow-up. The registered
+exact-head gate passes. The prior Volker follow-up returned PASS on candidate
+`530062197847f29bafdca7e6e9eb9d5672febfac` with four low follow-ups; R1 is now
+covered, the R2/R3 and coverage-wording corrections are recorded below, and
+the Volker recheck remains pending. The F1 evidence gap is closed by the
+exact-head receipt below; F2/F3/F5 were fixed at `5c11ea50`. Main sync, local
+merge, and NL-70 worktree cleanup remain pending. NL-93 and NL-95 remain
+separate follow-on backlog items outside this series.
 
 The report adds a content-free session-family usage view with parent, subagent,
 and Codex session rows; token, cost, context-growth, compaction, model, and day
@@ -36,46 +41,52 @@ tester-unified gate below.
 
 | Check | Result | Evidence |
 |---|---|---|
-| Registered tester-unified R0/R1 | PASS | `rgw-20261213T144019-p3343750-tester-unified-v1001`, exact code head `5c11ea50e5084ed465f40c204c87a6d66be96000`, requested base `846faa9a158d8355639ce1f4f9a5951cd918e441`, exit 0, OOM delta 0. The copied structured verdict JSON reports 2,727/2,727 executable lines, 550/550 branches, and 100.0%. |
+| Registered tester-unified R0/R1 | PASS | `rgw-20261213T152544-p4043006-tester-unified-v1001` on host `v1001`, exact code head `903b2a0f4430ba4c13ba51b6a8a64355da3b20de`, requested base `846faa9a158d8355639ce1f4f9a5951cd918e441`, exit 0, OOM delta 0. `meta.json` binds the head and base; `result.json` says PASS, exit 0. Structured verdict: 2,727/2,727 executable lines, 550/550 branches, 100.0% whole measured coverage; `considered: 12` is the changed-line R1 judgment scope, not those whole-coverage totals. |
 | Nyxloom backlog INDEX regeneration (historical) | PASS | At the resumed integration close-out, `python3 exec-nyxloom.py backlog index` followed by `git diff --exit-code -- nyxloom-trove/backlog/INDEX.md` returned 0. |
 | Nyxloom repo-wide lint (historical baseline) | BASELINE RED | At the resumed integration close-out candidate and primary main produced identical output: five existing BLG2 filename errors (NL-37/38/53/54/55) and two L14 warnings (P111/P112; host `routes.toml` unavailable). No BLG diagnostics named NL-70 or NL-95. |
 | Pi Open Design GitHub2 legend follow-up (historical) | PASS WITH NOTES, no blockers | Bound `ab4053b3e7…` → `bb1de0c4…`; notes were addressed in later code. Full report: `nyxloom-NL70-pi-legend-constants-followup-2026-12-13-github2.md`. |
 | Pi Open Design GitHub2 final series attempt (historical) | NOT SETTLED on that attempt | Run `nyxloom-NL70-pi-final-2026-12-13-github2` ended `USAGE-LIMIT` (`insufficient_balance`) without a report. A subsequent Volker final review completed; this earlier attempt is not the current review state. |
 | Pi Open Design Volker first final series review | CODE PASS; follow-up items | Bound `846faa9a158d8355639ce1f4f9a5951cd918e441` → `5fa920e99071a0c043eb2c0ec2f9af55fd79bc03`. F1's gate-evidence gap is now closed by the exact-head receipt above; low findings F2/F3/F5 were fixed at `5c11ea50`. F4's broader cell-state design concern remains NL-95. Full report: `/workspaces/vbpub/artifacts/release-program-20261027/pi/reports/nyxloom-NL70-pi-final-2026-12-13-volker.md`. |
-| Pi Open Design Volker high follow-up review | PENDING | No follow-up result is claimed. |
+| Pi Open Design Volker high follow-up review | PASS WITH FOUR LOW FOLLOW-UPS; RECHECK PENDING | Report bound to candidate `530062197847f29bafdca7e6e9eb9d5672febfac`: R1 requested a three-ID no-usage witness (added at `903b2a0`); R2 corrected the 2729/552 receipt attribution; R3's post-document-commit judged-path comparison is empty and recorded; the coverage wording now separates whole measured coverage from `considered: 12`. Volker recheck of all four remains pending. Full report: `/workspaces/vbpub/artifacts/release-program-20261027/pi/reports/nyxloom-NL70-pi-followup-2026-12-13-volker.md`. |
 | Codex2 GPT-6-Sol medium series review (historical) | FAIL at its reviewed candidate; findings fixed later | Candidate `9ebcedf4…`, run `nyxloom-nl70-codex2-series-rereview-20261213-sol-medium`; it found Claude absent-usage call accounting, raw terminal controls, and a stale `DESIGN-GUIDE.md` statement. The code and documentation findings were fixed in later commits listed below. Full report: `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-codex2-series-rereview-20261213-sol-medium.last.txt`. |
 
 Historical gate sequence: the `8b83f92` attempt returned R0 FAIL on the
 existing table test's count of escaped-ID lines, while R1 passed at
 2,701/2,701 executable lines and 528/528 branches. The assertion was corrected
 in test-only commit `5477009`, whose gate passed R0 and R1. The current exact-head
-gate at `5c11ea50` also passes R0 and R1 after the Sol and Pi follow-up fixes;
-its copied structured verdict JSON reports 2,727/2,727 executable lines and
-550/550 branches (100.0%). Earlier, `eac22bdf` exposed one unreachable
-branch in the accounting accumulator; `1c90ea5b` removed that distinction
-after confirming every call
+gate at `903b2a0` passes R0 and R1. Its structured verdict reports 2,727/2,727
+executable lines and 550/550 branches (100.0%) as whole measured coverage;
+`considered: 12` is the changed-line R1 judgment scope. The preceding gate at
+`5fa920e` is also supported: `rgw-20261213T141213-p2967459-tester-unified-v1001`
+bound to that commit reports 2,729/2,729 executable lines and 552/552 branches
+(100.0%). The later `5c11ea50` gate also reported 2,727/550. Thus the earlier
+2729/552 figures were valid for their earlier receipt, not the current head.
+Earlier, `eac22bdf` exposed one unreachable branch in the accounting
+accumulator; `1c90ea5b` removed that distinction after confirming every call
 row reaching it is an assistant call or completed-turn delta. The current gate
 log records Assay's non-fatal `no judge_provenance recorded` warning while
 installing the selected worktree's Assay source; the lane verdict remains PASS.
 
-R2, R3, and release approval were not requested and are not claimed.
+R1 is addressed at the current code head. R2 is corrected in the appended log
+entry below. R3 was checked after the documentation commit with the exact
+judged-path command recorded in that entry; its output was empty, and the full
+code-head-to-HEAD diff contains only this report and the follow-up log. The
+Volker recheck of all four low follow-ups and release approval are not claimed.
 
 ## Registered gate output
 
-Verbatim summary from the final `remote-gate.sh` run:
+Receipt summary from the completed registered `tester-unified` run:
 
 ```text
-lane tester-unified verdict PASS; exit_code 0
+tester-unified: PASS (exit 0)
 ----
-run record: CREATED (/home/vscode/controller/remote-gates/rgw-20261213T144019-p3343750-tester-unified-v1001)
-log:      /workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T144019-p3343750-tester-unified-v1001.log
-verdicts: 1 JSON file(s) copied to /workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T144019-p3343750-tester-unified-v1001.verdict-*.json
-commit:   run-gate.commit=5c11ea50e5084ed465f40c204c87a6d66be96000  (checkout verified on host: 1 line(s))
-verdict:  run-gate: lane 'tester-unified' verdict PASS; exit_code 0; log /tmp/run-gate/lanes/tester-unified/4104822dbb0ab59e2718e5f583c4bfee.log
-admission: weight=4096MiB slots=1/8 slice_oom_kill_delta=0
+run record: /home/vscode/controller/remote-gates/rgw-20261213T152544-p4043006-tester-unified-v1001
+host: v1001; requested base: 846faa9a158d8355639ce1f4f9a5951cd918e441
+commit:   run-gate.commit=903b2a0f4430ba4c13ba51b6a8a64355da3b20de
+verdict:  run-gate: lane 'tester-unified' verdict PASS; exit_code 0
 ```
 
-Structured verdict artifact: `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T144019-p3343750-tester-unified-v1001.verdict-1.json`.
+`meta.json` binds SHA `903b2a0f4430ba4c13ba51b6a8a64355da3b20de` and base `846faa9a158d8355639ce1f4f9a5951cd918e441`; `result.json` records PASS and exit 0. Structured verdict artifact: `/home/vscode/controller/remote-gates/rgw-20261213T152544-p4043006-tester-unified-v1001/artifacts/.assay/verdict-tester-unified.json`. It records R0 PASS and R1 PASS, whole measured coverage of 2,727/2,727 executable lines and 550/550 branches (100.0%), plus `considered: 12` for the changed-line R1 judgment scope.
 
 ## Route and integration notes
 
@@ -113,6 +124,12 @@ The final fixes for Volker's low findings are at `5c11ea50`. Controller run
 `nyxloom-nl70-pi-findings-fix-luna-2026-12-13` records `.route=luna`; its
 `.done` record says `EFFORT=xhigh`. No route is inferred for older commits.
 
+This documentation refresh was launched as run
+`nyxloom-nl70-report-refresh-luna-20261213`; its controller `.route` marker is
+`luna`. The route table maps Luna to `gpt-6-luna` at `xhigh`, which is the
+provenance route used for this refresh commit. This does not assign a route to
+any earlier commit.
+
 The integration branch contains local `main` through
 `846faa9a158d8355639ce1f4f9a5951cd918e441`; current local `main` is
 `cf917aadbd585239abbfc27e5ab9152ba1077600`. The intervening delta is one AGC
@@ -136,18 +153,22 @@ are not blockers for this series.
 
 ## Remaining close-out
 
-- Obtain the pending high Volker follow-up review; do not report it as passed
-  until its result is recorded.
+- Obtain Volker's recheck of all four low follow-ups on the current code and
+  documentation state; the earlier PASS was bound to candidate `530062197…`.
 - Sync this integration branch with current local `main`, then complete the
   local feature merge and clean up only the two NL-70 worktrees. No push or
   release is part of the recorded state.
 
 ## Refresh self-review
 
-The full report was reviewed top to bottom. Stale current-state claims about
-the latest gate, unresolved code blockers, the GitHub2 review attempt, and
-`main` were corrected or labeled historical; code head, gate outcome, route
-records, review state, and integration state are consistent. Coverage totals now
-match the copied structured verdict; the pending Volker high follow-up remains
-explicitly open. Only this report and the append-only follow-up log changed; no
-tests were run for this documentation-only refresh.
+The full report and appended log entry were reviewed together. The report binds
+to code head `903b2a0`; the two gate receipts are distinguished by commit, and
+the 2727/550 whole-coverage totals are kept separate from `considered: 12`, the
+changed-line judgment scope. The earlier append-only log entry was left intact
+and corrected in a new dated entry. Review fixed a stale R3 status phrase that
+still described the proof as required, and removed unverified admission
+weight/slot details from the gate summary. The current state records R1/R2/R3
+and coverage wording accurately, keeps Volker's recheck and integration steps
+open, and records the post-commit judged-path comparison. Only this report and
+the append-only follow-up log changed. `git diff --check` passes; no tests or
+gate were run for this documentation-only refresh.
