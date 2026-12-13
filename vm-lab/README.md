@@ -66,6 +66,7 @@ vm-lab <verb> [options]
 | `status` | Print container and QMP state as JSON, plus `disk_format` (`raw` or `qcow2`) and `disk_file` of the state directory. |
 | `disk promote` | Publish a stopped guest's raw disk as a read-only base image: `--state-dir`, `--dest-dir`, `--name` (and `--allow-full-copy`). Writes `<name>.raw` and `<name>.raw.sha256`, both mode 0444. Holds the start admission lock while it copies and hashes. SIGTERM and SIGHUP during a promote remove its partial files and exit 1; after SIGKILL, or a killed `start` (SIGTERM), remove the hidden `.<name>.partial` file by hand (see [docs/CONSUMERS.md](docs/CONSUMERS.md)). |
 | `stop` | Ask the guest to power down (ACPI) and wait. Never force-kills. |
+| `force-stop` | Terminate an unresponsive guest that ignores ACPI (no logind, a panic, a wedged install). Verification and refusal rules are the same as `terminate-paused`, but the guest's QMP state is not required to be `paused`: a guest too wedged to answer QMP at all is exactly this verb's case. State is kept. |
 | `terminate-paused` | Stop the QEMU process of a guest QEMU reports as paused. State is kept. |
 | `destroy` | Remove a stopped container. Disk and firmware state are kept. |
 | `rebind-media` | Point a stopped guest at an ISO with identical bytes at a new path. |
@@ -297,14 +298,19 @@ state:
 vm-lab/vm-lab terminate-paused --name "$GUEST" --state-dir "$STATE_DIR"
 ```
 
-If the guest is otherwise unresponsive, including after a panic, use the exact-name
-and ownership-label-guarded forced path (VML-BL-12), then remove the stopped
-container:
+If the guest is otherwise unresponsive, including after a panic or a boot with no
+working logind (where ACPI shutdown is ignored forever), terminate it while keeping
+the disk and firmware state:
 
 ```sh
-[ "$(docker inspect --format '{{.Name}} {{index .Config.Labels "org.vbpub.vm-lab.vm"}}' "$GUEST" 2>/dev/null)" = "/$GUEST true" ] && docker kill "$GUEST"
-vm-lab/vm-lab destroy --name "$GUEST"
+vm-lab/vm-lab force-stop --name "$GUEST" --state-dir "$STATE_DIR"
 ```
+
+`force-stop` checks the same exact name and ownership label as `stop`, then
+terminates the QEMU process and reports the QMP state it observed (`unavailable`
+when the guest was too wedged to answer QMP, which is the case this verb exists
+for). It never removes the container, so the disk survives and a following
+`destroy` cleans up.
 
 ### Drive a guest from Python
 

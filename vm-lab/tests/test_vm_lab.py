@@ -290,7 +290,7 @@ def test_start_refuses_a_missing_required_option(missing, capsys):
     assert missing in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("verb", ["status", "stop", "terminate-paused"])
+@pytest.mark.parametrize("verb", ["status", "stop", "force-stop", "terminate-paused"])
 def test_every_state_dir_verb_requires_an_explicit_state_dir(verb, capsys):
     parser = vm_lab.build_parser(GENERIC_PROFILE)
     with pytest.raises(SystemExit):
@@ -731,7 +731,7 @@ def test_console_reset_refuses_wrong_state_dir_and_stopped_guest(monkeypatch, tm
     assert calls == []
 
 
-@pytest.mark.parametrize("command", ["status", "stop", "terminate_paused", "destroy"])
+@pytest.mark.parametrize("command", ["status", "stop", "force_stop", "terminate_paused", "destroy"])
 def test_single_guest_verbs_refuse_the_other_profiles_guest(command, monkeypatch, tmp_path):
     docker_calls: list[list[str]] = []
     monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: labelled_guest(TRUENAS, tmp_path))
@@ -871,3 +871,81 @@ def test_truenas_docker_argv_is_built_from_its_profile_values():
     environment = option_values(argv, "--env")
     assert environment[:3] == ["VM_NAME=deb1", "VM_SSH_PORT=2222", "VM_HTTPS_PORT=8443"]
     assert "VM_READONLY_MEDIA=/media/truenas-readonly.iso" in environment
+
+
+# --- force-stop: the explicit verb for a guest that ignores ACPI (VML-BL-12) --
+
+
+def test_force_stop_terminates_a_running_guest_and_keeps_its_state(monkeypatch, tmp_path, capsys):
+    """A guest that ignores ACPI is terminated with docker kill, and the disk is kept."""
+    guests = iter([labelled_guest(GENERIC_PROFILE, tmp_path),
+                   labelled_guest(GENERIC_PROFILE, tmp_path, running=False)])
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: next(guests))
+    docker_calls: list[list[str]] = []
+    monkeypatch.setattr(vm_lab, "docker_run", lambda argv, **_k: docker_calls.append(argv))
+    calls = record_qmp(monkeypatch)
+    args = SimpleNamespace(name="deb1", state_dir=str(tmp_path))
+    assert vm_lab.cmd_force_stop(GENERIC_PROFILE, args) == 0
+    assert docker_calls == [["docker", "kill", "deb1"]]
+    assert calls == [(tmp_path.resolve() / "qmp.sock", "query-status")]
+    out = capsys.readouterr().out
+    assert "[force-stopped] deb1 QEMU process terminated without guest shutdown" in out
+    # the verb must never remove the container: that is `destroy`'s job, and it would lose the disk
+    assert not any(argv[:2] == ["docker", "rm"] for argv in docker_calls)
+
+
+def test_force_stop_still_terminates_when_qmp_does_not_answer(monkeypatch, tmp_path, capsys):
+    """The wedged-guest case: QMP is unreachable, and that is precisely why this verb exists."""
+
+    def no_qmp(_path, _command, *_a, **_k):
+        raise RunnerError("cannot connect to the QMP socket")
+
+    guests = iter([labelled_guest(GENERIC_PROFILE, tmp_path),
+                   labelled_guest(GENERIC_PROFILE, tmp_path, running=False)])
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: next(guests))
+    monkeypatch.setattr(vm_lab, "qmp_command", no_qmp)
+    docker_calls: list[list[str]] = []
+    monkeypatch.setattr(vm_lab, "docker_run", lambda argv, **_k: docker_calls.append(argv))
+    args = SimpleNamespace(name="deb1", state_dir=str(tmp_path))
+    assert vm_lab.cmd_force_stop(GENERIC_PROFILE, args) == 0
+    assert docker_calls == [["docker", "kill", "deb1"]]
+    out = capsys.readouterr().out
+    assert "QMP did not answer" in out
+    assert "'unavailable'" in out
+
+
+def test_force_stop_refuses_an_other_profiles_guest(monkeypatch, tmp_path):
+    docker_calls: list[list[str]] = []
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: labelled_guest(TRUENAS, tmp_path))
+    monkeypatch.setattr(vm_lab, "docker_run", lambda argv, **_k: docker_calls.append(argv))
+    calls = record_qmp(monkeypatch)
+    args = SimpleNamespace(name="tns-a", state_dir=str(tmp_path))
+    with pytest.raises(RunnerError, match="container 'tns-a' is not a managed vm-lab TCG VM"):
+        vm_lab.cmd_force_stop(GENERIC_PROFILE, args)
+    assert docker_calls == [] and calls == []
+
+
+def test_force_stop_refuses_a_state_directory_that_is_not_the_guest(monkeypatch, tmp_path):
+    """A mismatched state dir must refuse before killing anything."""
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: labelled_guest(GENERIC_PROFILE, other))
+    docker_calls: list[list[str]] = []
+    monkeypatch.setattr(vm_lab, "docker_run", lambda argv, **_k: docker_calls.append(argv))
+    args = SimpleNamespace(name="deb1", state_dir=str(tmp_path))
+    with pytest.raises(RunnerError, match="state directory does not match container 'deb1'"):
+        vm_lab.cmd_force_stop(GENERIC_PROFILE, args)
+    assert docker_calls == []
+
+
+def test_force_stop_reports_an_already_stopped_guest_and_does_nothing(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        vm_lab, "docker_inspect", lambda _name: labelled_guest(GENERIC_PROFILE, tmp_path, running=False)
+    )
+    docker_calls: list[list[str]] = []
+    monkeypatch.setattr(vm_lab, "docker_run", lambda argv, **_k: docker_calls.append(argv))
+    calls = record_qmp(monkeypatch)
+    args = SimpleNamespace(name="deb1", state_dir=str(tmp_path))
+    assert vm_lab.cmd_force_stop(GENERIC_PROFILE, args) == 0
+    assert docker_calls == [] and calls == []
+    assert "[aborted] deb1 is already exited" in capsys.readouterr().out
