@@ -1552,7 +1552,8 @@ mod tests {
     use hostobs_proto::stream_dicts::StreamDicts;
 
     use super::{
-        events_digest, spans_digest, Call, Conn, Dispatch, Peer, Pools, Reader, State, SERVER_MINOR,
+        events_digest, spans_digest, Call, Conn, Dispatch, Peer, Pools, QueryPending, Reader,
+        State, SERVER_MINOR,
     };
     use crate::args::SubscribeArgs;
     use crate::backend::{
@@ -3092,7 +3093,12 @@ mod tests {
             "one sample per connection, not one per render"
         );
         // A lawful `snapshot_at` on the same connection is dispatched, not refused: the
-        // connection answers from the set it advertised, whatever `caps()` says now.
+        // connection decides from the set it advertised, whatever `caps()` says now.
+        // `snapshot_at` is a query verb (WIRE.md section 5.1), so the connection admits it to
+        // this turn's serving pass (`take_queries`, answered by `server.rs`) instead of
+        // queueing a REP of its own: what this layer guarantees, and what is witnessed here,
+        // is the accepted request and the absence of a refusal, not bytes on the wire.
+        let before = rig.out.len();
         let request = raw_req(
             5,
             concat!(
@@ -3110,10 +3116,21 @@ mod tests {
         );
         rig.pump(usize::MAX);
         let reply = text(&rig.out);
-        assert!(reply.contains("\"corr\":5"), "{reply}");
+        assert_eq!(
+            rig.out.len(),
+            before,
+            "a query verb queues no reply in `on_bytes`: {reply}"
+        );
         assert!(
             !reply.contains("unknown-verb"),
-            "the advertised verb was dispatched: {reply}"
+            "the advertised verb was dispatched, not refused: {reply}"
+        );
+        let accepted = rig.conn.take_queries();
+        assert_eq!(accepted.len(), 1, "one accepted query: {accepted:?}");
+        assert_eq!(accepted[0].0, 5, "on the request's own corr: {accepted:?}");
+        assert!(
+            matches!(&accepted[0].1, QueryPending::Snapshot(_)),
+            "the accepted query is the `snapshot_at`: {accepted:?}"
         );
     }
 
