@@ -2,6 +2,38 @@
 
 ## [Unreleased]
 
+- **Changed (P-3, HOB-135):** availability is a property of the backend, not of the static
+  verb table. `Backend::caps()` declares the optional sources a backend answers from
+  (`Caps::{NONE,HISTORY,PROCS}`); each `verbs::VERBS` row names the source its answer reads
+  (`needs`), and one function `serves(verb, level, caps)` builds both `hello.verbs` and
+  `classify` step 9, so an advertised verb and a dispatched verb cannot disagree. The probe
+  derives `Caps::NONE` at start-up (`Config::caps`) because it holds no history tier and no
+  process reader, so observe/operator `hello` now lists `hello`, `status`, `current`,
+  `subscribe`, `unsubscribe`, `events`, `spans`; a lawful request for `snapshot_at`,
+  `series_batch` or `procs` answers `unknown-verb` (permanent) instead of `budget`
+  (retryable), and a wrong level still answers `forbidden`. WIRE §4.3/§4.4/§4.8/§4.9/§4.11
+  and §10 state the rule; DESIGN-GUIDE "Availability" gives the reasoning and the rejected
+  alternatives. Witnesses: `a_capability_set_is_the_union_of_its_sources`,
+  `the_capability_set_is_derived_beside_the_tier_plan_and_a_tier_is_not_a_source`,
+  `every_row_needs_exactly_the_capability_its_answer_reads`,
+  `a_source_less_backend_advertises_neither_history_nor_process_verbs`,
+  `serves_is_the_one_decision_both_lists_and_dispatch_read`,
+  `step_9_a_query_verb_on_a_source_less_backend_is_unknown_verb`,
+  `step_9_keeps_a_wrong_level_forbidden_when_the_source_is_absent`,
+  `the_live_backend_advertises_and_answers_no_query_verb_it_has_no_source_for`.
+
+- **Fixed (P-3, HOB-134):** `resource-limits` classified an explicitly empty `FragmentPath`
+  as `unit-not-loaded`, so a `.slice` name that exists nowhere — systemd synthesises it as
+  `loaded` with an empty fragment — answered "there is such a unit, but not mine", and
+  `unit-unresolvable` was unreachable for the whole `.slice` family. An empty `FragmentPath`
+  now answers `unit-unresolvable` whatever `LoadState` says; a non-empty fragment outside
+  the authored roots stays `unit-not-loaded`; an explicitly empty `ControlGroup` stays
+  `unit-not-running` and is checked after the fragment rules. WIRE §4.13 states the order the
+  code applies. Witnesses: `an_empty_fragment_is_unresolvable_whatever_load_state_says`,
+  `a_synthesised_inactive_slice_is_unresolvable_not_not_loaded` and
+  `a_transient_unit_with_a_fragment_outside_the_root_is_not_loaded` (the old contrived
+  transient-empty fixture is gone).
+
 - **Changed (P-6a item 4, HOB-82, D-P6A-2):** a cgroup directory whose name is not valid
   UTF-8 has no path label — the wire carries one as a UTF-8 string — so it is now decidedly
   unpublishable instead of accidentally so. `kernel::fs::Entry` keeps the listed name as the
