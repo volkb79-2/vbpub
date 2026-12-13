@@ -59,6 +59,8 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 - KI-202 CORRECTION (the 8.1.0 fix is measured NOT to work): 8.1.0's own release still took the repository-wide GitHub "Latest" badge minutes after publishing, although it sent `make_latest: "false"` exactly as the item asked. Direct API experiments on 2026-12-10 against cmru's own release objects established the rule: `true` (either JSON boolean or the string) moves the badge; `false` in either form is ignored. GitHub assigns the badge to the newest non-draft, non-prerelease release and it can only be MOVED, never cleared. The field is kept because it states the intent, but KI-202 stays OPEN; the real options are publishing as prerelease/draft, documenting that `releases/latest` is meaningless in a monorepo, or an operator PATCH per publish. See KI-202 in the backlog for the measured table.
 
+- KI-158 merge follow-up: KI-201's preflight rename left one stale test stub naming the removed `_release_dind_image_preconditions` helper; the adversarial dry-run test now stubs `_release_handler_preconditions`.
+
 <!-- KI-30 originally refused a tagged release while this body was non-empty. KI-78 now
      folds pending notes into the version section in the disposable release candidate.
      KI-23 still refuses a hand-authored `## [6.0.0] - UNRELEASED` heading, so this file

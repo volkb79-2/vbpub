@@ -191,7 +191,7 @@ def test_release_dry_run_reports_the_validated_drain_root(
         cli, "_release_gate_preconditions_before_dispatch",
         lambda *_args, **_kwargs: None,
     )
-    monkeypatch.setattr(cli, "_release_dind_image_preconditions", lambda *_a, **_k: None)
+    monkeypatch.setattr(cli, "_release_handler_preconditions", lambda *_a, **_k: None)
     monkeypatch.setattr(
         cli, "_dispatch_independent_git_families", lambda *_args, **_kwargs: 0,
     )
