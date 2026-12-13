@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import stat
 import subprocess
 import tomllib
@@ -216,6 +217,11 @@ def _property_value(output: str) -> str:
     return ""
 
 
+def _provision_command(name: str, project: str | None) -> str:
+    project_arg = "" if project is None else f" --project {shlex.quote(project)}"
+    return f"repo-path {shlex.quote(name)}{project_arg} --provision"
+
+
 def _same_compression(current: str, wanted: str) -> bool:
     return current.replace("none", "") == wanted.replace("none", "")
 
@@ -349,7 +355,7 @@ class RepoPaths:
                 if not subvolume:
                     raise PathRefused(
                         f"{name}: {str(target)!r} is an existing plain directory, not a btrfs subvolume; "
-                        f"run repo-path {name} --provision once the directory is empty or moved away"
+                        f"run {_provision_command(name, project)} once the directory is empty or moved away"
                     )
                 return Resolved(target, "cow", name, project)
         return Resolved(self.root / repo, "plain", name, project)
@@ -421,9 +427,9 @@ class RepoPaths:
                         remedy = "contents could not be inspected; inspect and move any data before provisioning"
                     else:
                         if has_children:
-                            remedy = f"contains files or directories; move them, then run repo-path {name} --provision"
+                            remedy = f"contains files or directories; move them, then run {_provision_command(name, project)}"
                         else:
-                            remedy = f"is empty; remove it with rmdir, then run repo-path {name} --provision"
+                            remedy = f"is empty; remove it with rmdir, then run {_provision_command(name, project)}"
                     raise PathRefused(
                         f"{name}: {str(target)!r} is an existing plain directory, not a subvolume; {remedy}"
                     )
