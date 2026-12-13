@@ -1130,6 +1130,7 @@ def read_release_source(
 
 def read_release_source_mode(
     repo_root: Path, workspace: ReleaseWorkspace,
+    *, feature_source: bool | None = None,
 ) -> str:
     """Return the source mode selected when this release transaction was created.
 
@@ -1143,11 +1144,15 @@ def read_release_source_mode(
     if labels is not None and not isinstance(labels, Mapping):
         raise RuntimeError("CMRU workspace source-mode labels are malformed")
     recorded = labels.get("cmru.source_mode") if isinstance(labels, Mapping) else None
-    feature_source = read_release_source(repo_root, workspace) is not None
     if recorded is None:
-        return "worktree" if feature_source else "origin-main"
+        # Transactions retained before the mode label existed all released
+        # origin/main. Feature-source transactions already recorded a
+        # cmru.source_mode=worktree label when that mode was introduced.
+        recorded = "origin-main"
     if recorded not in (*BUILD_SOURCE_MODES, "worktree"):
         raise RuntimeError("CMRU workspace has an unknown release source mode")
+    if feature_source is None:
+        feature_source = read_release_source(repo_root, workspace) is not None
     if (recorded == "worktree") != feature_source:
         raise RuntimeError("CMRU workspace source mode disagrees with its feature-source record")
     return recorded
