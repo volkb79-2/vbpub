@@ -6,8 +6,14 @@
 //! canned [`Resolution`] and never runs `systemctl`. The production resolver asks
 //! systemd's own client for three properties with a bounded wait and no fallback
 //! (DESIGN-GUIDE.md §"Observer host facts", PROBE-PROCESS.md §(b)): when the child cannot answer
-//! or its output establishes nothing, the request is refused `internal` rather than guessed, and
-//! `unit-unresolvable` is kept for the one condition systemd itself reports (`not-found`).
+//! or its output establishes nothing, the request is refused `internal` rather than guessed.
+//! The unit verdicts run in [`resolve`]'s stated order, which is WIRE.md §4.13's: an explicitly
+//! empty `FragmentPath` is decided first — no authored definition exists, whatever `LoadState`
+//! says, because systemd synthesises a `.slice` and reports it `loaded` with no fragment — and
+//! is `unit-unresolvable`; then `LoadState=not-found` is `unit-unresolvable`; then any other
+//! state than `loaded`, and a fragment that is not a normalised absolute unit file strictly
+//! below an authored root, are `unit-not-loaded`; then an explicitly empty `ControlGroup` is
+//! `unit-not-running`.
 //! The program it runs is not a compiled-in name: it is the deployment's
 //! `[resource_limits].systemctl_path`, so no `PATH` entry can substitute a different client.
 use std::path::{Path, PathBuf};
