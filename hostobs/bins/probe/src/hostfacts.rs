@@ -168,6 +168,22 @@ pub enum FactsAnswer {
     Retry(FactsState),
 }
 
+/// The `resource-limits` surface's shape of one serve-side answer.
+///
+/// The mapping exists once, here, because both callers need the same three answers: the
+/// production backend (`ProbeBackend::resource_limits`) and the driver's test backend. A
+/// changed meaning of one state therefore cannot reach one call site and miss the other;
+/// `bins/probe/tests/live_backend.rs` drives the production arm through all three.
+impl From<FactsAnswer> for Result<LimitsFacts, LimitsRefusal> {
+    fn from(answer: FactsAnswer) -> Self {
+        match answer {
+            FactsAnswer::Facts(facts) => Ok(facts.as_ref().clone()),
+            FactsAnswer::Refused(refusal) => Err(refusal),
+            FactsAnswer::Retry(state) => Err(state.refusal()),
+        }
+    }
+}
+
 /// Why a refresh was not admitted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Admission {
