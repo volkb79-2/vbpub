@@ -220,6 +220,42 @@ def test_legacy_token_count_marker_is_not_shifted_by_response_item_records(tmp_p
     assert token_row.marker == "1"
 
 
+def test_malformed_utf8_event_line_does_not_drop_or_shift_old_generation_usage(tmp_path):
+    # The shared JSONL reader must treat this first line as malformed: a raw
+    # 0x80 between the closing quote and the comma survives errors="replace"
+    # as a replacement character, so json.loads rejects the line. A decoder
+    # that ignored the byte instead would parse it as task_started and push
+    # every later ordinal-less marker down by one, which would either drop the
+    # token_count usage or attribute it to the wrong row.
+    first_line = (
+        b'{"timestamp": "2026-01-01T00:00:00Z", "type": "event_msg"\x80, '
+        b'"payload": {"type": "task_started"}}'
+    )
+    lines = [
+        first_line,
+        json.dumps({
+            "timestamp": "2026-01-01T00:00:01Z", "type": "event_msg",
+            "payload": {"type": "user_message", "message": "first turn"},
+        }).encode("utf-8"),
+        json.dumps({
+            "timestamp": "2026-01-01T00:00:02Z", "type": "event_msg",
+            "payload": {"type": "token_count", "info": {"last_token_usage": {
+                "input_tokens": 10, "output_tokens": 2, "total_tokens": 12,
+            }}},
+        }).encode("utf-8"),
+    ]
+    fp = tmp_path / "rollout-malformed-utf8.jsonl"
+    fp.write_bytes(b"\n".join(lines) + b"\n")
+
+    rows = stats.build_call_rows(fp, fmt="codex")
+
+    assert [row.kind for row in rows] == ["operator", "api_call"]
+    assert [row.marker for row in rows] == ["0", "1"]
+    assert rows[0].text_preview == "first turn"
+    assert rows[1].input_tokens == 10
+    assert rows[1].output_tokens == 2
+
+
 def test_question_response_item_fallback_marker_is_sorted_without_integer_coercion(tmp_path):
     question = "Which profile should be the default?"
     call_id = "old-question"
