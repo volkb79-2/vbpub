@@ -111,6 +111,21 @@ publication is stale only when the configured window says so, not whenever a tic
 required configuration values with no inline fallback; the map evicts the oldest entry first at
 either bound.
 
+**Freshness is monotonic, so a suspend does not age a record (HOB-138).** `FactsMap::is_stale`
+compares the acquisition stamp with `now` on the same monotonic clock
+(`bins/probe/src/hostfacts.rs:323-324`), the stamp is taken after the acquisition with the
+worker's clock (`bins/probe/src/hostfacts.rs:517`), and that clock is
+`SystemClock::mono_ns()` (`bins/probe/src/main.rs:139-140`), i.e. absolute
+`CLOCK_MONOTONIC` (`crates/kernel/src/clock.rs:211-214`), which stops while the system is
+suspended (`crates/kernel/src/clock.rs:10-11`). So `facts_max_age_ms` bounds elapsed
+*monotonic* time, not real time: after a two-hour suspend a record acquired just before it
+is still answered fresh. The clock is not changed here: `CLOCK_REALTIME` steps (NTP, a
+timezone-less VM clock fix) must neither age nor refresh a record, and `CLOCK_BOOTTIME`
+would fold suspend time into every interval the probe reports. The cost is this suspend
+case, accepted knowingly; what a consumer can rely on is stated in
+[`WIRE.md`](WIRE.md) §4.13, including that the answer carries no timestamp of its own to
+age it by.
+
 **No per-UID miss credit (`HOB-133` is superseded, not implemented).** The accepted design
 bounds *work*, not identities: one worker, one bounded queue, one in-flight refresh per name. A
 per-UID credit would still let N uids queue N refreshes and would add a meter whose window,
