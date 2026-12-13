@@ -264,10 +264,12 @@ Let `A = facts_max_age_ms`, `E = facts_max_entries`, `B = facts_max_bytes`,
 ### 3.1 Queue
 
 - Capacity `Q = max(1, E)` (`hostfacts.rs:410`); `E` is validated `1..=4096`.
-- At most one acquisition per name is in flight (`in_flight`), and each queued name is distinct
-  from every in-flight name because `admit` checks `in_flight` first (`:307`).
-- **Inequality:** queued names `≤ Q`, in-flight names `≤ Q` (one per distinct name that passed
-  admission); total outstanding `≤ Q + 1` (the one the worker has taken off the queue).
+- `in_flight` holds every name that was admitted and is not yet published: the queued names
+  plus the one the worker has taken off the queue. `admit` checks `in_flight` first, so a name
+  is present at most once (`:307`).
+- **Inequality:** queued names `≤ Q`; `in_flight.len() ≤ Q + 1`, because the worker can hold
+  one name while the queue is full (the fixed `a_full_queue_answers_overloaded_without_blocking`
+  constructs exactly that state). Total outstanding is `in_flight`, so it can be `Q + 1`.
 - **Exactly at the bound:** the next `try_send` returns `Err(Full)`. A cold name then answers
   `facts-cold` only if it is already in flight; otherwise `facts-overloaded` and nothing is
   queued. A stale name answers `facts-stale` and nothing is queued. A duplicate in-flight name
