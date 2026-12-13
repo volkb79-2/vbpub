@@ -458,6 +458,24 @@ def test_release_source_reader_distinguishes_default_from_missing_feature_identi
 
 
 @pytest.mark.parametrize(
+    ("labels", "expected"),
+    [
+        ({"cmru.source_mode": "head"}, "head"),
+        ({"cmru.source_mode": "origin-main"}, "origin-main"),
+        (None, "origin-main"),
+    ],
+)
+def test_resume_release_source_mode_keeps_the_recorded_mode_and_defaults_legacy_records(
+    tmp_path, labels, expected,
+):
+    _root, workspace = _workspace(tmp_path, labels=labels)
+
+    assert transaction.read_release_source_mode(
+        workspace.repo_root, workspace, feature_source=False,
+    ) == expected
+
+
+@pytest.mark.parametrize(
     "labels,needle",
     [
         ([], "labels are malformed"),
