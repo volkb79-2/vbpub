@@ -36,6 +36,19 @@ HARDENING = {
     "SystemCallArchitectures": "native",
 }
 
+#: Every key the shipped `[resource_limits]` table must carry, and why: the resolver's two
+#: inputs (`authored_fragment_roots`, `systemctl_path`) and the acquisition worker's
+#: publication-map bounds (`facts_max_age_ms`, `facts_max_entries`, `facts_max_bytes`). The
+#: table is closed on purpose: a new key is a reviewable change here, and the parser refuses a
+#: configuration missing any of these.
+RESOURCE_LIMITS_KEYS = {
+    "authored_fragment_roots",
+    "systemctl_path",
+    "facts_max_age_ms",
+    "facts_max_entries",
+    "facts_max_bytes",
+}
+
 
 def unit(path: Path) -> dict[str, dict[str, list[str]]]:
     """An INI-style key list; repeated keys stay repeated."""
@@ -260,7 +273,7 @@ class DeployUnits(unittest.TestCase):
         )
         self.assertEqual(
             set(self.config["resource_limits"]),
-            {"authored_fragment_roots", "systemctl_path"},
+            RESOURCE_LIMITS_KEYS,
             f"{CONFIG}: [resource_limits] keys",
         )
         self.assertEqual(
@@ -281,11 +294,18 @@ class DeployUnits(unittest.TestCase):
 
 
     def test_the_unit_grants_the_reads_the_adapter_needs(self):
-        """`resource-limits` only reads: the unit must allow exactly that, and hide nothing."""
+        """`resource-limits` only reads: the unit must allow exactly that, and hide nothing.
+
+        The table's two resolver keys name paths; the three `facts_max_*` keys bound the
+        acquisition worker's publication map, so they grant no read and need no new unit
+        path. The reads the worker does make stay covered: cgroup files under
+        `/sys/fs/cgroup` are readable under `ProtectControlGroups=yes`, and the fragment
+        roots under `/usr` and `/etc` are readable under `ProtectSystem=strict`.
+        """
         resource_limits = self.config["resource_limits"]
         self.assertEqual(
             set(resource_limits),
-            {"authored_fragment_roots", "systemctl_path"},
+            RESOURCE_LIMITS_KEYS,
             f"{CONFIG}: [resource_limits] keys",
         )
         program = resource_limits["systemctl_path"]
