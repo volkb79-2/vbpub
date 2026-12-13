@@ -341,7 +341,8 @@ authored_fragment_roots = ["/usr/lib/systemd/system", "/etc/systemd/system"]
 systemctl_path = "/usr/bin/systemctl"
                                    # required; absolute, no `..`; the systemd client the
                                    # resolver executes
-facts_max_age_ms = 5000            # required; 100..=60000; a record older than this is stale
+facts_max_age_ms = 5000            # required; 100..=60000; a record older than this is stale;
+                                   # derived from probe.tick_ms: five publication windows
 facts_max_entries = 256            # required; 1..=4096; the map's entry bound and queue capacity
 facts_max_bytes = 524288           # required; 32768..=16777216; the map's stored-byte bound
 ```
@@ -364,7 +365,11 @@ facts_max_bytes = 524288           # required; 32768..=16777216; the map's store
   `facts_max_entries` (also the refresh queue's capacity) and `facts_max_bytes` (the map's
   conservative stored-byte charge). At either bound the worker evicts the oldest entry first.
   A missing value is a start-up refusal (`serde`'s missing-field error names the key); a value
-  outside its range is a semantic refusal naming the key at its line.
+  outside its range is a semantic refusal naming the key at its line. The shipped 5 s is
+  **derived** from `probe.tick_ms`: it is five publication windows at the shipped 1000 ms, and
+  the deployment changes both together when it changes either. The window answers the
+  consumer's decision question (how old a limit fact may be when a reader acts on it), not the
+  sampler's publication cadence.
 - `store.dir` and `store.tmpfs_dir` are absolute, have no `..` component or control character,
   differ, and neither contains the other. Startup refuses an unknown or non-tmpfs
   `store.tmpfs_dir`; it never redirects tmpfs tiers below durable `store.dir`.
