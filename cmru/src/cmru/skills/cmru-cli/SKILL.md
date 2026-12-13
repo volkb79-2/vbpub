@@ -69,6 +69,7 @@ cmru release --no-build              # tag and push only
 cmru release ciu --skip-gates "operator: re-publish after release cleanup"   # ONLY on the operator's explicit say-so
 cmru release --resume cmru-release-20261006_101500-ciu-ab12cd
 cmru release --discard logs --discard artifacts   # also: --discard evidence (repeatable)
+cmru release --drain-root /srv/release-evidence   # move retained logs, artifacts and evidence outside the caller worktree
 cmru release --allow-tag-ahead-of-head            # a tag strictly ahead of the snapshot
 cmru release --show-run-details --log-append      # stream subprocess output; keep per-step logs
 ```
@@ -105,6 +106,16 @@ continue. A resume keeps the version the first attempt recorded (D-001): do not
 repeat `--minor`/`--major`/`--set-version`; one that selects a different version
 is refused (exit 4) before anything changes. There is no `release --abandon`:
 discarding is the `abandon` verb below.
+
+`--drain-root PATH` explicitly selects an existing durable directory outside
+both the caller worktree and the internal release transaction. CMRU moves the
+validated logs, declared artifact directories and gate evidence there under the
+same immutable-ID and manifest contract, and refuses an absent, escaping,
+symlink-crossing or already-occupied destination before cleanup. There is no
+implicit archive default. A successful release without `--drain-root` warns and
+names every retained path when those paths live in a removable worktree. Preserve
+those paths before cleanup, and pass `--drain-root PATH` on future releases when
+the evidence must survive removal of a `rel-*` worktree.
 
 Version is resolved BEFORE the tag, never after it. `--dry-run` checks the planned
 CMRU release version, the Run-Gate image identity, and the version named in the

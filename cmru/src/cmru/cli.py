@@ -221,6 +221,30 @@ def _sync_local_main_and_report(
     return False
 
 
+def _report_successful_release_retention(
+    retained: Sequence[Path], *, drain_root: Path | None,
+) -> None:
+    """Report where successful-release evidence lives before worktree cleanup."""
+    if not retained:
+        return
+    if drain_root is not None:
+        for path in retained:
+            log_info(f"Drained release output: {path}")
+        return
+    for path in retained:
+        log_info(f"Retained release output: {path}")
+    paths = "\n".join(f"  - {path}" for path in retained)
+    log_warn(
+        "Release evidence was retained only inside the removable caller worktree; "
+        "it will be deleted if that worktree is removed:\n"
+        f"{paths}\n"
+        "Preserve these paths before removing the worktree. For future releases, "
+        "the supported durable remedy is `cmru release --drain-root "
+        "<absolute-existing-directory-outside-the-caller-worktree>` with the same "
+        "release arguments."
+    )
+
+
 def _apply_output_options(args: object) -> None:
     """Carry explicit console/logging choices into all child step processes."""
     if getattr(args, "show_run_details", False):
@@ -4284,6 +4308,12 @@ def _child_release_args(
             result.append(f"--ahead-check-ref{equals}{remainder}")
             keep_next = not equals
             continue
+        if flag == "--drain-root":
+            resolved = getattr(forward_from, "_resolved_release_drain_root", None)
+            if isinstance(resolved, Path):
+                result.extend(["--drain-root", str(resolved)])
+                drop_next = not equals
+                continue
         if value.startswith("-") and value != "-":
             result.append(value)
             keep_next = not equals and flag in value_flags
@@ -7552,6 +7582,23 @@ def _release_launcher(
     origin_main_snapshots = None
     feature_requested = bool(getattr(vargs, "from_worktree", False))
     cmru_precondition_base = None
+    selected_drain_root = None
+    if getattr(vargs, "drain_root", None) is not None:
+        try:
+            selected_drain_root = transaction._resolve_release_drain_root(
+                repo_root, Path(vargs.drain_root).expanduser(),
+            )
+        except CmruError as exc:
+            _exit_for_domain_error(exc)
+        except _DOMAIN_ERRORS as exc:
+            log_error(str(exc))
+            sys.exit(1)
+        vargs._resolved_release_drain_root = selected_drain_root
+        if vargs.dry_run:
+            log_info(
+                "[DRY RUN] Successful release evidence would be drained to: "
+                f"{selected_drain_root}"
+            )
     if feature_requested:
         if vargs.allow_uncommitted:
             raise UsageRefusal(
@@ -7855,6 +7902,10 @@ def _release_launcher(
                     require_remote_branch_absent=feature_source_branch is not None,
                     feature_source=feature_source_branch is not None,
                 )
+                if selected_drain_root is not None:
+                    transaction._require_release_drain_root_outside_transaction(
+                        selected_drain_root, workspace.path,
+                    )
                 if feature_source_branch is not None:
                     try:
                         transaction.write_release_source(
@@ -7880,6 +7931,10 @@ def _release_launcher(
                 f"Release transaction {workspace.branch}: "
                 f"snapshot {workspace.base[:12]} at {workspace.path}"
             )
+            if getattr(vargs, "resume", None) and selected_drain_root is not None:
+                transaction._require_release_drain_root_outside_transaction(
+                    selected_drain_root, workspace.path,
+                )
             transaction.clear_plan_refused(transaction_root, workspace)
             rc = transaction.run_child(
                 workspace, child_args, project_names=release_scope,
@@ -7898,17 +7953,25 @@ def _release_launcher(
                 )
                 release_results = transaction.read_release_results(transaction_root, workspace)
                 if retain_logs or retain_artifacts or (retain_evidence and has_declared_evidence):
+                    retention_kwargs = {
+                        "retain_logs": retain_logs,
+                        "retain_artifacts": retain_artifacts,
+                        "retain_evidence": retain_evidence,
+                    }
+                    if selected_drain_root is not None:
+                        retention_kwargs["drain_root"] = selected_drain_root
+                        retention_kwargs["drain_root_resolved"] = True
                     retained = transaction.retain_success_outputs(
                         repo_root,
                         workspace,
                         configs,
                         release_results,
-                        retain_logs=retain_logs,
-                        retain_artifacts=retain_artifacts,
-                        retain_evidence=retain_evidence,
+                        **retention_kwargs,
                     )
-                for path in retained:
-                    log_info(f"Retained release output: {path}")
+                _report_successful_release_retention(
+                    retained,
+                    drain_root=selected_drain_root,
+                )
                 source = transaction.read_release_source(transaction_root, workspace)
                 feature_source = source is not None
                 if feature_source_expected and not feature_source:
@@ -9779,6 +9842,7 @@ def _build_cli():
         OptionSpec(("--skip-gates",), "release WITHOUT running the run-tests gate; the reason is recorded and published in each Release body (not valid with --resume)", metavar="REASON", parser_kwargs={"default": None, "type": _gates_reason}),
         *detail_opts,
         OptionSpec(("--discard",), "do not retain this kind of output after a successful release; repeat for several", metavar="{logs,artifacts,evidence}", parser_kwargs={"action": "append", "choices": ("logs", "artifacts", "evidence"), "default": None}),
+        OptionSpec(("--drain-root",), "move validated successful-release logs, artifacts, and evidence to an existing durable directory outside the caller worktree", metavar="PATH", parser_kwargs={"default": None, "type": _non_empty}),
         OptionSpec(("--ahead-check-ref",), "git ref the advisory ahead-of-origin report compares against (never blocks; snapshot is origin/main)", metavar="REF", parser_kwargs={"default": None}),
         OptionSpec(("--ref",), "DEPRECATED alias of --ahead-check-ref; removed in the next release", metavar="REF", parser_kwargs={"default": None}),
     )

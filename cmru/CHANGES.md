@@ -4,6 +4,17 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+- KI-158 FIXED: successful release evidence can now be drained directly to an explicit,
+  existing, durable directory outside the caller worktree with `cmru release --drain-root PATH`.
+  The established logs/artifacts/evidence coordinates and hash manifests move there before
+  transaction cleanup; absent, escaping, symlinked, or occupied destinations refuse with the
+  internal transaction retained. The root is resolved and validated in launcher preflight,
+  before dispatch, workspace creation, tags, builds, publications, or promotion; dry runs
+  validate it and report the resolved destination, and resumes reuse that resolution. Without
+  a drain root, successful completion now warns once with every caller-local path and the exact
+  future-release remedy instead of letting a later `rel-*` worktree removal silently delete
+  the only evidence.
+
 - KI-152 FIXED: a resumed R2 campaign now reuses fingerprint-matched survivor results only when their evidence proves a complete, normal, event-free run. Timeouts, crashes, incomplete/eventful results, and changed campaign/source/test/fixture fingerprints are rerun instead of consuming the campaign window ahead of later candidates.
 
 - KI-225 FIXED: release evidence rollback can no longer climb past its project boundary and remove an empty project root. The survivor `e2fcfc263ad8` now has a behavioral witness that fails under the harmful `and` → `or` mutation.
@@ -47,6 +58,8 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - KI-202 second half FIXED (installer only): the generated installer used to read a single page of the GitHub releases listing, so in a monorepo that publishes many tags a tool's own newest release fell off page 1 and the installer either picked an older version or failed with "No ... releases found". `resolve_latest_tag` now walks the listing page by page and stops at the first page holding a prefix match (the listing is creation-date descending, so later pages cannot hold a higher SemVer; a short or empty page is GitHub's end marker). `ciu/get.py` and `tls-edge/get.py` are regenerated from the changed template. The badge half of KI-202 stays OPEN — see the correction below.
 
 - KI-202 CORRECTION (the 8.1.0 fix is measured NOT to work): 8.1.0's own release still took the repository-wide GitHub "Latest" badge minutes after publishing, although it sent `make_latest: "false"` exactly as the item asked. Direct API experiments on 2026-12-10 against cmru's own release objects established the rule: `true` (either JSON boolean or the string) moves the badge; `false` in either form is ignored. GitHub assigns the badge to the newest non-draft, non-prerelease release and it can only be MOVED, never cleared. The field is kept because it states the intent, but KI-202 stays OPEN; the real options are publishing as prerelease/draft, documenting that `releases/latest` is meaningless in a monorepo, or an operator PATCH per publish. See KI-202 in the backlog for the measured table.
+
+- KI-158 merge follow-up: KI-201's preflight rename left one stale test stub naming the removed `_release_dind_image_preconditions` helper; the adversarial dry-run test now stubs `_release_handler_preconditions`.
 
 <!-- KI-30 originally refused a tagged release while this body was non-empty. KI-78 now
      folds pending notes into the version section in the disposable release candidate.
