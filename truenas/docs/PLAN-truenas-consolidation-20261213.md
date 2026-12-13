@@ -191,15 +191,137 @@ Sequencing note: P1 and P2 are churn only; P3/P4 are behaviour-adopting and dese
 their own reviews. If the operator prefers a smaller first landing, **P1 alone is
 safe** (paths only) and the rest follow as packages on the same branch.
 
-## 10. Open questions for the operator
+## 10. Decision resolution (operator, 2026-12-13)
 
-1. **D3**: golden-iso needs host-reachable SSH/API. Add reviewed publish support to
-   vm-lab (and relax the "forwards are not published" rule for this consumer), or keep
-   step1's host-side forwards and adopt vm-lab only for the golden *runtime*?
-2. **D4**: does the TrueNAS OCR corpus + glyphgrid number docs move to `truenas/`, or
-   stay in pwmcp as multi-corpus evidence?
-3. Should `truenas/tnt` also move under the umbrella physically (it already is: `truenas/tnt`)
-   or be renamed `truenas/tui`? (Recommend: keep `tnt`.)
-4. Is `truenas/unchained/` intended to become a cmru release project, or stay run-gate-only?
-5. Anything in `scripts/truenas/docs/evidence/` (5.2M) that must not move (host-specific
-   paths, TN-10)?
+| # | Decision | Resolution |
+|---|---|---|
+| 1-2 | Layout + disposition table | **ACCEPTED**, as in §§3-4. |
+| D3 | vm-lab extension + golden-iso network | **Accepted: extend vm-lab.** It gets a reviewed `--publish`/host-forward capability for consumers that need host-reachable SSH/API. Details §11. |
+| — | Secrets next to the image | **Accepted: one dir per golden.** Image + checksum + secret sidecar live together in the owning project's `vm-lab/<golden>/` (see §11.5) — *not* split across `downloads/vm-images`. |
+| 4 | VM work location | **Only v1001/r1002** until resources allow otherwise. |
+| D4 | pwmcp split | **Accepted: move** the TrueNAS OCR corpus, the TrueNAS glyphgrid number docs and the TrueNAS console/RPC tools to `truenas/`; pwmcp keeps the generic machinery and *references* `truenas` as the consumer/source of that corpus. |
+| D5 | cmru registration for `unchained` | Later. |
+| — | tnt rename | Keep `tnt`. |
+| — | `docs/evidence/` | Moves with the tree; host-specific path scrub is TN-10. |
+
+Review workflow for all packages below: implementer self-reviews and runs the gates; one independent
+review via **opendesign github2**; multi-part series get a **final pi openai gpt-6.2-sol high**
+review. Reviewers may apply easy fixes themselves and are encouraged to suggest improvements.
+
+## 11. vm-lab extension needed by TrueNAS (extend upstream, do not fork)
+
+Rationale: `vm-lab` is a general launcher; TrueNAS is one consumer. Every capability below is
+generic in nature and gets a generic option/profile field, with the TrueNAS values living in the
+`tcg_vm.py` front. Implementation happens in `vm-lab/` (not in `truenas/`).
+
+1. **Host-reachable forwards (`--publish` / profile field).** Today `core.py` renders only
+   `hostfwd=…` inside the guest network and adds no `--publish` (DESIGN-GUIDE "Forwards are not
+   published"). Add an explicit, default-off `--publish NAME:HOSTPORT|loopback-only` (and a
+   `VmProfile` field) that maps the container's published port(s) to the host. Rules: default
+   unchanged; each published port must be range-checked against the existing host-port table;
+   binding loopback-only by default (`127.0.0.1`), host-wide only with an explicit second flag;
+   the refusal messages name the consumer; `status` reports the mapping; a live acceptance on
+   r1002 proves a guest reached over a published SSH port. This is the D3 enabler for golden-iso
+   (SSH/API from the host) and for `netcup`/rollback workflows that need host exposure.
+2. **Generic golden layout (image + secrets co-located).** `disk promote` today writes
+   `<name>.raw` + `.sha256` into `--dest` and nothing else. Add a companion mode that promotes a
+   golden as a **directory** `<vm-lab>/<golden>/` containing `source.raw` (or `.raw.zst`),
+   its `.sha256`, and an optional `secrets.toml` (+ the project's rotation notes), all 0600/0700,
+   with the directory itself excluded from `downloads/vm-images`. `vm-lab` never reads or prints
+   secrets; it only keeps them in place and refuses symlinks and wrong modes (same rule as the
+   tnt/golden sidecars). TrueNAS goldens use this layout; `vm-images/` stays for public,
+   non-secret base images only.
+3. ~~Resume with a media-free config disk~~ **Already fixed** (VML-BL-34, `12b0b3893`:
+   `check_runner_manifest(allow_config_disk_omission=True)`). Confirm the regression exists
+   in the release; do not re-implement.
+4. **`console` parity needed to delete golden-iso's `qmp.py`**: `console reset` and
+   `console screendump` exist. Measured gaps (vbpub-rollback, 2026-12-13): `console
+   screendump` refuses an absolute path (simple name inside the state dir only), output is
+   PPM; `console text --engine vmscreen` fails on r1002 (`No module named vmscreen`).
+   Add: a JSON status carrying QMP state (for a driver's wait loop), an explicit `quit`
+   that is verifiably not `force-stop`, and an optional PNG/PPM note or documented
+   conversion. Keep the surface generic.
+5. **Cross-host placement.** Measured boundary (vbpub-rollback): `vm-lab` has **no remote-host
+   code** and must not gain any — every remote reach is the caller's (ssh via
+   `scripts/controller/hx.sh`/host table), then `vm-lab` runs locally on that host. Keep that
+   boundary; no `--remote` verb. Host provisioning stays `ciu`/netcup, gate transport
+   `remote-gate.sh`, distributed gates `fleetd`.
+6. **Measured host recipe (r1002, 2026-12-13) to hand every implementer**: everything on the
+   btrfs CoW volume (`/srv/cow/mdt-cow/vbpub/...`; `/home/runner` is ext4 so reflink fails);
+   run as `runner` (`su -s /bin/bash runner -c …`), never root; image `vm-lab-qemu:local`;
+   `--ovmf-code/--ovmf-vars` are REQUIRED (no defaults); `--forward HOST:GUEST`;
+   `--plain-host` mandatory there and the Docker network must pre-exist (default `bridge` is
+   refused); `--cgroup-parent dev-background.slice`; state dirs must be empty at start;
+   serial `<state-dir>/serial.log`, QMP `<state-dir>/qmp.sock`; watch the qemu child
+   (`docker top NAME | awk '/qemu-system/{print $2}'`). **r1002 = one heavy guest at a
+   time** (7.9 GiB host shared with a production game server; VM count is not the limit,
+   RAM is — `docker start` will not refuse and the OOM killer decides).
+
+Deliver each as its own small package in `vm-lab/` with its own tests and a live acceptance on
+r1002/v1001; the TrueNAS front consumes them afterwards. Do not reuse guest names `dr189-*` or
+the dir `/srv/cow/mdt-cow/vbpub/dr189-p2/` (rollback owns them).
+
+## 12. TN-series cleanup (separate agent, own worktree)
+
+Operator asked for the `TN-NN` items fixed in a separate agent. Scope, in priority order:
+
+| TN | Current | Plan |
+|---|---|---|
+| TN-02 | OPEN Major | **Port the API/VM CLIs into `tnt` first** (TNT-60/TNT-61 ports), then delete `truenas-api.py`, `install-vm.py`, `truenas_api_client.py` and their tests; keep `tcg_vm.py`/`accept-update-survival.py`. |
+| TN-01 | OPEN Major | Rootless `vanilla-iso-patcher` (the TODO's options: squashfs-tools-ng tar streaming, fakeroot, throwaway container) + `--work-dir` outside the worktree; acceptance: full `create` as invoking user, no root-owned leftovers. |
+| TN-04..TN-09, TN-08 | OPEN Minor | Live-acceptance items: run on v1001/r1002 where a host is needed; each closes with a recorded lane result, not a doc edit. |
+| TN-14 | OPEN Minor | Optional first-boot rotation helper; only if the manual checklist route stays. |
+| TN-17 | OPEN 2026-11-13 | `accept.py` lock path from config (`--lock-path`/env), keeping the current program-dir default. |
+| TN-18 | OPEN 2026-11-24 | Cross-entry with vm-lab VML-BL-11: TrueNAS docs gain the read-only cgroup + D-Bus mount requirement and a scope test. |
+| TN-10 | OPEN Minor | Host-agnostic evidence links; do it inside the P1/P5 doc sweep. |
+
+Do NOT reopen TN-03/TN-11/TN-13/TN-15/TN-16 (FIXED). Keep TN-16's bundle-member rule: no TN package
+edits bytes of `boot-pool-patch/v27/README.md`.
+
+## 13. Post-goal: TrueNAS 27.0.0 GA adoption (new-work boundary)
+
+Measured 2026-12-13: `https://iso.sys.truenas.net/TrueNAS-27/27.0.0/TrueNAS-27.0.0.iso` exists
+(2,702,669,824 bytes, SHA-256 `82654bb3c0b86fd548c7e38ae4cfbdf74f3d47311c9d33c7ecac7e6d20ff6a06`,
+Last-Modified 2026-12-08). This is the first registered **v27 GA**; RC.1 can finally be retired.
+
+Until the goal closes, do only the cheap capture steps below (no adapter edits, no host mutation).
+
+### 13.1 Capture (allowed anytime; small, no host risk)
+- Download the GA ISO into `downloads/iso/` with its `.sha256` (verify against the URL above).
+- Inspect the installer source: `truenas_installer/install.py` SHA-256 and partition call
+  (COMPATIBILITY.md's table already predicts the same `sgdisk -n3:0:0` shape as RC.1 and v28
+  nightly — confirm on the GA tree). Record it in `vanilla-iso-patcher/COMPATIBILITY.md`.
+- Extract the GA middleware target tree; run `patch_drift.py diagnose --candidate-version
+  27.0.0 --reference-build 27.0.0-RC.1 --root <extracted>`. Report drift only; no install.
+- Re-check the `truenas_api_client` pin: `TNT-31` re-pins from TS-27.0.0-RC.1 to the GA tag
+  once the tag is ≥14 days old (freshness rule). The GA tag now likely exists; date it.
+
+### 13.2 Adoption series (starts only after the goal is done, and only if the plan is green)
+1. **Adapter `v27-ga`**: retarget the 9-patch series to the GA tree, review every changed hunk,
+   capture `targets.sha256` + `target_count` + install-bundle digest; add `27.0.0` to
+   `supported-builds.json`; retire `27.0.0-RC.1` as the release base (keep the row for installed
+   hosts' reapply allowlist until they move).
+2. **Patcher profile**: add `"27.0.0": "v27"` to `iso_profiles.py` once `install.py` is verified;
+   rebuild the bounded 16 GiB ISO and re-run the build checks (`sgdisk -v`, both El Torito entries,
+   byte-identical outside the squashfs). Keep the unattended-relaxed pin rule unless the GA
+   installer passes its checks.
+3. **TN-04 / TN-08 live closure on v1001/r1002**: install the GA bounded ISO on a guest, run the
+   full API/UI matrices (Path A/B), then the update/reapply survival matrix against the registered
+   v28 nightly. Only v1001-r1002 work.
+4. **Build new ISOs**: golden restore ISO (now via the vm-lab golden layout in §11.2), bounded
+   install ISOs per path, sha256 for each; store images + sidecars together.
+5. **tnt**: bump the v27 contract only where the GA method set changed (`doctor --online`
+   manifest diff on GA), re-pin the client (TNT-31), re-run `live-v27` + `live-update` on the
+   GA guest; release `tnt` 0.5.0 when green.
+6. **Docs/CHANGES for every touched project**; record the matrix in ACCEPTANCE-RESULTS.md.
+
+## 14. Ordering and goal acceptance
+
+Goal done = P1-P5 merged + vm-lab extensions landed and live-accepted on r1002 + TN series closed
++ the three follow-ups (D5 later, pwmcp references updated). Then §13 starts as a new goal.
+
+Immediate dispatch order:
+1. (this session) P1 move package on the `truenas-20261213_065236-unchained` branch.
+2. (vm-lab agent) §11 items 1-4, each with a live acceptance on r1002.
+3. (separate agent) TN series on its own worktree.
+4. P2/P3/P4/P5 as the vm-lab items land; §13 capture steps can run in parallel (downloads only).
