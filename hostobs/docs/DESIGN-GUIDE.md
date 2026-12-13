@@ -72,7 +72,12 @@ than `facts_max_age_ms` answers `facts-stale`; a cold request whose refresh was 
 queue answers `facts-overloaded`; a vanished enclosing-slice directory answers
 `facts-source-lost`; a record that would not fit the observer reply bound answers
 `facts-too-large`. One refresh per name is in flight, so a retry loop collapses into the first
-request's work. A stored failure is repeated while its entry is fresh; a retry after
+request's work — and an in-flight mark is a statement about a *live* worker: the worker shares an
+`alive` flag with the handle, cleared where its loop ends and by its `Drop`, and a request finding
+a mark whose worker has stopped answers `internal` instead of `facts-cold`. Without that check a
+mark left by a worker that exited before publishing (a unit dequeued and never armed, or a panic
+outside the guard) would promise a refresh that can never happen, which is the one thing the
+in-flight guard exists to prevent. A stored failure is repeated while its entry is fresh; a retry after
 `facts_max_age_ms` answers `facts-stale` and admits one refresh. The cost is a recovery latency
 of one maximum-age window, chosen over re-acquiring a structural failure on every retry. The worker computes the widest reply the record could render from the resolved strings
 before it reads any slice file, and refuses one over the observer's `max_reply_bytes` as

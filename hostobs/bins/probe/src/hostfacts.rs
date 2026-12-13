@@ -204,6 +204,12 @@ enum Admission {
 pub struct HostFactsHandle {
     shared: Arc<Mutex<FactsMap>>,
     queue: Option<SyncSender<String>>,
+    /// Whether the acquisition thread is still running. Cleared when [`run`] returns and by
+    /// [`HostFactsWorker`]'s `Drop`, so a mark a dead worker left behind cannot answer
+    /// `facts-cold` — a positive statement about a refresh that will never happen, which is
+    /// what the in-flight guard's own doc condemns. It is one atomic load, not a lock: the
+    /// map's mutex is taken anyway, and this must not depend on which order the two are read.
+    alive: Arc<AtomicBool>,
 }
 
 impl HostFactsHandle {
@@ -216,6 +222,7 @@ impl HostFactsHandle {
         HostFactsHandle {
             shared: Arc::new(Mutex::new(FactsMap::default())),
             queue: None,
+            alive: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -223,7 +230,9 @@ impl HostFactsHandle {
     ///
     /// This never blocks: a cold request whose refresh is refused by a full queue is
     /// [`FactsState::Overloaded`], a stale record still answers [`FactsState::Stale`] while
-    /// nothing is queued, and a duplicate request for an in-flight name queues nothing.
+    /// nothing is queued, and a duplicate request for an in-flight name queues nothing. A mark
+    /// whose worker has stopped answers [`LimitsRefusal::Internal`]: the mark is not a promise
+    /// of a refresh once nothing can publish it.
     #[must_use]
     pub fn answer(&self, unit: &str, now_ns: u64) -> FactsAnswer {
         let Some(queue) = &self.queue else {
@@ -245,7 +254,12 @@ impl HostFactsHandle {
                 Record::Retry(state) => FactsAnswer::Retry(*state),
             };
         }
-        if map.in_flight.contains(unit) {
+        // A mark left by a worker that is gone is not a promise of a refresh: with the thread
+        // ended, `admit` below answers `internal` (the queue is disconnected), and that is the
+        // honest answer for a name nobody is acquiring. Checking `alive` here rather than
+        // trusting the mark keeps the "facts-cold is a refresh in progress" sentence true for
+        // every way a worker can stop, not only for the guarded ones.
+        if map.in_flight.contains(unit) && self.alive.load(Ordering::SeqCst) {
             return FactsAnswer::Retry(FactsState::Cold);
         }
         match map.admit(unit, queue) {
@@ -284,6 +298,7 @@ impl Clone for HostFactsHandle {
         HostFactsHandle {
             shared: Arc::clone(&self.shared),
             queue: self.queue.clone(),
+            alive: Arc::clone(&self.alive),
         }
     }
 }
@@ -420,6 +435,8 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct HostFactsWorker {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// Shared with the handle: see [`HostFactsHandle::alive`].
+    alive: Arc<AtomicBool>,
 }
 
 impl HostFactsWorker {
@@ -437,8 +454,10 @@ impl HostFactsWorker {
         let (queue, requests) = sync_channel(capacity);
         let shared = Arc::new(Mutex::new(FactsMap::new(config)));
         let stop = Arc::new(AtomicBool::new(false));
+        let alive = Arc::new(AtomicBool::new(true));
         let worker_shared = Arc::clone(&shared);
         let worker_stop = Arc::clone(&stop);
+        let worker_alive = Arc::clone(&alive);
         let worker_config = config;
         let thread = thread::Builder::new()
             .name(String::from("hostobs-hostfacts"))
@@ -450,22 +469,29 @@ impl HostFactsWorker {
                     &worker_stop,
                     &clock,
                     worker_config,
-                )
+                );
+                // The loop has ended: the queue stops being served, so no later mark is a
+                // refresh in progress. A panic inside `run` unwinds past this; the worker's
+                // `Drop` clears it for that path.
+                worker_alive.store(false, Ordering::SeqCst);
             })?;
         Ok((
             HostFactsHandle {
                 shared,
                 queue: Some(queue),
+                alive: Arc::clone(&alive),
             },
             HostFactsWorker {
                 stop,
                 thread: Some(thread),
+                alive,
             },
         ))
     }
 
     /// Stop and join the thread; called once, after the serve loop has returned.
     pub fn shutdown(mut self) {
+        self.alive.store(false, Ordering::SeqCst);
         self.stop.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -475,6 +501,7 @@ impl HostFactsWorker {
 
 impl Drop for HostFactsWorker {
     fn drop(&mut self) {
+        self.alive.store(false, Ordering::SeqCst);
         self.stop.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -665,9 +692,9 @@ fn limits_window(window: hostobs_kernel::resource_limits::PsiWindow) -> PsiWindo
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::mpsc::{sync_channel, SyncSender};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use hostobs_kernel::fs::MemFs;
@@ -986,6 +1013,54 @@ mod tests {
     }
 
     #[test]
+    fn an_in_flight_mark_a_dead_worker_left_behind_is_not_facts_cold() {
+        // F2-10's sentence, unconditionally. `answer` returned `facts-cold` on a mark alone,
+        // before it ever asked the queue, so a mark left by a worker that exited before
+        // publishing (a unit dequeued and never armed, or a panic outside the guard) was a
+        // permanent `facts-cold` — a promise of a refresh that can never happen, which is what
+        // the guard's own doc condemns. The mark is constructed directly against a handle with
+        // no worker and a disconnected queue, which is the residue itself rather than a race
+        // that a loaded host may or may not reach.
+        let (queue, requests) = sync_channel(1);
+        drop(requests);
+        let shared = Arc::new(Mutex::new(FactsMap::new(config())));
+        shared
+            .lock()
+            .expect("map")
+            .in_flight
+            .insert(String::from("foo.service"));
+        let handle = HostFactsHandle {
+            shared,
+            queue: Some(queue),
+            alive: Arc::new(AtomicBool::new(false)),
+        };
+        assert_eq!(
+            handle.answer("foo.service", 1),
+            FactsAnswer::Refused(LimitsRefusal::Internal),
+            "a mark whose worker is gone answers internal, never a promised facts-cold"
+        );
+        // The same map with a live worker keeps the sentence this way round: the mark IS a
+        // refresh in progress, and the answer is cold.
+        let (queue, requests) = sync_channel(1);
+        let shared = Arc::new(Mutex::new(FactsMap::new(config())));
+        shared
+            .lock()
+            .expect("map")
+            .in_flight
+            .insert(String::from("foo.service"));
+        let handle = HostFactsHandle {
+            shared,
+            queue: Some(queue),
+            alive: Arc::new(AtomicBool::new(true)),
+        };
+        assert_eq!(
+            handle.answer("foo.service", 1),
+            FactsAnswer::Retry(FactsState::Cold)
+        );
+        drop(requests);
+    }
+
+    #[test]
     fn a_complete_record_is_published_with_every_enclosing_slice() {
         let (handle, worker, _now) = worker_with(Box::new(CannedResolver), slices_fs(), config());
         assert_eq!(
@@ -1168,6 +1243,7 @@ mod tests {
         let handle = HostFactsHandle {
             shared: Arc::new(std::sync::Mutex::new(map)),
             queue: Some(queue),
+            alive: Arc::new(AtomicBool::new(true)),
         };
         assert_eq!(
             handle.answer("foo.service", 11),
@@ -1193,6 +1269,7 @@ mod tests {
         let handle = HostFactsHandle {
             shared: Arc::new(std::sync::Mutex::new(map)),
             queue: Some(queue),
+            alive: Arc::new(AtomicBool::new(true)),
         };
         assert_eq!(
             handle.answer("foo.service", 11 + config().max_age_ns),
@@ -1286,6 +1363,7 @@ mod tests {
         let handle = HostFactsHandle {
             shared: Arc::new(std::sync::Mutex::new(map)),
             queue: None,
+            alive: Arc::new(AtomicBool::new(true)),
         };
         assert_eq!(
             handle.answer("foo.service", 6),
