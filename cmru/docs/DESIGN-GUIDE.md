@@ -1818,12 +1818,13 @@ and the [S9 bundle configuration](SPEC.md#s9--reproducibility).
 The hard-exclude rule is one bundle-relative predicate shared by source copying, archive
 creation, and manifest enumeration. This matters because filtering only one phase either drops a
 legitimate runtime file without notice or lets a stage-created sensitive file reach the archive
-without a manifest entry. Suffix rules apply to regular files, so a directory named `certs.pem/`
-does not hide files beneath it. `[archive].keep` is an exact, reviewed exception for suffix-class
-files such as `.env` and `.pem`; it cannot override `.git`, `minisign.key`, cache directories,
-`node_modules`, or `.pyc`. Copy skips emit one WARN per path per build. A stage-created suffix
-file without an exact keep entry fails before archive creation. Suffix matching is currently
-case-sensitive, and secret-class names outside the exclusion list remain eligible (KI-167).
+without a manifest entry. Suffix and `.env` / `.env.*` matching is case-insensitive, while
+`[archive].keep` remains an exact, case-sensitive path. Keep is the reviewed exception for
+suffix-class files such as `.env.example` and `.pem`; it cannot override `.git`, `minisign.key`,
+the default or configured exact credential names, cache directories, `node_modules`, or `.pyc`.
+Copy skips emit one WARN per path per build. A stage-created protected file without an exact keep
+entry fails before archive creation. `[archive].extra_secret_names` additively names extra exact
+credential basenames and can never shrink the default set (KI-167).
 Included source symlinks and stage-created symlinks are refused so the builder cannot dereference
 their targets into the artifact. This is a path policy, not content inspection: a stage step is
 executable project code, and content written under an ordinary filename remains eligible for the

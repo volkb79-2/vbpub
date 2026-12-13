@@ -709,9 +709,11 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - fix(cmru): align bundle copy, archive, and manifest exclusions; derive dev versions, clean staged trees, and canonicalize manifest tags (KI-162..165).
 - fix(cmru): refuse bundle source symlinks that could dereference outside the selected tree (KI-166).
 - fix(cmru): remove both bundle and wheel staging trees after success, deduplicate skipped-path warnings, and check manifest membership immediately before archiving (KI-164).
+- fix(cmru): harden bundle secret classes with case-insensitive suffixes, protected `.env` / `.env.*` names, and additive exact credential names (KI-167).
 
 ### Changed
 - Bundle builds no longer implicitly keep `pyproject.toml`; add `keep = ["pyproject.toml"]` under `[archive]` when that exact bundle-relative file is needed.
+- Bundle secret classes now match case-insensitively; use exact, case-sensitive `[archive].keep` entries for reviewed public exceptions and `[archive].extra_secret_names` to extend protected credential basenames.
 - Hash both tester-base build inputs when checking the local base image identity.
 <!-- cmru: pending release notes end -->
 
