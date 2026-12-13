@@ -569,8 +569,11 @@ the cap or past a label the model refuses (too long, or carrying a control byte 
 own label rule). The count therefore covers the cgroups the walk **saw** and did not publish —
 at the row cap, at the stack bound, or with an unusable identity or label — and it is a lower
 bound ("at least N"): a subtree below a cgroup the walk never listed is not counted at all,
-while a cgroup the walk could not list — one popped after the visit bound was spent, or one
-whose own directory listing was refused — is counted once. A directory whose name is not valid
+while a cgroup whose own directory listing was refused is counted once at the cgroup that could
+not be listed. There is no "popped past the visit bound" case to count: the stack empties
+before the bound is spent (`rows + stack <= cap`, and a row is added only by a candidate that
+passed the visit test), so the walk's `visits >= cap` guard is defence and the walk visits at
+most `cap` cgroups. A directory whose name is not valid
 UTF-8 has no label at all: labels are UTF-8 strings, no escaped spelling exists, and the cgroup
 is counted once while neither it nor its subtree is published (`D-P6A-2`).
 
