@@ -3294,7 +3294,8 @@ Verbs that exit `4` (root and delegates):
 - `release`: the release plan is refused (S12.2a/S12.2b, including stale tool-deps at the plan
   stage), uncommitted paths in a selected project block the run, or another release transaction
   already holds the release lock;
-- `build`: uncommitted paths in a selected project block the build (it snapshots `origin/main`),
+- `build`: uncommitted paths in a selected project block the build (it snapshots the checked-out
+  commit by default, or the explicit `--from-origin-main` snapshot),
   or another release transaction already holds the release lock;
 - `abandon`: ambiguous or published transactions block it (also on `--dry-run`), origin state
   changed on the post-confirmation re-check, or another release transaction already holds the lock;
