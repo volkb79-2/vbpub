@@ -1908,12 +1908,23 @@ fn host_facts_worker(
     fs: MemFs,
     config: FactsConfig,
 ) -> (HostFactsHandle, HostFactsWorker) {
+    host_facts_worker_published_at(resolver, fs, config, HOST_FACT_CLOCK)
+}
+
+/// The same worker with an explicit publication clock, so a test can publish a record *before*
+/// the turn clock it is read at and drive the stale arm with a real age instead of a sleep.
+fn host_facts_worker_published_at(
+    resolver: Box<dyn UnitResolver + Send>,
+    fs: MemFs,
+    config: FactsConfig,
+    published_at_ns: u64,
+) -> (HostFactsHandle, HostFactsWorker) {
     let sources = HostFacts {
         resolver,
         fs: Box::new(fs),
         authored_fragment_roots: vec![PathBuf::from("/usr/lib/systemd/system")],
     };
-    let clock: Arc<dyn Fn() -> u64 + Send + Sync> = Arc::new(|| HOST_FACT_CLOCK);
+    let clock: Arc<dyn Fn() -> u64 + Send + Sync> = Arc::new(move || published_at_ns);
     HostFactsWorker::spawn(sources, config, clock).expect("the acquisition worker starts")
 }
 
@@ -2038,6 +2049,12 @@ fn the_production_backend_maps_every_worker_answer_to_the_verbs_reply() {
     //     found the bounded queue full must answer `facts-overloaded`, not `internal`;
     //  3. `FactsAnswer::Refused(UnitNotRunning) => Ok(_)` or `=> Err(Internal)`: the stored
     //     refusal is answered with its own code, never as a fact set or a build failure.
+    //
+    // The two states a request never reaches by admission — `Stale`, `SourceLost` and
+    // `TooLarge` — cannot be produced by the queue alone, so each has its own sibling test
+    // (`a_stale_record_`, `a_vanished_slice_`, `a_record_past_the_reply_bound_answers_`below):
+    // `Retry(Stale) => Err(Internal)` used to survive here because only Cold and Overloaded
+    // were driven.
 
     // 1. A map answer: the published record, cloned into the verb's reply.
     let temp = TempDir::new("live-backend-host-facts");
@@ -2113,6 +2130,79 @@ fn the_production_backend_maps_every_worker_answer_to_the_verbs_reply() {
         await_limits_answer(&backend, "foo.service"),
         Err(LimitsRefusal::UnitNotRunning),
         "the map's stored refusal is answered with its own code"
+    );
+    worker.shutdown();
+}
+
+/// One fixture tree with the two enclosing slice directories a `foo.service` record reads.
+fn two_slice_tree() -> MemFs {
+    let mut fs = MemFs::new();
+    slice_directory(&mut fs, "/system.slice", 10);
+    slice_directory(&mut fs, "", 20);
+    fs
+}
+
+#[test]
+fn a_stale_record_answers_facts_stale_through_the_production_backend() {
+    // F2-4's `Retry(FactsState::Stale)` arm. `Retry(Stale) => Err(Internal)` survived every
+    // test before this one: the published record is older than the window, so `answer` takes
+    // the stale branch and the mapping must turn it into `facts-stale`, never `internal`.
+    let temp = TempDir::new("live-backend-host-facts");
+    let mut stale_window = host_facts_config();
+    stale_window.max_age_ns = 1_000;
+    let (handle, worker) = host_facts_worker_published_at(
+        Box::new(CannedResolver),
+        two_slice_tree(),
+        stale_window,
+        0,
+    );
+    let mut backend = backend_with_host_facts(&temp, handle, fixture_annotator());
+    backend.begin_turn(HOST_FACT_CLOCK);
+    assert_eq!(
+        await_limits_answer(&backend, "foo.service"),
+        Err(LimitsRefusal::FactsStale),
+        "a record older than the window is facts-stale, never internal"
+    );
+    worker.shutdown();
+}
+
+#[test]
+fn a_vanished_slice_answers_facts_source_lost_through_the_production_backend() {
+    // F2-4's `Retry(FactsState::SourceLost)` arm: the resolver names a unit whose enclosing
+    // slice directories are not in the tree, which is the vanished-source state the worker
+    // reports instead of rows whose every leaf is `unknown`.
+    let temp = TempDir::new("live-backend-host-facts");
+    let (handle, worker) =
+        host_facts_worker(Box::new(CannedResolver), MemFs::new(), host_facts_config());
+    let mut backend = backend_with_host_facts(&temp, handle, fixture_annotator());
+    backend.begin_turn(HOST_FACT_CLOCK);
+    assert_eq!(
+        await_limits_answer(&backend, "foo.service"),
+        Err(LimitsRefusal::FactsSourceLost),
+        "a slice directory that is gone is facts-source-lost, never internal"
+    );
+    worker.shutdown();
+}
+
+#[test]
+fn a_record_past_the_reply_bound_answers_facts_too_large_through_the_production_backend() {
+    // F2-4's `Retry(FactsState::TooLarge)` arm: the reply bound is projected before any slice
+    // file is read, and a record that cannot fit answers `facts-too-large` rather than a
+    // truncated fact set or a build failure.
+    let temp = TempDir::new("live-backend-host-facts");
+    let mut tiny_reply = host_facts_config();
+    tiny_reply.reply_max_bytes = 1;
+    let (handle, worker) = host_facts_worker(
+        Box::new(CannedResolver),
+        two_slice_tree(),
+        tiny_reply,
+    );
+    let mut backend = backend_with_host_facts(&temp, handle, fixture_annotator());
+    backend.begin_turn(HOST_FACT_CLOCK);
+    assert_eq!(
+        await_limits_answer(&backend, "foo.service"),
+        Err(LimitsRefusal::FactsTooLarge),
+        "a record past the reply bound is facts-too-large, never internal"
     );
     worker.shutdown();
 }
