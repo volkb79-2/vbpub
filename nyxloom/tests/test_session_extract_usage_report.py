@@ -14,15 +14,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
 from nyxloom.cli_harness import main as harness_main
 from nyxloom.session_extract import locate, stats, usage_report
 from nyxloom.session_extract.locate import FamilyIssue, FamilyMember, SessionFamily
 from nyxloom.session_extract.usage_records import (
     UsageRecord,
     codex_usage_record,
-    iter_usage_records,
     iter_unique_claude_messages,
+    iter_usage_records,
 )
 from nyxloom.session_extract.usage_report import build_usage_report
 
@@ -1700,6 +1699,8 @@ def test_pi_run_stream_as_primary_keeps_controller_run_role_and_counts(tmp_path)
 
 
 def test_unresolvable_family_reference_is_reported_without_aborting(monkeypatch, tmp_path):
+    import jsonschema
+
     source = _write_jsonl(tmp_path / "claude.jsonl", [
         _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
     ])
@@ -1727,6 +1728,12 @@ def test_unresolvable_family_reference_is_reported_without_aborting(monkeypatch,
 
     assert report["family"]["status"] == "indeterminate"
     assert any(issue["code"] == "path_resolution_failed" for issue in report["family"]["issues"])
+    schema_path = (
+        Path(__file__).resolve().parents[1] / "src" / "nyxloom" / "schemas"
+        / "session-family-usage-v1.schema.json"
+    )
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    assert jsonschema.Draft202012Validator(schema).is_valid(report)
 
 
 def test_pi_extract_report_projection_matches_family_totals_with_partial_fields(tmp_path):

@@ -327,6 +327,67 @@ def test_claude_tool_names_survive_matching_discarded_sidechain_copy(tmp_path):
             assert dedupe.tool_names_by_source_seq[primary_seq] == ["read"]
 
 
+def test_claude_tool_names_stay_aligned_after_corrupt_utf8_record(tmp_path):
+    def tool_record(uuid, timestamp, text, name):
+        return _rec(
+            type="assistant", uuid=uuid, timestamp=timestamp,
+            message={
+                "role": "assistant", "model": "claude-sonnet-5", "usage": _usage(),
+                "content": [
+                    {"type": "text", "text": text},
+                    {"type": "tool_use", "id": f"{uuid}-tool", "name": name, "input": {}},
+                ],
+            },
+        )
+
+    first = tool_record("first", "2026-01-01T00:00:00Z", "first answer", "read")
+    corrupt = tool_record("corrupt", "2026-01-01T00:00:01Z", "corrupt answer", "wrong")
+    second = tool_record("second", "2026-01-01T00:00:02Z", "second answer", "write")
+    corrupt_line = json.dumps(corrupt).encode("utf-8").replace(
+        b'"type": "assistant"', b'"type":\xff "assistant"', 1,
+    )
+    assert b"\xff" in corrupt_line
+    path = tmp_path / "corrupt-utf8.jsonl"
+    path.write_bytes(
+        json.dumps(first).encode("utf-8") + b"\n" + corrupt_line + b"\n"
+        + json.dumps(second).encode("utf-8") + b"\n"
+    )
+
+    rows = stats.build_call_rows(path, fmt="claude-code")
+
+    assert [
+        (row.marker, row.tools_called) for row in rows if row.tools_called
+    ] == [("first", ["read"]), ("second", ["write"])]
+
+
+def test_claude_adapter_skips_non_object_jsonl_records(tmp_path):
+    def tool_record(uuid, timestamp, text, name):
+        return _rec(
+            type="assistant", uuid=uuid, timestamp=timestamp,
+            message={
+                "role": "assistant", "model": "claude-sonnet-5", "usage": _usage(),
+                "content": [
+                    {"type": "text", "text": text},
+                    {"type": "tool_use", "id": f"{uuid}-tool", "name": name, "input": {}},
+                ],
+            },
+        )
+
+    first = tool_record("first", "2026-01-01T00:00:00Z", "first answer", "read")
+    second = tool_record("second", "2026-01-01T00:00:02Z", "second answer", "write")
+    path = tmp_path / "non-object.jsonl"
+    path.write_text(
+        "\n".join((json.dumps(first), "[]", json.dumps(second))) + "\n",
+        encoding="utf-8",
+    )
+
+    rows = stats.build_call_rows(path, fmt="claude-code")
+
+    assert [
+        (row.marker, row.tools_called) for row in rows if row.tools_called
+    ] == [("first", ["read"]), ("second", ["write"])]
+
+
 def test_condensed_marks_duplicate_only_response_as_a_copy_not_a_zero_answer(tmp_path):
     message = {
         "role": "assistant",
@@ -387,9 +448,9 @@ def test_context_size_sums_the_three_usage_components(tmp_path):
 
 
 def test_profile_running_words_matches_what_select_would_keep(tmp_path):
+    from nyxloom.session_extract import classifier
     from nyxloom.session_extract.adapters import claude_code
     from nyxloom.session_extract.config import ExtractConfig
-    from nyxloom.session_extract import classifier
     from nyxloom.session_extract.select import select
 
     fp = _write_fixture(tmp_path)
