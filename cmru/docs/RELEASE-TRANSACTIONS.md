@@ -294,19 +294,25 @@ before this record existed resumes only when its committed release-history commi
 version (one new dated changelog section since the base); otherwise CMRU refuses and the
 candidate must be abandoned and released anew.
 
-Do not copy generated files back into the caller's dirty checkout. A successful
-transaction removes the ephemeral branch/worktree, but retains its project logs, declared
-artifacts, and declared gate evidence by default first: logs move into
+Do not copy generated files back into the caller's dirty checkout. On a clean retention pass,
+the transaction removes the ephemeral branch/worktree, but retains
+its project logs, declared artifacts, and declared gate evidence by default first: logs move into
 `<project>/logs/cmru-release/<immutable-id>/`, explicitly declared artifact directories move
 into `<project>/artifacts/<immutable-id>/` with the existing `release.json` SHA-256 inventory,
 and `evidence_paths` move into `<project>/evidence/cmru-release/<immutable-id>/` with an
-`evidence.json` source-commit/hash inventory. Pass `release --discard logs`,
+`evidence.json` source-commit/hash inventory. If one or more declared evidence paths is missing,
+the other available logs, artifacts, and evidence paths are still retained and the manifest
+records the missing declarations under `missing_paths`. The invocation then exits 6 with the
+distinct `SUCCEEDED-WITH-DEGRADED-EVIDENCE` outcome. Its message leads with publication and
+promotion success, names each missing path, lists the retained destinations, and says the retained
+set is incomplete. A clean all-present retention pass exits 0 with no additional output or record
+fields. A degraded pass retains the candidate worktree for inspection. Pass `release --discard logs`,
 `--discard artifacts`, and/or `--discard evidence` to opt out of each
 half. A project that declares no `project.release.artifact_dirs` or no
 `project.release.evidence_paths` simply has nothing to retain for that half and is skipped,
 not an error. Evidence declarations name only project-relative files/directories produced by
-the release gate; missing, escaping, or symlinked paths fail retention and preserve the
-worktree for inspection.
+the release gate; escaping or symlinked paths fail retention, while an absent declaration
+degrades only the evidence outcome.
 
 ### Caller-main cleanup
 
@@ -427,19 +433,21 @@ is then rejected as a non-fast-forward. Because the candidate is already built a
 cmru never rebases it and never force-pushes. Instead it:
 
 1. fetches `origin/main`;
-2. checks that the new `origin/main` commits did **not** touch the released project's own
-   paths since the merge-base (the gated and published content must be exactly what lands);
+2. reports the released project's paths that the new `origin/main` commits changed since the
+   merge-base, without treating that normal concurrent-project work as a refusal;
 3. merges `origin/main` into the candidate with a `--no-ff` merge commit titled
    `Merge origin/main into release candidate <tag>`, and pushes again.
+
+The report also states that the release tag points at the candidate commit. Promotion records
+the release metadata on main; main's newer project commits do not change the content that was
+gated, tagged, built, and published.
 
 This is retried at most three times, in case main keeps moving. Authentication, hook and
 network failures are not a lost race and fail immediately without merging. Promotion stops
 with an error (tag and published state kept, candidate retained) when:
 
-- `origin/main` advanced AND changed the released project's own paths: review those changes,
-  and merge by hand if they are acceptable;
-- the merge conflicts (the merge is aborted, the candidate is left unchanged);
-- the project's paths are unknown, or `origin/main` kept advancing for all three attempts.
+- the merge conflicts or otherwise fails (the merge is aborted, the candidate is left unchanged);
+- `origin/main` kept advancing for all three attempts.
 
 The error prints the manual recovery: merge `origin/main` into the candidate branch yourself,
 then `git push origin HEAD:refs/heads/main` from the retained worktree.
@@ -615,6 +623,8 @@ candidate path is under the owning checkout's `.worktrees/cmru-release-*`, its
 checked-out branch matches the supplied branch, the tree is clean, and the exact
 origin candidate branch and attempt tag queries both succeed with no output.
 
+A changed release tag does not automatically mean this candidate published. The plan prints the candidate head, its `origin/main` reachability, every origin tag at that head, and changed tag names. An unreachable, untagged head is retirable when every changed tag still exists elsewhere, so a successful retry's new tag cannot strand the failed attempt. CMRU still withholds a reachable or tagged head, a disappeared tag, or an indeterminate check, prints exact verification and manual-retirement commands, and rechecks the evidence before mutating. Published tags and assets are never deleted.
+
 ### Retiring an origin-only candidate (KI-35)
 
 A candidate branch can outlive its worktree: the transaction succeeded (or was removed with
@@ -736,9 +746,10 @@ nyxloom and mdt are attempted again.
 
 **Publication succeeds but final promotion cannot complete**
 
-If `origin/main` merely advanced during the gate without touching the project's paths,
-promotion merges it into the candidate and succeeds (REL-04). The case below is the one that
-stops: the concurrent update touched the project's own paths (or conflicted, or kept moving).
+If `origin/main` merely advanced during the gate, promotion merges it into the candidate and
+succeeds (REL-04), including when concurrent work touched the project's paths; the latter is
+reported with the candidate-tag fact. The case below is the one that stops: the merge conflicted
+or otherwise failed, or `origin/main` kept moving.
 mdt-cockpit's `prepare` succeeds, its image is built and pushed, but the final candidate
 promotion stops:
 
