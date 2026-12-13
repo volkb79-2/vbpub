@@ -23,6 +23,9 @@
 //! - Metric names are bounded, stable, lower-case identifiers (`prefix.key` or
 //!   `prefix.key.subkey`, as the sampler's dictionary already produced, e.g.
 //!   `cpu.usage_usec`, `psi.memory.some.avg10`).
+//! - **The value type is declared, never derived from the name** (HOB-79). A metric states the
+//!   wire column type the sampler publishes (`u64`, `i64` or `f64`); a name-based guess made a
+//!   newly registered metric silently take the wrong type, and nothing could tell.
 //!
 //! # Decisions taken where plan v4 is open
 //!
@@ -356,6 +359,24 @@ pub const ALL_AGGREGATIONS: [Aggregation; 6] = [
     Aggregation::Max,
 ];
 
+/// The value type a metric's column carries (WIRE §4.6's column types).
+///
+/// The type is part of the declaration, not derived from the metric's name (HOB-79): a
+/// newly registered metric cannot silently get another type because its name happens to
+/// carry (or not carry) `_pct` or `avg10`. `hostobs-proto` keeps the wire codes in its own
+/// `MetricValueType` (the two crates cannot depend on each other, HOB-3/HOB-10); the
+/// sampler maps this enum to that one by variant, and a test proves the mapping is the
+/// registry's for every published column.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum ValueType {
+    /// Raw `u64` (counters, states and integer gauges).
+    U64,
+    /// `i64` (signed gauges).
+    I64,
+    /// `f64` (fractional and derived values, e.g. load averages and percentages).
+    F64,
+}
+
 /// A metric declaration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Metric {
@@ -364,6 +385,7 @@ pub struct Metric {
     unit: Unit,
     scope: Scope,
     source: Source,
+    value_type: ValueType,
 }
 
 impl Metric {
@@ -395,6 +417,12 @@ impl Metric {
     #[must_use]
     pub const fn source(self) -> Source {
         self.source
+    }
+
+    /// The value type the metric's column carries on the wire.
+    #[must_use]
+    pub const fn value_type(self) -> ValueType {
+        self.value_type
     }
 
     /// True when the metric is a cumulative counter (§C.3).
@@ -570,9 +598,9 @@ impl MetricRegistry {
     ///
     /// [`MetricError::InvalidName`] when the name is not a lower-case metric path, and
     /// [`MetricError::ConflictingRedeclaration`] when the same name is declared with
-    /// different unit, kind, scope or source. Repeating an identical declaration is a
-    /// no-op, so a caller may declare its whole baseline twice by accident without
-    /// losing the check that matters.
+    /// different unit, kind, scope, source or value type. Repeating an identical
+    /// declaration is a no-op, so a caller may declare its whole baseline twice by
+    /// accident without losing the check that matters.
     pub fn declare(
         &mut self,
         name: &'static str,
@@ -580,6 +608,7 @@ impl MetricRegistry {
         unit: Unit,
         scope: Scope,
         source: Source,
+        value_type: ValueType,
     ) -> Result<Metric, MetricError> {
         let metric = check_parts(Metric {
             name,
@@ -587,6 +616,7 @@ impl MetricRegistry {
             unit,
             scope,
             source,
+            value_type,
         })?;
         if let Some(&index) = self.by_name.get(name) {
             let existing = self.metrics[index];
@@ -613,9 +643,10 @@ impl MetricRegistry {
         unit: Unit,
         scope: Scope,
         source: Source,
+        value_type: ValueType,
         aggregation: Aggregation,
     ) -> Result<Metric, MetricError> {
-        let metric = self.declare(name, kind, unit, scope, source)?;
+        let metric = self.declare(name, kind, unit, scope, source, value_type)?;
         if !metric.allows(aggregation) {
             return Err(MetricError::AggregationNotPermitted { name, aggregation });
         }
@@ -658,7 +689,9 @@ impl MetricRegistry {
 /// The sampler's metric baseline, ported from the proven collector
 /// (`topos/sampler/src/collect.rs` ids and key tables) with no behaviour invented: the
 /// kinds are what the sampler treats as counters (`d.met(name, true)`), the units come
-/// from the file each fact is read from, and the scopes follow plan v4 §C.3.
+/// from the file each fact is read from, the scopes follow plan v4 §C.3, and the value
+/// types are the column types the proven collector published (a percentage or a load
+/// average is `f64`; a counter, a state and an integer gauge are `u64`).
 ///
 /// The list is the M1 baseline the model/proto tests use; `kernel` declares the rest of
 /// its keys against the same registry when the collectors are imported.
@@ -671,6 +704,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::None,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "cgevents.frozen",
@@ -678,6 +712,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::None,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "cgevents.populated",
@@ -685,6 +720,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::None,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "limit.cpu.max.quota",
@@ -692,6 +728,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Microseconds,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "limit.cpu.max.period",
@@ -699,6 +736,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Microseconds,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "cpu.usage_usec",
@@ -706,6 +744,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Microseconds,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "cpu.user_usec",
@@ -713,6 +752,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Microseconds,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "cpu.system_usec",
@@ -720,6 +760,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Microseconds,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "mem.current",
@@ -727,6 +768,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Bytes,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "mem.anon",
@@ -734,6 +776,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Bytes,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "mem.file",
@@ -741,6 +784,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Bytes,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "mem.swap_current",
@@ -748,6 +792,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Bytes,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "pids.current",
@@ -755,6 +800,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Count,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "io.rbytes",
@@ -762,6 +808,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Bytes,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "io.wbytes",
@@ -769,6 +816,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Bytes,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "io.rios",
@@ -776,6 +824,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Count,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "io.wios",
@@ -783,6 +832,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Count,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "io.dbytes",
@@ -790,6 +840,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Bytes,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "io.dios",
@@ -797,6 +848,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Count,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "io.cost.usage",
@@ -804,6 +856,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::None,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "io.cost.wait",
@@ -811,6 +864,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::None,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "io.cost.indelay",
@@ -818,6 +872,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::None,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "io.cost.vrate",
@@ -825,6 +880,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::None,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::F64,
     )?;
     registry.declare(
         "memev.oom_kill",
@@ -832,6 +888,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Count,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "memevl.oom_kill",
@@ -839,27 +896,28 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Count,
         Scope::Cgroup,
         Source::CgroupFs,
+        ValueType::U64,
     )?;
-    for (name, kind) in [
-        ("psi.cpu.some.avg10", MetricKind::Gauge),
-        ("psi.memory.some.avg10", MetricKind::Gauge),
-        ("psi.io.some.avg10", MetricKind::Gauge),
-        ("psi.cpu.full.avg10", MetricKind::Gauge),
-        ("psi.memory.full.avg10", MetricKind::Gauge),
-        ("psi.io.full.avg10", MetricKind::Gauge),
-        ("psi.cpu.some.total", MetricKind::Counter),
-        ("psi.memory.some.total", MetricKind::Counter),
-        ("psi.io.some.total", MetricKind::Counter),
-        ("psi.cpu.full.total", MetricKind::Counter),
-        ("psi.memory.full.total", MetricKind::Counter),
-        ("psi.io.full.total", MetricKind::Counter),
+    for (name, kind, value_type) in [
+        ("psi.cpu.some.avg10", MetricKind::Gauge, ValueType::F64),
+        ("psi.memory.some.avg10", MetricKind::Gauge, ValueType::F64),
+        ("psi.io.some.avg10", MetricKind::Gauge, ValueType::F64),
+        ("psi.cpu.full.avg10", MetricKind::Gauge, ValueType::F64),
+        ("psi.memory.full.avg10", MetricKind::Gauge, ValueType::F64),
+        ("psi.io.full.avg10", MetricKind::Gauge, ValueType::F64),
+        ("psi.cpu.some.total", MetricKind::Counter, ValueType::U64),
+        ("psi.memory.some.total", MetricKind::Counter, ValueType::U64),
+        ("psi.io.some.total", MetricKind::Counter, ValueType::U64),
+        ("psi.cpu.full.total", MetricKind::Counter, ValueType::U64),
+        ("psi.memory.full.total", MetricKind::Counter, ValueType::U64),
+        ("psi.io.full.total", MetricKind::Counter, ValueType::U64),
     ] {
         let unit = if kind == MetricKind::Counter {
             Unit::Microseconds
         } else {
             Unit::Ratio
         };
-        registry.declare(name, kind, unit, Scope::Cgroup, Source::CgroupFs)?;
+        registry.declare(name, kind, unit, Scope::Cgroup, Source::CgroupFs, value_type)?;
     }
     // host-wide facts from /proc (collect.rs host file tables).
     registry.declare(
@@ -868,6 +926,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Count,
         Scope::Host,
         Source::ProcFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "host.forks",
@@ -875,6 +934,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Count,
         Scope::Host,
         Source::ProcFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "host.procs_running",
@@ -882,6 +942,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Count,
         Scope::Host,
         Source::ProcFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "host.procs_blocked",
@@ -889,6 +950,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Count,
         Scope::Host,
         Source::ProcFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "host.load1",
@@ -896,6 +958,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Ratio,
         Scope::Host,
         Source::ProcFs,
+        ValueType::F64,
     )?;
     registry.declare(
         "host.load5",
@@ -903,6 +966,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Ratio,
         Scope::Host,
         Source::ProcFs,
+        ValueType::F64,
     )?;
     registry.declare(
         "host.load15",
@@ -910,6 +974,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Ratio,
         Scope::Host,
         Source::ProcFs,
+        ValueType::F64,
     )?;
     registry.declare(
         "cpu.busy_pct",
@@ -917,6 +982,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Ratio,
         Scope::Host,
         Source::ProcFs,
+        ValueType::F64,
     )?;
     // kernel feature facts from /sys (zswap, ksm as the sampler reads them).
     registry.declare(
@@ -925,6 +991,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::None,
         Scope::Host,
         Source::SysFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "zswap.max_pool_percent",
@@ -932,6 +999,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Ratio,
         Scope::Host,
         Source::SysFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "zswap.pool_bytes",
@@ -939,6 +1007,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Bytes,
         Scope::Host,
         Source::SysFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "zswap.stored_bytes",
@@ -946,6 +1015,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Bytes,
         Scope::Host,
         Source::SysFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "ksm.run",
@@ -953,6 +1023,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::None,
         Scope::Host,
         Source::SysFs,
+        ValueType::U64,
     )?;
     registry.declare(
         "ksm.pages_sharing",
@@ -960,6 +1031,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Count,
         Scope::Host,
         Source::SysFs,
+        ValueType::U64,
     )?;
     // the probe's own bookkeeping.
     registry.declare(
@@ -968,6 +1040,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Count,
         Scope::Daemon,
         Source::Probe,
+        ValueType::U64,
     )?;
     registry.declare(
         "probe.ticks_skipped",
@@ -975,6 +1048,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Count,
         Scope::Daemon,
         Source::Probe,
+        ValueType::U64,
     )?;
     // `probe.resets` is deliberately not declared: the daemon has no reset event to count.
     // The events ring counts what it displaces (`EventsStats::displaced`), which is event
@@ -987,6 +1061,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         Unit::Ratio,
         Scope::Cgroup,
         Source::Derived,
+        ValueType::F64,
     )?;
     Ok(registry)
 }
@@ -995,7 +1070,7 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
 mod tests {
     use super::{
         sampler_baseline, valid_name, Aggregation, MetricError, MetricKind, MetricRegistry, Scope,
-        Source, Unit,
+        Source, Unit, ValueType,
     };
 
     #[test]
@@ -1037,6 +1112,7 @@ mod tests {
                 Unit::Count,
                 Scope::Host,
                 Source::ProcFs,
+                ValueType::U64,
             )
             .expect("declare");
         assert_eq!(
@@ -1054,6 +1130,7 @@ mod tests {
                 Unit::Bytes,
                 Scope::Cgroup,
                 Source::CgroupFs,
+                ValueType::U64,
             )
             .expect("declare");
         assert_eq!(
@@ -1082,6 +1159,7 @@ mod tests {
                 Unit::None,
                 Scope::Host,
                 Source::SysFs,
+                ValueType::U64,
             )
             .expect("declare");
         assert_eq!(state.aggregations(), vec![Aggregation::Last]);
@@ -1107,6 +1185,7 @@ mod tests {
                 Unit::None,
                 Scope::Daemon,
                 Source::Probe,
+                ValueType::U64,
             );
             let counter = registry.get("probe.aggs").expect("declared");
             let gauge = MetricRegistry::new()
@@ -1116,6 +1195,7 @@ mod tests {
                     Unit::None,
                     Scope::Daemon,
                     Source::Probe,
+                    ValueType::U64,
                 )
                 .expect("declared");
             assert!(
@@ -1135,6 +1215,7 @@ mod tests {
                 Unit::Count,
                 Scope::Host,
                 Source::ProcFs,
+                ValueType::U64,
                 Aggregation::Mean,
             ),
             Err(MetricError::AggregationNotPermitted {
@@ -1149,6 +1230,7 @@ mod tests {
                 Unit::Bytes,
                 Scope::Cgroup,
                 Source::CgroupFs,
+                ValueType::U64,
                 Aggregation::Delta,
             ),
             Err(MetricError::AggregationNotPermitted {
@@ -1163,6 +1245,7 @@ mod tests {
                 Unit::Bytes,
                 Scope::Cgroup,
                 Source::CgroupFs,
+                ValueType::U64,
                 Aggregation::Max,
             )
             .is_ok());
@@ -1178,6 +1261,7 @@ mod tests {
                 Unit::Microseconds,
                 Scope::Cgroup,
                 Source::CgroupFs,
+                ValueType::U64,
             )
             .expect("declare");
         assert_eq!(
@@ -1186,7 +1270,8 @@ mod tests {
                 MetricKind::Counter,
                 Unit::Microseconds,
                 Scope::Cgroup,
-                Source::CgroupFs
+                Source::CgroupFs,
+                ValueType::U64,
             ),
             Ok(first),
             "an identical re-declaration is a no-op"
@@ -1197,7 +1282,8 @@ mod tests {
                 MetricKind::Gauge,
                 Unit::Microseconds,
                 Scope::Cgroup,
-                Source::CgroupFs
+                Source::CgroupFs,
+                ValueType::U64,
             ),
             Err(MetricError::ConflictingRedeclaration {
                 name: "cpu.usage_usec"
@@ -1210,7 +1296,8 @@ mod tests {
                 MetricKind::Counter,
                 Unit::Bytes,
                 Scope::Cgroup,
-                Source::CgroupFs
+                Source::CgroupFs,
+                ValueType::U64,
             ),
             Err(MetricError::ConflictingRedeclaration {
                 name: "cpu.usage_usec"
@@ -1222,7 +1309,8 @@ mod tests {
                 MetricKind::Counter,
                 Unit::Microseconds,
                 Scope::Host,
-                Source::CgroupFs
+                Source::CgroupFs,
+                ValueType::U64,
             ),
             Err(MetricError::ConflictingRedeclaration {
                 name: "cpu.usage_usec"
@@ -1234,7 +1322,8 @@ mod tests {
                 MetricKind::Counter,
                 Unit::Microseconds,
                 Scope::Cgroup,
-                Source::SysFs
+                Source::SysFs,
+                ValueType::U64,
             ),
             Err(MetricError::ConflictingRedeclaration {
                 name: "cpu.usage_usec"
@@ -1242,11 +1331,26 @@ mod tests {
         );
         assert_eq!(
             registry.declare(
+                "cpu.usage_usec",
+                MetricKind::Counter,
+                Unit::Microseconds,
+                Scope::Cgroup,
+                Source::CgroupFs,
+                ValueType::F64,
+            ),
+            Err(MetricError::ConflictingRedeclaration {
+                name: "cpu.usage_usec"
+            }),
+            "the value type is part of the identity of a metric"
+        );
+        assert_eq!(
+            registry.declare(
                 "Not A Name",
                 MetricKind::Counter,
                 Unit::None,
                 Scope::Host,
-                Source::ProcFs
+                Source::ProcFs,
+                ValueType::U64,
             ),
             Err(MetricError::InvalidName { name: "Not A Name" })
         );
@@ -1271,6 +1375,7 @@ mod tests {
                 Unit::Bytes,
                 Scope::Cgroup,
                 Source::CgroupFs,
+                ValueType::U64,
             )
             .expect("declare");
         registry
@@ -1280,6 +1385,7 @@ mod tests {
                 Unit::Count,
                 Scope::Host,
                 Source::ProcFs,
+                ValueType::U64,
             )
             .expect("declare");
         assert_eq!(registry.metrics()[0].name(), "b.metric");
@@ -1555,6 +1661,7 @@ mod tests {
                 Unit::Bytes,
                 Scope::Cgroup,
                 Source::CgroupFs,
+                ValueType::U64,
             )
             .expect("declare");
         let rendered = metric.to_string();
@@ -1604,5 +1711,34 @@ mod tests {
             .to_string(),
             "metric \"host.ctxt\" does not permit the Mean aggregation"
         );
+    }
+
+    #[test]
+    fn every_registered_metric_declares_a_value_type_its_kind_can_carry() {
+        // The type is required at declaration (a caller cannot register a metric without
+        // one), and the compiled baseline keeps the kind/type pair coherent: a counter and
+        // a closed state are raw `u64` (§C.3), and a gauge may be any of the three. The
+        // float count proves the table actually exercises more than the default: a mutant
+        // that declared every metric `u64` would leave the sampler unable to encode the
+        // percentages and load averages it publishes.
+        let registry = sampler_baseline().expect("the compiled metric baseline is valid");
+        let mut floats = 0;
+        for metric in registry.metrics() {
+            match metric.kind() {
+                MetricKind::Counter | MetricKind::State => assert_eq!(
+                    metric.value_type(),
+                    ValueType::U64,
+                    "{} is {:?} and must be u64",
+                    metric.name(),
+                    metric.kind()
+                ),
+                MetricKind::Gauge => {
+                    if metric.value_type() == ValueType::F64 {
+                        floats += 1;
+                    }
+                }
+            }
+        }
+        assert!(floats > 0, "the baseline declares at least one f64 metric");
     }
 }
