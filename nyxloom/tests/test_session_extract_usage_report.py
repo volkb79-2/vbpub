@@ -836,11 +836,18 @@ def test_unsupported_member_source_is_partial_and_explains_the_path(tmp_path):
     member = FamilyMember("opencode", "root", source, "primary")
     family = SessionFamily(
         client="opencode", root_session_id="root", requested_path=source,
-        primary=member, members=(member,),
+        primary=member, members=(member, member), issues=(FamilyIssue(
+            code="duplicate_member", path=source,
+            detail="duplicate family member opencode:root",
+            disposition="partial",
+        ),),
     )
     report = build_usage_report(family)
     assert report["family"]["status"] == "partial"
     assert report["family"]["issues"] == [{
+        "code": "duplicate_member", "disposition": "informational",
+        "path": str(source), "detail": "duplicate family member opencode:root",
+    }, {
         "code": "unsupported_session_source", "disposition": "partial",
         "path": str(source),
         "detail": f"ValueError: {source} is not an opencode SQLite store; after 0 normalized source records",

@@ -163,6 +163,32 @@ def test_claude_usage_projection_matches_the_file_level_sidechain_policy(tmp_pat
     assert observed[0].is_sidechain is True
 
 
+def test_claude_usage_discards_sidechain_rows_before_the_first_primary(tmp_path):
+    # A transcript can open with sidechain rows and only later prove it has a
+    # primary thread. The streaming reader must hold those projections until
+    # the file-level policy is known instead of yielding them early, and must
+    # still count every conversation row (including the skipped sidechain
+    # ones) in source_seq and fallback marker positions.
+    mixed = _write_jsonl(tmp_path / "leading-sidechain.jsonl", [
+        {"type": "user", "uuid": "sidechain-prompt", "isSidechain": True},
+        _claude_call_record(
+            "sidechain-before-primary", "sidechain-before-msg", sidechain=True,
+            input_tokens=11, output_tokens=4,
+        ),
+        _claude_call_record(
+            "primary-after-sidechain", "primary-after-msg", sidechain=False,
+            input_tokens=3, output_tokens=1,
+        ),
+    ])
+
+    observed = list(records.iter_usage_records(mixed, "claude-code"))
+
+    assert [item.marker for item in observed] == ["primary-after-sidechain"]
+    assert observed[0].input_tokens == 3 and observed[0].output_tokens == 1
+    assert observed[0].is_sidechain is False
+    assert observed[0].source_seq == 2
+
+
 def test_pi_projection_keeps_usage_cost_and_real_stored_compaction_metadata(tmp_path):
     call_record = {
         "type": "message", "id": "m1", "message": {
