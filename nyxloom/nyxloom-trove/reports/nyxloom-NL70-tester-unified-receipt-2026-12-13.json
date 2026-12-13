@@ -1,5 +1,5 @@
 {
-  "commit": "5557870543f96ae0b88cd0259cd6d96fb5c0c976",
+  "commit": "7aa1d28384864382711bf48469802c8467a8d789",
   "outcome": "PASS",
   "exit_code": 0,
   "claims": [
@@ -12,13 +12,13 @@
     {
       "coverage": {
         "branch_capability": "reported",
-        "branches_covered": 550,
-        "branches_total": 550,
-        "considered": 12,
-        "covered": 2727,
+        "branches_covered": 584,
+        "branches_total": 584,
+        "considered": 13,
+        "covered": 2820,
         "excluded_lines": {},
         "exclusion_capability": "reported",
-        "executable": 2727,
+        "executable": 2820,
         "files_missing_coverage": [],
         "files_with_excluded_lines": [],
         "files_with_missing_branch_lines": [],
@@ -54,15 +54,15 @@
     }
   },
   "scope": "S1",
-  "run_id": "rgw-20261213T184103-p378750-tester-unified-v1001",
+  "run_id": "rgw-20261213T194342-p542614-tester-unified-v1001",
   "lane": "tester-unified",
   "host": "v1001",
   "slice_oom_kill_delta": 0,
   "artifact_paths": {
     "committed_receipt": "nyxloom/nyxloom-trove/reports/nyxloom-NL70-tester-unified-receipt-2026-12-13.json",
-    "wrapper_log": "/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T184103-p378750-tester-unified-v1001.log",
-    "verdict_json": "/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T184103-p378750-tester-unified-v1001.verdict-1.json",
-    "controller_run_dir": "/home/vscode/controller/remote-gates/rgw-20261213T184103-p378750-tester-unified-v1001",
-    "controller_artifacts_dir": "/home/vscode/controller/remote-gates/rgw-20261213T184103-p378750-tester-unified-v1001/artifacts/"
+    "wrapper_log": "/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T194342-p542614-tester-unified-v1001.log",
+    "verdict_json": "/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T194342-p542614-tester-unified-v1001.verdict-1.json",
+    "controller_run_dir": "/home/vscode/controller/remote-gates/rgw-20261213T194342-p542614-tester-unified-v1001",
+    "controller_artifacts_dir": "/home/vscode/controller/remote-gates/rgw-20261213T194342-p542614-tester-unified-v1001/artifacts/"
   }
 }

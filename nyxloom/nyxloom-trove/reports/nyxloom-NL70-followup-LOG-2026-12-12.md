@@ -786,3 +786,32 @@
   path, the receipt-row oracle, and stable dated-heading references in the
   current report. No tests or gates were run; the controller runs the next
   tester-unified gate after this implementation commit.
+
+## 2026-12-13 — final implementation tester-unified gate receipt
+
+- The controller ran:
+  `CONTROLLER_REMOTE_GATE_HOSTS='v1001 r1002' scripts/controller/remote-gate.sh v1001 nyxloom tester-unified 7aa1d28384864382711bf48469802c8467a8d789 --base 846faa9a158d8355639ce1f4f9a5951cd918e441`
+- Successful run `rgw-20261213T194342-p542614-tester-unified-v1001` ran on
+  host `v1001`, lane `tester-unified`, at commit
+  `7aa1d28384864382711bf48469802c8467a8d789` against base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`. Overall PASS, exit 0; R0 PASS
+  and R1 PASS. `judgment.r1.mode=changed_lines`; R1 coverage recorded
+  `coverage.considered=13` changed source files, `coverage.covered=2820`,
+  `coverage.executable=2820`, `coverage.branches_covered=584`,
+  `coverage.branches_total=584`, and `coverage.pct=100.0`; verdict
+  `scope=S1`. These counts describe changed lines and branches, not
+  whole-project coverage. `slice_oom_kill_delta=0`.
+- Wrapper log:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T194342-p542614-tester-unified-v1001.log`.
+  Verdict:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T194342-p542614-tester-unified-v1001.verdict-1.json`.
+  Controller artifacts directory:
+  `/home/vscode/controller/remote-gates/rgw-20261213T194342-p542614-tester-unified-v1001/artifacts/`.
+- The prior `5557870543f96ae0b88cd0259cd6d96fb5c0c976` gate receipt is now
+  historical; its earlier log entry remains unchanged. The final implementation
+  candidate follows the Volker PASS/no-blocker review at
+  `66168c3e66ddd1ce13d99578d0a0bccf95718b7e`. A Volker review of this final
+  implementation candidate remains pending; no later review is claimed.
+- The committed receipt and marked report row now bind to this successful run.
+  No tests or gates were run in this report update; this entry records the
+  controller's already completed authoritative gate.
