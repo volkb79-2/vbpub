@@ -893,7 +893,7 @@ is a different table and stays open.
   raw preferred on btrfs, per-VM disks as reflink copies of a base. `docs/BTRFS-COW.md` describes the mirror layout.
 - Follow-up (open; packages RP-02..RP-06: the `vm-lab` project, truenas and tnt, debian-install-v2, the netcup, pwmcp, zswap and
   io-governor docs, and moving the existing files): move the consumers onto the resolver, and the projects that still use
-  `<project>/artifacts/vm-lab/` to `<project>/vm-lab/` with a committed placeholder each: `scripts/truenas` (`tcg_vm.py` default state dir, `golden-iso`, `docs/CONSUMERS.md`, README, backlog),
+  `<project>/artifacts/vm-lab/` to `<project>/vm-lab/` with a committed placeholder each: `truenas/unchained` (`tcg_vm.py` default state dir, `golden-iso`, `docs/CONSUMERS.md`, README, backlog),
   `truenas/tnt` (TNT-59 placeholder and the `test_hardening.py` pin that no source relocates VM state), `pwmcp/tools/console-capture`,
   `scripts/debian-install-v2/testing/vm` and its `.gitignore` comment, `scripts/netcup/CONSUMERS.md`,
   `zswap-writeback-governor/synthetic/run-synthetic.sh`, and `mdt-cockpit/docs/IO-GOVERNOR-CANDIDATES.md`. `vm-lab`
