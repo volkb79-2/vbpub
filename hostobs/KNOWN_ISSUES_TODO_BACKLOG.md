@@ -113,7 +113,7 @@ holds the full bodies.
 | HOB-136 | The coverage floors measure a denominator where **46 % of the judged lines are inline `#[cfg(test)]` test code** (serve 55.6 %), so "serve line coverage 98 %" is not a statement about product code | Minor | OPEN (2026-12-13, measured; review decision D's third clause) |
 | HOB-135 | `snapshot_at`, `series_batch` and `procs` are advertised in `hello.verbs` at observe and operator but cannot be served without a history tier or a process source; a probe without them answers `budget {"pool":"rows"|"procs"}` — "you asked for too much" for a permanent "this source does not exist" | Minor | CLOSED (2026-12-13): `hello.verbs` is derived from one `serves(verb, level, caps)` decision and the two-host receipt shows `unknown-verb` at the level that serves a history verb, `forbidden` at the level that does not; the running-synthesised-slice residue it also touched is HOB-139 |
 | HOB-134 | A slice name that does not exist answers `unit-not-loaded` ("not loaded from an authored fragment root"), because systemd reports `LoadState=loaded` with an empty `FragmentPath` for implicitly synthesised slices; "systemd does not resolve the name" is unreachable for the whole `.slice` family | Minor | CLOSED (2026-12-13): the rule keys on the fragment path and the two-host receipt is re-run — `unit-unresolvable` on v1001 and r1002 for a never-asked ghost slice and for `no-such-unit.slice`; the *running* synthesised slice it also matches is HOB-139 |
-| HOB-139 | A **running** synthesised slice (`system.slice`, `init.scope`: `LoadState=loaded`, `ActiveState=active`, empty `FragmentPath`, non-empty `ControlGroup`) answers `unit-unresolvable` — "systemd does not resolve the named unit" — although systemd resolved it and it holds children; the rule that fixed HOB-134's inactive case over-extends to the active one | Major | OPEN (2026-12-13, measured on both hosts; P-3 review design finding) |
+| HOB-139 | A **running** synthesised slice (`system.slice`, `init.scope`: `LoadState=loaded`, `ActiveState=active`, empty `FragmentPath`, non-empty `ControlGroup`) answers `unit-unresolvable` — "systemd does not resolve the named unit" — although systemd resolved it and it holds children; the rule that fixed HOB-134's inactive case over-extends to the active one | Major | CLOSED (2026-12-13): rule 1 splits on the cgroup (`7e07d2ea8`), fixture witnesses for both states (`51f3f278d`), and the two-host before/after receipt (`evidence/p3fix-native-20261213/`) shows the four running slices answering `unit-not-loaded` with the ghost slice unchanged |
 | HOB-133 | The `resource-limits` per-turn work has no meter: N distinct unit names from one uid still run N `RESOLVE_DEADLINE`-bounded `systemctl show` children on the serve turn, holding every other client's reply for up to 2 s each; the per-tick cache bounds memory, not work | Minor | OPEN, SUPERSEDED IN DIRECTION (2026-12-13 review decision B): the per-uid credit is NOT the fix; one bounded acquisition worker off the serve turn retires the per-turn work itself. Close it when that package merges |
 
 ---
@@ -2427,6 +2427,28 @@ must answer `unit-not-loaded` after the fix.
 **Exit criteria.** 1. A fixture witness per state, each naming its mutant. 2. Both hosts answer
 `unit-not-loaded` for `system.slice`/`init.scope` and `unit-unresolvable` for a ghost slice name.
 3. WIRE §4.13 states the two shapes and no sentence claims non-resolution for a running slice.
+
+**CLOSED 2026-12-13 — all three criteria met, and the middle one measured before the fix was
+briefed.** Rule 1 now splits on the reported cgroup (`bins/probe/src/systemd.rs`, commit
+`7e07d2ea8`): empty fragment **and** not running ⇒ `unit-unresolvable`; empty fragment **and**
+running ⇒ `unit-not-loaded`. Fixture witnesses exist for both states, including the running-slice
+witness that kills the mutant "decide on the fragment alone" (`51f3f278d`). WIRE §4.13 states both
+shapes in the order the code applies them (`9845174e1`).
+
+Criterion 2 is the strongest part: the split was measured on **v1001 and r1002** with a probe built
+from each head and **byte-identical on each host** — before `bdd5f5b6…`, after `0e5669f1…`:
+
+| shape (real `systemctl show`) | before | after |
+|---|---|---|
+| `system.slice`, `init.scope`, `user-1003.slice`, `system-getty.slice` (loaded, active, empty fragment, cgroup set) | `unit-unresolvable` | **`unit-not-loaded`** |
+| ghost slice (both fields empty, inactive) | `unit-unresolvable` | `unit-unresolvable` |
+| `nftables.service` (authored, inactive) | `unit-not-running` | `unit-not-running` |
+| `chrony.service` (`not-found`) | `unit-unresolvable` | `unit-unresolvable` |
+| `user.slice` (authored fragment, active) | facts | facts |
+
+`evidence/p3fix-native-20261213/` holds the report, the four transcripts and their sha256s;
+`user.slice`/`machine.slice` are recorded as controls, not evidence for the fragment rule, because
+this Debian ships authored fragments for them.
 
 ## HOB-134 — A slice that does not exist answers `unit-not-loaded`, not `unit-unresolvable`
 
