@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- **Fixed (P-4):** `[lanes.assay-r2.judge].source_roots` declared seven roots where
+  `[lanes.assay-r1.judge]` declares eight, so a changed-lines mutation campaign could not
+  reach `bins/probe/src`; the root is now declared in both lanes, and
+  `tools/check-assay-roots.py` in the `lint` lane refuses a root missing from either lane in
+  either direction and any whole-target `judge.targets` entry outside a root, with
+  `--self-test` re-proving each refusal.
+
 - **Fixed (HOB-128, D-HOB128-1):** the closed wire error-code list has one source,
   `fixtures/registry/error-codes.json` — the Rust identifier, the wire spelling, the fixed
   `message`, the `detail` keys and the 1-based `position` per code, in WIRE §10's published
