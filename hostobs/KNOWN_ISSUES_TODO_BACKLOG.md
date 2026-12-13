@@ -107,8 +107,9 @@ holds the full bodies.
 | HOB-128 | One generated source of truth for the wire error-code list; `Code::ALL`, `ERROR_CODES`, the Python fixture and WIRE §10 agree only through pairwise text pins | Minor | CLOSED (2026-12-12): one registry `fixtures/registry/error-codes.json` with one comparison per copy (`the_enum_list_is_the_registry_in_order`, `the_wire_spellings_are_the_registry_in_order`, `the_fixed_messages_are_the_registrys`, `the_clients_closed_list_is_the_registry_in_order`, `test_the_python_fixture_is_the_registrys_list`, `test_the_wire_list_is_the_registry_in_order`, `test_the_detail_keys_are_the_registrys`), each naming the copy and the code; the pairwise pins are gone and `Code::ALL`/`ERROR_CODES` are slices (no `28` literal) |
 | HOB-130 | `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` at every head from M5b on: `crates/act/src/command.rs` was a judged target outside every `source_roots` entry | Major | CLOSED (2026-12-12): `crates/act/src` is declared in both lanes, and `assay-r1` rendered a real R1 verdict at `08660e7d9` — PASS, 70 considered, 48320/49776 = 97.07 % (`artifacts/release-program-20261027/logs/rgw-assay-r1-20261212T113211-v1001.verdict-1.json`) |
 | HOB-131 | No host had answered the eight metric readers HOB-129 added; HOB-100's criterion 2 (45 columns for 54 requested names) and criterion 5's per-cgroup half were open | Major | CLOSED (2026-12-12 third VM run): 60 ticks of 53 dense columns, all eight readers answered on a guest, 7 named + 36 enumerated cgroup captures, `resource-limits` unchanged, `ASSESS PASS` (`.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/hob131-vm-20261212/REPORT.md`) |
-| HOB-132 | Two host answers whose **values** are still only unit-tested: the `zswap` value path (needs a guest with zswap and a swap device) and `cpu.max`'s readable quota/period branch (needs a real `CPUQuota=` unit) | Minor | OPEN (filed 2026-12-12 by the HOB-131 external review, design finding 8) |
-| HOB-133 | The `resource-limits` per-turn work has no meter: N distinct unit names from one uid still run N `RESOLVE_DEADLINE`-bounded `systemctl show` children on the serve turn, holding every other client's reply for up to 2 s each; the per-tick cache bounds memory, not work | Minor | OPEN (the meter HOB-126 names; the cache stays HOB-126's, capped at 128 names) |
+| HOB-132 | Two host answers whose **values** are still only unit-tested: the `zswap` value path (needs a guest with zswap and a swap device) and `cpu.max`'s readable quota/period branch (needs a real `CPUQuota=` unit) | Minor | HALF CLOSED (2026-12-13): the `cpu.max` branch is measured on two hosts — v1001 `300000 100000`, r1002 `400000 100000`, each equal to the kernel's own `cpu.max`; the `zswap` half stays OPEN |
+| HOB-134 | A slice name that does not exist answers `unit-not-loaded` ("not loaded from an authored fragment root"), because systemd reports `LoadState=loaded` with an empty `FragmentPath` for implicitly synthesised slices; "systemd does not resolve the name" is unreachable for the whole `.slice` family | Minor | OPEN (2026-12-13, found by the P-1 two-host native run) |
+| HOB-133 | The `resource-limits` per-turn work has no meter: N distinct unit names from one uid still run N `RESOLVE_DEADLINE`-bounded `systemctl show` children on the serve turn, holding every other client's reply for up to 2 s each; the per-tick cache bounds memory, not work | Minor | OPEN, SUPERSEDED IN DIRECTION (2026-12-13 review decision B): the per-uid credit is NOT the fix; one bounded acquisition worker off the serve turn retires the per-turn work itself. Close it when that package merges |
 
 ---
 
@@ -2318,6 +2319,17 @@ HOB-131 measured the eight HOB-129 **states** on a guest, and that is what its c
 Neither is a HOB-131 criterion and nothing in that package needed to wait for them; the package
 states both as "not this run".
 
+**The `cpu.max` half is measured (2026-12-13, no transient unit needed).** the test hosts' own
+`dev-gates.slice` already carries a quota: on v1001 `CPUQuotaPerSecUSec=3s` and the answer is
+`value` with quota `300000`, period `100000` — equal to the kernel's `/sys/fs/cgroup/dev.slice/dev-gates.slice/cpu.max`
+(`300000 100000`); on r1002 it is `4s` and `400000 100000` (`cpu.max` `400000 100000`). The probe
+binary is byte-identical on both hosts (sha256 `66875b64…`), so the difference is the host's, not the
+build's. Evidence: `evidence/p1-native-20261213/` (`transcript.txt` sha256 `b6323c45…`,
+`transcript-r1002.txt` sha256 `6ad10be4…`).
+
+**The `zswap` half stays open** and needs a guest with zswap enabled *and* a swap device; no host
+run reaches it.
+
 **Exit criteria.** (1) A guest or host with zswap plus swap answers `zswap.pool_bytes` and
 `zswap.stored_bytes` `ok`, and `stored_bytes` equals `stored_pages × AT_PAGESZ` for that guest's
 page size. (2) A `CPUQuota=` transient unit answers `cpu.max` with a real `Q P`, and the same unit's
@@ -2367,3 +2379,63 @@ the churn the cap leaves unmetered.
 
 Source: the HOB-126/127 external review, design finding 3
 (`runs/hob126-127-review-20261212.md`).
+
+## HOB-134 — A slice that does not exist answers `unit-not-loaded`, not `unit-unresolvable`
+
+**Where:** `crates/kernel/src/resource_limits.rs` (the `LoadState` → refusal mapping), against
+`docs/WIRE.md` §4.13's closed refusal list.
+
+Measured on **both** test hosts with the **byte-identical** probe binary (sha256 `66875b64…`):
+
+```
+$ hostobs … resource-limits {"unit":"no-such-unit.slice"}
+  unit-not-loaded: the unit is not loaded from an authored fragment root
+$ systemctl show no-such-unit.slice -p LoadState,FragmentPath
+  LoadState=loaded
+  FragmentPath=
+```
+
+The name exists in no fragment anywhere. systemd synthesises `.slice` units from the name's
+`Slice=` chain, so asking about one makes it `loaded` with an **empty** `FragmentPath`; the mapping
+looks at `LoadState` alone, concludes "not authored", and answers `unit-not-loaded` — a code whose
+sentence asserts that an existing unit is defined outside the authored roots. That is the
+absence-for-emptiness pattern (§"A check is only as strong as what it actually compares"): "there
+is no such unit" is reported as "there is such a unit, but not mine".
+
+Two consequences, both closed-vocabulary facts a consumer plans on:
+
+1. For the entire `.slice` family, `unit-unresolvable` is **unreachable**, because any slice name
+   systemd is asked about becomes `loaded`. A consumer cannot tell a typo'd slice name from a
+   slice whose fragment is outside its configured roots — the two cases it most needs to tell apart.
+2. A `.service` name behaves correctly (`nosuchfoo.service` → `LoadState=not-found` →
+   `unit-unresolvable`), so the defect is exactly the family whose members systemd can synthesise.
+
+**Reproduction** (no privileged anything, one running probe): `evidence/p1-native-20261213/tools/ghost.sh` —
+a never-before-asked `hob-p1-ghost-$$.slice` answers `unit-not-loaded` on its first call. The
+transcripts are `evidence/p1-native-20261213/transcript.txt` (`:331` region) and
+`transcript-r1002.txt`.
+
+**Fix (one rule, no host- or call-order dependence).** Classify on whether a fragment defines the
+unit, not on `LoadState`:
+
+- `FragmentPath` empty ⇒ there is no authored definition ⇒ `unit-unresolvable` (this covers
+  `not-found` and the synthesised-slice case alike);
+- `FragmentPath` non-empty but outside every authored root ⇒ `unit-not-loaded`;
+- `FragmentPath` non-empty and authored ⇒ continue to the `ActiveState`/`ControlGroup` checks
+  (`unit-not-running` and the facts).
+
+WIRE §4.13 states the rule in that order, so the closed list keeps its meanings; the sentence for
+`unit-not-loaded` stops claiming a unit exists when it may not.
+
+**Exit criteria.**
+
+1. A witness per shape, each naming the mutant it kills: empty `FragmentPath` with `LoadState`
+   `loaded` and with `not-found` (one mutant: the code reads `LoadState` again);
+   non-empty-but-foreign path (`unit-not-loaded`); authored+active (facts).
+2. The two-host receipt is re-run and both hosts answer `unit-unresolvable` for
+   `no-such-unit.slice` (`evidence/p1-native-20261213/` is the before-picture).
+3. WIRE §4.13's rule is stated in that order and no sentence claims a unit exists on empty
+   evidence.
+
+Source: the P-1 two-host native run (2026-12-13), which is also the first receipt for the
+`cpu.max` quota branch (HOB-132).
