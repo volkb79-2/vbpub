@@ -49,8 +49,14 @@ if [ -z "$iface" ]; then
   # that let the defect through review -- the fixture was never exercised in its real unit context.
   # `ip -o link` prints a peer suffix for veth members (`eth0@if1854`), which is not a usable device
   # name for tc, so strip it at the first `@`.
+  # The `|| true` is NOT decoration. Under `set -euo pipefail` an assignment whose pipeline exits
+  # non-zero aborts the script ITSELF, before the guard on the next line can run -- `grep -v` finding
+  # nothing is exactly how a lo-only host fails, so the intended "no usable interface found" proof was
+  # dead code and the script exited 1 with zero bytes on stdout, /dev/console and /dev/kmsg. That is the
+  # same silent-exit signature this fix exists to remove (found by review 2026-12-13, reproduced:
+  # `bash -euo pipefail` on a lo-only feed exits 1 with no output; with `|| true` the guard prints).
   iface=$(ip -o link show 2>/dev/null \
-    | awk -F': ' '{print $2}' | grep -v '^lo$' | head -n1 | sed 's/@.*//')
+    | awk -F': ' '{print $2}' | grep -v '^lo$' | head -n1 | sed 's/@.*//' || true)
 fi
 [ -n "$iface" ] || { prove 'NO-DHCP-FIXTURE: no usable interface found'; exit 1; }
 
@@ -60,18 +66,26 @@ fi
 #   2. the block must be in place on a link that actually carries traffic, so `ifup`'s own attempts are
 #      the ones that get dropped.
 # `tc qdisc add` itself works on a down link (measured: rc=0), so the order below is not a workaround.
+# A failed raise is NOT fatal (the qdisc still attaches), but it is NOT silent either: the ARMED line
+# quotes the link state, so a guest that failed to come up cannot produce an ARMED line that reads as a
+# clean block. `|| true` keeps the script going; `up=` in the proof keeps it honest (review, 2026-12-13).
 ip link set dev "$iface" up 2>/dev/null || true
 
 # Every diagnostic line goes to THREE places, and that is the point of this function rather than one
 # `echo`: it is defined above, ahead of every call site, so a failure during detection or arming is
 # proved exactly like the success after it -- a silent early exit is otherwise indistinguishable from
-# "the fixture never ran", which is the ambiguity that hid the original defect.
-prove "NO-DHCP-FIXTURE: iface=$iface"
+# "the fixture never ran", which is the ambiguity that hid the original defect. The trailing `|| true`
+# on the assignment is load-bearing for the same reason as the detection one: an unguarded command here
+# would abort the script before the diagnostic could print.
+prove "NO-DHCP-FIXTURE: iface=$iface $(ip link show dev "$iface" 2>/dev/null | head -n1 | grep -o 'state [A-Z]*' || true)"
 
 # Drop DHCP client->server (67) on egress and server->client (68) on ingress, at the qdisc layer.
-tc qdisc add dev "$iface" clsact
-tc filter add dev "$iface" egress  matchall action drop
-tc filter add dev "$iface" ingress matchall action drop
+# Every one of these can fail (no cap_net_admin, an unsupported matchall), and under `set -e` an
+# unguarded failure aborts before the SELF-PROOF block below could report it. Capture each rc and let
+# the self-proof decide, so a refused attach is a PROVED failure rather than a silent exit.
+tc qdisc add dev "$iface" clsact && qdisc_rc=0 || qdisc_rc=$?
+tc filter add dev "$iface" egress  matchall action drop && eg_rc=0 || eg_rc=$?
+tc filter add dev "$iface" ingress matchall action drop && ig_rc=0 || ig_rc=$?
 
 # Remove any lease already on disk, so a cached one cannot answer for a server that is now unreachable.
 rm -f -- /var/lib/dhcp/dhclient.leases /var/lib/dhcp/dhclient-*.leases \
@@ -81,7 +95,7 @@ rm -f -- /var/lib/dhcp/dhclient.leases /var/lib/dhcp/dhclient-*.leases \
 # filter is attached to the interface the guest actually uses, on both directions. Without it a run may
 # not claim no-DHCP, because "no address" is also what an interface that never had a fixture looks like.
 tc qdisc show dev "$iface" | grep -Fq 'clsact' \
-  || { prove 'NO-DHCP-FIXTURE: clsact qdisc NOT attached; the block is not in effect'; exit 1; }
+  || { prove "NO-DHCP-FIXTURE: clsact qdisc NOT attached (qdisc_rc=$qdisc_rc, egress_rc=$eg_rc, ingress_rc=$ig_rc); the block is not in effect"; exit 1; }
 egress_filters=$(tc filter show dev "$iface" egress 2>/dev/null | grep -c 'filter' || true)
 ingress_filters=$(tc filter show dev "$iface" ingress 2>/dev/null | grep -c 'filter' || true)
 [ "$egress_filters" -gt 0 ] && [ "$ingress_filters" -gt 0 ] \
