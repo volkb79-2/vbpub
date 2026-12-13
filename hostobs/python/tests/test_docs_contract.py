@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The adopter documents stay a contract a consumer can follow, and stay able to go red."""
+"""The adopter documents stay a contract a consumer can follow, and the checks they name stay wired
+into the lane that runs them: both halves can go red."""
 
 from __future__ import annotations
 
@@ -14,6 +15,10 @@ README = HOSTOBS / "README.md"
 CONSUMERS = DOCS / "CONSUMERS.md"
 DESIGN = DOCS / "DESIGN-GUIDE.md"
 CONFIG = HOSTOBS / "deploy" / "hostobsd.toml"
+RUN_GATE = HOSTOBS / "run-gate.toml"
+#: The one command `lint` runs to prove the two assay lanes judge the same files, and the form
+#: that re-proves the check itself refuses (`tools/check-assay-roots.py --self-test`).
+ASSAY_ROOTS_CHECK = "python3 -I tools/check-assay-roots.py"
 
 #: Rule 2a, verbatim from assay's effective-CPU design (`assay/docs/DESIGN-EFFECTIVE-CPU-TIME.md` §2.3, the
 #: amendment the M3 carve (`PLAN-M3-carve` §A3) adopts for A3 to write). Three sentences, one literal: an
@@ -145,6 +150,36 @@ class BoundariesRule(unittest.TestCase):
             len([s for s in RULE_2A.split(".") if s.strip()]),
             3,
             "RULE_2A must be three sentences: the amendment is assay §2.3's three-sentence text",
+        )
+
+
+class LintLaneInvariants(unittest.TestCase):
+    """The `lint` lane still runs the assay-root check, both ways, and cannot lose it silently."""
+
+    def test_the_lint_lane_still_runs_the_assay_root_check_both_ways(self):
+        """`tools/check-assay-roots.py` proves the two assay lanes judge the same files. This proves
+        the `lint` lane still calls it: a check nothing calls cannot fail, and an edit that removes
+        one argv line otherwise passes every suite. It lives in `conformance`, a DIFFERENT lane
+        from the one it guards, because a `--lane-check` inside `lint` would be disarmed by the
+        same edit it was added to catch.
+        """
+        lanes = tomllib.loads(read(RUN_GATE))["lanes"]
+        self.assertIn("lint", lanes, f"{RUN_GATE.name} lost its [lanes.lint] table")
+        argv = lanes["lint"]["argv"]
+        self.assertEqual(argv[:2], ["bash", "-c"], f"[lanes.lint] argv begins: {argv[:2]}")
+        self.assertEqual(
+            len(argv), 3, "the lint lane is one shell script, not a list of separate commands"
+        )
+        invocations = [
+            line.strip()
+            for line in argv[2].splitlines()
+            if line.strip().startswith(ASSAY_ROOTS_CHECK)
+        ]
+        self.assertEqual(
+            invocations,
+            [ASSAY_ROOTS_CHECK, f"{ASSAY_ROOTS_CHECK} --self-test"],
+            f"[lanes.lint] must run the assay-root equality check and its self-test, in that "
+            f"order; it runs {invocations}",
         )
 
 
