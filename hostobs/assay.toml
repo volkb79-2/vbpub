@@ -11,8 +11,11 @@
 #
 # ## Floors and their derivation
 #
-# Measured in the registered `selftest` lane on this workspace at worktree head
-# `3b46df06` (image `tester-unified:run-gate-2560`, Docker network `none`):
+# The judged set below is a growth record: it starts at the 33 `src/*.rs` files of
+# crates/model, proto, kernel and store measured in the registered `selftest` lane on
+# this workspace at worktree head `3b46df06` (image `tester-unified:run-gate-2560`,
+# Docker network `none`), and the coverage figure below it is the CURRENT receipt,
+# not that historical measurement:
 #
 #   judged set: 33 `src/*.rs` files of crates/model, proto, kernel and store (34 since
 #   P2a2 added and declared `crates/proto/src/stream.rs`, 36 since P2c added `envelope.rs` and
@@ -27,7 +30,7 @@
 #   `bins/probe/src/live.rs` and `sampler.rs`, 61 now after P09 added and declared
 #   `crates/kernel/src/activation.rs`, `bins/probe/src/config.rs` and `driver.rs`, still 61;
 #   after P12 moved 14 executable files (13 from `bins/probe` and `proto/src/hub.rs`) into
-#   `crates/serve` (the measurements below are the historical 33); 62 after M3 B3 added
+#   `crates/serve` (the measurements of that era were the historical 33); 62 after M3 B3 added
 #   `crates/proto/src/event.rs`; 69 since M3 B4/B5, P5b-3 and M5a/M5b added and declared
 #   `crates/store/src/dedupe.rs`, `crates/store/src/annotate.rs`, `crates/serve/src/query.rs`,
 #   `crates/serve/src/resource_limits.rs`, `crates/kernel/src/resource_limits.rs`,
@@ -35,13 +38,21 @@
 #   declared `crates/kernel/src/sysfs.rs`; 71 since P-2 added and declared
 #   `bins/probe/src/hostfacts.rs` (the module had shipped outside every whole-target lane's
 #   `judge.targets`, which is the drift `tools/check-assay-roots.py` now refuses)
-#   coverage:   15100 / 15723 executable lines = 96.0377 %
-#               model 98.09 % (2004/2043), proto 99.71 % (3454/3464),
-#               kernel 93.52 % (2627/2809), store 94.71 % (7015/7407)
+#   coverage:   50600 / 52138 executable lines = 97.0501 % over the 71 declared
+#               whole-target targets, in this lane's newest green receipt at head
+#               `37257baae`: repository path
+#               `artifacts/release-program-20261027/logs/rgw-20261213T103609-p2448506-assay-r1-v1001.log`
+#               (verdict beside it, `...-v1001.verdict-1.json`, `claims[1]`). A
+#               figure in this comment names the receipt it came from, and a newer
+#               receipt replaces it. Per-crate shares are NOT restated here: they
+#               need the lane's own `cov-summary.json`, which goes away with the
+#               throwaway work tree, so the lane verdict is the source of record.
 #
-#   judge.fail_under = 95.0 -- the measured value rounded DOWN by one full
-#   point (629 lines of headroom on 15723). The margin is a documented policy,
-#   not a measured-to-the-edge number: the per-crate floors in
+#   judge.fail_under = 95.0 -- fixed when the lane measured 96.0377 % at head
+#   `3b46df06` (15100 / 15723): one full point below THAT measurement. It is not
+#   moved to track a receipt. The margin is a documented policy,
+#   not a measured-to-the-edge number: 95.0 % of 52138 is 49531.1, so the
+#   receipt's 50600 covered lines leave 1069 lines of headroom. The per-crate floors in
 #   `coverage-floors.toml` (checked by `tools/crate-floors.py` inside this
 #   lane's argv) remain the tighter bound and are never lowered to accommodate
 #   this lane, and a floor is never lowered for a crate whose coverage drops.
@@ -101,11 +112,11 @@
 #   Branch coverage is never faked to satisfy this lane.
 # - **Inline `#[cfg(test)] mod tests` blocks in a judged `src` file ARE
 #   measured** (LCOV has no per-region exclusion; assay known issue K5). That
-#   is not a small effect: roughly a third of these crates' source lines are
-#   inline test code (about 10.5k of 28.7k, counted from each file's
-#   `#[cfg(test)]` line), whose executable lines are covered whenever the tests
-#   run. The measured percentage therefore overstates product-code coverage and
-#   the 95.0 floor is looser on product code than it reads.
+#   is not a small effect: measured 2026-12-13, 46.4 % of the eight judged roots'
+#   source lines are inline test code (37,241 of 80,259, a brace-depth scan of each
+#   file's `#[cfg(test)]` region; `crates/serve` 55.6 %), whose executable lines are
+#   covered whenever the tests run. The measured percentage therefore overstates
+#   product-code coverage and the 95.0 floor is looser on product code than it reads.
 # - **Region coverage is not an Assay claim.** `tools/crate-floors.py` checks
 #   the per-crate line AND region floors from `cov-summary.json` inside this
 #   lane's R0 half; Assay's R1 claim itself is line-granularity only (K1/K3).

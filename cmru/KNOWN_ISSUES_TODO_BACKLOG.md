@@ -21,8 +21,8 @@
 | KI-232 | FIXED IN THIS BRANCH (filed 2026-12-04: a policy refusal exited 2 `CONFIG_ERROR` although `REFUSED=4` exists — `D-180`: an age-window refusal exits 4 (`33213d1b8`), and one `resolve` now reports every blocker it collected instead of stopping at the first (`03a2ffb40`, witness fixed in `c85cbdbde`); witnesses in `tests/test_versions.py`, docs updated; cmru lane `r0-r1` PASS bound to `bb6ae48e7`) | `33213d1b8`, `03a2ffb40` |
 | KI-233 | FIXED in 8.1.0 (2026-12-09). `versions preview` now gives a record-age verdict: a record whose own `resolved_at` is older than `RECORD_MAX_AGE_DAYS` (28 = 2 x the 14-day default window) is reported `STALE` with the exact `cmru versions resolve --config FILE --target ID`, and `preview` exits 4. Judged on the RECORD, not the target's window, so `age_window_days = 0` targets get it too. `--json` carries `recorded_at` / `stale_record` / `refresh_record`. The estate's fourth hand-kept copy (mdt-cockpit's `RECORD_MAX_AGE_DAYS = 28`) can now defer to this | — |
 | KI-123 | FIXED IN THIS BRANCH (2026-12-04 operator decision: filter pages against the target template and count only matches, so a 9357-tag repository resolves and the newest-first scan can stop early; commit `bb38ecaeb`, docs `98e3ad839`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `bb38ecaeb` |
-| KI-224 | OPEN (final review probe: 24 KILLED, two equivalent, four open under KI-225) | — |
-| KI-225 | OPEN (2026-11-28: recursive transaction mkdir can recreate a removed Git common directory or project root during an in-flight operation) | — |
+| KI-224 | CLOSED/FIXED (all 30 final-probe candidates dispositioned: 24 KILLED, two equivalence-proven, and four directory-removal cases fixed under KI-225) | `aaa91ea7a`, `1d03467b5` |
+| KI-225 | CLOSED/FIXED at `412277871` (recursive transaction mkdir can no longer recreate a removed Git common directory or project root; the final evidence-rollback survivor now has a root-preservation witness and an explicit boundary refusal) | `bc92892b0`, `412277871` |
 | KI-220 | CLOSED BY DESIGN (2026-11-27; controller ruling clarified the timeout contract, and the test now checks group disappearance with bounded polling) | branch |
 | KI-215 | CLOSED BY DESIGN (prose claims are checked by review; the structural test pins each CMRU Assay lane's mode and absence of `judge.base_source`) | — |
 | KI-214 | FIXED IN THIS BRANCH (the campaign test docstring names the repository root `.gitignore` as the source of the output-ignore patterns) | branch |
@@ -86,7 +86,7 @@
 | KI-155 | FIXED (2026-11-12; tuple resource evidence) | `152ba5c9a5181b128ebf1364a9d57d2524ce4415` |
 | KI-154 | FIXED (2026-11-12; sibling Assay package roots) | `a25c265373e2d010033203ea10dedfb8915aba4c` |
 | KI-153 | FIXED (2026-11-12; process-tree fixture schema) | `152ba5c9a5181b128ebf1364a9d57d2524ce4415` |
-| KI-152 | OPEN (R2 resume reruns non-killed candidates) | — |
+| KI-152 | CLOSED/FIXED at `527bc158a` (R2 resume now reuses only fingerprint-matched clean survivors; a >40-survivor witness proves later candidates advance and changed or eventful results rerun) | `a8d72a678`, `527bc158a` |
 | KI-151 | OPEN (filed; T3 tag bundle authenticity) | — |
 | KI-149 | OPEN (filed; stack-image scope and floating-tag checks) | — |
 | KI-145 | OPEN (planned; assay Rust R-5) | — |
@@ -211,13 +211,13 @@ manifest syntax/source forms outside its supported registry subset.
 
 ### KI-224 — batch 2 transaction R2 survivors
 
-**Status:** OPEN. The final all-30 probe measured 24 KILLED, two equivalent, and four open.
+**Status:** CLOSED/FIXED. The final all-30 probe measured 24 KILLED, two equivalent, and four
+directory-removal survivors. Those four were fixed and regressed under KI-225.
 `ddc55befcd6f` is killed by
 `test_origin_branch_error_prefers_stdout_when_git_has_no_stderr`. `45f04d579d01` is witnessed
 by `test_retention_rollback_preserves_original_artifact_error_after_new_logs_writer`: the
 caller receives the original artifact-publication error, while the concurrent logs sentinel
-survives under either flag value. The d255 witness was withdrawn because it required unsafe
-Git common-directory recreation. The four directory-removal cases remain open under KI-225:
+survives under either flag value. The four directory-removal cases fixed under KI-225 are:
 `d25580fc963e`, `70c7796b6763`, `c2e3338fe004`, and `01735170cf8a`.
 
 Two equivalence proofs remain:
@@ -232,19 +232,20 @@ Two equivalence proofs remain:
   the preceding handler. Reachable return/yield and exception behavior, files and modes are
   unchanged; no caller stderr or undecodable subprocess output is involved.
 
-The final probe confirms 24 KILLED, two equivalent, and four open. `9dd13b6f41a9` and
-`4a724fcc7a5b` remain equivalent only for the specific cases proved above; the four
-directory-removal cases remain open under KI-225.
+The final accounting is 24 KILLED, two equivalence-proven, and four fixed by the root-safety
+changes under KI-225 (`aaa91ea7a`, `1d03467b5`). `9dd13b6f41a9` and `4a724fcc7a5b` remain
+equivalent only for the specific cases proved above.
 The earlier attribution for `14a2f1be5a86` is corrected: its witness is the
 `[trailing-dot]` case. `[trailing-slash]` is still rejected by the later component check.
 
 The original batch probe ran all 30 candidates against the two existing test files. The final
 probe covered all 30 against those files and `tests/test_transaction_r2_survivors_b2.py`:
-24 KILLED, two equivalent survivors, and four open survivors. No product source was changed.
+24 KILLED, two equivalent, and four resolved by the later product root guards. No product source
+was changed by the survivor-test batch itself.
 
 ### KI-225 — transaction directory creation can resurrect removed roots
 
-**Status:** OPEN only for `e2fcfc263ad8`; the four directory-recreation windows and all audited directory-creation sites are fixed in `core-cmru-ki225`. One private helper validates an existing real root with `lstat` and creates missing descendants one level at a time. Retention's root is the resolved caller checkout (`workspace.repo_root`); a missing project directory below it is created as needed, and an in-checkout project symlink is resolved to its target. The 2026-11-28 retention ruling leaves the result-record test's added common-root mkdir in place and replaces the old release-lock assertion that the lock was created under missing parents with missing-root refusal and existing-common-directory behavior. `_release_retention_fixture` is restored to origin/main; its outputs succeed with the now-created project directory. No other existing test changed.
+**Status:** CLOSED/FIXED at `412277871`. The four directory-recreation windows and all audited directory-creation sites are fixed. One private helper validates an existing real root with `lstat` and creates missing descendants one level at a time. Retention's root is the resolved caller checkout (`workspace.repo_root`); a missing project directory below it is created as needed, and an in-checkout project symlink is resolved to its target. The 2026-11-28 retention ruling leaves the result-record test's added common-root mkdir in place and replaces the old release-lock assertion that the lock was created under missing parents with missing-root refusal and existing-common-directory behavior. `_release_retention_fixture` is restored to origin/main; its outputs succeed with the now-created project directory. No other existing test changed.
 
 Source windows and effects:
 
@@ -258,17 +259,20 @@ Source windows and effects:
   source outside it; the named error leaves the root absent.
 - `01735170cf8a` — **fixed**: removal of the caller checkout between retained log-parent and
   artifact-parent creation raises `TransactionDirectoryRootError`; the checkout remains absent.
-- `e2fcfc263ad8`: during release-output rollback with a newly created evidence parent, the
-  loop that removes empty evidence parents changes from `current != project_root and
-  current.exists()` to `or`. It can continue when `current` is the project root and attempt
-  to remove that root if empty. This harmful root-removal behavior is not asserted; the
-  candidate remains open here.
+- `e2fcfc263ad8` — **fixed**: release-output rollback now walks empty evidence parents in a
+  dedicated helper that refuses explicitly if the walk reaches the project root or the
+  filesystem root. The production rollback witness starts with an empty project root, forces
+  the evidence-manifest failure, and proves the root survives while the original error is
+  re-raised. Applying the harmful `and` → `or` mutation makes that witness fail with
+  `TransactionDirectoryRootError` instead, so the candidate is KILLED. A direct boundary
+  witness also exercises the defensive refusal on the correct code.
 
-`e2fcfc263ad8` remains open and untested. The release-lock, release-result, build-retention,
-release-retention, sidecar, worktree-parent and fd-relative staging directory creation sites
-are covered by the same root contract. All retention paths create directories beneath the
-resolved caller checkout, including a missing project directory. An in-checkout project symlink
-continues to retain to its resolved target.
+All five KI-225 candidates are dispositioned: the four windows above are fixed and
+`e2fcfc263ad8` is KILLED. The release-lock, release-result, build-retention, release-retention,
+sidecar, worktree-parent and fd-relative staging directory creation sites are covered by the
+same root contract. All retention paths create directories beneath the resolved caller
+checkout, including a missing project directory. An in-checkout project symlink continues to
+retain to its resolved target.
 
 **Known limit (controller ruling 2026-11-28):** a caller checkout root removed during an already
 running `shutil.copytree` or `shutil.move` may be recreated by that library call. Each call now
@@ -347,10 +351,11 @@ Source window 3467–3590 was not reached in batch 3: no witness or equivalence 
 `7a35e32b950c`, `0b184cf5f680`, `e69a3326b517`, `7a4e19814420`, `661d77d8a79d`, `f9a0fdd5dad2`,
 `5b47a8c147b2`, `431ccdcefc9e`, `40774a450dc5`, `fc580689f1a5` and `4dc4a4bed151`. They are open.
 
-Batch 3 totals over its 30 candidates: 5 killed, 1 equivalent (KI-226), 24 open (`e2fcfc263ad8` under
-KI-225; `9321dbe65f96` and `12657b6dd362` in KI-226; 10 listed above for window 3363–3458 and 11 for
-window 3467–3590). Each kill was measured in the probe run that followed its witness (`9b5abf12b48e` in the initial
-probe; the later `ctypes.set_errno(0)` line of the `a6c9e60614e5` witness was not re-probed); no single
+Batch 3 totals over its 30 candidates: 6 killed (`e2fcfc263ad8` under KI-225 is now the sixth),
+1 equivalent (`64756fcf5c5a` in KI-226), and 23 open (`9321dbe65f96` and `12657b6dd362` in
+KI-226; 10 listed above for window 3363–3458 and 11 for window 3467–3590). Each kill was
+measured in the probe run that followed its witness (`9b5abf12b48e` in the initial probe; the
+later `ctypes.set_errno(0)` line of the `a6c9e60614e5` witness was not re-probed); no single
 final probe over all 30 was run.
 
 ### KI-228 — a failed retained-output deletion can keep artifacts without their logs
@@ -3661,9 +3666,15 @@ Only 10 of the 40 slowest tests use repositories (`test_release_end_to_end_real_
 
 ## KI-152 - R2 resume reruns survivors and timeouts without advancing
 
-**Status:** OPEN (filed 2026-11-11); severity: should-fix (repeated full-suite execution can consume the host window without advancing the campaign).
+**Status:** CLOSED/FIXED 2026-12-13 at `527bc158a`; severity: should-fix (repeated full-suite
+execution could consume the host window without advancing the campaign).
 
-**Finding.** Resume reuses only validated `killed` candidate outcomes (`tools/mutation_campaign.py:957-967`). Every `survived` or `crashed` candidate, including a timed-out candidate, is run again (`:1255-1267`). At the shared 600-second candidate timeout, about 40 early non-killed candidates can fill a seven-hour attempt before later candidate indexes are reached. Shard s12 already recorded 136 survivors. Repeated attempts can spend their available time re-running the same early candidates without completing new work.
+**Finding.** Before this fix, resume reused only validated `killed` candidate outcomes. Every
+`survived` or `crashed` candidate, including a timed-out candidate, was run again. At the
+shared 600-second candidate timeout, about 40 early non-killed candidates could fill a
+seven-hour attempt before later candidate indexes were reached. Shard s12 had already recorded
+136 survivors. Repeated attempts could spend their available time re-running the same early
+candidates without completing new work.
 
 **Proposed minimal solution.** Reuse a prior `survived` result only when the campaign, source, test, and fixture fingerprints match and its evidence proves a complete normal run with no resource or process-tree events. Continue rerunning timed-out, crashed, incomplete, eventful, and unknown outcomes.
 
@@ -3673,7 +3684,21 @@ Only 10 of the 40 slowest tests use repositories (`test_release_end_to_end_real_
 
 **Priority.** Should-fix. Repeating many expensive survivors can prevent an otherwise resumable full R2 campaign from reaching later candidates.
 
-**Close when.** Resume reuses only fingerprint-matched survivors with complete clean evidence, reruns every timeout and incomplete or eventful outcome, and a focused bounded campaign proves progress beyond more than 40 earlier survivors without changing mutation verdict semantics.
+**Fix and oracle.** `_clean_survivor_evidence()` now requires a `survived` outcome, a normal
+zero-exit termination, no descendants or advisories, zero deltas for every cgroup resource
+event counter, and a complete clean process-tree proof with no signal or descendants. `_resume_results()`
+reuses such survivors only after the campaign identity, product source, Assay source, test
+suite, fixture closure, silence policy and candidate identity all match. Missing or mismatched
+fingerprints, timeouts, crashes, malformed or incomplete evidence, and eventful results select
+the candidate for a fresh run.
+
+`test_resume_reuses_41_survivors_and_advances_past_a_timeout` seeds 41 clean leading survivors,
+a timeout, and an unjudged later candidate. Resume reuses indexes 0–40, dispatches only indexes
+41 and 42, and completes both without changing mutation verdict semantics. Separate witnesses
+prove campaign, Assay-source, test, and fixture fingerprint changes rerun the survivor, as do
+resource and process-tree events.
+
+**Close when.** Resume reuses only fingerprint-matched survivors with complete clean evidence, reruns every timeout and incomplete or eventful outcome, and a focused bounded campaign proves progress beyond more than 40 earlier survivors without changing mutation verdict semantics. Closed at `527bc158a`; the clean final code head passed the registered `r0-r1` lane.
 
 ## KI-157 — automatic local-main synchronization reports a non-current ref failure when `main` is checked out elsewhere
 

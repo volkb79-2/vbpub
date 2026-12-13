@@ -254,6 +254,30 @@ def _mkdir_below(
             raise
 
 
+def _remove_empty_evidence_parent_chain(
+    evidence_parent: Path,
+    project_root: Path,
+    rollback_errors: list[Exception],
+) -> None:
+    """Remove only empty evidence parents strictly below the project boundary."""
+    current = evidence_parent
+    while current != project_root and current.exists():
+        # The project root is never release cleanup state.  Keep this explicit
+        # even though the loop condition should stop here, so a boolean mutation
+        # reaches this refusal instead of attempting to remove the checkout.
+        if current == project_root or current.parent == current:
+            rollback_errors.append(TransactionDirectoryRootError(
+                "cannot roll back retained release evidence: "
+                f"refusing to remove project boundary {current}"
+            ))
+            break
+        try:
+            current.rmdir()
+        except OSError:
+            break
+        current = current.parent
+
+
 def _shared_workspace_record(shared: Any, common: Path, path: Path) -> Any | None:
     """Find the shared lifecycle record for one literal Git worktree path."""
     return shared.find_workspace(common, path)
@@ -3423,16 +3447,9 @@ def retain_success_outputs(
                 except OSError:
                     pass
             if not evidence_parent_existed:
-                current = evidence_parent
-                # This loop must stop at the destination project root and never
-                # remove its own root under either boolean operator in a
-                # hand-merged condition.
-                while current != destination_project_root and current.exists():
-                    try:
-                        current.rmdir()
-                    except OSError:
-                        break
-                    current = current.parent
+                _remove_empty_evidence_parent_chain(
+                    evidence_parent, destination_project_root, rollback_errors
+                )
             if rollback_errors:
                 raise RuntimeError(f"{name}: retention rollback failed") from rollback_errors[0]
             raise
