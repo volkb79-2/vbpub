@@ -82,7 +82,7 @@ class WorkspaceLintTests(unittest.TestCase):
         path.write_text(path.read_text(encoding="utf-8").replace('unsafe_code = "allow"', 'unsafe_code = "warn"'), encoding="utf-8")
         result = self.run_guard()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("must retain the plan's unsafe_code", result.stderr)
+        self.assertIn('must retain the declared unsafe_code = "allow"', result.stderr)
 
     def test_allowlisted_crate_cannot_inherit_and_override_workspace_lints(self) -> None:
         path = self.copy / "crates/kernel/Cargo.toml"

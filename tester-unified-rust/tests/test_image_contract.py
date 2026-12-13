@@ -136,8 +136,10 @@ class ImageContractTests(unittest.TestCase):
         self.assertIn("cargo install --locked", dockerfile)
         self.assertNotIn("--jobs 2", dockerfile)
         self.assertNotIn("CARGO_BUILD_JOBS=2", dockerfile)
-        self.assertEqual(dockerfile.count("rustup component add clippy rustfmt llvm-tools-preview"), 2)
-        self.assertEqual(dockerfile.count("rustup target add x86_64-unknown-linux-musl"), 2)
+        # The components are installed once in the external toolchain stage;
+        # the final tester-base stage receives the completed rustup tree.
+        self.assertEqual(dockerfile.count("rustup component add clippy rustfmt llvm-tools-preview"), 1)
+        self.assertEqual(dockerfile.count("rustup target add x86_64-unknown-linux-musl"), 1)
         self.assertIn("useradd -u \"${RUN_UID}\"", dockerfile)
 
     def test_image_fetches_exact_lock_and_prechecks_baked_archives(self) -> None:
@@ -536,8 +538,9 @@ class BuildImageBuilderOptionTests(unittest.TestCase):
             ]],
         )
         self.assertLess(result.stdout.index(self.PREFLIGHT_MARKER), result.stdout.index("builder=default"))
-        self.assertEqual(calls[0][:2], ["buildx", "inspect"])
-        self.assertEqual(calls[1][:2], ["buildx", "build"])
+        self.assertEqual(calls[0][:2], ["image", "inspect"])
+        self.assertEqual(calls[1][:2], ["buildx", "inspect"])
+        self.assertEqual(calls[2][:2], ["buildx", "build"])
 
     def test_an_unknown_builder_fails_the_inspect_preflight_before_the_build(self) -> None:
         result, calls, cmru_calls, _ = self._run(
