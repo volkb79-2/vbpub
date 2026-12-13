@@ -2449,6 +2449,9 @@ mod tests {
         // frontier: it is counted once and neither listed nor descended.
         let mut fs = MemFs::new();
         fs.directory("/cg", 1);
+        // The root must be a cgroup2 tree for the start-up check (HOB-78, D-P5-1), and this
+        // test builds its sampler directly rather than through the `sampler` helper.
+        fs.file("/cg/cgroup.controllers", "cpu memory pids\n", 5);
         fs.directory("/cg/good", 2);
         fs.directory("/cg/bad\nname", 3);
         fs.directory("/cg/bad\nname/child", 4);
