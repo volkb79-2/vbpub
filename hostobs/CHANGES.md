@@ -38,11 +38,13 @@
   accepted, a link to a plain directory is refused `NotCgroup2`, and a trailing slash changes
   nothing. Witnesses:
   `a_cgroup_root_that_is_not_a_cgroup2_tree_is_a_startup_refusal` (`bins/probe/src/sampler.rs:2123`)
-  for the four states and the exact message, and
-  `the_committed_cgroup_fixture_tree_passes_the_check_through_real_fs` (`:2198`) so the committed
-  fixture tree passes through the production filesystem and `fixtures/proc` is refused, and
-  `a_symlink_cgroup_root_is_judged_by_the_tree_it_names` (`:2215`) for a link to a tree (both
-  spellings), a link to a plain directory and a link to a file.
+  for `Missing`, `NotADirectory` and `NotCgroup2`, a marker exactly at and one byte past
+  `CGROUP_CONTROLLERS_MAX_BYTES`, and the exact message; `an_unreadable_cgroup_root_is_refused`
+  (`:2249`) for `Unreadable` through the production filesystem (a mode-000 marker and a mode-000
+  root); `the_committed_cgroup_fixture_tree_passes_the_check_through_real_fs` (`:2232`) so the
+  committed fixture tree passes through the production filesystem and `fixtures/proc` is
+  refused; and `a_symlink_cgroup_root_is_judged_by_the_tree_it_names` (`:2286`) for a link to a
+  tree (both spellings), a link to a plain directory and a link to a file.
 
 - **Changed (P-5 item 3, HOB-79):** each metric's value type is part of its declaration. `ValueType`
   is a required argument of `declare` — a required argument rather than an `Option` filled later,

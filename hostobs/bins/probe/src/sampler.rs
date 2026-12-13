@@ -1402,7 +1402,7 @@ mod tests {
         is_snapshot_file, metric_spec, pressure_resource, proto_value_type, publish, signal, spawn,
         supported_metrics, validate_host_sources, CgroupRootError, HostSource, MetricMapping,
         Published, Sampler, SamplerConfig, SamplerError, StopGuard, Tick, Timeline,
-        METRIC_MAPPINGS,
+        CGROUP_CONTROLLERS_MAX_BYTES, METRIC_MAPPINGS,
     };
     use hostobs_kernel::clock::{Clock, ManualClock};
     use hostobs_kernel::procfs::{self, Proc, Roots};
@@ -2180,6 +2180,40 @@ mod tests {
             "a readable cgroup2 tree is accepted"
         );
 
+        // The 4 KiB bound, both sides of it: a marker exactly at the bound is a controller list,
+        // one byte past it is not. The two cases pin the constant in both directions — raising it
+        // lets the oversized marker through, lowering it refuses the legal one — so the bound
+        // cannot be changed without a failing test while CHANGES, DESIGN-GUIDE and PROBE-PROCESS
+        // keep stating it.
+        let mut at_bound = MemFs::new();
+        at_bound.directory("/cg", 1);
+        at_bound.file(
+            "/cg/cgroup.controllers",
+            vec![b'c'; CGROUP_CONTROLLERS_MAX_BYTES],
+            2,
+        );
+        assert!(
+            new(at_bound, "/cg").is_ok(),
+            "a marker exactly at the {CGROUP_CONTROLLERS_MAX_BYTES}-byte bound is read"
+        );
+        let mut past_bound = MemFs::new();
+        past_bound.directory("/cg", 1);
+        past_bound.file(
+            "/cg/cgroup.controllers",
+            vec![b'c'; CGROUP_CONTROLLERS_MAX_BYTES + 1],
+            2,
+        );
+        assert!(
+            matches!(
+                new(past_bound, "/cg"),
+                Err(SamplerError::CgroupRoot {
+                    reason: CgroupRootError::NotCgroup2,
+                    ..
+                })
+            ),
+            "one byte past the bound is not a controller list"
+        );
+
         // One stderr line, naming the configured path (D-P5-1's exit-2 line).
         let message = SamplerError::CgroupRoot {
             path: PathBuf::from("/etc/not-cgroup"),
@@ -2209,6 +2243,43 @@ mod tests {
             Err(CgroupRootError::NotCgroup2),
             "a readable directory without cgroup.controllers is refused"
         );
+    }
+
+    #[test]
+    fn an_unreadable_cgroup_root_is_refused() {
+        // The `Unreadable` arm (`sampler.rs`: a metadata or marker-read failure that is neither
+        // "absent" nor "not a directory") had no witness: CHANGES and the fix commit claimed
+        // the four states while only two were constructed. It is witnessed through `RealFs`
+        // with a mode-000 path, because `MemFs` cannot refuse a read at all — and adding an
+        // error-injection seam to a fixture tree every other test uses would be a wider change
+        // than the branch it witnesses. Both spellings of the failure are here: an unreadable
+        // marker under a readable root, and an unreadable root (the marker's own lookup then
+        // fails with `EACCES`).
+        //
+        // PREMISE: the lane image runs as an unprivileged uid (1003), so `000` really denies
+        // the read. Under a root uid it would not, and this test fails with the message below,
+        // which is the honest answer: the branch is then unreachable by permission at all.
+        let fs = RealFs::new();
+        let temp = hostobs_store::fsio::testdir::TempDir::new("sampler-cgroup-unreadable");
+        temp.mkdir("tree");
+        temp.write_file("tree/cgroup.controllers", b"cpu memory pids\n");
+        temp.chmod("tree/cgroup.controllers", 0o000);
+        assert_eq!(
+            check_cgroup_root(&fs, &temp.at("tree")),
+            Err(CgroupRootError::Unreadable),
+            "an unreadable marker is not a controller list this build can read"
+        );
+
+        temp.mkdir("closed");
+        temp.write_file("closed/cgroup.controllers", b"cpu memory pids\n");
+        temp.chmod("closed", 0o000);
+        assert_eq!(
+            check_cgroup_root(&fs, &temp.at("closed")),
+            Err(CgroupRootError::Unreadable),
+            "a root this build cannot read is not a directory it can sample"
+        );
+        // The message states the state, not a guess about the cause.
+        assert_eq!(CgroupRootError::Unreadable.to_string(), "is not readable");
     }
 
     #[test]
