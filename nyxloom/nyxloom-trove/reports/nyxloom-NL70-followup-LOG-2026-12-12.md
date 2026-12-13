@@ -398,3 +398,57 @@
   intervening AGC commit has no Nyxloom paths. Main sync, local feature merge,
   Volker's follow-up recheck, and cleanup of the two NL-70 worktrees remain
   pending. No push or release. NL-93 and NL-95 remain outside this series.
+
+## 2026-12-13 — Volker low-follow-up fixes and refreshed receipt
+
+- Code head: `256ef7b6ca1a4b96523829d667b93cbc951cf3ad`
+  (`docs(nyxloom): clarify NL-70 review follow-ups`). The registered
+  `nyxloom:tester-unified` run `rgw-20261213T160505-p4151799-tester-unified-v1001`
+  ran on host `v1001` against requested base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`: R0 PASS, R1 PASS, result PASS,
+  exit 0. Whole measured coverage is 2,727/2,727 executable lines and 550/550
+  branches (100.0%); changed-line judgment is separately
+  `mode=changed_lines`, `considered=12`.
+- Durable current gate evidence:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T160505-p4151799-tester-unified-v1001.log`
+  and
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T160505-p4151799-tester-unified-v1001.verdict-1.json`.
+  The wrapper log line 74 records `slice_oom_kill_delta=0`; L3 closed by
+  locating and citing this already-retained wrapper log. No new artifact was
+  created. `meta.json`, `result.json`, and the copied verdict under
+  `/home/vscode/controller/remote-gates/rgw-20261213T160505-p4151799-tester-unified-v1001/`
+  independently bind the SHA/base and PASS.
+- Prior receipts are distinct and remain valid: run
+  `rgw-20261213T144019-p3343750-tester-unified-v1001` at
+  `5c11ea50e5084ed465f40c204c87a6d66be96000` reported 2,727/2,727 lines and
+  550/550 branches; its durable `.log` and `.verdict-1.json` are in
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/`. Earlier run
+  `rgw-20261213T141213-p2967459-tester-unified-v1001` at
+  `5fa920e99071a0c043eb2c0ec2f9af55fd79bc03` reported 2,729/2,729 lines and
+  552/552 branches; its durable `.log` and `.verdict-1.json` are in the same
+  directory. Those earlier totals do not describe the current head.
+- The Volker high follow-up report
+  `/workspaces/vbpub/artifacts/release-program-20261027/pi/reports/nyxloom-NL70-pi-followup-final-2026-12-13-volker.md`
+  returned PASS with no blockers and four LOW follow-ups at candidate
+  `9609837742562c5a1aa9bc945dee6c3f1b2ef528`. Its route records are
+  `.route=deepseek-pi-volker`, `.mode=review`, `.done=EXIT=0 OUTCOME=SUCCESS`;
+  the invocation used `deepseek-v4.1-flash-eco` at high. At code head
+  `256ef7b6`, the fixes are:
+  - L1: README ambiguity wording now depends on usage-bearing assistant rows,
+    matching the production reader and the three-ID witness.
+  - L2: NL-95 names the never-recorded `recorded_total=0` case and makes a
+    change to `null` an explicit JSON-semantics compatibility decision.
+  - L3: resolved by locating and citing the retained wrapper log and its line
+    74 OOM delta; this did not create an artifact.
+  - L4: cite the durable current `.log` and `.verdict-1.json`, and name the
+    exact `5c11ea50` run ID and artifacts alongside the valid `5fa920e` receipt.
+- NL-96, “Shared text-boundary sanitization for session reports,” is open in
+  `backlog/NL-96-shared-text-boundary-sanitization.md` and the generated
+  `backlog/INDEX.md`. It remains a separate follow-on with NL-93 and NL-95.
+- The current refresh route marker is `luna`; controller route configuration
+  selects `gpt-6-luna` at `xhigh` for Luna. Every refresh commit carries the
+  Luna provenance trailer. The final Volker recheck, main sync, local feature
+  merge, and cleanup of the two NL-70 worktrees remain pending. No push or
+  release is recorded.
+- The post-commit R3 command and its observed output will be appended to this
+  entry after the first documentation commit.
