@@ -273,9 +273,8 @@ def test_enum_docs_accepts_horizontal_space_after_start_marker_and_rewrites_it()
 
     updated = replace_enum_block(readme, render_enum_block({"properties": {}}))
 
-    assert updated == (
-        f"before\r\n{render_enum_block({'properties': {}})}\r\nafter\r\n"
-    )
+    expected_block = render_enum_block({"properties": {}}).replace("\n", "\r\n")
+    assert updated == f"before\r\n{expected_block}\r\nafter\r\n"
     assert f"{ENUM_BLOCK_START} \t" not in updated
 
 
