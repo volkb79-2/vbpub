@@ -72,6 +72,8 @@ def replace_enum_block(readme: str, block: str) -> str:
         raise ValueError("README enum start marker must precede its end marker")
     if start and readme[start - 1] not in "\r\n":
         raise ValueError("README enum start marker must occupy its own line")
+    if end and readme[end - 1] not in "\r\n":
+        raise ValueError("README enum end marker must start on its own line")
 
     end_after_marker = end + len(ENUM_BLOCK_END)
     if end_after_marker < len(readme) and readme[end_after_marker] not in "\r\n":

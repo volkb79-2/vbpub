@@ -92,7 +92,8 @@ def _render_nl70_receipt_row(receipt: dict[str, object]) -> str:
     artifacts = receipt["artifact_paths"]
     return (
         f"| `{receipt['run_id']}` at commit `{receipt['commit']}` on "
-        f"`{receipt['host']}` | `{receipt['outcome']}`, exit "
+        f"`{receipt['host']}`, lane `{receipt['lane']}` | "
+        f"`{receipt['outcome']}`, exit "
         f"`{receipt['exit_code']}`; base `{receipt['judgment']['resolved']['base']}`; "
         f"R0 `{r0['status']}` / R1 `{r1['status']}`; "
         f"R1 `{receipt['judgment']['r1']['mode']}`: "
@@ -277,6 +278,39 @@ def test_enum_docs_cli_refuses_mixed_enum_without_writing(
     assert readme_path.read_bytes() == original
 
 
+def test_enum_docs_cli_refuses_prefixed_end_marker_without_writing(
+    tmp_path, monkeypatch, capsys
+):
+    schema_path = tmp_path / "schema.json"
+    readme_path = tmp_path / "README.md"
+    schema_path.write_text(
+        json.dumps({"properties": {"state": {"enum": ["ready"]}}}),
+        encoding="utf-8",
+    )
+    original = (
+        f"{ENUM_BLOCK_START}\nold block\n"
+        f"prefix {ENUM_BLOCK_END}\n"
+    ).encode("utf-8")
+    readme_path.write_bytes(original)
+
+    code, output = _invoke_enum_docs(
+        [
+            "--write",
+            "--schema",
+            str(schema_path),
+            "--readme",
+            str(readme_path),
+        ],
+        monkeypatch,
+        capsys,
+    )
+
+    assert code == 2
+    assert "README enum end marker must start on its own line" in output.err
+    assert output.out == ""
+    assert readme_path.read_bytes() == original
+
+
 @pytest.mark.parametrize(
     ("readme", "message"),
     [
@@ -301,6 +335,10 @@ def test_enum_docs_cli_refuses_mixed_enum_without_writing(
         (
             f"{ENUM_BLOCK_START}\n{ENUM_BLOCK_END} suffix",
             "end marker must occupy its own line",
+        ),
+        (
+            f"{ENUM_BLOCK_START}\nold block\nprefix {ENUM_BLOCK_END}",
+            "end marker must start on its own line",
         ),
     ],
 )
@@ -335,6 +373,7 @@ def test_nl70_tester_unified_receipt_row_matches_json_excerpt_exactly():
     actual = report[start + len(RECEIPT_ROW_START) : end]
     expected = _render_nl70_receipt_row(receipt)
     assert f"|{actual}|" == expected
+    assert f"lane `{receipt['lane']}`" in f"|{actual}|"
 
 
 def test_usage_anchor_docs_distinguish_missing_default_and_explicit_stores():
