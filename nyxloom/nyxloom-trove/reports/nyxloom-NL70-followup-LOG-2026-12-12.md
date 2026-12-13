@@ -736,3 +736,23 @@
   remain pending.
 - No tests or gates were run in this report/log update task; this entry records
   the controller's already completed gate receipt.
+
+## 2026-12-13 — post-gate judged-path comparison at close-out head
+
+- After report/log receipt commit `3ee3f1a41`, ran the required comparisons
+  from code head `5557870543f96ae0b88cd0259cd6d96fb5c0c976`.
+- Command:
+  `git diff --name-only 5557870543f96ae0b88cd0259cd6d96fb5c0c976..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools`
+  Output: *(empty)*. Exit code: `0`.
+- Command:
+  `git diff --name-only 5557870543f96ae0b88cd0259cd6d96fb5c0c976..HEAD`
+  Output:
+
+  ```text
+  nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md
+  nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md
+  ```
+
+  Exit code: `0`. The post-gate delta contains only the report and follow-up
+  log; no `nyxloom/src`, `nyxloom/tests`, or `nyxloom/tools` paths changed.
+- No tests or gates were run in this report/log update task.
