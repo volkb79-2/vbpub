@@ -45,9 +45,9 @@ use hostobs_serve::resource_limits::{
     WORST_FACT_VALUE_BYTES,
 };
 
-use crate::systemd::{ResolvedUnit, UnitResolver};
 #[cfg(test)]
 use crate::systemd::Resolution;
+use crate::systemd::{ResolvedUnit, UnitResolver};
 
 /// The cgroup mount systemd's absolute `ControlGroup` paths are relative to (WIRE §4.13).
 ///
