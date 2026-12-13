@@ -395,18 +395,112 @@ count and first one-based physical line or per-session query row, without row
 content. A live JSONL transcript can end while its final write is in progress,
 so `partial` during an active session is expected; the report still discloses
 the skipped line and does not count it as usage.
-The schema closes the issue-code, disposition,
-session-role, compaction-status, and context-point-kind enums for consumers.
-The complete closed values are: `family.client` is `claude`, `codex`,
-`codex-exec`, `opencode`, `pi`, or `reasonix`; `session.source_format` is
-`claude-code`, `codex`, `codex-exec`, `opencode`, `pi`, or `reasonix`;
-`family.status` is `complete`, `partial`, or `indeterminate`; issue
-`disposition` is `informational`, `partial`, or `indeterminate`; session and
-compaction `role` is `controller`, `controller-run`, `codex-run`, `session`,
-or `subagent`; `last_compaction_status` is `none`, `available`,
-`timezone-unqualified`, or `missing-or-invalid-timestamp`; and context-point
-`kind` is `sample`, `compaction`, or `final`. Issue `code` values are listed
-above by disposition.
+String-enum inventory from `../schemas/session-family-usage-v1.schema.json`
+(JSON Pointer locations, values in schema order):
+<!-- BEGIN GENERATED SESSION-FAMILY-USAGE-V1 ENUMS -->
+- `/$defs/compaction/properties/role/enum`
+  - `controller`
+  - `controller-run`
+  - `codex-run`
+  - `session`
+  - `subagent`
+- `/$defs/contextPoint/properties/kind/enum`
+  - `sample`
+  - `compaction`
+  - `final`
+- `/$defs/family/properties/client/enum`
+  - `claude`
+  - `codex`
+  - `codex-exec`
+  - `opencode`
+  - `pi`
+  - `reasonix`
+- `/$defs/family/properties/status/enum`
+  - `complete`
+  - `partial`
+  - `indeterminate`
+- `/$defs/issue/properties/code/enum`
+  - `ambiguous_claude_usage`
+  - `conflicting_claude_usage`
+  - `duplicate_claude_usage`
+  - `duplicate_file_alias`
+  - `duplicate_member`
+  - `duplicate_run`
+  - `duplicate_sidecar_id`
+  - `duplicate_subagent_id`
+  - `incomplete_claude_family`
+  - `invalid_subagent_transcript`
+  - `malformed_sidecar`
+  - `malformed_source_record`
+  - `missing_family_entry`
+  - `missing_member_cwd`
+  - `missing_parent`
+  - `missing_pi_session`
+  - `missing_primary`
+  - `missing_primary_id`
+  - `missing_project_metadata`
+  - `missing_run_log`
+  - `missing_session_id`
+  - `missing_sidecar`
+  - `missing_subagent_transcript`
+  - `no_usage_recorded`
+  - `orphan_sidecar`
+  - `parent_cycle`
+  - `path_resolution_failed`
+  - `primary_identity_mismatch`
+  - `run_source_relocated`
+  - `runs_dir_unavailable`
+  - `unlisted_requested_subagent`
+  - `unidentified_claude_usage`
+  - `unreadable_claude_project_store`
+  - `unreadable_claude_store`
+  - `unreadable_claude_store_entry`
+  - `unreadable_claude_transcript`
+  - `unreadable_codex_transcript`
+  - `unreadable_family_entry`
+  - `unreadable_launch_transcript`
+  - `unreadable_opencode_store`
+  - `unreadable_pi_session`
+  - `unreadable_pi_store`
+  - `unreadable_primary`
+  - `unreadable_run_log`
+  - `unreadable_session`
+  - `unreadable_sidecar`
+  - `unreadable_subagent_directory`
+  - `unreadable_subagent_transcript`
+  - `unresolved_run_path`
+  - `unsupported_run_log`
+  - `unsupported_session_source`
+- `/$defs/issue/properties/disposition/enum`
+  - `informational`
+  - `partial`
+  - `indeterminate`
+- `/$defs/session/properties/client/enum`
+  - `claude`
+  - `codex`
+  - `codex-exec`
+  - `opencode`
+  - `pi`
+  - `reasonix`
+- `/$defs/session/properties/role/enum`
+  - `controller`
+  - `controller-run`
+  - `codex-run`
+  - `session`
+  - `subagent`
+- `/$defs/session/properties/source_format/enum`
+  - `claude-code`
+  - `codex`
+  - `codex-exec`
+  - `opencode`
+  - `pi`
+  - `reasonix`
+- `/properties/last_compaction_status/enum`
+  - `none`
+  - `available`
+  - `timezone-unqualified`
+  - `missing-or-invalid-timestamp`
+<!-- END GENERATED SESSION-FAMILY-USAGE-V1 ENUMS -->
 Missing codes identify absent family, member, or run metadata; duplicate and
 alias codes identify repeated references. Unsupported codes mean a source
 reader could not parse or recognize the source fully. Unreadable codes mean

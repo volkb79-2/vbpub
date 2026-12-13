@@ -677,3 +677,20 @@
 - Self-review confirmed these are the actual command outputs from after the
   first refresh commit. This second commit contains only this appended log
   entry. No tests or gate were run for this documentation-only step.
+
+## 2026-12-13 — final Volker recheck close-out
+
+- The focused final Volker recheck returned PASS with no blockers at candidate
+  `096e46616b09fa89e744b79759da32a37629b356`, against delta base
+  `eef666dcecdd3c228071e6c8c1c9147b007caf9e`. This close-out addresses
+  LOW-1, NIT-1, NIT-2, and the three non-blocking design recommendations.
+- The session-family README now has one generated string-enum block with
+  schema JSON Pointer locations and values. The documentation oracle renders
+  that block from the schema and compares it exactly after LF normalization.
+- The series report now names the verdict's changed-line coverage fields and
+  scope, attributes the F-7 clarifications to their actual commits, and points
+  to the existing post-gate command/output record at `LOG:648-679`. Earlier
+  L1-L4 and LOW-1/2/3 closure details remain at `LOG:437-444` and `LOG:517-523`.
+- `git diff --check` completed with exit 0 before this entry; it will be run
+  again after the append. No tests or registered gate were run, as the
+  controller runs the authoritative gate after the implementation commit.
