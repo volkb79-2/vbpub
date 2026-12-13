@@ -7425,9 +7425,6 @@ def _release_handler_preconditions(
     )
 
     dry_run = bool(getattr(vargs, "dry_run", False))
-    families = transaction.project_git_family_groups(
-        repo_root, list(configs.values()),
-    )
     revisions: dict[Path, str] = {}
     rows = []
     for name in project_names:
@@ -7461,16 +7458,6 @@ def _release_handler_preconditions(
             distinguish=name != "cmru" or len(project_names) > 1,
         ))
         if any(selector is not None for selector in usage.wheel_publish_globs):
-            family_members = families.get(source_git_root, [configs[name]])
-            known_names = [getattr(project, "name") for project in family_members]
-            known_configs = _configs_for_git_family(
-                configs, known_names, source_git_root,
-            )
-            known_project_names = frozenset(
-                scope_name
-                for project in known_configs.values()
-                for scope_name in getattr(project, "known_project_names", ())
-            ) or None
             from cmru.version import status_records
 
             record = status_records(
@@ -7480,8 +7467,6 @@ def _release_handler_preconditions(
                 major=getattr(vargs, "major", False),
                 set_version=getattr(vargs, "set_version", None),
                 ref=revision,
-                known_projects=known_configs,
-                known_project_names=known_project_names,
             )[0]
             prefix = getattr(configs[name], "prefix", None) or f"{name}-v"
             next_tag = record["next_version"]
@@ -7508,7 +7493,7 @@ def _release_handler_preconditions(
         if all(row.status == "PASS" for row in rows):
             log_info(
                 "Release handler preconditions: PASS ("
-                + ", ".join(row.project for row in rows) + ")."
+                + ", ".join(dict.fromkeys(row.project for row in rows)) + ")."
             )
         else:
             print(format_gate_precondition_report(rows))

@@ -9,13 +9,16 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   in `dist`), never from the tag prefix. Release preflight also checks an explicit
   `wheel-publish --glob` against the project's distribution and planned version, so a mismatch
   refuses before dispatch or tag creation. `libraries/test-policy/cmru.toml` keeps its explicit
-  `estate_test_policy-*.whl` selector and its contract test now requires it.
+  `estate_test_policy-*.whl` selector; its contract test checks that selector and also derives
+  the correct selector from `pyproject.toml` when a project legitimately omits `--glob`.
 
 - KI-183 PARTIAL: the wheel-builder and cgroup-probe image rows now run per project in the
   release scope and are keyed on `cmru handler wheel-build` and `cmru tester-gate`, matching
   `docs/DESIGN-DECLARED-PREFLIGHT.md` D3/D13. A non-cmru wheel-build release with an absent
-  probe image refuses before dispatch. The broader declared-preflight system and the remaining
-  cmru-only Run-Gate/bootstrap rows stay with KI-190.
+  probe image refuses before dispatch. A project that invokes none of the handler image verbs
+  gets no row and no Docker call, and a successful report names each project once even when
+  several rows apply to it. The broader declared-preflight system and the remaining cmru-only
+  Run-Gate/bootstrap rows stay with KI-190.
 
 - `tester-unified` is now a registered `oci-image` project released on `tester-base`. The release regime builds from the committed `oci.tester-base` tag and digest record with no minimum age because the source is an internal target (`internal = true`); the developer regime keeps `tester-base:local` through `build-image.sh`. The existing `resolved_regime` machinery separates the two inputs.
 
