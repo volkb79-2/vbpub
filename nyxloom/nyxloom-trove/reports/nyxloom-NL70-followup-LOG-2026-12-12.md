@@ -482,3 +482,52 @@
   = `EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0 EFFORT=xhigh`. These invocation
   records establish the Luna (`gpt-6-luna`) route at `xhigh`; they do not assign
   routes to older history.
+
+## 2026-12-13 — final gate and Volker recheck preparation
+
+- Current code head: `fdd2c6983afdfc862bc316ea68209497e9aba4f2`
+  (`docs(nyxloom): clarify usage ambiguity summary`). The registered
+  `nyxloom:tester-unified` run `rgw-20261213T163407-p37454-tester-unified-v1001`
+  ran on host `v1001` against requested base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`: R0 PASS, R1 PASS, result PASS,
+  exit 0. Whole measured coverage is 2,727/2,727 executable lines and 550/550
+  branches (100.0%); changed-line judgment is separately
+  `mode=changed_lines`, `considered=12`.
+- Durable gate evidence is the wrapper log
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T163407-p37454-tester-unified-v1001.log`
+  (line 74: `slice_oom_kill_delta=0`) and structured verdict
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T163407-p37454-tester-unified-v1001.verdict-1.json`.
+  Controller copies of `meta.json`, `result.json`, and verdict are under
+  `/home/vscode/controller/remote-gates/rgw-20261213T163407-p37454-tester-unified-v1001/`;
+  metadata binds the exact SHA/base and the result is PASS/exit 0. No cockpit
+  test or gate ran for this documentation-only task.
+- The prior receipts remain distinct: `5c11ea50e5084ed465f40c204c87a6d66be96000`,
+  run `rgw-20261213T144019-p3343750-tester-unified-v1001`, 2,727/550, and
+  `5fa920e99071a0c043eb2c0ec2f9af55fd79bc03`, run
+  `rgw-20261213T141213-p2967459-tester-unified-v1001`, 2,729/552. Each has a
+  retained `.log` and `.verdict-1.json` under
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/`; the 2,729/552
+  figures apply only to the 5fa920e receipt.
+- The final Volker recheck report
+  `/workspaces/vbpub/artifacts/release-program-20261027/pi/reports/nyxloom-NL70-pi-final-volker-recheck-2026-12-13.md`
+  returned PASS/no blockers at candidate
+  `9da7b03509d8bc9f1571a0c4c44b65fb9ea472b6`, base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`; its review invocation is
+  `.route=deepseek-pi-volker`, `.mode=review`, `.done=EXIT=0 OUTCOME=SUCCESS`,
+  using `deepseek-v4.1-flash-eco` at high. LOW-1 is closed by the empty R3
+  judged-path rerun after 9da and by the fresh code-head-to-final-docs proof
+  recorded below. LOW-2 is closed by adding `9da7b035` to the inspected
+  commit-body list; route comes from invocation records, not commit trailers.
+  LOW-3 is closed at `fdd2c698`: the README summary now qualifies the rows as
+  usage-bearing. The earlier Volker PASS/no-blocker review's L1-L4 remain
+  closed at `256ef7b6`.
+- Luna route evidence for the preceding implementation and report refresh is
+  preserved in their saved `.route`/`.done` records: both routes are `luna`,
+  with `EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0 EFFORT=xhigh`. The current
+  close-out run's saved `.route` marker is `luna`; its `.done` effort record
+  was not yet present when this entry was drafted, so no current-run effort is
+  inferred. The commit-body inspection covers `256ef7b6`, `dc50f1c28`,
+  `d70cd6103`, and `9da7b035`; none has an `Implementation-Route` trailer.
+- NL-93, NL-95, and NL-96 remain separate follow-on work. Main sync, local
+  feature merge, a fresh Volker recheck after this report update, and cleanup
+  of the two NL-70 worktrees remain pending. No push or release.
