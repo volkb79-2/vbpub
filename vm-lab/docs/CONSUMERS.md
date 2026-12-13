@@ -295,9 +295,11 @@ The result is `<dest-dir>/truenas-golden/` mode 0700 containing:
 `--secrets` must name a caller-owned regular file with exact mode 0600, not a
 symlink. vm-lab validates metadata, copies it byte-for-byte without parsing,
 reading for any other purpose, or printing its contents, and does not interpret
-or validate the TOML. The golden directory is assembled under a hidden partial
-and renamed only when complete; existing targets are refused and failures
-remove the partial. `--zstd` requires the host `zstd` executable, and
+or validate the TOML. The golden directory is assembled under a hidden
+`.<name>.golden.partial` and renamed only when complete; existing targets are
+refused and caught failures remove the partial. A SIGKILL or host crash can
+leave that partial directory behind; remove it by hand before retrying.
+`--zstd` requires the host `zstd` executable, and
 `--golden`, `--zstd` and `--secrets` do not change the default flat promote
 layout.
 
