@@ -672,3 +672,33 @@ concluding a line is absent — counting mid-boot reads a truncated log.
 
 TrueNAS guests are started with `scripts/truenas/tcg_vm.py`. See the
 [TrueNAS guide](../../scripts/truenas/docs/CONSUMERS.md#run-a-local-truenas-tcg-guest).
+
+## Where vm-lab sits in the host stack (and what it must not grow)
+
+vm-lab drives guests **inside one host that it was already told about**. It opens a Docker socket, a
+serial socket and an SSH connection, all to a guest or to the local daemon. It has **no dial-out of its
+own**: no host table, no ssh to a bare host, no netcup/API client, no fleetd transport. Every guest is
+named by `--name`, and the state directory is an absolute path the caller supplies.
+
+That is deliberate, not unfinished. Several layers already own remote-host reach, and each owns a
+different question:
+
+| Question | Owner | Not vm-lab |
+|---|---|---|
+| Provision or reinstall a bare host, own its API credentials | `ciu` (netcup) | vm-lab has no provider client |
+| Where hosts are, which keys are pinned, admission/PSI/queue for a gate | `scripts/controller/remote-gate.sh` + the private host table | vm-lab has no host table |
+| Run a distributed gate over several hosts | `fleetd` | vm-lab is single-host by construction |
+| Deploy infrastructure or stacks onto a host | `ciu` | vm-lab is not a deployer |
+| Start/stop/console **one guest inside one host** | **vm-lab** | — |
+
+**vm-lab should not gain a host-reach verb** (`status --hosts`, a fleet `list`, an ssh-to-host mode,
+netcup calls). Adding one would duplicate the host table in a second place, give this tool two
+credential stores, and make its single-host invariants (`--name` uniqueness, per-state-dir leases,
+one-container-per-guest attribution) conditional on a network. A console that wants to report guests
+across several hosts belongs **above** vm-lab, in the layer that already knows the host table: it calls
+`vm-lab status` once per host and combines the answers.
+
+If a real need appears to reach other hosts from inside vm-lab, that is a signal the caller is the
+wrong layer, not that vm-lab is missing an option. The same rule applies to the acceptance helpers on
+`scripts/debian-rollback/poc/`: they drive an already-launched guest over its own serial socket and
+inherit vm-lab's single-host scope.
