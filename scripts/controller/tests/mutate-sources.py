@@ -1994,6 +1994,10 @@ mutant("scripts/netcup/runner/remote-gate.py", "remote-gate-base-after-pass-thro
        'args=("$LANE")\n[[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")\nargs+=("${EXTRA[@]}")',
        'args=("$LANE" "${EXTRA[@]}")\n[[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")',
        runner)
+mutant("scripts/netcup/runner/remote-gate.py", "remote-gate-collect-unbound-pass.py",
+       'if verdict == "PASS" and not job_binds_sha(job_log, meta["sha"]):',
+       'if False:',
+       runner)
 # chain-run.sh: the generic chain wrapper that replaces the per-package chain-*.sh files.
 chain_gate_run = 'gate_run=${CONTROLLER_GATE_RUN_SCRIPT:-$SCRIPT_DIR/gate-run.sh}'
 mutant("scripts/controller/chain-run.sh", "chain-run-log-name.sh",

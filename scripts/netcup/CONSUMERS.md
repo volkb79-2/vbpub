@@ -519,7 +519,9 @@ cockpit. The argv regression is in `tests/test_runner_scripts.py`.
   (a lane's own `r2-progress.jsonl` included: `find -name` matches the BASENAME), `coverage*.json`, `.run-gate/**/*.log`),
   `meta.json`, `result.json`, `job.sh`. The last line printed is exactly `lane <lane> verdict <VERDICT>; exit_code <N>` for PASS and FAIL; any
   other verdict appends `; reason <text>` (and possibly ` [hint: ...]`). Parse it with `verdict (\w+); exit_code (\d+)`, never anchored at the end of the
-  line (read it as a separate step); the command exits with the lane's exit code.
+  line (read it as a separate step); the command exits with the lane's exit code. A PASS is printed only when `job.log` contains the
+  runner's whole `^<UTC timestamp> checkout <path> at <sha>$` line for the run's requested commit; an unbound PASS exits 3 and is
+  not written to `result.json`.
 - **Lane declaration checks (before anything is shipped).** The committed `run-gate.toml` / `assay.toml` are read locally and a run that is
   certain to fail is refused with exit 2 and the reason: `--base` for an assay lane that declares its comparison base (`judge.base_source =
   "declared"`, or a `judge.base` without `base_source = "request"`; assay refuses `--request-base`, so drop `--base`); a lane in an exec-mode

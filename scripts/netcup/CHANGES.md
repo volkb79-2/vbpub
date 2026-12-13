@@ -5,6 +5,11 @@ All notable changes to scripts/netcup are recorded here.
 ## [Unreleased]
 
 ### Fixed
+- `remote-gate.py collect` applies the same commit binding as the controller
+  wrapper: a `PASS` is accepted only when `job.log` contains the runner's whole
+  timestamped line `^<UTC timestamp> checkout <path> at <sha>$` for this run's
+  commit. Echoed `run-gate` argv is not a binding. An unbound PASS exits 3, prints
+  no PASS verdict, and leaves no `result.json` that could certify one (P-plat-34a).
 - `remote-gate cancel` keeps the `--collect-store` store of the run it stops (plat-29): the job's TERM/INT handler stops the lane
   first, then packs `assay-store.tgz` + `assay-store.tgz.sha256` while the throwaway checkout still exists, and exits 143 — before
   this, `finish()` removed that checkout, so the store an interrupted mutation campaign would resume from was lost. An uncancelled

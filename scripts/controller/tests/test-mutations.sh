@@ -612,6 +612,11 @@ for cache_mutant in remote-gate-cache-inplace-publish remote-gate-cache-name-onl
     env REMOTE_GATE_CACHE_SCRIPT="$ROOT/mutants/scripts/netcup/runner/$cache_mutant.sh" \
       bash "$REPO_ROOT/scripts/netcup/runner/tests/test_remote_gate_cache.sh"
 done
+# shellcheck disable=SC2016 # $1 and $TESTER_VENV belong to the child bash
+expect_killed remote-gate-collect-unbound-pass \
+  env NETCUP_REMOTE_GATE_SCRIPT="$ROOT/mutants/scripts/netcup/runner/remote-gate-collect-unbound-pass.py" \
+    bash -c 'cd "$1/scripts/netcup" && "$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider \
+      tests/test_remote_gate.py::test_collect_refuses_an_unbound_pass_and_leaves_no_pass_result' sh "$REPO_ROOT"
 expect_killed queue-auto-pause-threshold \
   env QUEUE_SCRIPT="$ROOT/mutants/scripts/netcup/runner/queue-threshold.sh" bash "$REPO_ROOT/scripts/netcup/runner/tests/test-queue.sh"
 expect_killed queue-pause-write-failure-fallback \
