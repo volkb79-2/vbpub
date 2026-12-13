@@ -2667,6 +2667,57 @@ def test_sync_local_main_ff_only_merge_refuses_a_false_behind_classification(mon
         assert not (h.repo_root / "remote.txt").exists()
 
 
+def test_sync_local_main_current_main_already_up_to_date_skips_merge(process_run_seam):
+    with _OriginAndClone() as h:
+        calls: list[list[str]] = []
+        real_run = subprocess.run
+
+        def spy_run(argv, *args, **kwargs):
+            calls.append(list(argv))
+            return real_run(argv, *args, **kwargs)
+
+        process_run_seam(transaction, spy_run)
+
+        result = transaction._sync_local_main_result(h.repo_root)
+
+        assert result.ok is True
+        assert not any(argv[1:2] == ["merge"] for argv in calls)
+
+
+def test_sync_local_main_reports_divergence_comparison_failure(monkeypatch):
+    with _OriginAndClone() as h:
+        def fail_comparison(_root):
+            raise RuntimeError("refs unreadable")
+
+        monkeypatch.setattr(transaction, "local_main_divergence", fail_comparison)
+        result = transaction._sync_local_main_result(h.repo_root)
+
+        assert result.ok is False
+        assert "comparing local main with origin/main failed (refs unreadable)" in result.reason
+        assert "local main was left untouched" in result.reason
+
+
+def test_sync_local_main_reports_fast_forward_failure_without_output(monkeypatch):
+    with _OriginAndClone() as h:
+        local_tip_before = _git("rev-parse", "HEAD", cwd=h.repo_root)
+        other = h.clone_workspace("scratch", path_name="other")
+        (other / "remote.txt").write_text("remote\n")
+        _git("add", "remote.txt", cwd=other)
+        _git("commit", "-q", "-m", "advance", cwd=other)
+        _git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=other)
+
+        def fail_without_output(*_args, **_kwargs):
+            return SimpleNamespace(returncode=7, stdout="", stderr="")
+
+        monkeypatch.setattr(transaction, "run_local_git", fail_without_output)
+        result = transaction._sync_local_main_result(h.repo_root)
+
+        assert result.ok is False
+        assert "failed (git exited 7)" in result.reason
+        assert _git("rev-parse", "HEAD", cwd=h.repo_root) == local_tip_before
+        assert not (h.repo_root / "remote.txt").exists()
+
+
 @pytest.mark.parametrize("git_outcome", ["runtime-error", "empty"])
 def test_git_path_exists_reports_unreadable_git_path(monkeypatch, tmp_path, git_outcome):
     if git_outcome == "runtime-error":
