@@ -73,9 +73,14 @@ def replace_enum_block(readme: str, block: str) -> str:
     if start and readme[start - 1] not in "\r\n":
         raise ValueError("README enum start marker must occupy its own line")
     start_after_marker = start + len(ENUM_BLOCK_START)
-    if (
-        start_after_marker < len(readme)
-        and readme[start_after_marker] not in "\r\n"
+    line_end = len(readme)
+    for newline_marker in ("\r", "\n"):
+        candidate = readme.find(newline_marker, start_after_marker)
+        if candidate >= 0:
+            line_end = min(line_end, candidate)
+    if any(
+        character not in " \t"
+        for character in readme[start_after_marker:line_end]
     ):
         raise ValueError("README enum start marker must occupy its own line")
     if end and readme[end - 1] not in "\r\n":
