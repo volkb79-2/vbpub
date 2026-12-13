@@ -944,3 +944,34 @@
   exact-row checks. A corrected post-receipt validation rerun is needed, and
   the final Volker recheck remains pending. No tests or gates were run for this
   correction. No push or release occurred.
+
+## 2026-12-13 — final post-receipt validation gate
+
+- Successful registered run `rgw-20261213T211334-p787940-tester-unified-v1001`
+  ran on host `v1001`, lane `tester-unified`, at exact code head
+  `30124c0ed5c33481992003f7748f3fa5e50dfd3b` against base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`. Overall PASS, exit 0; R0 PASS
+  and R1 PASS. The changed-line judgment recorded 2,841/2,841 covered and
+  executable lines, 590/590 branches, 13 considered changed source files,
+  100.0%, scope `S1`; `slice_oom_kill_delta=0`. Assay version:
+  `12.4.2.dev3035+g30124c0ed`.
+- Wrapper log:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T211334-p787940-tester-unified-v1001.log`.
+  Verdict:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T211334-p787940-tester-unified-v1001.verdict-1.json`.
+- This separate post-receipt validation tested the committed report and receipt
+  fixtures and the corrected assay-version oracle. The series report's current
+  row remains the implementation-gate receipt at `b2da96eb5ce1c2934811b6909ce8f25f66cd26ed`;
+  this result is recorded here and does not change that row or the receipt JSON.
+- After adding this entry and before committing, ran:
+  `git diff --name-only 30124c0ed5c33481992003f7748f3fa5e50dfd3b -- nyxloom/src nyxloom/tests nyxloom/tools nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md nyxloom/nyxloom-trove/reports/nyxloom-NL70-tester-unified-receipt-2026-12-13.json`
+  Output: *(empty)*. Exit code: `0`.
+- Then ran:
+  `git diff --name-only 30124c0ed5c33481992003f7748f3fa5e50dfd3b`
+  Output:
+
+  ```text
+  nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md
+  ```
+
+  Exit code: `0`. `git diff --check` also passed.
