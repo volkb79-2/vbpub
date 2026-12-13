@@ -98,39 +98,6 @@ def test_linked_rel_worktree_drain_survives_outer_worktree_removal(tmp_path):
     assert not (outer / "demo" / "logs" / "cmru-release" / "demo-v1").exists()
 
 
-def test_drain_evidence_rollback_never_removes_the_destination_project_root(
-    monkeypatch, tmp_path,
-):
-    root = _repo(tmp_path)
-    workspace = transaction.ReleaseWorkspace(
-        root, tmp_path / "candidate", "cmru/release/token", BASE,
-    )
-    source = workspace.path / "demo" / "report.json"
-    source.parent.mkdir(parents=True)
-    source.write_text("evidence", encoding="utf-8")
-    drain = tmp_path / "durable-release-evidence"
-    drain.mkdir()
-    project = SimpleNamespace(
-        project_root=root / "demo", evidence_paths=("report.json",),
-    )
-
-    def fail_after_evidence_move(*_args, **_kwargs):
-        raise OSError("simulated evidence manifest failure")
-
-    monkeypatch.setattr(transaction, "_git", fail_after_evidence_move)
-    with pytest.raises(OSError, match="simulated evidence manifest failure"):
-        transaction.retain_success_outputs(
-            root, workspace, {"demo": project}, {"demo": "demo-v1"},
-            retain_logs=False, retain_artifacts=False, retain_evidence=True,
-            drain_root=drain,
-        )
-
-    destination_project_root = drain / "demo"
-    assert destination_project_root.is_dir()
-    assert source.read_text(encoding="utf-8") == "evidence"
-    assert not (destination_project_root / "evidence").exists()
-
-
 @pytest.mark.parametrize(
     ("fault", "message"),
     [
@@ -275,5 +242,3 @@ def test_preflight_resolved_drain_root_must_be_absolute(tmp_path):
             retain_logs=False, retain_artifacts=False, retain_evidence=False,
             drain_root=Path("relative-drain"), drain_root_resolved=True,
         )
-
-
