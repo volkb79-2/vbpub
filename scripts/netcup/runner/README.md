@@ -212,9 +212,9 @@ brings `mdt-cockpit-runner` back automatically, so the host-sat queue can launch
 `docker start`. If the cockpit was deliberately stopped before the reboot, it stays stopped; `unless-stopped` does not
 override an explicit `docker stop`.
 
-**The policy is necessary but NOT sufficient — measured on r1002, 2026-12-13.** r1002's cockpit had
-`RestartPolicy=unless-stopped` and was still `Exited (127)` for **46 hours** after its reboot, so every
-`scripts/controller/remote-gate.sh r1002 …` refused at preflight while the other host absorbed the whole queue. The
+**The policy is necessary but NOT sufficient — measured on one of the two gate hosts, 2026-12-13.** That host's
+cockpit had `RestartPolicy=unless-stopped` and was still `Exited (127)` for **46 hours** after its reboot, so every
+`scripts/controller/remote-gate.sh <that host> …` refused at preflight while the other host absorbed the whole queue. The
 container's recorded error was
 
 ```text

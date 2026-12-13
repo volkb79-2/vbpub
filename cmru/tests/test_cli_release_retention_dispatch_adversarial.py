@@ -86,6 +86,37 @@ def test_resumed_release_retains_by_default_with_no_flags(monkeypatch, tmp_path,
     assert f"Retained release output: {retained[1]}" in out
 
 
+def test_resumed_release_exits_6_for_succeeded_with_degraded_evidence(
+    monkeypatch, tmp_path, capsys,
+):
+    retained = [
+        tmp_path / "demo" / "artifacts" / "demo-v1",
+        tmp_path / "demo" / "evidence" / "cmru-release" / "demo-v1",
+    ]
+    workspace, _seen = _dispatch_fixture(monkeypatch, tmp_path, [])
+    degraded = transaction.ReleaseEvidenceRetentionDegraded(
+        retained=retained,
+        missing_paths=("demo: coverage.json",),
+    )
+    monkeypatch.setattr(
+        cli.transaction,
+        "retain_success_outputs",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(degraded),
+    )
+
+    result = cli.main([
+        "release", "--resume", str(workspace.path),
+        "--config", str(tmp_path / "cmru.toml"),
+    ])
+
+    assert result == 6
+    err = capsys.readouterr().err
+    assert "Release published and promoted successfully" in err
+    assert "demo: coverage.json" in err
+    assert str(retained[1]) in err
+    assert "The retained set is incomplete." in err
+
+
 def test_resumed_release_accepts_the_explicit_saved_scope(monkeypatch, tmp_path, capsys):
     workspace, _seen = _dispatch_fixture(monkeypatch, tmp_path, [])
 

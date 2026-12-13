@@ -11,9 +11,10 @@ The child builds and publishes from the fixed candidate, then pushes that exact
 branch tip to ``origin/main``. When ``origin/main`` advanced during the gate the
 push is rejected; the candidate is then never rebased or force-pushed. Instead
 ``origin/main`` is merged INTO the candidate (``--no-ff``, at most three
-attempts) provided the released project's own paths are untouched; a conflict,
-a touched project path or unknown paths stop with recovery instructions
-(REL-04, see :func:`promote_workspace`).
+attempts). A clean merge promotes even when ``origin/main`` advanced the
+released project's paths; that difference is reported because the tag still
+points at the released candidate. A conflict or non-conflict merge failure
+stops with recovery instructions (REL-04, see :func:`promote_workspace`).
 """
 from __future__ import annotations
 
@@ -3001,6 +3002,38 @@ def discard_build_workspace(
     return workspace
 
 
+RELEASE_EVIDENCE_DEGRADED_EXIT_CODE = 6
+RELEASE_EVIDENCE_DEGRADED_OUTCOME = "SUCCEEDED-WITH-DEGRADED-EVIDENCE"
+
+
+class ReleaseEvidenceRetentionDegraded(CmruError):
+    """The release succeeded, but one or more declared evidence paths were absent."""
+
+    default_exit_code = RELEASE_EVIDENCE_DEGRADED_EXIT_CODE
+    outcome = RELEASE_EVIDENCE_DEGRADED_OUTCOME
+
+    def __init__(
+        self,
+        *,
+        retained: Sequence[Path],
+        missing_paths: Sequence[str],
+    ) -> None:
+        self.retained = tuple(retained)
+        self.missing_paths = tuple(missing_paths)
+        missing_detail = "\n".join(f"  - {path}" for path in self.missing_paths)
+        retained_detail = "\n".join(f"  - {path}" for path in self.retained)
+        message = (
+            "Release published and promoted successfully, but evidence retention is "
+            f"incomplete ({self.outcome}).\n"
+            f"Missing declared evidence paths:\n{missing_detail}\n"
+            f"Retained available outputs:\n{retained_detail}\n"
+            "The retained set is incomplete. The release tag and promoted content are "
+            "unaffected; inspect the missing declarations before relying on retention "
+            "as complete release evidence."
+        )
+        super().__init__(message)
+
+
 def retain_success_outputs(
     repo_root: Path,
     workspace: ReleaseWorkspace,
@@ -3020,11 +3053,15 @@ def retain_success_outputs(
     is skipped without error (retention is now the release default, applied across
     every orchestrated project, not all of which build a local artifact). A
     project that DOES declare ``artifact_dirs`` and then fails to produce one is a
-    real build defect and still raises. Declared gate evidence follows the same
-    all-or-nothing transaction, but lives under a separate ``evidence`` coordinate
-    and has its own integrity manifest; it is never treated as a publishable artifact.
+    real build defect and still raises. Declared gate evidence lives under a
+    separate ``evidence`` coordinate and has its own integrity manifest; it is
+    never treated as a publishable artifact. A missing declared evidence path
+    does not discard the other evidence, logs, or artifacts: all available
+    outputs are retained, the evidence manifest records the missing declarations,
+    and the whole release ends with :class:`ReleaseEvidenceRetentionDegraded`.
     """
     retained: list[Path] = []
+    missing_evidence: list[str] = []
     retention_root = workspace.repo_root.resolve()
     for name, immutable_id in results.items():
         project = projects.get(name)
@@ -3071,6 +3108,7 @@ def retain_success_outputs(
         evidence_paths = tuple(getattr(project, "evidence_paths", ()) or ())
         evidence_root = project_root / "evidence" / "cmru-release" / immutable_id
         evidence_sources: list[tuple[str, Path, Path, str]] = []
+        project_missing: list[str] = []
         attempt_evidence = retain_evidence and bool(evidence_paths)
         if attempt_evidence:
             _assert_no_symlink_components(project_root, evidence_root, name)
@@ -3094,7 +3132,10 @@ def retain_success_outputs(
                 if source.is_symlink():
                     raise RuntimeError(f"{name}: declared evidence path is a symlink: {source}")
                 if not source.exists():
-                    raise RuntimeError(f"{name}: declared evidence path is missing: {source}")
+                    missing = f"{name}: {raw_path}"
+                    project_missing.append(raw_path)
+                    missing_evidence.append(missing)
+                    continue
                 kind = "file" if source.is_file() else "directory" if source.is_dir() else "other"
                 if kind == "other":
                     raise RuntimeError(
@@ -3188,6 +3229,8 @@ def retain_success_outputs(
                         for raw_path, _source, target, kind in evidence_sources
                     ],
                 }
+                if project_missing:
+                    evidence_manifest["missing_paths"] = project_missing
                 (evidence_root / "evidence.json").write_text(
                     json.dumps(evidence_manifest, indent=2, sort_keys=True) + "\n",
                     encoding="utf-8",
@@ -3237,6 +3280,11 @@ def retain_success_outputs(
             if rollback_errors:
                 raise RuntimeError(f"{name}: retention rollback failed") from rollback_errors[0]
             raise
+    if missing_evidence:
+        raise ReleaseEvidenceRetentionDegraded(
+            retained=retained,
+            missing_paths=missing_evidence,
+        )
     return retained
 
 
@@ -3753,9 +3801,10 @@ def _merge_origin_main_into_candidate(
 
     Returns False when origin/main is already contained in the candidate (the
     rejection then had another cause). Raises, leaving the candidate unchanged,
-    when the merge would conflict or when origin/main changed the released
-    project's own paths (the gated and published content would then differ from
-    what lands on main).
+    when the merge fails. If origin/main advanced the released project's paths,
+    the difference is reported but is not a refusal: the release tag points at
+    the candidate, so main's newer project commits do not change what was
+    gated, tagged, and published.
     """
     path = workspace.path
     fetched = run_remote_git(
@@ -3780,29 +3829,36 @@ def _merge_origin_main_into_candidate(
             f"origin/main. {_promotion_recovery(workspace)}"
         )
     merge_base = _git(path, "merge-base", "HEAD", origin_main)
-    if not project_paths:
-        raise RuntimeError(
-            "release candidate was not promoted: origin/main advanced and the released "
-            "project's paths are unknown, so CMRU cannot prove the merge leaves the "
-            f"gated content unchanged. {_promotion_recovery(workspace)}"
-        )
-    touched = _git(
-        path, "diff", "--name-only", merge_base, origin_main, "--", *project_paths,
+    touched = (
+        _git(path, "diff", "--name-only", merge_base, origin_main, "--", *project_paths)
+        if project_paths
+        else ""
     )
     if touched:
-        raise RuntimeError(
-            "release candidate was not promoted: origin/main advanced AND changed the "
-            "released project's own paths, so merging would land content that differs "
-            f"from what was gated and published ({', '.join(touched.splitlines()[:5])}"
-            f"{'...' if len(touched.splitlines()) > 5 else ''}). Review those changes "
-            f"first; if they are acceptable, merge by hand. {_promotion_recovery(workspace)}"
+        touched_paths = touched.splitlines()
+        preview = ", ".join(touched_paths[:5])
+        if len(touched_paths) > 5:
+            preview += "..."
+        print(
+            "[INFO] origin/main advanced while the release ran and changed project "
+            f"paths: {preview}. The release tag points at the candidate commit, so "
+            "the gated and published content is unaffected; the clean merge records "
+            "release metadata on main alongside its newer project commits.",
+            flush=True,
         )
     label = release_label or workspace.branch
+    merge_detail = (
+        "origin/main advanced while the release ran; the clean merge preserves its "
+        "newer project changes while the release tag continues to identify the "
+        "candidate content that was gated, built, and published."
+        if touched
+        else
+        "origin/main advanced while the release ran; the clean merge did not touch "
+        "the released project's paths and preserves the candidate content."
+    )
     merged = run_local_git(
         path, "merge", "--no-ff", "-m",
-        f"Merge origin/main into release candidate {label}\n\n"
-        "origin/main advanced while the release ran; none of the released "
-        "project's paths changed.",
+        f"Merge origin/main into release candidate {label}\n\n{merge_detail}",
         origin_main,
         capture_output=True, text=True, check=False,
     )
@@ -3811,7 +3867,8 @@ def _merge_origin_main_into_candidate(
         detail = (merged.stdout or merged.stderr or "").strip()
         raise RuntimeError(
             "release candidate was not promoted: merging origin/main into the candidate "
-            f"conflicted ({detail}); the merge was aborted and the candidate is unchanged. "
+            f"conflicted or otherwise failed ({detail}); the merge was aborted and "
+            "the candidate is unchanged. "
             f"{_promotion_recovery(workspace)}"
         )
     return True
@@ -3832,9 +3889,10 @@ def promote_workspace(
     rebased. When origin/main advanced during the (long) gate, the push is
     rejected as non-fast-forward; REL-04: fetch, merge origin/main into the
     candidate (``--no-ff``, naming the release), and push again, at most
-    ``max_attempts`` times. A conflict, or a merge that would touch the released
-    project's own paths, stops with recovery instructions; the tag and published
-    state are kept.
+    ``max_attempts`` times. A clean merge promotes even when origin/main advanced
+    the released project's paths; that difference is reported, because the tag
+    points at the candidate rather than main's tip. A conflict or other merge
+    failure stops with recovery instructions; the tag and published state are kept.
     """
     attempts = 0
     while True:

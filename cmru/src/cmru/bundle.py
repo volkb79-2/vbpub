@@ -69,35 +69,85 @@ _KEEP_GLOB_CHARS = frozenset("*?[]{}!")
 
 # Specific filename exclusions (exact match on name, not suffix).
 _HARD_EXCLUDE_EXACT = frozenset({
+    ".authinfo",
+    ".git-credentials",
+    ".htpasswd",
+    ".netrc",
+    ".npmrc",
+    ".pgpass",
+    ".pypirc",
+    "application_default_credentials.json",
+    "auth.json",
     "ciu.env",
+    "client_secret.json",
+    "credentials.json",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ecdsa_sk",
+    "id_ed25519",
+    "id_ed25519_sk",
+    "id_rsa",
+    "id_rsa_sk",
     "minisign.key",       # secret signing key — must never be bundled
+    "secrets.json",
+    "service-account.json",
 })
 
 
-def _has_hard_excluded_name(rel_path: str) -> bool:
+def _is_dotenv_name(name: str) -> bool:
+    """Return true for the case-insensitive ``.env`` / ``.env.*`` class."""
+    folded = name.casefold()
+    return folded == ".env" or folded.startswith(".env.")
+
+
+def _is_protected_file_name(
+    name: str, extra_secret_names: Sequence[str] = (),
+) -> bool:
+    """Case-insensitive regular-file names in a protected secret, dotenv, or suffix class."""
+    folded = name.casefold()
+    return (
+        _is_dotenv_name(name)
+        or folded in _HARD_EXCLUDE_EXACT
+        or folded in {item.casefold() for item in extra_secret_names}
+        or any(folded.endswith(suffix) for suffix in _KEEPABLE_EXCLUDE_SUFFIXES)
+    )
+
+
+def _has_hard_excluded_name(rel_path: str, extra_secret_names: Sequence[str] = ()) -> bool:
     parts = PurePosixPath(rel_path).parts
+    extra_names = {name.casefold() for name in extra_secret_names}
     for part in parts:
-        if part in _HARD_EXCLUDE_NAMES:
-            return True
-        if part in _HARD_EXCLUDE_EXACT:
+        folded = part.casefold()
+        if (
+            folded in _HARD_EXCLUDE_NAMES
+            or folded in _HARD_EXCLUDE_EXACT
+            or folded in extra_names
+        ):
             return True
     return False
 
 
-def _is_excluded(rel_path: str, keep_paths: Sequence[str] = ()) -> bool:
+def _is_excluded(
+    rel_path: str,
+    keep_paths: Sequence[str] = (),
+    extra_secret_names: Sequence[str] = (),
+) -> bool:
     """The shared bundle-relative hard-exclude predicate used by every build phase."""
     path = PurePosixPath(rel_path)
-    if _has_hard_excluded_name(rel_path):
+    if _has_hard_excluded_name(rel_path, extra_secret_names):
         return True
     name = path.name
-    if any(name.endswith(suffix) for suffix in _NEVER_KEEP_SUFFIXES):
+    folded = name.casefold()
+    if any(folded.endswith(suffix) for suffix in _NEVER_KEEP_SUFFIXES):
         return True
-    if any(name.endswith(suffix) for suffix in _KEEPABLE_EXCLUDE_SUFFIXES):
+    if _is_protected_file_name(name):
         return path.as_posix() not in keep_paths
     return False
 
 
-def _validate_keep_paths(value: Sequence[str]) -> list[str]:
+def _validate_keep_paths(
+    value: Sequence[str], extra_secret_names: Sequence[str] = (),
+) -> list[str]:
     """Validate the exact, bundle-relative ``[archive].keep`` allowlist."""
     result: list[str] = []
     seen: set[str] = set()
@@ -117,8 +167,8 @@ def _validate_keep_paths(value: Sequence[str]) -> list[str]:
                 f"[archive].keep entry {raw!r} must be an exact relative POSIX file path "
                 "without glob syntax"
             )
-        if path.is_absolute() or _has_hard_excluded_name(raw) or any(
-            path.name.endswith(suffix) for suffix in _NEVER_KEEP_SUFFIXES
+        if path.is_absolute() or _has_hard_excluded_name(raw, extra_secret_names) or any(
+            path.name.casefold().endswith(suffix) for suffix in _NEVER_KEEP_SUFFIXES
         ):
             raise ValueError(
                 f"[archive].keep entry {raw!r} names a hard-excluded, non-keepable path"
@@ -128,6 +178,34 @@ def _validate_keep_paths(value: Sequence[str]) -> list[str]:
             raise ValueError(f"[archive].keep contains duplicate path {normalized!r}")
         seen.add(normalized)
         result.append(normalized)
+    return result
+
+
+def _validate_extra_secret_names(value: Sequence[str]) -> list[str]:
+    """Validate additive exact basenames for ``[archive].extra_secret_names``."""
+    result: list[str] = []
+    seen: set[str] = set()
+    for raw in value:
+        if (
+            not raw
+            or "/" in raw
+            or "\\" in raw
+            or raw in {".", ".."}
+            or PurePosixPath(raw).name != raw
+            or any(char in _KEEP_GLOB_CHARS for char in raw)
+            or any(ord(char) < 32 for char in raw)
+        ):
+            raise ValueError(
+                f"[archive].extra_secret_names entry {raw!r} must be one exact filename "
+                "without a path or glob syntax"
+            )
+        folded = raw.casefold()
+        if folded in seen:
+            raise ValueError(
+                f"[archive].extra_secret_names contains duplicate name {raw!r}"
+            )
+        seen.add(folded)
+        result.append(raw)
     return result
 
 
@@ -151,6 +229,7 @@ class BundleConfig:
     exec_prefix: Optional["ExecConfig"] = None
     manifest_name: Optional[str] = None
     archive_keep: list[str] = field(default_factory=list)
+    extra_secret_names: list[str] = field(default_factory=list)
     keep_tree: bool = False
 
 
@@ -216,6 +295,7 @@ def write_deterministic_tar(
     source_date_epoch: Optional[int] = None,
     *,
     keep_paths: Sequence[str] = (),
+    extra_secret_names: Sequence[str] = (),
     bundle_prefix: Optional[str] = None,
 ) -> Path:
     """Write a byte-deterministic tar.xz to out_path (SPEC B §4).
@@ -252,7 +332,9 @@ def write_deterministic_tar(
 
     filtered = [
         member for member in members
-        if not _is_excluded(bundle_relative(member.archive_path), keep_paths)
+        if not _is_excluded(
+            bundle_relative(member.archive_path), keep_paths, extra_secret_names,
+        )
     ]
     sorted_members = sorted(filtered, key=lambda m: m.archive_path.encode())
 
@@ -286,6 +368,7 @@ def collect_allowlist_members(
     archive_prefix: str = "bundle",
     extra_members: Optional[Sequence[BundleMember]] = None,
     keep_paths: Sequence[str] = (),
+    extra_secret_names: Sequence[str] = (),
 ) -> List[BundleMember]:
     """Expand an allowlist of project-relative paths to BundleMembers.
 
@@ -308,7 +391,7 @@ def collect_allowlist_members(
             raise FileNotFoundError(
                 f"Allowlisted path does not exist: {abs_path} (from {entry!r})"
             )
-        if _is_excluded(entry, keep_paths):
+        if _is_excluded(entry, keep_paths, extra_secret_names):
             continue
 
         if abs_path.is_dir():
@@ -316,7 +399,7 @@ def collect_allowlist_members(
                 if not child.is_file():
                     continue
                 rel = child.relative_to(project_root).as_posix()
-                if _is_excluded(rel, keep_paths):
+                if _is_excluded(rel, keep_paths, extra_secret_names):
                     continue
                 arc = f"{archive_prefix}/{rel}" if archive_prefix else rel
                 exe = bool(child.stat().st_mode & stat.S_IXUSR)
@@ -325,7 +408,7 @@ def collect_allowlist_members(
             rel = abs_path.relative_to(project_root).as_posix()
             arc = f"{archive_prefix}/{rel}" if archive_prefix else rel
             exe = bool(abs_path.stat().st_mode & stat.S_IXUSR)
-            if not _is_excluded(rel, keep_paths):
+            if not _is_excluded(rel, keep_paths, extra_secret_names):
                 result.append(BundleMember(archive_path=arc, source_path=abs_path, executable=exe))
 
     if extra_members:
@@ -357,10 +440,70 @@ def _is_strict_descendant(path: Path, parent: Path) -> bool:
 
 
 def _resolve_staging_path(base: Path, raw: str, name: str) -> Path:
+    path = Path(raw)
+    lexical = path if path.is_absolute() else base / path
     try:
-        return resolve_path(base, raw).resolve()
+        lexical = lexical.absolute()
+        resolved = lexical.resolve()
+        if _has_symlink_component(lexical):
+            raise ValueError(f"{name} must not resolve through a symlink")
+        return resolved
     except (OSError, RuntimeError) as exc:
         raise ValueError(f"{name} cannot be resolved safely: {exc}") from exc
+
+
+def _git_staging_path_conflict(path: Path, project_root: Path) -> Optional[str]:
+    """A Git-derived reason this output path is owned by the project or repository."""
+    top = subprocess.run(
+        ["git", "-C", str(project_root), "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True,
+    )
+    if top.returncode != 0:
+        marker = project_root / ".git"
+        if marker.is_file() or (marker / "HEAD").exists():
+            raise ValueError(
+                f"cannot inspect Git ownership of project_root {project_root}: "
+                f"{top.stderr.strip() or 'git rev-parse failed'}"
+            )
+        return None
+
+    for option, label in (
+        ("--absolute-git-dir", "Git administrative directory"),
+        ("--git-common-dir", "Git common directory"),
+    ):
+        result = subprocess.run(
+            ["git", "-C", str(project_root), "rev-parse", option],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            raise ValueError(
+                f"cannot inspect {label} for project_root {project_root}: "
+                f"{result.stderr.strip() or 'git rev-parse failed'}"
+            )
+        git_path = Path(result.stdout.strip())
+        if not git_path.is_absolute():
+            git_path = project_root / git_path
+        git_path = git_path.resolve()
+        if path == git_path or git_path in path.parents:
+            return f"{label} {git_path}"
+
+    relative = path.relative_to(project_root).as_posix()
+    tracked = subprocess.run(
+        [
+            "git", "-C", str(project_root), "ls-files", "--cached", "--",
+            f":(literal){relative}",
+        ],
+        capture_output=True, text=True,
+    )
+    if tracked.returncode != 0:
+        raise ValueError(
+            f"cannot inspect tracked paths under dist_dir {path}: "
+            f"{tracked.stderr.strip() or 'git ls-files failed'}"
+        )
+    tracked_paths = tracked.stdout.splitlines()
+    if tracked_paths:
+        return f"tracked path {tracked_paths[0]}"
+    return None
 
 
 def _validate_staging_paths(
@@ -395,6 +538,11 @@ def _validate_staging_paths(
     if not _is_strict_descendant(root, project):
         raise ValueError(
             f"dist_dir {root} must resolve to a strict descendant of project_root {project}"
+        )
+    conflict = _git_staging_path_conflict(root, project)
+    if conflict:
+        raise ValueError(
+            f"dist_dir {root} must not contain or overlap the project's {conflict}"
         )
     for name in ("bundle_dir", "client_dir"):
         if not _is_strict_descendant(resolved[name], root):
@@ -496,7 +644,9 @@ def _table(config: dict, key: str) -> Optional[dict]:
     return value
 
 
-def _parse_vendor(config: dict) -> Optional[VendorConfig]:
+def _parse_vendor(
+    config: dict, extra_secret_names: Sequence[str] = (),
+) -> Optional[VendorConfig]:
     table = _table(config, "vendor")
     if table is None:
         return None
@@ -508,7 +658,7 @@ def _parse_vendor(config: dict) -> Optional[VendorConfig]:
     dest = _string_value(table, "dest", "vendor", default="vendor")
     if Path(dest).is_absolute() or ".." in Path(dest).parts:
         raise ValueError("vendor.dest must be a relative path inside the bundle")
-    if _is_excluded(dest):
+    if _is_excluded(dest, extra_secret_names=extra_secret_names):
         raise ValueError("vendor.dest must not name a path excluded from the bundle archive")
     return VendorConfig(requirements=requirements, platforms=platforms, dest=dest)
 
@@ -602,7 +752,9 @@ def parse_config(config_path: Path) -> BundleConfig:
     if not isinstance(archive, dict):
         raise ValueError("[archive] section is required in bundle config")
     _reject_unknown_keys(
-        archive, {"name_template", "version_env", "format", "keep", "keep_tree"}, "archive"
+        archive,
+        {"name_template", "version_env", "format", "keep", "extra_secret_names", "keep_tree"},
+        "archive",
     )
     archive_template = _string_value(archive, "name_template", "archive")
     _validate_archive_template(archive_template)
@@ -611,7 +763,12 @@ def parse_config(config_path: Path) -> BundleConfig:
     archive_format = _string_value(archive, "format", "archive", default="gztar")
     if archive_format not in _valid_formats:
         raise ValueError(f"[archive].format must be one of {sorted(_valid_formats)}, got {archive_format!r}")
-    archive_keep = _validate_keep_paths(_string_list_value(archive, "keep", "archive"))
+    extra_secret_names = _validate_extra_secret_names(
+        _string_list_value(archive, "extra_secret_names", "archive")
+    )
+    archive_keep = _validate_keep_paths(
+        _string_list_value(archive, "keep", "archive"), extra_secret_names,
+    )
     keep_tree = archive.get("keep_tree", False)
     if not isinstance(keep_tree, bool):
         raise ValueError("archive.keep_tree must be true or false")
@@ -630,7 +787,7 @@ def parse_config(config_path: Path) -> BundleConfig:
         manifest_name = _string_value(manifest, "name", "manifest", default="manifest.json")
         if "/" in manifest_name or "\\" in manifest_name or manifest_name in {".", ".."}:
             raise ValueError("manifest.name must be a single filename")
-        if _is_excluded(manifest_name):
+        if _is_excluded(manifest_name, extra_secret_names=extra_secret_names):
             raise ValueError("manifest.name must not be excluded from the bundle archive")
 
     return BundleConfig(
@@ -647,11 +804,12 @@ def parse_config(config_path: Path) -> BundleConfig:
         archive_format=archive_format,
         copy_files=copy_files,
         copy_dirs=copy_dirs,
-        vendor=_parse_vendor(config),
+        vendor=_parse_vendor(config, extra_secret_names),
         stage=_parse_stage(config),
         exec_prefix=_parse_exec(config),
         manifest_name=manifest_name,
         archive_keep=archive_keep,
+        extra_secret_names=extra_secret_names,
         keep_tree=keep_tree,
     )
 
@@ -701,8 +859,9 @@ def _copy_ignore(
             rel = PurePosixPath(*output_parts).as_posix()
             candidate = base / name
             is_directory = candidate.is_dir() and not candidate.is_symlink()
-            if _has_hard_excluded_name(rel) or (
-                not is_directory and _is_excluded(rel, config.archive_keep)
+            if _has_hard_excluded_name(rel, config.extra_secret_names) or (
+                not is_directory
+                and _is_excluded(rel, config.archive_keep, config.extra_secret_names)
             ):
                 _warn_excluded_copy(rel, seen_warnings)
                 ignored.add(name)
@@ -717,7 +876,7 @@ def _reject_copy_symlinks(config: BundleConfig, source_root: Path, bundle_prefix
         relative = path.relative_to(source_root)
         output_parts = [bundle_prefix, *relative.parts] if relative != Path(".") else [bundle_prefix]
         rel = PurePosixPath(*output_parts).as_posix()
-        if _is_excluded(rel, config.archive_keep):
+        if _is_excluded(rel, config.archive_keep, config.extra_secret_names):
             continue
         if _has_symlink_component(path):
             raise ValueError(f"bundle source path {rel!r} is a symlink; refusing to copy its target")
@@ -732,7 +891,7 @@ def copy_sources(config: BundleConfig, warned_paths: Optional[set[str]] = None) 
         if not source.exists() and not source.is_symlink():
             raise FileNotFoundError(f"Bundle source file not found: {source}")
         rel = PurePosixPath(source.name).as_posix()
-        if _is_excluded(rel, config.archive_keep):
+        if _is_excluded(rel, config.archive_keep, config.extra_secret_names):
             _warn_excluded_copy(rel, seen_warnings)
             continue
         if _has_symlink_component(source):
@@ -747,7 +906,7 @@ def copy_sources(config: BundleConfig, warned_paths: Optional[set[str]] = None) 
             raise FileNotFoundError(f"Bundle source dir not found: {source}")
         if _has_symlink_component(source) or not source.is_dir():
             raise ValueError(f"Bundle source dir is not a directory: {source}")
-        if _has_hard_excluded_name(source.name):
+        if _has_hard_excluded_name(source.name, config.extra_secret_names):
             _warn_excluded_copy(PurePosixPath(source.name).as_posix(), seen_warnings)
             continue
         _reject_copy_symlinks(config, source, source.name)
@@ -815,9 +974,11 @@ def create_archive(
             ["."],
             archive_prefix=config.bundle_dir.name,
             keep_paths=config.archive_keep,
+            extra_secret_names=config.extra_secret_names,
         )
         return write_deterministic_tar(
             members, tarball_path, keep_paths=config.archive_keep,
+            extra_secret_names=config.extra_secret_names,
             bundle_prefix=config.bundle_dir.name,
         )
 
@@ -965,15 +1126,14 @@ def _validate_final_bundle_tree(config: BundleConfig) -> None:
     unkeepable: list[str] = []
     for path in config.bundle_dir.rglob("*"):
         rel = path.relative_to(config.bundle_dir).as_posix()
-        if _is_excluded(rel, config.archive_keep):
+        if _is_excluded(rel, config.archive_keep, config.extra_secret_names):
             # Cache and private-name exclusions remain silent filters. Suffix
             # exclusions that a stage step leaves behind fail closed instead.
-            if (
-                not path.is_dir()
-                and any(path.name.endswith(suffix) for suffix in _KEEPABLE_EXCLUDE_SUFFIXES)
+            if not path.is_dir() and _is_protected_file_name(
+                path.name, config.extra_secret_names,
             ):
                 blocked.append(rel)
-                if _has_hard_excluded_name(rel):
+                if _has_hard_excluded_name(rel, config.extra_secret_names):
                     unkeepable.append(rel)
             continue
         if path.is_symlink():
@@ -1007,7 +1167,9 @@ def write_bundle_manifest(config: BundleConfig, *, project: str, tag: str) -> Pa
     manifest = build_bundle_manifest(
         project=project, tag=tag, bundle_root=config.bundle_dir,
         exclude=(config.manifest_name, config.manifest_name + ".minisig"),
-        exclude_path=lambda rel: _is_excluded(rel, config.archive_keep),
+        exclude_path=lambda rel: _is_excluded(
+            rel, config.archive_keep, config.extra_secret_names,
+        ),
     )
     return write_manifest(manifest, config.bundle_dir / config.manifest_name)
 
@@ -1031,7 +1193,9 @@ def _verify_manifest_inventory(config: BundleConfig) -> None:
     actual_paths: set[str] = set()
     for path in config.bundle_dir.rglob("*"):
         relative = path.relative_to(config.bundle_dir).as_posix()
-        if relative in excluded or _is_excluded(relative, config.archive_keep):
+        if relative in excluded or _is_excluded(
+            relative, config.archive_keep, config.extra_secret_names,
+        ):
             continue
         if path.is_file():
             actual_paths.add(relative)
