@@ -4011,9 +4011,11 @@ def _release_projects_sequentially(
                 release_label=label,
             )
         except Exception as exc:
-            tagged_commit = transaction.read_release_progress(repo_root, workspace)
-            if tagged_commit is None:
-                tagged_commit = _git(workspace.path, "rev-parse", "HEAD")
+            # The progress record is only updated after a project's whole
+            # publish-and-promote cycle succeeds. On this failure it therefore
+            # still names the previous checkpoint (often the transaction base),
+            # not the candidate that the tag and retained branch carry.
+            tagged_commit = _git(workspace.path, "rev-parse", "HEAD")
             transaction.write_release_promotion_failure(
                 repo_root, workspace,
                 candidate_commit=tagged_commit,
@@ -7758,9 +7760,10 @@ def _release_launcher(
         sys.exit(dispatched)
 
     # The normal command is a launcher, never a publisher from the caller's
-    # checkout: origin/main is the default source; --from-worktree pins a
-    # clean named feature branch to its matching origin ref. Both run in an isolated
-    # worktree. Local-only *commits* are advisory (KI-238: the shared
+    # checkout: the checked-out commit is the default source,
+    # --from-origin-main opts into the fetched snapshot, and --from-worktree pins
+    # a clean named feature branch to its matching origin ref. All three run in an
+    # isolated worktree. Local-only *commits* are advisory (KI-238: the shared
     # refs/heads/main is advanced by concurrent sessions, so ahead commits warn,
     # naming the released paths they touch, but never refuse; see
     # local_main_divergence_report below).
