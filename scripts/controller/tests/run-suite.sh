@@ -47,6 +47,7 @@ files=(
   "$SCRIPT_DIR/../skills-sync.sh"
   "$SCRIPT_DIR/../h-claude-new.sh"
   "$SCRIPT_DIR/../h-claude-compact.sh"
+  "$SCRIPT_DIR/../ctl-compact.py"
   "$SCRIPT_DIR/../pi-compact-resume.sh"
   "$SCRIPT_DIR/../pi-new-resume.sh"
   "$SCRIPT_DIR/../resume-lib.sh"
@@ -106,6 +107,9 @@ fi
 # the generic remote dev tool: fakes only (no host, docker or ssh); first so a break shows in a minute, not after the long suites
 : "${TESTER_VENV:?run-suite.sh runs in the tester-unified gate container, which sets TESTER_VENV}"
 "$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test_dev.py" || exit $?
+# `ctl compact` is the one verb that writes a successor's history, so its mechanical half is
+# judged on every run, next to the other pure-reader checks.
+"$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-compact.py" || exit $?
 # The RPC transport runs right after the generic dev tool: it is the newest pi
 # start path, and a broken driver would otherwise show up only after the long
 # suites of the other tools have already run.
