@@ -68,7 +68,10 @@
   form is safe here (all seven parameters are distinct nominal types). `declare` itself counts
   exactly seven of the seven clippy allows, so the next declaration fact is where that spec value
   becomes mandatory (`crates/model/src/metric.rs:604` for `declare`, `:645` for the `#[expect]` on
-  `declare_with`).
+  `declare_with`). The `#[expect]` needs no `cfg_attr(clippy,…)` guard: in the lane image a
+  rustc-only `cargo check --workspace --all-targets` with `RUSTFLAGS="-D warnings"` and no clippy
+  does not report the expectation as unfulfilled (measured; the crate is re-checked, not cached),
+  because the tool lint only fires under clippy, whose `-D warnings` lane is what earns it.
 
 - **Changed (P-3, HOB-135):** availability is a property of the backend, not of the static
   verb table. `Backend::caps()` declares the optional sources a backend answers from
