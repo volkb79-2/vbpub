@@ -662,11 +662,37 @@ not a quicker one, and both of these were measured failures (2026-12-13) that a 
 
 The script therefore selects the interface from `ip -o link show` (no `up` filter), raises the link with
 `ip link set … up` before attaching the qdisc, and writes every diagnostic through a `prove()` helper
-that emits to stdout **and** `/dev/console` **and** `/dev/kmsg`. A test of this fixture, or a review of
-it, must run it **under a systemd unit with stdout redirected to a file** and assert the ARMED line
-arrives on a console-shaped sink; running it interactively proves nothing about the case it exists for.
-When reading a boot's serial log, wait for that boot's own last marker (e.g. the getty line) before
-concluding a line is absent — counting mid-boot reads a truncated log.
+that emits to stdout **and** `/dev/console` **and** `/dev/kmsg`.
+
+**The failure paths are the ones that matter, and they have their own trap.** `set -euo pipefail` and
+`prove()` fight each other: an *unguarded* command that fails aborts the script **before** the diagnostic
+on the next line can print, so the failure is silent — which is indistinguishable from "the fixture never
+ran", the very ambiguity the self-proof exists to remove. Two consequences a reviewer found by testing
+rather than reading:
+
+- An assignment like `iface=$(… | grep -v '^lo$' | …)` aborts when the `grep` matches nothing, which is
+  exactly the lo-only host under `ExecStartPre`. The guard on the following line was therefore
+  **unreachable**. Every such assignment needs `|| true`.
+- `tc qdisc add` / `tc filter add` must not be left bare either: a refusal (no `CAP_NET_ADMIN`, an
+  unsupported `matchall`) exited silently. Each `rc` is captured and quoted in the failure line, so a
+  refused attach is a **proved** failure (`qdisc_rc=2, egress_rc=2, ingress_rc=2`) rather than a silent
+  exit.
+
+A test of this fixture, or a review of it, must run it **under a systemd unit with stdout redirected to
+a file**, with a stand-in `ip` and `tc` on `PATH`, and assert each of these paths:
+
+| Case | Required result |
+|---|---|
+| non-loopback NIC present, **`ip -o link show up` lists only `lo`** | finds the NIC, ARMED printed |
+| `ip -o link show` lists only `lo` | exit 1 **and** `NO-DHCP-FIXTURE: no usable interface found` on stdout |
+| `tc qdisc add` fails | exit 1 **and** a failure line naming the `rc`s |
+| `tc filter add` for one direction fails | exit 1 **and** `filters missing (egress=… ingress=…)`, never ARMED |
+| all succeed | `ARMED` then `OK`, and the marker file holds the ARMED line |
+
+Running it interactively — or with a stand-in `tc` whose `show` reports filters it never successfully
+added — proves nothing about the case the fixture exists for. When reading a boot's serial log, wait for
+that boot's own last marker (e.g. the getty line) before concluding a line is absent; counting mid-boot
+reads a truncated log.
 
 ## TrueNAS
 
