@@ -648,7 +648,7 @@ def test_claude_message_usage_deduplicates_across_extract_and_metrics(tmp_path):
         if "rows shown" in line
     )
     assert "1 rows shown, 1 blocks total)" in footer
-    assert "duplicate rows excluded: 2" in footer
+    assert "non-owner rows excluded: 2" in footer
     counted_row = replace(first_rows[0], cost_usd=0.25)
     duplicate_row = replace(repeated_rows[0], cost_usd=None)
     assert stats._sum_recorded([counted_row, duplicate_row], "input_tokens") == 12

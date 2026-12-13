@@ -207,6 +207,8 @@ def test_claude_usage_moves_from_boundary_copy_to_first_response_row(tmp_path):
     assert agent_fields[2] == "—" and agent_fields[5:10] == ["—"] * 5
     assert "unowned rows excluded: 1" in condensed_boundary_only
     assert "unowned" in condensed_boundary_only.splitlines()[2]
+    assert "non-owner" in condensed_boundary_only
+    assert "repeated rows" not in condensed_boundary_only
 
     import csv
     import io
@@ -217,6 +219,8 @@ def test_claude_usage_moves_from_boundary_copy_to_first_response_row(tmp_path):
     text_report = stats.render_detailed_text(boundary_only)
     assert "USAGE_STATE" in text_report
     assert "unowned" in text_report
+    assert text_report.splitlines()[2].split()[3] == "unowned"
+    assert "USAGE_STATE: blank = no ownership marker" in text_report
 
     mixed_question = _rec(
         type="assistant", uuid="mixed-question", timestamp="2026-01-01T00:00:03Z",
@@ -252,11 +256,31 @@ def test_claude_usage_moves_from_boundary_copy_to_first_response_row(tmp_path):
 
     # The public marker keeps its name and means "not the usage owner" whatever
     # the source order: the owner is the first rendered NON-BOUNDARY row, so a
-    # pre-owner boundary row is marked exactly like a later repeated copy.
+    # pre-owner boundary row is marked exactly like any later non-owner row.
     forward_csv = list(csv.DictReader(io.StringIO(stats.render_detailed_csv(rows))))
     assert "usage_duplicate" in forward_csv[0] and "usage_unowned" in forward_csv[0]
     assert [row["usage_duplicate"] for row in forward_csv] == ["True", "False"]
     assert [row["usage_unowned"] for row in forward_csv] == ["False", "False"]
+
+    # Human-facing wording describes accounting ownership, not repeated
+    # content: the boundary row renders before its owner and carries a
+    # different body, so its USAGE_STATE cell says "non-owner" while the
+    # owner row stays unmarked. Neither report defines the state as a repeat.
+    detailed = stats.render_detailed_text(rows)
+    boundary_line, owner_line = detailed.splitlines()[2:4]
+    assert boundary_line.split()[2] == "qa"
+    assert boundary_line.split()[3] == "non-owner"
+    assert owner_line.split()[2] == "assistant_minor"
+    assert "non-owner" not in owner_line and "unowned" not in owner_line
+    assert (
+        "USAGE_STATE: blank = no ownership marker; non-owner = another rendered row owns the "
+        "usage; unowned = the message has usage but no rendered non-boundary owner"
+    ) in detailed
+    condensed = stats.render_condensed(blocks)
+    assert "repeated rows" not in condensed
+    assert "non-owner" in condensed
+    assert "non-owner rows excluded: 1" in condensed
+    assert "unowned rows excluded: 0" in condensed
 
     text_first = _rec(
         type="assistant", uuid="text-before-question", timestamp="2026-01-01T00:00:01Z",
@@ -467,10 +491,12 @@ def test_condensed_marks_duplicate_only_response_as_a_copy_not_a_zero_answer(tmp
     condensed = stats.render_condensed(blocks)
     second_line = next(line for line in condensed.splitlines() if "Second ask." in line)
     fields = second_line.partition("Second ask.")[0].split()
-    assert fields[3:5] == ["0", "1"]  # zero unique calls, one duplicate usage row
+    assert fields[3:5] == ["0", "1"]  # zero unique calls, one non-owner usage row
     assert fields[8:13] == ["—"] * 5  # no measured zero response is printed
-    assert "duplicates" in condensed
-    assert "duplicate rows excluded: 1" in condensed
+    assert "duplicates" not in condensed
+    assert "repeated rows" not in condensed
+    assert "non-owner" in condensed
+    assert "non-owner rows excluded: 1" in condensed
 
 
 def test_elapsed_since_prev_tracks_real_gaps(tmp_path):
@@ -830,7 +856,7 @@ def test_coalesce_compaction_cluster_keeps_the_real_post_compaction_work_visible
     assert "40000" in text
     assert "45000" in text
     assert "Bash×1" in text
-    assert "duplicate rows excluded: 1" in text
+    assert "non-owner rows excluded: 1" in text
 
 
 def _write_auto_compaction_swallowed_ask_fixture(tmp_path: Path) -> Path:

@@ -1106,12 +1106,18 @@ columns while preserving source rows; it attributes usage to the first rendered
 non-boundary row for a safe message ID and marks every other rendered row for
 that message as a non-owner (a boundary row that renders before the owner
 included), not as missing usage. Its CSV adds `usage_duplicate` and
-`usage_unowned`; the detailed text form shows a `USAGE_STATE` column whose cell
-is `duplicate` or `unowned`. The CSV cells are `True` or `False`, and the two
-columns are appended after all existing columns. The condensed report counts
-duplicate and unowned rows in its footer. Boundary-only Claude usage is
-counted by `extract-usage` but has no rendered row to include in
-`extract-report` block aggregates, so the two commands can report different
+`usage_unowned`; those names retain legacy duplicate terminology, but they are
+accounting ownership markers. `usage_duplicate` marks a row whose message usage
+another rendered row owns, so a boundary row that renders before its owner is
+marked without duplicate content; the report-sheet JSON `n_duplicate_rows`
+count is the number of such rows. `usage_unowned` means the message has usage
+but no rendered non-boundary owner. The CSV cells are `True` or `False`, and
+the two columns are appended after all existing columns. `report-detailed`
+shows a `USAGE_STATE` column whose cells are blank, `non-owner`, or `unowned`,
+with a legend under the table. The condensed report labels its aggregate column
+and footer count `non-owner` and keeps unowned rows separate. Boundary-only
+Claude usage is counted by `extract-usage` but has no rendered row to include
+in `extract-report` block aggregates, so the two commands can report different
 totals for that source.
 Tool names remain row-level: identical tool-name sequences on repeated rows
 with the same marker, message identity, and sidechain status count once;

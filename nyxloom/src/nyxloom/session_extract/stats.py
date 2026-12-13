@@ -194,8 +194,9 @@ class CallRow:
     # including) this one; None if this row would not have survived under
     # that profile at all.
     profile_running_words: dict[str, int | None] = field(default_factory=dict)
-    # This rendered event shares usage already attributed to another row. It
-    # is not evidence that the usage is missing.
+    # Another rendered row owns this message's usage. The field name keeps its
+    # legacy "duplicate" spelling for CSV/JSON compatibility: it is an
+    # accounting-ownership marker, not evidence of repeated content.
     usage_duplicate: bool = False
     # The source message has usage, but no non-boundary rendered row can own it.
     usage_unowned: bool = False
@@ -1416,6 +1417,7 @@ def render_detailed_csv(rows: list[CallRow]) -> str:
 def render_detailed_text(rows: list[CallRow]) -> str:
     """Human-readable one-row-per-event report; use render_detailed_csv for
     spreadsheet/import workflows where stable columns matter more than width.
+    A USAGE_STATE legend under the table names the ownership states.
     """
     pi_rows = [row for row in rows if isinstance(row, PiCallRow)]
     pi_usage_keys = _pi_dimension_keys(
@@ -1433,7 +1435,7 @@ def render_detailed_text(rows: list[CallRow]) -> str:
     for index, row in enumerate(rows, 1):
         values = (
             str(index), _fmt_time(row.timestamp), row.kind,
-            "duplicate" if row.usage_duplicate else "unowned" if row.usage_unowned else "",
+            "non-owner" if row.usage_duplicate else "unowned" if row.usage_unowned else "",
             _fmt_elapsed(row.elapsed_since_prev_s),
             _display_count(row.input_tokens) if row.input_tokens is not None else "",
             _display_count(row.cache_creation_tokens) if row.cache_creation_tokens is not None else "",
@@ -1455,6 +1457,11 @@ def render_detailed_text(rows: list[CallRow]) -> str:
     lines = ["  ".join(header.ljust(widths[i]) for i, header in enumerate(headers)),
              "  ".join("-" * width for width in widths)]
     lines.extend("  ".join(value.ljust(widths[i]) for i, value in enumerate(row)) for row in table_rows)
+    lines.append("")
+    lines.append(
+        "USAGE_STATE: blank = no ownership marker; non-owner = another rendered row owns the "
+        "usage; unowned = the message has usage but no rendered non-boundary owner"
+    )
     return "\n".join(lines) + "\n"
 
 
@@ -1559,7 +1566,8 @@ def render_condensed(blocks: list[Block]) -> str:
     lines = [
         (
             "cp = checkpoint-scored assistant turns; minor = other (non-checkpoint) assistant prose turns; "
-            "calls = unique responses; duplicates = repeated rows; unowned = usage present only on boundary rows; "
+            "calls = unique responses; non-owner = rows whose usage another rendered row owns; "
+            "unowned = the message has usage but no rendered non-boundary owner; "
             "row 1/block = the first real response (cache_r/cache_w here is the actual cache-warmth signal); "
             "dur = this row's own span (start of its first call to the return of its last), not a gap to the next row"
         ),
@@ -1568,7 +1576,7 @@ def render_condensed(blocks: list[Block]) -> str:
             "(also input tokens, just already-cached ones -- in + cache_w + cache_r = this call's real input size)"
         ),
         (
-            f"{'#':>3} {'kind':<11} {'time':<8} {'dur':>7} {'calls':>5} {'duplicates':>10} {'unowned':>8} {'cp':>3} {'minor':>5} "
+            f"{'#':>3} {'kind':<11} {'time':<8} {'dur':>7} {'calls':>5} {'non-owner':>10} {'unowned':>8} {'cp':>3} {'minor':>5} "
             f"{'in':>8} {'cache_w':>8} {'cache_r':>8} {'out':>7} {'peak_ctx':>9}  trigger text"
         ),
         "-" * _TABLE_WIDTH,
@@ -1652,7 +1660,7 @@ def render_condensed(blocks: list[Block]) -> str:
         f"{_display_count(total_cache_r):>8} {_display_count(total_out):>7} "
         f"{_display_count(total_peak_ctx):>9}  "
         f"({shown} rows shown, {len(blocks)} blocks total) "
-        f"(duplicate rows excluded: {total_duplicates}; unowned rows excluded: {total_unowned})"
+        f"(non-owner rows excluded: {total_duplicates}; unowned rows excluded: {total_unowned})"
     )
     return "\n".join(lines) + "\n"
 
