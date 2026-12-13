@@ -361,7 +361,12 @@ facts_max_bytes = 524288           # required; 32768..=16777216; the map's proje
 - `cgroup_root` is absolute, has no `..` component and contains no NUL or control character.
 - `authored_fragment_roots` is nonempty and every root is absolute with no `..` component and
   no control character; an empty list is a start-up refusal, because it would accept no unit
-  while the observer advertises `resource-limits`.
+  while the observer advertises `resource-limits`. The list must name **authored unit
+  directories** — the directories an administrator or package writes unit files into. The
+  guarantee that a transient or synthesised unit is refused `unit-not-loaded` belongs to this
+  list, not to the resolver: its unit file lives under `/run/systemd/transient`, so putting
+  `/run/systemd` or `/run/systemd/transient` in this list makes those ephemeral units resolve,
+  and the resolver would then answer their facts.
 - `systemctl_path` is an absolute path with no `..` component and no control character: it is
   the program the resolver executes, so the deployment names it instead of letting a `PATH`
   entry substitute a client (under the installed unit `PATH` begins at `/usr/local/bin`).
