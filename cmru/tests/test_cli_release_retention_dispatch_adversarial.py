@@ -1,5 +1,6 @@
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -96,16 +97,150 @@ def test_resumed_release_with_drain_root_reports_durable_paths_without_warning(
     drain.mkdir()
     retained = [drain / "demo" / "logs" / "cmru-release" / "demo-v1"]
     workspace, seen = _dispatch_fixture(monkeypatch, tmp_path, retained)
+    resolutions = []
+    resolve = transaction._resolve_release_drain_root
 
+    def record_resolution(repo_root, raw_root):
+        resolution = resolve(repo_root, raw_root)
+        resolutions.append(resolution)
+        return resolution
+
+    monkeypatch.setattr(
+        transaction, "_resolve_release_drain_root", record_resolution,
+    )
     assert cli.main([
         "release", "--resume", str(workspace.path),
         "--drain-root", str(drain),
         "--config", str(tmp_path / "cmru.toml"),
     ]) == 0
-    assert seen[0][1]["drain_root"] == drain
+    assert seen[0][1]["drain_root"] == resolutions[0]
+    assert seen[0][1]["drain_root_resolved"] is True
+    assert len(resolutions) == 1
     out = capsys.readouterr().out
     assert f"Drained release output: {retained[0]}" in out
     assert "[WARN] Release evidence was retained only" not in out
+
+
+def _launcher_args(*, dry_run, drain_root=None, resume=None):
+    return SimpleNamespace(
+        dry_run=dry_run,
+        resume=resume,
+        drain_root=drain_root,
+        from_worktree=False,
+        allow_uncommitted=False,
+        ahead_check_ref=None,
+        allow_tag_ahead_of_head=False,
+        target="demo",
+        discard=None,
+    )
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["release", "dry-run"])
+def test_drain_root_is_validated_before_dispatch_or_workspace_creation(
+    monkeypatch, tmp_path, dry_run, capsys,
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    project = cli.ProjectConfig(
+        "demo", {}, {}, project_root=repo / "demo", prefix="demo-v",
+        github_token="token",
+    )
+    configs = {"demo": project}
+    missing = tmp_path / "missing-release-drain-root"
+    monkeypatch.setattr(
+        cli,
+        "_dispatch_independent_git_families",
+        lambda *_args, **_kwargs: pytest.fail(
+            "an invalid drain root must refuse before family dispatch"
+        ),
+    )
+    monkeypatch.setattr(
+        transaction,
+        "create_workspace",
+        lambda *_args, **_kwargs: pytest.fail(
+            "an invalid drain root must refuse before workspace creation"
+        ),
+    )
+
+    with pytest.raises(SystemExit) as caught:
+        cli._release_launcher(
+            [], _launcher_args(dry_run=dry_run, drain_root=str(missing)),
+            tmp_path / "cmru.orchestration.toml", repo, configs, {}, ["demo"],
+            ["demo"], ["demo"], None, None, github_config=None,
+        )
+
+    assert caught.value.code == 4
+    error = capsys.readouterr().err
+    assert "release drain root is absent" in error
+    assert str(missing) in error
+
+
+def test_release_dry_run_reports_the_validated_drain_root(
+    monkeypatch, tmp_path, capsys,
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    project = cli.ProjectConfig(
+        "demo", {}, {}, project_root=repo / "demo", prefix="demo-v",
+        github_token="token",
+    )
+    configs = {"demo": project}
+    drain = tmp_path / "durable-release-evidence"
+    drain.mkdir()
+    monkeypatch.setattr(
+        cli, "_release_gate_preconditions_before_dispatch",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(cli, "_release_dind_image_preconditions", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        cli, "_dispatch_independent_git_families", lambda *_args, **_kwargs: 0,
+    )
+
+    with pytest.raises(SystemExit) as caught:
+        cli._release_launcher(
+            [], _launcher_args(dry_run=True, drain_root=str(drain)),
+            tmp_path / "cmru.orchestration.toml", repo, configs, {}, ["demo"],
+            ["demo"], ["demo"], None, None, github_config=None,
+        )
+
+    assert caught.value.code == 0
+    assert (
+        f"[DRY RUN] Successful release evidence would be drained to: {drain}"
+        in capsys.readouterr().out
+    )
+
+
+def test_resume_refuses_a_drain_root_inside_its_recorded_transaction(
+    monkeypatch, tmp_path, capsys,
+):
+    workspace, _seen = _dispatch_fixture(monkeypatch, tmp_path, [])
+    recorded_path = tmp_path.parent / f"{tmp_path.name}-recorded-transaction"
+    recorded_path.mkdir(exist_ok=True)
+    workspace = transaction.ReleaseWorkspace(
+        workspace.repo_root, recorded_path, workspace.branch, workspace.base,
+    )
+    monkeypatch.setattr(
+        transaction, "resume_workspace", lambda *_args, **_kwargs: workspace,
+    )
+    drain = recorded_path / "durable-release-evidence"
+    drain.mkdir()
+    child_calls = []
+    monkeypatch.setattr(
+        transaction, "run_child",
+        lambda *args, **kwargs: child_calls.append((args, kwargs)) or 0,
+    )
+
+    result = cli.main([
+        "release", "--resume", str(workspace.path),
+        "--drain-root", str(drain),
+        "--config", str(tmp_path / "cmru.toml"),
+    ])
+
+    assert result == 4
+    assert child_calls == []
+    error = capsys.readouterr().err
+    assert "outside the internal release transaction worktree" in error
+    assert str(workspace.path) in error
 
 
 def test_drain_refusal_preserves_the_internal_transaction(

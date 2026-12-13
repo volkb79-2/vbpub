@@ -175,6 +175,20 @@ def test_child_release_args_preserves_the_drain_root_option(tmp_path):
     ) == ["--drain-root", drain, "demo", "--config", "cmru.orchestration.toml"]
 
 
+def test_child_release_args_uses_the_preflight_resolved_drain_root(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    config = repo / "cmru.orchestration.toml"
+    config.write_text("[projects]\n", encoding="utf-8")
+    resolved = tmp_path / "durable-evidence"
+    resolved.mkdir()
+
+    assert cli._child_release_args(
+        ["--drain-root", "relative-evidence", "demo"], config, repo,
+        forward_from=SimpleNamespace(_resolved_release_drain_root=resolved),
+    ) == ["--drain-root", str(resolved), "demo", "--config", "cmru.orchestration.toml"]
+
+
 def test_resume_target_defaults_to_the_saved_scope_and_rejects_widening(tmp_path):
     config_path = tmp_path / "cmru.orchestration.toml"
     configs = {"alpha": object(), "beta": object()}

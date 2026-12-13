@@ -4308,6 +4308,12 @@ def _child_release_args(
             result.append(f"--ahead-check-ref{equals}{remainder}")
             keep_next = not equals
             continue
+        if flag == "--drain-root":
+            resolved = getattr(forward_from, "_resolved_release_drain_root", None)
+            if isinstance(resolved, Path):
+                result.extend(["--drain-root", str(resolved)])
+                drop_next = not equals
+                continue
         if value.startswith("-") and value != "-":
             result.append(value)
             keep_next = not equals and flag in value_flags
@@ -7570,6 +7576,23 @@ def _release_launcher(
     origin_main_snapshots = None
     feature_requested = bool(getattr(vargs, "from_worktree", False))
     cmru_precondition_base = None
+    selected_drain_root = None
+    if getattr(vargs, "drain_root", None) is not None:
+        try:
+            selected_drain_root = transaction._resolve_release_drain_root(
+                repo_root, Path(vargs.drain_root).expanduser(),
+            )
+        except CmruError as exc:
+            _exit_for_domain_error(exc)
+        except _DOMAIN_ERRORS as exc:
+            log_error(str(exc))
+            sys.exit(1)
+        vargs._resolved_release_drain_root = selected_drain_root
+        if vargs.dry_run:
+            log_info(
+                "[DRY RUN] Successful release evidence would be drained to: "
+                f"{selected_drain_root}"
+            )
     if feature_requested:
         if vargs.allow_uncommitted:
             raise UsageRefusal(
@@ -7873,6 +7896,10 @@ def _release_launcher(
                     require_remote_branch_absent=feature_source_branch is not None,
                     feature_source=feature_source_branch is not None,
                 )
+                if selected_drain_root is not None:
+                    transaction._require_release_drain_root_outside_transaction(
+                        selected_drain_root, workspace.path,
+                    )
                 if feature_source_branch is not None:
                     try:
                         transaction.write_release_source(
@@ -7898,6 +7925,10 @@ def _release_launcher(
                 f"Release transaction {workspace.branch}: "
                 f"snapshot {workspace.base[:12]} at {workspace.path}"
             )
+            if getattr(vargs, "resume", None) and selected_drain_root is not None:
+                transaction._require_release_drain_root_outside_transaction(
+                    selected_drain_root, workspace.path,
+                )
             transaction.clear_plan_refused(transaction_root, workspace)
             rc = transaction.run_child(
                 workspace, child_args, project_names=release_scope,
@@ -7915,13 +7946,6 @@ def _release_launcher(
                     for name in configs
                 )
                 release_results = transaction.read_release_results(transaction_root, workspace)
-                selected_drain_root = (
-                    transaction._resolve_release_drain_root(
-                        repo_root, Path(vargs.drain_root).expanduser(),
-                    )
-                    if getattr(vargs, "drain_root", None) is not None
-                    else None
-                )
                 if retain_logs or retain_artifacts or (retain_evidence and has_declared_evidence):
                     retention_kwargs = {
                         "retain_logs": retain_logs,
@@ -7930,6 +7954,7 @@ def _release_launcher(
                     }
                     if selected_drain_root is not None:
                         retention_kwargs["drain_root"] = selected_drain_root
+                        retention_kwargs["drain_root_resolved"] = True
                     retained = transaction.retain_success_outputs(
                         repo_root,
                         workspace,
