@@ -883,3 +883,33 @@ console when cloud-init cannot find a seed. That is precisely the situation DR-1
 in — a boot that says nothing on the console about why it stopped — and the reporting unit is silently skipped
 by a cycle of our own making.
 
+## DR-196 — The ZFS-only image silently drops a config-provided root SSH key
+
+**State:** open · **Severity:** medium · **Owner:** rollback · **Links:** iso/dr-zfs-autoinstall.sh (`:192-193`), iso/dr-plan (`:216`), iso/dr-autoinstall (`:407-410`), DR-189, D45
+
+**Problem (found 2026-12-13 by an independent docs review, verified against the code).** A `dr-install.conf` that
+sets `ROOT_SSH_AUTHORIZED_KEY` is **validated and then discarded** on the ZFS-only image. The chain is:
+`iso/build-zfs-iso.sh:113` runs `dr-plan --check-config`, which accepts a well-formed key (`iso/dr-plan:82-88`),
+and `emit_settings` then emits it in the plan (`iso/dr-plan:216`). But `iso/dr-zfs-autoinstall.sh:192-193`
+copies out only `HOSTNAME|SUITE|MIRROR|SECURITY_MIRROR|ROOT_PASSWORD|ROOT_PASSWORD_HASH|REINSTALL`, so the key
+never reaches the install. `grep -in ssh iso/dr-zfs-autoinstall.sh` returns **nothing at all** — there is no
+refusal, no warning and no console line. The installed ZFS system simply has no root key, and the operator's
+only clue is that the login they expected does not work.
+
+**Why it is a defect and not just a gap.** This is the silent-downgrade shape the project rules forbid: a
+setting is accepted at build time, passes validation, and is then dropped without a message. The **combined**
+image handles the same input correctly — `iso/dr-autoinstall:407-410` refuses a ZFS dispatch whose config sets
+the key, and also refuses image-baked keys — so the two images disagree about one config key, and the louder
+behaviour is the newer one.
+
+**Wanted.** Decide and then make the ZFS-only path agree with the combined dispatcher: either **refuse** the key
+naming it (matching `dr-autoinstall:407-410`), or **consume** it and install it as the target's
+`/root/.ssh/authorized_keys` the way the btrfs installer does. Refusing is the smaller change and matches the
+shipped contract; consuming it is the better product. Either way the ZFS-only image must never accept a key it
+does not deliver.
+
+**Done when:** a config that sets `ROOT_SSH_AUTHORIZED_KEY` and is installed by the ZFS-only image either
+(a) produces a `REFUSED` marker naming the key, or (b) yields an installed `/root/.ssh/authorized_keys`
+containing it — and a test at the installer boundary pins the chosen path so a silent drop cannot come back.
+**Until this lands, `docs/REQUIREMENTS.md` and `docs/INSTALLATION-ARCHITECTURE.md` state the silent drop
+explicitly**, so no reader is told the ZFS branch refuses a key it in fact ignores.

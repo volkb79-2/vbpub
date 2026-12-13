@@ -72,7 +72,9 @@ whether **the ISO itself is a credential**.
 The combined image's target bootloader, baked root SSH keys and signed-shim
 Secure Boot marker apply to its btrfs branch. The ZFS branch uses ZFSBootMenu;
 its existing installer refuses image-baked or config-provided root SSH keys
-and refuses the signed-shim marker.
+and refuses the signed-shim marker. That refusal belongs to the **combined**
+dispatcher: the separate ZFS-only image accepts a config-provided key and
+silently drops it (DR-196).
 
 **An ISO that embeds a secret is a credential, and it is created as one.** The
 image carries the crypt(3) hash of a `fixed` root password and/or the whole
