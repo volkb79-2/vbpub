@@ -141,8 +141,8 @@ The test-quality record includes hand mutation campaigns, recorded in
 [`docs/HAND-MUTANTS-M1C.md`](docs/HAND-MUTANTS-M1C.md) (fifteen mutations over the store's
 bounds and crash-safety guards, all killed). Each is a stored patch in a replayable script, and
 every restore is SHA-256-verified. A separate registered `assay-r2` lane is hand-run over
-changed lines in seven crates; its registration is not a passing result (HOB-45/K15). R3 remains
-unregistered. The P0 bug fold-in adds
+changed lines in the same eight source roots `assay-r1` judges; its registration is not a
+passing result (HOB-45/K15). R3 remains unregistered. The P0 bug fold-in adds
 [`docs/HAND-MUTANTS-M1D.md`](docs/HAND-MUTANTS-M1D.md) (fifty-four stored patches over the
 frame-header bound, quarantined files inside the cap, the sealed-footer and name/header rules
 and the time-section length); its campaign ran on 2026-11-18: 50 of 54 patches killed on the
@@ -272,8 +272,9 @@ file was deleted and that deletion was committed in a temporary worktree. The cu
 declaration has 70 targets, so those historical totals are not a current-head result.
 
 **`assay-r2` is hand-run, never a default gate (assay B245 U8b).** It judges mutation (R2) of
-the lines a change touches in the seven judged crates by ingesting cargo-mutants' report
-(`cargo-mutants-outcomes`; flags and reasons in the comment block of [`assay.toml`](assay.toml)).
+the lines a change touches in the same eight `source_roots` `assay-r1` judges by ingesting
+cargo-mutants' report (`cargo-mutants-outcomes`; flags and reasons in the comment block of
+[`assay.toml`](assay.toml)).
 It is not a default lane and no sequence chains it. Run it by hand, one run at a time, on a
 host that can spend hours (about 20-35 s per mutant is an estimate, not a measurement):
 
