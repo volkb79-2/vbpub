@@ -3272,6 +3272,11 @@ def retain_success_outputs(
             if not evidence_parent_existed:
                 current = evidence_parent
                 while current != project_root and current.exists():
+                    # The project root is never release cleanup state.  Keep
+                    # this explicit even though the loop condition should stop
+                    # here, so a boolean mutation cannot remove the checkout.
+                    if current == project_root or current.parent == current:
+                        break
                     try:
                         current.rmdir()
                     except OSError:
