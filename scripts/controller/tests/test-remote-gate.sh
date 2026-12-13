@@ -35,6 +35,21 @@ printf '%s\n' "${*: -1}" >> "$SSH_LOG"
 n=$(cat "$OOM_STATE" 2>/dev/null || echo 0); n=$((n + 1)); printf '%s\n' "$n" > "$OOM_STATE"
 echo $(( ${OOM_BASE:-0} + ${OOM_STEP:-0} * (n - 1) ))
 SH
+cat > "$ROOT/bin/fake-reader-ssh" <<'SH'
+#!/usr/bin/env bash
+script=${*: -1}
+printf '%s\n' "$script" >> "$READER_SSH_LOG"
+case $script in
+  *"kill -TERM"*) exit 0 ;;
+  *"/EXIT"*) cat "$READER_FIXTURES/EXIT" ;;
+  *"tail -n 4"*"job.log"*|*"cat "*"job.log"*) cat "$READER_FIXTURES/job.log" ;;
+  *"/rc"*) cat "$READER_FIXTURES/rc" ;;
+  *"lane-detail.log"*) : ;;
+  *"lane.log"*) cat "$READER_FIXTURES/lane.log" ;;
+  *"artifacts.tgz"*) : ;;
+  *) exit 0 ;;
+esac
+SH
 cat > "$ROOT/fake-remote-gate.py" <<'PY'
 import json, os, subprocess, sys
 a = sys.argv[1:]
@@ -63,6 +78,9 @@ if barrier:
 out = a[a.index("--out-dir") + 1]
 name = a[a.index("--name") + 1]
 d = os.path.join(out, name)
+host = a[a.index("run") + 1]
+lane = a[a.index("run") + 3]
+project_dir = a[a.index("--project-dir") + 1]
 if os.environ.get("FAKE_NO_RECORD") == "1":
     os.makedirs(d, exist_ok=True)  # a refused runner may leave an unowned, incomplete directory
     foreign_root = os.environ["FAKE_FOREIGN_OUT"]
@@ -74,26 +92,44 @@ if os.environ.get("FAKE_NO_RECORD") == "1":
     print("fake runner refused before creating its run record")
     sys.exit(2)
 os.makedirs(os.path.join(d, "artifacts"))
-open(os.path.join(d, "job.log"), "w").write(os.environ.get("FAKE_JOB_LOG", f"checkout /x at {sha}\n"))
-lane = a[a.index("run") + 3]
+open(os.path.join(d, "job.log"), "w").write(os.environ.get(
+    "FAKE_JOB_LOG", f"2026-12-13T00:00:00Z checkout /x at {sha}\n"))
 # like the real lane.log: the lane's own output, then run-gate's verdict line for this lane last
 vline = os.environ.get("FAKE_VERDICT_LINE", f"run-gate: lane '{lane}' verdict PASS; exit_code 0")
 open(os.path.join(d, "lane.log"), "w").write(os.environ.get("FAKE_LANE_LOG", "lane ok\n") + vline + "\n")
-open(os.path.join(d, "meta.json"), "w").write("{}\n")
+meta = {"name": name, "host": "r1002", "repo": "vbpub", "run_gate": "/fake/run-gate", "lane": lane,
+        "project_dir": project_dir, "sha": sha, "base": None, "seed_checkout": "", "bundle": False,
+        "started_utc": "2026-12-13T00:00:00Z", "remote_dir": f"/home/runner/rg/{name}",
+        "extra": [], "collect_store": [], "store_max_mib": 512, "seed_store": []}
+open(os.path.join(d, "meta.json"), "w").write(json.dumps(meta) + "\n")
 open(os.path.join(d, "artifacts", "verdict-a.json"), "w").write("{}")
-# Observed WHILE the run is live: the wrapper removes its staging directory on exit,
-# so a later filesystem look cannot prove the runner ever had a private one.
-print(f"the runner worked in a private staging directory {out} (exists={os.path.isdir(out)})")
+if os.environ.get("RG_READY_FIFO"):
+    with open(os.environ["RG_READY_FIFO"], "w") as ready:
+        ready.write(str(os.getpid()) + "\n")
+    import time
+    while not os.path.exists(os.environ["RG_RELEASE_FILE"]):
+        time.sleep(0.01)
+    with open(os.environ["RG_DONE_FIFO"], "w") as done:
+        done.write(str(os.getpid()) + "\n")
+# Observed WHILE the run is live: the run directory is the public reader path.
+print(f"record is public in {out} (exists={os.path.isdir(d)})")
 print(f"lane {lane} verdict collected")
 sys.exit(int(os.environ.get("FAKE_RG_RC", "0")))
 PY
-chmod +x "$ROOT/bin/api-check" "$ROOT/bin/api-check-alt" "$ROOT/bin/fake-ssh"
+chmod +x "$ROOT/bin/api-check" "$ROOT/bin/api-check-alt" "$ROOT/bin/fake-ssh" "$ROOT/bin/fake-reader-ssh"
 python3 - "$ROOT/controller/hosts.local.json" "$ROOT/bin" <<'PY'
 import json, pathlib, sys
 b = pathlib.Path(sys.argv[2])
 row = {"ssh": [str(b / "fake-ssh"), "gate-a"], "api_check": [str(b / "api-check"), "gate-a"],
        "guard": "test $(hostname -s) = gate-a-marker"}
 pathlib.Path(sys.argv[1]).write_text(json.dumps({"hosts": {"gate-a": row, "acceptance-b": row}}))
+PY
+python3 - "$ROOT/controller/reader-hosts.json" "$ROOT/bin" <<'PY'
+import json, pathlib, sys
+b = pathlib.Path(sys.argv[2])
+row = {"ssh": [str(b / "fake-reader-ssh"), "r1002"], "api_check": ["/bin/true", "r1002"],
+       "guard": "test 1 = 1"}
+pathlib.Path(sys.argv[1]).write_text(json.dumps({"hosts": {"r1002": row}}))
 PY
 
 git -C "$ROOT/repo" init -q -b main
@@ -141,13 +177,11 @@ contains "$ROOT/ok.err" "slots [1] of 4 (weight 500 MiB, unit 1024), commit $SHA
 [[ $(git -C "$ROOT/repo" worktree list | wc -l) == 1 ]] || fail 'throwaway worktree was not removed'
 [[ ! -s $RG_LOG.leak ]] || fail 'the runner inherited a slot lock descriptor'
 contains "$RG_LOG" '"--hosts-file", "'"$ROOT"'/controller/hosts.local.json"' 'the host table is passed to remote-gate.py'
-STAGE_DIR_FILE=$ROOT/stage.path python3 - "$RG_LOG" "$ROOT/controller/remote-gates" <<'PY' || fail 'the runner did not receive a private output staging directory'
+python3 - "$RG_LOG" "$ROOT/controller/remote-gates" <<'PY' || fail 'the runner did not receive the public reader output directory'
 import json, os, sys
 args = json.loads(open(sys.argv[1], encoding="utf-8").readline())
 out = args[args.index("--out-dir") + 1]
-assert out != sys.argv[2] and os.path.dirname(out) == sys.argv[2], out
-assert os.path.basename(out).startswith(".rgw-"), out
-open(os.environ["STAGE_DIR_FILE"], "w").write(out)
+assert out == sys.argv[2], out
 PY
 contains "$RG_LOG" '"--project-dir", "proj"' 'project dir is forwarded'
 contains "$RG_LOG" '"--wait-psi", "120"' 'default PSI wait is forwarded'
@@ -156,8 +190,10 @@ not_contains "$ROOT/ok.err" 'WARNING' 'a clean environment prints no migration w
 not_contains "$RG_LOG" '"--base"' 'no base unless requested'
 final=$(sed -n 's/^log: *//p' "$ROOT/ok.out")
 [[ -f $final && $final == "$ROOT/controller/logs/"* ]] || fail 'final log must be written under CONTROLLER_LOGS_DIR'
-contains "$final" "the runner worked in a private staging directory $(cat "$ROOT/stage.path") (exists=True)" \
-  'the runner ran inside its own private staging directory'
+contains "$final" "record is public in $ROOT/controller/remote-gates (exists=True)" \
+  'the runner record is public while it runs'
+contains "$ROOT/ok.out" "run record: CREATED ($ROOT/controller/remote-gates/" \
+  'the completed invocation names its public record'
 contains "$final" "run-gate.commit=$SHA" 'binding line names the full commit'
 contains "$ROOT/ok.out" "verdict:  run-gate: lane 'small' verdict PASS" 'verdict line is printed'
 contains "$ROOT/ok.out" 'verdicts: 1 JSON file(s)' 'verdict JSON files are counted'
@@ -177,6 +213,13 @@ contains "$ROOT/unbound-pass.out" 'verdict:  PASS NOT READ (its job log does not
   'an unbound PASS says why it was refused'
 contains "$ROOT/unbound-pass.out" 'verdicts: 0 JSON file(s) copied' 'an unbound PASS copies no verdict artifact'
 [[ $(find "$ROOT/controller/logs" -name '*.verdict-*.json' | wc -l) == 0 ]] || fail 'an unbound PASS copied a verdict artifact'
+# The job log's echoed run-gate argv can contain the same words. Only the runner's
+# timestamped checkout line is a binding.
+reset_logs
+FAKE_JOB_LOG="2026-12-13T00:00:00Z run-gate small (cwd /x) checkout /other at $SHA"$'\n' \
+  OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj small "$SHA" > "$ROOT/argv-binding.out" 2>&1; rc=$?
+[[ $rc == 3 ]] || fail "an echoed argv binding exited $rc, expected 3"
+contains "$ROOT/argv-binding.out" 'verdict:  PASS NOT READ' 'an echoed argv substring is not a checkout binding'
 
 # --- the origin of the runner: snapshot from a reference, never from the working tree
 reset_logs
@@ -260,55 +303,75 @@ not_contains "$ROOT/collision.out" 'FOREIGN-' 'a name collision does not print t
 [[ ! -e $RG_LOG ]] || fail 'the runner ran after an existing-record collision'
 [[ $(find "$ROOT/controller/logs" -name '*.verdict-*.json' | wc -l) == 0 ]] || fail 'a name collision copied an existing verdict artifact'
 
-# An INTERRUPTED wrapper (killed between its launch and publication, so no trap ran)
-# leaves its record STAGED. The staging directory carries the name, so the next
-# invocation can prove the record is that name's: it publishes the record (a later
-# status/logs/collect can then read the interrupted run), refuses to take the name,
-# and reports or copies nothing from that record.
+# A REAL wrapper interrupted after the runner has written its public record does not
+# need a recovery pass: the recorded run name is already the reader path. The test
+# blocks the fake runner after it writes meta/logs, exercises the real readers in
+# this gate container's private PID namespace, then kills the exact wrapper PID it
+# started. No fixed date or fabricated PID names the run.
 reset_logs
-mkdir -p "$ROOT/recover-date-bin"
-cat > "$ROOT/recover-date-bin/date" <<'SH'
-#!/usr/bin/env bash
-if [[ $* == '-u +%Y%m%dT%H%M%S' ]]; then
-  out=${CONTROLLER_REMOTE_OUT:-$CONTROLLER_HOME/remote-gates}
-  name="rgw-20261127T021124-p$PPID-small-gate-a"
-  mkdir -p -- "$out"
-  staged=$(mktemp -d "$out/.$name.stage.XXXXXX")
-  mkdir -p "$staged/$name/artifacts"
-  printf '{}\n' > "$staged/$name/meta.json"
-  printf 'INTERRUPTED-RECORD-SENTINEL\n' > "$staged/$name/job.log"
-  printf "run-gate: lane 'small' verdict INTERRUPTED-VERDICT\n" > "$staged/$name/lane.log"
-  printf 'INTERRUPTED-ARTIFACT\n' > "$staged/$name/artifacts/verdict-a.json"
-  printf '%s\n' "$staged" > "$RECOVERED_STAGE_FILE"
-  printf '20261127T021124\n'
-else
-  exec /usr/bin/date "$@"
+mkdir -p "$ROOT/reader-fixtures"
+: > "$ROOT/reader-fixtures/EXIT"
+printf '0\n' > "$ROOT/reader-fixtures/rc"
+printf '2026-12-13T00:00:00Z checkout /x at %s\n' "$SHA" > "$ROOT/reader-fixtures/job.log"
+printf "run-gate: lane 'small' verdict PASS; exit_code 0\n" > "$ROOT/reader-fixtures/lane.log"
+rm -f -- "$ROOT/ready.fifo" "$ROOT/done.fifo" "$ROOT/release-file" "$ROOT/reader-ssh.log"
+mkfifo "$ROOT/ready.fifo" "$ROOT/done.fifo"
+export READER_SSH_LOG=$ROOT/reader-ssh.log READER_FIXTURES=$ROOT/reader-fixtures
+export RG_READY_FIFO=$ROOT/ready.fifo RG_RELEASE_FILE=$ROOT/release-file RG_DONE_FIFO=$ROOT/done.fifo
+rg gate-a proj small "$SHA" > "$ROOT/interrupted.out" 2>&1 &
+wrapper_pid=$!
+( IFS= read -r runner_pid < "$ROOT/ready.fifo"; printf '%s\n' "$runner_pid" > "$ROOT/runner.pid" ) &
+ready_waiter=$!
+( IFS= read -r runner_pid < "$ROOT/done.fifo"; printf '%s\n' "$runner_pid" > "$ROOT/runner-done.pid" ) &
+done_waiter=$!
+wait -n -p first_done "$wrapper_pid" "$ready_waiter" || true
+if [[ ${first_done:-} != "$ready_waiter" ]]; then
+  kill -TERM "$ready_waiter" 2>/dev/null || true
+  sed -n '1,80p' "$ROOT/interrupted.out" >&2
+  fail 'the real wrapper exited before its runner exposed a public record'
 fi
-SH
-chmod +x "$ROOT/recover-date-bin/date"
-RECOVERED_STAGE_FILE=$ROOT/recovered-stage.path
-if PATH="$ROOT/recover-date-bin:$PATH" RECOVERED_STAGE_FILE=$RECOVERED_STAGE_FILE \
-  rg gate-a proj small "$SHA" > "$ROOT/recover.out" 2>&1; then fail 'an interrupted run record was not recovered'; else rc=$?; [[ $rc == 2 ]] || fail "recovery exit was $rc, expected 2"; fi
-contains "$ROOT/recover.out" "recovered an interrupted run's record" 'the recovery names what it published'
-contains "$ROOT/recover.out" 'run record: NOT CREATED' 'a recovered name is not taken by the new invocation'
-not_contains "$ROOT/recover.out" 'INTERRUPTED-' 'the recovered record is never reported as this invocation result'
-recovered_line=$(grep -F ' record into ' "$ROOT/recover.out" | head -n 1)
-recovered_name=${recovered_line##* record into }
-recovered_name=${recovered_name%%;*}
-recovered_name=${recovered_name##*/}
-stage_path=$(cat "$RECOVERED_STAGE_FILE" 2>/dev/null || true)
-staged_name=$(basename "${stage_path:-x}"); staged_name=${staged_name#.}; staged_name=${staged_name%.stage.*}
-[[ $recovered_name == "$staged_name" ]] || fail "recovery published '$recovered_name', but the interrupted run was '$staged_name'"
-if [[ ! -f $ROOT/controller/remote-gates/$recovered_name/job.log ]]; then
-  printf '%s\n' '--- wrapper output ---' >&2; sed -n '1,40p' "$ROOT/recover.out" >&2
-  printf 'recovered_name=%s staged_name=%s stage_path=%s\n' "$recovered_name" "$staged_name" "$stage_path" >&2
-  printf '%s\n' '--- output tree ---' >&2; find "$ROOT/controller" -maxdepth 3 -print >&2
-  fail 'the interrupted record stayed unownable'
-fi
-contains "$ROOT/controller/remote-gates/$recovered_name/job.log" 'INTERRUPTED-RECORD-SENTINEL' 'the recovered record is the interrupted run own record'
-staged=$(cat "$RECOVERED_STAGE_FILE")
-[[ ! -e $staged ]] || fail "an empty staging directory was left behind: $staged"
-[[ $(find "$ROOT/controller/logs" -name '*.verdict-*.json' | wc -l) == 0 ]] || fail 'a recovery copied the interrupted record verdict artifact'
+name=$(python3 - "$RG_LOG" <<'PY'
+import json, sys
+row = json.loads(open(sys.argv[1], encoding="utf-8").readline())
+print(row[row.index("--name") + 1])
+PY
+)
+[[ -n $name && -f $ROOT/controller/remote-gates/$name/meta.json ]] || fail 'the live run has no public meta.json'
+[[ -z $(find "$ROOT/controller/remote-gates" -maxdepth 1 -type d -name ".$name.stage.*" -print -quit) ]] \
+  || fail 'the wrapper created a hidden staging directory'
+READER=$SCRIPT_DIR/../../netcup/runner/remote-gate.py
+python3 "$READER" --hosts-file "$ROOT/controller/reader-hosts.json" --out-dir "$ROOT/controller/remote-gates" status "$name" \
+  > "$ROOT/status.out" 2>&1 || { cat "$ROOT/status.out" >&2; fail 'status could not read the live public run record'; }
+contains "$ROOT/status.out" 'running' 'status follows the live run before the wrapper returns'
+python3 "$READER" --hosts-file "$ROOT/controller/reader-hosts.json" --out-dir "$ROOT/controller/remote-gates" logs "$name" \
+  > "$ROOT/logs.out" 2>&1 || { cat "$ROOT/logs.out" >&2; fail 'logs could not read the live public run record'; }
+python3 "$READER" --hosts-file "$ROOT/controller/reader-hosts.json" --out-dir "$ROOT/controller/remote-gates" collect "$name" \
+  > "$ROOT/collect-live.out" 2>&1; rc=$?
+[[ $rc == 75 ]] || fail "collect of the live run exited $rc, expected 75"
+contains "$ROOT/collect-live.out" 'is still running' 'collect reaches the live record and refuses before completion'
+python3 "$READER" --hosts-file "$ROOT/controller/reader-hosts.json" --out-dir "$ROOT/controller/remote-gates" cancel "$name" \
+  > "$ROOT/cancel.out" 2>&1 || { cat "$ROOT/cancel.out" >&2; fail 'cancel could not read the live public run record'; }
+contains "$ROOT/cancel.out" 'SIGTERM sent' 'cancel reaches the live job through the public record'
+contains "$READER_SSH_LOG" 'kill -TERM' 'cancel sent the guarded job signal command'
+
+kill -KILL "$wrapper_pid"
+wrapper_rc=0
+wait "$wrapper_pid" 2>/dev/null || wrapper_rc=$?
+[[ $wrapper_rc == 137 ]] || fail "the interrupted wrapper exited $wrapper_rc, expected SIGKILL status 137"
+printf '0\n' > "$ROOT/reader-fixtures/EXIT"
+: > "$ROOT/release-file"
+wait -n -p done_pid "$done_waiter" || true
+[[ ${done_pid:-} == "$done_waiter" && -s $ROOT/runner-done.pid ]] || fail 'the blocked runner did not finish after the wrapper was killed'
+python3 "$READER" --hosts-file "$ROOT/controller/reader-hosts.json" --out-dir "$ROOT/controller/remote-gates" collect "$name" \
+  > "$ROOT/collect.out" 2>&1 || { cat "$ROOT/collect.out" >&2; fail 'collect could not recover the interrupted run record'; }
+contains "$ROOT/collect.out" "lane small verdict PASS; exit_code 0" 'collect reads the interrupted run after completion'
+python3 - "$ROOT/controller/remote-gates/$name/result.json" <<'PY' || fail 'collect did not write the interrupted run result'
+import json, sys
+assert json.load(open(sys.argv[1], encoding="utf-8"))["verdict"] == "PASS"
+PY
+[[ $(find "$ROOT/controller/logs" -name '*.verdict-*.json' | wc -l) == 0 ]] \
+  || fail 'the interrupted wrapper published a final log or copied artifacts without running'
+unset RG_READY_FIFO RG_RELEASE_FILE RG_DONE_FIFO READER_SSH_LOG READER_FIXTURES
 
 # --- refusals happen before the host is contacted
 reset_logs
@@ -531,6 +594,13 @@ FAKE_VERDICT_LINE=$SHARD_BUDGET_LINE OOM_STEP=2 FAKE_RG_RC=4 rg gate-a proj r2 "
 [[ $rc == 4 ]] || fail "a shard budget verdict exited $rc, expected 4"
 contains "$ROOT/shard-budget.out" "verdict:  $SHARD_BUDGET_LINE" 'the shard verdict line is reported'
 not_contains "$ROOT/shard-budget.out" 'INCONCLUSIVE-OOM' 'the shard budget verdict beats the slice delta'
+SHARD_PASS_LINE="run-gate: lane 'r2.shard0of3' verdict PASS; exit_code 0"
+reset_logs
+FAKE_VERDICT_LINE=$SHARD_PASS_LINE OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj r2 "$SHA" > "$ROOT/shard-pass.out" 2>&1; rc=$?
+[[ $rc == 0 ]] || fail "a shard PASS exited $rc, expected 0"
+contains "$ROOT/shard-pass.out" "verdict:  SHARD PASS (not a full-run PASS; $SHARD_PASS_LINE)" \
+  'a shard PASS is labelled distinct from a full-run PASS'
+not_contains "$ROOT/shard-pass.out" "verdict:  $SHARD_PASS_LINE" 'a shard PASS is never printed as the run verdict'
 for wrong_lane in r2x r2.other r2.shardXof3 r2.shard0ofX r2.shard0of3.extra; do
   reset_logs
   FAKE_VERDICT_LINE="run-gate: lane '$wrong_lane' verdict BUDGET_EXCEEDED; exit_code 4" \

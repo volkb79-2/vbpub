@@ -336,6 +336,28 @@ def test_verdict_parser_takes_the_last_verdict_and_defaults_to_unknown():
     assert rg.verdict_of("nothing", "a") == "UNKNOWN"
 
 
+def test_checkout_binding_is_only_the_runner_timestamped_line():
+    assert rg.job_binds_sha(f"2026-12-13T00:00:00Z checkout /x at {SHA}\n", SHA)
+    assert not rg.job_binds_sha(f"2026-12-13T00:00:00Z run-gate argv checkout /x at {SHA}\n", SHA)
+    assert not rg.job_binds_sha(f"2026-12-13T00:00:00Z checkout /x at {SHA} trailing\n", SHA)
+    assert not rg.job_binds_sha(f"2026-12-13T00:00:00Z checkout /x at {'b' * 40}\n", SHA)
+
+
+def test_collect_refuses_an_unbound_pass_and_leaves_no_pass_result(tmp_path):
+    ctx, out = ctx_for(tmp_path, git_handlers() + [psi(1, 1), ("ls /home/runner/checkouts", rg.Result(0, ""))])
+    rg.cmd_run(ctx, run_args(tmp_path, "v1001", "/wt", "suite", "--detach", "--name", "unbound"))
+    ctx.runner.handlers.insert(0, ("jobs/rg-unbound/job.log", rg.Result(0, "echoed argv: checkout /x at codedead\n")))
+    ctx.runner.handlers.insert(0, ("rg/unbound/lane.log", rg.Result(0, "run-gate: lane 'suite' verdict PASS; exit_code 0\n")))
+    ctx.runner.handlers.insert(0, ("/EXIT", rg.Result(0, "0\n")))
+    ctx.runner.handlers.insert(0, ("/rc", rg.Result(0, "0\n")))
+    host, meta, run_dir = rg.load_meta(ctx, "unbound")
+    with pytest.raises(rg.GateError) as e:
+        rg.collect(ctx, host, meta, run_dir)
+    assert e.value.code == 3 and "does not bind checkout" in str(e.value)
+    assert not (run_dir / "result.json").exists()
+    assert not any("verdict PASS" in line for line in out)
+
+
 @pytest.mark.skipif(shutil.which("shellcheck") is None, reason="shellcheck not installed")
 def test_rendered_job_script_is_shellcheck_clean(tmp_path):
     st = {"sha": SHA, "base": "c" * 40}
