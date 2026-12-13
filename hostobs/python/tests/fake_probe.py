@@ -27,7 +27,7 @@ ERROR_CODES = (
     "unknown-mode", "unsupported-version", "hello-required", "bad-frame", "frame-too-large", "deadline",
     "idle", "slow-client", "shutting-down", "bad-request", "unknown-verb", "forbidden", "binary-required",
     "too-many-requests", "budget", "rate-limited", "not-found", "data-gap", "cursor-invalid",
-    "span-unknown", "unsupported-feature", "session-lost", "window-lost", "internal",
+    "span-unknown", "unsupported-feature", "session-lost", "window-lost", "unavailable", "internal",
     "unit-unresolvable", "unit-not-loaded", "cgroup-path-not-absolute", "unit-not-running",
     "cgroup-path-not-normalised", "facts-cold", "facts-stale", "facts-overloaded",
     "facts-source-lost", "facts-too-large",

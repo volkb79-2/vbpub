@@ -54,6 +54,8 @@ pub enum Code {
     SessionLost,
     /// The window was lost with the epoch.
     WindowLost,
+    /// No value exists for this request yet (`current` before the first tick, WIRE §4.6).
+    Unavailable,
     /// The server failed internally.
     Internal,
     /// `resource-limits`: systemd cannot resolve the named unit.
@@ -155,6 +157,7 @@ impl Code {
         Code::UnsupportedFeature,
         Code::SessionLost,
         Code::WindowLost,
+        Code::Unavailable,
         Code::Internal,
         Code::UnitUnresolvable,
         Code::UnitNotLoaded,
@@ -195,6 +198,7 @@ impl Code {
             Code::UnsupportedFeature => "unsupported-feature",
             Code::SessionLost => "session-lost",
             Code::WindowLost => "window-lost",
+            Code::Unavailable => "unavailable",
             Code::Internal => "internal",
             Code::UnitUnresolvable => "unit-unresolvable",
             Code::UnitNotLoaded => "unit-not-loaded",
@@ -261,6 +265,7 @@ impl Code {
             Code::UnsupportedFeature => "the negotiated version lacks the feature",
             Code::SessionLost => "the session was lost",
             Code::WindowLost => "the window was lost",
+            Code::Unavailable => "the server has no value for this request yet",
             Code::Internal => "the server failed to answer",
             Code::UnitUnresolvable => "systemd does not resolve the named unit",
             Code::UnitNotLoaded => "the unit is not loaded from an authored fragment root",

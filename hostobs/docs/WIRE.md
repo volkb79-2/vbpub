@@ -506,7 +506,9 @@ clock; a tick is stalled when `now − tick.last_mono_ns > 2 × tick_ms` or its 
 live-shaped BLOCK (dictionary-bearing, latest tick; a Query entry, §5.3, so never dropped), END
 `reason: "complete"`, all queued in the turn that reads the request. Before the REP the server stops
 backend resolution at `max_rows + 1` rows, judges the dictionary-bearing frame's size before encoding
-and applies the §5.1 one-block refusals; a `current` never fails after its REP.
+and applies the §5.1 one-block refusals; a `current` never fails after its REP. Before the first
+published tick the answer is `unavailable` (§10) and no REP, BLOCK or END follows: it is the one
+seq-0 state, a statement that the probe has not sampled yet, never a server fault.
 
 4.7 **subscribe** — args `{"selection": Selection, "interval_ms": u32}`. The interval is accepted
 without rounding only when `tick_ms > 0`, it is a multiple of `tick_ms`, it is at least
@@ -587,7 +589,7 @@ the PSI columns come from each cgroup's own `cpu.pressure`, `memory.pressure` an
 files — and `AT_PAGESZ` is read once at start-up, not per tick.
 
 Derived metrics are not produced. A selection resolving to no rows is successful with zero rows; only the seq-0
-"no tick yet" state is `unavailable`, and an unregistered requested metric yields no column.
+"no tick yet" state is `unavailable` (§4.6; §10 spells that code), and an unregistered requested metric yields no column.
 `limit.cpu.max.quota` and `limit.cpu.max.period` are Gauge metrics in microseconds, cgroup scope,
 `cgroupfs` source, with the Gauge-derived aggregation mask. For a readable `Q P` line, quota `Q` and
 period `P` are measured. For a readable `max P` line, quota is `unsupported` and period `P` is measured.
@@ -1403,7 +1405,7 @@ selector (§4.2) and the `resource-limits` verb (§4.13). `PROTO_MINOR` is 2 (`H
 `deadline`, `idle`, `slow-client`, `shutting-down`, `bad-request`, `unknown-verb`, `forbidden`,
 `binary-required`, `too-many-requests`, `budget`, `rate-limited`, `not-found`, `data-gap`,
 `cursor-invalid`, `span-unknown`, `unsupported-feature`, `session-lost`, `window-lost`,
-`internal`, `unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`,
+`unavailable`, `internal`, `unit-unresolvable`, `unit-not-loaded`, `cgroup-path-not-absolute`,
 `unit-not-running`, `cgroup-path-not-normalised`, `facts-cold`, `facts-stale`,
 `facts-overloaded`, `facts-source-lost`, `facts-too-large` (the request refusals of
 `resource-limits/1`, §4.13; a code added to that capability later keeps the minor of the verb that
@@ -1420,7 +1422,9 @@ this section's list and `detail` paragraph (`python/tests/test_closed_vocabulari
 is data, not a build input: the enum and the Rust lists are written by hand and the comparisons
 are what keep them one list.
 The codes after `internal` are `resource-limits/1`'s (§4.13), and they belong to minor 2 — the minor
-that introduced that verb; none of them is a minor of its own (§9.1). The list is closed for the
+that introduced that verb; none of them is a minor of its own (§9.1). `unavailable` belongs to
+minor 0, the minor that introduced `current`: it is that verb's seq-0 answer (§4.6), so it raises no
+minor either. The list is closed for the
 server and not for the client: a client MUST carry a code it does not recognize as its raw text
 and MUST NOT treat it as a protocol error. `internal` and every code a later minor adds reach a
 client the same way, so validating a received code against this list is not a check a client may

@@ -816,8 +816,8 @@ Limits:
 3. **The root cgroup is not a share denominator.** The root's `cpu.usage_usec` is tick-accounted
    and is not comparable with child cgroups; do not compute shares against `/`. On the root,
    `mem.current` and `pids.current` are always `absent` (expected — see the table below).
-4. **`current` before the probe's first tick** answers `internal` (HOB-94): retry, or use
-   `subscribe`.
+4. **`current` before the probe's first tick** answers `unavailable` (WIRE §4.6/§10; HOB-94):
+   retry until the first tick, or use `subscribe`, which was never affected.
 
 For the live-demo verdict, each `closed` line must keep the exact
 `closed<TAB>blocks=<n><TAB>reason=<reason>` form, and `<n>` must be an integer at least as large
