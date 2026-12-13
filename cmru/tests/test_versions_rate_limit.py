@@ -767,6 +767,22 @@ def test_resume_store_round_trip_and_staleness(tmp_path):
     assert not path.exists()
 
 
+def test_resume_store_fingerprint_separates_resolved_regimes(tmp_path):
+    store = versions._ResumeStore(tmp_path / "resume.json", NOW)
+    target = {"mode": "single"}
+    released = store.fingerprint(target, 14, "root", "released")
+    dev_build = store.fingerprint(target, 14, "root", "dev-build")
+
+    assert released != dev_build
+    assert store.fingerprint(target, 14, "root") == released
+
+    store.put("root", dev_build, _result())
+    assert store.get("root", "oci.alpine", released) is None
+
+    store.put("root", released, _result())
+    assert store.get("root", "oci.alpine", dev_build) is None
+
+
 def test_legacy_semver_oci_resume_without_digest_policy_is_resolved_again(monkeypatch, tmp_path):
     store = versions._ResumeStore(tmp_path / "resume.json", NOW)
     target = _oci_target()
