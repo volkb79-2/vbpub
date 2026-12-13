@@ -456,6 +456,18 @@ def test_release_evidence_rollback_never_removes_the_project_root(monkeypatch, t
     assert not (root / "evidence").exists()
 
 
+def test_evidence_parent_cleanup_refuses_the_filesystem_root_boundary(tmp_path):
+    rollback_errors = []
+
+    transaction._remove_empty_evidence_parent_chain(
+        Path("/"), tmp_path, rollback_errors,
+    )
+
+    assert len(rollback_errors) == 1
+    assert isinstance(rollback_errors[0], transaction.TransactionDirectoryRootError)
+    assert "refusing to remove project boundary /" in str(rollback_errors[0])
+
+
 def test_release_evidence_creates_nested_levels_below_its_new_root(monkeypatch, tmp_path):
     root = _repo(tmp_path)
     project_root = root / "demo"
