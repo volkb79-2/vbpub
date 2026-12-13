@@ -71,10 +71,13 @@ The serve turn reads a published acquisition map, not the host: a request never 
 `facts-cold`; the probe has admitted one refresh and the next request returns the complete record
 or one of the typed failures. Retryable states are `facts-cold` (no acquisition completed yet),
 `facts-stale` (the record is older than the configured `facts_max_age_ms`), `facts-overloaded`
-(the bounded refresh queue is full), `facts-source-lost` (an enclosing slice directory vanished
-before the record was read) and `facts-too-large` (the complete record would not fit the reply
-bound). Each is answered immediately and leaves the connection open; a retry is the whole
-recovery mechanism. A completed record is never partial: the worker verifies every enclosing
+(a cold request found the bounded refresh queue full), `facts-source-lost` (an enclosing slice
+directory vanished before the record was read) and `facts-too-large` (the complete record would
+not fit the reply bound). Each is answered immediately and leaves the connection open; a retry
+after the record's maximum age — or a retry of a `facts-cold`/`facts-overloaded` name, which has
+no record — admits one refresh. A stored `facts-source-lost` or `facts-too-large` is repeated
+while its entry is fresh, so its recovery latency is bounded by `facts_max_age_ms`; the answer
+after that window is `facts-stale`. A completed record is never partial: the worker verifies every enclosing
 slice directory before it reads a file (`WIRE` §4.13), and one missing directory is
 `facts-source-lost`, not a set of `unknown` leaves.
 

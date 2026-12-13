@@ -1266,6 +1266,22 @@ max_rows = 1
                     "the refusal of {field}={value} names the key: {error}"
                 );
             }
+            // A value outside the range is a semantic refusal at the line that carries it,
+            // not only a message that happens to contain the key.
+            let text = EXAMPLE.replace(
+                &format!("{field} = {original}"),
+                &format!("{field} = {above}"),
+            );
+            let line = text
+                .lines()
+                .position(|text| text == format!("{field} = {above}"))
+                .expect("the above-ceiling line is present")
+                + 1;
+            let error = one_line(parse(&text).expect_err("an above-ceiling facts bound"));
+            assert!(
+                error.contains(&format!("line {line}")),
+                "the refusal of {field}={above} names its line {line}: {error}"
+            );
         }
     }
 

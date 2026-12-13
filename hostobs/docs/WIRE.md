@@ -814,9 +814,12 @@ and a value that is not valid UTF-8 established nothing either. The serve turn d
 facts: one bounded acquisition worker resolves the unit and reads every enclosing slice, and a
 request reads only the worker's published record. A name the worker has never attempted answers
 `facts-cold` immediately and admits one refresh; a record older than the configured maximum age
-answers `facts-stale` and admits a refresh; a cold request whose refresh was not admitted because
-the bounded queue is full answers `facts-overloaded`; a record whose enclosing slice directory
-vanished answers `facts-source-lost`; a complete record whose widest REP would exceed the reply bound answers
+answers `facts-stale` and admits a refresh when the queue has room (when it does not, the old record
+still answers `facts-stale`); a cold request whose refresh was not admitted because the bounded
+queue is full answers `facts-overloaded`; a record whose enclosing slice directory vanished
+answers `facts-source-lost`; a stored `facts-source-lost` or `facts-too-large` is repeated while
+its entry is fresh and answers `facts-stale` after the maximum age; a complete record whose widest
+REP would exceed the reply bound answers
 `facts-too-large`, computed from the resolved strings before any slice file is opened (the
 arithmetic is below). The reply bound is checked before the tree is read: the worker projects the widest REP from
 the strings alone — the requested `unit` (≤ 256 B), the resolved `control_group`, and each
@@ -832,8 +835,10 @@ encoder never replaces a served record with `internal`. With the longest legal u
 6-row record projects to about 7 KiB; 15 rows cross 16 KiB, so the bound is reached by depth,
 not by a name the answer would have read the tree for. The queue is entered with a non-blocking send and one refresh per name is in
 flight, so a retry naming an outstanding unit queues nothing. Every answer is returned in the turn
-that parsed the request; no request retains a connection, a correlation id or a pending reply, and
-`facts-cold`, `facts-stale`, `facts-overloaded` and `facts-source-lost` are retryable. The maximum
+that parsed the request; no request retains a connection, a correlation id or a pending reply.
+`facts-cold`, `facts-stale`, `facts-overloaded`, `facts-source-lost` and `facts-too-large` are
+retryable; a stored failure is repeated while its entry is fresh and a retry after the maximum
+age answers `facts-stale` and admits one refresh. The maximum
 age and both map bounds come from the required `[resource_limits] facts_max_age_ms`,
 `facts_max_entries` and `facts_max_bytes` keys; a missing value is a probe start-up refusal. The
 allowed roots come from the required,
@@ -849,9 +854,10 @@ empty when the record was acquired — systemd knows the unit and it was not run
 cgroup at that acquisition; `cgroup-path-not-absolute` means the
 non-empty `ControlGroup` systemd returned is not absolute; `cgroup-path-not-normalised` means the
 absolute path carries `..`, `.`, a duplicate separator or a trailing slash and is refused before
-any slice file is opened. The retryable acquisition states are `facts-cold`, `facts-stale`,
-`facts-overloaded`, `facts-source-lost` and `facts-too-large`; a completed record carries the
-`result` above and none of them. An answer that established nothing about
+any slice file is opened. The acquisition states are `facts-cold`, `facts-stale`,
+`facts-overloaded`, `facts-source-lost` and `facts-too-large`; a stored state is repeated while
+its entry is fresh and becomes `facts-stale` after the maximum age, and a completed record carries
+the `result` above and none of them. An answer that established nothing about
 the unit — the child never answered, exited non-zero without printing `LoadState`, or printed any
 state other than `not-found` after a failed exit — is `internal`, never `unit-unresolvable`:
 `unit-unresolvable` is reserved for `LoadState=not-found`, the one state systemd itself reports for

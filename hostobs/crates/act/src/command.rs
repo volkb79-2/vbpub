@@ -29,9 +29,9 @@ pub struct Answer {
 /// left a descendant holding its stdout open is abandoned at the same deadline instead of
 /// blocking the caller on a read that never reaches end-of-file: every stdout read is issued
 /// only after a readiness poll inside the deadline. `None` is every way the answer
-/// is *not* established: the program cannot be started, the deadline passes, the stdout pipe
-/// cannot be made non-blocking, waiting fails, or the output is longer than `max_stdout` (a
-/// refusal, never a truncated answer).
+/// is *not* established: the program cannot be started, the deadline passes, polling or
+/// reading the pipe fails, waiting fails, or the output is longer than `max_stdout` (a refusal,
+/// never a truncated answer).
 pub fn bounded(
     program: &str,
     args: &[&str],
@@ -226,9 +226,11 @@ mod tests {
     }
 
     #[test]
-    fn a_child_that_writes_more_than_a_pipe_buffer_is_bounded_and_reaped() {
-        // The stdout is drained while the child runs, so a child that fills a pipe cannot
-        // deadlock against a reader that only starts after its exit.
+    fn a_child_that_writes_a_large_stream_is_bounded() {
+        // The stream is charged against `max_stdout` as it is read, and the child is killed
+        // when it exceeds the bound. Twenty kilobytes may fit in a pipe buffer, so this
+        // witnesses the bound, not the drain; the drain is witnessed by
+        // `a_child_that_writes_then_keeps_running_is_abandoned_at_the_deadline`.
         assert_eq!(
             bounded(
                 "sh",
