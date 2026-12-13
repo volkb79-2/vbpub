@@ -260,7 +260,8 @@ resume target that does not match the retained scope), `3` prerequisite missing 
 required tool, a credential such as `GITHUB_PUSH_PAT`, a declared step or a derived
 working directory is absent, or cmru is not installed as a distribution), `4`
 refused by policy or verification with nothing changed (an unsafe or incomplete
-retained build record, no release gate declared, local `main` ahead of origin), `5`
+retained build record, no release gate declared, `--allow-uncommitted` on HEAD, or
+dirty selected-project paths), `5`
 a registry rate limit stopped a `versions` verb (partial progress is saved; rerun later).
 
 A deliberate refusal prints one `[ERROR] <message>` line with its exit code; it is
