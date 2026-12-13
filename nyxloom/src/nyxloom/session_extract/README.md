@@ -333,8 +333,8 @@ the shared reader has no requestId projection, and a message ID is the stable
 identity available across content-block copies. `extract-report` now applies
 the same deduplication to usage columns while retaining its source rows;
 `jsonl-metrics.py` counts one call per ID and retains tool blocks from every
-copy. Conflicts, row UUIDs mapping to multiple message IDs, and missing IDs
-remain unknown on all three surfaces.
+copy. Conflicts, row UUIDs whose usage-bearing assistant rows map to multiple
+message IDs, and missing IDs remain unknown on all three surfaces.
 Rows without a safe ID remain separate calls, but their token and cost values
 are unknown and the family is indeterminate because they cannot be reliably
 deduplicated. A row UUID is ambiguous only when its usage-bearing assistant
