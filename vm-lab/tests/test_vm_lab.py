@@ -812,6 +812,52 @@ def test_resume_refuses_a_changed_guest_port_memory_or_cpu_count(tmp_path):
             vm_lab.check_runner_manifest(path, changed)
 
 
+def test_resume_accepts_omitting_the_config_disk_but_still_expects_it_afterwards(tmp_path):
+    """The install-then-boot-media-free workflow (VML-BL-34).
+
+    A guest recorded WITH a config disk must be resumable WITHOUT one: that is the documented second
+    stage, booting the installed disk with no media attached. The recorded entry is an input, so it is
+    kept in the record — a later resume still expects it — and the omission alone is not an identity
+    change. Refusing it (the old `differing: config_disk`) made `--resume` unusable for that stage.
+    """
+    path = tmp_path / "runner.json"
+    config_disk = tmp_path / "config.img"
+    config_disk.write_bytes(b"config")
+    with_config = vm_lab.runner_manifest(
+        sized_profile(),
+        name="deb1",
+        base_disk=tmp_path / "base.qcow2",
+        firmware_code=tmp_path / "OVMF_CODE_4M.fd",
+        firmware_vars=tmp_path / "OVMF_VARS_4M.fd",
+        image_id="sha256:image",
+        network="internal",
+        cgroup_parent="dev-background.slice",
+        host_ports={"fwd1": 2222},
+        config_disk=config_disk,
+    )
+    without_config = {k: v for k, v in with_config.items() if k != "config_disk"}
+    vm_lab.write_runner_manifest(path, with_config)
+
+    # omitting it is accepted
+    vm_lab.check_runner_manifest(path, without_config, allow_config_disk_omission=True)
+    # ...and the record still carries it, so the next resume expects it again
+    stored = json.loads(path.read_text())
+    assert "config_disk" in vm_lab.resume_runner_manifest(
+        stored,
+        expected=without_config,
+        serial_console=False,
+        boot_order="c",
+    )
+    # a DIFFERENT config disk is still an identity change, with or without the allowance
+    other = tmp_path / "other.img"
+    other.write_bytes(b"other")
+    changed = dict(without_config)
+    changed["config_disk"] = vm_lab.file_identity(other)
+    for allowance in (False, True):
+        with pytest.raises(RunnerError, match="differing: config_disk"):
+            vm_lab.check_runner_manifest(path, changed, allow_config_disk_omission=allowance)
+
+
 def test_truenas_manifest_keeps_its_historical_keys(tmp_path):
     manifest = manifest_for(TRUENAS, tmp_path, {"ssh": 2222, "https": 8443})
     assert (manifest["ssh_port"], manifest["https_port"]) == (2222, 8443)
