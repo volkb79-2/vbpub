@@ -1519,7 +1519,7 @@ mod tests {
     };
     use crate::args::SubscribeArgs;
     use crate::backend::{
-        AnnotateRefusal, AnnotateReply, Backend, BackendError, EventCtxKeyView, EventItem,
+        AnnotateRefusal, AnnotateReply, Backend, BackendError, Caps, EventCtxKeyView, EventItem,
         EventKindView, EventOutcomeView, EventPeerView, EventWindow, FixedBackend, Identity,
         SpanEnd, SpanItem, SpanWindow, StatusInfo, TickData, TickInfo, TierInfo,
     };
@@ -1676,6 +1676,10 @@ mod tests {
     impl Backend for CountingBackend {
         fn identity(&self) -> Identity {
             self.inner.identity()
+        }
+
+        fn caps(&self) -> Caps {
+            self.inner.caps()
         }
 
         fn status(&self) -> StatusInfo {

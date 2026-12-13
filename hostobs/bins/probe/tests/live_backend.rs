@@ -16,7 +16,7 @@ use hostobs_proto::event::{decode_event_frame, EventPayload};
 use hostobs_proto::frame::{decode_block, Block, FrameType};
 use hostobs_serve::backend::{
     AnnotateArgs, AnnotateCtxKey, AnnotateKind, AnnotateOutcome, AnnotateRefusal, Backend,
-    BackendError, EventsArgs, Identity, SpansArgs,
+    BackendError, Caps, EventsArgs, Identity, SpansArgs,
 };
 use hostobs_serve::conn::{CgroupKey as PeerCgroupKey, Peer};
 use hostobs_serve::hub::ConnId;
@@ -117,6 +117,7 @@ fn server(
             fixture_store(temp),
             fixture_annotator(),
             host_facts(),
+            Caps::NONE,
             || 0,
         ),
     );
@@ -153,6 +154,7 @@ fn server_with_ring(
             fixture_store_with_ring(temp, ring_bytes),
             fixture_annotator(),
             host_facts(),
+            Caps::NONE,
             || 0,
         ),
     );
@@ -782,6 +784,7 @@ fn direct_backend_unavailable_is_distinct_from_a_nonexistent_path() {
         fixture_store(&temp),
         fixture_annotator(),
         host_facts(),
+        Caps::NONE,
         || 0,
     );
     let selection =
@@ -1496,6 +1499,7 @@ fn annotating_backend(temp: &TempDir, annotator: Annotator) -> ProbeBackend {
         fixture_store(temp),
         annotator,
         host_facts(),
+        Caps::NONE,
         || 0,
     )
 }
