@@ -212,11 +212,13 @@ subagent, linked-run, and Codex-run counts. The session table gives each
 transcript's model, effort, source path, thread ID, timestamps, assistant-call
 and completed-turn counts, input/output/cache token totals, peak context and last
 observed context. A text token cell shows `—` when no usage record was
-observed, the recorded subtotal with `(M/K unknown)` when some observed records
-omit that dimension, and `— (K unknown)` when every observed record omits it;
-a legend line under the table repeats these forms, while JSON keeps the
-three-field `total`/`recorded_total`/`missing_records` shape. A configured
-`--runs-dir` relocation is shown separately from duplicate-source notes. The
+observed, the recorded subtotal with `(M/K unknown)` when some observed usage
+records omit that dimension, and `— (K unknown)` when every observed usage record
+omits it; a legend line under the table repeats these forms and explains that a
+non-token `?` (including an unknown duration, where a measured duration ends in
+`s`) means the source did not report the value or it cannot be derived. JSON
+keeps the three-field `total`/`recorded_total`/`missing_records` shape. A
+configured `--runs-dir` relocation is shown separately from duplicate-source notes. The
 parent curve includes each sampling interval, each compaction boundary and the
 final observed call; child rows retain their peak and last context values.
 In JSON, the known common compaction `trigger` values are `auto` and `manual`;
@@ -225,9 +227,10 @@ Claude's other valid source trigger strings are preserved. Pi maps only
 `threshold` and `manual`; other Pi reasons and invalid/missing source values
 produce `null`.
 Model and UTC-day totals follow, with source-reported costs when available.
-Codex exec usage is cumulative per thread: `thread_totals` exposes the final
-snapshot, while each run-file session row and model/day totals show successive
-deltas across linked files. It has no per-call context observation, so its
+Codex exec usage is cumulative per thread: `thread_totals` exposes only the
+latest cumulative snapshot, and earlier snapshots are superseded, while each
+run-file session row and model/day totals show successive deltas across linked
+files. It has no per-call context observation, so its
 context fields remain unknown. Real `codex exec --json` streams commonly omit
 model, effort, and timestamp on `turn.completed`; those values group under
 `unknown`, and First/Last/Wall remain `?`. A source with no recognized

@@ -2,9 +2,12 @@
 
 The report schema (`schemas/session-family-usage-v1.schema.json`) declares
 these values as enums. They live here as string enums so production emission
-sites name a member instead of repeating a literal, and a test can compare
-each enum's value set exactly against the published schema. JSON serialization
-is unchanged: a `StrEnum` member is the same string the literal used to be.
+sites name a member instead of repeating a literal. `REPORT_ENUMS` maps every
+schema JSON Pointer that declares an enum to its `StrEnum`; duplicate schema
+paths intentionally reuse `Client` and `Role`. A test discovers every enum node
+in the published schema, compares each value set exactly, and requires every
+`StrEnum` defined here to appear in the map. JSON serialization is unchanged: a
+`StrEnum` member is the same string the literal used to be.
 """
 
 from __future__ import annotations
@@ -131,3 +134,21 @@ class SourceFormat(StrEnum):
     OPENCODE = "opencode"
     PI = "pi"
     REASONIX = "reasonix"
+
+
+# Every JSON Pointer in the published report schema whose node declares an
+# `enum`. The schema deliberately reuses `Client` for the family and session
+# client and `Role` for the session and compaction role, so a class may appear
+# at more than one path.
+REPORT_ENUMS: dict[str, type[StrEnum]] = {
+    "/properties/last_compaction_status": CompactionStatus,
+    "/$defs/family/properties/client": Client,
+    "/$defs/family/properties/status": FamilyStatus,
+    "/$defs/issue/properties/code": IssueCode,
+    "/$defs/issue/properties/disposition": IssueDisposition,
+    "/$defs/session/properties/role": Role,
+    "/$defs/session/properties/client": Client,
+    "/$defs/session/properties/source_format": SourceFormat,
+    "/$defs/contextPoint/properties/kind": ContextPointKind,
+    "/$defs/compaction/properties/role": Role,
+}

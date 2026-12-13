@@ -39,18 +39,6 @@ _TOKEN_FIELDS = {
 
 DEFAULT_USAGE_REPORT_EVERY = 25
 
-# The closed report vocabularies, keyed by their published schema enum. The
-# set-equality test compares each enum's values to that schema section.
-REPORT_ENUMS = {
-    "issue_code": IssueCode,
-    "role": Role,
-    "family_status": FamilyStatus,
-    "issue_disposition": IssueDisposition,
-    "context_point_kind": ContextPointKind,
-    "compaction_status": CompactionStatus,
-    "client": Client,
-    "source_format": SourceFormat,
-}
 
 def _parse_time(value: str | None) -> datetime | None:
     if not value:
@@ -1053,6 +1041,10 @@ def build_usage_report(
     return {
         "schema_version": "session-family-usage-v1",
         "family": {
+            # Refuse an unsupported family client rather than emit a report
+            # outside the schema's closed client vocabulary. Do not map it to
+            # another client; the CLI boundary turns this ValueError into an
+            # error instead of a schema-invalid document.
             "client": Client(family.client),
             "root_session_id": family.root_session_id,
             "status": report_status,
@@ -1182,8 +1174,15 @@ def render_usage_report(report: dict[str, Any]) -> str:
         "",
         (
             f"  Token cells: {UNKNOWN} = no usage records observed; "
-            "N (M/K unknown) = recorded subtotal N, with M of K observed calls "
-            f"omitting the dimension; {UNKNOWN} (K unknown) = every observed call omitted it."
+            "N (M/K unknown) = recorded subtotal N, with M of K observed usage records "
+            f"omitting the dimension; {UNKNOWN} (K unknown) = every observed usage record "
+            "omitted it. Codex exec thread totals show the latest cumulative snapshot; "
+            "earlier snapshots are superseded."
+        ),
+        (
+            "  Other cells: ? = a non-token value the source did not report or that cannot be "
+            "derived from it, including an unknown duration; a measured duration ends in s. "
+            f"Token cells use {UNKNOWN}, not ?."
         ),
     ))
 

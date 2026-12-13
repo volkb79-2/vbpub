@@ -216,12 +216,13 @@ def test_usage_report_v1_matches_published_json_schema(tmp_path):
     assert not validator.is_valid(invalid_point)
 
 
-def test_report_vocabulary_enums_are_set_equal_to_the_published_schema():
-    """N5: the closed report vocabulary is exported, not kept in sync by coverage.
+def test_report_vocabulary_enums_cover_every_schema_enum_and_contract_strenum():
+    """N-1/N-5: discover every schema enum node and every contract vocabulary.
 
-    Each exported enum's value set must equal the corresponding published
-    schema enum exactly. A new emitter value without a schema update, and a
-    stale schema value, both fail that equality.
+    A new schema enum path, a stale path, or a new ``StrEnum`` in
+    ``contracts.py`` that is not in ``REPORT_ENUMS`` must fail this test.
+    Duplicate schema paths intentionally reuse ``Client`` and ``Role``, so the
+    map is compared by path rather than by class name.
     """
     import enum
 
@@ -232,26 +233,54 @@ def test_report_vocabulary_enums_are_set_equal_to_the_published_schema():
         / "session-family-usage-v1.schema.json"
     )
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    schema_enums = {
-        "issue_code": schema["$defs"]["issue"]["properties"]["code"]["enum"],
-        "role": schema["$defs"]["session"]["properties"]["role"]["enum"],
-        "family_status": schema["$defs"]["family"]["properties"]["status"]["enum"],
-        "issue_disposition": schema["$defs"]["issue"]["properties"]["disposition"]["enum"],
-        "context_point_kind": schema["$defs"]["contextPoint"]["properties"]["kind"]["enum"],
-        "compaction_status": schema["properties"]["last_compaction_status"]["enum"],
-        "client": schema["$defs"]["session"]["properties"]["client"]["enum"],
-        "source_format": schema["$defs"]["session"]["properties"]["source_format"]["enum"],
-    }
 
-    assert set(usage_report.REPORT_ENUMS) == set(schema_enums)
-    for key, published in schema_enums.items():
-        vocabulary = usage_report.REPORT_ENUMS[key]
-        assert issubclass(vocabulary, enum.Enum), key
-        assert issubclass(vocabulary, str), f"{key} must be a string-derived enum"
+    def escape(pointer: str) -> str:
+        return pointer.replace("~", "~0").replace("/", "~1")
+
+    def discover(node: object, pointer: str = "") -> dict[str, list[str]]:
+        found: dict[str, list[str]] = {}
+        if isinstance(node, dict):
+            if "enum" in node:
+                found[pointer] = node["enum"]
+            for key, value in node.items():
+                found.update(discover(value, f"{pointer}/{escape(key)}"))
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                found.update(discover(value, f"{pointer}/{index}"))
+        return found
+
+    schema_enums = discover(schema)
+    assert set(contracts.REPORT_ENUMS) == set(schema_enums)
+    for pointer, published in schema_enums.items():
+        vocabulary = contracts.REPORT_ENUMS[pointer]
+        assert issubclass(vocabulary, enum.StrEnum), pointer
         assert vocabulary.__module__ == contracts.__name__, (
-            f"{key} must be defined in session_extract.contracts"
+            f"{pointer} must map to an enum defined in session_extract.contracts"
         )
-        assert {member.value for member in vocabulary} == set(published), key
+        assert {member.value for member in vocabulary} == set(published), pointer
+
+    contract_enums = {
+        value for value in vars(contracts).values()
+        if isinstance(value, type)
+        and issubclass(value, enum.StrEnum)
+        and value.__module__ == contracts.__name__
+    }
+    assert contract_enums == set(contracts.REPORT_ENUMS.values())
+
+
+def test_usage_report_refuses_a_family_client_outside_the_schema_vocabulary(tmp_path):
+    """An unsupported family client is refused, never remapped to another value."""
+    source = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-a", _usage(1, 0, 0, 1)),
+    ])
+    member = FamilyMember("claude", "root", source, "primary")
+    family = SessionFamily(
+        client="unknown-client", root_session_id="root", requested_path=source,
+        primary=member, members=(member,),
+    )
+
+    with pytest.raises(ValueError, match="'unknown-client' is not a valid Client"):
+        build_usage_report(family)
 
 
 def test_usage_report_v1_schema_accepts_a_linked_claude_run(tmp_path):
@@ -2071,6 +2100,72 @@ def test_codex_exec_cumulative_snapshots_continue_across_linked_files(tmp_path):
     assert str(first.resolve()) in rendered
     assert "Run source resolutions:" in rendered
     assert str(second.resolve()) in rendered
+
+
+def test_codex_exec_thread_totals_use_latest_snapshot_and_render_usage_records_legend(tmp_path):
+    """N-3: a final cumulative snapshot supersedes earlier dimension values.
+
+    Three snapshots report reasoning, but the third omits it. The thread total
+    must show the final snapshot's unknown dimension rather than the earlier
+    values, and the legend must call each observation a usage record, not a
+    call.
+    """
+    glyph = stats._display_count(None)
+    run_path = _write_jsonl(tmp_path / "three-snapshots.jsonl", [
+        {"type": "thread.started", "thread_id": "thread-three"},
+        {"type": "turn.completed", "usage": {
+            "input_tokens": 100, "cached_input_tokens": 10,
+            "cache_write_input_tokens": 5, "output_tokens": 4,
+            "reasoning_output_tokens": 2,
+        }},
+        {"type": "turn.completed", "usage": {
+            "input_tokens": 200, "cached_input_tokens": 30,
+            "cache_write_input_tokens": 10, "output_tokens": 10,
+            "reasoning_output_tokens": 5,
+        }},
+        {"type": "turn.completed", "usage": {
+            "input_tokens": 250, "cached_input_tokens": 40,
+            "cache_write_input_tokens": 15, "output_tokens": 12,
+        }},
+    ])
+    root_path = _write_jsonl(tmp_path / "root.jsonl", [
+        _claude_call("2026-12-10T00:00:00Z", "model-root", _usage(1, 0, 0, 1)),
+    ])
+    root = FamilyMember("claude", "root", root_path, "primary")
+    family = SessionFamily(
+        client="claude", root_session_id="root", requested_path=root_path,
+        primary=root, members=(root,), run_logs=(run_path,),
+    )
+
+    report = build_usage_report(family)
+    thread = report["thread_totals"][0]
+    assert thread["turns"] == 3
+    assert thread["tokens"]["thinking_tokens"] == {
+        "total": None, "recorded_total": 0, "missing_records": 1,
+    }
+    rendered = usage_report.render_usage_report(report)
+    thread_line = next(
+        line for line in rendered.splitlines() if line.startswith("  thread-three (")
+    )
+    assert thread_line == (
+        "  thread-three (?, 3 observed turns): input=195, cache-create=15, "
+        "cache-read=40, output=12, thinking=0 (1/3 unknown)"
+    )
+    token_legend = (
+        f"  Token cells: {glyph} = no usage records observed; "
+        "N (M/K unknown) = recorded subtotal N, with M of K observed usage records "
+        f"omitting the dimension; {glyph} (K unknown) = every observed usage record omitted it. "
+        "Codex exec thread totals show the latest cumulative snapshot; earlier snapshots are superseded."
+    )
+    assert token_legend in rendered.splitlines()
+    other_legend = (
+        "  Other cells: ? = a non-token value the source did not report or that cannot be "
+        "derived from it, including an unknown duration; a measured duration ends in s. "
+        f"Token cells use {glyph}, not ?."
+    )
+    assert other_legend in rendered.splitlines()
+    assert "0s" in rendered
+    assert "observed calls" not in rendered
 
 
 def test_codex_exec_snapshots_without_thread_id_use_only_source_local_deltas(tmp_path):
