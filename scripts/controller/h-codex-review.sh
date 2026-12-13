@@ -9,7 +9,7 @@ set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
-controller_init
+controller_init || exit 2
 export CODEX_ROUTE=sol
 export CODEX_MODEL=${CODEX_REVIEW_MODEL:?CODEX_REVIEW_MODEL is not set: it comes from scripts/controller/.env.controller}
 export CODEX_EFFORT=${CODEX_REVIEW_EFFORT:?CODEX_REVIEW_EFFORT is not set: it comes from scripts/controller/.env.controller}

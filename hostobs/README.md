@@ -232,7 +232,7 @@ gate wrappers, not a bare `run-gate` (which skips slot admission and refuses con
 on the main checkout). Locally, from this directory in a **linked worktree**:
 
 ```sh
-. "$HOME/controller/.env.controller.local"
+# no sourcing: the controller config is parsed by controller_init, never executed
 <repo>/scripts/controller/gate-run.sh lint        # then selftest, assay-r1, conformance
 ```
 

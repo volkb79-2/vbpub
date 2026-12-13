@@ -2542,6 +2542,15 @@ witness above naming its mutant; (A) the floor document states the denominator i
 selftest lane re-renders the per-crate numbers and the release record quotes the product-only figure.
 Floors stay unchanged in that change unless a separate decision moves them with its own evidence.
 
+**The exact figure needs an artifact the lane currently discards.** `run-gate` records
+`hostobs/lcov.info` and `hostobs/cov-summary.json` as lane artifacts, but the throwaway worktree is
+removed after the run and `remote-gate.sh --collect-store <rel>` refuses a **file**
+(`STORE-COLLECT-FAILED hostobs/cov-summary.json not-a-directory`, measured 2026-12-13), so the
+per-crate covered/executable counts are not retrievable after a gate. A package that wants the exact
+product-only number must have the lane write it into a declared directory the store can collect (or
+the check print and log the per-crate pair), otherwise the only available method is the source scan
+above — which is honest but approximate.
+
 Source: the holistic review's decision D ("product-only coverage denominator"), measured here.
 
 ## HOB-137 — `assay.toml`'s own coverage sentence names numbers no receipt can reproduce
@@ -2564,10 +2573,12 @@ reader the lane measures 15,723 lines when it measures 49,776, and quotes a floo
 less than half the real one — in the more alarming direction, which is the safe direction to be
 wrong in, but still a document that cannot be checked against its own artifact.
 
-**Fix.** Replace the two figures with the receipt's (`48320 / 49776`, 97.07 %, 70 targets, head
-`08660e7d9`) and state the head they belong to plus the rule "a figure in this comment names the
-receipt it came from, and a new receipt replaces it". If the older 15,723 figure is reproducible,
-name that command too; do not keep an unexplained number.
+**Fix.** Replace the two figures with the newest receipt's — `48392 / 49842` (97.09 %) at head
+`a6fee80bb`, `rgw-assay-r1-20261213T033439-v1001`; the older receipt at `08660e7d9` said
+`48320 / 49776` (97.07 %), so the figure moves with the head and must name its head. State that rule
+in the comment: "a figure in this comment names the receipt it came from, and a new receipt replaces
+it". If the older 15,723 figure is reproducible, name that command too; do not keep an unexplained
+number.
 
 **Why not just delete the sentence.** It carries the reasoning for `fail_under = 95.0` (the measured
 value rounded down one point), which is the policy a reader needs. Keep the reasoning, correct the

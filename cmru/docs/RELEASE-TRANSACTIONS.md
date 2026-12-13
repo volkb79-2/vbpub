@@ -313,23 +313,29 @@ worktree for inspection.
 After a successful release, a plan refusal, or a child failure, cmru attempts the same
 caller-main cleanup; the primary release result is not replaced by a cleanup warning. If the
 caller is currently on `main`, cmru fetches `origin/main` and checks the caller worktree before
-rebasing. Any tracked or untracked (non-ignored) change makes cleanup return false before
-either `git rebase` or `git rebase --abort` is run. Ordinary ignored build output (REL-13) does
+attempting a fast-forward. Any tracked or untracked (non-ignored) change makes cleanup return
+false before any merge update is attempted. Ordinary ignored build output (REL-13) does
 not block the sync; an ignored file blocks it only when `origin/main` would create a tracked
 file at that exact path, because a checkout would silently overwrite it (the warning then says
 so; move the file away or `git stash -a`). The dirty files
 and local `main` ref stay exactly where they were, and the terminal reports that the caller
-checkout is dirty rather than claiming a rebase conflict. The warning tells the operator to
-commit or stash the changes, then run `git rebase origin/main` from the clean checkout.
+checkout is dirty and gives the remedy to commit or stash all changes, then rerun cleanup
+from the clean checkout.
+A clean current `main` that is strictly behind is advanced with
+`git merge --ff-only origin/main`: there is no merge commit and no rebase or rebase hook.
+If local `main` has commits of its own, including when it has diverged, cmru refuses before
+mutation and leaves the ref untouched. The warning names the exact `ahead`/`behind` counts,
+says that cmru will not rewrite the caller's history, and gives the exact remedies:
+`git push origin main` for commits intended for the remote, or `git rebase origin/main`
+for the operator's own local work to replay. A non-zero fast-forward result is reported with
+Git's refusal output; the command has no content-conflict path.
 A failed `git fetch` during this best-effort sync (REL-06) is likewise only a warning with the
-same recovery advice: it never turns a completed release into a failure, and on a failed
+fetch-and-fast-forward recovery advice: it never turns a completed release into a failure, and on a failed
 release the retained-candidate path is printed before the sync is attempted.
 
 `--allow-uncommitted` applies only to the preflight that keeps caller edits out of the immutable
-remote release snapshot. It does not authorize cleanup to rebase, stash, or otherwise consume
-those edits. A clean current `main` still fast-forwards or rebases as before; a real rebase
-conflict is aborted and reported distinctly, while another clean-rebase failure is reported as
-undetermined rather than guessed to be a conflict. When `main` is not checked out, the existing
+remote release snapshot. It does not authorize cleanup to merge, stash, or otherwise consume
+those edits. When `main` is not checked out, the existing
 safe behavior remains: a clean checkout may fast-forward its local `main`, while a diverged
 local `main` is left untouched rather than force-moved. A false cleanup result is reported on
 the success, plan-refusal, and child-failure paths, so no path claims that the caller was synced.

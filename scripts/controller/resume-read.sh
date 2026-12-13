@@ -13,7 +13,8 @@ set -u
 #   == <path> [<slice>] (<bytes> B, cap <cap> B) ==
 # and truncated at its cap with a visible marker. Read-only: no network (git log reads the local
 # origin/main ref, there is no fetch), nothing is written. Exit 0 whenever a role was read (a
-# missing file prints a MISSING header and the read goes on), 2 for an unknown or missing role.
+# missing file prints a MISSING header and the read goes on), 2 for a
+# configuration-load refusal or an unknown or missing role.
 #   main                 PRIME-main-controller.md; the newest `## RESUME HERE #N` block of
 #                        the session's OWN HANDOFF.md (`.controller-state/sessions/index.tsv`
 #                        role main, else the frozen central HANDOFF.md) and every `(#N ...)` update line; the last 40
@@ -53,7 +54,7 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # Configuration only (not controller_init): this read is offline and must create no
 # directory. The caps below are config, not literals, so a host can tune one read's
 # budget without editing this script.
-controller_load_config
+controller_load_config || exit 2
 REPO=${RESUME_READ_REPO:-$(cd -- "$SCRIPT_DIR/../.." && pwd -P)}
 PROGRAM=${RESUME_READ_PROGRAM:?RESUME_READ_PROGRAM is not set: it comes from scripts/controller/.env.controller}
 TOPICS="platform core assay hostobs edge rollback cmru"

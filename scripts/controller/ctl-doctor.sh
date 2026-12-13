@@ -7,12 +7,15 @@
 #   --scan <dir>  also look for the removed pinned tester image tag in this directory (repeatable; for example the directory
 #                 that still holds old chain-*.sh wrappers). $CONTROLLER_HOME is always scanned.
 # Text report: one `OK|WARN|FAIL|INFO <check>: <message>` line per finding, an indented `fix:` line under every WARN and FAIL.
-# Exit: 0 = no FAIL (warnings allowed), 1 = at least one FAIL, 2 = usage.
+# Exit: 0 = no FAIL (warnings allowed), 1 = at least one FAIL, 2 = usage. A
+# configuration-load refusal is caught as a FAIL env-file and therefore exits 1
+# with the normal report; it does not acquire a third exit meaning here.
 # Read-only: it creates and changes nothing and runs only `docker image inspect`, read-only git queries and ctl-hygiene.sh
 # (whose `HYGIENE <rule> <path>: ...` findings follow the checks, in a "hygiene" array in --json, and never change the exit
 # status). It prints names and paths, never a value from the host override file, the host table or a key file. One caveat: the host override file is
 # PARSED as NAME=value assignments by lib.sh (as by every controller tool); the doctor FLAGS other lines,
-# which the loader SKIPS rather than executes, though an assignment's value (A=$(cmd)) still runs when expanded.
+# and the loader now REFUSES them and failed value expansions instead of skipping them (status 2). A valid
+# assignment value (A=$(cmd)) still runs when expanded.
 # Test seam: KEEPALIVE_PROC (same name as the watcher) points the keep-alive pid check at a fake proc tree.
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -32,7 +35,8 @@ done
 
 records=$(mktemp "${TMPDIR:-/tmp}/ctl-doctor.XXXXXX") || exit 2
 hygiene=$(mktemp "${TMPDIR:-/tmp}/ctl-doctor.XXXXXX") || exit 2
-trap 'rm -f -- "$records" "$hygiene"' EXIT
+loader_error=$(mktemp "${TMPDIR:-/tmp}/ctl-doctor.XXXXXX") || exit 2
+trap 'rm -f -- "$records" "$hygiene" "$loader_error"' EXIT
 fails=0 warns=0 oks=0
 
 record() {
@@ -113,19 +117,37 @@ if ! bash -n "$env_file" 2>/dev/null; then
   record FAIL env-file "the host override does not parse as shell ($env_file)" "fix the syntax error in '$env_file' (check it with: bash -n '$env_file')"
   report
 fi
-# Only assignments (one per line) are expected; anything else is SKIPPED by the loader (a masked setting, not a command).
-stray=$(grep -nEv '^[[:space:]]*(#.*)?$|^[[:space:]]*(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$env_file" | cut -d: -f1 | head -n 5 | tr '\n' ' ')
+# The grammar decision comes from lib.sh, the same classifier the loader uses;
+# the doctor must not carry a second regexp that can admit or reject different lines.
+stray=''
+line_no=0
+while IFS= read -r config_line || [[ -n $config_line ]]; do
+  line_no=$((line_no + 1))
+  controller_config_line_kind "$config_line"
+  [[ $REPLY == unsupported ]] || continue
+  stray+="$line_no "
+done < "$env_file"
 if [[ -n $stray ]]; then
-  record FAIL env-file "the host override has lines that are not NAME=value assignments (line ${stray% }); the loader SKIPS them, so those settings are lost" "keep one NAME=value assignment per line (comments allowed) in '$env_file'"
+  record FAIL env-file "the host override has lines that are not NAME=value assignments (line ${stray% }); the loader REFUSES them (exit 2), so no script can continue on defaults" "keep one NAME=value assignment per line (comments allowed) in '$env_file'"
   report
 fi
-record OK env-file "host override parses (assignments only): $layer at $env_file"
 
 # Read by lib.sh's controller_init_resolve (a read-only caller keeps the
 # configured spelling of a missing directory instead of resolving it).
 # shellcheck disable=SC2034
 export CONTROLLER_INIT_READONLY=1
-controller_init
+init_status=0
+controller_init 2>"$loader_error" || init_status=$?
+if (( init_status != 0 )); then
+  loader_message=$(tr '\n' ' ' < "$loader_error")
+  loader_message=${loader_message#"${loader_message%%[![:space:]]*}"}
+  loader_message=${loader_message%"${loader_message##*[![:space:]]}"}
+  record FAIL env-file "the loader refused the configuration with status $init_status: ${loader_message:-no diagnostic was printed}" "correct the named file and line, then rerun ctl-doctor.sh; the same load must pass before any controller script can run"
+  report
+fi
+record OK env-file "host override parses (assignments only): $layer at $env_file"
+# Successful loads may still carry the legacy-name warning; preserve it on stderr.
+[[ ! -s $loader_error ]] || cat -- "$loader_error" >&2
 if [[ ! -d $CONTROLLER_HOME ]]; then
   record FAIL home "CONTROLLER_HOME from the host override file does not exist: $CONTROLLER_HOME" "create that directory or correct CONTROLLER_HOME in '$env_file'"
   report

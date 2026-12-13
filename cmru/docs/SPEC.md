@@ -299,24 +299,26 @@ PR branch (S-CLI.5e). This ordering lets a later project (e.g. an OCI image) res
 one run behind.
 
 On default-mode success: the origin candidate branch and the local worktree/branch are removed,
-and cmru attempts to sync the caller's local `main` with `origin/main`: a fast-forward when local main
-hasn't moved (the common case), or a `git rebase` when it has (e.g. ongoing work in another
-terminal while the release built) — rebase, not merge, for the caller's local main. The only
-merge commit the pipeline ever produces is the REL-04 `Merge origin/main into release
-candidate` commit made inside the isolated candidate when main advanced during the gate.
-Safe to replay because a release only ever commits declared,
-mechanical generated paths (S-REL.4a), never hand-edited source, so local commits essentially
-never touch the same files. When the caller is currently on `main`, cmru first requires the
-checkout to be clean, including tracked and untracked changes. A dirty checkout returns a
-false sync result without invoking `git rebase` or `git rebase --abort`, leaves both the dirty
-files and local `main` ref untouched, and reports that exact reason with the remedy to commit
-or stash all the changes (including ignored content, for example with `git stash -a`) before
-running `git rebase origin/main`. A clean checkout's genuine content conflict invokes
-`git rebase --abort` and is reported as a conflict. A different clean-rebase failure (such as
-a hook, an already-active rebase, or another Git/host failure) is reported as undetermined,
-not as a conflict; any active rebase state is aborted only when Git shows that state exists.
-A false cleanup result does not change the primary release outcome, but it MUST be reported
-rather than ignored.
+and cmru attempts to sync the caller's local `main` with `origin/main` by fast-forward only.
+When the caller is currently on `main`, cmru first requires the checkout to be clean,
+including tracked and untracked changes (ignored files are not part of this check). A dirty
+checkout returns a false sync result without attempting a merge update, leaves both the
+dirty files and local `main` ref untouched, and reports that exact reason together with its
+remedy: commit or stash all changes, then rerun cleanup from the clean checkout. An ignored
+path that `origin/main` would overwrite as a tracked file is refused before mutation for its
+own reason, and its remedy is to move that path away or `git stash -a`.
+
+After those refusals, cmru compares local `main` with the fetched `origin/main`. If local
+`main` is strictly behind, `git merge --ff-only origin/main` advances it without a merge
+commit and without invoking rebase hooks. If local `main` has commits of its own, including
+the diverged case, cmru refuses before mutation and leaves the ref untouched; the warning
+names the exact `ahead`/`behind` counts and says that cmru will not rewrite the caller's
+history. The operator's remedies are `git push origin main` when those commits belong on
+the remote, or `git rebase origin/main` when replaying their own local work. An already
+synchronized `main` returns true without running a Git mutation. A non-zero
+`git merge --ff-only` result is reported with Git's refusal output; a fast-forward has no
+content-conflict path. A false cleanup result does not change the primary release outcome,
+but it MUST be reported rather than ignored.
 
 When the caller is on another branch and Git reports local `main` checked out in a different
 linked worktree, cmru MUST leave that worktree and ref untouched rather than force-update the
@@ -352,11 +354,17 @@ before any project starts and refreshed as each candidate commit is made:
 Meanwhile, if the caller committed their own work locally while the release built:
   local main:      ──●(base)──●(D1)──●(D2)             [unrelated local work]
 
-When the caller checkout is clean, `sync_local_main` rebases local main onto the new
-origin/main tip, once, after every project in this run has finished:
-  local main:      ──●(base)──●(A1)──●(B1)──●(D1')──●(D2')    ← D1/D2 replayed (new hashes), linear
+When the caller checkout is clean and local main is strictly behind, `sync_local_main`
+fast-forwards local main onto the new origin/main tip, once, after every project in this
+run has finished:
+  local main:      ──●(base)──●(A1)──●(B1)                ← fast-forward only
 
-When the caller is dirty, cleanup refuses before the rebase instead:
+When local main has commits of its own, cleanup refuses and leaves the ref untouched:
+  local main:      ──●(base)──●(D1)──●(D2)                ← D1/D2 REFUSED; ref untouched
+                     exact remedy: `git push origin main` (intended for remote)
+                     or `git rebase origin/main` (operator's own local work)
+
+When the caller is dirty, cleanup refuses before any merge update instead:
   local main:      ──●(base)──●(D1)──●(D2)             [dirty files also remain in place]
   origin/main:     ──●(base)──●(A1)──●(B1)
   result:          warning with the dirty-checkout reason; local main/ref untouched
@@ -366,9 +374,8 @@ Deleting the release branch on success (both locally and its origin candidate br
 now-redundant ref — A1/B1 are already permanently part of `origin/main`'s history, so the
 branch's job is done. That deletion does nothing to `local main` by itself; `sync_local_main`
 is the only step that touches it. If synchronization returns false, the parent reports
-whether the caller was dirty, a clean rebase conflicted, or a non-current diverged local
-`main` was deliberately not force-moved; it never presents a dirty checkout or another
-undetermined clean-rebase failure as a rebase conflict, or claims that local main was
+whether the caller was dirty, local main had commits of its own, or a non-current diverged
+local `main` was deliberately not force-moved; it never claims that local main was
 synchronized. The warning is the reason captured by that synchronization call, not a later
 guess based only on the checkout's final state.
 
