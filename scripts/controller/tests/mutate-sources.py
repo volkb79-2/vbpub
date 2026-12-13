@@ -1972,12 +1972,9 @@ mutant("scripts/controller/remote-gate.sh", "remote-gate-base-twice.sh",
 mutant("scripts/controller/remote-gate.sh", "remote-gate-name-truncates-pid.sh",
        'name="rgw-${ts}-p$$-${safe}-${host}"; name=${name:0:60}',
        'name="rgw-${safe}-${ts}-${host}-p$$"; name=${name:0:60}')
-mutant("scripts/controller/remote-gate.sh", "remote-gate-reads-unpublished-record.sh",
-       'run_published=0', 'run_published=1')
-mutant("scripts/controller/remote-gate.sh", "remote-gate-incomplete-is-record.sh",
-       'if [[ -f $staged_run_dir/meta.json ]]; then', 'if [[ -d $staged_run_dir ]]; then')
-mutant("scripts/controller/remote-gate.sh", "remote-gate-orphan-stage.sh",
-       '-name ".$name.stage.*"', '-name ".$name.stage.never"')
+mutant("scripts/controller/remote-gate.sh", "remote-gate-private-out-dir.sh",
+       'run_args=(--hosts-file "$hosts_file" --out-dir "$out" run',
+       'run_args=(--hosts-file "$hosts_file" --out-dir "$workroot/private" run')
 for _name, _before, _after in (
     ("old-env-silent", '[[ -z ${!old_name:-} ]] || echo', 'true || echo'),
     ("old-env-one-dropped", " REMOTE_GATE_DRYRUN:CONTROLLER_REMOTE_DRYRUN \\\n", " \\\n"),

@@ -270,7 +270,7 @@ assert len(names) == 2 and len(set(names)) == 2, names
 assert all(len(name) == 60 for name in names), names
 assert all(re.match(r"^rgw-20261127T021124-p[0-9]+-", name) for name in names), names
 # `remote-gate status|logs|collect|cancel <id>` read a run by its NAME: the id they
-# are given is the one this wrapper published, so their own validator must accept it.
+# are given is the one this wrapper created, so their own validator must accept it.
 spec = importlib.util.spec_from_file_location("rgw_reader", sys.argv[2])
 reader = importlib.util.module_from_spec(spec)
 sys.modules["rgw_reader"] = reader  # a dataclass in the module needs its own sys.modules entry
