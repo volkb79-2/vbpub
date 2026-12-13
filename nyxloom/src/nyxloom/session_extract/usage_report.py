@@ -128,19 +128,19 @@ class _Totals:
             return
         self.calls += int(record.assistant_call)
         self.turns += record.turn_count
-        observed = record.has_token_usage_observation
-        if observed:
+        if record.has_token_usage_observation:
             self.usage_records_observed += 1
-        # Every assistant call and completed turn is accounted for, whether or
-        # not it carries recognized token values. A record with no recognized
-        # usage omits every dimension rather than disappearing from the
-        # denominator, so a mixed source keeps its recorded subtotal visible.
-        accounted = observed or bool(record.assistant_call or record.turn_count)
+        # Every call row that reaches this accumulator is an accounting row:
+        # `_read_call_records` forwards assistant calls directly and completed
+        # turns as cumulative deltas, and non-call rows return above. A row
+        # with no recognized usage omits every dimension rather than
+        # disappearing from the denominator, so a mixed source keeps its
+        # recorded subtotal visible.
         for field_name in _TOKEN_FIELDS:
             value = getattr(record, field_name)
             if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
                 self.tokens[field_name] += value
-            elif accounted:
+            else:
                 self.missing[field_name] += 1
         if record.cost_usd is not None:
             self.usd_total += record.cost_usd
