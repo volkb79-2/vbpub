@@ -3,7 +3,9 @@
 //! The serve turn never acquires a host fact: [`HostFactsHandle::answer`] reads the published
 //! map, admits a refresh with a **non-blocking** `try_send`, and returns the state it found.
 //! One named OS thread does all name resolution and every slice read, so a slow `systemctl`
-//! child delays no telemetry, no other client's reply and no shutdown.
+//! child delays no telemetry and no other client's reply -- and it delays no serve turn either.
+//! [`HostFactsWorker::shutdown`] joins that thread with no deadline, so the stop path finishes
+//! after at most one child deadline and one drain, not instantly.
 //!
 //! # Admission
 //!
@@ -47,14 +49,19 @@ use crate::systemd::{Resolution, ResolvedUnit, UnitResolver};
 
 /// The cgroup mount systemd's absolute `ControlGroup` paths are relative to (WIRE §4.13).
 ///
-/// `ControlGroup` is by definition the path below the cgroup mount, so the slice facts are
-/// read at `CGROUP_MOUNT<ControlGroup>` and nowhere else: `probe.cgroup_root` is the *sampler's*
-/// subtree root (PROBE-PROCESS.md §(g) lets it be a subtree or a fixture tree), and re-rooting
-/// systemd's absolute paths under it makes a healthy slice answer `unsupported` for six files
-/// that exist.
+/// An implementation fact, not configuration: `ControlGroup` is by definition the path below
+/// the cgroup mount, so the slice facts are read at `CGROUP_MOUNT<ControlGroup>` and nowhere
+/// else. `probe.cgroup_root` is the *sampler's* subtree root (PROBE-PROCESS.md §(g) lets it be a
+/// subtree or a fixture tree); re-rooting systemd's absolute paths under it would make a
+/// healthy slice answer `unsupported` for six files that exist. There is no key for this
+/// value, and this constant is not test-only: `read_record` and `slice_rows` both read through
+/// it in the production path.
 pub const CGROUP_MOUNT: &str = "/sys/fs/cgroup";
 
 /// How often the worker wakes to observe its stop flag while no request is queued.
+///
+/// An implementation bound, not configuration: it bounds how long `shutdown` can take to notice
+/// the flag on an idle queue, and no deployment key exists for it.
 const WORKER_POLL: Duration = Duration::from_millis(50);
 
 /// The host-fact seams the worker reads through.
@@ -102,7 +109,7 @@ pub struct FactsConfig {
     pub max_age_ns: u64,
     /// The largest number of entries the map keeps; also the refresh queue's capacity.
     pub max_entries: usize,
-    /// The largest number of stored bytes the map keeps.
+    /// The largest projected wire-byte total the map keeps (`entry_bytes`); not heap bytes.
     pub max_bytes: usize,
     /// The reply bound the acquisition computes before reading any slice.
     pub reply_max_bytes: usize,
@@ -166,6 +173,22 @@ pub enum FactsAnswer {
     Refused(LimitsRefusal),
     /// A retryable state: cold, stale, overloaded, source lost or too large.
     Retry(FactsState),
+}
+
+/// The `resource-limits` surface's shape of one serve-side answer.
+///
+/// The mapping exists once, here, because both callers need the same three answers: the
+/// production backend (`ProbeBackend::resource_limits`) and the driver's test backend. A
+/// changed meaning of one state therefore cannot reach one call site and miss the other;
+/// `bins/probe/tests/live_backend.rs` drives the production arm through all three.
+impl From<FactsAnswer> for Result<LimitsFacts, LimitsRefusal> {
+    fn from(answer: FactsAnswer) -> Self {
+        match answer {
+            FactsAnswer::Facts(facts) => Ok(facts.as_ref().clone()),
+            FactsAnswer::Refused(refusal) => Err(refusal),
+            FactsAnswer::Retry(state) => Err(state.refusal()),
+        }
+    }
 }
 
 /// Why a refresh was not admitted.
@@ -235,6 +258,7 @@ impl HostFactsHandle {
     /// Wait until no acquisition is in flight, for tests that drive the real thread.
     ///
     /// Returns `false` when the map still has an in-flight acquisition after `deadline`.
+    #[cfg(test)]
     #[must_use]
     pub fn wait_idle(&self, deadline: std::time::Instant) -> bool {
         loop {
@@ -475,9 +499,40 @@ fn run(
         if stop.load(Ordering::SeqCst) {
             break;
         }
+        let mut in_flight = InFlightGuard {
+            shared,
+            unit: &unit,
+            armed: true,
+        };
         let record = acquire(sources, &config, &unit);
         let acquired_ns = clock();
+        // `publish` removes the mark under the lock, so disarm BEFORE taking it: a request
+        // that re-admits this name after the mark is gone must not have its mark removed by
+        // this iteration's guard. `publish` itself is allocation-only; a panic inside it is
+        // the abort path, not a path that leaves the mark behind for a live worker.
+        in_flight.armed = false;
         lock(shared).publish(&unit, record, acquired_ns);
+    }
+}
+
+/// Clears an in-flight mark when the acquisition holding it did not publish.
+///
+/// A panic in [`acquire`] unwinds this worker thread. Without the guard the mark stays in the map
+/// for the life of the process, `answer` takes its InFlight branch, and every later request is
+/// told a refresh is in flight -- a positive statement about a refresh that will never happen.
+/// With it the mark is cleared, the queue's receiver is dropped with the thread, and the next
+/// answer is `internal`: the worker is gone, which is what the client should be told.
+struct InFlightGuard<'a> {
+    shared: &'a Arc<Mutex<FactsMap>>,
+    unit: &'a str,
+    armed: bool,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            lock(self.shared).in_flight.remove(self.unit);
+        }
     }
 }
 
@@ -870,6 +925,63 @@ mod tests {
         assert_eq!(
             handle.answer("foo.service", 1),
             FactsAnswer::Refused(LimitsRefusal::Internal)
+        );
+    }
+
+    struct PanickingResolver {
+        entered: SyncSender<()>,
+    }
+
+    impl UnitResolver for PanickingResolver {
+        fn show(&self, _unit: &str) -> Result<Resolution, LimitsRefusal> {
+            // Signal entry before the panic. The test must know the acquisition was entered
+            // rather than hope the worker won a race with `shutdown`: `run` consumes a queued
+            // unit without arming the guard when `stop` is already set, so a test that only
+            // joins can observe the mark left behind by a unit no guard ever covered.
+            self.entered.send(()).expect("test observes entry");
+            panic!("the resolver panicked while a name was in flight");
+        }
+    }
+
+    #[test]
+    fn a_panicking_acquisition_answers_internal_instead_of_an_eternal_in_flight() {
+        // Kills "drop the in-flight guard": without it the panic leaves `foo.service` in
+        // `in_flight` for the life of the process, every later request takes the InFlight
+        // branch, and the client is told `facts-cold` -- a positive statement about a refresh
+        // that can never happen. It also kills "disarm the guard before the acquisition
+        // returns": with `armed` cleared ahead of `acquire` the unwind clears nothing and the
+        // mark assertion fails the same way. The guard clears the mark on the unwind, so the
+        // answer is `internal` instead: the worker is gone, and the map says so.
+        let (entered_tx, entered_rx) = sync_channel(1);
+        let (handle, worker, _now) = worker(Box::new(PanickingResolver {
+            entered: entered_tx,
+        }));
+        // The answer that admits the refresh holds the map lock the unwinding guard needs, so
+        // it observes the state it created, not a half-cleared one.
+        assert_eq!(
+            handle.answer("foo.service", 1),
+            FactsAnswer::Retry(FactsState::Cold)
+        );
+        // Wait for the acquisition to be entered, so the test asserts the guard rather than a
+        // schedule. `FactsMap::admit` marks the name in flight when it enqueues the request, not
+        // when the worker takes it, and `run` breaks out of its loop after dequeuing a unit and
+        // before arming the guard when `stop` is already set: shutting down straight after the
+        // answer would leave the mark behind on a loaded host and clear it on an idle one.
+        entered_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("acquisition entered the resolver");
+        // Entering the resolver proves the guard is armed, so the panic necessarily unwinds
+        // through its `Drop`; the join is the only remaining wait, and it also drops the queue's
+        // receiver, so the next answer cannot be an in-flight `facts-cold`.
+        worker.shutdown();
+        assert!(
+            handle.shared.lock().expect("map").in_flight.is_empty(),
+            "a panicked acquisition leaves no in-flight mark"
+        );
+        assert_eq!(
+            handle.answer("foo.service", 1),
+            FactsAnswer::Refused(LimitsRefusal::Internal),
+            "with the worker gone the name answers internal, never facts-cold"
         );
     }
 

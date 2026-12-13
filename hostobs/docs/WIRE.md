@@ -541,14 +541,16 @@ facts; host readings from `/proc` and `/sys` and daemon `probe.*` metrics appear
 `absent` on every other row, while cgroup columns are dense and carry a quality code on every row
 (a missing or failed reading has a non-measured placeholder, never a measured zero).
 `probe.cgroups_skipped` counts cgroups and directory listings the walk left out in that tick
-(a refused listing counts once). The walk is bounded by the row cap, `max_rows + 1`: it visits
-at most that many cgroups, holds at most that many candidates on its stack, and never descends
-past the cap or past a label longer than the model's label bound. The count therefore covers the
-cgroups the walk **saw** and did not publish — at the row cap, at the stack bound, or with an
-unusable identity or label — and it is a lower bound ("at least N"): a subtree below a cgroup
-the walk never listed is not counted at all. A directory whose name is not valid UTF-8 has no
-label at all: labels are UTF-8 strings, no escaped spelling exists, and the cgroup is counted
-once while neither it nor its subtree is published (`D-P6A-2`).
+(a refused listing counts once). The walk is bounded by the row cap, `max_rows + 1`: it visits at
+most that many cgroups, holds at most that many candidates on its stack, and never descends past
+the cap or past a label the model refuses (too long, or carrying a control byte — the model's
+own label rule). The count therefore covers the cgroups the walk **saw** and did not publish —
+at the row cap, at the stack bound, or with an unusable identity or label — and it is a lower
+bound ("at least N"): a subtree below a cgroup the walk never listed is not counted at all,
+while a cgroup the walk could not list — one popped after the visit bound was spent, or one
+whose own directory listing was refused — is counted once. A directory whose name is not valid
+UTF-8 has no label at all: labels are UTF-8 strings, no escaped spelling exists, and the cgroup
+is counted once while neither it nor its subtree is published (`D-P6A-2`).
 
 **Where the host facts come from.** `/proc/stat` gives `cpu.busy_pct`, from the sampler's own two
 readings of the aggregate `cpu` row; its interval is the sampler's tick period widened by any skipped

@@ -25,7 +25,7 @@ use hostobs_store::events::{
 use hostobs_store::store::Store;
 use hostobs_store::tier::{AppendOutcome, Evicted, TierNote};
 
-use crate::hostfacts::{FactsAnswer, HostFactsHandle};
+use crate::hostfacts::HostFactsHandle;
 use crate::sampler::{Published, Tick};
 
 /// The production backend over one immutable sampler publication.
@@ -262,12 +262,10 @@ hostobs_serve::unavailable_query_backend!(
 impl Backend for ProbeBackend {
     fn resource_limits(&self, args: &LimitsArgs) -> Result<LimitsFacts, LimitsRefusal> {
         // The serve-side answer reads the published map only. A cold or stale miss has
-        // already had its refresh admitted (or refused) without blocking this turn.
-        match self.host_facts.answer(&args.unit, self.now_ns) {
-            FactsAnswer::Facts(facts) => Ok(facts.as_ref().clone()),
-            FactsAnswer::Refused(refusal) => Err(refusal),
-            FactsAnswer::Retry(state) => Err(state.refusal()),
-        }
+        // already had its refresh admitted (or refused) without blocking this turn; the three
+        // answers (facts, a unit refusal, a retryable state) become this verb's reply shape in
+        // `hostfacts`' one `From<FactsAnswer>` impl.
+        self.host_facts.answer(&args.unit, self.now_ns).into()
     }
 
     fn identity(&self) -> Identity {
