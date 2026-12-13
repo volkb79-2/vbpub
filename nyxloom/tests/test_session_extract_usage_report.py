@@ -2229,6 +2229,54 @@ def test_cumulative_token_text_keeps_the_no_records_guard_and_plain_counts():
     ) == f"{glyph} (latest snapshot omitted; 1000 snapshots observed)"
 
 
+def test_cumulative_token_text_reads_the_published_total_field():
+    """F2 property: a cumulative cell is unknown iff its published total is null."""
+    glyph = stats._display_count(None)
+    cases = [
+        # Deliberately stale `missing_records` values prove the renderer follows
+        # the published `total`, not the accumulator's private gap count.
+        (
+            {"total": None, "recorded_total": 5, "missing_records": 0},
+            2,
+            f"{glyph} (latest snapshot omitted; 2 snapshots observed)",
+        ),
+        (
+            {"total": None, "recorded_total": 0, "missing_records": 1},
+            1,
+            f"{glyph} (latest snapshot omitted; 1 snapshot observed)",
+        ),
+        (
+            {"total": 0, "recorded_total": 0, "missing_records": 0},
+            3,
+            "0",
+        ),
+        (
+            {"total": 0, "recorded_total": 0, "missing_records": 2},
+            3,
+            "0",
+        ),
+        (
+            {"total": 1234, "recorded_total": 1234, "missing_records": 0},
+            3,
+            "1,234",
+        ),
+        (
+            {"total": 7, "recorded_total": 7, "missing_records": 4},
+            3,
+            "7",
+        ),
+        (
+            {"total": 9, "recorded_total": 9, "missing_records": 0},
+            0,
+            glyph,
+        ),
+    ]
+    for dimension, observed, expected in cases:
+        assert usage_report._token_text(
+            dimension, observed, cumulative=True,
+        ) == expected
+
+
 def test_question_mark_legend_covers_nullable_compaction_token_counts(tmp_path):
     """F1: the ? legend must cover token counts, not only non-token values.
 

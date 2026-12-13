@@ -236,7 +236,8 @@ run-file session row and model/day totals show successive deltas across linked
 files. A dimension the latest snapshot omits is unknown, not zero; the text
 renders it as `— (latest snapshot omitted; K snapshots observed)` instead of the
 accumulator's zero subtotal (`1 snapshot observed` when only one snapshot was
-observed), and JSON keeps `total` as `null`. It has no per-call
+observed), and JSON keeps `total` as `null`. The thread-totals header singularizes
+its turn count the same way (`1 observed turn`). It has no per-call
 context observation, so its context fields remain unknown. Real `codex exec
 --json` streams commonly omit model, effort, and timestamp on `turn.completed`;
 those values group under `unknown`, and First/Last/Wall remain `?`. A source with
