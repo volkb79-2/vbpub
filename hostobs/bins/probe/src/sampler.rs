@@ -125,8 +125,10 @@ fn controllers_are_plausible(bytes: &[u8]) -> bool {
     if text.trim().is_empty() {
         return true;
     }
-    text.split_whitespace()
-        .all(|name| name.bytes().all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_')))
+    text.split_whitespace().all(|name| {
+        name.bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+    })
 }
 
 /// Refuse a configured cgroup root that cannot be sampled (HOB-78, D-P5-1).
@@ -2217,7 +2219,12 @@ mod tests {
         // The marker's SHAPE, not only its name (D-P5-1's tightening): a stray or stale file of
         // the right name whose body is not a controller list is refused. The name-only check
         // accepted all of these, which is most of the misconfiguration risk the check exists for.
-        for body in ["CPU memory\n", "cpu,memory\n", "cpu_memory-nope\n", "cpu\u{00e9}\n"] {
+        for body in [
+            "CPU memory\n",
+            "cpu,memory\n",
+            "cpu_memory-nope\n",
+            "cpu\u{00e9}\n",
+        ] {
             let mut stray = MemFs::new();
             stray.directory("/cg", 1);
             stray.file("/cg/cgroup.controllers", body, 2);
