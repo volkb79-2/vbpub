@@ -23,11 +23,9 @@
 #
 # BASE (MDTC-02, T3/T5): tester-base, the minimal gate base (python:3.14-trixie +
 # docker client + minisign + shellcheck), NOT the 8 GB MDT cockpit image, whose floating
-# `latest` changed the gate environment without a commit. Until the first CMRU release of
-# tester-base exists the default is the locally built `tester-base:local`
-# (`docker build -t tester-base:local tester-base/`); the controller switches the default
-# to the published `ghcr.io/volkb79-2/tester-base@sha256:...` after release. There is no
-# other fallback: a missing base is a build failure. The build argument keeps the name
+# `latest` changed the gate environment without a commit. Releases use the committed
+# `oci.tester-base` tag+digest below; developer builds explicitly select the newest local
+# resource, `tester-base:local`. A missing base is a build failure. The build argument keeps the name
 # TESTER_UNIFIED_BASE_IMAGE: the release default is the committed `oci.tester-base` record
 # (tag + digest), so a release is reproducible even when the registry is offline. Developer
 # builds explicitly pass tester-base:local through build-image.sh. build-image.sh and Run-Gate's

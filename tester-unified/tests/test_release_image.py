@@ -32,7 +32,8 @@ def test_release_record_is_an_internal_zero_age_tester_base_pin():
         "image": "ghcr.io/volkb79-2/tester-base",
         "tag": "{version}",
         "internal": True,
-        "token_env": "GITHUB_PUSH_PAT",
+        "username_env": "GITHUB_USERNAME",
+        "password_env": "GITHUB_PUSH_PAT",
     }
     assert resolved["age_window_days"] == 0
     assert resolved["internal"] is True
