@@ -461,6 +461,7 @@ def test_status_prints_the_disk_format_and_file(host, tmp_path, capsys, monkeypa
     assert vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(tmp_path))) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["disk_format"] == "raw" and result["disk_file"] == str(tmp_path / "disk.raw")
+    assert result["qmp_state"] is None
 
     other = tmp_path / "overlay-guest"
     other.mkdir()
@@ -848,11 +849,12 @@ def test_start_help_names_the_new_options_and_disk_promote_has_help(capsys):
         parser.parse_args(["start", "--help"])
     start_help = " ".join(capsys.readouterr().out.split())
     assert "--base-format {auto,qcow2,raw}" in start_help and "--allow-full-copy" in start_help
+    assert "--publish NAME:HOSTPORT" in start_help and "--publish-host-wide" in start_help
     assert "(default: auto)" in start_help
     with pytest.raises(SystemExit):
         parser.parse_args(["disk", "promote", "--help"])
     promote_help = " ".join(capsys.readouterr().out.split())
-    for option in ("--state-dir", "--dest-dir", "--name", "--allow-full-copy"):
+    for option in ("--state-dir", "--dest-dir", "--name", "--allow-full-copy", "--golden", "--zstd", "--secrets"):
         assert option in promote_help
     assert "truenas" not in start_help.lower() + promote_help.lower()
 

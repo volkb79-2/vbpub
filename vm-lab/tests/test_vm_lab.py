@@ -256,6 +256,15 @@ def test_publish_host_wide_without_publish_is_refused():
         vm_lab.resolve_profile(GENERIC_PROFILE, args)
 
 
+def test_host_wide_publish_prints_a_warning_and_reaches_docker_argv(rig, host, capsys):
+    base = rig.base("base.raw", RAW_BYTES)
+    assert rig.start(base, "--publish", "fwd1:22022", "--publish-host-wide") == 1
+    captured = capsys.readouterr()
+    assert "[publish] WARNING: host-wide binding" in captured.out
+    [docker_run] = host.docker_run_calls()
+    assert option_values(docker_run, "--publish") == ["0.0.0.0:22022:2222"]
+
+
 def run_guest_script(tmp_path: Path, profile: VmProfile, environment: dict[str, str]) -> list[str]:
     state_dir = tmp_path / "state"
     state_dir.mkdir()
@@ -826,7 +835,7 @@ def test_console_reset_refuses_wrong_state_dir_and_stopped_guest(monkeypatch, tm
     assert calls == []
 
 
-@pytest.mark.parametrize("command", ["status", "stop", "force_stop", "terminate_paused", "destroy"])
+@pytest.mark.parametrize("command", ["status", "stop", "force_stop", "quit", "terminate_paused", "destroy"])
 def test_single_guest_verbs_refuse_the_other_profiles_guest(command, monkeypatch, tmp_path):
     docker_calls: list[list[str]] = []
     monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: labelled_guest(TRUENAS, tmp_path))
