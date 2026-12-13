@@ -371,6 +371,11 @@ assert json.load(open(sys.argv[1], encoding="utf-8"))["verdict"] == "PASS"
 PY
 [[ $(find "$ROOT/controller/logs" -name '*.verdict-*.json' | wc -l) == 0 ]] \
   || fail 'the interrupted wrapper published a final log or copied artifacts without running'
+interrupted_wt=$(sed -n '1p' "$RG_LOG.cwd")
+[[ $interrupted_wt == "$ROOT/controller/remote-gate-work/"* ]] \
+  || fail "the interrupted wrapper recorded an unexpected worktree: $interrupted_wt"
+git -C "$ROOT/repo" worktree remove --force "$interrupted_wt" >/dev/null 2>&1 \
+  || fail 'could not remove the interrupted wrapper worktree after the witness'
 unset RG_READY_FIFO RG_RELEASE_FILE RG_DONE_FIFO READER_SSH_LOG READER_FIXTURES
 
 # --- refusals happen before the host is contacted
