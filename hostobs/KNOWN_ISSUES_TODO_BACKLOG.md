@@ -108,6 +108,7 @@ holds the full bodies.
 | HOB-130 | `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` at every head from M5b on: `crates/act/src/command.rs` was a judged target outside every `source_roots` entry | Major | CLOSED (2026-12-12): `crates/act/src` is declared in both lanes, and `assay-r1` rendered a real R1 verdict at `08660e7d9` — PASS, 70 considered, 48320/49776 = 97.07 % (`artifacts/release-program-20261027/logs/rgw-assay-r1-20261212T113211-v1001.verdict-1.json`) |
 | HOB-131 | No host had answered the eight metric readers HOB-129 added; HOB-100's criterion 2 (45 columns for 54 requested names) and criterion 5's per-cgroup half were open | Major | CLOSED (2026-12-12 third VM run): 60 ticks of 53 dense columns, all eight readers answered on a guest, 7 named + 36 enumerated cgroup captures, `resource-limits` unchanged, `ASSESS PASS` (`.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/hob131-vm-20261212/REPORT.md`) |
 | HOB-132 | Two host answers whose **values** are still only unit-tested: the `zswap` value path (needs a guest with zswap and a swap device) and `cpu.max`'s readable quota/period branch (needs a real `CPUQuota=` unit) | Minor | HALF CLOSED (2026-12-13): the `cpu.max` branch is measured on two hosts — v1001 `300000 100000`, r1002 `400000 100000`, each equal to the kernel's own `cpu.max`; the `zswap` half stays OPEN |
+| HOB-137 | `assay.toml`'s `assay-r1` comment quotes `15100 / 15723` executable lines (96.04 %) as the measured coverage, while the only green receipt says `48320 / 49776` (97.07 %) at `08660e7d9` — the lane's own document does not describe the lane's own measurement | Minor | OPEN (2026-12-13) |
 | HOB-136 | The coverage floors measure a denominator where **46 % of the judged lines are inline `#[cfg(test)]` test code** (serve 55.6 %), so "serve line coverage 98 %" is not a statement about product code | Minor | OPEN (2026-12-13, measured; review decision D's third clause) |
 | HOB-135 | `snapshot_at`, `series_batch` and `procs` are advertised in `hello.verbs` at observe and operator but cannot be served without a history tier or a process source; a probe without them answers `budget {"pool":"rows"|"procs"}` — "you asked for too much" for a permanent "this source does not exist" | Minor | OPEN (2026-12-13, measured on v1001; review decision C) |
 | HOB-134 | A slice name that does not exist answers `unit-not-loaded` ("not loaded from an authored fragment root"), because systemd reports `LoadState=loaded` with an empty `FragmentPath` for implicitly synthesised slices; "systemd does not resolve the name" is unreachable for the whole `.slice` family | Minor | OPEN (2026-12-13, found by the P-1 two-host native run) |
@@ -2542,3 +2543,39 @@ selftest lane re-renders the per-crate numbers and the release record quotes the
 Floors stay unchanged in that change unless a separate decision moves them with its own evidence.
 
 Source: the holistic review's decision D ("product-only coverage denominator"), measured here.
+
+## HOB-137 — `assay.toml`'s own coverage sentence names numbers no receipt can reproduce
+
+**Where:** `hostobs/assay.toml` `:30-42` (the `assay-r1` design comment), against
+`artifacts/release-program-20261027/logs/rgw-assay-r1-20261212T113211-v1001.verdict-1.json` (the
+only `assay-r1` receipt that is `PASS`).
+
+```
+assay.toml:36   coverage:   15100 / 15723 executable lines = 96.0377 %
+assay.toml:41   one full point (629 lines of headroom on 15723)
+receipt         judgment.r1.claims[1] (R1): covered 48320, executable 49776, considered 70  = 97.07 %
+```
+
+The receipt's 49,776 executable lines are **3.2×** the comment's 15,723, and the two headroom
+figures (629 versus 1,456 lines) differ by the same factor, so this is not a rounding drift: the
+comment describes some earlier scoping of the lane (fewer targets, or a different artifact) and was
+never re-stated when the target list grew from 33 to 70. The lane's own document therefore tells a
+reader the lane measures 15,723 lines when it measures 49,776, and quotes a floor margin that is
+less than half the real one — in the more alarming direction, which is the safe direction to be
+wrong in, but still a document that cannot be checked against its own artifact.
+
+**Fix.** Replace the two figures with the receipt's (`48320 / 49776`, 97.07 %, 70 targets, head
+`08660e7d9`) and state the head they belong to plus the rule "a figure in this comment names the
+receipt it came from, and a new receipt replaces it". If the older 15,723 figure is reproducible,
+name that command too; do not keep an unexplained number.
+
+**Why not just delete the sentence.** It carries the reasoning for `fail_under = 95.0` (the measured
+value rounded down one point), which is the policy a reader needs. Keep the reasoning, correct the
+inputs.
+
+**Exit criteria.** The numbers match a named receipt; a test or CI step is not required (this is
+prose), but the release record's `R1` line and this comment must cite the same head, and the
+receipt's path is written in the comment so the next reader can check it.
+
+Source: the package-1 evidence run (2026-12-13), which needed the receipt to answer "is there a live
+R1 verdict for this head?" and found the lane's own prose disagreeing with it.
