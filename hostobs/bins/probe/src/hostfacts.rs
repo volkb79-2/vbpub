@@ -472,11 +472,12 @@ fn run(
 /// Resolve one unit and read every enclosing slice, or produce a typed failure.
 fn acquire(sources: &HostFacts, config: &FactsConfig, unit: &str) -> Record {
     let resolved = match sources.resolver.show(unit) {
-        Ok(resolution) => match crate::systemd::resolve(&resolution, &sources.authored_fragment_roots)
-        {
-            Ok(resolved) => resolved,
-            Err(refusal) => return Record::Refused(refusal),
-        },
+        Ok(resolution) => {
+            match crate::systemd::resolve(&resolution, &sources.authored_fragment_roots) {
+                Ok(resolved) => resolved,
+                Err(refusal) => return Record::Refused(refusal),
+            }
+        }
         Err(refusal) => return Record::Refused(refusal),
     };
     read_record(sources, config, unit, &resolved)
@@ -501,8 +502,7 @@ fn read_record(
         .iter()
         .map(|ancestor| (ancestor.unit.as_str(), ancestor.control_group.as_str()))
         .collect();
-    if reply_bytes_upper(unit, &resolved.control_group, &rows)
-        .saturating_add(REP_ENVELOPE_BYTES)
+    if reply_bytes_upper(unit, &resolved.control_group, &rows).saturating_add(REP_ENVELOPE_BYTES)
         > config.reply_max_bytes
     {
         return Record::Retry(FactsState::TooLarge);
@@ -687,9 +687,7 @@ mod tests {
         let sources = HostFacts {
             resolver,
             fs: Box::new(fs),
-            authored_fragment_roots: vec![std::path::PathBuf::from(
-                "/usr/lib/systemd/system",
-            )],
+            authored_fragment_roots: vec![std::path::PathBuf::from("/usr/lib/systemd/system")],
         };
         let clock: Arc<dyn Fn() -> u64 + Send + Sync> =
             Arc::new(move || clock_now.load(Ordering::SeqCst));
@@ -735,7 +733,11 @@ mod tests {
             "4096\n",
             inode,
         );
-        fs.file(format!("{CGROUP_MOUNT}{path}/memory.max"), "max\n", inode + 1);
+        fs.file(
+            format!("{CGROUP_MOUNT}{path}/memory.max"),
+            "max\n",
+            inode + 1,
+        );
         fs.file(
             format!("{CGROUP_MOUNT}{path}/cpu.max"),
             "20000 100000\n",
@@ -940,9 +942,21 @@ mod tests {
             max_entries: 2,
             ..config()
         });
-        map.publish("old.service", Record::Facts(Box::new(fresh_facts("old.service"))), 10);
-        map.publish("middle.service", Record::Facts(Box::new(fresh_facts("middle.service"))), 20);
-        map.publish("new.service", Record::Facts(Box::new(fresh_facts("new.service"))), 30);
+        map.publish(
+            "old.service",
+            Record::Facts(Box::new(fresh_facts("old.service"))),
+            10,
+        );
+        map.publish(
+            "middle.service",
+            Record::Facts(Box::new(fresh_facts("middle.service"))),
+            20,
+        );
+        map.publish(
+            "new.service",
+            Record::Facts(Box::new(fresh_facts("new.service"))),
+            30,
+        );
         let kept: Vec<&str> = map.entries.keys().map(String::as_str).collect();
         assert_eq!(kept, vec!["middle.service", "new.service"]);
         assert_eq!(map.entries.len(), 2, "the entry bound holds");
@@ -955,9 +969,21 @@ mod tests {
             max_bytes: ROW_BYTES * 2,
             ..config()
         });
-        map.publish("one.service", Record::Facts(Box::new(fresh_facts("one.service"))), 10);
-        map.publish("two.service", Record::Facts(Box::new(fresh_facts("two.service"))), 20);
-        map.publish("three.service", Record::Facts(Box::new(fresh_facts("three.service"))), 30);
+        map.publish(
+            "one.service",
+            Record::Facts(Box::new(fresh_facts("one.service"))),
+            10,
+        );
+        map.publish(
+            "two.service",
+            Record::Facts(Box::new(fresh_facts("two.service"))),
+            20,
+        );
+        map.publish(
+            "three.service",
+            Record::Facts(Box::new(fresh_facts("three.service"))),
+            30,
+        );
         let kept: Vec<&str> = map.entries.keys().map(String::as_str).collect();
         assert_eq!(kept, vec!["three.service"]);
         assert!(map.bytes <= map.config.max_bytes, "the byte bound holds");
@@ -965,7 +991,10 @@ mod tests {
         let mut huge = fresh_facts("huge.service");
         huge.slices = vec![row("a.slice"), row("b.slice")];
         map.publish("huge.service", Record::Facts(Box::new(huge)), 40);
-        let entry = map.entries.get("huge.service").expect("the typed failure is kept");
+        let entry = map
+            .entries
+            .get("huge.service")
+            .expect("the typed failure is kept");
         assert_eq!(entry.record, Record::Retry(FactsState::TooLarge));
         assert_eq!(map.entries.len(), 2, "the entry bound still holds");
     }
@@ -1029,7 +1058,11 @@ mod tests {
         );
 
         let mut map = FactsMap::new(config());
-        map.publish("foo.service", Record::Refused(LimitsRefusal::UnitNotRunning), 5);
+        map.publish(
+            "foo.service",
+            Record::Refused(LimitsRefusal::UnitNotRunning),
+            5,
+        );
         let handle = HostFactsHandle {
             shared: Arc::new(std::sync::Mutex::new(map)),
             queue: None,
@@ -1050,9 +1083,7 @@ mod tests {
         let sources = HostFacts {
             resolver: Box::new(CannedResolver),
             fs: Box::new(fs),
-            authored_fragment_roots: vec![std::path::PathBuf::from(
-                "/usr/lib/systemd/system",
-            )],
+            authored_fragment_roots: vec![std::path::PathBuf::from("/usr/lib/systemd/system")],
         };
         assert_eq!(
             acquire(&sources, &config(), "foo.service"),

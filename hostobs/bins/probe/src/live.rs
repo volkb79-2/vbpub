@@ -25,8 +25,8 @@ use hostobs_store::events::{
 use hostobs_store::store::Store;
 use hostobs_store::tier::{AppendOutcome, Evicted, TierNote};
 
-use crate::sampler::{Published, Tick};
 use crate::hostfacts::{FactsAnswer, HostFactsHandle};
+use crate::sampler::{Published, Tick};
 
 /// The production backend over one immutable sampler publication.
 pub struct ProbeBackend {

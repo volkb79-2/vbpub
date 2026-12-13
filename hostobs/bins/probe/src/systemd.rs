@@ -118,7 +118,9 @@ pub fn normalised_absolute(path: &str) -> bool {
         && (path == "/" || !path.ends_with('/'))
         && !path.contains("//")
         && !path.bytes().any(|byte| byte < 0x20 || byte == 0x7F)
-        && !path.split('/').any(|segment| segment == "." || segment == "..")
+        && !path
+            .split('/')
+            .any(|segment| segment == "." || segment == "..")
 }
 
 /// Decide whether one systemd answer names an authored, loaded unit.

@@ -1427,8 +1427,10 @@ mod tests {
     }
 
     impl UnitResolver for BlockingResolver {
-        fn show(&self, _unit: &str) -> Result<Resolution, hostobs_serve::resource_limits::LimitsRefusal>
-        {
+        fn show(
+            &self,
+            _unit: &str,
+        ) -> Result<Resolution, hostobs_serve::resource_limits::LimitsRefusal> {
             self.entered
                 .lock()
                 .expect("entered")
@@ -1484,9 +1486,8 @@ mod tests {
         let mut observer = rig.connect_json(Level::Observer);
         let hello = format!("{{\"corr\":1,\"verb\":\"hello\",\"args\":{HELLO_ARGS}}}");
         assert!(observer.request(&hello).contains(r#""ok":true"#));
-        let reply = observer.request(
-            r#"{"corr":2,"verb":"resource-limits","args":{"unit":"foo.service"}}"#,
-        );
+        let reply = observer
+            .request(r#"{"corr":2,"verb":"resource-limits","args":{"unit":"foo.service"}}"#);
         assert!(reply.contains(r#""code":"facts-cold""#), "{reply}");
         entered_rx
             .recv_timeout(CLIENT_WAIT)

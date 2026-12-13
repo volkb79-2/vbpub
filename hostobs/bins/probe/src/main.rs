@@ -138,9 +138,12 @@ fn serve(config_path: &Path) -> Result<i32, ProcessError> {
         .unwrap_or(usize::MAX);
     let facts_clock = SystemClock::new(Timeline::new(boot_bytes, epoch));
     let facts_clock: Arc<dyn Fn() -> u64 + Send + Sync> = Arc::new(move || facts_clock.mono_ns());
-    let (host_facts, host_facts_worker) =
-        HostFactsWorker::spawn(host_facts, config.facts_config(reply_max_bytes), facts_clock)
-            .map_err(|error| ProcessError::Startup(StartupError::FactsWorker(error)))?;
+    let (host_facts, host_facts_worker) = HostFactsWorker::spawn(
+        host_facts,
+        config.facts_config(reply_max_bytes),
+        facts_clock,
+    )
+    .map_err(|error| ProcessError::Startup(StartupError::FactsWorker(error)))?;
     let backend_clock = clock;
     let backend = ProbeBackend::new(
         identity,
