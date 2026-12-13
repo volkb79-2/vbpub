@@ -108,6 +108,7 @@ holds the full bodies.
 | HOB-130 | `assay-r1` refused with `ERROR/BAD_LANE_CONFIG` at every head from M5b on: `crates/act/src/command.rs` was a judged target outside every `source_roots` entry | Major | CLOSED (2026-12-12): `crates/act/src` is declared in both lanes, and `assay-r1` rendered a real R1 verdict at `08660e7d9` — PASS, 70 considered, 48320/49776 = 97.07 % (`artifacts/release-program-20261027/logs/rgw-assay-r1-20261212T113211-v1001.verdict-1.json`) |
 | HOB-131 | No host had answered the eight metric readers HOB-129 added; HOB-100's criterion 2 (45 columns for 54 requested names) and criterion 5's per-cgroup half were open | Major | CLOSED (2026-12-12 third VM run): 60 ticks of 53 dense columns, all eight readers answered on a guest, 7 named + 36 enumerated cgroup captures, `resource-limits` unchanged, `ASSESS PASS` (`.controller-state/sessions/vbpub-hostobs-20261128T213401Z-3581770/evidence/hob131-vm-20261212/REPORT.md`) |
 | HOB-132 | Two host answers whose **values** are still only unit-tested: the `zswap` value path (needs a guest with zswap and a swap device) and `cpu.max`'s readable quota/period branch (needs a real `CPUQuota=` unit) | Minor | HALF CLOSED (2026-12-13): the `cpu.max` branch is measured on two hosts — v1001 `300000 100000`, r1002 `400000 100000`, each equal to the kernel's own `cpu.max`; the `zswap` half stays OPEN |
+| HOB-136 | The coverage floors measure a denominator where **46 % of the judged lines are inline `#[cfg(test)]` test code** (serve 55.6 %), so "serve line coverage 98 %" is not a statement about product code | Minor | OPEN (2026-12-13, measured; review decision D's third clause) |
 | HOB-135 | `snapshot_at`, `series_batch` and `procs` are advertised in `hello.verbs` at observe and operator but cannot be served without a history tier or a process source; a probe without them answers `budget {"pool":"rows"|"procs"}` — "you asked for too much" for a permanent "this source does not exist" | Minor | OPEN (2026-12-13, measured on v1001; review decision C) |
 | HOB-134 | A slice name that does not exist answers `unit-not-loaded` ("not loaded from an authored fragment root"), because systemd reports `LoadState=loaded` with an empty `FragmentPath` for implicitly synthesised slices; "systemd does not resolve the name" is unreachable for the whole `.slice` family | Minor | OPEN (2026-12-13, found by the P-1 two-host native run) |
 | HOB-133 | The `resource-limits` per-turn work has no meter: N distinct unit names from one uid still run N `RESOLVE_DEADLINE`-bounded `systemctl show` children on the serve turn, holding every other client's reply for up to 2 s each; the per-tick cache bounds memory, not work | Minor | OPEN, SUPERSEDED IN DIRECTION (2026-12-13 review decision B): the per-uid credit is NOT the fix; one bounded acquisition worker off the serve turn retires the per-turn work itself. Close it when that package merges |
@@ -2482,3 +2483,62 @@ rule 9 already gives it), never a budget.
 
 Source: the review decision C plus the v1001 measurement that confirmed it
 (`evidence/p3-verb-availability-20261213/REPORT.md`).
+
+## HOB-136 — The coverage floors divide product lines by product-plus-test lines
+
+**Where:** `hostobs/coverage-floors.toml` (the per-crate line floors), `hostobs/tools/crate-floors.py`
+(reads `cov-summary.json`, which `llvm-cov report --summary-only` derives from `lcov.info`), and the
+`selftest` lane's argv in `hostobs/run-gate.toml`.
+
+The floors' sentences read as product coverage ("serve line coverage 98.0 %"). The denominator is
+every **instrumented** line of the crate, and llvm-cov instruments inline `#[cfg(test)]` modules —
+which this repository uses heavily. Measured 2026-12-13 over `hostobs/*.rs` excluding `tests/`
+directories, counting each source file's `#[cfg(test)]` region to its closing brace:
+
+| crate | test lines | total lines | share |
+|---|---|---|---|
+| `crates/serve` | 16,804 | 30,241 | **55.6 %** |
+| `crates/store` | 7,282 | 16,992 | 42.9 % |
+| `crates/proto` | 5,591 | 11,298 | 49.5 % |
+| `bins/probe` | 3,080 | 6,948 | 44.3 % |
+| `crates/model` | 1,891 | 4,429 | 42.7 % |
+| `crates/kernel` | 1,840 | 7,199 | 25.6 % |
+| `crates/client` | 673 | 2,969 | 22.7 % |
+| all crates | 37,241 | 80,259 | **46.4 %** |
+
+Method: a brace-depth scan of `#[cfg(test)]` regions; a nested brace inside a string literal can
+mis-count a region's end, so the per-crate figures are approximate and the aggregate magnitude is
+not (a scanner error cannot move 46 % to a harmless number). The point survives the imprecision.
+
+**Why it matters.** The floor's numerator gains the test lines *because the test run executes them*,
+and the denominator gains the same lines. So the ratio is not a product-coverage measurement: a
+crate whose product code is 70 % covered but whose test code is 100 % covered can pass a floor of
+90 % and look healthy. The floor still catches a *large* regression, but it cannot be quoted as
+product coverage — and "a doc claim wider than the code is a defect" applies to a floor's sentence
+exactly as to a README's.
+
+**Options, with what each costs.**
+
+- **A. State the denominator precisely.** One sentence beside the floors: "the denominator is every
+  instrumented line, including inline tests; a crate above its floor says the crate's *total*
+  instrumentation is covered, not its product code". Zero measurement change, zero risk. It removes
+  the false claim but not the blind spot.
+- **B. Exclude the test regions in one place (recommended).** `tools/crate-floors.py` already parses
+  the summary and owns the floor decision; give it the sources and let it drop the line numbers that
+  lie inside a `#[cfg(test)]` region before it computes the ratio. One place, no Assay change, no
+  lane-argv change, and it can be witnessed against a fixture with **two** test modules in one file
+  plus a test module nested inside a function (a scan that stops at the first module, or that treats
+  `#[cfg(test)]` on a single-item function as a module, must fail). Requires care: LCOV line numbers
+  are 1-based and per-file, so the mapping is exact; `bins/act`/`crates/eval` are 12- and 13-line
+  crates with no floor. The floors' **numbers** must not move in the same change — a floor change
+  would hide whether the exclusion is right.
+- **C. Relocate the inline tests** (to `tests/`, losing access to private items, ~37,000 lines moved).
+  The review's decision E already refuses a blanket move; it is listed here only to be refused
+  explicitly.
+
+**Exit criteria.** (B) the floor check drops inline test lines before dividing, with the fixture
+witness above naming its mutant; (A) the floor document states the denominator in one sentence; the
+selftest lane re-renders the per-crate numbers and the release record quotes the product-only figure.
+Floors stay unchanged in that change unless a separate decision moves them with its own evidence.
+
+Source: the holistic review's decision D ("product-only coverage denominator"), measured here.
