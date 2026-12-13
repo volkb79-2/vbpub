@@ -7672,7 +7672,12 @@ def _release_launcher(
             "--from-origin-main and --from-worktree select different release sources; "
             "pass only one"
         )
-    if source_mode == "head" and getattr(vargs, "allow_uncommitted", False):
+    if (
+        source_mode == "head"
+        and not feature_requested
+        and not getattr(vargs, "resume", None)
+        and getattr(vargs, "allow_uncommitted", False)
+    ):
         raise UsageRefusal(
             "--allow-uncommitted cannot be used with the default checked-out-commit "
             "release source; a head release tags a real commit and cannot omit local edits. "
@@ -7866,7 +7871,7 @@ def _release_launcher(
                 feature_source = source is not None
                 feature_source_expected = feature_source
                 recorded_source_mode = transaction.read_release_source_mode(
-                    transaction_root, workspace,
+                    transaction_root, workspace, feature_source=feature_source,
                 )
                 requested_origin_main = bool(getattr(vargs, "from_origin_main", False))
                 if requested_origin_main and recorded_source_mode != "origin-main":
@@ -8157,8 +8162,8 @@ def _release_launcher(
                             "CMRU did not update origin/main or local main."
                         )
                 else:
-                    candidate_sha = _git(workspace.path, "rev-parse", "HEAD")
                     if candidate_pushed:
+                        candidate_sha = _git(workspace.path, "rev-parse", "HEAD")
                         remote_candidate_sha = transaction.fetch_origin_branch(
                             transaction_root, workspace.branch, git_auth=git_auth,
                         )

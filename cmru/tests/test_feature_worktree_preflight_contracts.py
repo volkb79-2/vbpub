@@ -782,6 +782,7 @@ def _launcher_case(
     }
     args = SimpleNamespace(
         from_worktree=from_worktree,
+        from_origin_main=False,
         allow_uncommitted=allow_uncommitted,
         ahead_check_ref=ahead_check_ref,
         dry_run=dry_run,
@@ -817,7 +818,7 @@ def _launcher_case(
     monkeypatch.setattr(cli, "_preflight_multi_family_release_tag_support", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(transaction, "release_lock", lambda *_args, **_kwargs: nullcontext())
     monkeypatch.setattr(cli, "_uncommitted_release_paths", lambda *_args: {})
-    monkeypatch.setattr(cli, "_project_config_paths_at_snapshot", lambda *_args: {
+    monkeypatch.setattr(cli, "_project_config_paths_at_snapshot", lambda *_args, **_kwargs: {
         "demo": Path("demo/cmru.toml"),
     })
     monkeypatch.setattr(cli, "_project_git_tag_policy_at_snapshot", lambda *_args, **_kwargs: False)
@@ -855,6 +856,12 @@ def _launcher_case(
     monkeypatch.setattr(
         transaction, "read_release_source",
         lambda *_args: next(source_values) if source_values is not None else source,
+    )
+    monkeypatch.setattr(
+        transaction, "read_release_source_mode",
+        lambda *_args, feature_source=None, **_kwargs: (
+            "worktree" if feature_source else "origin-main"
+        ),
     )
     monkeypatch.setattr(transaction, "read_release_results", lambda *_args: results or {})
     monkeypatch.setattr(transaction, "read_release_progress", lambda *_args: progress_tip)
