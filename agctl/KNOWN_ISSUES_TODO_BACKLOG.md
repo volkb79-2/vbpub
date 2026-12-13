@@ -206,6 +206,48 @@ steer into a pane, read the pane's output, name the pane explicitly. tmux typing
 are the mechanism; no message bus. A missing pane or unreadable pane **fails loudly**. The
 self-compaction path becomes the first consumer rather than a special case.
 
+## AGC-22 — the pane dies with the harness, so a controller cannot be restarted in it
+
+**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §14.3, §15.1, `pi-ctl-launch.sh:232-246`, `codex-tmux.sh:42`, `ctl start`, AGC-17, AGC-20
+
+**Operator, 2026-12-13:** *"the operator should be able to start a new controller (or resume one) in
+an existing tmux pane, the tmux pane should not close when the harness ends."*
+
+**Problem.** Every pane starter in the kit creates the pane running the harness as its **only**
+process, so when the harness exits tmux closes the pane (there is no `remain-on-exit` anywhere in
+`scripts/controller/` — measured, `grep -rn remain-on-exit` returns nothing). The consequences are
+exactly the ones the operator named earlier: the pane id a controller recorded is gone, so nothing
+can be steered or restarted there, and AGC-20's self-restart has no pane to restart into. The pane
+is meant to be the PERSISTENT thing and the harness the transient thing; today it is inverted.
+
+**Wanted.** (1) A pane that **survives its harness**: the harness runs as a child of a persistent
+shell (or the window is created with `remain-on-exit`), so the pane id stays valid after exit and
+`ctl start`/`ctl resume` can **re-use the existing pane** instead of creating a new one. (2) A
+starter verb that takes an **existing pane** rather than making one. (3) The panel of last resort:
+a pane whose harness died must be readable and restartable, not a corpse whose id resolves to
+nothing. This is a precondition for AGC-20, not a refinement of it.
+
+## AGC-23 — one session store per purpose, so the operator cannot find the session to resume
+
+**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `h-pi-job.sh:1301`, `pi-ctl-launch.sh`, record §14.1, AGC-19
+
+**Operator, 2026-12-13:** *"we also need to reconsider why we use a special session directory, i just
+couldn't find a session i wanted to continue."*
+
+**Problem.** Measured: `h-pi-job.sh:1301` sets `session_dir=${PI_SESSION_DIR:-"$HOME/.pi/agent/sessions"}`
+— the FLAT directory — while pi's own `/resume` scans the per-project directory
+(`~/.pi/agent/sessions/--workspaces-vbpub--/`). The cockpit holds **779** flat session files and
+**10** project-scoped directories; a role session
+(`2026-12-09T20-52-51-818Z_vbpub-assay-...-573920.jsonl`, 5.8 MB) therefore exists, is intact, and is
+invisible to the one command an operator would use to continue it. The operator had to reconstruct
+its identity by hand from `ps`/file inspection.
+
+**Wanted.** A **stated** store policy rather than an accident: either every controller-written
+session lands where the harness's own resume lists it, or the kit provides the lookup that answers
+"which sessions exist, under which role, and how do I resume this one". The second is the
+harness-neutral read half of AGC-19 and belongs beside `agctl estate`; the first is a one-line
+default change with a migration question. Decide once, and make `ctl` able to say it.
+
 ## AGC-20 — self-restart onto another account/harness disappears with the session
 
 **State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.1, `h-claude-compact.sh`, `pi-compact-resume.sh`, `ctl` (`restart`), AGC-17, AGC-11
