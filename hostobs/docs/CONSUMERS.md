@@ -830,7 +830,8 @@ The hostobs live slice is on `main`. It is **not** a versioned release: no tag, 
 installer. Use it from a checkout (`PYTHONPATH=hostobs/python`; the units in `hostobs/deploy`
 are installed by hand).
 
-**Available:** the observe and operator sockets; observer `hello` and `annotate`; the observe and
+**Available:** the observe and operator sockets; observer `hello`, `annotate` and `resource-limits`
+(`python/tests/test_probe_socket.py:323` pins that three-word list at the observer level); the observe and
 operator verbs `hello`, `status`, `current`, `subscribe`, `unsubscribe`, `events` and `spans`
 (that is the order of the server's verb table in
 [`crates/serve/src/verbs.rs`](../crates/serve/src/verbs.rs), which is what `hello.verbs`

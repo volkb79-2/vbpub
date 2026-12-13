@@ -236,7 +236,9 @@ Add only the intended human or service identities to the appropriate groups:
   reader yet (P5c, `HOB-62`), so `procs` is absent from both levels' `hello.verbs` and a lawful
   request answers `unknown-verb` (P-3, HOB-135), not the retryable `budget`;
 - `hostobs-observer` grants annotation writes attributed to the caller's uid;
-  this socket serves `hello` and `annotate` only.
+  this socket serves `hello`, `annotate` and `resource-limits`. `resource-limits` is a third
+  optional source the capability set does not model: it answers a unit verdict or
+  `internal`/`facts-*`, never `unknown-verb` (`docs/WIRE.md` §4.3, §4.13).
 
 The probe runs as `hostobs` and never binds the sockets itself: systemd passes
 the three root-owned listening fds by their `FileDescriptorName`.
