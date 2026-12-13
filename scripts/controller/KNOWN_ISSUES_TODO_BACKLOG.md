@@ -3230,6 +3230,10 @@ Three separate gaps, one entry because they are one problem:
    `openai-codex-github2` job; it must bypass the tool with a bare launcher call, losing the run record,
    the pane lock and the monitor integration. `pi-review.sh` already accepts the account, so the gap is
    the tool's enums plus their tests, not the wrappers.
+   A second, measured witness (2026-12-13): `job-check.sh` refuses the same name — its route
+   `case` at `:77-98` lists `luna`, `sol`, the five `deepseek*` names and `opencode`, so a review
+   started on `openai-codex-github2` cannot be checked with its own route and the controller must
+   pass `none` and lose the trailer verdict. Two tools, one vocabulary, two enums, one missing.
 2. **`model-defaults.json` does not know the pi subscription accounts.** It is documented as "the ONE
    place model effort defaults and account entitlement live" (`README.md`, "Which launcher, which
    harness, which account") yet its `accounts` object lists `codex:github2`, `codex:volker` and the two
