@@ -52,25 +52,33 @@ owner set, and treat a peer guest as someone else's work.
 | Target | Install guest RAM | Disk | Installed system |
 |---|---|---|---|
 | btrfs (btrfs-only or combined's btrfs branch) | **2048 MiB** is proven | 20 GiB proven; `ROOT_GIB` sizes the root's END | boots with no media at 2048 MiB |
-| ZFS (ZFS-only or combined's ZFS branch) | **≥ 4096 MiB required today** | 20 GiB proven; one pool partition plus a 512 MiB ESP | boots with no media at 4096 MiB |
+| ZFS (ZFS-only or combined's ZFS branch) | **2048 MiB** from images built with D46; **4096 MiB** for an image built before it | 20 GiB proven; one pool partition plus a 512 MiB ESP | boots with no media at 4096 MiB (older images) |
 
-**Why ZFS install needs 4096 MiB, honestly.** The installer builds the OpenZFS
+**Why ZFS install needed 4096 MiB, honestly.** The installer builds the OpenZFS
 module with DKMS **on the live system**, and the live system's root is an
 `overlay` whose writable layer is a **tmpfs sized 50 % of guest RAM** (983 MiB
-at 2048 MiB RAM). The final `zfs.ko` link runs out of space there:
+at 2048 MiB RAM). The final `zfs.ko` link ran out of space there:
 `ld: .../module/zfs.ko: final close failed: No space left on device`, the
 installer reports `DR-ZFS-AUTOINSTALL-REFUSED … target was not written`
 (rc 3) and does not touch the disk. At 4096 MiB the same ISO and seed install
 cleanly. Measured record:
 `.controller-state/rollback/reports/TIER13-zfs-refused-2gib-20261210.md`.
 
+**The fix is a boot parameter, not more RAM (D46).** `live-boot` sizes that
+overlay from `overlay-size=`, so both ZFS-capable builders now pass
+`overlay-size=75%` on every live entry: at 2048 MiB the ceiling becomes about
+1536 MiB instead of 983 MiB, which clears the ~113 MiB shortfall. An image
+built from those builders therefore no longer needs 4096 MiB; an image built
+before them still does. Swap does **not** substitute: a tmpfs `size=` is an
+account limit that a later `swapon` cannot raise (`man 5 tmpfs`), and the
+installer zaps the target and writes only ESP plus pool (D24), so there is no
+target swap partition anyway (D46 states the full reasoning).
+
 Debian ships **no prebuilt ZFS kernel module** for trixie in main, contrib or
 backports (only `zfs-dkms` and userland), so this live build cannot be avoided
-by choosing another package. Making a **2 GiB** host work is planned, not
-implemented: see `PLAN-2026-12-13.md` Phase 2 in the controller's session
-directory (swap active before the build, then a larger live overlay) and
-`reports/ZFS-2GIB-FEASIBILITY-20261213.md`, which state that the goal is only
-claimed after a 2048 MiB install **and** both boot faces on both ZFS images.
+by choosing another package. The 2 GiB claim is **pending a proving run**: it
+counts only after a 2048 MiB install **and** both boot faces on both ZFS
+images (`reports/ZFS-2GIB-FEASIBILITY-20261213.md`).
 
 **The installed system's own needs** are ordinary Debian 13: it boots to
 multi-user and a console login with no medium attached, its root filesystem is
