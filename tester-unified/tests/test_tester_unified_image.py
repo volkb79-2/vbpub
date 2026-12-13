@@ -356,6 +356,8 @@ def _all_projects(root: Path, **overrides: str) -> Path:
                     '[project.optional-dependencies]\ntest = ["pytest>=8", "pytest-cov>=6"]\n',
         "libraries__cli-extended": '[project]\nname = "cli-extended"\ndependencies = []\n'
                                    '[build-system]\nrequires = ["setuptools==1", "wheel==3"]\n',
+        "wordpress-salvage": '[project]\nname = "wordpress-salvage"\ndependencies = ["requests>=2"]\n'
+                             '[project.optional-dependencies]\ntest = ["beautifulsoup4>=4"]\n',
     }
     base.update({key.replace("/", "__"): value for key, value in overrides.items()})
     return _tree(root, **base)
@@ -481,6 +483,7 @@ def _real_estate_layout(tmp_path):
     (tmp_path / "libraries").mkdir()
     (tmp_path / "libraries" / "cli-extended").symlink_to(REPO_ROOT / "libraries" / "cli-extended")
     (tmp_path / "libraries" / "patchseries").symlink_to(REPO_ROOT / "libraries" / "patchseries")
+    (tmp_path / "wordpress-salvage").symlink_to(REPO_ROOT / "wordpress-salvage")
     return tmp_path
 
 
@@ -3693,8 +3696,8 @@ def test_tester_unified_build_instructions_use_the_exact_wheel_builder():
         encoding="utf-8",
     )
 
-    assert "tester-unified/build-image.sh --wheel-dir run-gate-project/dist" in readme
-    assert "docker buildx build --load" in builder
+    assert "tester-unified/build-image.sh --builder default --wheel-dir run-gate-project/dist" in readme
+    assert 'docker buildx build --builder "$builder" --load' in builder
     assert '--build-context "run-gate-wheel=$wheel_stage"' in builder
     assert '"RUN_GATE_TESTER_VERSION=$run_gate_version"' in builder
     assert '"RUN_GATE_TESTER_WHEEL_SHA256=$run_gate_sha256"' in builder
@@ -3736,9 +3739,12 @@ def test_zero_release_image_base_and_cli_extended_source_are_explicit():
     consumers = (REPO_ROOT / "tester-unified" / "docs" / "CONSUMERS.md").read_text("utf-8")
     bootstrap = (REPO_ROOT / "docs" / "BOOTSTRAP-FROM-ZERO.md").read_text("utf-8")
 
-    # MDTC-02: the default base is tester-base (the floating MDT cockpit image is no longer the
-    # gate environment); the zero-release path stays an explicit --base-image.
-    assert re.search(r"^ARG TESTER_UNIFIED_BASE_IMAGE=tester-base:local$", dockerfile, re.MULTILINE)
+    # The committed release default is a recorded tag+digest; the developer entry point
+    # supplies tester-base:local explicitly through --base-image.
+    assert re.search(
+        r"^ARG TESTER_UNIFIED_BASE_IMAGE=ghcr\.io/volkb79-2/tester-base:0\.2\.0@sha256:[0-9a-f]{64}$",
+        dockerfile, re.MULTILINE,
+    )
     code_lines = "\n".join(
         line for line in dockerfile.splitlines() if not line.lstrip().startswith("#")
     )
@@ -3748,9 +3754,10 @@ def test_zero_release_image_base_and_cli_extended_source_are_explicit():
     assert "FROM ${TESTER_UNIFIED_BASE_IMAGE}" in dockerfile
     assert "docker compose version" in dockerfile
     assert 'packages="$packages docker-cli"' in dockerfile
-    assert '--base-image) base_image=${2:?}; shift 2 ;;' in builder
+    assert ': "${base_image:=tester-base:local}"' in builder
+    assert '--base-image) base_image=${2:?}; base_image_explicit=1; shift 2 ;;' in builder
     assert 'build_args+=(--build-arg "TESTER_UNIFIED_BASE_IMAGE=$base_image")' in builder
-    assert 'tester_gate_args+=(--image "$base_image")' in builder
+    assert 'tester_gate_args+=(--image "$preflight_image")' in builder
     assert 'cmru tester-gate "${tester_gate_args[@]}" /bin/true' in builder
     assert '--cli-extended-resolve) cli_extended_resolve=${2:?}; shift 2 ;;' in builder
     assert 'build_args+=(--build-arg "CLI_EXTENDED_WHEEL_SHA256=$cli_extended_sha256")' in builder
@@ -4626,7 +4633,10 @@ def _code_lines(dockerfile):
 def test_tester_unified_is_built_from_tester_base_with_no_other_fallback():
     """The final stage uses tester-base; Node and Go are explicit toolchain-only stages."""
     text = DOCKERFILE.read_text("utf-8")
-    assert re.search(r"^ARG TESTER_UNIFIED_BASE_IMAGE=tester-base:local$", text, re.MULTILINE)
+    assert re.search(
+        r"^ARG TESTER_UNIFIED_BASE_IMAGE=ghcr\.io/volkb79-2/tester-base:0\.2\.0@sha256:[0-9a-f]{64}$",
+        text, re.MULTILINE,
+    )
     froms = re.findall(r"^FROM (\S+)", text, re.MULTILINE)
     assert len(froms) == 3, froms
     assert froms[0].startswith("docker.io/library/node:")
@@ -5048,11 +5058,63 @@ def _run_build_image(tmp_path, *args, stub_fetcher=None, env=None):
     fetcher.write_text(stub_fetcher or "raise SystemExit('stub fetcher must not run')\n")
     scratch = tmp_path / "tmp"
     scratch.mkdir()
+    tester_env = {
+        "CGROUP_PARENT_DEV_GATES": "dev-gates.slice",
+        "CMRU_TESTER_UNIFIED_IMAGE": "tester-unified:preflight",
+        "CMRU_TESTER_MEMORY": "1g",
+        "CMRU_TESTER_MEMORY_SWAP": "2g",
+        "CMRU_TESTER_CPUS": "1",
+        "CMRU_TESTER_PIDS_LIMIT": "128",
+        "CMRU_TESTER_CGROUP_PROBE_IMAGE": f"probe@sha256:{'a' * 64}",
+    }
     return subprocess.run(
         ["bash", str(root / "tester-unified" / "build-image.sh"), *args],
         capture_output=True, text=True, check=False,
-        env={"PATH": os.environ["PATH"], "TMPDIR": str(scratch), **(env or {})},
+        env={"PATH": os.environ["PATH"], "TMPDIR": str(scratch), **tester_env, **(env or {})},
     ), scratch
+
+
+def test_build_image_lists_every_missing_tester_gate_input_in_one_refusal(tmp_path):
+    result, scratch = _run_build_image(
+        tmp_path,
+        env={
+            "CGROUP_PARENT_DEV_GATES": "",
+            "CMRU_TESTER_UNIFIED_IMAGE": "",
+            "CMRU_TESTER_MEMORY": "",
+            "CMRU_TESTER_MEMORY_SWAP": "",
+            "CMRU_TESTER_CPUS": "",
+            "CMRU_TESTER_PIDS_LIMIT": "",
+            "CMRU_TESTER_CGROUP_PROBE_IMAGE": "",
+        },
+    )
+    assert result.returncode == 2
+    for name in (
+        "CGROUP_PARENT_DEV_GATES",
+        "CMRU_TESTER_UNIFIED_IMAGE",
+        "CMRU_TESTER_MEMORY",
+        "CMRU_TESTER_MEMORY_SWAP",
+        "CMRU_TESTER_CPUS",
+        "CMRU_TESTER_PIDS_LIMIT",
+        "CMRU_TESTER_CGROUP_PROBE_IMAGE",
+    ):
+        assert name in result.stderr
+    assert result.stderr.count("missing required tester-unified build input(s)") == 1
+    assert list(scratch.iterdir()) == []
+
+
+def test_build_image_help_names_all_six_cmru_tester_values_and_the_builder_warning(tmp_path):
+    result, _scratch = _run_build_image(tmp_path, "--help")
+    assert result.returncode == 0
+    for name in (
+        "CMRU_TESTER_UNIFIED_IMAGE",
+        "CMRU_TESTER_MEMORY",
+        "CMRU_TESTER_MEMORY_SWAP",
+        "CMRU_TESTER_CPUS",
+        "CMRU_TESTER_PIDS_LIMIT",
+        "CMRU_TESTER_CGROUP_PROBE_IMAGE",
+    ):
+        assert name in result.stdout
+    assert "remote BuildKit cannot see local images" in result.stdout
 
 
 def test_build_image_refuses_published_and_wheel_dir_together_before_any_fetch(tmp_path):
@@ -5068,7 +5130,10 @@ def test_build_image_rejects_malformed_pip_age_durations(tmp_path, age):
 
 
 def test_build_image_checks_the_cgroup_parent_before_downloading(tmp_path):
-    result, scratch = _run_build_image(tmp_path, "--run-gate-published", "latest")
+    result, scratch = _run_build_image(
+        tmp_path, "--run-gate-published", "latest",
+        env={"CGROUP_PARENT_DEV_GATES": ""},
+    )
     assert result.returncode == 2 and "CGROUP_PARENT_DEV_GATES" in result.stderr
     assert "stub fetcher must not run" not in result.stderr
     assert list(scratch.iterdir()) == []
@@ -5276,7 +5341,16 @@ def _stub_docker_tree(tmp_path, *, present=(), pull_ok=True):
         tool.chmod(0o755)
     scratch = tmp_path / "tmp"
     scratch.mkdir(parents=True)
-    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "TMPDIR": str(scratch)}
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "TMPDIR": str(scratch),
+        "CMRU_TESTER_UNIFIED_IMAGE": "tester-unified:preflight",
+        "CMRU_TESTER_MEMORY": "1g",
+        "CMRU_TESTER_MEMORY_SWAP": "2g",
+        "CMRU_TESTER_CPUS": "1",
+        "CMRU_TESTER_PIDS_LIMIT": "128",
+        "CMRU_TESTER_CGROUP_PROBE_IMAGE": f"probe@sha256:{'a' * 64}",
+    }
     return root / "tester-unified" / "build-image.sh", env, log, wheel.parent
 
 
@@ -5294,6 +5368,26 @@ def _run_stub_build(tmp_path, base, *extra, present=(), pull_ok=True):
 def test_build_image_pulls_an_absent_base_that_names_a_registry_host(tmp_path, base):
     result, log = _run_stub_build(tmp_path, base)
     assert f"pull {base}" in log and result.returncode == 42, result.stderr
+
+
+def test_build_image_passes_the_selected_builder_to_buildx(tmp_path):
+    result, log = _run_stub_build(
+        tmp_path, "ghcr.io/x/y:1", "--builder", "default",
+        present=("ghcr.io/x/y:1",),
+    )
+    assert result.returncode == 42
+    assert "buildx build --builder default" in log
+
+
+def test_developer_build_defaults_to_the_local_tester_base(tmp_path):
+    script, env, log, wheel_dir = _stub_docker_tree(tmp_path, present=("tester-base:local",))
+    result = subprocess.run(
+        ["bash", str(script), "--wheel-dir", str(wheel_dir), "--cgroup-parent", "dev-gates.slice"],
+        capture_output=True, text=True, check=False, env=env,
+    )
+    docker_log = log.read_text(encoding="utf-8")
+    assert result.returncode == 42
+    assert "TESTER_UNIFIED_BASE_IMAGE=tester-base:local" in docker_log
 
 
 @pytest.mark.parametrize("base", ["python:3.14-trixie", "myorg/base:local", "tester-base:local"])

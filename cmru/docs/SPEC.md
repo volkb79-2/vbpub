@@ -158,10 +158,11 @@ object ID for any requested ref is indeterminate promotion state and MUST withho
 just like a failed remote query.
 Every new release transaction MUST capture the exact origin tag refs before release work starts.
 Abandonment MUST compare reachable remote tags with that immutable snapshot, including tags at
-the original snapshot commit, and MUST withhold cleanup when a reachable tag is new, retargeted,
-or cannot be classified because the retained transaction predates snapshots. After confirmation,
-CMRU MUST recheck the exact candidate and main branch refs and the complete tag-ref set before
-the first mutation. Candidate deletion MUST use a lease against the inspected object ID; local
+the original snapshot commit. A changed selected-scope tag MUST still withhold cleanup when the
+candidate head is in `origin/main`, any origin tag points at it, a changed tag disappeared, or any
+check is indeterminate. Otherwise the tag change is external and MUST NOT alone withhold it; CMRU MUST print the ancestry answer, all origin tags at the head, changed tag names, and exact operator commands. A transaction without a snapshot remains withheld.
+After confirmation, CMRU MUST recheck exact candidate/main refs and the complete tag-ref set before mutation, repeating the candidate-head and all-origin-tags evidence.
+Candidate deletion MUST use a lease against the inspected object ID; local
 cleanup MUST wait until remote deletion has been verified.
 Abandonment MUST remove only the selected CMRU origin candidate ref, local worktree and
 branch, and transaction sidecars. It MUST NOT rewrite `origin/main`, delete public release
@@ -178,8 +179,7 @@ of that transaction's sidecars; a candidate with commits `origin/main` lacks MUS
 complete candidate plan, but MUST NOT call a mutation helper, remove local or remote refs,
 remove a worktree, delete a sidecar, or alter public assets. Candidate output MUST state
 that the worktree and its in-worktree logs/artifacts will be removed and that `origin/main`
-will remain unchanged. For a completed feature-source release it MUST also state that public
-release tags and assets are preserved.
+will remain unchanged. The retire-or-withhold evidence MUST match the pre-mutation recheck; a completed feature-source release also states that public release tags and assets are preserved.
 
 `cmru cleanup` is separate from abandonment. Its configured remote policy may delete GitHub
 Release records and their assets, matching Git tags, and GHCR package versions; it MUST NOT
@@ -272,13 +272,15 @@ cannot be one atomic Git commit. The gate runs in the real gate environment befo
 public artifact. The public artifact is built from the exact gated candidate commit; only after
 that build/publish succeeds does cmru push that same `HEAD` to `origin/main`.
 A non-fast-forward rejection (REL-04) never rewrites the candidate by rebasing it onto a
-different source commit and never force-pushes: cmru fetches, verifies that the new `origin/main`
-commits did not touch the released project's own paths, merges `origin/main` INTO the candidate
-(`--no-ff`, `Merge origin/main into release candidate <tag>`) and pushes again, at most three
-attempts. A conflict (aborted, candidate unchanged), a touched project path, unknown paths or
-exhausted attempts fail closed after publication with manual recovery instructions; the tag and
-published state are kept. Non-race push failures (authentication, hooks, network) fail
-immediately. A failed build (never a failed publish) after the tag push rolls that tag back,
+different source commit and never force-pushes: cmru fetches `origin/main`, merges it INTO the
+candidate (`--no-ff`, `Merge origin/main into release candidate <tag>`) and pushes again, at most
+three attempts. When the new `origin/main` commits changed the released project's own paths,
+cmru reports the affected paths but promotes on a clean merge: the tag points at the candidate
+commit, so main's newer project commits do not change what was gated, built, or published. A
+merge conflict (aborted, candidate unchanged), any other merge failure, or exhausted attempts
+fails closed after publication with manual recovery instructions; the tag and published state
+are kept. Non-race push failures (authentication, hooks, network) fail immediately. A failed build
+(never a failed publish) after the tag push rolls that tag back,
 locally and on `origin`, each deletion pinned to the object cmru pushed, and records an
 absence proof so `--resume` proceeds; once the publish (`push`) step has begun the tag is never
 touched and the message prints the tag, its object id and the exact recovery commands.
@@ -1641,7 +1643,9 @@ may commit; optional `artifact_dirs` lists publishable-output directories eligib
 artifact retention. Optional `evidence_paths` lists commit-bound files or directories
 the successful release gate produces for retention. Evidence paths MUST be project-relative,
 MUST contain no `..` escape, and MUST resolve without symlinks in the isolated worktree;
-they are a bounded declaration, never a glob or an inferred directory.
+they are a bounded declaration, never a glob or an inferred directory. A declared path that is
+absent at retention time produces the degraded outcome in S3.5; it does not discard the other
+available evidence or artifacts.
 
 **S-REL.4c — Optional record step (rigor C-1).** `[project.release].record_step = "<step>"`
 names one more declared `[steps.<name>]` command. It MUST NOT be `push`, `run-tests`,
@@ -2627,8 +2631,8 @@ still work, but anything that opens `/dev/tty` (sudo, ssh or git prompts) fails 
 are non-interactive.
 
 **S3.5 — Transaction evidence lifecycle.** Release failure MUST retain its worktree, logs,
-artifacts, and generated gate evidence for inspection/resume. Successful release MUST remove
-the worktree, but MUST retain its project logs, declared artifacts, and declared gate evidence
+artifacts, and generated gate evidence for inspection/resume. A fully successful release MUST
+remove the worktree, but MUST retain its project logs, declared artifacts, and declared gate evidence
 by default before doing so: logs move to `<project>/logs/cmru-release/<immutable-id>/`, declared
 `project.release.artifact_dirs` move to `<project>/artifacts/<immutable-id>/` with the existing
 `release.json` source-commit and SHA-256 inventory, and declared `project.release.evidence_paths`
@@ -2638,7 +2642,14 @@ SHA-256 hash/byte inventory. `release --discard logs`, `--discard artifacts`,
 and `--discard evidence` are explicit independent opt-outs. A project declaring no
 `artifact_dirs` or no `evidence_paths` has nothing to retain for that half and is skipped
 without error — retention applies uniformly across every orchestrated project, not all of
-which build a local artifact or produce commit-bound evidence. `cmru build` MUST use an isolated
+which build a local artifact or produce commit-bound evidence. When all declared evidence paths
+exist, successful retention keeps its existing output and files byte-for-byte unchanged. When a
+declared evidence path is missing, retention MUST continue collecting every available evidence
+path, log, and built artifact; the evidence manifest records the missing declarations, and the
+release ends with the distinct `SUCCEEDED-WITH-DEGRADED-EVIDENCE` outcome and exit code 6. The
+message MUST lead with the fact that the release was published and promoted successfully, name
+each missing declaration, name each retained destination, and state that the retained set is
+incomplete; the candidate worktree is retained for inspection. `cmru build` MUST use an isolated
 `cmru-build-<YYYYMMDD_HHMMSS>-<scope>-<workspace-id>` worktree (S-CLI.5b) created at the commit
 the invoking checkout or worktree is on (`git rev-parse HEAD`, pushed or not; KI-95). A build
 never publishes, so it performs no fetch and no local-ahead check by default.
@@ -3217,7 +3228,7 @@ instead of inventing a new provenance story for an external tool.
 
 ## S8 — Exit Codes
 
-cmru uses a five-value exit code scheme. Codes 0-3 carry the same meanings as CIU S10.3
+cmru uses an extended exit code scheme. Codes 0-3 carry the same meanings as CIU S10.3
 (`0` success, `1` runtime failure, `2` configuration/validation error, `3` environment
 prerequisite missing); cmru adds `4`, which CIU does not have (CIU S10.3 stops at `3`, and its
 `2` also covers argparse usage errors, as cmru's does). The scheme is therefore a superset of, not
@@ -3230,6 +3241,7 @@ identical to, CIU S10.3 (redesign section E, CLI-16):
 | `2` | Usage or configuration error (missing required field, unknown key, parse error, bad argument) |
 | `3` | Missing prerequisite, including an unavailable registry metadata source, required environment variable, external tool, a `tester-gate` missing its required configuration, and a cmru that is not installed as a distribution |
 | `4` | Refused by policy or verification; nothing was changed. `cmru versions` uses it for an age-window refusal (the release exists but is newer than the target's cutoff) |
+| `6` | Release published and promoted successfully, but declared evidence retention was incomplete (`SUCCEEDED-WITH-DEGRADED-EVIDENCE`); available outputs were retained and the candidate worktree remains for inspection |
 
 A refusal made before anything changed exits `4` in EVERY verb that can refuse; `1` is reserved
 for failure after the operation started. The refusal is one exception type
@@ -3313,9 +3325,9 @@ covered by the existing subtree mount.
 | Key | Type | Requirement and meaning |
 |---|---|---|
 | `project_root` | path | Required. Relative to the directory containing the config. It is the base for copied source paths and for the default wheel project root. |
-| `dist_dir` | path | Optional; defaults to `dist`. Relative to `project_root`. It MUST resolve (after symlinks) to a strict descendant of `project_root` (S9.4). A legacy no-variant build removes this whole tree before assembly. A variant build removes only `bundle_dir`, `client_dir` and that variant's archive, preserving sibling variant archives. |
-| `bundle_dir` | path | Optional; defaults to `bundle`. Relative to `dist_dir`; this is the assembled archive root. It MUST resolve to a strict descendant of `dist_dir` and MUST NOT equal, contain, or be contained by `client_dir`. |
-| `client_dir` | path | Optional; defaults to `client`. Relative to `dist_dir`; enabled wheel builds place client wheels here. It MUST resolve to a strict descendant of `dist_dir` and MUST NOT equal, contain, or be contained by `bundle_dir`. |
+| `dist_dir` | path | Optional; defaults to `dist`. Relative to `project_root`. It MUST not resolve through a symlink and MUST resolve to a strict descendant of `project_root` (S9.4). Git-derived validation refuses a directory containing any index-tracked path or overlapping the repository/worktree Git administrative paths. A legacy no-variant build removes this whole tree before assembly. A variant build removes only `bundle_dir`, `client_dir` and that variant's archive, preserving sibling variant archives. |
+| `bundle_dir` | path | Optional; defaults to `bundle`. Relative to `dist_dir`; this is the assembled archive root. It MUST not resolve through a symlink, MUST resolve to a strict descendant of `dist_dir`, and MUST NOT equal, contain, or be contained by `client_dir`. Its containing `dist_dir` must pass the tracked/Git-administrative ownership check. |
+| `client_dir` | path | Optional; defaults to `client`. Relative to `dist_dir`; enabled wheel builds place client wheels here. It MUST not resolve through a symlink, MUST resolve to a strict descendant of `dist_dir`, and MUST NOT equal, contain, or be contained by `bundle_dir`. Its containing `dist_dir` must pass the tracked/Git-administrative ownership check. |
 | `[wheel].enabled` | boolean | Optional; defaults to `false`. Enables `python -m pip wheel`. |
 | `[wheel].python_bin` | string | Optional; defaults to `python3`. Executable used for the wheel build. |
 | `[wheel].project_root` | path | Optional; defaults to `project_root`. A relative value is based on the config directory. |
@@ -3323,7 +3335,8 @@ covered by the existing subtree mount.
 | `[archive].name_template` | string | Required. Filename template containing exactly one plain `{version}` field and no path separators; `bundle-build` uses the named environment value when set, otherwise it supplies the CMRU-derived development version. A direct `run_bundle()` caller may pass `version_fallback`. The resulting filename is checked again after substitution. |
 | `[archive].version_env` | string | Required. Name of the environment variable used for an explicit release version. When that variable is unset, `bundle-build` resolves a development version from the selected project's CMRU release plan and current Git identity. |
 | `[archive].format` | string | Optional; defaults to `gztar`. Allowed values: `tar`, `gztar`, `bztar`, `xztar`, `zip`. The deterministic normalized writer is guaranteed for `xztar`. |
-| `[archive].keep` | array of strings | Optional; defaults to empty. Each value is one exact bundle-relative POSIX file path, with no glob syntax, absolute path, or traversal. It lets that named file pass the suffix hard-exclude filter at copy, archive, and manifest time. The path must exist as a regular file after copy/vendor/stage. Hard-excluded names (`.git`, `.ciu`, `ciu.env`, `minisign.key`, cache directories, `node_modules`) and `.pyc` files cannot be kept. There is no implicit exception for `pyproject.toml`; set `keep = ["pyproject.toml"]` under `[archive]` when that bundle-relative file is needed. |
+| `[archive].keep` | array of strings | Optional; defaults to empty. Each value is one exact, case-sensitive bundle-relative POSIX file path, with no glob syntax, absolute path, or traversal. It lets that named regular file pass the protected suffix or `.env` / `.env.*` name class at copy, archive, and manifest time. The path must exist as a regular file after copy/vendor/stage. Hard-excluded names (`.git`, `.ciu`, the default and configured credential filenames, cache directories, `node_modules`) and `.pyc` files cannot be kept. There is no implicit exception for `pyproject.toml`; set `keep = ["pyproject.toml"]` under `[archive]` when that bundle-relative file is needed. |
+| `[archive].extra_secret_names` | array of strings | Optional; defaults to empty. Exact, case-insensitive basenames added to the default non-keepable credential-name set. Entries must be filenames without path or glob syntax. This only extends protection: it cannot remove defaults, and a configured name cannot be enabled through `keep`. Default names include OpenSSH private keys (`id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, and their `_sk` variants), `.netrc`, `.git-credentials`, `.npmrc`, `.pypirc`, `.pgpass`, `.authinfo`, `.htpasswd`, `auth.json`, `credentials.json`, `client_secret.json`, `application_default_credentials.json`, `service-account.json`, and `secrets.json`. |
 | `[archive].keep_tree` | boolean | Optional; defaults to `false`. After the archive and any configured manifest are created successfully, CMRU removes both `bundle_dir` and the wheel output `client_dir` from `dist_dir`; `true` retains both trees. Failures after staging starts retain both trees for diagnosis. |
 | `[copy].files` | array of strings | Within the required `[copy]` table; defaults to an empty list when omitted. File paths are resolved from `project_root`. |
 | `[copy].dirs` | array of strings | Within the required `[copy]` table; defaults to an empty list when omitted. Directory paths are resolved from `project_root`. |
@@ -3365,9 +3378,10 @@ separator. `[archive].keep` paths describe the final output layout: `copy.dirs =
 ["a/b"]` writes under `b/`, while a `copy.files` entry is flattened to its
 basename. Suffix rules apply to regular files; directories whose names end in a
 protected suffix are traversed. CMRU emits one WARN per skipped copy path per
-build. A stage-created suffix-class file without an exact keep entry fails with
-its path. Suffix matching is currently case-sensitive, and secret-class names
-outside the exclusion list remain eligible (KI-167). Included source symlinks
+build. Suffix matching is case-insensitive, and `.env` / `.env.*` is protected
+in any case. A stage-created protected file without an exact keep entry fails
+with its path. `[archive].extra_secret_names` adds exact credential basenames but
+cannot replace or shrink the defaults. Included source symlinks
 and stage-created symlinks are refused, so the archive writer does not
 dereference their targets. Set `keep_tree = true` only when a later consumer
 needs the assembled bundle and wheel trees; the default removes both after a
@@ -3389,17 +3403,21 @@ configuration boundary (KI-33).
 
 - Archive membership comes from configured copy paths and generated wheel, vendor, and stage
   outputs. One bundle-relative hard-exclude predicate filters copied files, archive members, and
-  manifest entries; suffix classes can pass only through exact `[archive].keep` paths. Suffix
-  rules apply to regular files, so a directory named `certs.pem/` is traversed.
-- The name-class exclusions and `.pyc`/`__pycache__` remain non-keepable. A suffix-class file
-  left by stage without a keep entry fails closed before the manifest or archive is written.
-- `dist_dir` MUST resolve to a strict descendant of `project_root` (KI-175). A value that equals
-  `project_root`, resolves to its parent or any other outside directory, or reaches outside
-  through a symlink is refused during configuration parsing with an error that names `dist_dir`,
-  the resolved path and `project_root`. The legacy no-variant build removes `dist_dir` whole, so
-  every recursive removal (`dist_dir`, `bundle_dir`, `client_dir`) rechecks this containment, and
-  that the paths are still canonical, on freshly resolved paths immediately before it runs; a path
-  that changed after parsing is refused before anything is deleted.
+  manifest entries; protected suffix and `.env` classes can pass only through exact, case-sensitive
+  `[archive].keep` paths. Suffix rules apply to regular files, so a directory named `certs.pem/`
+  is traversed. Suffix and `.env` / `.env.*` matching is case-insensitive.
+- The default and `[archive].extra_secret_names` credential-name classes and
+  `.pyc`/`__pycache__` remain non-keepable. A protected file left by stage without a keep entry
+  fails closed before the manifest or archive is written.
+- `dist_dir` MUST not resolve through a symlink and MUST resolve to a strict descendant of
+  `project_root` (KI-175, KI-181). A value that equals `project_root`, resolves to its parent, or
+  otherwise escapes is refused during configuration parsing. Git facts, not a directory-name
+  deny-list, determine project ownership: any index-tracked path at or below `dist_dir`, and any
+  overlap with `git rev-parse --absolute-git-dir` or `--git-common-dir`, is refused before any
+  file is touched. A symlink target inside the project but outside the output subtree is likewise
+  refused. The legacy no-variant build removes `dist_dir` whole, so every recursive removal
+  (`dist_dir`, `bundle_dir`, `client_dir`) rechecks containment, canonical paths, tracked content,
+  and Git-administrative overlap on freshly resolved paths immediately before it runs.
 - `bundle_dir` and `client_dir` MUST resolve to distinct, non-overlapping strict descendants of
   `dist_dir`. Equal paths, nested staging paths, `dist_dir` itself, its parent, and paths outside it
   are refused during configuration parsing before any output file is changed. Variant pre-build
@@ -3417,13 +3435,14 @@ configuration boundary (KI-33).
   members sorted by path in byte order.
 - Compression: `tarfile` with `mode="w:xz"` (fixed format; no timestamp in container).
 - Hard excludes applied at each bundle boundary: `.git`, `.ciu`, rendered `*.toml`, `ciu.env`,
-  `minisign.key`, `__pycache__`, `*.pyc`, `*.log`, `*.pem/.key/.crt` and similar. Formats other
-  than `xztar` archive a filtered temporary copy through the standard archive writer.
+  `minisign.key`, common private-key and credential filenames, configured exact credential
+  basenames, `__pycache__`, `*.pyc`, `*.log`, `*.pem/.key/.crt`, and `.env` / `.env.*`. Formats
+  other than `xztar` archive a filtered temporary copy through the standard archive writer.
   A source-package metadata file such as `client/pyproject.toml` is included only when that
   exact bundle-relative file path appears in `[archive].keep`; there is no implicit `.toml`
   exception. For a root `pyproject.toml`, add `keep = ["pyproject.toml"]` under `[archive]`.
-- Suffix matching is case-sensitive; secret-class names outside the configured exclusion list
-  remain eligible (KI-167). With a manifest, archive-eligible path membership is rechecked against
+- Protected suffix and dotenv matching is case-insensitive; `[archive].keep` remains exact and
+  case-sensitive. With a manifest, archive-eligible path membership is rechecked against
   the manifest immediately before archiving. This catches paths added or removed since manifest
   creation, but a concurrent writer can change paths or file contents after the check and before
   archive reading; the bundle tree must remain private during the build.

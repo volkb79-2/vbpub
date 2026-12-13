@@ -414,6 +414,12 @@ fi
 export CODEX_SQLITE_HOME=${CODEX_SQLITE_HOME:-"$HOME/.codex/sqlite-shared"}
 model=${CODEX_MODEL:-$default_model}
 effort=${CODEX_EFFORT:-$default_effort}
+# The approved project-document bound. It is a `-c` override, and codex 0.174.0
+# silently IGNORES a `-c` key it does not know (`-c totally_bogus_key=1` loads and
+# runs), so a stale key would leave the bound unapplied with nothing to show for it.
+project_doc_key=project_doc_max_bytes
+project_doc_bytes=131072
+project_doc_args=(-c "$project_doc_key=$project_doc_bytes")
 case $effort in
   minimal|low|medium|high|xhigh|max) ;;
   *)
@@ -467,6 +473,24 @@ if [[ -n $od_start_kind ]]; then
   export CODEX_HOME=$route_home
 fi
 
+# Prove the installed CLI KNOWS the key before the launch: one probe with a value the
+# key cannot accept. A CLI that knows it refuses that value and names the key (the
+# type is usize: `in \`project_doc_max_bytes\``); a CLI that does not know the key
+# ignores both the key and the value. Probe output that names no such key is a
+# refusal, because launching without the bound is the silent wrong answer.
+codex_project_doc_guard() {
+  local probe
+  probe=$(codex exec -c "$project_doc_key=__controller-probe-not-a-number__" \
+    --skip-git-repo-check -s read-only - </dev/null 2>&1) || true
+  case $probe in
+    *"$project_doc_key"*) return 0 ;;
+  esac
+  echo "codex-impl: the installed codex CLI does not accept $project_doc_key=$project_doc_bytes; refusing to launch without the project-document bound" >&2
+  printf '  probe output: %s\n' "${probe//$'\n'/ | }" >&2
+  echo '  a bound the CLI ignores is worse than none: fix the CLI version or the key, then relaunch' >&2
+  exit 2
+}
+codex_project_doc_guard
 # Held, preflighted AND past every refusal (a bad route, a bad continuation
 # count, blocked accounts): only now may this invocation write its owner record.
 # A launch that refuses earlier leaves the previous owner's identity readable,
@@ -533,7 +557,7 @@ if [[ $mode == resume ]]; then
   # inherited flock is what made a SIGKILLed wrapper strand its run name
   # ('owned by pid <dead>' forever, and later resumes refused with exit 2).
   if (cd -- "$worktree" && controller_close_ownership_fds && \
-    nice codex exec resume -m "$model" -c "model_reasoning_effort=\"$effort\"" \
+    nice codex exec resume -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\"$effort\"" \
     --skip-git-repo-check --json "$session_id" - <<< "$prompt_text" > "$out/$name.jsonl" 2> "$out/$name.err"); then
     rc=0
   else
@@ -546,7 +570,7 @@ else
   # deliberately keeps a recording name alive), so no stream removal is needed.
   # Same rule as the resume above: the agent closes the ownership descriptor.
   if (controller_close_ownership_fds && \
-    nice codex exec -C "$worktree" -m "$model" -c "model_reasoning_effort=\"$effort\"" \
+    nice codex exec -C "$worktree" -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\"$effort\"" \
     -s danger-full-access --skip-git-repo-check --json - \
     <<< "$prompt_text" > "$out/$name.jsonl" 2> "$out/$name.err"); then
     rc=0
@@ -621,7 +645,7 @@ while (( auto_count < auto_limit )) && reasoning_end "$out/$name.jsonl"; do
   auto_count=$((auto_count + 1))
   attempt_stream=$(mktemp "$out/.${name}.autoresume.XXXXXX") || { echo 'could not create auto-resume stream' >&2; rc=1; break; }
   if (cd -- "$worktree" && controller_close_ownership_fds && \
-    nice codex exec resume -m "$model" -c "model_reasoning_effort=\"$effort\"" \
+    nice codex exec resume -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\"$effort\"" \
     --skip-git-repo-check --json "$thread_id" - <<< "$continue_prompt_text" > "$attempt_stream" 2>> "$out/$name.err"); then
     attempt_rc=0
   else

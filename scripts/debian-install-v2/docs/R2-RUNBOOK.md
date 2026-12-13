@@ -32,10 +32,14 @@ This `2g` lane takes 2 of a host's 4 admission slots: three shards need two host
 Cowtree btrfs cheap-clone workspace refuses `--jobs 2` by name (`--jobs 1` there also moves
 `resource_sha256`; only its `crashed`/`hung`/`budget_exceeded` records then re-execute).
 
-**Read the verdict in `lane.log`.** `remote-gate.sh` anchors on the REQUESTED lane (`:291`), a shard
-prints `run-gate: lane 'r2.shard<K>of3' verdict ...` (`run_gate.py:474`), so the anchored read finds
-nothing and exit code plus slice `oom_kill` delta decide: a shard that legitimately ended
-`BUDGET_EXCEEDED` (exit 4) while ANY kill happened is reported `INCONCLUSIVE-OOM`, exit 76 (`:305`).
+**Read the verdict in `lane.log`.** `remote-gate.sh` anchors on the REQUESTED lane **and accepts its
+exact `.shard<K>of<N>` form**, so a shard's own line
+`run-gate: lane 'r2.shard<K>of3' verdict ...` is found and decides: a shard that legitimately ended
+`BUDGET_EXCEEDED` (exit 4) keeps exit 4 and is never reported `INCONCLUSIVE-OOM`, whatever the slice
+`oom_kill` delta says. A line naming a DIFFERENT lane (`r2x`, `r2.other`, a malformed or extra shard
+suffix) is refused as this run's verdict, and only then do the exit code plus the slice `oom_kill`
+delta decide (an OOM kill during a run that printed no verdict of its own is `INCONCLUSIVE-OOM`,
+exit 76).
 
 ## 3. Run the three shards (the controller does this)
 

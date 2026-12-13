@@ -34,6 +34,17 @@
   `a_transient_unit_with_a_fragment_outside_the_root_is_not_loaded` (the old contrived
   transient-empty fixture is gone).
 
+- **Changed (P-2, supersedes HOB-133):** `resource-limits/1` is answered from a published
+  acquisition map, not acquired on the serve turn. One named worker thread resolves the unit
+  and reads every enclosing slice; a request reads the map and admits at most one refresh per
+  name with a non-blocking `try_send`, and a request with no complete record is answered
+  `facts-cold`, `facts-stale`, `facts-overloaded`, `facts-source-lost` or `facts-too-large`.
+  The map is bounded by entries and by projected wire bytes (oldest entry evicted first), each
+  entry is fresh for the configured `facts_max_age_ms` measured from its acquisition's
+  completion, and the three map bounds join the two resolver keys as required
+  `[resource_limits]` configuration. Witnesses, the bounds as arithmetic and the rejected
+  designs: `docs/reports/P2-REPORT-20261213.md`.
+
 - **Changed (P-6a item 4, HOB-82, D-P6A-2):** a cgroup directory whose name is not valid
   UTF-8 has no path label — the wire carries one as a UTF-8 string — so it is now decidedly
   unpublishable instead of accidentally so. `kernel::fs::Entry` keeps the listed name as the
@@ -46,14 +57,15 @@
   log is `/cg`, `/cg/good`, so no invented path is ever addressed) and
   `a_name_that_is_not_utf8_keeps_its_bytes_and_has_no_label` (`fs.rs`: the listing keeps the
   bytes and offers no label). WIRE §4.7 states the rule; the rejected alternatives are in
-  `P6A-REPORT.md` (D-P6A-2).
+  `docs/reports/P6A-REPORT-20261213.md` (D-P6A-2).
 
 - **Fixed (P-6a item 3, HOB-76):** `read_cgroup` opened 14 files per cgroup and `read_host`
   opened `/proc/meminfo`, `/proc/vmstat`, the host-wide `/proc/pressure/*` files and the boot id,
   although `cpu.weight`, `memory.max`, `pids.max` and every host-wide PSI/meminfo/vmstat fact fed
   no registered metric — about a third of the per-tick reads. `kernel::cgroup::read_cgroup_files`
-  now reads only the files a caller names (`read_cgroup` delegates with the full
-  `CGROUP_FILES` list), and `sampler.rs` derives that list from `METRIC_MAPPINGS` (eleven cgroup
+  now reads only the files a caller names, and it is the one reader: the whole `CGROUP_FILES`
+  list is no longer a read set but the declared name→absence table the sampler resolves each
+  derived name against, and `sampler.rs` derives its list from `METRIC_MAPPINGS` (eleven cgroup
   files; a mapped file with no declared absence is a typed start-up refusal). `procfs::HostSnapshot`
   is narrowed to the two files the tick publishes, `/proc/stat` and `/proc/loadavg`.
   Witnesses: `a_full_tick_renders_byte_for_byte_the_tick_the_read_cut_back_left` compares a
@@ -73,10 +85,12 @@
   cap, so a tick cost O(all cgroups) and the DFS stack could hold `depth × max_entries` pairs.
   `sampler.rs`'s `walk` is now bounded by the same `max_rows + 1` the query layer uses: at most
   that many visits, at most that many candidates on the stack (`rows + stack <= cap`), and no
-  descent past the cap or past a label longer than `MAX_LABEL_LEN` (whose descendants could not
-  be published either). Directories the walk saw but did not push, and cgroups popped after the
-  visit bound was spent, are counted once in `probe.cgroups_skipped`; a subtree below an
-  unvisited cgroup is not listed, so the counter stays the documented lower bound (WIRE §4.7).
+  descent past the cap or past a label the model refuses (`identity::label_is_usable`: longer
+  than `MAX_LABEL_LEN` or carrying a control byte; a descendant's label inherits either defect,
+  so its subtree could not be published either). Directories the walk saw but did not push,
+  and cgroups popped after the visit bound was spent, are counted once in
+  `probe.cgroups_skipped`; a subtree below an unvisited cgroup is not listed, so the counter
+  stays the documented lower bound (WIRE §4.7).
   Witnesses `the_walk_visits_at_most_the_row_cap_of_a_tree_far_larger_than_it` (156 cgroups,
   cap 4: 4 rows, 4 visits, stack high water 3) and
   `a_tree_deeper_than_the_walk_bound_is_truncated_and_counted_not_overflowed` (60-deep chain,

@@ -724,9 +724,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use hostobs_kernel::fs::MemFs;
-    use hostobs_probe::hostfacts::{
-        FactsAnswer, FactsConfig, HostFacts, HostFactsHandle, HostFactsWorker,
-    };
+    use hostobs_probe::hostfacts::{FactsConfig, HostFacts, HostFactsHandle, HostFactsWorker};
     use hostobs_probe::live::ProbeBackend;
     use hostobs_probe::systemd::{Resolution, UnitResolver};
     use hostobs_proto::envelope::{check_end, check_evt, check_rep};
@@ -894,11 +892,8 @@ mod tests {
             let Some(host_facts) = &self.host_facts else {
                 return Err(hostobs_serve::resource_limits::LimitsRefusal::Internal);
             };
-            match host_facts.answer(&args.unit, self.fixed.seen) {
-                FactsAnswer::Facts(facts) => Ok(facts.as_ref().clone()),
-                FactsAnswer::Refused(refusal) => Err(refusal),
-                FactsAnswer::Retry(state) => Err(state.refusal()),
-            }
+            // One mapping, in `hostfacts`: this test backend and the production one share it.
+            host_facts.answer(&args.unit, self.fixed.seen).into()
         }
 
         fn connection_closed(&mut self, conn: hostobs_serve::hub::ConnId) {

@@ -12,15 +12,17 @@ wheel_dir_given=0
 image_tag="tester-unified:local"
 cgroup_parent="${CGROUP_PARENT_DEV_GATES:-}"
 base_image=""
+base_image_explicit=0
 cli_extended_resolve=""
 cli_extended_sha256=""
 no_cache=0
 pull_base=0
 run_gate_published=""
 pip_min_release_age=""
+builder="${TESTER_UNIFIED_BUILDER:-mdt-managed}"
 
 usage() {
-  echo "usage: $0 [--wheel-dir DIR | --run-gate-published VERSION|latest] [--pip-min-release-age DURATION] [--tag IMAGE] [--base-image IMAGE] [--pull-base] [--cli-extended-resolve pinned|latest|local] [--cli-extended-wheel-sha256 HEX (required for latest and local)] [--no-cache] [--cgroup-parent SLICE]" >&2
+  echo "usage: $0 [--wheel-dir DIR | --run-gate-published VERSION|latest] [--pip-min-release-age DURATION] [--tag IMAGE] [--base-image IMAGE] [--pull-base] [--builder NAME] [--cli-extended-resolve pinned|latest|local] [--cli-extended-wheel-sha256 HEX (required for latest and local)] [--no-cache] [--cgroup-parent SLICE]" >&2
   exit 2
 }
 
@@ -30,17 +32,21 @@ while [[ $# -gt 0 ]]; do
     --run-gate-published) run_gate_published=${2:?}; shift 2 ;;
     --pip-min-release-age) pip_min_release_age=${2:?}; shift 2 ;;
     --tag) image_tag=${2:?}; shift 2 ;;
-    --base-image) base_image=${2:?}; shift 2 ;;
+    --base-image) base_image=${2:?}; base_image_explicit=1; shift 2 ;;
     --cli-extended-resolve) cli_extended_resolve=${2:?}; shift 2 ;;
     --cli-extended-wheel-sha256) cli_extended_sha256=${2:?}; shift 2 ;;
     --no-cache) no_cache=1; shift ;;
     --pull-base) pull_base=1; shift ;;
     --cgroup-parent) cgroup_parent=${2:?}; shift 2 ;;
+    --builder) builder=${2:?}; shift 2 ;;
     -h|--help)
-      echo "usage: $0 [--wheel-dir DIR | --run-gate-published VERSION|latest] [--pip-min-release-age DURATION] [--tag IMAGE] [--base-image IMAGE] [--pull-base] [--cli-extended-resolve pinned|latest|local] [--cli-extended-wheel-sha256 HEX (required for latest and local)] [--no-cache] [--cgroup-parent SLICE]"
+      echo "This is the developer-build entry point (default base: tester-base:local). cmru release uses tester-unified/scripts/release_image.py."
+      echo "usage: $0 [--wheel-dir DIR | --run-gate-published VERSION|latest] [--pip-min-release-age DURATION] [--tag IMAGE] [--base-image IMAGE] [--pull-base] [--builder NAME] [--cli-extended-resolve pinned|latest|local] [--cli-extended-wheel-sha256 HEX (required for latest and local)] [--no-cache] [--cgroup-parent SLICE]"
       echo "  --pull-base                pull the base image when it is absent locally even though its reference names no registry host"
       echo "                             (a Docker Hub reference such as python:3.14-trixie); a reference whose first component is a host"
       echo "                             (ghcr.io/..., localhost:5000/...) is always pulled when absent, and a bare local tag never is"
+      echo "  --builder NAME             select the Buildx builder (default: mdt-managed, or TESTER_UNIFIED_BUILDER); use 'default'"
+      echo "                             when the base exists only in the local Docker daemon: a remote BuildKit cannot see local images"
       echo "  --wheel-dir DIR            install the one run_gate-*.whl in DIR (default: run-gate-project/dist, a developer build)"
       echo "  --run-gate-published X.Y.Z|latest"
       echo "                             install the PUBLISHED Run-Gate wheel instead (run-gate-vX.Y.Z, or the run-gate-latest pointer),"
@@ -48,11 +54,57 @@ while [[ $# -gt 0 ]]; do
       echo "  --pip-min-release-age PnD  THIRD-PARTY releases must be at least n days old (pip --uploaded-prior-to; default P14D);"
       echo "                             pair with --no-cache so the dependency layer is re-resolved. First-party wheels"
       echo "                             (run-gate, cli-extended, cmru) are never aged: always the published release"
+      echo "  Required tester-gate inputs (normally inherited from cmru.orchestration.toml by cmru release):"
+      echo "    CMRU_TESTER_UNIFIED_IMAGE       preflight image (not needed with --base-image)"
+      echo "    CMRU_TESTER_MEMORY              gate container user-space memory cap"
+      echo "    CMRU_TESTER_MEMORY_SWAP         combined memory-plus-swap cap"
+      echo "    CMRU_TESTER_CPUS                gate container CPU ceiling"
+      echo "    CMRU_TESTER_PIDS_LIMIT          gate container process ceiling"
+      echo "    CMRU_TESTER_CGROUP_PROBE_IMAGE  digest-pinned host-systemd probe image, already loaded locally"
+      echo "    CGROUP_PARENT_DEV_GATES         host gates slice (or pass --cgroup-parent)"
       exit 0
       ;;
     *) usage ;;
   esac
 done
+
+valid_builder_name() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+}
+valid_builder_name "$builder" || {
+  echo "invalid Buildx builder name: $builder" >&2
+  usage
+}
+
+# Resolve every tester-gate prerequisite once, before downloads or a rebuild, so one
+# invocation reports all missing inputs. cmru release inherits these from the estate
+# config; a direct developer build exports them or names the usage equivalents.
+missing_inputs=()
+[[ -n "$cgroup_parent" ]] || missing_inputs+=("CGROUP_PARENT_DEV_GATES or --cgroup-parent")
+for required in \
+  CMRU_TESTER_MEMORY \
+  CMRU_TESTER_MEMORY_SWAP \
+  CMRU_TESTER_CPUS \
+  CMRU_TESTER_PIDS_LIMIT \
+  CMRU_TESTER_CGROUP_PROBE_IMAGE
+do
+  [[ -n "${!required:-}" ]] || missing_inputs+=("$required")
+done
+if (( ! base_image_explicit )); then
+  [[ -n "${CMRU_TESTER_UNIFIED_IMAGE:-}" ]] || missing_inputs+=("CMRU_TESTER_UNIFIED_IMAGE or --base-image")
+fi
+if (( ${#missing_inputs[@]} )); then
+  printf 'missing required tester-unified build input(s): %s\n' "$(IFS=';'; echo "${missing_inputs[*]}")" >&2
+  echo "set them from cmru.orchestration.toml (or --help names the matching options); refusing before download or build" >&2
+  exit 2
+fi
+: "${base_image:=tester-base:local}"
+if (( base_image_explicit )); then
+  preflight_image="$base_image"
+else
+  preflight_image="$CMRU_TESTER_UNIFIED_IMAGE"
+fi
 
 published_stage=""
 wheel_stage=""
@@ -145,13 +197,11 @@ fi
 # passing it through to Buildx without this host-side check is not sufficient.
 cd "$repo_root"
 tester_gate_args=(--cwd run-gate-project --cgroup-parent "$cgroup_parent")
-if [[ -n "$base_image" ]]; then
-  # During a zero-release bootstrap, tester-unified:local does not exist yet.
-  # Probe the declared upstream base instead; CMRU's ordinary tester-gate
-  # launch pulls a missing unprivileged workload image as needed. The separate
-  # privileged host-systemd probe remains digest-pinned and pull=never.
-  tester_gate_args+=(--image "$base_image")
-fi
+# During a zero-release bootstrap, tester-unified:local does not exist yet. Probe
+# the declared --base-image instead; an ordinary developer build probes the
+# configured tester image. The separate privileged host-systemd probe remains
+# digest-pinned and pull=never.
+tester_gate_args+=(--image "$preflight_image")
 cmru tester-gate "${tester_gate_args[@]}" /bin/true
 
 identity_json="$(python3 "$repo_root/tester-unified/run-gate-wheel-version.py" "$wheel_dir" --json)"
@@ -254,7 +304,7 @@ case "$base_arch" in
 esac
 build_args+=(--build-arg "TESTER_EATMYDATA_LIB=$eatmydata_lib")
 
-docker buildx build --load --cgroup-parent "$cgroup_parent" \
+docker buildx build --builder "$builder" --load --cgroup-parent "$cgroup_parent" \
   "${build_args[@]}" \
   --build-context "run-gate-wheel=$wheel_stage" \
   --build-arg "RUN_GATE_TESTER_VERSION=$run_gate_version" \
