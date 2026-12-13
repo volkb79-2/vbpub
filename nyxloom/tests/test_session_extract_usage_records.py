@@ -99,6 +99,8 @@ def test_scalar_projection_and_claude_shapes_keep_only_safe_usage_fields():
         },
     }, marker="call")
     assert call is not None and call.assistant_call
+    assert call.usage_payload_observed is True
+    assert call.has_token_usage_observation is True
     assert call.message_id == "message-a"
     assert call.context_tokens == 10
     assert call.cache_creation_1h_tokens == 1 and call.cache_creation_5m_tokens == 1
@@ -110,14 +112,23 @@ def test_scalar_projection_and_claude_shapes_keep_only_safe_usage_fields():
     }, marker="unsafe-id")
     assert unsafe_id is not None and unsafe_id.message_id is None
 
+    absent_usage = records.claude_usage_record({
+        "type": "assistant", "message": {"id": "message-absent"},
+    }, marker="absent")
+    assert absent_usage is not None and absent_usage.assistant_call
+    assert absent_usage.usage_payload_observed is False
+    assert absent_usage.has_token_usage_observation is False
+
     empty_usage = records.claude_usage_record({
         "type": "assistant", "message": {"usage": {}, "content": "not a block list"},
     }, marker="empty")
     assert empty_usage is not None and empty_usage.assistant_call
+    assert empty_usage.usage_payload_observed is False
     assert empty_usage.has_token_usage_observation is False
     assert empty_usage.input_tokens is None and empty_usage.tool_names == ()
     malformed_message = records.claude_usage_record({"type": "assistant", "message": []}, marker="bad")
     assert malformed_message is not None and malformed_message.assistant_call
+    assert malformed_message.usage_payload_observed is False
     assert malformed_message.has_token_usage_observation is False
 
 

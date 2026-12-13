@@ -106,9 +106,7 @@ class UsageRecord:
         if self.pi_usage:
             return True
         if self.source_format == "claude-code":
-            if self.usage_payload_observed is not None:
-                return self.usage_payload_observed
-            return self.assistant_call
+            return self.usage_payload_observed is True
         return False
 
 
