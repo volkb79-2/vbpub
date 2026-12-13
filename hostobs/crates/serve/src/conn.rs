@@ -62,7 +62,7 @@ use hostobs_proto::quality;
 use hostobs_proto::stream::{ConnTimers, Detect, Feed, FrameReader, ModeDetect, RawFrame, Timer};
 
 use crate::backend::{
-    AnnotateKind, AnnotateRefusal, Backend, EventWindow, EventsArgs, Identity, PageRefusal,
+    AnnotateKind, AnnotateRefusal, Backend, Caps, EventWindow, EventsArgs, Identity, PageRefusal,
     SpanItem, SpanWindow, SpansArgs, StatusInfo,
 };
 use crate::classify::{
@@ -415,7 +415,13 @@ fn paged_result<T>(
 }
 
 /// The `hello` result of WIRE.md section 4.4: `minor` is the negotiated N.
-fn hello_result(level: Level, minor: u16, identity: &Identity, limits: &ConnLimits) -> String {
+fn hello_result(
+    level: Level,
+    minor: u16,
+    identity: &Identity,
+    limits: &ConnLimits,
+    caps: Caps,
+) -> String {
     let mut out = format!("{{\"proto\":{{\"major\":{SERVER_MAJOR},\"minor\":{minor}}}");
     out.push_str(",\"level\":");
     push_string(&mut out, level.name());
@@ -427,7 +433,7 @@ fn hello_result(level: Level, minor: u16, identity: &Identity, limits: &ConnLimi
     out.push_str(",\"features\":");
     push_array(&mut out, identity.features.iter().map(String::as_str));
     out.push_str(",\"verbs\":");
-    push_array(&mut out, served_at(level).into_iter());
+    push_array(&mut out, served_at(level, caps).into_iter());
     out.push_str(",\"quality_codes\":[");
     for (index, entry) in quality::ALL.iter().enumerate() {
         if index > 0 {
@@ -1217,7 +1223,13 @@ impl Conn {
             Call::Hello(args) => {
                 self.minor = args.minor.min(SERVER_MINOR);
                 let identity = backend.identity();
-                hello_result(self.level, self.minor, &identity, &self.limits)
+                hello_result(
+                    self.level,
+                    self.minor,
+                    &identity,
+                    &self.limits,
+                    backend.caps(),
+                )
             }
             Call::Status => {
                 let queued = hub.global_pools();
