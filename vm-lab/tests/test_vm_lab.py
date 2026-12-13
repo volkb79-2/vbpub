@@ -257,7 +257,7 @@ def test_publish_host_wide_without_publish_is_refused():
 
 
 def test_host_wide_publish_prints_a_warning_and_reaches_docker_argv(rig, host, capsys):
-    base = rig.base("base.raw", RAW_BYTES)
+    base = rig.base("base.raw", b"raw disk image bytes")
     assert rig.start(base, "--publish", "fwd1:22022", "--publish-host-wide") == 1
     captured = capsys.readouterr()
     assert "[publish] WARNING: host-wide binding" in captured.out
