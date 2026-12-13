@@ -723,7 +723,7 @@ mod tests {
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
-    use hostobs_probe::live::ProbeBackend;
+    use hostobs_probe::live::{HostFacts, ProbeBackend};
     use hostobs_proto::envelope::{check_end, check_evt, check_rep};
     use hostobs_proto::event::decode_event_frame;
     use hostobs_proto::frame::{decode_block, FrameHeader, FrameType};
@@ -1408,6 +1408,7 @@ mod tests {
             Arc::new(Published::new(started_mono_ns, started_real_ns)),
             store,
             Annotator::new(50, 64).expect("annotator"),
+            HostFacts::refusing(),
             || 0,
         );
         let close_signal = eventfd(0, EventfdFlags::CLOEXEC).expect("close eventfd");

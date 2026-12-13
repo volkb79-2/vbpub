@@ -392,7 +392,7 @@ fn argument_seeds() -> Vec<(usize, Vec<u8>)> {
 
 #[test]
 fn the_fatal_set_is_exactly_the_ten_codes() {
-    let fatal: Vec<Code> = Code::ALL.into_iter().filter(|c| c.fatal()).collect();
+    let fatal: Vec<Code> = Code::ALL.iter().copied().filter(|c| c.fatal()).collect();
     assert_eq!(fatal, FATAL);
     assert!(REFUSALS.iter().all(|code| Code::ALL.contains(code)));
 }
@@ -484,7 +484,7 @@ fn every_code_and_detail_encodes_and_parses_back() {
         Detail::Key("proto.minor".to_string()),
         Detail::Feature("cgroup_id"),
     ];
-    for code in Code::ALL {
+    for &code in Code::ALL {
         for detail in &details {
             check_error_encodings(code, 9, detail);
             check_error_encodings(code, 0, detail);

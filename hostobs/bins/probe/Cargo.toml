@@ -11,6 +11,7 @@ publish = false
 unsafe_code = "deny"
 
 [dependencies]
+hostobs-act = { path = "../../crates/act" }
 hostobs-kernel = { path = "../../crates/kernel" }
 hostobs-model = { path = "../../crates/model" }
 hostobs-proto = { path = "../../crates/proto" }

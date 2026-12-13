@@ -1731,10 +1731,14 @@ def _recorded_versions(
             _read_recorded(declaration) if isinstance(declaration, dict) else None,
             now=now,
             refresh_command=(
-                _record_refresh_command(
-                    report_config if report_config is not None
-                    else getattr(forge, "repo_root", Path(".")), target_id,
-                ) if report_config is not None else None
+                # A root target's record lives in the file preview was invoked
+                # with, so the hint names THAT file. The former fallback to
+                # forge.repo_root was unreachable (the value is only used when
+                # report_config is not None, which the outer guard already
+                # requires) and two R2 mutants survived on that dead branch.
+                _record_refresh_command(report_config, target_id)
+                if report_config is not None
+                else None
             ),
         ))
     for name, project_targets in project_results.items():

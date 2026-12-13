@@ -101,7 +101,7 @@ pub static VERBS: [Verb; VERB_COUNT] = [
     row("procs", TELEMETRY, Shape::Json, TELEMETRY, false),
     row("annotate", OBSERVER | CONTROL, Shape::Json, OBSERVER, false),
     row("export", OPERATOR, Shape::Block, 0, true),
-    row("resource-limits", OBSERVER, Shape::Json, 0, true),
+    row("resource-limits", OBSERVER, Shape::Json, OBSERVER, false),
     row("window-open", OBSERVER, Shape::Json, 0, true),
     row("window-close", OBSERVER, Shape::Json, 0, true),
     row("version", CONTROL, Shape::Json, 0, true),
@@ -167,7 +167,7 @@ mod tests {
             ("procs", TEL, Shape::Json, TEL, false),
             ("annotate", OBR | CTL, Shape::Json, OBR, false),
             ("export", OPR, Shape::Block, 0, true),
-            ("resource-limits", OBR, Shape::Json, 0, true),
+            ("resource-limits", OBR, Shape::Json, OBR, false),
             ("window-open", OBR, Shape::Json, 0, true),
             ("window-close", OBR, Shape::Json, 0, true),
             ("version", CTL, Shape::Json, 0, true),
@@ -270,12 +270,13 @@ mod tests {
                     | "snapshot_at"
                     | "series_batch"
                     | "procs"
+                    | "resource-limits"
             );
             assert_eq!(verb.served != 0, served, "{}", verb.name);
             assert!(!(verb.served != 0 && verb.reserved));
         }
         let reserved = VERBS.iter().filter(|verb| verb.reserved).count();
-        assert_eq!(reserved, 14);
+        assert_eq!(reserved, 13);
     }
 
     #[test]
@@ -294,7 +295,10 @@ mod tests {
         ];
         assert_eq!(served_at(Level::Observe), served);
         assert_eq!(served_at(Level::Operator), served);
-        assert_eq!(served_at(Level::Observer), ["hello", "annotate"]);
+        assert_eq!(
+            served_at(Level::Observer),
+            ["hello", "annotate", "resource-limits"]
+        );
         assert_eq!(served_at(Level::Control), ["hello", "status"]);
     }
 

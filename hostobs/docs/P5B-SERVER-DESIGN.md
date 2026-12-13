@@ -120,9 +120,13 @@ connection is `Ready` (either mode): `bad-request` `{"key":"verb"}` (R8); (8) JS
 `forbidden`, the second-hello check and `binary-required` still come from the full table); (10) (P5b-2)
 `max_outstanding`: `too-many-requests` *(historical: WIRE.md §4.2 step 10 now rules)*; (11) args schema: `bad-request`; (12) (P5b-3) verb-level feature
 `unsupported-feature`; (13) execute. So duplicate keys inside an UNKNOWN verb's args are never inspected
-(state it in §4.2). A reserved verb (`export`, `resource-limits`, `window-*`, `version`, `host`,
+(state it in §4.2). A reserved verb (`export`, `window-*`, `version`, `host`,
 `session.*`, `gc`, `reload`; §4.13) answers `unknown-verb` and is absent from
 `hello.verbs`; `forbidden` and `binary-required` stay testable. Never `internal` for them.
+*(Historical: `resource-limits` stood in this list while it was reserved. M5 serves it at
+`observer`; WIRE.md §4.13 now rules its request, result and refusals, and a request at the
+wrong level is `forbidden` (no level below `observer` knows the verb — WIRE.md §4.2 step 6 —
+so it is not the `unknown-verb` of step 9, and the list above no longer names it.)*
 **R12 JSON-mode `corr`:** echoed only if `members()` succeeds and `corr` is one exact u32 != 0, else 0;
 a JSON-mode `corr` of 0 is `bad-request` `{"key":"corr"}`, non-fatal; binary `corr` 0 is `bad-frame`, fatal.
 **R13 JSON `LineReader`:** a line including its `\n` is at most `max_request_bytes`; at that many bytes

@@ -141,9 +141,14 @@ def test_transaction_fetch_and_divergence_fail_closed(tmp_path):
     with patch.object(transaction, "_git", return_value="not two counts"):
         with pytest.raises(RuntimeError, match="Cannot compare"):
             transaction.local_main_divergence(root)
-    with patch.object(transaction, "local_main_divergence", return_value=(2, 0)):
-        with pytest.raises(RuntimeError, match="ahead"):
-            transaction.assert_local_main_not_ahead(root)
+    # KI-238: the divergence REPORT never refuses -- an uncomparable ref is an
+    # advisory error, because the cheap ahead-count can no longer gate a release.
+    with patch.object(
+        transaction, "local_main_divergence",
+        side_effect=transaction.RefusedBeforeChange("Cannot compare 'main' with origin/main"),
+    ):
+        report = transaction.local_main_divergence_report(root)
+    assert report.ahead == report.behind == 0 and "Cannot compare" in (report.error or "")
 
 
 def test_transaction_resume_validates_branch_and_refreshes_base(tmp_path):

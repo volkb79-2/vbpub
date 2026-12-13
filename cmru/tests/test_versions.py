@@ -23,6 +23,8 @@ import pytest
 from cmru import version_registry as registry
 from cmru import versions
 from cmru import config as config_module
+from cmru import cli
+from cmru import transaction
 from cmru.version_config import deep_merge_versions, parse_versions_section
 
 
@@ -4906,6 +4908,89 @@ def test_record_age_verdict_is_absent_without_a_record_and_never_crashes_on_a_ba
         assert versions._record_age(value, now) is None
 
 
+def test_record_age_is_not_stale_at_the_exact_limit_but_is_stale_one_second_later():
+    now = datetime(2026, 12, 12, 12, tzinfo=timezone.utc)
+    exact_limit = {
+        "resolved_at": versions._timestamp(
+            now - timedelta(days=versions.RECORD_MAX_AGE_DAYS)
+        ),
+    }
+    one_second_older = {
+        "resolved_at": versions._timestamp(
+            now - timedelta(days=versions.RECORD_MAX_AGE_DAYS, seconds=1)
+        ),
+    }
+
+    at_limit = versions._record_age(exact_limit, now)
+    older = versions._record_age(one_second_older, now)
+    assert at_limit is not None and at_limit[1] is False
+    assert older is not None and older[1] is True
+
+
+def test_record_refresh_command_requires_both_staleness_and_a_command():
+    now = datetime(2026, 12, 12, 12, tzinfo=timezone.utc)
+    result = _result(
+        "pypi.requests", "pypi", "2.32.0", now - timedelta(days=1),
+    )
+    declaration = {"mode": "single", "constraint": "*"}
+    stale_record = {
+        "version": result.version,
+        "resolved_at": versions._timestamp(
+            now - timedelta(days=versions.RECORD_MAX_AGE_DAYS + 1)
+        ),
+    }
+    fresh_record = {
+        "version": result.version,
+        "resolved_at": versions._timestamp(
+            now - timedelta(days=versions.RECORD_MAX_AGE_DAYS - 1)
+        ),
+    }
+    cases = (
+        (stale_record, None, None),
+        (fresh_record, "x", None),
+        (stale_record, "x", "x"),
+    )
+
+    for current, command, expected in cases:
+        row = versions._report_record(
+            result, declaration, current, now=now, refresh_command=command,
+        )
+        assert row.get("refresh_record") == expected
+
+
+def test_record_age_column_distinguishes_stale_fresh_and_unrecorded_records():
+    common = {
+        "owner": "demo",
+        "recorded_version": "1.2.3",
+        "eligible_version": "1.2.3",
+        "status": "matches",
+        "age_window_days": 14,
+        "sources": {"pypi": {"age_source": "fixture"}},
+    }
+    records = [
+        {
+            **common, "target": "stale", "recorded_at": "2026-11-01T00:00:00Z",
+            "stale_record": True,
+        },
+        {
+            **common, "target": "fresh", "recorded_at": "2026-12-01T00:00:00Z",
+            "stale_record": False,
+        },
+        {**common, "target": "unrecorded", "stale_record": False},
+    ]
+
+    rendered = versions._render_report(records)
+    cells = {}
+    for target in ("stale", "fresh", "unrecorded"):
+        row = next(
+            line for line in rendered.splitlines()
+            if line.split()[:2] == ["demo", target]
+        )
+        cells[target] = row.split()[-1]
+
+    assert cells == {"stale": "STALE", "fresh": "fresh", "unrecorded": "—"}
+
+
 def test_semver_oci_digest_true_matches_the_undeclared_default(monkeypatch):
     now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
     digest = "sha256:" + "c" * 64
@@ -6739,3 +6824,82 @@ def test_a_sweep_with_a_declaration_blocker_and_a_refusal_exits_two(monkeypatch,
     # A single blocker is re-raised unchanged, so the report never wraps one.
     assert "1 version target(s)" not in error
     assert (project_root / "cmru.toml").read_bytes() == before
+
+
+def test_preview_gives_a_stale_ROOT_target_record_its_refresh_command_against_the_root_config(
+    tmp_path, monkeypatch, capsys,
+):
+    """KI-238 review of KI-233: the ROOT-target branch had no stale-record test.
+
+    The campaign mutant `versions.py:1737:python:compare-swap` (the root target's
+    `... if report_config is not None else None`) survived because every stale
+    test used a PROJECT target. A root target's record lives in the file preview
+    was invoked with, so its refresh command must name THAT file and not the
+    project's, and dropping the hint entirely must be visible.
+    """
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now if tz else now.replace(tzinfo=None)
+
+    recorded_at = now - timedelta(days=versions.RECORD_MAX_AGE_DAYS + 1)
+    root_versions = _versions_table(14) + f'''
+[versions.targets."pypi.requests".resolved]
+version = "2.32.0"
+resolved_at = "{versions._timestamp(recorded_at)}"
+age_cutoff = "{versions._timestamp(recorded_at - timedelta(days=14))}"
+
+[versions.targets."pypi.requests".resolved.sources.pypi]
+version = "2.32.0"
+released_at = "2026-09-01T00:00:00Z"
+age_source = "fixture"
+'''
+    root_config, project_root = _estate(tmp_path, root_versions=root_versions)
+    monkeypatch.setattr(versions, "datetime", FixedDateTime)
+    monkeypatch.setattr(versions, "candidates", lambda *_args: {
+        "2.32.0": _candidate("2.32.0", now - timedelta(days=100), "pypi-upload-time"),
+    })
+    monkeypatch.chdir(tmp_path)
+
+    assert versions.main(["preview", "all", "--config", str(root_config), "--json"]) == 4
+    report = json.loads(capsys.readouterr().out)
+    record = next(item for item in report["targets"] if item["target"] == "pypi.requests")
+    assert record["stale_record"] is True
+    expected = (
+        f"cmru versions resolve --config {root_config} --target pypi.requests"
+    )
+    # The ROOT config, not <project>/cmru.toml: the record is in the file preview read.
+    assert record["refresh_record"] == expected
+    assert str(project_root / "cmru.toml") not in record["refresh_record"]
+
+    assert versions.main(["preview", "all", "--config", str(root_config)]) == 4
+    captured = capsys.readouterr()
+    assert "STALE" in captured.out and expected in captured.out
+
+
+def test_main_divergence_report_prioritizes_the_comparison_error(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(cli, "log_warn", warnings.append)
+    base = "a" * 40
+
+    cli._report_main_divergence(
+        transaction.MainDivergence(ahead=0, touched=(), error="boom"),
+        label="Local main", verb="release", base=base,
+    )
+    error = warnings[-1]
+    assert "Could not compare Local main with origin/main (boom)" in error
+    assert "release uses fetched origin/main aaaaaaaaaaaa regardless" in error
+    assert "is 0 commit(s) ahead of origin/main" not in error
+    assert len(warnings) == 1
+
+    cli._report_main_divergence(
+        transaction.MainDivergence(
+            ahead=1, touched=("cmru/changed.py",), error="boom",
+        ),
+        label="Local main", verb="release", base=base,
+    )
+    assert "Could not compare Local main with origin/main (boom)" in warnings[-1]
+    assert "is 1 commit(s) ahead of origin/main" not in warnings[-1]
+    assert len(warnings) == 2
