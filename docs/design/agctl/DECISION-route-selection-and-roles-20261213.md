@@ -268,3 +268,138 @@ Recorded here because `.controller-state/` is gitignored: the local workflow kee
    project / agctl. and controller scripts project / agctl should eventually become a released
    project as well, including a mini cli that installs the skills (agctl based on `cli-extended`
    could do this automatically)."
+
+## 11. OPERATOR REDIRECTION 2026-12-13 — trust first, framework before rigor (supersedes §5's rigor)
+
+The operator redirected the scope after §10. This section overrides the parts of §5 named below;
+where they disagree, this section wins.
+
+### 11.1 The target is a small, trustworthy framework — not proof machinery
+
+Operator's words: *"we just aim at a little framework of script(s) (single agctl python later) that
+allows to start harnesses using our config/auths, provide self-compact, estate information, shared
+monitors. the template/prompt work holding guideline and policies. we have to rely somewhat on
+agents adhering to given rules e.g. where they write their plan.yaml, state, handover prompt,
+... thus the `ephemeral review wrapper` seems the wrong direction, delete if you dont want to
+salvage things."*
+
+Consequence: the worktree-invariance / atomic-report machinery described in §5's neighborhood was
+**deleted** (`wip/codex-review-ephemeral-suspend-20261213`, 474 lines, never merged) and never
+filed. It was the wrong direction: it tried to *prove by measurement* what the framework should
+*state as policy*. A review's report location is a **controller placement decision** (§11.3), and a
+reviewer that has been told where to write does not need its tree hashed to enforce it.
+
+Standing principle, replacing "verify everything mechanically":
+- **State the rule, ask for adherence, and design so the honest path is the easy one.**
+- Mechanical enforcement is for contracts that cannot be stated usefully (e.g. "which account
+  did this turn actually use" — the operator cannot see it and the launcher can). Everything else
+  is guidance plus a check that a *declared* fact is true, never a hunt for undeclared evidence.
+- Anything that must apply to all harnesses must be designed **once and cross-harness**. A
+  mechanism justified only for Codex does not exist (§11.2).
+
+### 11.2 Harness parity is a precondition, not a detail
+
+Operator: *"why specific to codex? we always have to consider all our targeted harnesses claude,
+codex and pi."* Every capability is specified against **all three**: Claude, Codex, Pi. A package
+that improves one launcher and leaves the other two inconsistent is the defect this seat exists
+to remove — it is exactly what produced AGC-9 (Codex review briefed as an implementer while Pi
+did it correctly).
+
+### 11.3 Where files go is the CONTROLLER's decision
+
+Operator: *"usually our agents should work in worktrees. it is the controllers decisions where to
+place files, a review could be temporary (then place in a controller's owned territory) or to be
+persisted with repo/project then thats the place to put it."*
+
+So placement has exactly two classes, and the controller states which one applies:
+- **Temporary** (a review result, a run log, an intermediate report) → controller-owned territory
+  (`$CONTROLLER_RUNS_DIR` or the controller's state dir), never inside the reviewed worktree.
+- **Persisted with the change** (design decision, backlog entry, a plan that outlives the run) →
+  the repo/project, tracked, in the worktree that carries the change.
+
+This replaces the §5 assumption that reports must be *proven* out-of-tree; they are *placed*
+out-of-tree because the controller says so.
+
+### 11.4 Feature-first; the freeze becomes real AFTER it
+
+Operator: *"get core features working (self-compaction, access to all harnesses,
+providers/accounts, route check/suggestion/availability presentation, ...). once that is done we
+then want to freeze (aka CTL-040) and further dev only with agctl. we could also decide to move
+new important functionality to agctl and existing scripts would call agctl if that is cheaper
+interim."*
+
+CTL-40's *status* stands (withdrawn as a claim about the past — it was never enforced; §2
+unchanged). But its *forward intent* is reinstated as a goal with a trigger, not as a constraint
+now:
+
+- **Phase A (now):** fix the existing scripts until they are consistent and predictable to
+  consumers — no surprises. Core features working: self-compaction, all three harnesses reachable,
+  providers/accounts resolvable, routes checkable/inspectable with availability and a suggestion.
+- **Phase B (freeze):** once Phase A holds, CTL-40 is declared in force for *new development*;
+  new functionality goes to agctl.
+- **Interim bridge, explicitly allowed:** an existing bash script may call agctl where that is
+  cheaper than porting it. That is *forward* adoption, not the old "bash frozen" rule.
+
+### 11.5 Decision-by-decision disposition of §7
+
+| §7 item | Operator answer | Effect |
+|---|---|---|
+| 1. `AGENT_ROLE` cross-harness | **accepted** | AGC-10 proceeds as written |
+| 2. Reviewer write authority | **accepted, and the contradiction is removed** | `review-prompt-rules.md`'s "execute nothing … nothing to write, install, build, format, clean up or verify" **goes away**. Reviewers **may run things to validate** and **may make small correctness fixes themselves**, and **must report suggestions** beyond correctness (bad choices, quality, performance/efficiency, non-DRY). |
+| 3. Series-review model | **modified — not "strongest available"** | "**Reasonably stronger**, cost-efficient for the task." A difficult project/task may get different impl/review models than the default. The scripts/config propose a default for *current availability*; **the controller decides whether to deviate**. |
+| 4. Policy location | **accepted** | controller-owned `agctl.toml`, agctl ranks inside a class and explains |
+| 5. "Resets first" ordering | **accepted** | ranks within a suitability class only |
+
+### 11.6 The controller's hint outranks the config default
+
+Operator: *"a controller could be started e.g. with a hint to use 'openai github luna model' for
+impl even though the scripts config default would be 'opendesign github2 deepseek-eco'. then the
+controller should honor that while running."*
+
+So the launch hint is **binding policy for the controller's lifetime**, not a suggestion to be
+re-derived. Concretely, the resolution order is:
+
+1. An explicit controller/operator hint (e.g. `impl = openai/github/luna`) — honoured as given.
+2. Otherwise controller policy in `agctl.toml` (role → task class, quality floor, cost posture).
+3. Otherwise the script/agctl default for current availability.
+
+A route suggestion (`agctl routes check` / the availability presentation) **never overrides 1**;
+it may report that the hint's route is unavailable or over cost, and the controller decides.
+This is what "the controller should decide actual usage" means in practice.
+
+### 11.7 What "allowance" evidence actually exists today (plain answer)
+
+The three levels are not equal, and this is the whole reason `agctl limits` is a genuine port:
+
+- **Codex** — *recorded*. Each Codex run leaves `rate_limits` snapshots (five-hour and weekly
+  windows with reset timestamps) in its own rollout/stream. `ctl-limits.sh` reads them by first
+  attributing a run to an account via that run's `<run>.route` and `<run>.thread` records, then
+  reading that thread's rollout (`ctl-limits.sh:6-11,278,344`). It knows the numbers **for
+  routes that have already run**, not for the provider in general.
+- **Open Design** — *local state only*. There is no provider-side remaining-allowance fact. The
+  reader has local blocking/fairness state with a `blocked_until` epoch, and the provider's
+  HTTP 402 carries a reset. `blocked_until` is therefore an **ordering hint**; the 402 is
+  authority (`ctl-limits.sh:448-460`).
+- **Pi subscription routes and Claude plans** — *nothing*. No supported reader exists, so no
+  remaining-allowance figure can be shown at all. The operator's own measured fact applies:
+  routes run until the limit with no preflight refusal.
+
+Consequence for the design: `agctl limits` must distinguish **"measured"**, **"hint"**, and
+**"unknown"** rather than presenting three unequal facts as one column. An unknown is reported
+as unknown; it is never rendered as a number, and it never silently ranks a route first.
+
+### 11.8 The corrected package order
+
+§10's order is replaced. Phase A is *features and consistency first*; rigor packages move behind
+the functionality they would otherwise block.
+
+| # | Package | Why now |
+|---|---|---|
+| 1 | AGC-9 merged (done: `0d5763a57`) | unblocks review correctness on one harness |
+| 2 | **AGC-10 + §11.5 item 2**: `AGENT_ROLE`, role templates cross-harness, rewrite `review-prompt-rules.md`, add self-review/series/suggestion contract | the operator's contract; touches all three harnesses |
+| 3 | **Phase A consistency sweep**: make the three harness launchers agree on *observable* behaviour (where the prompt comes from, what is appended, where output goes, what the marker says). No new rigor. | "no surprises to consumers" |
+| 4 | **Core features**: self-compaction made reliable and documented; all-harness reachability; `providers`/`accounts` resolution incl. `pi:openai-codex-*`; `routes check` + availability presentation + suggestion | the operator's Phase A list |
+| 5 | **AGC-13 skills as package data** + agctl release (gated on the wheel installing skills) | ships the contract with the tool |
+| 6 | **AGC-11 `agctl accounts` / `agctl limits`** with measured/hint/unknown (§11.7) | after the scripts agree on what a route *is* |
+| 7 | **AGC-12 selector**: hint → policy → default (§11.6) | last; consumes 4-6 |
+| 8 | **Phase B: declare CTL-40 in force** for new development | after Phase A holds |

@@ -34,18 +34,32 @@ beside this file.
    self-compaction path is the one the `ctx-hooks.py` PreToolUse message enforces: write the
    handover, write the guidance and prompt files under the state dir, then launch
    `scripts/controller/compact-resume.sh` (now `h-claude-compact.sh`) DETACHED.
+7. **Trust before rigor (operator 2026-12-13, record §11.1).** The framework states the rule and
+   the controller decides placement; it does not hash a reviewer's tree to prove it behaved.
+   The 474-line ephemeral/atomic-report rewrite was deleted unmerged and is **not** to be
+   rebuilt. A mechanism justified only for Codex does not exist — design once, cross-harness.
+8. **A controller launch hint outranks the config default (record §11.6).** Resolution is
+   hint → controller policy → default-for-availability, and a route suggestion never overrides
+   the hint.
 
-## Package order
+## Package order (corrected 2026-12-13 — supersedes the earlier order; see record §11.8)
+
+Phase A = fix the existing scripts and get core features working. Phase B = CTL-40 declared in
+force for new development, after Phase A holds. The interim bridge is allowed: a bash script may
+call agctl where that is cheaper than porting it.
 
 | # | Package | State | Gate / next |
 |---|---|---|---|
 | 1 | CTL-40 rejected + plan filed (this record) | **merged** `4c565f8a1`, `35a698627` | local only, unpushed |
-| 2 | AGC-9: merge `codex-review-ephemeral-20261212` (Codex review appends implementer rules) | awaiting merge | its lane; the test must drive the review WRAPPER |
-| 3 | AGC-10: `AGENT_ROLE` + role templates + AGC-14 template gaps | planned | docs-only first, then wrapper wiring + suite |
-| 4 | AGC-13: skills as package data, rewritten handover, new self-compaction skill | planned | `agctl skills install|check|list` proven from a wheel |
-| 5 | AGC-11: `agctl accounts` + `agctl limits` read-only ports (no Pi route has a reader today) | planned | agctl `tests` lane, 100% line+branch |
-| 6 | AGC-12: selector — eligibility, policy in, rank inside a class, explanation out | planned | P2 catalogue folds in; P3 |
-| 7 | Deferred (rev 5 unchanged): Pi adapter, OD usage reader (1b), Claude adapter, Codex adapter | planned | |
+| 2 | AGC-9: merge `codex-review-ephemeral-20261212` | **merged** `0d5763a57` | merge product's lane still owed (pool was full) |
+| 3 | AGC-10 + the review-rules rewrite: `AGENT_ROLE`, role templates on ALL THREE harnesses, remove `review-prompt-rules.md`'s "execute nothing" ban, add self-review / per-package review / series review / easy-fixes / suggestions | next | docs first, then wrapper wiring on claude+codex+pi + suite |
+| 4 | **Phase A consistency sweep** | planned | the three launchers must agree on observable behaviour; no new rigor |
+| 5 | **Core features** | planned | self-compaction reliable; all harnesses reachable; providers/accounts incl. `pi:openai-codex-*`; `routes check` + availability + suggestion |
+| 6 | AGC-13 skills as package data + agctl release | planned | release gated on the wheel installing skills |
+| 7 | AGC-11 `agctl accounts` / `agctl limits` | planned | must present **measured / hint / unknown**, never fake a number (§11.7) |
+| 8 | AGC-12 selector | planned | order is **hint → policy → default** (§11.6); suggestion never overrides a hint |
+| 9 | **Phase B: CTL-40 in force** | planned | after Phase A holds |
+| 10 | Deferred (rev 5 unchanged): Pi adapter, OD usage reader (1b), Claude adapter, Codex adapter | planned | |
 
 ## Known facts a successor must not re-learn
 
