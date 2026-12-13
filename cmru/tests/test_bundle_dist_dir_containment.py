@@ -7,13 +7,18 @@ asserts that nothing is touched.
 """
 from __future__ import annotations
 
+import subprocess
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from cmru import bundle
 from cmru.config import VariantConfig
+from tests._git_isolation import git_isolation  # noqa: F401
+
+pytestmark = pytest.mark.usefixtures("git_isolation")
 
 PY311 = VariantConfig(name="py311", build_arg="3.11", label=None)
 
@@ -74,6 +79,15 @@ def _escaping(scratch: Scratch) -> list[str]:
             str(scratch.parent)]
 
 
+def _init_git(project: Path, tracked: tuple[str, ...]) -> None:
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=project, check=True)
+    for relative in tracked:
+        path = project / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{relative}\n", encoding="utf-8")
+    subprocess.run(["git", "add", "--", *tracked], cwd=project, check=True)
+
+
 @pytest.mark.parametrize("which", range(7))
 def test_parse_config_refuses_dist_dir_outside_project(tmp_path, which):
     scratch = Scratch(tmp_path, "dist")
@@ -107,7 +121,7 @@ def test_legacy_build_refuses_dist_symlink_to_outside_directory(tmp_path):
     (scratch.project / "dist").symlink_to(scratch.sibling, target_is_directory=True)
     before = scratch.snapshot()
 
-    with pytest.raises(ValueError, match="dist_dir.*project_root"):
+    with pytest.raises(ValueError, match="dist_dir must not resolve through a symlink"):
         bundle.run_bundle(scratch.config)
 
     scratch.assert_untouched(before)
@@ -144,6 +158,141 @@ def test_ordinary_dist_dir_still_builds_and_cleans_only_its_own_output(tmp_path)
 def test_nested_dist_dir_inside_project_is_accepted(tmp_path):
     scratch = Scratch(tmp_path, "out/dist")
     assert bundle.parse_config(scratch.config).dist_dir == (scratch.project / "out" / "dist").resolve()
+
+
+@pytest.mark.parametrize(
+    ("dist_dir", "tracked"),
+    [("src", "src/tracked.py"), ("reports", "reports/tracked.txt")],
+)
+def test_ki181_refuses_dist_dir_containing_git_tracked_paths(
+    tmp_path, dist_dir, tracked,
+):
+    scratch = Scratch(tmp_path, dist_dir)
+    _init_git(scratch.project, (tracked,))
+    before = scratch.snapshot()
+
+    with pytest.raises(ValueError, match=rf"tracked path {tracked}"):
+        bundle.parse_config(scratch.config)
+
+    scratch.assert_untouched(before)
+
+
+def test_ki181_refuses_a_dist_dir_under_git_administration(tmp_path):
+    scratch = Scratch(tmp_path, ".git")
+    _init_git(scratch.project, ("app.py",))
+    before = scratch.snapshot()
+
+    with pytest.raises(ValueError, match="Git administrative directory"):
+        bundle.parse_config(scratch.config)
+
+    scratch.assert_untouched(before)
+
+
+def test_ki181_refuses_dist_symlink_to_another_project_directory(tmp_path):
+    scratch = Scratch(tmp_path, "dist")
+    other = scratch.project / "other-project"
+    other.mkdir()
+    precious = other / "precious.txt"
+    precious.write_text("precious\n", encoding="utf-8")
+    (scratch.project / "dist").symlink_to(other, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="must not resolve through a symlink"):
+        bundle.parse_config(scratch.config)
+
+    assert precious.read_text(encoding="utf-8") == "precious\n"
+    assert (scratch.project / "dist").is_symlink()
+
+
+def test_ki181_untracked_dist_dir_still_builds_in_a_git_repository(tmp_path):
+    scratch = Scratch(tmp_path, "dist")
+    _init_git(scratch.project, ("app.py",))
+
+    archive = bundle.run_bundle(scratch.config)
+
+    assert archive.is_file() and archive.parent == (scratch.project / "dist").resolve()
+
+
+def test_ki181_broken_git_metadata_fails_closed(tmp_path):
+    scratch = Scratch(tmp_path, "dist")
+    (scratch.project / ".git").write_text("not a gitdir\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="cannot inspect Git ownership"):
+        bundle.parse_config(scratch.config)
+
+
+def _git_result(returncode: int, stdout: str = "", stderr: str = "") -> SimpleNamespace:
+    return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+
+
+@pytest.mark.parametrize(
+    ("failed_option", "label"),
+    [
+        ("--absolute-git-dir", "Git administrative directory"),
+        ("--git-common-dir", "Git common directory"),
+    ],
+)
+def test_ki181_git_layout_query_failure_fails_closed(
+    tmp_path, monkeypatch, failed_option, label,
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    path = project / "dist"
+
+    def fake_run(argv, **_kwargs):
+        if "--show-toplevel" in argv:
+            return _git_result(0, f"{project}\n")
+        if failed_option in argv:
+            return _git_result(1, stderr="layout query failed")
+        if "--absolute-git-dir" in argv:
+            return _git_result(0, f"{project / '.git'}\n")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(bundle.subprocess, "run", fake_run)
+    with pytest.raises(ValueError, match=label):
+        bundle._git_staging_path_conflict(path, project)
+
+
+def test_ki181_relative_common_git_dir_is_resolved_against_project(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    admin = project / ".git"
+    admin.mkdir()
+
+    def fake_run(argv, **_kwargs):
+        if "--show-toplevel" in argv:
+            return _git_result(0, f"{project}\n")
+        if "--absolute-git-dir" in argv:
+            return _git_result(0, f"{admin}\n")
+        if "--git-common-dir" in argv:
+            return _git_result(0, ".git\n")
+        if "ls-files" in argv:
+            return _git_result(0)
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(bundle.subprocess, "run", fake_run)
+    assert bundle._git_staging_path_conflict(project / "dist", project) is None
+
+
+def test_ki181_tracked_path_query_failure_fails_closed(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    admin = project / ".git"
+    admin.mkdir()
+
+    def fake_run(argv, **_kwargs):
+        if "--show-toplevel" in argv:
+            return _git_result(0, f"{project}\n")
+        if "--absolute-git-dir" in argv:
+            return _git_result(0, f"{admin}\n")
+        if "--git-common-dir" in argv:
+            return _git_result(0, f"{admin}\n")
+        if "ls-files" in argv:
+            return _git_result(1, stderr="tracked query failed")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(bundle.subprocess, "run", fake_run)
+    with pytest.raises(ValueError, match="cannot inspect tracked paths"):
+        bundle._git_staging_path_conflict(project / "dist", project)
 
 
 def test_cleanup_recheck_refuses_dist_dir_that_escapes_after_parse(tmp_path, monkeypatch):
