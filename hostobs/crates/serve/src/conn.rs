@@ -62,7 +62,7 @@ use hostobs_proto::quality;
 use hostobs_proto::stream::{ConnTimers, Detect, Feed, FrameReader, ModeDetect, RawFrame, Timer};
 
 use crate::backend::{
-    AnnotateKind, AnnotateRefusal, Backend, EventWindow, EventsArgs, Identity, PageRefusal,
+    AnnotateKind, AnnotateRefusal, Backend, Caps, EventWindow, EventsArgs, Identity, PageRefusal,
     SpanItem, SpanWindow, SpansArgs, StatusInfo,
 };
 use crate::classify::{
@@ -415,7 +415,13 @@ fn paged_result<T>(
 }
 
 /// The `hello` result of WIRE.md section 4.4: `minor` is the negotiated N.
-fn hello_result(level: Level, minor: u16, identity: &Identity, limits: &ConnLimits) -> String {
+fn hello_result(
+    level: Level,
+    minor: u16,
+    identity: &Identity,
+    limits: &ConnLimits,
+    caps: Caps,
+) -> String {
     let mut out = format!("{{\"proto\":{{\"major\":{SERVER_MAJOR},\"minor\":{minor}}}");
     out.push_str(",\"level\":");
     push_string(&mut out, level.name());
@@ -427,7 +433,7 @@ fn hello_result(level: Level, minor: u16, identity: &Identity, limits: &ConnLimi
     out.push_str(",\"features\":");
     push_array(&mut out, identity.features.iter().map(String::as_str));
     out.push_str(",\"verbs\":");
-    push_array(&mut out, served_at(level).into_iter());
+    push_array(&mut out, served_at(level, caps).into_iter());
     out.push_str(",\"quality_codes\":[");
     for (index, entry) in quality::ALL.iter().enumerate() {
         if index > 0 {
@@ -1118,7 +1124,12 @@ impl Conn {
         }
     }
 
-    fn classify_input(&self, input: &Input, hub: &SendHub) -> Result<Dispatch, Refusal> {
+    fn classify_input(
+        &self,
+        input: &Input,
+        hub: &SendHub,
+        caps: Caps,
+    ) -> Result<Dispatch, Refusal> {
         let corr_in_use = match input {
             Input::Frame(frame) => {
                 let corr = frame.header.corr;
@@ -1132,6 +1143,7 @@ impl Conn {
             Input::Line(_) => false,
         };
         let facts = ConnFacts {
+            caps,
             corr_in_use,
             query_occupied: hub.queued(self.id).query != 0
                 || self.pending.iter().any(|(_, query)| {
@@ -1183,7 +1195,8 @@ impl Conn {
         streams: &mut SelectionStreams,
     ) {
         let first_line = self.state == State::JsonNoHello;
-        match self.classify_input(input, hub) {
+        let caps = backend.caps();
+        match self.classify_input(input, hub, caps) {
             Ok(dispatch) => self.execute(&dispatch, now_ns, hub, backend, streams),
             Err(refusal) => self.refuse(&refusal, now_ns, hub),
         }
@@ -1217,7 +1230,13 @@ impl Conn {
             Call::Hello(args) => {
                 self.minor = args.minor.min(SERVER_MINOR);
                 let identity = backend.identity();
-                hello_result(self.level, self.minor, &identity, &self.limits)
+                hello_result(
+                    self.level,
+                    self.minor,
+                    &identity,
+                    &self.limits,
+                    backend.caps(),
+                )
             }
             Call::Status => {
                 let queued = hub.global_pools();
@@ -1519,7 +1538,7 @@ mod tests {
     };
     use crate::args::SubscribeArgs;
     use crate::backend::{
-        AnnotateRefusal, AnnotateReply, Backend, BackendError, EventCtxKeyView, EventItem,
+        AnnotateRefusal, AnnotateReply, Backend, BackendError, Caps, EventCtxKeyView, EventItem,
         EventKindView, EventOutcomeView, EventPeerView, EventWindow, FixedBackend, Identity,
         SpanEnd, SpanItem, SpanWindow, StatusInfo, TickData, TickInfo, TierInfo,
     };
@@ -1676,6 +1695,10 @@ mod tests {
     impl Backend for CountingBackend {
         fn identity(&self) -> Identity {
             self.inner.identity()
+        }
+
+        fn caps(&self) -> Caps {
+            self.inner.caps()
         }
 
         fn status(&self) -> StatusInfo {

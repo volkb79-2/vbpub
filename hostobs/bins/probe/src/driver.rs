@@ -737,7 +737,7 @@ mod tests {
         read_cgroup_key_from, run, PollDescriptors, StopCause, MAX_CGROUP_BYTES,
     };
     use hostobs_serve::backend::{
-        AnnotateArgs, AnnotateRefusal, AnnotateReply, Backend, BackendError, FixedBackend,
+        AnnotateArgs, AnnotateRefusal, AnnotateReply, Backend, BackendError, Caps, FixedBackend,
         Identity, StatusInfo, TickData, Turn,
     };
     use hostobs_serve::conn::{CgroupKey, Peer};
@@ -827,6 +827,11 @@ mod tests {
     impl Backend for TestBackend {
         fn identity(&self) -> Identity {
             self.fixed.identity()
+        }
+
+        fn caps(&self) -> Caps {
+            // The explicit no-source query seam below is this backend's set.
+            Caps::NONE
         }
 
         fn status(&self) -> StatusInfo {
@@ -934,6 +939,10 @@ mod tests {
     impl Backend for ProbeCloseBackend {
         fn identity(&self) -> Identity {
             self.inner.identity()
+        }
+
+        fn caps(&self) -> Caps {
+            self.inner.caps()
         }
 
         fn status(&self) -> StatusInfo {
@@ -1519,6 +1528,7 @@ mod tests {
             store,
             Annotator::new(50, 64).expect("annotator"),
             HostFactsHandle::refusing(),
+            Caps::NONE,
             || 0,
         );
         let close_signal = eventfd(0, EventfdFlags::CLOEXEC).expect("close eventfd");

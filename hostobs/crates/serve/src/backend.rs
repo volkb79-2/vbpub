@@ -483,6 +483,52 @@ impl TickData {
     }
 }
 
+/// What a backend can answer beyond the verbs every build serves (WIRE.md section 4.4).
+///
+/// The set is the backend's own declaration, derived from the sources it constructs at
+/// start-up; the serving core never decides which sources exist and carries no verb names of
+/// its own. `hello.verbs` and the step-9 availability refusal are both read from this one
+/// set, so an advertised verb and a dispatched verb cannot disagree: a verb whose answer
+/// needs a capability absent here is not listed and answers `unknown-verb` (WIRE.md section
+/// 4.2 step 9), never a temporary code.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Caps {
+    bits: u8,
+}
+
+impl Caps {
+    /// No optional source: only the verbs that need none are answerable.
+    pub const NONE: Caps = Caps { bits: 0 };
+    /// A readable history tier: the source of `snapshot_at` and `series_batch`.
+    pub const HISTORY: Caps = Caps { bits: 1 };
+    /// A process reader: the source of `procs`.
+    pub const PROCS: Caps = Caps { bits: 2 };
+    /// Every optional source this build knows.
+    pub const ALL: Caps = Caps {
+        bits: Caps::HISTORY.bits | Caps::PROCS.bits,
+    };
+
+    /// This set plus `other`.
+    #[must_use]
+    pub const fn with(self, other: Caps) -> Caps {
+        Caps {
+            bits: self.bits | other.bits,
+        }
+    }
+
+    /// Whether `needed` is fully in this set.
+    #[must_use]
+    pub const fn has(self, needed: Caps) -> bool {
+        self.bits & needed.bits == needed.bits
+    }
+
+    /// Whether this set names no optional source.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.bits == 0
+    }
+}
+
 /// Why a backend could not answer [`Backend::current`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackendError {
@@ -496,6 +542,10 @@ pub enum BackendError {
 pub trait Backend {
     /// The facts `hello` announces.
     fn identity(&self) -> Identity;
+    /// The optional sources this backend answers from (WIRE.md section 4.4). It is
+    /// required, not defaulted: a backend that forgets to declare its set would advertise
+    /// verbs it cannot answer, which is the defect this set exists to prevent.
+    fn caps(&self) -> Caps;
     /// The facts `status` reports.
     fn status(&self) -> StatusInfo;
     /// The latest tick's data for `selection`. Resolution is the backend's: the protocol has
@@ -543,6 +593,10 @@ pub trait Turn: Backend {
 pub struct FixedBackend {
     /// The answer of [`Backend::identity`].
     pub identity: Identity,
+    /// The optional sources this backend answers from. The default is every source: this
+    /// fixture answers every query open from its own maps, so a test that needs a
+    /// source-less backend sets [`Caps::NONE`] explicitly.
+    pub caps: Caps,
     /// The answer of [`Backend::status`].
     pub status: StatusInfo,
     /// The answer of [`Backend::current`], keyed by the canonical selection.
@@ -576,7 +630,8 @@ pub struct FixedBackend {
 }
 
 impl FixedBackend {
-    /// A backend named `hostobs-probe`, epoch 1, no features, no tiers, all counters 0.
+    /// A backend named `hostobs-probe`, epoch 1, no features, no tiers, all counters 0, and
+    /// every optional source (its query maps are the answers).
     #[must_use]
     pub fn new() -> FixedBackend {
         FixedBackend {
@@ -586,6 +641,7 @@ impl FixedBackend {
                 epoch: 1,
                 features: Vec::new(),
             },
+            caps: Caps::ALL,
             status: StatusInfo::default(),
             current: BTreeMap::new(),
             event_window: EventWindow::default(),
@@ -650,6 +706,10 @@ pub(crate) fn select_page<T>(
 impl Backend for FixedBackend {
     fn identity(&self) -> Identity {
         self.identity.clone()
+    }
+
+    fn caps(&self) -> Caps {
+        self.caps
     }
 
     fn status(&self) -> StatusInfo {
@@ -820,8 +880,8 @@ mod tests {
     use hostobs_proto::dict::Entry;
 
     use super::{
-        Backend, BackendError, EventCtxKeyView, EventKindView, EventOutcomeView, EventPeerView,
-        FixedBackend, SpanItem, SpansArgs, TickData, Turn,
+        Backend, BackendError, Caps, EventCtxKeyView, EventKindView, EventOutcomeView,
+        EventPeerView, FixedBackend, SpanItem, SpansArgs, TickData, Turn,
     };
     use crate::selection::{Sel, Selection};
 
@@ -844,9 +904,28 @@ mod tests {
     }
 
     #[test]
+    fn a_capability_set_is_the_union_of_its_sources() {
+        assert!(Caps::NONE.is_empty());
+        assert!(!Caps::NONE.has(Caps::HISTORY));
+        assert!(!Caps::NONE.has(Caps::PROCS));
+        assert!(Caps::HISTORY.has(Caps::HISTORY));
+        assert!(!Caps::HISTORY.has(Caps::PROCS));
+        assert!(Caps::PROCS.has(Caps::PROCS));
+        assert!(!Caps::PROCS.has(Caps::HISTORY));
+        let both = Caps::HISTORY.with(Caps::PROCS);
+        assert_eq!(both, Caps::ALL);
+        assert!(both.has(Caps::HISTORY));
+        assert!(both.has(Caps::PROCS));
+        assert!(!both.is_empty());
+        assert!(Caps::ALL.has(Caps::NONE), "an empty need is always met");
+        assert_ne!(Caps::NONE, Caps::ALL);
+    }
+
+    #[test]
     fn fixed_backend_answers_what_it_holds() {
         let mut backend = FixedBackend::new();
         assert_eq!(backend.identity().server, "hostobs-probe");
+        assert_eq!(backend.caps(), Caps::ALL);
         assert_eq!(backend.identity().epoch, 1);
         assert!(backend.status().tiers.is_empty());
         backend.identity.epoch = 7;
@@ -854,6 +933,8 @@ mod tests {
         assert_eq!(backend.identity().epoch, 7);
         assert_eq!(backend.status().uptime_ms, 9);
         assert_eq!(FixedBackend::default(), FixedBackend::new());
+        backend.caps = Caps::NONE;
+        assert_eq!(backend.caps(), Caps::NONE);
     }
 
     #[test]
