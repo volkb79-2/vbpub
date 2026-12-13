@@ -5082,8 +5082,8 @@ the warning text.
 
 ## KI-239 - the failed-release cleanup rebases an ahead shared checkout
 
-**Status:** OPEN, filed 2026-12-13 from a measured attempt (not from inspection
-alone). The measurement is recorded in `KI-239-diagnosis.md:3` and `:9-23`.
+**Status:** OPEN, filed 2026-12-13 from a measured attempt, not from inspection
+alone.
 
 **Incident:** A `cmru release` for a non-cmru project failed in `run-tests`.
 After the failure, caller-main cleanup reached the current-main rebase at
@@ -5096,17 +5096,16 @@ fatal: Unable to create '<repo>/.git/index.lock': File exists.
        conflict, and its in-progress state was aborted successfully. …
 ```
 
-The transcript is quoted from `KI-239-diagnosis.md:14-17`. The checkout was the
-SHARED developer checkout: local `main` was 168 commits ahead of `origin/main`,
+The checkout was the SHARED developer checkout: local `main` was 168 commits
+ahead of `origin/main`,
 carrying OTHER topics' unpushed merges, with another agent committing
 concurrently. The rebase replayed 29 of 168 commits before a concurrent
 `git add`'s `index.lock` stopped it. Had no agent been committing at that
 second, 168 commits owned by other sessions would have been replayed onto
-`origin/main` (`KI-239-diagnosis.md:20-23`).
+`origin/main`.
 
 **Root cause:** `_sync_local_main_result` in
-`cmru/src/cmru/transaction.py` has two arms that disagree
-(`KI-239-diagnosis.md:26-34`):
+`cmru/src/cmru/transaction.py` has two arms that disagree:
 
 | arm | lines | ahead guard? | action |
 |---|---|---|---|
@@ -5129,9 +5128,9 @@ made while it built should replay cleanly rather than refuse (`:2583-2585`).
 KI-28 also records "Clean current-main rebases … retain their prior behavior"
 (`cmru/KNOWN_ISSUES_TODO_BACKLOG.md:1403-1405`). The rationale is right for one
 developer's own WIP and wrong for a shared checkout, and `sync_local_main`
-cannot distinguish them; it sees only "clean, on main, ahead"
-(`KI-239-diagnosis.md:45-48`). Choosing what "ahead" means is therefore a
-product decision for the operator, not a flaw to fix on sight.
+cannot distinguish them; it sees only "clean, on main, ahead". Choosing what
+"ahead" means is therefore a product decision for the operator, not a flaw to
+fix on sight.
 
 **Candidate resolutions - operator decision required:** The filing
 controller recommends (b).
@@ -5139,35 +5138,31 @@ controller recommends (b).
 - **(a) refuse whenever ahead** (the peer's request 1). Safest. Requires
   INVERTING test 2582 (assert refusal + ref preservation) and updating SPEC
   S-CLI.5/5a + `docs/RELEASE-TRANSACTIONS.md` "Caller-main cleanup" in the same
-  change (`KI-239-diagnosis.md:51-53`).
+  change.
 - **(b) fast-forward when behind; refuse when ahead/diverged; leave the ref;
   print the exact remedy.** This is the filing controller's recommendation —
-  it is the honest shape and keeps the useful clean case
-  (`KI-239-diagnosis.md:54-55`).
+  it is the honest shape and keeps the useful clean case.
 - **(c) rebase only when the ahead commits are provably this session's.** No
-  reliable ownership signal exists; more machinery than the problem warrants
-  (`KI-239-diagnosis.md:56-57`).
+  reliable ownership signal exists; more machinery than the problem warrants.
 - **(d) never touch the ref on the failure path at all.** Narrowest blast
-  radius; loses the safe FF (`KI-239-diagnosis.md:58`).
+  radius; loses the safe FF.
 
 **Sub-findings - message/log quality, OUT of the safety fix's scope:**
 
 1. The `[WARN]` says "the cause is undetermined" when the cause was
-   determinable: a held `.git/index.lock` (`KI-239-diagnosis.md:15`, `:61-62`).
-   cmru never creates that lock, so the one in the measured attempt was another
-   session's `git add`; the rebase stopped by luck
-   (`KI-239-diagnosis.md:22`). The abort branch should test for the lock and
-   say so.
+   determinable: a held `.git/index.lock`. cmru never creates that lock, so the
+   one in the measured attempt was another session's `git add`; the rebase
+   stopped by luck. The abort branch should test for the lock and say so.
 2. `--show-run-details` interleaves Dockerfile `RUN` bodies into the release log,
-   so a failure tail contains `pip` resolver noise from inside the build
-   (`KI-239-diagnosis.md:63-66`). A per-step verdict line
+   so a failure tail contains `pip` resolver noise from inside the build. A
+   per-step verdict line
    (`prepare PASS, run-tests FAIL (1 failed of 1788), build NOT RUN, push NOT RUN`)
    is the proposed message-quality fix.
 
 **Estate-wide relevance:** Every release from the shared checkout runs the
 current-main sync path, and a shared checkout with an ahead object-store-wide
-`refs/heads/main` is the normal mode in this estate
-(`KI-239-diagnosis.md:68-73`). KI-238 already made preflight tolerant of an
+`refs/heads/main` is the normal mode in this estate. KI-238 already made
+preflight tolerant of an
 ahead shared `main`: one `.git` is shared by dozens of worktrees, and
 `refs/heads/main` can be advanced by any concurrent session
 (`cmru/KNOWN_ISSUES_TODO_BACKLOG.md:5051-5053`), so ahead is now an advisory
