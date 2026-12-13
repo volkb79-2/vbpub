@@ -83,9 +83,11 @@ slice directory before it reads a file (`WIRE` §4.13), and one missing director
 
 Refusal values are closed: `unit-unresolvable`, `unit-not-loaded`, `unit-not-running`,
 `cgroup-path-not-absolute` and `cgroup-path-not-normalised` identify distinct unit-resolution
-failures. `unit-unresolvable` means no authored definition exists: systemd reports
-`LoadState=not-found`, or the `FragmentPath` is explicitly empty, which is how systemd synthesises
-`.slice` names while reporting them `loaded` (HOB-134); when the probe cannot
+failures. `unit-unresolvable` means nothing systemd printed establishes a readable unit: `LoadState=not-found`,
+or the `FragmentPath` is explicitly empty **and** the `ControlGroup` is too, which is how systemd
+reports an inactive synthesised `.slice` while saying `loaded` (HOB-134); a synthesised unit that
+is *running* reports a `ControlGroup`, so it answers `unit-not-loaded` instead — there is such a
+unit, but no authored fragment root defines it. When the probe cannot
 get an answer at all — no client, a deadline, an oversized or `LoadState`-less answer — the
 refusal is `internal` (WIRE §10), which is a statement about this build rather than about the
 unit. `unit-not-running` means the unit is loaded but was not running when the record was

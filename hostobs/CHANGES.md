@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+- **Fixed (P-3 review item 2, HOB-134):** a *running*, synthesised slice is no longer reported
+  as `unit-unresolvable`. `systemd::resolve`'s first rule now splits on the `ControlGroup`
+  systemd reported, because that field is systemd's own statement that the unit runs: an
+  explicitly empty `FragmentPath` with an explicitly empty `ControlGroup` stays
+  `unit-unresolvable` (the measured inactive ghost slice, unchanged), and with a non-empty
+  `ControlGroup` it answers `unit-not-loaded` — "there is such a unit, but not from an authored
+  root" — which is the sentence that is true for `system.slice`, `init.scope` and
+  `user-1003.slice`. `unit-unresolvable`'s frozen message ("systemd does not resolve the named
+  unit") was false for the running shape, which is why the split exists; the message and the
+  registry are unchanged (a message edit is wire-visible). A `ControlGroup` the answer did not
+  carry established nothing and is `internal`, the rule every omitted property follows.
+  Witnesses: `an_empty_fragment_is_decided_by_the_reported_control_group` and
+  `a_running_synthesised_slice_is_not_loaded_not_unresolvable`
+  (`bins/probe/tests/resource_limits.rs`). Measured before and after on v1001 and r1002:
+  `evidence/p3fix-native-20261213/` (the `before` probe is byte-identical at
+  `bdd5f5b6281d22b06a00371ea05462988d5629da8b29a26af692d569e02b4a3b`, the same binary as the
+  earlier HOB-134 receipt).
+
 - **Changed (P-5 item 4, HOB-77):** `hello.epoch` is an exact `u64` a client must not float. WIRE
   §4.4 and §4.5 now say so where the field is described, because a JSON reader that takes the
   digits through an `f64` silently answers `2^53` for `2^53 + 1` — an epoch that then compares
@@ -87,7 +105,8 @@
   code applies. Witnesses: `an_empty_fragment_is_unresolvable_whatever_load_state_says`,
   `a_synthesised_inactive_slice_is_unresolvable_not_not_loaded` and
   `a_transient_unit_with_a_fragment_outside_the_root_is_not_loaded` (the old contrived
-  transient-empty fixture is gone).
+  transient-empty fixture is gone). *Superseded for the running shape by the P-3 review fix
+  above: a synthesised unit with a `ControlGroup` now answers `unit-not-loaded`.*
 
 - **Changed (P-2, supersedes HOB-133):** `resource-limits/1` is answered from a published
   acquisition map, not acquired on the serve turn. One named worker thread resolves the unit

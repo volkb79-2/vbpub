@@ -65,21 +65,30 @@ fn a_masked_unit_is_not_loaded() {
 }
 
 #[test]
-fn an_empty_fragment_is_unresolvable_whatever_load_state_says() {
-    // The HOB-134 mutant: reading `LoadState` first. systemd reports a synthesised
-    // `.slice` as `loaded` with an empty `FragmentPath`, so the old order answered
-    // `unit-not-loaded` ("there is such a unit, but not mine") for a name that exists
-    // nowhere. Both states must answer the same, and the cgroup must not rescue either.
+fn an_empty_fragment_is_decided_by_the_reported_control_group() {
+    // HOB-134's rule 1, split where systemd itself separates the two shapes (P-3 review
+    // item 2). A synthesised unit is `loaded` with an empty `FragmentPath`, so `LoadState`
+    // never decides this rule; the reported `ControlGroup` does. Nothing carries it: a
+    // name systemd printed a load state for but that has no cgroup and no definition
+    // refers to nothing the probe can read (`unit-unresolvable`). A cgroup is systemd
+    // saying the unit exists and is running, so "systemd does not resolve the named unit"
+    // would be false for it (`unit-not-loaded` is the true sentence). Neither field may
+    // rescue the other, whichever load state was printed.
     for load_state in ["loaded", "not-found"] {
-        for control_group in ["/foo.slice", "/system.slice/foo.slice"] {
-            let mut resolution = loaded("", control_group);
-            resolution.load_state = Some(String::from(load_state));
-            assert_eq!(
-                resolve(&resolution, &authored_roots()),
-                Err(LimitsRefusal::UnitUnresolvable),
-                "{load_state} {control_group}"
-            );
-        }
+        let mut ghost = loaded("", "");
+        ghost.load_state = Some(String::from(load_state));
+        assert_eq!(
+            resolve(&ghost, &authored_roots()),
+            Err(LimitsRefusal::UnitUnresolvable),
+            "no cgroup, {load_state}"
+        );
+        let mut running = loaded("", "/system.slice");
+        running.load_state = Some(String::from(load_state));
+        assert_eq!(
+            resolve(&running, &authored_roots()),
+            Err(LimitsRefusal::UnitNotLoaded),
+            "a reported cgroup, {load_state}"
+        );
     }
     // The same answer with the state masked: the fragment, not the state, decides.
     let mut resolution = loaded("", "");
@@ -88,6 +97,36 @@ fn an_empty_fragment_is_unresolvable_whatever_load_state_says() {
         resolve(&resolution, &authored_roots()),
         Err(LimitsRefusal::UnitUnresolvable)
     );
+    // A `ControlGroup` the answer did not carry established nothing about whether the unit
+    // runs, so the empty-fragment branch cannot answer a unit verdict for it: `internal`,
+    // the same rule the other two properties follow when omitted.
+    assert_eq!(
+        resolve(&answer(Some("loaded"), Some(""), None), &authored_roots()),
+        Err(LimitsRefusal::Internal)
+    );
+}
+
+#[test]
+fn a_running_synthesised_slice_is_not_loaded_not_unresolvable() {
+    // Measured on v1001 and r1002 (`evidence/p3fix-native-20261213`): `system.slice`,
+    // `init.scope` and `user-1003.slice` are `loaded`, have an explicitly empty
+    // `FragmentPath` and report an absolute `ControlGroup`. Before this split the probe
+    // answered `unit-unresolvable` for them, whose frozen message ("systemd does not
+    // resolve the named unit") is false for that input: systemd resolved the unit and
+    // reported its cgroup. "there is such a unit, but not from an authored fragment root"
+    // is the sentence that is true.
+    for cgroup in [
+        "/system.slice",
+        "/init.scope",
+        "/user.slice/user-1003.slice",
+    ] {
+        let resolution = loaded("", cgroup);
+        assert_eq!(
+            resolve(&resolution, &authored_roots()),
+            Err(LimitsRefusal::UnitNotLoaded),
+            "{cgroup}"
+        );
+    }
 }
 
 #[test]

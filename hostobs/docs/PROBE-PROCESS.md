@@ -69,8 +69,10 @@ archive: `Arc` publish, the sampler's deadline schedule and the stall evidence (
    `kernel::resource_limits`, every read bounded by `Bounds::POLICY`. It projects the widest reply from the resolved strings before reading a slice file and refuses
    an oversized one as `facts-too-large` (WIRE §4.13's arithmetic). It publishes one complete
    record or a typed failure: a resolver that never answered (or answered with output that
-   established nothing about the unit) is `internal`, only `LoadState=not-found` is
-   `unit-unresolvable`, and a missing enclosing-slice directory is `facts-source-lost` before
+   established nothing about the unit) is `internal`, the unit verdicts run in WIRE §4.13's order
+   (an empty `FragmentPath` with no `ControlGroup` is `unit-unresolvable`, with one it is
+   `unit-not-loaded`, and `LoadState=not-found` is `unit-unresolvable`), and a missing
+   enclosing-slice directory is `facts-source-lost` before
    any file is read. The queue is bounded and entered with `try_send` only, one refresh per name
    is in flight, and no request retains a connection, a correlation id or a pending reply.
    `annotate` synchronously calls `Store::record_event` on the
