@@ -79,7 +79,13 @@ than `facts_max_age_ms` answers `facts-stale`; a cold request whose refresh was 
 queue answers `facts-overloaded`; a vanished enclosing-slice directory answers
 `facts-source-lost`; a record that would not fit the observer reply bound answers
 `facts-too-large`. One refresh per name is in flight, so a retry loop collapses into the first
-request's work. A stored failure is repeated while its entry is fresh; a retry after
+request's work — and an in-flight mark is a statement about a *live* worker: the worker shares an
+`alive` flag with the handle, cleared where its loop ends and by its `Drop`, and a request finding
+a mark whose worker has stopped answers `internal` instead of `facts-cold`. Without that check a
+mark left by a worker that exited before publishing (a unit dequeued and never armed, or a panic
+outside the guard) would promise a refresh that can never happen, which is the one thing the
+in-flight guard exists to prevent. A stored failure is repeated while its entry is fresh; a
+retry after
 `facts_max_age_ms` answers `facts-stale` and admits one refresh. The cost is a recovery latency
 of one maximum-age window, chosen over re-acquiring a structural failure on every retry. The worker computes the widest reply the record could render from the resolved strings
 before it reads any slice file, and refuses one over the observer's `max_reply_bytes` as
@@ -529,10 +535,21 @@ direction can now pass as a silent column count.
 ## Start-up: a cgroup root that cannot be sampled is refused (D-P5-1, HOB-78)
 
 `Sampler::new` checks the configured `cgroup_root` before reading anything else: the path must
-exist, be a directory, and carry a readable `cgroup.controllers` file — the one entry every
+exist, name a directory, and carry a readable `cgroup.controllers` file — the one entry every
 cgroup2 directory has, the mount root included, and which a plain directory does not. A failure
 is `SamplerError::CgroupRoot`, which `main` prints as one stderr line naming the configured path
 and exits 2 (the same start-up refusal path as a bad store or a missing metric).
+
+**A path is judged by what it names, never by how it was spelled.** The metadata step is `lstat`
+(the path's own last component), so a symbolic link is accepted there and the marker read —
+which follows the link, as every reader the walk uses does — decides the verdict: a link to a
+cgroup2 tree passes, a link to a plain directory is refused for the missing marker, and the
+trailing-slash spelling of the same link reaches the same answer, because `lstat` resolves a
+trailing slash. Refusing a link with its own reason was rejected: one tree would then have two
+start-up verdicts depending on how the operator typed it, and the probe would refuse a root the
+documented demo tools' own `Path.is_dir()` preflight accepts. The root row's identity still
+comes from the path's own last component (`cgroup_identity` is `lstat`), unchanged by this item:
+a link root is keyed by the link's inode, which is a labelling oddity and not a refusal.
 
 **Why refuse rather than publish a status bit.** A wrong root yields zero rows on every tick, and
 the `probe.*` metrics that would say so live on the root row, which is then absent: the tree
@@ -544,10 +561,15 @@ refusal costs one probe restart and names the path; the status bit would cost an
 key and put the burden on every client to notice a fact the server knew before its first tick.
 
 **What the check does not claim.** It is a start-up check: a root that is unmounted while the
-probe runs is not covered, and a plain directory that *contains* a readable file named
-`cgroup.controllers` passes, because the file's contents are not interpreted (an empty list is a
-legal cgroup-namespace root, and controller names belong to the kernel version). The read's
-4 KiB bound is the one limit on that: a larger file is not a controller list and the root is
+probe runs is not covered. It checks the marker's SHAPE, not its meaning: a cgroup2
+`cgroup.controllers` is a space-separated list of lower-case controller names (`[a-z0-9_]`), and
+an empty list is legal for a cgroup-namespace root, so a plain directory that carries a file of
+that name holding a controller list still passes — what no longer passes is a stray, stale or
+unrelated file of the right name, which was most of the misconfiguration this check exists for.
+The names themselves belong to the kernel version, and a future controller whose spelling leaves
+that alphabet would be refused at start-up: the cost of not re-deriving the alphabet per kernel.
+The read's 4 KiB bound is the one other limit on that: a larger file is not a controller list and
+the root is
 refused. Matching the
 mount's `cgroup2` type in `/proc/self/mountinfo` instead would have made a fixture tree and a
 bind-mounted subtree depend on mount-table spelling; the kernel's own per-directory file is the
