@@ -4404,6 +4404,26 @@ def _dispatch_independent_git_families(
     return 0
 
 
+def _release_source_commit(
+    repo_root: Path, source_mode: str, *, git_auth: GitHubGitAuth | None,
+) -> str:
+    """Return the exact commit selected by a default release source mode."""
+    if source_mode == "head":
+        return transaction.local_head_commit(repo_root)
+    if source_mode == "origin-main":
+        return transaction.fetch_origin_main(repo_root, git_auth=git_auth)
+    raise ValueError(f"unsupported default release source mode: {source_mode}")
+
+
+def _default_release_source_mode(vargs) -> str:
+    """Map release flags to the closed source-mode vocabulary."""
+    if getattr(vargs, "from_worktree", False):
+        return "worktree"
+    if getattr(vargs, "from_origin_main", False):
+        return "origin-main"
+    return "head"
+
+
 def _preflight_multi_family_release_tag_support(
     repo_root: Path,
     configs: Mapping[str, "ProjectConfig"],
@@ -4411,15 +4431,18 @@ def _preflight_multi_family_release_tag_support(
     *,
     config_path: Path,
     git_auth: GitHubGitAuth | None,
+    source_mode: str = "origin-main",
 ) -> dict[Path, str] | None:
     """Check every tagged family before a release launcher dispatches any child.
 
     A later family's Git refusal must not come after an earlier independent
     family has already started its release cycle. Read ``git_tag`` from each
-    family's fetched origin/main snapshot, which is the configuration the child
+    family's selected release snapshot, which is the configuration the child
     will release. Each child repeats the capability check under its own release
     lock before doing family-local work.
     """
+    if source_mode not in ("head", "origin-main"):
+        raise ValueError(f"unsupported default release source mode: {source_mode}")
     groups = transaction.project_git_family_groups(
         repo_root, [configs[name] for name in project_names]
     )
@@ -4427,8 +4450,8 @@ def _preflight_multi_family_release_tag_support(
         return None
     snapshots: dict[Path, str] = {}
     for family_root in groups:
-        snapshots[family_root] = transaction.fetch_origin_main(
-            family_root, git_auth=git_auth,
+        snapshots[family_root] = _release_source_commit(
+            family_root, source_mode, git_auth=git_auth,
         )
 
     tagged_families: dict[Path, bool] = {}
@@ -4437,6 +4460,7 @@ def _preflight_multi_family_release_tag_support(
         project_config_paths = _project_config_paths_at_snapshot(
             family_root, base, config_path, configs,
             [getattr(project, "name") for project in members],
+            source_mode=source_mode,
         )
         has_tagged_project = False
         for project in members:
@@ -4444,6 +4468,7 @@ def _preflight_multi_family_release_tag_support(
                 _project_git_tag_policy_at_snapshot(
                     family_root, base, project,
                     project_config_rel=project_config_paths[getattr(project, "name")],
+                    source_mode=source_mode,
                 ) or has_tagged_project
             )
         tagged_families[family_root] = has_tagged_project
@@ -4453,8 +4478,24 @@ def _preflight_multi_family_release_tag_support(
     return snapshots
 
 
-def _snapshot_source_name(repo_root: Path, base: str) -> str:
-    """Label a snapshot commit by its real source (L4): origin/main or the checked-out commit."""
+def _snapshot_source_name(
+    repo_root: Path, base: str, *, source_mode: str | None = None,
+) -> str:
+    """Label a snapshot commit by the source mode that selected it.
+
+    Without an explicit mode, retain the historical inference used by direct
+    diagnostic callers: a commit equal to ``origin/main`` is labelled that way.
+    Production release/build readers pass their chosen mode so a HEAD release
+    whose local commit also equals ``origin/main`` is never mislabelled.
+    """
+    if source_mode == "head":
+        return "checked-out commit"
+    if source_mode == "origin-main":
+        return "origin/main"
+    if source_mode == "worktree":
+        return "feature branch"
+    if source_mode is not None:
+        raise ValueError(f"unknown snapshot source mode: {source_mode}")
     try:
         if _git(repo_root, "rev-parse", "origin/main") == base:
             return "origin/main"
@@ -4469,6 +4510,7 @@ def _project_git_tag_policy_at_snapshot(
     project: "ProjectConfig",
     *,
     project_config_rel: Path | None = None,
+    source_mode: str | None = None,
 ) -> bool:
     """Read one selected project's explicit release tag policy from a commit."""
     project_name = getattr(project, "name", "selected project")
@@ -4485,11 +4527,15 @@ def _project_git_tag_policy_at_snapshot(
     config_rel = project_config_rel.as_posix()
     content = _read_git_path_at_commit(
         repo_root, base, project_config_rel,
-        source_label=f"{_snapshot_source_name(repo_root, base)} ({base}:{config_rel})",
+        source_label=(
+            f"{_snapshot_source_name(repo_root, base, source_mode=source_mode)} "
+            f"({base}:{config_rel})"
+        ),
     )
     return _parse_project_git_tag_policy(
         content, project_name,
-        f"{_snapshot_source_name(repo_root, base)} ({base}:{config_rel})",
+        f"{_snapshot_source_name(repo_root, base, source_mode=source_mode)} "
+        f"({base}:{config_rel})",
     )
 
 
@@ -4760,6 +4806,8 @@ def _project_config_paths_at_snapshot(
     config_path: Path,
     configs: Mapping[str, "ProjectConfig"],
     project_names: Sequence[str],
+    *,
+    source_mode: str | None = None,
 ) -> dict[str, Path]:
     """Resolve selected config paths from the exact release source snapshot."""
     try:
@@ -4769,7 +4817,10 @@ def _project_config_paths_at_snapshot(
 
     resolved_config_rel, content = _resolve_git_file_at_commit(
         repo_root, base, config_rel,
-        source_label=f"{_snapshot_source_name(repo_root, base)} ({base}:{config_rel.as_posix()})",
+        source_label=(
+            f"{_snapshot_source_name(repo_root, base, source_mode=source_mode)} "
+            f"({base}:{config_rel.as_posix()})"
+        ),
     )
     if resolved_config_rel.name == PROJECT_CONFIG_FILENAME:
         if len(project_names) != 1:
@@ -4778,7 +4829,9 @@ def _project_config_paths_at_snapshot(
             )
         return _resolve_project_config_paths_at_commit(
             repo_root, base, {project_names[0]: config_rel},
-            source_label=f"{_snapshot_source_name(repo_root, base)} ({base})",
+            source_label=(
+                f"{_snapshot_source_name(repo_root, base, source_mode=source_mode)} ({base})"
+            ),
         )
     if resolved_config_rel.name != ORCHESTRATION_CONFIG_FILENAME:
         raise RuntimeError(f"Unsupported CMRU config path in Git family: {config_path}")
@@ -4786,11 +4839,15 @@ def _project_config_paths_at_snapshot(
     parsed_paths = _parse_project_config_paths_from_orchestration(
         resolved_config_rel, content, project_names,
         source_label=(
-            f"{_snapshot_source_name(repo_root, base)} ({base}:{resolved_config_rel.as_posix()})"
+            f"{_snapshot_source_name(repo_root, base, source_mode=source_mode)} "
+            f"({base}:{resolved_config_rel.as_posix()})"
         ),
     )
     return _resolve_project_config_paths_at_commit(
-        repo_root, base, parsed_paths, source_label=f"{_snapshot_source_name(repo_root, base)} ({base})",
+        repo_root, base, parsed_paths,
+        source_label=(
+            f"{_snapshot_source_name(repo_root, base, source_mode=source_mode)} ({base})"
+        ),
     )
 
 
@@ -5429,17 +5486,27 @@ def _dirty_tracked_outside_projects(
 
 def _report_main_divergence(
     divergence: "transaction.MainDivergence", *, label: str, verb: str, base: str,
+    source_mode: str = "origin-main",
 ) -> None:
     """Warn about a caller ref's divergence from origin/main; NEVER refuse (KI-238).
 
-    One wording for `release` and `build` so the two cannot drift apart:
+    Origin-main mode keeps the historical warning, because the fetched snapshot
+    deliberately omits local commits. Head mode says that the checked-out commit
+    (and therefore the release branch) includes local commits; local content
+    being behind origin is the case that can make the post-release merge conflict.
+    The shared helper also remains truthful for `build`:
       - uncomparable ref      -> says so, and says the operation proceeds anyway
       - ahead, paths touched  -> names up to 10 files and says they are OMITTED
       - ahead, none touched   -> says so only when the path question was ANSWERED
       - ahead, undetermined   -> says the impact could not be determined
-      - behind                -> says so (harmless; the snapshot is origin/main)
+      - behind, origin-main   -> says so (harmless; the snapshot is origin/main)
+      - behind, head          -> warns that the post-release merge may conflict
     """
-    snapshot = f"fetched origin/main {base[:12]}"
+    snapshot = (
+        f"checked-out commit {base[:12]}"
+        if source_mode == "head"
+        else f"fetched origin/main {base[:12]}"
+    )
     if divergence.error:
         log_warn(
             f"Could not compare {label} with origin/main ({divergence.error}); "
@@ -5447,7 +5514,12 @@ def _report_main_divergence(
         )
     elif divergence.ahead:
         count = f"{label} is {divergence.ahead} commit(s) ahead of origin/main"
-        if divergence.touched:
+        if source_mode == "head":
+            log_info(
+                f"{count}; this head release includes those local commits and the "
+                f"release branch will carry them."
+            )
+        elif divergence.touched:
             touched = list(divergence.touched)
             shown = ", ".join(touched[:10]) + (
                 f" (+{len(touched) - 10} more)" if len(touched) > 10 else ""
@@ -5467,10 +5539,17 @@ def _report_main_divergence(
                 f"{snapshot}."
             )
     if divergence.behind:
-        log_warn(
-            f"{label} is {divergence.behind} commit(s) behind origin/main; {verb} uses "
-            f"{snapshot}."
-        )
+        if source_mode == "head":
+            log_warn(
+                f"{label} is {divergence.behind} commit(s) behind origin/main; this head "
+                "release omits origin's newer commits, so merging it back into origin/main "
+                "may conflict."
+            )
+        else:
+            log_warn(
+                f"{label} is {divergence.behind} commit(s) behind origin/main; {verb} uses "
+                f"{snapshot}."
+            )
 
 
 def _project_relative_roots(
@@ -6484,10 +6563,12 @@ def _dispatch(args, runtime):
                     # Validates every selected project config exists at the snapshot.
                     _project_config_paths_at_snapshot(
                         transaction_root, base, cfg_path, configs, names,
+                        source_mode="origin-main" if from_origin_main else "head",
                     )
                     workspace = transaction.create_workspace(
                         repo_root, base=base, purpose="build", scope=','.join(names),
                         source_git_root=transaction_root,
+                        source_mode="origin-main" if from_origin_main else "head",
                     )
                     log_info(
                         f"Build transaction {workspace.branch}: snapshot {workspace.base[:12]} "
@@ -7243,7 +7324,7 @@ def _preflight_feature_worktree_source(
 
 def _release_gate_preconditions_before_dispatch(
     repo_root: Path, config_path: Path, configs, project_names: Sequence[str], vargs, *,
-    git_auth: GitHubGitAuth | None, report: bool,
+    git_auth: GitHubGitAuth | None, report: bool, source_mode: str = "origin-main",
 ) -> str | None:
     """Check CMRU's Run-Gate identity and bootstrap rows before dispatch."""
     if (
@@ -7267,10 +7348,13 @@ def _release_gate_preconditions_before_dispatch(
             source_git_root, repo_root, git_auth=git_auth,
         )
     else:
-        revision = transaction.fetch_origin_main(source_git_root, git_auth=git_auth)
+        revision = _release_source_commit(
+            source_git_root, source_mode, git_auth=git_auth,
+        )
 
     cmru_project = _project_config_for_release_snapshot(
         source_git_root, revision, config_path, configs,
+        source_mode="worktree" if getattr(vargs, "from_worktree", False) else source_mode,
     )
     all_families = transaction.project_git_family_groups(repo_root, list(configs.values()))
     known_members = all_families.get(source_git_root, [cmru_project])
@@ -7324,7 +7408,8 @@ def _release_gate_preconditions_before_dispatch(
 
 
 def _orchestration_env_for_release_snapshot(
-    source_git_root: Path, revision: str, config_path: Path,
+    source_git_root: Path, revision: str, config_path: Path, *,
+    source_mode: str | None = None,
 ) -> dict[str, str]:
     """Read orchestration defaults from the exact source revision being preflighted."""
     if config_path.name != ORCHESTRATION_CONFIG_FILENAME:
@@ -7338,7 +7423,10 @@ def _orchestration_env_for_release_snapshot(
         ) from exc
     content = _read_git_path_at_commit(
         source_git_root, revision, config_rel,
-        source_label=f"release source ({revision[:12]}:{config_rel.as_posix()})",
+        source_label=(
+            f"{_snapshot_source_name(source_git_root, revision, source_mode=source_mode)} "
+            f"({revision[:12]}:{config_rel.as_posix()})"
+        ),
     )
     try:
         document = tomllib.loads(content)
@@ -7376,10 +7464,12 @@ def _release_source_changed_retry_message(*, dry_run: bool) -> str:
 def _project_snapshot_config_text(
     source_git_root: Path, revision: str, config_path: Path,
     configs: Mapping[str, ProjectConfig], name: str,
+    *, source_mode: str | None = None,
 ) -> tuple[Path, str]:
     """Return one project's config path and text at the exact source commit."""
     config_rel = _project_config_paths_at_snapshot(
         source_git_root, revision, config_path, configs, [name],
+        source_mode=source_mode,
     )[name]
     content = _read_git_path_at_commit(
         source_git_root, revision, config_rel,
@@ -7391,16 +7481,19 @@ def _project_snapshot_config_text(
 def _cmru_snapshot_config_text(
     source_git_root: Path, revision: str, config_path: Path,
     configs: Mapping[str, ProjectConfig],
+    *, source_mode: str | None = None,
 ) -> tuple[Path, str]:
     """Return CMRU's project config path and text at the exact source commit."""
     return _project_snapshot_config_text(
         source_git_root, revision, config_path, configs, "cmru",
+        source_mode=source_mode,
     )
 
 
 def _release_handler_preconditions(
     repo_root: Path, config_path: Path, configs, project_names: Sequence[str], vargs, *,
     git_auth: GitHubGitAuth | None, report: bool | None = None,
+    source_mode: str = "origin-main",
 ) -> None:
     """Refuse a release whose declared cmru handlers need absent or mismatched inputs.
 
@@ -7437,16 +7530,18 @@ def _release_handler_preconditions(
                     source_git_root, repo_root, git_auth=git_auth,
                 )
             else:
-                revisions[source_git_root] = transaction.fetch_origin_main(
-                    source_git_root, git_auth=git_auth,
+                revisions[source_git_root] = _release_source_commit(
+                    source_git_root, source_mode, git_auth=git_auth,
                 )
         revision = revisions[source_git_root]
         _config_rel, config_text = _project_snapshot_config_text(
             source_git_root, revision, config_path, configs, name,
+            source_mode="worktree" if getattr(vargs, "from_worktree", False) else source_mode,
         )
         usage = release_config_handler_usage(config_text)
         configured_env = _orchestration_env_for_release_snapshot(
             source_git_root, revision, config_path,
+            source_mode="worktree" if getattr(vargs, "from_worktree", False) else source_mode,
         )
         configured_env.update(_scalar_env(
             tomllib.loads(config_text).get("env", {}), "env", reject_credentials=True,
@@ -7501,10 +7596,11 @@ def _release_handler_preconditions(
 def _project_config_for_release_snapshot(
     source_git_root: Path, revision: str, config_path: Path,
     configs: Mapping[str, ProjectConfig],
+    *, source_mode: str | None = None,
 ) -> ProjectConfig:
     """Parse CMRU's project config from the exact source commit, without a worktree."""
     config_rel, content = _cmru_snapshot_config_text(
-        source_git_root, revision, config_path, configs,
+        source_git_root, revision, config_path, configs, source_mode=source_mode,
     )
     with tempfile.TemporaryDirectory(prefix="cmru-release-config-") as temporary:
         snapshot_config = Path(temporary) / PROJECT_CONFIG_FILENAME
@@ -7551,6 +7647,18 @@ def _release_launcher(
     release_scope = selected_names
     origin_main_snapshots = None
     feature_requested = bool(getattr(vargs, "from_worktree", False))
+    source_mode = _default_release_source_mode(vargs)
+    if feature_requested and getattr(vargs, "from_origin_main", False):
+        raise UsageRefusal(
+            "--from-origin-main and --from-worktree select different release sources; "
+            "pass only one"
+        )
+    if source_mode == "head" and getattr(vargs, "allow_uncommitted", False):
+        raise UsageRefusal(
+            "--allow-uncommitted cannot be used with the default checked-out-commit "
+            "release source; a head release tags a real commit and cannot omit local edits. "
+            "Use --from-origin-main to release fetched origin/main instead."
+        )
     cmru_precondition_base = None
     if feature_requested:
         if vargs.allow_uncommitted:
@@ -7576,6 +7684,7 @@ def _release_launcher(
             origin_main_snapshots = _preflight_multi_family_release_tag_support(
                 repo_root, configs, release_scope,
                 config_path=cfg_path, git_auth=git_auth,
+                source_mode=source_mode,
             )
         except CmruError as exc:
             _exit_for_domain_error(exc)
@@ -7590,7 +7699,7 @@ def _release_launcher(
             )
             cmru_precondition_base = _release_gate_preconditions_before_dispatch(
                 repo_root, cfg_path, configs, release_scope, vargs, git_auth=git_auth,
-                report=len(selected_families) <= 1,
+                report=len(selected_families) <= 1, source_mode=source_mode,
             )
         except CmruError as exc:
             _exit_for_domain_error(exc)
@@ -7602,6 +7711,7 @@ def _release_launcher(
         try:
             _release_handler_preconditions(
                 repo_root, cfg_path, configs, release_scope, vargs, git_auth=git_auth,
+                source_mode=source_mode,
             )
         except CmruError as exc:
             _exit_for_domain_error(exc)
@@ -7685,19 +7795,23 @@ def _release_launcher(
             ):
                 preflighted_base = cmru_precondition_base
             if preflighted_base is not None:
-                verified_base = transaction.fetch_origin_main(
-                    transaction_root, git_auth=git_auth,
+                verified_base = _release_source_commit(
+                    transaction_root, source_mode, git_auth=git_auth,
                 )
                 if verified_base != preflighted_base:
                     raise RefusedBeforeChange(
-                        "origin/main changed after the multi-family release preflight "
+                        f"the {source_mode} release source changed after preflight "
                         f"(checked {preflighted_base}, now {verified_base}); "
                         "rerun the release so every family is checked against "
                         "one consistent snapshot"
                     )
             # Not --dry-run: a preview has no publish step to protect, and "I have
             # local edits I haven't committed yet" is exactly when you'd run one.
-            if not vargs.resume and not vargs.dry_run and not vargs.allow_uncommitted:
+            if (
+                not vargs.resume
+                and not vargs.dry_run
+                and (source_mode == "head" or not vargs.allow_uncommitted)
+            ):
                 # release actually iterates `ordered` (== project_order), which is
                 # independently configurable from the default target — check
                 # what will really run, not a possibly different default.
@@ -7714,6 +7828,10 @@ def _release_launcher(
                             "uncommitted paths cannot enter it. Restore them or commit and push "
                             "the intended change, then rerun."
                             if feature_requested else
+                            "The checked-out commit is the default release source, so these "
+                            "uncommitted paths cannot enter the tag. Commit them and rerun; "
+                            "--allow-uncommitted is valid only with --from-origin-main."
+                            if source_mode == "head" else
                             "origin/main is the only default release source, so this run would "
                             "silently leave them out. Commit (and push) them first, or "
                             "pass --allow-uncommitted to release without them."
@@ -7728,10 +7846,25 @@ def _release_launcher(
                 source = transaction.read_release_source(transaction_root, workspace)
                 feature_source = source is not None
                 feature_source_expected = feature_source
+                recorded_source_mode = transaction.read_release_source_mode(
+                    transaction_root, workspace,
+                )
+                requested_origin_main = bool(getattr(vargs, "from_origin_main", False))
+                if requested_origin_main and recorded_source_mode != "origin-main":
+                    raise UsageRefusal(
+                        f"retained release {workspace.branch} records source mode "
+                        f"{recorded_source_mode!r}; a resume cannot switch it to 'origin-main'"
+                    )
+                source_mode = recorded_source_mode
                 if feature_source and vargs.allow_uncommitted:
                     raise UsageRefusal(
                         "--allow-uncommitted cannot be used with a feature-source resume; "
                         "the retained candidate is already pinned to committed source"
+                    )
+                if source_mode == "head" and vargs.allow_uncommitted:
+                    raise UsageRefusal(
+                        "--allow-uncommitted cannot be used with a retained head release; "
+                        "the candidate is already pinned to a committed source"
                     )
                 if feature_source and vargs.ahead_check_ref is not None:
                     raise UsageRefusal(
@@ -7743,7 +7876,12 @@ def _release_launcher(
                         "--from-worktree with --resume requires a retained feature-source transaction"
                     )
                 dirty = {}
-                if not feature_source and not vargs.dry_run and not vargs.allow_uncommitted:
+                if (
+                    not feature_source
+                    and source_mode != "head"
+                    and not vargs.dry_run
+                    and not vargs.allow_uncommitted
+                ):
                     dirty = _uncommitted_release_paths(
                         transaction_root, ordered, release_scope,
                     )
@@ -7807,8 +7945,8 @@ def _release_launcher(
                 base = (
                     feature_source_commit
                     if feature_source_commit is not None
-                    else preflighted_base or transaction.fetch_origin_main(
-                        transaction_root, git_auth=git_auth,
+                    else preflighted_base or _release_source_commit(
+                        transaction_root, source_mode, git_auth=git_auth,
                     )
                 )
                 if (
@@ -7820,12 +7958,18 @@ def _release_launcher(
                     )
                 snapshot_config_paths = _project_config_paths_at_snapshot(
                     transaction_root, base, cfg_path, configs, release_scope,
+                    source_mode=(
+                        "worktree" if feature_source_branch is not None else source_mode
+                    ),
                 )
                 if not vargs.dry_run:
                     if any(
                         _project_git_tag_policy_at_snapshot(
                             transaction_root, base, configs[name],
                             project_config_rel=snapshot_config_paths[name],
+                            source_mode=(
+                                "worktree" if feature_source_branch is not None else source_mode
+                            ),
                         )
                         for name in release_scope
                     ):
@@ -7840,13 +7984,14 @@ def _release_launcher(
                 if feature_source_branch is None:
                     check_ref = vargs.ahead_check_ref or "main"
                     divergence = transaction.local_main_divergence_report(
-                        transaction_root, ref=check_ref, against=base,
+                        transaction_root, ref=check_ref,
+                        against=(base if source_mode == "origin-main" else "origin/main"),
                         paths=_project_relative_roots(transaction_root, configs, release_scope),
                     )
                     _report_main_divergence(
                         divergence,
                         label="Local main" if check_ref == "main" else repr(check_ref),
-                        verb="release", base=base,
+                        verb="release", base=base, source_mode=source_mode,
                     )
                 workspace = transaction.create_workspace(
                     repo_root, base=base, scope=','.join(release_scope),
@@ -7854,6 +7999,9 @@ def _release_launcher(
                     git_auth=git_auth,
                     require_remote_branch_absent=feature_source_branch is not None,
                     feature_source=feature_source_branch is not None,
+                    source_mode=(
+                        "worktree" if feature_source_branch is not None else source_mode
+                    ),
                 )
                 if feature_source_branch is not None:
                     try:
@@ -7876,6 +8024,10 @@ def _release_launcher(
                     transaction.write_release_tag_snapshot(
                         transaction_root, workspace, initial_tag_refs,
                     )
+            log_info(
+                f"Release source: {_snapshot_source_name(transaction_root, workspace.base, source_mode=source_mode)} "
+                f"{workspace.base[:12]} (mode {source_mode})"
+            )
             log_info(
                 f"Release transaction {workspace.branch}: "
                 f"snapshot {workspace.base[:12]} at {workspace.path}"

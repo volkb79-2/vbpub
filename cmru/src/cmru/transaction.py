@@ -734,6 +734,7 @@ def create_workspace(
     source_git_root: Path | None = None, git_auth: GitHubGitAuth | None = None,
     require_remote_branch_absent: bool = False,
     feature_source: bool = False,
+    source_mode: str | None = None,
 ) -> ReleaseWorkspace:
     """Create a worktree at one already-fetched authoritative remote commit.
 
@@ -757,6 +758,12 @@ def create_workspace(
         raise ValueError(
             "feature-source workspaces require release purpose and an absent-origin-branch preflight"
         )
+    if source_mode is None:
+        source_mode = "worktree" if feature_source else "origin-main"
+    if source_mode not in (*BUILD_SOURCE_MODES, "worktree"):
+        raise ValueError(f"unknown CMRU source mode: {source_mode}")
+    if feature_source != (source_mode == "worktree"):
+        raise ValueError("feature-source workspaces require source_mode='worktree'")
     source_root = (source_git_root or repo_root).resolve()
     if base is None:
         base = fetch_origin_main(source_root, git_auth=git_auth)
@@ -800,7 +807,7 @@ def create_workspace(
                 labels={
                     "cmru.purpose": purpose,
                     "cmru.scope": _sanitize_scope(scope),
-                    **({"cmru.source_mode": "worktree"} if feature_source else {}),
+                    "cmru.source_mode": source_mode,
                 },
                 metadata={"transaction_scope": _sanitize_scope(scope)},
                 identity_path=parent / seed_branch,
@@ -1060,7 +1067,7 @@ def write_release_source(
 def read_release_source(
     repo_root: Path, workspace: ReleaseWorkspace,
 ) -> dict[str, str] | None:
-    """Return validated feature-source provenance, or None for origin/main releases.
+    """Return validated feature-source provenance, or None for head/origin-main releases.
 
     The record's ``source_commit`` is compared with the transaction's RECORDED
     base (the shared workspace record's ``base_commit``). ``workspace.base`` is
@@ -1076,8 +1083,12 @@ def read_release_source(
     if labels is not None and not isinstance(labels, Mapping):
         raise RuntimeError("CMRU workspace source-mode labels are malformed")
     source_mode = labels.get("cmru.source_mode") if isinstance(labels, Mapping) else None
-    if source_mode not in (None, "worktree"):
+    if source_mode not in (None, *BUILD_SOURCE_MODES, "worktree"):
         raise RuntimeError("CMRU workspace has an unknown release source mode")
+    if source_mode in BUILD_SOURCE_MODES and path.exists():
+        raise RuntimeError(
+            "release source record exists for a workspace whose source mode is not worktree"
+        )
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -1115,6 +1126,31 @@ def read_release_source(
     ):
         raise RuntimeError(f"release source record is malformed or does not match {workspace.branch}")
     return {key: str(value) for key, value in raw.items() if key != "schema_version"}
+
+
+def read_release_source_mode(
+    repo_root: Path, workspace: ReleaseWorkspace,
+) -> str:
+    """Return the source mode selected when this release transaction was created.
+
+    New transactions record ``head``, ``origin-main``, or ``worktree`` in the
+    workspace labels. A retained transaction created before this field existed
+    has no mode label; those transactions really did release ``origin/main``, so
+    absence means ``origin-main`` and a resume must keep that mode.
+    """
+    namespace = getattr(workspace.context, "namespace", None)
+    labels = getattr(namespace, "labels", None)
+    if labels is not None and not isinstance(labels, Mapping):
+        raise RuntimeError("CMRU workspace source-mode labels are malformed")
+    recorded = labels.get("cmru.source_mode") if isinstance(labels, Mapping) else None
+    feature_source = read_release_source(repo_root, workspace) is not None
+    if recorded is None:
+        return "worktree" if feature_source else "origin-main"
+    if recorded not in (*BUILD_SOURCE_MODES, "worktree"):
+        raise RuntimeError("CMRU workspace has an unknown release source mode")
+    if (recorded == "worktree") != feature_source:
+        raise RuntimeError("CMRU workspace source mode disagrees with its feature-source record")
+    return recorded
 
 
 _RELEASE_VERSION_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+-]*")
