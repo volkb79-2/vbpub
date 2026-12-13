@@ -24,6 +24,22 @@ def _codex_token_count(usage: dict) -> dict:
     }
 
 
+def _claude_call_record(
+    marker: str, message_id: str, *, sidechain: bool,
+    input_tokens: int, output_tokens: int,
+) -> dict:
+    return {
+        "type": "assistant",
+        "uuid": marker,
+        "isSidechain": sidechain,
+        "timestamp": "2026-12-10T00:00:00Z",
+        "message": {
+            "id": message_id,
+            "usage": {"input_tokens": input_tokens, "output_tokens": output_tokens},
+        },
+    }
+
+
 def test_scalar_projection_and_claude_shapes_keep_only_safe_usage_fields():
     assert records._text("model-a") == "model-a"
     assert records._text("") is None
@@ -112,6 +128,39 @@ def test_jsonl_iterator_skips_blank_invalid_and_non_object_records(tmp_path):
         source, on_malformed_line=malformed_line_indexes.append,
     )) == [(3, {"type": "ok"})]
     assert malformed_line_indexes == [1, 2]
+
+
+def test_claude_usage_projection_matches_the_file_level_sidechain_policy(tmp_path):
+    # Extraction keeps sidechain rows only when the file has no primary
+    # thread: a mixed transcript drops them as noise, while an all-sidechain
+    # file is a dedicated subagent transcript and is the conversation. The
+    # usage projection must apply the same file-level selection or it
+    # double-counts mixed files and loses dedicated subagent usage.
+    mixed = _write_jsonl(tmp_path / "mixed-sidechain.jsonl", [
+        _claude_call_record(
+            "primary-marker", "primary-msg", sidechain=False,
+            input_tokens=5, output_tokens=1,
+        ),
+        _claude_call_record(
+            "sidechain-marker", "sidechain-msg", sidechain=True,
+            input_tokens=7, output_tokens=2,
+        ),
+    ])
+    observed = list(records.iter_usage_records(mixed, "claude-code"))
+    assert [item.marker for item in observed] == ["primary-marker"]
+    assert observed[0].input_tokens == 5 and observed[0].output_tokens == 1
+    assert observed[0].is_sidechain is False
+
+    subagent = _write_jsonl(tmp_path / "subagent-sidechain-only.jsonl", [
+        _claude_call_record(
+            "subagent-marker", "subagent-msg", sidechain=True,
+            input_tokens=9, output_tokens=3,
+        ),
+    ])
+    observed = list(records.iter_usage_records(subagent, "claude-code"))
+    assert [item.marker for item in observed] == ["subagent-marker"]
+    assert observed[0].input_tokens == 9 and observed[0].output_tokens == 3
+    assert observed[0].is_sidechain is True
 
 
 def test_pi_projection_keeps_usage_cost_and_real_stored_compaction_metadata(tmp_path):
