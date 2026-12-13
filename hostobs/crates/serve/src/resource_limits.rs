@@ -436,7 +436,7 @@ pub const WORST_LEAF_BYTES: usize = 9 + WORST_FACT_VALUE_BYTES + 10 + 5 + 2;
 
 /// The punctuation one slice row spends around its strings and its 17 leaves.
 ///
-/// Counted from [`push_slice`]: `{"unit":` 8, `,"control_group":` 17, `,"memory":{"current":`
+/// Counted from `push_slice`: `{"unit":` 8, `,"control_group":` 17, `,"memory":{"current":`
 /// 21, `,"max":` 7, `,"high":` 8, `},` 2, `"cpu":` 6, `{"max":{"quota":` 16, `,"period":` 10,
 /// `}}` 2, `,"psi":` 7, `{"cpu":` 7, two domains of 75, `,"memory":` 10, `}}` 2 = 273.
 pub const WORST_ROW_BYTES: usize = 273 + 17 * WORST_LEAF_BYTES;
@@ -453,7 +453,7 @@ pub const REP_ENVELOPE_BYTES: usize = 39;
 
 /// The decimal width the wire renderer gives `value`, in bytes.
 ///
-/// [`push_fact`] renders an `f64` with `Display`; that is full decimal notation, never an
+/// `push_fact` renders an `f64` with `Display`; that is full decimal notation, never an
 /// exponent, so `1e-300` is over 300 bytes. The acquisition boundary refuses a value wider than
 /// [`WORST_FACT_VALUE_BYTES`] as `unknown`, which is what keeps [`WORST_LEAF_BYTES`] a bound
 /// rather than a hope.
