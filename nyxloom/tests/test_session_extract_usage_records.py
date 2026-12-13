@@ -113,10 +113,12 @@ def test_scalar_projection_and_claude_shapes_keep_only_safe_usage_fields():
     empty_usage = records.claude_usage_record({
         "type": "assistant", "message": {"usage": {}, "content": "not a block list"},
     }, marker="empty")
-    assert empty_usage is not None and not empty_usage.assistant_call
+    assert empty_usage is not None and empty_usage.assistant_call
+    assert empty_usage.has_token_usage_observation is False
     assert empty_usage.input_tokens is None and empty_usage.tool_names == ()
     malformed_message = records.claude_usage_record({"type": "assistant", "message": []}, marker="bad")
-    assert malformed_message is not None and not malformed_message.assistant_call
+    assert malformed_message is not None and malformed_message.assistant_call
+    assert malformed_message.has_token_usage_observation is False
 
 
 def test_jsonl_iterator_skips_blank_invalid_and_non_object_records(tmp_path):
