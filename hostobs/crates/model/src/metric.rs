@@ -636,6 +636,16 @@ impl MetricRegistry {
     /// # Errors
     ///
     /// Everything [`Self::declare`] refuses, plus [`MetricError::AggregationNotPermitted`].
+    // The seventh declaration fact is the aggregation the kind must permit, and it puts this
+    // constructor one argument over clippy's limit (`declare` counts exactly 7 of 7). Folding the
+    // facts into one spec value would rewrite all 64 call sites and, for `declare_with`, need an
+    // `Option` whose `None` means "no requirement" — the silent default that the pair
+    // `declare`/`declare_with` exists to make explicit. Every parameter here is a distinct nominal
+    // type, so a transposed argument is a compile error rather than a silently wrong declaration.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a spec value would rewrite 64 call sites and need an `Option` whose `None` is a silent default; here every parameter is a distinct nominal type, so a transposed argument cannot compile"
+    )]
     pub fn declare_with(
         &mut self,
         name: &'static str,
