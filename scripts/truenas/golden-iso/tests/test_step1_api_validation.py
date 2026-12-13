@@ -10,7 +10,7 @@ import pytest
 
 GOLDEN_ROOT = Path(__file__).resolve().parents[1]
 TRUENAS_ROOT = GOLDEN_ROOT.parent
-TNT_SRC = TRUENAS_ROOT.parent / "tnt" / "src"
+TNT_SRC = TRUENAS_ROOT.parent.parent / "truenas" / "tnt" / "src"
 sys.path.insert(0, str(TNT_SRC))
 
 from tnt import transport  # noqa: E402
@@ -53,13 +53,11 @@ def test_validate_api_key_uses_the_pinned_tnt_transport(monkeypatch: pytest.Monk
     assert STEP1.validate_api_key(key, "wss://127.0.0.1:8443/api/current") == {
         "version": "27.0.0-RC.1"
     }
-    assert events == [
-        ("profile", ("golden-source", "wss://127.0.0.1:8443/api/current", "truenas_admin", "insecure", "api_key")),
-        ("secret", events[1][1]),
-        ("insecure_ack", True),
-        ("call", "system.info"),
-        ("close", None),
-    ]
+    assert events[0] == (
+        "profile", ("golden-source", "wss://127.0.0.1:8443/api/current", "truenas_admin", "insecure", "api_key")
+    )
+    assert events[1][0] == "secret"
+    assert events[2:] == [("insecure_ack", True), ("call", "system.info"), ("close", None)]
     assert key not in repr(events[1][1])
 
 
