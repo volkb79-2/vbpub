@@ -1114,9 +1114,10 @@ stops its review when either limit is exceeded. Watch for the `pi-ctl-job` end n
 after a restart or when you need the recorded result. `start_job` prints this
 complete shell-quoted command; the route is the launcher's effective route, and
 the optional report argument is included when supplied.
-`.env.controller.local` is sourced by `controller_init`, but route precedence is
-launcher-specific. `codex-impl.sh` sources it after launch setup, so its
-`CODEX_ROUTE` overrides an inherited or `start_job` route. `pi-impl.sh` restores
+`.env.controller.local` is parsed by `controller_init`/`controller_load_config`,
+never sourced, but route precedence is launcher-specific. `codex-impl.sh` loads
+it before route selection, so its `CODEX_ROUTE` overrides an inherited or
+`start_job` route. `pi-impl.sh` restores
 nonempty caller values for `PI_ROUTE`, `PI_MODEL`, `PI_THINKING`, and
 `PI_SESSION_DIR`; for `PI_EXTRA_ARGS` and `PI_RUN_MODE`, any caller-set value,
 including empty, wins. Otherwise those pi fields can come from the local file.

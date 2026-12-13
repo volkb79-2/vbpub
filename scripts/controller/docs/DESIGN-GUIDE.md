@@ -246,14 +246,15 @@ The mode is therefore `pi-impl.sh`'s own switch:
   implementer session without review evidence or any matching review record
   resumes unchanged rather than being turned into a review by a refusal it
   never asked for.
-- **A host file is a default, not a request.** `.env.controller.local` is sourced
-  with `set -a`, so a `PI_RUN_MODE=implementer` line in it would otherwise decide
-  every launch. The caller's own value is saved before that file is sourced and
-  re-applied after, so a caller's review is never flipped; a value that only the
-  file supplied is treated as the default for launches that name no mode, and on
-  a resume against a record it is printed and NOT obeyed. Rejected: refusing any
-  local value (it breaks hosts that put their default there) and letting it
-  override a record (a silent widening of a review).
+- **A host file is a default, not a request.** `.env.controller.local` is parsed
+  by `controller_load_config`, never sourced, so a `PI_RUN_MODE=implementer` line
+  in it can decide a launch only through the caller-first precedence. The
+  launcher saves the caller's own value before loading and re-applies it after,
+  so a caller's review is never flipped; a value that only the file supplied is
+  treated as the default for launches that name no mode, and on a resume against
+  a record it is printed and NOT obeyed. Rejected: refusing any local value (it
+  breaks hosts that put their default there) and letting it override a record (a
+  silent widening of a review).
 
 ### Where a default may live, and what is NOT configuration (2026-12-09)
 

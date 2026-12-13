@@ -577,8 +577,6 @@ directory's lane declaration, then use the shared gate lock:
 
 ```bash
 cd scripts/controller
-CONTROLLER_HOME=${CONTROLLER_HOME:-"$HOME/controller"}
-. "$CONTROLLER_HOME/.env.controller.local"
 ./gate-run.sh suite
 ```
 
