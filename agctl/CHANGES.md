@@ -27,6 +27,14 @@ All notable changes to `agctl` are recorded here.
   detached helper — so it outlives the dying session, and is almost lossless from the persisted
   STATE/HANDOFF/guidance/resume prompt. This corrected a claim: a harness-internal monitor dies with
   the session, but the **pane does not**.
+- **The whole self-compact becomes ONE call** (record §16.1): pane preflight (present, idle, prompt
+  field clear), persist every element (handover, guidance, resume prompt, rotation), in-tool
+  mechanical checks (caps, totals, a named first action), then `/compact` and the receipt bound to
+  the session id — returning the outcome including tmux state. Atomic meaning one call completes
+  the path or fails naming the step, not a filesystem transaction.
+- **Harness support tiers** (operator, record §16.2): first grade **claude + pi** (a gap is a
+  defect), second grade **codex**, **opencode REMOVED for now** — `ctl` must refuse it explicitly
+  rather than drop the case.
 - **Atomic verbs, not agent-written mini scripts (AGC-21)**: no hand-rolled 3-5-file edits across
   separate calls, no heredoc `python3` that splits/archives/patches/verifies a state file. If a
   routine operation needs an agent-written script to be safe, **the tool is missing a verb**.

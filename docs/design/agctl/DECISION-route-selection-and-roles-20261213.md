@@ -666,3 +666,49 @@ priority order in Phase A:
 3. **Self-restart onto another account (15.1)** — informed by live allowance, executed in the
    persistent pane by a detached helper.
 4. AGC-19 send/read, AGC-18 monitors (medium), AGC-16 session pressure.
+
+## 16. OPERATOR STEERING 2026-12-13 (sixth round) — self-compact is ONE call; harness tiers
+
+### 16.1 Self-compaction becomes a single tool operation (§15.2 applied to the worked example)
+
+Operator: *"'tool-provided atomic verb per real operation' — the whole self-compact would become a
+single tool call optimally, mechanical checks like consistency are possible via our tool,
+requirements can be checked, ... our tool would persist/change all elements then return the call
+(even return tmux state if prompt field is clear to edit and afterwards do the `/compact`)."*
+
+So self-compact is not "write three files, then launch a helper". It is **one verb** whose whole
+sequence runs inside it:
+
+1. **preflight** — is the pane present, idle, and is the prompt field clear enough to type into?
+   A pane that is mid-turn refuses (loudly), rather than typing into a busy editor.
+2. **persist every element** — the handover block, the compaction guidance, the resume prompt, and
+   any rotation/archival, each placed and verified inside the same operation.
+3. **mechanical checks in the tool** — caps, required fields, the archive/pointer totals, that the
+   guidance actually names a first action. These are checks the tool can make deterministically,
+   which is exactly why the agent should not hand-build them.
+4. **do the `/compact`** — type the guidance, wait for the receipt bound to the session id.
+5. **return** — and report the outcome including tmux state, so the caller learns in the same call
+   whether the prompt field was clear and whether the receipt arrived.
+
+It is **atomic in the sense that matters**: the caller makes ONE call that either completes the
+whole path or fails naming the step it could not establish. Not a filesystem transaction — a single
+operation with no intermediate state an agent has to hand-verify.
+
+Consequences: the three separate writes I performed today (handover append, guidance, prompt) are
+one call; the receipt verification is the tool's job, not the agent's; and AGC-21's rule now has a
+concrete first implementation rather than a sketch.
+
+### 16.2 Harness support tiers (operator, binding)
+
+*"we can remove support for opencode for now. first grade support for claude, and pi, second grade
+for codex."*
+
+| Tier | Harness | Meaning |
+|---|---|---|
+| **First grade** | **claude, pi** | full: job, review, role contract, self-compact, restart, steering. Any gap here is a defect. |
+| **Second grade** | **codex** | supported and kept working, but not the yardstick; a missing capability is a backlog item, not a blocker. |
+| **Removed (for now)** | **opencode** | do not spend effort. `ctl` must be **honest** about the removal — refuse with a message that says opencode support is removed, rather than silently dropping the case or pretending it is unknown. |
+
+This reorders AGC-17's scope: `h-claude-job.sh`/`h-claude-review.sh` come first (first grade),
+alongside pi's existing entry points; codex keeps working at its current level; opencode's job arm
+is retired with an explicit refusal.
