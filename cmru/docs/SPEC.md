@@ -3313,9 +3313,9 @@ covered by the existing subtree mount.
 | Key | Type | Requirement and meaning |
 |---|---|---|
 | `project_root` | path | Required. Relative to the directory containing the config. It is the base for copied source paths and for the default wheel project root. |
-| `dist_dir` | path | Optional; defaults to `dist`. Relative to `project_root`. It MUST resolve (after symlinks) to a strict descendant of `project_root` (S9.4). A legacy no-variant build removes this whole tree before assembly. A variant build removes only `bundle_dir`, `client_dir` and that variant's archive, preserving sibling variant archives. |
-| `bundle_dir` | path | Optional; defaults to `bundle`. Relative to `dist_dir`; this is the assembled archive root. It MUST resolve to a strict descendant of `dist_dir` and MUST NOT equal, contain, or be contained by `client_dir`. |
-| `client_dir` | path | Optional; defaults to `client`. Relative to `dist_dir`; enabled wheel builds place client wheels here. It MUST resolve to a strict descendant of `dist_dir` and MUST NOT equal, contain, or be contained by `bundle_dir`. |
+| `dist_dir` | path | Optional; defaults to `dist`. Relative to `project_root`. It MUST not resolve through a symlink and MUST resolve to a strict descendant of `project_root` (S9.4). Git-derived validation refuses a directory containing any index-tracked path or overlapping the repository/worktree Git administrative paths. A legacy no-variant build removes this whole tree before assembly. A variant build removes only `bundle_dir`, `client_dir` and that variant's archive, preserving sibling variant archives. |
+| `bundle_dir` | path | Optional; defaults to `bundle`. Relative to `dist_dir`; this is the assembled archive root. It MUST not resolve through a symlink, MUST resolve to a strict descendant of `dist_dir`, and MUST NOT equal, contain, or be contained by `client_dir`. Its containing `dist_dir` must pass the tracked/Git-administrative ownership check. |
+| `client_dir` | path | Optional; defaults to `client`. Relative to `dist_dir`; enabled wheel builds place client wheels here. It MUST not resolve through a symlink, MUST resolve to a strict descendant of `dist_dir`, and MUST NOT equal, contain, or be contained by `bundle_dir`. Its containing `dist_dir` must pass the tracked/Git-administrative ownership check. |
 | `[wheel].enabled` | boolean | Optional; defaults to `false`. Enables `python -m pip wheel`. |
 | `[wheel].python_bin` | string | Optional; defaults to `python3`. Executable used for the wheel build. |
 | `[wheel].project_root` | path | Optional; defaults to `project_root`. A relative value is based on the config directory. |
@@ -3397,13 +3397,15 @@ configuration boundary (KI-33).
 - The default and `[archive].extra_secret_names` credential-name classes and
   `.pyc`/`__pycache__` remain non-keepable. A protected file left by stage without a keep entry
   fails closed before the manifest or archive is written.
-- `dist_dir` MUST resolve to a strict descendant of `project_root` (KI-175). A value that equals
-  `project_root`, resolves to its parent or any other outside directory, or reaches outside
-  through a symlink is refused during configuration parsing with an error that names `dist_dir`,
-  the resolved path and `project_root`. The legacy no-variant build removes `dist_dir` whole, so
-  every recursive removal (`dist_dir`, `bundle_dir`, `client_dir`) rechecks this containment, and
-  that the paths are still canonical, on freshly resolved paths immediately before it runs; a path
-  that changed after parsing is refused before anything is deleted.
+- `dist_dir` MUST not resolve through a symlink and MUST resolve to a strict descendant of
+  `project_root` (KI-175, KI-181). A value that equals `project_root`, resolves to its parent, or
+  otherwise escapes is refused during configuration parsing. Git facts, not a directory-name
+  deny-list, determine project ownership: any index-tracked path at or below `dist_dir`, and any
+  overlap with `git rev-parse --absolute-git-dir` or `--git-common-dir`, is refused before any
+  file is touched. A symlink target inside the project but outside the output subtree is likewise
+  refused. The legacy no-variant build removes `dist_dir` whole, so every recursive removal
+  (`dist_dir`, `bundle_dir`, `client_dir`) rechecks containment, canonical paths, tracked content,
+  and Git-administrative overlap on freshly resolved paths immediately before it runs.
 - `bundle_dir` and `client_dir` MUST resolve to distinct, non-overlapping strict descendants of
   `dist_dir`. Equal paths, nested staging paths, `dist_dir` itself, its parent, and paths outside it
   are refused during configuration parsing before any output file is changed. Variant pre-build

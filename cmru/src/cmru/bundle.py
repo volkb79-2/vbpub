@@ -440,10 +440,68 @@ def _is_strict_descendant(path: Path, parent: Path) -> bool:
 
 
 def _resolve_staging_path(base: Path, raw: str, name: str) -> Path:
+    path = Path(raw)
+    lexical = path if path.is_absolute() else base / path
     try:
-        return resolve_path(base, raw).resolve()
+        lexical = lexical.absolute()
+        if _has_symlink_component(lexical):
+            raise ValueError(f"{name} must not resolve through a symlink")
+        return lexical.resolve()
     except (OSError, RuntimeError) as exc:
         raise ValueError(f"{name} cannot be resolved safely: {exc}") from exc
+
+
+def _git_staging_path_conflict(path: Path, project_root: Path) -> Optional[str]:
+    """A Git-derived reason this output path is owned by the project or repository."""
+    top = subprocess.run(
+        ["git", "-C", str(project_root), "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True,
+    )
+    if top.returncode != 0:
+        if (project_root / ".git").exists():
+            raise ValueError(
+                f"cannot inspect Git ownership of project_root {project_root}: "
+                f"{top.stderr.strip() or 'git rev-parse failed'}"
+            )
+        return None
+
+    for option, label in (
+        ("--absolute-git-dir", "Git administrative directory"),
+        ("--git-common-dir", "Git common directory"),
+    ):
+        result = subprocess.run(
+            ["git", "-C", str(project_root), "rev-parse", option],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            raise ValueError(
+                f"cannot inspect {label} for project_root {project_root}: "
+                f"{result.stderr.strip() or 'git rev-parse failed'}"
+            )
+        git_path = Path(result.stdout.strip())
+        if not git_path.is_absolute():
+            git_path = project_root / git_path
+        git_path = git_path.resolve()
+        if path == git_path or git_path in path.parents:
+            return f"{label} {git_path}"
+
+    relative = path.relative_to(project_root).as_posix()
+    tracked = subprocess.run(
+        [
+            "git", "-C", str(project_root), "ls-files", "--cached", "--",
+            f":(literal){relative}",
+        ],
+        capture_output=True, text=True,
+    )
+    if tracked.returncode != 0:
+        raise ValueError(
+            f"cannot inspect tracked paths under dist_dir {path}: "
+            f"{tracked.stderr.strip() or 'git ls-files failed'}"
+        )
+    tracked_paths = tracked.stdout.splitlines()
+    if tracked_paths:
+        return f"tracked path {tracked_paths[0]}"
+    return None
 
 
 def _validate_staging_paths(
@@ -478,6 +536,11 @@ def _validate_staging_paths(
     if not _is_strict_descendant(root, project):
         raise ValueError(
             f"dist_dir {root} must resolve to a strict descendant of project_root {project}"
+        )
+    conflict = _git_staging_path_conflict(root, project)
+    if conflict:
+        raise ValueError(
+            f"dist_dir {root} must not contain or overlap the project's {conflict}"
         )
     for name in ("bundle_dir", "client_dir"):
         if not _is_strict_descendant(resolved[name], root):
