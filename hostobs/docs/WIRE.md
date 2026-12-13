@@ -884,13 +884,15 @@ first that matches answers:
    name must not answer "there is such a unit, but not mine" merely because systemd printed a
    load state. The reported `ControlGroup` decides which of the two true sentences applies, and
    it is read before the authored-root comparison:
-   1a. an explicitly empty `ControlGroup` too is `unit-unresolvable`: nothing systemd printed
-       establishes the name, and this is the measured inactive synthesised slice (both fields
-       empty, `LoadState=loaded`, byte-identical on v1001 and r1002);
-   1b. a non-empty `ControlGroup` is `unit-not-loaded`: systemd resolved the unit and reported
-       its cgroup, so it exists and is running, but no authored fragment defines it
-       (`system.slice`, `init.scope` and `user-1003.slice`, measured running on both test
-       hosts); "systemd does not resolve the named unit" would be false for this input;
+
+   **1a.** an explicitly empty `ControlGroup` too: `unit-unresolvable`. Nothing systemd printed
+   establishes the name, and this is the measured inactive synthesised slice (both fields
+   empty, `LoadState=loaded`, byte-identical on v1001 and r1002).
+
+   **1b.** a non-empty `ControlGroup`: `unit-not-loaded`. Systemd resolved the unit and reported
+   its cgroup, so it exists and is running, but no authored fragment defines it
+   (`system.slice`, `init.scope` and `user-1003.slice`, measured running on both test hosts);
+   "systemd does not resolve the named unit" would be false for this input.
 2. `LoadState=not-found` is `unit-unresolvable` (systemd does not know the name);
 3. any other `LoadState` than `loaded` is `unit-not-loaded` (a masked, transient or foreign unit
    looks live but proves nothing);
