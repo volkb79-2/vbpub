@@ -345,6 +345,10 @@ fi
 rg_verdict=''
 if [[ -n $rg_line ]]; then rg_verdict=${rg_line#* verdict }; rg_verdict=${rg_verdict%%[;[:space:]]*}; fi
 vline=$rg_line
+rg_is_shard=0
+case $rg_line in
+  "run-gate: lane '$lane.shard"*) rg_is_shard=1 ;;
+esac
 pass_unbound=0
 if (( run_created )) && [[ $rg_verdict == PASS && ${checked:-0} -lt 1 ]]; then
   pass_unbound=1
@@ -400,6 +404,8 @@ if (( run_created )); then
   echo "commit:   run-gate.commit=$sha  (checkout verified on host: ${checked:-0} line(s))"
   if (( pass_unbound )); then
     echo "verdict:  PASS NOT READ (its job log does not bind checkout to run-gate.commit=$sha)"
+  elif (( rg_is_shard )); then
+    echo "verdict:  SHARD PASS (not a full-run PASS; $vline)"
   else
     echo "verdict:  ${vline:-NO VERDICT LINE (see the log and $run_dir/result.json)}"
   fi
