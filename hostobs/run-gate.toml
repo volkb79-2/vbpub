@@ -16,8 +16,8 @@ tools/cargo-offline.sh deny --locked --offline check licenses bans sources
 tools/check-lints.sh
 python3 -I tools/check-lints-mutation.py .
 # The two assay coverage lanes must declare the same source roots; `--self-test`
-# re-proves on every gate that the check refuses a removed root, so it cannot
-# become a check that cannot fail.
+# re-proves in every `lint` run that the check refuses a removed root, so it
+# cannot become a check that cannot fail.
 python3 -I tools/check-assay-roots.py
 python3 -I tools/check-assay-roots.py --self-test''',
 ]

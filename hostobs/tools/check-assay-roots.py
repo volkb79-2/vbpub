@@ -107,7 +107,8 @@ def check(data: dict) -> list[str]:
     r1_roots = source_roots(data, R1)
     r2_roots = source_roots(data, R2)
     problems: list[str] = []
-    for lane, other, roots, other_roots in ((R2, R1, r2_roots, r1_roots), (R1, R2, r1_roots, r2_roots)):
+    comparisons = ((R2, R1, r2_roots, r1_roots), (R1, R2, r1_roots, r2_roots))
+    for lane, other, roots, other_roots in comparisons:
         for root in sorted(set(other_roots) - set(roots)):
             problems.append(
                 f"{lane}: source root {root!r} is missing; {other} declares it "
