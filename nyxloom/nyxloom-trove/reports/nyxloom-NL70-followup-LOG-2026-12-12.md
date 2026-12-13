@@ -700,3 +700,39 @@
 - Correction to the preceding entry: its post-append and post-commit
   `git diff --check` completed with exit 0. The future-tense sentence there was
   stale; no tests or registered gate were run.
+
+## 2026-12-13 — final tester-unified gate receipt at close-out candidate
+
+- The first controller invocation at code commit
+  `5557870543f96ae0b88cd0259cd6d96fb5c0c976` was
+  `rgw-20261213T183951-p375440-tester-unified-v1001`. It omitted `--base`
+  and returned `NOT_RUN`, exit 3, reason `no-base`; the first run executed no
+  tests. Its wrapper log is
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T183951-p375440-tester-unified-v1001.log`.
+- The controller retried with the explicit base using:
+  `CONTROLLER_REMOTE_GATE_HOSTS='v1001 r1002' scripts/controller/remote-gate.sh v1001 nyxloom tester-unified 5557870543f96ae0b88cd0259cd6d96fb5c0c976 --base 846faa9a158d8355639ce1f4f9a5951cd918e441`
+- Successful run `rgw-20261213T184103-p378750-tester-unified-v1001` ran on
+  host `v1001`, lane `tester-unified`, at commit
+  `5557870543f96ae0b88cd0259cd6d96fb5c0c976`, against base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`. Overall verdict PASS, exit 0;
+  R0 PASS and R1 PASS. The R1 judgment records
+  `judgment.r1.mode=changed_lines`; `coverage.considered=12` (changed source
+  files); `coverage.covered=2727`, `coverage.executable=2727`,
+  `coverage.branches_covered=550`, `coverage.branches_total=550`, and
+  `coverage.pct=100.0`; verdict `scope=S1`. These are changed-line and
+  changed-branch totals, not whole-project coverage. The wrapper records
+  `slice_oom_kill_delta=0`.
+- Durable evidence: wrapper log
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T184103-p378750-tester-unified-v1001.log`;
+  structured verdict
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T184103-p378750-tester-unified-v1001.verdict-1.json`.
+- The focused Volker recheck passed at candidate
+  `096e46616b09fa89e744b79759da32a37629b356` against
+  `eef666dcecdd3c228071e6c8c1c9147b007caf9e`. Its findings and design
+  recommendations are addressed in commits
+  `82398d333f938a8806a5c02e7f464a3f67a21bf6` and
+  `5557870543f96ae0b88cd0259cd6d96fb5c0c976`; a Volker recheck of this final
+  close-out candidate is pending. Main sync, local feature merge, and cleanup
+  remain pending.
+- No tests or gates were run in this report/log update task; this entry records
+  the controller's already completed gate receipt.
