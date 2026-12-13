@@ -337,9 +337,21 @@ def test_path_cli_searches_upward_from_the_current_directory_without_repo_root(t
 
 
 def test_path_cli_reports_cow_mode_for_an_existing_cow_folder(tmp_path, monkeypatch, capsys):
+    from cowtree import repo_paths
+
     root = write_repo(tmp_path)
     area = _cow_area(tmp_path, monkeypatch)
-    (area / "myrepo" / "downloads" / "iso").mkdir(parents=True)
+    target = area / "myrepo" / "downloads" / "iso"
+    target.mkdir(parents=True)
+    real_lstat = os.lstat
+
+    def lstat_with_subvolume_inode(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        if os.fspath(path) == str(target):
+            return SimpleNamespace(st_ino=256, st_mode=info.st_mode)
+        return info
+
+    monkeypatch.setattr(repo_paths.os, "lstat", lstat_with_subvolume_inode)
     assert cli.main(["path", "iso", "--repo-root", str(root), "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == {
         "name": "iso", "project": None, "path": f"{area}/myrepo/downloads/iso", "mode": "cow", "repo": "myrepo",
