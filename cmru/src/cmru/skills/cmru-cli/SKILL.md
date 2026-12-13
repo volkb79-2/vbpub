@@ -8,7 +8,7 @@ description: The cmru (Configurable Multi Release Utility) CLI — status, relea
 > disagrees with `cmru release --help` (or the verb's own help), trust the help and report the drift.
 > Install this skill with `cmru skills install`; check it with `cmru skills check`.
 >
-> **Checked against cmru 7.3.1** (`cmru --version`) on 2026-11-15. `skills check`
+> **Checked against cmru 8.0.0** (`cmru --version`) on 2026-12-13. `skills check`
 > compares the installed copy with the packaged one and names the drift, so a
 > released flag that lands after this date is caught there — and a consumer whose
 > wheel is OLDER than 7.3.1 must expect verbs and flags this text describes to
@@ -45,6 +45,7 @@ cmru versions preview                # recorded vs eligible versions and age-cut
 cmru resolve ciu --format url        # latest published artifact of a project (json|env|url; no --dry-run)
 cmru standards                       # check CMRU framework markers (--update writes)
 cmru doctor                          # environment checks: git, docker, config, credentials, images
+cmru skills list                     # show packaged skills and their install state
 cmru skills check                    # exit 1 unless the installed skills match this cmru
 ```
 
@@ -183,15 +184,18 @@ validates its contracts with the real loaders before writing anything.
 ## Project-step handlers
 
 The handler verb runs one declared project step. `cmru handler --help` is the closed list:
-`wheel-build`, `wheel-publish`, `tarball-publish`, `bundle-manifest`, `bundle-build`,
-`oci-image-build`, `oci-image-push`, `oci-image-release`, `wheel-validate`,
-`tarball-validate`.
+`handler wheel-build`, `handler wheel-publish`, `handler tarball-publish`,
+`handler bundle-manifest`, `handler bundle-build`, `handler oci-image-build`,
+`handler oci-image-push`, `handler oci-image-release`, `handler wheel-validate`,
+`handler tarball-validate`.
 
 ```bash
 cmru handler wheel-build --cwd ciu            # needs a git worktree and CMRU_WHEEL_BUILDER_IMAGE
 cmru handler bundle-build --bundle-config bundle.toml --cmru-config cmru.toml --name myproj --variant all
 cmru handler tarball-publish --prefix myproj --cwd . --glob '*.tar.xz' --version-env MYPROJ_VERSION \
   --variant py311=cp311 --variant py312=cp312
+cmru skills uninstall --dest /tmp/skills --dry-run
+cmru get-py --help                   # deprecated alias of installer render
 ```
 
 `bundle-build` is the per-interpreter bundle producer (KI-126). The variant list lives in the
@@ -212,6 +216,23 @@ yet (KI-167), so never depend on a prefix class. `.pyc`, `.git`, `.ciu`, `ciu.en
 `minisign.key`, cache dirs and `node_modules` are never keepable, and included source or
 stage-created symlinks are refused. After a successful archive and manifest both staging trees
 are removed unless `keep_tree = true`; a failure after staging keeps them for diagnosis.
+
+## Remaining public flags
+
+The examples above cover the common paths; these registered flags remain part of the public
+surface. Verify the exact grammar with the named verb's `--help`:
+
+- `release`: `--allow-dev-versions`, `--resolve-versions`
+- `versions resolve`: `--dev-build`, `--request-budget N`, `--target ID`
+- `handler wheel-publish` / `handler tarball-publish`: `--extra-asset`, `--notes-env`
+- `handler tarball-publish`: `--asset-suffix`, `--version-file`
+- `handler tarball-validate`: `--artifact-suffix`
+- `handler oci-image-build` / `handler oci-image-push`: `--bake-file`, `--bake-target`
+- `handler bundle-manifest`: `--manifest-name`, `--tag`
+- `skills install` / `uninstall`: `--overwrite-modified`; all `skills` verbs accept `--dest PATH`, `--harness NAME`, `--progress MODE`
+- `gate-snapshots`: `--include-current`
+- `doctor`: `--check NAME`
+- config-aware verbs accept `--config PATH`; the debugging alias `--verbose` is accepted wherever `--debug` is
 
 ## Gating (tester-unified)
 
