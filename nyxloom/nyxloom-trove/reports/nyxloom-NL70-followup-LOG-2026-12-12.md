@@ -547,3 +547,22 @@
   `nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md`
   (exit 0). No judged source, test, or tool path changed after the registered
   gate's code head.
+
+## 2026-12-13 — final-head R3 proof after second documentation commit
+
+- Code head: `fdd2c6983afdfc862bc316ea68209497e9aba4f2`. Documentation head:
+  `59f6942c96bbd71bd889371ac431e3fca59fc86d`.
+- After the second documentation commit, the exact judged-path command was
+  rerun:
+  `git diff --name-only fdd2c6983afdfc862bc316ea68209497e9aba4f2..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools`.
+  Output: *(empty; exit 0)*.
+- The full name-only command was also rerun:
+  `git diff --name-only fdd2c6983afdfc862bc316ea68209497e9aba4f2..HEAD`.
+  Output:
+  `nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md`
+  and
+  `nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md`
+  (exit 0).
+- Observation record: `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-final-closeout-luna-20261213.last.txt`.
+  This note itself is also report/log-only; no source, test, or tool path
+  changed. The next Volker recheck remains pending.

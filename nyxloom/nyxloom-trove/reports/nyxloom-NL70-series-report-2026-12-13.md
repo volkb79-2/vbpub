@@ -7,11 +7,15 @@ Code head: `fdd2c6983afdfc862bc316ea68209497e9aba4f2`
 The NL-70 implementation and its review fixes are committed through this code
 head. This final state refresh records the exact-head registered gate, the
 Volker PASS/no-blocker result at candidate `9da7b035`, and closure of all three
-LOW findings from that recheck. The fresh R3 comparison from this code head
-through the final report/log commits is recorded in the latest dated entry of
-the append-only follow-up log. A further Volker recheck after this report update
-is pending. Main sync, local feature merge, and cleanup of the two NL-70
-worktrees also remain pending. No push or release has occurred.
+LOW findings from that recheck. R3 evidence is recorded at two points: the
+append-only follow-up log records the comparison from this code head through
+documentation commit `cacd7f386`; the exact same comparison was rerun after the
+second documentation commit `59f6942c` and is recorded in the controller
+close-out run's `.last.txt`. Both observations found an empty judged-path diff
+and a full name-only diff limited to this report and the follow-up log. A
+further Volker recheck after this report update is pending. Main sync, local
+feature merge, and cleanup of the two NL-70 worktrees also remain pending. No
+push or release has occurred.
 
 ## Result
 
@@ -43,7 +47,7 @@ thinking `high`. The three LOW findings are resolved as follows:
 
 | Volker finding | Resolution recorded at this close-out |
 |---|---|
-| LOW-1 — R3 proof was not recorded against the latest candidate. | The judged-path comparison was rerun after `9da7b035` and was empty; its full code-head-to-candidate name-only diff contained only this report and the append-only log. A fresh comparison from code head `fdd2c698` through the final documentation head is recorded in the latest dated log entry. |
+| LOW-1 — R3 proof was not recorded against the latest candidate. | The judged-path comparison was rerun after `9da7b035` and was empty; its full code-head-to-candidate name-only diff contained only this report and the append-only log. The in-repo proof through `cacd7f3` and the separate rerun after `59f6942` are distinguished under “Final-head R3 proof” below. |
 | LOW-2 — inspected commit-body list omitted `9da7b035`. | The route evidence below includes `9da7b035` in the checked bodies. The evidence says route provenance comes from saved invocation records, not commit trailers. |
 | LOW-3 — the README summary omitted “usage-bearing.” | At code head `fdd2c698`, `nyxloom/src/nyxloom/session_extract/README.md` qualifies the summary as “usage-bearing assistant rows,” consistent with the production logic and the normative rule below it. |
 
@@ -66,6 +70,26 @@ The whole measured line and branch totals are distinct from `considered: 12`,
 which is the changed-line R1 judgment scope. The current gate's R0/R1 result is
 bound to the code head above. This documentation-only close-out ran no tests or
 gate in the cockpit.
+
+### Final-head R3 proof
+
+- The in-repo proof was run after documentation commit
+  `cacd7f386c22cb1193919c385e1e997026df9a97`, from code head
+  `fdd2c6983afdfc862bc316ea68209497e9aba4f2`. Its judged-path command was
+  `git diff --name-only fdd2c6983afdfc862bc316ea68209497e9aba4f2..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools`;
+  output was empty (exit 0). The full command
+  `git diff --name-only fdd2c6983afdfc862bc316ea68209497e9aba4f2..HEAD`
+  listed only `nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md`
+  and `nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md`
+  (exit 0), as recorded in that dated log entry.
+- After the second documentation commit
+  `59f6942c96bbd71bd889371ac431e3fca59fc86d`, the exact same code-head-to-HEAD
+  judged-path and full name-only comparisons were rerun with the same results.
+  The controller close-out observation record is
+  `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-final-closeout-luna-20261213.last.txt`;
+  it records empty judged paths (exit 0) and the same two report/log paths in
+  the full name-only diff (exit 0). The in-repo proof at `cacd7f386` was not run
+  after `59f6942`.
 
 ## Route and integration status
 
