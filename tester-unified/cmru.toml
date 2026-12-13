@@ -68,12 +68,13 @@ age_window_days = 0
 image = "ghcr.io/volkb79-2/tester-base"
 tag = "{version}"
 internal = true
-token_env = "GITHUB_PUSH_PAT"
+username_env = "GITHUB_USERNAME"
+password_env = "GITHUB_PUSH_PAT"
 
 [versions.targets."oci.tester-base".resolved]
 version = "0.2.0"
-resolved_at = "2026-12-13T06:30:00Z"
-age_cutoff = "2026-12-13T06:30:00Z"
+resolved_at = "2026-12-13T06:00:00Z"
+age_cutoff = "2026-12-13T06:00:00Z"
 age_window_days = 0
 internal = true
 resolved_regime = "released"

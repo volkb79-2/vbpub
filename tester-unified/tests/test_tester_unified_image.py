@@ -3757,7 +3757,7 @@ def test_zero_release_image_base_and_cli_extended_source_are_explicit():
     assert ': "${base_image:=tester-base:local}"' in builder
     assert '--base-image) base_image=${2:?}; base_image_explicit=1; shift 2 ;;' in builder
     assert 'build_args+=(--build-arg "TESTER_UNIFIED_BASE_IMAGE=$base_image")' in builder
-    assert 'tester_gate_args+=(--image "$base_image")' in builder
+    assert 'tester_gate_args+=(--image "$preflight_image")' in builder
     assert 'cmru tester-gate "${tester_gate_args[@]}" /bin/true' in builder
     assert '--cli-extended-resolve) cli_extended_resolve=${2:?}; shift 2 ;;' in builder
     assert 'build_args+=(--build-arg "CLI_EXTENDED_WHEEL_SHA256=$cli_extended_sha256")' in builder
