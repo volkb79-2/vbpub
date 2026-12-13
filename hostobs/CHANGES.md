@@ -2,6 +2,57 @@
 
 ## [Unreleased]
 
+- **Documentation (HOB-136, HOB-137, HOB-138):** three documents stated a number or a contract
+  the shipped code does not hold; each now states the measurement it can point at, or the
+  limitation, and nothing is a feature.
+  - **HOB-137 (`1e8c681b1`, `hostobs/assay.toml`):** the `assay-r1` header quoted
+    `15100 / 15723` executable lines (96.0377 %) and "629 lines of headroom on 15723". The
+    lane's newest green receipt at head `37257baae` measures `50600 / 52138` = 97.0501 %
+    over the 71 declared whole-target targets
+    (`artifacts/release-program-20261027/logs/rgw-20261213T103609-p2448506-assay-r1-v1001.log`,
+    verdict `claims[1]`), so the comment now names that receipt and states 1069 lines of
+    headroom (95.0 % of 52138 is 49531.1). The stale per-crate breakdown is deleted rather
+    than refreshed: it needs the lane's `cov-summary.json`, which is removed with the
+    throwaway work tree, so the lane verdict is the source of record; `judge.fail_under`,
+    `judge.targets` and `source_roots` are unchanged. `docs/CONSUMERS.md`'s historical
+    sentence carried the same 629 figure, which was the wrong arithmetic (15100 − 95.0 % of
+    15723 = 163 lines), not the wrong history, and now reads 163.
+  - **HOB-138 (`3dcf351eb`, `hostobs/docs/WIRE.md`):** host-fact freshness is
+    `CLOCK_MONOTONIC` (`bins/probe/src/hostfacts.rs:323-324`, stamped at `:517`,
+    `bins/probe/src/main.rs:139-140`; `crates/kernel/src/clock.rs:10-11`, `:211-214`), which
+    stops while the host is suspended, so a suspend does not age a record and
+    `facts_max_age_ms` bounds monotonic time, not wall time. WIRE §4.13 states the contract
+    beside `facts-cold`/`facts-stale` — and that the answer carries no acquisition timestamp
+    or `boot_id` of its own to age it by — and `docs/DESIGN-GUIDE.md` states why the clock is
+    not changed (a wall-clock step must neither age nor refresh a record; `CLOCK_BOOTTIME`
+    would fold suspend time into every interval). No code change.
+  - **HOB-136 (`fc7fe4438`, `hostobs/docs/DESIGN-GUIDE.md`):** the coverage floors' denominator
+    contains inline `#[cfg(test)]` test code — measured 46.4 % of the eight judged source
+    roots' 80,259 source lines (37,241; `crates/serve` 55.6 %) — so a crate at its line floor
+    is a bound on product-plus-test lines, not a product-coverage claim. This is now stated
+    as a limitation in the DESIGN-GUIDE floors section, in `coverage-floors.toml`'s header
+    beside the line percentages it quotes, and in `assay.toml`'s "what R1 does not cover"
+    list (whose stale "roughly a third (about 10.5k of 28.7k)" becomes the measured share).
+    No floor moved; a product-only measure is a separate decision, not taken here.
+
+- **Fixed (P-3 review item 2, HOB-134):** a *running*, synthesised slice is no longer reported
+  as `unit-unresolvable`. `systemd::resolve`'s first rule now splits on the `ControlGroup`
+  systemd reported, because that field is systemd's own statement that the unit runs: an
+  explicitly empty `FragmentPath` with an explicitly empty `ControlGroup` stays
+  `unit-unresolvable` (the measured inactive ghost slice, unchanged), and with a non-empty
+  `ControlGroup` it answers `unit-not-loaded` — "there is such a unit, but not from an authored
+  root" — which is the sentence that is true for `system.slice`, `init.scope` and
+  `user-1003.slice`. `unit-unresolvable`'s frozen message ("systemd does not resolve the named
+  unit") was false for the running shape, which is why the split exists; the message and the
+  registry are unchanged (a message edit is wire-visible). A `ControlGroup` the answer did not
+  carry established nothing and is `internal`, the rule every omitted property follows.
+  Witnesses: `an_empty_fragment_is_decided_by_the_reported_control_group` and
+  `a_running_synthesised_slice_is_not_loaded_not_unresolvable`
+  (`bins/probe/tests/resource_limits.rs`). Measured before and after on v1001 and r1002:
+  `evidence/p3fix-native-20261213/` (the `before` probe is byte-identical at
+  `bdd5f5b6281d22b06a00371ea05462988d5629da8b29a26af692d569e02b4a3b`, the same binary as the
+  earlier HOB-134 receipt).
+
 - **Changed (P-5 item 4, HOB-77):** `hello.epoch` is an exact `u64` a client must not float. WIRE
   §4.4 and §4.5 now say so where the field is described, because a JSON reader that takes the
   digits through an `f64` silently answers `2^53` for `2^53 + 1` — an epoch that then compares
@@ -103,10 +154,12 @@
   now answers `unit-unresolvable` whatever `LoadState` says; a non-empty fragment outside
   the authored roots stays `unit-not-loaded`; an explicitly empty `ControlGroup` stays
   `unit-not-running` and is checked after the fragment rules. WIRE §4.13 states the order the
-  code applies. Witnesses: `an_empty_fragment_is_unresolvable_whatever_load_state_says`,
+  code applies. Witnesses: `an_empty_fragment_is_decided_by_the_reported_control_group` (the
+  rule-1 witness after the P-3 review split it on the `ControlGroup`),
   `a_synthesised_inactive_slice_is_unresolvable_not_not_loaded` and
   `a_transient_unit_with_a_fragment_outside_the_root_is_not_loaded` (the old contrived
-  transient-empty fixture is gone).
+  transient-empty fixture is gone). *Superseded for the running shape by the P-3 review fix
+  above: a synthesised unit with a `ControlGroup` now answers `unit-not-loaded`.*
 
 - **Changed (P-2, supersedes HOB-133):** `resource-limits/1` is answered from a published
   acquisition map, not acquired on the serve turn. One named worker thread resolves the unit
@@ -246,7 +299,9 @@
   `one_tick_resolves_a_unit_once_however_many_requests_name_it`,
   `a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resolver`,
   `the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts` and
-  `the_tick_cache_is_capped_and_never_evicts_an_answer_it_served`.
+  `the_tick_cache_is_capped_and_never_evicts_an_answer_it_served`. *Superseded by P-2 above: the
+  per-tick cache and its tests are deleted, and `resource-limits` now reads the published
+  acquisition map; that map's bounds are witnessed in `docs/reports/P2-REPORT-20261213.md`.*
 
 - **Fixed (HOB-127):** both clients now carry a scripted witness for WIRE §9.1/§10's client
   MUST: a reply carrying a code outside the closed list (`no-such-code-xyz`) surfaces as

@@ -4,6 +4,352 @@
 
 Closed items go to `archive/YYYY-QN.md`; format: `docs/BACKLOG-FORMAT.md`.
 
+## AGC-9 — a Codex review launch appends the IMPLEMENTER rule set (measured, fixed only on an unmerged branch)
+
+**State:** FIXED AND GATED — branch head `9a4f28e85` lane PASS (`rgw-20261213T114517-p2564978-suite-v1001`);
+merge product `0d5763a57` lane **PASS** (`rgw-20261213T123008-p2658913-suite-v1001`, bound
+`run-gate.commit=0d5763a575fa`, exit 0). Scope caveat: the `suite` lane drives the review wrapper
+through its fake-`codex` fixtures, not a live Codex launch — it proves the merge broke nothing,
+not that the wrapper selects its role against a real harness. · **Severity:** high · **Owner:** vbpub-agctl · **Links:** scripts/controller/h-codex-review.sh, scripts/controller/h-codex-job.sh:91-94, scripts/controller/.env.controller:195, `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` section 3
+
+**Problem.** `h-codex-review.sh` exports route, model, effort and home, then `exec`s
+`h-codex-job.sh` — and never sets `CODEX_RUN_MODE`. `h-codex-job.sh` reads it from the committed
+default `implementer` (`.env.controller:195`), so a Codex review through the documented review
+entry point appends `implementer-prompt-rules.md` **and** the E-021 yield block, and omits
+`review-prompt-rules.md`. That is the wrong-toolset failure measured for pi on 2026-12-09
+(operator-decisions: a review relaunched through `pi-impl.sh` printed "run mode implementer"),
+now reproduced on the Codex path by reading. `test-codex-parity.sh:116` only ever exercises
+`CODEX_RUN_MODE=review` passed explicitly, so the suite cannot see it.
+
+**Wanted.** Merge `codex-review-ephemeral-20261212` after its lane; the wrapper sets the mode
+itself (a caller's implementer default cannot override a review entry point), and the test drives
+the **review wrapper**, not a hand-set environment.
+
+**Fix (merged 2026-12-13).** `h-codex-review.sh` exports `CODEX_RUN_MODE=review` itself;
+`lib.sh` precedence rule 3 makes that beat both `.env.controller` and the caller's value.
+`test-wrappers.sh` launches the wrapper with `CODEX_RUN_MODE=implementer` in the caller's
+environment and asserts the review rules survive and the yield block is absent. The merge
+(three conflicts: `h-codex-job.sh`, `tests/mutate-sources.py`, `CHANGES.md`) was resolved by
+keeping **both** orthogonal additions — main's `${project_doc_args[@]}` and the branch's
+`${codex_exec_flags[@]}` (`--ephemeral`) at all three invocations — never by side-picking.
+What the merge does **not** carry: the separate ephemeral-report rewrite that was sitting
+uncommitted in that worktree (worktree invariance by hashing HEAD/index/untracked modes/diff,
+atomic report publication, NOT-SETTLED handling) was **DELETED unmerged** by operator decision
+(2026-12-13): *"too complicated, we need to trust"*. It was the wrong direction — the framework
+states the rule and the controller decides where a report goes, rather than proving compliance.
+Do not rebuild it.
+
+## AGC-10 — the role is cross-harness, but it is spelled per harness and implemented in three degrees
+
+**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `h-pi-job.sh` / `h-pi-review.sh` (`PI_RUN_MODE`), `h-codex-job.sh` (`CODEX_RUN_MODE`), `h-opencode-job.sh` and `h-claude-*` (none), `implementer-prompt-rules.md`, `review-prompt-rules.md`, `rules.md:91-93`, `BRIEF-TEMPLATE.md` section 9i
+
+**Problem.** A role (`implementer | reviewer | series-reviewer | controller`) is harness
+independent, but it is two different variables, absent on two harnesses, and the role decides
+only one of the three things it must: which rule paragraph is appended. It does not decide the
+write capability (pi review has no shell and no writer; codex review has `danger-full-access`)
+and it does not decide the verdict class consistently. Separately, the workflow contract the
+operator asked for is prose in `rules.md`/`BRIEF-TEMPLATE.md` that an agent may never be given,
+and `review-prompt-rules.md` **contradicts** `rules.md:91-93`: it says "execute nothing … there is
+nothing to write, install, build, format, clean up or verify", while the rules permit a reviewer
+to make easy fixes.
+
+**Wanted.** One `AGENT_ROLE` (`PI_RUN_MODE`/`CODEX_RUN_MODE` as one-release aliases); tracked
+**role templates** appended fail-closed, carrying: implementer self-reviews; a separate review
+follows a non-trivial package; a separate **series** review when a series completed and a
+distinct model exists; the reviewer may always make **easy fixes under its own trailer** and must
+report bad choices, code quality, performance/efficiency and non-DRY — not only correctness. A
+harness that cannot grant partial write authority says so **to the reviewer** in the template
+rather than silently promising it.
+
+**Operator decisions 2026-12-13 (binding; record §11.5):**
+- **Accepted.** `AGENT_ROLE` is cross-harness; the role decides the rule paragraph, the write
+  capability AND the verdict class, **on all three harnesses** (claude, codex, pi). A package
+  that fixes one launcher and leaves the others inconsistent is the defect this seat exists to
+  remove (that is how AGC-9 happened).
+- **The "execute nothing" ban is REMOVED.** `review-prompt-rules.md`'s *"execute nothing … there is
+  nothing to write, install, build, format, clean up or verify"* goes away. Reviewers **may run
+  things needed for validation** (tests, builds, probes) and **may make small correctness fixes
+  themselves** under their own trailer.
+- **A role is a PROMPT, never a sandbox** (operator 2026-12-13, record §12.1). pi review's
+  `--tools read,grep,find,ls` is a policy decision wrongly encoded as a capability restriction and
+  must be **reversed**. No role is enforced by narrowing a harness's tools. **Every harness must
+  carry every role**; the framework may decline a combination as *impossible*, but that is a last
+  resort to be named when it occurs — not a design position, and no case is known today.
+- **Series review is not "strongest available".** It means **reasonably stronger and
+  cost-efficient for the task**. A difficult project/task may warrant different impl and review
+  models than the default. Scripts/config propose a default for *current availability*; the
+  **controller decides whether to deviate**.
+- **A "series" is a review SCOPE, not a role tier** (operator 2026-12-13, record §12.4). It is the
+  whole diff of a completed group — e.g. 2 backlog items × 3 packages each, all 6 packages — and it
+  is triggered by the upcoming **merge to main** of that group. The **controller declares the
+  series**; nothing in the tree can infer that six packages are one series. The `series-reviewer`
+  prompt therefore states a **whole-diff scope**, and its model is chosen because the scope is the
+  whole change.
+- Placement is the **controller's** decision (temporary → controller-owned territory; persisted →
+  repo/project), not something a wrapper enforces by measurement (record §11.3).
+
+## AGC-11 — no allowance reader covers a Pi route, and accounts are not one registry
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-limits.sh` (four Codex routes), `scripts/controller/opendesign-accounts.py`, `scripts/controller/model-defaults.json`, `scripts/controller/account-home.py`, CTL-42, CTL-120
+
+**Problem.** After the 2026-12-10 restore, `ctl-limits.sh` still enumerates exactly `luna`,
+`sol`, `deepseek-volker` and `deepseek-github2`; `grep` for `pi`/`openai-codex` finds nothing, so
+**no Pi route has an allowance reader**. Account identity is split three ways: the seven
+`model-defaults.json` labels (with **no** `pi:openai-codex-*` entry), `account-home.py`'s home
+resolution, and the wrappers' own route cases. Open Design's `blocked_until` is still a refusal
+(`available_accounts`, `pick_available` raise exit 3) rather than an ordering hint.
+
+**Wanted.** `agctl accounts` (one registry: labels, provider, account, harness, home/auth_home) and
+`agctl limits` (read-only, normalized observations with source and observation time) as ports —
+including Pi routes and Open Design local state as a **hint**, with the provider's 402 as authority.
+No generation probe, no launch gate.
+
+**Binding (record §12.2, superseding §11.7).** A recorded `rate_limits` snapshot is written when
+that turn reached the server: it says what the window looked like then, for that account, and it
+**cannot attribute consumption** — several controllers on one account drain the window by their
+sum, plus any other consumer of the account or key. It is stale by construction, so it is **not an
+allowance figure**. The classes are:
+
+- **live** — queried now over the provider's own channel. For **OpenAI** this is the Codex
+  **app-server JSON-RPC** that `codex-models.sh` already speaks (`model/list`, `account/read`),
+  which costs no inference; a dummy/ephemeral instance is sufficient. **The only allowance
+  source.**
+- **unknown** — no live reader yet. **May rank, labelled**; never rendered as a figure, never
+  first by default.
+
+**The `rate_limits` rollout scraping is REMOVED, not downgraded** (operator 2026-12-13, record
+§13.1): *"snapshot-derived 'remaining' is not an allowance figure at all. plain useless to be
+removed."* A number that looks like an allowance and is not one is worse than no number. So
+`ctl-limits.sh`'s rollout-walk half is not ported into agctl.
+- **Anthropic**: no usable subscription API today — **open entry**, allowance unknown.
+- **Open Design**: needs reading **and a web-site login** — **open entry**. Its local
+  `blocked_until` stays an ordering hint, with the provider's 402 as authority.
+
+**Session pressure is a DIFFERENT question and not this entry** (record §13.2). "How full is this
+session / when should it compact?" is answered by **analysing the session transcript live**
+(Claude `.jsonl`, pi session, codex rollout) to produce **compaction pressure**, so self-compaction
+is informed rather than line-count triggered. That analysis lives in **`nyxloom-harness` territory**
+(`nyxloom/tools/jsonl-metrics.py` today) and gains features there if needed — the controller
+consumes the signal and must not grow a second transcript parser. Filed separately below.
+
+Pi subscription routes, Claude plans and Open Design must each be investigated through **their own
+surfaces** (provider sites / the harness's own API), not written off; `opendesign-accounts.py` is
+an existing start. Also add the missing `pi:openai-codex-*` account labels (CTL-120's second gap).
+
+## AGC-16 — compaction pressure from the SESSION FILE (nyxloom-harness territory)
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-nyxloom / vbpub-agctl · **Links:** `nyxloom/tools/jsonl-metrics.py`, `scripts/controller/hooks/ctx-hooks.py`, `scripts/controller/context-policy.json`, `scripts/controller/h-claude-compact.sh`, record §13.2
+
+**Problem.** Compaction is triggered by coarse thresholds in `context-policy.json` (implementer
+soft/hard, controller inform/urge/force) applied by `ctx-hooks.py`, and by a line/byte cap on the
+handover. None of these measures the session that is actually running. The operator wants
+**dynamic analysis of the session file** so the controller can be informed about *optimal
+compaction point* and self-compact on evidence instead of a lucky `/compact`.
+
+**Wanted.** Live analysis of a running session's transcript — Claude `.jsonl`, pi session, codex
+rollout — producing a **compaction-pressure** signal: how full the window is, how fast it is
+filling, and whether the current point is a good compaction point. The controller acts on the
+signal; the signal never blocks a turn by itself.
+
+**Where.** This is `nyxloom-harness` territory, not `scripts/controller`: `nyxloom/tools/jsonl-metrics.py`
+already measures transcripts and gains the features if they are missing. The controller consumes
+an output; it must **not** grow a second transcript parser. `context-policy.json`'s thresholds then
+become the coarse fallback for harnesses whose session file cannot be read.
+
+## AGC-17 — Claude has no job or review entry point, so the framework cannot start it
+
+**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl` (`job`/`review` harness cases), `h-claude-new.sh`, `h-claude-compact.sh`, record §14.3
+
+**Problem.** Measured 2026-12-13: `ctl job` accepts pi, codex and opencode; `ctl review` accepts pi
+and codex; both **refuse claude by name**. Claude — the most-used harness in this estate — is
+startable only through the interactive helpers `h-claude-new.sh` / `h-claude-compact.sh`. So
+"every harness carries every role" is false on day one, and every Claude worker has been launched
+outside the framework.
+
+**Wanted.** `h-claude-job.sh` / `h-claude-review.sh` as non-interactive launches on the same
+contract as the other harnesses: target worktree, absolute brief, run name, role; role prompt
+appended from the shared template set; run record and marker written like pi/codex. Started in a
+**separate tmux pane** and detached, so closing the controller's own pane does not kill it
+(record §14.3).
+
+## AGC-18 — monitors are not trackable and agents cannot subscribe to one
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-keepalive.sh`, record §14.4
+
+**Problem.** Monitors exist only as a session's own `Monitor`/watcher process. Only
+`ctl-keepalive.sh` is shared. A monitor dies with the session that started it, cannot be discovered
+by another controller, and cannot be waited on by a second party — so "two controllers want to know
+when the same VM job finished" is solved today by two independent pollers paying a call each.
+
+**Wanted (first version, deliberately small).**
+1. A monitor is **registered** with agctl: id, what it watches, owner, state, last event.
+2. Any agent may **subscribe** to a registered monitor; several may subscribe to the same one.
+3. `agctl` may **wait for a bounded window** (e.g. 2 min) and deliver every event that arrived as
+   **one concatenated result**, so a subscriber spends one call instead of one per event (the
+   operator's tool-batching point).
+4. A missed window and an absent monitor are **loud errors** (§14.2); a subscriber re-reads state,
+   never a silent empty result.
+
+Not an event bus or a pub/sub broker in this version.
+
+## AGC-19 — cross-harness send/read is pi-only
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `pi-ctl-send.sh`, `ctl` `send`, record §14.1
+
+**Problem.** Session steering works today only for pi (`pi-ctl-send.sh` writes a peer envelope +
+`ctl send`). The worked example the operator cites — self-compaction — is controller→Claude over a
+**tmux pane** (`h-claude-compact.sh`), and that is a one-off script rather than a contract. Codex and
+Claude cannot be steered by the same mechanism.
+
+**Wanted.** One **harness-neutral** send/read contract over the tmux panes we already use: type a
+steer into a pane, read the pane's output, name the pane explicitly. tmux typing and pane reading
+are the mechanism; no message bus. A missing pane or unreadable pane **fails loudly**. The
+self-compaction path becomes the first consumer rather than a special case.
+
+## AGC-20 — self-restart onto another account/harness disappears with the session
+
+**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.1, `h-claude-compact.sh`, `pi-compact-resume.sh`, `ctl` (`restart`), AGC-17, AGC-11
+
+**Problem.** When an account's session limit gets near zero, the only remedies today are "wait for
+the reset" or "start a different harness by hand". There is no way for an agent to be **informed**
+of the approaching limit and to **schedule a restart onto another account, harness, provider,
+model or effort** in the pane it already occupies. `ctl restart` exists for pi and claude but is
+operator-driven and takes no route.
+
+Also corrects a controller claim: a *harness-internal* monitor dies with the session, but the
+**pane is persistent** and a helper launched **detached** outlives the harness and can type into
+that pane. So self-restart does not need a harness facility — it needs a detached helper plus the
+persistent pane, both of which already exist.
+
+**Wanted.**
+1. The agent is **informed** when its account's session limit approaches exhaustion (live read,
+   AGC-11 — never a scraped snapshot).
+2. The agent can **request or schedule** a self-restart naming the new
+   harness/provider/account/model/effort.
+3. The restart happens **in the existing persistent tmux pane**, launched by a detached helper that
+   survives the dying session.
+4. It is **almost lossless**: STATE, HANDOFF, compaction guidance and the resume prompt are already
+   persisted, and the fresh session primes from them. This is self-compaction one level up — instead
+   of compacting in place, start fresh elsewhere.
+
+**Priority:** above monitors (operator: monitors are medium priority).
+
+## AGC-21 — routine operations need agent-written mini scripts; the tool is missing verbs
+
+**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.2, `.controller-state` archiving convention, `resume-read.sh`, compaction guidance/prompt files
+
+**Problem.** The antipattern, stated by the operator: *"no handrolled edits of 3-5 files in
+separate tool calls each … no agent-written mini python scripts to edit the files in the right
+place and verify the contents!"* Measured examples from this seat: archiving a `STATE.md` slice by
+heredoc `python3` that splits, writes, patches a pointer comment, then re-reads and re-verifies
+(the operator's own paste); and writing compaction guidance, resume prompt and handover as three
+separate append calls. Every one of these is several calls, one fragile hand-built script, and each
+failure mode is the agent's own invention.
+
+**The rule this establishes:** *if a routine operation needs an agent-written script to be safe,
+the tool is missing a verb.* That is a backlog item, not a prompt instruction.
+
+**Wanted — atomic verbs, one call each, fail loudly, idempotent-or-refuse (record §14.2):**
+- **state/handover append + rotate**: write the section, archive the overflow, update the pointer,
+  verify totals — one call.
+- **compaction bundle**: handover block + guidance + resume prompt in one call (the three files the
+  self-compaction path needs).
+- **tracked-file edit with its own verification**: apply the change, prove it landed, prove nothing
+  else moved.
+- **archive-and-point**: move a file or slice to the archive and record where it went.
+
+**First implementation (binding, record §16.1): the whole self-compact is ONE call.** Not three
+file writes plus a helper launch. The verb runs: pane preflight (present, idle, prompt field clear),
+persist every element (handover, guidance, resume prompt, rotation/archival) with in-tool
+verification of caps and totals, mechanical checks (required fields, a named first action), then
+types `/compact` and waits for the receipt bound to the session id, and returns the outcome
+including tmux state. Atomic in the sense that matters: one call completes the path or fails naming
+the step it could not establish. `TMUX_PANE` and `CLAUDE_CODE_SESSION_ID` must be checked inside
+the verb, not by the caller.
+
+None may be best-effort. A verb that cannot establish its fact fails, naming what it tried and what
+it needed.
+
+**Harness tiers (operator, record §16.2):** first grade **claude + pi** (a gap there is a defect),
+second grade **codex**, **opencode support REMOVED for now** — `ctl` must refuse it with a message
+saying so, not drop it silently.
+
+## AGC-12 — the deterministic selector: policy in, explanation out
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` sections 5-7, `scripts/controller/docs/ROUTE-SELECTION-FINDINGS-AND-PLAN-2026-12-13.md`
+
+**Problem.** There is no machine suitability model and no explained selection. The controller
+chooses a route name by hand; availability, reset order and task class live in prose, in
+`model-defaults.json` and in three launcher `case` arms. "Resets first" is ambiguous between
+"nearest future reset" (which can select a currently blocked account) and "usable allowance that
+expires soonest".
+
+**Wanted.** Eligibility (implemented pair, legal effort, credentials not missing, launch mode
+available, account not authoritatively unavailable), a controller-owned role/task policy read
+from `agctl.toml`, deterministic rank inside an accepted suitability class (earliest usable
+reset, then readiness, then fairness), and a JSON/text **explanation** naming exclusions, evidence
+ages and revisions. Explicit route pins stay (they are audit identities and resume keys). Unknown
+allowance stays eligible but labelled; the selector never spends a probe.
+
+**Operator decision 2026-12-13 — resolution order (binding, record §11.6).** A controller is
+launched with a **hint** (e.g. "use openai github luna for impl") even when the config default
+would be something else (e.g. opendesign github2 deepseek-eco). The controller **honours the hint
+for its lifetime**. Therefore:
+
+1. explicit controller/operator hint — binding, honoured as given;
+2. otherwise controller policy in `agctl.toml`;
+3. otherwise the default for current availability.
+
+A suggestion/availability report may state that the hint's route is unavailable or over cost,
+but **never overrides the hint**; the controller decides. Allowance must be presented as
+**measured / hint / unknown** (§11.7), never as one undifferentiated column.
+
+## AGC-13 — the agent skills are loose files, and the handover skill misdirects a successor
+
+**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `.claude/skills/controller-handover/SKILL.md`, `libraries/cli-extended/src/cli_extended/skills.py`, `scripts/controller/hooks/ctx-hooks.py`, `scripts/controller/resume-read.sh`, `scripts/controller/.env.controller:298-307`, DESIGN sections 2 and 3
+
+**Problem.** (a) The skills live and die in `.claude/skills/` (one tracked copy plus ~140 stale
+worktree copies) instead of shipping as package data, so a wheel installs code but not the agent
+contract that makes the code usable. (b) The `controller-handover` skill is **stale** against the
+live code: it says to append to `.controller-state/HANDOFF.md` while the session factory makes
+`<session-dir>/HANDOFF.md` authoritative and `resume-read.sh:222` calls the central file frozen
+lineage; it instructs `agctl handover archive/header/check/ready`, none of which exist (no handover
+module, no registered verb); it caps the block at 8,000 characters where the enforced cap is
+`RESUME_READ_CAP_BLOCK=3000` with `RESUME_READ_TOTAL=26500`; and it cites DESIGN sections 4-5 for
+handover where they are sections 3, 6 and 6a. `resume-read.sh`'s usage line also omits `agctl`
+although the derived fallback serves it.
+
+**Wanted.** `src/agctl/skills/<name>/SKILL.md` as package data, registered via
+`cli_extended.register_skills_verbs(registry, package="agctl")`, proven by `agctl skills
+install|check|list`; a rewritten `controller-handover` whose first lines survive truncation; a
+new `controller-self-compaction` skill (guidance/prompt/launch/verify) replacing prose; retire
+the `.claude/skills` copy after the install is proven. The release (DESIGN section 8) is gated on
+the wheel installing the skills.
+
+## AGC-14 — series review has no rule paragraph, the E-021 yield block names one harness, and OpenCode and Claude have no contract
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `implementer-prompt-rules.md` (no series paragraph), `implementer-yield-block.md` (names `pi-impl.sh`), `h-opencode-job.sh` (no rule file at all), `h-claude-*` (interactive only), AGC-10
+
+**Problem.** Three gaps the role work must close, measured by reading:
+
+1. **`implementer-prompt-rules.md` carries no series-review paragraph.** `BRIEF-TEMPLATE.md` §9i
+   specifies one, so a launcher rule file and the brief template disagree about what the contract
+   is. If the role templates are to own the contract (AGC-10), the series paragraph must move into
+   them, not stay in an unwritten brief rule.
+2. **The E-021 yield block is harness-specific by text.** `implementer-yield-block.md` says
+   "`pi-impl.sh` renders YOUR YIELD block"; `codex-impl.sh` appends it too. The text names one
+   wrapper while two append it, so a Codex implementer is told a falsehood about its own launch.
+3. **OpenCode and Claude have no role contract.** `h-opencode-job.sh` appends no rule paragraph at
+   all — an OpenCode implementer gets no self-review step, no trailer instruction and no yield
+   block — and `h-claude-*` are interactive helpers with no job/review entry point. `ctl` refuses
+   `review -H opencode` and `job -H claude`.
+
+**Wanted.** One role-template set appended by every launcher that starts an agent, with per-harness
+notes where a capability differs (write authority, transport, yield support) instead of per-harness
+facts baked into shared text; a series paragraph owned by the `series-reviewer` role; an explicit
+"unsupported in this harness" refusal rather than a silent absence when a launcher cannot carry a
+role's contract.
+
 ## AGC-7 — the starter samples are not shipped as package data
 
 **State:** open · **Severity:** low · **Owner:** vbpub-agctl · **Links:** agctl/pyproject.toml, agctl/src/agctl/providers.sample.toml, agctl/docs/CONSUMERS.md section 1

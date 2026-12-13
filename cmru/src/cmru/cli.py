@@ -221,6 +221,30 @@ def _sync_local_main_and_report(
     return False
 
 
+def _report_successful_release_retention(
+    retained: Sequence[Path], *, drain_root: Path | None,
+) -> None:
+    """Report where successful-release evidence lives before worktree cleanup."""
+    if not retained:
+        return
+    if drain_root is not None:
+        for path in retained:
+            log_info(f"Drained release output: {path}")
+        return
+    for path in retained:
+        log_info(f"Retained release output: {path}")
+    paths = "\n".join(f"  - {path}" for path in retained)
+    log_warn(
+        "Release evidence was retained only inside the removable caller worktree; "
+        "it will be deleted if that worktree is removed:\n"
+        f"{paths}\n"
+        "Preserve these paths before removing the worktree. For future releases, "
+        "the supported durable remedy is `cmru release --drain-root "
+        "<absolute-existing-directory-outside-the-caller-worktree>` with the same "
+        "release arguments."
+    )
+
+
 def _apply_output_options(args: object) -> None:
     """Carry explicit console/logging choices into all child step processes."""
     if getattr(args, "show_run_details", False):
@@ -4284,6 +4308,12 @@ def _child_release_args(
             result.append(f"--ahead-check-ref{equals}{remainder}")
             keep_next = not equals
             continue
+        if flag == "--drain-root":
+            resolved = getattr(forward_from, "_resolved_release_drain_root", None)
+            if isinstance(resolved, Path):
+                result.extend(["--drain-root", str(resolved)])
+                drop_next = not equals
+                continue
         if value.startswith("-") and value != "-":
             result.append(value)
             keep_next = not equals and flag in value_flags
@@ -7245,7 +7275,7 @@ def _release_gate_preconditions_before_dispatch(
     repo_root: Path, config_path: Path, configs, project_names: Sequence[str], vargs, *,
     git_auth: GitHubGitAuth | None, report: bool,
 ) -> str | None:
-    """Check CMRU's gate and wheel-build inputs before dispatch or workspace creation."""
+    """Check CMRU's Run-Gate identity and bootstrap rows before dispatch."""
     if (
         getattr(vargs, "resume", None)
         or "cmru" not in project_names
@@ -7255,7 +7285,6 @@ def _release_gate_preconditions_before_dispatch(
 
     from cmru.release_preconditions import (
         GatePrecondition,
-        check_release_build_images_precondition,
         evaluate_release_gate_preconditions,
         format_gate_precondition_report,
     )
@@ -7295,23 +7324,6 @@ def _release_gate_preconditions_before_dispatch(
         if record["changed"] and isinstance(next_tag, str) and next_tag.startswith(prefix)
         else None
     )
-    build_image_rows = []
-    if planned_version is not None:
-        configured_image_env = _orchestration_env_for_release_snapshot(
-            source_git_root, revision, config_path,
-        )
-        configured_image_env.update(dict(getattr(cmru_project, "env", {}) or {}))
-        process_image_env = getattr(vargs, "_cmru_process_build_image_env", None)
-        build_image_rows = check_release_build_images_precondition(
-            configured_image_env,
-            process_env=process_image_env,
-            require_docker=not dry_run,
-        )
-        image_failures = [row for row in build_image_rows if row.status == "FAIL"]
-        if image_failures:
-            print(format_gate_precondition_report(image_failures), file=sys.stderr)
-            log_error("release image preconditions failed; no release workspace was created")
-            raise SystemExit(exit_codes.REFUSED)
     if getattr(vargs, "skip_gates", None) is not None:
         rows = [GatePrecondition(
             "cmru", "Release gate", "SKIPPED",
@@ -7327,8 +7339,6 @@ def _release_gate_preconditions_before_dispatch(
             repo_root, source_git_root, revision, {"cmru": planned_version},
             require_docker=not dry_run,
         )
-    rows.extend(build_image_rows)
-
     if any(row.status == "FAIL" for row in rows):
         print(format_gate_precondition_report(rows), file=sys.stderr)
         log_error("release gate preconditions failed; no release workspace was created")
@@ -7418,15 +7428,16 @@ def _cmru_snapshot_config_text(
     )
 
 
-def _release_dind_image_preconditions(
+def _release_handler_preconditions(
     repo_root: Path, config_path: Path, configs, project_names: Sequence[str], vargs, *,
     git_auth: GitHubGitAuth | None, report: bool | None = None,
 ) -> None:
-    """Refuse a release whose gate needs a DinD sidecar image that is not on this host.
+    """Refuse a release whose declared cmru handlers need absent or mismatched inputs.
 
-    Evaluated independently for EVERY project in the release scope: each project's own
-    release-source config is read, and only a project with an ``--enable-docker`` step gets a
-    ``DinD sidecar image`` row (the sidecar runs ``--pull=never``). Nothing is pulled.
+    Evaluated independently for EVERY project in the release scope. The wheel-builder row is
+    keyed on ``cmru handler wheel-build``; the cgroup-probe row on wheel-build or
+    ``cmru tester-gate``; the DinD row on ``--enable-docker``. An explicit
+    ``wheel-publish --glob`` is checked against the project's ``scm_dist`` and planned version.
     *report* defaults to reporting only when the scope is one Git family (the parent of
     several family dispatches stays quiet).
     """
@@ -7436,9 +7447,11 @@ def _release_dind_image_preconditions(
         )) <= 1
     from cmru.config import _scalar_env
     from cmru.release_preconditions import (
-        check_dind_image_precondition,
+        check_release_handler_images_precondition,
         format_gate_precondition_report,
-        release_config_enables_docker,
+        project_scm_dist,
+        release_config_handler_usage,
+        wheel_publish_selector_precondition,
     )
 
     dry_run = bool(getattr(vargs, "dry_run", False))
@@ -7461,32 +7474,55 @@ def _release_dind_image_preconditions(
         _config_rel, config_text = _project_snapshot_config_text(
             source_git_root, revision, config_path, configs, name,
         )
-        if not release_config_enables_docker(config_text):
-            continue
+        usage = release_config_handler_usage(config_text)
         configured_env = _orchestration_env_for_release_snapshot(
             source_git_root, revision, config_path,
         )
         configured_env.update(_scalar_env(
             tomllib.loads(config_text).get("env", {}), "env", reject_credentials=True,
         ))
-        distinguish = name != "cmru" or len(project_names) > 1
-        rows.append(check_dind_image_precondition(
-            configured_env,
+        rows.extend(check_release_handler_images_precondition(
+            usage, configured_env,
             process_env=getattr(vargs, "_cmru_process_build_image_env", None),
-            require_docker=not dry_run,
-            project=name,
-            label=f"DinD sidecar image ({name})" if distinguish else "DinD sidecar image",
+            require_docker=not dry_run, project=name,
+            distinguish=name != "cmru" or len(project_names) > 1,
         ))
+        if any(selector is not None for selector in usage.wheel_publish_globs):
+            from cmru.version import status_records
+
+            record = status_records(
+                source_git_root,
+                {name: configs[name]},
+                minor=getattr(vargs, "minor", False),
+                major=getattr(vargs, "major", False),
+                set_version=getattr(vargs, "set_version", None),
+                ref=revision,
+            )[0]
+            prefix = getattr(configs[name], "prefix", None) or f"{name}-v"
+            next_tag = record["next_version"]
+            version = (
+                next_tag[len(prefix):]
+                if record["changed"] and isinstance(next_tag, str)
+                and next_tag.startswith(prefix)
+                else None
+            )
+            selector_row = wheel_publish_selector_precondition(
+                usage,
+                project=name,
+                distribution=project_scm_dist(config_text),
+                version=version,
+            )
+            rows.append(selector_row)
 
     if any(row.status == "FAIL" for row in rows):
         print(format_gate_precondition_report(rows), file=sys.stderr)
-        log_error("release image preconditions failed; no release workspace was created")
+        log_error("release handler preconditions failed; no release workspace was created")
         raise SystemExit(exit_codes.REFUSED)
     if report and rows:
         if all(row.status == "PASS" for row in rows):
             log_info(
-                "DinD sidecar image preconditions: PASS ("
-                + ", ".join(row.project for row in rows) + ")."
+                "Release handler preconditions: PASS ("
+                + ", ".join(dict.fromkeys(row.project for row in rows)) + ")."
             )
         else:
             print(format_gate_precondition_report(rows))
@@ -7546,6 +7582,23 @@ def _release_launcher(
     origin_main_snapshots = None
     feature_requested = bool(getattr(vargs, "from_worktree", False))
     cmru_precondition_base = None
+    selected_drain_root = None
+    if getattr(vargs, "drain_root", None) is not None:
+        try:
+            selected_drain_root = transaction._resolve_release_drain_root(
+                repo_root, Path(vargs.drain_root).expanduser(),
+            )
+        except CmruError as exc:
+            _exit_for_domain_error(exc)
+        except _DOMAIN_ERRORS as exc:
+            log_error(str(exc))
+            sys.exit(1)
+        vargs._resolved_release_drain_root = selected_drain_root
+        if vargs.dry_run:
+            log_info(
+                "[DRY RUN] Successful release evidence would be drained to: "
+                f"{selected_drain_root}"
+            )
     if feature_requested:
         if vargs.allow_uncommitted:
             raise UsageRefusal(
@@ -7594,7 +7647,7 @@ def _release_launcher(
 
     if not getattr(vargs, "resume", None):
         try:
-            _release_dind_image_preconditions(
+            _release_handler_preconditions(
                 repo_root, cfg_path, configs, release_scope, vargs, git_auth=git_auth,
             )
         except CmruError as exc:
@@ -7849,6 +7902,10 @@ def _release_launcher(
                     require_remote_branch_absent=feature_source_branch is not None,
                     feature_source=feature_source_branch is not None,
                 )
+                if selected_drain_root is not None:
+                    transaction._require_release_drain_root_outside_transaction(
+                        selected_drain_root, workspace.path,
+                    )
                 if feature_source_branch is not None:
                     try:
                         transaction.write_release_source(
@@ -7874,6 +7931,10 @@ def _release_launcher(
                 f"Release transaction {workspace.branch}: "
                 f"snapshot {workspace.base[:12]} at {workspace.path}"
             )
+            if getattr(vargs, "resume", None) and selected_drain_root is not None:
+                transaction._require_release_drain_root_outside_transaction(
+                    selected_drain_root, workspace.path,
+                )
             transaction.clear_plan_refused(transaction_root, workspace)
             rc = transaction.run_child(
                 workspace, child_args, project_names=release_scope,
@@ -7892,17 +7953,25 @@ def _release_launcher(
                 )
                 release_results = transaction.read_release_results(transaction_root, workspace)
                 if retain_logs or retain_artifacts or (retain_evidence and has_declared_evidence):
+                    retention_kwargs = {
+                        "retain_logs": retain_logs,
+                        "retain_artifacts": retain_artifacts,
+                        "retain_evidence": retain_evidence,
+                    }
+                    if selected_drain_root is not None:
+                        retention_kwargs["drain_root"] = selected_drain_root
+                        retention_kwargs["drain_root_resolved"] = True
                     retained = transaction.retain_success_outputs(
                         repo_root,
                         workspace,
                         configs,
                         release_results,
-                        retain_logs=retain_logs,
-                        retain_artifacts=retain_artifacts,
-                        retain_evidence=retain_evidence,
+                        **retention_kwargs,
                     )
-                for path in retained:
-                    log_info(f"Retained release output: {path}")
+                _report_successful_release_retention(
+                    retained,
+                    drain_root=selected_drain_root,
+                )
                 source = transaction.read_release_source(transaction_root, workspace)
                 feature_source = source is not None
                 if feature_source_expected and not feature_source:
@@ -9773,6 +9842,7 @@ def _build_cli():
         OptionSpec(("--skip-gates",), "release WITHOUT running the run-tests gate; the reason is recorded and published in each Release body (not valid with --resume)", metavar="REASON", parser_kwargs={"default": None, "type": _gates_reason}),
         *detail_opts,
         OptionSpec(("--discard",), "do not retain this kind of output after a successful release; repeat for several", metavar="{logs,artifacts,evidence}", parser_kwargs={"action": "append", "choices": ("logs", "artifacts", "evidence"), "default": None}),
+        OptionSpec(("--drain-root",), "move validated successful-release logs, artifacts, and evidence to an existing durable directory outside the caller worktree", metavar="PATH", parser_kwargs={"default": None, "type": _non_empty}),
         OptionSpec(("--ahead-check-ref",), "git ref the advisory ahead-of-origin report compares against (never blocks; snapshot is origin/main)", metavar="REF", parser_kwargs={"default": None}),
         OptionSpec(("--ref",), "DEPRECATED alias of --ahead-check-ref; removed in the next release", metavar="REF", parser_kwargs={"default": None}),
     )

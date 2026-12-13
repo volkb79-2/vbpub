@@ -320,9 +320,13 @@ pub struct LimitsFacts {
 /// A refused `resource-limits/1` request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LimitsRefusal {
-    /// Systemd cannot resolve the named unit.
+    /// No authored definition exists for the named unit: systemd reported `LoadState=not-found`,
+    /// or an explicitly empty `FragmentPath` with an explicitly empty `ControlGroup` too (a
+    /// synthesised name that nothing establishes as running).
     UnitUnresolvable,
-    /// The unit is not `loaded` from an authored fragment root.
+    /// Systemd knows the unit, but no authored fragment root defines it: a synthesised unit that
+    /// is running (a `ControlGroup` was reported, so it exists and is not a ghost name), a state
+    /// other than `loaded`, or a fragment outside the configured roots.
     UnitNotLoaded,
     /// The resolved `ControlGroup` is not absolute.
     CgroupPathNotAbsolute,

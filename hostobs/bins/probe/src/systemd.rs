@@ -6,8 +6,16 @@
 //! canned [`Resolution`] and never runs `systemctl`. The production resolver asks
 //! systemd's own client for three properties with a bounded wait and no fallback
 //! (DESIGN-GUIDE.md §"Observer host facts", PROBE-PROCESS.md §(b)): when the child cannot answer
-//! or its output establishes nothing, the request is refused `internal` rather than guessed, and
-//! `unit-unresolvable` is kept for the one condition systemd itself reports (`not-found`).
+//! or its output establishes nothing, the request is refused `internal` rather than guessed.
+//! The unit verdicts run in [`resolve`]'s stated order, which is WIRE.md §4.13's: an explicitly
+//! empty `FragmentPath` is decided first — no authored definition exists, whatever `LoadState`
+//! says, because systemd synthesises a `.slice` and reports it `loaded` with no fragment — and
+//! the reported `ControlGroup` then settles the sentence: empty, `unit-unresolvable` (nothing
+//! establishes the name); non-empty, `unit-not-loaded` (the unit exists and runs, but no
+//! authored file defines it); not carried, `internal`. Then `LoadState=not-found` is
+//! `unit-unresolvable`; then any other state than `loaded`, and a fragment that is not a
+//! normalised absolute unit file strictly below an authored root, are `unit-not-loaded`; then
+//! an explicitly empty `ControlGroup` is `unit-not-running`.
 //! The program it runs is not a compiled-in name: it is the deployment's
 //! `[resource_limits].systemctl_path`, so no `PATH` entry can substitute a different client.
 use std::path::{Path, PathBuf};
@@ -127,11 +135,21 @@ pub fn normalised_absolute(path: &str) -> bool {
 ///
 /// The chain fails closed, one refusal per broken link (DESIGN-GUIDE.md §"Observer host
 /// facts"), and the fragment decides **before** `LoadState` (WIRE.md §4.13): an explicitly
-/// empty `FragmentPath` means no authored definition, so it is `unit-unresolvable` whatever
-/// `LoadState` says. That order is the rule, not an optimization: systemd synthesises `.slice`
-/// units from the requested name's `Slice=` chain and reports them `loaded` with an empty
+/// empty `FragmentPath` means no authored definition, whatever `LoadState` says. That order is
+/// the rule, not an optimization: systemd synthesises `.slice` units from the requested name's
+/// `Slice=` chain (and a scope for a cgroup it starts) and reports them `loaded` with an empty
 /// fragment (HOB-134), so keying on `LoadState` first made "no such unit" indistinct from
-/// "an existing unit outside my roots". Then `not-found` is `unit-unresolvable`; any other
+/// "an existing unit outside my roots".
+///
+/// The `ControlGroup` settles which of those two sentences an empty fragment answers, because
+/// it is systemd's own report of whether the unit runs: a **non-empty** one is a unit that
+/// exists and is running with no authored file behind it (`unit-not-loaded` — `system.slice`
+/// and `init.scope` on a live host, measured), while an **explicitly empty** one establishes
+/// no unit at all (`unit-unresolvable` — the measured inactive synthesised slice, both fields
+/// empty). A `ControlGroup` the answer **did not carry** established nothing, so it is
+/// `internal`, the same rule every omitted property follows.
+///
+/// Then `not-found` is `unit-unresolvable`; any other
 /// state than `loaded`, and a fragment that is not a normalised absolute unit file strictly
 /// below one of the authored roots, are `unit-not-loaded` (a transient, masked or foreign unit
 /// looks live but proves nothing); an explicitly empty `ControlGroup` is `unit-not-running`
@@ -164,9 +182,17 @@ pub fn resolve(
     // First rule (WIRE.md §4.13): an empty fragment has no authored definition, whatever
     // `LoadState` says. A synthesised `.slice` is `loaded` with this field empty, so reading
     // `LoadState` first would report "not loaded from an authored root" for a name systemd
-    // does not know (HOB-134).
+    // does not know (HOB-134). The reported `ControlGroup` decides the two shapes of this
+    // rule before the authored-root comparison runs: a non-empty one is systemd saying the
+    // unit exists and is running, so it is `unit-not-loaded` ("there is such a unit, but not
+    // from an authored root"); an explicitly empty one establishes no unit at all, so it is
+    // `unit-unresolvable`; an omitted one established nothing and is `internal`.
     if fragment_path.is_empty() {
-        return Err(LimitsRefusal::UnitUnresolvable);
+        return Err(match resolution.control_group.as_deref() {
+            None => LimitsRefusal::Internal,
+            Some("") => LimitsRefusal::UnitUnresolvable,
+            Some(_) => LimitsRefusal::UnitNotLoaded,
+        });
     }
     let Some(load_state) = resolution.load_state.as_deref() else {
         return Err(LimitsRefusal::Internal);

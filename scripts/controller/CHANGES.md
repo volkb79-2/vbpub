@@ -6,6 +6,34 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### The ephemeral Codex-review rewrite is deleted, not merged (operator 2026-12-13)
+- An unmerged, uncommitted 474-line rewrite of `codex-review.sh` (worktree invariance by hashing
+  HEAD/index/untracked modes/diff, atomic report publication, NOT-SETTLED handling) was deleted.
+  Operator: *"too complicated, we need to trust"*. It tried to prove compliance by measurement
+  where the framework should state the rule and the controller should decide placement.
+- The standing principles that replace it: the **controller** decides where files go (temporary →
+  controller-owned territory, persisted → repo/project); a rule that must hold for every harness
+  is designed **once, cross-harness** (claude, codex, pi) — a mechanism justified only for Codex
+  does not exist; and a reviewer is told its contract and asked to follow it, not audited into it.
+- `review-prompt-rules.md`'s "execute nothing … nothing to write, install, build, format, clean
+  up or verify" is **withdrawn**: reviewers may run validation and make small correctness fixes
+  under their own trailer, and must report suggestions beyond correctness. (AGC-10.)
+- **Feature-first, then freeze:** CTL-40's forward intent returns as a goal — make the scripts
+  consistent and surprise-free and get core features working, *then* declare the freeze for new
+  development; agctl may be called from an existing script in the interim where that is cheaper.
+
+### The "bash is frozen" rule is withdrawn; it becomes "no new logic in bash" (CTL-40 rejected)
+- CTL-40 proposed a 50-line entry-point freeze in 2026-11-24. Measured on non-test files since
+  then: 346 commits, `+25,665/−7,274` lines, 82 distinct files changed in December alone, 54 files
+  over the 50-line budget, 15 over 500 lines, and nothing tests the budget. A rule that nothing
+  enforces and that every session violates is not a constraint; it was being cited as one.
+- The binding replacement: new cross-cutting logic goes into `agctl` Python; a file may stay bash
+  only while it is ONE harness's execution shim that owns no decision (route, role, mode, default,
+  allowance interpretation). The generic `dev` tool's Python port stays planned, but its reason is
+  its design target, not a line budget.
+- `README.md` states the new rule; `docs/design/agctl/DESIGN.md` §2/§8 records B9 as amended.
+  Reasoning and full measurement: `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` §2.
+
 ### A controller config file must be interpretable or the load refuses (B658)
 - `controller_load_config` no longer skips a non-blank, non-comment line its
   assignment parser does not implement. It also refuses a `NAME=value` line

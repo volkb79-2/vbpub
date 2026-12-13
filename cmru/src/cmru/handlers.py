@@ -25,6 +25,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from typing import NoReturn, Optional
 
@@ -200,9 +201,9 @@ def _require_env(name: str) -> str:
     return value
 
 
-def _wheel_glob(prefix: str) -> str:
-    """Default wheel glob for a project prefix (PEP 503 dist-name normalisation)."""
-    return f"{prefix.replace('-', '_')}-*.whl"
+def _wheel_glob(distribution: str) -> str:
+    """Default wheel glob for a distribution name (wheel-spec filename escaping)."""
+    return f"{re.sub(r'[-_.]+', '_', distribution).lower()}-*.whl"
 
 
 def _build_output_record(args: argparse.Namespace) -> Optional[dict]:
@@ -249,6 +250,51 @@ def _build_output_files(
             if selected:
                 matches.append(record["artifact_root"] / coordinate)
     return sorted(matches)
+
+
+def _wheel_distribution_name(cwd: Path, build_output: Optional[dict]) -> str:
+    """Resolve the built distribution without ever deriving it from the tag prefix."""
+    if build_output is not None:
+        wheels = [
+            Path(entry["path"]).name
+            for artifact in build_output["manifest"]["artifacts"]
+            for entry in artifact["files"]
+            if Path(entry["path"]).suffix == ".whl"
+        ]
+        distributions = {wheel.split("-", 1)[0] for wheel in wheels if "-" in wheel}
+        if len(distributions) == 1:
+            return distributions.pop()
+        if len(distributions) > 1:
+            raise RuntimeError(
+                "retained build output contains wheels for several distributions; "
+                "pass --glob to select one distribution"
+            )
+
+    config_path = cwd / "cmru.toml"
+    if config_path.is_file():
+        try:
+            project = tomllib.loads(config_path.read_text(encoding="utf-8")).get("project")
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"cannot read {config_path}: {exc}") from exc
+        scm_dist = project.get("scm_dist") if isinstance(project, dict) else None
+        if isinstance(scm_dist, str) and scm_dist.strip():
+            return scm_dist.strip()
+
+    wheels = sorted((cwd / "dist").glob("*.whl"))
+    distributions = {
+        wheel.name.split("-", 1)[0] for wheel in wheels if "-" in wheel.name
+    }
+    if len(distributions) == 1:
+        return distributions.pop()
+    if len(distributions) > 1:
+        raise RuntimeError(
+            f"{cwd / 'dist'} contains wheels for several distributions; "
+            "pass --glob to select one distribution"
+        )
+    raise RuntimeError(
+        f"cannot derive a wheel distribution for {cwd}; declare [project] scm_dist "
+        "or pass --glob"
+    )
 
 
 def _publish_versioned_artifacts(
@@ -683,8 +729,8 @@ def cmd_wheel_publish(args: argparse.Namespace) -> None:
     owner = _require_env("GITHUB_USERNAME")
     repo = _require_env("GITHUB_REPO")
 
-    pattern = args.glob or _wheel_glob(args.prefix)
     build_output = _build_output_record(args)
+    pattern = args.glob or _wheel_glob(_wheel_distribution_name(cwd, build_output))
     if build_output is not None:
         matches = _build_output_files(args, pattern, record=build_output)
         if len(matches) != 1:
@@ -1244,7 +1290,7 @@ def handlers_cli():
         ("wheel-publish", "Publish the built wheel to GitHub Releases.", cmd_wheel_publish, (
             required_name("--prefix", "release prefix without -v", "PREFIX"),
             required_path("--cwd", "project directory (dist/ holds the wheel)"),
-            OptionSpec(("--glob",), "wheel glob (default: <prefix>-*.whl)", metavar="GLOB", parser_kwargs={"default": None}),
+            OptionSpec(("--glob",), "wheel glob (default: <scm_dist>-*.whl)", metavar="GLOB", parser_kwargs={"default": None}),
             OptionSpec(("--notes-env",), "environment variable holding release notes", metavar="NAME", parser_kwargs={"dest": "notes_env", "default": None}),
             OptionSpec(("--extra-asset",), "additional file to attach; repeatable", metavar="PATH", parser_kwargs={"action": "append", "default": []}),
         )),
