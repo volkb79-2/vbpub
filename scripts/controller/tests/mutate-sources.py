@@ -1949,6 +1949,9 @@ mutant("scripts/controller/remote-gate.sh", "remote-gate-verdict-shard.sh",
        '      if (0) {')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-commit-binding.sh",
        'if [[ ${checked:-0} -ge 1 ]]; then', 'if false; then')
+mutant("scripts/controller/remote-gate.sh", "remote-gate-commit-binding-unanchored.sh",
+       '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z checkout',
+       'checkout')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-slot-descriptors.sh",
        '( close_slots; cd "$wt" &&', '( cd "$wt" &&')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-base-forward.sh",
