@@ -642,6 +642,9 @@ impl MetricRegistry {
     // `Option` whose `None` means "no requirement" — the silent default that the pair
     // `declare`/`declare_with` exists to make explicit. Every parameter here is a distinct nominal
     // type, so a transposed argument is a compile error rather than a silently wrong declaration.
+    // Under a rustc-only build (clippy absent) the expectation is not reported as unfulfilled, so
+    // a `cargo check` with `-D warnings` is green either way; it is the `clippy -D warnings` lane
+    // that earns it. Measured in the lane image, P-5 review round 2.
     #[expect(
         clippy::too_many_arguments,
         reason = "a spec value would rewrite 64 call sites and need an `Option` whose `None` is a silent default; here every parameter is a distinct nominal type, so a transposed argument cannot compile"
