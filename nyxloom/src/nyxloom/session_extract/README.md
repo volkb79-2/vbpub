@@ -127,9 +127,12 @@ the sessions. Directory discovery recurses by default; for example,
 
 Claude `report-detailed`/CSV rows retain their source markers, but usage is
 counted once per safe `message.id` and attributed to the first rendered
-non-boundary row for that message. Later repeated content-block rows have
-blank usage fields; boundary-only messages have no row to own their usage, so
-their boundary rows also have blank usage fields. Both are excluded from block
+non-boundary row for that message. Every other rendered row for the same
+message has blank usage fields and is marked `usage_duplicate`, including a
+boundary row that renders *before* the owner: the marker means "not the usage
+owner for accounting", not "a later copy in source order". Boundary-only
+messages have no row to own their usage, so their boundary rows are marked
+`usage_unowned` and also have blank usage fields. Both are excluded from block
 aggregates, with separate `n_duplicate_rows` and `n_unowned_rows` counters in
 report-sheet JSON and matching `duplicates`/`unowned` columns and footer counts
 in the condensed table. When a block has no counted trailing calls, its
@@ -152,7 +155,10 @@ copy of a safe message ID has an unusable timestamp, a later timestamp-qualified
 copy supplies that call's index timestamp.
 
 The CSV columns `usage_duplicate` and `usage_unowned` identify the two withheld
-usage states; `report-detailed` shows a `USAGE_STATE` column with the cell value
+usage states; `usage_duplicate` means another rendered row owns the message's
+usage for accounting (whatever its source position, including a boundary row
+that renders before the owner), while `usage_unowned` means no rendered row can
+own it. `report-detailed` shows a `USAGE_STATE` column with the cell value
 `duplicate` or `unowned`, and per-call JSON uses the same boolean field names.
 Every CSV report appends these two fixed columns after all previously existing
 columns, including Pi usage/cost and profile columns, so existing column
@@ -198,8 +204,12 @@ latest family compaction, its trigger and token change. The header gives the
 subagent, linked-run, and Codex-run counts. The session table gives each
 transcript's model, effort, source path, thread ID, timestamps, assistant-call
 and completed-turn counts, input/output/cache token totals, peak context and last
-observed context. A configured `--runs-dir` relocation is shown separately
-from duplicate-source notes. The
+observed context. A text token cell shows `—` when no usage record was
+observed, the recorded subtotal with `(M/K unknown)` when some observed records
+omit that dimension, and `— (K unknown)` when every observed record omits it;
+a legend line under the table repeats these forms, while JSON keeps the
+three-field `total`/`recorded_total`/`missing_records` shape. A configured
+`--runs-dir` relocation is shown separately from duplicate-source notes. The
 parent curve includes each sampling interval, each compaction boundary and the
 final observed call; child rows retain their peak and last context values.
 In JSON, the known common compaction `trigger` values are `auto` and `manual`;

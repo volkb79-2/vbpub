@@ -10,6 +10,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .contracts import (
+    Client,
+    CompactionStatus,
+    ContextPointKind,
+    FamilyStatus,
+    IssueCode,
+    IssueDisposition,
+    Role,
+    SourceFormat,
+)
+from .display import UNKNOWN
 from .locate import FamilyMember, SessionFamily
 from .usage_records import (
     ClaudeDedupeStats,
@@ -27,6 +38,19 @@ _TOKEN_FIELDS = {
 }
 
 DEFAULT_USAGE_REPORT_EVERY = 25
+
+# The closed report vocabularies, keyed by their published schema enum. The
+# set-equality test compares each enum's values to that schema section.
+REPORT_ENUMS = {
+    "issue_code": IssueCode,
+    "role": Role,
+    "family_status": FamilyStatus,
+    "issue_disposition": IssueDisposition,
+    "context_point_kind": ContextPointKind,
+    "compaction_status": CompactionStatus,
+    "client": Client,
+    "source_format": SourceFormat,
+}
 
 def _parse_time(value: str | None) -> datetime | None:
     if not value:
@@ -188,10 +212,10 @@ class _ThreadTotals:
 @dataclass
 class _Session:
     session_id: str
-    role: str
-    client: str
+    role: Role
+    client: Client
     parent_id: str | None
-    source_format: str
+    source_format: SourceFormat
     every: int
     source_path: str
     totals: _Totals = field(default_factory=_Totals)
@@ -240,7 +264,7 @@ class _Session:
                     "call": self.totals.calls,
                     "timestamp": record.timestamp or None,
                     "context_tokens": context,
-                    "kind": "sample",
+                    "kind": ContextPointKind.SAMPLE,
                     "estimated": True,
                 })
 
@@ -272,22 +296,22 @@ class _Session:
         }
 
 
-def _member_role(member: FamilyMember, client: str) -> str:
+def _member_role(member: FamilyMember, client: str) -> Role:
     if member.role == "primary":
-        if client == "claude":
-            return "controller"
-        if client in {"codex", "codex-exec"}:
-            return "codex-run"
-        if client == "pi":
+        if client == Client.CLAUDE:
+            return Role.CONTROLLER
+        if client in {Client.CODEX, Client.CODEX_EXEC}:
+            return Role.CODEX_RUN
+        if client == Client.PI:
             from .adapters import pi
 
             try:
                 if pi.classify_source_kind(member.path) == "pi-run-stream":
-                    return "controller-run"
+                    return Role.CONTROLLER_RUN
             except OSError:
                 pass
-        return "session"
-    return member.role
+        return Role.SESSION
+    return Role(member.role)
 
 
 def _read_call_records(
@@ -360,7 +384,7 @@ def _read_call_records(
                 "context_tokens": point_context,
                 "after_tokens": record.compact_post_tokens,
                 "after_estimated": record.compact_post_estimated,
-                "kind": "compaction",
+                "kind": ContextPointKind.COMPACTION,
                 "estimated": estimated_context,
             })
 
@@ -467,7 +491,7 @@ def _list_run_dir(path: Path) -> list[Path]:
 
 def _append_issue(
     issues: list[dict[str, str]], seen: set[tuple[str, ...]], *,
-    code: str, disposition: str, path: Path, detail: str,
+    code: IssueCode, disposition: IssueDisposition, path: Path, detail: str,
     dedupe_key_extra: str | None = None,
 ) -> None:
     path_text = str(path)
@@ -498,8 +522,8 @@ def _resolved_path(
     resolved, error = _try_resolve_path(path)
     if error is not None:
         _append_issue(
-            issues, seen_issues, code="path_resolution_failed",
-            disposition="indeterminate", path=path, detail=error,
+            issues, seen_issues, code=IssueCode.PATH_RESOLUTION_FAILED,
+            disposition=IssueDisposition.INDETERMINATE, path=path, detail=error,
         )
     return resolved
 
@@ -591,18 +615,18 @@ def _read_source(
     except (OSError, sqlite3.Error, ValueError) as exc:
         read_error = exc
     if isinstance(read_error, (OSError, sqlite3.Error)):
-        code = "unreadable_session" if kind == "member" else "unreadable_run_log"
+        code = IssueCode.UNREADABLE_SESSION if kind == "member" else IssueCode.UNREADABLE_RUN_LOG
         _append_issue(
-            issues, seen_issues, code=code, disposition="indeterminate", path=path,
+            issues, seen_issues, code=code, disposition=IssueDisposition.INDETERMINATE, path=path,
             detail=(
                 f"{type(read_error).__name__}: {read_error}; after "
                 f"{_count_phrase(source_stats.records_observed, 'normalized source record', 'normalized source records')}"
             ),
         )
     elif isinstance(read_error, ValueError):
-        code = "unsupported_session_source" if kind == "member" else "unsupported_run_log"
+        code = IssueCode.UNSUPPORTED_SESSION_SOURCE if kind == "member" else IssueCode.UNSUPPORTED_RUN_LOG
         _append_issue(
-            issues, seen_issues, code=code, disposition="partial", path=path,
+            issues, seen_issues, code=code, disposition=IssueDisposition.PARTIAL, path=path,
             detail=(
                 f"{type(read_error).__name__}: {read_error}; after "
                 f"{_count_phrase(source_stats.records_observed, 'normalized source record', 'normalized source records')}"
@@ -613,8 +637,8 @@ def _read_source(
         first_line = source_stats.first_malformed_line
         assert first_line is not None
         _append_issue(
-            issues, seen_issues, code="malformed_source_record",
-            disposition="partial", path=path,
+            issues, seen_issues, code=IssueCode.MALFORMED_SOURCE_RECORD,
+            disposition=IssueDisposition.PARTIAL, path=path,
             detail=_malformed_source_detail(
                 count, "nonblank JSONL line", "nonblank JSONL lines",
                 reason_singular="it was invalid JSON or a non-object",
@@ -627,8 +651,8 @@ def _read_source(
         first_row = source_stats.first_malformed_opencode_row
         assert first_row is not None
         _append_issue(
-            issues, seen_issues, code="malformed_source_record",
-            disposition="partial", path=path,
+            issues, seen_issues, code=IssueCode.MALFORMED_SOURCE_RECORD,
+            disposition=IssueDisposition.PARTIAL, path=path,
             detail=_malformed_source_detail(
                 count, "OpenCode message row", "OpenCode message rows",
                 qualifier=f" for session {session.session_id}",
@@ -640,8 +664,8 @@ def _read_source(
         )
     if claude_stats.unidentified_rows:
         _append_issue(
-            issues, seen_issues, code="unidentified_claude_usage",
-            disposition="indeterminate", path=path,
+            issues, seen_issues, code=IssueCode.UNIDENTIFIED_CLAUDE_USAGE,
+            disposition=IssueDisposition.INDETERMINATE, path=path,
             detail=(
                 f"{_count_phrase(claude_stats.unidentified_rows, 'Claude usage row', 'Claude usage rows')} lacked a safe message.id. "
                 "Token and cost usage are unknown because safe IDs are required "
@@ -651,8 +675,8 @@ def _read_source(
     if claude_stats.ambiguous_markers:
         count = len(claude_stats.ambiguous_markers)
         _append_issue(
-            issues, seen_issues, code="ambiguous_claude_usage",
-            disposition="indeterminate", path=path,
+            issues, seen_issues, code=IssueCode.AMBIGUOUS_CLAUDE_USAGE,
+            disposition=IssueDisposition.INDETERMINATE, path=path,
             detail=(
                 f"{_count_phrase(count, 'Claude usage marker', 'Claude usage markers')} "
                 f"{'was' if count == 1 else 'were'} reused across assistant rows; "
@@ -661,7 +685,7 @@ def _read_source(
         )
     if claude_stats.duplicate_rows:
         _append_issue(
-            issues, seen_issues, code="duplicate_claude_usage", disposition="informational",
+            issues, seen_issues, code=IssueCode.DUPLICATE_CLAUDE_USAGE, disposition=IssueDisposition.INFORMATIONAL,
             path=path,
             detail=(
                 f"{_count_phrase(claude_stats.duplicate_rows, 'repeated Claude message usage row', 'repeated Claude message usage rows')} "
@@ -670,7 +694,7 @@ def _read_source(
         )
     if claude_stats.conflicting_ids:
         _append_issue(
-            issues, seen_issues, code="conflicting_claude_usage", disposition="indeterminate",
+            issues, seen_issues, code=IssueCode.CONFLICTING_CLAUDE_USAGE, disposition=IssueDisposition.INDETERMINATE,
             path=path,
             detail=(
                 f"{_count_phrase(len(claude_stats.conflicting_ids), 'Claude message ID', 'Claude message IDs')} "
@@ -679,7 +703,7 @@ def _read_source(
         )
     if read_completed and session.totals.usage_records_observed == 0:
         _append_issue(
-            issues, seen_issues, code="no_usage_recorded", disposition="informational",
+            issues, seen_issues, code=IssueCode.NO_USAGE_RECORDED, disposition=IssueDisposition.INFORMATIONAL,
             path=path,
             detail="source contains no recognized token-usage records; token totals are unknown",
         )
@@ -712,7 +736,7 @@ def build_usage_report(
     runs_dir_by_name = {path.name: path for path in runs_dir_paths}
     missing_run_paths = {
         _resolved_path(issue.path, issues, seen_issues) for issue in family.issues
-        if issue.code == "missing_run_log"
+        if issue.code == IssueCode.MISSING_RUN_LOG
     }
     resolved_missing_run_paths = {
         path for path in missing_run_paths if path.name in runs_dir_by_name
@@ -726,19 +750,20 @@ def build_usage_report(
     by_day: dict[str, _Totals] = {}
     if runs_dir_issue is not None and resolved_runs_dir is not None:
         _append_issue(
-            issues, seen_issues, code="runs_dir_unavailable", disposition="indeterminate",
+            issues, seen_issues, code=IssueCode.RUNS_DIR_UNAVAILABLE, disposition=IssueDisposition.INDETERMINATE,
             path=resolved_runs_dir, detail=runs_dir_issue,
         )
     for issue in family.issues:
         if (
-            issue.code == "missing_run_log"
+            issue.code == IssueCode.MISSING_RUN_LOG
             and _resolved_path(issue.path, issues, seen_issues) in resolved_missing_run_paths
         ):
             continue
         _append_issue(
             issues, seen_issues, code=issue.code,
             disposition=(
-                "informational" if issue.code in {"duplicate_member", "duplicate_run"}
+                IssueDisposition.INFORMATIONAL
+                if issue.code in {IssueCode.DUPLICATE_MEMBER, IssueCode.DUPLICATE_RUN}
                 else issue.disposition
             ),
             path=issue.path, detail=issue.detail,
@@ -753,7 +778,7 @@ def build_usage_report(
         member_key = (member.client, member.session_id)
         if member_key in seen_members:
             _append_issue(
-                issues, seen_issues, code="duplicate_member", disposition="informational",
+                issues, seen_issues, code=IssueCode.DUPLICATE_MEMBER, disposition=IssueDisposition.INFORMATIONAL,
                 path=member.path, detail=f"duplicate family member {member.client}:{member.session_id}",
             )
             continue
@@ -762,11 +787,14 @@ def build_usage_report(
         resolved_member_path = _resolved_path(member.path, issues, seen_issues)
         member_paths.add(str(resolved_member_path))
         role = _member_role(member, member.client)
-        source_format = "claude-code" if member.client == "claude" else member.client
+        source_format = (
+            SourceFormat.CLAUDE_CODE if member.client == Client.CLAUDE
+            else SourceFormat(member.client)
+        )
         session = _Session(
             session_id=member.session_id,
             role=role,
-            client=member.client,
+            client=Client(member.client),
             parent_id=member.parent_id,
             source_format=source_format,
             every=every,
@@ -790,10 +818,10 @@ def build_usage_report(
         reference_key = _resolved_path(reference, issues, seen_issues)
         listed_run_refs.add(reference_key)
         if reference_key in resolved_missing_run_paths:
-            replacement = runs_dir_by_name[reference.name]
+            replacement = runs_dir_by_name[reference_key.name]
             run_paths.append(replacement)
             _append_issue(
-                issues, seen_issues, code="run_source_relocated", disposition="informational",
+                issues, seen_issues, code=IssueCode.RUN_SOURCE_RELOCATED, disposition=IssueDisposition.INFORMATIONAL,
                 path=reference,
                 detail=(
                     f"resolved to {_resolved_path(replacement, issues, seen_issues)} by filename match only; "
@@ -803,17 +831,17 @@ def build_usage_report(
         else:
             run_paths.append(reference)
     for issue in family.issues:
-        if issue.code != "missing_run_log":
+        if issue.code != IssueCode.MISSING_RUN_LOG:
             continue
         reference = issue.path.expanduser()
         reference_key = _resolved_path(reference, issues, seen_issues)
         if reference_key in listed_run_refs:
             continue
-        replacement = runs_dir_by_name.get(reference.name)
+        replacement = runs_dir_by_name.get(reference_key.name)
         if replacement is not None:
             run_paths.append(replacement)
             _append_issue(
-                issues, seen_issues, code="run_source_relocated", disposition="informational",
+                issues, seen_issues, code=IssueCode.RUN_SOURCE_RELOCATED, disposition=IssueDisposition.INFORMATIONAL,
                 path=reference,
                 detail=(
                     f"resolved to {_resolved_path(replacement, issues, seen_issues)} by filename match only; "
@@ -828,7 +856,7 @@ def build_usage_report(
         path_key = str(resolved_path)
         if path_key in seen_run_paths:
             _append_issue(
-                issues, seen_issues, code="duplicate_run", disposition="informational",
+                issues, seen_issues, code=IssueCode.DUPLICATE_RUN, disposition=IssueDisposition.INFORMATIONAL,
                 path=path,
                 detail="run source was resolved from more than one family reference",
             )
@@ -836,7 +864,7 @@ def build_usage_report(
         seen_run_paths.add(path_key)
         if path_key in member_paths:
             _append_issue(
-                issues, seen_issues, code="duplicate_run", disposition="informational",
+                issues, seen_issues, code=IssueCode.DUPLICATE_RUN, disposition=IssueDisposition.INFORMATIONAL,
                 path=path, detail="run source is already counted as a family member",
             )
             continue
@@ -844,19 +872,19 @@ def build_usage_report(
             file_info = path.stat()
         except FileNotFoundError:
             _append_issue(
-                issues, seen_issues, code="missing_run_log", disposition="partial",
+                issues, seen_issues, code=IssueCode.MISSING_RUN_LOG, disposition=IssueDisposition.PARTIAL,
                 path=path, detail="run log does not exist",
             )
             continue
         except (OSError, ValueError) as exc:
             _append_issue(
-                issues, seen_issues, code="unreadable_run_log", disposition="indeterminate",
+                issues, seen_issues, code=IssueCode.UNREADABLE_RUN_LOG, disposition=IssueDisposition.INDETERMINATE,
                 path=path, detail=f"{type(exc).__name__}: {exc}",
             )
             continue
         if not stat.S_ISREG(file_info.st_mode):
             _append_issue(
-                issues, seen_issues, code="unsupported_run_log", disposition="partial",
+                issues, seen_issues, code=IssueCode.UNSUPPORTED_RUN_LOG, disposition=IssueDisposition.PARTIAL,
                 path=path, detail="run source is not a regular file",
             )
             continue
@@ -865,7 +893,7 @@ def build_usage_report(
                 pass
         except (OSError, ValueError) as exc:
             _append_issue(
-                issues, seen_issues, code="unreadable_run_log", disposition="indeterminate",
+                issues, seen_issues, code=IssueCode.UNREADABLE_RUN_LOG, disposition=IssueDisposition.INDETERMINATE,
                 path=path, detail=f"{type(exc).__name__}: {exc}",
             )
             continue
@@ -873,13 +901,13 @@ def build_usage_report(
             source_format = _run_format(path)
         except _AmbiguousUsageSource as exc:
             _append_issue(
-                issues, seen_issues, code="unsupported_run_log", disposition="partial",
+                issues, seen_issues, code=IssueCode.UNSUPPORTED_RUN_LOG, disposition=IssueDisposition.PARTIAL,
                 path=path, detail=f"ambiguous usage source: {exc}",
             )
             continue
         except (OSError, sqlite3.Error) as exc:
             _append_issue(
-                issues, seen_issues, code="unreadable_run_log", disposition="indeterminate",
+                issues, seen_issues, code=IssueCode.UNREADABLE_RUN_LOG, disposition=IssueDisposition.INDETERMINATE,
                 path=path, detail=f"{type(exc).__name__}: {exc}",
             )
             continue
@@ -889,13 +917,13 @@ def build_usage_report(
                     pass
             except OSError as exc:
                 _append_issue(
-                    issues, seen_issues, code="unreadable_run_log",
-                    disposition="indeterminate", path=path,
+                    issues, seen_issues, code=IssueCode.UNREADABLE_RUN_LOG,
+                    disposition=IssueDisposition.INDETERMINATE, path=path,
                     detail=f"{type(exc).__name__}: {exc}",
                 )
                 continue
             _append_issue(
-                issues, seen_issues, code="unsupported_run_log", disposition="partial",
+                issues, seen_issues, code=IssueCode.UNSUPPORTED_RUN_LOG, disposition=IssueDisposition.PARTIAL,
                 path=path, detail="no supported usage adapter matched",
             )
             continue
@@ -903,8 +931,8 @@ def build_usage_report(
             run_id = _run_id(path, source_format)
         except (OSError, sqlite3.Error) as exc:
             _append_issue(
-                issues, seen_issues, code="unreadable_run_log",
-                disposition="indeterminate", path=path,
+                issues, seen_issues, code=IssueCode.UNREADABLE_RUN_LOG,
+                disposition=IssueDisposition.INDETERMINATE, path=path,
                 detail=f"{type(exc).__name__}: {exc}",
             )
             continue
@@ -915,24 +943,31 @@ def build_usage_report(
         )
         if member_run_key in counted_member_ids:
             _append_issue(
-                issues, seen_issues, code="duplicate_run", disposition="informational",
+                issues, seen_issues, code=IssueCode.DUPLICATE_RUN, disposition=IssueDisposition.INFORMATIONAL,
                 path=path,
                 detail=f"duplicate {source_format} run id {run_id} matches a family member",
             )
             continue
         if run_key in seen_run_ids:
             _append_issue(
-                issues, seen_issues, code="duplicate_run", disposition="informational",
+                issues, seen_issues, code=IssueCode.DUPLICATE_RUN, disposition=IssueDisposition.INFORMATIONAL,
                 path=path, detail=f"duplicate {source_format} run id {run_id}",
             )
             continue
         seen_run_ids.add(run_key)
         run = _Session(
             session_id=run_id,
-            role="codex-run" if source_format in {"codex", "codex-exec"} else "controller-run",
-            client="claude" if source_format == "claude-code" else source_format,
+            role=(
+                Role.CODEX_RUN
+                if source_format in {SourceFormat.CODEX, SourceFormat.CODEX_EXEC}
+                else Role.CONTROLLER_RUN
+            ),
+            client=(
+                Client.CLAUDE if source_format == SourceFormat.CLAUDE_CODE
+                else Client(source_format)
+            ),
             parent_id=parent_identity,
-            source_format=source_format,
+            source_format=SourceFormat(source_format),
             every=every,
             source_path=str(resolved_path),
         )
@@ -949,7 +984,7 @@ def build_usage_report(
         if session.session_id == parent_identity and session.totals.calls:
             last_call = session.totals.calls
             has_final_sample = any(
-                point.get("kind") == "sample" and point.get("call") == last_call
+                point.get("kind") == ContextPointKind.SAMPLE and point.get("call") == last_call
                 for point in session.curve_points
             )
             if session.last_context_call == last_call and not has_final_sample:
@@ -957,7 +992,7 @@ def build_usage_report(
                     "call": last_call,
                     "timestamp": session.last_context_timestamp,
                     "context_tokens": session.last_context,
-                    "kind": "final",
+                    "kind": ContextPointKind.FINAL,
                     "estimated": True,
                 })
             # Source order is authoritative when timestamps are absent, naive,
@@ -982,15 +1017,15 @@ def build_usage_report(
         for item in compactions
     ) + sum(not item["timestamp"] for item in compactions)
     if not compactions:
-        last_compaction_status = "none"
+        last_compaction_status = CompactionStatus.NONE
     elif naive_timestamp_count:
-        last_compaction_status = "timezone-unqualified"
+        last_compaction_status = CompactionStatus.TIMEZONE_UNQUALIFIED
     elif incomplete_timestamp_count:
-        last_compaction_status = "missing-or-invalid-timestamp"
+        last_compaction_status = CompactionStatus.MISSING_OR_INVALID_TIMESTAMP
     else:
-        last_compaction_status = "available"
+        last_compaction_status = CompactionStatus.AVAILABLE
 
-    if last_compaction_status == "available":
+    if last_compaction_status == CompactionStatus.AVAILABLE:
         previous_time: datetime | None = None
         previous_id: str | None = None
         for item, current_time in qualified_compactions:
@@ -1003,31 +1038,31 @@ def build_usage_report(
             previous_id = item["session_id"]
 
     parent = next((session for session in sessions if session.session_id == parent_identity), None)
-    subagent_count = sum(session.role == "subagent" for session in sessions)
+    subagent_count = sum(session.role == Role.SUBAGENT for session in sessions)
     last_compaction = (
         qualified_compactions[-1][0]
-        if last_compaction_status == "available" else None
+        if last_compaction_status == CompactionStatus.AVAILABLE else None
     )
     for item in compactions:
         item.pop("_source_order", None)
-    report_status = "complete"
-    if any(item["disposition"] == "indeterminate" for item in issues):
-        report_status = "indeterminate"
-    elif any(item["disposition"] == "partial" for item in issues):
-        report_status = "partial"
+    report_status = FamilyStatus.COMPLETE
+    if any(item["disposition"] == IssueDisposition.INDETERMINATE for item in issues):
+        report_status = FamilyStatus.INDETERMINATE
+    elif any(item["disposition"] == IssueDisposition.PARTIAL for item in issues):
+        report_status = FamilyStatus.PARTIAL
     return {
         "schema_version": "session-family-usage-v1",
         "family": {
-            "client": family.client,
+            "client": Client(family.client),
             "root_session_id": family.root_session_id,
             "status": report_status,
             "session_count": len(sessions),
             "subagent_count": subagent_count,
             "controller_run_count": sum(
-                session.role in ("controller-run", "codex-run") for session in sessions
+                session.role in (Role.CONTROLLER_RUN, Role.CODEX_RUN) for session in sessions
             ),
             "codex_run_count": sum(
-                session.role == "codex-run" for session in sessions
+                session.role == Role.CODEX_RUN for session in sessions
             ),
             "issues": issues,
         },
@@ -1074,6 +1109,19 @@ def _number(value: float | None) -> str:
     return "?" if value is None else f"{value:,}"
 
 
+def _token_text(dimension: dict[str, Any], observed: int) -> str:
+    """Render one token dimension, keeping its recorded subtotal and its gap."""
+    recorded = dimension["recorded_total"]
+    missing = dimension["missing_records"]
+    if observed == 0:
+        return UNKNOWN
+    if missing >= observed:
+        return f"{UNKNOWN} ({missing} unknown)"
+    if missing:
+        return f"{recorded:,} ({missing}/{observed} unknown)"
+    return f"{recorded:,}"
+
+
 def _duration(value: float | None) -> str:
     return "?" if value is None else f"{value:g}s"
 
@@ -1117,11 +1165,11 @@ def render_usage_report(report: dict[str, Any]) -> str:
             ", ".join(session["thread_ids"]) or "?",
             str(session["assistant_calls"]),
             str(session["turns"]),
-            _number(tokens["input_tokens"]["total"]),
-            _number(tokens["cache_creation_tokens"]["total"]),
-            _number(tokens["cache_read_tokens"]["total"]),
-            _number(tokens["output_tokens"]["total"]),
-            _number(tokens["thinking_tokens"]["total"]),
+            _token_text(tokens["input_tokens"], session["usage_records_observed"]),
+            _token_text(tokens["cache_creation_tokens"], session["usage_records_observed"]),
+            _token_text(tokens["cache_read_tokens"], session["usage_records_observed"]),
+            _token_text(tokens["output_tokens"], session["usage_records_observed"]),
+            _token_text(tokens["thinking_tokens"], session["usage_records_observed"]),
             usd_text,
             dimensions_text,
             _number(session["peak_context_tokens"]),
@@ -1130,28 +1178,37 @@ def render_usage_report(report: dict[str, Any]) -> str:
             str(session["last_timestamp"] or "?"),
             _duration(session["wall_seconds"]),
         )))
+    lines.extend((
+        "",
+        (
+            f"  Token cells: {UNKNOWN} = no usage records observed; "
+            "N (M/K unknown) = recorded subtotal N, with M of K observed calls "
+            f"omitting the dimension; {UNKNOWN} (K unknown) = every observed call omitted it."
+        ),
+    ))
 
     if report.get("thread_totals"):
         lines.extend(("", "Codex exec thread totals:"))
         for thread in report["thread_totals"]:
             tokens = thread["tokens"]
+            observed = thread["usage_records_observed"]
             lines.append(
                 f"  {thread['scope_id']} ({thread['model'] or '?'}, "
                 f"{thread['turns']} observed turns): "
-                f"input={_number(tokens['input_tokens']['total'])}, "
-                f"cache-create={_number(tokens['cache_creation_tokens']['total'])}, "
-                f"cache-read={_number(tokens['cache_read_tokens']['total'])}, "
-                f"output={_number(tokens['output_tokens']['total'])}, "
-                f"thinking={_number(tokens['thinking_tokens']['total'])}"
+                f"input={_token_text(tokens['input_tokens'], observed)}, "
+                f"cache-create={_token_text(tokens['cache_creation_tokens'], observed)}, "
+                f"cache-read={_token_text(tokens['cache_read_tokens'], observed)}, "
+                f"output={_token_text(tokens['output_tokens'], observed)}, "
+                f"thinking={_token_text(tokens['thinking_tokens'], observed)}"
             )
 
     lines.extend(("", "Last compaction:"))
     latest = report["last_compaction"]
     if latest is None:
         status = report["last_compaction_status"]
-        if status == "none":
+        if status == CompactionStatus.NONE:
             lines.append("  none recorded")
-        elif status == "timezone-unqualified":
+        elif status == CompactionStatus.TIMEZONE_UNQUALIFIED:
             lines.append("  unavailable: one or more compaction timestamps lack a timezone")
         else:
             lines.append("  unavailable: one or more compaction timestamps are missing or invalid")
@@ -1186,7 +1243,10 @@ def render_usage_report(report: dict[str, Any]) -> str:
         lines.append("  no context observations")
     for point in points:
         kind = point["kind"]
-        label = f"call {point['call']}" if kind != "compaction" else f"after call {point['call']} compaction"
+        label = (
+            f"call {point['call']}" if kind != ContextPointKind.COMPACTION
+            else f"after call {point['call']} compaction"
+        )
         suffix = " (estimated)" if point.get("estimated") else ""
         after = point.get("after_tokens")
         after_text = f", after={'~' if point.get('after_estimated') else ''}{_number(after)}" if after is not None else ""
@@ -1198,39 +1258,44 @@ def render_usage_report(report: dict[str, Any]) -> str:
     lines.extend(("", "Totals by model:"))
     for row in report["totals"]["by_model"]:
         usd_text, dimensions_text = _session_cost_text(row)
+        observed = row["usage_records_observed"]
         lines.append(
             f"  {row['model']}: {row['assistant_calls']} calls, {row['turns']} turns, "
-            f"input={_number(row['tokens']['input_tokens']['total'])}, "
-            f"cache-create={_number(row['tokens']['cache_creation_tokens']['total'])}, "
-            f"cache-read={_number(row['tokens']['cache_read_tokens']['total'])}, "
-            f"output={_number(row['tokens']['output_tokens']['total'])}, "
-            f"thinking={_number(row['tokens']['thinking_tokens']['total'])}, "
+            f"input={_token_text(row['tokens']['input_tokens'], observed)}, "
+            f"cache-create={_token_text(row['tokens']['cache_creation_tokens'], observed)}, "
+            f"cache-read={_token_text(row['tokens']['cache_read_tokens'], observed)}, "
+            f"output={_token_text(row['tokens']['output_tokens'], observed)}, "
+            f"thinking={_token_text(row['tokens']['thinking_tokens'], observed)}, "
             f"cost USD={usd_text}, native cost={dimensions_text}"
         )
     lines.extend(("", "Totals by day (UTC when the source has a timezone):"))
     for row in report["totals"]["by_day"]:
         usd_text, dimensions_text = _session_cost_text(row)
+        observed = row["usage_records_observed"]
         lines.append(
             f"  {row['day']}: {row['assistant_calls']} calls, {row['turns']} turns, "
-            f"input={_number(row['tokens']['input_tokens']['total'])}, "
-            f"cache-create={_number(row['tokens']['cache_creation_tokens']['total'])}, "
-            f"cache-read={_number(row['tokens']['cache_read_tokens']['total'])}, "
-            f"output={_number(row['tokens']['output_tokens']['total'])}, "
-            f"thinking={_number(row['tokens']['thinking_tokens']['total'])}, "
+            f"input={_token_text(row['tokens']['input_tokens'], observed)}, "
+            f"cache-create={_token_text(row['tokens']['cache_creation_tokens'], observed)}, "
+            f"cache-read={_token_text(row['tokens']['cache_read_tokens'], observed)}, "
+            f"output={_token_text(row['tokens']['output_tokens'], observed)}, "
+            f"thinking={_token_text(row['tokens']['thinking_tokens'], observed)}, "
             f"cost USD={usd_text}, native cost={dimensions_text}"
         )
     coverage_issues = [
-        item for item in family["issues"] if item["disposition"] != "informational"
+        item for item in family["issues"]
+        if item["disposition"] != IssueDisposition.INFORMATIONAL
     ]
     informational_issues = [
-        item for item in family["issues"] if item["disposition"] == "informational"
+        item for item in family["issues"]
+        if item["disposition"] == IssueDisposition.INFORMATIONAL
     ]
     relocation_issues = [
-        item for item in informational_issues if item["code"] == "run_source_relocated"
+        item for item in informational_issues
+        if item["code"] == IssueCode.RUN_SOURCE_RELOCATED
     ]
     duplicate_issues = [
         item for item in informational_issues
-        if item["code"] in {"duplicate_member", "duplicate_run"}
+        if item["code"] in {IssueCode.DUPLICATE_MEMBER, IssueCode.DUPLICATE_RUN}
     ]
     source_notes = [
         item for item in informational_issues

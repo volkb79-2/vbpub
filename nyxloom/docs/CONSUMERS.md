@@ -1102,15 +1102,17 @@ buffered so duplicates can be resolved before aggregation without changing
 context or compaction order. Memory grows with unique safe IDs and retained
 non-ID events, O(normalized source rows) in the worst case.
 `extract-report` applies the same identity and conflict rules to its usage
-columns while preserving source rows; it attributes usage to the first
-rendered row for a safe message ID and ignores later copies in aggregates.
-Its CSV adds `usage_duplicate` and `usage_unowned`; the detailed text form
-shows a `USAGE_STATE` column whose cell is `duplicate` or `unowned`. The
-CSV cells are `True` or `False`, and the two columns are appended after all
-existing columns. The condensed report counts duplicate and unowned rows in
-its footer. Boundary-only Claude usage is counted by `extract-usage` but has no
-rendered row to include in `extract-report` block aggregates, so the two
-commands can report different totals for that source.
+columns while preserving source rows; it attributes usage to the first rendered
+non-boundary row for a safe message ID and marks every other rendered row for
+that message as a non-owner (a boundary row that renders before the owner
+included), not as missing usage. Its CSV adds `usage_duplicate` and
+`usage_unowned`; the detailed text form shows a `USAGE_STATE` column whose cell
+is `duplicate` or `unowned`. The CSV cells are `True` or `False`, and the two
+columns are appended after all existing columns. The condensed report counts
+duplicate and unowned rows in its footer. Boundary-only Claude usage is
+counted by `extract-usage` but has no rendered row to include in
+`extract-report` block aggregates, so the two commands can report different
+totals for that source.
 Tool names remain row-level: identical tool-name sequences on repeated rows
 with the same marker, message identity, and sidechain status count once;
 `AskUserQuestion` stays with its Q&A boundary row when its source row also has

@@ -133,6 +133,7 @@ from typing import Any, cast
 from . import classifier
 from .adapters import claude_code, detect
 from .config import PROFILES, ExtractConfig
+from .display import count as _format_count
 from .events import EventKind, NormalizedEvent
 from .select import select
 from .usage_records import (
@@ -1132,7 +1133,7 @@ def _add_recorded(left: int | None, right: int | None) -> int | None:
 
 
 def _display_count(value: int | None) -> str:
-    return str(value) if value is not None else "—"
+    return _format_count(value)
 
 
 def build_blocks(rows: list[CallRow]) -> list[Block]:
