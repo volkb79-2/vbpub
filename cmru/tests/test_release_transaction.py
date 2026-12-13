@@ -7,7 +7,6 @@ import shlex
 import shutil
 import subprocess
 import tempfile
-import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -2579,10 +2578,9 @@ def test_sync_local_main_updates_ref_when_main_is_not_checked_out():
         assert _git("rev-parse", "main", cwd=h.repo_root) == _git("rev-parse", "main", cwd=h.origin)
 
 
-def test_sync_local_main_rebases_local_only_commits_instead_of_failing():
-    """A release only ever commits declared, mechanical generated paths (S-REL.4a),
-    so local commits made while it built essentially never touch the same files —
-    a rebase should replay them on top cleanly rather than refusing outright."""
+def test_sync_local_main_refuses_ahead_local_commits_without_rewriting_them(
+    process_run_seam,
+):
     with _OriginAndClone() as h:
         (h.repo_root / "local-work.txt").write_text("local work in progress\n")
         _git("add", "local-work.txt", cwd=h.repo_root)
@@ -2595,21 +2593,78 @@ def test_sync_local_main_rebases_local_only_commits_instead_of_failing():
         _git("commit", "-q", "-m", "chore(alpha): prepare release inputs", cwd=other)
         _git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=other)
 
-        assert transaction.sync_local_main(h.repo_root) is True
+        calls: list[list[str]] = []
+        real_run = subprocess.run
+
+        def spy_run(argv, *args, **kwargs):
+            calls.append(list(argv))
+            return real_run(argv, *args, **kwargs)
+
+        process_run_seam(transaction, spy_run)
+        result = transaction._sync_local_main_result(h.repo_root)
+
+        assert result.ok is False
+        assert "local main has commits of its own (1 ahead / 1 behind)" in result.reason
+        assert "`git push origin main`" in result.reason
+        assert "`git rebase origin/main`" in result.reason
+        assert "will not rewrite the caller's history" in result.reason
+        assert _git("rev-parse", "HEAD", cwd=h.repo_root) == local_commit_before
         assert (h.repo_root / "local-work.txt").exists()
-        assert (h.repo_root / "release-generated.txt").exists()
-        # History stays linear — no merge commit — but the local commit WAS
-        # rewritten (replayed on the new base): same message/content, new hash.
-        log = _git("log", "--format=%H %s", cwd=h.repo_root).splitlines()
-        assert local_commit_before not in [line.split(" ", 1)[0] for line in log]
-        assert any(line.endswith("wip: local work while release built") for line in log)
-        parents = _git("log", "-1", "--format=%P", cwd=h.repo_root).split()
-        assert len(parents) == 1  # a rebase, not a merge commit
-        # Local main is legitimately ahead of origin/main now (the developer's
-        # own unpushed work) — a state KI-238 reports as an advisory warning
-        # until the developer pushes it themselves.
-        ahead, _behind = transaction.local_main_divergence(h.repo_root)
-        assert ahead >= 1
+        assert not (h.repo_root / "release-generated.txt").exists()
+        assert not any(argv[1:2] in (["merge"], ["rebase"]) for argv in calls)
+
+
+def test_sync_local_main_fast_forwards_behind_non_current_main_without_apply_side_change(
+    process_run_seam,
+):
+    with _OriginAndClone() as h:
+        _git("checkout", "-q", "-b", "other-branch", cwd=h.repo_root)
+
+        other = h.clone_workspace("scratch", path_name="other")
+        (other / "new.txt").write_text("behind only\n")
+        _git("add", "new.txt", cwd=other)
+        _git("commit", "-q", "-m", "advance", cwd=other)
+        _git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=other)
+
+        calls: list[list[str]] = []
+        real_run = subprocess.run
+
+        def spy_run(argv, *args, **kwargs):
+            calls.append(list(argv))
+            return real_run(argv, *args, **kwargs)
+
+        process_run_seam(transaction, spy_run)
+
+        assert transaction.sync_local_main(h.repo_root) is True
+        assert ["git", "branch", "-f", "main", "origin/main"] in calls
+        assert not any(argv[1:4] == ["merge", "--ff-only", "origin/main"] for argv in calls)
+        assert _git("rev-parse", "main", cwd=h.repo_root) == _git("rev-parse", "origin/main", cwd=h.repo_root)
+
+
+def test_sync_local_main_ff_only_merge_refuses_a_false_behind_classification(monkeypatch):
+    with _OriginAndClone() as h:
+        (h.repo_root / "local.txt").write_text("local\n")
+        _git("add", "local.txt", cwd=h.repo_root)
+        _git("commit", "-q", "-m", "local work", cwd=h.repo_root)
+        local_tip_before = _git("rev-parse", "HEAD", cwd=h.repo_root)
+
+        other = h.clone_workspace("scratch", path_name="other")
+        (other / "remote.txt").write_text("remote\n")
+        _git("add", "remote.txt", cwd=other)
+        _git("commit", "-q", "-m", "remote work", cwd=other)
+        _git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=other)
+
+        # The ahead guard normally catches this first. Force the command path
+        # to prove --ff-only is the last defense against a wrong classification.
+        monkeypatch.setattr(transaction, "local_main_divergence", lambda _root: (0, 1))
+        result = transaction._sync_local_main_result(h.repo_root)
+
+        assert result.ok is False
+        assert "`git merge --ff-only origin/main` failed" in result.reason
+        assert "Not possible to fast-forward, aborting" in result.reason
+        assert _git("rev-parse", "HEAD", cwd=h.repo_root) == local_tip_before
+        assert _git("status", "--porcelain", cwd=h.repo_root) == ""
+        assert not (h.repo_root / "remote.txt").exists()
 
 
 @pytest.mark.parametrize("git_outcome", ["runtime-error", "empty"])
@@ -2675,14 +2730,14 @@ def test_sync_local_main_refuses_clean_checkout_with_existing_rebase(
 
         assert result.ok is False
         assert "a rebase is already in progress" in result.reason
-        assert "no new rebase or abort was attempted" in result.reason
-        assert not any(argv[1:2] == ["rebase"] for argv in calls)
+        assert "no merge update was attempted" in result.reason
+        assert not any(argv[1:2] == ["merge"] for argv in calls)
 
 
-def test_sync_local_main_refuses_dirty_current_main_without_rebase(
+def test_sync_local_main_refuses_dirty_current_main_without_merge(
     monkeypatch, process_run_seam,
 ):
-    """A dirty caller must not let cleanup invoke rebase or rebase-abort."""
+    """A dirty caller must not let cleanup invoke a merge update."""
     with _OriginAndClone() as h:
         (h.repo_root / "README.md").write_text("dirty caller edit\n")
         (h.repo_root / "untracked.txt").write_text("caller-only\n")
@@ -2705,8 +2760,7 @@ def test_sync_local_main_refuses_dirty_current_main_without_rebase(
         process_run_seam(transaction, spy_run)
 
         assert transaction.sync_local_main(h.repo_root) is False
-        assert not any(argv[1:2] == ["rebase"] for argv in calls)
-        assert not any(argv[1:3] == ["rebase", "--abort"] for argv in calls)
+        assert not any(argv[1:2] == ["merge"] for argv in calls)
         assert _git("rev-parse", "main", cwd=h.repo_root) == local_tip_before
         assert (h.repo_root / "README.md").read_text() == content_before
         assert (h.repo_root / "untracked.txt").read_text() == "caller-only\n"
@@ -2742,10 +2796,10 @@ def test_rel13_sync_local_main_ignores_ordinary_ignored_files(monkeypatch):
         assert (h.repo_root / "cache" / "blob").read_text() == "keep me too\n"
 
 
-def test_sync_local_main_refuses_ignored_untracked_content_before_rebase(
+def test_sync_local_main_refuses_ignored_untracked_content_before_merge(
     monkeypatch, process_run_seam,
 ):
-    """Ignored local content must survive when rebase would make its path tracked."""
+    """Ignored local content must survive when the merge would make its path tracked."""
     with _OriginAndClone() as h:
         (h.repo_root / ".gitignore").write_text("ignored-local.txt\nignored-dir/\n")
         _git("add", ".gitignore", cwd=h.repo_root)
@@ -2774,333 +2828,10 @@ def test_sync_local_main_refuses_ignored_untracked_content_before_rebase(
 
         assert result.ok is False
         assert "ignored" in result.reason and "overwrite" in result.reason
-        assert not any(argv[1:2] == ["rebase"] for argv in calls)
-        assert not any(argv[1:3] == ["rebase", "--abort"] for argv in calls)
+        assert not any(argv[1:2] == ["merge"] for argv in calls)
         assert _git("rev-parse", "main", cwd=h.repo_root) == local_tip_before
         assert (h.repo_root / "ignored-local.txt").read_text() == "must survive\n"
         assert (h.repo_root / "ignored-dir" / "nested.txt").read_text() == "also survives\n"
-
-
-def test_sync_local_main_does_not_call_abort_or_claim_conflict_for_other_rebase_failure(
-    monkeypatch, process_run_seam,
-):
-    """A failed hook is not a content conflict and needs no post-hoc guess."""
-    with _OriginAndClone() as h:
-        (h.repo_root / "local.txt").write_text("local\n")
-        _git("add", "local.txt", cwd=h.repo_root)
-        _git("commit", "-q", "-m", "local work", cwd=h.repo_root)
-        local_tip_before = _git("rev-parse", "main", cwd=h.repo_root)
-
-        other = h.clone_workspace("scratch", path_name="other")
-        (other / "remote.txt").write_text("remote\n")
-        _git("add", "remote.txt", cwd=other)
-        _git("commit", "-q", "-m", "advance origin main", cwd=other)
-        _git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=other)
-
-        hook = h.repo_root / ".git" / "hooks" / "pre-rebase"
-        hook.write_text("#!/bin/sh\nexit 42\n")
-        hook.chmod(0o755)
-        calls: list[list[str]] = []
-        real_run = subprocess.run
-
-        def spy_run(argv, *args, **kwargs):
-            calls.append(list(argv))
-            return real_run(argv, *args, **kwargs)
-
-        process_run_seam(transaction, spy_run)
-        result = transaction._sync_local_main_result(h.repo_root)
-
-        assert result.ok is False
-        assert "without establishing a content conflict" in result.reason
-        assert "undetermined" in result.reason
-        assert not any(argv[1:3] == ["rebase", "--abort"] for argv in calls)
-        assert _git("rev-parse", "main", cwd=h.repo_root) == local_tip_before
-        assert _git("status", "--porcelain", cwd=h.repo_root) == ""
-
-
-def test_sync_local_main_reports_indeterminate_state_when_rebase_state_is_unknown(
-    monkeypatch, process_run_seam,
-):
-    with _OriginAndClone() as h:
-        (h.repo_root / "local.txt").write_text("local\n")
-        _git("add", "local.txt", cwd=h.repo_root)
-        _git("commit", "-q", "-m", "local work", cwd=h.repo_root)
-
-        other = h.clone_workspace("scratch", path_name="other")
-        (other / "remote.txt").write_text("remote\n")
-        _git("add", "remote.txt", cwd=other)
-        _git("commit", "-q", "-m", "advance origin main", cwd=other)
-        _git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=other)
-
-        hook = h.repo_root / ".git" / "hooks" / "pre-rebase"
-        hook.write_text("#!/bin/sh\nexit 42\n")
-        hook.chmod(0o755)
-        states = iter([False, None])
-        monkeypatch.setattr(
-            transaction, "_rebase_in_progress", lambda _root: next(states),
-        )
-        calls: list[list[str]] = []
-        real_run = subprocess.run
-
-        def spy_run(argv, *args, **kwargs):
-            calls.append(list(argv))
-            return real_run(argv, *args, **kwargs)
-
-        process_run_seam(transaction, spy_run)
-
-        result = transaction._sync_local_main_result(h.repo_root)
-
-        assert result.ok is False
-        assert "conflict state could not be determined" in result.reason
-        assert "cause is undetermined" in result.reason
-        assert not any(argv[1:3] == ["rebase", "--abort"] for argv in calls)
-
-
-def test_sync_local_main_reports_indeterminate_state_when_ls_files_cannot_be_inspected(
-    monkeypatch, process_run_seam,
-):
-    with _OriginAndClone() as h:
-        (h.repo_root / "local.txt").write_text("local\n")
-        _git("add", "local.txt", cwd=h.repo_root)
-        _git("commit", "-q", "-m", "local work", cwd=h.repo_root)
-
-        other = h.clone_workspace("scratch", path_name="other")
-        (other / "remote.txt").write_text("remote\n")
-        _git("add", "remote.txt", cwd=other)
-        _git("commit", "-q", "-m", "advance origin main", cwd=other)
-        _git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=other)
-
-        hook = h.repo_root / ".git" / "hooks" / "pre-rebase"
-        hook.write_text("#!/bin/sh\nexit 42\n")
-        hook.chmod(0o755)
-        real_git = transaction._git
-
-        def failing_ls_files(repo_root, *args, **kwargs):
-            if args == ("ls-files", "-u"):
-                raise RuntimeError("index inspection unavailable")
-            return real_git(repo_root, *args, **kwargs)
-
-        monkeypatch.setattr(transaction, "_git", failing_ls_files)
-        calls: list[list[str]] = []
-        real_run = subprocess.run
-
-        def spy_run(argv, *args, **kwargs):
-            calls.append(list(argv))
-            return real_run(argv, *args, **kwargs)
-
-        process_run_seam(transaction, spy_run)
-
-        result = transaction._sync_local_main_result(h.repo_root)
-
-        assert result.ok is False
-        assert "conflict state could not be determined" in result.reason
-        assert "local main was not claimed to be synchronized" in result.reason
-        assert not any(argv[1:3] == ["rebase", "--abort"] for argv in calls)
-
-
-def test_sync_local_main_aborts_cleanly_on_real_conflict():
-    with _OriginAndClone() as h:
-        (h.repo_root / "README.md").write_text("local edit\n")
-        _git("add", "README.md", cwd=h.repo_root)
-        _git("commit", "-q", "-m", "local edit to README", cwd=h.repo_root)
-
-        other = h.clone_workspace("scratch", path_name="other")
-        (other / "README.md").write_text("conflicting release edit\n")
-        _git("add", "README.md", cwd=other)
-        _git("commit", "-q", "-m", "conflicting release edit", cwd=other)
-        _git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=other)
-
-        result = transaction._sync_local_main_result(h.repo_root)
-        assert result.ok is False
-        assert _git("status", "--porcelain", cwd=h.repo_root) == ""  # rebase --abort ran
-        assert (h.repo_root / "README.md").read_text() == "local edit\n"  # untouched
-        reason = result.reason
-        assert "genuine conflict" in reason
-        assert "dirty" not in reason
-
-
-def test_sync_local_main_reports_conflict_when_abort_fails(
-    monkeypatch, process_run_seam,
-):
-    with _OriginAndClone() as h:
-        (h.repo_root / "README.md").write_text("local edit\n")
-        _git("add", "README.md", cwd=h.repo_root)
-        _git("commit", "-q", "-m", "local edit to README", cwd=h.repo_root)
-
-        other = h.clone_workspace("scratch", path_name="other")
-        (other / "README.md").write_text("conflicting release edit\n")
-        _git("add", "README.md", cwd=other)
-        _git("commit", "-q", "-m", "conflicting release edit", cwd=other)
-        _git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=other)
-
-        calls: list[list[str]] = []
-        real_run = subprocess.run
-
-        def fail_abort(argv, *args, **kwargs):
-            calls.append(list(argv))
-            if list(argv) == ["git", "rebase", "--abort"]:
-                return SimpleNamespace(returncode=1)
-            return real_run(argv, *args, **kwargs)
-
-        process_run_seam(transaction, fail_abort)
-
-        result = transaction._sync_local_main_result(h.repo_root)
-
-        assert result.ok is False
-        assert "genuine conflict" in result.reason
-        assert "automatic rebase cleanup failed" in result.reason
-        assert "was aborted" not in result.reason
-        assert ["git", "rebase", "--abort"] in calls
-
-
-@pytest.mark.parametrize(
-    (
-        "block_abort",
-        "fail_conflict_inspection",
-        "expected_reason",
-        "unexpected_reason",
-        "expected_rebase_state",
-    ),
-    [
-        (
-            False,
-            False,
-            "in-progress state was aborted successfully",
-            "could not be aborted",
-            False,
-        ),
-        (
-            True,
-            False,
-            "in-progress state could not be aborted",
-            "was aborted successfully",
-            True,
-        ),
-        (
-            False,
-            True,
-            "conflict state could not be determined",
-            "in-progress state was aborted successfully",
-            False,
-        ),
-    ],
-)
-def test_sync_local_main_classifies_real_interrupted_rebase_abort(
-    monkeypatch,
-    block_abort,
-    fail_conflict_inspection,
-    expected_reason,
-    unexpected_reason,
-    expected_rebase_state,
-):
-    with _OriginAndClone() as h:
-        (h.repo_root / "local.txt").write_text("local\n")
-        _git("add", "local.txt", cwd=h.repo_root)
-        _git("commit", "-q", "-m", "local work", cwd=h.repo_root)
-
-        other = h.clone_workspace("scratch", path_name="other")
-        (other / "remote.txt").write_text("remote\n")
-        _git("add", "remote.txt", cwd=other)
-        _git("commit", "-q", "-m", "advance origin main", cwd=other)
-        _git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=other)
-
-        original_main = _git("rev-parse", "main", cwd=h.repo_root)
-        hook_dir = h.repo_root / ".git" / "cmru-test-hooks"
-        hook_dir.mkdir()
-        _git(
-            "config",
-            "--local",
-            "core.hooksPath",
-            str(hook_dir),
-            cwd=h.repo_root,
-        )
-        hook_pids = h.repo_root / ".git" / "cmru-test-hook-pids"
-        hook_script = (
-            "#!/bin/sh\n"
-            "set -eu\n"
-            'git_dir=$(git rev-parse --git-dir)\n'
-            'printf "%s\\n" "$$" >> "$git_dir/cmru-test-hook-pids"\n'
-            'if test -d "$git_dir/rebase-merge" || test -d "$git_dir/rebase-apply"; then\n'
-            '    printf "active\\n" > "$git_dir/post-rewrite-state"\n'
-            'else\n'
-            '    printf "inactive\\n" > "$git_dir/post-rewrite-state"\n'
-            "fi\n"
-            + (' : > "$git_dir/index.lock"\n' if block_abort else "")
-            + 'kill -TERM "$PPID"\n'
-        )
-        for hook_name in ("post-rewrite", "pre-applypatch", "post-applypatch"):
-            hook = hook_dir / hook_name
-            hook.write_text(hook_script)
-            hook.chmod(0o755)
-        # The hook is the subprocess boundary: it terminates Git's real
-        # rebase after Git has created its in-progress state. Keep the product
-        # call in pytest's process so the registered coverage collector sees
-        # the defensive classification below.
-        if fail_conflict_inspection:
-            real_git = transaction._git
-
-            def failing_ls_files(repo_root, *args, **kwargs):
-                if args == ("ls-files", "-u"):
-                    raise RuntimeError("index inspection unavailable")
-                return real_git(repo_root, *args, **kwargs)
-
-            monkeypatch.setattr(transaction, "_git", failing_ls_files)
-        try:
-            result = transaction._sync_local_main_result(h.repo_root)
-        finally:
-            if hook_pids.exists():
-                for raw_pid in hook_pids.read_text(encoding="ascii").splitlines():
-                    try:
-                        hook_pid = int(raw_pid)
-                        deadline = time.monotonic() + 5
-                        while True:
-                            waited_pid, _status = os.waitpid(hook_pid, os.WNOHANG)
-                            if waited_pid == hook_pid:
-                                break
-                            if time.monotonic() >= deadline:
-                                raise TimeoutError(
-                                    f"test Git hook pid {hook_pid} was not reaped within 5 seconds"
-                                )
-                            time.sleep(0.01)
-                    except ChildProcessError:
-                        # Git may have collected a hook before it was signalled.
-                        pass
-            # The failed-abort fixture deliberately leaves a real lock behind;
-            # remove it after the shipped function has observed the failure so
-            # the temporary repository can be discarded normally.
-            (h.repo_root / ".git" / "index.lock").unlink(missing_ok=True)
-
-        assert result.ok is False
-        if fail_conflict_inspection:
-            assert "conflict state could not be determined" in result.reason
-        else:
-            assert "without an established content conflict" in result.reason
-        assert expected_reason in result.reason
-        assert unexpected_reason not in result.reason
-        assert "genuine conflict" not in result.reason
-        assert (h.repo_root / ".git" / "post-rewrite-state").read_text() == "active\n"
-        git_dir = Path(_git("rev-parse", "--git-dir", cwd=h.repo_root))
-        if not git_dir.is_absolute():
-            git_dir = h.repo_root / git_dir
-        rebase_layouts = tuple(
-            layout
-            for layout in ("rebase-merge", "rebase-apply")
-            if (git_dir / layout).exists()
-        )
-        rebase_state = bool(rebase_layouts)
-        assert rebase_state is expected_rebase_state
-        # A failed abort may leave backend-specific worktree residue; the
-        # contract observable here is that no unmerged content conflict was
-        # established, while the rebase state itself remains detectable.
-        assert _git("ls-files", "-u", cwd=h.repo_root) == ""
-        if block_abort:
-            if "rebase-merge" in rebase_layouts:
-                assert _git("rev-parse", "main", cwd=h.repo_root) != original_main
-            else:
-                assert "rebase-apply" in rebase_layouts
-                assert _git("rev-parse", "main", cwd=h.repo_root) == original_main
-        else:
-            assert _git("rev-parse", "main", cwd=h.repo_root) == original_main
 
 
 def test_sync_local_main_does_not_force_move_a_diverged_non_current_main():
