@@ -55,9 +55,10 @@
   that many visits, at most that many candidates on the stack (`rows + stack <= cap`), and no
   descent past the cap or past a label the model refuses (`identity::label_is_usable`: longer
   than `MAX_LABEL_LEN` or carrying a control byte; a descendant's label inherits either defect,
-  so its subtree could not be published either). Directories the walk saw but did not push, and cgroups popped after the
-  visit bound was spent, are counted once in `probe.cgroups_skipped`; a subtree below an
-  unvisited cgroup is not listed, so the counter stays the documented lower bound (WIRE §4.7).
+  so its subtree could not be published either). Directories the walk saw but did not push,
+  and cgroups popped after the visit bound was spent, are counted once in
+  `probe.cgroups_skipped`; a subtree below an unvisited cgroup is not listed, so the counter
+  stays the documented lower bound (WIRE §4.7).
   Witnesses `the_walk_visits_at_most_the_row_cap_of_a_tree_far_larger_than_it` (156 cgroups,
   cap 4: 4 rows, 4 visits, stack high water 3) and
   `a_tree_deeper_than_the_walk_bound_is_truncated_and_counted_not_overflowed` (60-deep chain,

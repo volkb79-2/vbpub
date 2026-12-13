@@ -575,9 +575,8 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
     /// says. A label the model's own rule refuses (`label_is_usable`: longer than
     /// `MAX_LABEL_LEN`, or carrying a control byte) is not expanded either: a descendant's
     /// label inherits either defect, so the subtree cannot be published. A directory whose
-    /// name is not
-    /// valid UTF-8 has no label at all (D-P6A-2): it is counted once and its subtree is not
-    /// listed, because no descendant's label could carry the name.
+    /// name is not valid UTF-8 has no label at all (D-P6A-2): it is counted once and its
+    /// subtree is not listed, because no descendant's label could carry the name.
     fn walk(&mut self) -> WalkReport {
         self.registry.begin_round();
         let cap = row_cap(self.cfg.max_rows);
@@ -2313,8 +2312,8 @@ mod tests {
     /// Values are their `u64` bits (`f64` cells included) because a percentage's bits, not
     /// its formatting, are the contract: a clean interval must stay bit-identical. The
     /// projection is the HOB-76 witness — it is compared byte for byte with the rendering
-    /// captured from the tree before `read_cgroup_files`/`read_host` were cut back to the files a
-    /// tick publishes.
+    /// captured from the tree before `read_cgroup_files`/`read_host` were cut back to the
+    /// files a tick publishes.
     fn render(tick: &Tick) -> String {
         let data = tick.data();
         let header = &data.header;
