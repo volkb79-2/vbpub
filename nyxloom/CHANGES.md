@@ -67,7 +67,7 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   exec cumulative usage is counted once per run with separate turn totals; thread
   totals show the latest cumulative snapshot and earlier snapshots are superseded,
   so a dimension the latest snapshot omits is unknown, not zero, and renders
-  `— (latest snapshot omitted; K snapshots observed)` instead of a zero subtotal
+  `— (latest snapshot omitted; K snapshot(s) observed)` instead of a zero subtotal
   (`1 snapshot observed` when only one snapshot was observed); the thread-totals
   header singularizes its turn count the same way (`1 observed turn`).
   Pi compactions use their source schema and exclude failed attempts. Controller

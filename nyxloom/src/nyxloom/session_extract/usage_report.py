@@ -1106,13 +1106,21 @@ def _token_text(
 ) -> str:
     """Render one token dimension from its published total or recorded subtotal.
 
+    When no usage record was observed, `UNKNOWN` is returned first for both
+    arms, even when a cumulative caller supplies a stale non-null total; that
+    guard deliberately wins over the published value.
+
     A cumulative dimension's source of truth is `_token_dimension`'s `total`
-    field: it is `None` when no usage record was observed or the latest
-    snapshot omitted the dimension, and otherwise carries the measured value,
-    including an explicit zero. Render from that field rather than from
-    `_Totals.set_cumulative_snapshot`'s private `missing_records` bookkeeping,
-    so the text cannot disagree with the JSON.
+    field: it is `None` when the latest snapshot omitted the dimension, and
+    otherwise carries the measured value, including an explicit zero. Render
+    from that field rather than from `_Totals.set_cumulative_snapshot`'s private
+    `missing_records` bookkeeping, so the text cannot disagree with the JSON.
+
+    A per-record dimension renders its `recorded_total` subtotal plus its
+    `missing_records` gap; it does not read `total`.
     """
+    # The shared no-records guard wins over any supplied total: observed == 0
+    # means no snapshot exists to report, even when stale bookkeeping carries one.
     if observed == 0:
         return UNKNOWN
     if cumulative:
@@ -1195,7 +1203,7 @@ def render_usage_report(report: dict[str, Any]) -> str:
             "omitted it. Codex exec thread totals show the latest cumulative snapshot; "
             "earlier snapshots are superseded, so a dimension the latest snapshot omits is "
             f"unknown, not zero, and renders as {UNKNOWN} (latest snapshot omitted; "
-            "K snapshots observed)."
+            "K snapshot(s) observed)."
         ),
         (
             "  Other cells: ? = a source value that was not reported or cannot be derived "
