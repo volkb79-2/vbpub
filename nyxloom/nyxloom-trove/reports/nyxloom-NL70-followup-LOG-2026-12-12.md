@@ -1013,3 +1013,52 @@
     nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md
   Exit code: 0. git diff --check passed. No tests or gates were run for this
   log-only append; no push or release occurred.
+
+## 2026-12-13 — integrated-review residue corrections
+
+- Starting snapshot: clean integration head
+  `40dc54e50893acfbd1e8aa8da2aac1682d19e24b`. The Volker review of that
+  snapshot returned PASS with no blockers and listed the non-blocking
+  follow-ups recorded here. The implementation receipt/code candidate is
+  `b2da96eb5ce1c2934811b6909ce8f25f66cd26ed`; the merged integration gate
+  passed at `9d320ea9611d68cd8b004affae999701a4fee2eb`, including the current
+  `main` sync. Fast-forwarding local `main` and worktree cleanup remained
+  pending at the snapshot.
+- LOW-1 status correction: the report now names the `40dc54e` snapshot, keeps
+  `b2da96eb5` as the implementation receipt/code candidate, and records the
+  `9d320ea` merged integration gate as PASS. The stale “corrected rerun” and
+  final-review pending claims are removed; the 210440 failure remains a
+  historical failure.
+- LOW-3 correction: the run-619 assessor version
+  `12.4.2.dev3031+g619185bd0` was not the assertion operand. The failed test
+  compared committed receipt version `12.4.2.dev3027+g7aa1d2838` with required
+  suffix `+g7aa1d28384`. The report now distinguishes them; run 619 remains a
+  failed attempt and is not described as passing.
+- LOW-2 proof-scope correction: the earlier five-path comparison was narrower
+  than the suite fixture surface. For final close-out, after the final gate run
+  `git diff --name-only <gate-head>` and require the sole output to be this
+  append-only log. This whole-tree check supersedes the five-path proof. No
+  post-change gate or whole-tree proof is claimed by this implementation pass.
+- The receipt-row renderer moved to `nyxloom/tools/nl70_receipt_row.py`. The
+  product test reads the committed receipt JSON but updater behavior uses only
+  temporary receipt/report files; it no longer reads the repository series
+  report. The committed receipt JSON and marked report row were not changed.
+  `python tools/nl70_receipt_row.py --check` returned current (exit 0).
+- The enum updater now accepts horizontal whitespace after its START marker
+  and rewrites it canonically, while its fused-content refusal remains. The
+  package README documents `--check` exit 2 and separates the inventory
+  paragraph; the report names disposable `artifacts/` retention and adds
+  traceability for both the `66168c3e` and `28a5650` review rounds.
+- Only the six scoped files were changed. Per instruction, no tests or gates
+  were run. `git diff --check` is recorded after the complete review pass.
+  No push or release occurred.
+
+## 2026-12-13 — static close-out checks
+
+- `python tools/nl70_receipt_row.py --check` returned current, exit 0. The
+  receipt JSON and marked report row remain unchanged.
+- `git diff --cached --check` and `git diff --check` both passed. `ast.parse`
+  parsed the three changed Python files. The staged path list is exactly the
+  six files scoped for this follow-up, and the product test file has no
+  repository series-report reference.
+- No pytest, other tests, or gate were run, as instructed.

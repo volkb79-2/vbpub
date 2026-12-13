@@ -34,16 +34,11 @@ SESSION_USAGE_SCHEMA = (
     / "schemas"
     / "session-family-usage-v1.schema.json"
 )
+NL70_RECEIPT_TOOL = PROJECT / "tools" / "nl70_receipt_row.py"
 BACKLOG_TYPE_DOCS = (
     PROJECT / "docs" / "backlog-entries-spec.md",
     PROJECT / "docs" / "spine-documents-spec.md",
     PROJECT / "docs" / "CLI-REFERENCE.md",
-)
-NL70_REPORT = (
-    PROJECT
-    / "nyxloom-trove"
-    / "reports"
-    / "nyxloom-NL70-series-report-2026-12-13.md"
 )
 NL70_RECEIPT = (
     PROJECT
@@ -51,8 +46,6 @@ NL70_RECEIPT = (
     / "reports"
     / "nyxloom-NL70-tester-unified-receipt-2026-12-13.json"
 )
-RECEIPT_ROW_START = "<!-- BEGIN NL-70 TESTER-UNIFIED RECEIPT ROW -->"
-RECEIPT_ROW_END = "<!-- END NL-70 TESTER-UNIFIED RECEIPT ROW -->"
 
 
 def _slug(heading: str) -> str:
@@ -82,29 +75,23 @@ def _invoke_enum_docs(args: list[str], monkeypatch, capsys):
     return result.value.code, capsys.readouterr()
 
 
-def _render_nl70_receipt_row(receipt: dict[str, object]) -> str:
-    claims = receipt["claims"]
-    r0 = claims[0]
-    r1 = claims[1]
-    assert r0["rigor"] == "R0"
-    assert r1["rigor"] == "R1"
-    coverage = r1["coverage"]
-    artifacts = receipt["artifact_paths"]
-    return (
-        f"| `{receipt['run_id']}` at commit `{receipt['commit']}` on "
-        f"`{receipt['host']}`, lane `{receipt['lane']}` | "
-        f"`{receipt['outcome']}`, exit "
-        f"`{receipt['exit_code']}`; base `{receipt['judgment']['resolved']['base']}`; "
-        f"R0 `{r0['status']}` / R1 `{r1['status']}`; "
-        f"R1 `{receipt['judgment']['r1']['mode']}`: "
-        f"{coverage['covered']:,}/{coverage['executable']:,} changed executable lines, "
-        f"{coverage['branches_covered']:,}/{coverage['branches_total']:,} branches "
-        f"in that judgment, {coverage['pct']:.1f}% combined line+branch coverage, "
-        f"{coverage['considered']} changed source files; scope `{receipt['scope']}`; "
-        f"slice OOM-kill event delta `{receipt['slice_oom_kill_delta']}` | "
-        f"`{artifacts['committed_receipt']}`; `{artifacts['wrapper_log']}`; "
-        f"`{artifacts['verdict_json']}`; `{artifacts['controller_artifacts_dir']}` |"
-    )
+def _invoke_nl70_receipt_row(args: list[str], monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", [str(NL70_RECEIPT_TOOL), *args])
+    with pytest.raises(SystemExit) as result:
+        runpy.run_path(str(NL70_RECEIPT_TOOL), run_name="__main__")
+    return result.value.code, capsys.readouterr()
+
+
+def _nl70_receipt_inputs(tmp_path):
+    receipt = json.loads(NL70_RECEIPT.read_text(encoding="utf-8"))
+    receipt_path = tmp_path / "receipt.json"
+    report_path = tmp_path / "series-report.md"
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+    return receipt, receipt_path, report_path
+
+
+def _nl70_row_renderer():
+    return runpy.run_path(str(NL70_RECEIPT_TOOL))["render_nl70_receipt_row"]
 
 
 def test_usage_docs_resolve_every_cross_document_anchor():
@@ -252,12 +239,44 @@ def test_enum_docs_cli_check_mode_reports_current_and_stale_without_writing(
 
 
 def test_enum_docs_cli_rejects_mutually_exclusive_write_and_check(
-    monkeypatch, capsys
+    tmp_path, monkeypatch, capsys
 ):
-    code, output = _invoke_enum_docs(["--write", "--check"], monkeypatch, capsys)
+    schema_path = tmp_path / "schema.json"
+    readme_path = tmp_path / "README.md"
+    schema_path.write_text(json.dumps({"properties": {}}), encoding="utf-8")
+    original = f"{ENUM_BLOCK_START}\nold block\n{ENUM_BLOCK_END}\n".encode()
+    readme_path.write_bytes(original)
+
+    code, output = _invoke_enum_docs(
+        [
+            "--write",
+            "--check",
+            "--schema",
+            str(schema_path),
+            "--readme",
+            str(readme_path),
+        ],
+        monkeypatch,
+        capsys,
+    )
 
     assert code == 2
-    assert "not allowed with argument" in output.err
+    assert output.out == ""
+    assert readme_path.read_bytes() == original
+
+
+def test_enum_docs_accepts_horizontal_space_after_start_marker_and_rewrites_it():
+    readme = (
+        f"before\r\n{ENUM_BLOCK_START} \t\r\nold block\r\n"
+        f"{ENUM_BLOCK_END}\r\nafter\r\n"
+    )
+
+    updated = replace_enum_block(readme, render_enum_block({"properties": {}}))
+
+    assert updated == (
+        f"before\r\n{render_enum_block({'properties': {}})}\r\nafter\r\n"
+    )
+    assert f"{ENUM_BLOCK_START} \t" not in updated
 
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
@@ -447,31 +466,206 @@ def test_enum_docs_accepts_end_marker_at_eof_without_adding_a_final_newline():
     assert not updated.endswith("\n")
 
 
-def test_nl70_tester_unified_receipt_row_matches_json_excerpt_exactly():
+def test_nl70_receipt_renderer_and_commit_suffix_oracle():
     receipt = json.loads(NL70_RECEIPT.read_text(encoding="utf-8"))
-    report = NL70_REPORT.read_text(encoding="utf-8")
     assert "assay_version" in receipt
     assay_version = receipt["assay_version"]
     assert isinstance(assay_version, str)
-    commit_suffixes = re.findall(r"\+g([0-9a-fA-F]+)", assay_version)
-    assert len(commit_suffixes) == 1
-    commit_suffix = commit_suffixes[0]
-    assert assay_version.endswith(f"+g{commit_suffix}")
+    assert assay_version.count("+g") == 1
+    suffix_match = re.search(r"\+g([0-9a-fA-F]+)$", assay_version)
+    assert suffix_match is not None
+    commit_suffix = suffix_match.group(1)
+    assert len(commit_suffix) >= 7
+    assert isinstance(receipt["commit"], str)
     assert receipt["commit"].startswith(commit_suffix)
-    assert report.count(RECEIPT_ROW_START) == 1
-    assert report.count(RECEIPT_ROW_END) == 1
-    start = report.index(RECEIPT_ROW_START)
-    end = report.index(RECEIPT_ROW_END)
-    assert start < end
-    assert report.rfind("\n", 0, start) == report.rfind("\n", 0, end)
-    actual = report[start + len(RECEIPT_ROW_START) : end]
-    expected = _render_nl70_receipt_row(receipt)
-    assert f"|{actual}|" == expected
-    assert f"lane `{receipt['lane']}`" in f"|{actual}|"
-    coverage = receipt["claims"][1]["coverage"]
+
+    renderer = _nl70_row_renderer()
+    row = renderer(receipt)
+    assert f"lane `{receipt['lane']}`" in row
     assert (
-        f"{coverage['pct']:.1f}% combined line+branch coverage" in expected
+        f"{receipt['claims'][1]['coverage']['pct']:.1f}% "
+        "combined line+branch coverage"
+    ) in row
+
+
+def test_nl70_receipt_row_cli_default_prints_updated_report_without_writing(
+    tmp_path, monkeypatch, capsys
+):
+    _, receipt_path, report_path = _nl70_receipt_inputs(tmp_path)
+    module = runpy.run_path(str(NL70_RECEIPT_TOOL))
+    start = module["RECEIPT_ROW_START"].encode()
+    end = module["RECEIPT_ROW_END"].encode()
+    row = module["render_nl70_receipt_row"](
+        json.loads(receipt_path.read_text(encoding="utf-8"))
     )
+    original = b"before\n|" + start + b" stale " + end + b"|\nafter\n"
+    report_path.write_bytes(original)
+    expected = b"before\n|" + start + b" " + row.encode() + b" " + end + b"|\nafter\n"
+
+    code, output = _invoke_nl70_receipt_row(
+        ["--receipt", str(receipt_path), "--report", str(report_path)],
+        monkeypatch,
+        capsys,
+    )
+
+    assert code == 0
+    assert output.out == expected.decode("utf-8")
+    assert output.err == ""
+    assert report_path.read_bytes() == original
+
+
+def test_nl70_receipt_row_cli_check_current_and_stale_without_writing(
+    tmp_path, monkeypatch, capsys
+):
+    _, receipt_path, report_path = _nl70_receipt_inputs(tmp_path)
+    module = runpy.run_path(str(NL70_RECEIPT_TOOL))
+    start = module["RECEIPT_ROW_START"].encode()
+    end = module["RECEIPT_ROW_END"].encode()
+    row = module["render_nl70_receipt_row"](
+        json.loads(receipt_path.read_text(encoding="utf-8"))
+    ).encode()
+    current = b"before\n|" + start + b" " + row + b" " + end + b"|\nafter\n"
+    report_path.write_bytes(current)
+
+    current_code, current_output = _invoke_nl70_receipt_row(
+        ["--check", "--receipt", str(receipt_path), "--report", str(report_path)],
+        monkeypatch,
+        capsys,
+    )
+    assert current_code == 0
+    assert current_output.out == ""
+    assert report_path.read_bytes() == current
+
+    stale = b"before\n|" + start + b" stale " + end + b"|\nafter\n"
+    report_path.write_bytes(stale)
+    stale_code, stale_output = _invoke_nl70_receipt_row(
+        ["--check", "--receipt", str(receipt_path), "--report", str(report_path)],
+        monkeypatch,
+        capsys,
+    )
+    assert stale_code == 1
+    assert stale_output.out == ""
+    assert report_path.read_bytes() == stale
+
+
+def test_nl70_receipt_row_cli_write_changes_only_marked_row(
+    tmp_path, monkeypatch, capsys
+):
+    _, receipt_path, report_path = _nl70_receipt_inputs(tmp_path)
+    module = runpy.run_path(str(NL70_RECEIPT_TOOL))
+    start = module["RECEIPT_ROW_START"].encode()
+    end = module["RECEIPT_ROW_END"].encode()
+    row = module["render_nl70_receipt_row"](
+        json.loads(receipt_path.read_text(encoding="utf-8"))
+    ).encode()
+    prefix = "preserve ☃\n|".encode("utf-8") + start
+    suffix = end + b"|\nafter\n"
+    report_path.write_bytes(prefix + b" old row " + suffix)
+
+    code, output = _invoke_nl70_receipt_row(
+        ["--write", "--receipt", str(receipt_path), "--report", str(report_path)],
+        monkeypatch,
+        capsys,
+    )
+
+    assert code == 0
+    assert output.out == ""
+    assert output.err == ""
+    assert report_path.read_bytes() == prefix + b" " + row + b" " + suffix
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        b"missing markers\n",
+        b"<!-- BEGIN NL-70 TESTER-UNIFIED RECEIPT ROW --> row",
+        (
+            b"<!-- BEGIN NL-70 TESTER-UNIFIED RECEIPT ROW --> first "
+            b"<!-- BEGIN NL-70 TESTER-UNIFIED RECEIPT ROW --> second "
+            b"<!-- END NL-70 TESTER-UNIFIED RECEIPT ROW -->"
+        ),
+        (
+            b"<!-- BEGIN NL-70 TESTER-UNIFIED RECEIPT ROW --> row "
+            b"<!-- END NL-70 TESTER-UNIFIED RECEIPT ROW --> then "
+            b"<!-- END NL-70 TESTER-UNIFIED RECEIPT ROW -->"
+        ),
+        (
+            b"<!-- END NL-70 TESTER-UNIFIED RECEIPT ROW -->"
+            b"<!-- BEGIN NL-70 TESTER-UNIFIED RECEIPT ROW -->"
+        ),
+        (
+            b"<!-- BEGIN NL-70 TESTER-UNIFIED RECEIPT ROW -->\nrow\n"
+            b"<!-- END NL-70 TESTER-UNIFIED RECEIPT ROW -->"
+        ),
+    ],
+)
+def test_nl70_receipt_row_cli_rejects_malformed_markers_without_writing(
+    tmp_path, monkeypatch, capsys, report
+):
+    _, receipt_path, report_path = _nl70_receipt_inputs(tmp_path)
+    report_path.write_bytes(report)
+
+    code, output = _invoke_nl70_receipt_row(
+        ["--write", "--receipt", str(receipt_path), "--report", str(report_path)],
+        monkeypatch,
+        capsys,
+    )
+
+    assert code == 2
+    assert output.out == ""
+    assert report_path.read_bytes() == report
+
+
+def test_nl70_receipt_row_cli_invalid_input_and_conflicting_flags_do_not_write(
+    tmp_path, monkeypatch, capsys
+):
+    receipt_path = tmp_path / "receipt.json"
+    report_path = tmp_path / "series-report.md"
+    receipt_path.write_text("not JSON", encoding="utf-8")
+    original = b"unchanged report"
+    report_path.write_bytes(original)
+
+    invalid_code, invalid_output = _invoke_nl70_receipt_row(
+        ["--check", "--receipt", str(receipt_path), "--report", str(report_path)],
+        monkeypatch,
+        capsys,
+    )
+    assert invalid_code == 2
+    assert invalid_output.out == ""
+    assert report_path.read_bytes() == original
+
+    read_error_code, read_error_output = _invoke_nl70_receipt_row(
+        [
+            "--check",
+            "--receipt",
+            str(tmp_path / "missing-receipt.json"),
+            "--report",
+            str(report_path),
+        ],
+        monkeypatch,
+        capsys,
+    )
+    assert read_error_code == 2
+    assert read_error_output.out == ""
+    assert report_path.read_bytes() == original
+
+    valid_receipt = json.loads(NL70_RECEIPT.read_text(encoding="utf-8"))
+    receipt_path.write_text(json.dumps(valid_receipt), encoding="utf-8")
+    conflicting_code, conflicting_output = _invoke_nl70_receipt_row(
+        [
+            "--write",
+            "--check",
+            "--receipt",
+            str(receipt_path),
+            "--report",
+            str(report_path),
+        ],
+        monkeypatch,
+        capsys,
+    )
+    assert conflicting_code == 2
+    assert conflicting_output.out == ""
+    assert report_path.read_bytes() == original
 
 
 def test_usage_anchor_docs_distinguish_missing_default_and_explicit_stores():
