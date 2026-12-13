@@ -170,6 +170,11 @@ class ReleaseConfigTests(unittest.TestCase):
             'org.vbpub.tester-unified-rust.toolchain-image="${RUST_IMAGE}"',
             dockerfile,
         )
+        self.assertIn('org.opencontainers.image.title="tester-unified-rust"', dockerfile)
+        self.assertIn(
+            'org.opencontainers.image.description="Rust gate image on the released vbpub tester-base"',
+            dockerfile,
+        )
 
     def test_entrypoints_are_executable_and_parse(self) -> None:
         for relative in ("build-image.sh", "scripts/release_image.py"):
