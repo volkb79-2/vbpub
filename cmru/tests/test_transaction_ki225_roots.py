@@ -429,6 +429,45 @@ def test_release_retention_checks_repo_root_before_rollback_move(monkeypatch, tm
     assert not root.exists()
 
 
+def test_release_evidence_rollback_never_removes_the_project_root(monkeypatch, tmp_path):
+    root = tmp_path / "project-root"
+    root.mkdir()
+    candidate = tmp_path / "candidate"
+    source = candidate / "report.json"
+    source.parent.mkdir()
+    source.write_text("evidence", encoding="utf-8")
+    workspace = _workspace(root, candidate)
+    project = SimpleNamespace(
+        project_root=root, evidence_paths=("report.json",),
+    )
+
+    def fail_after_evidence_move(*_args, **_kwargs):
+        raise OSError("simulated evidence manifest failure")
+
+    monkeypatch.setattr(transaction, "_git", fail_after_evidence_move)
+    with pytest.raises(OSError, match="simulated evidence manifest failure"):
+        transaction.retain_success_outputs(
+            root, workspace, {"demo": project}, {"demo": "demo-v1"},
+            retain_logs=False, retain_artifacts=False, retain_evidence=True,
+        )
+
+    assert root.is_dir()
+    assert source.read_text(encoding="utf-8") == "evidence"
+    assert not (root / "evidence").exists()
+
+
+def test_evidence_parent_cleanup_refuses_the_filesystem_root_boundary(tmp_path):
+    rollback_errors = []
+
+    transaction._remove_empty_evidence_parent_chain(
+        Path("/"), tmp_path, rollback_errors,
+    )
+
+    assert len(rollback_errors) == 1
+    assert isinstance(rollback_errors[0], transaction.TransactionDirectoryRootError)
+    assert "refusing to remove project boundary /" in str(rollback_errors[0])
+
+
 def test_release_evidence_creates_nested_levels_below_its_new_root(monkeypatch, tmp_path):
     root = _repo(tmp_path)
     project_root = root / "demo"
