@@ -617,6 +617,11 @@ expect_killed remote-gate-collect-unbound-pass \
   env NETCUP_REMOTE_GATE_SCRIPT="$ROOT/mutants/scripts/netcup/runner/remote-gate-collect-unbound-pass.py" \
     bash -c 'cd "$1/scripts/netcup" && "$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider \
       tests/test_remote_gate.py::test_collect_refuses_an_unbound_pass_and_leaves_no_pass_result' sh "$REPO_ROOT"
+# shellcheck disable=SC2016 # $1 and $TESTER_VENV belong to the child bash
+expect_killed remote-gate-base-after-pass-through \
+  env NETCUP_REMOTE_GATE_SCRIPT="$ROOT/mutants/scripts/netcup/runner/remote-gate-base-after-pass-through.py" \
+    bash -c 'cd "$1/scripts/netcup" && "$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider \
+      tests/test_remote_gate_repos.py::test_job_places_bundle_base_before_run_gate_pass_through' sh "$REPO_ROOT"
 expect_killed queue-auto-pause-threshold \
   env QUEUE_SCRIPT="$ROOT/mutants/scripts/netcup/runner/queue-threshold.sh" bash "$REPO_ROOT/scripts/netcup/runner/tests/test-queue.sh"
 expect_killed queue-pause-write-failure-fallback \
