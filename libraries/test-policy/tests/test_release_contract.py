@@ -20,8 +20,8 @@ def wheel_filename() -> str:
     return re.sub(r"[-_.]+", "_", name).lower() + "-0.1.0-py3-none-any.whl"
 
 
-def publish_glob() -> str:
-    """The glob of the one wheel-publish command, or cmru's documented default for its prefix."""
+def publish_glob() -> str | None:
+    """The explicit glob of the one wheel-publish command."""
     config = tomllib.loads((PROJECT / "cmru.toml").read_text(encoding="utf-8"))
     argvs = [
         command["argv"]
@@ -31,13 +31,18 @@ def publish_glob() -> str:
     ]
     assert len(argvs) == 1, argvs
     argv = argvs[0]
-    flags = dict(zip(argv[3::2], argv[4::2]))
-    return flags.get("--glob", flags["--prefix"].replace("-", "_") + "-*.whl")
+    index = argv.index("--glob")
+    assert index + 1 < len(argv), argv
+    return argv[index + 1]
 
 
 def test_publish_glob_matches_the_built_wheel():
-    assert fnmatch.fnmatch(wheel_filename(), publish_glob()), (wheel_filename(), publish_glob())
+    pattern = publish_glob()
+    assert pattern is not None
+    assert fnmatch.fnmatch(wheel_filename(), pattern), (wheel_filename(), pattern)
 
 
 def test_publish_glob_does_not_match_another_distribution():
-    assert not fnmatch.fnmatch("test_policy-0.1.0-py3-none-any.whl", publish_glob())
+    pattern = publish_glob()
+    assert pattern is not None
+    assert not fnmatch.fnmatch("test_policy-0.1.0-py3-none-any.whl", pattern)
