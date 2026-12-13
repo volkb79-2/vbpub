@@ -51,6 +51,28 @@ today's root-built one.
    `multisession_overlay_poc.py`) or at delta level. Needs the changed files to be reachable without
    rewriting the live filesystem; feasibility unknown.
 
+### 2026-12-13 verification status
+
+No rootless option was verified, so no implementation was substituted for the
+required full-create acceptance:
+
+- `sqfs2tar` and `tar2sqfs` are absent from the implementation environment
+  (`rc=127`), so the tar-stream route could not be exercised.
+- `fakeroot` is absent (`rc=127`), and the standard extraction cannot preserve
+  device/xattr metadata as the invoking user.
+- `unshare -Ur` starts a private user namespace, but device-node preservation
+  still requires emulation; that was not accepted as a SquashFS equivalence
+  proof.
+- Every reachable `iso` folder, including the shared downloads folder, contains
+  no ISO. There is therefore no input for a full `create` or a
+  root-built-versus-rootless `unsquashfs -ll` comparison.
+- The rootful throwaway-container and privileged-helper routes were not used:
+  this run forbids Docker and root probes, and those routes do not satisfy the
+  invoking-user acceptance.
+
+Reopen with `squashfs-tools-ng` (or a verified xattr/device-preserving
+equivalent), a real installer ISO, and a root-built reference image.
+
 ### Acceptance
 
 - Output ISO boots and passes the existing install/boot tests, and `unsquashfs -ll` of the rebuilt

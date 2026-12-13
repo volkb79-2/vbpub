@@ -10,7 +10,7 @@ detail lives. A FIXED entry means code, tests and docs landed together.
 
 | ID | Summary | Severity | Status |
 |---|---|---|---|
-| TN-01 | `vanilla-iso-patcher create` needs root and leaves root-owned work trees; run it as the invoking user | Major | OPEN |
+| TN-01 | `vanilla-iso-patcher create` needs root and leaves root-owned work trees; run it as the invoking user | Major | BLOCKED 2026-12-13 (no verified rootless path/toolchain) |
 | TN-02 | Fold the generic API client and VM lifecycle CLIs (`truenas-api.py`, `install-vm.py`, `truenas_api_client.py`) into `truenas/tnt` (TNT-60 device verbs, TNT-61 disk-image import), then delete them here | Major | OPEN |
 | TN-03 | Golden-image credentials are dynamic (random admin password and API key per capture, 0600 sidecar) and the baked-in secrets plus the post-restore rotation checklist are documented; each capture has an 8-hex ID in the image and sidecar names | Major | FIXED |
 | TN-14 | Optional: first-boot rotation helper script that implements the post-restore checklist (golden-iso/README.md); restore itself stays unattended and unrotated by design | Minor (low priority) | OPEN |
@@ -41,6 +41,17 @@ and `ciu worktree rm`. Options and acceptance criteria: `TODO.md`, section
 the worktree and a root cleanup helper. Closes when a full `create` runs as the
 invoking user, leaves nothing root-owned, and `unsquashfs -ll` of the result equals
 the root-built image except for the intended changes.
+
+BLOCKED 2026-12-13. No rootless path could be verified in the implementation
+environment. `sqfs2tar`, `tar2sqfs`, and `fakeroot` are absent (`rc=127` for
+each); the standard `unsquashfs`/`mksquashfs` extraction still cannot preserve
+numeric ownership, device nodes, and xattrs as the invoking user. A private user
+namespace starts but does not make real device nodes creatable. Every reachable
+ISO folder in this worktree and the shared downloads folder is empty, so neither
+the full `create` nor the required `unsquashfs -ll` root-built comparison can
+run. The throwaway-container and privileged-helper routes are outside this
+run's no-root/no-Docker boundary. No partial `--work-dir` code was landed; the
+measured details are also in `TODO.md`.
 
 ### TN-02 fold the shared API and VM CLIs into tnt
 
