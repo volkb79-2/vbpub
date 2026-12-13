@@ -47,11 +47,12 @@ _LATEST_SNAPSHOT_OMISSION_TEMPLATE = (
 )
 _TOKEN_LEGEND = (
     f"  Token cells: {UNKNOWN} = no usage records observed; "
-    "N (M/K unknown) = recorded subtotal N, with M of K observed usage records "
-    f"omitting the dimension; {UNKNOWN} (K unknown) = every observed usage record "
-    "omitted it. Codex exec thread totals show the latest cumulative snapshot; "
-    "earlier snapshots are superseded, so a dimension the latest snapshot omits is "
-    f"unknown, not zero, and renders as {_LATEST_SNAPSHOT_OMISSION_TEMPLATE}."
+    "N (M/K unknown) = recorded subtotal N, with M of K accounted calls/turns "
+    f"omitting the dimension or reporting no recognized token usage; {UNKNOWN} "
+    "(K unknown) = every accounted call/turn omitted it. Codex exec thread totals "
+    "show the latest cumulative snapshot; earlier snapshots are superseded, so a "
+    "dimension the latest snapshot omits is unknown, not zero, and renders as "
+    f"{_LATEST_SNAPSHOT_OMISSION_TEMPLATE}."
 )
 _OTHER_LEGEND = (
     "  Other cells: ? = a source value that was not reported or cannot be derived "
@@ -127,14 +128,20 @@ class _Totals:
             return
         self.calls += int(record.assistant_call)
         self.turns += record.turn_count
-        if record.has_token_usage_observation:
+        observed = record.has_token_usage_observation
+        if observed:
             self.usage_records_observed += 1
-            for field_name in _TOKEN_FIELDS:
-                value = getattr(record, field_name)
-                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                    self.tokens[field_name] += value
-                else:
-                    self.missing[field_name] += 1
+        # Every assistant call and completed turn is accounted for, whether or
+        # not it carries recognized token values. A record with no recognized
+        # usage omits every dimension rather than disappearing from the
+        # denominator, so a mixed source keeps its recorded subtotal visible.
+        accounted = observed or bool(record.assistant_call or record.turn_count)
+        for field_name in _TOKEN_FIELDS:
+            value = getattr(record, field_name)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                self.tokens[field_name] += value
+            elif accounted:
+                self.missing[field_name] += 1
         if record.cost_usd is not None:
             self.usd_total += record.cost_usd
             self.usd_calls += 1
@@ -881,7 +888,7 @@ def build_usage_report(
             replacement = runs_dir_by_name[reference_key.name]
             run_paths.append(replacement)
             _append_issue(
-                issues, seen_issues, code=IssueCode.RUN_SOURCE_RELOCATED, disposition=IssueDisposition.INFORMATIONAL,
+                issues, seen_issues, code=IssueCode.RUN_SOURCE_RELOCATED, disposition=IssueDisposition.PARTIAL,
                 path=reference,
                 detail=(
                     f"resolved to {_resolved_path(replacement, issues, seen_issues)} by filename match only; "
@@ -901,7 +908,7 @@ def build_usage_report(
         if replacement is not None:
             run_paths.append(replacement)
             _append_issue(
-                issues, seen_issues, code=IssueCode.RUN_SOURCE_RELOCATED, disposition=IssueDisposition.INFORMATIONAL,
+                issues, seen_issues, code=IssueCode.RUN_SOURCE_RELOCATED, disposition=IssueDisposition.PARTIAL,
                 path=reference,
                 detail=(
                     f"resolved to {_resolved_path(replacement, issues, seen_issues)} by filename match only; "
@@ -910,6 +917,7 @@ def build_usage_report(
             )
     seen_run_paths: set[str] = set()
     seen_run_ids: set[tuple[str, str]] = set()
+    run_paths_by_key: dict[tuple[str, str], str] = {}
     for original_path in run_paths:
         path = Path(original_path).expanduser()
         resolved_path = _resolved_path(path, issues, seen_issues)
@@ -1002,19 +1010,37 @@ def build_usage_report(
             run_id,
         )
         if member_run_key in counted_member_ids:
+            # A reference to the same physical file was handled above by the
+            # resolved-path check; this identity therefore names a distinct
+            # source file and its coverage cannot be verified as the same run.
+            member_path = member_paths_by_key[member_run_key]
             _append_issue(
-                issues, seen_issues, code=IssueCode.DUPLICATE_RUN, disposition=IssueDisposition.INFORMATIONAL,
+                issues, seen_issues, code=IssueCode.DUPLICATE_RUN, disposition=IssueDisposition.PARTIAL,
                 path=path,
-                detail=f"duplicate {source_format} run id {run_id} matches a family member",
+                detail=(
+                    f"duplicate {source_format} run id {run_id} at {resolved_path} conflicts "
+                    f"with the same identity counted as a family member at {member_path}; "
+                    "coverage is incomplete"
+                ),
+                dedupe_key_extra="distinct-source-path",
             )
             continue
         if run_key in seen_run_ids:
+            # Same reasoning: the resolved-path check above already covered a
+            # repeated reference to one physical file.
+            first_path = run_paths_by_key[run_key]
             _append_issue(
-                issues, seen_issues, code=IssueCode.DUPLICATE_RUN, disposition=IssueDisposition.INFORMATIONAL,
-                path=path, detail=f"duplicate {source_format} run id {run_id}",
+                issues, seen_issues, code=IssueCode.DUPLICATE_RUN, disposition=IssueDisposition.PARTIAL,
+                path=path,
+                detail=(
+                    f"duplicate {source_format} run id {run_id} at {resolved_path} conflicts "
+                    f"with the same identity at {first_path}; coverage is incomplete"
+                ),
+                dedupe_key_extra="distinct-source-path",
             )
             continue
         seen_run_ids.add(run_key)
+        run_paths_by_key[run_key] = str(resolved_path)
         run = _Session(
             session_id=run_id,
             role=(
@@ -1185,6 +1211,7 @@ def _table_cell(value: object) -> str:
 
 def _token_text(
     dimension: dict[str, Any], observed: int, *, cumulative: bool = False,
+    records: int | None = None,
 ) -> str:
     """Render one token dimension from its published total or recorded subtotal.
 
@@ -1199,7 +1226,10 @@ def _token_text(
     `missing_records` bookkeeping, so the text cannot disagree with the JSON.
 
     A per-record dimension renders its `recorded_total` subtotal plus its
-    `missing_records` gap; it does not read `total`.
+    `missing_records` gap; it does not read `total`. `records` is the number of
+    accounted calls or turns, including those with no recognized token usage;
+    it is the gap denominator so an unobserved call is disclosed alongside the
+    subtotal its peers recorded.
     """
     # The shared no-records guard wins over any supplied total: observed == 0
     # means no snapshot exists to report, even when stale bookkeeping carries one.
@@ -1215,15 +1245,21 @@ def _token_text(
         return f"{total:,}"
     recorded = dimension["recorded_total"]
     missing = dimension["missing_records"]
-    if missing >= observed:
+    denominator = observed if records is None else max(observed, records)
+    if missing >= denominator:
         return f"{UNKNOWN} ({missing} unknown)"
     if missing:
-        return f"{recorded:,} ({missing}/{observed} unknown)"
+        return f"{recorded:,} ({missing}/{denominator} unknown)"
     return f"{recorded:,}"
 
 
 def _duration(value: float | None) -> str:
     return "?" if value is None else f"{value:g}s"
+
+
+def _accounted_records(row: dict[str, Any]) -> int:
+    """Calls or completed turns covered by the row's token accounting."""
+    return int(row.get("assistant_calls", 0)) + int(row.get("turns", 0))
 
 
 def _session_cost_text(session: dict[str, Any]) -> tuple[str, str]:
@@ -1256,6 +1292,7 @@ def render_usage_report(report: dict[str, Any]) -> str:
     for session in sessions:
         tokens = session["tokens"]
         usd_text, dimensions_text = _session_cost_text(session)
+        accounted = _accounted_records(session)
         lines.append(" | ".join((
             _table_cell(session["id"]),
             _table_cell(session["role"]),
@@ -1265,11 +1302,11 @@ def render_usage_report(report: dict[str, Any]) -> str:
             _table_cell(", ".join(session["thread_ids"]) or "?"),
             _table_cell(session["assistant_calls"]),
             _table_cell(session["turns"]),
-            _token_text(tokens["input_tokens"], session["usage_records_observed"]),
-            _token_text(tokens["cache_creation_tokens"], session["usage_records_observed"]),
-            _token_text(tokens["cache_read_tokens"], session["usage_records_observed"]),
-            _token_text(tokens["output_tokens"], session["usage_records_observed"]),
-            _token_text(tokens["thinking_tokens"], session["usage_records_observed"]),
+            _token_text(tokens["input_tokens"], session["usage_records_observed"], records=accounted),
+            _token_text(tokens["cache_creation_tokens"], session["usage_records_observed"], records=accounted),
+            _token_text(tokens["cache_read_tokens"], session["usage_records_observed"], records=accounted),
+            _token_text(tokens["output_tokens"], session["usage_records_observed"], records=accounted),
+            _token_text(tokens["thinking_tokens"], session["usage_records_observed"], records=accounted),
             usd_text,
             dimensions_text,
             _number(session["peak_context_tokens"]),
@@ -1352,26 +1389,28 @@ def render_usage_report(report: dict[str, Any]) -> str:
     for row in report["totals"]["by_model"]:
         usd_text, dimensions_text = _session_cost_text(row)
         observed = row["usage_records_observed"]
+        accounted = _accounted_records(row)
         lines.append(
             f"  {row['model']}: {row['assistant_calls']} calls, {row['turns']} turns, "
-            f"input={_token_text(row['tokens']['input_tokens'], observed)}, "
-            f"cache-create={_token_text(row['tokens']['cache_creation_tokens'], observed)}, "
-            f"cache-read={_token_text(row['tokens']['cache_read_tokens'], observed)}, "
-            f"output={_token_text(row['tokens']['output_tokens'], observed)}, "
-            f"thinking={_token_text(row['tokens']['thinking_tokens'], observed)}, "
+            f"input={_token_text(row['tokens']['input_tokens'], observed, records=accounted)}, "
+            f"cache-create={_token_text(row['tokens']['cache_creation_tokens'], observed, records=accounted)}, "
+            f"cache-read={_token_text(row['tokens']['cache_read_tokens'], observed, records=accounted)}, "
+            f"output={_token_text(row['tokens']['output_tokens'], observed, records=accounted)}, "
+            f"thinking={_token_text(row['tokens']['thinking_tokens'], observed, records=accounted)}, "
             f"cost USD={usd_text}, native cost={dimensions_text}"
         )
     lines.extend(("", "Totals by day (UTC when the source has a timezone):"))
     for row in report["totals"]["by_day"]:
         usd_text, dimensions_text = _session_cost_text(row)
         observed = row["usage_records_observed"]
+        accounted = _accounted_records(row)
         lines.append(
             f"  {row['day']}: {row['assistant_calls']} calls, {row['turns']} turns, "
-            f"input={_token_text(row['tokens']['input_tokens'], observed)}, "
-            f"cache-create={_token_text(row['tokens']['cache_creation_tokens'], observed)}, "
-            f"cache-read={_token_text(row['tokens']['cache_read_tokens'], observed)}, "
-            f"output={_token_text(row['tokens']['output_tokens'], observed)}, "
-            f"thinking={_token_text(row['tokens']['thinking_tokens'], observed)}, "
+            f"input={_token_text(row['tokens']['input_tokens'], observed, records=accounted)}, "
+            f"cache-create={_token_text(row['tokens']['cache_creation_tokens'], observed, records=accounted)}, "
+            f"cache-read={_token_text(row['tokens']['cache_read_tokens'], observed, records=accounted)}, "
+            f"output={_token_text(row['tokens']['output_tokens'], observed, records=accounted)}, "
+            f"thinking={_token_text(row['tokens']['thinking_tokens'], observed, records=accounted)}, "
             f"cost USD={usd_text}, native cost={dimensions_text}"
         )
     coverage_issues = [
@@ -1383,7 +1422,7 @@ def render_usage_report(report: dict[str, Any]) -> str:
         if item["disposition"] == IssueDisposition.INFORMATIONAL
     ]
     relocation_issues = [
-        item for item in informational_issues
+        item for item in family["issues"]
         if item["code"] == IssueCode.RUN_SOURCE_RELOCATED
     ]
     duplicate_issues = [
@@ -1394,6 +1433,10 @@ def render_usage_report(report: dict[str, Any]) -> str:
         item for item in informational_issues
         if item not in relocation_issues and item not in duplicate_issues
     ]
+    coverage_issues = [
+        item for item in coverage_issues
+        if item not in relocation_issues
+    ]
     if coverage_issues:
         lines.extend(("", "Family coverage issues:"))
         lines.extend(
@@ -1403,13 +1446,14 @@ def render_usage_report(report: dict[str, Any]) -> str:
     if relocation_issues:
         lines.extend(("", "Run source resolutions:"))
         lines.extend(
-            f"  {item['path']} → {item['detail'].removeprefix('resolved to ')}"
+            f"  {item['code']} ({item['disposition']}) {item['path']} → "
+            f"{item['detail'].removeprefix('resolved to ')}"
             for item in relocation_issues
         )
     if duplicate_issues:
         lines.extend(("", "Deduplicated sources:"))
         lines.extend(
-            f"  {item['code']} {item['path']}: {item['detail']}"
+            f"  {item['code']} ({item['disposition']}) {item['path']}: {item['detail']}"
             for item in duplicate_issues
         )
     if source_notes:

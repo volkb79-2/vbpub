@@ -372,9 +372,31 @@ def test_codex_usage_handles_both_cache_generations_and_compaction_events(tmp_pa
     assert observed[0].model == "model-codex" and observed[0].effort == "medium"
 
 
-def test_codex_exec_usage_requires_completed_turn_with_usage(tmp_path):
+@pytest.mark.parametrize("record", [
+    {"type": "turn.completed"},
+    {"type": "turn.completed", "usage": None},
+    {"type": "turn.completed", "usage": {}},
+])
+def test_codex_exec_completed_turn_without_usage_is_one_unknown_turn(record):
+    observation = records.codex_exec_usage_record(7, record, scope_id="thread-1")
+    assert observation is not None
+    assert observation.kind == "call"
+    assert observation.source_format == "codex-exec"
+    assert observation.scope == "thread-cumulative"
+    assert observation.scope_id == "thread-1"
+    assert observation.assistant_call is False and observation.turn_count == 1
+    assert observation.has_token_usage_observation is False
+    assert observation.input_tokens is None
+    assert observation.cache_creation_tokens is None
+    assert observation.cache_read_tokens is None
+    assert observation.output_tokens is None
+    assert observation.thinking_tokens is None
+    assert observation.context_tokens is None
+
+
+def test_codex_exec_usage_ignores_non_completed_records(tmp_path):
     assert records.codex_exec_usage_record(0, {"type": "item.completed"}) is None
-    assert records.codex_exec_usage_record(1, {"type": "turn.completed"}) is None
+    assert records.codex_exec_usage_record(1, {"type": "turn.started"}) is None
     source = _write_jsonl(tmp_path / "codex-exec.jsonl", [
         {"type": "thread.started", "thread_id": "thread-1"},
         {"type": "turn.completed", "usage": {
@@ -404,6 +426,37 @@ def test_codex_exec_usage_requires_completed_turn_with_usage(tmp_path):
     assert observed[2].cache_read_tokens == 100
     with pytest.raises(ValueError, match="unsupported usage source"):
         list(records.iter_usage_records(source, "not-a-client"))
+
+
+def test_codex_exec_stream_keeps_absent_turns_and_explicit_zero_distinct(tmp_path):
+    source = _write_jsonl(tmp_path / "codex-exec-absent.jsonl", [
+        {"type": "thread.started", "thread_id": "thread-1"},
+        {"type": "turn.completed", "usage": None},
+        {"type": "turn.completed", "usage": {}},
+        {"type": "turn.completed", "usage": {
+            "input_tokens": 0, "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0, "output_tokens": 0,
+            "reasoning_output_tokens": 0,
+        }},
+    ])
+    observed = list(records.iter_usage_records(source, "codex-exec"))
+    assert [item.kind for item in observed] == ["metadata", "call", "call", "call"]
+    absent, empty, zero = observed[1:]
+    for turn in (absent, empty):
+        assert turn.turn_count == 1
+        assert turn.has_token_usage_observation is False
+        assert turn.input_tokens is None
+        assert turn.cache_read_tokens is None
+        assert turn.cache_creation_tokens is None
+        assert turn.output_tokens is None
+        assert turn.thinking_tokens is None
+    assert zero.turn_count == 1
+    assert zero.has_token_usage_observation is True
+    assert zero.input_tokens == 0
+    assert zero.cache_read_tokens == 0
+    assert zero.cache_creation_tokens == 0
+    assert zero.output_tokens == 0
+    assert zero.thinking_tokens == 0
 
 
 def _open_code_store(path: Path, *, session_ids: tuple[str, ...] = ("root", "child")) -> Path:

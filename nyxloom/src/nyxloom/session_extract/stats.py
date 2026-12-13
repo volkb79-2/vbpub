@@ -927,6 +927,9 @@ def _build_call_rows_codex(path: Path, session_id: str | None) -> list[CallRow]:
             if ts:
                 prev_ts = ts
 
+            # Unknown dimensions stay None: a contradictory raw input keeps
+            # fresh input and the derived context unknown instead of inventing
+            # a measured zero. An explicit source zero remains numeric zero.
             rows.append(CallRow(
                 marker=marker,
                 timestamp=rec.get("timestamp", ""),
@@ -934,13 +937,13 @@ def _build_call_rows_codex(path: Path, session_id: str | None) -> list[CallRow]:
                 kind="api_call",
                 text_preview="",
                 words=0,
-                input_tokens=usage_record.input_tokens or 0,
-                cache_creation_tokens=usage_record.cache_creation_tokens or 0,
+                input_tokens=usage_record.input_tokens,
+                cache_creation_tokens=usage_record.cache_creation_tokens,
                 cache_creation_1h_tokens=0,
                 cache_creation_5m_tokens=0,
-                cache_read_tokens=usage_record.cache_read_tokens or 0,
-                output_tokens=usage_record.output_tokens or 0,
-                thinking_tokens=usage_record.thinking_tokens or 0,
+                cache_read_tokens=usage_record.cache_read_tokens,
+                output_tokens=usage_record.output_tokens,
+                thinking_tokens=usage_record.thinking_tokens,
                 model=usage_record.model,
                 effort=usage_record.effort,
                 tools_called=[],

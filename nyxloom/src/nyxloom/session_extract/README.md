@@ -186,8 +186,9 @@ content-free row per parent/session, subagent, and linked controller run
 (including Codex runs). Launch records identify controller run names, but the
 controller run directory is host-configured; pass `--runs-dir "$CONTROLLER_RUNS_DIR"`
 to supply that configured directory. A matching filename there resolves a
-missing sibling-path reference from a launch record, so the same run is counted
-once without marking the family incomplete. Only run names linked from family
+missing sibling-path reference from a launch record, so the same run is
+counted once; the report marks that filename-only relocation partial because
+the source identity is unverified. Only run names linked from family
 metadata are read; unrelated files in a shared run directory are ignored.
 Linked files may be Claude transcripts, Pi run streams, Codex rollouts, or
 `codex exec --json` logs. OpenCode's
@@ -212,9 +213,13 @@ subagent, linked-run, and Codex-run counts. The session table gives each
 transcript's model, effort, source path, thread ID, timestamps, assistant-call
 and completed-turn counts, input/output/cache token totals, peak context and last
 observed context. A text token cell shows `—` when no usage record was
-observed, the recorded subtotal with `(M/K unknown)` when some observed usage
-records omit that dimension, and `— (K unknown)` when every observed usage record
-omits it. Usage-token cells use `—` rather than `?` because they distinguish no
+observed, the recorded subtotal with `(M/K unknown)` when some accounted
+calls/turns omit that dimension or report no recognized token usage, and
+`— (K unknown)` when every accounted call/turn omits it. Every assistant call
+and completed turn is accounted for: a call with no recognized token usage
+contributes no token observation but increments the gap count, so a mixed
+source keeps its recorded subtotal visible. Usage-token cells use `—` rather
+than `?` because they distinguish no
 records observed, every record missing, a partial subtotal, and a complete total.
 A legend line under the table repeats these forms and explains that `?` marks a
 source value that was not reported or cannot be derived from it, which can be a
@@ -239,20 +244,31 @@ accumulator's zero subtotal, and JSON keeps `total` as `null`. The thread-totals
 header singularizes its turn count the same way (`1 observed turn`). It has no
 per-call context observation, so its context fields remain unknown. Real `codex exec
 --json` streams commonly omit model, effort, and timestamp on `turn.completed`;
-those values group under `unknown`, and First/Last/Wall remain `?`. A source with
-no recognized token-usage record has unknown token totals and an informational
-`no_usage_recorded` note; compaction-only sources can still have compaction
-rows. An explicit zero snapshot remains a measured zero. The first observed snapshot
+those values group under `unknown`, and First/Last/Wall remain `?`. A source
+with no recognized token usage at all has unknown token totals and an
+informational `no_usage_recorded` note; a mixed source with some recognized
+usage does not get that note even when individual calls or turns omit usage.
+Every completed `codex exec --json` turn is counted, including one whose
+`usage` is absent, null, or empty: it has unknown token dimensions, no observed
+usage record, and still counts toward its thread's turn count; the thread total
+follows the latest snapshot as above. Compaction-only sources can still have
+compaction rows. An explicit zero snapshot remains a measured zero. The first observed snapshot
 is attributed to its known model and day, or to `unknown`; if a stream starts
 mid-thread, those group totals may include earlier usage. Cross-file snapshot
 deduplication requires a thread ID; unscoped snapshots are compared only within
 their file and can overcount if the same thread resumes in another file.
 
 When `--runs-dir` resolves a missing run reference, matching is by filename
-only; the report marks the source identity unverified. A configured file may
+only; the report records the relocation as partial coverage because the
+source identity is unverified. A configured file may
 belong to another run with the same basename. If two distinct missing family
 references share a basename, both resolve to that one file and duplicate
-detection may count it only once. Omit `--runs-dir` when no alternate directory
+detection may count it only once. Duplicate identities are compared by
+resolved source path: repeated references to the same physical file are
+informational and counted once, while the same family member or run ID at a
+distinct file path (including a linked run that collides with a family member)
+is deduplicated from displayed rows and adds a partial `duplicate_member` or
+`duplicate_run` issue naming the conflict. Omit `--runs-dir` when no alternate directory
 is configured; an explicitly empty path is rejected.
 
 With `--json`, the frozen `session-family-usage-v1` object is defined by
@@ -264,7 +280,8 @@ and has `schema_version`, `family`,
 (`client`, `source_format`, `source_path`, `thread_ids`), model/effort and time
 fields, assistant/turn counts, context values, and token/cost dimensions. Each
 token dimension has `total`, `recorded_total`, and `missing_records`; `total`
-is `null` when no usage was observed or any record omitted that dimension.
+is `null` when no usage was observed or any accounted call/turn omitted that
+dimension, including a call or turn with no recognized token usage at all.
 Rows withheld because their Claude ID is unidentified, conflicted, or mapped
 from an ambiguous row UUID also increment `missing_records`; `family.issues`
 gives the reason.
@@ -307,12 +324,15 @@ deduplicated. A row UUID is ambiguous only when its rows do not all map to the
 same safe message ID. An ambiguous row UUID, conflict, or missing ID withholds
 its cost as unknown: it is excluded from the reported-cost subtotal, not
 counted as an observed zero.
-Informational codes include `duplicate_member`, `duplicate_run`,
-`duplicate_claude_usage` (repeated Claude usage rows collapsed by message ID
-after comparing signatures; conflicts have a separate issue),
-`no_usage_recorded` (readable source without token-usage records), and
-`run_source_relocated` (filename match with unverified identity).
-Partial codes include `duplicate_file_alias`, `duplicate_sidecar_id`,
+Informational codes include `duplicate_member` and `duplicate_run` when the
+duplicate identity is the same physical file, `duplicate_claude_usage`
+(repeated Claude usage rows collapsed by message ID after comparing
+signatures; conflicts have a separate issue), and `no_usage_recorded` (a
+readable source with no recognized token usage).
+Partial codes include `duplicate_member` and `duplicate_run` when the same
+identity appears at a distinct file path, `run_source_relocated` (a
+filename-only match whose source identity is unverified),
+`duplicate_file_alias`, `duplicate_sidecar_id`,
 `duplicate_subagent_id`, `invalid_subagent_transcript`, `malformed_sidecar`,
 `malformed_source_record`, `missing_family_entry`, `missing_member_cwd`, `missing_parent`,
 `missing_pi_session`, `missing_primary`, `missing_primary_id`,
@@ -361,7 +381,9 @@ as zero. Context tokens are derived from input + cache-creation + cache-read
 usage, not from a model's internal context counter. Codex fresh input subtracts
 each cache subset present on that record; an absent subset is treated as zero
 for this derived value, which can overstate fresh input, while the corresponding
-cache dimension remains unknown. Pi cost dimensions retain their recorded
+cache dimension remains unknown. When the reported raw input is smaller than
+the sum of its reported cache subsets, fresh input and the derived context size
+are unknown rather than clamped to zero. Pi cost dimensions retain their recorded
 values, but the source does not establish their currency; no dollar price is
 estimated. Pi run compactions use `reason`, `tokensBefore`, and
 `estimatedTokensAfter`; failed and aborted attempts are skipped, and the

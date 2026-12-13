@@ -7,6 +7,8 @@ files spanning cli_version 0.142.2-0.151.0 (see stats.py's own module and
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 from pathlib import Path
 
@@ -69,6 +71,46 @@ def _write_new_generation_fixture(tmp_path: Path) -> Path:
     fp = tmp_path / "rollout-new-schema.jsonl"
     fp.write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
     return fp
+
+
+def test_contradictory_codex_cache_subsets_keep_unknown_input_and_context(tmp_path):
+    # Raw input 20 is smaller than cache-read 30 plus cache-write 20. Fresh
+    # input cannot be derived, so it must stay unknown instead of becoming a
+    # fabricated zero; the two cache dimensions are still reported, and the
+    # derived context size is unknown because fresh input is.
+    lines = [
+        {"timestamp": "2026-01-01T00:00:00Z", "ordinal": 0, "type": "event_msg",
+         "payload": {"type": "user_message", "message": "contradictory snapshot"}},
+        _token_count(1, "2026-01-01T00:00:01Z", input_tokens=20, cached=30,
+                     cache_write=20, output_tokens=3, reasoning=1),
+        _token_count(2, "2026-01-01T00:00:02Z", input_tokens=0, cached=0,
+                     cache_write=0, output_tokens=0, reasoning=0),
+    ]
+    fp = tmp_path / "rollout-contradictory.jsonl"
+    fp.write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+
+    rows = stats.build_call_rows(fp, fmt="codex")
+    contradictory, explicit_zero = [row for row in rows if row.kind == "api_call"]
+
+    assert contradictory.input_tokens is None
+    assert contradictory.context_size is None
+    assert contradictory.cache_read_tokens == 30
+    assert contradictory.cache_creation_tokens == 20
+    assert contradictory.output_tokens == 3
+    assert contradictory.thinking_tokens == 1
+
+    csv_rows = list(csv.DictReader(io.StringIO(stats.render_detailed_csv(rows))))
+    contradictory_csv = next(row for row in csv_rows if row["marker"] == "1")
+    assert contradictory_csv["input_tokens"] == ""
+    assert contradictory_csv["context_size"] == ""
+    assert contradictory_csv["cache_read_tokens"] == "30"
+    assert contradictory_csv["cache_creation_tokens"] == "20"
+
+    assert explicit_zero.input_tokens == 0
+    assert explicit_zero.context_size == 0
+    zero_csv = next(row for row in csv_rows if row["marker"] == "2")
+    assert zero_csv["input_tokens"] == "0"
+    assert zero_csv["context_size"] == "0"
 
 
 def test_operator_and_assistant_rows_carry_zero_usage(tmp_path):
@@ -189,8 +231,13 @@ def test_old_generation_shape_is_supported(tmp_path):
     assert kinds == ["operator", "assistant_minor", "api_call", "lifecycle"]
 
     api_row = rows[2]
-    assert api_row.input_tokens == 500 - 100  # cache_write_input_tokens absent in old gen -> defaults 0
+    assert api_row.input_tokens == 500 - 100  # cached subset subtracted out
     assert api_row.cache_read_tokens == 100
+    # The old generation has no cache-write field, so that dimension remains
+    # unknown rather than becoming a fabricated zero (and the derived
+    # context size is unknown with it).
+    assert api_row.cache_creation_tokens is None
+    assert api_row.context_size is None
 
     lifecycle = rows[3]
     assert lifecycle.text_preview == "[context_compacted]"

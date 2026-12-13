@@ -570,12 +570,17 @@ def codex_usage_record(
 def codex_exec_usage_record(
     line_index: int, record: dict[str, Any], *, scope_id: str | None = None,
 ) -> UsageRecord | None:
-    """Normalize a cumulative snapshot from a controller exec run."""
+    """Normalize one completed controller turn, with or without usage.
+
+    Every ``turn.completed`` is one completed turn. An absent, null, or empty
+    ``usage`` object leaves all token dimensions unknown and contributes no
+    token observation; an explicit zero remains a measured zero. A record of
+    any other type is ignored.
+    """
     if record.get("type") != "turn.completed":
         return None
     usage = record.get("usage")
-    if not isinstance(usage, dict) or not usage:
-        return None
+    usage = usage if isinstance(usage, dict) else {}
     wrapped = {
         "type": "event_msg",
         "timestamp": record.get("timestamp"),
