@@ -8718,6 +8718,101 @@ def _tag_records_by_name(tag_refs: Mapping[str, str]) -> dict[str, dict[str, str
     return records
 
 
+def _abandon_tag_change_decision(
+    repo_root: Path,
+    workspace: transaction.ReleaseWorkspace,
+    remote_main: str,
+    tag_refs: Mapping[str, str],
+    changed_tags: Sequence[str],
+    remote_candidate: str | None,
+) -> tuple[bool, str]:
+    """Decide whether changed release tags alone still withhold this candidate."""
+    branch_ref = "refs/heads/" + workspace.branch
+    head_result = run_local_git(
+        repo_root, "rev-parse", branch_ref, capture_output=True, text=True, check=False,
+    )
+    head = (head_result.stdout or "").strip()
+    head_is_valid = head_result.returncode == 0 and bool(
+        transaction.COMMIT_ID_RE.fullmatch(head)
+    )
+    tag_targets = {
+        name: record.get(f"refs/tags/{name}^{{}}") or record.get(f"refs/tags/{name}")
+        for name, record in _tag_records_by_name(tag_refs).items()
+    }
+    tags_at_head = sorted(
+        name for name, target in tag_targets.items() if head_is_valid and target == head
+    )
+    absent_changes = sorted(name for name in changed_tags if name not in tag_targets)
+    ancestry_note = "not checked: candidate head is unavailable"
+    if head_is_valid:
+        ancestry = run_local_git(
+            repo_root, "merge-base", "--is-ancestor", head, remote_main,
+            capture_output=True, text=True, check=False,
+        )
+        if ancestry.returncode == 0:
+            ancestry_note = "yes"
+        elif ancestry.returncode == 1:
+            ancestry_note = "no"
+        else:
+            ancestry_note = f"unknown (git merge-base exit {ancestry.returncode})"
+
+    evidence = (
+        f"candidate head: {head or 'unavailable'}; "
+        f"reachable from origin/main ({remote_main}): {ancestry_note}; "
+        "origin tags pointing at candidate head: "
+        + (", ".join(tags_at_head) if tags_at_head else "none")
+        + f"; changed selected-scope release tags: {', '.join(changed_tags)}"
+    )
+    if head_is_valid and ancestry_note == "no" and not tags_at_head and not absent_changes:
+        return (
+            True,
+            evidence
+            + "; retirable: origin/main does not contain the candidate head, no origin "
+            "tag points at it, and every changed tag ref still exists outside it",
+        )
+
+    reasons = []
+    if not head_is_valid:
+        reasons.append("the candidate head cannot be verified")
+    elif ancestry_note == "yes":
+        reasons.append("the candidate head is reachable from origin/main")
+    elif ancestry_note != "no":
+        reasons.append("candidate ancestry cannot be determined")
+    if tags_at_head:
+        reasons.append("origin tag(s) point at the candidate head")
+    if absent_changes:
+        reasons.append(
+            "changed selected-scope tag ref(s) disappeared: " + ", ".join(absent_changes)
+        )
+    verify_commands = (
+        f"git rev-parse {shlex.quote(branch_ref)}; "
+        f"git merge-base --is-ancestor {head or branch_ref} {remote_main}; "
+        "git ls-remote --tags origin"
+    )
+    manual_commands = (
+        f"git worktree remove {shlex.quote(str(workspace.path))}; "
+        f"git branch -D {shlex.quote(workspace.branch)}"
+    )
+    if remote_candidate is not None:
+        manual_commands += (
+            f"; git push --force-with-lease={shlex.quote(branch_ref)}:{remote_candidate} "
+            f"origin {shlex.quote(':' + branch_ref)}"
+        )
+    return (
+        False,
+        evidence
+        + "; withholding because "
+        + "; ".join(reasons)
+        + "; verify with: "
+        + verify_commands
+        + "; if the candidate becomes untagged and unreachable, re-run "
+        + f"`cmru abandon {workspace.branch} --dry-run` then `cmru abandon {workspace.branch} --yes`; "
+        + "if a listed tag or Release is the intended publication, inspect it, then retire "
+        + "the candidate manually with: "
+        + manual_commands,
+    )
+
+
 def _abandon_build_worktree(args, runtime, repo_root: Path, workspace) -> int:
     """Discard one retained failed BUILD worktree (formerly ``cleanup --discard-build-worktree``)."""
     path = Path(workspace.path)
@@ -9022,6 +9117,7 @@ def _abandon_locked(args, runtime, repo_root: Path) -> int:
         dict[str, str],
         dict[str, str],
         bool,
+        tuple[str, tuple[str, ...]] | None,
     ]] = []
     untagged_records: dict[str, list[str] | None] = {}
     for workspace in selected:
@@ -9181,6 +9277,7 @@ def _abandon_locked(args, runtime, repo_root: Path) -> int:
             scoped_remote_tags = _release_tag_ref_records(tag_ref_records, tag_prefixes)
             initial_tag_refs = transaction.read_release_tag_snapshot(repo_root, workspace)
             new_tags: list[str] = []
+            tag_change_check: tuple[str, tuple[str, ...]] | None = None
             if initial_tag_refs is None:
                 # Legacy candidates have no baseline. Keep their original
                 # conservative ancestry test, but restrict it to this scope.
@@ -9264,20 +9361,24 @@ def _abandon_locked(args, runtime, repo_root: Path) -> int:
                         allowed_names.add(latest_name)
                 new_tags = [name for name in new_tags if name not in allowed_names]
             if new_tags:
-                remote_assets.extend(
-                    "origin/refs/tags/" + tag
-                    for tag in new_tags
-                )
                 if initial_tag_refs is None:
+                    remote_assets.extend("origin/refs/tags/" + tag for tag in new_tags)
                     raise RuntimeError(
                         "the transaction has no pre-attempt origin tag snapshot, so selected-scope "
                         "release tag(s) cannot be classified safely: "
                         + ", ".join(sorted(new_tags))
                     )
-                raise RuntimeError(
-                    "origin contains selected-scope release tag refs that changed during this transaction: "
-                    + ", ".join(sorted(new_tags))
+                retirable, evidence = _abandon_tag_change_decision(
+                    repo_root, workspace, remote_main, tag_ref_records,
+                    tuple(sorted(new_tags)), remote_candidate,
                 )
+                tag_change_check = (evidence, tuple(sorted(new_tags)))
+                if not retirable:
+                    remote_assets.extend("origin/refs/tags/" + tag for tag in new_tags)
+                    raise RuntimeError(
+                        "origin contains selected-scope release tag refs that changed "
+                        "during this transaction: " + evidence
+                    )
             tag_attempts = transaction.read_release_tag_attempts(repo_root, workspace)
             if tag_attempts is not None:
                 outside_scope = [
@@ -9372,7 +9473,7 @@ def _abandon_locked(args, runtime, repo_root: Path) -> int:
             plans.append((
                 workspace, scope, remote_assets, remote_candidate, remote_refs,
                 scoped_remote_tags, tag_prefixes, scoped_local_tags, local_tags_to_remove,
-                allow_missing_remote_candidate,
+                allow_missing_remote_candidate, tag_change_check,
             ))
         except _DOMAIN_ERRORS as exc:
             # Nothing has been mutated at this point, so a programming error
@@ -9405,6 +9506,7 @@ def _abandon_locked(args, runtime, repo_root: Path) -> int:
     for (
         workspace, scope, assets, _candidate_oid, _branch_refs, _remote_tags,
         _tag_prefixes, _local_tags, local_tags_to_remove, _allow_missing_candidate,
+        tag_change_check,
     ) in plans:
         feature_published = (
             transaction.read_release_source(repo_root, workspace) is not None
@@ -9418,6 +9520,10 @@ def _abandon_locked(args, runtime, repo_root: Path) -> int:
         candidate_ref_line = (
             f"  origin candidate ref: {candidate_ref_effect}\n"
             if feature_published else ""
+        )
+        tag_change_line = (
+            f"  tag-change evidence: {tag_change_check[0]}\n"
+            if tag_change_check is not None else ""
         )
         retirement_effect = (
             "  after retirement: candidate worktree (including logs/artifacts), local branch, and transaction sidecars are "
@@ -9435,6 +9541,7 @@ def _abandon_locked(args, runtime, repo_root: Path) -> int:
             f"{candidate_ref_line}"
             f"  local release tags removed: "
             f"{', '.join(ref.removeprefix('refs/tags/') for ref in sorted(local_tags_to_remove)) if local_tags_to_remove else 'none'}\n"
+            f"{tag_change_line}"
             f"{retirement_effect}"
         )
     for workspace, reason, scope, assets in blockers:
@@ -9470,7 +9577,7 @@ def _abandon_locked(args, runtime, repo_root: Path) -> int:
     for (
         workspace, _scope, _assets, _candidate_oid, expected_refs, expected_tags,
         tag_prefixes, expected_local_tags, _local_tags_to_remove,
-        _allow_missing_candidate,
+        _allow_missing_candidate, tag_change_check,
     ) in plans:
         try:
             remote = run_remote_git(
@@ -9485,14 +9592,24 @@ def _abandon_locked(args, runtime, repo_root: Path) -> int:
             )
             if current_refs != expected_refs:
                 raise RuntimeError("origin branch refs changed after confirmation")
+            current_tag_records = _read_origin_tag_refs(
+                repo_root, git_auth=git_auth, context="recheck origin release tags",
+            )
             current_remote_tags = _release_tag_ref_records(
-                _read_origin_tag_refs(
-                    repo_root, git_auth=git_auth, context="recheck origin release tags",
-                ),
-                tag_prefixes,
+                current_tag_records, tag_prefixes,
             )
             if current_remote_tags != expected_tags:
                 raise RuntimeError("origin release tags changed after confirmation")
+            if tag_change_check is not None:
+                retirable, evidence = _abandon_tag_change_decision(
+                    repo_root, workspace, current_refs["refs/heads/main"],
+                    current_tag_records, tag_change_check[1],
+                    current_refs.get("refs/heads/" + workspace.branch),
+                )
+                if not retirable or evidence != tag_change_check[0]:
+                    raise RuntimeError(
+                        "candidate head or origin tag evidence changed after confirmation"
+                    )
             if _release_tag_ref_records(
                 transaction.list_local_tag_refs(repo_root), tag_prefixes,
             ) != expected_local_tags:
@@ -9512,7 +9629,7 @@ def _abandon_locked(args, runtime, repo_root: Path) -> int:
     for (
         workspace, _scope, _assets, candidate_oid, branch_refs, tag_refs,
         tag_prefixes, local_tag_refs, local_tags_to_remove,
-        allow_missing_remote_candidate,
+        allow_missing_remote_candidate, _tag_change_check,
     ) in plans:
         transaction.abandon_workspace(
             repo_root, workspace, git_auth=git_auth,
