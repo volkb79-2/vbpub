@@ -250,25 +250,29 @@ def test_handler_image_rows_are_exactly_the_images_the_commands_use(monkeypatch)
         )(),
     )
 
+    wheel_config = (
+        '[steps.build]\n'
+        'commands = [{ argv = ["cmru", "handler", "wheel-build", "--cwd", "."] }]\n'
+    )
+    tester_config = (
+        '[steps.run-tests]\n'
+        'commands = [{ argv = ["cmru", "tester-gate", "--", "pytest"] }]\n'
+    )
+    no_handler_config = (
+        '[steps.run-tests]\n'
+        'commands = [{ argv = ["true"] }]\n'
+    )
+
     wheel_rows = release_preconditions.check_release_handler_images_precondition(
-        release_preconditions.ReleaseHandlerUsage(
-            wheel_build=True, tester_gate=False, dind=False,
-            wheel_publish_globs=(None,),
-        ),
+        release_preconditions.release_config_handler_usage(wheel_config),
         images, project="estate", require_docker=True, distinguish=True,
     )
     tester_rows = release_preconditions.check_release_handler_images_precondition(
-        release_preconditions.ReleaseHandlerUsage(
-            wheel_build=False, tester_gate=True, dind=True,
-            wheel_publish_globs=(),
-        ),
+        release_preconditions.release_config_handler_usage(tester_config),
         images, project="gate", require_docker=True, distinguish=True,
     )
     no_rows = release_preconditions.check_release_handler_images_precondition(
-        release_preconditions.ReleaseHandlerUsage(
-            wheel_build=False, tester_gate=False, dind=False,
-            wheel_publish_globs=(),
-        ),
+        release_preconditions.release_config_handler_usage(no_handler_config),
         images, project="plain", require_docker=True,
     )
 
@@ -276,12 +280,11 @@ def test_handler_image_rows_are_exactly_the_images_the_commands_use(monkeypatch)
         "Wheel-builder image (estate)", "Cgroup probe image (estate)",
     ]
     assert [row.check for row in tester_rows] == [
-        "Cgroup probe image (gate)", "DinD sidecar image (gate)",
+        "Cgroup probe image (gate)",
     ]
     assert no_rows == []
     assert calls == [
         ["docker", "image", "inspect", "wheel-builder:test"],
         ["docker", "image", "inspect", images["CMRU_TESTER_CGROUP_PROBE_IMAGE"]],
         ["docker", "image", "inspect", images["CMRU_TESTER_CGROUP_PROBE_IMAGE"]],
-        ["docker", "image", "inspect", images["CMRU_TESTER_DIND_IMAGE"]],
     ]
