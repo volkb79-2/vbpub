@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
-from pathlib import Path
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -13,7 +13,7 @@ TRUENAS_ROOT = GOLDEN_ROOT.parent
 TNT_SRC = TRUENAS_ROOT.parent.parent / "truenas" / "tnt" / "src"
 sys.path.insert(0, str(TNT_SRC))
 
-from tnt import transport  # noqa: E402
+from tnt import transport
 
 
 def _load_step1():
