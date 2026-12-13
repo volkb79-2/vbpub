@@ -5,7 +5,8 @@ Date: 2026-12-13
 Implementation candidate (registered tester-unified PASS; the latest Volker review predates it):
 `b2da96eb5ce1c2934811b6909ce8f25f66cd26ed`
 
-Latest registered tester-unified receipt and latest run:
+Committed implementation-gate receipt; this report is a status snapshot before
+the separate post-receipt validation:
 `rgw-20261213T205203-p731058-tester-unified-v1001` at implementation candidate
 `b2da96eb5ce1c2934811b6909ce8f25f66cd26ed` (R0/R1 PASS).
 
@@ -161,9 +162,10 @@ remains PASS with no blockers at candidate
 above; that gate preceded this receipt/report refresh. The historical registered
 attempt at report-status commit `619185bd049f617964ad56e7215c24e45634ee0f`
 failed R0 on the now-corrected fixed-length receipt hash assertion and passed
-R1. The latest passing receipt and latest run are now
+R1. The committed implementation-gate receipt above remains
 `rgw-20261213T205203-p731058-tester-unified-v1001` at
-`b2da96eb5ce1c2934811b6909ce8f25f66cd26ed`. The required post-receipt
+`b2da96eb5ce1c2934811b6909ce8f25f66cd26ed` (R0/R1 PASS). The required post-receipt
 `tester-unified` validation and final Volker recheck remain pending as of this
-report snapshot. Main sync, local feature merge, and cleanup of the two NL-70
+report snapshot; the validation result will be recorded in the append-only
+follow-up log. Main sync, local feature merge, and cleanup of the two NL-70
 worktrees remain pending. No push or release has occurred.
