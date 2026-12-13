@@ -16,8 +16,10 @@ run-source precedence, and escaping all text-rendered source values were fixed
 in `8b83f92`. The first gate exposed an outdated assertion that counted the
 escaped family heading as a table row; `5477009` fixes that test assertion.
 The final Pi attempt is recorded below as NOT SETTLED because the requested
-GitHub2 Open Design account had no balance. The Codex2 exact-series review,
-local merge to current `main`, and task-worktree cleanup remain pending.
+GitHub2 Open Design account had no balance. The exact-head Codex2 Sol-medium
+review found two blockers and one documentation note. Their implementation is
+waiting on the GitHub2 balance or the operator's route choice; merge and
+worktree cleanup remain pending.
 
 The report adds a content-free session-family usage view with parent, subagent,
 and Codex session rows; token, cost, context-growth, compaction, model, and day
@@ -35,7 +37,7 @@ tester-unified gate below.
 | Nyxloom repo-wide lint | BASELINE RED | Candidate and primary main produce identical output: five existing BLG2 filename errors (NL-37/38/53/54/55) and two L14 warnings (P111/P112; host `routes.toml` unavailable). No BLG diagnostics name NL-70 or NL-95. |
 | Pi Open Design GitHub2 review | PASS WITH NOTES, no blockers | Bound `ab4053b3e7…` → `bb1de0c4…`; notes addressed in the code head above. Full report: `nyxloom-NL70-pi-legend-constants-followup-2026-12-13-github2.md`. |
 | Pi Open Design GitHub2 final series review | NOT SETTLED | Run `nyxloom-NL70-pi-final-2026-12-13-github2` ended `USAGE-LIMIT` (`insufficient_balance`, blocked until 2026-12-14T07:17:33Z); no review report was written. No Volker fallback was used. |
-| Codex2 GPT-6-Sol medium series review | PENDING | The final review will re-check all prior findings against the exact series diff, in review mode. |
+| Codex2 GPT-6-Sol medium series review | FAIL | Exact candidate `9ebcedf4…`, run `nyxloom-nl70-codex2-series-rereview-20261213-sol-medium`; two blockers (Claude absent-usage call accounting, raw terminal controls) and one stale `DESIGN-GUIDE.md` statement. Full report: `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-codex2-series-rereview-20261213-sol-medium.last.txt`. |
 
 The gate receipt above is bound to the current code head. The `8b83f92`
 attempt returned R0 FAIL on the existing table test's count of escaped-ID
@@ -106,21 +108,25 @@ merge into current local `main` will follow the final series reviews.
 
 ## Remaining close-out
 
-- Complete and record the Codex2 GPT-6-Sol medium series review in review mode.
+- Fix the two blockers and the `DESIGN-GUIDE.md` precedence note, run the
+  registered `tester-unified` gate on the exact new code head, then have the
+  same Sol reviewer re-check the blockers.
 - The final Pi review is NOT SETTLED on the requested GitHub2 account because
   its balance is exhausted until `2026-12-14T07:17:33Z`; no Volker fallback was
   used.
+- OpenCode GitHub2 also returned `insufficient_balance` before making code
+  changes; route choice is awaiting the operator.
 - If clear, merge locally without pushing and remove only the two NL-70 task
   worktrees, retaining their branches and preserving unrelated worktrees.
-- After recording the review and merge, prove no judged code changed after
-  `5477009` with:
+- After the final implementation gate, use its exact code SHA for the
+  no-code-changed-after-gate proof, then record its empty output:
 
   ```sh
-  git diff --name-only 5477009d38e5dd0934c420d423493e2cd5ffac3f..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools
+  git diff --name-only <final-code-head>..HEAD -- nyxloom/src nyxloom/tests nyxloom/tools
   ```
 
   Record its empty output.
-- The registered `tester-unified` gate already passed on `5477009`; docs-only
-  report/log commits do not change the judged code paths.
+- The latest passing code gate remains `5477009`; the newly found blockers
+  require implementation and a fresh gate before integration.
 - Bind both final reviews to the exact full-series delta from
   `7c5ffdfb5c55e2f7b824bfdd6c10dad59ba7fcc4`.
