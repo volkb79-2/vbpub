@@ -85,9 +85,10 @@ archive: `Arc` publish, the sampler's deadline schedule and the stall evidence (
    every client's reply and subscription tick. A stall shorter than a tick interval delays that
    tick; a longer stall lets the sampler publish several ticks, then the next `begin_turn` loads
    only the newest sequence and the server delivers that tick once. Eventfd wakeups coalesce.
-4. A read verb never answers "not yet". Before the first tick it answers `Unavailable`. A history verb is
-   answered from an in-RAM published index or refused; until P-16 the history verbs stay unserved
-   (`unknown-verb`, design R11).
+4. A read verb never answers "not yet". Before the first tick it answers `Unavailable`. A history
+   verb whose source the backend declares is answered from an in-RAM published index; a backend
+   with no such source does not advertise it and answers `unknown-verb` (P-3, design R11's
+   step 9), never a retryable `budget`.
 5. With D5 every request therefore finishes in the turn that parsed it: there is no completion to
    route back, so there is no request record.
 
