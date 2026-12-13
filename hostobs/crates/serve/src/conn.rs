@@ -1510,7 +1510,7 @@ impl Conn {
                 let detail = Detail::Pool(Pool::Rows);
                 match error {
                     crate::backend::BackendError::TooManyRows => (Code::Budget, detail),
-                    crate::backend::BackendError::Unavailable => (Code::Internal, Detail::Empty),
+                    crate::backend::BackendError::Unavailable => (Code::Unavailable, Detail::Empty),
                 }
             })?;
         let bounds = BlockBounds {
@@ -3692,12 +3692,17 @@ mod tests {
     }
 
     #[test]
-    fn conn_current_backend_error_is_internal_without_a_block() {
+    fn conn_current_before_the_first_tick_is_unavailable_without_a_block() {
+        // WIRE §4.6: `current` before the first published tick answers `unavailable`, the
+        // one seq-0 state. The backend's `Unavailable` (the production `ProbeBackend`
+        // returns it at seq 0) is mapped here, and the code is the closed list's; a mutant
+        // that maps it back to `internal` fails this test, because `internal` is
+        // indistinguishable from a real server fault.
         let mut rig = Rig::new(Level::Observe);
         rig.current(2, selection(1));
         let raw = raw_frames(&rig.finish());
         assert_eq!(raw.len(), 1);
-        assert!(is_error(&raw[0].2, Code::Internal));
+        assert!(is_error(&raw[0].2, Code::Unavailable));
         assert_eq!(rig.hub.queued(rig.conn.id()).query, 0);
     }
 
