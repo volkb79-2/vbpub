@@ -1071,6 +1071,10 @@ nyxloom-harness extract-usage SESSION_ID --runs-dir "$CONTROLLER_RUNS_DIR"
 nyxloom-harness extract-usage SESSION_ID --runs-dir "$CONTROLLER_RUNS_DIR" --json
 ```
 
+Reasonix can resolve as the requested primary family member, but its transcript
+usage is not parsed. Its token totals remain unknown and the report includes
+`unsupported_session_source` to mark partial coverage.
+
 The report shows one row per family member and controller run, including the
 source path and observed thread IDs, the latest timezone-qualified compaction
 when its order is knowable, a sampled parent context curve, and totals by model
@@ -1101,11 +1105,12 @@ non-ID events, O(normalized source rows) in the worst case.
 columns while preserving source rows; it attributes usage to the first
 rendered row for a safe message ID and ignores later copies in aggregates.
 Its CSV adds `usage_duplicate` and `usage_unowned`; the detailed text form
-shows these states as `USAGE_STATE=duplicate` or `USAGE_STATE=unowned`. The
-condensed report counts duplicate and unowned rows in its footer. Boundary-only
-Claude usage is counted by `extract-usage` but has no rendered row to include
-in `extract-report` block aggregates, so the two commands can report different
-totals for that source.
+shows a `USAGE_STATE` column whose cell is `duplicate` or `unowned`. The
+CSV cells are `True` or `False`, and the two columns are appended after all
+existing columns. The condensed report counts duplicate and unowned rows in
+its footer. Boundary-only Claude usage is counted by `extract-usage` but has no
+rendered row to include in `extract-report` block aggregates, so the two
+commands can report different totals for that source.
 Tool names remain row-level: identical tool-name sequences on repeated rows
 with the same marker, message identity, and sidechain status count once;
 `AskUserQuestion` stays with its Q&A boundary row when its source row also has
