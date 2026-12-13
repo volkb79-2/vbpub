@@ -105,9 +105,9 @@ impl std::fmt::Display for CgroupRootError {
             CgroupRootError::Missing => f.write_str("does not exist"),
             CgroupRootError::NotADirectory => f.write_str("is not a directory"),
             CgroupRootError::Unreadable => f.write_str("is not readable"),
-            CgroupRootError::NotCgroup2 => {
-                f.write_str("is not a cgroup2 tree (no cgroup.controllers file)")
-            }
+            CgroupRootError::NotCgroup2 => f.write_str(
+                "is not a cgroup2 tree (cgroup.controllers is missing or not a controller list)",
+            ),
         }
     }
 }
@@ -2166,8 +2166,8 @@ mod tests {
         .to_string();
         assert_eq!(
             message,
-            "cgroup_root /etc/not-cgroup: is not a cgroup2 tree (no cgroup.controllers \
-             file); refusing to start"
+            "cgroup_root /etc/not-cgroup: is not a cgroup2 tree (cgroup.controllers is \
+             missing or not a controller list); refusing to start"
         );
         assert!(!message.contains('\n'));
     }
