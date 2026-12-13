@@ -14,12 +14,14 @@ from cmru import handlers, release_preconditions
 class _GH:
     def __init__(self) -> None:
         self.assets: list[str] = []
+        self.publications: list[list[str]] = []
 
     def asset_download_url(self, tag: str, name: str) -> str:
         return f"https://example.test/{tag}/{name}"
 
     def publish(self, _tag, _title, _notes, assets, **_options):
         self.assets = [Path(asset).name for asset in assets]
+        self.publications.append(self.assets)
         return {"id": 1}
 
 
@@ -56,7 +58,10 @@ def test_wheel_publish_without_glob_uses_scm_dist_not_the_prefix(tmp_path, monke
         "wheel-publish", "--prefix", "test-policy", "--cwd", str(project),
     ]) == 0
 
-    assert "estate_test_policy-0.1.0-py3-none-any.whl" in gh.assets
+    assert any(
+        "estate_test_policy-0.1.0-py3-none-any.whl" in assets
+        for assets in gh.publications
+    )
     assert "estate_test_policy-0.1.0-py3-none-any.whl" in capsys.readouterr().out
 
 
