@@ -127,6 +127,43 @@ why the headline is "the code head" and not "HEAD".
   for children: /proc/5/task`. Both are cockpit limits, not product failures. Use
   `remote-gate.sh … cmru r0-r1 <sha>`.
 
+## 1b. Before any image build, pull or push: the Docker credential socket
+
+**A dead `docker pull` with `error getting credentials - err: exit status 255` is not a
+network or registry problem. It is a credential-generation mismatch, and one command fixes
+it.** Measured 2026-12-13 after two aborted `cmru release mdt-cockpit` attempts and one
+`tester-unified/build-image.sh` attempt, each failing at "Failed to pull base image".
+
+The mechanism: in a VS Code devcontainer the Dev Containers **extension** writes
+`"credsStore": "dev-containers-<generation>"` into the persisted `~/.docker/config.json`
+when a window connects, and that helper is a shim that forwards over the socket in
+`$REMOTE_CONTAINERS_IPC` to *that window's* server. Docker consults `credsStore` before the
+config's own `auths`, and a failing helper makes the whole lookup fail — for a plain pull,
+for every BuildKit base-image resolve, and for `docker login`'s attempt to *store* a login.
+
+**When it becomes bad:** whenever your shell's `REMOTE_CONTAINERS_IPC` names a different
+generation than `config.json` does. That is the normal state of a non-interactive agent
+session: an interactive shell gets `eval "$(mdt-docker-auth env)"` from `profile.sh`, but a
+pi/codex/tmux/CI session inherits whatever environment started it. Measured here: config
+named generation `3190035c-…`, my shell carried `f82955fd-…`; with the env set to
+`3190035c-…`, `docker pull` and `docker manifest inspect` (ghcr) worked immediately.
+
+```bash
+python3 mdt-cockpit/scripts/mdt-docker-auth.py check   # ok | env | failing | absent
+eval "$(python3 mdt-cockpit/scripts/mdt-docker-auth.py env)"   # adopt the generation config.json names
+python3 mdt-cockpit/scripts/mdt-docker-auth.py repair --source ~/.config/dockerhub/credentials.env
+#   repair logs in through the store while it answers; if its socket is gone it detaches the
+#   store (0600 backup) so the config's own auths are used. Docker Hub logins come from
+#   ~/.config/dockerhub/credentials.env and are only needed when the registry mirror cannot serve.
+```
+
+Do this in the shell that will run the build, **before** the build: a release subprocess
+inherits the environment it was started with, so fixing the env afterwards does not help the
+run that is already going. The tool lives in `mdt-cockpit/scripts/` (it is not always on
+`PATH` — `/usr/local/bin/mdt doctor` repeats its check). Rationale and rejected alternatives:
+`mdt-cockpit/docs/DESIGN-GUIDE.md` "The editor's credential store, measured" and
+`mdt-cockpit/docs/CONSUMERS.md` "Anonymous pulls from Docker Hub are limited…".
+
 ## 2. Live steering of a pi agent
 
 `scripts/controller/pi-run-ctl.sh <run> state|steer|abort|compact [text|-]` writes into
