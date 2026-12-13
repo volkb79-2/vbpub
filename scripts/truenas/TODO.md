@@ -36,8 +36,10 @@ today's root-built one.
    Check: xattr fidelity (`security.capability`), compression and block size parity, that
    `unsquashfs -ll` of old and new differ only in the patched files. `patch_iso.py` already reads single
    files with `unsquashfs -cat`, which suggests only a handful of files change; list them first.
-2. **`fakeroot` around unsquashfs, edit, mksquashfs** (fakeroot 1.37 is installed). Keeps ownership and
-   device nodes; weaker for xattrs. Cheap to try.
+2. **`fakeroot` around unsquashfs, edit, mksquashfs**. Keeps ownership and
+   device nodes; weaker for xattrs. It was absent from the 2026-12-13
+   implementation environment, so this route still needs a verified toolchain
+   and a full-create comparison.
 3. **User namespaces (`unshare -Ur`)**: uid 0 inside, but real device nodes cannot be created in a user
    namespace, so this does not work without emulation (1 or 2).
 4. **A disposable root elsewhere: a rootful throwaway container or a VM** (plausible, the project already
