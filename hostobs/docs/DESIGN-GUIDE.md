@@ -928,10 +928,10 @@ its declared targets. The two root lists are equal on purpose — equality is wh
 judged for coverage reachable by mutation — and `tools/check-assay-roots.py`, run by `lint`,
 refuses a root missing from either lane in either direction, checks that every whole-target
 `judge.targets` entry lies under a root (assay resolves that containment per run rather than at
-declaration time, HOB-130), and re-proves both refusals in `--self-test` by removing one root from
-each lane. A difference would make the two halves of a release verdict describe different trees —
-coverage over source no mutation campaign can reach, or mutants in source no coverage target
-judges — so it is refused before either lane runs.
+declaration time, HOB-130), and re-proves every refusal in `--self-test` (one root removed from
+each lane, one target placed outside every root). A difference would make the two halves of a
+release verdict describe different trees — coverage over source no mutation campaign can reach,
+or mutants in source no coverage target judges — so it is refused before either lane runs.
 
 Rust R2 (`cargo-mutants` judged by assay) is not adopted yet (R-3b in
 [`assay/docs/RUST-METHODOLOGY.md`](../../assay/docs/RUST-METHODOLOGY.md)), so the test-quality
