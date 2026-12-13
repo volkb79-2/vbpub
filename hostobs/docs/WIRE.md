@@ -530,6 +530,12 @@ sheds, dropped incoming Live ticks and the unpinned Live tick removed by an END)
 `StatusInfo::dropped_blocks` is ignored.
 `tick.last_mono_ns` is absolute `CLOCK_MONOTONIC`, so a local client can compare it with its own
 clock; a tick is stalled when `now − tick.last_mono_ns > 2 × tick_ms` or its `seq` is not advancing.
+`tiers` is the configured **store layout**, not a capability: each entry describes a segment the
+backend opened (its step, retention and byte bounds). An empty or a non-empty array says nothing
+about what this probe can be asked: `snapshot_at` and `series_batch` gate on a reader over that
+store, not on the tier's existence (§4.3 `Needs`), and the shipped probe reports `"tiers":[]`
+while its plan declares the hot/warm/cold tiers at the same time, because a tier is bytes, not an
+answer. The question "what can this probe answer" is `hello.verbs` (§4.3).
 
 4.6 **current** — args `{"selection": Selection}`. REP result `{"stream": {"tick_ms": u32}}`, one
 live-shaped BLOCK (dictionary-bearing, latest tick; a Query entry, §5.3, so never dropped), END

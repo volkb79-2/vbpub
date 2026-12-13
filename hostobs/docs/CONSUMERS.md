@@ -372,6 +372,12 @@ if "snapshot_at" not in connection.verbs:
 will not grow the source while it runs). A wrong level is `forbidden`, which is a third answer
 again: the level does not know the verb at all.
 
+`status.tiers` is not a capability list. It reports the store layout the backend opened (each
+segment's step, retention and byte bounds); a non-empty array says those segments exist, not that
+a reader exists over them. The shipped probe answers `"tiers":[]` even though its plan declares
+the hot/warm/cold tiers, because a tier is bytes, not an answer. Ask `hello.verbs` (WIRE §4.3),
+or `Connection.verbs`, for what can be answered.
+
 `resource-limits` is the one verb whose absence is not a capability answer: a probe that serves
 `observer` always lists it, because what it needs is a deployment fact (a `systemctl` program that
 can reach systemd, and the cgroup tree), not a backend source. When that deployment fact is
