@@ -75,6 +75,36 @@ class UsageRecord:
         )
         return None if any(value is None for value in values) else sum(values)
 
+    @property
+    def has_token_usage_observation(self) -> bool:
+        """Whether this call row reports at least one recognized token value.
+
+        An explicit numeric zero is an observation; being an assistant call is
+        not. Claude rows keep their non-empty usage object even when a missing
+        or conflicting message ID withholds its values, so those remain
+        observed usage records whose token dimensions are unknown. A Pi usage
+        map counts through its own recognized keys, and a Codex raw input
+        counts through the context override even when fresh input is unknown.
+        """
+        values = (
+            self.input_tokens,
+            self.cache_creation_tokens,
+            self.cache_creation_1h_tokens,
+            self.cache_creation_5m_tokens,
+            self.cache_read_tokens,
+            self.output_tokens,
+            self.thinking_tokens,
+            self.context_tokens_override,
+        )
+        if any(
+            isinstance(value, int) and not isinstance(value, bool) and value >= 0
+            for value in values
+        ):
+            return True
+        if self.pi_usage:
+            return True
+        return self.source_format == "claude-code" and self.assistant_call
+
 
 @dataclass
 class ClaudeDedupeStats:
@@ -504,6 +534,12 @@ def _codex_usage_record(
     raw_input = _count(usage.get("input_tokens"))
     cached = _count(usage.get("cached_input_tokens"))
     cache_write = _count(usage.get("cache_write_input_tokens"))
+    # A raw input smaller than the reported cache subsets is a contradictory
+    # source relation. Publishing fresh input as None keeps the contradiction
+    # visible; clamping it to zero would invent a measured value.
+    fresh_input: int | None = None
+    if raw_input is not None and raw_input >= (cached or 0) + (cache_write or 0):
+        fresh_input = raw_input - (cached or 0) - (cache_write or 0)
     return UsageRecord(
         marker=marker,
         source_format=source_format,
@@ -515,10 +551,7 @@ def _codex_usage_record(
         turn_count=turn_count,
         model=model,
         effort=effort,
-        input_tokens=(
-            max(0, raw_input - (cached or 0) - (cache_write or 0))
-            if raw_input is not None else None
-        ),
+        input_tokens=fresh_input,
         context_tokens_override=raw_input,
         cache_creation_tokens=cache_write,
         cache_read_tokens=cached,
