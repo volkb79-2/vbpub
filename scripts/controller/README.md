@@ -1507,14 +1507,26 @@ wrapper PID make concurrent names distinct, and the runner repeats the
 directory-exists refusal before launch. There is no later staging or
 publication phase and therefore no `CREATED BUT NOT PUBLISHED` record state.
 While the run is live, and after a wrapper is interrupted, readers pointed at
-the same output directory can follow or stop it:
+that same output directory can follow or stop it. **`--hosts-file` is required
+for every reader**: the host table is how a reader finds the host that owns the
+run, and the default (`~/.config/remote-gate/hosts.json`) does not exist in this
+estate — the controller's setting is `CONTROLLER_REMOTE_HOSTS_FILE`
+(`CONTROLLER_HOME/.env.controller.local` here points at
+`$CONTROLLER_PROGRAM_DIR/logs/host-sat-hosts.json`, and a shell gets it from
+`controller_init`).
 
 ```bash
-remote-gate --out-dir "$CONTROLLER_HOME/remote-gates" status <run>
-remote-gate --out-dir "$CONTROLLER_HOME/remote-gates" logs -f <run>
-remote-gate --out-dir "$CONTROLLER_HOME/remote-gates" collect <run>
-remote-gate --out-dir "$CONTROLLER_HOME/remote-gates" cancel <run>
+hosts=${CONTROLLER_REMOTE_HOSTS_FILE:?set it from controller_init or the wrapper's log}
+out=${CONTROLLER_REMOTE_OUT:-$CONTROLLER_HOME/remote-gates}
+remote-gate --hosts-file "$hosts" --out-dir "$out" status  <run>
+remote-gate --hosts-file "$hosts" --out-dir "$out" logs -f <run>
+remote-gate --hosts-file "$hosts" --out-dir "$out" collect <run>
+remote-gate --hosts-file "$hosts" --out-dir "$out" cancel <run>
 ```
+
+The wrapper's own run log names both paths it used (the launch hint prints the
+actual `--out-dir` and `--hosts-file` it passed, so recovering a wrapper-launched
+run needs no other source).
 
 A refusal or interruption before the runner wrote its own `meta.json` says
 `run record: NOT CREATED` and does not report or copy another run's log,

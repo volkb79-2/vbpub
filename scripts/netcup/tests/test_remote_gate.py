@@ -641,3 +641,19 @@ def test_the_closest_of_several_host_checkouts_is_the_seed(tmp_path):
     assert rg.cmd_run(ctx, run_args(tmp_path, "v1001", "/wt", "suite", "--detach", "--base", "main", "--name", "b7")) == 0
     bundle = next(c[0] for c in ctx.runner.calls if "bundle" in c[0] and "create" in c[0])
     assert f"^{other}" in bundle and f"^{SEED}" not in bundle
+
+
+def test_the_launch_hint_prints_the_paths_a_reader_needs(tmp_path):
+    """CTL-28/NC-71: the follow hint must be a command an operator can run. The
+    reader needs the hosts file (the default does not exist in this estate) and
+    the out-dir the runner actually received; a hint naming neither leaves the
+    interrupted run unreachable, which is the defect the recovery paragraph was
+    written for."""
+    ls = ("ls /home/runner/checkouts", rg.Result(0, SEED + "\n"))
+    ctx, out = ctx_for(tmp_path, [FETCHED_MAIN] + git_handlers() + [psi(1, 1), ls, ("sha256sum", rg.Result(0, rg.hashlib.sha256(b"bundle").hexdigest() + "  in.bundle\n"))])
+    ctx.hosts_file = "/ctl/logs/host-sat-hosts.json"
+    assert rg.cmd_run(ctx, run_args(tmp_path, "v1001", "/wt", "suite", "--detach", "--name", "t9", "--base", "origin/main", "--", "--fresh")) == 0
+    hint = [line for line in out if line.startswith("follow with:")]
+    assert hint, out
+    assert "--hosts-file /ctl/logs/host-sat-hosts.json" in hint[0]
+    assert f"--out-dir {ctx.out_dir}" in hint[0]
