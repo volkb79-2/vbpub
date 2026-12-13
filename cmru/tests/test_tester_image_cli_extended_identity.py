@@ -100,6 +100,15 @@ def _tree(tmp_path: Path):
         "PATH": f"{fake_bin}:{os.environ['PATH']}",
         "CGROUP_PARENT_DEV_GATES": "dev-gates.slice",
         "TMPDIR": str(tmp_path),
+        # The script's prerequisite sweep is real and correct; this fixture
+        # exercises the build path, so it supplies the gate inputs. They are
+        # fake because the fake cmru binary accepts any tester-gate invocation.
+        "CMRU_TESTER_MEMORY": "2g",
+        "CMRU_TESTER_MEMORY_SWAP": "8g",
+        "CMRU_TESTER_CPUS": "2",
+        "CMRU_TESTER_PIDS_LIMIT": "1024",
+        "CMRU_TESTER_CGROUP_PROBE_IMAGE": "registry.example/probe@sha256:" + "a" * 64,
+        "CMRU_TESTER_UNIFIED_IMAGE": "tester-unified:fixture",
         # What the (fake) built image says it was built FROM: by default the
         # Dockerfile's own default base, as a real default build records.
         "FAKE_BASE_IMAGE_LABEL": DEFAULT_BASE,
@@ -154,6 +163,24 @@ def test_a_digest_is_refused_in_pinned_and_default_modes(tmp_path):
         assert result.returncode == 2
         assert "valid only with --cli-extended-resolve local or latest" in result.stderr
         assert not log.exists()
+
+
+def test_a_build_refuses_when_the_gate_prerequisites_are_missing(tmp_path):
+    missing = (
+        "CMRU_TESTER_MEMORY",
+        "CMRU_TESTER_MEMORY_SWAP",
+        "CMRU_TESTER_CPUS",
+        "CMRU_TESTER_PIDS_LIMIT",
+        "CMRU_TESTER_CGROUP_PROBE_IMAGE",
+        "CMRU_TESTER_UNIFIED_IMAGE",
+    )
+    result, log = _build(tmp_path, env_extra={name: "" for name in missing})
+
+    assert result.returncode == 2
+    assert "missing required tester-unified build input(s)" in result.stderr
+    for name in missing:
+        assert name in result.stderr
+    assert not log.exists()  # refuse before the tester-gate preflight or build
 
 
 def test_latest_passes_the_published_digest_and_accepts_a_matching_label(tmp_path):
