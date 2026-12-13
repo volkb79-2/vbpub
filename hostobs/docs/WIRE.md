@@ -878,7 +878,8 @@ first that matches answers:
 The serve turn does not acquire these
 facts: one bounded acquisition worker resolves the unit and reads every enclosing slice, and a
 request reads only the worker's published record. A name the worker has never attempted answers
-`facts-cold` immediately and admits one refresh; a record older than the configured maximum age
+`facts-cold` immediately and admits one refresh (a mark left by a worker that has stopped is not
+such a name: the answer is `internal`, because nothing will publish it); a record older than the configured maximum age
 answers `facts-stale` and admits a refresh when the queue has room (when it does not, the old record
 still answers `facts-stale`); a cold request whose refresh was not admitted because the bounded
 queue is full answers `facts-overloaded`; a record whose enclosing slice directory vanished
