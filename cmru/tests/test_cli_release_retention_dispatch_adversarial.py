@@ -57,6 +57,11 @@ def _dispatch_fixture(monkeypatch, tmp_path, retained, *, evidence_paths=()):
     monkeypatch.setattr(cli.transaction, "clear_plan_refused", lambda *args, **kwargs: None)
     monkeypatch.setattr(cli.transaction, "run_child", lambda *args, **kwargs: 0)
     monkeypatch.setattr(cli.transaction, "read_release_results", lambda *args, **kwargs: {"demo": "demo-v1"})
+    monkeypatch.setattr(cli.transaction, "backup_was_pushed", lambda *args, **kwargs: True)
+    monkeypatch.setattr(cli, "_git", lambda *args, **kwargs: "a" * 40)
+    monkeypatch.setattr(
+        cli.transaction, "fetch_origin_branch", lambda *args, **kwargs: "a" * 40,
+    )
     seen = []
     monkeypatch.setattr(cli.transaction, "retain_success_outputs", lambda *args, **kwargs: seen.append((args, kwargs)) or retained)
     monkeypatch.setattr(cli.transaction, "remove_backup_branch", lambda *args, **kwargs: None)

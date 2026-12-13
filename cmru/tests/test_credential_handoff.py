@@ -472,7 +472,7 @@ def release_launcher(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "_project_git_tag_policy_at_snapshot",
                         lambda _root, _base, _project, **_kw: False)
     monkeypatch.setattr(cli, "_project_config_paths_at_snapshot",
-                        lambda _root, _base, _config, _configs, names: {
+                        lambda _root, _base, _config, _configs, names, **_kwargs: {
                             name: Path(name) / "cmru.toml" for name in names})
     monkeypatch.setattr(cli, "_project_config_paths_in_candidate",
                         lambda _s, _c, _cfg, _configs, names: {
@@ -499,7 +499,7 @@ def release_launcher(monkeypatch, tmp_path):
 
     def launch(*extra):
         return cli.main([
-            "release", "demo", "--config", str(tmp_path / "cmru.toml"),
+            "release", "demo", "--from-origin-main", "--config", str(tmp_path / "cmru.toml"),
             "--discard", "logs", "--discard", "artifacts", *extra,
         ])
 

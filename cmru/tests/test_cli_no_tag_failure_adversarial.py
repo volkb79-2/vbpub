@@ -35,6 +35,7 @@ def test_untagged_publication_is_recorded_durably_before_it_can_publish(monkeypa
     workspace = transaction.ReleaseWorkspace(tmp_path, tmp_path / "child", "cmru/release/x", "a" * 40)
     monkeypatch.setattr(transaction, "read_release_source", lambda *_args: None)
     monkeypatch.setattr(transaction, "write_release_progress", lambda *args: order.append("progress"))
+    monkeypatch.setattr(transaction, "clear_release_promotion_failure", lambda *_a, **_k: None)
     monkeypatch.setattr(
         transaction, "start_untagged_publication_record", lambda *a: order.append("start"),
     )
@@ -67,6 +68,7 @@ def test_untagged_no_build_marks_nothing_and_starts_the_record_once(monkeypatch,
     workspace = transaction.ReleaseWorkspace(tmp_path, tmp_path / "child", "cmru/release/x", "a" * 40)
     monkeypatch.setattr(transaction, "read_release_source", lambda *_args: None)
     monkeypatch.setattr(transaction, "write_release_progress", lambda *args: None)
+    monkeypatch.setattr(transaction, "clear_release_promotion_failure", lambda *_a, **_k: None)
     monkeypatch.setattr(
         transaction, "start_untagged_publication_record", lambda *a: order.append("start"),
     )
