@@ -1855,6 +1855,11 @@ each staging-tree removal. `dist_dir` is held to the same rule against `project_
 legacy no-variant build removes it whole, so it is refused at parse time unless it is a strict
 descendant of the project, and the same check runs again on freshly resolved paths before the
 removal, because a symlink or later edit can change a path that was valid when it was parsed.
+Containment alone cannot distinguish output from project-owned content (KI-181), so every staging
+path is rejected when it resolves through a symlink, or when Git reports an index-tracked path
+inside it. The actual worktree and common Git administrative directories are derived with
+`git rev-parse`, rather than protected by a hand-written list of names such as `src` or `.git`.
+An ordinary untracked `dist` remains buildable, including when the project is a Git repository.
 
 ## The bundle asset name is one contract, and producers conform to it (KI-89 / PWMCP-07)
 

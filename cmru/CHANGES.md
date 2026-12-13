@@ -710,6 +710,7 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - fix(cmru): refuse bundle source symlinks that could dereference outside the selected tree (KI-166).
 - fix(cmru): remove both bundle and wheel staging trees after success, deduplicate skipped-path warnings, and check manifest membership immediately before archiving (KI-164).
 - fix(cmru): harden bundle secret classes with case-insensitive suffixes, protected `.env` / `.env.*` names, and additive exact credential names (KI-167).
+- fix(cmru): refuse bundle staging paths that resolve through symlinks or contain Git-tracked or Git-administrative content (KI-181).
 
 ### Changed
 - Bundle builds no longer implicitly keep `pyproject.toml`; add `keep = ["pyproject.toml"]` under `[archive]` when that exact bundle-relative file is needed.
