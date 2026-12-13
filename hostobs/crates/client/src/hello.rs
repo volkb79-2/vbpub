@@ -240,8 +240,10 @@ mod tests {
 
     /// The committed hello result whose epoch is 2^53 + 1 (HOB-77), the first integer above
     /// the range an IEEE-754 double holds exactly.
-    const BIG_EPOCH_FIXTURE: &str =
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/hello/hello-epoch-above-2-53.json");
+    const BIG_EPOCH_FIXTURE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/hello/hello-epoch-above-2-53.json"
+    );
 
     #[test]
     fn an_epoch_above_two_to_the_fifty_three_parses_exactly() {

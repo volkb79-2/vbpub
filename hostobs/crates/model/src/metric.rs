@@ -917,7 +917,14 @@ pub fn sampler_baseline() -> Result<MetricRegistry, MetricError> {
         } else {
             Unit::Ratio
         };
-        registry.declare(name, kind, unit, Scope::Cgroup, Source::CgroupFs, value_type)?;
+        registry.declare(
+            name,
+            kind,
+            unit,
+            Scope::Cgroup,
+            Source::CgroupFs,
+            value_type,
+        )?;
     }
     // host-wide facts from /proc (collect.rs host file tables).
     registry.declare(
