@@ -59,15 +59,16 @@ def test_cleanup_preview_rejects_a_different_recorded_workspace_id(
 
 
 @pytest.mark.parametrize(
-    ("touched_count", "expected_suffix"),
-    [(5, "cmru/e.py). Review"), (6, "cmru/e.py...). Review")],
+    ("touched_count", "preview_ends_with_ellipsis"),
+    [(5, False), (6, True)],
     ids=["five-without-ellipsis", "six-with-ellipsis"],
 )
-def test_release_promotion_truncates_the_touched_file_list_at_six(
+def test_release_promotion_reports_the_touched_file_list_truncated_at_six(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
     touched_count: int,
-    expected_suffix: str,
+    preview_ends_with_ellipsis: bool,
 ) -> None:
     worktree = tmp_path / "candidate"
     worktree.mkdir()
@@ -86,7 +87,7 @@ def test_release_promotion_truncates_the_touched_file_list_at_six(
     monkeypatch.setattr(
         transaction,
         "run_local_git",
-        lambda *_args, **_kwargs: _completed(1),
+        lambda *_args, **_kwargs: _completed(1 if _args[1:2] == ("merge-base",) else 0),
     )
 
     def fake_git(_path: Path, *args: str, **_kwargs: object) -> str:
@@ -100,14 +101,14 @@ def test_release_promotion_truncates_the_touched_file_list_at_six(
 
     monkeypatch.setattr(transaction, "_git", fake_git)
 
-    with pytest.raises(RuntimeError) as raised:
-        transaction._merge_origin_main_into_candidate(
-            workspace,
-            git_auth=None,
-            project_paths=("cmru",),
-            release_label="cmru-v7.2.5",
-        )
+    merged = transaction._merge_origin_main_into_candidate(
+        workspace,
+        git_auth=None,
+        project_paths=("cmru",),
+        release_label="cmru-v7.2.5",
+    )
 
-    message = str(raised.value)
-    assert "changed the released project's own paths" in message
-    assert expected_suffix in message
+    assert merged is True
+    output = capsys.readouterr().out
+    assert "changed project paths:" in output
+    assert ("cmru/e.py..." in output) is preview_ends_with_ellipsis

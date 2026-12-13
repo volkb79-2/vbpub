@@ -4,6 +4,14 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+- KI-203 FIXED: promotion now accepts a clean merge when `origin/main` advanced the released project's paths. It reports the touched paths, states that the release tag points at the candidate so the gated and published content is unaffected, and still refuses a conflicting or otherwise failed merge.
+
+- KI-160 FIXED: a missing declared evidence path no longer discards every available retention item. Logs, built artifacts, and present evidence are retained; the evidence manifest names the missing declarations; and the successful publication/promotion reports `SUCCEEDED-WITH-DEGRADED-EVIDENCE` with exit code 6. An all-present retention pass remains exit 0 with unchanged files and output.
+
+- KI-179 FIXED: `cmru abandon` now retires an untagged candidate whose head is not reachable from `origin/main` even when a successful retry changed a selected-scope release tag. The plan and refusal print the candidate head, reachability answer, origin tag scan, changed tag refs, and exact operator commands; reachable, tagged, disappeared-ref, and indeterminate cases remain withheld, and the evidence is rechecked before mutation.
+
+- KI-171 FIXED for coverage: `tests/test_w2_pkg5_skills_doctor.py` now fails when any registered leaf verb or non-hidden parser option is absent from the packaged `cmru-cli` skill. The skill now names all 37 leaves and the previously omitted public flags; generation from `docs/cli-surface.json` remains open under P-core-15.
+
 - KI-239 FIXED: when cleanup finds the caller on `main`, it now fast-forwards with `git merge --ff-only origin/main` only when local main is strictly behind. Ahead or diverged local main is refused before any Git mutation, with exact ahead/behind counts and the `git push origin main` / `git rebase origin/main` remedies; cmru no longer rewrites the caller's history or runs rebase cleanup.
 
 - KI-202 badge half CLOSED AS WON'T-FIX by operator decision (2026-12-10): the repository-wide "Latest" badge names the newest non-draft, non-prerelease release of any product and can only be moved, never cleared, so cmru documents it as meaningless in the README instead of fighting it. Publishing as prerelease/draft was considered and rejected — the installer's own resolver skips prereleases.
@@ -709,9 +717,12 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - fix(cmru): align bundle copy, archive, and manifest exclusions; derive dev versions, clean staged trees, and canonicalize manifest tags (KI-162..165).
 - fix(cmru): refuse bundle source symlinks that could dereference outside the selected tree (KI-166).
 - fix(cmru): remove both bundle and wheel staging trees after success, deduplicate skipped-path warnings, and check manifest membership immediately before archiving (KI-164).
+- fix(cmru): harden bundle secret classes with case-insensitive suffixes, protected `.env` / `.env.*` names, and additive exact credential names (KI-167).
+- fix(cmru): refuse bundle staging paths that resolve through symlinks or contain Git-tracked or Git-administrative content (KI-181).
 
 ### Changed
 - Bundle builds no longer implicitly keep `pyproject.toml`; add `keep = ["pyproject.toml"]` under `[archive]` when that exact bundle-relative file is needed.
+- Bundle secret classes now match case-insensitively; use exact, case-sensitive `[archive].keep` entries for reviewed public exceptions and `[archive].extra_secret_names` to extend protected credential basenames.
 - Hash both tester-base build inputs when checking the local base image identity.
 <!-- cmru: pending release notes end -->
 

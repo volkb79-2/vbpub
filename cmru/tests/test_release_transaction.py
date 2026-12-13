@@ -2183,8 +2183,8 @@ def test_promote_workspace_fast_forwards_remote_main():
         assert _git("rev-parse", "origin/main", cwd=h.repo_root) == _git("rev-parse", "HEAD", cwd=workspace_path)
 
 
-def test_promote_workspace_fails_closed_on_a_concurrent_unrelated_push():
-    """A candidate that was already built must never be rebased onto a new main."""
+def test_promote_workspace_merges_a_clean_concurrent_unrelated_push_without_rebase():
+    """A clean promotion preserves main's concurrent work and the candidate history."""
     with _OriginAndClone() as h:
         workspace_path = h.clone_workspace("cmru/release/race")
         base = _git("rev-parse", "HEAD", cwd=workspace_path)
@@ -2199,14 +2199,18 @@ def test_promote_workspace_fails_closed_on_a_concurrent_unrelated_push():
         _git("commit", "-q", "-m", "concurrent change", cwd=other)
         _git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=other)
 
-        with pytest.raises(RuntimeError, match="candidate was not promoted"):
-            transaction.promote_workspace(workspace)
+        transaction.promote_workspace(workspace)
 
         _git("fetch", "-q", "origin", "main", cwd=h.repo_root)
-        assert _git("rev-parse", "origin/main", cwd=h.repo_root) != _git("rev-parse", "HEAD", cwd=workspace_path)
+        assert _git("rev-parse", "origin/main", cwd=h.repo_root) == _git(
+            "rev-parse", "HEAD", cwd=workspace_path,
+        )
         remote_files = _git("ls-tree", "-r", "--name-only", "origin/main", cwd=h.repo_root)
-        assert "generated.txt" not in remote_files
+        assert "generated.txt" in remote_files
         assert "concurrent.txt" in remote_files
+        assert _git("log", "-1", "--format=%s", "origin/main", cwd=h.repo_root) == (
+            "Merge origin/main into release candidate cmru/release/race"
+        )
         assert _git("status", "--porcelain=v1", cwd=workspace_path) == ""
 
 
@@ -2252,9 +2256,9 @@ def test_promote_workspace_leaves_candidate_and_checkpoint_unchanged_on_race():
         _git("commit", "-q", "-m", "chore: project b", cwd=workspace_path)
 
         other = h.clone_workspace("scratch3", path_name="other3")
-        (other / "concurrent.txt").write_text("someone else\n")
-        _git("add", "concurrent.txt", cwd=other)
-        _git("commit", "-q", "-m", "concurrent change", cwd=other)
+        (other / "b.txt").write_text("conflicting project b\n")
+        _git("add", "b.txt", cwd=other)
+        _git("commit", "-q", "-m", "concurrent conflicting edit", cwd=other)
         _git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=other)
 
         with pytest.raises(RuntimeError, match="candidate was not promoted"):

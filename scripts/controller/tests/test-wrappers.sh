@@ -34,6 +34,19 @@ echo ssh-ok
 SH
 cat > "$ROOT/bin/codex" <<'SH'
 #!/usr/bin/env bash
+# The wrapper proves the installed CLI knows the project-document key with one probe
+# (a value the usize key cannot accept). A real codex 0.174.0 refuses that value and
+# names the key; FAKE_CODEX_IGNORES_PROJECT_DOC makes this fake behave like a CLI that
+# does not know the key, which ignores it and answers as if nothing were wrong. The
+# probe is answered before anything is logged or counted: it is not a run.
+if [[ $* == *project_doc_max_bytes=__controller-probe-not-a-number__* ]]; then
+  if [[ ${FAKE_CODEX_IGNORES_PROJECT_DOC:-0} == 1 ]]; then
+    echo 'No prompt provided via stdin.' >&2
+    exit 1
+  fi
+  printf 'Error loading config.toml: invalid type: string "__controller-probe-not-a-number__", expected usize\nin `project_doc_max_bytes`\n' >&2
+  exit 1
+fi
 printf 'HOME=%s\nSQLITE=%s\nARGS=%s\n' "$CODEX_HOME" "$CODEX_SQLITE_HOME" "$*" >> "$CODEX_LOG"
 hold_this_call=0
 if [[ -n ${FAKE_CODEX_HOLD_UNTIL:-} ]]; then
@@ -262,6 +275,8 @@ check_ctl38_last_text_all_paths() {
     || fail 'CTL-38 resume did not derive exactly FINAL-B from its stream'
   [[ $(cat "$runs/ctl38-resume.done") == 'EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=0 EFFORT=xhigh' ]] \
     || fail 'CTL-38 resume did not retain the additive done-marker shape'
+  contains "$ROOT/ctl38-resume.log" 'project_doc_max_bytes=131072' \
+    'a manual Codex resume receives the approved project-document budget'
 
   # Automatic continuation: the first child ends reasoning-only; the resumed
   # child's own stream supplies the final text.
@@ -275,6 +290,8 @@ check_ctl38_last_text_all_paths() {
     || fail 'CTL-38 auto-resume did not use the continuation stream final text'
   [[ $(cat "$runs/ctl38-auto.done") == 'EXIT=0 OUTCOME=CODE-EXIT AUTORESUME=1 EFFORT=xhigh' ]] \
     || fail 'CTL-38 auto-resume did not record its effort and continuation count'
+  [[ $(grep -cF 'project_doc_max_bytes=131072' "$ROOT/ctl38-auto.log") == 2 ]] \
+    || fail 'both the initial exec and automatic resume must receive the project-document budget'
 
   # A child with no completed agent message leaves no file, even when a stale
   # FINAL-A already exists. Its EXIT/outcome remains the historical child result.
@@ -389,6 +406,8 @@ check_codex_route_homes_and_override() {
   home_launch route-home-luna luna "$ROOT/route-home-luna.log" env
   contains "$ROOT/route-home-luna.log" "HOME=$ROOT/home/.codex2" \
     'the luna route defaults to the .codex2 home'
+  contains "$ROOT/route-home-luna.log" 'project_doc_max_bytes=131072' \
+    'a new Codex exec receives the approved project-document budget'
   home_launch route-home-sol sol "$ROOT/route-home-sol.log" env
   contains "$ROOT/route-home-sol.log" "HOME=$ROOT/home/.codex" \
     'the sol route defaults to the .codex home'
@@ -402,6 +421,29 @@ check_codex_route_homes_and_override() {
     'CODEX_HOME_OVERRIDE wins over the sol default'
 }
 check_codex_route_homes_and_override
+
+# An unknown `-c` key is SILENTLY IGNORED by codex 0.174.0, so an unsupported
+# project-document key would leave the bound unapplied with nothing to show. The
+# wrapper probes it and refuses to launch a CLI that does not name the key.
+check_codex_project_doc_guard() {
+  local rc
+  rm -f -- "$ROOT/controller/runs/guard-ignored.jsonl" "$ROOT/controller/runs/guard-ignored.done"
+  if PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
+    CODEX_ROUTE=luna CODEX_HOME_LUNA="$ROOT/codex-luna" CODEX_SQLITE_HOME="$ROOT/sqlite" \
+    CODEX_LOG="$ROOT/guard-ignored.log" FAKE_CODEX_IGNORES_PROJECT_DOC=1 \
+    "$CODEX_IMPL_SCRIPT" "$ROOT/worktree" "$ROOT/brief.md" guard-ignored > "$ROOT/guard-ignored.out" 2>&1; then
+    fail 'a Codex CLI that ignores project_doc_max_bytes was allowed to launch'
+  else
+    rc=$?
+    [[ $rc == 2 ]] || fail "an ignored project-document key exited $rc, expected 2"
+  fi
+  contains "$ROOT/guard-ignored.out" 'does not accept project_doc_max_bytes' \
+    'the refusal names the option the installed CLI does not accept'
+  [[ ! -e $ROOT/controller/runs/guard-ignored.jsonl ]] || fail 'the launch ran after the project-document key was silently ignored'
+  [[ ! -e $ROOT/controller/runs/guard-ignored.done ]] || fail 'an ignored project-document key wrote a done marker'
+  [[ ! -e $ROOT/controller/runs/guard-ignored.wt ]] || fail 'an ignored project-document key wrote name-owned records'
+}
+check_codex_project_doc_guard
 
 check_codex_effort_vocabulary() {
   local value rc
