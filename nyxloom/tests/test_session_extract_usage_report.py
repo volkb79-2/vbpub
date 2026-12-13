@@ -2239,11 +2239,13 @@ def test_cumulative_token_text_reads_the_published_total_field():
     """
     glyph = stats._display_count(None)
     cases = [
-        # These bookkeeping combinations are impossible producer states
-        # (`_token_dimension` publishes total=None iff a record is missing, and
-        # recorded_total == total when none is). They are constructed
-        # deliberately to prove the renderer follows its published input, not
-        # the accumulator's private gap count; do not normalise them.
+        # `_token_dimension` publishes total=None when observed == 0 or
+        # missing_records > 0, and total == recorded_total when observed > 0
+        # with no records missing. The list mixes valid producer states with
+        # deliberately contradictory ones; only the contradictory combinations
+        # are renderer-source-of-truth fixtures, proving the text follows the
+        # published input rather than the accumulator's private gap count. Do
+        # not normalise the contradictory cases.
         (
             {"total": None, "recorded_total": 5, "missing_records": 0},
             2,
