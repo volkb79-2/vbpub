@@ -13,7 +13,7 @@ use hostobs_proto::envelope::{check_end, check_evt, check_rep, Rep};
 use hostobs_proto::frame::{decode_block_with, FrameType};
 use hostobs_proto::stream_dicts::StreamDicts;
 use hostobs_serve::args;
-use hostobs_serve::backend::{BackendError, FixedBackend, TickData};
+use hostobs_serve::backend::{BackendError, Caps, FixedBackend, TickData};
 use hostobs_serve::classify::{
     classify, classify_with, Call, ConnFacts, Dispatch, Mode, Phase, Prefix, Query, Refusal,
 };
@@ -1175,6 +1175,7 @@ fn p5b3_query_refusals_keep_the_wire_precedence() {
             \"cursor\":null}}",
     };
     let facts = ConnFacts {
+        caps: Caps::ALL,
         minor: 1,
         operator: true,
         ..ConnFacts::default()
