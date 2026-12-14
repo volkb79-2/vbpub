@@ -604,19 +604,43 @@ def test_nl70_receipt_renderer_rejects_malformed_shapes(
         _nl70_row_renderer()(receipt)
 
 
+def _resolves_into_tools_tree(root: str) -> bool:
+    path = Path(root)
+    if not path.is_absolute():
+        path = PROJECT / path
+    try:
+        path.resolve().relative_to((PROJECT / "tools").resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def _is_exact_top_level_tool_file(root: str, top_level_tools: set[str]) -> bool:
+    return _resolves_into_tools_tree(root) and root in top_level_tools
+
+
+def _tool_roots_from_source_roots(
+    source_roots: list[str], top_level_tools: set[str]
+) -> set[str]:
+    declarations = [root for root in source_roots if _resolves_into_tools_tree(root)]
+    tool_roots = set(declarations)
+    assert len(declarations) == len(tool_roots)
+    assert all(
+        _is_exact_top_level_tool_file(root, top_level_tools) for root in tool_roots
+    )
+    return tool_roots
+
+
 def test_tester_unified_judges_or_explains_every_top_level_tool():
     assay = tomllib.loads(
         (PROJECT / "assay.toml").read_text(encoding="utf-8")
     )
     lane = assay["lanes"]["tester-unified"]
     source_roots = lane["judge"]["source_roots"]
-    tool_root_declarations = [
-        root for root in source_roots if root == "tools" or root.startswith("tools/")
-    ]
-    tool_roots = set(tool_root_declarations)
     top_level_tools = {
         f"tools/{path.name}" for path in (PROJECT / "tools").glob("*.py")
     }
+    tool_roots = _tool_roots_from_source_roots(source_roots, top_level_tools)
 
     # Keep R1 scoped to the two tool files it currently judges. Other top-level
     # tools have explicit role-based exclusions so adding a tool cannot silently
@@ -625,6 +649,9 @@ def test_tester_unified_judges_or_explains_every_top_level_tool():
         "tools/jsonl-metrics.py",
         "tools/nl70_receipt_row.py",
     }
+    # Exclusion reasons are reviewer-authored prose. This test pins the exact
+    # exclusion paths and requires nonblank reasons; semantic quality remains
+    # a review responsibility.
     excluded_tools = {
         "tools/count_changed_lines.py": (
             "Out-of-band evidence helper that independently recounts changed "
@@ -654,10 +681,9 @@ def test_tester_unified_judges_or_explains_every_top_level_tool():
 
     assert "R1" in lane["rigor"]
     assert "tools" not in source_roots
-    assert len(tool_root_declarations) == len(tool_roots)
     assert required_tool_roots <= tool_roots
     assert all(
-        root in top_level_tools
+        _is_exact_top_level_tool_file(root, top_level_tools)
         and Path(root).parent == Path("tools")
         and Path(root).suffix == ".py"
         and not any(character in root for character in "*?[]")
@@ -669,6 +695,26 @@ def test_tester_unified_judges_or_explains_every_top_level_tool():
     assert top_level_tools == tool_roots | set(excluded_tools)
 
 
+@pytest.mark.parametrize(
+    "root",
+    [
+        "tools",
+        "./tools",
+        "src/../tools",
+        str(PROJECT / "tools"),
+    ],
+    ids=["canonical-directory", "dot-alias", "parent-alias", "absolute-directory"],
+)
+def test_nl70_tool_inventory_rejects_noncanonical_tools_root_aliases(root):
+    top_level_tools = {
+        f"tools/{path.name}" for path in (PROJECT / "tools").glob("*.py")
+    }
+
+    assert _resolves_into_tools_tree(root)
+    with pytest.raises(AssertionError):
+        _tool_roots_from_source_roots([root], top_level_tools)
+
+
 def test_nl70_receipt_row_replacement_rejects_invalid_utf8():
     module = runpy.run_path(str(NL70_RECEIPT_TOOL))
     report = (
@@ -677,7 +723,7 @@ def test_nl70_receipt_row_replacement_rejects_invalid_utf8():
         + b" old "
         + module["RECEIPT_ROW_END"].encode()
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"^report is not valid UTF-8$"):
         module["replace_receipt_row"](report, "row")
 
 
@@ -952,6 +998,7 @@ def test_nl70_receipt_row_cli_rejects_valid_non_object_json_without_writing(
 
     assert code == 2
     assert output.out == ""
+    assert output.err == "nl70_receipt_row: receipt JSON must contain an object\n"
     assert report_path.read_bytes() == original
 
 
