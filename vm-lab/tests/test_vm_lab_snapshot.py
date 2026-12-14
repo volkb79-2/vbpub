@@ -103,11 +103,14 @@ def test_snapshot_does_not_copy_fully_when_the_reflink_is_impossible(snap_rig, h
     assert snapshot(snap_rig, "x") == 1
     err = capsys.readouterr().err
     assert "cannot reflink" in err
-    # The error offers --allow-full-copy generically; `disk snapshot` does not declare it,
-    # so the offer is a dead end here and the refusal is final. Assert the parser agrees.
-    assert "--allow-full-copy" not in vm_lab.build_parser(GENERIC_PROFILE).format_help().split(
-        "disk snapshot"
-    )[1].split("disk snapshots")[0]
+    # The refusal text offers --allow-full-copy generically, but `disk snapshot` does
+    # not declare it, so that offer is a dead end here and the refusal is final. Pin it
+    # through the parser rather than by scraping help text.
+    with pytest.raises(SystemExit) as caught:
+        vm_lab.build_parser(GENERIC_PROFILE).parse_args(
+            ["disk", "snapshot", "--state-dir", "s", "--label", "x", "--allow-full-copy"]
+        )
+    assert caught.value.code == 2
     assert not (snap_rig.state / "disk.snapshot-x.raw").exists()
     assert not (snap_rig.state / ".disk.snapshot-x.raw.partial").exists()
 
