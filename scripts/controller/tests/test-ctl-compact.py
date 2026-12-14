@@ -151,6 +151,33 @@ def test_rotation_names_a_decision_section_it_would_drop(compact, state_dir):
     assert result["decision_warning"] and "DECISIONS.md" in result["decision_warning"], result
 
 
+def test_a_body_line_decision_is_warned_about(compact, state_dir):
+    """A decision recorded as `DECIDED:` in the body is as binding as a heading, and rotates the same."""
+    padding = "P" * (compact.read_caps_cache["state"] // 2)
+    (state_dir / "STATE.md").write_text(
+        f"# state\n\n## 2026-12-12 gate events\n\nDECIDED: never force-push; only when CI is green.\n\n{padding}\n\n## later\n\n{padding}\n",
+        encoding="utf-8",
+    )
+    result = compact.append_state_section(state_dir / "STATE.md", "## newest\n\nB\n", state_dir / "STATE-archive.md")
+    assert result["rotated"] == 1, result
+    assert result["decision_warning"] and "DECISIONS.md" in result["decision_warning"], result
+
+
+def test_a_section_citing_a_recorded_decision_is_not_warned_about(compact, state_dir):
+    """Reviewer finding: warning on text that already cites a recorded id tells the controller to re-file it."""
+    decisions = state_dir / "DECISIONS.md"
+    decisions.write_text("## DEC-004 — the rule\nstatus: binding\n", encoding="utf-8")
+    padding = "P" * (compact.read_caps_cache["state"] // 2)
+    (state_dir / "STATE.md").write_text(
+        f"# state\n\n## Decisions (binding) — DEC-004\n\n{padding}\n\n## later\n\n{padding}\n", encoding="utf-8"
+    )
+    result = compact.append_state_section(
+        state_dir / "STATE.md", "## newest\n\nB\n", state_dir / "STATE-archive.md", decisions
+    )
+    assert result["rotated"] == 1, result
+    assert result["decision_warning"] is None, result
+
+
 def test_rotation_of_events_only_says_nothing_about_decisions(compact, state_dir):
     padding = "P" * (compact.read_caps_cache["state"] // 2)
     (state_dir / "STATE.md").write_text(
@@ -194,6 +221,36 @@ def test_a_prompt_with_no_first_action_is_refused(compact, state_dir):
     prompt.write_text("continue the work\n", encoding="utf-8")
     with pytest.raises(compact.Refusal, match="no first action"):
         compact.check_elements({"guidance": state_dir / "HANDOFF.md", "prompt": prompt}, prompt)
+
+
+def test_the_text_arguments_are_read_as_files_not_written_as_paths(tmp_path):
+    """Measured defect 2026-12-14: `--guidance-text PATH` wrote the PATH STRING into the guidance file.
+
+    The suite missed it because no test asserted the guidance's CONTENT, only that a file appeared.
+    A successor would then have been compacted on 19 bytes of filename.
+    """
+    module = load_module()
+    directory = tmp_path / "state"
+    directory.mkdir()
+    (directory / "HANDOFF.md").write_text("## RESUME HERE #1\n\nx\n", encoding="utf-8")
+    src = tmp_path / "src.md"
+    src.write_text("KEEP the in-flight ids; drop exploration detail\n", encoding="utf-8")
+    argv = [
+        sys.executable, str(COMPACT), "--pane", "%999999",
+        "--state-dir", str(directory), "--guidance", "g.txt", "--prompt", "p.txt",
+        "--handover-block", str(directory / "HANDOFF.md"),
+        "--guidance-text", str(src), "--prompt-text", str(src), "--state-text", str(src),
+        "--defaults", str(DEFAULTS),
+    ]
+    # The pane refuses first (nothing written), so the reader is driven where the defect lived:
+    # a file whose CONTENT becomes the element. Passing a PATH must yield the text, never the path.
+    assert module.read_element_text(str(src)) == src.read_text(encoding="utf-8")
+    missing = tmp_path / "absent.md"
+    with pytest.raises(module.Refusal, match="cannot read"):
+        module.read_element_text(str(missing))
+    completed = subprocess.run(argv, capture_output=True, text=True, timeout=60, env=_no_server_env(tmp_path))
+    assert completed.returncode == 2, completed.stderr
+    _assert_nothing_written(directory)
 
 
 def _compact_argv(directory: Path, pane: str) -> list[str]:
