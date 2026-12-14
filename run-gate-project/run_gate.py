@@ -2724,6 +2724,12 @@ def _validate_config(cfg: dict, path: Path, *, central: bool) -> dict:
                 fail(f"{where} [defaults]: 'temp_root' must be a canonical "
                      "absolute host/runner-visible path without empty, '.' "
                      "or '..' components")
+            # This root becomes the PARENT of `-v` mount sources (the private
+            # git-config overlays), so it carries Docker's mount grammar too --
+            # a colon or comma here would pass allocation and then fail inside
+            # Docker, after admission and the shared locks, which is exactly
+            # the late refusal SPEC forbids.
+            validate_docker_mount_path(value, f"{where} [defaults].temp_root")
     if "resources" in cfg:
         _validate_resource_table(cfg["resources"], f"{where} [resources]",
                                  "central" if central else "project")
@@ -23634,9 +23640,12 @@ def _dispatch(argv: list[str] | None = None, *,
         lane = lanes[args.lane]
         if explicit_temp_root:
             check_configured_temp_root(temp_root, temp_root_source)
-        print(f"{PROG}: temp root {temp_root} (source: {temp_root_source}"
-              f"{'; fallback: <repo>/.run-gate/tmp when unavailable' if not explicit_temp_root else ''})",
-              flush=True)
+            # Disclosed ONLY when the key is declared: the operator's
+            # requirement is that the default surface does not change, and
+            # an unconditional line on every lane would. doctor still
+            # reports the effective root either way.
+            print(f"{PROG}: temp root {temp_root} "
+                  f"(source: {temp_root_source})", flush=True)
         if r2_flex_requested:
             # RG-265: validated and attached BEFORE anything is keyed by the
             # lane name -- a shard becomes its own lane instance from here on.
