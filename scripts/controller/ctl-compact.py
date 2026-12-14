@@ -240,13 +240,16 @@ def write_atomic(path: Path, text: str) -> None:
         raise
 
 
-def prepend_handover_block(handoff: Path, block: str) -> dict[str, Any]:
+def prepend_handover_block(handoff: Path, block: str, *, write: bool = True) -> dict[str, Any]:
     """Insert a new RESUME HERE block at the top, and say which one it superseded.
 
     HANDOFF.md is "an orientation, not the record"; the newest block is what a successor reads
     first, so it goes above everything and the number must be the previous number plus one. A
     hand-written number that skipped or repeated is refused: a successor reading "#12" twice
     cannot tell which of the two is current.
+
+    `write=False` plans only; see `append_state_section` for why every element is planned before
+    any is applied.
     """
     try:
         current = handoff.read_text(encoding="utf-8")
@@ -271,7 +274,8 @@ def prepend_handover_block(handoff: Path, block: str) -> dict[str, Any]:
         merged = current.rstrip("\n") + "\n\n" + block.rstrip("\n") + "\n"
     else:
         merged = current[:position] + block.rstrip("\n") + "\n\n" + current[position:]
-    write_atomic(handoff, merged)
+    if write:
+        write_atomic(handoff, merged)
     # The cap is on the NEWEST BLOCK, not on the file: resume-read.sh slices exactly that block and
     # truncates it (byte-identical in effect). Measured 2026-08/12: applying the 3000 B block cap to
     # the whole HANDOFF file made a normal handoff (a dozen superseded blocks, ~32 kB) impossible to
@@ -288,13 +292,19 @@ def prepend_handover_block(handoff: Path, block: str) -> dict[str, Any]:
     }
 
 
-def append_state_section(state: Path, section: str, archive: Path, decisions: Path | None = None) -> dict[str, Any]:
+def append_state_section(state: Path, section: str, archive: Path, decisions: Path | None = None,
+                         *, write: bool = True) -> dict[str, Any]:
     """Append a STATE section, rotating the oldest ones out when the file would pass its cap.
 
     Rotation is by WHOLE section (a section split across the live file and the archive is a section
     a successor cannot read), and the archive receives the exact removed text in order, with a
     pointer left at the top of the live file. Only sections before the newest one are eligible, so
     rotation can never discard the section just written.
+
+    `write=False` plans the result and writes NOTHING. `ctl compact` calls it that way first, for
+    every element, and only then applies each plan (A5): the refusals below are decided from the
+    inputs and a rotation, so they used to fire AFTER the handover block had already been written
+    — a partial run whose new block number made the retry impossible.
     """
     try:
         current = state.read_text(encoding="utf-8")
@@ -328,24 +338,28 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
         kept = merged[keep_from:]
         if not removed.strip():
             raise Refusal(f"cannot reduce {state} below {cap} B without discarding a section")
-        archive.parent.mkdir(parents=True, exist_ok=True)
-        if archive.exists():
-            archive_bytes = len(archive.read_text(encoding="utf-8").encode())
         header = (
             f"\n\n# Rotated out of {state.name} by ctl compact at {now_utc()} "
             f"(the exact removed text follows, in order; kept only because a live file must stay "
             f"under resume-read.sh's {cap} B cap).\n\n"
         )
-        write_atomic(archive, (archive.read_text(encoding="utf-8") if archive.exists() else "")
-                     + header + removed)
+        # The archive's existing text is read ONCE and reused for both the write and the size:
+        # reading it back after the write (the old shape) made a plan-only call report a size
+        # that depended on a write it did not perform.
+        archive_current = archive.read_text(encoding="utf-8") if archive.exists() else ""
+        archive_new = archive_current + header + removed
         pointer = (
             f"# Sections above this line were rotated to {archive.name} by ctl compact at "
             f"{now_utc()} (exact text, in order; the live file is capped at {cap} B).\n\n"
         )
         merged = pointer + kept
         rotated = 1
-        archive_bytes = len(archive.read_text(encoding="utf-8").encode())
-    write_atomic(state, merged)
+        archive_bytes = len(archive_new.encode())
+        if write:
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            write_atomic(archive, archive_new)
+    if write:
+        write_atomic(state, merged)
     return {
         "path": str(state),
         "bytes": len(merged.encode()),
@@ -503,19 +517,14 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         prompt_text,
     )
 
-    # Step 2: persist. Order matters only for the report; each write is independent and atomic.
-    handover = prepend_handover_block(handoff, block)
-    state_result = append_state_section(state, section_text, archive, state_dir / "DECISIONS.md")
-    write_atomic(guidance, guidance_text.rstrip("\n") + "\n")
-    write_atomic(prompt_path, prompt_text.rstrip("\n") + "\n")
-
-    # Step 3: checks over what was just written (sizes and the bytes on disk; the content was
-    # already decided in step 1b, so nothing here can refuse for a reason the caller could have
-    # been told before the write).
-    checks = file_report(
-        {"handover_block": handover_block, "guidance": guidance, "resume_prompt": prompt_path},
-        prompt_path,
-    )
+    # Step 2: PLAN every element and decide every remaining refusal BEFORE the first byte changes (A5).
+    # The HANDOFF block number, the STATE cap and its rotation are all decidable from the inputs plus
+    # a rotation, so writing the handover first and then refusing on STATE was a partial run: the new
+    # block number made the caller's retry fail the "next block must be #N+1" check. Planned first,
+    # applied second, so a refusal leaves the tree exactly as it was found.
+    handover = prepend_handover_block(handoff, block, write=False)
+    state_result = append_state_section(state, section_text, archive, state_dir / "DECISIONS.md",
+                                        write=False)
     if not handover["within_cap"]:
         raise Refusal(
             f"the new handover block is {handover['block_bytes']} B, past the {handover['cap']} B "
@@ -524,6 +533,22 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         )
     if not state_result["within_cap"]:
         raise Refusal(f"STATE.md is {state_result['bytes']} B past its {state_result['cap']} B cap")
+
+    # Step 2b: APPLY. Re-planning (write=True) recomputes from the same inputs it just validated.
+    handover = prepend_handover_block(handoff, block)
+    state_result = append_state_section(state, section_text, archive, state_dir / "DECISIONS.md")
+    write_atomic(guidance, guidance_text.rstrip("\n") + "\n")
+    write_atomic(prompt_path, prompt_text.rstrip("\n") + "\n")
+
+    # Step 3: checks over what was just written (sizes and the bytes on disk). The CONTENT refusals
+    # were decided in step 1b and the CAP refusals in step 2, both before the first write, so nothing
+    # here can refuse for a reason the caller could have been told before a byte changed. The
+    # cap checks that used to sit here were dead once step 2 planned them: the same predicate, one
+    # deciding site.
+    checks = file_report(
+        {"handover_block": handover_block, "guidance": guidance, "resume_prompt": prompt_path},
+        prompt_path,
+    )
 
     # Step 4: the detached helper. setsid, so closing this harness cannot take it down with it.
     log = state_dir / args.log
