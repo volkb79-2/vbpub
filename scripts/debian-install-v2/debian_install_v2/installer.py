@@ -121,22 +121,37 @@ def _root_size_evidence(sectors: int) -> str:
     return f"{sectors * 512 / GIB:.3f} GiB ({sectors} sectors)"
 
 
+_PERCENTAGE_RAISE_STEPS = (100, 50, 25, 10, 5, 1)
+
+
 def _percentage_rebalance_trial(
     root_spec: layout_policy.DiskSpec,
+    *,
+    step: int = 100,
+    volume_index: int | None = None,
 ) -> layout_policy.DiskSpec | None:
-    """Trial root +1% and its competing percentage allocation -1%, in one change."""
-    step = 100
+    """Build one root raise with exactly one competing percentage lowered."""
     if root_spec.root.kind != "percent" or root_spec.root.value + step > 10000:
         return None
     new_root = layout_policy.Size("percent", root_spec.root.value + step)
     if root_spec.data.kind == "partitions":
-        if not any(v.size.kind == "percent" for v in root_spec.data.volumes):
+        percent_indexes = [
+            index for index, volume in enumerate(root_spec.data.volumes)
+            if volume.size.kind == "percent"
+        ]
+        if not percent_indexes:
+            return None
+        selected = percent_indexes[0] if volume_index is None else volume_index
+        if selected not in percent_indexes:
+            return None
+        selected_volume = root_spec.data.volumes[selected]
+        if selected_volume.size.value <= step:
             return None
         volumes = tuple(
-            replace(v, size=layout_policy.Size("percent", v.size.value - step))
-            if v.size.kind == "percent"
-            else v
-            for v in root_spec.data.volumes
+            replace(volume, size=layout_policy.Size("percent", volume.size.value - step))
+            if index == selected
+            else volume
+            for index, volume in enumerate(root_spec.data.volumes)
         )
         return replace(
             root_spec,
@@ -159,6 +174,57 @@ def _percentage_rebalance_trial(
             ),
         )
     return None
+
+
+def _percentage_raise_candidates(
+    root_spec: layout_policy.DiskSpec,
+) -> list[tuple[str, layout_policy.DiskSpec]]:
+    """Each stable ``(label, spec)`` is one same-change alternative the message can name."""
+    if root_spec.root.kind != "percent" or root_spec.root.value >= 10000:
+        return []
+    candidates: list[tuple[str, layout_policy.DiskSpec]] = []
+    if root_spec.data.kind == "partitions":
+        percent_indexes = [
+            index for index, volume in enumerate(root_spec.data.volumes)
+            if volume.size.kind == "percent"
+        ]
+        for step in _PERCENTAGE_RAISE_STEPS:
+            for index in percent_indexes:
+                candidate = _percentage_rebalance_trial(
+                    root_spec, step=step, volume_index=index
+                )
+                if candidate is not None:
+                    candidates.append(("volume-percentages", candidate))
+    elif root_spec.data.kind == "lvm":
+        pv = root_spec.data.pv_size
+        if pv.kind == "percent":
+            for step in _PERCENTAGE_RAISE_STEPS:
+                candidate = _percentage_rebalance_trial(root_spec, step=step)
+                if candidate is not None:
+                    candidates.append(("pv-size", candidate))
+
+    if root_spec.data.kind in {"none", "subvolumes"}:
+        candidates.append((
+            "full-raise",
+            replace(root_spec, root=layout_policy.Size("percent", 10000)),
+        ))
+    else:
+        has_star_competitor = (
+            root_spec.data.kind == "partitions"
+            and any(volume.size.is_star for volume in root_spec.data.volumes)
+        ) or (
+            root_spec.data.kind == "lvm"
+            and root_spec.data.pv_size.is_star
+        )
+        if has_star_competitor:
+            for step in _PERCENTAGE_RAISE_STEPS:
+                new_root = root_spec.root.value + step
+                if new_root <= 10000:
+                    candidates.append((
+                        "full-raise",
+                        replace(root_spec, root=layout_policy.Size("percent", new_root)),
+                    ))
+    return candidates
 
 
 TELEGRAM_MESSAGE_LIMIT = 4096
@@ -3078,6 +3144,39 @@ MaxFileSec=1month
             )
         return f"raise partitioning.root to at least the current {current_size}"
 
+    def _trial_grows(
+        self,
+        spec: layout_policy.DiskSpec,
+        *,
+        root_start: int,
+        pool_end: int,
+        current_sectors: int,
+        planned_sectors: int,
+    ) -> bool:
+        """Prove one candidate grows the root and, for LVM, that its full plan fits."""
+        try:
+            plan = layout_policy.plan_pool(
+                spec,
+                root_start=root_start,
+                pool_end=pool_end,
+                root_current_size=current_sectors,
+                min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
+            )
+        except layout_policy.LayoutPolicyError:
+            return False
+        if plan.root_size <= planned_sectors:
+            return False
+        if spec.data.kind == "lvm":
+            pv_sectors = plan.extents[0][1] if plan.extents else 0
+            try:
+                layout_policy.plan_lvs(
+                    spec.data,
+                    layout_policy.estimate_vg_extents(pv_sectors),
+                )
+            except layout_policy.LayoutPolicyError:
+                return False
+        return True
+
     def _btrfs_percentage_root_raise_remedy(
         self,
         root_spec: layout_policy.DiskSpec,
@@ -3087,33 +3186,23 @@ MaxFileSec=1month
         current_sectors: int,
         planned_sectors: int,
     ) -> str:
-        """Name a percentage-root remedy only when a re-plan proves that lever."""
-        if root_spec.data.kind in {"partitions", "lvm"}:
-            raise_spec = _percentage_rebalance_trial(root_spec)
-        else:
-            raise_spec = replace(
-                root_spec,
-                root=layout_policy.Size("percent", 10000),
-            )
-        raise_plan = None
-        if raise_spec is not None:
-            try:
-                raise_plan = layout_policy.plan_pool(
-                    raise_spec,
-                    root_start=root_start,
-                    pool_end=pool_end,
-                    root_current_size=current_sectors,
-                    min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
-                )
-            except layout_policy.LayoutPolicyError:
-                pass
-        if raise_plan is not None and raise_plan.root_size > planned_sectors:
-            if root_spec.data.kind == "partitions":
+        """Search proven same-change alternatives before naming a fallback."""
+        for label, candidate in _percentage_raise_candidates(root_spec):
+            if not Installer._trial_grows(
+                self,
+                candidate,
+                root_start=root_start,
+                pool_end=pool_end,
+                current_sectors=current_sectors,
+                planned_sectors=planned_sectors,
+            ):
+                continue
+            if label == "volume-percentages":
                 return (
                     "raising partitioning.root requires lowering the partitioning.data "
                     "volume percentages in the same change, or use a larger pool"
                 )
-            if root_spec.data.kind == "lvm":
+            if label == "pv-size":
                 return (
                     "raising partitioning.root requires lowering partitioning.data.pv_size "
                     "in the same change, or use a larger pool"
@@ -3127,17 +3216,14 @@ MaxFileSec=1month
                 root_spec,
                 reserve=layout_policy.Size("gib", 0),
             )
-            try:
-                reserve_plan = layout_policy.plan_pool(
-                    reserve_spec,
-                    root_start=root_start,
-                    pool_end=pool_end,
-                    root_current_size=current_sectors,
-                    min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
-                )
-            except layout_policy.LayoutPolicyError:
-                reserve_plan = None
-            if reserve_plan is not None and reserve_plan.root_size > planned_sectors:
+            if Installer._trial_grows(
+                self,
+                reserve_spec,
+                root_start=root_start,
+                pool_end=pool_end,
+                current_sectors=current_sectors,
+                planned_sectors=planned_sectors,
+            ):
                 return (
                     "lowering partitioning.reserve_gb in the same change (which grows the "
                     "percentage root), or use a larger pool"
