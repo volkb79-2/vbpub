@@ -270,6 +270,7 @@ def test_btrfs_fixed_root_replans_actual_tail_swap_geometry_before_naming_a_rais
         - layout_policy.SECTORS_PER_GIB
     )
     message = str(raised.value)
+    assert "the plan itself would shrink the btrfs root" in message
     assert "over-allocates the pool by 3.19 GiB" in message
     assert "raise partitioning.root to at least" not in message
     assert "reduce swap_disk_total_gb to 1 GiB" in message
@@ -366,7 +367,20 @@ def test_btrfs_percentage_root_fix_with_swap_off_plans_after_lowering_data_perce
             root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
         )
     message = str(raised.value)
-    assert "lowering the partitioning.data volume percentages in the same change" in message
+    disk_sectors = DISK_GIB * 1024 ** 3 // 512
+    reserve_sectors = 4 * 1024 ** 3 // 512
+    pool_end = layout_policy.gpt_safe_end(disk_sectors) - reserve_sectors
+    planned_root_sectors = (
+        (pool_end - ROOT_START) * 25 // 100 // layout_policy.ALIGN
+    ) * layout_policy.ALIGN
+    assert message == BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.format(
+        current_size=_root_size_evidence(20 * 1024 ** 3 // 512),
+        planned_size=_root_size_evidence(planned_root_sectors),
+        remedy=(
+            "raising partitioning.root requires lowering the partitioning.data "
+            "volume percentages in the same change, or use a larger pool"
+        ),
+    )
     remedy = plan_at_pool_end(
         installer,
         partitioning={
@@ -390,6 +404,7 @@ def test_btrfs_percentage_100_root_remedy_names_reserve_gb(tmp_path):
             ROOT_START,
             20 * 1024 ** 3 // 512,
         ),
+        preserve_root_size_gb=4,
         swap_policy="off",
         swap_disk_total_gb=None,
         swap_partition_count=0,
@@ -404,8 +419,18 @@ def test_btrfs_percentage_100_root_remedy_names_reserve_gb(tmp_path):
             root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
         )
     message = str(raised.value)
-    assert "lowering partitioning.reserve_gb" in message
-    assert "partitioning.data volume percentages" not in message
+    disk_sectors = DISK_GIB * 1024 ** 3 // 512
+    reserve_sectors = 40 * 1024 ** 3 // 512
+    pool_end = layout_policy.gpt_safe_end(disk_sectors) - reserve_sectors
+    planned_root_sectors = pool_end - ROOT_START
+    assert message == BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.format(
+        current_size=_root_size_evidence(20 * 1024 ** 3 // 512),
+        planned_size=_root_size_evidence(planned_root_sectors),
+        remedy=(
+            "lowering partitioning.reserve_gb in the same change (which grows the "
+            "percentage root), or use a larger pool"
+        ),
+    )
 
     remedy = plan_at_pool_end(
         installer,
@@ -449,8 +474,23 @@ def test_btrfs_percentage_lvm_remedy_names_pv_size_at_actual_tail_swap_end(tmp_p
             root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
         )
     message = str(raised.value)
-    assert "lowering partitioning.data.pv_size" in message
-    assert "partitioning.data volume percentages" not in message
+    disk_sectors = DISK_GIB * 1024 ** 3 // 512
+    swap_sectors = 1 * 1024 ** 3 // 512
+    reserve_sectors = 4 * 1024 ** 3 // 512
+    pool_end = (
+        layout_policy.gpt_safe_end(disk_sectors) - swap_sectors - reserve_sectors
+    )
+    planned_root_sectors = (
+        (pool_end - ROOT_START) * 25 // 100 // layout_policy.ALIGN
+    ) * layout_policy.ALIGN
+    assert message == BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.format(
+        current_size=_root_size_evidence(20 * 1024 ** 3 // 512),
+        planned_size=_root_size_evidence(planned_root_sectors),
+        remedy=(
+            "raising partitioning.root requires lowering partitioning.data.pv_size "
+            "in the same change, or use a larger pool"
+        ),
+    )
 
     actual_pool_end = (
         layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
@@ -501,6 +541,7 @@ def test_btrfs_fixed_root_refusal_names_allocation_or_disk_fix_when_root_alone_f
             root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
         )
     message = str(raised.value)
+    assert "the plan itself would shrink the btrfs root" in message
     assert (
         f"raising partitioning.root to the current "
         f"{_root_size_evidence(20 * 1024 ** 3 // 512)}"
@@ -692,6 +733,7 @@ def test_btrfs_fixed_root_raise_replans_against_actual_tail_swap_pool(tmp_path, 
             root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
         )
     message = str(raised.value)
+    assert "the plan itself would shrink the btrfs root" in message
     actual_pool_end = (
         layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
         - 4 * 1024 ** 3 // 512
