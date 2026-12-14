@@ -1901,6 +1901,29 @@ def _resume_btrfs_installer(
     return installer
 
 
+def _ext4_installer(tmp_path: Path, monkeypatch) -> Installer:
+    """An ext4, schema-2 installer wired to a real StateStore."""
+    config = Config(
+        schema_version=2,
+        swap_policy="on",
+        swap_partition_count=4,
+        credential_mode="systemd",
+        state_dir=str(tmp_path / "state"),
+        log_dir=str(tmp_path / "logs"),
+    )
+    installer = Installer(config, BoundaryActions(), inspect_host=False)
+    installer._install_complete_marker = tmp_path / "install-v2-complete"
+    installer.root_fs = "ext4"
+    installer.root_disk = "vda"
+    installer.root_partition_path = "/dev/vda3"
+    installer.root_number = 3
+    store = StateStore(config.state_dir)
+    store.save_new(StateStore.new(config))
+    installer.state = store
+    monkeypatch.setattr(installer, "_secure_bootstrap_files", lambda: None)
+    return installer
+
+
 def test_host_setup_snapshot_runs_once_and_is_the_last_successful_step(tmp_path):
     actions = _snapshot_actions()
     installer = _btrfs_installer(tmp_path, actions=actions)
@@ -2115,11 +2138,7 @@ def test_failed_legacy_cleanup_is_not_settled_and_resume_reruns(
     tmp_path, monkeypatch,
 ):
     """A marker written before a failed cleanup tail does not settle stage two."""
-    actions = BoundaryActions()
-    installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
-    installer.root_fs = "ext4"
-    installer.root_partition_path = "/dev/vda3"
-    installer.root_number = 3
+    installer = _ext4_installer(tmp_path, monkeypatch)
     marker = Path(installer.config.state_dir) / "stage2_done"
     marker.touch()
     installer._install_complete_marker.touch()
@@ -2129,6 +2148,12 @@ def test_failed_legacy_cleanup_is_not_settled_and_resume_reruns(
     monkeypatch.setattr(installer, "_stage2", lambda: called.append("stage2"))
     monkeypatch.setattr(installer, "_remove_controller_ssh_key", lambda: None)
 
+    state = installer.state.load()
+    assert marker.exists()
+    assert installer._install_complete_marker.exists()
+    assert state["steps"]["cloud_init_cache_cleanup"]["status"] == "failed"
+    assert state["phase"] == "stage2"
+    assert state["status"] == "failed"
     assert installer.stage2_complete is False
     assert installer.resume() is True
 
