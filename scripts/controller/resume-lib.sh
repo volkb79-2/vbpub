@@ -29,6 +29,30 @@ not_ready_said=0                   # one "not ready" reason per wait_idle, not o
 
 # Test seams: <RESUME_PREFIX>_POLL (seconds between polls), _IDLE_TRIES, _TYPE_PAUSE, _FINAL_WAIT.
 seam() { local v=${RESUME_PREFIX}_$1; printf '%s' "${!v:-$2}"; }
+
+tmux() {
+  # THE ONE WAY this library reaches tmux (A6). Every call below goes through here, not because a
+  # wrapper is tidier but because a bare `tmux` in a FUNCTION inherits nothing: ctl-compact.py
+  # preflights the pane on an EXPLICIT `-S <socket>` (CONTROLLER_TMUX_SOCKET, because TMUX_TMPDIR
+  # does NOT isolate a client from an existing server) and then launches the helper, which sources
+  # this file. Before this wrapper, the helper's `has-session`/`display`/`capture-pane`/`send-keys`
+  # all resolved against WHATEVER server the caller's environment selected -- so the preflight's
+  # guarantee covered the pane it checked and not the pane that got the keystrokes.
+  #
+  # `command` is what makes the name safe: it runs the binary, never this function. A test that
+  # wants to intercept tmux still can, by putting a stub earlier on PATH (that is how
+  # tests/test-compact-resume.sh has always worked, and it keeps working because the stub is a
+  # separate process, not a shell function).
+  #
+  # Unset (the normal case) this is byte-identical to the bare `tmux` call it replaces: no extra
+  # argument is passed at all.
+  local socket=${CONTROLLER_TMUX_SOCKET:-}
+  if [[ -n $socket ]]; then
+    command tmux -S "$socket" "$@"
+  else
+    command tmux "$@"
+  fi
+}
 poll=$(seam POLL 2) idle_tries=$(seam IDLE_TRIES 900)
 type_pause=$(seam TYPE_PAUSE 1) final_wait=$(seam FINAL_WAIT 10)
 
