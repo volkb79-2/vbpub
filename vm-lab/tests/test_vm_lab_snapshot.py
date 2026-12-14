@@ -98,11 +98,16 @@ def test_snapshot_refuses_to_overwrite_an_existing_label(snap_rig, host, capsys)
 
 
 def test_snapshot_does_not_copy_fully_when_the_reflink_is_impossible(snap_rig, host, capsys):  # noqa: F811
-    """A checkpoint is only worth having if it is a reflink clone: refuse rather than copy."""
+    """A checkpoint is only worth having if it is a reflink clone, so there is no full-copy option."""
     host.cp_plan = [(CROSS_DEVICE, True)]
-    assert snapshot(snap_rig, "x", "--allow-full-copy") == 1
+    assert snapshot(snap_rig, "x") == 1
     err = capsys.readouterr().err
     assert "cannot reflink" in err
+    # The error offers --allow-full-copy generically; `disk snapshot` does not declare it,
+    # so the offer is a dead end here and the refusal is final. Assert the parser agrees.
+    assert "--allow-full-copy" not in vm_lab.build_parser(GENERIC_PROFILE).format_help().split(
+        "disk snapshot"
+    )[1].split("disk snapshots")[0]
     assert not (snap_rig.state / "disk.snapshot-x.raw").exists()
     assert not (snap_rig.state / ".disk.snapshot-x.raw.partial").exists()
 
@@ -128,7 +133,7 @@ def test_snapshots_lists_labels_in_name_order(snap_rig, capsys):  # noqa: F811
     assert snapshot(snap_rig, "b") == 0
     assert snapshot(snap_rig, "a") == 0
     assert snapshots(snap_rig) == 0
-    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[snapshot]")]
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("[snapshots]")]
     assert [line.split("label=")[1].split()[0] for line in lines] == ["a", "b"]
     assert all("sha256=" in line for line in lines)
 

@@ -3187,7 +3187,10 @@ def cmd_disk_snapshots(profile: VmProfile, args: argparse.Namespace) -> int:
         label = image.name[len("disk.snapshot-") : -len(".raw")]
         digest_file = state_dir / SNAPSHOT_DIGEST_TEMPLATE.format(label=label)
         recorded = digest_file.read_text().split()[0] if digest_file.is_file() else "no-digest-file"
-        print(f"[snapshot] label={label} size={image.stat().st_size} sha256={recorded}", flush=True)
+        # The plural prefix is deliberate: `disk snapshot` prints "[snapshot] <path>",
+        # so a single shared prefix would make a listing line and a creation line
+        # indistinguishable to a script filtering the output.
+        print(f"[snapshots] label={label} size={image.stat().st_size} sha256={recorded}", flush=True)
     return 0
 
 
