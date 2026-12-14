@@ -132,7 +132,7 @@ how these choices stay in sync with their owning schemas and registries.
 | `nyxloom lint` | Frontmatter schema + carve-quality rules (SPEC §6); gates the carve commit. Also validates the managed per-entry backlog: entry frontmatter (BLG2) and the generated `backlog/INDEX.md` freshness (BLG3), when a project adopts `[backlog_entries]` | No |
 | `nyxloom backlog` | Managed per-entry issue tracker (`nyxloom-trove/backlog/`, one file per entry): `new`/`promote`/`note`/`set-status`/`list`/`show`/`index`; merge auto-ticks linked entries to `merged`. Design authority: [docs/backlog-entries-spec.md](docs/backlog-entries-spec.md); adoption: [docs/CONSUMERS.md](docs/CONSUMERS.md) | No |
 | `nyxloom usage` | Metadata-only Claude Code usage tree, chart data, interactive offline single-file HTML, and paginated PDF, plus dated API-equivalent USD estimates, experimental weighted units, observed reset windows, and private operator anchors/calibration. Report JSON preserves `usage-report-v1` with its `usage-charts-v1` extension. Adoption: [docs/CONSUMERS.md#report-claude-code-usage](docs/CONSUMERS.md#report-claude-code-usage); HTML: [interactive report](docs/CONSUMERS.md#interactive-html-report); PDF: [PDF export](docs/CONSUMERS.md#pdf-export); rationale: [design guide](docs/DESIGN-GUIDE.md#pdf-usage-report). | No |
-| `nyxloom-harness` session tools | Search session words and return ranked session IDs; mechanically extract from Claude Code, Codex, Pi, OpenCode, and Reasonix logs; discover/report sessions; resolve bare IDs; render or highlight Markdown; and follow live streams with optional attention delivery. User guide: [`session_extract/README.md`](src/nyxloom/session_extract/README.md); search rationale: [design guide](docs/DESIGN-GUIDE.md#local-session-search). | No |
+| `nyxloom-harness` session tools | Search session words and return ranked session IDs; mechanically extract from Claude Code, Codex, Pi, OpenCode, and Reasonix logs; discover/report sessions; report family usage with Claude content-block deduplication and linked controller runs; resolve bare IDs; render or highlight Markdown; and follow live streams with optional attention delivery. User guide: [`session_extract/README.md`](src/nyxloom/session_extract/README.md); search rationale: [design guide](docs/DESIGN-GUIDE.md#local-session-search). | No |
 | `nyxloomctl tick` | One operator reconcile pass: scan → dispatch/detect/collect → events → render → notify → exit | No |
 | Attempt wrapper | Runs one CLI leg detached; tees log; writes typed receipt with exit code; holds/releases flock leases | Only the launched agent |
 | Route adapters | Per-CLI dispatch/resume/probe/usage-extraction templates, table-driven from `routes.toml` | No |
@@ -399,6 +399,7 @@ verbatim and rejects `--redact-pattern`.
 
 ## Documents
 
+- [Session-family usage report](docs/CONSUMERS.md#extract-a-session-family-usage-report) — use `nyxloom-harness extract-usage` for per-session tokens, context growth, costs, and compactions.
 - [Primary CLI reference](docs/CLI-REFERENCE.md) — complete installed-command
   grammar, behavior, side effects, and cli-extended adoption findings.
 - [Harness CLI specification](docs/HARNESS-CLI-SPEC.md) — generated grammar and

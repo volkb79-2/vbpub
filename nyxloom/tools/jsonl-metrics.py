@@ -7,6 +7,9 @@ for later experiments in the same program: every subcommand takes one or
 more transcript JSONL paths and prints ONLY small aggregate tables — it
 never dumps raw transcript content, because these files are multi-MB and
 must never be `cat`/`Read` directly into an agent's own context.
+This repository utility requires the Nyxloom source package in the adjacent
+`src/` directory; it deliberately imports that checkout's parser instead of
+an installed wheel, and copying this file elsewhere is unsupported.
 
 Transcript line schema (Claude Code subagent/session JSONL):
   - one JSON object per line; `type` in {user, assistant, attachment, ...}
@@ -14,6 +17,12 @@ Transcript line schema (Claude Code subagent/session JSONL):
     cache_creation_input_tokens, output_tokens, ...}; message.content is a
     list of blocks, tool_use blocks carry {type:"tool_use", name, input}
   - top-level `timestamp` is ISO-8601 UTC ("...Z") on every line
+
+Call indices follow the shared Claude usage projection: repeated safe
+``message.id`` rows count once, conflicting or unidentified usage is omitted,
+and only rows with a complete timestamp and at least one valid token
+dimension receive an index. Tool blocks from all copies of a message share
+that unique call index.
 
 pi run-stream line schema (`pi --mode json`, the shape the controller keeps
 under `artifacts/*/codex/runs/*.jsonl`):
@@ -67,6 +76,19 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+# This repository utility shares its parser with the source checkout. Resolve
+# the package beside this file so a globally installed Nyxloom release cannot
+# silently provide a stale parser while reviewing an uninstalled worktree.
+_SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(_SOURCE_ROOT))
+
+from nyxloom.session_extract.usage_records import (
+    ClaudeDedupeStats,
+    claude_usage_record,
+    iter_jsonl_records,
+    iter_unique_claude_messages,
+)
+
 W_INPUT = 1.0
 W_CACHE_READ = 0.1
 W_CACHE_CREATE = 1.25
@@ -105,73 +127,118 @@ class Call:
 
 
 def _parse_ts(s: str) -> datetime:
-    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%S.%fZ")
+    value = f"{s[:-1]}+00:00" if s.endswith("Z") else s
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("timestamp must include a timezone")
+    return parsed
 
 
 def load_calls(path: Path) -> list[Call]:
+    """Load unique, timestamp-qualified Claude usage in call-index order."""
     calls: list[Call] = []
-    idx = 0
-    with open(path, "r", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if obj.get("type") != "assistant":
-                continue
-            msg = obj.get("message") or {}
-            usage = msg.get("usage")
-            if not usage:
-                continue
-            ts_raw = obj.get("timestamp")
-            try:
-                ts = _parse_ts(ts_raw) if ts_raw else None
-            except ValueError:
-                ts = None
-            if ts is None:
-                continue
-            calls.append(
-                Call(
-                    idx=idx,
-                    ts=ts,
-                    input_tokens=int(usage.get("input_tokens") or 0),
-                    cache_read=int(usage.get("cache_read_input_tokens") or 0),
-                    cache_creation=int(usage.get("cache_creation_input_tokens") or 0),
-                    output_tokens=int(usage.get("output_tokens") or 0),
-                )
-            )
-            idx += 1
+    for idx, usage, ts in _iter_indexed_claude_calls(path):
+        calls.append(Call(
+            idx=idx,
+            ts=ts,
+            input_tokens=usage.input_tokens or 0,
+            cache_read=usage.cache_read_tokens or 0,
+            cache_creation=usage.cache_creation_tokens or 0,
+            output_tokens=usage.output_tokens or 0,
+        ))
     return calls
 
 
 def iter_tool_uses(path: Path):
     """Yield (call_idx, tool_name, tool_input) for every tool_use block,
     in the same idx space as load_calls (sequential assistant-message order)."""
-    idx = 0
-    with open(path, "r", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if obj.get("type") != "assistant":
-                continue
-            msg = obj.get("message") or {}
-            usage = msg.get("usage")
-            if not usage:
-                continue
-            content = msg.get("content")
-            if isinstance(content, list):
-                for block in content:
-                    if isinstance(block, dict) and block.get("type") == "tool_use":
-                        yield idx, block.get("name"), (block.get("input") or {})
-            idx += 1
+    for idx, _tool_id, name, tool_input in _iter_tool_uses_full_records(path):
+        yield idx, name, tool_input
+
+
+def _iter_tool_uses_full_records(path: Path):
+    """Yield indexed tool-use metadata with the same deduped call filter."""
+    from nyxloom.session_extract.adapters import claude_code
+
+    index_by_message_id = {
+        usage.message_id: idx
+        for idx, usage, _timestamp in _iter_indexed_claude_calls(path)
+    }
+    filtered_position = 0
+    for _line_index, record in iter_jsonl_records(path):
+        if not claude_code.is_conversation_record(record):
+            continue
+        marker = str(record.get("uuid") or f"line{filtered_position}")
+        filtered_position += 1
+        usage = claude_usage_record(record, marker=marker)
+        if (
+            usage is None
+            or not usage.assistant_call
+            or usage.message_id not in index_by_message_id
+        ):
+            continue
+        # Membership proves this message ID already has a representative that
+        # passed load_calls' timestamp and usage checks. Keep tool blocks from
+        # repeated copies even if that copy has a malformed timestamp.
+        message = record.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    yield (
+                        index_by_message_id[usage.message_id], block.get("id"),
+                        block.get("name"), block.get("input") or {},
+                    )
+
+
+def _iter_indexed_claude_calls(path: Path):
+    """Yield unique, timestamp-qualified Claude usage with stable call indices."""
+    from nyxloom.session_extract.adapters import claude_code
+
+    usage_records = []
+    filtered_position = 0
+    for _line_index, record in iter_jsonl_records(path):
+        if not claude_code.is_conversation_record(record):
+            continue
+        marker = str(record.get("uuid") or f"line{filtered_position}")
+        filtered_position += 1
+        usage = claude_usage_record(record, marker=marker)
+        if usage is None:
+            continue
+        usage_records.append(usage)
+
+    first_qualified_ts_by_message_id: dict[str, datetime] = {}
+    for usage in usage_records:
+        if not usage.assistant_call or usage.message_id is None or not usage.timestamp:
+            continue
+        try:
+            timestamp = _parse_ts(usage.timestamp)
+        except ValueError:
+            continue
+        first_qualified_ts_by_message_id.setdefault(usage.message_id, timestamp)
+
+    dedupe_stats = ClaudeDedupeStats()
+    index = 0
+    token_fields = (
+        "input_tokens", "cache_creation_tokens", "cache_read_tokens", "output_tokens",
+    )
+    for usage in iter_unique_claude_messages(usage_records, dedupe_stats):
+        if usage.kind != "call" or not usage.assistant_call:
+            continue
+        if usage.marker in dedupe_stats.ambiguous_markers:
+            continue
+        if all(getattr(usage, field_name) is None for field_name in token_fields):
+            continue
+        try:
+            timestamp = _parse_ts(usage.timestamp) if usage.timestamp else None
+        except ValueError:
+            timestamp = None
+        if timestamp is None and usage.message_id is not None:
+            timestamp = first_qualified_ts_by_message_id.get(usage.message_id)
+        if timestamp is None:
+            continue
+        yield index, usage, timestamp
+        index += 1
 
 
 # --------------------------------------------------------------------------
@@ -928,29 +995,8 @@ class Boundary:
 
 
 def iter_tool_uses_full(path: Path):
-    """Like iter_tool_uses but also yields the tool_use_id:
-    (call_idx, tool_use_id, tool_name, tool_input)."""
-    idx = 0
-    with open(path, "r", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if obj.get("type") != "assistant":
-                continue
-            msg = obj.get("message") or {}
-            if not msg.get("usage"):
-                continue
-            content = msg.get("content")
-            if isinstance(content, list):
-                for block in content:
-                    if isinstance(block, dict) and block.get("type") == "tool_use":
-                        yield idx, block.get("id"), block.get("name"), (block.get("input") or {})
-            idx += 1
+    """Yield indexed tool-use metadata with load_calls' exact filter."""
+    yield from _iter_tool_uses_full_records(path)
 
 
 def _tool_result_lengths(path: Path) -> dict[str, int]:

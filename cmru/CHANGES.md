@@ -4,6 +4,127 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+<!-- KI-30 originally refused a tagged release while this body was non-empty. KI-78 now
+     folds pending notes into the version section in the disposable release candidate.
+     KI-23 still refuses a hand-authored `## [6.0.0] - UNRELEASED` heading, so this file
+     carries no 6.0.0 draft. The operator upgrade guide is `docs/UPGRADING-6.0.md`; the
+     pre-6.0 hand-written text is recoverable at `68a03b4fe^:cmru/CHANGES.md`.
+
+     6.0.0 release notes (LANDPREP, 2026-10-06): `cmru release` generates the `## [6.0.0]`
+     section below from the commit subjects since `cmru-v5.5.0`; a hand-written 6.0.0 section
+     cannot coexist with it (the generator refuses to overwrite one). The pre-wave hand-written
+     [Unreleased] bullets (versions/age-window, OCI rolling tags, secret-overlay and mutation
+     hardening) describe work already shipped in 5.5.0 or covered by those commit subjects, so
+     nothing from them is lost by leaving this body empty. The breaking changes (command
+     grammar, exit codes, retired cmru-agent/cmru-controller, cli-extended as a wheel
+     dependency) are in `docs/UPGRADING-6.0.md`.
+
+     PROVISIONAL RELEASE: the R2 mutation campaign for 6.0.0 was postponed by operator
+     decision 2026-10-06 and is tracked as KI-62 (`KNOWN_ISSUES_TODO_BACKLOG.md`); the
+     release ran `gate-provisional`, whose evidence carries `.assay/mutation-postponed-cmru.json`.
+     The release-notes commit subject (`docs(cmru): 6.0.0 release notes ...`) states this in the
+     generated Documentation list. TODO(cmru-6.0 post-release): once KI-62 is closed, append a
+     one-line pointer to the 6.0.x notes.
+
+     HOTFIX (KI-63, 2026-10-06): the release-gate secret-overlay inventory no longer aborts on
+     a directory owned by another uid that it cannot list (e.g. the live Mattermost postgres
+     volume); it skips it with a stderr WARN. The release-notes generator picks this up from
+     the `fix(cmru): ...` commit subject. -->
+
+<!-- cmru: pending release notes begin -->
+
+<!-- cmru: pending release notes end -->
+
+<!-- cmru: release history -->
+
+## [8.1.1] - 2026-12-14
+<!-- cmru: generated -->
+<!-- cmru: source-end=6a772a8e1d52645c9f4ba4e7e5cf101ee9bddc70 -->
+
+### Fixed
+- fix(cmru): refresh project records through the orchestration root (eaa3168ff)
+- fix(cmru): name the retained candidate in promotion failures (bd3a2bba6)
+- fix(cmru): update release dry-run test stub after KI-201 rename (69d10bf1e)
+- fix(cmru): make release handler preconditions use the selected project (1ea48a7b9)
+- fix(cmru): make the evidence rollback boundary directly testable (412277871)
+- fix(cmru): make survivor reuse validation self-contained (527bc158a)
+- fix(cmru): resume clean R2 survivors without replaying them (a8d72a678)
+- fix(cmru): derive wheel-publish selector from the distribution and preflight per-project handlers (ec91dffee)
+- fix(cmru): refuse the evidence rollback project boundary (bc92892b0)
+- fix(cmru): guard release rollback at the project root (a1ecadf06)
+- fix(tester-unified): restore argument-first build refusals (17545cf91)
+- fix(cmru): preserve abandon operator path for legacy tag checks (4e1185d14)
+- fix(cmru): handle clean promotion and degraded evidence retention (134378071)
+- fix(cmru): retire unreachable abandon candidates and cover the skill (3bfe17802)
+- fix(cmru): close bundle hardening gate gaps (2a5d66331)
+- fix(cmru): reject project-owned bundle staging paths (KI-181) (23ee9e3f6)
+- fix(cmru): protect bundle secret classes case-insensitively (KI-167) (750fc8f75)
+- fix(cmru): fast-forward caller main only when behind (KI-239) (3dc5f5d5c)
+- fix(cmru): the KI-238 advisory report must not lie or abort (review round 1) (51b52838c)
+- fix(cmru): scope the ahead report's project roots against the Git root (KI-238) (4c1920654)
+- fix(cmru): the ahead-of-origin guard becomes an advisory report (KI-238) (f1b58abd9)
+- fix(cmru): page the installer's release listing (KI-202 second half) (043943b8e)
+
+### Changed
+- KI-158 cover release retention refusal paths (fa3bec6fc)
+- WIP(release-src): preserve dead agent's in-progress docs/tests before resume (ce2d57dac)
+- release: retain the published branch and promotion recovery (4af637987)
+- release: make the checked-out commit the default source (b0e973893)
+- KI-158: keep one drain evidence rollback witness (944aa663f)
+- KI-158: witness the drain evidence rollback boundary (00c8997de)
+- KI-158: cover drain-root resolution and default retention (716bd2b71)
+- KI-158: record the complete closeout commit set (d26a5876c)
+- KI-158: cover preflight-resolved retention directly (561a2f192)
+- KI-158: document preflight drain-root validation and close the tracker (c8c1ef055)
+- KI-158: validate the release drain root in preflight (2661dfd73)
+- KI-158: harden preflight-resolved release retention (ecc0e35f9)
+- KI-158: document the release drain root in the packaged skill (869d867b4)
+- KI-158: tighten the release-from-wt drain patch (7be38b0b8)
+- KI-158: fix the release-evidence consumer anchor (dd62bff05)
+- KI-158: drain release evidence to durable storage (55ab0377e)
+- refactor(cmru): drop the unreachable fallback behind the root record's refresh hint (47e046245)
+
+### Documentation
+- docs(cmru): the S-CLI.5a title names the default source, not origin/main (06be854be)
+- docs(cmru): show the shipped promotion-failure recovery output (3a6567a5e)
+- docs(cmru): remove the retired local-main-ahead refusal example (45ef7676f)
+- docs(cmru): align release-source comments with selected-source modes (d79d16690)
+- docs(cmru): align the build refusal rule with HEAD as the default (d645774c0)
+- docs(cmru): document checked-out release sources and retained branches (8a5d89930)
+- docs(cmru): review the release source-mode CLI surface (8d14582d0)
+- docs(cmru): regenerate the CLI surface for the scm_dist wheel glob (KI-201) (046fdaffc)
+- docs(cmru): state the per-verb handler rows exactly (6d7f48d63)
+- docs(cmru): close KI-225 and KI-152 survivors (677c0887b)
+- docs(cmru): record tester-unified registration and KI-204 closure (4c27ac18d)
+- docs(cmru): record KI-167 and KI-181 fixes (ed91309c9)
+- docs(cmru): restore the dirty-checkout remedy KI-239's rewrite dropped (4ca33c402)
+- docs(cmru): close KI-239 at the verified code head (b31b52b7b)
+- docs(cmru): make the KI-239 entry self-contained (no out-of-repo citations) (2a7d54105)
+- docs(cmru): file KI-239 (post-release sync rebases an ahead shared checkout) (14c070a96)
+- docs(cmru): tabulate each verb's version regime and the aligned-vs-script overlap (cee31f598)
+- docs(cmru): KI-202's intended fix is measured not to work; record the real behaviour (5361e0a9b)
+
+### Testing
+- test(cmru): permit pinned zero age on internal targets (9a8f66fb3)
+- test(cmru): keep builder base derivation within the skip guard (78d8930d1)
+- test(cmru): align tester image identity defaults with split base contract (53f0e46b4)
+- test(cmru): pin future tester internal target expectations (47e15a97d)
+- test(cmru): cover tester-unified go and rust internal OCI targets (c3475cd71)
+- test(cmru): cover release-source refusals and recovery records (40fd662bc)
+- test(cmru): align release fixtures with source modes and retained branches (43b6f661f)
+- test(cmru): cover checked-out sources, retained branches and promotion recovery (1932a3aaf)
+- test(cmru): cover the reachable wheel-distribution fallback (e21ef1a3e)
+- test(cmru): retain every fake publication in the wheel fixture (4c9d4c8e5)
+- test(cmru): correct wheel-publish fixture and publish assertions (552284398)
+- test(cmru): pin handler image rows to their exact verbs (b1d25f2f6)
+- test(tester-unified): supply the gate prerequisites the build path requires (2e93e8807)
+- test(cmru): cover KI-239 sync terminal branches (da1bbca49)
+- test(cmru): pin the resume fingerprint's regime separation (bda0d3144)
+- test(cmru): cover the divergence comparison error (7a4532f9f)
+- test(cmru): cover R2 reporting boundaries (d833b6f86)
+- test(cmru): pin the ROOT target's stale-record refresh hint (R2 8.1.0 survivor) (d4820f59f)
+
+<!-- cmru: pending release notes begin -->
 - KI-158 FIXED: successful release evidence can now be drained directly to an explicit,
   existing, durable directory outside the caller worktree with `cmru release --drain-root PATH`.
   The established logs/artifacts/evidence coordinates and hash manifests move there before
@@ -67,39 +188,7 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - KI-202 CORRECTION (the 8.1.0 fix is measured NOT to work): 8.1.0's own release still took the repository-wide GitHub "Latest" badge minutes after publishing, although it sent `make_latest: "false"` exactly as the item asked. Direct API experiments on 2026-12-10 against cmru's own release objects established the rule: `true` (either JSON boolean or the string) moves the badge; `false` in either form is ignored. GitHub assigns the badge to the newest non-draft, non-prerelease release and it can only be MOVED, never cleared. The field is kept because it states the intent, but KI-202 stays OPEN; the real options are publishing as prerelease/draft, documenting that `releases/latest` is meaningless in a monorepo, or an operator PATCH per publish. See KI-202 in the backlog for the measured table.
 
 - KI-158 merge follow-up: KI-201's preflight rename left one stale test stub naming the removed `_release_dind_image_preconditions` helper; the adversarial dry-run test now stubs `_release_handler_preconditions`.
-
-<!-- KI-30 originally refused a tagged release while this body was non-empty. KI-78 now
-     folds pending notes into the version section in the disposable release candidate.
-     KI-23 still refuses a hand-authored `## [6.0.0] - UNRELEASED` heading, so this file
-     carries no 6.0.0 draft. The operator upgrade guide is `docs/UPGRADING-6.0.md`; the
-     pre-6.0 hand-written text is recoverable at `68a03b4fe^:cmru/CHANGES.md`.
-
-     6.0.0 release notes (LANDPREP, 2026-10-06): `cmru release` generates the `## [6.0.0]`
-     section below from the commit subjects since `cmru-v5.5.0`; a hand-written 6.0.0 section
-     cannot coexist with it (the generator refuses to overwrite one). The pre-wave hand-written
-     [Unreleased] bullets (versions/age-window, OCI rolling tags, secret-overlay and mutation
-     hardening) describe work already shipped in 5.5.0 or covered by those commit subjects, so
-     nothing from them is lost by leaving this body empty. The breaking changes (command
-     grammar, exit codes, retired cmru-agent/cmru-controller, cli-extended as a wheel
-     dependency) are in `docs/UPGRADING-6.0.md`.
-
-     PROVISIONAL RELEASE: the R2 mutation campaign for 6.0.0 was postponed by operator
-     decision 2026-10-06 and is tracked as KI-62 (`KNOWN_ISSUES_TODO_BACKLOG.md`); the
-     release ran `gate-provisional`, whose evidence carries `.assay/mutation-postponed-cmru.json`.
-     The release-notes commit subject (`docs(cmru): 6.0.0 release notes ...`) states this in the
-     generated Documentation list. TODO(cmru-6.0 post-release): once KI-62 is closed, append a
-     one-line pointer to the 6.0.x notes.
-
-     HOTFIX (KI-63, 2026-10-06): the release-gate secret-overlay inventory no longer aborts on
-     a directory owned by another uid that it cannot list (e.g. the live Mattermost postgres
-     volume); it skips it with a stderr WARN. The release-notes generator picks this up from
-     the `fix(cmru): ...` commit subject. -->
-
-<!-- cmru: pending release notes begin -->
-
 <!-- cmru: pending release notes end -->
-
-<!-- cmru: release history -->
 
 ## [8.1.0] - 2026-12-10
 <!-- cmru: generated -->

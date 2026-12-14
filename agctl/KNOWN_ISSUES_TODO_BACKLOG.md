@@ -208,7 +208,7 @@ self-compaction path becomes the first consumer rather than a special case.
 
 ## AGC-22 — the pane dies with the harness, so a controller cannot be restarted in it
 
-**State:** implemented on lane `route-selection-20261213` (`9c0544c84`, merge product `0489c376f`), **awaiting its suite gate** — 2026-12-14 · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §14.3, §15.1, `pi-ctl-launch.sh`, `codex-tmux.sh`, `ctl start`, AGC-17, AGC-20
+**State:** FIXED AND GATED — merge product `0489c376f` lane PASS (`rgw-20261214T031638-p1830717-suite-v1001`, `run-gate.commit=0489c376f3a1d`), 2026-12-14 · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §14.3, §15.1, `pi-ctl-launch.sh`, `codex-tmux.sh`, `ctl start`, AGC-17, AGC-20
 
 **Operator, 2026-12-13:** *"the operator should be able to start a new controller (or resume one) in
 an existing tmux pane, the tmux pane should not close when the harness ends."*
@@ -227,7 +227,7 @@ starter verb that takes an **existing pane** rather than making one. (3) The pan
 a pane whose harness died must be readable and restartable, not a corpse whose id resolves to
 nothing. This is a precondition for AGC-20, not a refinement of it.
 
-**What landed (2026-12-14).** Both pane starters set `remain-on-exit` on the window they create
+**What landed (2026-12-14, gated).** Both pane starters set `remain-on-exit` on the window they create
 (`pi-ctl-launch.sh`, `codex-tmux.sh`), so a dead pane keeps its id and its last output. The
 existing-pane starter is `pi-ctl-launch.sh --pane %N`: it respawns an EXPLICIT DEAD pane and refuses
 a live one **by name** (a live pane holds someone's process this launcher does not own). Without
