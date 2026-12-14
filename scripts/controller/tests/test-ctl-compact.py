@@ -80,6 +80,20 @@ def test_the_block_is_prepended_and_must_be_the_next_number(compact, state_dir):
     assert merged.startswith("# handoff")
 
 
+def test_the_block_cap_applies_to_the_newest_block_not_the_file(compact, state_dir):
+    """Measured defect 2026-12-14: a real HANDOFF (a dozen superseded blocks, ~32 kB) could not be
+    compacted, because the 3000 B BLOCK cap was applied to the whole FILE. resume-read.sh reads only
+    the newest block, so only that block is what a successor can lose the tail of."""
+    old = "".join(f"## RESUME HERE #{n}\n\n" + ("x" * 2500) + "\n\n" for n in range(1, 12))
+    (state_dir / "HANDOFF.md").write_text(old, encoding="utf-8")
+    result = compact.prepend_handover_block(state_dir / "HANDOFF.md", "## RESUME HERE #12\n\nshort\n")
+    assert result["written"] == 12 and result["within_cap"] is True, result
+    assert result["bytes"] > result["cap"], "the file is over the block cap; that must not matter"
+    oversized = "## RESUME HERE #13\n\n" + ("y" * (compact.read_caps_cache["block"] + 10)) + "\n"
+    result = compact.prepend_handover_block(state_dir / "HANDOFF.md", oversized)
+    assert result["within_cap"] is False, "an oversized BLOCK must be reported, and compact() refuses on it"
+
+
 def test_a_skipped_or_repeated_block_number_is_refused(compact, state_dir):
     block = state_dir / "block.md"
     block.write_text("## RESUME HERE #7\n\nbody\n", encoding="utf-8")
