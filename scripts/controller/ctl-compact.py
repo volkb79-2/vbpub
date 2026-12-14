@@ -209,6 +209,14 @@ def preflight(pane: str) -> dict[str, Any]:
 
 
 # ── element writers (each is idempotent-or-refuses, never best-effort) ────────
+def read_element_text(path: str) -> str:
+    """The CONTENT of a *_text argument. Never the argument itself: a caller passes a PATH."""
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except OSError as error:
+        raise Refusal(f"cannot read {path}: {error}") from error
+
+
 def write_atomic(path: Path, text: str) -> None:
     """Write a whole file through a sibling temp file and a rename.
 
@@ -271,7 +279,7 @@ def prepend_handover_block(handoff: Path, block: str) -> dict[str, Any]:
     }
 
 
-def append_state_section(state: Path, section: str, archive: Path) -> dict[str, Any]:
+def append_state_section(state: Path, section: str, archive: Path, decisions: Path | None = None) -> dict[str, Any]:
     """Append a STATE section, rotating the oldest ones out when the file would pass its cap.
 
     Rotation is by WHOLE section (a section split across the live file and the archive is a section
@@ -340,24 +348,42 @@ def append_state_section(state: Path, section: str, archive: Path) -> dict[str, 
         # DECISION-decisions-vs-state-20261214.md: a section rotated out is gone from a successor's
         # read, so if it declares a decision the controller must move it to the decision file FIRST.
         # A report, never a refusal: the controller judges, the tool only names what leaves.
-        "decision_warning": decision_warning(removed) if rotated else None,
+        "decision_warning": decision_warning(removed, decisions) if rotated else None,
     }
 
 
 DECISION_HEADING = re.compile(r"^#{2,4}\s*(?:.*\b)?(DECIDED|DECISION|DECISIONS|BINDING)\b", re.I | re.MULTILINE)
 
 
-def decision_warning(removed: str) -> str | None:
-    """Name the decision sections about to leave the live file, or None.
+DEC_ID_RE = re.compile(r"\b[A-Z][A-Z0-9]*-[0-9]+\b")
+# A binding decision recorded as a BODY line rather than a heading. Narrow on purpose: only the
+# unambiguous forms. The soft terms ("never", "must not") are excluded - they appear in ordinary
+# incident prose and a rule that fires on them is noise (measured: 90+ false positives).
+DECISION_BODY_RE = re.compile(r"^\s*[-\s]*(?:\*\*)?(DECIDED|DECISION|BINDING)(?:\*\*)?\s*[:=]", re.I | re.M)
 
-    Cheap and non-blocking on purpose: the cost of a false positive is one sentence the controller
-    ignores, and the cost of a false negative is a binding rule a successor can no longer read.
+
+def decision_warning(removed: str, decisions_file: Path | None = None) -> str | None:
+    """Name the decision text about to leave the live file, or None.
+
+    Cheap and non-blocking on purpose: a false positive costs one sentence the controller ignores, a
+    false negative costs a binding rule a successor can no longer read. TWO signals, deliberately
+    different in strength: a section HEADING that declares a decision, and a body line that says
+    `DECIDED:`/`BINDING:`. A section that already cites an id present in DECISIONS.md is silent -
+    the record already lives there, and telling the controller to re-file it would create a duplicate.
     """
-    if not DECISION_HEADING.search(removed):
+    if not (DECISION_HEADING.search(removed) or DECISION_BODY_RE.search(removed)):
+        return None
+    recorded: set[str] = set()
+    if decisions_file is not None:
+        try:
+            recorded = set(DEC_ID_RE.findall(decisions_file.read_text(encoding="utf-8")))
+        except OSError:
+            recorded = set()
+    if recorded and set(DEC_ID_RE.findall(removed)) & recorded:
         return None
     return (
-        "the rotated text declares a decision; move it to DECISIONS.md (status: binding) before it "
-        "leaves the live STATE file, or cite its decision id in the section"
+        f"the rotated text declares a decision; move it to DECISIONS.md (status: binding) before it "
+        f"leaves the live STATE file, or cite its decision id in the section"
     )
 
 
@@ -421,16 +447,26 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     block = handover_block.read_text(encoding="utf-8")
     if not block.strip():
         raise Refusal(f"{handover_block} is empty; a handover block with nothing in it is not a block")
-    if not args.guidance_text.strip():
-        raise Refusal("the compaction guidance is empty; /compact would be typed with no instruction")
-    if not args.prompt_text.strip():
-        raise Refusal("the resume prompt is empty; a compacted session would never be re-primed")
+    # Each *_text argument is a PATH whose CONTENT becomes the element (measured defect 2026-12-14: the
+    # first version wrote the path string itself, so the guidance was 19 bytes of filename and the
+    # successor was compacted on nothing).
+    guidance_text = read_element_text(args.guidance_text)
+    prompt_text = read_element_text(args.prompt_text)
+    section_text = read_element_text(args.state_text)
+    if not guidance_text.strip():
+        raise Refusal(f"the compaction guidance is empty ({args.guidance_text}); /compact would be typed "
+                      "with no instruction")
+    if not prompt_text.strip():
+        raise Refusal(f"the resume prompt is empty ({args.prompt_text}); a compacted session would never "
+                      "be re-primed")
+    if not section_text.strip():
+        raise Refusal(f"the STATE section is empty ({args.state_text}); nothing would be recorded")
 
     # Step 2: persist. Order matters only for the report; each write is independent and atomic.
     handover = prepend_handover_block(handoff, block)
-    state_result = append_state_section(state, args.state_text, archive)
-    write_atomic(guidance, args.guidance_text.rstrip("\n") + "\n")
-    write_atomic(prompt_path, args.prompt_text.rstrip("\n") + "\n")
+    state_result = append_state_section(state, section_text, archive, state_dir / "DECISIONS.md")
+    write_atomic(guidance, guidance_text.rstrip("\n") + "\n")
+    write_atomic(prompt_path, prompt_text.rstrip("\n") + "\n")
 
     # Step 3: checks over what was just written.
     checks = check_elements(
