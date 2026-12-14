@@ -1109,3 +1109,67 @@
   ```
 
   Exit code: `0`. The judged-file comparison from that head over `nyxloom/src`, `nyxloom/tests`, `nyxloom/tools`, `nyxloom/assay.toml`, the series report, and the tester-unified receipt was empty. `git diff --check` passed.
+
+## 2026-12-14 — final NL-70 close-out evidence
+
+- The immediately preceding registered `tester-unified` run,
+  `rgw-20261214T000646-p1260157-tester-unified-v1001`, was bound to
+  `2f41e829b47507bc418b87b1e7346d3c3c43e9e2` against base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`. Its structured verdict records
+  overall FAIL / exit 1: R0 failed first at
+  `test_tester_unified_judges_or_explains_every_top_level_tool`, while R1
+  passed. The inventory assertion incorrectly claimed that all current
+  top-level tools were judged. The corrected inventory contract is verified by
+  the final run below. Evidence: verdict
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261214T000646-p1260157-tester-unified-v1001.verdict-1.json`.
+- Final registered `tester-unified` gate
+  `rgw-20261214T002855-p1320401-tester-unified-v1001` ran on host `v1001` at
+  exact code commit `53087b96f975fe78c3b265510d5fde33fbc0e61f`, against base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`. The structured verdict records
+  overall PASS / exit 0, R0 PASS, R1 PASS, 2,970/2,970 changed executable
+  lines, 628/628 branches, 14 considered source files, and 100.0%. Assay was
+  `12.4.2.dev3047+g53087b96f`; the wrapper records
+  `slice_oom_kill_delta=0`. Evidence: wrapper log
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261214T002855-p1320401-tester-unified-v1001.log`;
+  structured verdict
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261214T002855-p1320401-tester-unified-v1001.verdict-1.json`.
+- Volker MEDIUM-1 is closed: the malformed-receipt matrix in
+  `nyxloom/tests/test_usage_documentation.py:491-604` asserts each guard's
+  specific `ValueError` message with an anchored match. A deleted shape guard
+  therefore cannot pass because a later wrapped structural exception also has
+  type `ValueError`.
+- Volker LOW-1 is closed with an explicit scope statement: the committed receipt
+  JSON still describes ancestor gate `b2da96eb5` with its then-declared roots,
+  `src` and `tools/jsonl-metrics.py`. The current final machine-readable result
+  is the structured verdict artifact above, whose judged roots are `src`,
+  `tools/jsonl-metrics.py`, and `tools/nl70_receipt_row.py`. This is a close-out,
+  not a release claim; the receipt and series report were not refreshed after
+  the gate.
+- Volker NIT-1 is closed by naming the historical series-report snapshot
+  locations `:29`, `:125`, `:133`, and `:168`. Their pending text remains as
+  dated snapshot content; this append-only log supersedes it for the close-out.
+- Volker NIT-2 is closed: the default current-row oracle in
+  `nyxloom/tests/test_usage_documentation.py:697-723` asserts exact stderr
+  `nl70_receipt_row: report row is current\n`.
+- Volker NIT-3 is closed using caller-owned route and completion records under
+  `/home/vscode/vbpub-release-program-20261027/codex/runs/`. For each of
+  `nyxloom-nl70-review-fixes-20261213-luna`,
+  `nyxloom-nl70-tool-coverage-fix-20261213-luna`,
+  `nyxloom-nl70-final-review-fixes-20261214-luna`, and
+  `nyxloom-nl70-inventory-fix-20261214`, the `.route` record says `luna` and
+  the `.done` record says `EXIT=0` and `EFFORT=xhigh`. These records, not commit
+  trailers or agent self-report, establish the implementation routes.
+- Design critique D is resolved by
+  `nyxloom/tests/test_usage_documentation.py:607-669`: the inventory test
+  requires the two exact tool roots and six exact role-based exclusions, and
+  rejects broad roots, duplicate declarations, stale paths, and unaccounted
+  top-level tools by asserting the exact partition. Design critique C remains a
+  defensible choice to retain the readable receipt row. The row still duplicates
+  receipt data; this close-out does not claim that duplication was eliminated.
+- No test or gate was run for this log-only append. The code gate above was
+  already run at the exact final code commit.
+- Pre-commit scope proof from this worktree, relative to the exact gate commit:
+  - `git diff --name-only 53087b96f975fe78c3b265510d5fde33fbc0e61f -- nyxloom/src nyxloom/tests nyxloom/tools nyxloom/assay.toml nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md nyxloom/nyxloom-trove/reports/nyxloom-NL70-tester-unified-receipt-2026-12-13.json` → *(empty)*, exit 0.
+  - `git diff --name-only 53087b96f975fe78c3b265510d5fde33fbc0e61f` →
+    `nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md`, exit 0.
+  - `git diff --check` → no output, exit 0.
