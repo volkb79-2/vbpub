@@ -19,11 +19,17 @@ All notable changes to debian-install-v2 are recorded here.
   root basis point above the configured percentage (at most 10,000 values), paired with the
   competing dials: the first eight percentage data volumes individually and then a joint reduction
   across all percentage volumes, or the LVM `pv_size`; for LVM it also tests `vg_free_gib = 0` and
-  every non-star LV at its supported minimum, alone and together with the free-space reduction. An
-  LVM candidate must pass `plan_pool` and also `plan_lvs` with the PV's estimated VG extents.
-  The eight-dial cap bounds one-dial advice at fewer than 100,000 `plan_pool` probes from a root
-  percentage below 100% (the joint all-volume candidate covers repairs that require several
-  percentages), and the whole search runs only on the refusal path.
+  every non-star LV lowered to the supported minimum, alone and together with the free-space
+  reduction. The joint partition distribution derives each volume's minimum from the actual pool
+  and that partition's filesystem minimum, then spreads the reduction in proportion to the volume's
+  remaining headroom. It does not spend the whole edit on the first volume or leave one volume at or
+  below its floor while another still has usable slack. The first-eight cap bounds repeated one-dial
+  probes; it is safe because the all-volume joint candidate considers every percentage volume and
+  covers a one-dial edit on any later volume as a special case. An LVM candidate must pass
+  `plan_pool` and also `plan_lvs` with the PV's estimated VG extents. The `lvm-volume-sizes`
+  candidate carries the same reduced LV sizes that `plan_lvs` validates: fixed-GiB LVs are lowered
+  to 1 GiB and percentage LVs to the planner's 64 MiB extent minimum, so the emitted sentence names
+  an edit the candidate actually performs. The whole search runs only on the refusal path.
   Partition-volume advice is tried before root-only. For LVM, `pv_size` is tried before
   `vg_free_gib`, LV-size reduction, and their combination. A `"*"` PV tries the unchanged root-only
   raise before the LV-size fallback. A fixed-reserve reduction follows only after those searches

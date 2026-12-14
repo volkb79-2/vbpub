@@ -122,7 +122,10 @@ def _root_size_evidence(sectors: int) -> str:
 
 
 _PERCENTAGE_ROOT_BP_LIMIT = 10000
-# One-dial advice is capped; the all-volume joint candidate covers the rest.
+# One-dial advice is capped to bound repeated plan_pool probes. The all-volume
+# joint candidate covers every percentage volume, including those after this
+# cap, so it remains the bounded witness for a reduction spread across many
+# dials.
 _PERCENTAGE_DIAL_LIMIT = 8
 
 
@@ -182,23 +185,64 @@ def _partition_joint_rebalance_trial(
     root_spec: layout_policy.DiskSpec,
     *,
     step: int,
+    minimum_bp_by_index: dict[int, int] | None = None,
 ) -> layout_policy.DiskSpec | None:
-    """Raise root by ``step`` and lower as many percent volumes as needed."""
-    if root_spec.root.kind != "percent" or root_spec.root.value + step > _PERCENTAGE_ROOT_BP_LIMIT:
+    """Raise root by ``step`` and spread the reduction over available volume slack."""
+    if (
+        root_spec.root.kind != "percent"
+        or root_spec.data.kind != "partitions"
+        or root_spec.root.value + step > _PERCENTAGE_ROOT_BP_LIMIT
+    ):
         return None
-    remaining = step
-    volumes = []
-    for volume in root_spec.data.volumes:
-        if volume.size.kind != "percent" or remaining == 0:
-            volumes.append(volume)
-            continue
-        lowered = min(volume.size.value - 1, remaining)
-        remaining -= lowered
-        volumes.append(
-            replace(volume, size=layout_policy.Size("percent", volume.size.value - lowered))
+    percent_indexes = [
+        index for index, volume in enumerate(root_spec.data.volumes)
+        if volume.size.kind == "percent"
+    ]
+    if not percent_indexes:
+        return None
+    floors = minimum_bp_by_index or {}
+    capacities = {
+        index: max(
+            0,
+            root_spec.data.volumes[index].size.value - floors.get(index, 1),
         )
-    if remaining:
+        for index in percent_indexes
+    }
+    total_capacity = sum(capacities.values())
+    if total_capacity < step:
         return None
+
+    # Allocate in proportion to each volume's available headroom. This spreads
+    # a small joint edit evenly when the volumes have equal slack, instead of
+    # spending the whole edit on the first volume and crossing its floor.
+    reductions = {
+        index: step * capacities[index] // total_capacity
+        for index in percent_indexes
+    }
+    remaining = step - sum(reductions.values())
+    while remaining:
+        candidates = [
+            index for index in percent_indexes
+            if reductions[index] < capacities[index]
+        ]
+        if not candidates:
+            return None
+        index = max(candidates, key=lambda item: capacities[item] - reductions[item])
+        reductions[index] += 1
+        remaining -= 1
+
+    volumes = tuple(
+        replace(
+            volume,
+            size=layout_policy.Size(
+                "percent",
+                volume.size.value - reductions[index],
+            ),
+        )
+        if index in reductions
+        else volume
+        for index, volume in enumerate(root_spec.data.volumes)
+    )
     return replace(
         root_spec,
         root=layout_policy.Size("percent", root_spec.root.value + step),
@@ -206,8 +250,41 @@ def _partition_joint_rebalance_trial(
     )
 
 
+def _partition_percentage_floors(
+    root_spec: layout_policy.DiskSpec,
+    *,
+    root_start: int,
+    pool_end: int,
+) -> dict[int, int]:
+    """Return planner-equivalent minimum basis points for each percent volume."""
+    reserve_sectors = (
+        root_spec.reserve.value * layout_policy.SECTORS_PER_GIB
+        if root_spec.reserve.kind == "gib"
+        else 0
+    )
+    total = pool_end - root_start - reserve_sectors
+    if total <= 0:
+        return {}
+    return {
+        index: max(
+            1,
+            (
+                layout_policy.MIN_SECTORS[volume.fs] * _PERCENTAGE_ROOT_BP_LIMIT
+                + total
+                - 1
+            )
+            // total,
+        )
+        for index, volume in enumerate(root_spec.data.volumes)
+        if volume.size.kind == "percent"
+    }
+
+
 def _percentage_raise_candidates(
     root_spec: layout_policy.DiskSpec,
+    *,
+    root_start: int | None = None,
+    pool_end: int | None = None,
 ) -> list[tuple[str, layout_policy.DiskSpec]]:
     """Return prioritized candidates from a bounded joint percentage search."""
     if root_spec.root.kind != "percent" or root_spec.root.value >= _PERCENTAGE_ROOT_BP_LIMIT:
@@ -215,6 +292,15 @@ def _percentage_raise_candidates(
     roots = range(root_spec.root.value + 1, _PERCENTAGE_ROOT_BP_LIMIT + 1)
     candidates: list[tuple[str, layout_policy.DiskSpec]] = []
     if root_spec.data.kind == "partitions":
+        minimum_bp_by_index = (
+            _partition_percentage_floors(
+                root_spec,
+                root_start=root_start,
+                pool_end=pool_end,
+            )
+            if root_start is not None and pool_end is not None
+            else None
+        )
         percent_indexes = [
             index for index, volume in enumerate(root_spec.data.volumes)
             if volume.size.kind == "percent"
@@ -229,7 +315,11 @@ def _percentage_raise_candidates(
                     candidates.append(("volume-percentages", candidate))
         for root_bp in roots:
             step = root_bp - root_spec.root.value
-            candidate = _partition_joint_rebalance_trial(root_spec, step=step)
+            candidate = _partition_joint_rebalance_trial(
+                root_spec,
+                step=step,
+                minimum_bp_by_index=minimum_bp_by_index,
+            )
             if candidate is not None:
                 candidates.append(("volume-percentages", candidate))
     elif root_spec.data.kind == "lvm":
@@ -3255,15 +3345,15 @@ MaxFileSec=1month
                 return False
         return True
 
-    def _trial_lvm_volume_reduction(
+    def _lvm_volume_reduction_candidate(
         self,
         spec: layout_policy.DiskSpec,
         *,
         root_start: int,
         pool_end: int,
         current_sectors: int,
-    ) -> bool:
-        """Prove a root rebalance fits after reducing every non-star LVM size."""
+    ) -> layout_policy.DiskSpec | None:
+        """Return a candidate whose LV reduction is part of the validated edit."""
         try:
             plan = layout_policy.plan_pool(
                 spec,
@@ -3273,9 +3363,9 @@ MaxFileSec=1month
                 min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
             )
         except layout_policy.LayoutPolicyError:
-            return False
+            return None
         if plan.root_size < current_sectors:
-            return False
+            return None
         pv_sectors = plan.extents[0][1] if plan.extents else 0
         vg_extents = layout_policy.estimate_vg_extents(pv_sectors)
         minimum_percent = (
@@ -3308,11 +3398,16 @@ MaxFileSec=1month
             for volume in spec.data.volumes
         )
         reduced = replace(spec, data=replace(spec.data, volumes=volumes))
+        if all(
+            reduced_volume.size == original.size
+            for reduced_volume, original in zip(reduced.data.volumes, spec.data.volumes)
+        ):
+            return None
         try:
             layout_policy.plan_lvs(reduced.data, vg_extents)
         except layout_policy.LayoutPolicyError:
-            return False
-        return True
+            return None
+        return reduced
 
     def _btrfs_percentage_root_raise_remedy(
         self,
@@ -3329,18 +3424,22 @@ MaxFileSec=1month
                 "percentage-root remedy requires a shrinking plan "
                 f"(planned {planned_sectors} sectors, current {current_sectors} sectors)"
             )
-        for label, candidate in _percentage_raise_candidates(root_spec):
+        for label, candidate in _percentage_raise_candidates(
+            root_spec,
+            root_start=root_start,
+            pool_end=pool_end,
+        ):
             if label in {
                 "lvm-volume-sizes",
                 "lvm-volume-sizes-and-free",
             }:
-                proven = Installer._trial_lvm_volume_reduction(
-                    self,
+                candidate = self._lvm_volume_reduction_candidate(
                     candidate,
                     root_start=root_start,
                     pool_end=pool_end,
                     current_sectors=current_sectors,
                 )
+                proven = candidate is not None
             else:
                 proven = Installer._trial_grows(
                     self,
