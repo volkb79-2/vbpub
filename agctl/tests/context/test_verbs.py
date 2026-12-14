@@ -456,6 +456,18 @@ def test_hint_env_prints_one_eval_able_assignment(tmp_path, monkeypatch):
     assert stdout == "AGCTL_CTX_COMPACT_HINT=60\n"
 
 
+def test_hint_without_json_or_env_names_the_profile_and_its_source(tmp_path, monkeypatch):
+    # Three output modes exist and the human one is the DEFAULT; a caller that
+    # pipes `--json` or `--env` everywhere never exercises it.
+    monkeypatch.setenv("AGCTL_TOML", str(_profile_toml(tmp_path)))
+    status, stdout, stderr = _run(_app(), ["context", "hint", "--profile", "impl-deepseek"])
+
+    assert status == 0 and stderr == ""
+    assert "compact hint 60% = 192000 of 320000 tokens" in stdout
+    assert "impl-deepseek" in stdout
+    assert "source role_profile" in stdout
+
+
 def test_hint_refuses_an_unknown_profile_and_a_profile_without_a_hint(tmp_path, monkeypatch):
     monkeypatch.setenv("AGCTL_TOML", str(_profile_toml(tmp_path)))
     status, stdout, stderr = _run(_app(), ["context", "hint", "--profile", "nope"])
