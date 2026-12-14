@@ -183,13 +183,14 @@ def _percentage_remedy_case(
     partitioning: dict[str, object],
     disk_gib: int,
     current_sectors: int,
+    root_start: int = ROOT_START,
 ) -> tuple[Installer, layout_policy.DiskSpec, layout_policy.PoolPlan, str]:
     """Call the production helper only with a plan that actually shrinks."""
     installer, _ = make_btrfs_case_b_installer(
         tmp_path,
         disk_facts=(
             disk_gib * 1024 ** 3 // 512,
-            ROOT_START,
+            root_start,
             current_sectors,
         ),
         preserve_root_size_gb=4,
@@ -202,7 +203,7 @@ def _percentage_remedy_case(
     pool_end = layout_policy.gpt_safe_end(disk_gib * 1024 ** 3 // 512)
     planned = layout_policy.plan_pool(
         spec,
-        root_start=ROOT_START,
+        root_start=root_start,
         pool_end=pool_end,
         root_current_size=current_sectors,
         min_root_sectors=4 * 1024 ** 3 // 512,
@@ -210,7 +211,7 @@ def _percentage_remedy_case(
     assert planned.root_size < current_sectors
     remedy = installer._btrfs_percentage_root_raise_remedy(
         spec,
-        root_start=ROOT_START,
+        root_start=root_start,
         pool_end=pool_end,
         current_sectors=current_sectors,
         planned_sectors=planned.root_size,
@@ -1280,6 +1281,57 @@ def test_btrfs_percentage_joint_reduction_spreads_ten_volumes_above_their_floors
     )
 
 
+def test_btrfs_percentage_reserve_is_searched_jointly_with_root_and_volume(tmp_path):
+    """A reserve/root/volume witness wins before the larger-pool fallback."""
+    partitioning = {
+        "root": "95%",
+        "reserve_gb": 4,
+        "data": {
+            "kind": "partitions",
+            "volumes": [
+                {"size": "5%", "label": "A", "mount": "/d/a", "fs": "ext4"}
+            ],
+        },
+    }
+    _, spec, planned, remedy = _percentage_remedy_case(
+        tmp_path,
+        partitioning=partitioning,
+        disk_gib=10,
+        current_sectors=20_000_000,
+        root_start=2048,
+    )
+    assert planned.root_size == 11_948_032
+    assert remedy == (
+        "raising partitioning.root and lowering partitioning.reserve_gb and "
+        "the partitioning.data volume percentages in the same change, or use "
+        "a larger pool"
+    )
+
+    witness = replace(
+        spec,
+        root=layout_policy.Size("percent", 9895),
+        reserve=layout_policy.Size("gib", 0),
+        data=layout_policy.DataArea(
+            "partitions",
+            volumes=(
+                replace(
+                    spec.data.volumes[0],
+                    size=layout_policy.Size("percent", 105),
+                ),
+            ),
+        ),
+    )
+    witness_plan = layout_policy.plan_pool(
+        witness,
+        root_start=2048,
+        pool_end=layout_policy.gpt_safe_end(10 * 1024 ** 3 // 512),
+        root_current_size=20_000_000,
+        min_root_sectors=4 * 1024 ** 3 // 512,
+    )
+    assert witness_plan.root_size == 20_746_240
+    assert witness_plan.root_size >= 20_000_000
+
+
 def test_btrfs_percentage_lvm_fixed_lv_is_searched_as_a_joint_edit(tmp_path):
     """The 21 GiB shape needs a root/PV rebalance plus an LV reduction to reach current."""
     partitioning = {
@@ -1302,8 +1354,8 @@ def test_btrfs_percentage_lvm_fixed_lv_is_searched_as_a_joint_edit(tmp_path):
     )
     assert planned.root_size == 24_756_224
     assert remedy == (
-        "raising partitioning.root requires lowering the partitioning.data LVM "
-        "volume sizes in the same change, or use a larger pool"
+        "raising partitioning.root requires lowering partitioning.data.pv_size and "
+        "the partitioning.data LVM volume sizes in the same change, or use a larger pool"
     )
     assert "use a larger pool to grow the percentage root" not in remedy
 
@@ -1330,8 +1382,8 @@ def test_btrfs_percentage_lvm_reduced_candidate_actually_lowers_the_fixed_lv(tmp
     )
     assert planned.root_size == 24_756_224
     assert remedy == (
-        "raising partitioning.root requires lowering the partitioning.data LVM "
-        "volume sizes in the same change, or use a larger pool"
+        "raising partitioning.root requires lowering partitioning.data.pv_size and "
+        "the partitioning.data LVM volume sizes in the same change, or use a larger pool"
     )
 
     nominal = replace(
@@ -1358,6 +1410,69 @@ def test_btrfs_percentage_lvm_reduced_candidate_actually_lowers_the_fixed_lv(tmp
     layout_policy.plan_lvs(
         reduced.data,
         layout_policy.estimate_vg_extents(reduced_plan.extents[0][1]),
+    )
+
+
+def test_btrfs_percentage_lvm_vg_free_names_pv_and_free_reductions(tmp_path):
+    """The vg_free_gib sentence names the PV edit its accepted candidate also performs."""
+    partitioning = {
+        "root": "40%",
+        "reserve_gb": 0,
+        "data": {
+            "kind": "lvm",
+            "vg": "vg0",
+            "pv_size": "60%",
+            "vg_free_gib": 1,
+            "volumes": [
+                {"size": 29, "name": "lv0", "mount": "/srv/lv", "fs": "ext4"}
+            ],
+        },
+    }
+    _, _, planned, remedy = _percentage_remedy_case(
+        tmp_path,
+        partitioning=partitioning,
+        disk_gib=50,
+        current_sectors=41_500_000,
+    )
+    assert planned.root_size == 40_941_568
+    assert remedy == (
+        "raising partitioning.root requires lowering partitioning.data.pv_size and "
+        "partitioning.data.vg_free_gib in the same change, or use a larger pool"
+    )
+
+
+def test_btrfs_percentage_lvm_volume_and_free_names_every_edit(tmp_path):
+    """The combined LVM sentence names the PV, LV-size and vg-free edits."""
+    partitioning = {
+        "root": "40%",
+        "reserve_gb": 0,
+        "data": {
+            "kind": "lvm",
+            "vg": "vg0",
+            "pv_size": "60%",
+            "vg_free_gib": 1,
+            "volumes": [
+                {
+                    "size": 2,
+                    "name": f"lv{index}",
+                    "mount": f"/srv/lv{index}",
+                    "fs": "ext4",
+                }
+                for index in range(29)
+            ],
+        },
+    }
+    _, _, planned, remedy = _percentage_remedy_case(
+        tmp_path,
+        partitioning=partitioning,
+        disk_gib=50,
+        current_sectors=41_500_000,
+    )
+    assert planned.root_size == 40_941_568
+    assert remedy == (
+        "raising partitioning.root requires lowering partitioning.data.pv_size, "
+        "the partitioning.data LVM volume sizes, and partitioning.data.vg_free_gib "
+        "in the same change, or use a larger pool"
     )
 
 
