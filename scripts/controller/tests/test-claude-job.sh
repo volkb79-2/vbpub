@@ -15,6 +15,8 @@ set -uo pipefail
 #   error        nonzero child exit             -> OUTCOME=ERROR, the child's status
 #   owned        a live owner holds the name    -> exit 2, nothing launched
 #   bad-name     a name with a path separator    -> exit 2, nothing launched
+#   ruled        the role paragraph is appended and its trailer example rendered
+#   bad-role     a role that is neither implementer nor review -> exit 2, no record
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 WRAPPER=$SCRIPT_DIR/../h-claude-job.sh
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/claude-job-test.XXXXXX")
@@ -55,7 +57,10 @@ prompt=$ROOT/prompt.txt; printf 'do the thing\n' > "$prompt"
 export CONTROLLER_RUNS_DIR=$ROOT/runs CONTROLLER_HOME=$ROOT/home
 export PATH=$BIN:$PATH CLAUDE_JOB_CLAUDE=$BIN/claude
 export ANTHROPIC_MODEL=deepseek-v4.1-flash-eco
-export CLAUDE_JOB_ROUTE=claude CLAUDE_JOB_EFFORT=default CLAUDE_OD_ACCOUNT=github2
+# CLAUDE_JOB_ROLE is part of the launch contract now (AGC-17): a launch with no
+# role cannot say which rule paragraph it appended, so the wrapper refuses it.
+# It is set for every case here, and reassigned by the role cases below.
+export CLAUDE_JOB_ROUTE=claude CLAUDE_JOB_EFFORT=default CLAUDE_OD_ACCOUNT=github2 CLAUDE_JOB_ROLE=implementer
 export CONTROLLER_CONFIG_FILE=$ROOT/none.env
 
 run_case() { # $1 name; rest = env assignments for the fake
@@ -101,6 +106,48 @@ grep -q 'OUTCOME=ERROR' "$ROOT/runs/errored.done" || fail "ERROR not recorded"
 CJ_REPORT='' rc=$(run_case ../escape CJ_EXIT=0)
 [[ $rc == 2 ]] || fail "bad-name exit was $rc"
 [[ -e $ROOT/runs/../escape.done ]] && fail "a bad name wrote a record outside the runs dir"
+
+# --- role paragraph (AGC-17's remainder): every launch appends the shared rule
+# paragraph, and the Codex trailer example in it is RENDERED to the model this
+# run pinned. The fake launcher records its ARGV when CJ_ASSERT_PRINT is set, so
+# the composed text is inspectable without a real claude.
+export CLAUDE_JOB_ROLE=implementer
+argv=$ROOT/ruled.argv
+CJ_REPORT='' rc=$(run_case ruled CJ_ASSERT_PRINT="$argv" CJ_EXIT=0)
+[[ $rc == 0 ]] || fail "ruled exit was $rc"
+grep -q 'do the thing' "$argv" || fail "the caller brief is not in the composed prompt"
+grep -q 'Every commit you make must carry exactly ONE provenance trailer' "$argv" \
+  || fail "the implementer rule paragraph was not appended"
+grep -q 'Co-Authored-By: Codex deepseek-v4.1-flash' "$argv" \
+  && fail "a Claude run was told to carry the Codex trailer"
+grep -q 'Co-Authored-By: Claude Code <noreply@anthropic.com>' "$argv" \
+  || fail "the trailer example was not rendered to the trailer a Claude run carries"
+# The rendered trailer must be the exact one the evidence checker accepts for
+# the route the run records, or a Claude run is told to write a trailer that
+# job-check.sh then reports as NO/WRONG TRAILER.
+grep -q 'route=claude' "$ROOT/runs/ruled.route" || fail "route record does not say route=claude"
+grep -q "trailer='Co-Authored-By: Claude Code <noreply@anthropic.com>'" "$SCRIPT_DIR/../job-check.sh" \
+  || fail "job-check's claude route does not accept the trailer this wrapper renders"
+grep -q 'HARNESS=claude MODEL=deepseek-v4.1-flash-eco ROLE=implementer' "$ROOT/runs/ruled.done" \
+  || fail "the done record does not state the role: $(cat "$ROOT/runs/ruled.done")"
+grep -q 'role=implementer' "$ROOT/runs/ruled.route" || fail "the route record does not state the role"
+
+# Review mode appends the REVIEW paragraph, not the implementer one.
+export CLAUDE_JOB_ROLE=review CLAUDE_JOB_EFFORT=default
+argv=$ROOT/ruled-review.argv
+CJ_REPORT='' rc=$(run_case ruled-review CJ_ASSERT_PRINT="$argv" CJ_EXIT=0)
+[[ $rc == 0 ]] || fail "ruled-review exit was $rc"
+grep -q 'This run is a REVIEW' "$argv" || fail "review mode did not append the review paragraph"
+grep -q 'Every commit you make must carry' "$argv" \
+  && fail "review mode appended the implementer paragraph"
+export CLAUDE_JOB_ROLE=implementer CLAUDE_JOB_EFFORT=default
+
+# A role value that is neither is refused before any file is written.
+export CLAUDE_JOB_ROLE=auditor
+CJ_REPORT='' rc=$(run_case bad-role CJ_EXIT=0)
+[[ $rc == 2 ]] || fail "bad-role exit was $rc"
+[[ -e $ROOT/runs/bad-role.done ]] && fail "a refused role still wrote a record"
+export CLAUDE_JOB_ROLE=implementer
 
 # --- owned: a live wrapper holding the name refuses a second launch.
 # The first launch is made SLOW (CJ_SLEEP) and signalled ready, so the second
