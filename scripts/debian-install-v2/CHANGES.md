@@ -22,8 +22,9 @@ All notable changes to debian-install-v2 are recorded here.
   every non-star LV at its supported minimum, alone and together with the free-space reduction. An
   LVM candidate must pass `plan_pool` and also `plan_lvs` with the PV's estimated VG extents.
   Partition-volume advice is tried before root-only. For LVM, `pv_size` is tried before
-  `vg_free_gib`, LV-size reduction, their combination, and root-only. A fixed-reserve reduction
-  follows only after those searches fail. The final
+  `vg_free_gib`, LV-size reduction, and their combination. A `"*"` PV tries the unchanged root-only
+  raise before the LV-size fallback. A fixed-reserve reduction follows only after those searches
+  fail. The final
   "use a larger pool to grow the percentage root" fallback means no witness was found in this
   explicitly bounded search, not that no same-change edit exists outside it. `"*"`-root and
   size-bearing refusal messages remain in sync with the accepted planner contract.
