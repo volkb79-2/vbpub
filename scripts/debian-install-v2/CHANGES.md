@@ -36,7 +36,17 @@ All notable changes to debian-install-v2 are recorded here.
   to the planner's 64 MiB extent minimum. Root-raise advice is rendered from the accepted candidate,
   and every LVM sentence names every edit that candidate makes, including a percentage `pv_size`
   reduction alongside the LV-size and/or `vg_free_gib` reduction. The whole search runs only on the
-  refusal path; its measured worst-case fallback search is 64,001 `plan_pool` probes and about 1.1 s.
+  refusal path. Its measured worst case is 79,199 fallback `plan_pool` probes (1.3829 s in the
+  2026-12-14 probe) for a 20,000 GiB disk with `root_start=2048`,
+  `preserve_root_size_gb=4`, `root="1%"`, `reserve_gb=1`, LVM `pv_size="99%"`,
+  `vg_free_gib=1`, and the 12-volume cap: one 1 GiB ext4 LV, ten `"8%"` `fs: none` LVs, and
+  one `"*"` ext4 LV, with `current_sectors=41,938,841,600` against planned
+  `root_size=419,407,872`. This shape maximises the grid: the 1% root leaves 9,900 integer
+  root basis points; each is paired with `pv_size`, `vg_free_gib=0`, reduced LVs, and
+  reduced LVs plus free space; the nonzero reserve repeats those candidate families at zero
+  reserve; the 12-volume mix keeps LV reduction viable at every root point; and the `"*"` LV
+  remains the final competitor. The probe count is the deterministic boundary; elapsed time
+  is an environment-specific observation.
   Partition-volume advice is tried before root-only. For LVM, `pv_size` is tried before
   `vg_free_gib`, LV-size reduction, and their combination. A `"*"` PV tries the unchanged root-only
   raise before the LV-size fallback. The final
