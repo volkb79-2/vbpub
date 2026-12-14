@@ -102,19 +102,20 @@ swap-caused:
 the btrfs root cannot be shrunk to fit swap; <a re-planned remedy: reduce swap only when 1 GiB (the legal minimum) preserves the current root; otherwise set swap_policy: "off", or use a larger disk>
 
 plan-caused, fixed root:
-the plan itself would shrink the btrfs root from the current fixed size to the configured smaller size; btrfs cannot shrink it; raise partitioning.root to at least the current size, when that re-plan fits, otherwise lower partitioning.data/partitioning.reserve_gb or use a larger disk
+the plan itself would shrink the btrfs root from the current fixed size to the configured smaller size; btrfs cannot shrink it; raise partitioning.root to at least the current size only when that re-plan fits the actual installed pool; otherwise the message reports the actual rejection and names a proven swap reduction, the applicable partitioning.data/partitioning.reserve_gb allocation, or a larger disk
 
 plan-caused, percentage root:
-the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; raising partitioning.root requires lowering the partitioning.data volume percentages in the same change, or use a larger pool
+the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; raising partitioning.root requires lowering the applicable partitioning.data volume percentages or partitioning.data.pv_size in the same change, or use a larger pool; when no data entry competes with it, the message names partitioning.reserve_gb
 
 plan-caused, "*" root:
 the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; use a larger disk or smaller partitioning.data/partitioning.reserve_gb allocations
 ```
 
 Fake-boundary tests cover both causes, a dry run, the pre-supplied-facts decision point, the action
-list, every root-kind remedy, the same-argument re-plans that prove a fixed root and percentage
-rebalance fit, the legal-minimum-swap/swap-off split, the swap-less-plan exception, size rendering,
-and the unchanged ext4 probe/error shape. The remote gate witness is still pending.
+list, every root-kind remedy, actual-tail-swap re-plans that prove a fixed root and percentage
+rebalance fit, a counterfactual-only fixed-root raise that is rejected, the
+legal-minimum-swap/swap-off split, the swap-less-plan exception, size rendering, and the unchanged
+ext4 probe/error shape. The remote gate witness is still pending.
 
 **Known limitation (pre-existing, not fixed on this branch).** `_is_btrfs_root()` fails open before
 discovery because `root_fs` defaults to `"ext4"` and `_discover_root()`'s dry-run branch hardcodes
