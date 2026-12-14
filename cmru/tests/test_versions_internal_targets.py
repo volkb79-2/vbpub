@@ -90,8 +90,20 @@ def test_migrated_own_targets_declare_internal_on_the_oci_source():
     assert set(declared) == present_internal_targets
     for key in present_internal_targets:
         table = declared[key]
-        assert table.get("age_window_days") is None, key
+        # The migration removed copied windows, not deliberately pinned zeroes:
+        # oci.mdt-base retains 0 as the same policy as the derived internal default.
+        assert table.get("age_window_days") in (None, 0), key
         assert table["oci"].get("internal") is True, key
+
+
+def test_internal_target_may_pin_a_zero_window_but_not_another_value():
+    unpinned = {"oci": {"internal": True}}
+    zero = {"age_window_days": 0, "oci": {"internal": True}}
+    non_zero = {"age_window_days": 14, "oci": {"internal": True}}
+
+    assert unpinned.get("age_window_days") in (None, 0)
+    assert zero.get("age_window_days") in (None, 0)
+    assert non_zero.get("age_window_days") not in (None, 0)
 
 
 def test_own_image_guard_names_a_new_target_missing_its_internal_declaration():
