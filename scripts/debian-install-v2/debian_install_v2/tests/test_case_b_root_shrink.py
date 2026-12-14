@@ -177,6 +177,21 @@ def test_btrfs_root_shrink_plan_is_refused_in_a_dry_run_without_ext_probes(tmp_p
     )
 
 
+def test_btrfs_root_filesystem_facts_refuses_before_the_dry_run_placeholder(tmp_path):
+    """The probe boundary independently refuses btrfs instead of inventing ext filesystem facts."""
+    installer, actions = make_btrfs_case_b_installer(tmp_path)
+    actions.dry_run = True
+    with pytest.raises(
+        InstallerError,
+        match="the btrfs root cannot be shrunk to fit swap",
+    ):
+        installer._root_filesystem_facts()
+    assert not any(
+        Path(action.argv[0]).name in {"dumpe2fs", "resize2fs"}
+        for action in actions.planned
+    )
+
+
 def test_ext4_root_shrink_probe_runs_both_tools_before_the_existing_minimum_error(tmp_path):
     """Positive control: ext4 keeps both exact commands and its existing resize2fs -P error."""
     installer, actions = make_case_b_installer(tmp_path)
