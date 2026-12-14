@@ -38,6 +38,8 @@ from debian_install_v2.templates import (
 DROPIN_PATH = f"/etc/systemd/system/{TMP_MOUNT_UNIT}.d/{TMP_MOUNT_DROPIN}"
 ETC_DROPIN_DIR = str(Path(DROPIN_PATH).parent)
 RUN_DROPIN_DIR = f"/run/systemd/system/{TMP_MOUNT_UNIT}.d"
+USR_LOCAL_LIB_DROPIN_DIR = f"/usr/local/lib/systemd/system/{TMP_MOUNT_UNIT}.d"
+USR_LIB_DROPIN_DIR = f"/usr/lib/systemd/system/{TMP_MOUNT_UNIT}.d"
 MOUNTINFO_PATH = "/proc/self/mountinfo"
 
 
@@ -58,6 +60,7 @@ class _RecordingActions(HostActions):
         tmp_mountinfo: str | None = None,
         tmp_mountinfo_error: str | None = None,
         tmp_options: str | None = None,
+        tmp_options_stderr: str = "",
         later_dropins: list[str] | None = None,
         dropin_files: dict[str, list[str]] | None = None,
         dropin_contents: dict[str, str | bytes] | None = None,
@@ -72,6 +75,7 @@ class _RecordingActions(HostActions):
         self.tmp_mountinfo = tmp_mountinfo
         self.tmp_mountinfo_error = tmp_mountinfo_error
         self.tmp_options = tmp_options
+        self.tmp_options_stderr = tmp_options_stderr
         self.later_dropins = list(later_dropins or [])
         self.dropin_files = {ETC_DROPIN_DIR: self.later_dropins}
         self.dropin_files.update(dropin_files or {})
@@ -80,10 +84,19 @@ class _RecordingActions(HostActions):
         self.remount_error: str | None = None
         self.remounts: list[tuple[str, ...]] = []
         self.options_reads: list[tuple[str, ...]] = []
+        self.options_merge_stderr: list[bool] = []
         self.dropin_lists: list[str] = []
         self.file_reads: list[str] = []
 
-    def run(self, argv, description="", dangerous=False, input=None, timeout=None):
+    def run(
+        self,
+        argv,
+        description="",
+        dangerous=False,
+        input=None,
+        timeout=None,
+        merge_stderr=True,
+    ):
         self._validate(list(argv))
         key = tuple(argv)
         self.planned.append(PlannedAction(key, description or " ".join(argv), dangerous))
@@ -91,7 +104,13 @@ class _RecordingActions(HostActions):
             field = argv[argv.index("-o") + 1]
             if field == "OPTIONS":
                 self.options_reads.append(key)
-                return f"{self.tmp_options or ''}\n"
+                self.options_merge_stderr.append(merge_stderr)
+                diagnostic = (
+                    f"{self.tmp_options_stderr}\n"
+                    if merge_stderr and self.tmp_options_stderr
+                    else ""
+                )
+                return f"{diagnostic}{self.tmp_options or ''}\n"
             if not self.tmp_is_mount:
                 raise ActionError("action failed (1): read the /tmp filesystem type\n")
             if self.tmp_mount_error:
@@ -412,6 +431,34 @@ def test_configure_warns_when_live_options_do_not_carry_the_resolved_size(tmp_pa
     assert "does not establish exactly one size=8G member" in step["detail"]
 
 
+def test_configure_ignores_separate_findmnt_stderr_on_a_valid_readback(tmp_path):
+    """A successful probe's diagnostics are not OPTIONS rows and cannot invalidate the value."""
+    actions = _RecordingActions(
+        tmp_options="rw,nosuid,nodev,size=8388608k",
+        tmp_options_stderr="LIBMOUNT_DEBUG: diagnostic only",
+    )
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "success"
+    assert actions.options_merge_stderr == [False]
+    assert "LIBMOUNT_DEBUG" not in step["detail"]
+
+
+def test_configure_still_warns_on_a_real_failed_readback_with_stderr(tmp_path):
+    """Separating diagnostics must not turn a genuinely wrong OPTIONS value into success."""
+    actions = _RecordingActions(
+        tmp_options="rw,relatime,size=50%",
+        tmp_options_stderr="LIBMOUNT_DEBUG: diagnostic only",
+    )
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "warned"
+    assert "size=50%" in step["detail"]
+    assert actions.options_merge_stderr == [False]
+
+
 def test_configure_warns_when_live_options_readback_has_multiple_lines(tmp_path):
     """A well-formed size on one line cannot verify a read-back with extra malformed rows."""
     actions = _RecordingActions(tmp_options="rw,size=8G,\nnot-a-row")
@@ -445,6 +492,67 @@ def test_configure_warns_when_a_later_run_dropin_assigns_options(tmp_path):
     assert later in step["detail"]
     assert RUN_DROPIN_DIR in step["detail"]
     assert "later Options= drop-in" in step["detail"]
+
+
+def test_configure_warns_when_a_later_usr_lib_dropin_assigns_options(tmp_path):
+    """A later basename in a vendor directory is applied after ours regardless of directory."""
+    later = "99-vendor-tmp-size.conf"
+    path = f"{USR_LIB_DROPIN_DIR}/{later}"
+    actions = _RecordingActions(
+        dropin_files={
+            ETC_DROPIN_DIR: [TMP_MOUNT_DROPIN],
+            USR_LIB_DROPIN_DIR: [later],
+        },
+        dropin_contents={path: "[Mount]\nOptions=size=50%\n"},
+    )
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "warned"
+    assert USR_LIB_DROPIN_DIR in actions.dropin_lists
+    assert path in step["detail"]
+    assert "later Options= drop-in" in step["detail"]
+
+
+def test_configure_ignores_a_same_named_vendor_dropin_shadowed_by_etc(tmp_path):
+    """For one basename systemd uses the /etc file; lower-precedence duplicates are not loaded."""
+    path = f"{USR_LIB_DROPIN_DIR}/{TMP_MOUNT_DROPIN}"
+    actions = _RecordingActions(
+        dropin_files={
+            ETC_DROPIN_DIR: [TMP_MOUNT_DROPIN],
+            USR_LIB_DROPIN_DIR: [TMP_MOUNT_DROPIN],
+        },
+        dropin_contents={path: "[Mount]\nOptions=size=99G\n"},
+    )
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "success"
+    assert USR_LIB_DROPIN_DIR in actions.dropin_lists
+    assert path not in actions.file_reads
+
+
+def test_configure_ignores_a_same_named_run_dropin_shadowed_by_etc(tmp_path):
+    """systemd puts /etc before /run, so a same-named /run file cannot displace the one we wrote."""
+    path = f"{RUN_DROPIN_DIR}/{TMP_MOUNT_DROPIN}"
+    actions = _RecordingActions(
+        dropin_files={
+            ETC_DROPIN_DIR: [TMP_MOUNT_DROPIN],
+            RUN_DROPIN_DIR: [TMP_MOUNT_DROPIN],
+        },
+        dropin_contents={path: "[Mount]\nOptions=size=99G\n"},
+    )
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "success"
+    assert {
+        ETC_DROPIN_DIR,
+        RUN_DROPIN_DIR,
+        USR_LOCAL_LIB_DROPIN_DIR,
+        USR_LIB_DROPIN_DIR,
+    } <= set(actions.dropin_lists)
+    assert path not in actions.file_reads
 
 
 def test_configure_ignores_a_later_readme_without_options(tmp_path):
@@ -513,6 +621,26 @@ def test_configure_caps_the_live_remount_at_host_ram(tmp_path):
     assert "the drop-in is 16 GiB" in step["detail"]
     assert "the live remount is capped to 8 GiB" in step["detail"]
     assert "because swap is not active yet during stage two" in step["detail"]
+
+
+def test_configure_refuses_a_sub_one_gib_live_remount_never_size_zero(tmp_path):
+    """A below-1-GiB host has no positive whole-GiB cap; size=0G would remove the tmpfs limit."""
+    actions = _RecordingActions()
+    installer = _installer(
+        tmp_path,
+        actions=actions,
+        tmp_size_gib=4,
+        memory_total_gib=0,
+    )
+    installer._memory_total_bytes = lambda: 500 * 1024**2
+    installer._configure_tmp_size()
+    assert actions.files[DROPIN_PATH] == render_tmp_mount_dropin(4)
+    assert actions.remounts == []
+    assert not any("size=0G" in action.argv for action in actions.planned)
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "warned"
+    assert "below 1 GiB" in step["detail"]
+    assert "size=0G" in step["detail"]
 
 
 def test_configure_reports_a_warn_on_a_failed_live_remount(tmp_path):

@@ -113,6 +113,17 @@ CLOUD_INIT_USER_DATA_CACHE_FILES = (
 INSTALL_COMPLETE_MARKER = "/var/lib/vbpub/install-v2-complete"
 ROLLBACK_STATE_COMMAND = "/usr/local/sbin/dr-state"
 
+# systemd searches these in precedence order: /etc > /run > /usr/local/lib >
+# /usr/lib. For each drop-in basename, the first file found wins and
+# lower-precedence duplicates are shadowed. Files with different basenames are
+# all loaded and applied lexicographically across these directories.
+_TMP_MOUNT_DROPIN_DIRS = (
+    f"/etc/systemd/system/{TMP_MOUNT_UNIT}.d",
+    f"/run/systemd/system/{TMP_MOUNT_UNIT}.d",
+    f"/usr/local/lib/systemd/system/{TMP_MOUNT_UNIT}.d",
+    f"/usr/lib/systemd/system/{TMP_MOUNT_UNIT}.d",
+)
+
 # LT-F-r1002-01: stage2's apt-get exited 100 because unattended-upgrade (started
 # by apt-daily-upgrade.service 4 s earlier) held the dpkg lock. Every apt-get the
 # installer runs waits up to this long for the dpkg frontend lock. Fixed
@@ -332,6 +343,7 @@ class Installer:
         dangerous: bool = False,
         input: str | None = None,
         timeout: float | None = None,
+        merge_stderr: bool = True,
     ) -> str:
         # input is forwarded only when actually supplied (not just non-None
         # by default) so the many pre-existing test doubles for
@@ -344,6 +356,8 @@ class Installer:
         # timeout likewise: only the io benchmark's sync/umount/mkfs/tool pass one.
         if timeout is not None:
             kwargs["timeout"] = timeout
+        if not merge_stderr:
+            kwargs["merge_stderr"] = False
         output = self.actions.run(argv, **kwargs)
         return (output or "").strip()
 
@@ -2796,11 +2810,18 @@ MaxFileSec=1month
             )
         return fstypes[0]
 
-    def _tmp_live_size_gib(self, dropin_size_gib: int) -> tuple[int, str]:
-        """Return the live remount ceiling and the reason when it differs from the drop-in."""
+    def _tmp_live_size_gib(self, dropin_size_gib: int) -> tuple[int | None, str]:
+        """Return the live ceiling and any cap, or None and why the remount is refused."""
         if self.actions.dry_run:
             raise InstallerError("cannot determine a live /tmp ceiling in a dry run")
-        memory_gib = self._memory_total_bytes() // GIB
+        memory_bytes = self._memory_total_bytes()
+        memory_gib = memory_bytes // GIB
+        if memory_gib < 1:
+            return None, (
+                f"MemTotal is {memory_bytes // (1024**2)} MiB, below 1 GiB; "
+                "the live remount was not attempted because a size=0G tmpfs "
+                "remount would remove the limit"
+            )
         live_size_gib = min(dropin_size_gib, memory_gib)
         if live_size_gib == dropin_size_gib:
             return live_size_gib, ""
@@ -2846,7 +2867,8 @@ MaxFileSec=1month
         clamp_detail = (
             f"; {self._tmp_size_clamp_detail}" if self._tmp_size_clamp_detail else ""
         )
-        dropin = f"/etc/systemd/system/{TMP_MOUNT_UNIT}.d/{TMP_MOUNT_DROPIN}"
+        dropin_dir = _TMP_MOUNT_DROPIN_DIRS[0]
+        dropin = f"{dropin_dir}/{TMP_MOUNT_DROPIN}"
         self.actions.write_file(dropin, render_tmp_mount_dropin(size_gib))
         self._run(["/usr/bin/systemctl", "daemon-reload"], "reload systemd units")
         if self.actions.dry_run:
@@ -2874,6 +2896,13 @@ MaxFileSec=1month
             )
             return
         live_size_gib, live_detail = self._tmp_live_size_gib(size_gib)
+        if live_size_gib is None:
+            self._mark_step(
+                "tmp_size", "warned",
+                f"{size_gib} GiB tmp.mount drop-in written; {live_detail}"
+                f"{clamp_detail}",
+            )
+            return
         live_detail_suffix = f"; {live_detail}" if live_detail else ""
         error = self._try_run(
             ["/usr/bin/mount", "-o", f"remount,size={live_size_gib}G", "/tmp"],
@@ -2886,9 +2915,9 @@ MaxFileSec=1month
                 f"{live_size_gib} GiB failed: {error}{live_detail_suffix}{clamp_detail}",
             )
             return
-        dropin_dir = str(Path(dropin).parent)
         override_warnings: list[str] = []
-        for directory in (dropin_dir, f"/run/systemd/system/{TMP_MOUNT_UNIT}.d"):
+        effective_dropins: dict[str, str] = {}
+        for directory in _TMP_MOUNT_DROPIN_DIRS:
             try:
                 dropin_names = self.actions.list_files(directory)
             except FileNotFoundError:
@@ -2906,24 +2935,30 @@ MaxFileSec=1month
                 )
                 continue
             for name in sorted(dropin_names):
-                if name <= TMP_MOUNT_DROPIN:
+                if name < TMP_MOUNT_DROPIN:
                     continue
                 if not name.endswith(".conf"):
                     continue
-                path = f"{directory}/{name}"
-                try:
-                    content = self.actions.read_file(path)
-                except (OSError, UnicodeDecodeError) as exc:
-                    override_warnings.append(
-                        f"later drop-in {path} could not be read: "
-                        f"{' '.join(str(exc).split()) or 'no output'}; "
-                        "an Options= override cannot be ruled out"
-                    )
+                if name in effective_dropins:
                     continue
-                if re.search(r"^\s*Options\s*=", content, re.MULTILINE):
-                    override_warnings.append(
-                        f"later Options= drop-in {path} can override ours at the next boot"
-                    )
+                path = f"{directory}/{name}"
+                effective_dropins[name] = path
+        for name, path in sorted(effective_dropins.items()):
+            if name == TMP_MOUNT_DROPIN:
+                continue
+            try:
+                content = self.actions.read_file(path)
+            except (OSError, UnicodeDecodeError) as exc:
+                override_warnings.append(
+                    f"later drop-in {path} could not be read: "
+                    f"{' '.join(str(exc).split()) or 'no output'}; "
+                    "an Options= override cannot be ruled out"
+                )
+                continue
+            if re.search(r"^\s*Options\s*=", content, re.MULTILINE):
+                override_warnings.append(
+                    f"later Options= drop-in {path} can override ours at the next boot"
+                )
         override_detail = "".join(
             f"; {warning}" for warning in override_warnings
         )
@@ -2931,6 +2966,7 @@ MaxFileSec=1month
             observed_options = self._run(
                 ["/usr/bin/findmnt", "-rn", "-o", "OPTIONS", "/tmp"],
                 "read the live /tmp mount options",
+                merge_stderr=False,
             )
         except (ActionError, InstallerError) as exc:
             self._mark_step(
@@ -2962,7 +2998,8 @@ MaxFileSec=1month
         self._mark_step(
             "tmp_size", "success",
             f"/tmp tmpfs verified live at {live_size_gib} GiB; {TMP_MOUNT_DROPIN} "
-            f"written at {size_gib} GiB; no later Options= drop-in in /etc or /run"
+            f"written at {size_gib} GiB; no later Options= drop-in in systemd's "
+            "tmp.mount search path"
             f"{live_detail_suffix}{clamp_detail}",
         )
 

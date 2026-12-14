@@ -369,22 +369,31 @@ boot is what the operator asked for. The live remount in this stage-two run is
 additionally capped at `min(resolved, MemTotal)`, explicit values included,
 because swap is not active yet at that point and tmpfs pages are unreclaimable
 in that window. If the two differ, the `tmp_size` step detail names both
-values and the RAM bound. `success` verifies the live value actually read
-back, not merely that the remount command exited zero.
+values and the RAM bound. On a host whose `MemTotal` is below 1 GiB there is no
+positive whole-GiB live cap at or below RAM, so the installer refuses the live
+remount and records `warned`: issuing `size=0G` would remove the limit instead
+of imposing one. The durable drop-in is still written. `success` verifies the
+live value actually read back, not merely that the remount command exited zero;
+the dedicated `findmnt` probe captures stderr separately from its `OPTIONS`
+row, so a successful command's diagnostic output cannot masquerade as value
+data.
 
 Mount existence is read from `/proc/self/mountinfo` by exact `/tmp` mount
 point, with kernel octal escaping decoded; findmnt is used only for the live
 `OPTIONS` value. No `/tmp` row is positive evidence for `skipped`; an
 unreadable or malformed mountinfo is `warned`, never `skipped`. The override
-scan is intentionally narrow: later-sorting files in our `/etc` drop-in
-directory and `/run/systemd/system/tmp.mount.d/` produce a warning only when
-the later-sorting `.conf` file's content assigns `Options=`, naming both the
-file and directory. The
-step does not claim the whole boot outcome or replace systemd's general
-drop-in resolver. Where `/tmp` is not a tmpfs the drop-in is still written
-(so a future tmpfs `/tmp` is capped) but the step is `skipped` and names the
-real filesystem type. A failed live remount is `warned`, never fatal: the
-durable drop-in is what survives.
+scan covers systemd's `tmp.mount` drop-in search path in its precedence order:
+`/etc`, `/run`, `/usr/local/lib`, then `/usr/lib`. A same-basename file in a
+lower-precedence directory is shadowed by the one in the first directory that
+has that basename; because `/etc` precedes `/run`, a same-named `/run` file does
+not displace ours. Files with different basenames are all loaded and applied
+lexicographically regardless of directory, so a later-sorting `.conf` anywhere
+in that path produces a warning when its effective content assigns `Options=`.
+The warning names both the file and directory. The step does not replace
+systemd's general drop-in resolver. Where `/tmp` is not a tmpfs the drop-in is
+still written (so a future tmpfs `/tmp` is capped) but the step is `skipped`
+and names the real filesystem type. A failed live remount is `warned`, never
+fatal: the durable drop-in is what survives.
 
 ### Why the swap report carries an ACHIEVED figure
 
