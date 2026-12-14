@@ -123,18 +123,49 @@ def read_caps(config: Path) -> dict[str, int]:
 # tools disagreeing about "idle" is how text gets typed into a running turn.
 IDLE_MARKER = "? for shortcuts"
 BUSY_MARKERS = ("esc to interrupt", "ctrl+b to run in background", "waiting for")
+# The marker an EMPTY-but-in-use prompt shows. A controller's own pane, in its own turn, is exactly
+# this: the prompt is clear (nothing typed) and the turn is running. That is not a hazard - nothing
+# can be typed over a draft that does not exist - and it is the ONLY state a SELF-compaction can be
+# requested from (measured 2026-08/12: every attempt to compact from a busy own pane refused, which
+# made the verb unusable for the case it exists for).
+BUSY_PROMPT_MARKERS = ("esc to interrupt",)
+# A draft in the input line: the prompt marker followed by real text. It is a refusal because the
+# helper would type over someone's half-written message. Not anchored to the last line: a draft can
+# sit above the footer line when the footer wraps.
+DRAFT_RE = re.compile(r"^[│>]\s+[^\s?│].*$")
+DIALOG_MARKERS = ("waiting for", "Do you want", "❯ 1.", "❯ 2.")
+
 
 
 def pane_state(pane: str) -> dict[str, Any]:
-    captured = tmux("capture-pane", "-p", "-t", pane)
-    footer = "\n".join([line for line in captured.splitlines() if line.strip()][-8:])
+    return pane_state_from_text(tmux("capture-pane", "-p", "-t", pane), pane)
+
+
+def pane_state_from_text(captured: str, pane: str = "%test") -> dict[str, Any]:
+    """Classify a captured pane. Split out so the states are testable without a live tmux."""
+    lines = [line for line in captured.splitlines() if line.strip()]
+    footer = "\n".join(lines[-8:])
     busy = next((marker for marker in BUSY_MARKERS if marker in footer), None)
     idle = IDLE_MARKER in footer
+    # "Own turn" is busy ONLY in the `esc to interrupt` sense: the harness is generating, the input
+    # line is EMPTY, nothing can be typed into it, and no dialog waits. A draft, a dialog or a
+    # missing box is not this state, so it stays a refusal. The draft check looks at the FOOTER
+    # window only, because the transcript above the input line is full of lines starting '>' and
+    # that is not the input line.
+    draft = any(DRAFT_RE.match(line) for line in lines[-8:])
+    dialog = any(marker in footer for marker in DIALOG_MARKERS)
+    own_turn = busy in BUSY_PROMPT_MARKERS and not dialog and not draft
     return {
         "pane": pane,
         "idle": idle and busy is None,
+        "own_turn": own_turn,
+        # ready = the helper may start, because it WAITS for idle itself (h-claude-compact.sh
+        # idle_or_exit) before typing. Idle, or our own empty-prompt running turn.
+        "ready": (idle and busy is None) or own_turn,
         "busy_marker": busy,
-        "frame_tail": footer.splitlines()[-4:] if footer else [],
+        "draft": draft,
+        "dialog": dialog,
+        "frame_tail": lines[-4:] if lines else [],
     }
 
 
@@ -167,10 +198,10 @@ def preflight(pane: str) -> dict[str, Any]:
             exit_code=3,
         )
     state = pane_state(pane)
-    if not state["idle"]:
+    if not state["ready"]:
         reason = f"busy ({state['busy_marker']})" if state["busy_marker"] else "no idle footer marker"
         raise Refusal(
-            f"pane {pane} is not idle: {reason}; refusing to type into a running turn "
+            f"pane {pane} is not ready for compaction: {reason}; refusing to type into a running turn "
             f"(footer tail: {state['frame_tail']})",
             exit_code=3,
         )

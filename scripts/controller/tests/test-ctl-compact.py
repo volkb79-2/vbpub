@@ -118,6 +118,27 @@ def test_state_rotation_moves_whole_sections_and_writes_a_pointer(compact, state
     assert "## second section" not in live
 
 
+def test_pane_state_separates_own_turn_from_a_draft_or_dialog():
+    """A controller's own pane is busy during its turn, with an EMPTY prompt: that is '-' ready.
+
+    Measured 2026-12-14: the first version of this verb refused the only state it can be invoked from,
+    so self-compaction was unreachable. The helper waits for idle itself before typing, so a running
+    own turn is safe to start against; a draft, a dialog or a missing box is not.
+    """
+    body = "Doing work\n\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt"
+    state = load_module().pane_state_from_text(body)
+    assert state["own_turn"] is True and state["ready"] is True and state["idle"] is False, state
+    draft = "Doing work\n\n> /compact please\n  ⏵⏵ bypass permissions on · esc to interrupt"
+    state = load_module().pane_state_from_text(draft)
+    assert state["ready"] is False, state
+    dialog = "Do you want to proceed?\n  ⏵⏵ bypass permissions on · waiting for"
+    state = load_module().pane_state_from_text(dialog)
+    assert state["ready"] is False, state
+    idle = "Done\n\n> \n  ⏵⏵ bypass permissions on · ? for shortcuts"
+    state = load_module().pane_state_from_text(idle)
+    assert state["ready"] is True and state["idle"] is True, state
+
+
 def test_rotation_names_a_decision_section_it_would_drop(compact, state_dir):
     """DECISION-decisions-vs-state-20261214.md: a binding decision must not leave the live file unrecorded."""
     padding = "P" * (compact.read_caps_cache["state"] // 2)
