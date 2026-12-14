@@ -249,12 +249,17 @@ The default swap settings are:
   "swap_policy": "on",
   "swap_disk_total_gb": null,
   "swap_partition_count": 4,
-  "preserve_root_size_gb": 10
+  "preserve_root_size_gb": 10,
+  "tmp_size_gib": null
 }
 ```
 
 The defaults are listed from the loader, not copied into an alternate layout
-policy. To pin root at 40 GiB and keep all remaining pool space unallocated,
+policy. `tmp_size_gib: null` (default) sizes the `/tmp` tmpfs at half the
+effective swap total (2 GiB when `swap_policy` is `off`); the rationale and the
+rejected alternatives (`size=0`, omitting `size`) are in
+[DESIGN-GUIDE "The /tmp tmpfs ceiling"](docs/DESIGN-GUIDE.md#the-tmp-tmpfs-ceiling).
+To pin root at 40 GiB and keep all remaining pool space unallocated,
 set `"partitioning": {"root": 40, "reserve_gb": "*"}`. Root behaviour comes
 from that entry: `"keep"` preserves its current geometry; a size, percentage,
 or `"*"` sets the target. Shrinks use the offline ext4 hook and are refused
@@ -893,7 +898,11 @@ KSM (host-wide `ksmd`, tmpfiles.d, opt-in per process via `madvise`), systemd-oo
 whole-disk), a scheduled auto-reboot window (`reboot_window_time`), a
 a persistent journald (1G cap, 60-day retention — sized generously since
 Docker's `journald` log-driver, below, routes every container's logs
-through the same journal).
+through the same journal), and an explicit `/tmp` tmpfs ceiling
+(`tmp_size_gib`, a `tmp.mount` drop-in defaulting to half the effective swap
+total — see [DESIGN-GUIDE "The /tmp tmpfs ceiling"](docs/DESIGN-GUIDE.md#the-tmp-tmpfs-ceiling),
+which replaced Debian's inherited `size=50%` after a real fill broke every
+`docker exec`).
 
 ### Orchestration / observability
 
