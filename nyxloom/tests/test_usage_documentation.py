@@ -608,22 +608,56 @@ def test_tester_unified_judges_or_explains_every_top_level_tool():
     assay = tomllib.loads(
         (PROJECT / "assay.toml").read_text(encoding="utf-8")
     )
-    source_roots = set(assay["lanes"]["tester-unified"]["judge"]["source_roots"])
-    tool_roots = {
+    lane = assay["lanes"]["tester-unified"]
+    source_roots = lane["judge"]["source_roots"]
+    tool_root_declarations = [
         root for root in source_roots if root == "tools" or root.startswith("tools/")
-    }
+    ]
+    tool_roots = set(tool_root_declarations)
     top_level_tools = {
         f"tools/{path.name}" for path in (PROJECT / "tools").glob("*.py")
     }
 
-    # Each exclusion is an explicit, reviewed policy exception keyed by exact
-    # tool path and paired with its concrete reason. The current tools are all
-    # judged, so there are no exclusions.
-    excluded_tools: dict[str, str] = {}
+    # Keep R1 scoped to the two tool files it currently judges. Other top-level
+    # tools have explicit role-based exclusions so adding a tool cannot silently
+    # claim complete inventory coverage without a policy decision.
+    required_tool_roots = {
+        "tools/jsonl-metrics.py",
+        "tools/nl70_receipt_row.py",
+    }
+    excluded_tools = {
+        "tools/count_changed_lines.py": (
+            "Out-of-band evidence helper that independently recounts changed "
+            "executable lines for a branch."
+        ),
+        "tools/pack.py": (
+            "Standalone orientation-pack builder that assembles agent "
+            "orientation payloads."
+        ),
+        "tools/remote_mutation_audit.py": (
+            "Remote mutation audit worker that runs configured campaigns in a "
+            "disposable tester clone."
+        ),
+        "tools/remote_mutation_zfs_broker.py": (
+            "Host-side ZFS lifecycle broker used by remote mutation audit "
+            "infrastructure."
+        ),
+        "tools/test_pack.py": (
+            "Standalone test source for the orientation-pack builder, rather "
+            "than nyxloom application source."
+        ),
+        "tools/extract_planner_corpus.py": (
+            "Fixture-generation utility that writes the committed planner "
+            "differential corpus from historical event logs."
+        ),
+    }
 
+    assert "R1" in lane["rigor"]
     assert "tools" not in source_roots
+    assert len(tool_root_declarations) == len(tool_roots)
+    assert required_tool_roots <= tool_roots
     assert all(
-        root.startswith("tools/")
+        root in top_level_tools
         and Path(root).parent == Path("tools")
         and Path(root).suffix == ".py"
         and not any(character in root for character in "*?[]")
