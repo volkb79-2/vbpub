@@ -1089,10 +1089,11 @@ class Installer:
     def disable_stage2(self) -> None:
         self._run(["/usr/bin/systemctl", "disable", "vbpub-bootstrap-stage2.service"], "disable stage2 unit")
         if not self.actions.dry_run:
-            self._completion_marker.touch(mode=0o600)
             # Disabling is an installer decision that stage two must never run
-            # again, so both the caller-facing marker and the unit sentinel are set.
+            # again. Set the sentinel first: it is what prevents a manual resume
+            # from re-running disabled work if the caller marker write then fails.
             self._stage2_installer_sentinel.touch(mode=0o600)
+            self._completion_marker.touch(mode=0o600)
         self._mark_step("stage2", "disabled", "unit disabled and completion marker set")
 
     def _apt_get(self, args: list[str], description: str, dangerous: bool = False) -> str:
