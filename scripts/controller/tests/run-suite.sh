@@ -92,7 +92,7 @@ files=(
   "$queue_test"
 )
 for file in "${files[@]}"; do bash -n "$file" || exit $?; done
-for file in "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/../pi-pidns-bash" "$SCRIPT_DIR/../pi-rpc-driver.py" "$SCRIPT_DIR/../pi-auth-reseed.py" "$SCRIPT_DIR/test_dev.py" "$SCRIPT_DIR/mutate-sources.py"; do
+for file in "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/../pi-pidns-bash" "$SCRIPT_DIR/../pi-rpc-driver.py" "$SCRIPT_DIR/../pi-auth-reseed.py" "$SCRIPT_DIR/test_dev.py" "$SCRIPT_DIR/../ctl-compact.py" "$SCRIPT_DIR/mutate-sources.py"; do
   python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$file" || exit $?
 done
 for file in "$SCRIPT_DIR/../pi-ctl/core.mjs" "$SCRIPT_DIR/../pi-ctl/extension.mjs" "$SCRIPT_DIR/../pi-ctl/bridge.mjs" "$SCRIPT_DIR/../pi-ctl/test-core.mjs" "$SCRIPT_DIR/../pi-ctx-extension.js" "$SCRIPT_DIR/../pi-ctx-note-extension.js" "$SCRIPT_DIR/test-pi-ctx.mjs" "$SCRIPT_DIR/test-pi-ctx-note.mjs"; do
@@ -106,6 +106,9 @@ fi
 # the generic remote dev tool: fakes only (no host, docker or ssh); first so a break shows in a minute, not after the long suites
 : "${TESTER_VENV:?run-suite.sh runs in the tester-unified gate container, which sets TESTER_VENV}"
 "$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test_dev.py" || exit $?
+# `ctl compact` is the one verb that writes a successor's history, so its mechanical half is
+# judged on every run, next to the other pure-reader checks.
+"$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-compact.py" || exit $?
 # The RPC transport runs right after the generic dev tool: it is the newest pi
 # start path, and a broken driver would otherwise show up only after the long
 # suites of the other tools have already run.

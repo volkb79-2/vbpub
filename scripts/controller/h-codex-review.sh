@@ -14,4 +14,5 @@ export CODEX_ROUTE=sol
 export CODEX_MODEL=${CODEX_REVIEW_MODEL:?CODEX_REVIEW_MODEL is not set: it comes from scripts/controller/.env.controller}
 export CODEX_EFFORT=${CODEX_REVIEW_EFFORT:?CODEX_REVIEW_EFFORT is not set: it comes from scripts/controller/.env.controller}
 export CODEX_HOME_OVERRIDE=${CODEX_HOME_REVIEW:-"$HOME/.codex"}
+export CODEX_RUN_MODE=review
 exec "$SCRIPT_DIR/codex-impl.sh" "$@"

@@ -42,6 +42,15 @@ tmux display-message -p '#{session_name}' >/dev/null 2>&1 || {
 pane=$(tmux new-window -n "$name" -c "$workdir" -P -F '#{pane_id}' \
   "env CODEX_HOME=$codex_home codex -m '$model'") || {
   echo "ERROR tmux new-window failed" >&2; exit 2; }
+# AGC-22: the pane outlives its harness. With remain-on-exit the window and its
+# pane id SURVIVE codex exiting (tmux keeps the dead pane and its last output
+# readable), so the operator can read what happened and a starter can respawn
+# in that same pane. Without it the id printed above resolves to nothing the
+# moment codex exits (operator, 2026-12-13).
+tmux set-option -w -t "$pane" remain-on-exit on 2>/dev/null || {
+  echo "ERROR tmux could not set remain-on-exit on $pane; the pane would die with codex" >&2
+  tmux kill-pane -t "$pane" 2>/dev/null || true
+  exit 2; }
 # Wait for the composer: the TUI draws a bordered input box; an empty capture or a login/trust
 # dialog is NOT ready. Give it 60 s (boot + auth refresh).
 ready=0
