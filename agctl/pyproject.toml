@@ -34,6 +34,14 @@ show_missing = true
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+# Agent skills ship as package data, exactly as cmru's do (`cmru pyproject.toml`
+# declares `skills/*/*`): the installed skill then always matches the installed
+# wheel, and `agctl skills check` answers "is my copy current?" in one call. A
+# checkout-only `.claude/skills` copy was the wrong home — it is invisible on any
+# other host and silently absent in every other checkout.
+agctl = ["skills/*/*", "skills/*/**/*"]
+
 # Version from the git tag `agctl-vX.Y.Z` minted by the release contract in cmru.toml; no
 # fallback_version, so a build without git metadata fails instead of inventing a number
 # (AGENTS.md "Defaults and fallbacks are hazards").

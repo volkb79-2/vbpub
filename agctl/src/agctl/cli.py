@@ -387,6 +387,16 @@ def build_cli(cli_identity: CliIdentity | None = None):
             delegate=build_job_cli(resolved_identity),
         )
     )
+    # The packaged agent skills (`agctl skills install|check|list|uninstall`).
+    # agctl owns the CONTROLLER doctrine — the handover skill is a controller's
+    # instrument, not a generic tool skill — so it ships here as package data and
+    # the library's stamped installer keeps a host's copy current or says it is
+    # not (cmru/ciu/pwmcp ship theirs the same way; `scripts/controller/
+    # skills-sync.sh` is only for hand-written skills whose tool has no verb, and
+    # controller-handover is no longer one of those).
+    from cli_extended import register_skills_verbs
+
+    register_skills_verbs(registry, package="agctl")
     return registry.build()
 
 
