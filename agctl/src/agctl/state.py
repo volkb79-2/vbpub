@@ -60,7 +60,6 @@ NEXT_LIMIT = 120  # characters
 # name, or a short label a reader greps for. No whitespace (it would split the field) and no
 # quote (it would end the next field early); everything else passes.
 _SESSION_RE = re.compile(r"[^\s\"`<>]+")
-_PHASE_RE = re.compile("|".join(PHASES))
 
 # `next` is a quoted value. A `"` inside it is refused rather than escaped: every consumer of
 # this format is a grep or a split, and both read `\"` as an end-quote plus junk, so an escape
@@ -74,6 +73,12 @@ _AT_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|
 
 class StateError(ValueError):
     """A state line that cannot be rendered or parsed. The message names the field."""
+
+
+def phase_hint() -> str:
+    """The closed set as one line, for a refusal that must name the alternatives."""
+
+    return ", ".join(PHASES)
 
 
 @dataclass(frozen=True)
@@ -93,7 +98,7 @@ class SessionState:
     def __post_init__(self) -> None:
         if self.phase not in PHASES:
             raise StateError(
-                f"phase {self.phase!r} is not in the closed set; use one of: " + ", ".join(PHASES)
+                f"phase {self.phase!r} is not in the closed set; use one of: " + phase_hint()
             )
         if not _SESSION_RE.fullmatch(self.session):
             raise StateError(
@@ -131,12 +136,6 @@ def utc_now() -> str:
     """The current instant in the one shape this module writes: ``YYYY-MM-DDTHH:MM:SSZ``."""
 
     return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def phase_hint() -> str:
-    """The closed set as one line, for a refusal that must name the alternatives."""
-
-    return ", ".join(PHASES)
 
 
 def parse(line: str) -> SessionState:
