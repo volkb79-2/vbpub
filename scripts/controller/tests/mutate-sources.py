@@ -1973,6 +1973,23 @@ mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-lane-local-ignored.
 mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-any-cgroup-event.sh",
        "   && grep -q 'memory.events oom_kill +' <<< \"$rg_line\"; then",
        "   && grep -q 'cgroup resource event during execution' <<< \"$rg_line\"; then")
+# A6: without the seam, the helper reaches WHATEVER tmux server the caller's environment
+# selected, so ctl-compact.py's preflight covers a different pane than the one that gets keys.
+# compact-resume.sh sources resume-lib.sh from ITS OWN directory, so the mutant is a
+# variant directory carrying both (the queue_with_lib_variant pattern), not a lone file.
+def resume_socket_variant() -> Path:
+    variant = root / "mutants-resume-socket-ignored" / "scripts/controller"
+    variant.mkdir(parents=True)
+    shutil.copy2(repo / "scripts/controller/compact-resume.sh", variant / "compact-resume.sh")
+    shutil.copy2(repo / "scripts/controller/lib.sh", variant / "lib.sh")
+    copy_config(variant)
+    mutant("scripts/controller/resume-lib.sh", "resume-lib.sh",
+           '    command tmux -S "$socket" "$@"',
+           '    command tmux "$@"; : ignored -S seam', variant)
+    return variant / "compact-resume.sh"
+
+
+resume_socket_variant()
 mutant("scripts/controller/remote-gate.sh", "remote-gate-budget-verdict.sh",
        '[[ $rg_verdict != BUDGET_EXCEEDED ]]', 'true')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-verdict-anchor.sh",
