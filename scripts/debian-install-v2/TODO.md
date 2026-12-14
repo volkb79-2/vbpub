@@ -87,8 +87,9 @@ and the disk gained `@cow`, a grown root and the `/srv/cow` row. So (a) is a wor
 
 ## IMPLEMENTED, REMOTE GATE PENDING (DIV2-BL-30, 2026-12-14): the ext-only shrink-safety probe DID run on a btrfs root before the fix
 
-**Implemented in `45b41090d`, with the fixed/swap cause refusal in `05878af2e` and the
-measured counterfactual classification in `0b7e1e01f`.** The branch was cherry-picked onto
+**Implemented in `45b41090d`, with the fixed/swap cause refusal in `05878af2e`,
+the measured counterfactual classification in `0b7e1e01f`, remedy re-planning in
+`42db54ec5`, and actual installed-pool verification in `6b0899007`.** The branch was cherry-picked onto
 `origin/main` because its original commit `9547de15d` was on a separate line based on an older
 integration head, not on the current `origin/main`. `_validate_root_shrink_target` now refuses a
 btrfs shrink plan at the decision point, and `_root_filesystem_facts` carries a generic refusal
