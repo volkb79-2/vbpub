@@ -39730,6 +39730,10 @@ class TestTempRootConfig:
     @pytest.mark.parametrize("value", [
         '"relative/path"', '"/root/../escape"', '"/root/./child"',
         '"/root//child"', '"/root\\u0000child"', '""', '7',
+        # The root becomes the parent of `-v` mount SOURCES (the git-config
+        # overlays), so Docker's mount grammar must screen it here rather than
+        # fail after admission and locks (review F1, measured).
+        '"/root/gate:scratch"', '"/root/a,b"',
     ])
     def test_invalid_key_refuses_at_exit_two_naming_file_and_key(
             self, tmp_path, monkeypatch, capsys, value):
