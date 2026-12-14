@@ -2,6 +2,14 @@
 
 **Review target:** `b90692d5a`. All ten prior BLOCKING findings still reproduce at this `HEAD`; no intervening commit fixes them. The uncommitted changes to `ctx-hooks.py` and its test contain a draft token-unit fix, but are outside this review target. I made no changes and ran no tests or gates.
 
+> **B2 IS FULLY CLOSED — no extractor mismatch exists (verified 2026-12-14 against the INSTALLED package).**
+> The installed `nyxloom 0.13.0` ships `session_extract/render.py` and its line 315 is
+> `return f"<!-- nyxloom-extract: format={fmt} marker={marker}{attrs} -->"` — it emits the FOOTER shape, the
+> same one the live readbacks carry and the same one `MARKER_RE` now matches. So the reviewer's "consistent
+> with the documented installed 0.13.0 extractor while repository `layout.py` emits one" is the reverse of
+> the truth: the installed extractor emits a marker, the hook was reading the other shape. B2 was never an
+> extractor-compatibility problem.
+
 > **CONTROLLER CORRECTION 2 (2026-12-14, applied during unit 1).** Two claims above are stale as written.
 > (a) The **uncommitted** work is committed: `863cd396c` carries B1's token-unit fix and B2's `MARKER_RE` both-shapes
 > fix, mutation-checked. **B2 is closed; B1 is closed as a defect** (the size figure is now 1000× smaller and printed
