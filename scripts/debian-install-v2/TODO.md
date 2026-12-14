@@ -203,6 +203,16 @@ describes. Two consequences:
   needs at least one partition slot`).
 - Open design decision: data-subvolume fstab rows currently have no `nofail`, so a missing subvolume can send boot to emergency mode; decide whether that stricter boot dependency is intended.
 - IC-M1b must add `user_subvol_rm_allowed` to the root btrfs option set in dr's `install-btrfs.sh` `OPTS`, and IC-M1c must verify the live `/srv/cow` mount reports it; v2 keeps the harmless data-row option meanwhile.
+  **IC-M1b's own evidence: WITNESSED (2026-12-14).** On a stage-one checkpoint of the rebuilt ISO
+  (`0d53e707f`, `stage1c/disk.snapshot-installed.raw`, sha256 `65e80d75f4278ba2…`, root subvolume
+  `@os-000001-20261214-100904Z-install`) **every btrfs row dr wrote carries the option** — `/`, `/home`,
+  `/root`, `/srv`, `/var/www`, `/var/log`, `/var/lib/docker`, `/var/lib/containers`, `/var/lib/postgresql`,
+  `/var/lib/mysql`, `/usr/local`, `/.top` — where the pre-IC-M1b checkpoint (`fdf0b186e`,
+  sha256 `1c37179d…`) had it on **no** row. Same installer, same d-i, same filesystem, one commit apart.
+  The read was taken **read-only and before stage two**, which is the only point where dr's row is still
+  dr's: stage two rewrites `/etc/fstab` and appends the option itself (`installer.py:4840-4842`), which is
+  exactly how the previous run mistook v2's row for dr's. **IC-M1c's half of this line is the part that
+  cannot be run — see the IC-M1c entry above.**
 - B1: **closed** by `btrfs_plan_requires_real_geometry` (a dry-run btrfs
   preview refuses instead of reaching `_disk_facts()`). Build on it, do not
   re-open the invent-a-table fallback.
