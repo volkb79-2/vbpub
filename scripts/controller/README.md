@@ -1976,8 +1976,12 @@ The per-harness capability comparison (what each harness can and cannot give a c
 existing-shell start/resume, context figure, compaction receipt, live steering, account selection)
 lives in `mdt-cockpit/docs/AI-HARNESSES.md`, section "Controller lifecycle across harnesses".
 The account registry there is the authority for which home/env var selects which account.
-`codex-tmux.sh` is an INTERIM probe-quality launcher: the unified `ctl` surface described in that
-section (`agctl`) is intended to supersede it, so prefer it only until `ctl start` exists.
+`codex-tmux.sh` is an INTERIM probe-quality launcher. **`ctl start` exists** (it is `ctl`'s first
+verb, `ctl:73-79`, and `ctl start -H codex` calls this script); the supersession is `ctl` over
+DIRECT script calls, not a missing verb. Check a harness's real capabilities with `ctl harness`,
+which `tests/test-ctl.sh` derives from the dispatcher's own arms — a hand-copied row here already
+disagreed with the dispatcher once (claude's job and review both dispatch while the table printed
+`-`).
 
 `pi-ctx-note-extension.js` is MODE-AGNOSTIC: interactive sessions show `pane %87`, headless ones
 show `pane n/a` (plus `run <name>` when `PI_CTX_RUN` is set), and the compaction hint comes from
