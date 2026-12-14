@@ -158,7 +158,7 @@ become the coarse fallback for harnesses whose session file cannot be read.
 
 ## AGC-17 — Claude has no job or review entry point, so the framework cannot start it
 
-**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl` (`job`/`review` harness cases), `h-claude-new.sh`, `h-claude-compact.sh`, record §14.3
+**State:** implemented-in `57d317fce` · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl` (`job`/`review` harness cases), `h-claude-new.sh`, `h-claude-compact.sh`, record §14.3
 
 **Problem.** Measured 2026-12-13: `ctl job` accepts pi, codex and opencode; `ctl review` accepts pi
 and codex; both **refuse claude by name**. Claude — the most-used harness in this estate — is
@@ -634,3 +634,16 @@ it must not be closed by the mere existence of the parser. The DESIGN §3a sketc
 phase next`) is now realised in code with two deliberate tightenings: `READY-FOR-COMPACT` is distinct from
 `AT-BOUNDARY` (the latter asserts a clean tree only; compacting on it would compact with no handover), and
 `parse` returns `None` for "never said" rather than defaulting to `CONVERGING`, which would claim work is happening.
+
+**Implemented:** `h-claude-job.sh` + `h-claude-review.sh`, wired into `ctl job -H claude` and
+`ctl review -H claude`; `tests/test-claude-job.sh` covers the six contract paths against a fake
+launcher (no model, no network, no token). **Limits carried deliberately, not defects:** the
+`.last.txt` parser reads stream-json assistant events only (a refused or empty stream yields an
+empty file, never an invented message); there is no USAGE-LIMIT class because claude's stream does
+not distinguish a provider 402 from any other failure, so an unexplained nonzero exit stays ERROR
+rather than claiming a class the stream does not prove.
+
+**Still open (small):** the role PROMPT. `h-claude-job.sh` launches the brief as given; it does not
+yet append the shared rule paragraph the way `codex-impl.sh` does (`implementer-prompt-rules.md` /
+`review-prompt-rules.md`). A caller must include it, or a claude job runs with no role paragraph —
+the same shape AGC-14 fixed for the other harnesses.
