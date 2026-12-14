@@ -85,6 +85,47 @@ root size and the fstab instead.**
 re-running against the `installed` checkpoint) produced a genuine stage two: the unit ran on the next boot
 and the disk gained `@cow`, a grown root and the `/srv/cow` row. So (a) is a workaround, not a fix.
 
+## OPEN (DIV2-BL-30, 2026-12-14): the shrink-safety probe is ext-only and runs on a btrfs root
+
+**Found live** on the first swap-partition acceptance attempt (`swap_policy: on`,
+`swap_partition_count: 1`, on an ISO-installed btrfs root). Stage one ended `rc=1` with:
+
+```
+[ERROR] action failed (19): read root filesystem block size
+```
+
+**Where it comes from.** `_validate_root_shrink_target` → `_root_shrink_safety_facts`
+(`installer.py:2906`) → `_root_filesystem_facts` (`installer.py:2920-2950`) runs **`dumpe2fs -h`** and
+**`resize2fs -P`** against `self.root_partition_path` to read `(block_size, minimum_blocks)`. Those are
+**ext2/3/4-only tools**; on a btrfs root `dumpe2fs` exits non-zero, the action fails, and the run stops there.
+The btrfs backend has no equivalent read-only pair.
+
+**When it runs.** Only on the branch `if target_root_size < root_size` (`installer.py:2654-2658`, gated by
+`validate_shrink_safety`). So it needs a plan that implies a **shrink**. In the failing run that happened
+because the guest was booted from a disk whose stage two had ALREADY grown the root 13.50 → 19.50 GiB, and
+4 GiB of swap (`automatic_swap_size_gb` = min(2 × 4 GiB RAM, 20 % of 20 GiB) = 4 GiB) no longer fitted after
+it — so the planner proposed shrinking, on a filesystem that deliberately has **no** shrink hook
+(`root_shrink: skipped, no btrfs shrink hook: the root cannot be shrunk`).
+
+**Two defects, not one:**
+
+1. **A btrfs root can reach a code path that calls ext-only tools.** The shrink is impossible on btrfs (the
+   product says so), so the plan should never be *validated* as if it could happen. Either refuse with a
+   btrfs-named reason ("swap of N GiB does not fit after the current root and the btrfs root cannot be
+   shrunk; reduce swap_disk_total_gb"), or take the growth path. What must not happen is a `dumpe2fs` call on
+   btrfs whose failure reads as "cannot read block size".
+2. **The failure is late and opaque.** `action failed (19): read root filesystem block size` names an
+   internal action, not the operator's decision (`swap_disk_total_gb` too large for the remaining space).
+
+**Fix direction:** compute `minimum_blocks` by backend — the btrfs branch should either skip shrink
+validation entirely (there is nothing to validate, the operation cannot happen) or answer from
+`btrfs filesystem usage` / the planned geometry rather than `resize2fs`. Add a test that drives
+`swap_policy: on` on a btrfs root with an insufficient tail and asserts a **named** refusal instead of an
+action failure.
+
+**Not the same as IC-M1c:** this is independent of the mount-option item, and it is the first time
+`swap_policy: on` has ever been run on a btrfs root.
+
 ## OPEN (IC-M1c, 2026-12-14): "the live mount reports `user_subvol_rm_allowed`" is not a check you can run
 
 The IC-M1c milestone says its last evidence is that the live `/srv/cow` mount *reports*
