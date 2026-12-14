@@ -114,6 +114,23 @@ documented check is not its real check** (with the vfat UUID shape and the `stag
 and IC-M1c should be rewritten to name the fstab row plus the errno differential, or to define the
 check as a `btrfs` operation run with full privilege on the host after first boot.
 
+### the VM run (operator ruling 2026-12-14, "test with user in VM"): PASSED both ways
+
+A guest booted from the acceptance-produced disk (`…/sb-run/stage2e/disk.raw`), with `/srv/cow` mounted
+**by systemd from the disk's own fstab row** (`Mounted srv-cow.mount - /srv/cow`), then ran
+`…/sb-run/inspect/in-vm-subvol-rm2.sh` as root at first boot:
+
+| Signal | Measured | Meaning |
+|---|---|---|
+| non-owner delete errno | **`EACCES`** | flag is ON (a non-owner is refused only for ownership; flag OFF would be `EPERM`) |
+| unprivileged **owner** creates + deletes its own subvolume | **`rc=0`** | the capability the option exists to grant, exercised with no privilege |
+| `/srv/cow` fstab row | `…,user_subvol_rm_allowed,subvol=@cow 0 0` | the durable artifact |
+
+**The first version of that script inverted its own verdict** and printed `REFUSED` for an `EACCES` — the
+correct answer reported as a failure. The lesson is the entry's own point: a check that cannot distinguish
+ON from OFF must not be trusted in either direction. **The errno is the discriminator, and the owner
+create+delete is the functional proof; do not use "the delete failed" as evidence of anything.**
+
 ### RESOLVED by operator ruling 2026-12-14: swap IS partitions — C6 is withdrawn
 
 `debian-rollback/docs/DESIGN-INSTALL-CONVERGENCE.md` §C6 used to say btrfs swap is **a swapfile in `@swap`**,
