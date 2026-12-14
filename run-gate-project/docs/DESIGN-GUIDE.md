@@ -1106,6 +1106,29 @@ A sequence lane has no signal of its own by construction — its members carry t
 watches — so the key is refused there by name rather than accepted and inert,
 which is the shape this project calls RG-32's lesson.
 
+## Explicit placement of Run-Gate's own scratch
+
+Run-Gate creates short-lived private directories for its sanitized Git-config
+overlays. The existing allocation first tries `tempfile.gettempdir()` and then
+the checkout's `.run-gate/tmp` when the temp candidate cannot be used or
+mapped to the host. Keeping that sequence when no key is set preserves the
+working `/tmp` behavior and its recovery path.
+
+`[defaults].temp_root` is an explicit choice for a runner-side directory. The
+project value wins over the central value; there is no lane or CLI setting,
+because the overlays belong to the Run-Gate process rather than to a test
+lane. A declared directory must already exist, be real and writable, and be
+under a host bind mount if Run-Gate runs in a container. Run-Gate verifies
+that with the same `physical_path()` mapping it uses for Docker sources and
+tries to create the private root before a lane starts. If either check fails,
+it refuses instead of reverting to `/tmp`: a successful run under the wrong
+scratch policy would hide an operator's placement error. `doctor --prune`
+scans the resolved directory as well as system temp so both new and older
+scratch remain reclaimable. This setting
+does not choose Assay's durable `state_root` or its snapshot `TMPDIR`; those
+paths have separate owners. See [the consumer recipe](../CONSUMERS.md#private-run-gate-scratch-root)
+and [the schema contract](../SPEC.md#3-config-schema-both-files-schema_version-must-equal-1).
+
 ## Assay resume state needs an environment-owned mount
 
 Assay keeps verdict and progress beside the judged project for this run, but

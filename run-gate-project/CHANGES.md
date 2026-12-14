@@ -10,6 +10,10 @@ KNOWN_ISSUES_TODO_BACKLOG.md and git history.
 ## [Unreleased]
 
 ### Added
+- run-gate: optional project or central `[defaults].temp_root` places its
+  private scratch in an explicitly chosen host-visible directory, so callers
+  can deviate from `/tmp` without changing the existing default or fallback
+  (RG-258 partial).
 - run-gate: paired `--event-file` and `--job-id` flags emit host-owned
   `lane-started` and `lane-verdict` JSONL events for fleet runners (RG-329,
   rev 78).

@@ -558,6 +558,30 @@ mode, so re-attachment does not reinterpret an old verdict after config
 changes or pass it as a command result if the lane kind changed. See the [source identity rationale](docs/DESIGN-GUIDE.md#source-backed-assay-identifies-code-as-source)
 and [Assay adoption and recovery](CONSUMERS.md#assay-lanes-projects-that-adopt-assay-the-quality-partnership).
 
+### Private Run-Gate scratch root
+
+Run-Gate's own private scratch for Git config overlays stays in the system
+temp directory by default (normally `/tmp`, or the existing `TMPDIR` choice),
+with its existing `<repo>/.run-gate/tmp` fallback. To deliberately use another
+runner-visible directory, put this complete central config in
+`run-gate.root.toml` and create/bind-mount the directory before running a lane:
+
+<!-- run-gate-config -->
+```toml
+schema_version = 1
+
+[defaults]
+temp_root = "/mnt/gate-scratch"
+```
+
+The project `run-gate.toml` can set the same key and takes precedence. A
+configured root must exist, be a real writable directory, and be visible on
+the host through Run-Gate's mount mapping; an invalid root refuses before the
+lane, without a fallback. `--dry-run`, `doctor`, and `doctor --prune` use the
+same selected root. This setting does not move Assay state or test-command
+temporary files. See the [consumer recipe](CONSUMERS.md#private-run-gate-scratch-root)
+and [design rationale](docs/DESIGN-GUIDE.md#explicit-placement-of-run-gates-own-scratch).
+
 ### Run-Gate provides the Assay judge (RG-285)
 
 A language lane image deliberately ships neither pip nor Assay
