@@ -5,8 +5,9 @@ All notable changes to debian-install-v2 are recorded here.
 ## [Unreleased]
 
 ### Fixed
-- A swap plan that would require shrinking a btrfs root is refused before any ext-only probe
-  with `the btrfs root cannot be shrunk to fit swap; reduce swap_disk_total_gb or use a larger disk`.
+- A plan that would require shrinking a btrfs root is refused before any ext-only probe. A swap
+  shrink names `reduce swap_disk_total_gb` as its remedy; any other shrink names the current and
+  planned GiB sizes and the remedy `raise partitioning.root or use a larger disk`.
 
 ### Changed (btrfs root owns the disk plan; ROOT_GIB geometry)
 - A btrfs root now takes the SAME disk plan as an ext4 root: the root partition
