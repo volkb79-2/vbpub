@@ -4,10 +4,13 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 image_tag="tester-unified-rust:local"
 cgroup_parent="${CGROUP_PARENT_DEV_GATES:-}"
+base_image=""
+rust_image=""
 # BuildKit builder: --builder, then TESTER_UNIFIED_RUST_BUILDER, then the managed default.
 builder="${TESTER_UNIFIED_RUST_BUILDER:-mdt-managed}"
 usage() {
-  printf 'usage: %s [--tag IMAGE] [--cgroup-parent SLICE]\n' "$0" >&2
+  printf 'usage: %s [--tag IMAGE] [--base-image IMAGE] [--rust-image IMAGE] [--cgroup-parent SLICE] [--builder NAME]\n' "$0" >&2
+  printf '  developer default base is tester-base:local; release_image.py passes the committed tag+digest\n' >&2
   printf '  --builder NAME (or TESTER_UNIFIED_RUST_BUILDER) selects the buildx builder; default mdt-managed\n' >&2
   exit 2
 }
@@ -15,6 +18,8 @@ usage() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --tag) image_tag=${2:?}; shift 2 ;;
+    --base-image) base_image=${2:?}; shift 2 ;;
+    --rust-image) rust_image=${2:?}; shift 2 ;;
     --cgroup-parent) cgroup_parent=${2:?}; shift 2 ;;
     --builder) [[ $# -ge 2 ]] || usage; builder=$2; shift 2 ;;
     -h|--help) usage ;;
@@ -76,9 +81,41 @@ lock_registry_sha256="$(python3 "$repo_root/hostobs/tools/verify-crate-cache.py"
   printf 'could not compute the registry-set digest of hostobs/Cargo.lock\n' >&2
   exit 2
 }
-expected_base="$(sed -n 's/^ARG RUST_IMAGE=\(.*\)$/\1/p' "$repo_root/tester-unified-rust/Dockerfile")"
-[[ -n "$expected_base" ]] || {
-  printf 'could not read the digest-pinned RUST_IMAGE from Dockerfile\n' >&2
+dockerfile_base="$(sed -n 's/^ARG TESTER_BASE_IMAGE=\(.*\)$/\1/p' "$repo_root/tester-unified-rust/Dockerfile")"
+expected_rust="$(sed -n 's/^ARG RUST_IMAGE=\(.*\)$/\1/p' "$repo_root/tester-unified-rust/Dockerfile")"
+[[ -n "$dockerfile_base" && -n "$expected_rust" ]] || {
+  printf 'could not read TESTER_BASE_IMAGE and RUST_IMAGE from Dockerfile\n' >&2
+  exit 2
+}
+: "${base_image:=$dockerfile_base}"
+: "${rust_image:=$expected_rust}"
+[[ "$rust_image" == *@sha256:* ]] || {
+  printf 'RUST_IMAGE must be a tag@sha256 reference, got %s\n' "$rust_image" >&2
+  exit 2
+}
+
+# Resolve the exact local identity before BuildKit sees it. Registry references
+# are pulled explicitly when absent; a bare local tag is never guessed.
+case "$base_image" in
+  *@sha256:*) base_id="sha256:${base_image##*@sha256:}" ;;
+  *)
+    if ! base_id="$(docker image inspect --format '{{.Id}}' "$base_image" 2>/dev/null)"; then
+      first_component="${base_image%%/*}"
+      has_registry_host=0
+      if [[ "$base_image" == */* && ( "$first_component" == *.* || "$first_component" == *:* || "$first_component" == localhost ) ]]; then
+        has_registry_host=1
+      fi
+      (( has_registry_host )) || {
+        printf 'base image %s is not local and names no registry; build tester-base:local first\n' "$base_image" >&2
+        exit 2
+      }
+      docker pull "$base_image" >&2
+      base_id="$(docker image inspect --format '{{.Id}}' "$base_image")"
+    fi
+    ;;
+esac
+[[ "$base_id" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+  printf 'unexpected base image identity for %s: %s\n' "$base_image" "$base_id" >&2
   exit 2
 }
 
@@ -153,6 +190,7 @@ cd "$repo_root"
 cmru tester-gate \
   --cwd run-gate-project \
   --cgroup-parent "$cgroup_parent" \
+  --image "$base_image" \
   /bin/true
 
 printf 'builder=%s\n' "$builder"
@@ -162,7 +200,8 @@ docker buildx build \
   --load \
   --cgroup-parent "$cgroup_path" \
   --network default \
-  --build-arg "RUST_IMAGE=$expected_base" \
+  --build-arg "TESTER_BASE_IMAGE=$base_image" \
+  --build-arg "RUST_IMAGE=$rust_image" \
   --build-arg "HOSTOBS_LOCK_REGISTRY_SHA256=$lock_registry_sha256" \
   -f "$repo_root/tester-unified-rust/Dockerfile" \
   -t "$image_tag" \
@@ -176,10 +215,12 @@ if [[ "$actual_lock_registry_sha256" != "$lock_registry_sha256" ]]; then
 fi
 
 actual_base="$(docker image inspect --format '{{index .Config.Labels "org.vbpub.tester-unified-rust.base-image"}}' "$image_tag")"
-if [[ "$actual_base" != "$expected_base" ]]; then
-  printf 'loaded Rust image does not record the digest-pinned base\n' >&2
-  printf 'expected: %s\nobserved: %s\n' "$expected_base" "${actual_base:-<no label>}" >&2
+actual_toolchain="$(docker image inspect --format '{{index .Config.Labels "org.vbpub.tester-unified-rust.toolchain-image"}}' "$image_tag")"
+if [[ "$actual_base" != "$base_image" || "$actual_toolchain" != "$rust_image" ]]; then
+  printf 'loaded Rust image does not record the requested base and toolchain\n' >&2
+  printf 'expected: %s %s\nobserved: %s %s\n' "$base_image" "$rust_image" "${actual_base:-<no label>}" "${actual_toolchain:-<no label>}" >&2
   exit 2
 fi
 
-printf 'image=%s base=%s hostobs_lock_registry_sha256=%s\n' "$image_tag" "$actual_base" "$actual_lock_registry_sha256"
+printf 'image=%s base=%s base_id=%s toolchain=%s hostobs_lock_registry_sha256=%s\n' \
+  "$image_tag" "$actual_base" "$base_id" "$actual_toolchain" "$actual_lock_registry_sha256"
