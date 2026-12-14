@@ -748,3 +748,38 @@ the test asserts the rendered trailer is the one the checker accepts (measured: 
 every Claude run's provenance read NO/WRONG TRAILER). The E-021 yield block stays unappended on purpose —
 it is rendered for the pi/codex context extensions and a Claude job has no equivalent enforcement
 (AGC-14 item 5).
+
+## AGC-28 — BRIEF-TEMPLATE §9i still orders a Sonnet reviewer, which the template itself and the routing doctrine contradict
+
+**State:** open · **Severity:** low · **Owner:** vbpub-agctl · **Links:** `scripts/controller/BRIEF-TEMPLATE.md:376-390`
+(§9i), the same file `:398-403`, `CLAUDE.md` "Model selection", REVIEW-2026-12-14-foldin.md (the "Instructions and
+recovery" IMPORTANT item), AGC-14
+
+**Filed 2026-12-14 from the fold-in review's stale-instruction item, narrowed to what is measurable.** §9i says:
+
+> - a FRESH Sonnet agent (Claude Agent tool, model `sonnet`): the FIRST launch is a fresh agent, never a fork …
+
+Three things in that line are stale, and the first two are contradicted elsewhere in the SAME FILE:
+
+1. **"Sonnet agent" as the reviewer.** `CLAUDE.md` (this repo's own policy) says reviewers are "fresh sessions,
+   NEVER `subagent_type: \"fork\"`" and gives no model; the routing memories make review model and route
+   CONFIGURABLE per case (`feedback-review-routing-configurable-2026-11-24`, superseded by the 2026-12-05 line
+   that routes reviews to pi volker at series end). Nothing in force binds a review to `sonnet`.
+2. **"the Claude Agent tool"** as the launch mechanism. The template's own `:398-403` says the review WRAPPER is
+   the order path and that `pi-review.sh` "stays available for a pi review that the main or the topic controller
+   orders" — i.e. the agent-tool launch is one of three (`pi-review.sh`, `codex-review.sh`,
+   `h-claude-review.sh`, all three reachable through `ctl review -H …`). A brief writer reading §9i alone would
+   order the one launch that is not the default.
+3. **"model `sonnet`"** is a TIER ALIAS. AGC-24/CTL-122/DEC-002 deleted the aliases and pinned `ANTHROPIC_MODEL`
+   to a real id because "`sonnet`" no longer names a model that resolves. A brief that still says
+   `model sonnet` orders a launch the launcher now REFUSES.
+
+**Why this is a filing and not an edit:** which reviewer a series gets is ROUTING POLICY, which the operator sets
+per programme and changed twice in December. Correcting the sentence to a different model would substitute my
+judgement for the operator's. What is not policy is the contradiction: §9i must not cite a deleted alias, and it
+must not name one launch path while the same file says the wrapper is the order path. **Wanted:** §9i's bullet
+should name the LAUNCH VERBS (`ctl review -H pi|codex|claude`) and leave model/account to the brief, or say
+explicitly that `h-claude-review.sh` with a pinned id is the Claude path. Close when §9i, `:398-403` and
+`CLAUDE.md` name the same launch surface and no section cites a deleted alias (`grep -n 'model .sonnet'` returns
+nothing).
+
