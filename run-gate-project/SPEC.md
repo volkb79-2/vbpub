@@ -869,8 +869,9 @@ disagree, §8 amendments win, then README, then CONSUMERS.
   such as cgprofile's observer socket from being used.
 
 - `R-58` **Scratch lifetime (RG-294/RG-295).** Every `main()` invocation has
-  one lazy run id (pid, start time, random suffix) and one 0700 root: host-
-  visible `<tempdir>/run-gate-<run-id>/`, else (only when `temp_root` is absent)
+  one lazy run id (pid, start time, random suffix) and one 0700 root. With
+  `temp_root` absent, it tries host-visible
+  `<tempdir>/run-gate-<run-id>/`, then
   `<repo>/.run-gate/tmp/<run-id>/` (creating a fresh default-umask
   `.run-gate`, whose symlinks are accepted). Each root carries `.owner.json`
   with pid, process start ticks, boot id and pid-namespace inode. Private

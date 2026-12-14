@@ -1544,9 +1544,9 @@ directory, and map to a host bind mount when Run-Gate itself runs in a
 container. Otherwise the command exits 2 before the lane; it never falls
 back to `/tmp`. `--dry-run` prints the selected path and file source, and
 `doctor --prune` scans that path and the system temp for old Run-Gate scratch.
-This key does not
-change `state_root`, Assay's `RUN_GATE_TMPDIR`/`TMPDIR` split, or command-lane
-mounts. See [the rationale](docs/DESIGN-GUIDE.md#explicit-placement-of-run-gates-own-scratch).
+This key does not change `state_root`, Assay's `RUN_GATE_TMPDIR`/`TMPDIR`
+split, or command-lane mounts. See
+[the rationale](docs/DESIGN-GUIDE.md#explicit-placement-of-run-gates-own-scratch).
 
 ### Resume, progress, and durable assay state
 
