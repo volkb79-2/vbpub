@@ -3519,3 +3519,73 @@ receipt matches those, and `--steer` exits 4 when none is present (it never infe
 "the brief's text is still rendered under the composer" as unsent even when `capture-pane` also shows the same
 text in scrollback: the transcript and the composer render identical text, which is why the current 25-character
 probe cannot decide anything.
+
+## CTL-125 — a brief's own scout clause licensed probing a CHECKOUT, and the run's report does not say so
+
+**State:** open · **Severity:** low (process, not code) · **Owner:** the platform controller's brief template ·
+**Links:** `.controller-state/platform/briefs/plat-readbackfix1.prompt.md` (`## HARD RULE`, line 182), the same file's
+`## Where you work` section, `.controller-state/platform/logs/plat-readbackfix1.bash.txt` (lines 35-36, 39, 44-47, 84,
+87-88), `.controller-state/platform/reports/plat-readback-fix1.md`, CTL-96, REVIEW-2026-12-14-foldin.md B4
+
+**Filed 2026-12-14 from the fold-in review's B4, corrected against the delivered brief.** The review said the run
+"records hook imports and probe shells despite the brief's cockpit ban". The probe shells are NOT the breach: the brief
+itself licenses them, twice and in detail. The breach is narrower and the brief contradicts itself about it.
+
+- **Two sections, each claiming to beat the other, and neither dated where it matters.** Line 109 opens
+  `## Where you work and what you can use (binding; replaces older "git/grep/cat/sed only", "no tests, no gates" and
+  "no tool probes" wording elsewhere in this brief)` — no date, and its own text says this brief's earlier "no tool probes"
+  wording is replaced. Line 182 opens `## HARD RULE: no signals and no shell experiments in this devcontainer (added
+  2026-11-26; overrides anything above)`. So "binding … replaces older" is followed by "overrides anything above"; a
+  reader has to pick a winner from two identical claims of precedence, and the only date in either heading (11-26)
+  is the one attached to the section that claims to be OLDER than the undated text it descends from. The permissive
+  rule sits BETWEEN them, at lines 137-146, quoted below.
+
+- **The probe shells are licensed, explicitly.** Line 144: "**Tool probes are allowed.** Before you read long manuals
+  or guess, run the system tool: `--help`, `--version`, its man page, or a small experiment on scratch files that you
+  create under `<worktree>/.probe/`". Line 128: "**Helper Python.** … you may run `python3 -c '...'`, a script on
+  stdin, or your own script under `<worktree>/.probe/`". Lines 39/44-47/84-88 of the bash log are scratch-file probe
+  shells and a `bash -x` of a fake extract; all of it is inside that licence. No signal was sent and PID 1 was not
+  touched. **On this text the review's premise does not hold.**
+
+- **The import IS forbidden, and the next line says so.** Line 129 continues the helper-Python sentence: it "must not
+  import, execute or test project or application code (no `pytest`, no `unittest`, no script or module from a
+  checkout)", and line 146 repeats the bound for tool probes: "never a script or program from a checkout". The log
+  takes that bound apart in two ways:
+  - **lines 35-36 import the checkout directly** — the only two `spec_from_file_location` calls in the whole log both
+    target `"hooks/ctx-hooks.py"` and follow it with `exec_module`. That is a module from a checkout, executed.
+  - **lines 84, 102 and 104 read `tests/test-ctx-hooks.sh` from a script**, and 84 lifts the fake extract out of the
+    test's own heredoc into `.probe/fake-extract` so the probe can run it. (`104` *rewrites* the test file rather than
+    probing it — that is ordinary editing and is not the breach; `105`/`107` touch only their own `.probe/` scratch
+    files and are clean.) Executing a copy of a test body against a pre-gate head is the same prohibition by another
+    route.
+
+  Either way the probes exercised code from a HEAD TWO COMMITS BEFORE the one the gate judged, so what they observed
+  is not what the lane passes.
+
+**The contradiction inside ONE section is the real defect.** Line 113 tells the agent "helper and analysis Python is
+fine here"; line 129, sixteen lines later in the same section, forbids importing "a script or module from a checkout".
+A model complied with the first while breaking the second. `hooks/ctx-hooks.py` does not read as "application code" to
+someone whose worktree is the thing it is editing, and no line says importing it is the boundary.
+
+**And the precedence is unresolvable as shipped.** A reviewer, and the fold-in review itself, read the file and
+concluded line 182's ban was in force; the run read the same file and concluded line 109's licence was. Both readings
+are defensible, which is the finding: a brief whose governing section is decided by which heading's precedence claim
+you believe cannot be audited from the run's report afterwards.
+
+**Why it matters though nothing broke.** The gate is the only place tests run, and the run's own report
+(`plat-readback-fix1.md`, `## Lane runs`) says six intermediate runs failed on its own new tests — i.e. the probes did
+NOT substitute for the gate. But the report's `## Not claimed` closes with "Everything above is lane-tested against
+fakes", which silently reads the pipeline that produced those fakes as sanctioned. A reader auditing process from
+the report cannot see that a checkout-module import happened.
+
+**Wanted, in the template (not this repo's code).**
+1. One section only, and it should be the dated one. `## Where you work` currently declares "replaces older … 'no tool
+   probes' wording" while `## HARD RULE` declares "overrides anything above" — the brief must not ship two headings
+   that each claim the other gives way. Merge them, keep the 2026-11-26 date on the survivor, and drop the contested
+   sentence from the other.
+2. Say what "no script or module from a checkout" forbids in the `python3` line's own words: importing
+   `hooks/*.py` or a `tests/*.sh` body with `spec_from_file_location` is importing — today a model reads "helper
+   Python is fine here" and complies with the letter while breaking the rule.
+3. Require the report's `## Not claimed` section to name every checkout import the run performed, or state
+   "none"; the omission is the only thing that made this invisible.
+
