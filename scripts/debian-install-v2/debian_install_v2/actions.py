@@ -286,6 +286,7 @@ class HostActions:
         dangerous: bool = False,
         input: str | None = None,
         timeout: float | None = None,
+        merge_stderr: bool = True,
     ) -> str | None:
         self._validate(list(argv))
         planned = PlannedAction(tuple(argv), description or shlex.join(argv), dangerous)
@@ -302,14 +303,21 @@ class HostActions:
                 text=True,
                 input=input,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
             )
             returncode, stdout = result.returncode, result.stdout
+            stderr = "" if merge_stderr else (result.stderr or "")
         else:
-            returncode, stdout = self._run_bounded(argv, input, timeout, planned.description)
+            returncode, stdout, stderr = self._run_bounded(
+                argv,
+                input,
+                timeout,
+                planned.description,
+                merge_stderr=merge_stderr,
+            )
         if returncode != 0:
             raise ActionError(
-                f"action failed ({returncode}): {planned.description}\n{stdout}"
+                f"action failed ({returncode}): {planned.description}\n{stdout}{stderr}"
             )
         return stdout
 
@@ -321,7 +329,8 @@ class HostActions:
         description: str,
         term_grace: float | None = None,
         reap_wait: float | None = None,
-    ) -> tuple[int, str]:
+        merge_stderr: bool = True,
+    ) -> tuple[int, str, str]:
         """Run ``argv`` in its own session with a hard time limit.
 
         Deliberately NOT subprocess.run(timeout=): its post-kill wait() blocks
@@ -337,13 +346,13 @@ class HostActions:
             text=True,
             stdin=subprocess.PIPE if input is not None else None,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
             start_new_session=True,
         )
         try:
             # communicate() (not a bare wait()) so a chatty child cannot fill the pipe.
-            stdout, _ = proc.communicate(input, timeout=timeout)
-            return proc.returncode, stdout or ""
+            stdout, stderr = proc.communicate(input, timeout=timeout)
+            return proc.returncode, stdout or "", stderr or ""
         except subprocess.TimeoutExpired:
             pass
         for sig, wait_for in ((signal.SIGTERM, term_grace), (signal.SIGKILL, reap_wait)):
@@ -427,8 +436,22 @@ class HostActions:
         content = Path(source).read_text(encoding="utf-8")
         self.write_file(destination, content, mode)
 
+    def read_file(self, path: str) -> str:
+        """Read one absolute normalized host file."""
+        target = PurePosixPath(path)
+        if not path.startswith("/") or ".." in target.parts:
+            raise ActionError(f"path must be absolute and normalized: {path}")
+        return Path(path).read_text(encoding="utf-8")
+
     def exists(self, path: str) -> bool:
         return Path(path).exists()
+
+    def list_files(self, path: str) -> list[str]:
+        """The file names directly under one absolute directory."""
+        target = PurePosixPath(path)
+        if not path.startswith("/") or ".." in target.parts:
+            raise ActionError(f"directory path must be absolute and normalized: {path}")
+        return sorted(entry.name for entry in Path(path).iterdir() if entry.is_file())
 
     def which(self, executable: str) -> bool:
         return shutil.which(executable) is not None

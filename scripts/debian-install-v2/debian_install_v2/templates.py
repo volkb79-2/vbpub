@@ -668,6 +668,48 @@ OnCalendar=daily
 """
 
 
+TMP_MOUNT_UNIT = "tmp.mount"
+TMP_MOUNT_DROPIN = "90-vbpub-tmp-size.conf"
+TMP_MOUNT_DROPIN_DIR = f"/etc/systemd/system/{TMP_MOUNT_UNIT}.d"
+TMP_MOUNT_DROPIN_PATH = f"{TMP_MOUNT_DROPIN_DIR}/{TMP_MOUNT_DROPIN}"
+# The stock tmp.mount [Mount] Options= string this installer re-states. A
+# systemd `Options=` assignment is a string LIST, so an overriding drop-in
+# REPLACES the whole value: dropping any of these would silently change
+# permissions (mode=1777), atime policy (strictatime), the nosuid/nodev
+# restrictions or the inode ceiling. `size=` is the ONLY member this
+# installer rewrites; the value comes from the installer's resolved rule.
+# Docs: docs/DESIGN-GUIDE.md "The /tmp tmpfs ceiling".
+TMP_MOUNT_STOCK_OPTIONS_WITHOUT_SIZE = (
+    "mode=1777",
+    "strictatime",
+    "nosuid",
+    "nodev",
+    "nr_inodes=1m",
+)
+
+
+def render_tmp_mount_dropin(size_gib: int) -> str:
+    """Render the tmp.mount drop-in that caps /tmp at ``size_gib``.
+
+    The stock unit keeps its other options because this assignment restates
+    them beside the resolved size; anything from the stock Options= list that
+    is NOT restated here is lost at the next boot.
+    """
+    if isinstance(size_gib, bool) or not isinstance(size_gib, int) or size_gib < 1:
+        raise ValueError(f"tmp.mount size must be a positive whole-GiB integer: {size_gib!r}")
+    options = ",".join(
+        [f"size={size_gib}G", *TMP_MOUNT_STOCK_OPTIONS_WITHOUT_SIZE]
+    )
+    return (
+        "# Managed by debian-install-v2.\n"
+        "# Explicit /tmp tmpfs ceiling; the stock `size=50%` (of RAM) is\n"
+        "# deliberately not inherited. Replaces the unit's whole Options=\n"
+        "# string, so every stock option is restated here.\n"
+        "[Mount]\n"
+        f"Options={options}\n"
+    )
+
+
 # Reusable Telegram/Mattermost notifier — any unit/timer/script can call this instead of
 # each owning its own HTTP call. Reads the same credential pair
 # debian-install-v2 itself already writes to /etc/vbpub/credentials/ for
