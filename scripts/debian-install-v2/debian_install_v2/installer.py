@@ -2762,9 +2762,11 @@ MaxFileSec=1month
                 f"{' '.join(str(exc).split()) or 'no output'}"
             ) from exc
         fstypes: list[str] = []
+        rows = 0
         for line in mountinfo.splitlines():
             if not line.strip():
                 continue
+            rows += 1
             fields = line.split()
             if len(fields) < 5:
                 raise _TmpMountIndeterminate(f"malformed mountinfo row: {line!r}")
@@ -2773,14 +2775,17 @@ MaxFileSec=1month
                 lambda match: chr(int(match.group(1), 8)),
                 fields[4],
             )
-            if mount_point != "/tmp":
-                continue
             if " - " not in line:
-                raise _TmpMountIndeterminate(f"malformed mountinfo /tmp row: {line!r}")
+                raise _TmpMountIndeterminate(f"malformed mountinfo row: {line!r}")
             after_separator = line.split(" - ", 1)[1].split()
             if len(after_separator) < 3:
-                raise _TmpMountIndeterminate(f"malformed mountinfo /tmp row: {line!r}")
+                target = " /tmp" if mount_point == "/tmp" else ""
+                raise _TmpMountIndeterminate(f"malformed mountinfo{target} row: {line!r}")
+            if mount_point != "/tmp":
+                continue
             fstypes.append(after_separator[0])
+        if not rows:
+            raise _TmpMountIndeterminate("/proc/self/mountinfo is empty")
         if not fstypes:
             return None
         if len(set(fstypes)) != 1:
