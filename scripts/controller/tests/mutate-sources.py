@@ -614,6 +614,10 @@ mutant("scripts/controller/codex-impl.sh", "codex-pinned-route-effort.sh",
        '    default_effort=max')
 mutant("scripts/controller/.env.controller", "opencode-default-provider.sh",
        'OPENCODE_PROVIDER=opendesign_github2', 'OPENCODE_PROVIDER=opendesign')
+# A3/CTL-37: without the claim, a second launch truncates a live run's records under the
+# same name. The witness holds the lock and requires the refusal to leave the stream intact.
+mutant("scripts/controller/h-opencode-job.sh", "opencode-name-unclaimed.sh",
+       'controller_run_claim "$name" || exit 2', ': # name never claimed')
 mutant("scripts/controller/README.md", "README-home-override-route.md",
        '`CODEX_HOME_OVERRIDE` wins on Luna and an explicit `CODEX_ROUTE=sol`',
        '`CODEX_HOME_OVERRIDE` is honoured on every route.')

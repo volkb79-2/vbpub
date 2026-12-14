@@ -1243,7 +1243,25 @@ PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONT
   || fail 'OpenCode wrapper failed'
 contains "$ROOT/controller/runs/opencode-run.last.txt" opencode-complete 'OpenCode final text is extracted'
 contains "$ROOT/controller/runs/opencode-run.done" 'EXIT=0' 'OpenCode completion is persisted'
+contains "$ROOT/controller/runs/opencode-run.wt" "$ROOT/worktree" 'OpenCode records the worktree the run was given'
+contains "$ROOT/controller/runs/opencode-run.route" 'model=opendesign_github2/deepseek-v4.1-flash-eco' 'OpenCode records the model it ran'
 contains "$OPENCODE_LOG" 'run -m opendesign_github2/deepseek-v4.1-flash-eco' 'OpenCode defaults to the github2 provider'
+# A3/CTL-37: ONE name carries ONE run. A wrapper that never claims the name truncates a
+# LIVE run's jsonl/err on a second launch. A held lock must refuse BEFORE any record is
+# touched, so the first run's stream is still intact afterwards.
+mkdir -p "$ROOT/controller/runs"
+exec {held_fd}>>"$ROOT/controller/runs/opencode-held.lock"
+flock -n "$held_fd" || fail 'test could not hold the opencode name lock'
+printf 'EXIT=0\n' > "$ROOT/controller/runs/opencode-held.jsonl"
+if PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
+   OPENCODE_COMMAND="$ROOT/bin/opencode" OPENCODE_LOG="$ROOT/opencode-held.log" \
+   "$OPENCODE_IMPL_SCRIPT" "$ROOT/worktree" "$ROOT/brief.md" opencode-held > "$ROOT/opencode-held.out" 2>&1; then
+  fail 'OpenCode launched under a run name a live owner holds'
+fi
+contains "$ROOT/opencode-held.out" 'is already owned by pid' 'a held run name is refused with the owner named'
+contains "$ROOT/controller/runs/opencode-held.jsonl" 'EXIT=0' 'a refused launch left the held run'"'"'s record untouched'
+exec {held_fd}>&-
+
 OPENCODE_LOG=$ROOT/opencode-override.log PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo" \
   OPENCODE_COMMAND="$ROOT/bin/opencode" OPENCODE_PROVIDER=opendesign_volker \
   "$OPENCODE_IMPL_SCRIPT" "$ROOT/worktree" "$ROOT/brief.md" opencode-provider > "$ROOT/opencode-provider.out" 2>&1 \

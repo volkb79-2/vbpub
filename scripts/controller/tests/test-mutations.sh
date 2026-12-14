@@ -242,6 +242,8 @@ expect_killed docs-rules-stale-last-text \
   env RULES_SOURCE="$ROOT/mutants/scripts/controller/RULES-stale-last-text.md" bash "$SCRIPT_DIR/test-wrappers.sh"
 expect_killed opencode-default-provider \
   env OPENCODE_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/opencode-default-provider.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
+expect_killed opencode-name-unclaimed \
+  env OPENCODE_IMPL_SCRIPT="$ROOT/mutants/scripts/controller/opencode-name-unclaimed.sh" bash "$SCRIPT_DIR/test-wrappers.sh"
 for pi_case in \
   pi-prompt-absolute:prompt-absolute pi-worktree-exists:worktree-exists \
   pi-session-id-guard:session-id pi-mode-guard:mode pi-run-name-guard:run-name \
