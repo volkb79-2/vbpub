@@ -58,9 +58,9 @@ means "stage two must never run again".
 `Installer.resume()` now share ONE predicate: stage two is complete iff the installer sentinel exists OR
 `stage2_done` exists AND (`phase == "done"` AND `status == "success"` OR the fixed
 `/var/lib/vbpub/install-v2-complete` marker exists). A caller-written marker beside stage-one's unfinished
-state therefore cannot make either resume path no-op; missing, invalid, or internally contradictory state is
-treated as incomplete. Both genuine completion paths save the two state keys together, so requiring both is
-the zero-risk form.
+state therefore cannot make either resume path no-op; missing, invalid, or internally contradictory saved
+state does not by itself certify completion. Both genuine completion paths save the two state keys together,
+so requiring both is the zero-risk form.
 
 **The contract nobody wrote down.** Stage one does *not* complete the disk work. It installs the packages,
 writes `/etc/vbpub/bootstrap.env`, writes `vbpub-bootstrap-stage2.service`, touches
