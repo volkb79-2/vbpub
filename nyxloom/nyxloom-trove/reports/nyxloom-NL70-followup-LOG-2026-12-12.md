@@ -1271,3 +1271,30 @@
   `slice_oom_kill_delta`; the remote-gate wrapper log records those fields.
   This wording correction changes no gate result, coverage figure, or
   host-slice scope explanation.
+
+## 2026-12-14 — Volker round-3 evidence and pointer corrections
+
+- **N-C — structured verdict versus wrapper fields:** the `687618f94` section's
+  statement that the wrapper and structured verdict agree on every listed field
+  is too broad. The verdict
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261214T011001-p1437333-tester-unified-v1001.verdict-1.json`
+  contains the resolved base, commit, outcome and exit code, R0/R1 claims, R1
+  coverage judgment, and Assay version; it has no `host`, `run_id`, or
+  `slice_oom_kill_delta` fields. The wrapper log at the same run path records
+  run id, host, host-verified commit, and slice delta. The base is evidenced by
+  the structured verdict's `judgment.resolved.base`.
+- **N-D — source revision for the old line pins:** the former `607-669` and
+  `697-723` references in the round-2 citation correction matched
+  `nyxloom/tests/test_usage_documentation.py` at source revision `8e980d260`.
+  The test-file changes in `687618f94` shifted those references, so they were
+  stale at that revision. Current follow-up citations use test names.
+- **N-E — both missing-key fallback cases:** `render_nl70_receipt_row` has no
+  dedicated guard for either missing `claims` or missing `run_id`; both are
+  caught by the `KeyError` wrapper and produce
+  `invalid NL-70 receipt shape: '<key>'`. The malformed-shapes matrix asserts
+  each exact message.
+- **N-F — series-report pointer classification:** `:17-19` is the snapshot text
+  saying local main fast-forward and worktree cleanup were pending. At `:28`,
+  the report says canary-rejection R3 was not run; `:29` only says the refresh
+  does not claim a gate for its own changes. The earlier pointer note therefore
+  misclassified `:29` as pending main/worktree text.
