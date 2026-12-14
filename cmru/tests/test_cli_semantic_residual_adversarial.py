@@ -49,7 +49,7 @@ def test_build_success_runs_child_retains_outputs_and_reports_cleanup_command(mo
     monkeypatch.setattr(cli.transaction, "local_head_commit", lambda *_, **__: "b" * 40)
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",
-        lambda _root, _base, _config, _configs, names: {
+        lambda _root, _base, _config, _configs, names, **_kwargs: {
             name: Path(name) / "cmru.toml" for name in names
         },
     )

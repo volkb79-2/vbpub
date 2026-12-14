@@ -30,7 +30,7 @@ def _prepare_build(monkeypatch, tmp_path):
     monkeypatch.setattr(cli.transaction, "fetch_origin_main", lambda *_, **__: "b" * 40)
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",
-        lambda _root, _base, _config, _configs, names: {
+        lambda _root, _base, _config, _configs, names, **_kwargs: {
             name: Path(name) / "cmru.toml" for name in names
         },
     )

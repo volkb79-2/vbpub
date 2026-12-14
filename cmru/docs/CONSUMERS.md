@@ -84,9 +84,9 @@ git --version
 An older Git cannot distinguish a missing local tag from a failed ref lookup. For a real release
 that includes tagged projects, CMRU checks support before creating its candidate or starting a
 project gate. If selected projects span independent repositories, CMRU reads each selected
-project's tag policy from its fetched `origin/main` snapshot and checks all tagged repositories
-before starting any family release; each family launcher fetches again and refuses if `origin/main`
-moved, ensuring it uses the checked commit. If that happens, rerun the release so the full set of
+project's tag policy from its selected source snapshot and checks all tagged repositories
+before starting any family release; each family launcher verifies the selected source again and
+refuses if it moved, ensuring it uses the checked commit. If that happens, rerun the release so the full set of
 families is preflighted again. Cleanup checks support while preparing the preview, before any
 planned action is applied. See the
 [design rationale](DESIGN-GUIDE.md#local-tag-inspection-requires-git-243).
@@ -1828,7 +1828,8 @@ Why it works this way: see the
 
 ```
 cmru status                       # what would release, and at what version bump
-cmru release <name>     # one source-first transaction: gate → tag → build → publish → promote
+cmru release <name>     # one source-first transaction from the checked-out commit
+cmru release <name> --from-origin-main  # explicit fetched-origin snapshot instead
 cmru release                      # changed projects, one transaction per Git family (S-CLI.5a)
 ```
 
@@ -1932,17 +1933,22 @@ symlink target cannot override the committed target. A selected `--config` link
 may use another basename when its tracked target is named `cmru.toml` or
 `cmru.orchestration.toml`; the target name determines the config kind.
 
-`cmru release` never publishes from your working tree (`S-CLI.5`). It fetches `origin/main`
-and creates a temporary worktree at that exact remote commit, named (`S-CLI.5b`, KI-16,
-ciu-aligned). A local `main` that is ahead of `origin/main` is reported as a warning — naming the
-files when the ahead commits touch a released project — but never refuses the release (KI-238:
-`refs/heads/main` is one object-store-wide ref that concurrent sessions share, and the release
-snapshot is `origin/main` regardless):
+`cmru release` never publishes from your working tree (`S-CLI.5`). By default it releases the
+exact checked-out commit and creates a temporary worktree there, named (`S-CLI.5b`, KI-16,
+ciu-aligned). `--from-origin-main` explicitly fetches and releases `origin/main` instead. Local
+`main` divergence is reported but never refuses the release (KI-238): commits ahead are normal
+HEAD release input and the release branch carries them, while being behind warns that the
+post-release merge may conflict:
 
 ```
 .worktrees/cmru-release-<YYYYMMDD_HHMMSS>-<scope>-<workspace-id>
        e.g. .worktrees/cmru-release-20260819_143022-assay-abc123
 ```
+
+Uncommitted changes under a selected project's path refuse a real HEAD release: the tag must name
+a committed source state. `--allow-uncommitted` is meaningful only with explicit
+`--from-origin-main`, where it knowingly omits those edits from the fetched snapshot. It is
+refused with the default HEAD source, feature-source release, and resume.
 
 Before selecting changed projects, CMRU must successfully read their Git history. If a tag,
 pathspec, or repository state makes `git log` fail, the release plan stops with Git's diagnostic
@@ -1950,15 +1956,22 @@ instead of treating the project as unchanged.
 
 Flat, chronologically sortable, and **the branch name is byte-for-byte the directory name** —
 the same 1:1 scheme ciu uses. A successful release removes the worktree; a **failure retains
-it** for diagnosis and prints its exact path. The origin candidate branch is also retained. CMRU
+it** for diagnosis and prints its exact path. The origin release branch is retained after both
+success and failure because it carries the tagged commit. CMRU
 records the allocator's canonical identity input so the visible six-character token and the
 structured workspace context remain the same fact across resume and cleanup.
-publishes from the exact gated candidate SHA and only then promotes it to `origin/main`; if a
+The default HEAD and explicit origin-main modes publish from the exact gated candidate SHA and
+only then promote it to `origin/main`; if a
 concurrent update rejects that final promotion, CMRU merges `origin/main` into the candidate when
 the project's own paths are untouched (bounded retries), otherwise it stops. It never rebases the
 candidate or creates a source revert. A build failure after the tag push rolls the tag back (the
 candidate stays resumable); once publishing began the tag is kept. Inspect the retained candidate and resolve the external publication explicitly
 before abandoning it. List and clean retained ones:
+
+If publication succeeded but promotion did not, the run exits non-zero with the published
+artifacts, release branch, tagged SHA, and worktree preserved; `origin/main` and local `main`
+remain unchanged. Merge the release branch into `main` with a fast-forward or `--no-ff` merge
+that preserves the tagged SHA, then run `cmru abandon <release-branch>`.
 
 ```
 cmru worktrees                                   # every retained failed build/release worktree
@@ -2007,7 +2020,7 @@ cmru release --resume /path/to/repo/.worktrees/<candidate-worktree>
 CMRU reads the feature-source identity recorded with the candidate and re-applies
 `--from-worktree` itself, so a resumed candidate is never promoted to `main`. A feature-source
 resume refuses `--allow-uncommitted` and `--ahead-check-ref`; `--from-worktree --resume` naming a
-default `origin/main` candidate is refused; and a candidate that has already published every
+non-feature candidate is refused; and a candidate that has already published every
 selected project is refused, because the next step is merging its PR and running `cmru abandon`.
 
 After successful publication, CMRU retains the local candidate worktree and both candidate
@@ -2434,7 +2447,7 @@ A real rebase conflict is reported as a conflict, separately from a dirty-checko
 another clean-rebase failure is reported as undetermined rather than guessed to be a conflict.
 The same diagnostic is printed after a successful release, a plan refusal, or a child failure;
 the primary release result and retained-worktree behavior remain unchanged. See the normative
-[`S-CLI.5a`](SPEC.md#s-cli5a--default-originmain-projects-release-one-after-another-not-in-a-shared-batch) contract
+[`S-CLI.5a`](SPEC.md#s-cli5a--default-source-projects-release-one-after-another-not-in-a-shared-batch) contract
 and the [caller-main cleanup operations](RELEASE-TRANSACTIONS.md#caller-main-cleanup).
 If the warning says another linked worktree owns `main`, run the printed
 `git -C <main-worktree> pull --ff-only` command from that worktree's environment. CMRU leaves

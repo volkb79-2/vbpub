@@ -81,6 +81,7 @@ def test_skip_gates_does_not_execute_run_tests_and_runs_every_other_step(monkeyp
     workspace = _workspace(tmp_path)
     calls = []
     monkeypatch.setattr(transaction, "write_release_progress", lambda *a: calls.append("progress"))
+    monkeypatch.setattr(transaction, "clear_release_promotion_failure", lambda *_a, **_k: None)
     monkeypatch.setattr(transaction, "start_untagged_publication_record", lambda *a: None)
     monkeypatch.setattr(transaction, "mark_untagged_publication_started", lambda *a: None)
     monkeypatch.setattr(cli, "apply_project_release_env", lambda *a: None)
@@ -148,6 +149,7 @@ def test_a_versioning_commit_rechecks_instead_of_rerunning_a_skipped_gate(monkey
 
     monkeypatch.setattr(transaction, "read_release_source", lambda *_args: None)
     monkeypatch.setattr(cli.transaction, "write_release_progress", lambda *a: None)
+    monkeypatch.setattr(cli.transaction, "clear_release_promotion_failure", lambda *_a, **_k: None)
     monkeypatch.setattr(cli.transaction, "start_untagged_publication_record", lambda *a: None)
     monkeypatch.setattr(cli.transaction, "mark_untagged_publication_started", lambda *a: None)
     monkeypatch.setattr(cli.transaction, "push_backup_branch", lambda *a, **k: None)
