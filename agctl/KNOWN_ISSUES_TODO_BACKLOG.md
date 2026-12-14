@@ -525,3 +525,74 @@ harness launch/resume or the provider availability view. The existing controller
 **Wanted.** Implement rev 5 in phases: (0) docs-only design gate; (1) Pi provider/route configuration, capability validation, read-only provider/account/model availability, effort introspection and Pi run/resume with strict cached-resume semantics plus an explicit, surfaced cold-fallback opt-in; (1b) one supported provider usage reader (OpenDesign first), which is the only way `agctl limits` replaces `unknown` with a dated figure; (2) Claude Code controller/agent adapters; (3) the Codex adapter only after Claude Code (Codex wrapper parity itself already stands on `main`, CTL-102 `48a33b676`); then an agreed Pi shim cutover and retirement after coverage. Host/fleetd status is deferred. The remaining `plan.yaml`, handover, `check`, `finalize`, `prime`, and `successor` routines retain separate packages/lanes. No Phase-1 code starts until the operator reviews the rev-5 design.
 
 **Contracts fixed by the round-1 design review (2026-12-05).** Every `[route.<id>]` states `effort` explicitly and no launch ever reads a provider default; agent directories are the literal `~/.pi-codex-volker` and `~/.pi-codex-github2`; the supported-effort set comes from the harness's own introspection (`get_available_thinking_levels` over pi's RPC), which wins over a `thinkingLevelMap` in configuration. A Phase-1 review that lets a route omit `effort`, or reads effort legality out of config, is a defect against DESIGN §5.1/§5.4.
+
+## AGC-24 — claude-od shows an Anthropic alias name in `/model` and the footer, so the real model is invisible
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl (with mdt-cockpit for the shipped settings copy) ·
+**Links:** `mdt-cockpit/customization/claude-od.d/settings.json`, `~/.config/claude-od/settings.json`, `mdt-cockpit/customization/claude-od`
+
+**Problem (measured 2026-12-14).** A claude-od session reports its model as `sonnet[1m]`: the launcher's settings file maps
+`ANTHROPIC_DEFAULT_SONNET_MODEL=deepseek-v4.1-flash-eco` (plus opus→`deepseek-v4-pro`, haiku→`deepseek-v4-flash`), so
+Claude Code displays the TIER ALIAS it was handed, not the model it is actually routed to. The `[1m]` suffix is the CLI
+guessing a 1-million window for a model id it does not know. Consequence: two denominators in one footer — the operator saw
+`1% until auto-compact` at ctx 263k because 263k was measured against a 1M guess while the real `autoCompactWindow` override
+is 300000 — and no session can state which model it is on.
+
+**Wanted.** Retire the three aliases rather than trust them, and keep the real model visible.
+1. The CLI (2.1.346, confirmed in the binary) honours `ANTHROPIC_DEFAULT_<TIER>_MODEL_NAME` / `_DESCRIPTION` and
+   `ANTHROPIC_CUSTOM_MODEL_OPTION` + `_NAME` / `_DESCRIPTION`. Use them so `/model` and the footer name
+   `deepseek-v4-pro` / `-eco` / `-flash` instead of `opus` / `sonnet` / `haiku`.
+2. Verify in `lab.sh` whether the companions change the **footer** line, not just the picker (the CLI's own description text
+   talks about picker rows only). Do not ship the labels on the assumption they reach the footer.
+3. If a companion turns out not to exist for the footer, the honest fallback is to *name the route in the launch* (environment
+   the session can print), never to restore an alias.
+4. Delete the aliases so a `--model sonnet` cannot silently request a literal Anthropic id from the Open Design gateway:
+   the launcher must refuse an unknown tier name by name, the way it already refuses a `/v1` base.
+
+**Second defect in the same file (drift, not choice).** The tracked copy
+`mdt-cockpit/customization/claude-od.d/settings.json` carries `autoCompactWindow = 200000` with the comment "the route's
+budget is 328000", while the live `~/.config/claude-od/settings.json` carries **300000**. One of them is wrong; a shipped
+default that disagrees with the operand in force is worse than no default. Fix them to one number — the route's budget
+(`328000`), not Claude's 1M assumption — and make the shipped copy the operand so the drift cannot recur silently.
+
+**Why medium, not low.** This is not cosmetic: the footer's model name and its percentage both mis-state the session's
+identity and budget, and every catalogue, status readout and compaction decision that reads them inherits the error.
+
+## AGC-25 — sessions have no state vocabulary, so a mechanical analyser cannot say where one is
+
+**State:** open · **Severity:** high · **Owner:** vbpub-agctl (vocabulary) + vbpub-nyxloom (the consumer) ·
+**Links:** `scripts/controller/implementer-successor-block.md` (`READY run=…`), `scripts/controller/implementer-yield-block.md`
+(`YIELD run=…`), `docs/design/agctl/DESIGN.md` §7 (`DONE|PARTIAL|BLOCKED`), `.claude/skills/controller-handover`, AGC-16, AGC-17
+
+**Problem.** Three tag vocabularies already exist and are machine-parsed — the implementer successor block's
+`READY run=… mark=… felt="…" readback=OK|MISMATCH`, the yield block's
+`YIELD run=… gauge=… boundary="…" brief=… next="…"`, and the agctl return contract `DONE|PARTIAL|BLOCKED`.
+What does **not** exist is a **session-level** state tag: a controller (or any interactive session) has no short, greppable
+line that says where it is. The operator's memory of "ready to implement, and several more" is real (E-018's recon-agent
+protocol and the successor block both use that phrase), but the set was never written down as a vocabulary.
+
+Two consumers are blocked on it today:
+- **ctlstat** derives its `Progress` column from files and git, never from the session, so it cannot distinguish "working
+  quietly" from "waiting for a human" (REQUIREMENTS §15.1).
+- **AGC-16's live session analysis** cannot identify "a good compaction point" without a session saying it is at one;
+  `YIELD`'s `boundary=` is a per-run free-text, not a state class.
+
+**Wanted — one closed vocabulary, emitted as the LAST line, greppable, no dialogue:**
+```
+STATE session=<id or name> at=<UTC> phase=<CONVERGING|READY-TO-IMPLEMENT|IMPLEMENTING|AT-BOUNDARY|
+      READY-FOR-COMPACT|AWAITING-DECISION|BLOCKED> next="<120 chars, no quotes>"
+```
+- `phase` is a CLOSED set; an analyser never has to interpret prose, and a new phase needs a docs change.
+- Who emits it: agent wrappers already do (`YIELD`/`READY`); interactive sessions emit it on request (a hook, a
+  `ctl state` verb, or the session-end `Stop` hook writing the last known phase). A controller emitting it on every turn
+  is the goal; one per turn-end is enough for a mechanical reader.
+- The reader must be able to answer, for any live session, the two questions the operator actually asks: *is this session
+  at a point where compaction is cheap?* and *is it waiting on a human?* — from the transcript plus the tag, never from
+  self-report alone (a "STATE" line is a claim; ctlstat's rule is to score effects, so the tag CORROBORATES, never replaces,
+  file/git evidence).
+
+**Wanted (same item, small):** the controller-handover skill's §3a still documents the four-argument
+`compact-resume.sh <pane> <guidance> <prompt> <log>` by hand, while **`ctl compact` is the atomic one-call verb** (§16.1,
+merged). Rewrite §3a to name `ctl compact` first and the helper as its implementation; a skill that teaches the
+hand-assembled path is how the atomic verb stays unused. Prove with `agctl skills install|check|list` once the package
+half of AGC-23's skill item lands.
