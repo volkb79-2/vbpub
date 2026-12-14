@@ -169,6 +169,54 @@ def plan_at_pool_end(
     )
 
 
+def _shrinking_current(planned: layout_policy.PoolPlan) -> int:
+    """Use the production precondition: the helper runs only for a shrinking plan."""
+    current = planned.root_size + 1
+    assert current > planned.root_size
+    return current
+
+
+def _percentage_remedy_case(
+    tmp_path: Path,
+    *,
+    partitioning: dict[str, object],
+    disk_gib: int,
+    current_sectors: int,
+) -> tuple[Installer, layout_policy.DiskSpec, layout_policy.PoolPlan, str]:
+    """Call the production helper only with a plan that actually shrinks."""
+    installer, _ = make_btrfs_case_b_installer(
+        tmp_path,
+        disk_facts=(
+            disk_gib * 1024 ** 3 // 512,
+            ROOT_START,
+            current_sectors,
+        ),
+        preserve_root_size_gb=4,
+        swap_policy="off",
+        swap_disk_total_gb=None,
+        swap_partition_count=0,
+        partitioning=partitioning,
+    )
+    spec = layout_policy.parse_partitioning(partitioning)
+    pool_end = layout_policy.gpt_safe_end(disk_gib * 1024 ** 3 // 512)
+    planned = layout_policy.plan_pool(
+        spec,
+        root_start=ROOT_START,
+        pool_end=pool_end,
+        root_current_size=current_sectors,
+        min_root_sectors=4 * 1024 ** 3 // 512,
+    )
+    assert planned.root_size < current_sectors
+    remedy = installer._btrfs_percentage_root_raise_remedy(
+        spec,
+        root_start=ROOT_START,
+        pool_end=pool_end,
+        current_sectors=current_sectors,
+        planned_sectors=planned.root_size,
+    )
+    return installer, spec, planned, remedy
+
+
 # --- _root_filesystem_facts ------------------------------------------------
 
 def test_ext4_root_filesystem_facts_dry_run_keeps_the_synthetic_probe_shape(tmp_path):
@@ -533,15 +581,15 @@ def test_btrfs_percentage_root_remedy_covers_accepted_reserve_shapes(
         swap_policy="off",
         swap_partition_count=0,
     )
-    current_sectors = 20 * 1024 ** 3 // 512
     pool_end = layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
     planned = layout_policy.plan_pool(
         spec,
         root_start=ROOT_START,
         pool_end=pool_end,
-        root_current_size=current_sectors,
+        root_current_size=0,
         min_root_sectors=4 * 1024 ** 3 // 512,
     )
+    current_sectors = _shrinking_current(planned)
     current_size = _root_size_evidence(current_sectors)
     planned_size = _root_size_evidence(planned.root_size)
     remedy = installer._btrfs_percentage_root_raise_remedy(
@@ -751,14 +799,14 @@ def test_btrfs_percentage_partitions_rebalance_names_volume_lever(tmp_path):
     )
     spec = layout_policy.parse_partitioning(partitioning)
     pool_end = layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
-    current_sectors = 20 * 1024 ** 3 // 512
     planned = layout_policy.plan_pool(
         spec,
         root_start=ROOT_START,
         pool_end=pool_end,
-        root_current_size=current_sectors,
+        root_current_size=0,
         min_root_sectors=4 * 1024 ** 3 // 512,
     )
+    current_sectors = _shrinking_current(planned)
     rebalanced = replace(
         spec,
         root=layout_policy.Size("percent", 9100),
@@ -829,14 +877,14 @@ def test_btrfs_percentage_lvm_rebalance_names_pv_size_lever(tmp_path):
     )
     spec = layout_policy.parse_partitioning(partitioning)
     pool_end = layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
-    current_sectors = 20 * 1024 ** 3 // 512
     planned = layout_policy.plan_pool(
         spec,
         root_start=ROOT_START,
         pool_end=pool_end,
-        root_current_size=current_sectors,
+        root_current_size=0,
         min_root_sectors=4 * 1024 ** 3 // 512,
     )
+    current_sectors = _shrinking_current(planned)
     pv_sectors = planned.extents[0][1]
     layout_policy.plan_lvs(
         spec.data,
@@ -900,14 +948,15 @@ def test_btrfs_percentage_partial_rebalance_uses_a_smaller_proven_step(tmp_path)
     )
     spec = layout_policy.parse_partitioning(partitioning)
     pool_end = layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
-    current_sectors = 20 * 1024 ** 3 // 512
     planned = layout_policy.plan_pool(
         spec,
         root_start=ROOT_START,
         pool_end=pool_end,
-        root_current_size=current_sectors,
+        root_current_size=0,
         min_root_sectors=4 * 1024 ** 3 // 512,
     )
+    current_sectors = 101_900_000
+    assert current_sectors > planned.root_size
     half_point = replace(
         spec,
         root=layout_policy.Size("percent", 9950),
@@ -970,14 +1019,14 @@ def test_btrfs_percentage_star_partition_rebalance_names_root_raise(tmp_path):
     )
     spec = layout_policy.parse_partitioning(partitioning)
     pool_end = layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
-    current_sectors = 20 * 1024 ** 3 // 512
     planned = layout_policy.plan_pool(
         spec,
         root_start=ROOT_START,
         pool_end=pool_end,
-        root_current_size=current_sectors,
+        root_current_size=0,
         min_root_sectors=4 * 1024 ** 3 // 512,
     )
+    current_sectors = _shrinking_current(planned)
     raised = replace(spec, root=layout_policy.Size("percent", 2600))
     raised_plan = layout_policy.plan_pool(
         raised,
@@ -1033,14 +1082,14 @@ def test_btrfs_percentage_star_lvm_pv_rebalance_names_root_raise(tmp_path):
     )
     spec = layout_policy.parse_partitioning(partitioning)
     pool_end = layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
-    current_sectors = 20 * 1024 ** 3 // 512
     planned = layout_policy.plan_pool(
         spec,
         root_start=ROOT_START,
         pool_end=pool_end,
-        root_current_size=current_sectors,
+        root_current_size=0,
         min_root_sectors=4 * 1024 ** 3 // 512,
     )
+    current_sectors = _shrinking_current(planned)
     raised = replace(spec, root=layout_policy.Size("percent", 2600))
     raised_plan = layout_policy.plan_pool(
         raised,
@@ -1095,14 +1144,14 @@ def test_btrfs_percentage_rebalance_lowers_only_one_competing_volume(tmp_path):
     )
     spec = layout_policy.parse_partitioning(partitioning)
     pool_end = layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
-    current_sectors = 20 * 1024 ** 3 // 512
     planned = layout_policy.plan_pool(
         spec,
         root_start=ROOT_START,
         pool_end=pool_end,
-        root_current_size=current_sectors,
+        root_current_size=0,
         min_root_sectors=4 * 1024 ** 3 // 512,
     )
+    current_sectors = _shrinking_current(planned)
     one_volume_lowered = replace(
         spec,
         root=layout_policy.Size("percent", 9100),
@@ -1139,6 +1188,117 @@ def test_btrfs_percentage_rebalance_lowers_only_one_competing_volume(tmp_path):
     assert "use a larger pool to grow the percentage root" not in remedy
 
 
+def test_btrfs_percentage_advice_must_reach_the_root_on_disk(tmp_path):
+    """A volume edit that grows past the plan but not to the installed root is not advice."""
+    partitioning = {
+        "root": "99.50%",
+        "reserve_gb": 0,
+        "data": {
+            "kind": "partitions",
+            "volumes": [
+                {"size": "0.14%", "label": "A", "mount": "/d/a", "fs": "ext4"},
+                {"size": "0.14%", "label": "B", "mount": "/d/b", "fs": "ext4"},
+                {"size": "*", "label": "C", "mount": "/d/c", "fs": "ext4"},
+            ],
+        },
+    }
+    _, _, planned, remedy = _percentage_remedy_case(
+        tmp_path,
+        partitioning=partitioning,
+        disk_gib=50,
+        current_sectors=101_883_904,
+    )
+    assert planned.root_size == 101_842_944
+    assert remedy == (
+        "raising partitioning.root's percentage allocation in the same change, "
+        "or use a larger pool"
+    )
+    assert "lowering the partitioning.data volume percentages" not in remedy
+
+
+def test_btrfs_percentage_lvm_fixed_lv_is_searched_as_a_joint_edit(tmp_path):
+    """The 21 GiB shape needs a root/PV rebalance plus an LV reduction to reach current."""
+    partitioning = {
+        "root": "59.60%",
+        "reserve_gb": 0,
+        "data": {
+            "kind": "lvm",
+            "vg": "vg0",
+            "pv_size": "40.40%",
+            "volumes": [
+                {"size": 8, "name": "lv0", "mount": "/srv/lv", "fs": "ext4"}
+            ],
+        },
+    }
+    _, _, planned, remedy = _percentage_remedy_case(
+        tmp_path,
+        partitioning=partitioning,
+        disk_gib=21,
+        current_sectors=31_457_280,
+    )
+    assert planned.root_size == 24_756_224
+    assert remedy == (
+        "raising partitioning.root requires lowering the partitioning.data LVM "
+        "volume sizes in the same change, or use a larger pool"
+    )
+    assert "use a larger pool to grow the percentage root" not in remedy
+
+
+def test_btrfs_percentage_lvm_large_fixed_lv_is_not_called_pv_size_alone(tmp_path):
+    """A 29 GiB LV blocks a PV-only edit; the volume size is part of the proven lever."""
+    partitioning = {
+        "root": "40%",
+        "reserve_gb": 0,
+        "data": {
+            "kind": "lvm",
+            "vg": "vg0",
+            "pv_size": "60%",
+            "volumes": [
+                {"size": 29, "name": "lv0", "mount": "/srv/lv", "fs": "ext4"}
+            ],
+        },
+    }
+    _, _, planned, remedy = _percentage_remedy_case(
+        tmp_path,
+        partitioning=partitioning,
+        disk_gib=50,
+        current_sectors=41_500_000,
+    )
+    assert planned.root_size == 40_941_568
+    assert remedy == (
+        "raising partitioning.root requires lowering the partitioning.data LVM "
+        "volume sizes in the same change, or use a larger pool"
+    )
+    assert "lowering partitioning.data.pv_size in the same change" not in remedy
+
+
+def test_btrfs_percentage_remedy_rejects_a_non_shrinking_call(tmp_path):
+    """The private helper fails loudly if its production precondition is broken."""
+    installer, spec, planned, _ = _percentage_remedy_case(
+        tmp_path,
+        partitioning={
+            "root": "99%",
+            "reserve_gb": 0,
+            "data": {
+                "kind": "partitions",
+                "volumes": [
+                    {"size": "1%", "label": "A", "mount": "/d/a", "fs": "ext4"}
+                ],
+            },
+        },
+        disk_gib=50,
+        current_sectors=101_900_000,
+    )
+    with pytest.raises(ValueError, match="requires a shrinking plan"):
+        installer._btrfs_percentage_root_raise_remedy(
+            spec,
+            root_start=ROOT_START,
+            pool_end=layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512),
+            current_sectors=planned.root_size,
+            planned_sectors=planned.root_size,
+        )
+
+
 def test_btrfs_percentage_lvm_rejects_pv_size_advice_when_plan_lvs_fails(
     tmp_path, monkeypatch
 ):
@@ -1170,14 +1330,14 @@ def test_btrfs_percentage_lvm_rejects_pv_size_advice_when_plan_lvs_fails(
     )
     spec = layout_policy.parse_partitioning(partitioning)
     pool_end = layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
-    current_sectors = 20 * 1024 ** 3 // 512
     planned = layout_policy.plan_pool(
         spec,
         root_start=ROOT_START,
         pool_end=pool_end,
-        root_current_size=current_sectors,
+        root_current_size=0,
         min_root_sectors=4 * 1024 ** 3 // 512,
     )
+    current_sectors = _shrinking_current(planned)
     pv_sectors = planned.extents[0][1]
     layout_policy.plan_lvs(
         spec.data,
@@ -1234,14 +1394,14 @@ def test_btrfs_percentage_lvm_names_only_a_valid_full_plan(tmp_path, monkeypatch
     )
     spec = layout_policy.parse_partitioning(partitioning)
     pool_end = layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
-    current_sectors = 20 * 1024 ** 3 // 512
     planned = layout_policy.plan_pool(
         spec,
         root_start=ROOT_START,
         pool_end=pool_end,
-        root_current_size=current_sectors,
+        root_current_size=0,
         min_root_sectors=4 * 1024 ** 3 // 512,
     )
+    current_sectors = _shrinking_current(planned)
     real_plan_lvs = layout_policy.plan_lvs
     checked = []
 
