@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from debian_install_v2.config import Config
-from debian_install_v2.installer import Installer
+from debian_install_v2.installer import Installer, InstallerError
 from debian_install_v2.state import StateStore
 from debian_install_v2.tests.test_fake_integration import FakeHostActions
 
@@ -92,14 +92,46 @@ def make_case_a_installer(tmp_path: Path) -> tuple[Installer, FakeHostActions]:
     return installer, actions
 
 
+def make_btrfs_case_b_installer(tmp_path: Path) -> tuple[Installer, FakeHostActions]:
+    """A btrfs root on the same 50 GiB disk whose 45 GiB root leaves too little tail."""
+    config = Config(
+        schema_version=2,
+        state_dir=str(tmp_path / "state"),
+        log_dir=str(tmp_path / "logs"),
+        telegram_bot_token="",
+        telegram_chat_id="",
+        auto_reboot_after_stage1=False,
+        swap_policy="on",
+        swap_disk_total_gb=32,
+        swap_partition_count=8,
+        partitioning={},
+    )
+    actions = FakeHostActions()
+    actions.outputs[("/usr/sbin/blockdev", "--getsize64", "/dev/vda")] = str(DISK_GIB * 1024 ** 3)
+    actions.outputs[("/usr/sbin/sfdisk", "--dump", "/dev/vda")] = CASE_B_DUMP
+    installer = Installer(config, actions, inspect_host=False)
+    installer.root_fs = "btrfs"
+    installer.root_disk = "vda"
+    installer.root_partition_path = "/dev/vda3"
+    installer.root_number = 3
+    installer._root_used_bytes = lambda: 8 * 1024 ** 3
+    StateStore(config.state_dir).save_new(StateStore.new(config))
+    return installer, actions
+
+
 # --- _root_filesystem_facts ------------------------------------------------
 
-def test_root_filesystem_facts_dry_run_is_synthetic(tmp_path):
-    installer, _ = make_case_a_installer(tmp_path)
+def test_ext4_root_filesystem_facts_dry_run_keeps_the_synthetic_probe_shape(tmp_path):
+    """The ext4 dry-run shortcut must stay synthetic and must not run either probe tool."""
+    installer, actions = make_case_a_installer(tmp_path)
     installer.actions.dry_run = True
     block_size, minimum_blocks = installer._root_filesystem_facts()
     assert block_size == 4096
     assert minimum_blocks > 0
+    assert not any(
+        Path(action.argv[0]).name in {"dumpe2fs", "resize2fs"}
+        for action in actions.planned
+    )
 
 
 def test_root_filesystem_facts_parses_real_tool_output(tmp_path):
@@ -107,6 +139,64 @@ def test_root_filesystem_facts_parses_real_tool_output(tmp_path):
     block_size, minimum_blocks = installer._root_filesystem_facts()
     assert block_size == 4096
     assert minimum_blocks == 2_000_000
+
+
+def test_btrfs_root_shrink_plan_is_refused_by_the_operator_decision_before_ext_probes(tmp_path):
+    """A swap plan that needs a btrfs shrink must name the operator's remedy, not an ext-tool failure."""
+    installer, actions = make_btrfs_case_b_installer(tmp_path)
+    with pytest.raises(InstallerError) as raised:
+        installer._resolve_swap_plan()
+    message = str(raised.value)
+    assert "the btrfs root cannot be shrunk to fit swap" in message
+    assert "reduce swap_disk_total_gb" in message
+    assert "dumpe2fs" not in message
+    assert "block size" not in message
+    assert not any(
+        Path(action.argv[0]).name in {"dumpe2fs", "resize2fs"}
+        for action in actions.planned
+    )
+
+
+def test_btrfs_root_shrink_plan_is_refused_in_a_dry_run_without_ext_probes(tmp_path):
+    """The refusal is about the plan, so a dry run must show it and still avoid both ext tools."""
+    installer, actions = make_btrfs_case_b_installer(tmp_path)
+    actions.dry_run = True
+    installer._disk_facts = lambda: (
+        DISK_GIB * 1024 ** 3 // 512,
+        ROOT_START,
+        ROOT_SECTORS,
+    )
+    with pytest.raises(
+        InstallerError,
+        match="the btrfs root cannot be shrunk to fit swap",
+    ):
+        installer._resolve_swap_plan()
+    assert not any(
+        Path(action.argv[0]).name in {"dumpe2fs", "resize2fs"}
+        for action in actions.planned
+    )
+
+
+def test_ext4_root_shrink_probe_runs_both_tools_before_the_existing_minimum_error(tmp_path):
+    """Positive control: ext4 keeps both exact commands and its existing resize2fs -P error."""
+    installer, actions = make_case_b_installer(tmp_path)
+    actions.outputs[("/usr/sbin/resize2fs", "-P", "/dev/vda3")] = (
+        "resize2fs 1.47.0 (5-Feb-2023)\n"
+    )
+    with pytest.raises(
+        InstallerError,
+        match="could not determine minimum root filesystem size from resize2fs -P",
+    ):
+        installer._root_filesystem_facts()
+    probes = [
+        action.argv
+        for action in actions.planned
+        if Path(action.argv[0]).name in {"dumpe2fs", "resize2fs"}
+    ]
+    assert probes == [
+        ("/usr/sbin/dumpe2fs", "-h", "/dev/vda3"),
+        ("/usr/sbin/resize2fs", "-P", "/dev/vda3"),
+    ]
 
 
 # --- _plan_root_shrink: Case A (no-op) -------------------------------------
