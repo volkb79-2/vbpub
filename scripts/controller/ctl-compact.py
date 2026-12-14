@@ -269,13 +269,19 @@ def prepend_handover_block(handoff: Path, block: str) -> dict[str, Any]:
     else:
         merged = current[:position] + block.rstrip("\n") + "\n\n" + current[position:]
     write_atomic(handoff, merged)
+    # The cap is on the NEWEST BLOCK, not on the file: resume-read.sh slices exactly that block and
+    # truncates it (byte-identical in effect). Measured 2026-08/12: applying the 3000 B block cap to
+    # the whole HANDOFF file made a normal handoff (a dozen superseded blocks, ~32 kB) impossible to
+    # compact at all, so the verb could not be used on the file it exists to maintain.
+    block_bytes = len(block.encode())
     return {
         "path": str(handoff),
         "superseded": highest or None,
         "written": number,
         "bytes": len(merged.encode()),
+        "block_bytes": block_bytes,
         "cap": read_caps_cache["block"],
-        "within_cap": len(merged.encode()) <= read_caps_cache["block"],
+        "within_cap": block_bytes <= read_caps_cache["block"],
     }
 
 
@@ -475,8 +481,9 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     )
     if not handover["within_cap"]:
         raise Refusal(
-            f"HANDOFF.md is {handover['bytes']} B, past its {handover['cap']} B read cap; "
-            "shorten the block (resume-read.sh truncates it and a successor loses the tail)"
+            f"the new handover block is {handover['block_bytes']} B, past the {handover['cap']} B "
+            "block read cap; shorten the BLOCK (resume-read.sh truncates it and a successor loses "
+            "the tail). The file's total size does not matter: only the newest block is read."
         )
     if not state_result["within_cap"]:
         raise Refusal(f"STATE.md is {state_result['bytes']} B past its {state_result['cap']} B cap")
