@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -72,6 +73,59 @@ def test_build_success_runs_child_retains_outputs_and_reports_cleanup_command(mo
     output = capsys.readouterr().out
     assert "cmru publish demo" in output
     assert "--delete-build-output build-1 --yes" in output
+
+
+def test_build_runs_configured_rollout_after_retention(monkeypatch, tmp_path, capsys):
+    project = replace(
+        cli.ProjectConfig("demo", {}, {}, project_root=tmp_path / "demo", build_step="build"),
+        auto_install={"after_build": ("venv:/opt/mdt/venv",)},
+    )
+    monkeypatch.setattr(cli, "_resolve_config", lambda _: tmp_path / "cmru.toml")
+    monkeypatch.setattr(cli, "load_config", lambda _: _config(tmp_path, project))
+    monkeypatch.setattr(cli.transaction, "project_git_family_groups", lambda root, projects: {root: list(projects)})
+    monkeypatch.setattr(cli, "apply_release_env", lambda *_: None)
+    monkeypatch.setattr(cli.transaction, "release_lock", lambda _: nullcontext())
+    monkeypatch.setattr(cli, "_uncommitted_release_paths", lambda *args: {})
+    workspace = transaction.ReleaseWorkspace(tmp_path, tmp_path / "child", "cmru/build/abc", "a" * 40)
+    monkeypatch.setattr(cli.transaction, "fetch_origin_main", lambda *_, **__: "b" * 40)
+    monkeypatch.setattr(cli.transaction, "local_head_commit", lambda *_, **__: "b" * 40)
+    monkeypatch.setattr(cli, "_project_config_paths_at_snapshot", lambda _root, _base, _config, _configs, names, **_kw: {
+        name: Path(name) / "cmru.toml" for name in names
+    })
+    monkeypatch.setattr(cli.transaction, "local_main_divergence_report", lambda *_, **__: transaction.MainDivergence())
+    monkeypatch.setattr(cli.transaction, "create_workspace", lambda *_, **__: workspace)
+    monkeypatch.setattr(cli.transaction, "run_child", lambda *_, **__: 0)
+    retained = [tmp_path / "demo/artifacts/build-1"]
+    order = []
+    monkeypatch.setattr(cli.transaction, "retain_successful_build_outputs", lambda *_, **__: order.append("retained") or retained)
+    monkeypatch.setattr(cli.transaction, "validate_retained_build_output", lambda *_: {"manifest": {"publication": "eligible"}})
+    monkeypatch.setattr(cli.transaction, "remove_workspace", lambda *_: order.append("removed"))
+    def fake_rollout(configs, names, paths, coordinates, *, channel, commit):
+        order.append("rollout")
+        assert configs == {"demo": project} and names == ["demo"]
+        assert paths == retained and coordinates == {"demo": "build-1"}
+        assert (channel, commit) == ("internal", "b" * 40)
+        return [{"name": "demo", "status": "DEGRADED", "error": "install refused"}]
+    monkeypatch.setattr(cli.rollout, "run_post_transaction", fake_rollout)
+    assert cli.main(["build", "--config", str(tmp_path / "cmru.toml"), "demo"]) == 0
+    assert order == ["retained", "rollout", "removed"]
+    assert "post-transaction rollout DEGRADED: install refused" in capsys.readouterr().out
+
+
+def test_rollout_reporter_names_current_verified_and_degraded(monkeypatch):
+    messages = []
+    monkeypatch.setattr(cli, "log_info", lambda message: messages.append(("info", message)))
+    monkeypatch.setattr(cli, "log_warn", lambda message: messages.append(("warn", message)))
+    cli._report_rollout_outcomes([
+        {"name": "demo", "status": "already current"},
+        {"name": "other", "status": "ok", "evidence": "/evidence/other.json"},
+        {"name": "broken", "status": "DEGRADED", "error": "hook failed"},
+    ])
+    assert messages == [
+        ("info", "demo: local installation already current; nothing written"),
+        ("info", "other: post-transaction rollout verified; evidence: /evidence/other.json"),
+        ("warn", "broken: post-transaction rollout DEGRADED: hook failed"),
+    ]
 
 
 def test_isolated_build_requires_declared_artifact_step_and_orders_prepare_gate_build(monkeypatch, tmp_path):
