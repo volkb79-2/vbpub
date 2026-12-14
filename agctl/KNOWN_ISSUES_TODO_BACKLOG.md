@@ -208,14 +208,14 @@ self-compaction path becomes the first consumer rather than a special case.
 
 ## AGC-22 — the pane dies with the harness, so a controller cannot be restarted in it
 
-**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §14.3, §15.1, `pi-ctl-launch.sh:232-246`, `codex-tmux.sh:42`, `ctl start`, AGC-17, AGC-20
+**State:** implemented on lane `route-selection-20261213` (`9c0544c84`, merge product `0489c376f`), **awaiting its suite gate** — 2026-12-14 · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §14.3, §15.1, `pi-ctl-launch.sh`, `codex-tmux.sh`, `ctl start`, AGC-17, AGC-20
 
 **Operator, 2026-12-13:** *"the operator should be able to start a new controller (or resume one) in
 an existing tmux pane, the tmux pane should not close when the harness ends."*
 
 **Problem.** Every pane starter in the kit creates the pane running the harness as its **only**
-process, so when the harness exits tmux closes the pane (there is no `remain-on-exit` anywhere in
-`scripts/controller/` — measured, `grep -rn remain-on-exit` returns nothing). The consequences are
+process, so when the harness exits tmux closes the pane (there was no `remain-on-exit` anywhere in
+`scripts/controller/` — measured, `grep -rn remain-on-exit` returned nothing). The consequences are
 exactly the ones the operator named earlier: the pane id a controller recorded is gone, so nothing
 can be steered or restarted there, and AGC-20's self-restart has no pane to restart into. The pane
 is meant to be the PERSISTENT thing and the harness the transient thing; today it is inverted.
@@ -226,6 +226,17 @@ shell (or the window is created with `remain-on-exit`), so the pane id stays val
 starter verb that takes an **existing pane** rather than making one. (3) The panel of last resort:
 a pane whose harness died must be readable and restartable, not a corpse whose id resolves to
 nothing. This is a precondition for AGC-20, not a refinement of it.
+
+**What landed (2026-12-14).** Both pane starters set `remain-on-exit` on the window they create
+(`pi-ctl-launch.sh`, `codex-tmux.sh`), so a dead pane keeps its id and its last output. The
+existing-pane starter is `pi-ctl-launch.sh --pane %N`: it respawns an EXPLICIT DEAD pane and refuses
+a live one **by name** (a live pane holds someone's process this launcher does not own). Without
+`--pane`, the launcher respawns a dead window it already owns for that exact role (`pi-<role>`,
+single pane) so corpses do not accumulate, and otherwise adds a new window as before. Readiness now
+asks `#{pane_dead}` instead of "does the id answer": with `remain-on-exit` a corpse still resolves,
+so the old probe would have called a dead harness a slow start. **Not covered: claude has no pane
+starter** (`ctl start -H claude` execs `claude-od` in the caller's shell); AGC-17's starter must do
+the same or claude panes keep dying with their harness.
 
 ## AGC-23 — one session store per purpose, so the operator cannot find the session to resume
 
