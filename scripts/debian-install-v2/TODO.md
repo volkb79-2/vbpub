@@ -40,7 +40,7 @@ import in the test suite at once, so it wants its own gate).
 **What this is NOT:** it is not part of IC-M1c. IC-M1c proves the install-and-consume sequence; a
 rename during that would invalidate the exact ISO the sequence was proven on. Backlogged deliberately.
 
-## IMPLEMENTED, NOT YET WITNESSED (DIV2-BL-29, 2026-12-14): a caller must NOT write `stage2_done` — it defeats the stage-two unit
+## IMPLEMENTED, NOT YET WITNESSED (DIV2-BL-29, 2026-12-14): historical finding — a caller-written `stage2_done` defeated the stage-two unit
 
 **Found live on r1002** while running the IC-M1c acceptance sequence, and it produced a *false green*: a
 `stage2_done` containing `rc=0` sitting beside a disk whose root was still 13.50 GiB with **no `@cow`
@@ -56,11 +56,25 @@ means "stage two must never run again".
 `stage2_done` remains the caller-facing completion marker: the bundle's `completionMarker`, the unit's
 `ExecStartPost` cleanup, and `_refuse_completed_install()` all keep using it. Bootstrap's resume shortcut and
 `Installer.resume()` now share ONE predicate: stage two is complete iff the installer sentinel exists OR
-`stage2_done` exists AND (`phase == "done"` AND `status == "success"` OR the fixed
-`/var/lib/vbpub/install-v2-complete` marker exists). A caller-written marker beside stage-one's unfinished
-state therefore cannot make either resume path no-op; missing, invalid, or internally contradictory saved
-state does not by itself certify completion. Both genuine completion paths save the two state keys together,
-so requiring both is the zero-risk form.
+`stage2_done` exists AND either the fixed `/var/lib/vbpub/install-v2-complete` marker and a
+`cloud_init_cache_cleanup` step in `success`/`skipped` exist, or saved `phase == "done"` AND
+`status == "success"` exists without the fixed marker. The cleanup step is the evidence that the guarded
+stage-two tail completed: both filesystem paths write the fixed marker immediately before that step, and a
+later post-stage-two failure can therefore remain settled. A caller-written marker beside stage-one's
+unfinished state cannot make either resume path no-op, and a fixed marker left by a failure inside the guarded
+tail is not enough by itself. Missing, invalid, or internally contradictory saved state does not certify
+completion.
+
+**Known direct-API limitation:** `Installer.resume()` called directly (not via the CLI) can trust a foreign
+manifest: a schema-valid `state.json` copied from another state directory with `phase=done,status=success`,
+beside a caller-written `stage2_done`, makes `stage2_complete` True before `resume()` reaches its own
+saved-`state_dir` check. The CLI refuses that mismatch earlier (`_stage2_config()`). This was true of the old
+marker-only predicate too.
+
+**Known CLI coverage limit:** the UTF-8 guard is not reachable from the CLI: invalid UTF-8 in `state.json`
+raises `UnicodeDecodeError` out of `bootstrap.py`'s `_stage2_config()` before an `Installer` exists. The
+property is safe, but the CLI path is not covered; `_make_resume_installer()` catches only `StateError` and
+would need the catch.
 
 **The contract nobody wrote down.** Stage one does *not* complete the disk work. It installs the packages,
 writes `/etc/vbpub/bootstrap.env`, writes `vbpub-bootstrap-stage2.service`, touches

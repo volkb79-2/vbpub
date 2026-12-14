@@ -311,9 +311,11 @@ class Installer:
 
         The installer-owned sentinel is authoritative. stage2_done only proves
         that a caller was told the run finished. For a legacy install without
-        the sentinel, the fixed install-complete marker proves that the disk
-        work happened; saved phase=done/status=success is the only fallback
-        when that marker is absent.
+        the sentinel, the fixed install-complete marker must be paired with a
+        completed cloud-init cleanup step: the marker is written before that
+        guarded tail, while a success/skipped cleanup record proves the tail
+        finished. Saved phase=done/status=success remains the fallback for a
+        completed install that predates the fixed marker.
         """
         if (
             self._stage2_installer_sentinel.exists()
@@ -325,15 +327,22 @@ class Installer:
             or self._completion_marker.is_symlink()
         ):
             return False
-        if (
-            self._install_complete_marker.exists()
-            or self._install_complete_marker.is_symlink()
-        ):
-            return True
         try:
             state = self.state.load()
         except (StateError, UnicodeError):
             return False
+        if (
+            self._install_complete_marker.exists()
+            or self._install_complete_marker.is_symlink()
+        ):
+            steps = state.get("steps", {})
+            cleanup = (
+                steps.get("cloud_init_cache_cleanup", {})
+                if isinstance(steps, dict)
+                else {}
+            )
+            status = cleanup.get("status") if isinstance(cleanup, dict) else None
+            return status in {"success", "skipped"}
         return state.get("phase") == "done" and state.get("status") == "success"
 
     def inspect(self) -> None:
@@ -6026,6 +6035,7 @@ MaxFileSec=1month
         """Apply the configured cloud-init cache policy after install work succeeds."""
         mode = self.config.cloud_init_cleanup_mode
         if mode == "retain":
+            self._mark_step("cloud_init_cache_cleanup", "skipped", "policy retain")
             return
         if not self.actions.dry_run and not self.actions.exists("/usr/bin/cloud-init"):
             self._mark_step(
