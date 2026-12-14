@@ -8,7 +8,7 @@ unset CODEX_SQLITE_HOME CONTROLLER_OD_STATE CTL_LIMITS_SCRIPT CTL_LIMITS_IGNORE_
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 LIMITS=${CTL_LIMITS_SCRIPT_UNDER_TEST:-$SCRIPT_DIR/../ctl-limits.sh}
 IMPL=${CODEX_IMPL_SCRIPT_UNDER_TEST:-$SCRIPT_DIR/../codex-impl.sh}
-REVIEW=$SCRIPT_DIR/../codex-review.sh
+REVIEW=${CODEX_REVIEW_SCRIPT:-$SCRIPT_DIR/../codex-review.sh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-limits-test.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
 trap cleanup EXIT
@@ -380,6 +380,10 @@ PATH="$BIN:$PATH" HOME="$HOME_ROOT" CONTROLLER_HOME="$ROOT/limit-controller" CON
 [[ ! -s $ROOT/limit-sol.out ]] || fail 'Sol limit information leaked to stdout'
 wait_for_line "$ROOT/limit-sol.err" 'route sol: weekly 99.0% used (reset ' 140 \
   || fail 'Sol review did not print its route in the information line'
+contains "$ROOT/limit-sol.err" 'cannot be adjudicated' \
+  'a non-checkout launch reports that it could not be adjudicated instead of passing silently'
+contains "$SOL_LIMIT_RUNS/limit-sol.done" 'ADJUDICATION-SKIPPED' \
+  'the unadjudicated run carries the skip verdict in its marker'
 contains "$SOL_LIMIT_RUNS/limit-sol.route" 'sol' \
   'Sol review records sol despite an ambient CODEX_ROUTE=luna'
 [[ $(grep -c '^route sol: weekly ' "$ROOT/limit-sol.err" || true) -eq 1 ]] \

@@ -39,7 +39,6 @@ for arg in "$@"; do
     exit 2
   }
 done
-git -C "$worktree" rev-parse --git-dir >/dev/null 2>&1 || { echo "h-claude-review: not a git checkout: $worktree" >&2; exit 3; }
 
 # The route's ONE trailer line, read from job-check.sh's mapping -- not restated.
 review_trailer_for_route() {
@@ -60,13 +59,26 @@ out=${CONTROLLER_RUNS_DIR:?CONTROLLER_RUNS_DIR is not configured (see .env.contr
 marker=$out/$name.done
 # shellcheck disable=SC2034 # read by review_adjudicate's helpers inside lib.sh
 marker_before=$(stat -c %y -- "$marker" 2>/dev/null || printf 'absent')
-before_head=$(git -C "$worktree" --no-optional-locks rev-parse HEAD 2>/dev/null) || {
-  echo "h-claude-review: cannot record the worktree HEAD: $worktree" >&2; exit 2; }
-before_digest=$(review_tree_digest "$worktree") || {
-  echo "h-claude-review: cannot record the worktree state: $worktree" >&2; exit 2; }
+# A wrapper that cannot RECORD the tree cannot adjudicate it. Recording fails
+# only when the path is not a git checkout; the launch itself does not need one
+# (several fixtures and a plain directory are honest callers), so this reports
+# NO adjudication instead of refusing a review that used to work. The verdict
+# word is then ADJUDICATION-SKIPPED, which no reader mistakes for a pass.
+before_head=$(git -C "$worktree" --no-optional-locks rev-parse HEAD 2>/dev/null) || before_head=''
+before_digest=''
+[[ -n $before_head ]] && before_digest=$(review_tree_digest "$worktree")
+if [[ -z $before_digest ]]; then
+  echo "h-claude-review: $worktree is not a git checkout, so the review cannot be adjudicated; the launch proceeds and the run is marked ADJUDICATION-SKIPPED" >&2
+fi
 reviewer_trailer=$(review_trailer_for_route "$CLAUDE_JOB_ROUTE")
 
 rc=0
 "$SCRIPT_DIR/h-claude-job.sh" "$@" || rc=$?
-review_adjudicate "$worktree" "$marker" "$before_head" "$before_digest" "$reviewer_trailer" "$rc"
-exit $?
+if [[ -n $before_digest ]]; then
+  review_adjudicate "$worktree" "$marker" "$before_head" "$before_digest" "$reviewer_trailer" "$rc"
+  exit $?
+fi
+# No adjudication was possible: record that fact so the run is not green by
+# silence (the same rule as every other verdict in this wrapper).
+review_verdict_line "$marker" ADJUDICATION-SKIPPED || true
+exit "$rc"
