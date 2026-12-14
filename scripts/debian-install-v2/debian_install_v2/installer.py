@@ -2787,6 +2787,24 @@ MaxFileSec=1month
             raise InstallerError(f"/tmp mount discovery is malformed: {row!r}")
         return row[1]
 
+    @staticmethod
+    def _tmp_live_size_matches(observed_options: str, size_gib: int) -> bool:
+        """Whether a live tmpfs OPTIONS row contains the resolved size in any reported unit.
+
+        The kernel normalizes tmpfs sizes when it reports them (an 8G remount is
+        commonly printed as 8388608k), so matching the literal ``size=8G`` text
+        would reject a mount that actually has the requested ceiling.
+        """
+        expected_bytes = size_gib * GIB
+        units = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}
+        for option in observed_options.split(","):
+            match = re.fullmatch(r"size=([0-9]+)([kKmMgGtT]?)", option.strip())
+            if match:
+                amount, unit = match.groups()
+                if int(amount) * units[unit.lower()] == expected_bytes:
+                    return True
+        return False
+
     def _configure_tmp_size(self) -> None:
         """Write the tmp.mount drop-in and cap the live /tmp tmpfs.
 
@@ -2869,18 +2887,12 @@ MaxFileSec=1month
                 f"{override_detail}",
             )
             return
-        expected_size = f"size={size_gib}G"
-        live_sizes = [
-            option.strip()
-            for option in observed_options.split(",")
-            if option.strip().startswith("size=")
-        ]
-        if expected_size not in live_sizes:
+        if not self._tmp_live_size_matches(observed_options, size_gib):
             self._mark_step(
                 "tmp_size", "warned",
                 f"{size_gib} GiB tmp.mount drop-in written and live remount "
                 f"completed, but observed /tmp options are {observed_options!r}; "
-                f"{expected_size} is not live{override_detail}",
+                f"size={size_gib}G is not live{override_detail}",
             )
             return
         if override_detail:

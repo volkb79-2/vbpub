@@ -96,7 +96,10 @@ class _RecordingActions(HostActions):
                     for option in argv
                     if option.startswith("remount,size=")
                 )
-                self.tmp_options = f"rw,nosuid,nodev,relatime,{remount_size}"
+                gib = int(remount_size.removeprefix("size=").removesuffix("G"))
+                # findmnt reports the kernel-normalized tmpfs size, not the
+                # unit string passed to mount.
+                self.tmp_options = f"rw,nosuid,nodev,relatime,size={gib * 1024**2}k"
             return ""
         return ""
 
@@ -230,7 +233,11 @@ def test_rendered_dropin_refuses_a_non_positive_size():
 
 
 def test_configure_reports_success_only_after_a_matching_live_readback(tmp_path):
-    """A remount alone is not proof: the live OPTIONS read-back must carry the resolved size."""
+    """A remount alone is not proof: the live OPTIONS read-back must carry the resolved size.
+
+    The fake reports kernel-normalized ``8388608k`` for 8G, so this also pins
+    semantic size matching rather than a fragile literal-string comparison.
+    """
     actions = _RecordingActions(tmp_fstype="tmpfs")
     installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
     installer._configure_tmp_size()
