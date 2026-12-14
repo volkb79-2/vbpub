@@ -3252,9 +3252,18 @@ all.** The suite lane `rgw-20261214T164536-p439884-suite-v1001` (`scripts/contro
 **There is no `commit`, no `sha`, no binding of any kind in the published record.** The requested sha exists only
 in `meta.json` (`sha: 95ec7385b468…`, the REQUEST), and the only evidence of what actually ran is the runner's own
 `job.log` line `checkout … at 95ec7385b468…`. So every consumer of `result.json` — `job-check.sh`,
-`agctl/sources.py`, any operator readout — is reading a PASS that does not say which tree it passed, and cannot be
-made to: the field is not present. This is defect 2 of this entry, and it also confirms that the fix cannot be a
-reader-side one; the WRITER has to add the field.
+`agctl/sources.py`, any operator readout — is reading a PASS that does not say which tree it passed.
+
+**MEASURED FURTHER 2026-12-14 — the binding IS applied and its result is then DISCARDED.** `collect()` at
+`remote-gate.py:1449-1453` does refuse an unbound PASS: `if verdict == "PASS" and not job_binds_sha(job_log,
+meta["sha"]): unlink result.json; raise GateError(..., 3)`. So the certificate is CHECKED — and then line 1460
+writes `result = {"lane": …, "verdict": …, "exit_code": rc}` with no sha in it, because `result` was built
+without one. The check is real; **its outcome is not recorded**, so a reader of the record cannot tell a binding
+that passed from one that never ran. That is worse than "the reader forgets": the writer knows the answer at
+line 1449 and writes the complement. `job_binds_sha` itself is correct and narrow (`remote-gate.py:1339`: the
+job's own whole checkout line, `m.group(1) == sha`, so echoed argv cannot satisfy it). **The fix is exactly the
+`binding.json` this entry already proposes, plus `"sha": meta["sha"]` in the result object** — the value is
+already in scope at the write site.
 
 **And the fix has to survive the case that already works.** The same run's `lane.log` ends
 `SUMMARY: PASS checks=633 reported=633 killed=633 elapsed_seconds=2526` and `run-gate: lane 'suite' verdict PASS;
