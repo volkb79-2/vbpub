@@ -656,8 +656,8 @@ mutant("scripts/controller/lib.sh", "usage-retry-insufficient-balance.sh",
 # the loader took over, and mutating unreachable code is a SURVIVOR that proves
 # nothing: it was found surviving in the registered lane and the target was removed.
 mutant("scripts/controller/lib.sh", "controller-run-dir-override.sh",
-       '    if [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then',
-       '    if false && [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then')
+       '  [[ -v $key && -n ${!key-} && $seen_keys != *" $key "* ]] || return 0   # not caller-owned',
+       '  return 0   # dead: never caller-owned, so the caller value is overwritten')
 mutant("scripts/controller/lib.sh", "controller-config-skip-statement-lines.sh",
        '    if [[ $REPLY == unsupported ]]; then',
        '    if false; then')
