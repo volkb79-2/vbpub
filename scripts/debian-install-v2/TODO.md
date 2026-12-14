@@ -106,7 +106,7 @@ plan-caused, fixed root:
 the plan itself would shrink the btrfs root from the current fixed size to the configured smaller size; btrfs cannot shrink it; raise partitioning.root to at least the current size only when that re-plan fits the actual installed pool; otherwise the message reports the actual rejection and names a proven swap reduction, the applicable partitioning.data/partitioning.reserve_gb allocation, or a larger disk
 
 plan-caused, percentage root:
-the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; raising partitioning.root requires lowering the applicable partitioning.data volume percentages or partitioning.data.pv_size in the same change, or use a larger pool; when no data entry competes with it, the message names partitioning.reserve_gb
+the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; the remedy is chosen by re-planning against the actual installed pool: a percentage raise is named only when that raise grows the root, a partitioning.reserve_gb reduction is named only when lowering it grows the root, and otherwise the message says use a larger pool to grow the percentage root. `data.kind: none` always forces `root: "100%"`, so it never offers a percentage raise.
 
 plan-caused, "*" root:
 the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; use a larger disk or smaller partitioning.data/partitioning.reserve_gb allocations

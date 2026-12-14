@@ -2935,7 +2935,13 @@ MaxFileSec=1month
                     )
                 elif root_spec.root.kind == "percent":
                     template = BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL
-                    remedy = self._btrfs_percentage_root_raise_remedy(root_spec)
+                    remedy = self._btrfs_percentage_root_raise_remedy(
+                        root_spec,
+                        root_start=root_start,
+                        pool_end=pool_end,
+                        current_sectors=current_sectors,
+                        planned_sectors=target_sectors,
+                    )
                 else:
                     template = BTRFS_PLAN_ROOT_SHRINK_STAR_REFUSAL
                     remedy = ""
@@ -3031,37 +3037,66 @@ MaxFileSec=1month
             )
         return f"raise partitioning.root to at least the current {current_size}"
 
-    @staticmethod
     def _btrfs_percentage_root_raise_remedy(
+        self,
         root_spec: layout_policy.DiskSpec,
+        *,
+        root_start: int,
+        pool_end: int,
+        current_sectors: int,
+        planned_sectors: int,
     ) -> str:
-        """Name a remedy that actually exists for this percentage-root pool.
-
-        For accepted data kinds that have no competing data entry (``none`` and
-        ``subvolumes``), only a fixed positive ``reserve_gb`` can be lowered to
-        grow the percentage root. A zero reserve has nothing to lower, and a
-        ``"*"`` reserve is the remainder rather than a fixed allocation, so
-        those shapes instead name raising the root percentage and a larger pool.
-        """
-        if root_spec.data.kind == "partitions":
-            return (
-                "raising partitioning.root requires lowering the partitioning.data "
-                "volume percentages in the same change, or use a larger pool"
+        """Name a percentage-root remedy only when a re-plan proves that lever."""
+        raise_spec = replace(
+            root_spec,
+            root=layout_policy.Size("percent", 10000),
+        )
+        try:
+            raise_plan = layout_policy.plan_pool(
+                raise_spec,
+                root_start=root_start,
+                pool_end=pool_end,
+                root_current_size=current_sectors,
+                min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
             )
-        if root_spec.data.kind == "lvm":
+        except layout_policy.LayoutPolicyError:
+            raise_plan = None
+        if raise_plan is not None and raise_plan.root_size > planned_sectors:
+            if root_spec.data.kind == "partitions":
+                return (
+                    "raising partitioning.root requires lowering the partitioning.data "
+                    "volume percentages in the same change, or use a larger pool"
+                )
+            if root_spec.data.kind == "lvm":
+                return (
+                    "raising partitioning.root requires lowering partitioning.data.pv_size "
+                    "in the same change, or use a larger pool"
+                )
             return (
-                "raising partitioning.root requires lowering partitioning.data.pv_size "
-                "in the same change, or use a larger pool"
+                "raising partitioning.root's percentage allocation in the same change, "
+                "or use a larger pool"
             )
         if root_spec.reserve.kind == "gib" and root_spec.reserve.value > 0:
-            return (
-                "lowering partitioning.reserve_gb in the same change (which grows the "
-                "percentage root), or use a larger pool"
+            reserve_spec = replace(
+                root_spec,
+                reserve=layout_policy.Size("gib", 0),
             )
-        return (
-            "raising partitioning.root's percentage allocation in the same change, "
-            "or use a larger pool"
-        )
+            try:
+                reserve_plan = layout_policy.plan_pool(
+                    reserve_spec,
+                    root_start=root_start,
+                    pool_end=pool_end,
+                    root_current_size=current_sectors,
+                    min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
+                )
+            except layout_policy.LayoutPolicyError:
+                reserve_plan = None
+            if reserve_plan is not None and reserve_plan.root_size > planned_sectors:
+                return (
+                    "lowering partitioning.reserve_gb in the same change (which grows the "
+                    "percentage root), or use a larger pool"
+                )
+        return "use a larger pool to grow the percentage root"
 
     def _btrfs_swap_reduction_remedy(
         self,

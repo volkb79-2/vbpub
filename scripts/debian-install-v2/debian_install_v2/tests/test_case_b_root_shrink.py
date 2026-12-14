@@ -292,8 +292,8 @@ def test_btrfs_fixed_root_replans_actual_tail_swap_geometry_before_naming_a_rais
     assert minimum.root_size >= 20 * 1024 ** 3 // 512
 
 
-def test_btrfs_percentage_root_shrink_uses_the_percentage_remedy(tmp_path):
-    """A legal 25% root, 75% data and 4 GiB reserve still shrinks without tail swap."""
+def test_btrfs_percentage_root_shrink_uses_measured_reserve_remedy(tmp_path):
+    """A competing percentage volume does not hide the measured reserve lever."""
     installer, _ = make_btrfs_case_b_installer(
         tmp_path,
         disk_facts=(
@@ -327,22 +327,25 @@ def test_btrfs_percentage_root_shrink_uses_the_percentage_remedy(tmp_path):
     planned_root_sectors = (
         (pool_end - ROOT_START) * 25 // 100 // layout_policy.ALIGN
     ) * layout_policy.ALIGN
-    assert message == BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.format(
-        current_size=_root_size_evidence(20 * 1024 ** 3 // 512),
-        planned_size=_root_size_evidence(planned_root_sectors),
-        remedy=(
-            "raising partitioning.root requires lowering the partitioning.data "
-            "volume percentages in the same change, or use a larger pool"
-        ),
+    expected_remedy = (
+        "lowering partitioning.reserve_gb in the same change (which grows the "
+        "percentage root), or use a larger pool"
     )
-    assert "lowering the partitioning.data volume percentages" in message
+    expected = (
+        "the plan itself would shrink the btrfs root from "
+        f"{_root_size_evidence(20 * 1024 ** 3 // 512)} to "
+        f"{_root_size_evidence(planned_root_sectors)}; btrfs cannot shrink it; "
+        f"{expected_remedy}"
+    )
+    assert message == expected
+    assert expected_remedy in message
     assert "larger pool" in message
 
 
-def test_btrfs_percentage_root_fix_with_swap_off_plans_after_lowering_data_percentage(
+def test_btrfs_percentage_root_swap_off_names_measured_reserve_before_data_rebalance(
     tmp_path,
 ):
-    """With swap off, the GPT-safe boundary is this case's actual installed pool."""
+    """A zero-reserve re-plan proves the reserve even when data rebalancing also fits."""
     installer, _ = make_btrfs_case_b_installer(
         tmp_path,
         disk_facts=(
@@ -374,14 +377,18 @@ def test_btrfs_percentage_root_fix_with_swap_off_plans_after_lowering_data_perce
     planned_root_sectors = (
         (pool_end - ROOT_START) * 25 // 100 // layout_policy.ALIGN
     ) * layout_policy.ALIGN
-    assert message == BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.format(
-        current_size=_root_size_evidence(20 * 1024 ** 3 // 512),
-        planned_size=_root_size_evidence(planned_root_sectors),
-        remedy=(
-            "raising partitioning.root requires lowering the partitioning.data "
-            "volume percentages in the same change, or use a larger pool"
-        ),
+    expected_remedy = (
+        "lowering partitioning.reserve_gb in the same change (which grows the "
+        "percentage root), or use a larger pool"
     )
+    expected = (
+        "the plan itself would shrink the btrfs root from "
+        f"{_root_size_evidence(20 * 1024 ** 3 // 512)} to "
+        f"{_root_size_evidence(planned_root_sectors)}; btrfs cannot shrink it; "
+        f"{expected_remedy}"
+    )
+    assert message == expected
+    assert expected_remedy in message
     remedy = plan_at_pool_end(
         installer,
         partitioning={
@@ -397,7 +404,7 @@ def test_btrfs_percentage_root_fix_with_swap_off_plans_after_lowering_data_perce
 
 
 def test_btrfs_percentage_100_root_remedy_names_reserve_gb(tmp_path):
-    """A 100% root without data can grow only by lowering its fixed reserve."""
+    """A reserve reduction is named only when the zero-reserve re-plan grows root."""
     installer, _ = make_btrfs_case_b_installer(
         tmp_path,
         disk_facts=(
@@ -424,14 +431,18 @@ def test_btrfs_percentage_100_root_remedy_names_reserve_gb(tmp_path):
     reserve_sectors = 40 * 1024 ** 3 // 512
     pool_end = layout_policy.gpt_safe_end(disk_sectors) - reserve_sectors
     planned_root_sectors = pool_end - ROOT_START
-    assert message == BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.format(
-        current_size=_root_size_evidence(20 * 1024 ** 3 // 512),
-        planned_size=_root_size_evidence(planned_root_sectors),
-        remedy=(
-            "lowering partitioning.reserve_gb in the same change (which grows the "
-            "percentage root), or use a larger pool"
-        ),
+    expected_remedy = (
+        "lowering partitioning.reserve_gb in the same change (which grows the "
+        "percentage root), or use a larger pool"
     )
+    expected = (
+        "the plan itself would shrink the btrfs root from "
+        f"{_root_size_evidence(20 * 1024 ** 3 // 512)} to "
+        f"{_root_size_evidence(planned_root_sectors)}; btrfs cannot shrink it; "
+        f"{expected_remedy}"
+    )
+    assert message == expected
+    assert expected_remedy in message
 
     remedy = plan_at_pool_end(
         installer,
@@ -466,10 +477,7 @@ def test_btrfs_percentage_100_root_remedy_names_reserve_gb(tmp_path):
                 "reserve_gb": 0,
                 "data": {"kind": "none"},
             },
-            (
-                "raising partitioning.root's percentage allocation in the same change, "
-                "or use a larger pool"
-            ),
+            "use a larger pool to grow the percentage root",
         ),
         (
             "star-subvolumes",
@@ -486,35 +494,24 @@ def test_btrfs_percentage_100_root_remedy_names_reserve_gb(tmp_path):
                 "or use a larger pool"
             ),
         ),
+        (
+            "star-subvolumes-whole-pool",
+            {
+                "root": "100%",
+                "reserve_gb": "*",
+                "data": {
+                    "kind": "subvolumes",
+                    "volumes": [{"name": "@cow", "mount": "/srv/cow"}],
+                },
+            },
+            "use a larger pool to grow the percentage root",
+        ),
     ],
 )
 def test_btrfs_percentage_root_remedy_covers_accepted_reserve_shapes(
-    reserve_shape, partitioning, expected_remedy
+    tmp_path, reserve_shape, partitioning, expected_remedy
 ):
-    """The full classifier message names only a reducible reserve lever."""
-    spec = layout_policy.disk_spec(
-        partitioning,
-        root_fs="btrfs",
-        schema_version=2,
-        swap_policy="off",
-        swap_partition_count=0,
-    )
-    current_size = _root_size_evidence(20 * 1024 ** 3 // 512)
-    planned_size = _root_size_evidence(12 * 1024 ** 3 // 512)
-    message = BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.format(
-        current_size=current_size,
-        planned_size=planned_size,
-        remedy=Installer._btrfs_percentage_root_raise_remedy(spec),
-    )
-    assert message == BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.format(
-        current_size=current_size,
-        planned_size=planned_size,
-        remedy=expected_remedy,
-    ), reserve_shape
-
-
-def test_btrfs_percentage_star_reserve_subvolumes_uses_honest_remedy(tmp_path):
-    """The accepted percentage/star/subvolumes plan reaches the classifier."""
+    """The full classifier message names only a lever a re-plan proves."""
     installer, _ = make_btrfs_case_b_installer(
         tmp_path,
         disk_facts=(
@@ -526,14 +523,101 @@ def test_btrfs_percentage_star_reserve_subvolumes_uses_honest_remedy(tmp_path):
         swap_policy="off",
         swap_disk_total_gb=None,
         swap_partition_count=0,
+        partitioning=partitioning,
+    )
+    spec = layout_policy.disk_spec(
+        partitioning,
+        root_fs="btrfs",
+        schema_version=2,
+        swap_policy="off",
+        swap_partition_count=0,
+    )
+    current_sectors = 20 * 1024 ** 3 // 512
+    pool_end = layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
+    planned = layout_policy.plan_pool(
+        spec,
+        root_start=ROOT_START,
+        pool_end=pool_end,
+        root_current_size=current_sectors,
+        min_root_sectors=4 * 1024 ** 3 // 512,
+    )
+    current_size = _root_size_evidence(current_sectors)
+    planned_size = _root_size_evidence(planned.root_size)
+    remedy = installer._btrfs_percentage_root_raise_remedy(
+        spec,
+        root_start=ROOT_START,
+        pool_end=pool_end,
+        current_sectors=current_sectors,
+        planned_sectors=planned.root_size,
+    )
+    message = (
+        f"the plan itself would shrink the btrfs root from {current_size} to "
+        f"{planned_size}; btrfs cannot shrink it; {remedy}"
+    )
+    expected_message = (
+        f"the plan itself would shrink the btrfs root from {current_size} to "
+        f"{planned_size}; btrfs cannot shrink it; {expected_remedy}"
+    )
+    assert message == expected_message, reserve_shape
+    assert expected_remedy in message
+
+
+def test_btrfs_percentage_none_zero_reserve_whole_pool_is_swap_caused(
+    tmp_path,
+):
+    """A whole-pool none root shrinks only because tail swap takes the pool."""
+    installer, _ = make_btrfs_case_b_installer(
+        tmp_path,
+        disk_facts=(
+            DISK_GIB * 1024 ** 3 // 512,
+            ROOT_START,
+            20 * 1024 ** 3 // 512,
+        ),
+        preserve_root_size_gb=4,
+        swap_policy="on",
+        swap_disk_total_gb=32,
+        swap_partition_count=8,
         partitioning={
-            "root": "25%",
-            "reserve_gb": "*",
-            "data": {
-                "kind": "subvolumes",
-                "volumes": [{"name": "@cow", "mount": "/srv/cow"}],
-            },
+            "root": "100%",
+            "reserve_gb": 0,
+            "data": {"kind": "none"},
         },
+    )
+    with pytest.raises(InstallerError) as raised:
+        installer._resolve_swap_plan(
+            root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
+        )
+    expected = (
+        "the btrfs root cannot be shrunk to fit swap; reduce swap_disk_total_gb "
+        "to 1 GiB (the legal minimum; re-planned root 47.807 GiB "
+        "(100257792 sectors)) or use a larger disk"
+    )
+    assert str(raised.value) == expected
+    assert "percentage allocation" not in str(raised.value)
+
+
+def test_btrfs_percentage_star_reserve_subvolumes_proves_percentage_headroom(tmp_path):
+    """The accepted 25%/star/subvolumes plan grows when root is re-planned to 100%."""
+    partitioning = {
+        "root": "25%",
+        "reserve_gb": "*",
+        "data": {
+            "kind": "subvolumes",
+            "volumes": [{"name": "@cow", "mount": "/srv/cow"}],
+        },
+    }
+    installer, _ = make_btrfs_case_b_installer(
+        tmp_path,
+        disk_facts=(
+            DISK_GIB * 1024 ** 3 // 512,
+            ROOT_START,
+            20 * 1024 ** 3 // 512,
+        ),
+        preserve_root_size_gb=4,
+        swap_policy="off",
+        swap_disk_total_gb=None,
+        swap_partition_count=0,
+        partitioning=partitioning,
     )
     with pytest.raises(InstallerError) as raised:
         installer._resolve_swap_plan(
@@ -544,18 +628,22 @@ def test_btrfs_percentage_star_reserve_subvolumes_uses_honest_remedy(tmp_path):
     planned_root_sectors = (
         (pool_end - ROOT_START) * 25 // 100 // layout_policy.ALIGN
     ) * layout_policy.ALIGN
-    assert str(raised.value) == BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.format(
-        current_size=_root_size_evidence(20 * 1024 ** 3 // 512),
-        planned_size=_root_size_evidence(planned_root_sectors),
-        remedy=(
-            "raising partitioning.root's percentage allocation in the same change, "
-            "or use a larger pool"
-        ),
+    expected_remedy = (
+        "raising partitioning.root's percentage allocation in the same change, "
+        "or use a larger pool"
     )
+    expected = (
+        "the plan itself would shrink the btrfs root from "
+        f"{_root_size_evidence(20 * 1024 ** 3 // 512)} to "
+        f"{_root_size_evidence(planned_root_sectors)}; btrfs cannot shrink it; "
+        f"{expected_remedy}"
+    )
+    assert str(raised.value) == expected
+    assert expected_remedy in str(raised.value)
 
 
-def test_btrfs_percentage_lvm_remedy_names_pv_size_at_actual_tail_swap_end(tmp_path):
-    """LVM percentages compete through pv_size; 46/54 preserves root with a 1 GiB tail."""
+def test_btrfs_percentage_lvm_uses_measured_reserve_at_actual_tail_swap_end(tmp_path):
+    """A measured zero-reserve re-plan is named before an unproved pv_size change."""
     installer, _ = make_btrfs_case_b_installer(
         tmp_path,
         disk_facts=(
@@ -594,14 +682,18 @@ def test_btrfs_percentage_lvm_remedy_names_pv_size_at_actual_tail_swap_end(tmp_p
     planned_root_sectors = (
         (pool_end - ROOT_START) * 25 // 100 // layout_policy.ALIGN
     ) * layout_policy.ALIGN
-    assert message == BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.format(
-        current_size=_root_size_evidence(20 * 1024 ** 3 // 512),
-        planned_size=_root_size_evidence(planned_root_sectors),
-        remedy=(
-            "raising partitioning.root requires lowering partitioning.data.pv_size "
-            "in the same change, or use a larger pool"
-        ),
+    expected_remedy = (
+        "lowering partitioning.reserve_gb in the same change (which grows the "
+        "percentage root), or use a larger pool"
     )
+    expected = (
+        "the plan itself would shrink the btrfs root from "
+        f"{_root_size_evidence(20 * 1024 ** 3 // 512)} to "
+        f"{_root_size_evidence(planned_root_sectors)}; btrfs cannot shrink it; "
+        f"{expected_remedy}"
+    )
+    assert message == expected
+    assert expected_remedy in message
 
     actual_pool_end = (
         layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
