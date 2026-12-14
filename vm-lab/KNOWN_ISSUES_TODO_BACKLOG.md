@@ -197,7 +197,18 @@ Offer the QEMU image through a ciu service instead of a local `docker build`, so
 
 ## VML-BL-33 — `start` cannot tell a Secure Boot guest from a plain one
 
-**State:** open · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py, vm-lab/README.md#secure-boot-firmware, DR-186
+**State:** closed (merged `33b00f474`; `--secure-boot` and `validate_secure_boot_firmware` at `core.py:2297-2341`, four tests at `vm-lab/tests/test_vm_lab.py:554-644`) · **Severity:** medium · **Owner:** vm-lab · **Links:** vm-lab/src/vm_lab/core.py, vm-lab/README.md#secure-boot-firmware, DR-186
+
+**Closed 2026-12-14.** Every item under *Wanted* is delivered: `start --secure-boot` refuses before the
+admission lock, Docker or any state write (`cmd_start` calls `validate_secure_boot_firmware` at
+`core.py:2348`, above `vm_start_admission_lock` at `:2349`); the CODE must resolve to `OVMF_CODE_4M.secboot.fd` and
+the VARS must carry the `Microsoft Corporation` marker, each with its own refusal naming the plain pair;
+the refuse/accept paths are covered by four tests using the two real firmware pairs as fixtures; and
+`CHANGES.md` carries the entry. The residual limitation is **unchanged and deliberate**: the check is a
+filename resolution plus a byte-marker count, so a plain file renamed `.secboot.fd` with a pasted marker
+would still pass. The in-guest `mokutil --sb-state` half of that stronger claim belongs to DR-186, not
+here. The line reading **open** above was stale for as long as the merge has existed; the code was never
+missing.
 
 **Problem.** `start` stages the caller's `--ovmf-code` / `--ovmf-vars` into the guest state directory unchanged and never looks at which firmware build they are. A guest meant to prove a signed Secure Boot chain is therefore only SB if the caller happened to pass the SB pair (`OVMF_CODE_4M.secboot.fd` + `OVMF_VARS_4M.ms.fd`); with the plain pair (`OVMF_CODE_4M.fd` + `OVMF_VARS_4M.fd`) it boots with Secure Boot OFF and looks identical from the outside — the disk still boots, so nothing signals the miss. This bit the debian-rollback m1-20261201 run: its OVMF was byte-identical to the plain `OVMF_CODE_4M.fd`, so every SB claim would have been false. The README now documents the pair and a pre-run check (the `Microsoft Corporation` count in the VARS file), but documentation alone leaves the silent failure reachable from `start`.
 
