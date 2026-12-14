@@ -6,7 +6,7 @@ import test from "node:test";
 import { EventEmitter } from "node:events";
 const { acknowledge, ackTimeoutMs, watchOnce } = await import(process.env.PI_CTL_BRIDGE_MODULE ?? "./bridge.mjs");
 
-const { createController, verifySessionLockDescriptor } = await import(process.env.PI_CTL_CORE_MODULE ?? "./core.mjs");
+const { createController, verifySessionLockDescriptor, tmuxGuardReason } = await import(process.env.PI_CTL_CORE_MODULE ?? "./core.mjs");
 
 function fixture(envExtra = {}, options = {}) {
 	const temp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-ctl-core-"));
@@ -1472,3 +1472,31 @@ function fakeApiNoop() {
 		sendMessage() {},
 	};
 }
+
+test("tmuxGuardReason: prefilter, shared CLI and fail-open", () => {
+	const calls = [];
+	const ask = (command, result) => tmuxGuardReason(command, {
+		run: (python, argv, options) => {
+			calls.push({ python, argv, options });
+			return result;
+		},
+		env: {},
+	});
+	const ok = (block, reason = "") => ({ status: 0, stdout: JSON.stringify({ block, reason }) });
+	assert.equal(ask("ls -l", ok(true, "x")), null);
+	assert.equal(calls.length, 0, "a command without tmux must not spawn the guard");
+	assert.equal(ask("tmux kill-server", ok(true, "denied")), "denied");
+	assert.equal(calls.at(-1).argv.at(-1), "tmux-guard");
+	assert.deepEqual(JSON.parse(calls.at(-1).options.input), { command: "tmux kill-server" });
+	assert.equal(ask("tmux kill-server", { status: 1, stdout: "" }), null);
+	assert.equal(ask("tmux kill-server", { status: 0, stdout: "not json" }), null);
+	assert.equal(ask("tmux kill-server", ok(false)), null);
+	assert.equal(ask("tmux kill-server", ok(true)), null);
+});
+
+test("tmuxGuardReason: the shared hook answers through the real script", () => {
+	// The policy lives in hooks/ctx-hooks.py; this binds the pi adapter to its
+	// path (the pure unit test above injects the spawn and would not notice drift).
+	assert.equal(tmuxGuardReason("tmux list-panes -t %1"), null);
+	assert.match(tmuxGuardReason("tmux kill-server") ?? "", /kill-server/);
+});

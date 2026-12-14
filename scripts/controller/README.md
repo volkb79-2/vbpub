@@ -1744,10 +1744,14 @@ every session kind: `tmux kill-server`, a bare `tmux kill-session` (it ends the
 current session), and any `tmux` command that sets `TMUX_TMPDIR` without an
 explicit `-L`/`-S` socket. A command wrapped in `scripts/controller/lab.sh run --
 ...`, `env -u TMUX tmux -L <unique> ...`, or a targeted `kill-session -t <name>`
-passes; the deny reason names the correct remedy. This exists because a probe
-intended to be private (`TMUX_TMPDIR=... tmux kill-server`, measured
-2026-12-13T14:57:16Z) killed the devcontainer's default server and every session
-in it: `TMUX_TMPDIR` alone is not isolation. The controller test
+passes; the deny reason names the correct remedy. Wrappers (`sudo`, `env`,
+`xargs`, `bash -c`) do not hide the verb; a reader (`echo`, `grep`, `rg`) is not
+an executor. The **pi-ctl extension applies the same policy** to its bash
+`tool_call` by running `ctx-hooks.py tmux-guard` (it filters commands without
+`tmux`, then fails open like the hook). This exists because a probe intended to
+be private (`TMUX_TMPDIR=... tmux kill-server`, measured 2026-12-13T14:57:16Z)
+killed the devcontainer's default server and every session in it:
+`TMUX_TMPDIR` alone is not isolation. The controller test
 `tests/test-ctl-compact.py` applies the same rule by stripping `TMUX`/`TMUX_PANE`
 for its no-server fixture.
 

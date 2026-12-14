@@ -1247,6 +1247,30 @@ guard_call 'tmux kill-session'
 guard_denied 'bare' || fail 'a bare tmux kill-session was allowed'
 guard_call "bash -c 'tmux kill-server'"
 guard_denied 'kill-server' || fail 'a -c-wrapped tmux kill-server was allowed'
+# a wrapper must not hide the verb: sudo/env/xargs and a shell -c payload all keep
+# tmux+kill-server in one segment.
+guard_call 'sudo tmux kill-server'
+guard_denied 'lab.sh run' || fail 'sudo hid tmux kill-server'
+guard_call 'env tmux kill-server'
+guard_denied 'lab.sh run' || fail 'env hid tmux kill-server'
+guard_call 'xargs tmux kill-server'
+guard_denied 'lab.sh run' || fail 'xargs hid tmux kill-server'
+# a reader is not an executor: echo/grep/rg of the words pass
+guard_call 'echo "tmux kill-server"'
+is_allowed || fail 'echoing the words was denied'
+guard_call "rg -n 'tmux kill-server' docs"
+is_allowed || fail 'searching for the words was denied'
+guard_call "bash -c 'grep kill-server notes'"
+is_allowed || fail 'a shell -c grep without tmux was denied'
+guard_call 'docker exec lab tmux kill-server'
+is_allowed || fail 'a command targeting another environment was denied'
+# the harness-facing CLI (pi) uses the same policy
+printf '%s' '{"command":"tmux kill-server"}' | python3 "$HOOKS" tmux-guard > "$ROOT/tg-cli-deny.out" \
+  || fail 'the tmux-guard CLI failed'
+contains "$ROOT/tg-cli-deny.out" '"block": true' 'the tmux-guard CLI did not block kill-server'
+printf '%s' '{"command":"tmux list-panes"}' | python3 "$HOOKS" tmux-guard > "$ROOT/tg-cli-allow.out" \
+  || fail 'the tmux-guard CLI failed on an allowed command'
+contains "$ROOT/tg-cli-allow.out" '"block": false' 'the tmux-guard CLI blocked a read-only probe'
 guard_call 'tmux kill-server' --session-kind spawned
 guard_denied 'lab.sh run' || fail 'a spawned session bypassed the tmux guard'
 guard_call 'tmux kill-session -t vbpub-lab'
