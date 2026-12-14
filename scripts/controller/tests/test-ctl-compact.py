@@ -220,6 +220,65 @@ def test_a_newest_section_that_alone_exceeds_the_cap_is_refused(compact, state_d
         compact.append_state_section(state_dir / "STATE.md", oversized, archive)
 
 
+def test_a_plan_only_call_writes_nothing(compact, state_dir):
+    """`write=False` must be a real plan: same numbers, same bytes, no byte changed (A5).
+
+    `compact()` trusts the plan's cap verdicts and only then applies, so a planner that wrote
+    anything would make the "refusal before the first write" guarantee false by construction.
+    """
+    handoff = state_dir / "HANDOFF.md"
+    state = state_dir / "STATE.md"
+    archive = state_dir / "STATE-archive.md"
+    before = (handoff.read_bytes(), state.read_bytes(), archive.exists())
+    block = "## RESUME HERE #4 (2026-12-14T18:00Z, x) SUPERSEDES #3\n\nnew body.\n"
+    planned = compact.prepend_handover_block(handoff, block, write=False)
+    section_planned = compact.append_state_section(state, "## newest\n\nB\n", archive, write=False)
+    assert (handoff.read_bytes(), state.read_bytes(), archive.exists()) == before, \
+        'a plan-only call changed the tree'
+    # The plan must still answer the same facts the apply would report.
+    assert planned['written'] == 4 and planned['superseded'] == 3, planned
+    # The plan must not have moved: it is computed from the CURRENT file plus the section,
+    # so the file's own byte count proves the plan did not read its own output back.
+    assert section_planned['bytes'] > len(state.read_bytes()), \
+        'the planned size does not account for the section it was given'
+
+
+def test_a_state_refusal_leaves_the_handoff_untouched(compact, state_dir, monkeypatch):
+    """A5's measured defect: the handover block was written, THEN STATE refused, so the caller was
+    told nothing happened while a new block number had already landed -- and the retry then failed
+    the "next block must be #N+1" check. Planned first means a STATE refusal leaves HANDOFF
+    byte-identical.
+    """
+    handoff = state_dir / "HANDOFF.md"
+    before = handoff.read_bytes()
+    state = state_dir / "STATE.md"
+    archive = state_dir / "STATE-archive.md"
+    oversized = "## too big\n\n" + ("C" * 200000) + "\n"
+    block_file = state_dir / "block.md"
+    block_file.write_text("## RESUME HERE #4 (2026-12-14T18:00Z, x) SUPERSEDES #3\n\nnew body.\n",
+                          encoding="utf-8")
+    section_file = state_dir / "section.md"
+    section_file.write_text(oversized, encoding="utf-8")
+    guidance_file = state_dir / "guidance.txt"
+    guidance_file.write_text("do the compaction\n", encoding="utf-8")
+    prompt_file = state_dir / "prompt.txt"
+    prompt_file.write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    # The pane is preflighted before any planning, so it is stubbed: this test is about the
+    # write order, not about tmux. A real pane id would make the lane depend on a live session.
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "guidance.txt", "--prompt", "prompt.txt", "--log", "log.txt",
+        "--handover-block", str(block_file), "--guidance-text", str(guidance_file),
+        "--prompt-text", str(prompt_file), "--state-text", str(section_file),
+        "--defaults", str(DEFAULTS),
+    ])
+    with pytest.raises(compact.Refusal, match="NEWEST section alone"):
+        compact.compact(args)
+    assert handoff.read_bytes() == before, 'the handoff gained a block before STATE refused'
+    assert not archive.exists(), 'the archive was written before STATE refused'
+
+
 def test_identical_guidance_and_prompt_are_refused(compact, state_dir):
     same = f"FIRST ACTION: read {COMPACT}\n"
     with pytest.raises(compact.Refusal, match="must not be the same text"):
