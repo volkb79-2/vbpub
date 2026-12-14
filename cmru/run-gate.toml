@@ -215,6 +215,33 @@ budget = "10m"
 # install and survivor-regression pytest; no output bound is measured; see RG-326.
 stall_timeout = "10m"
 
+# Complete pytest inventory, including the release preflight file that the
+# Assay R0/R1 command intentionally excludes. This lane gives broad review
+# runs their own measured budget instead of borrowing a focused lane's 10m.
+[lanes.full-tests]
+kind = "command"
+environment = "tester-unified"
+argv = [
+  "bash",
+  "-c",
+  '''
+set -euo pipefail
+cd {worktree}/cmru
+/opt/tester-venv/bin/python -m pip install --quiet --disable-pip-version-check --no-input --no-deps --no-build-isolation --editable ../assay
+export PYTHONPATH="src:../libraries/worktree/src"
+export PYTHONDONTWRITEBYTECODE=1
+exec nice -n 10 /opt/tester-venv/bin/python -m pytest tests/ -x -q --cli-case-partial
+''',
+]
+budget = "45m"
+# pytest -q can be quiet while long release-gate cases run.
+stall_timeout = "45m"
+
+[lanes.full-tests.resources]
+pids = 8192
+memory = "2g"
+memory_swap = "16g"
+
 # Dedicated ephemeral environment for CMRU's mutation lane. Project environment
 # tables replace central ones as a whole, so this repeats the tester image and
 # cgroup facts and owns its own io_sync policy.
