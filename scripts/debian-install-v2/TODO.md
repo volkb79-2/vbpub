@@ -114,26 +114,23 @@ documented check is not its real check** (with the vfat UUID shape and the `stag
 and IC-M1c should be rewritten to name the fstab row plus the errno differential, or to define the
 check as a `btrfs` operation run with full privilege on the host after first boot.
 
-### And IC-M1's "swapfile on" cannot be met by the swap mechanism that exists
+### RESOLVED by operator ruling 2026-12-14: swap IS partitions — C6 is withdrawn
 
-`debian-rollback/docs/DESIGN-INSTALL-CONVERGENCE.md` §C6 says btrfs swap is **a swapfile in `@swap`**, made by
-v2 with `btrfs filesystem mkswapfile` (listed as unknown **U7**). Measured: **`mkswapfile` appears nowhere
-outside those two design lines** — there is no implementation in this tree. **The tool itself is present
-upstream** (`btrfs-progs v6.14` on Debian 13 responds to `btrfs filesystem mkswapfile --help`, default 2 GiB,
-minimum 40 KiB), so this is a **wiring gap, not a capability gap**. `BtrfsBackend.format_swap`
-(`root_backends.py:145`) is explicitly "a swap partition is a plain block device: the same `mkswap` ran on ext4
-hosts", and `@swap` is in `RESERVED_BTRFS_SUBVOLUMES` (`layout_policy.py:107-111`) precisely because it belongs
-to the ISO layout, so a config may not declare it.
+`debian-rollback/docs/DESIGN-INSTALL-CONVERGENCE.md` §C6 used to say btrfs swap is **a swapfile in `@swap`**,
+made by v2 with `btrfs filesystem mkswapfile`. **The operator ruled that out:** swap partitions are what
+`debian-install-v2` sets up and what was always intended, and swap does not belong on the CoW partition. C6 is
+rewritten to partitions and U7 is closed as not-needed.
 
-So today `swap_policy: on` on a btrfs root produces **swap partitions carved out of the disk tail** and refuses
-without `swap_partition_count >= 1` (`layout_policy.py:652-656`) — which is *not* what the milestone text
-describes. Two consequences:
+The evidence that this was a *wiring* gap rather than a capability gap is kept because it bounds the
+alternative: `mkswapfile` **is** present in Debian 13's btrfs-progs (v6.14 responds to `--help`, default 2 GiB,
+minimum 40 KiB), and `BtrfsBackend.format_swap` (`root_backends.py:145`) is an explicit decision — "a swap
+partition is a plain block device: the same `mkswap` ran on ext4 hosts". `@swap` stays in
+`RESERVED_BTRFS_SUBVOLUMES` (`layout_policy.py:107-111`) and a config still may not declare it; nothing should
+re-open it without a new operator ruling.
 
-- An acceptance run cannot honestly record "swapfile on" from a btrfs install until U7 is implemented. A
-  `PARTUUID=… none swap sw` row with no `/swap/swapfile` is a **different** mechanism, and writing "swap on"
-  against the milestone would be the same class of false green as the `stage2_done` marker.
-- The existing acceptance sequence ran `swap_policy: off`, so **neither** shape has been exercised. Say
-  which one the milestone means before claiming either.
+**So what is left is only evidence:** `swap_policy: on` with `swap_partition_count >= 1` on a btrfs root has
+**never been run** — both acceptance sequences used `swap_policy: off`. IC-M1's item is "swap partitions active
+and in fstab", which is a VM run, not a code change.
 
 ## OPEN (IC-M1a follow-ups, 2026-11-24): btrfs swap, installed-host re-benchmark, and integration
 
