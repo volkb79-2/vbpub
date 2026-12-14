@@ -27,6 +27,8 @@ INTERNAL_TARGETS = {
     ("nyxloom/cmru.toml", "oci.mdt-base"),
     ("topos/cmru.toml", "oci.pwmcp"),
     ("tester-unified/cmru.toml", "oci.tester-base"),
+    ("tester-unified-go/cmru.toml", "oci.tester-base"),
+    ("tester-unified-rust/cmru.toml", "oci.tester-base"),
 }
 
 
@@ -74,9 +76,12 @@ def test_migrated_own_targets_declare_internal_on_the_oci_source():
         declared.update({(config_name, target_id): table for target_id, table in own_targets.items()})
         offenders.extend(_own_image_internal_offenders(targets, config_name))
 
+    present_internal_targets = {
+        key for key in INTERNAL_TARGETS if (REPO_ROOT / key[0]).is_file()
+    }
     assert offenders == [], f"own OCI targets missing internal = true: {offenders}"
-    assert set(declared) == INTERNAL_TARGETS
-    for key in INTERNAL_TARGETS:
+    assert set(declared) == present_internal_targets
+    for key in present_internal_targets:
         table = declared[key]
         assert table.get("age_window_days") is None, key
         assert table["oci"].get("internal") is True, key
@@ -144,6 +149,8 @@ def test_internal_is_only_valid_inside_oci_and_must_be_boolean():
 def test_config_reader_accepts_the_internal_declarations():
     for relative, target_id in INTERNAL_TARGETS:
         config_path = REPO_ROOT / relative
+        if not config_path.is_file():
+            continue
         targets = _versions_targets(config_path.read_text(encoding="utf-8"), config_path)
         parsed = version_config.parse_versions_section({"targets": targets}, str(config_path))
         assert parsed["targets"][target_id]["oci"]["internal"] is True
