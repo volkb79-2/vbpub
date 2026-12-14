@@ -246,6 +246,20 @@ git push -q origin HEAD:refs/heads/main
             line.split()[1] for line in self.out("ls-remote", "--heads", "origin").splitlines()
         ]
 
+    def candidate_branch(self) -> str:
+        candidates = [
+            ref.removeprefix("refs/heads/") for ref in self.origin_heads()
+            if ref.startswith("refs/heads/cmru-release-")
+        ]
+        assert len(candidates) == 1, candidates
+        return candidates[0]
+
+    def origin_branch_sha(self, branch: str) -> str:
+        return self.out(
+            "--git-dir", str(self.origin), "rev-parse", f"refs/heads/{branch}",
+            cwd=self.root,
+        )
+
     def local_tags(self) -> list[str]:
         return self.out("tag", "--list").split()
 
@@ -293,12 +307,18 @@ def test_rel15_fresh_release_end_to_end(e2e):
     assert e2e.git(
         "merge-base", "--is-ancestor", _TAG, "origin/main", check=False,
     ).returncode == 0
-    # The isolated worktree and the durable candidate branch are gone, and the
-    # caller's own main was synced to the release.
+    # The isolated worktree is gone, the caller's own main was synced to the
+    # release, and the successful release branch remains durable on origin.
     assert len(e2e.worktrees()) == 1
-    assert e2e.origin_heads() == ["refs/heads/main"]
-    assert e2e.out("rev-parse", "main") == e2e.origin_main()
+    candidate = e2e.candidate_branch()
+    assert sorted(e2e.origin_heads()) == sorted([
+        "refs/heads/main", f"refs/heads/{candidate}",
+    ])
     tagged_commit = e2e.out("rev-parse", f"{_TAG}^{{commit}}")
+    assert e2e.origin_branch_sha(candidate) == tagged_commit
+    assert f"Release branch retained at origin/{candidate} at {tagged_commit[:12]}" in result.log
+    assert f"Retire it with `cmru abandon {candidate}`" in result.log
+    assert e2e.out("rev-parse", "main") == e2e.origin_main()
     assert e2e.published_commit.read_text().strip() == tagged_commit
     tagged_changelog = e2e.out("show", f"{_TAG}:demo/CHANGES.md")
     assert "## [0.1.0]" in tagged_changelog
@@ -329,7 +349,123 @@ def test_ki142_real_external_release_prepares_before_tag_preflight_and_completes
     assert Path(e2e.env["PREPARE_MARK"]).read_text().splitlines() == ["prepared"]
     assert f"refs/tags/{_TAG}" in e2e.origin_tags()
     assert e2e.published() == ["pub"]
-    assert e2e.origin_heads() == ["refs/heads/main"]
+    assert len(e2e.origin_heads()) == 2
+    assert "refs/heads/main" in e2e.origin_heads()
+    candidate = e2e.candidate_branch()
+    tagged_commit = e2e.out(
+        "--git-dir", str(e2e.origin), "rev-parse", f"refs/tags/{_TAG}^{{commit}}",
+        cwd=e2e.root,
+    )
+    assert e2e.origin_branch_sha(candidate) == tagged_commit
+    assert f"Release branch retained at origin/{candidate} at {tagged_commit[:12]}" in result.log
+
+
+def test_release_default_head_uses_the_local_commit_and_reports_ahead_as_advisory(e2e):
+    source_base = e2e.out("rev-parse", "HEAD")
+    (e2e.project / "a.txt").write_text("local-only release source\n")
+    e2e.git("commit", "-q", "-am", "feat: local-only release source")
+    source_commit = e2e.out("rev-parse", "HEAD")
+    assert source_commit != e2e.origin_main()
+
+    gate_commit_file = e2e.root / "gate-commit"
+    gate_workspace_file = e2e.root / "gate-workspace"
+    e2e.hook(
+        "head-source",
+        f'printf "%s\\n" "$CMRU_RELEASE_GATE_COMMIT" > "{gate_commit_file}"\n'
+        f'printf "%s\\n" "$CMRU_WORKSPACE_PATH" > "{gate_workspace_file}"',
+    )
+
+    result = e2e.release("demo")
+
+    assert result.returncode == 0, result.log
+    assert "Release source: checked-out commit" in result.log
+    assert f"{source_commit[:12]} (mode head)" in result.log
+    assert "Local main is 1 commit(s) ahead of origin/main" in result.log
+    assert "this head release includes those local commits" in result.log
+    assert "release branch will carry them" in result.log
+
+    gate_commit = gate_commit_file.read_text().strip()
+    assert gate_commit
+    assert e2e.git(
+        "--git-dir", str(e2e.origin), "merge-base", "--is-ancestor",
+        source_commit, gate_commit, cwd=e2e.root, check=False,
+    ).returncode == 0
+    gate_workspace = gate_workspace_file.read_text().strip()
+    assert gate_workspace
+    assert ".worktrees" in gate_workspace
+    assert not Path(gate_workspace).exists()
+    assert source_base != source_commit
+    assert f"refs/tags/{_TAG}" in e2e.origin_tags()
+    assert e2e.published() == ["pub"]
+    assert e2e.out("show", f"{_TAG}:demo/a.txt") == "local-only release source"
+    candidate = e2e.candidate_branch()
+    tagged_commit = e2e.out("rev-parse", f"{_TAG}^{{commit}}")
+    assert e2e.origin_branch_sha(candidate) == tagged_commit
+    assert e2e.out(
+        "--git-dir", str(e2e.origin), "rev-parse", f"{candidate}^",
+        cwd=e2e.root,
+    ) == source_commit
+    assert f"Release branch retained at origin/{candidate}" in result.log
+
+
+def test_release_from_origin_main_uses_the_fetched_base_and_keeps_the_old_warning(e2e):
+    original_origin_main = e2e.origin_main()
+    (e2e.project / "a.txt").write_text("local-only release source\n")
+    e2e.git("commit", "-q", "-am", "feat: local-only release source")
+    assert e2e.out("rev-parse", "HEAD") != original_origin_main
+
+    result = e2e.release("demo", "--from-origin-main")
+
+    assert result.returncode == 0, result.log
+    assert (
+        f"Release source: origin/main {original_origin_main[:12]} "
+        "(mode origin-main)"
+    ) in result.log
+    assert "Local main is 1 commit(s) ahead of origin/main" in result.log
+    assert "release uses fetched origin/main" in result.log
+    assert "therefore OMITS them" in result.log
+    assert e2e.out("show", f"{_TAG}:demo/a.txt") == "hi"
+    assert e2e.git(
+        "--git-dir", str(e2e.origin), "merge-base", "--is-ancestor",
+        original_origin_main, _TAG, cwd=e2e.root, check=False,
+    ).returncode == 0
+
+
+def test_release_promotion_conflict_surfaces_after_publication_and_retains_recovery_state(e2e):
+    e2e.advance_main_hook("demo/CHANGES.md")
+
+    result = e2e.release()
+
+    assert result.returncode != 0
+    assert e2e.published() == ["pub"]
+    assert f"refs/tags/{_TAG}" in e2e.origin_tags()
+    candidate = e2e.candidate_branch()
+    tagged_commit = e2e.out(
+        "--git-dir", str(e2e.origin), "rev-parse", f"refs/tags/{_TAG}^{{commit}}",
+        cwd=e2e.root,
+    )
+    assert e2e.published_commit.read_text().strip() == tagged_commit
+    assert e2e.origin_branch_sha(candidate) == tagged_commit
+    workspace = e2e.retained_workspace()
+    assert e2e.out("branch", "--show-current", cwd=workspace) == candidate
+    assert e2e.out("status", "--porcelain=v1", cwd=workspace) == ""
+    assert e2e.git(
+        "--git-dir", str(e2e.origin), "merge-base", "--is-ancestor",
+        tagged_commit, "main", cwd=e2e.root, check=False,
+    ).returncode != 0
+    assert (
+        "release artifacts are published, but origin/main was NOT advanced"
+        in result.log
+    )
+    assert f"release branch origin/{candidate}" in result.log
+    assert tagged_commit in result.log
+    assert "Local main was left untouched" in result.log
+    assert (
+        f"Recovery: merge origin/{candidate} into main (fast-forward or --no-ff, "
+        f"preserving the tagged SHA), then run `cmru abandon {candidate}`."
+    ) in result.log
+    assert f"The published release was retained at {workspace}" in result.log
+    assert f"on branch {candidate}; do not repeat the release" in result.log
 
 
 def test_ki142_external_release_still_refuses_an_existing_target_before_build_or_publish(
