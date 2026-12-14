@@ -355,6 +355,8 @@ def _reject_obsolete(data: dict[str, Any]) -> None:
 
 
 MAX_ADDRESS_POOLS = 16
+TMP_SIZE_GIB_MIN = 1
+TMP_SIZE_GIB_MAX = 1024
 # Fallback /tmp tmpfs size when tmp_size_gib is unset AND swap_policy=off.
 # "Half the effective swap total" has no meaning with no swap, and tmpfs pages
 # are unreclaimable without swap (these hosts have none; see the DESIGN-GUIDE
@@ -521,9 +523,12 @@ def validate_config(config: Config) -> None:
     # the floor, not 0 -- a zero-size tmpfs is unusable (see DESIGN-GUIDE).
     if config.tmp_size_gib is not None and (
         not _SIZE_RE.fullmatch(str(config.tmp_size_gib))
-        or not 1 <= config.tmp_size_gib <= 1024
+        or not TMP_SIZE_GIB_MIN <= config.tmp_size_gib <= TMP_SIZE_GIB_MAX
     ):
-        raise ConfigError("tmp_size_gib must be an integer from 1 to 1024 GiB or null for the derived default")
+        raise ConfigError(
+            f"tmp_size_gib must be an integer from {TMP_SIZE_GIB_MIN} to "
+            f"{TMP_SIZE_GIB_MAX} GiB or null for the derived default"
+        )
     # Keep schema 1's usual positive-count contract, but let a benchmarked
     # zero-slot request reach root discovery so an ext4 plan can report the
     # named tail-span refusal. A btrfs root has no config-level swap rule: the

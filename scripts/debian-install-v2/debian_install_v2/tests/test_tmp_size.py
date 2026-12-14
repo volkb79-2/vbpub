@@ -7,12 +7,14 @@ container is not running". This installer now sets an explicit size instead of
 inheriting that default (operator decision, docs/DESIGN-GUIDE.md "The /tmp
 tmpfs ceiling"): unset means half the effective swap total, an explicit
 `tmp_size_gib` wins, and the drop-in must restate the stock options because a
-systemd `Options=` assignment replaces the whole list. These tests pin each
-half of that rule at a fake `HostActions` boundary so a future edit cannot
-quietly restore the `size=50%` inheritance or drop an option.
+systemd `Options=` assignment replaces the whole list. This test surface also
+pins mountinfo as the mount-existence fact and findmnt only as the OPTIONS
+reader, so a failure from one cannot masquerade as a fact from the other.
 """
 
 from __future__ import annotations
+
+from pathlib import Path
 
 import pytest
 
@@ -34,13 +36,16 @@ from debian_install_v2.templates import (
 )
 
 DROPIN_PATH = f"/etc/systemd/system/{TMP_MOUNT_UNIT}.d/{TMP_MOUNT_DROPIN}"
+ETC_DROPIN_DIR = str(Path(DROPIN_PATH).parent)
+RUN_DROPIN_DIR = f"/run/systemd/system/{TMP_MOUNT_UNIT}.d"
+MOUNTINFO_PATH = "/proc/self/mountinfo"
 
 
 class _RecordingActions(HostActions):
-    """A fake boundary: records writes, answers findmnt/mount deterministically.
+    """A fake boundary: records writes and answers mount facts deterministically.
 
     The production ``_validate`` still runs on every argv, so a test that
-    exercises the installer also proves the remount and findmnt invocations
+    exercises the installer also proves the remount and findmnt OPTIONS invocations
     remain allowlisted.
     """
 
@@ -50,9 +55,12 @@ class _RecordingActions(HostActions):
         tmp_fstype="tmpfs",
         tmp_is_mount=True,
         tmp_mount_error: str | None = None,
-        tmp_empty_row: bool = False,
+        tmp_mountinfo: str | None = None,
+        tmp_mountinfo_error: str | None = None,
         tmp_options: str | None = None,
         later_dropins: list[str] | None = None,
+        dropin_files: dict[str, list[str]] | None = None,
+        dropin_contents: dict[str, str] | None = None,
         dropin_list_error: str | None = None,
         dry_run=False,
     ):
@@ -61,14 +69,19 @@ class _RecordingActions(HostActions):
         self.tmp_fstype = tmp_fstype
         self.tmp_is_mount = tmp_is_mount
         self.tmp_mount_error = tmp_mount_error
-        self.tmp_empty_row = tmp_empty_row
+        self.tmp_mountinfo = tmp_mountinfo
+        self.tmp_mountinfo_error = tmp_mountinfo_error
         self.tmp_options = tmp_options
         self.later_dropins = list(later_dropins or [])
+        self.dropin_files = {ETC_DROPIN_DIR: self.later_dropins}
+        self.dropin_files.update(dropin_files or {})
+        self.dropin_contents = dict(dropin_contents or {})
         self.dropin_list_error = dropin_list_error
         self.remount_error: str | None = None
         self.remounts: list[tuple[str, ...]] = []
         self.options_reads: list[tuple[str, ...]] = []
         self.dropin_lists: list[str] = []
+        self.file_reads: list[str] = []
 
     def run(self, argv, description="", dangerous=False, input=None, timeout=None):
         self._validate(list(argv))
@@ -83,8 +96,6 @@ class _RecordingActions(HostActions):
                 raise ActionError("action failed (1): read the /tmp filesystem type\n")
             if self.tmp_mount_error:
                 raise ActionError(self.tmp_mount_error)
-            if self.tmp_empty_row:
-                return ""
             return f"{self.tmp_fstype} {self.tmp_fstype}\n"
         if argv[0] == "/usr/bin/mount" and "remount" in " ".join(argv):
             if self.remount_error:
@@ -114,7 +125,22 @@ class _RecordingActions(HostActions):
         self.dropin_lists.append(path)
         if self.dropin_list_error:
             raise OSError(self.dropin_list_error)
-        return list(self.later_dropins)
+        return list(self.dropin_files.get(path, []))
+
+    def read_file(self, path: str) -> str:
+        self.file_reads.append(path)
+        if path == MOUNTINFO_PATH:
+            if self.tmp_mountinfo_error:
+                raise OSError(self.tmp_mountinfo_error)
+            if self.tmp_mountinfo is not None:
+                return self.tmp_mountinfo
+            if not self.tmp_is_mount:
+                return "36 29 0:36 / / rw,relatime - overlay overlay rw\n"
+            return (
+                f"36 29 0:36 / /tmp rw,nosuid,nodev - {self.tmp_fstype} "
+                "tmpfs rw\n"
+            )
+        return self.dropin_contents.get(path, "[Mount]\nOptions=size=1G\n")
 
 
 class _RecordingState:
@@ -130,7 +156,9 @@ class _RecordingState:
         self.steps[name] = {"status": status, "detail": detail}
 
 
-def _installer(tmp_path, *, actions=None, **overrides) -> Installer:
+def _installer(
+    tmp_path, *, actions=None, memory_total_gib: int = 16, **overrides
+) -> Installer:
     config = Config(
         state_dir=str(tmp_path / "state"),
         log_dir=str(tmp_path / "logs"),
@@ -140,6 +168,7 @@ def _installer(tmp_path, *, actions=None, **overrides) -> Installer:
         **overrides,
     )
     installer = Installer(config, actions or _RecordingActions(), inspect_host=False)
+    installer._memory_total_bytes = lambda: memory_total_gib * GIB
     installer.state = _RecordingState()
     return installer
 
@@ -177,6 +206,19 @@ def test_default_tmp_size_floors_at_one_gib_for_a_tiny_swap_total(tmp_path):
     """Half of a 3 GiB swap is 1.5 GiB; the floor keeps a usable whole-GiB ceiling."""
     installer = _installer(tmp_path, swap_disk_total_gb=3)
     assert installer._resolve_tmp_size_gib() == 1
+
+
+def test_derived_ceiling_is_clamped_to_the_documented_maximum(tmp_path):
+    """A 10240 GiB swap total derives 5120 GiB, which the shared 1024 GiB bound must clamp."""
+    actions = _RecordingActions()
+    installer = _installer(
+        tmp_path, actions=actions, swap_disk_total_gb=10240
+    )
+    installer._configure_tmp_size()
+    assert actions.files[DROPIN_PATH] == render_tmp_mount_dropin(1024)
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert "derived 5120 GiB from swap" in step["detail"]
+    assert "clamped to the documented 1024 GiB ceiling" in step["detail"]
 
 
 def test_explicit_tmp_size_wins_over_the_derived_default(tmp_path):
@@ -229,6 +271,11 @@ def test_rendered_dropin_refuses_a_non_positive_size():
             render_tmp_mount_dropin(bad)
 
 
+def test_live_size_match_requires_exactly_one_size_member():
+    """Two observed size members are ambiguous and cannot verify the one requested ceiling."""
+    assert not Installer._tmp_live_size_matches("rw,size=8G,size=8G", 8)
+
+
 # --- applying it ------------------------------------------------------------
 
 
@@ -251,26 +298,25 @@ def test_configure_reports_success_only_after_a_matching_live_readback(tmp_path)
     assert "8 GiB" in step["detail"]
 
 
-def test_configure_warns_when_findmnt_cannot_read_the_tmp_mount(tmp_path):
-    """A failed mount read is not evidence of "no tmpfs"; a skip there would certify a false state."""
+def test_configure_uses_mountinfo_when_findmnt_existence_read_fails(tmp_path):
+    """A findmnt exit-1 empty response cannot turn a mountinfo-confirmed /tmp into a skip."""
+    mountinfo = "36 29 0:36 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw\n"
     actions = _RecordingActions(
-        tmp_mount_error=(
-            "action failed (1): read the /tmp filesystem type\n"
-            "findmnt: failed to read the mount table"
-        )
+        tmp_fstype="overlay",
+        tmp_mountinfo=mountinfo,
+        tmp_mount_error="action failed (1): read the /tmp filesystem type\n",
     )
     installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
     installer._configure_tmp_size()
     assert DROPIN_PATH in actions.files
-    assert actions.remounts == []
+    assert actions.remounts == [("/usr/bin/mount", "-o", "remount,size=8G", "/tmp")]
     step = installer.state.load()["steps"]["tmp_size"]
-    assert step["status"] == "warned"
-    assert "could not be determined" in step["detail"]
-    assert "failed to read the mount table" in step["detail"]
+    assert step["status"] == "success"
+    assert MOUNTINFO_PATH in actions.file_reads
 
 
-def test_configure_skips_when_tmp_is_not_its_own_mount(tmp_path):
-    """The legitimate exit-1 empty result means no live tmpfs to remount; the boot drop-in still applies."""
+def test_configure_skips_when_mountinfo_has_no_tmp_mount(tmp_path):
+    """No exact /tmp row in mountinfo is positive evidence that there is no mount to cap."""
     actions = _RecordingActions(tmp_is_mount=False)
     installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
     installer._configure_tmp_size()
@@ -281,15 +327,29 @@ def test_configure_skips_when_tmp_is_not_its_own_mount(tmp_path):
     assert "no /tmp mount" in step["detail"]
 
 
-def test_configure_warns_on_an_exit_zero_empty_findmnt_row(tmp_path):
-    """An exit-zero response with no row did not establish a filesystem type, so it cannot be skipped."""
-    actions = _RecordingActions(tmp_empty_row=True)
+def test_configure_warns_when_mountinfo_is_unreadable(tmp_path):
+    """An unreadable mount table cannot certify that /tmp is unmounted."""
+    actions = _RecordingActions(tmp_mountinfo_error="permission denied")
     installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
     installer._configure_tmp_size()
     assert actions.remounts == []
     step = installer.state.load()["steps"]["tmp_size"]
     assert step["status"] == "warned"
-    assert "exited 0 with no row" in step["detail"]
+    assert "cannot read /proc/self/mountinfo" in step["detail"]
+    assert "permission denied" in step["detail"]
+
+
+def test_configure_warns_when_mountinfo_has_a_malformed_tmp_row(tmp_path):
+    """A malformed non-empty /tmp row is indeterminate, so it must become a warned step not an exception."""
+    row = "36 29 0:36 / /tmp rw,nosuid,nodev - tmpfs\n"
+    actions = _RecordingActions(tmp_mountinfo=row)
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    assert actions.remounts == []
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "warned"
+    assert "malformed mountinfo /tmp row" in step["detail"]
+    assert row.strip() in step["detail"]
 
 
 def test_configure_does_not_claim_a_cap_when_tmp_is_not_a_tmpfs(tmp_path):
@@ -318,18 +378,63 @@ def test_configure_warns_when_live_options_do_not_carry_the_resolved_size(tmp_pa
     assert "size=8G is not live" in step["detail"]
 
 
-def test_configure_warns_when_a_later_dropin_overrides_ours_at_reboot(tmp_path):
-    """Lexicographically later drop-ins win at boot, so a live-only success would hide a reboot regression."""
+def test_configure_warns_when_a_later_run_dropin_assigns_options(tmp_path):
+    """A later /run Options= assignment can win over ours at boot, so the step cannot report success."""
     later = "99-site-tmp-size.conf"
-    actions = _RecordingActions(later_dropins=[TMP_MOUNT_DROPIN, later])
+    path = f"{RUN_DROPIN_DIR}/{later}"
+    actions = _RecordingActions(
+        dropin_files={
+            ETC_DROPIN_DIR: [TMP_MOUNT_DROPIN],
+            RUN_DROPIN_DIR: [later],
+        },
+        dropin_contents={path: "[Mount]\nOptions=size=99G\n"},
+    )
     installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
     installer._configure_tmp_size()
     assert actions.files[DROPIN_PATH] == render_tmp_mount_dropin(8)
     assert actions.remounts == [("/usr/bin/mount", "-o", "remount,size=8G", "/tmp")]
     step = installer.state.load()["steps"]["tmp_size"]
     assert step["status"] == "warned"
+    assert RUN_DROPIN_DIR in actions.dropin_lists
+    assert ETC_DROPIN_DIR in actions.dropin_lists
     assert later in step["detail"]
-    assert "override this value at the next boot" in step["detail"]
+    assert RUN_DROPIN_DIR in step["detail"]
+    assert "later Options= drop-in" in step["detail"]
+
+
+def test_configure_ignores_a_later_readme_without_options(tmp_path):
+    """A later-sorting file with no Options= assignment cannot override the mount at boot."""
+    name = "README.md"
+    path = f"{ETC_DROPIN_DIR}/{name}"
+    actions = _RecordingActions(
+        later_dropins=[TMP_MOUNT_DROPIN, name],
+        dropin_contents={path: "This README documents the later drop-ins.\n"},
+    )
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "success"
+    assert path in actions.file_reads
+    assert name not in step["detail"]
+
+
+def test_configure_caps_the_live_remount_at_host_ram(tmp_path):
+    """With swap disabled during stage two, a swap-derived drop-in larger than RAM needs a RAM live cap."""
+    actions = _RecordingActions()
+    installer = _installer(
+        tmp_path,
+        actions=actions,
+        swap_disk_total_gb=32,
+        memory_total_gib=8,
+    )
+    installer._configure_tmp_size()
+    assert actions.files[DROPIN_PATH] == render_tmp_mount_dropin(16)
+    assert actions.remounts == [("/usr/bin/mount", "-o", "remount,size=8G", "/tmp")]
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "success"
+    assert "the drop-in is 16 GiB" in step["detail"]
+    assert "the live remount is capped to 8 GiB" in step["detail"]
+    assert "because swap is not active yet during stage two" in step["detail"]
 
 
 def test_configure_reports_a_warn_on_a_failed_live_remount(tmp_path):
