@@ -1173,3 +1173,73 @@
   - `git diff --name-only 53087b96f975fe78c3b265510d5fde33fbc0e61f` →
     `nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md`, exit 0.
   - `git diff --check` → no output, exit 0.
+
+## 2026-12-14 — Volker nits and final code-gate evidence
+
+- The Volker final review report
+  `/workspaces/vbpub/artifacts/release-program-20261027/pi/reports/nyxloom-NL70-final-review-2026-12-14-volker.md`
+  returned **PASS, no blockers**, with six non-blocking nits at its reviewed
+  candidate. The test-only follow-up commit is
+  `687618f947ee3d4b35274f8aa75062bb9f6aca98`; the registered final gate below
+  is bound to that exact code commit.
+- The six nits are corrected as follows:
+  1. The invalid-UTF-8 test now asserts the exact refusal
+     `report is not valid UTF-8`.
+  2. The valid non-object JSON CLI test asserts exact stderr
+     `nl70_receipt_row: receipt JSON must contain an object\n` and retains its
+     refusal and unchanged-report assertions.
+  3. Tool-root inventory coverage recognizes and rejects directory aliases
+     `tools`, `./tools`, `src/../tools`, and an absolute tools-directory path;
+     only exact top-level tool-file root spellings are accepted. The test
+     comment now says exclusion reasons are reviewer-authored prose and that
+     semantic reason quality remains a review responsibility.
+  4. Correction to the previous log's MEDIUM-1 closure wording: each actual
+     shape guard has an anchored, guard-specific message. Missing `run_id` has
+     no dedicated guard and expects the wrapper fallback
+     `invalid NL-70 receipt shape: 'run_id'`.
+  5. Correction to the previous report-pointer note: series-report `:168` is
+     in the surrounding paragraph; the actual pending sentence is at `:170-171`.
+     `:29`, `:125`, and `:133` are the other historical snapshot locations.
+  6. The gate at `3f408fe3e`, previously labelled “final”, was superseded by
+     test-strengthening commit `2f41e829b`. Its registered run
+     `rgw-20261214T000646-p1260157-tester-unified-v1001` failed R0 in the
+     inventory test. The later gates at `53087b96f` and
+     `687618f947ee3d4b35274f8aa75062bb9f6aca98` passed; these are successive
+     results, not contemporaneous final gates.
+- Design critique disposition: guard messages remain independently asserted
+  by tests rather than shared through a manifest, which could let a guard and
+  its asserted contract drift together. Exclusion reasons remain reviewer-
+  authored prose; their exact inventory is tested, while semantic reason
+  quality remains review-owned. The receipt row remains a readable convenience
+  derived from the receipt, with the receipt and gate as controls; the data
+  duplication remains and is not claimed to be eliminated. The measured-tools-
+  versus list-judgment gap is now guarded by the inventory test. This test's
+  claim remains scoped to `tools/`; roots outside that tree are outside its
+  inventory assertion.
+- Final registered `tester-unified` gate
+  `rgw-20261214T011001-p1437333-tester-unified-v1001` ran on host `v1001` at
+  exact code commit `687618f947ee3d4b35274f8aa75062bb9f6aca98`, against base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`. Overall result PASS, exit 0;
+  R0 PASS and R1 PASS. The R1 changed-line judgment records 2,970/2,970
+  changed executable lines, 628/628 branches, 14 considered files, and
+  100.0%. Assay version: `12.4.2.dev3049+g687618f94`; OOM delta: 0. The
+  declared and resolved R1 roots are `src`, `tools/jsonl-metrics.py`, and
+  `tools/nl70_receipt_row.py`.
+- Gate evidence:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261214T011001-p1437333-tester-unified-v1001.log`
+  and
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261214T011001-p1437333-tester-unified-v1001.verdict-1.json`.
+  The wrapper output and structured verdict agree on run, host, commit, base,
+  PASS/exit 0, R0/R1, coverage counts, considered count, percentage, assay
+  version, and OOM delta.
+- The committed receipt and series report remain dated snapshots; neither was
+  refreshed after this gate. This follow-up records close-out evidence and is
+  not a release claim. No test or gate was run for this log-only append.
+- Pre-commit scope proofs from this worktree, relative to the exact code gate
+  commit:
+  - `git diff --name-only 687618f947ee3d4b35274f8aa75062bb9f6aca98 -- nyxloom/src nyxloom/tests nyxloom/tools nyxloom/assay.toml nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md nyxloom/nyxloom-trove/reports/nyxloom-NL70-tester-unified-receipt-2026-12-13.json`
+    → *(empty)*, exit 0.
+  - `git diff --name-only 687618f947ee3d4b35274f8aa75062bb9f6aca98` →
+    `nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md`,
+    exit 0.
+  - `git diff --check` → no output, exit 0.
