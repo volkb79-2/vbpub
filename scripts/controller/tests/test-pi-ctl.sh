@@ -62,6 +62,8 @@ set -uo pipefail
 : "${PI_CTL_TEST_TMUX_KEYS:?}"
 : "${PI_CTL_TEST_TMUX_STATE:?}"
 : "${PI_CTL_TEST_TMUX_LAUNCH:?}"
+: "${PI_CTL_TEST_TMUX_ALIVE:?}"    # AGC-22 liveness: present = pane_dead 0
+: "${PI_CTL_TEST_TMUX_SETOPT:?}"   # AGC-22 remain-on-exit record
 printf '%s\0' "$@" >> "$PI_CTL_TEST_TMUX_ARGV"
 {
   if [[ -v OPENDESIGN_API_KEY_VOLKER ]]; then printf 'VOLKER=present\n'; else printf 'VOLKER=unset\n'; fi
@@ -71,6 +73,9 @@ case ${1-} in
   has-session) exit "${PI_CTL_TEST_HAS_SESSION_RC:-1}" ;;
   new-session|new-window)
     : > "$PI_CTL_TEST_TMUX_STATE"
+    # AGC-22: a NEW window is not a dead pane, so every later liveness probe
+    # answers pane_dead=0.
+    : > "$PI_CTL_TEST_TMUX_ALIVE"
     pane_command=${!#}
     # The launch call's command goes to its own record: after a launch the
     # launcher still calls `list-panes`, so "the last argument of all tmux calls"
@@ -84,14 +89,63 @@ case ${1-} in
       mkdir -p "$(dirname -- "$ready_file")"
       printf '%s\n' "$ready_token" > "$ready_file"
     fi
-    # `-P -F '#{window_id}'`: the launcher reads this line as its pane handle.
-    printf '@%s\n' "${PI_CTL_TEST_WINDOW_ID:-1}"
+    # `-P -F '#{pane_id}'`: the launcher reads this line as its pane handle.
+    printf '%%%s\n' "${PI_CTL_TEST_PANE_ID:-1}"
     # A pane that dies must make the handle unreachable, not look like a slow
     # start: that is the difference the readiness loop has to report.
-    [[ ${PI_CTL_TEST_PANE_DIES:-0} == 1 ]] && rm -f -- "$PI_CTL_TEST_TMUX_STATE"
+    [[ ${PI_CTL_TEST_PANE_DIES:-0} == 1 ]] && rm -f -- "$PI_CTL_TEST_TMUX_ALIVE"
     exit 0
     ;;
-  list-panes) [[ -e $PI_CTL_TEST_TMUX_STATE ]] && exit 0 || exit 1 ;;
+  respawn-pane)
+    # AGC-22 reuse: -k replaces a DEAD pane's child in place; the id is preserved.
+    # The command is the last argument, exactly as for new-window.
+    : > "$PI_CTL_TEST_TMUX_STATE"
+    : > "$PI_CTL_TEST_TMUX_ALIVE"
+    printf '%s\0' "${!#}" >> "$PI_CTL_TEST_TMUX_LAUNCH"
+    [[ ${PI_CTL_TEST_READY_MODE:-ready} == ready ]] || exit 0
+    pane_command=${!#}
+    [[ $pane_command =~ PI_CTL_READY_FILE=([^[:space:]]+) ]] || exit 3
+    ready_file=${BASH_REMATCH[1]}
+    [[ $pane_command =~ PI_CTL_READY_TOKEN=([^[:space:]]+) ]] || exit 3
+    mkdir -p "$(dirname -- "$ready_file")"
+    printf '%s\n' "${BASH_REMATCH[1]}" > "$ready_file"
+    exit 0
+    ;;
+  set-option)
+    # remain-on-exit must be set on the window before the harness can exit.
+    printf '%s\0' "$@" >> "$PI_CTL_TEST_TMUX_SETOPT"
+    exit 0
+    ;;
+  display-message)
+    # The liveness/handle probe: `#{pane_dead}` answers 0 while alive (a file
+    # stands for the running child), `#{pane_id}` echoes the pane back.
+    format=${!#}
+    case $format in
+      '#{pane_dead}') [[ -e $PI_CTL_TEST_TMUX_ALIVE ]] && { printf '0\n'; exit 0; } || { printf '1\n'; exit 0; } ;;
+      '#{pane_id}')
+        # An explicit target (--pane %N) is echoed; a session/window target resolves
+        # to the fake's own pane id.
+        target=
+        for ((i = 1; i <= $#; i++)); do [[ ${!i} == -t ]] && { j=$((i + 1)); target=${!j}; }; done
+        [[ -n $target && $target == %* ]] && printf '%s\n' "$target" || printf '%%%s\n' "${PI_CTL_TEST_PANE_ID:-1}"
+        exit 0 ;;
+      *) printf '\n'; exit 0 ;;
+    esac
+    ;;
+  list-panes)
+    # Bare `-t <pane>` from the readiness loop's old probe: answer when the pane
+    # exists. The formatted listing (window_name/pane_id/pane_dead/window_panes)
+    # answers the dead-window scan.
+    if [[ $* == *'#{window_name}'* ]]; then
+      # AGC-22 scan: name the one dead window this role owns. The launcher greps
+      # it, so the name must be the role's own (`pi-<role>`). An empty answer means
+      # the role has no dead window, which is the ordinary case.
+      [[ ${PI_CTL_TEST_DEAD_WINDOW:-0} != 1 ]] && exit 0
+      printf '%s\t%%%s\t1\t1\n' "pi-${PI_CTL_TEST_ROLE:-hostobs}" "${PI_CTL_TEST_PANE_ID:-1}"
+      exit 0
+    fi
+    [[ -e $PI_CTL_TEST_TMUX_STATE ]] && exit 0 || exit 1
+    ;;
   *) exit 2 ;;
 esac
 TMUX
@@ -118,6 +172,8 @@ PI_ARGV=$ROOT/pi.argv
 PI_KEYS=$ROOT/pi.keys
 TMUX_STATE=$ROOT/tmux.state
 TMUX_LAUNCH=$ROOT/tmux.launch
+TMUX_ALIVE=$ROOT/tmux.alive       # AGC-22: exists while the fake pane's child "runs"
+TMUX_SETOPT=$ROOT/tmux.setopt     # AGC-22: every set-option (remain-on-exit) call
 last_pane_command() {
   local -a launches=()
   mapfile -d '' -t launches < "$TMUX_LAUNCH"
@@ -141,6 +197,8 @@ run_launcher() {
     PI_CTL_SESSION_DIR="$ROOT/sessions" PI_CTL_TEST_TMUX_ARGV="$TMUX_ARGV" \
     PI_CTL_TEST_TMUX_KEYS="$ROOT/tmux.keys" PI_CTL_TEST_TMUX_STATE="$TMUX_STATE" \
     PI_CTL_TEST_TMUX_LAUNCH="$TMUX_LAUNCH" \
+    PI_CTL_TEST_TMUX_ALIVE="$TMUX_ALIVE" PI_CTL_TEST_TMUX_SETOPT="$TMUX_SETOPT" \
+    PI_CTL_TEST_DEAD_WINDOW="${PI_CTL_TEST_DEAD_WINDOW:-0}" \
     PI_CTL_TEST_READY_MODE="${PI_CTL_TEST_READY_MODE:-ready}" \
     PI_CTL_TEST_HAS_SESSION_RC="${PI_CTL_TEST_HAS_SESSION_RC:-1}" \
     PI_CTL_TEST_PANE_DIES="${PI_CTL_TEST_PANE_DIES:-0}" \
@@ -196,12 +254,21 @@ fi
 grep -Fq 'flock is required' "$ROOT/no-flock-launch.out" || fail 'launcher did not explain the flock requirement'
 
 unset PI_CTL_TEST_HAS_SESSION_RC
+: > "$TMUX_ARGV"
+: > "$TMUX_LAUNCH"
+: > "$TMUX_SETOPT"
 run_launcher hostobs > "$ROOT/launch.out"
 [[ -s $TMUX_ARGV ]] || fail 'launcher did not call the fake tmux'
 mapfile -d '' -t tmux_args < "$TMUX_ARGV"
 contains_arg 'has-session' "${tmux_args[@]}"
 contains_arg 'new-session' "${tmux_args[@]}"
 contains_arg 'vbpub-hostobs' "${tmux_args[@]}"
+# AGC-22: a window created here must survive its harness. (The record is reset
+# immediately above, so this cannot pass on an earlier case's content.)
+[[ -s $TMUX_SETOPT ]] || fail 'launcher never set remain-on-exit on the new window'
+mapfile -d '' -t setopt_args < "$TMUX_SETOPT"
+[[ ${setopt_args[*]} == *'remain-on-exit'* && ${setopt_args[*]} == *'on'* ]] \
+  || fail 'launcher created a window that would die with its harness'
 pane_command=$(last_pane_command)
 command_contains_word 'opendesign_volker' "$pane_command" \
   || fail 'default provider was not an exact pane-command argument'
@@ -266,6 +333,15 @@ contains_arg 'new-window' "${tmux_args[@]}"
 if has_arg 'new-session' "${tmux_args[@]}"; then
   fail 'launcher created a second tmux session instead of reusing the existing one'
 fi
+if has_arg 'respawn-pane' "${tmux_args[@]}"; then
+  fail 'launcher respawned a pane when the role owned no DEAD window'
+fi
+contains_arg 'vbpub-hostobs' "${tmux_args[@]}"
+# AGC-22: every window it creates must survive its harness.
+[[ -s $TMUX_SETOPT ]] || fail 'launcher never set a window option; remain-on-exit is missing'
+mapfile -d '' -t setopt_args < "$TMUX_SETOPT"
+[[ ${setopt_args[*]} == *'remain-on-exit'* && ${setopt_args[*]} == *'on'* ]] \
+  || fail 'launcher did not set remain-on-exit on the window it created'
 contains_arg 'vbpub-hostobs' "${tmux_args[@]}"
 pane_command=$(last_pane_command)
 command_contains_word 'opendesign_volker' "$pane_command" \
@@ -280,6 +356,32 @@ if grep -aFq 'test-volker-secret-marker' "$ROOT/existing.out"; then fail 'key ap
 
 : > "$TMUX_ARGV"
 : > "$TMUX_LAUNCH"
+: > "$TMUX_SETOPT"
+# AGC-22, operator 2026-12-13: "the operator should be able to start a new
+# controller (or resume one) in an EXISTING tmux pane". A dead window this role
+# already owns is REUSED by respawning its pane, so the pane id is preserved
+# instead of a pile of corpses accumulating. No window is created.
+unset PI_CTL_TEST_HAS_SESSION_RC
+PI_CTL_TEST_DEAD_WINDOW=1 PI_CTL_TEST_HAS_SESSION_RC=0 run_launcher hostobs > "$ROOT/respawn.out" 2>&1
+mapfile -d '' -t tmux_args < "$TMUX_ARGV"
+contains_arg 'respawn-pane' "${tmux_args[@]}"
+if has_arg 'new-window' "${tmux_args[@]}" || has_arg 'new-session' "${tmux_args[@]}"; then
+  fail 'launcher created a window although the role owned a dead pane to reuse'
+fi
+grep -Fq 'respawned-dead-pane' "$ROOT/respawn.out" \
+  || fail 'launcher did not report that it respawned the existing dead pane'
+pane_command=$(last_pane_command)
+command_contains_word 'opendesign_volker' "$pane_command" \
+  || fail 'respawned pane command was not the resolved provider'
+[[ $(<"$STATE_ROOT/sessions/hostobs.session") == "$fresh_id" ]] \
+  || fail 'respawn into a dead pane changed the saved session id'
+# No set-option for a respawned pane: remain-on-exit is a WINDOW option and was set
+# when that window was created; re-asserting it would be a second source of truth.
+[[ ! -s $TMUX_SETOPT ]] || fail 'launcher set an option on a respawned pane instead of reusing the window option'
+
+: > "$TMUX_ARGV"
+: > "$TMUX_LAUNCH"
+: > "$TMUX_SETOPT"
 # Two distinct deaths, two distinct reports: a pane that never signalled is an exit
 # before readiness; a pane that DID write its token and then vanished must not be
 # announced as `Started` (readiness is a signal, not a life).
