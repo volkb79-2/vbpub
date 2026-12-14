@@ -6,8 +6,9 @@ All notable changes to debian-install-v2 are recorded here.
 
 ### Fixed
 - A plan that would require shrinking a btrfs root is refused before any ext-only probe. A swap
-  shrink names `reduce swap_disk_total_gb` as its remedy; any other shrink names the current and
-  planned GiB sizes and the remedy `raise partitioning.root or use a larger disk`.
+  shrink names `reduce swap_disk_total_gb` as its remedy. A fixed root target is classified as
+  plan-caused directly; other root kinds are classified by re-planning the same pool without tail
+  swap. Plan-caused refusals name both sizes with sectors and give the remedy for that root kind.
 
 ### Changed (btrfs root owns the disk plan; ROOT_GIB geometry)
 - A btrfs root now takes the SAME disk plan as an ext4 root: the root partition
@@ -146,7 +147,7 @@ All notable changes to debian-install-v2 are recorded here.
   the verdict JSON has no such field). No campaign was run from this change:
   the documented plan is whole 194 / shards 58 + 72 + 64, and the host proof
   stays DIV2-BL-22's open half.
-- The `installer.py:4044` survivor test now also asserts that NO create-path
+- The `_ensure_btrfs_subvolume()` survivor test now also asserts that NO create-path
   `btrfs subvolume create` argv is planned (`actions.planned`), the same class of
   assertion the other survivors got.
 
@@ -209,13 +210,13 @@ All notable changes to debian-install-v2 are recorded here.
   (`jobs_max = 2`), and sizes the measured 179 x 137 / 2 x 1.5 = about
   306.5-minute campaign at 310 minutes in Assay and 330 minutes in Run-Gate.
 - Round two of the survivor work pins 43 of those 47: one test per mutant
-  (two for `installer.py:3803`, three for `installer.py:4068`, two for
-  `installer.py:4100`), and a near-miss per line for the six `Or->And`
+  (two for `_health_gate_swap_devices()`, three for `_root_btrfs_fstab()`, two for
+  `_configure_btrfs_subvolumes()`), and a near-miss per line for the six `Or->And`
   runner allow-list checks (`actions.py:189-200`), each breaking exactly one
   half of the condition so only the mutated `and` lets the argv through. The
   four remaining survivors are recorded as equivalent by proof, not waived:
-  `installer.py:807/811` (`return ""` whose sole caller tests truthiness),
-  `installer.py:4109` (`mounted` is reassigned on both paths before it is
+  `_completion_skip_summary()` (`return ""` whose sole caller tests truthiness),
+  `_configure_btrfs_subvolumes()` (`mounted` is reassigned on both paths before it is
   read), and `layout_policy.py:236` (the only `DataVolume` construction whose
   `nocow` field is read always passes it explicitly). No installer behaviour
   changed.

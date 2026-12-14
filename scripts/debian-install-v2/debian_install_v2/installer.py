@@ -100,12 +100,27 @@ BTRFS_SWAP_ROOT_SHRINK_REFUSAL = (
     "the btrfs root cannot be shrunk to fit swap; "
     "reduce swap_disk_total_gb or use a larger disk"
 )
-BTRFS_PLAN_ROOT_SHRINK_REFUSAL = (
-    "the plan itself would shrink the btrfs root from {current_gib:.2f} GiB to "
-    "{planned_gib:.2f} GiB; btrfs cannot shrink it; "
-    "raise partitioning.root or use a larger disk"
+BTRFS_PLAN_ROOT_SHRINK_FIXED_REFUSAL = (
+    "the plan itself would shrink the btrfs root from {current_size} to "
+    "{planned_size}; btrfs cannot shrink it; raise partitioning.root to at least "
+    "the current {current_size}"
+)
+BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL = (
+    "the plan itself would shrink the btrfs root from {current_size} to "
+    "{planned_size}; btrfs cannot shrink it; raise partitioning.root or support "
+    "it with a larger pool"
+)
+BTRFS_PLAN_ROOT_SHRINK_STAR_REFUSAL = (
+    "the plan itself would shrink the btrfs root from {current_size} to "
+    "{planned_size}; btrfs cannot shrink it; use more disk space or a smaller "
+    "data/reserve allocation"
 )
 _LOG = logging.getLogger("debian_install_v2.installer")
+
+
+def _root_size_evidence(sectors: int) -> str:
+    """Render root bytes without hiding MiB-scale differences."""
+    return f"{sectors * 512 / GIB:.3f} GiB ({sectors} sectors)"
 
 TELEGRAM_MESSAGE_LIMIT = 4096
 CLOUD_INIT_USER_DATA_CACHE = "/var/lib/cloud/instance/user-data.txt"
@@ -2601,6 +2616,9 @@ MaxFileSec=1month
 
         planned_swap_start = boundary - actual_swap_sectors if actual_swap_sectors else None
         planned_swaps = [(planned_swap_start, actual_swap_sectors)] if planned_swap_start is not None else []
+        # `max_root_end` is the same GPT-safe `boundary`, truncated at the
+        # first planned tail swap; the shrink classifier below uses `boundary`
+        # itself as the pool end that excludes that swap.
         max_root_end = self._pool_end(planned_swaps)
         max_root_size = max_root_end - root_start
         if max_root_size <= 0:
@@ -2669,6 +2687,8 @@ MaxFileSec=1month
                 self._validate_root_shrink_target(
                     root_start,
                     target_root_size,
+                    root_spec=spec,
+                    pool_end_without_tail_swap=boundary,
                     current_sectors=root_size,
                     safety_facts=root_safety_facts,
                 )
@@ -2887,18 +2907,36 @@ MaxFileSec=1month
         root_start: int,
         target_sectors: int,
         *,
+        root_spec: layout_policy.DiskSpec,
+        pool_end_without_tail_swap: int,
         current_sectors: int,
         safety_facts: tuple[int, int, int] | None = None,
     ) -> None:
         if self._is_btrfs_root():
-            if self.config.swap_policy == "on":
-                raise InstallerError(BTRFS_SWAP_ROOT_SHRINK_REFUSAL)
-            raise InstallerError(
-                BTRFS_PLAN_ROOT_SHRINK_REFUSAL.format(
-                    current_gib=current_sectors * 512 / GIB,
-                    planned_gib=target_sectors * 512 / GIB,
+            # A fixed root below its current size is plan-caused by definition:
+            # removing tail swap cannot change a fixed target. Only growable
+            # root kinds need the swap-less counterfactual.
+            if root_spec.root.kind == "gib" or self._btrfs_plan_shrinks_without_tail_swap(
+                root_spec,
+                root_start=root_start,
+                current_sectors=current_sectors,
+                pool_end_without_tail_swap=pool_end_without_tail_swap,
+            ):
+                current_size = _root_size_evidence(current_sectors)
+                planned_size = _root_size_evidence(target_sectors)
+                if root_spec.root.kind == "gib":
+                    template = BTRFS_PLAN_ROOT_SHRINK_FIXED_REFUSAL
+                elif root_spec.root.kind == "percent":
+                    template = BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL
+                else:
+                    template = BTRFS_PLAN_ROOT_SHRINK_STAR_REFUSAL
+                raise InstallerError(
+                    template.format(
+                        current_size=current_size,
+                        planned_size=planned_size,
+                    )
                 )
-            )
+            raise InstallerError(BTRFS_SWAP_ROOT_SHRINK_REFUSAL)
         sector = 512
         target_bytes = target_sectors * sector
         minimum_root_bytes = self.config.preserve_root_size_gb * GIB
@@ -2926,6 +2964,31 @@ MaxFileSec=1month
                 f"root size is {target_bytes / GIB:.2f} GiB (including a 256 MiB safety margin); "
                 "remove data or reduce the swap target"
             )
+
+    def _btrfs_plan_shrinks_without_tail_swap(
+        self,
+        root_spec: layout_policy.DiskSpec,
+        *,
+        root_start: int,
+        current_sectors: int,
+        pool_end_without_tail_swap: int,
+    ) -> bool:
+        """Measure whether root/data/reserve still shrink root when tail swap is removed."""
+        try:
+            no_swap_plan = layout_policy.plan_pool(
+                root_spec,
+                root_start=root_start,
+                pool_end=pool_end_without_tail_swap,
+                root_current_size=current_sectors,
+                min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
+            )
+        except layout_policy.LayoutPolicyError:
+            # A swap-less plan that cannot be laid out at all is evidence that
+            # root/data/reserve demand is infeasible without swap, so the
+            # shrink is plan-caused. Do not surface this probe-only exception
+            # as a second refusal: the classifier owns the operator message.
+            return True
+        return no_swap_plan.root_size < current_sectors
 
     def _root_shrink_safety_facts(self) -> tuple[int, int, int]:
         """Snapshot filesystem minimum and used bytes for one shrink decision."""

@@ -15,13 +15,17 @@ from pathlib import Path
 
 import pytest
 
+from debian_install_v2 import layout_policy
 from debian_install_v2.config import Config
 from debian_install_v2.installer import (
-    BTRFS_PLAN_ROOT_SHRINK_REFUSAL,
+    BTRFS_PLAN_ROOT_SHRINK_FIXED_REFUSAL,
+    BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL,
+    BTRFS_PLAN_ROOT_SHRINK_STAR_REFUSAL,
     BTRFS_ROOT_SHRINK_REFUSAL,
     BTRFS_SWAP_ROOT_SHRINK_REFUSAL,
     Installer,
     InstallerError,
+    _root_size_evidence,
 )
 from debian_install_v2.state import StateStore
 from debian_install_v2.tests.test_fake_integration import FakeHostActions
@@ -99,7 +103,10 @@ def make_case_a_installer(tmp_path: Path) -> tuple[Installer, FakeHostActions]:
 
 
 def make_btrfs_case_b_installer(
-    tmp_path: Path, **config_overrides
+    tmp_path: Path,
+    *,
+    disk_facts: tuple[int, int, int] | None = None,
+    **config_overrides,
 ) -> tuple[Installer, FakeHostActions]:
     """A btrfs root on the same 50 GiB disk whose 45 GiB root leaves too little tail."""
     defaults = dict(
@@ -125,6 +132,8 @@ def make_btrfs_case_b_installer(
     installer.root_partition_path = "/dev/vda3"
     installer.root_number = 3
     installer._root_used_bytes = lambda: 8 * 1024 ** 3
+    if disk_facts is not None:
+        installer._disk_facts = lambda: disk_facts
     StateStore(config.state_dir).save_new(StateStore.new(config))
     return installer, actions
 
@@ -151,7 +160,7 @@ def test_root_filesystem_facts_parses_real_tool_output(tmp_path):
     assert minimum_blocks == 2_000_000
 
 
-def test_btrfs_root_shrink_plan_is_refused_by_the_operator_decision_before_ext_probes(tmp_path):
+def test_btrfs_star_root_shrink_to_fit_tail_swap_uses_the_swap_refusal(tmp_path):
     """A swap plan that needs a btrfs shrink must name the operator's remedy, not an ext-tool failure."""
     # The separate probe-boundary test below independently witnesses the lower guard.
     installer, actions = make_btrfs_case_b_installer(tmp_path)
@@ -187,6 +196,102 @@ def test_btrfs_root_shrink_plan_is_refused_in_a_dry_run_without_ext_probes(tmp_p
     )
 
 
+def test_btrfs_swap_on_fixed_root_shrink_is_plan_caused(tmp_path, monkeypatch):
+    """A fixed root cannot be helped by reducing tail swap, so it is plan-caused directly."""
+    calls = []
+    real_plan_pool = layout_policy.plan_pool
+
+    def counting_plan_pool(*args, **kwargs):
+        calls.append(kwargs["pool_end"])
+        return real_plan_pool(*args, **kwargs)
+
+    monkeypatch.setattr(layout_policy, "plan_pool", counting_plan_pool)
+    installer, _ = make_btrfs_case_b_installer(
+        tmp_path,
+        disk_facts=(
+            DISK_GIB * 1024 ** 3 // 512,
+            ROOT_START,
+            20 * 1024 ** 3 // 512,
+        ),
+        partitioning={"root": 10, "reserve_gb": "*"},
+    )
+    with pytest.raises(InstallerError) as raised:
+        installer._resolve_swap_plan(
+            root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
+        )
+    current_size = _root_size_evidence(20 * 1024 ** 3 // 512)
+    planned_size = _root_size_evidence(10 * 1024 ** 3 // 512)
+    assert str(raised.value) == BTRFS_PLAN_ROOT_SHRINK_FIXED_REFUSAL.format(
+        current_size=current_size,
+        planned_size=planned_size,
+    )
+    assert len(calls) == 1
+
+
+def test_btrfs_percentage_root_shrink_uses_the_percentage_remedy(tmp_path):
+    """A growable percentage root still below current without swap needs its own pool remedy."""
+    installer, _ = make_btrfs_case_b_installer(
+        tmp_path,
+        disk_facts=(
+            DISK_GIB * 1024 ** 3 // 512,
+            ROOT_START,
+            20 * 1024 ** 3 // 512,
+        ),
+        preserve_root_size_gb=4,
+        partitioning={"root": "25%", "reserve_gb": "*"},
+    )
+    with pytest.raises(InstallerError) as raised:
+        installer._resolve_swap_plan(
+            root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
+        )
+    message = str(raised.value)
+    assert "raise partitioning.root or support it with a larger pool" in message
+    assert message.startswith(BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.split("{planned_size}")[0])
+
+
+def test_btrfs_star_root_shrink_uses_the_star_remedy(tmp_path):
+    """A star root with fixed data/reserve demand needs less allocation or more disk when swap removal is insufficient."""
+    installer, _ = make_btrfs_case_b_installer(
+        tmp_path,
+        disk_facts=(
+            DISK_GIB * 1024 ** 3 // 512,
+            ROOT_START,
+            20 * 1024 ** 3 // 512,
+        ),
+        swap_disk_total_gb=1,
+        swap_partition_count=1,
+        partitioning={"root": "*", "reserve_gb": 35},
+    )
+    with pytest.raises(InstallerError) as raised:
+        installer._resolve_swap_plan(
+            root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
+        )
+    message = str(raised.value)
+    assert "use more disk space or a smaller data/reserve allocation" in message
+    assert message.startswith(BTRFS_PLAN_ROOT_SHRINK_STAR_REFUSAL.split("{planned_size}")[0])
+
+
+def test_btrfs_swap_less_plan_pool_error_is_plan_caused(tmp_path, monkeypatch):
+    """A swap-less layout that cannot be planned proves the shrink is plan-caused, not swap-caused."""
+    calls = 0
+    real_plan_pool = layout_policy.plan_pool
+
+    def failing_counterfactual(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise layout_policy.LayoutPolicyError("swap-less plan does not fit")
+        return real_plan_pool(*args, **kwargs)
+
+    monkeypatch.setattr(layout_policy, "plan_pool", failing_counterfactual)
+    installer, _ = make_btrfs_case_b_installer(tmp_path)
+    with pytest.raises(InstallerError) as raised:
+        installer._resolve_swap_plan()
+    message = str(raised.value)
+    assert "use more disk space or a smaller data/reserve allocation" in message
+    assert message.startswith(BTRFS_PLAN_ROOT_SHRINK_STAR_REFUSAL.split("{planned_size}")[0])
+
+
 def test_btrfs_fixed_root_shrink_names_the_plan_cause_at_the_decision_point(tmp_path):
     """Pre-supplied facts bypass the probe, so only the decision-point guard can raise here."""
     installer, _ = make_btrfs_case_b_installer(
@@ -206,12 +311,41 @@ def test_btrfs_fixed_root_shrink_names_the_plan_cause_at_the_decision_point(tmp_
             root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
         )
     message = str(raised.value)
-    assert message == BTRFS_PLAN_ROOT_SHRINK_REFUSAL.format(
-        current_gib=20,
-        planned_gib=10,
+    assert message == BTRFS_PLAN_ROOT_SHRINK_FIXED_REFUSAL.format(
+        current_size=_root_size_evidence(20 * 1024 ** 3 // 512),
+        planned_size=_root_size_evidence(10 * 1024 ** 3 // 512),
     )
     assert "dumpe2fs" not in message
     assert "block size" not in message
+
+
+def test_btrfs_root_sizes_one_mib_apart_render_distinctly(tmp_path):
+    """Three decimal GiB plus raw sectors must distinguish a 1 MiB shrink."""
+    one_mib_sectors = 1024 ** 2 // 512
+    current_sectors = 20 * 1024 ** 3 // 512 + one_mib_sectors
+    installer, _ = make_btrfs_case_b_installer(
+        tmp_path,
+        disk_facts=(
+            DISK_GIB * 1024 ** 3 // 512,
+            ROOT_START,
+            current_sectors,
+        ),
+        swap_policy="off",
+        swap_disk_total_gb=None,
+        swap_partition_count=0,
+        partitioning={"root": 20, "reserve_gb": "*"},
+    )
+    with pytest.raises(InstallerError) as raised:
+        installer._resolve_swap_plan(
+            root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
+        )
+    message = str(raised.value)
+    assert message == BTRFS_PLAN_ROOT_SHRINK_FIXED_REFUSAL.format(
+        current_size=_root_size_evidence(current_sectors),
+        planned_size=_root_size_evidence(20 * 1024 ** 3 // 512),
+    )
+    assert "20.001 GiB (41945088 sectors)" in message
+    assert "20.000 GiB (41943040 sectors)" in message
 
 
 def test_btrfs_root_filesystem_facts_refuses_before_the_dry_run_placeholder(tmp_path):

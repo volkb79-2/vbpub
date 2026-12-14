@@ -49,11 +49,11 @@ subvolume** and no `/srv/cow` fstab row.
 **The contract nobody wrote down.** Stage one does *not* complete the disk work. It installs the packages,
 writes `/etc/vbpub/bootstrap.env`, writes `vbpub-bootstrap-stage2.service`, touches
 `/var/lib/vbpub/bootstrap/stage1_done`, records `reboot: scheduled`, and reboots. The **real** stage two is
-that unit, which runs `resume --yes` on the *next* boot and is what calls `_stage2()` → `_stage2_btrfs()`
-(`installer.py:6176`): the root grow (`_grow_root_to_plan()`), the data area (`_configure_data_area()`, which
+that unit, which runs `resume --yes` on the *next* boot and is what calls `_stage2()` → `_stage2_btrfs()`:
+the root grow (`_grow_root_to_plan()`), the data area (`_configure_data_area()`, which
 creates `@cow`), the swap partitions, and finally the genuine completion marker.
 
-The unit carries, by design (`installer.py:5537`):
+The unit is written by `_install_stage2()` and carries, by design:
 
 ```
 ConditionPathExists=/var/lib/vbpub/bootstrap/stage1_done
@@ -87,22 +87,37 @@ and the disk gained `@cow`, a grown root and the `/srv/cow` row. So (a) is a wor
 
 ## IMPLEMENTED, REMOTE GATE PENDING (DIV2-BL-30, 2026-12-14): the ext-only shrink-safety probe DID run on a btrfs root before the fix
 
-**Implemented in `45b41090d`, this branch's own commit.** The branch was cherry-picked onto
+**Implemented in `45b41090d`, with the cause-specific refusal completed in `05878af2e`.** The branch was cherry-picked onto
 `origin/main` because its original commit `9547de15d` was on a separate line based on an older
 integration head, not on the current `origin/main`. `_validate_root_shrink_target` now refuses a
 btrfs shrink plan at the decision point, and `_root_filesystem_facts` carries a generic refusal
-before either ext-only probe. The operator-facing refusal names the actual cause:
+before either ext-only probe. The operator-facing cause is measured, not inferred from
+`swap_policy`: a fixed root target is classified directly, and every growable root kind is
+classified by re-planning with the pool end excluding tail swap. Plan-caused remedies depend on
+the root kind:
 
 ```
 swap-caused:
 the btrfs root cannot be shrunk to fit swap; reduce swap_disk_total_gb or use a larger disk
 
-plan-caused:
-the plan itself would shrink the btrfs root from 20.00 GiB to 10.00 GiB; btrfs cannot shrink it; raise partitioning.root or use a larger disk
+plan-caused, fixed root:
+the plan itself would shrink the btrfs root from 20.000 GiB (41943040 sectors) to 10.000 GiB (20971520 sectors); btrfs cannot shrink it; raise partitioning.root to at least the current 20.000 GiB (41943040 sectors)
+
+plan-caused, percentage root:
+the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; raise partitioning.root or support it with a larger pool
+
+plan-caused, "*" root:
+the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; use more disk space or a smaller data/reserve allocation
 ```
 
 Fake-boundary tests cover both causes, a dry run, the pre-supplied-facts decision point, the action
-list, and the unchanged ext4 probe/error shape. The remote gate witness is still pending.
+list, every root-kind remedy, the swap-less-plan exception, size rendering, and the unchanged ext4
+probe/error shape. The remote gate witness is still pending.
+
+**Known limitation (pre-existing, not fixed on this branch).** `_is_btrfs_root()` fails open before
+discovery because `root_fs` defaults to `"ext4"` and `_discover_root()`'s dry-run branch hardcodes
+ext4, so `install --dry-run` on a real btrfs host previews an ext4-shaped plan and never reaches the
+btrfs shrink refusal; every shipped live install path inspects the root filesystem first.
 
 **Found live** on the first swap-partition acceptance attempt (`swap_policy: on`,
 `swap_partition_count: 1`, on an ISO-installed btrfs root). Stage one ended `rc=1` with:
@@ -284,7 +299,8 @@ and in fstab", which is a VM run, not a code change.
   `/var/lib/mysql`, `/usr/local`, `/.top` — where the pre-IC-M1b checkpoint (`fdf0b186e`,
   sha256 `1c37179d…`) had it on **no** row. Same installer, same d-i, same filesystem, one commit apart.
   The read was taken **read-only and before stage two**, which is the only point where dr's row is still
-  dr's: stage two rewrites `/etc/fstab` and appends the option itself (`installer.py:4840-4842`), which is
+  dr's: stage two rewrites `/etc/fstab` and appends the option itself in
+  `_btrfs_subvolume_fstab_entry()`, which is
   exactly how the previous run mistook v2's row for dr's. **IC-M1c's half of this line is the part that
   cannot be run — see the IC-M1c entry above.**
 - B1: **closed** by `btrfs_plan_requires_real_geometry` (a dry-run btrfs
@@ -696,7 +712,7 @@ TNT-60 and TNT-61 (`truenas/tnt/BACKLOG.md`).
 
 **Priority:** minor. Source: [div2-reinstall-host-RESULT.md](docs/evidence/div2-reinstall-host-RESULT.md) (layout section).
 
-**Finding.** On the reinstalled <host> the swap partitions have an empty PARTLABEL; the names `vbpub-swap1..4` are swap filesystem labels set by `mkswap -L` (`debian_install_v2/installer.py:3405`, vda6..vda9). The plan preview prints the name under a `PARTLABEL` column (`plan_preview.py:204`, `installer.py:752`), and [div2-reinstall-RUNBOOK.md](docs/evidence/div2-reinstall-RUNBOOK.md) lists "swap `vbpub-swap6..9`" as PARTLABELs. The swap-benchmark wrapper (see DIV2-BL-04) checks `PARTLABEL ^vbpub-swap[0-9]+$` and would refuse on this host. Only the raw iobench window depends on it, but the preview and runbook mislead.
+**Finding.** On the reinstalled <host> the swap partitions have an empty PARTLABEL; the names `vbpub-swap1..4` are swap filesystem labels set by `mkswap -L` in `_activate_swap_partitions()` (vda6..vda9). The plan preview printed by `show_plan()` prints the name under a `PARTLABEL` column, and [div2-reinstall-RUNBOOK.md](docs/evidence/div2-reinstall-RUNBOOK.md) lists "swap `vbpub-swap6..9`" as PARTLABELs. The swap-benchmark wrapper (see DIV2-BL-04) checks `PARTLABEL ^vbpub-swap[0-9]+$` and would refuse on this host. Only the raw iobench window depends on it, but the preview and runbook mislead.
 
 **Fix.** Either write the PARTLABELs when partitioning (and keep the filesystem label), or key the wrapper and runbook on the fstab PARTUUID plus the filesystem label and rename the preview column. Decide one rule and state it in README "Disk layout".
 
@@ -708,7 +724,7 @@ TNT-60 and TNT-61 (`truenas/tnt/BACKLOG.md`).
 
 **Priority:** minor. Source: [div2-reinstall-host-RESULT.md](docs/evidence/div2-reinstall-host-RESULT.md) (post-install check 5.2), [host-reinstall-EXEC-LOG.md](docs/evidence/host-reinstall-EXEC-LOG.md) (17:25Z).
 
-**Finding.** An advisory step that fails is recorded as `warned` with a one-line detail: for iobench `str(exc).splitlines()[0][:400]` (`installer.py:3290`), for the CPU benchmark `_cpu_benchmark_failure_text` (`installer.py:3105`). On <host> the recorded state was only `iobench failed (advisory): action failed (1): run iobench veryquick on /dev/vda5`; the actual cause (`fio_option_unsupported`, DIV2-BL-03) was found only by re-running the runner by hand. The tool's stderr is not kept anywhere on the host.
+**Finding.** An advisory step that fails is recorded as `warned` with a one-line detail: for iobench `str(exc).splitlines()[0][:400]` in `_run_io_benchmark()`, for the CPU benchmark `_cpu_benchmark_failure_text()`. On <host> the recorded state was only `iobench failed (advisory): action failed (1): run iobench veryquick on /dev/vda5`; the actual cause (`fio_option_unsupported`, DIV2-BL-03) was found only by re-running the runner by hand. The tool's stderr is not kept anywhere on the host.
 
 **Fix.** Write the full (already redacted) stderr of a failed advisory action to a per-step log under `/var/lib/vbpub/bootstrap/` and put its path in the step detail and the notification.
 
@@ -844,7 +860,7 @@ input.
 
 **Source.** `mdt-cockpit/host-setup/docs/DESIGN-DEDICATED-DEV-MEMORY.md` section 10 ("Cross-tool interplay"), review r1 finding 12c; the note calls this the DI2 backlog item.
 
-**Finding.** DIV2-BL-08 applies control-plane `MemoryMin` only on hosts without host-setup. DI2's exact-equality `MemoryMin` readback (`installer.py:1167-1172`) fails after a host-setup raise.
+**Finding.** DIV2-BL-08 applies control-plane `MemoryMin` only on hosts without host-setup. DI2's exact-equality `MemoryMin` readback in `_verify_control_plane_memory_min()` fails after a host-setup raise.
 
 **Do.** Accept `>=` when a `95-mdt-memory-min.conf` is in `DropInPaths`. New floor rows go to DI2's table first; check them in `tools/hotset.py`.
 
@@ -864,7 +880,7 @@ input.
 
 **Source.** WP-10 P2 r1 review, out-of-contract finding 1 (filed, not fixed on the gated head `cdb47c934`).
 
-**Finding.** `installer.py:2043,2095,2145` read `io-benchmark.json` without binding it to this install's `io_benchmark` step or to `record['profile'] == config.io_benchmark_profile`, so a failed runner beside an older complete file still configures io.cost. The docs say the file is safe because it names its rung (`README.md:870-871`, `docs/CONSUMERS.md:231-232`; `docs/DESIGN-GUIDE.md:350-355` says a partial model is never carried over), but the installer never compares that name to the configured rung.
+**Finding.** `_read_io_benchmark_record()` and its `_configure_iocost()`/`_health_gate_iocost()` consumers read `io-benchmark.json` without binding it to this install's `io_benchmark` step or to `record['profile'] == config.io_benchmark_profile`, so a failed runner beside an older complete file still configures io.cost. The docs say the file is safe because it names its rung (`README.md:870-871`, `docs/CONSUMERS.md:231-232`; `docs/DESIGN-GUIDE.md:350-355` says a partial model is never carried over), but the installer never compares that name to the configured rung.
 
 **Do.** Bind the record to the run that produced it (step result plus `profile`) and record the named refusal when the file does not match.
 
@@ -874,7 +890,7 @@ input.
 
 **Source.** WP-10 P2 r1 review, out-of-contract finding 2 (filed, not fixed on the gated head `cdb47c934`).
 
-**Finding.** `README.md:880` and `IO-BENCHMARK-DESIGN.md:72-73` say the benchmark "is not used to write an io.cost model", while `README.md:646-658` (the `io.cost` section) and the `iocost` step (`installer.py:2076-2114`) do write it from the same result. Two sections of one README state opposite outcomes.
+**Finding.** `README.md:880` and `IO-BENCHMARK-DESIGN.md:72-73` say the benchmark "is not used to write an io.cost model", while `README.md:646-658` (the `io.cost` section) and the `iocost` step in `_configure_iocost()` do write it from the same result. Two sections of one README state opposite outcomes.
 
 **Do.** State one outcome in both places: the step is advisory, and when the result is complete and `iocost_enabled` is true the install writes the boot unit that applies it.
 
@@ -884,7 +900,7 @@ input.
 
 **Source.** WP-10 P2 r1 review, out-of-contract finding 3 (filed, not fixed on the gated head `cdb47c934`).
 
-**Finding.** `installer.py:3716` (`_packages(["fio"], "io_benchmark")`) runs before the runner and outside the iobench outer timeout, so the quoted "quick about 11 min" (`README.md:853`) is a floor, not a ceiling, whenever `fio` has to be installed.
+**Finding.** The `_packages(["fio"], "io_benchmark")` call in `_run_io_benchmark()` runs before the runner and outside the iobench outer timeout, so the quoted "quick about 11 min" (`README.md:853`) is a floor, not a ceiling, whenever `fio` has to be installed.
 
 **Do.** Give the package step its own named bound and state the measured total (rung plus package install) in README and the step detail.
 
@@ -922,9 +938,9 @@ input.
 
 **Finding.** `budget_per_candidate` is `auto`, derived from the baseline measured at start. A quiet baseline (46.5 s, bound 139.6 s) followed by a loaded host ended eight slow `layout_policy.py` candidates as `budget_exceeded` with reason `LANE_TIMEOUT` although the lane bound was far off; under a loaded baseline (97.8 s, bound 293 s) the same head had none. Resume rejected earlier records in a new checkout: the 14-record rejection of 2026-11-24 is explained by the absolute `{worktree}` `PYTHONPATH` that `c2d7d6729`..`2ea1912ca` put in `env_passthrough` (assay B577's filed cause); the 186-record rejection of 2026-11-25 happened at a head where that value was ALREADY checkout-relative, and its cause (from code and recorded fingerprints, not reproduced) is the per-run `assay-liveness-*` directory that liveness, on by default in the old lane, prepends to the passed-through `PYTHONPATH` (`liveness.py:600-603`, `mutation.py:1601-1609`). A `kind = "command"` lane cannot shard either way.
 
-**Do.** Convert the lane to a native R2 assay lane (shards, resume across checkouts) and take the verdict off host load: assay's CPU-time bound when it lands, else an explicit `budget_per_candidate` from the measured slow candidates (it is part of the judge identity, so it rebinds records). Check whether one per-candidate timeout should stop the remaining candidates. Record the four equivalent survivors (`installer.py:807`, `:811`, `:4109`, `layout_policy.py:236`; proofs in CHANGES.md, not waivers). In the `installer.py:4044` survivor test, also assert that no create-path `btrfs subvolume create` is planned.
+**Do.** Convert the lane to a native R2 assay lane (shards, resume across checkouts) and take the verdict off host load: assay's CPU-time bound when it lands, else an explicit `budget_per_candidate` from the measured slow candidates (it is part of the judge identity, so it rebinds records). Check whether one per-candidate timeout should stop the remaining candidates. Record the four equivalent survivors (`_completion_skip_summary()`, `_configure_btrfs_subvolumes()`, `layout_policy.py:236`; proofs in CHANGES.md, not waivers). In the `_ensure_btrfs_subvolume()` survivor test, also assert that no create-path `btrfs subvolume create` is planned.
 
-**Done (2026-11-26, this worktree).** `run-gate.toml [lanes.r2]` is `kind = "assay"` / `assay_lane = "r2"` (tester-unified, cgprofile observer, `jobs = 2`, `budget = "450m"`, `resources` 2g/8192 pids/`io_sync = "durable"`, no `shared`), so `--shard`, `--merge-shards`, `--carry-over`, `--merge-state` and `--only-candidates` are legal on it. `assay.toml [lanes.r2]` keeps its judge policy and now DECLARES a checkout-relative env (`PYTHONPATH = ".:../../libraries/cowtree/src"`) with `PATH` as the only passthrough: PYTHONPATH is out of `env_passthrough` entirely, so no passthrough value can carry a checkout path into `judge_sha256`, which is stronger than the relative value `c17b2f5f9` had already put there before this change (`f57ae80e2`). `judge.mutation.budget_per_candidate = "10m"` replaces `auto` (twice the 293 s bound under which all 194 candidates completed). The `installer.py:4044` test asserts no create-path argv is planned. `docs/R2-RUNBOOK.md` carries the procedure. Verified locally: `assay.cli lanes` accepts the lane, and `assay.cli plan r2 --request-base fdf60ffdc` plans 194 (shards 0/3 58, 1/3 72, 2/3 64); `run-gate r2 --shard 0/3 --dry-run` builds the native argv with `--shard`, `--merge-state` and `--jobs 2`; `run-gate r2 --merge-shards 3 --dry-run` REFUSES with the three missing store paths, which is the strict-merge proof.
+**Done (2026-11-26, this worktree).** `run-gate.toml [lanes.r2]` is `kind = "assay"` / `assay_lane = "r2"` (tester-unified, cgprofile observer, `jobs = 2`, `budget = "450m"`, `resources` 2g/8192 pids/`io_sync = "durable"`, no `shared`), so `--shard`, `--merge-shards`, `--carry-over`, `--merge-state` and `--only-candidates` are legal on it. `assay.toml [lanes.r2]` keeps its judge policy and now DECLARES a checkout-relative env (`PYTHONPATH = ".:../../libraries/cowtree/src"`) with `PATH` as the only passthrough: PYTHONPATH is out of `env_passthrough` entirely, so no passthrough value can carry a checkout path into `judge_sha256`, which is stronger than the relative value `c17b2f5f9` had already put there before this change (`f57ae80e2`). `judge.mutation.budget_per_candidate = "10m"` replaces `auto` (twice the 293 s bound under which all 194 candidates completed). The `_ensure_btrfs_subvolume()` test asserts no create-path argv is planned. `docs/R2-RUNBOOK.md` carries the procedure. Verified locally: `assay.cli lanes` accepts the lane, and `assay.cli plan r2 --request-base fdf60ffdc` plans 194 (shards 0/3 58, 1/3 72, 2/3 64); `run-gate r2 --shard 0/3 --dry-run` builds the native argv with `--shard`, `--merge-state` and `--jobs 2`; `run-gate r2 --merge-shards 3 --dry-run` REFUSES with the three missing store paths, which is the strict-merge proof.
 
 **Still owed (not provable here: no host access, no mutation run).** The 3-shard campaign plus `--merge-shards 3` on two hosts, and a second run that resumes (`resumed_total > 0` in the progress stream). Each shard takes 2 of a host's 4 admission slots, so the campaign needs two hosts. Also unverified live: the image's `cli_extended-0.8.0` wheel import and Assay's editable install from the judged worktree (both fail loudly as an early lane ERROR, never a false pass). Both causes are removed (`liveness = false`, `PYTHONPATH` declared), so resume across checkouts is stable BY CONSTRUCTION, but no run has yet observed `resumed_total > 0` on this lane.
 
