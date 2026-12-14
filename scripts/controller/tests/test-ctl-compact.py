@@ -279,6 +279,59 @@ def test_a_state_refusal_leaves_the_handoff_untouched(compact, state_dir, monkey
     assert not archive.exists(), 'the archive was written before STATE refused'
 
 
+def test_the_report_separates_launch_restart_and_prompt(compact, state_dir, monkeypatch, tmp_path):
+    """A7/A8: the returned object is a LAUNCH report, and it must say so per receipt.
+
+    One `completed_at` beside a `next` sentence asked a reader to reconstruct which of the three
+    things had happened. Worse, a reader could take "completed" to mean the compaction was done when
+    only the helper had started. Each fact now has its own field, and the two the verb cannot know
+    are `None` with a reason rather than omitted (an omitted field reads as "nothing to report").
+    """
+    block_file = state_dir / "block.md"
+    block_file.write_text("## RESUME HERE #4 (2026-12-14T18:00Z, x) SUPERSEDES #3\n\nnew body.\n",
+                          encoding="utf-8")
+    section_file = state_dir / "section.md"
+    section_file.write_text("## newest\n\nB\n", encoding="utf-8")
+    guidance_file = state_dir / "guidance.txt"
+    guidance_file.write_text("do the compaction\n", encoding="utf-8")
+    prompt_file = state_dir / "prompt.txt"
+    prompt_file.write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    log_file = state_dir / "helper.log"
+    log_file.write_text("", encoding="utf-8")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    # The helper is a real script on disk only for its existence check; the launch is stubbed so the
+    # lane never starts a detached process that would wait on a pane.
+    launched = {}
+
+    class FakeProcess:
+        pid = 424242
+
+    def fake_popen(command, **kwargs):
+        launched["command"] = command
+        launched["start_new_session"] = kwargs.get("start_new_session")
+        return FakeProcess()
+
+    monkeypatch.setattr(compact.subprocess, "Popen", fake_popen)
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "guidance.txt", "--prompt", "prompt.txt", "--log", "helper.log",
+        "--handover-block", str(block_file), "--guidance-text", str(guidance_file),
+        "--prompt-text", str(prompt_file), "--state-text", str(section_file),
+        "--defaults", str(DEFAULTS),
+    ])
+    report = compact.compact(args)
+    receipts = report["receipts"]
+    # launched, and the launch is the detached one (closing this harness cannot take it down).
+    assert launched["start_new_session"] is True
+    assert receipts["launch"]["pid"] == 424242 and receipts["launch"]["at"]
+    assert receipts["launch"]["at"] == report["launched_at"] == report["completed_at"]
+    # NOT known here, and said so rather than omitted.
+    assert receipts["restart"]["confirmed"] is None and receipts["restart"]["reason"]
+    assert receipts["prompt"]["submitted"] is None and receipts["prompt"]["reason"]
+    # The old shape must not survive as a claim the verb cannot make.
+    assert "completed" not in receipts
+
+
 def test_identical_guidance_and_prompt_are_refused(compact, state_dir):
     same = f"FIRST ACTION: read {COMPACT}\n"
     with pytest.raises(compact.Refusal, match="must not be the same text"):
