@@ -136,6 +136,7 @@ at candidate #1.
 
 ## 6. What a survivor means here
 
-`installer.py:807`/`:811` (`return ""` whose caller tests truthiness), `:4109` (`mounted` is
-reassigned on both paths) and `layout_policy.py:236` are EQUIVALENT **by proof, not waived**
+`_completion_skip_summary()` (`return ""` whose caller tests truthiness),
+`_configure_btrfs_subvolumes()` (`mounted` is reassigned on both paths) and
+`layout_policy.DataVolume` is EQUIVALENT **by proof, not waived**
 (`../CHANGES.md`); a NEW survivor needs killing tests.
