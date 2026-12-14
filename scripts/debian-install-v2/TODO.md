@@ -115,10 +115,11 @@ configured percentage through 100%, paired with the first eight percentage data 
 individually, a joint reduction across all percentage volumes, or the LVM `pv_size`; it also tests
 `vg_free_gib = 0` and every non-star LV at its supported minimum, separately and combined.
 Partition-volume advice precedes root-only. For LVM, `pv_size` precedes `vg_free_gib`, LV-size
-reduction, their combination, and root-only. A `partitioning.reserve_gb` reduction is tried only
-after that search. Otherwise the message says use a larger pool to grow the percentage root,
-meaning the bounded search found no witness; it does not claim that no same-change edit exists
-outside the searched space.
+reduction, and their combination; a `"*"` PV tries the unchanged root-only raise before the
+LV-size fallback. A `partitioning.reserve_gb` reduction is tried only after that search.
+Otherwise the message says use a larger pool to grow the percentage root, meaning the bounded
+search found no witness; it does not claim that no same-change edit exists outside the searched
+space.
 
 plan-caused, "*" root:
 the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; use a larger disk or smaller partitioning.data/partitioning.reserve_gb allocations

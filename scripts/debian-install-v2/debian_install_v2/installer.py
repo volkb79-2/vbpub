@@ -249,6 +249,23 @@ def _percentage_raise_candidates(
                             "vg-free-gib",
                             replace(candidate, data=replace(candidate.data, vg_free_gib=0)),
                         ))
+        root_only_first = pv.is_star
+        if root_only_first:
+            for root_bp in roots:
+                candidates.append((
+                    "full-raise",
+                    replace(root_spec, root=layout_policy.Size("percent", root_bp)),
+                ))
+            if root_spec.data.vg_free_gib > 0:
+                for root_bp in roots:
+                    candidates.append((
+                        "vg-free-gib",
+                        replace(
+                            root_spec,
+                            root=layout_policy.Size("percent", root_bp),
+                            data=replace(root_spec.data, vg_free_gib=0),
+                        ),
+                    ))
         has_reducible_lv = any(
             not volume.size.is_star for volume in root_spec.data.volumes
         )
@@ -280,11 +297,12 @@ def _percentage_raise_candidates(
                             replace(candidate, data=replace(candidate.data, vg_free_gib=0)),
                         ))
 
-    for root_bp in roots:
-        candidates.append((
-            "full-raise",
-            replace(root_spec, root=layout_policy.Size("percent", root_bp)),
-        ))
+    if root_spec.data.kind != "lvm" or not root_spec.data.pv_size.is_star:
+        for root_bp in roots:
+            candidates.append((
+                "full-raise",
+                replace(root_spec, root=layout_policy.Size("percent", root_bp)),
+            ))
     return candidates
 
 
