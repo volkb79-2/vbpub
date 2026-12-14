@@ -3396,8 +3396,37 @@ should be retired with it, not documented as policy.
 
 ## CTL-122 — the harness's own model id wins over the launcher's env, so the tier alias is deleted, not relabelled
 
-**State:** open · **Severity:** medium · **Owner:** vbpub-agctl (kit) + mdt-cockpit (shipped settings) ·
-**Links:** `mdt-cockpit/customization/claude-od.d/settings.json`, `~/.claude/settings.json` `modelSettings`, AGC-24
+**State:** implemented-in `4657ee26f` (launcher, shipped settings, docs, shape guards); live
+cockpit settings + installed launcher updated 2026-12-14 · **Severity:** medium ·
+**Owner:** vbpub-agctl (kit) + mdt-cockpit (shipped settings) ·
+**Links:** `mdt-cockpit/customization/claude-od.d/settings.json`, `~/.claude/settings.json` `modelSettings`, AGC-24,
+`docs/design/agctl/DECISION-model-identity-20261214.md`
+
+**MEASURED BEFORE IMPLEMENTING (lab, 2026-12-14, clean env + scratch HOMEs).** The first probe
+of this round LEAKED: `lab.sh run` inherits this cockpit's env, where the settings `env` block
+is applied to every Bash call, so the alias trio and a token reached the probe and two
+"unpinned" cases answered for the real id. A second probe then answered "no model anywhere"
+for the real id because an EARLIER probe had mutated the lab's `~/.claude/settings.json` —
+claude PERSISTS the resolved model into that file's top-level `model`. Both are corrections to
+the record, not findings about the route. Re-measured with the COCKPIT's own shape
+(`model: sonnet` in the user settings):
+
+| case | user `model:` | aliases | `ANTHROPIC_MODEL` | result |
+|---|---|---|---|---|
+| A | `sonnet` | present | — | exit 0, served `deepseek-v4.1-flash-eco` |
+| B | `sonnet` | deleted | real id | exit 0, served `deepseek-v4.1-flash-eco` |
+| C | `sonnet` | deleted | — | exit 1, refused `claude-sonnet-5-5` |
+| D | real id | deleted | — | exit 0, served `deepseek-v4.1-flash-eco` |
+
+So **`ANTHROPIC_MODEL` outranks the user settings' `model: sonnet`** (B), and **deleting the
+aliases ALONE is the half-applied state that fails on the route** (C) — which is why the
+launcher refuses an unpinned session at launch rather than leaving the CLI to invent an
+Anthropic id. Two conveniences the shipped file also lost are real: `deepseek-v4-pro` and
+`deepseek-v4-flash` ARE served ids (measured), so `--model sonnet|opus|haiku` is now refused
+BY NAME instead of mapping. The compaction window is **300000 globally**, not 328000: the route
+budget is the CEILING, and a trigger AT it would let the summarising request be the one that
+overflows. `[1m]` remains in the footer — the harness logs `unrecognized_model` and assumes
+1000000 for an id it does not know (DEC-006: one explicit number, not the guess).
 
 **Measured 2026-12-14.** The cmru controller pane (`claude-od --resume 1b51f133`) DISPLAYS `sonnet[1m]` while its own
 transcript's last usage row names the model `deepseek-v4.1-flash-eco`. So the alias maps correctly at the wire, and the
