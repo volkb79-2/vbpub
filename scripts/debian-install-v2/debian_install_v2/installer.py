@@ -190,6 +190,10 @@ class InstallerError(RuntimeError):
     """Expected host-precondition or installer-operation failure."""
 
 
+class _TmpMountIndeterminate(InstallerError):
+    """findmnt could not establish whether /tmp is its own mount."""
+
+
 class HostIdentityRefusal(InstallerError):
     """This is not the kind of host the config/installer is for.
 
@@ -2758,22 +2762,27 @@ MaxFileSec=1month
     def _tmp_fstype(self) -> str | None:
         """The live filesystem type at /tmp, or None when /tmp is not its own mount.
 
-        findmnt exits non-zero for "not a mount point", which is exactly the
-        "there is no tmpfs to cap" case -- returning None there (instead of
-        letting the caller assume success) is what keeps a non-tmpfs host from
-        being reported as capped.
+        util-linux findmnt exits 1 with no diagnostic when the exact target is
+        not a mount point. Through HostActions that failure text is exactly
+        ``action failed (1): <description>\\n``; only that empty-output shape is
+        the legitimate "no tmpfs to cap" answer. Any other failure, or an
+        exit-zero empty row, is indeterminate and must be reported as such.
         """
+        description = "read the /tmp filesystem type"
+        not_a_mount_error = f"action failed (1): {description}\n"
         try:
             row = self._run(
                 ["/usr/bin/findmnt", "-rn", "-o", "SOURCE,FSTYPE", "/tmp"],
-                "read the /tmp filesystem type",
+                description,
             ).split()
-        except ActionError:
-            return None
-        # No row at all is the "not a mount point" shape (and what an unimplemented
-        # command double returns); treat it as "no tmpfs to cap", never as success.
+        except ActionError as exc:
+            if str(exc) == not_a_mount_error:
+                return None
+            raise _TmpMountIndeterminate(
+                " ".join(str(exc).split()) or "findmnt failed without output"
+            ) from exc
         if not row:
-            return None
+            raise _TmpMountIndeterminate("findmnt exited 0 with no row")
         if len(row) != 2:
             raise InstallerError(f"/tmp mount discovery is malformed: {row!r}")
         return row[1]
@@ -2798,7 +2807,15 @@ MaxFileSec=1month
                 f"{size_gib} GiB tmp.mount ceiling drop-in (live remount skipped in a dry run)",
             )
             return
-        fstype = self._tmp_fstype()
+        try:
+            fstype = self._tmp_fstype()
+        except _TmpMountIndeterminate as exc:
+            self._mark_step(
+                "tmp_size", "warned",
+                f"{size_gib} GiB tmp.mount drop-in written; live /tmp filesystem "
+                f"type could not be determined: {exc}; live ceiling not applied",
+            )
+            return
         if fstype != "tmpfs":
             self._mark_step(
                 "tmp_size", "skipped",
@@ -2816,9 +2833,67 @@ MaxFileSec=1month
                 f"{size_gib} GiB tmp.mount drop-in written; live remount failed: {error}",
             )
             return
+        dropin_dir = str(Path(dropin).parent)
+        override_warnings: list[str] = []
+        try:
+            dropin_names = self.actions.list_files(dropin_dir)
+        except OSError as exc:
+            override_warnings.append(
+                "the drop-in directory could not be inspected: "
+                f"{' '.join(str(exc).split()) or 'no output'}; "
+                "a later override cannot be ruled out"
+            )
+        else:
+            later_dropins = sorted(
+                name for name in dropin_names if name > TMP_MOUNT_DROPIN
+            )
+            if later_dropins:
+                override_warnings.append(
+                    f"later tmp.mount drop-in(s) {', '.join(later_dropins)} "
+                    "override this value at the next boot"
+                )
+        override_detail = "".join(
+            f"; {warning}" for warning in override_warnings
+        )
+        try:
+            observed_options = self._run(
+                ["/usr/bin/findmnt", "-rn", "-o", "OPTIONS", "/tmp"],
+                "read the live /tmp mount options",
+            )
+        except (ActionError, InstallerError) as exc:
+            self._mark_step(
+                "tmp_size", "warned",
+                f"{size_gib} GiB tmp.mount drop-in written and live remount "
+                f"completed, but /tmp options could not be read back: "
+                f"{' '.join(str(exc).split()) or 'no output'}; success is unverified"
+                f"{override_detail}",
+            )
+            return
+        expected_size = f"size={size_gib}G"
+        live_sizes = [
+            option.strip()
+            for option in observed_options.split(",")
+            if option.strip().startswith("size=")
+        ]
+        if expected_size not in live_sizes:
+            self._mark_step(
+                "tmp_size", "warned",
+                f"{size_gib} GiB tmp.mount drop-in written and live remount "
+                f"completed, but observed /tmp options are {observed_options!r}; "
+                f"{expected_size} is not live{override_detail}",
+            )
+            return
+        if override_detail:
+            self._mark_step(
+                "tmp_size", "warned",
+                f"{size_gib} GiB tmp.mount drop-in written; live /tmp options are "
+                f"{observed_options!r}, but {override_detail.removeprefix('; ')}",
+            )
+            return
         self._mark_step(
             "tmp_size", "success",
-            f"/tmp tmpfs capped at {size_gib} GiB (tmp.mount drop-in applied now)",
+            f"/tmp tmpfs verified live at {size_gib} GiB; tmp.mount drop-in "
+            "has no later override",
         )
 
     def _live_partition_entries(

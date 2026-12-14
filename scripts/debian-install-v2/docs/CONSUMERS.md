@@ -117,9 +117,14 @@ to size it at half the effective swap total (2 GiB when `swap_policy` is
 }
 ```
 
-The installer writes `/etc/systemd/system/tmp.mount.d/90-vbpub-tmp-size.conf`
-and remounts the live `/tmp` now. After a completed install, confirm the
-ceiling systemd reports:
+The installer always writes
+`/etc/systemd/system/tmp.mount.d/90-vbpub-tmp-size.conf`. When `/tmp` is a
+tmpfs, it also remounts the live `/tmp` now; the live ceiling takes effect only
+when that remount succeeds. Otherwise the `tmp_size` step records `skipped` or
+`warned` and names why, including a mount read that could not determine the
+filesystem type, a failed or mismatched live read-back, and a later-sorting
+drop-in that will override the value at the next boot. After a completed
+install, confirm the ceiling systemd reports:
 
 ```bash
 systemctl show -p Options tmp.mount
