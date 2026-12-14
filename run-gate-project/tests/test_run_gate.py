@@ -39732,16 +39732,17 @@ class TestTempRootConfig:
         '"/root//child"', '"/root\\u0000child"', '""', '7',
     ])
     def test_invalid_key_refuses_at_exit_two_naming_file_and_key(
-            self, tmp_path, value):
+            self, tmp_path, monkeypatch, capsys, value):
         repo = make_repo(tmp_path)
         project = make_project(
             repo, self._HOST_LANE.replace(
                 "[environments.local]", f"[defaults]\ntemp_root = {value}\n"
                 "[environments.local]"))
-        result = run_tool(project, "suite")
-        assert result.returncode == 2, result.stdout + result.stderr
-        assert str(project / "run-gate.toml") in result.stderr
-        assert "temp_root" in result.stderr
+        monkeypatch.chdir(project)
+        assert run_gate.main(["suite"]) == 2
+        error = capsys.readouterr().err
+        assert str(project / "run-gate.toml") in error
+        assert "temp_root" in error
 
     @pytest.mark.parametrize("condition", [
         "missing", "file", "symlink", "unwritable", "unmapped",
