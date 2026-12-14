@@ -1302,9 +1302,9 @@ def test_btrfs_percentage_reserve_is_searched_jointly_with_root_and_volume(tmp_p
     )
     assert planned.root_size == 11_948_032
     assert remedy == (
-        "raising partitioning.root and lowering partitioning.reserve_gb and "
-        "the partitioning.data volume percentages in the same change, or use "
-        "a larger pool"
+        "raising partitioning.root, lowering partitioning.reserve_gb, and "
+        "lowering the partitioning.data volume percentages in the same change, "
+        "or use a larger pool"
     )
 
     witness = replace(
@@ -1330,6 +1330,31 @@ def test_btrfs_percentage_reserve_is_searched_jointly_with_root_and_volume(tmp_p
     )
     assert witness_plan.root_size == 20_746_240
     assert witness_plan.root_size >= 20_000_000
+
+
+def test_btrfs_percentage_root_and_reserve_are_named_together(tmp_path):
+    """A root raise that only fits at zero reserve names both edits."""
+    partitioning = {
+        "root": "25%",
+        "reserve_gb": 25,
+        "data": {
+            "kind": "lvm",
+            "vg": "vg0",
+            "pv_size": "*",
+            "volumes": [{"size": "*", "name": "lv0", "mount": "/srv/lv", "fs": "ext4"}],
+        },
+    }
+    _, _, planned, remedy = _percentage_remedy_case(
+        tmp_path,
+        partitioning=partitioning,
+        disk_gib=50,
+        current_sectors=30 * 1024 ** 3 // 512,
+    )
+    assert planned.root_size < 30 * 1024 ** 3 // 512
+    assert remedy == (
+        "raising partitioning.root and lowering partitioning.reserve_gb in the "
+        "same change, or use a larger pool"
+    )
 
 
 def test_btrfs_percentage_lvm_fixed_lv_is_searched_as_a_joint_edit(tmp_path):
