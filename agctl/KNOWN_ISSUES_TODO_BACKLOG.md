@@ -6,7 +6,7 @@ Closed items go to `archive/YYYY-QN.md`; format: `docs/BACKLOG-FORMAT.md`.
 
 ## AGC-9 — a Codex review launch appends the IMPLEMENTER rule set (measured, fixed only on an unmerged branch)
 
-**State:** FIXED AND GATED — branch head `9a4f28e85` lane PASS (`rgw-20261213T114517-p2564978-suite-v1001`);
+**State:** CLOSED — `9a4f28e85` is ON `origin/main` (verified 2026-12-14 by ancestry, not by its state line) 
 merge product `0d5763a57` lane **PASS** (`rgw-20261213T123008-p2658913-suite-v1001`, bound
 `run-gate.commit=0d5763a575fa`, exit 0). Scope caveat: the `suite` lane drives the review wrapper
 through its fake-`codex` fixtures, not a live Codex launch — it proves the merge broke nothing,
@@ -208,7 +208,7 @@ self-compaction path becomes the first consumer rather than a special case.
 
 ## AGC-22 — the pane dies with the harness, so a controller cannot be restarted in it
 
-**State:** FIXED AND GATED — merge product `0489c376f` lane PASS (`rgw-20261214T031638-p1830717-suite-v1001`, `run-gate.commit=0489c376f3a1d`), 2026-12-14 · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §14.3, §15.1, `pi-ctl-launch.sh`, `codex-tmux.sh`, `ctl start`, AGC-17, AGC-20
+**State:** CLOSED — `0489c376f` is ON `origin/main` (verified 2026-12-14 by ancestry, not by its state line) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §14.3, §15.1, `pi-ctl-launch.sh`, `codex-tmux.sh`, `ctl start`, AGC-17, AGC-20
 
 **Operator, 2026-12-13:** *"the operator should be able to start a new controller (or resume one) in
 an existing tmux pane, the tmux pane should not close when the harness ends."*
@@ -359,7 +359,7 @@ but **never overrides the hint**; the controller decides. Allowance must be pres
 
 ## AGC-13 — the agent skills are loose files, and the handover skill misdirects a successor
 
-**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `.claude/skills/controller-handover/SKILL.md`, `libraries/cli-extended/src/cli_extended/skills.py`, `scripts/controller/hooks/ctx-hooks.py`, `scripts/controller/resume-read.sh`, `scripts/controller/.env.controller:298-307`, DESIGN sections 2 and 3
+**State:** CLOSED 2026-12-14 in `1dae61f43` (package data + `skills` verbs) and in the rewrite that followed: the stale claims measured and corrected — `8,000`→ the ENFORCED `RESUME_READ_CAP_BLOCK`; the non-existent 9,000-char hook bound dropped; `DESIGN` sections 4-5→6/6a; the wrong `agctl/docs/design/...` path fixed; the handoff location corrected to the file `resume-read.sh` actually opens · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `.claude/skills/controller-handover/SKILL.md`, `libraries/cli-extended/src/cli_extended/skills.py`, `scripts/controller/hooks/ctx-hooks.py`, `scripts/controller/resume-read.sh`, `scripts/controller/.env.controller:298-307`, DESIGN sections 2 and 3
 
 **Problem.** (a) The skills live and die in `.claude/skills/` (one tracked copy plus ~140 stale
 worktree copies) instead of shipping as package data, so a wheel installs code but not the agent
@@ -405,7 +405,7 @@ role's contract.
 
 ## AGC-7 — the starter samples are not shipped as package data
 
-**State:** open · **Severity:** low · **Owner:** vbpub-agctl · **Links:** agctl/pyproject.toml, agctl/src/agctl/providers.sample.toml, agctl/docs/CONSUMERS.md section 1
+**State:** CLOSED 2026-12-14 — the samples are package data (`agctl = ["*.sample.toml"]`) and a test reads them through `importlib.resources`, the path a consumer's locator takes · **Severity:** low · **Owner:** vbpub-agctl · **Links:** agctl/pyproject.toml, agctl/src/agctl/providers.sample.toml, agctl/docs/CONSUMERS.md section 1
 
 **Problem.** `providers.sample.toml` and `routes.sample.toml` live beside the modules in
 `src/agctl/` and are used by tests only, which is the intended topology (they are data, never
@@ -528,7 +528,7 @@ harness launch/resume or the provider availability view. The existing controller
 
 ## AGC-24 — claude-od shows an Anthropic alias name in `/model` and the footer, so the real model is invisible
 
-**State:** open · **Severity:** medium · **Owner:** vbpub-agctl (with mdt-cockpit for the shipped settings copy) ·
+**State:** CLOSED 2026-12-14 — implemented as CTL-122 / DEC-002 in `4657ee26f`: the three aliases are deleted and `ANTHROPIC_MODEL` is pinned to the real id, so `--model sonnet` is REFUSED by name · **Severity:** medium · **Owner:** vbpub-agctl (with mdt-cockpit for the shipped settings copy) ·
 **Links:** `mdt-cockpit/customization/claude-od.d/settings.json`, `~/.config/claude-od/settings.json`, `mdt-cockpit/customization/claude-od`
 
 **Problem (measured 2026-12-14).** A claude-od session reports its model as `sonnet[1m]`: the launcher's settings file maps
@@ -560,7 +560,7 @@ identity and budget, and every catalogue, status readout and compaction decision
 
 ## AGC-25 — sessions have no state vocabulary, so a mechanical analyser cannot say where one is
 
-**State:** implemented-in `fe19dc292` (vocabulary) + the skill half at `.claude/skills/controller-handover/SKILL.md` §3a
+**State:** VOCABULARY CLOSED; the skill half closed when it moved to `agctl/src/agctl/skills/controller-handover/SKILL.md` (`1dae61f43`) 
 (already names `ctl compact` as the DEFAULT one call) · **Severity:** high · **Owner:** vbpub-agctl (vocabulary) +
 vbpub-nyxloom (the consumer) ·
 **Implemented:** `agctl/src/agctl/state.py` (14 tests, 100 % line+branch) defines the closed set and the two reader
@@ -605,26 +605,29 @@ half of AGC-23's skill item lands.
 
 ## AGC-27 — agctl's declared gate is RED at origin/main: 33 lines of jobs.py/jobs_cli.py have no witness
 
-**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `agctl/run-gate.toml` (lane `tests`,
-`--cov-fail-under=100`), `src/agctl/jobs.py`, `src/agctl/jobs_cli.py`
+**State:** CLOSED 2026-12-14 in `407d148de` · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
+`agctl/run-gate.toml` (lane `tests`, `--cov-fail-under=100`), `src/agctl/jobs.py`, `src/agctl/jobs_cli.py`
 
 **Measured 2026-12-14 at pristine `origin/main`** (clean worktree, the lane's own argv):
 `pytest tests --cov=agctl --cov-branch --cov-fail-under=100` → **537 passed but "FAIL Required test coverage of 100 %
-not reached. Total coverage: 98.89 %."** The missing lines are all in the `agctl job` package
+not reached. Total coverage: 98.89 %."** The missing lines were all in the `agctl job` package
 (`jobs.py` 25 lines: 59-60, 73-78, 153, 187, 195, 200-203, 221, 224-228, 259-260, 270, 273-275, `279->267`;
 `jobs_cli.py` 6 lines: 65-68, 91-92, 94), plus two single lines in `config.py:264` and `context/verbs.py:245`.
 
-**Why it matters:** the package's own manifest says the floor is "a regression guard from the first commit, not an
-aspiration, because every line of this package is a decision about what an unknown estate may print." That guard is
-currently failing, which means **every agctl gate run is red for a reason unrelated to the change being gated** — the
-exact condition under which a real regression gets waved through as "the known red one".
+**Why it mattered:** the package's own manifest says the floor is "a regression guard from the first commit, not an
+aspiration, because every line of this package is a decision about what an unknown estate may print." That guard was
+failing, which meant **every agctl gate run was red for a reason unrelated to the change being gated** — the exact
+condition under which a real regression gets waved through as "the known red one".
 
-**Wanted:** the six uncovered jobs paths get tests (a per-job writer lock contention, the temp-name rename, a follow
-reader crossing a partial line, the error exits), and the two single-line gaps in config/verbs are closed or carry a
-`# pragma: no cover` with a stated reason. Then the lane is green and stays a guard.
-
-**Not mine to fix in passing:** found while landing AGC-25 (`fe19dc292`), whose own module is at 100 %; a fix belongs in a
-unit of its own with its own gate run, not smuggled into a feature commit.
+**Closed:** 17 witnesses added in tests only, no product line changed — the registry's refusal and recovery paths
+(empty list, corrupt record reported `unreadable` while hiding no other job, `cannot read` on a state change, note
+carried to first event, note on emit, failed atomic write removing its temp and tolerating one already removed,
+blank/malformed lines skipped on replay and on follow, absent log, a terminal event flagged while later lines still
+returned), the subscribe `--json`/`--follow` payload and the human list, `compact_hint_percent > 100` (a percentage
+error, distinct from the "above the usable window" neighbour), and the human `context hint` output that a caller
+piping `--json`/`--env` never reaches. Verified: 572 passed (was 555), **100.00 % locally**, and the lane at
+`run-gate.commit=407d148deb30` reported **PASS, Total coverage 100.00 %**. Three mutation checks (terminal flag, note
+on record, corrupt-record refusal) each killed exactly the witness that names them. **The floor is a guard again.**
 
 **Remaining (this item is implemented, not closed):** the VOCABULARY exists and is tested; nothing EMITS it yet.
 The open half is the writer(s) named under "Wanted": a `ctl state` verb (or the `Stop` hook writing the last known

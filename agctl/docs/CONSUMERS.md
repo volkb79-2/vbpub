@@ -18,17 +18,15 @@ install -m 0644 agctl/src/agctl/providers.sample.toml ~/controller/providers.tom
 install -m 0644 agctl/src/agctl/routes.sample.toml    ~/controller/routes.toml
 ```
 
-Run both commands from the repository checkout: the committed samples live in the source
-tree (`agctl/src/agctl/`), and a built wheel does not yet ship them as package data
-(backlog AGC-7). This prints the directory to source them from:
+Both samples are **package data** (AGC-7), so this works from a checkout and from an
+installed wheel alike. This prints the directory holding them, whichever you are running:
 
 ```bash
 python3 -c 'import agctl.providers as p, pathlib; print(pathlib.Path(p.__file__).parent)'
 ```
 
-That path is the checkout's `src/agctl/` only when agctl is imported from the source tree
-(`PYTHONPATH=src`); from an installed wheel it names the installed package, whose sample
-files are absent today.
+That path is the checkout's `src/agctl/` when agctl is imported from the source tree
+(`PYTHONPATH=src`) and the installed package directory otherwise; **both hold the samples**.
 
 ## 2. `providers.toml` — the services
 

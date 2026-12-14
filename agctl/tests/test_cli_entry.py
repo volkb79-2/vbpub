@@ -162,9 +162,52 @@ def test_the_controller_handover_skill_ships_as_package_data():
     from importlib import resources
 
     entry = resources.files("agctl").joinpath("skills/controller-handover/SKILL.md")
-    assert entry.is_file(), "the skill must be package data, not a checkout-only file"
+    assert entry.is_file(), "the skill must be present where the installer looks"
     text = entry.read_text(encoding="utf-8")
     assert text.startswith("---\nname: controller-handover\n")
     # §3a must name the atomic verb: a skill that teaches the hand-assembled path is how
     # the one-call verb stays unused (AGC-25).
     assert "ctl compact" in text
+    # ... and that only proves it exists HERE. See the packaging test below for why an
+    # `is_file()` check under PYTHONPATH=src cannot fail on the mistake it names.
+
+
+def test_the_package_data_declaration_covers_every_shipped_data_file():
+    """The only witness that can FAIL on `file left out of package data`.
+
+    An `importlib.resources` read cannot do it from a source tree: with `PYTHONPATH=src` the
+    loader serves files from the directory whether or not setuptools would put them in a
+    wheel, so an `is_file()` assertion stays green with the declaration deleted (measured:
+    the whole test still passed with `*.sample.toml` removed from pyproject.toml). What is
+    actually load-bearing is the DECLARATION, so assert it directly and then hold it to what
+    the package really contains — a data file that no pattern matches is the defect AGC-7
+    and the skills item both had.
+    """
+    import glob
+    from pathlib import Path
+
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python < 3.11
+        import tomli as tomllib
+
+    root = Path(__import__("agctl").__file__).parent
+    declared = tomllib.loads((root.parent.parent / "pyproject.toml").read_text(encoding="utf-8"))[
+        "tool"]["setuptools"]["package-data"
+    ]["agctl"]
+    assert any("sample" in pattern for pattern in declared), (
+        "the *.sample.toml files must be declared or CONSUMERS.md cannot be followed from a wheel"
+    )
+    assert any("skills" in pattern for pattern in declared), "the agent skills must be declared"
+
+    # Every data file the package actually carries is covered by at least one pattern.
+    data_files = [
+        path
+        for path in glob.glob("**/*", root_dir=root, recursive=True)
+        if path.endswith((".toml", ".md"))
+    ]
+    assert data_files, "the package ships no data files, so this guard is looking at nothing"
+    for relative in data_files:
+        assert any(
+            Path(relative).match(pattern) for pattern in declared
+        ), f"{relative} is not matched by any declared package-data pattern"
