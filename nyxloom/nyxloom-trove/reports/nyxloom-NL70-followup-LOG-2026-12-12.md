@@ -1378,3 +1378,53 @@
   `nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md`,
   and this follow-up log. The committed receipt row was not refreshed.
 - No gate has yet run for this code change; no release or push occurred.
+
+## 2026-12-14 — Volker round-4 closure and final code-gate evidence
+
+- The Volker round-4 review returned **PASS, no blockers**. Its caller-owned
+  route record says `deepseek-pi-volker`; the caller selected model
+  `deepseek-v4.1-flash-eco` and thinking effort `high`. The route marker names
+  the route only; it does not encode the model or effort. Review report:
+  `/workspaces/vbpub/artifacts/release-program-20261027/pi/reports/nyxloom-NL70-final-review-2026-12-14-volker-round4.md`;
+  caller route record:
+  `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-final-review-20261214-volker-round4.route`.
+- Round-4 findings N-I, N-J, and N-K are fixed in code commit
+  `f53420a0c7a496a4f99b42b78b2af637b2cd2259`. N-L remains a non-blocking
+  evidence limitation: the earlier run-to-commit mapping is not established.
+  The review notes that the named inventory-fix run's commit is not on this
+  branch and that the producer of `53087b96f` is unnamed. No mapping is added
+  or inferred here.
+- The final registered `tester-unified` gate was run
+  `rgw-20261214T032855-p1868350-tester-unified-v1001` on host `v1001`, at code
+  commit `f53420a0c7a496a4f99b42b78b2af637b2cd2259`, against base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`: R0 PASS, R1 PASS, exit 0;
+  2,974/2,974 changed executable lines, 628/628 branches, 14 considered files,
+  100.0%; Assay `12.4.2.dev3063+gf53420a0c`; roots `src`,
+  `tools/jsonl-metrics.py`, and `tools/nl70_receipt_row.py`.
+- Evidence fields are separated by source. The structured verdict records the
+  commit, resolved base, PASS outcome, exit code, R0/R1 claims, coverage
+  counts, percentage, and Assay version; it has no run-id, host, or
+  `slice_oom_kill_delta` field. The wrapper log records run
+  `rgw-20261214T032855-p1868350-tester-unified-v1001`, host `v1001`, the
+  host-verified commit, and `slice_oom_kill_delta=0`. That zero is the host
+  gate-slice aggregate, not per-lane memory accounting. The lane log says the
+  lane declares no `resources.memory` and is not memory-accounted for admission.
+  Structured verdict:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261214T032855-p1868350-tester-unified-v1001.verdict-1.json`;
+  wrapper log:
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261214T032855-p1868350-tester-unified-v1001.log`;
+  lane log:
+  `/home/vscode/controller/remote-gates/rgw-20261214T032855-p1868350-tester-unified-v1001/lane.log`.
+- At the start of this append, the branch was clean at `f53420a0c7a496a4f99b42b78b2af637b2cd2259`; current main
+  `2c324e6925b16e5f79fc502f13a542d15d565b1d` is an ancestor of that code
+  commit. N-M is closed with this durable range proof for the previous gate
+  snapshot at exact round-4 HEAD `46bdb53e719b3c1fa5bd5d95bbc900b9ca1b1c5a`:
+
+  ```text
+  $ git diff --name-only fe3d6cc03fd610462d24536f6068efded9660042..46bdb53e719b3c1fa5bd5d95bbc900b9ca1b1c5a
+  nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md
+  EXIT=0
+  ```
+
+- No gate is claimed for the two post-gate log-only commits. No release or push
+  occurred.
