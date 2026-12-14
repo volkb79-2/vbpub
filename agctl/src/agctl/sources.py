@@ -311,10 +311,19 @@ def scan_results(config) -> GateScan:
         lane = lane if isinstance(lane, str) else ""
         recorded = result.get("verdict") if result is not None else None
         recorded = recorded if isinstance(recorded, str) else ""
+        # CTL-118/A2: `result.json` is the runner's own validated record -- it is written ONLY after
+        # `collect` has checked the sha binding, and since 2026-12-14 it says so in `binding`. A
+        # `lane.log` verdict line, by contrast, is written by run-gate INSIDE the container and says
+        # nothing about which commit was checked out; it is present even for a PASS the runner then
+        # REFUSED as unbound. So when the runner's record carries a verified binding, the READER
+        # takes it and the log line is no longer a competing authority.
+        bound = (result.get("binding") if result is not None else None) == "verified"
         line = bounded.last_line_with_prefix(path / LANE_LOG, VERDICT_PREFIX) if lane else None
         verdict = parse_lane_verdict(line, lane) if lane else ""
         verdict_source = f"{LANE_LOG}: run-gate verdict line" if verdict else ""
-        if not verdict and recorded:
+        if bound and recorded:
+            verdict, verdict_source = recorded, f"{RESULT_JSON}: binding verified"
+        elif not verdict and recorded:
             verdict, verdict_source = recorded, RESULT_JSON
         if not verdict:
             verdict_source = ""
