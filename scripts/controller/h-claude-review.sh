@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
 # shellcheck source=lib.sh
-# Start an independent Claude review (AGC-17). Same shape as codex-review.sh: it
-# sets the REVIEW role facts and hands off to h-claude-job.sh, so the record and
-# the contract are shared with every other harness.
+# shellcheck disable=SC1091 # the shared config/host-table loader is sourced by path, not followed
+# Start an independent Claude review AND adjudicate what it did (A4/AGC-10).
+# Same shape as h-codex-review.sh: the shared `review_adjudicate` in lib.sh is
+# the ONE implementation, so the rule for a reviewer that CAN write is stated
+# once -- a change under the reviewer's own trailer is REVIEW-FIXED-TREE, any
+# other change is REVIEW-MODIFIED-TREE, an unsettled class is REVIEW-NOT-SETTLED
+# and a success class with no report is REVIEW-NO-REPORT.
+#
+# WHY NOT `exec` (the change from 2026-12-14): an `exec` cannot run code after
+# its child settles, so this wrapper could not adjudicate anything and a Claude
+# review that modified the tree or never settled read GREEN to every consumer.
 #
 # A role is a PROMPT, never a sandbox (operator 2026-12-13): the read-only
 # instruction lives in the appended rule paragraph, not in a narrowed tool set.
+#
+# Exit codes: 0 clean; 4 REVIEW-MODIFIED-TREE; 2 REVIEW-NO-REPORT; 6
+# REVIEW-NOT-SETTLED; 2 usage/refusal before anything launched; otherwise the
+# child's own status, unchanged.
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
@@ -13,7 +25,48 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 . "$SCRIPT_DIR/lib.sh"
 case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 controller_init || exit 2
+
+usage() {
+  echo "usage: $0 <worktree> <absolute-prompt-file> <run-name> [--report <absolute-path>] [--resume <session-id>]" >&2
+  exit 2
+}
+[[ $# -ge 3 ]] || usage
+worktree=$(realpath -e -- "$1" 2>/dev/null) || { echo "h-claude-review: no such worktree: $1" >&2; exit 2; }
+name=$3
+for arg in "$@"; do
+  [[ $arg == --detach ]] && {
+    echo 'h-claude-review: --detach cannot adjudicate a review; run it in the foreground (ctl review -H claude without --detach)' >&2
+    exit 2
+  }
+done
+git -C "$worktree" rev-parse --git-dir >/dev/null 2>&1 || { echo "h-claude-review: not a git checkout: $worktree" >&2; exit 3; }
+
+# The route's ONE trailer line, read from job-check.sh's mapping -- not restated.
+review_trailer_for_route() {
+  local route=$1
+  case $route in
+    sol) printf 'Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>' ;;
+    luna) printf 'Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>' ;;
+    claude) printf 'Co-Authored-By: Claude Code <noreply@anthropic.com>' ;;
+    *) printf 'Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>' ;;
+  esac
+}
+
 export CLAUDE_JOB_ROUTE=claude
 export CLAUDE_JOB_EFFORT=${CLAUDE_REVIEW_EFFORT:?CLAUDE_REVIEW_EFFORT is not set: it comes from scripts/controller/.env.controller}
 export CLAUDE_JOB_ROLE=review
-exec "$SCRIPT_DIR/h-claude-job.sh" "$@"
+
+out=${CONTROLLER_RUNS_DIR:?CONTROLLER_RUNS_DIR is not configured (see .env.controller)}
+marker=$out/$name.done
+# shellcheck disable=SC2034 # read by review_adjudicate's helpers inside lib.sh
+marker_before=$(stat -c %y -- "$marker" 2>/dev/null || printf 'absent')
+before_head=$(git -C "$worktree" --no-optional-locks rev-parse HEAD 2>/dev/null) || {
+  echo "h-claude-review: cannot record the worktree HEAD: $worktree" >&2; exit 2; }
+before_digest=$(review_tree_digest "$worktree") || {
+  echo "h-claude-review: cannot record the worktree state: $worktree" >&2; exit 2; }
+reviewer_trailer=$(review_trailer_for_route "$CLAUDE_JOB_ROUTE")
+
+rc=0
+"$SCRIPT_DIR/h-claude-job.sh" "$@" || rc=$?
+review_adjudicate "$worktree" "$marker" "$before_head" "$before_digest" "$reviewer_trailer" "$rc"
+exit $?

@@ -133,4 +133,72 @@ marker_before=$(stat -c %y -- "$marker")
 review_verdict_line "$marker" REVIEW-MODIFIED-TREE && fail 'a verdict was stamped onto an earlier run'"'"'s marker'
 grep -qF 'REVIEW-MODIFIED-TREE' "$marker" && fail 'the earlier run'"'"'s marker was modified'
 
-echo 'PASS review-adjudication: tree state and its index leg, marker ownership, outcome class, reviewer-trailer separation, verdict placement and refusal'
+# --- 5. review_adjudicate: the whole verdict, all seven outcomes --------------
+# Step 3 of the design: the ONE adjudicator the Codex and Claude review wrappers
+# now call instead of `exec`ing their child. ORDER MATTERS in each case: baseline
+# the tree, THEN mutate it, THEN adjudicate. A probe that baselines after the
+# mutation compares two identical states and reads clean -- measured while
+# building this, and the reason this helper is structured this way.
+ADJ_RUNS=$ROOT/adjruns
+mkdir -p "$ADJ_RUNS"
+# shellcheck disable=SC2034 # read by review_adjudicate inside lib.sh
+CONTROLLER_RUNS_DIR=$ADJ_RUNS
+ADJ_TRAILER='Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>'
+adj_baseline() { ADJ_H=$(git -C "$WT" rev-parse HEAD); ADJ_D=$(review_tree_digest "$WT"); }
+adj_case() { # label, outcome, launch rc, write-last(0|1) -> prints rc and verdict
+  local label=$1 outcome=$2 launch=$3 write_last=$4 marker rc v
+  marker=$ADJ_RUNS/$label.done
+  # shellcheck disable=SC2034 # read by marker_is_ours inside lib.sh
+  marker_before=absent
+  printf 'EXIT=%s OUTCOME=%s\n' "$launch" "$outcome" > "$marker"
+  rm -f -- "$ADJ_RUNS/$label.last.txt"
+  (( write_last )) && printf 'the review text\n' > "$ADJ_RUNS/$label.last.txt"
+  review_adjudicate "$WT" "$marker" "$ADJ_H" "$ADJ_D" "$ADJ_TRAILER" "$launch" >/dev/null 2>&1
+  rc=$?
+  v=$(grep -o 'REVIEW-[A-Z-]*' "$marker" | tail -1)
+  printf '%s %s\n' "$rc" "$v"
+}
+# A FRESH worktree for this block, so the earlier mutations above cannot leak in.
+ADJ_WT=$ROOT/adjwt
+git init -q -- "$ADJ_WT" || fail 'cannot create the adjudication worktree'
+git -C "$ADJ_WT" config user.email reviewer@example.com
+git -C "$ADJ_WT" config user.name Reviewer
+git -C "$ADJ_WT" commit -q --allow-empty -m base || fail 'cannot create the adjudication base'
+adj_wt=$WT # restore the shared name the blocks above use before this one
+WT=$ADJ_WT
+
+adj_baseline; equal "$(adj_case clean SUCCESS 0 1)" '0 ' 'a clean review must be clean (no verdict word)'
+adj_baseline
+git -C "$WT" commit -q --allow-empty -m "an easy fix under the reviewer's own trailer
+
+$ADJ_TRAILER" || fail 'cannot create the reviewer fix'
+equal "$(adj_case allowed-fix SUCCESS 0 1)" '0 REVIEW-FIXED-TREE' \
+  'a commit under the reviewer trailer is an ALLOWED fix, not a modification'
+adj_baseline
+git -C "$WT" commit -q --allow-empty -m 'a commit with no trailer' || fail 'cannot create the foreign commit'
+equal "$(adj_case foreign-commit SUCCESS 0 1)" '4 REVIEW-MODIFIED-TREE' \
+  'a commit without the reviewer trailer is a modification'
+adj_baseline
+printf 'x\n' >> "$WT/uncommitted.txt"
+equal "$(adj_case dirty-tree SUCCESS 0 1)" '4 REVIEW-MODIFIED-TREE' \
+  'an uncommitted edit is a modification (no trailer can authorise it)'
+# The non-tree verdicts. A success class needs REVIEW TEXT to be clean; a
+# settled-but-not-success class is REVIEW-NOT-SETTLED; a nonzero launch passes
+# its own status through and writes no verdict of its own.
+adj_baseline
+equal "$(adj_case no-report SUCCESS 0 0)" '2 REVIEW-NO-REPORT' \
+  'a success class with no review text must not read clean'
+equal "$(adj_case context-full CONTEXT-FULL 0 1)" '6 REVIEW-NOT-SETTLED' \
+  'a settled non-success class must not read clean'
+# CODE-EXIT is codex-impl.sh's OWN name for "exited 0" -- a codex review is
+# never given --report, so that is its success class. A hardcoded SUCCESS-only
+# whitelist would fail every real Codex review while passing this test (a
+# measured near-value witness, CTL-126 point 3), so the class is pinned here.
+equal "$(adj_case codex-exit CODE-EXIT 0 1)" '0 ' \
+  "codex-impl's CODE-EXIT with review text is a settled success"
+equal "$(adj_case codex-exit-no-text CODE-EXIT 0 0)" '2 REVIEW-NO-REPORT' \
+  'CODE-EXIT with no review text is still REVIEW-NO-REPORT'
+equal "$(adj_case nonzero SUCCESS 3 1)" '3 ' 'a nonzero launch passes its own status through'
+WT=$adj_wt
+
+echo 'PASS review-adjudication: tree state and its index leg, marker ownership, outcome class, reviewer-trailer separation, verdict placement and refusal, and the seven verdicts review_adjudicate returns'
