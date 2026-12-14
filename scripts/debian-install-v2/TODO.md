@@ -110,19 +110,24 @@ the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; th
 by a bounded joint search over same-change edits against the actual installed pool. Every candidate
 must pass the FULL plan, with the exact predicate `plan_pool(...).root_size >= current_sectors`
 (not merely growth past the planned size), and an LVM candidate must also pass `plan_lvs` with the
-PV's estimated VG extents. The search checks every integer root basis point by one from the
-configured percentage through 100%, paired with the first eight percentage data volumes
+PV's estimated VG extents. The search checks every integer root basis point by one from the first
+basis point above the configured percentage through 100%, paired with the first eight percentage data volumes
 individually, a joint reduction across all percentage volumes, or the LVM `pv_size`; it also tests
 `vg_free_gib = 0` and every non-star LV at its supported minimum, separately and combined. The
 joint partition candidate computes each volume's floor from the actual pool and its filesystem,
 then allocates the required reduction in proportion to each volume's remaining headroom. The
 first-eight cap bounds one-dial probes only; the all-volume joint candidate covers later volumes.
+When a fixed `partitioning.reserve_gb` is present, zero-reserve candidates are part of the same
+joint root/data search rather than a separate pass; the all-volume joint candidate substitutes for
+repeated one-dial reserve probes. The whole fallback search is bounded at 64,001 `plan_pool` probes
+and measured about 1.03 s on the worst reserve-bearing LVM shape.
 The `lvm-volume-sizes` candidate itself lowers fixed-GiB LVs to 1 GiB and percentage LVs to the
-planner's 64 MiB extent minimum before `plan_lvs` validates it, so the advice and counterfactual
-describe the same edit.
+planner's 64 MiB extent minimum before `plan_lvs` validates it. Advice is rendered from the accepted
+candidate, so every LVM sentence names every edit it performs, including a percentage `pv_size`
+reduction alongside the LV-size and/or `vg_free_gib` reduction.
 Partition-volume advice precedes root-only. For LVM, `pv_size` precedes `vg_free_gib`, LV-size
 reduction, and their combination; a `"*"` PV tries the unchanged root-only raise before the
-LV-size fallback. A `partitioning.reserve_gb` reduction is tried only after that search.
+LV-size fallback.
 Otherwise the message says use a larger pool to grow the percentage root, meaning the bounded
 search found no witness; it does not claim that no same-change edit exists outside the searched
 space.
