@@ -6,6 +6,7 @@ import json
 import re
 import runpy
 import sys
+import tomllib
 import urllib.parse
 from pathlib import Path
 
@@ -488,25 +489,103 @@ def test_nl70_receipt_renderer_and_commit_suffix_oracle():
 
 
 @pytest.mark.parametrize(
-    "case,path,value,delete",
+    "case,path,value,delete,expected_message",
     [
-        ("claims-missing", ("claims",), None, True),
-        ("claims-not-list", ("claims",), {}, False),
-        ("claims-too-short", ("claims",), [{"rigor": "R0"}], False),
-        ("R0-not-mapping", ("claims", 0), None, False),
-        ("R1-not-mapping", ("claims", 1), None, False),
-        ("R0-wrong-rigor", ("claims", 0, "rigor"), "R1", False),
-        ("R1-wrong-rigor", ("claims", 1, "rigor"), "R0", False),
-        ("coverage-not-mapping", ("claims", 1, "coverage"), [], False),
-        ("judgment-not-mapping", ("judgment",), [], False),
-        ("r1-judgment-not-mapping", ("judgment", "r1"), [], False),
-        ("resolved-not-mapping", ("judgment", "resolved"), [], False),
-        ("artifact-paths-not-mapping", ("artifact_paths",), [], False),
-        ("missing-required-run-id", ("run_id",), None, True),
+        (
+            "claims-missing",
+            ("claims",),
+            None,
+            True,
+            "invalid NL-70 receipt shape: 'claims'",
+        ),
+        (
+            "claims-not-list",
+            ("claims",),
+            {},
+            False,
+            "receipt claims must contain R0 and R1 entries",
+        ),
+        (
+            "claims-too-short",
+            ("claims",),
+            [{"rigor": "R0"}],
+            False,
+            "receipt claims must contain R0 and R1 entries",
+        ),
+        (
+            "R0-not-mapping",
+            ("claims", 0),
+            None,
+            False,
+            "receipt R0 and R1 claims must be objects",
+        ),
+        (
+            "R1-not-mapping",
+            ("claims", 1),
+            None,
+            False,
+            "receipt R0 and R1 claims must be objects",
+        ),
+        (
+            "R0-wrong-rigor",
+            ("claims", 0, "rigor"),
+            "R1",
+            False,
+            "receipt claims must be ordered R0 then R1",
+        ),
+        (
+            "R1-wrong-rigor",
+            ("claims", 1, "rigor"),
+            "R0",
+            False,
+            "receipt claims must be ordered R0 then R1",
+        ),
+        (
+            "coverage-not-mapping",
+            ("claims", 1, "coverage"),
+            [],
+            False,
+            "receipt R1 coverage must be an object",
+        ),
+        (
+            "judgment-not-mapping",
+            ("judgment",),
+            [],
+            False,
+            "receipt judgment must be an object",
+        ),
+        (
+            "r1-judgment-not-mapping",
+            ("judgment", "r1"),
+            [],
+            False,
+            "receipt judgment and artifact paths must be objects",
+        ),
+        (
+            "resolved-not-mapping",
+            ("judgment", "resolved"),
+            [],
+            False,
+            "receipt judgment and artifact paths must be objects",
+        ),
+        (
+            "artifact-paths-not-mapping",
+            ("artifact_paths",),
+            [],
+            False,
+            "receipt judgment and artifact paths must be objects",
+        ),
+        (
+            "missing-required-run-id",
+            ("run_id",),
+            None,
+            True,
+            "invalid NL-70 receipt shape: 'run_id'",
+        ),
     ],
 )
 def test_nl70_receipt_renderer_rejects_malformed_shapes(
-    case, path, value, delete
+    case, path, value, delete, expected_message
 ):
     receipt = json.loads(NL70_RECEIPT.read_text(encoding="utf-8"))
     if case == "claims-not-list":
@@ -519,8 +598,41 @@ def test_nl70_receipt_renderer_rejects_malformed_shapes(
     else:
         parent[path[-1]] = value
 
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError, match=rf"^{re.escape(expected_message)}$"
+    ):
         _nl70_row_renderer()(receipt)
+
+
+def test_tester_unified_judges_or_explains_every_top_level_tool():
+    assay = tomllib.loads(
+        (PROJECT / "assay.toml").read_text(encoding="utf-8")
+    )
+    source_roots = set(assay["lanes"]["tester-unified"]["judge"]["source_roots"])
+    tool_roots = {
+        root for root in source_roots if root == "tools" or root.startswith("tools/")
+    }
+    top_level_tools = {
+        f"tools/{path.name}" for path in (PROJECT / "tools").glob("*.py")
+    }
+
+    # Each exclusion is an explicit, reviewed policy exception keyed by exact
+    # tool path and paired with its concrete reason. The current tools are all
+    # judged, so there are no exclusions.
+    excluded_tools: dict[str, str] = {}
+
+    assert "tools" not in source_roots
+    assert all(
+        root.startswith("tools/")
+        and Path(root).parent == Path("tools")
+        and Path(root).suffix == ".py"
+        and not any(character in root for character in "*?[]")
+        for root in tool_roots
+    )
+    assert all(reason.strip() for reason in excluded_tools.values())
+    assert tool_roots.isdisjoint(excluded_tools)
+    assert set(excluded_tools).issubset(top_level_tools)
+    assert top_level_tools == tool_roots | set(excluded_tools)
 
 
 def test_nl70_receipt_row_replacement_rejects_invalid_utf8():
@@ -573,6 +685,7 @@ def test_nl70_receipt_row_default_paths_and_report_are_current(
 
     assert code == 0
     assert output.out == ""
+    assert output.err == "nl70_receipt_row: report row is current\n"
 
 
 def test_nl70_receipt_row_cli_default_prints_updated_report_without_writing(
