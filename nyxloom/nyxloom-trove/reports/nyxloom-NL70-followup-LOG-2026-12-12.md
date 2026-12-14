@@ -1656,3 +1656,7 @@ gate for either post-gate log commit.
   statuses. The claims match those outputs; it changes no code or tests and
   leaves the prior N-S/N-T section untouched. No tests or gate were run or
   rerun for this log-only correction.
+
+## 2026-12-14 — N-X wording clarification
+
+- **N-V — “branch tip” is time-relative.** In that entry, “branch tip” means the integration branch tip at merge time, `c7d6402aa2f916150c48254cf86a9c7922b23cfa`, not the later final-review HEAD, `f64c21e4ba9becdbc28b159df95789e3a898442c`. The recorded parent output for merge `28229727c106fb643a065a26c6d624887e9ed963` proves the distinction: its first parent is `c7d6402aa2f916150c48254cf86a9c7922b23cfa`. The later heads `a6ca462dd57f9c96df8198f06dd052cfe9ff7d0a` and `f64c21e4ba9becdbc28b159df95789e3a898442c` add only the two log-only commits.
