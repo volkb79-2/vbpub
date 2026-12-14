@@ -81,6 +81,39 @@ Either way it needs a witness: a caller writes `stage2_done` → the unit still 
 **Until this is fixed, no acceptance result may trust a `stage2_done` written by a caller; read `@cow`, the
 root size and the fstab instead.**
 
+**The interim workaround held.** Removing the marker write from the acceptance seed's generator (and
+re-running against the `installed` checkpoint) produced a genuine stage two: the unit ran on the next boot
+and the disk gained `@cow`, a grown root and the `/srv/cow` row. So (a) is a workaround, not a fix.
+
+## OPEN (IC-M1c, 2026-12-14): "the live mount reports `user_subvol_rm_allowed`" is not a check you can run
+
+The IC-M1c milestone says its last evidence is that the live `/srv/cow` mount *reports*
+`user_subvol_rm_allowed`. **Measured on the acceptance run's own disk, that phrasing cannot be
+executed**, and three attempted oracles were tried and each was rejected by a positive/negative
+control rather than accepted on a plausible-looking green:
+
+1. **`/proc/mounts` does not carry it.** Mounting the same superblock *with* the option explicitly
+   still shows `rw,noatime,compress=zstd:1,ssd,discard=async,space_cache=v2,subvolid=267`.
+   `user_subvol_rm_allowed` is a superblock flag, and the kernel does not echo it per mount, so
+   `grep user_subvol_rm_allowed /proc/mounts` can never pass. Anyone who "verified" the milestone that
+   way got a green from a mount they never made.
+2. **"An unprivileged user can delete a subvolume it created" is vacuous.** btrfs lets a subvolume's
+   **owner** delete it regardless of the flag. The pre-fix disk (which has no `user_subvol_rm_allowed`
+   in `/etc/fstab` at all) answers *CAN delete* to that test exactly as the post-fix disk does.
+3. **A non-owner delete is domain-filtered first.** With the flag ON the kernel moves the refusal from
+   `EPERM` (`Operation not permitted`) to `EACCES` (`Permission denied`), which shows the flag is
+   *reaching the kernel* — but in a containerised mount namespace the delete is still refused
+   (`btrfs` also reports `cannot read default subvolume id: Operation not permitted`). So the errno
+   distinguishes the two mount states, and the operation still does not succeed. Not a usable oracle:
+   a test keyed to "delete succeeded" would be red on a correct host.
+
+**So what CAN be asserted, and is what the acceptance run now records:** the option is present on the
+`/srv/cow` row of `/etc/fstab` — the durable, reviewable artifact — and the kernel's errno response
+demonstrates it takes effect (item 3). **`/proc/mounts` is the third thing in this product whose
+documented check is not its real check** (with the vfat UUID shape and the `stage2_done` contract),
+and IC-M1c should be rewritten to name the fstab row plus the errno differential, or to define the
+check as a `btrfs` operation run with full privilege on the host after first boot.
+
 ## OPEN (IC-M1a follow-ups, 2026-11-24): btrfs swap, installed-host re-benchmark, and integration
 
 **Status:** open by the IC-M1a package split; no host or VM work belongs here.
