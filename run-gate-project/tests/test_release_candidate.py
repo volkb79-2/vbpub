@@ -2126,6 +2126,8 @@ def test_release_image_builder_checks_governed_parent_and_exact_labels(tmp_path)
     assert refused.returncode == 2, refused.stderr
     assert ("missing required tester-unified build input(s): "
             "CGROUP_PARENT_DEV_GATES or --cgroup-parent" in refused.stderr)
+    assert 'missing_inputs+=("CGROUP_PARENT_DEV_GATES or --cgroup-parent")' in builder
+    assert "missing required tester-unified build input(s)" in builder
     assert 'tester_gate_args=(--cwd run-gate-project --cgroup-parent "$cgroup_parent")' in builder
     assert 'tester_gate_args+=(--image "$preflight_image")' in builder
     assert 'cmru tester-gate "${tester_gate_args[@]}" /bin/true' in builder
