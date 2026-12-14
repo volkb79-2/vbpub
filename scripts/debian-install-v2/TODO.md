@@ -40,6 +40,47 @@ import in the test suite at once, so it wants its own gate).
 **What this is NOT:** it is not part of IC-M1c. IC-M1c proves the install-and-consume sequence; a
 rename during that would invalidate the exact ISO the sequence was proven on. Backlogged deliberately.
 
+## OPEN (DIV2-BL-29, 2026-12-14): a caller must NOT write `stage2_done` — it defeats the stage-two unit
+
+**Found live on r1002** while running the IC-M1c acceptance sequence, and it produced a *false green*: a
+`stage2_done` containing `rc=0` sitting beside a disk whose root was still 13.50 GiB with **no `@cow`
+subvolume** and no `/srv/cow` fstab row.
+
+**The contract nobody wrote down.** Stage one does *not* complete the disk work. It installs the packages,
+writes `/etc/vbpub/bootstrap.env`, writes `vbpub-bootstrap-stage2.service`, touches
+`/var/lib/vbpub/bootstrap/stage1_done`, records `reboot: scheduled`, and reboots. The **real** stage two is
+that unit, which runs `resume --yes` on the *next* boot and is what calls `_stage2()` → `_stage2_btrfs()`
+(`installer.py:6176`): the root grow (`_grow_root_to_plan()`), the data area (`_configure_data_area()`, which
+creates `@cow`), the swap partitions, and finally the genuine completion marker.
+
+The unit carries, by design (`installer.py:5537`):
+
+```
+ConditionPathExists=/var/lib/vbpub/bootstrap/stage1_done
+ConditionPathExists=!/var/lib/vbpub/bootstrap/stage2_done
+```
+
+**So any caller that writes `stage2_done` after stage one returns 0 does two bad things at once:** it records
+*stage one's exit code* under *stage two's* name, and it makes the unit skip itself, so the disk work never
+happens. The state file then reads `phase: stage1 | status: running` while the marker claims success.
+
+This was hit through the NoCloud seed runner, but the same trap applies to *every* consumer: a cloud-init
+`runcmd`, a manual `resume --yes`, a CI wrapper, an operator following a recipe. `build_customscript_bundle`
+returns `completionMarker` (`customscript.py:192`) and a caller can reasonably read that as "write this when
+you are done" — which is exactly the wrong reading for a btrfs stage two.
+
+**Fix direction (decide, then gate):** the bundle should not hand a caller a marker path that is the
+installer's own resume condition. Either
+(a) `build_customscript_bundle` returns no `completionMarker` for the reboot-crossing path, or a distinct
+"stage-one-finished" sentinel that is **not** `stage2_done`, and `customscript.py`'s docstring says plainly
+that stage two has not run yet; or
+(b) the unit's condition keys on a separate sentinel written only by `_stage2_btrfs()`'s completion path, so a
+stray `stage2_done` cannot suppress the unit.
+
+Either way it needs a witness: a caller writes `stage2_done` → the unit still runs → `@cow` exists.
+**Until this is fixed, no acceptance result may trust a `stage2_done` written by a caller; read `@cow`, the
+root size and the fstab instead.**
+
 ## OPEN (IC-M1a follow-ups, 2026-11-24): btrfs swap, installed-host re-benchmark, and integration
 
 **Status:** open by the IC-M1a package split; no host or VM work belongs here.
