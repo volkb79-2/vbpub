@@ -2,10 +2,23 @@
 
 Rust uses a sibling image because adding the toolchain to `tester-unified`
 would rebuild the shared Python gate environment for a separate language
-consumer. The base and cargo-tool versions match the measured R-0 image.
-CMRU's reviewed Rust version resolver and lock/image refresh are later R-5
-work; this bootstrap image preserves the R-0 pins as explicit Docker build
-arguments.
+consumer. The final filesystem starts from the same released first-party
+`tester-base` as every other gate image. The upstream `rust` image is a separate
+external toolchain stage: the Dockerfile copies `/usr/local/cargo` and
+`/usr/local/rustup` from it into the tester-base filesystem and records both
+source identities as labels.
+
+This split is deliberate. `tester-base` is our own artifact, so its committed
+pin carries `internal = true`, derives `age_window_days = 0`, and is resolved
+in the released regime. The upstream Rust toolchain is not ours, so it keeps
+the estate's normal 14-day external age window. Starting the final image from
+the Rust image would instead make an external image the effective base and
+hide that policy distinction.
+
+CMRU's reviewed Rust version resolver and lock/image refresh remain the source
+of the committed tag+digest records. Developer builds use `tester-base:local`
+and the Dockerfile's Rust pin; the CMRU release path uses only released
+records.
 
 The image fetches the hostobs lock during build, then stores only the Cargo
 tool binaries, registry index, and `.crate` archives. It does not vendor
@@ -39,3 +52,9 @@ Every lane selects `network = "none"` and uses `--locked --offline`. A lock
 change of the registry set therefore requires a reviewed image rebuild (a
 workspace-member-only edit does not); a missing crate or altered archive is a
 named precheck failure, before Cargo can attempt a network request.
+
+The release transaction follows `tester-unified`'s established image shape:
+build once under a private per-commit candidate tag, gate that exact image,
+then apply and verify registry names without rebuilding. `VERSION` stays
+`0.0.0` until CMRU writes the release version; only the controller publishes
+the resulting `:latest` and immutable version tag.

@@ -27,7 +27,7 @@ def test_release_record_is_an_internal_zero_age_tester_base_pin():
     target = config["versions"]["targets"]["oci.tester-base"]
     resolved = target["resolved"]
     source = resolved["sources"]["oci"]
-    assert target["age_window_days"] == 0
+    assert "age_window_days" not in target
     assert target["oci"] == {
         "image": "ghcr.io/volkb79-2/tester-base",
         "tag": "{version}",
@@ -47,6 +47,30 @@ def test_release_base_uses_the_recorded_tag_and_digest():
     base, version = module.release_base()
     assert version == "0.2.0"
     assert base == f"ghcr.io/volkb79-2/tester-base:0.2.0@{DIGEST}"
+
+
+def test_release_base_refuses_duplicated_age_policy_and_a_non_released_override(tmp_path):
+    module = load_release_image()
+    source = (ROOT / "cmru.toml").read_text(encoding="utf-8")
+    duplicated = tmp_path / "duplicated.toml"
+    duplicated.write_text(
+        source.replace(
+            'constraint = ">=0.2.0,<0.3.0"',
+            'constraint = ">=0.2.0,<0.3.0"\nage_window_days = 0',
+            1,
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(SystemExit, match="derive its zero age window"):
+        module.release_base(duplicated)
+
+    dev_build = tmp_path / "dev-build.toml"
+    dev_build.write_text(
+        source.replace('resolved_regime = "released"', 'resolved_regime = "dev-build"'),
+        encoding="utf-8",
+    )
+    with pytest.raises(SystemExit, match="resolved in the released regime"):
+        module.release_base(dev_build)
 
 
 def test_release_build_uses_the_digest_and_a_private_candidate_tag(tmp_path):
