@@ -39,6 +39,27 @@ belongs to the harness's model table, not to the alias.**
 4. **The shipped-vs-live drift (`200000` vs `300000`) must be reconciled in the same change** — it is DEC-006, and a
    shipped default that disagrees with the operand in force is worse than no default.
 
+## CORRECTION (same day, after implementing): two of the four cases above were contaminated
+
+The table above was measured with the probe inheriting this cockpit's environment. That environment
+has the settings file's `env` block applied to every Bash call, so it carried the alias trio — and,
+after the first probe ran, claude PERSISTED the resolved model into the lab's
+`~/.claude/settings.json` top-level `model`, which made the next "no model anywhere" case answer for
+the real id. The two conclusions that survive are the ones re-measured with a CLEAN environment and
+the COCKPIT's own user-settings shape (`model: sonnet`):
+
+- **`ANTHROPIC_MODEL=<real id>` outranks the user settings' `model: sonnet`** — a session with the
+  aliases deleted and the pin present answers for `deepseek-v4.1-flash-eco` (exit 0).
+- **Deleting the aliases ALONE fails loudly** — exit 1 on `claude-sonnet-5-5`, exactly the
+  half-applied state, so the launcher refuses an unpinned session instead of reporting it later.
+- `deepseek-v4-pro` and `deepseek-v4-flash` ARE served ids (measured directly); they stop being
+  reachable through `--model opus|haiku` and are named in the refusal instead.
+
+Implementation: `4657ee26f` (launcher refuses a tier word and an unpinned session; shipped
+settings pin `ANTHROPIC_MODEL` and set `autoCompactWindow` 300000 — the route budget 328000 is the
+ceiling, so the trigger sits below it; `scripts/test_docs_in_sync.py` guards the shape and the
+shipped-vs-documented number, both failing on the pre-change file).
+
 ## Residual, still open
 
 The interactive pane measurement (does the FOOTER print the real id once the alias is gone?) is NOT in this record:
