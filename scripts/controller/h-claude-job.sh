@@ -196,7 +196,6 @@ child_args=(--print --output-format stream-json --verbose)
 ((${#resume_args[@]})) && child_args+=("${resume_args[@]}")
 ((${#extra[@]})) && child_args+=("${extra[@]}")
 
-controller_launched=1
 # The lock is held by THIS wrapper for the whole run, and is released in the EXIT
 # trap. `controller_close_ownership_fds` only matters for a child that must not
 # INHERIT the descriptor -- and it must be called in the child's subshell, not
