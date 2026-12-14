@@ -12,8 +12,8 @@
 #   restart  -H pi|claude --compact|--new
 #                                  replace a pane's context (compact retains jobs,
 #                                  new is a clean slate)
-#   job      -H pi|codex|opencode  run an implementation job to completion
-#   review   -H pi|codex           run a review to completion
+#   job      -H pi|codex|opencode|claude  run an implementation job to completion
+#   review   -H pi|codex|claude    run a review to completion
 #   compact                        ONE call for the whole self-compaction path (claude pane)
 #   send                           queue one peer message into a pi inbox
 #   steer  -H codex <pane> <file>  deliver text into a RUNNING pane with a receipt
@@ -103,13 +103,15 @@ case $verb in
       pi) run pi-impl.sh "$@" ;;
       codex) run codex-impl.sh "$@" ;;
       opencode) run opencode-impl.sh "$@" ;;
-      *) refuse "unknown harness: $harness" 'use pi, codex or opencode' ;;
+      claude) run h-claude-job.sh "$@" ;;
+      *) refuse "unknown harness: $harness" 'use pi, codex, opencode or claude' ;;
     esac ;;
   review)
     case $harness in
       pi) run pi-review.sh "$@" ;;
       codex) run codex-review.sh "$@" ;;
-      *) refuse "review is implemented for pi and codex" 'use: ctl review -H pi …' ;;
+      claude) run h-claude-review.sh "$@" ;;
+      *) refuse "review is implemented for pi, codex and claude" 'use: ctl review -H pi …' ;;
     esac ;;
   compact) run ctl-compact.py "$@" ;;
   send) run pi-ctl-send.sh "$@" ;;
