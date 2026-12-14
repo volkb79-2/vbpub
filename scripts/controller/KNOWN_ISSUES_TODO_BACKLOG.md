@@ -3425,3 +3425,25 @@ names the real id and drops `[1m]`; (c) `modelSettings.<that id>.autoCompactWind
 delete the aliases from the shipped settings too, and reconcile the shipped `200000` against the real `300000`.
 
 This SUPERSEDES AGC-24's relabel approach; AGC-24 stays as the record of the drift and the denominator defect.
+
+## CTL-123 — per-call hook records cannot be attributed to a session
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/hooks/ctx-hooks.py`,
+`.controller-state/hooks/hook-log.jsonl`, AGC-25, NL-97
+
+**Measured 2026-12-14.** Every `PostToolUse` record carries `ctx`, `inform`, `urge`, `force`, `soft`, `kind`, `state` and
+a `keys` list — and every per-call record's `keys` includes `session_id` and `transcript_path`, but the record itself stores
+neither. Two controllers share this one state dir, so 2897 per-call rows cannot be separated into two sessions.
+
+Consequence: the question "is session X's pressure note firing, and at what fill?" cannot be answered from the log; it
+had to be answered by grepping `1b51f133` (36 hits, all `readback`/`SessionStart`) and then reading the transcript by hand.
+`SessionStart` and `readback` DO carry the session (in `readback`'s path), so the gap is only the per-call band — the part
+that actually shows the ladder in action.
+
+**Wanted.** Add `session` (the id, or a short hash of it) and `model` to the per-call record. That is exactly the pair
+NL-97's pressure verb needs to report `fill` against the denominator actually in force, and exactly what AGC-25 needs to
+say WHICH session is at a boundary. It is a one-field change in `ctx-hooks.py`'s log call, not a new mechanism: the values
+are already in the hook input (`keys` proves it).
+
+**Why medium.** Without it, every future diagnosis costs a transcript read, and an operator question of the form "did my
+session get told?" is unanswerable from the tool's own log — the state dir becomes write-only evidence.
