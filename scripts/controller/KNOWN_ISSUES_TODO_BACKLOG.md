@@ -3648,3 +3648,32 @@ the report cannot see that a checkout-module import happened.
 3. Require the report's `## Not claimed` section to name every checkout import the run performed, or state
    "none"; the omission is the only thing that made this invisible.
 
+
+## CTL-126 — a mutant that survives by EQUIVALENCE stops the whole lane, and the message reads like a defect
+
+**State:** open (procedure lesson, not code) · **Severity:** medium · **Owner:** controller ·
+**Links:** `tests/mutate-sources.py`, `tests/test-mutations.sh`, `scripts/controller/remote-gate.sh` (A10),
+lane `rgw-20261214T200013-p1741466-suite-v1001`, CTL-118
+
+**Measured 2026-12-14.** The suite lane on `a507c661c` returned `SUMMARY: FAIL checks=638 reported=452
+killed=451` and its ONE real line was `remote-gate-budget-verdict: mutant survived`; the runner then
+STOPPED, leaving 186 registered checks unstarted. The mutant had not found a defect. My A10 rewrite made
+`lane_oom=1` require `$rg_verdict == ERROR`, so the `[[ $rg_verdict != BUDGET_EXCEEDED ]]` guard *inside*
+that branch could never be false; mutating it to `true` changed nothing observable. **A survivor can be
+EQUIVALENCE — dead code the mutation re-presents — not a hole.**
+
+Three things follow:
+1. **Read the FAIL's cause before believing the score.** `reported 452 of 638` is the SYMPTOM (the runner
+   halts on the first survivor by design); the one line naming the mutant is the fact. A 452/638 figure
+   looks like a mass failure and is not.
+2. **When a rewrite makes a condition unreachable, delete the condition AND its mutant in the same change.**
+   Leaving both is what made a green commit read red on mainline for a night: `a507c661c` had already been
+   pushed by another session when its lane came back.
+3. **A second survivor was a witness defect, not a mutant one.** `verdict-anchor` survived because its
+   `not_contains` asserted the absence of `verdict:  BUDGET_EXCEEDED`, while the mutant prints
+   `verdict:  note: run-gate: … verdict BUDGET_EXCEEDED` — which does not contain that substring. A witness
+   that pins a NEAR value can be vacuous; pin the exact rendered form.
+
+**Wanted.** No new machinery. The practice is: after any rewrite of a guarded branch, grep the mutant list
+for targets inside it; run that project's full mutant sweep LOCALLY before launching a lane (the sweep here
+takes ~20 min for 19 remote-gate mutants); and remove dead guards and their mutants together.
