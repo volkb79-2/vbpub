@@ -49,7 +49,7 @@ bash "$CTL" -H slack job >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'an unknown har
 
 # 5. Every operator entry point answers --help with its own header, exit 0.
 entries=(pi-ctl-launch.sh pi-impl.sh codex-impl.sh opencode-impl.sh pi-review.sh codex-review.sh
-  codex-tmux.sh pi-compact-resume.sh pi-new-resume.sh compact-resume.sh clear-resume.sh
+  codex-tmux.sh claude-window.sh pi-compact-resume.sh pi-new-resume.sh compact-resume.sh clear-resume.sh
   pi-ctl-send.sh pi-ctx.sh pi-run-ctl.sh codex-models.sh ctl-status.sh ctl-limits.sh ctl-hygiene.sh
   ctl-doctor.sh job-check.sh job-status.sh resume-read.sh resume-usage-limited.sh hx.sh
   gate-run.sh remote-gate.sh chain-run.sh push-image.sh release-from-wt.sh start-after.sh
