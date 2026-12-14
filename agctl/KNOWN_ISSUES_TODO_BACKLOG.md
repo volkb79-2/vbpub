@@ -4,6 +4,11 @@
 
 Closed items go to `archive/YYYY-QN.md`; format: `docs/BACKLOG-FORMAT.md`.
 
+**Numbering note:** `AGC-15` was never filed (no entry, no reference, in any commit). `AGC-26` spent one round
+as a phantom — four HANDOFF blocks and five compaction prompts named it while no file defined it — and is
+filed for real (`## AGC-26`). Do not read either gap as a lost item; the numbers are labels, and an entry
+exists only when this file has a heading for it.
+
 ## AGC-9 — a Codex review launch appends the IMPLEMENTER rule set (measured, fixed only on an unmerged branch)
 
 **State:** CLOSED — `9a4f28e85` is ON `origin/main` (verified 2026-12-14 by ancestry, not by its state line) 
@@ -603,6 +608,48 @@ STATE session=<id or name> at=<UTC> phase=<CONVERGING|READY-TO-IMPLEMENT|IMPLEME
 merged). Rewrite §3a to name `ctl compact` first and the helper as its implementation; a skill that teaches the
 hand-assembled path is how the atomic verb stays unused. Prove with `agctl skills install|check|list` once the package
 half of AGC-23's skill item lands.
+
+## AGC-26 — a session cannot relaunch itself onto newly installed infra
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/claude-window.sh`,
+`ctl` (`start -H claude`), AGC-17, AGC-20, AGC-22, AGC-14
+
+**Provenance (read this before acting).** This number existed for a round as a *phantom*: four HANDOFF blocks
+and five compaction prompts listed "AGC-26" as an open unit while NO backlog entry defined it. It was first
+named as a **candidate** inside a STATE section ("Reload-after-infra-change … Candidate AGC-26"), and the phrase
+survived rotation into every later prompt. Filed here 2026-12-14 with the text that section actually carried —
+the number is now a real entry, not an assumption.
+
+**Problem.** A session cannot relaunch itself onto newly installed infra. When the rollout changes what a
+harness would load — a skill installed by `agctl skills install` (AGC-13/AGC-23), a wrapper's config block
+(AGC-14), a `.env.controller` value — the RUNNING process never sees it: **Claude Code reads its settings at
+process start and `/compact` does not reload them** (measured, `settings-read-at-process-start.md`). So the
+session's own skill text, model pin and hook set keep whatever they had at launch, and the only remedies are
+"finish this session and relaunch by hand" or "start a new window".
+
+`claude-window.sh` cannot supply the remedy by itself: it always does `tmux new-window` (`:136`), so it has no
+path to **replace the session's own pane**, and the agent has no way to ask for that replacement.
+
+**Wanted — a verb, not a hook or a side effect.**
+1. `ctl relaunch -H <harness> [--resume <session-id>]` writes a **request marker** naming the route it wants
+   (harness/provider/account/model/effort, the AGC-20 dimensions) into the controller state directory.
+2. A **detached helper** waits for the named pane to reach an IDLE boundary, exits the harness (`/exit`, the
+   documented way — never a signal to a PID that may be someone else's), and **respawns in the same pane**
+   with `--resume <session-id>`. `remain-on-exit` is already on (AGC-22), so the pane survives the exit and
+   there is something to respawn into.
+3. The marker is the receipt: `ctl relaunch --status` reports `pending|taken|refused` from the FILE, never
+   from a process name or a `.ok` marker.
+
+**Why this is gated and why it is medium, not high.** A **wrong idle read kills a mid-work session** — that
+is a data-loss class defect, so the helper must take the same preflight `ctl compact` takes: refuse unless the
+pane is at a boundary, and treat "could not read the pane" as REFUSED rather than idle. It is the same
+mechanism as self-compaction one notch up (AGC-20: persist STATE/HANDOFF/guidance/prompt, then start fresh
+elsewhere), and it is only worth building once the compaction path is trustworthy — which is why it waits
+behind the review's BLOCKING set.
+
+**Not this item.** A hook cannot do it (a `Stop` hook fires every turn and cannot tell an idle boundary from a
+waited-on human — the DEC-007 reasoning); a signal to the harness PID is refused (the devcontainer's PID-1
+lesson); and "just tell the operator to restart" is the status quo this item exists to remove.
 
 ## AGC-27 — agctl's declared gate is RED at origin/main: 33 lines of jobs.py/jobs_cli.py have no witness
 
