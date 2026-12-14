@@ -227,10 +227,13 @@ PRUNE_DAYS = 14        # pressure/force/readback-state files untouched this long
 STALE_FROM = _controller_value("inform_tokens")  # the fill where the ladder first says "plan a stop"
 STALE_MIN = 15         # minutes after which HANDOFF.md counts as stale
 HARD_TIMEOUT = 20.0    # a compaction must never wait longer than this
-# `ctx-hooks extract`'s own budgets, named ONCE here: they are CLI knobs, not host
-# configuration, so they have no .env.controller key and no second spelling.
-READBACK_BUDGET_TOKENS = 30_000
-READBACK_TAIL_PROSE_TOKENS = 10_000
+# `ctx-hooks extract`'s budgets are DERIVATIONS of context-policy.json's controller
+# block, like every other token threshold here: this hook is invoked by Claude Code
+# directly and never loads `.env.controller`, so a key there would be dead config.
+# They used to be Python literals while `docs/CONFIGURATION.md` called them host
+# settings -- the defect the policy block's own `_owner` note forbids.
+READBACK_BUDGET_TOKENS = _controller_value("readback_budget_tokens")
+READBACK_TAIL_PROSE_TOKENS = _controller_value("readback_tail_prose_tokens")
 READBACK_TIMEOUT_SECONDS = 15.0
 PROBE_TIMEOUT = 5.0    # the `extract --help` probe's share of the ONE build timeout
 # Options only a NEWER nyxloom-harness knows. The installed 0.13.0 lists none of

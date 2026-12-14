@@ -893,6 +893,11 @@ mutant("scripts/controller/build-readback.py", "build-readback-budget-minimum.py
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-since-marker.py",
        '    if marker:\n        command += ["--since", marker]',
        '    if False:\n        command += ["--since", marker]')
+# The readback budgets must be DERIVATIONS of context-policy.json, not literals:
+# a hook that went back to its own numbers would silently ignore the policy edit.
+mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-readback-budget-literal.py",
+       'READBACK_BUDGET_TOKENS = _controller_value("readback_budget_tokens")',
+       'READBACK_BUDGET_TOKENS = 30_000')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-unknown-tail-option.py",
        '    if tail is not None:', '    if True:')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-error-uses-help-tail.py",
