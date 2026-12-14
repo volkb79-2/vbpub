@@ -34,7 +34,7 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 <!-- cmru: pending release notes begin -->
 
 ### Added
-- Project-local `auto_install` and `remote_rollout` post-transaction destinations with retained-wheel digest evidence and a reference cockpit push hook.
+- Project-local `auto_install` and `remote_rollout` post-transaction destinations with manifest-backed retained-wheel digest evidence, installed-path installer resolution, and a reference cockpit push hook.
 
 <!-- cmru: pending release notes end -->
 

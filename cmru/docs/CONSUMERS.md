@@ -2577,6 +2577,23 @@ wheel-only project, and both tables refuse `bundle`. A `dc-rollout:` hook path
 need not exist when the config is parsed on another host; CMRU requires it to
 be executable when that boundary runs.
 
+For `auto_install`, place a copy of `rollout-cockpit-tools.sh` at an installed
+executable path and set `CMRU_ROLLOUT_INSTALLER` to that absolute path. CMRU
+also finds the script on `PATH` when the override is unset. For example, from
+the vbpub source checkout during setup:
+
+```bash
+install -d /home/vscode/controller/bin
+install -m 0755 mdt-cockpit/scripts/rollout-cockpit-tools.sh /home/vscode/controller/bin/
+export CMRU_ROLLOUT_INSTALLER=/home/vscode/controller/bin/rollout-cockpit-tools.sh
+```
+
+Keep the override in the host's CMRU launch environment. The path is resolved
+at install time, so config parsing on a different host does not need the script.
+CMRU checks the retained wheel against `build.json` or `release.json` and creates
+the installer's checksum sidecar only in a temporary staging directory. The
+retained artifact inventory stays unchanged.
+
 ```toml
 schema_version = 1
 

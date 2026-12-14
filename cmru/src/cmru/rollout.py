@@ -17,7 +17,11 @@ from pathlib import Path, PurePosixPath
 from typing import Mapping, Sequence
 
 
-INSTALLER_SCRIPT = Path(__file__).resolve().parents[3] / "mdt-cockpit/scripts/rollout-cockpit-tools.sh"
+INSTALLER_OVERRIDE = "CMRU_ROLLOUT_INSTALLER"
+# Source-transform contract of the 2026-12-14 cockpit installer, version 1.
+# The script has no asset-base option; these two exact assignments are its v1
+# interface for feeding already-verified retained bytes to its pip workflow.
+INSTALLER_SOURCE_CONTRACT_VERSION = "2026-12-14-v1"
 INSTALLER_BASE_LINE = "base=https://github.com/volkb79-2/vbpub/releases/download"
 INSTALLER_VENV_LINE = "venv_prefix=/opt/mdt/venv"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -75,7 +79,7 @@ def _retained_artifact(
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("project") != name:
         raise RolloutError(f"{name}: retained manifest project does not match: {manifest_path}")
-    artifacts: list[tuple[Path, str, str]] = []
+    artifacts: list[tuple[Path, str]] = []
     accepts_wheel = "wheel" in getattr(project, "artifacts", ("wheel",))
     for artifact in manifest["artifacts"]:
         directory = artifact["directory"]
@@ -83,7 +87,6 @@ def _retained_artifact(
                 or "\\" in directory or PurePosixPath(directory).name != directory):
             raise RolloutError(f"{name}: unsafe retained artifact directory {directory!r}")
         files = artifact["files"]
-        recorded_paths = {entry["path"]: entry["sha256"] for entry in files}
         for entry in files:
             relative = entry["path"]
             parts = PurePosixPath(relative).parts if isinstance(relative, str) else ()
@@ -92,14 +95,11 @@ def _retained_artifact(
             suffix_ok = relative.endswith(".whl") if accepts_wheel else relative.endswith(
                 (".tar.xz", ".tar.gz", ".tgz", ".pyz")
             )
-            if suffix_ok and relative + ".sha256" in recorded_paths:
-                artifacts.append((
-                    root / directory / relative, entry["sha256"],
-                    recorded_paths[relative + ".sha256"],
-                ))
+            if suffix_ok:
+                artifacts.append((root / directory / relative, entry["sha256"]))
     if len(artifacts) != 1:
-        raise RolloutError(f"{name}: expected exactly one sidecar-backed retained artifact; found {len(artifacts)}")
-    wheel, recorded_sha, recorded_sidecar_sha = artifacts[0]
+        raise RolloutError(f"{name}: expected exactly one retained artifact; found {len(artifacts)}")
+    wheel, recorded_sha = artifacts[0]
     if wheel.is_symlink() or not wheel.is_file():
         raise RolloutError(f"{name}: retained artifact is missing or unsafe: {wheel}")
     if wheel.suffix == ".whl":
@@ -124,25 +124,16 @@ def _retained_artifact(
     tag = f"{name}-v{version}"
     if channel == "released" and coordinate != tag:
         raise RolloutError(f"{name}: release result {coordinate!r} does not match retained wheel tag {tag!r}")
-    sidecar = wheel.with_name(wheel.name + ".sha256")
-    if sidecar.is_symlink() or not sidecar.is_file():
-        raise RolloutError(f"{name}: retained wheel sidecar is missing: {sidecar}")
-    match = re.fullmatch(r"([0-9a-f]{64})  (\S+)\n?", sidecar.read_text(encoding="utf-8"))
-    if match is None or match.group(2) != wheel.name:
-        raise RolloutError(f"{name}: malformed retained wheel sidecar: {sidecar}")
-    if not _DIGEST.fullmatch(recorded_sidecar_sha) or _digest(sidecar) != recorded_sidecar_sha:
-        raise RolloutError(f"{name}: retained sidecar differs from artifact inventory: {sidecar}")
     actual = _digest(wheel)
-    if not _DIGEST.fullmatch(recorded_sha) or actual != recorded_sha or actual != match.group(1):
+    if not isinstance(recorded_sha, str) or not _DIGEST.fullmatch(recorded_sha) or actual != recorded_sha:
         raise RolloutError(
-            f"{name}: retained wheel digest mismatch: manifest={recorded_sha} "
-            f"sidecar={match.group(1)} bytes={actual}"
+            f"{name}: retained artifact digest mismatch: manifest={recorded_sha} bytes={actual}"
         )
     commit = manifest.get("source_commit")
     if not isinstance(commit, str) or not commit:
         raise RolloutError(f"{name}: retained manifest has no source commit: {manifest_path}")
     evidence_path = root.parent.parent / "evidence" / "cmru-rollout" / f"{coordinate}.json"
-    return RetainedArtifact(wheel, actual, version, tag, commit, evidence_path)
+    return RetainedArtifact(wheel, recorded_sha, version, tag, commit, evidence_path)
 
 
 def _write_evidence(path: Path, data: dict) -> None:
@@ -195,13 +186,34 @@ def _installed_version(venv: Path, distribution: str) -> str:
     return result.stdout.strip()
 
 
+def _resolve_installer() -> Path:
+    configured = os.environ.get(INSTALLER_OVERRIDE)
+    if configured:
+        candidate = Path(configured)
+        if not candidate.is_absolute():
+            raise LocalInstallError(f"{INSTALLER_OVERRIDE} must name an absolute executable file: {configured}")
+    else:
+        found = shutil.which("rollout-cockpit-tools.sh")
+        if not found:
+            raise LocalInstallError(
+                "rollout-cockpit-tools.sh is not on PATH; set "
+                f"{INSTALLER_OVERRIDE} to its absolute executable path"
+            )
+        candidate = Path(found).absolute()
+    if not candidate.is_file() or not os.access(candidate, os.X_OK):
+        raise LocalInstallError(
+            f"installer is missing or not executable: {candidate}; set "
+            f"{INSTALLER_OVERRIDE} to an absolute executable file"
+        )
+    return candidate
+
+
 def _install_local(destination: str, project: object, wheel: RetainedArtifact) -> str:
     venv = Path(destination.removeprefix("venv:"))
     distribution = str(getattr(project, "scm_dist", None) or project.name)
     if _installed_version(venv, distribution) == wheel.version:
         return "already current"
-    if not INSTALLER_SCRIPT.is_file() or not os.access(INSTALLER_SCRIPT, os.X_OK):
-        raise LocalInstallError(f"{project.name}: installer is missing or not executable: {INSTALLER_SCRIPT}")
+    installer = _resolve_installer()
     expected_name = f"{re.sub(r'[-_.]+', '_', distribution)}-{wheel.version}-py3-none-any.whl"
     if wheel.path.name != expected_name:
         raise LocalInstallError(
@@ -215,16 +227,24 @@ def _install_local(destination: str, project: object, wheel: RetainedArtifact) -
         assets = stage / "assets" / wheel.tag
         assets.mkdir(parents=True)
         shutil.copy2(wheel.path, assets / wheel.path.name)
-        shutil.copy2(wheel.path.with_name(wheel.path.name + ".sha256"), assets)
-        source = INSTALLER_SCRIPT.read_text(encoding="utf-8")
-        if source.count(INSTALLER_BASE_LINE + "\n") != 1 or source.count(INSTALLER_VENV_LINE + "\n") != 1:
-            raise LocalInstallError(f"{project.name}: installer source contract changed: {INSTALLER_SCRIPT}")
-        staged_script = stage / "rollout-cockpit-tools.sh"
-        staged_script.write_text(
-            source.replace(INSTALLER_BASE_LINE + "\n", f"base=file://{stage}/assets\n")
-            .replace(INSTALLER_VENV_LINE + "\n", f"venv_prefix={shlex.quote(str(venv))}\n"),
-            encoding="utf-8",
+        (assets / (wheel.path.name + ".sha256")).write_text(
+            f"{wheel.sha256}  {wheel.path.name}\n", encoding="utf-8",
         )
+        source = installer.read_text(encoding="utf-8")
+        lines = source.splitlines(keepends=True)
+        base_line = INSTALLER_BASE_LINE + "\n"
+        venv_line = INSTALLER_VENV_LINE + "\n"
+        if lines.count(base_line) != 1 or lines.count(venv_line) != 1:
+            raise LocalInstallError(
+                f"{project.name}: installer source contract {INSTALLER_SOURCE_CONTRACT_VERSION} "
+                f"changed: {installer}"
+            )
+        staged_script = stage / "rollout-cockpit-tools.sh"
+        staged_script.write_text("".join(
+            f"base={shlex.quote(f'file://{stage}/assets')}\n" if line == base_line
+            else f"venv_prefix={shlex.quote(str(venv))}\n" if line == venv_line
+            else line for line in lines
+        ), encoding="utf-8")
         staged_script.chmod(0o700)
         result = subprocess.run(
             [str(staged_script), "--tag", wheel.tag],

@@ -124,13 +124,10 @@ def _wheel(tmp_path: Path, channel: str) -> Path:
     wheel = dist / "demo-1.2.3-py3-none-any.whl"
     wheel.write_bytes(b"retained wheel bytes")
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
-    wheel.with_name(wheel.name + ".sha256").write_text(f"{digest}  {wheel.name}\n")
     manifest = {
         "project": "demo", "source_commit": "a" * 40,
         "artifacts": [{"directory": "dist", "files": [
             {"path": wheel.name, "sha256": digest, "bytes": str(wheel.stat().st_size)},
-            {"path": wheel.name + ".sha256", "sha256": hashlib.sha256(
-                wheel.with_name(wheel.name + ".sha256").read_bytes()).hexdigest(), "bytes": "0"},
         ]}],
     }
     (root / ("release.json" if channel == "released" else "build.json")).write_text(json.dumps(manifest))
@@ -173,24 +170,22 @@ def test_hook_argv_provenance_and_channel(tmp_path, monkeypatch, channel):
     assert "--host" not in expected and "--hosts" not in expected
     evidence = json.loads(evidence_path.read_text())
     assert evidence["sha256"] == hashlib.sha256(wheel.read_bytes()).hexdigest()
+    assert not wheel.with_name(wheel.name + ".sha256").exists()
     assert evidence["remote"]["exit_status"] == 0
     assert evidence["remote"]["targets"] == f"ROLLOUT-TARGETS: v1001=ok:{channel} r1002=ok:{channel}"
 
 
-def test_remote_only_tarball_uses_its_retained_sidecar(tmp_path):
+def test_remote_only_tarball_uses_its_retained_manifest_digest(tmp_path):
     root = tmp_path / "demo/artifacts/demo-v1.2.3"
     dist = root / "dist"
     dist.mkdir(parents=True)
     archive = dist / "demo-v1.2.3.tar.xz"
     archive.write_bytes(b"tarball bytes")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    sidecar = dist / (archive.name + ".sha256")
-    sidecar.write_text(f"{digest}  {archive.name}\n")
     (root / "release.json").write_text(json.dumps({
         "project": "demo", "source_commit": "a" * 40,
         "artifacts": [{"directory": "dist", "files": [
             {"path": archive.name, "sha256": digest},
-            {"path": sidecar.name, "sha256": hashlib.sha256(sidecar.read_bytes()).hexdigest()},
         ]}],
     }))
     hook = tmp_path / "generic-hook.sh"
@@ -282,6 +277,30 @@ def test_local_current_transaction_writes_no_evidence(tmp_path, monkeypatch):
     assert not (tmp_path / "demo/evidence/cmru-rollout/build-1.json").exists()
 
 
+def test_installed_layout_resolves_override_or_names_it_on_refusal(tmp_path, monkeypatch):
+    # An installed module has no sibling vbpub checkout. Resolution must never
+    # infer an installer from its site-packages path.
+    monkeypatch.setattr(rollout, "__file__", str(tmp_path / "venv/lib/python3.14/site-packages/cmru/rollout.py"))
+    monkeypatch.delenv("CMRU_ROLLOUT_INSTALLER", raising=False)
+    monkeypatch.setattr(rollout.shutil, "which", lambda _name: None)
+    with pytest.raises(rollout.LocalInstallError, match="CMRU_ROLLOUT_INSTALLER") as error:
+        rollout._resolve_installer()
+    assert "mdt-cockpit/scripts" not in str(error.value)
+
+    installed = tmp_path / "bin/rollout-cockpit-tools.sh"
+    installed.parent.mkdir()
+    installed.write_text("#!/bin/sh\nexit 0\n")
+    installed.chmod(0o755)
+    monkeypatch.setenv("CMRU_ROLLOUT_INSTALLER", str(installed))
+    assert rollout._resolve_installer() == installed
+    monkeypatch.delenv("CMRU_ROLLOUT_INSTALLER")
+    monkeypatch.setattr(rollout.shutil, "which", lambda _name: str(installed))
+    assert rollout._resolve_installer() == installed
+    monkeypatch.setenv("CMRU_ROLLOUT_INSTALLER", "relative/installer.sh")
+    with pytest.raises(rollout.LocalInstallError, match="CMRU_ROLLOUT_INSTALLER must name an absolute"):
+        rollout._resolve_installer()
+
+
 def test_local_install_verifies_exact_version_after_script(tmp_path, monkeypatch):
     wheel = _wheel(tmp_path, "released")
     retained = rollout._retained_artifact(_project(tmp_path, "released"), [wheel.parent.parent], "demo-v1.2.3", "released")
@@ -289,7 +308,7 @@ def test_local_install_verifies_exact_version_after_script(tmp_path, monkeypatch
     script.write_text("#!/bin/sh\n" + rollout.INSTALLER_BASE_LINE + "\n"
                       + rollout.INSTALLER_VENV_LINE + "\nexit 0\n")
     script.chmod(0o755)
-    monkeypatch.setattr(rollout, "INSTALLER_SCRIPT", script)
+    monkeypatch.setenv("CMRU_ROLLOUT_INSTALLER", str(script))
     versions = iter(("1.0.0", "1.2.3"))
     monkeypatch.setattr(rollout, "_installed_version", lambda *_: next(versions))
     called = []
@@ -301,7 +320,9 @@ def test_local_install_verifies_exact_version_after_script(tmp_path, monkeypatch
         assert "venv_prefix=/opt/mdt/venv" in text
         assets = staged.parent / "assets/demo-v1.2.3"
         assert (assets / wheel.name).read_bytes() == wheel.read_bytes()
-        assert (assets / (wheel.name + ".sha256")).is_file()
+        assert (assets / (wheel.name + ".sha256")).read_text() == (
+            hashlib.sha256(wheel.read_bytes()).hexdigest() + f"  {wheel.name}\n"
+        )
         return SimpleNamespace(returncode=0)
     monkeypatch.setattr(rollout.subprocess, "run", fake_run)
     assert rollout._install_local("venv:/opt/mdt/venv", _project(tmp_path, "released"), retained) == "installed and verified"
@@ -314,8 +335,23 @@ def test_local_install_verifies_exact_version_after_script(tmp_path, monkeypatch
         rollout._install_local("venv:/opt/mdt/venv", _project(tmp_path, "released"), retained)
 
 
-def test_internal_local_install_uses_retained_file_url_and_records_after_verification(tmp_path):
+def test_local_installer_source_contract_change_refuses_with_version(tmp_path, monkeypatch):
     wheel = _wheel(tmp_path, "internal")
+    retained = rollout._retained_artifact(_project(tmp_path, "internal"), [wheel.parent.parent], "build-1", "internal")
+    script = tmp_path / "installer.sh"
+    script.write_text("#!/bin/sh\nbase=other\nvenv_prefix=/opt/mdt/venv\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("CMRU_ROLLOUT_INSTALLER", str(script))
+    monkeypatch.setattr(rollout, "_installed_version", lambda *_: "1.0.0")
+    with pytest.raises(rollout.LocalInstallError, match=rollout.INSTALLER_SOURCE_CONTRACT_VERSION):
+        rollout._install_local("venv:/opt/mdt/venv", _project(tmp_path, "internal"), retained)
+
+
+def test_internal_local_install_uses_retained_file_url_and_records_after_verification(tmp_path, monkeypatch):
+    wheel = _wheel(tmp_path, "internal")
+    monkeypatch.setenv(
+        "CMRU_ROLLOUT_INSTALLER", str(ROOT / "mdt-cockpit/scripts/rollout-cockpit-tools.sh"),
+    )
     venv = tmp_path / "target-venv"
     (venv / "bin").mkdir(parents=True)
     version_file = venv / "installed-version"

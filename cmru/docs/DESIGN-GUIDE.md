@@ -268,8 +268,13 @@ The optional `auto_install` and `remote_rollout` tables live in each project's
 `cmru.toml`. Their `after_build` and `after_release` lists are independent because
 an internal build is unpublished while a release has a public tag. Each list
 holds at most one destination. A `venv:` destination uses the cockpit installer
-against the exact retained wheel and sidecar, with a temporary local file URL
-so an internal build can install before publication. A `dc-rollout:` destination
+against the exact retained wheel and the digest from its retained manifest. It
+creates an installer sidecar only in a temporary local file URL staging area,
+so an internal build can install before publication without changing the exact
+retained inventory. CMRU finds the installer through `CMRU_ROLLOUT_INSTALLER`
+or `PATH`, independent of its own installation path. The current installer has
+no asset-base argument, so the local adapter checks its 2026-12-14-v1 source
+contract and substitutes the temporary base URL in a private copy. A `dc-rollout:` destination
 is one executable hook called once with the artifact and its digest; that hook
 selects hosts. CMRU never reads a rollout host table or opens a remote session.
 The reference hook uses the existing `hx.sh` primitive to reach the bare host,
