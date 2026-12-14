@@ -120,17 +120,17 @@ first-eight cap bounds one-dial probes only; the all-volume joint candidate cove
 When a fixed `partitioning.reserve_gb` is present, zero-reserve candidates are part of the same
 joint root/data search, not only a separate pass; the all-volume joint candidate substitutes for
 repeated one-dial reserve probes. A root-unchanged reserve-only witness remains the last fallback
-after the joint candidates fail. The measured worst case is 79,199 fallback `plan_pool` probes
-(1.3829 s in the 2026-12-14 probe) for a 20,000 GiB disk with `root_start=2048`,
-`preserve_root_size_gb=4`, `root="1%"`, `reserve_gb=1`, LVM `pv_size="99%"`,
-`vg_free_gib=1`, and the 12-volume cap: one 1 GiB ext4 LV, ten `"8%"` `fs: none` LVs, and
-one `"*"` ext4 LV, with `current_sectors=41,938,841,600` against planned
-`root_size=419,407,872`. This shape maximises the grid: the 1% root leaves 9,900 integer
-root basis points; each is paired with `pv_size`, `vg_free_gib=0`, reduced LVs, and
-reduced LVs plus free space; the nonzero reserve repeats those candidate families at zero
-reserve; the 12-volume mix keeps LV reduction viable at every root point; and the `"*"` LV
-remains the final competitor. The probe count is the deterministic boundary; elapsed time
-is an environment-specific observation.
+after the joint candidates fail. The shape that reaches the most expensive path is a 20,000 GiB
+disk with `root_start=2048`, `preserve_root_size_gb=4`, `root="1%"`, `reserve_gb=1`, LVM
+`pv_size="99%"`, `vg_free_gib=1`, and 12 volumes: one 1 GiB ext4 LV, ten `"8%"` `fs: none`
+LVs, and one `"*"` ext4 LV, against planned `root_size=419,407,872`. This shape has two
+measured fallback `plan_pool` boundaries. At `current_sectors=41,938,841,600`, the search
+reaches an accepted witness on call 79,199; the advice names the accepted edits and is not
+the plain larger-pool fallback. At `current_sectors=41,938,841,601`, one sector larger,
+all 79,200 generated candidates fail, and the final reserve-only probe raises the total to
+79,201 calls; the grid is exhausted and the advice is exactly `"use a larger pool to grow
+the percentage root"`. The 79,201-call exhaustion path is the worst case. Elapsed time is
+environment-specific and is not the deterministic bound.
 The `lvm-volume-sizes` candidate itself lowers fixed-GiB LVs to 1 GiB and percentage LVs to the
 planner's 64 MiB extent minimum before `plan_lvs` validates it. Advice is rendered from the accepted
 candidate, so every LVM sentence names every edit it performs, including a percentage `pv_size`
