@@ -132,3 +132,30 @@ def test_the_two_reader_questions_come_from_the_closed_set() -> None:
     assert state.SessionState("s", "AWAITING-DECISION").awaits_human is True
     assert state.SessionState("s", "BLOCKED").awaits_human is True
     assert state.SessionState("s", "IMPLEMENTING").awaits_human is False
+
+
+def test_a_newline_inside_next_is_refused_because_the_claim_is_one_line():
+    # The claim IS the last line: a newline would split it and a whole-line reader
+    # would keep only the half that starts with the prefix.
+    with pytest.raises(state.StateError, match="one line"):
+        state.SessionState(session="s", phase="CONVERGING", next="first\nsecond")
+
+
+def test_a_whitespace_session_id_is_refused_by_the_shape_check():
+    # The renderer's own guard fires first: whitespace would split the session= field.
+    with pytest.raises(state.StateError, match="free of whitespace and quotes"):
+        state.SessionState(session="has space", phase="CONVERGING")
+
+
+def test_last_claim_skips_a_truncated_tail_and_finds_the_last_complete_one():
+    text = (
+        'STATE session=s at=2026-12-14T00:00:00Z phase=CONVERGING next="one"\n'
+        'STATE session=s at=2026-12-14T00:01:00Z phase=AT-BOUNDARY next="two"\n'
+        'STATE session=s at=2026-12-14T0'
+    )
+    claim = state.last_claim(text)
+    assert claim is not None and claim.phase == "AT-BOUNDARY"
+
+
+def test_last_claim_is_none_when_no_line_parses():
+    assert state.last_claim("nonsense\nSTATE session=s\n") is None

@@ -280,7 +280,8 @@ def build_cli(cli_identity: CliIdentity | None = None):
         resolved_identity,
         prog=PROG,
         description="Read controller and estate state, or analyze explicit context inputs. "
-        "Read-only: this CLI writes no file, takes no lock and reaches no host.",
+        "Read-only EXCEPT `state emit` and `job register|event`, which append to "
+        "the caller's own state directory (DEC-007); it takes no lock and reaches no host.",
         getting_started=("agctl estate", "agctl estate --json", "agctl context analyze --help"),
         logging_logger=PROG,
         unexpected_exceptions="report",
@@ -385,6 +386,20 @@ def build_cli(cli_identity: CliIdentity | None = None):
             "job",
             description="register background jobs and stream their events across sessions (mutating)",
             delegate=build_job_cli(resolved_identity),
+        )
+    )
+    # AGC-25's EMITTER. The vocabulary in `state.py` answers "is compaction cheap
+    # here" and "is this waiting on a human", but only if a session SAYS it, and
+    # nothing did. `emit` is the one writing verb in this tool — `state show` is
+    # read-only, and every other verb still is. See DEC-007.
+    from .state_cli import build_state_cli
+
+    registry.register(
+        VerbSpec(
+            "state",
+            description="record or read a session's own state word: `emit` appends one closed-vocabulary "
+            "claim (the tool's only write), `show` reads it back (DEC-007)",
+            delegate=build_state_cli(resolved_identity),
         )
     )
     # The packaged agent skills (`agctl skills install|check|list|uninstall`).
