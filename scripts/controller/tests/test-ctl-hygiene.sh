@@ -205,10 +205,20 @@ has "M1 $T/home/.claude/projects/-workspaces-vbpub/memory/MEMORY.md: 71 lines" '
 # An entry is `## <ID> <title>` (an id like DEC-001: letters, a hyphen, digits), a `status:` line
 # and an `implemented-in:` line. The D rules report over-share and staleness; they never move anything.
 new_tree decisions; mkdir -p "$S/agctl"
+# D1's threshold is the READER's cap, not a literal in the checker: a file that every successor read
+# already truncates must not be reported as fine, and 9000 B was 2.25x the 4000 B read cap.
+read_cap=$(awk -F= '$1 == "RESUME_READ_CAP_DECISION_FILE" { print $2; exit }' "$SCRIPT_DIR/../.env.controller")
+[[ $read_cap =~ ^[0-9]+$ ]] || fail "RESUME_READ_CAP_DECISION_FILE is not a number: $read_cap"
 # D1: a live decision file past its share budget, all entries still binding and undated.
-{ printf '## DEC-001 — still binding, no date\nstatus: binding\n'; n_bytes 9500; } > "$S/agctl/DECISIONS.md"
+{ printf '## DEC-001 — still binding, no date\nstatus: binding\n'; n_bytes $((read_cap + 2000)); } > "$S/agctl/DECISIONS.md"
 hyg
-has 'D1 state/agctl/DECISIONS.md: 95[0-9]+ B live decisions' 'a live decision file past its share budget'
+has 'D1 state/agctl/DECISIONS.md: [0-9]+ B live decisions' \
+  'a live decision file past its share budget (the reader cap, not a literal)'
+# ... and just under the cap is quiet: the threshold is the READ CUT, not a round number near it.
+{ printf '## DEC-001 — still binding, no date\nstatus: binding\n'; n_bytes $((read_cap - 500)); } > "$S/agctl/DECISIONS.md"
+hyg; lacks 'D1 ' 'a decision file just under the reader cap is quiet'
+{ printf '## DEC-001 — still binding, no date\nstatus: binding\n'; n_bytes $((read_cap + 2000)); } > "$S/agctl/DECISIONS.md"
+hyg
 has 'D2 state/agctl/DECISIONS.md#DEC-001: still binding, no date' 'an undated binding entry is a question'
 # D2 happy path: an implemented-in path and an old entry that is NOT still binding are both quiet.
 { printf '## DEC-002 — implemented\nstatus: binding\nimplemented-in: scripts/controller/ctl\n'

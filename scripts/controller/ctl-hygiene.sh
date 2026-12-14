@@ -26,14 +26,19 @@ if [[ -z $state_dir ]]; then
   common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=''
   if [[ $common == */.git ]]; then state_dir=${common%/.git}/.controller-state; else state_dir=$repo/.controller-state; fi
 fi
-python3 -I - "$repo" "$memory_dir" "$state_dir" "${HYGIENE_TODAY:-}" <<'PY' || true
+# The decisions-share threshold is the READER's cap, read from the one place a cap may live: a literal
+# here drifted 2.25x above it (9000 vs a 4000 B read cap), so D1 reported a file as fine while every
+# successor read already truncated it. Read-only; the 9000 fallback stands if the file is unreadable.
+decision_cap=$(awk -F= '$1 == "RESUME_READ_CAP_DECISION_FILE" { print $2; exit }' "$SCRIPT_DIR/.env.controller" 2>/dev/null)
+[[ $decision_cap =~ ^[0-9]+$ ]] || decision_cap=9000
+python3 -I - "$repo" "$memory_dir" "$state_dir" "${HYGIENE_TODAY:-}" "$decision_cap" <<'PY' || true
 import datetime
 import os
 import re
 import subprocess
 import sys
 
-repo, memory_dir, state_dir, today_arg = sys.argv[1:5]
+repo, memory_dir, state_dir, today_arg, decision_cap_arg = sys.argv[1:6]
 today = datetime.datetime.now(datetime.timezone.utc).date()
 try:
     today = datetime.date.fromisoformat(today_arg) if today_arg else today
@@ -48,7 +53,10 @@ TOPICS = ("platform", "core", "assay", "hostobs", "edge", "rollback", "agctl", "
 # normal: a topic with no DECISIONS.md has its decisions in its handoff, which rule D3 reports.
 DECISION_FILE = "DECISIONS.md"
 DECISION_ARCHIVE = "DECISIONS-archive.md"
-DECISION_BUDGET_BYTES = 9000      # this topic's share of the resume-read budget; the file is NOT a read cap
+# The decisions share, passed from the caller: it is the READER's cap (RESUME_READ_CAP_DECISION_FILE),
+# because reporting a file as fine when every successor read already truncates it is the defect D1 exists
+# to catch. A literal here drifted 2.25x above that cap; a cap belongs in .env.controller, one place.
+DECISION_BUDGET_BYTES = int(decision_cap_arg)
 DECISION_STALE_DAYS = 21          # a still-binding entry older than this is a question, never a removal
 STATUS_LINE = re.compile(r"^\s*(?:\*\*)?status(?:\*\*)?\s*[:=]\s*(?:\*\*)?\[?([A-Za-z-]+)\]?")
 # The documented removal forms are LINES, not status values: `implemented-in:`, `revoked:`,
