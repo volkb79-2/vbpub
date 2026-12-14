@@ -1,5 +1,15 @@
 schema_version = 1
 
+# Project-local environment override retained for release candidates. The
+# declared image is the same one selected by run-gate.root.toml; image_env lets
+# scripts/release_image.py gate an exact private candidate without moving it.
+[environments.tester-unified-rust]
+mode = "ephemeral"
+image = "tester-unified-rust:rs-20261124b"
+image_env = "RUN_GATE_TESTER_UNIFIED_RUST_IMAGE"
+cgroup_slice_env = "CGROUP_PARENT_DEV_GATES"
+network = "none"
+
 [lanes.selftest]
 kind = "command"
 environment = "tester-unified-rust"

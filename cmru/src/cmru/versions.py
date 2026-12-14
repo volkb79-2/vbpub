@@ -1572,16 +1572,28 @@ def _record_age(
     return stamp, now - stamp > timedelta(days=RECORD_MAX_AGE_DAYS)
 
 
-def _record_refresh_command(config_path: Path, target_id: str) -> str:
+def _record_refresh_command(
+    config_path: Path,
+    target_id: str,
+    *,
+    project: str | None = None,
+    resolved_regime: str | None = None,
+) -> str:
     """The exact command that refreshes one record, for the stale verdict.
 
     Joined by ``shlex``: the string is meant to be PASTED into a shell, and a
-    config path with a space would otherwise split into two arguments and refresh
-    the wrong file.
+    config path or project name with a space would otherwise split into extra
+    arguments and refresh the wrong record. Project records must be refreshed
+    through the orchestration root, with the project as its positional argument;
+    a project config alone has no estate ``[github]`` facts and cannot resolve.
     """
-    return shlex.join(
-        ["cmru", "versions", "resolve", "--config", str(config_path), "--target", target_id]
-    )
+    command = ["cmru", "versions", "resolve", "--config", str(config_path)]
+    if project is not None:
+        command.append(project)
+    if resolved_regime == "dev-build":
+        command.append("--dev-build")
+    command.extend(("--target", target_id))
+    return shlex.join(command)
 
 
 def _report_record(
@@ -1711,13 +1723,16 @@ def _recorded_versions(
     *,
     now: datetime | None = None,
     report_config: Path | None = None,
+    orchestration_config: Path | None = None,
 ) -> list[dict]:
     """The preview/report rows, with each record aged against ONE instant.
 
     ``now`` and ``report_config`` are the preview's: the record-age verdict needs
-    a clock and the file whose ``resolved`` table holds the record (KI-233). The
-    resolve path passes neither, so a resolve's own report keeps judging only
-    what it is about to write and never prints a refresh command for it.
+    a clock and the file whose ``resolved`` table holds the record (KI-233).
+    ``orchestration_config`` identifies the root a project record must use for a
+    working refresh command; when it is unavailable, the project hint is omitted.
+    The resolve path passes none of them, so a resolve's own report keeps judging
+    only what it is about to write and never prints a refresh command for it.
     """
     records: list[dict] = []
     root_targets = forge.versions.get("targets", {})
@@ -1725,18 +1740,23 @@ def _recorded_versions(
         root_targets = {}
     for target_id, result in root_results.items():
         declaration = root_targets.get(target_id, {})
+        recorded = _read_recorded(declaration) if isinstance(declaration, dict) else None
         records.append(_report_record(
             result,
             declaration if isinstance(declaration, dict) else {},
-            _read_recorded(declaration) if isinstance(declaration, dict) else None,
+            recorded,
             now=now,
             refresh_command=(
                 # A root target's record lives in the file preview was invoked
-                # with, so the hint names THAT file. The former fallback to
-                # forge.repo_root was unreachable (the value is only used when
-                # report_config is not None, which the outer guard already
-                # requires) and two R2 mutants survived on that dead branch.
-                _record_refresh_command(report_config, target_id)
+                # with, so the hint names THAT file and has no project operand.
+                _record_refresh_command(
+                    report_config,
+                    target_id,
+                    resolved_regime=(
+                        recorded.get("resolved_regime")
+                        if isinstance(recorded, dict) else None
+                    ),
+                )
                 if report_config is not None
                 else None
             ),
@@ -1745,14 +1765,6 @@ def _recorded_versions(
         raw_local = forge.projects[name].versions.get("targets", {})
         if not isinstance(raw_local, dict):
             raw_local = {}
-        # The record a project target writes lives in that project's own config,
-        # not in the orchestration file the preview was invoked with.
-        orchestration = getattr(forge, "orchestration", None)
-        project_config = (
-            orchestration.project_configs.get(name)
-            if orchestration is not None
-            else report_config
-        )
         for target_id, result in project_targets.items():
             declaration = declarations[name].get(target_id, {})
             local = raw_local.get(target_id, {})
@@ -1761,8 +1773,19 @@ def _recorded_versions(
                 result, declaration, recorded,
                 now=now,
                 refresh_command=(
-                    _record_refresh_command(project_config, target_id)
-                    if project_config is not None else None
+                    # A project record lives in the leaf config, but refreshing a
+                    # project needs the orchestration root and its positional
+                    # project operand. Without that known root, omit the hint.
+                    _record_refresh_command(
+                        orchestration_config,
+                        target_id,
+                        project=name,
+                        resolved_regime=(
+                            recorded.get("resolved_regime")
+                            if isinstance(recorded, dict) else None
+                        ),
+                    )
+                    if orchestration_config is not None else None
                 ),
             ))
     return records
@@ -3674,7 +3697,11 @@ def _dispatch_versions(args) -> int | None:
         _emit_age_evidence_warnings(root_results, project_results)
         records = _recorded_versions(
             forge, root_results, project_results, declarations,
-            now=now, report_config=context.config_path,
+            now=now,
+            report_config=context.config_path,
+            orchestration_config=(
+                context.config_path if context.config_kind == "orchestration" else None
+            ),
         )
         declined = _result_declines(root_results, project_results)
         if args.json:

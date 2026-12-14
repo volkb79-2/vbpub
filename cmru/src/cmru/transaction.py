@@ -485,10 +485,10 @@ def local_main_divergence(
     own checkout has") to evaluate against something other than the literal
     local ``main`` branch.
 
-    ``against`` defaults to ``origin/main``. KI-238: a release passes the
-    ``base`` its fetched-then-validated snapshot resolved to, so the advisory
-    describes the commit the release actually builds from even if the
-    ``origin/main`` tracking ref moved in between the two reads.
+    ``against`` defaults to ``origin/main``. KI-238 keeps these counts
+    advisory: a release may select the checked-out commit or the fetched
+    ``origin/main`` snapshot, but the caller still uses this comparison to
+    describe local-main divergence rather than to gate the selected source.
     """
     try:
         counts = _git(repo_root, "rev-list", "--left-right", "--count", f"{ref}...{against}")
@@ -562,10 +562,10 @@ def ahead_paths(
     KI-238: the release guard used to REFUSE whenever ``refs/heads/main`` was
     ahead of ``origin/main``. In a shared checkout ``refs/heads/main`` is one
     object-store-wide ref that any concurrent session may advance with work for
-    another project, so the refusal fired on commits that were provably not
-    release input. The release never reads local ``main`` at all -- its worktree
-    is reset to a freshly fetched ``origin/main`` -- so the only question worth
-    answering is whether the ahead commits touch the projects being released.
+    another project, so an ahead state can be ordinary even when the selected
+    source is not local ``main``. The release reports the ahead paths as
+    advisory information, including when the checked-out HEAD is the default
+    source, rather than turning that state into a refusal.
 
     ``paths`` are repo-root relative project roots. ``None`` means the question
     could NOT be answered -- no scope was known, or the query failed -- and the
@@ -612,10 +612,11 @@ def local_main_divergence_report(
 ) -> MainDivergence:
     """Advisory ``MainDivergence`` for ``ref`` versus origin/main; never refuses.
 
-    A behind ``ref`` is harmless because ``origin/main`` is deliberately
-    authoritative. An ahead ``ref`` is no longer an error (KI-238): the
-    release snapshots origin/main regardless, and the caller reports it --
-    naming the ahead files when they touch a released project's paths.
+    The comparison remains against ``origin/main``. A behind ``ref`` can mean
+    the selected checked-out commit does not contain newer origin commits; an
+    ahead ``ref`` can include the default HEAD release input. Neither is an
+    error (KI-238): the caller reports both by source mode, naming the ahead
+    files when they touch a released project's paths.
 
     The report is fail-open in every dimension, because nothing about it can
     make a release unsafe now that it does not gate one: an uncomparable ref
@@ -734,6 +735,7 @@ def create_workspace(
     source_git_root: Path | None = None, git_auth: GitHubGitAuth | None = None,
     require_remote_branch_absent: bool = False,
     feature_source: bool = False,
+    source_mode: str | None = None,
 ) -> ReleaseWorkspace:
     """Create a worktree at one already-fetched authoritative remote commit.
 
@@ -757,6 +759,12 @@ def create_workspace(
         raise ValueError(
             "feature-source workspaces require release purpose and an absent-origin-branch preflight"
         )
+    if source_mode is None:
+        source_mode = "worktree" if feature_source else "origin-main"
+    if source_mode not in (*BUILD_SOURCE_MODES, "worktree"):
+        raise ValueError(f"unknown CMRU source mode: {source_mode}")
+    if feature_source != (source_mode == "worktree"):
+        raise ValueError("feature-source workspaces require source_mode='worktree'")
     source_root = (source_git_root or repo_root).resolve()
     if base is None:
         base = fetch_origin_main(source_root, git_auth=git_auth)
@@ -800,7 +808,7 @@ def create_workspace(
                 labels={
                     "cmru.purpose": purpose,
                     "cmru.scope": _sanitize_scope(scope),
-                    **({"cmru.source_mode": "worktree"} if feature_source else {}),
+                    "cmru.source_mode": source_mode,
                 },
                 metadata={"transaction_scope": _sanitize_scope(scope)},
                 identity_path=parent / seed_branch,
@@ -1060,7 +1068,7 @@ def write_release_source(
 def read_release_source(
     repo_root: Path, workspace: ReleaseWorkspace,
 ) -> dict[str, str] | None:
-    """Return validated feature-source provenance, or None for origin/main releases.
+    """Return validated feature-source provenance, or None for head/origin-main releases.
 
     The record's ``source_commit`` is compared with the transaction's RECORDED
     base (the shared workspace record's ``base_commit``). ``workspace.base`` is
@@ -1076,8 +1084,12 @@ def read_release_source(
     if labels is not None and not isinstance(labels, Mapping):
         raise RuntimeError("CMRU workspace source-mode labels are malformed")
     source_mode = labels.get("cmru.source_mode") if isinstance(labels, Mapping) else None
-    if source_mode not in (None, "worktree"):
+    if source_mode not in (None, *BUILD_SOURCE_MODES, "worktree"):
         raise RuntimeError("CMRU workspace has an unknown release source mode")
+    if source_mode in BUILD_SOURCE_MODES and path.exists():
+        raise RuntimeError(
+            "release source record exists for a workspace whose source mode is not worktree"
+        )
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -1115,6 +1127,36 @@ def read_release_source(
     ):
         raise RuntimeError(f"release source record is malformed or does not match {workspace.branch}")
     return {key: str(value) for key, value in raw.items() if key != "schema_version"}
+
+
+def read_release_source_mode(
+    repo_root: Path, workspace: ReleaseWorkspace,
+    *, feature_source: bool | None = None,
+) -> str:
+    """Return the source mode selected when this release transaction was created.
+
+    New transactions record ``head``, ``origin-main``, or ``worktree`` in the
+    workspace labels. A retained transaction created before this field existed
+    has no mode label; those transactions really did release ``origin/main``, so
+    absence means ``origin-main`` and a resume must keep that mode.
+    """
+    namespace = getattr(workspace.context, "namespace", None)
+    labels = getattr(namespace, "labels", None)
+    if labels is not None and not isinstance(labels, Mapping):
+        raise RuntimeError("CMRU workspace source-mode labels are malformed")
+    recorded = labels.get("cmru.source_mode") if isinstance(labels, Mapping) else None
+    if recorded is None:
+        # Transactions retained before the mode label existed all released
+        # origin/main. Feature-source transactions already recorded a
+        # cmru.source_mode=worktree label when that mode was introduced.
+        recorded = "origin-main"
+    if recorded not in (*BUILD_SOURCE_MODES, "worktree"):
+        raise RuntimeError("CMRU workspace has an unknown release source mode")
+    if feature_source is None:
+        feature_source = read_release_source(repo_root, workspace) is not None
+    if (recorded == "worktree") != feature_source:
+        raise RuntimeError("CMRU workspace source mode disagrees with its feature-source record")
+    return recorded
 
 
 _RELEASE_VERSION_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+-]*")
@@ -1863,6 +1905,9 @@ def forget_release_scope(repo_root: Path, workspace: ReleaseWorkspace) -> None:
     (_scope_dir(repo_root) / f"{_release_token(workspace)}.tag-absent.json").unlink(missing_ok=True)
     _forget_release_progress(repo_root, workspace)
     (_scope_dir(repo_root) / f"{_release_token(workspace)}.results.json").unlink(missing_ok=True)
+    (_scope_dir(repo_root) / f"{_release_token(workspace)}.promotion-failure.json").unlink(
+        missing_ok=True,
+    )
     _untagged_publication_path(repo_root, workspace).unlink(missing_ok=True)
     _forget_plan_refused(repo_root, workspace)
     _forget_backup_pushed(repo_root, workspace)
@@ -1969,6 +2014,78 @@ def read_release_results(repo_root: Path, workspace: ReleaseWorkspace) -> dict[s
     if not isinstance(raw, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in raw.items()):
         raise RuntimeError(f"invalid release result record {path}")
     return raw
+
+
+def write_release_promotion_failure(
+    repo_root: Path,
+    workspace: ReleaseWorkspace,
+    *,
+    candidate_commit: str,
+    error: str,
+) -> None:
+    """Record that publication completed but promoting ``origin/main`` did not."""
+    if not COMMIT_ID_RE.fullmatch(candidate_commit):
+        raise RuntimeError("promotion failure record has an invalid candidate commit")
+    path = _ensure_scope_dir(repo_root) / f"{_release_token(workspace)}.promotion-failure.json"
+    payload = {
+        "schema_version": 1,
+        "transaction": workspace.branch,
+        "base": workspace.base,
+        "candidate_commit": candidate_commit,
+        "error": error,
+    }
+    _atomic_write_durable(
+        path, json.dumps(payload, indent=2, sort_keys=True) + "\n",
+    )
+
+
+def read_release_promotion_failure(
+    repo_root: Path, workspace: ReleaseWorkspace,
+) -> dict[str, str] | None:
+    """Return the validated post-publication promotion failure, if one was recorded."""
+    path = _scope_dir(repo_root) / f"{_release_token(workspace)}.promotion-failure.json"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise RuntimeError(f"cannot inspect promotion failure record {path}: {exc}") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise RuntimeError(f"promotion failure record is not a regular file: {path}")
+    try:
+        raw = json.loads(
+            path.read_text(encoding="utf-8"), object_pairs_hook=_unique_json_object,
+        )
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise RuntimeError(f"cannot read promotion failure record {path}: {exc}") from exc
+    if (
+        not isinstance(raw, dict)
+        or set(raw) != {
+            "schema_version", "transaction", "base", "candidate_commit", "error",
+        }
+        or type(raw.get("schema_version")) is not int
+        or raw["schema_version"] != 1
+        or raw.get("transaction") != workspace.branch
+        or raw.get("base") != workspace.base
+        or not isinstance(raw.get("candidate_commit"), str)
+        or not COMMIT_ID_RE.fullmatch(raw["candidate_commit"])
+        or not isinstance(raw.get("error"), str)
+    ):
+        raise RuntimeError(
+            f"promotion failure record is malformed or does not match {workspace.branch}"
+        )
+    return {
+        key: str(raw[key]) for key in ("candidate_commit", "error")
+    }
+
+
+def clear_release_promotion_failure(
+    repo_root: Path, workspace: ReleaseWorkspace,
+) -> None:
+    """Remove a stale promotion-failure record after a later resume promotes."""
+    (_scope_dir(repo_root) / f"{_release_token(workspace)}.promotion-failure.json").unlink(
+        missing_ok=True,
+    )
 
 
 def _digest_tree(path: Path) -> list[dict[str, str]]:

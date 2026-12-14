@@ -43,12 +43,14 @@ registry = ["ghcr.io"]
 #   mdt-vsc-companion <- mdt-cockpit  (declared release order)
 #   tester-base <- none  (declared release order)
 #   tester-unified <- tester-base  (declared release order)
+#   tester-unified-go <- tester-base  (declared release order)
+#   tester-unified-rust <- tester-base  (declared release order)
 #   hostobs <- none  (declared release order)
 #   wordpress-salvage <- cli-extended  (declared release order)
 #
 # LEVELS (a project releases after every project on a lower level; longest declared chain)
 #   L0: cli-extended, assay, test-policy, iogovmon, tester-base, hostobs
-#   L1: augeaswrap, tnt, ciu, fleetd, nyxloom, pwmcp, iobench, vmscreen, rigor-record, agctl, tls-edge, tester-unified, wordpress-salvage
+#   L1: augeaswrap, tnt, ciu, fleetd, nyxloom, pwmcp, iobench, vmscreen, rigor-record, agctl, tls-edge, tester-unified, tester-unified-go, tester-unified-rust, wordpress-salvage
 #   L2: cgprofile, topos, vm-lab
 #   L3: run-gate-project
 #   L4: cmru
@@ -63,7 +65,7 @@ registry = ["ghcr.io"]
 # CMRU requires cli-extended at runtime and a published Run-Gate release for its gate.
 # Run-Gate's full R2 qualification requires the released CGProfile observer.
 # project_order must be a topological order of every level; the preflight enforces it.
-project_order = ["cli-extended", "augeaswrap", "tnt", "cgprofile", "run-gate-project", "cmru", "ciu", "assay", "fleetd", "topos", "nyxloom", "pwmcp", "iobench", "vmscreen", "vm-lab", "rigor-record", "test-policy", "agctl", "tls-edge", "iogovmon", "mdt-cockpit", "mdt-vsc-companion", "tester-base", "tester-unified", "hostobs", "wordpress-salvage"]
+project_order = ["cli-extended", "augeaswrap", "tnt", "cgprofile", "run-gate-project", "cmru", "ciu", "assay", "fleetd", "topos", "nyxloom", "pwmcp", "iobench", "vmscreen", "vm-lab", "rigor-record", "test-policy", "agctl", "tls-edge", "iogovmon", "mdt-cockpit", "mdt-vsc-companion", "tester-base", "tester-unified", "tester-unified-go", "tester-unified-rust", "hostobs", "wordpress-salvage"]
 default_steps = ["run-tests", "build", "push"]
 execution_mode = "project-first"
 # Repository credentials live in gitignored root cmru.secret.toml. A project may
@@ -254,6 +256,18 @@ depends_on = []
 # developer-build entry point; this edge records the release order, not a tool dependency.
 [orchestration.project.tester-unified]
 config = "tester-unified/cmru.toml"
+depends_on = ["tester-base"]
+
+# The Go image consumes the released tester-base image. Its Go toolchain is an
+# external version target inside the project config, not an orchestration edge.
+[orchestration.project.tester-unified-go]
+config = "tester-unified-go/cmru.toml"
+depends_on = ["tester-base"]
+
+# The Rust image follows the same release-order edge. The upstream Rust
+# toolchain remains a project version target and does not add an estate project.
+[orchestration.project.tester-unified-rust]
+config = "tester-unified-rust/cmru.toml"
 depends_on = ["tester-base"]
 
 # hostobs publishes the probe and its standard-library Python client. The client declares no

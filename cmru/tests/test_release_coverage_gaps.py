@@ -265,6 +265,7 @@ def test_cli_file_strategy_rechecks_the_changed_candidate(monkeypatch, tmp_path)
     workspace = cli.transaction.ReleaseWorkspace(tmp_path, tmp_path / "child", "cmru/release/x", "a" * 40)
     calls = []
     monkeypatch.setattr(cli.transaction, "write_release_progress", lambda *args: None)
+    monkeypatch.setattr(cli.transaction, "clear_release_promotion_failure", lambda *_a, **_k: None)
     monkeypatch.setattr(cli.transaction, "push_backup_branch", lambda *args, **kwargs: None)
     monkeypatch.setattr(cli.transaction, "promote_workspace", lambda *args, **kwargs: None)
     monkeypatch.setattr(cli.transaction, "write_release_result", lambda *args, **kwargs: None)

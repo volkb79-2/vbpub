@@ -28,7 +28,7 @@ def test_build_warns_when_local_main_is_behind_but_uses_fetched_origin(monkeypat
     monkeypatch.setattr(cli.transaction, "fetch_origin_main", lambda *_, **__: "b" * 40)
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",
-        lambda _root, _base, _config, _configs, names: {
+        lambda _root, _base, _config, _configs, names, **_kwargs: {
             name: Path(name) / "cmru.toml" for name in names
         },
     )
@@ -47,7 +47,7 @@ def test_build_warns_when_local_main_is_behind_but_uses_fetched_origin(monkeypat
     assert child
     assert workspace_args == {
         "base": "b" * 40, "purpose": "build", "scope": "demo",
-        "source_git_root": tmp_path,
+        "source_git_root": tmp_path, "source_mode": "origin-main",
     }
     output = capsys.readouterr().out
     assert "2 commit(s) behind origin/main" in output

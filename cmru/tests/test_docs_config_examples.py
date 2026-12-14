@@ -628,10 +628,10 @@ def test_git_version_for_local_tag_inspection_is_documented_across_user_guides()
 
     assert "Git 2.43 or newer" in readme_flat
     assert "local-tag-inspection-requires-git-243" in readme_flat
-    assert "each fetched `origin/main` snapshot" in readme_flat
+    assert "each family's selected source snapshot" in readme_flat
     assert "all tagged" in readme_flat and "before dispatching any family" in readme_flat
     assert "passes those exact commits to" in readme_flat
-    assert "fetches `origin/main` again and refuses if" in readme_flat
+    assert "verify that source again and refuse if it moved" in readme_flat
     assert "never copied into the snapshot" in readme_flat
     assert "targets must retain the `cmru.toml` filename" in readme_flat
     assert "from the selected repository path" in readme_flat
@@ -661,9 +661,9 @@ def test_git_version_for_local_tag_inspection_is_documented_across_user_guides()
     assert "git --version" in consumers
     assert "local-tag-inspection-requires-git-243" in consumers
     assert "before creating its candidate" in consumers
-    assert "tag policy from its fetched `origin/main` snapshot" in consumers_flat
+    assert "tag policy from its selected source snapshot" in consumers_flat
     assert "before starting any family release" in consumers_flat
-    assert "fetches again and refuses if `origin/main` moved" in consumers_flat
+    assert "verifies the selected source again and refuses if it moved" in consumers_flat
     assert "never copied into the snapshot" in consumers_flat
     assert "resolved target must keep the `cmru.toml` filename" in consumers_flat
     assert "preserves the selected repository link path" in consumers_flat

@@ -530,6 +530,20 @@ compatibility; the btrfs stage records it as skipped with
 `iobench_raw_unavailable_on_btrfs`. The tail swaps and the root grow are applied
 by stage two exactly as on ext4 (`sfdisk -N` + `partx -u` for the partition, the
 root backend for the filesystem), so the applied layout is the previewed one.
+Neither released profile is an example of this mode: `vanilla` and `default` are
+`schema_version` 1, which a btrfs root refuses by name.
+[`examples/iso-btrfs-cow.json`](examples/iso-btrfs-cow.json) is a committed,
+runnable schema-2 config for an ISO-installed root with an `@cow` data
+subvolume. `retain_controller_ssh_key: true` with no key refuses, so generate
+the bundle with the placeholder flag and adapt the volumes:
+
+```bash
+./debian-install-v2.py build-customscript \
+  --config examples/iso-btrfs-cow.json --controller-ssh-placeholder
+```
+
+It is a config, not an acceptance result: the live proof for this mode is
+IC-M1c's `r1-vm-iso-btrfs` VM lane, which is not yet declared.
 A btrfs root plan needs the live disk geometry, so `plan --dry-run` refuses it
 with `btrfs_plan_requires_real_geometry` instead of previewing an invented
 ext4-shaped table.
