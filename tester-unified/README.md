@@ -24,8 +24,10 @@ binary is executable, is owned by the package, and answers `bootctl --version`.
 
 The image is built FROM `tester-base` (the minimal gate base: `python:3.14-trixie` +
 docker client + minisign + shellcheck; see `tester-base/README.md`), through
-`ARG TESTER_UNIFIED_BASE_IMAGE` (default `tester-base:local` until tester-base has a CMRU
-release; no other fallback). The argument keeps the name Run-Gate 24.0.1's release
+`ARG TESTER_UNIFIED_BASE_IMAGE`. The Dockerfile's committed default is the released
+tag+digest; `build-image.sh` explicitly selects `tester-base:local` for developer builds
+and `scripts/release_image.py` passes the committed release record. There is no implicit
+fallback. The argument keeps the name Run-Gate 24.0.1's release
 preparation parses. It no longer derives from the MDT cockpit image, so a cockpit release
 cannot change the gate environment and none of the cockpit's baked release CLIs sit on PATH.
 This image adds the `/opt/tester-venv` closure, the uid-1003 identity and the git foreground
@@ -226,7 +228,7 @@ Image contents worth knowing (KI-52 / BG-05, 2026-10):
   helper is therefore imported from the same reviewed tree as cgprofile, not
   from an index or a stale wheel.
   It also carries `org.vbpub.tester-unified.base-image`, the base reference its stage was
-  built FROM (`--base-image`, or the Dockerfile default); `build-image.sh` fails if that
+  built FROM (`--base-image`, or the builder's local developer default); `build-image.sh` fails if that
   differs from the requested base.
   `--cli-extended-resolve local` on `build-image.sh` is the ZERO-RELEASE path (three modes
   in all: `pinned` default, `latest`, `local`; see `docs/BOOTSTRAP-FROM-ZERO.md`):
