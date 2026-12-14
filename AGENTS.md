@@ -168,6 +168,23 @@ git status --short
 
 ## Reviews: who reviews, how, and what a review must contain (operator, 2026-10-31)
 
+- **Self-review comes FIRST, for every code change, by whoever makes it (operator, 2026-12-14).**
+  Before anything is called done — by an implementer job, by a controller, by an interactive session
+  a human drove, in any harness (pi, codex, claude, opencode, or a bare `CLAUDE_OD_ACCOUNT=… claude-od`
+  started by hand) — read `git diff <base>..HEAD` AS A WHOLE and answer, per hunk: does it do what the
+  task asked and nothing else; can the new code be reached at all; does each new test fail when its
+  behaviour is reverted (if you cannot see how, the test is not a witness); does the message or doc
+  string say exactly what the code does; did you leave a name, path or symbol a test or doc mentions
+  that does not exist; what did you touch that you did not intend to. Fix what that turns up, commit
+  it, and run the lane again on the fixed head. This is NOT the independent review below and does not
+  replace it: a DONE that skipped it is not DONE.
+  **Where it lives mechanically:** `scripts/controller/implementer-prompt-rules.md` carries the text
+  and the three JOB wrappers append it at launch (`h-pi-job.sh`, `h-codex-job.sh`, `h-claude-job.sh`).
+  Interactive sessions and the `ctl compact` resume prompt get NO appended paragraph, so for those
+  this policy section IS the instruction — the human driving one asks for it, and a resumed
+  controller applies it to whatever it commits. A launcher that cannot carry the paragraph is
+  AGC-14's open remainder; the policy does not depend on it.
+
 - **Reviewer routing.** Reviews of merged work go to the responsible Opus
   session for the tool (one session per topic/tool, reused with
   `SendMessage` for follow-ups, never a fresh reviewer per round) or, when the
