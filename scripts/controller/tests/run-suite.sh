@@ -47,6 +47,8 @@ files=(
   "$SCRIPT_DIR/../skills-sync.sh"
   "$SCRIPT_DIR/../h-claude-new.sh"
   "$SCRIPT_DIR/../h-claude-compact.sh"
+  "$SCRIPT_DIR/../h-claude-job.sh"
+  "$SCRIPT_DIR/../h-claude-review.sh"
   "$SCRIPT_DIR/../pi-compact-resume.sh"
   "$SCRIPT_DIR/../pi-new-resume.sh"
   "$SCRIPT_DIR/../resume-lib.sh"
@@ -62,6 +64,7 @@ files=(
   "$SCRIPT_DIR/test-ctl-status.sh"
   "$SCRIPT_DIR/test-ctl-limits.sh"
   "$SCRIPT_DIR/test-job-check.sh"
+  "$SCRIPT_DIR/test-claude-job.sh"
   "$SCRIPT_DIR/test-wrappers.sh"
   "$SCRIPT_DIR/test-pi-impl.sh"
   "$SCRIPT_DIR/test-pi-rpc.sh"
@@ -117,6 +120,7 @@ bash "$SCRIPT_DIR/test-pi-rpc.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-status.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-limits.sh" || exit $?
 bash "$SCRIPT_DIR/test-job-check.sh" || exit $?
+bash "$SCRIPT_DIR/test-claude-job.sh" || exit $?
 bash "$SCRIPT_DIR/test-codex-parity.sh" || exit $?
 bash "$SCRIPT_DIR/test-wrappers.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-impl.sh" || exit $?
