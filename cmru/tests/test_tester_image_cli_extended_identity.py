@@ -28,12 +28,26 @@ PIN = re.search(r"^ARG CLI_EXTENDED_WHEEL_SHA256=([0-9a-f]{64})$", DOCKERFILE.re
 PINNED_DIGEST = PIN.group(1) if PIN else ""
 PUBLISHED = "c" * 64  # newly released bytes: deliberately NOT the pinned digest
 assert PUBLISHED != PINNED_DIGEST
-# The base the Dockerfile builds FROM when no --base-image is given, and the
-# zero-release upstream base the bootstrap guide selects explicitly.
-BASE = re.search(r"^ARG TESTER_UNIFIED_BASE_IMAGE=(\S+)$", DOCKERFILE.read_text("utf-8"), re.MULTILINE)
-DEFAULT_BASE = BASE.group(1) if BASE else ""
+# The Dockerfile's released base and the builder's developer default are distinct;
+# the builder passes the latter explicitly so the build and its identity check agree.
+RELEASE = re.search(r"^ARG TESTER_UNIFIED_BASE_IMAGE=(\S+)$", DOCKERFILE.read_text("utf-8"), re.MULTILINE)
+RELEASE_BASE = RELEASE.group(1) if RELEASE else ""
+
+
+def _derived_dev_base() -> str:
+    dev = re.search(r'^: "\${base_image:=([^}"]+)}"$', BUILDER.read_text("utf-8"), re.MULTILINE)
+    return dev.group(1) if dev else ""
+
+
+# build-image.sh is the module's skip key, so keep its read in the guarded helper:
+# the isolated canary omits the builder and skips this module, as it did before.
+DEV_BASE = _derived_dev_base() if BUILDER.is_file() else ""
+if BUILDER.is_file():
+    assert DEV_BASE
+    assert DEV_BASE != RELEASE_BASE
+# The zero-release upstream base the bootstrap guide selects explicitly.
 UPSTREAM_BASE = "mcr.microsoft.com/devcontainers/python:3.14-trixie"
-assert UPSTREAM_BASE != DEFAULT_BASE
+assert UPSTREAM_BASE not in (DEV_BASE, RELEASE_BASE)
 STACK = (REPO_ROOT / "wings-patchstack" / "stack.conf").read_text("utf-8")
 GO_IMAGE = re.search(r'^PTERODACTYL_GO_IMAGE="([^"]+)"$', STACK, re.MULTILINE).group(1)
 EATMYDATA_LIB_AMD64 = "/usr/lib/x86_64-linux-gnu/libeatmydata.so.1"
@@ -109,9 +123,9 @@ def _tree(tmp_path: Path):
         "CMRU_TESTER_PIDS_LIMIT": "1024",
         "CMRU_TESTER_CGROUP_PROBE_IMAGE": "registry.example/probe@sha256:" + "a" * 64,
         "CMRU_TESTER_UNIFIED_IMAGE": "tester-unified:fixture",
-        # What the (fake) built image says it was built FROM: by default the
-        # Dockerfile's own default base, as a real default build records.
-        "FAKE_BASE_IMAGE_LABEL": DEFAULT_BASE,
+        # What the (fake) built image says it was built FROM. A default developer
+        # build passes this local base explicitly, so that is what BuildKit records.
+        "FAKE_BASE_IMAGE_LABEL": DEV_BASE,
         # The identity the (fake) docker resolves the base to, and what the built image's id label says.
         "FAKE_BASE_IMAGE_ID": BASE_ID,
         "FAKE_BASE_IMAGE_ID_LABEL": BASE_ID,
@@ -242,16 +256,16 @@ def test_local_mode_labels_the_supplied_digest(tmp_path):
 # --- org.vbpub.tester-unified.base-image: the base the image was built FROM ---------
 
 
-def test_a_default_build_must_record_the_dockerfiles_default_base(tmp_path):
-    ok, log = _build(tmp_path / "ok", label=PINNED_DIGEST, base_label=DEFAULT_BASE)
+def test_a_default_build_passes_the_builders_default_base_explicitly(tmp_path):
+    ok, log = _build(tmp_path / "ok", label=PINNED_DIGEST, base_label=DEV_BASE)
     assert ok.returncode == 0, ok.stderr
-    assert "--build-arg TESTER_UNIFIED_BASE_IMAGE=" not in _buildx(log)  # the Dockerfile default applies
+    assert f"--build-arg TESTER_UNIFIED_BASE_IMAGE={DEV_BASE}" in _buildx(log)
 
-    other, _ = _build(tmp_path / "other", label=PINNED_DIGEST, base_label=UPSTREAM_BASE)
+    other, _ = _build(tmp_path / "other", label=PINNED_DIGEST, base_label=RELEASE_BASE)
     assert other.returncode == 2
     assert "not built from the requested base" in other.stderr
-    assert f"expected: {DEFAULT_BASE}" in other.stderr
-    assert f"observed: {UPSTREAM_BASE}" in other.stderr
+    assert f"expected: {DEV_BASE}" in other.stderr
+    assert f"observed: {RELEASE_BASE}" in other.stderr
 
 
 def test_an_explicit_base_is_passed_to_buildx_and_accepted_when_recorded(tmp_path):
@@ -269,13 +283,13 @@ def test_an_explicit_base_the_build_did_not_consume_is_refused(tmp_path):
     result, _log = _build(
         tmp_path, "--base-image", UPSTREAM_BASE,
         "--cli-extended-resolve", "local", "--cli-extended-wheel-sha256", PUBLISHED,
-        label=PUBLISHED, base_label=DEFAULT_BASE,
+        label=PUBLISHED, base_label=DEV_BASE,
     )
 
     assert result.returncode == 2
     assert "not built from the requested base" in result.stderr
     assert f"expected: {UPSTREAM_BASE}" in result.stderr
-    assert f"observed: {DEFAULT_BASE}" in result.stderr
+    assert f"observed: {DEV_BASE}" in result.stderr
 
 
 def test_an_image_without_a_base_label_is_refused(tmp_path):
@@ -290,7 +304,7 @@ def test_an_image_without_a_base_label_is_refused(tmp_path):
 
 
 def test_the_resolved_base_identity_is_passed_to_buildx_and_accepted_when_recorded(tmp_path):
-    result, log = _build(tmp_path, label=PINNED_DIGEST, base_label=DEFAULT_BASE)
+    result, log = _build(tmp_path, label=PINNED_DIGEST, base_label=DEV_BASE)
     assert result.returncode == 0, result.stderr
     assert f"--build-arg TESTER_UNIFIED_BASE_IMAGE_ID={BASE_ID}" in _buildx(log)
 
@@ -333,7 +347,7 @@ def test_an_image_recording_another_base_identity_is_refused(tmp_path):
     other = "sha256:" + "c" * 64
     for index, label in enumerate((other, "")):
         result, _log = _build(
-            tmp_path / str(index), label=PINNED_DIGEST, base_label=DEFAULT_BASE,
+            tmp_path / str(index), label=PINNED_DIGEST, base_label=DEV_BASE,
             env_extra={"FAKE_BASE_IMAGE_ID_LABEL": label},
         )
         assert result.returncode == 2
@@ -343,7 +357,7 @@ def test_an_image_recording_another_base_identity_is_refused(tmp_path):
 
 def test_a_base_that_cannot_be_identified_is_refused_before_the_build(tmp_path):
     result, log = _build(
-        tmp_path, label=PINNED_DIGEST, base_label=DEFAULT_BASE, env_extra={"FAKE_BASE_IMAGE_ID": ""},
+        tmp_path, label=PINNED_DIGEST, base_label=DEV_BASE, env_extra={"FAKE_BASE_IMAGE_ID": ""},
     )
     assert result.returncode == 2
     assert "unexpected base image identity" in result.stderr
@@ -391,7 +405,7 @@ def test_a_present_base_is_not_pulled(tmp_path):
 
 def test_an_absent_registry_less_tag_is_refused_with_how_to_build_it_and_never_pulled(tmp_path):
     result, log = _build(
-        tmp_path, label=PINNED_DIGEST, base_label=DEFAULT_BASE, env_extra={"FAKE_BASE_ABSENT": "1"},
+        tmp_path, label=PINNED_DIGEST, base_label=DEV_BASE, env_extra={"FAKE_BASE_ABSENT": "1"},
     )
     assert result.returncode == 2
     assert "has no registry to pull from" in result.stderr
