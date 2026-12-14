@@ -3240,6 +3240,29 @@ convenience, never the certificate. Cost: one file per run and one check in thre
 Close when a fake-runner test shows an unbound record refused by **both** readers, and one live probe shows a real
 run whose `binding.json` matches its `job.log` line and its copied verdict artifact's `commit`.
 
+**MEASURED LIVE 2026-12-14, and it is worse than "a second reader recomputes": the record cannot be bound at
+all.** The suite lane `rgw-20261214T164536-p439884-suite-v1001` (`scripts/controller`, requested
+`95ec7385b468`) finished and `collect` printed `lane suite verdict PASS; exit_code 0`. The collected
+`result.json` this leaves behind is **three keys**:
+
+```
+{"exit_code": 0, "lane": "suite", "verdict": "PASS"}
+```
+
+**There is no `commit`, no `sha`, no binding of any kind in the published record.** The requested sha exists only
+in `meta.json` (`sha: 95ec7385b468…`, the REQUEST), and the only evidence of what actually ran is the runner's own
+`job.log` line `checkout … at 95ec7385b468…`. So every consumer of `result.json` — `job-check.sh`,
+`agctl/sources.py`, any operator readout — is reading a PASS that does not say which tree it passed, and cannot be
+made to: the field is not present. This is defect 2 of this entry, and it also confirms that the fix cannot be a
+reader-side one; the WRITER has to add the field.
+
+**And the fix has to survive the case that already works.** The same run's `lane.log` ends
+`SUMMARY: PASS checks=633 reported=633 killed=633 elapsed_seconds=2526` and `run-gate: lane 'suite' verdict PASS;
+exit_code 0; log /tmp/run-gate/lanes/suite/eec229d3502ff01d5086c183cde93196.log` — the strong form (633 of 633
+mutants killed, against the 100 % floor AGC-27 closed). So the verdict's CONTENT is trustworthy here; it is its
+BINDING that is missing, and a fix that refused every existing unbound record without first re-writing the writer
+would refuse this good run too.
+
 ## CTL-119 — the config parser's two pre-existing value widenings (trailing comment, quote concatenation)
 
 Filed from the B658 review (2026-12-13) as deliberately out of that fix's scope, because both pre-date the
