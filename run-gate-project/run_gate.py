@@ -2832,11 +2832,7 @@ def check_configured_temp_root(path: Path, source: str) -> None:
         fail(f"{source}: temp root {path} does not exist — create this "
              "host/runner-visible directory and bind-mount it into the "
              "run-gate container if needed")
-    except OSError as exc:  # pragma: no cover - requires a hostile mounts
-        # Every caller is a preflight: this arm exists so an unreadable path
-        # is one named refusal, not a traceback. `lstat` still raises only
-        # for a path that exists and cannot be read, which no fixture can
-        # build without root-only syscall fakery.
+    except OSError as exc:  # pragma: no cover - unreadable, root-only fixtures
         fail(f"{source}: cannot inspect temp root {path}: {exc}")
     if stat.S_ISLNK(info.st_mode):
         fail(f"{source}: temp root {path} is a symlink — declare a real "
@@ -17343,10 +17339,7 @@ def _scratch_root(repo: Path, state: _ScratchRun) -> tuple[Path, Path]:
         return state.root, state.physical_root
     temp_root = state.temp_root if state.temp_root is not None else _builtin_temp_root()
     if state.explicit_temp_root:
-        if state.temp_root is None:  # pragma: no cover - state invariant
-            # `_dispatch` sets both fields together, so this cannot hold
-            # unless a future caller sets the flag alone. It stays a named
-            # refusal rather than an AttributeError two frames later.
+        if state.temp_root is None:  # pragma: no cover - _dispatch sets both
             fail_infra("configured temp root is missing from scratch run state")
         check_configured_temp_root(temp_root, state.temp_root_source)
         candidate = temp_root / f"{SCRATCH_TEMP_PREFIX}{state.run_id}"
@@ -17358,12 +17351,7 @@ def _scratch_root(repo: Path, state: _ScratchRun) -> tuple[Path, Path]:
             _write_scratch_owner(candidate, state)
             physical = physical_path(candidate)
         except (OSError, GateError) as exc:
-            if created:  # pragma: no cover - rollback of a masked failure
-                # Only reachable when the directory was made and a LATER step
-                # (chmod/owner/mount mapping) failed. Every fixture that
-                # refuses the write refuses it at `mkdir`. Kept because a
-                # half-made scratch root left behind is worse than a line
-                # coverage cannot buy a test for.
+            if created:  # pragma: no cover - mkdir succeeded, a later step failed
                 shutil.rmtree(candidate, ignore_errors=True)
             fail(f"{state.temp_root_source}: cannot allocate private scratch "
                  f"under {temp_root}: {exc} — make the configured "
