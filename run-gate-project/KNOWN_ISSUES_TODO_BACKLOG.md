@@ -8255,13 +8255,22 @@ flush/fsync I/O); strict remains the default and I/O-measurement lanes stay
 
 ## RG-258 — test scratch and Assay temp state do not default to the CoW area, and command lanes do not receive the verified temp root
 
-**Status:** OPEN (filed 2026-11-10); severity: should-fix (root-disk pressure and unnecessary copies during large R2/R0 lanes); no implementation in this documentation-only filing.
+**Status:** OPEN (filed 2026-11-10); severity: should-fix (root-disk pressure and unnecessary copies during large R2/R0 lanes).
+
+**2026-12-14 partial status:** `[defaults].temp_root` now permits an explicit
+host-visible scratch location for Run-Gate's own private overlays. Absent the
+key, the `/tmp`-first allocation and in-repo fallback are unchanged; a bad
+explicit root refuses without fallback, and `doctor --prune` follows it.
+The operator retained the default `/tmp` behavior, superseding the earlier
+global CoW-default proposal below. Still open: Assay and command-lane
+state-root preflight/mount/temp coverage, and the representative CoW A/B for
+R0 and R2 with equal verdicts and root-disk evidence.
 
 **Problem.** Assay's external state root is supported, but the checked-in central environment does not select a CoW-backed root. Command lanes (`kind = "command"`) do not perform the Assay state-root preflight or mount at all, so their `TMPDIR` and test scratch remain on the container/root filesystem. Large R2 mutation shards copy the judged tree and per-candidate scratch repeatedly; the controller session measurement attributes roughly 2.5 GB per shard to the root disk. CMRU also needs a declared infrastructure fact to map the Run-Gate-provided temp location onto its lane command's `TMPDIR`.
 
 **Evidence.** The controller session record 2026-11-10 records that CoW placement moves ~2.5 GB per R2 shard off the root disk while requiring no host-specific hardcoding in consumers. The current source confirms `state_root` is validated and resolved per environment, `assure_assay_state_root` returns immediately for non-Assay lanes, `with_state` is enabled only for Assay lanes, and `build_command_inner` has no verified temp-root prefix. Existing RG-38/RG-98 established durable Assay state and the safe `RUN_GATE_TMPDIR` versus `TMPDIR` split; this item extends that work to the CoW root and command lanes.
 
-**Proposed minimal solution.** Declare one explicit CoW-backed `state_root` on the central ephemeral `tester-unified` environment, with the corresponding host mount owned by the runner setup and verified by a live probe. Do not silently fall back to `<checkout>/.run-gate` when the configured CoW root is unavailable.
+**Original CoW proposal, superseded for defaults.** This proposed declaring one CoW-backed `state_root` on the central ephemeral `tester-unified` environment, with the corresponding host mount owned by the runner setup and verified by a live probe. The 2026-12-14 operator decision keeps the default `/tmp` behavior; any CoW placement must be an explicit deviation. Do not silently fall back to `<checkout>/.run-gate` when a configured CoW root is unavailable.
 
 Extend state-root preflight and mount coverage to command lanes, not only Assay. For every container lane with a verified root: export `RUN_GATE_TMPDIR`; export `TMPDIR` when the root is outside the judged worktree; and include the state mount in the docker argv. Refuse before the lane when the root or nearest existing ancestor is absent, non-directory, or unwritable. The root remains a container path and is never stat'ed through a host namespace translation.
 
