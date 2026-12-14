@@ -123,8 +123,15 @@ tmpfs, it also remounts the live `/tmp` now; the live ceiling takes effect only
 when that remount succeeds. Otherwise the `tmp_size` step records `skipped` or
 `warned` and names why, including a mount read that could not determine the
 filesystem type, a failed or mismatched live read-back, and a later-sorting
-drop-in that will override the value at the next boot. After a completed
-install, confirm the ceiling systemd reports:
+`.conf` drop-in that will override the value at the next boot.
+
+The drop-in always carries the configured `tmp_size_gib` or, when it is unset,
+its resolved derived value, so the steady-state ceiling after boot is what the
+operator asked for. The live remount in this stage-two run is additionally
+capped at `min(resolved, MemTotal)`, explicit values included, because swap is
+not active yet at that point; if the two differ, the `tmp_size` step detail
+names both.
+After a completed install, confirm the ceiling systemd reports:
 
 ```bash
 systemctl show -p Options tmp.mount

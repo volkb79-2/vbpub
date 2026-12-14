@@ -60,7 +60,7 @@ class _RecordingActions(HostActions):
         tmp_options: str | None = None,
         later_dropins: list[str] | None = None,
         dropin_files: dict[str, list[str]] | None = None,
-        dropin_contents: dict[str, str] | None = None,
+        dropin_contents: dict[str, str | bytes] | None = None,
         dropin_list_error: str | None = None,
         dry_run=False,
     ):
@@ -140,7 +140,10 @@ class _RecordingActions(HostActions):
                 f"36 29 0:36 / /tmp rw,nosuid,nodev - {self.tmp_fstype} "
                 "tmpfs rw\n"
             )
-        return self.dropin_contents.get(path, "[Mount]\nOptions=size=1G\n")
+        content = self.dropin_contents.get(path, "[Mount]\nOptions=size=1G\n")
+        if isinstance(content, bytes):
+            return content.decode("utf-8")
+        return content
 
 
 class _RecordingState:
@@ -316,12 +319,19 @@ def test_configure_uses_mountinfo_when_findmnt_existence_read_fails(tmp_path):
 
 
 def test_configure_skips_when_mountinfo_has_no_tmp_mount(tmp_path):
-    """No exact /tmp row in mountinfo is positive evidence that there is no mount to cap."""
+    """No exact /tmp row in mountinfo is positive evidence that there is no mount to cap.
+
+    The mount-existence decision must come from mountinfo. The pre-mountinfo
+    implementation consulted findmnt for this fact and would pass a test that
+    checked only the final skipped status.
+    """
     actions = _RecordingActions(tmp_is_mount=False)
     installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
     installer._configure_tmp_size()
     assert DROPIN_PATH in actions.files
     assert actions.remounts == []
+    assert MOUNTINFO_PATH in actions.file_reads
+    assert not any(action.argv[0] == "/usr/bin/findmnt" for action in actions.planned)
     step = installer.state.load()["steps"]["tmp_size"]
     assert step["status"] == "skipped"
     assert "no /tmp mount" in step["detail"]
@@ -363,6 +373,19 @@ def test_configure_warns_when_mountinfo_has_a_malformed_tmp_row(tmp_path):
     assert row.strip() in step["detail"]
 
 
+def test_configure_warns_when_another_mountinfo_row_is_malformed(tmp_path):
+    """A malformed non-/tmp row makes the whole table indeterminate, never a positive skip."""
+    row = "36 29 0:36 /var/lib/docker rw,relatime - overlay overlay rw"
+    actions = _RecordingActions(tmp_mountinfo=row)
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    assert actions.remounts == []
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "warned"
+    assert "malformed mountinfo row" in step["detail"]
+    assert row in step["detail"]
+
+
 def test_configure_does_not_claim_a_cap_when_tmp_is_not_a_tmpfs(tmp_path):
     """A real non-tmpfs filesystem type gets a skip that names it, never a live-cap claim."""
     actions = _RecordingActions(tmp_fstype="overlay")
@@ -386,7 +409,18 @@ def test_configure_warns_when_live_options_do_not_carry_the_resolved_size(tmp_pa
     step = installer.state.load()["steps"]["tmp_size"]
     assert step["status"] == "warned"
     assert "rw,relatime,size=50%" in step["detail"]
-    assert "size=8G is not live" in step["detail"]
+    assert "does not establish exactly one size=8G member" in step["detail"]
+
+
+def test_configure_warns_when_live_options_readback_has_multiple_lines(tmp_path):
+    """A well-formed size on one line cannot verify a read-back with extra malformed rows."""
+    actions = _RecordingActions(tmp_options="rw,size=8G,\nnot-a-row")
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "warned"
+    assert "rw,size=8G,\\nnot-a-row" in step["detail"]
+    assert "does not establish exactly one size=8G member" in step["detail"]
 
 
 def test_configure_warns_when_a_later_run_dropin_assigns_options(tmp_path):
@@ -414,7 +448,7 @@ def test_configure_warns_when_a_later_run_dropin_assigns_options(tmp_path):
 
 
 def test_configure_ignores_a_later_readme_without_options(tmp_path):
-    """A later-sorting file with no Options= assignment cannot override the mount at boot."""
+    """A file systemd does not load as a drop-in cannot override the mount at boot."""
     name = "README.md"
     path = f"{ETC_DROPIN_DIR}/{name}"
     actions = _RecordingActions(
@@ -425,8 +459,41 @@ def test_configure_ignores_a_later_readme_without_options(tmp_path):
     installer._configure_tmp_size()
     step = installer.state.load()["steps"]["tmp_size"]
     assert step["status"] == "success"
-    assert path in actions.file_reads
+    assert path not in actions.file_reads
     assert name not in step["detail"]
+
+
+def test_configure_ignores_options_in_a_later_non_conf_file(tmp_path):
+    """Example text in a file systemd does not load must not warn about an override."""
+    name = "README.md"
+    path = f"{ETC_DROPIN_DIR}/{name}"
+    actions = _RecordingActions(
+        later_dropins=[TMP_MOUNT_DROPIN, name],
+        dropin_contents={path: "Example:\nOptions=size=99G\n"},
+    )
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "success"
+    assert path not in actions.file_reads
+    assert name not in step["detail"]
+
+
+def test_configure_warns_when_a_later_conf_is_not_valid_utf8(tmp_path):
+    """An undecodable later drop-in cannot be inspected, so an override cannot be ruled out."""
+    later = "99-site-tmp-size.conf"
+    path = f"{ETC_DROPIN_DIR}/{later}"
+    actions = _RecordingActions(
+        later_dropins=[TMP_MOUNT_DROPIN, later],
+        dropin_contents={path: b"\xff[Mount]\nOptions=size=99G\n"},
+    )
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "warned"
+    assert path in step["detail"]
+    assert "could not be read" in step["detail"]
+    assert "an Options= override cannot be ruled out" in step["detail"]
 
 
 def test_configure_caps_the_live_remount_at_host_ram(tmp_path):
