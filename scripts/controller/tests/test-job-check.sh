@@ -213,6 +213,23 @@ contains "$ROOT/pi-review-clean.out" 'JOB-CHECK: green' 'an unflagged review sti
 if grep -qF 'REVIEW-MODIFIED-TREE' "$ROOT/pi-review-clean.out"; then
   fail 'an unflagged review was reported as a modified tree'
 fi
+# REVIEW-FIXED-TREE is the OPPOSITE of the red words: the reviewer made an easy
+# fix under its own trailer, which the operator allows (2026-12-13). A run
+# carrying it must still read GREEN, and it must be reported so the fix is
+# visible rather than silently dropped (unit 4's step 5).
+cp "$SCRIPT_DIR/fixtures/pi-success.jsonl" "$HOME_ROOT/runs/pi-review-fixed.jsonl"
+printf 'EXIT=0 OUTCOME=SUCCESS\nREVIEW-FIXED-TREE\n' > "$HOME_ROOT/runs/pi-review-fixed.done"
+if ! CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" pi-review-fixed "$REPO" deepseek-pi-volker > "$ROOT/pi-review-fixed.out" 2>&1; then
+  cat "$ROOT/pi-review-fixed.out" >&2
+  fail 'a review that fixed the tree under its own trailer was rejected'
+fi
+contains "$ROOT/pi-review-fixed.out" 'JOB-CHECK: green' 'a REVIEW-FIXED-TREE run still reads green'
+contains "$ROOT/pi-review-fixed.out" 'REVIEW-FIXED-TREE: the review fixed the tree under its own trailer' \
+  'the allowed fix is reported, not silently dropped'
+if grep -qF 'did not complete cleanly' "$ROOT/pi-review-fixed.out"; then
+  fail 'an allowed reviewer fix was reported as a review that did not complete cleanly'
+fi
 # The other two review verdicts are read the same way: a budget stop and a
 # settled run that produced no review text can BOTH stand beside `EXIT=0`.
 for verdict in REVIEW-BUDGET REVIEW-NO-REPORT REVIEW-NOT-SETTLED; do

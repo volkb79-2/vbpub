@@ -24,15 +24,21 @@ done_state() {
   for candidate in REVIEW-MODIFIED-TREE REVIEW-BUDGET REVIEW-NO-REPORT REVIEW-NOT-SETTLED; do
     grep -qF -- "$candidate" "$marker" && verdict=$candidate
   done
+  # REVIEW-FIXED-TREE is NOT a red word: it says the reviewer made an easy fix
+  # under its own trailer, which the operator allows (2026-12-13). It is read
+  # separately so a legitimate fix is visible rather than either hidden or
+  # counted as a defect (unit 4's step 5).
+  local fixed_note=''
+  grep -qF -- 'REVIEW-FIXED-TREE' "$marker" && fixed_note='REVIEW-FIXED-TREE'
   if [[ -n $verdict ]]; then
     # The no-marker fallback writes the verdict INTO line 1: printing it twice
     # in one row is noise, not evidence.
     case $first in
-      *"$verdict"*) printf '%s' "$first" ;;
-      *) printf '%s %s' "$verdict" "$first" ;;
+      *"$verdict"*) printf '%s' "$first${fixed_note:+ $fixed_note}" ;;
+      *) printf '%s %s%s' "$verdict" "$first" "${fixed_note:+ $fixed_note}" ;;
     esac
   else
-    printf '%s' "$first"
+    printf '%s%s' "$first" "${fixed_note:+ $fixed_note}"
   fi
 }
 

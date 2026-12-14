@@ -105,6 +105,11 @@ for review_adjudication_mutant in \
     env LIB_SCRIPT="$ROOT/mutants/scripts/controller/$review_adjudication_mutant.sh" \
       bash "$SCRIPT_DIR/test-review-adjudication.sh"
 done
+# Step 5: REVIEW-FIXED-TREE must never join the red list.
+expect_killed job-check-fixed-tree-red \
+  env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-fixed-tree-red.sh" bash "$SCRIPT_DIR/test-job-check.sh"
+expect_killed ctl-status-fixed-tree-red \
+  env CTL_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/ctl-status-fixed-tree-red.sh" bash "$SCRIPT_DIR/test-ctl-status.sh"
 expect_killed ctl-infra-attention-threshold \
   env CTL_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/ctl-status-infra.sh" bash "$SCRIPT_DIR/test-ctl-status.sh"
 expect_killed ctl-pause-newer-than-pass \
