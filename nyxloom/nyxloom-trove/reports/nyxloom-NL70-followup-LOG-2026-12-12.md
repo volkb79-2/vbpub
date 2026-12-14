@@ -1517,3 +1517,91 @@ gate for either post-gate log commit.
   comparison. The registered gate passed at `004f117d`; this log-only append
   was made after that gate and makes no code or test change. No tests or gate
   were run for this append, and the gate was not rerun.
+
+## 2026-12-14 — round-6 corrections N-S/N-T and final integrated gate
+
+- **N-S — complete main sync recorded.** The first-parent chain from
+  `2c324e6925b16e5f79fc502f13a542d15d565b1d` through
+  `c7ff29aa329441153a3dea7daf1eea46992d70ef` is, oldest first:
+  `554ad5e9d` Merge releasesrc: release the checked-out commit by default,
+  retain the release branch; `06be854be` docs(cmru): the S-CLI.5a title names
+  the default source, not origin/main; `e87e0c1de` Merge refresh-cmd: a project
+  record's refresh hint names the orchestration root (KI-233); `808e9081a`
+  Merge tester-release: release paths for tester-unified, tester-unified-go and
+  tester-unified-rust; `c7ff29aa3` Merge origin/main into main: the committed
+  schema-2 ISO example (debian-install-v2, outside the cmru scope).
+
+  ```text
+  $ git rev-list --parents -n1 554ad5e9d7816e48356e4ec61e3a833bb3897e40
+  554ad5e9d7816e48356e4ec61e3a833bb3897e40 2c324e6925b16e5f79fc502f13a542d15d565b1d 3a6567a5e4f5601ecd48e3473526b7add3443a06
+  $ git diff --stat 2c324e6925b16e5f79fc502f13a542d15d565b1d 554ad5e9d7816e48356e4ec61e3a833bb3897e40
+  38 files changed, 1586 insertions(+), 325 deletions(-)
+  $ git diff --stat 554ad5e9d7816e48356e4ec61e3a833bb3897e40 06be854be6a4859ae5ce6d2b7cf894338af957f9
+  cmru/docs/SPEC.md | 7 ++++---
+  1 file changed, 4 insertions(+), 3 deletions(-)
+  $ git diff --stat 06be854be6a4859ae5ce6d2b7cf894338af957f9 c7ff29aa329441153a3dea7daf1eea46992d70ef
+  42 files changed, 2069 insertions(+), 142 deletions(-)
+  $ git diff --stat 2c324e6925b16e5f79fc502f13a542d15d565b1d c7ff29aa329441153a3dea7daf1eea46992d70ef
+  79 files changed, 3659 insertions(+), 470 deletions(-)
+  $ git diff --name-only 2c324e6925b16e5f79fc502f13a542d15d565b1d c7ff29aa329441153a3dea7daf1eea46992d70ef | rg '^nyxloom/'
+  no matches (rg exit 1)
+  ```
+
+  Thus the main sync includes the 38-file CMru releasesrc merge, the later
+  four-in/three-out SPEC edit, then the refresh-cmd, tester-unified release, and
+  debian-install-v2 schema-2 ISO updates through `c7ff29aa3`; the complete sync
+  is 79 files, 3,659 insertions and 470 deletions. The Nyxloom R0 suite passed
+  on the fully merged candidate and R1 remained 2,974/2,974 changed executable
+  lines, so the main sync adds no judged Nyxloom executable lines.
+
+- **N-T — exact parentage and SPEC diff-stat evidence.**
+
+  ```text
+  $ git rev-list --parents -n1 004f117d57c02d3741c83cdaf04a5a6816d9ff64
+  004f117d57c02d3741c83cdaf04a5a6816d9ff64 aaaa26408902dfb78adb15766280ed8db8bc5aad 06be854be6a4859ae5ce6d2b7cf894338af957f9
+  $ git diff --stat 554ad5e9d7816e48356e4ec61e3a833bb3897e40 06be854be6a4859ae5ce6d2b7cf894338af957f9
+  cmru/docs/SPEC.md | 7 ++++---
+  1 file changed, 4 insertions(+), 3 deletions(-)
+  ```
+
+- **Final integrated gate — supersedes the earlier `004f117d` gate as the
+  final result.** Candidate `28229727c106fb643a065a26c6d624887e9ed963` has
+  parents `c7d6402aa2f916150c48254cf86a9c7922b23cfa` and latest main
+  `c7ff29aa329441153a3dea7daf1eea46992d70ef`. Registered run
+  `rgw-20261214T043233-p2138334-tester-unified-v1001` on host `v1001`, lane
+  `nyxloom:tester-unified`, used explicit base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`. The structured verdict records
+  PASS, exit 0, R0 PASS, R1 PASS, 2,974/2,974 changed executable lines,
+  628/628 branches, 14 considered files, and 100.0%; Assay was
+  `12.4.2.dev3108+g28229727c`. R1 roots are `src`,
+  `tools/jsonl-metrics.py`, and `tools/nl70_receipt_row.py`.
+
+  Gate evidence:
+  - Structured verdict:
+    `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261214T043233-p2138334-tester-unified-v1001.verdict-1.json`
+  - Wrapper log:
+    `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261214T043233-p2138334-tester-unified-v1001.log`
+  - Controller lane log:
+    `/home/vscode/controller/remote-gates/rgw-20261214T043233-p2138334-tester-unified-v1001/lane.log`
+
+  Source fields stay distinct: the structured verdict records the judged
+  commit, resolved explicit base, verdict, coverage, Assay version, and R1
+  roots. The wrapper reports `slice_oom_kill_delta=0` for the host gate-slice
+  aggregate. The lane declares no `resources.memory` and is not
+  memory-accounted; the wrapper aggregate is not per-lane memory accounting.
+
+- **Precommit diff evidence:** after the append was written, the required
+  fixed-SHA check produced exactly this output (exit 0):
+
+  ```text
+  $ git diff --name-only 28229727c106fb643a065a26c6d624887e9ed963
+  nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md
+  $ git diff --check
+  exit 0; no output
+  ```
+
+- **Self-review:** the appended section is limited to N-S/N-T and the final
+  gate evidence requested here. The history, diff stats, parentage, and gate
+  fields match the recorded commands and artifacts; no tests or gate were
+  rerun for this log-only correction. No other findings remain open in this
+  append.
