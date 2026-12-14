@@ -171,7 +171,11 @@ def test_rendered_dropin_carries_the_resolved_size_and_keeps_every_stock_option(
     option_line = next(line for line in text.splitlines() if line.startswith("Options="))
     options = option_line.removeprefix("Options=").split(",")
     assert options[0] == "size=8G"
-    assert "size=50%" not in text
+    # Scoped to the OPTIONS, not the whole document: the drop-in's own comment
+    # deliberately names the `size=50%` default it replaces, so a document-wide
+    # search would fail on the explanation rather than on the setting.
+    assert not [option for option in options if "size=50%" in option]
+    assert not [option for option in options if "%" in option]
     assert option_line.count("size=") == 1
     for stock in TMP_MOUNT_STOCK_OPTIONS_WITHOUT_SIZE:
         assert stock in options, stock
