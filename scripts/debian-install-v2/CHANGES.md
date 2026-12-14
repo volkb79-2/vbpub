@@ -12,8 +12,11 @@ All notable changes to debian-install-v2 are recorded here.
   installed geometry rejects it, the message reports that failure and names a proven swap
   reduction, the applicable data/reserve allocation, or a larger disk. The swap-less plan remains
   the diagnostic that shows the plan, not the disk, caused the shrink. A swap shrink names
-  `swap_policy: "off"` when the legal 1 GiB minimum still shrinks. Percentage-root,
-  `"*"`-root, and size-bearing refusal messages remain in sync with the accepted planner contract.
+  `swap_policy: "off"` when the legal 1 GiB minimum still shrinks. Percentage-root remedies
+  are now proven by re-planning against the installed pool: a percentage raise or a
+  reserve reduction is named only when that re-plan grows the root, and otherwise the message says
+  "use a larger pool to grow the percentage root". `"*"`-root and size-bearing refusal messages
+  remain in sync with the accepted planner contract.
 
 ### Changed (btrfs root owns the disk plan; ROOT_GIB geometry)
 - A btrfs root now takes the SAME disk plan as an ext4 root: the root partition
