@@ -280,6 +280,81 @@ def _partition_percentage_floors(
     }
 
 
+def _join_remedy_edits(edits: list[str]) -> str:
+    """Join edit phrases as a readable list."""
+    if len(edits) == 1:
+        return edits[0]
+    if len(edits) == 2:
+        return f"{edits[0]} and {edits[1]}"
+    return f"{', '.join(edits[:-1])}, and {edits[-1]}"
+
+
+def _percentage_root_remedy_sentence(
+    root_spec: layout_policy.DiskSpec,
+    candidate: layout_policy.DiskSpec,
+) -> str:
+    """Name every edit the accepted candidate makes beyond its root allocation."""
+    root_raised = (
+        candidate.root.kind == "percent"
+        and root_spec.root.kind == "percent"
+        and candidate.root.value > root_spec.root.value
+    )
+    reserve_lowered = (
+        root_spec.reserve.kind == "gib"
+        and root_spec.reserve.value > 0
+        and candidate.reserve.kind == "gib"
+        and candidate.reserve.value < root_spec.reserve.value
+    )
+    lowered_edits: list[str] = []
+    if candidate.data.kind == "partitions":
+        volume_edits = tuple(
+            candidate_volume.size
+            for candidate_volume, original_volume in zip(
+                candidate.data.volumes, root_spec.data.volumes
+            )
+            if candidate_volume.size != original_volume.size
+        )
+        if volume_edits:
+            lowered_edits.append("the partitioning.data volume percentages")
+    elif candidate.data.kind == "lvm":
+        if candidate.data.pv_size != root_spec.data.pv_size:
+            lowered_edits.append("partitioning.data.pv_size")
+        if any(
+            candidate_volume.size != original_volume.size
+            for candidate_volume, original_volume in zip(
+                candidate.data.volumes, root_spec.data.volumes
+            )
+        ):
+            lowered_edits.append("the partitioning.data LVM volume sizes")
+        if candidate.data.vg_free_gib < root_spec.data.vg_free_gib:
+            lowered_edits.append("partitioning.data.vg_free_gib")
+
+    if root_raised and not reserve_lowered:
+        if not lowered_edits:
+            return (
+                "raising partitioning.root's percentage allocation in the same change, "
+                "or use a larger pool"
+            )
+        return (
+            "raising partitioning.root requires lowering "
+            f"{_join_remedy_edits(lowered_edits)} in the same change, or use a larger pool"
+        )
+
+    actions: list[str] = []
+    if root_raised:
+        actions.append("raising partitioning.root")
+    if reserve_lowered:
+        actions.append("lowering partitioning.reserve_gb")
+    actions.extend(f"lowering {edit}" for edit in lowered_edits)
+    if actions:
+        growth = "" if root_raised else " (which grows the percentage root)"
+        return (
+            f"{_join_remedy_edits(actions)} in the same change{growth}, "
+            "or use a larger pool"
+        )
+    raise ValueError("percentage-root candidate must make at least one edit")
+
+
 def _percentage_raise_candidates(
     root_spec: layout_policy.DiskSpec,
     *,
@@ -321,7 +396,7 @@ def _percentage_raise_candidates(
                 minimum_bp_by_index=minimum_bp_by_index,
             )
             if candidate is not None:
-                candidates.append(("volume-percentages", candidate))
+                candidates.append(("volume-percentages-joint", candidate))
     elif root_spec.data.kind == "lvm":
         pv = root_spec.data.pv_size
         if pv.kind == "percent":
@@ -387,12 +462,44 @@ def _percentage_raise_candidates(
                             replace(candidate, data=replace(candidate.data, vg_free_gib=0)),
                         ))
 
-    if root_spec.data.kind != "lvm" or not root_spec.data.pv_size.is_star:
+    fixed_percentage_pool = (
+        root_spec.data.kind == "lvm" and root_spec.data.pv_size.kind == "percent"
+    ) or (
+        root_spec.data.kind == "partitions"
+        and not any(volume.size.is_star for volume in root_spec.data.volumes)
+        and root_spec.root.value
+        + sum(
+            volume.size.value
+            for volume in root_spec.data.volumes
+            if volume.size.kind == "percent"
+        )
+        == _PERCENTAGE_ROOT_BP_LIMIT
+    )
+    root_only_already_added = (
+        root_spec.data.kind == "lvm" and root_spec.data.pv_size.is_star
+    )
+    if not root_only_already_added and not fixed_percentage_pool:
         for root_bp in roots:
             candidates.append((
                 "full-raise",
                 replace(root_spec, root=layout_policy.Size("percent", root_bp)),
             ))
+    if root_spec.reserve.kind == "gib" and root_spec.reserve.value > 0:
+        zero_reserve_spec = replace(
+            root_spec,
+            reserve=layout_policy.Size("gib", 0),
+        )
+        for label, candidate in _percentage_raise_candidates(
+            zero_reserve_spec,
+            root_start=root_start,
+            pool_end=pool_end,
+        ):
+            if label == "volume-percentages":
+                # The all-volume joint candidate covers any one-volume edit as
+                # a special case, so repeating the eight capped one-dial probes
+                # under zero reserve would only double the fallback cost.
+                continue
+            candidates.append((f"reserve-zero:{label}", candidate))
     return candidates
 
 
@@ -3429,10 +3536,8 @@ MaxFileSec=1month
             root_start=root_start,
             pool_end=pool_end,
         ):
-            if label in {
-                "lvm-volume-sizes",
-                "lvm-volume-sizes-and-free",
-            }:
+            base_label = label.rsplit(":", 1)[-1]
+            if base_label.startswith("lvm-volume-sizes"):
                 candidate = self._lvm_volume_reduction_candidate(
                     candidate,
                     root_start=root_start,
@@ -3450,35 +3555,7 @@ MaxFileSec=1month
                 )
             if not proven:
                 continue
-            if label == "volume-percentages":
-                return (
-                    "raising partitioning.root requires lowering the partitioning.data "
-                    "volume percentages in the same change, or use a larger pool"
-                )
-            if label == "pv-size":
-                return (
-                    "raising partitioning.root requires lowering partitioning.data.pv_size "
-                    "in the same change, or use a larger pool"
-                )
-            if label == "vg-free-gib":
-                return (
-                    "raising partitioning.root requires lowering partitioning.data.vg_free_gib "
-                    "in the same change, or use a larger pool"
-                )
-            if label == "lvm-volume-sizes":
-                return (
-                    "raising partitioning.root requires lowering the partitioning.data LVM "
-                    "volume sizes in the same change, or use a larger pool"
-                )
-            if label == "lvm-volume-sizes-and-free":
-                return (
-                    "raising partitioning.root requires lowering the partitioning.data LVM "
-                    "volume sizes and vg_free_gib in the same change, or use a larger pool"
-                )
-            return (
-                "raising partitioning.root's percentage allocation in the same change, "
-                "or use a larger pool"
-            )
+            return _percentage_root_remedy_sentence(root_spec, candidate)
         if root_spec.reserve.kind == "gib" and root_spec.reserve.value > 0:
             reserve_spec = replace(
                 root_spec,
