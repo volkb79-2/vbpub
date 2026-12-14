@@ -4,6 +4,15 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
+### Fixed
+- fix(tester-unified): the `build-image.sh` refusal text no longer contains the literal
+  `CGROUP_PARENT_DEV_GATES or --cgroup-parent is required`; `0a5312771` (2026-12-13) replaced it
+  with the `missing_inputs+=(` entry and the `missing required tester-unified build input(s)`
+  line, but `run-gate-project/tests/test_release_candidate.py:2106` still asserted the deleted
+  literal. That assertion was RED on `origin/main` from 2026-12-13 until run-gate's own selftest
+  repair pinned the current texts (vbpub@16ec4b4cc). The refusal behaviour is unchanged; only the
+  wording a test pinned moved.
+
 <!-- cmru: release history -->
 
 ## [0.1.0] - 2026-12-14
