@@ -872,7 +872,13 @@ def test_the_header_flag_prints_the_header_text(monkeypatch, tmp_path):
 
     assert agg.run(Args(header=True), runtime, config=_config(tmp_path)) == 0
 
-    assert str(runtime.output.last).startswith("PHASE none\nMERGE 1: plat-19m-acceptkit")
+    # The PHASE line's BRANCH depends on the ambient environment: this shell exports
+    # CLAUDE_CODE_SESSION_ID and the gate container exports neither, so a test that
+    # hard-codes "none" passes locally and FAILS in the lane (measured). Assert the shape
+    # here and pin both branches explicitly in the PHASE tests below.
+    lines = str(runtime.output.last).splitlines()
+    assert lines[0].startswith("PHASE ")
+    assert lines[1].startswith("MERGE 1: plat-19m-acceptkit")
 
 
 def test_the_header_refuses_a_json_request_with_the_documented_exit_code(monkeypatch, tmp_path):
@@ -1087,3 +1093,12 @@ def test_own_phase_reports_an_unreadable_state_file_instead_of_none(tmp_path, mo
         path.chmod(0o644)
     assert phase == ""
     assert "cannot read" in detail
+
+
+def test_own_phase_is_none_for_a_session_that_never_emitted(tmp_path, monkeypatch):
+    # The "file absent" branch: never having spoken is `none`, never an error and never a
+    # default phase. Both ambient ids are cleared so this holds on any machine.
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    monkeypatch.setenv("CTL_SESSION_ID", "quiet-session")
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    assert agg._own_phase() == ("", "", "")
