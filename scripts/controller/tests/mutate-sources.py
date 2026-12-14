@@ -706,6 +706,12 @@ mutant("scripts/controller/lib.sh", "review-adjudicate-no-foreign.sh",
        "    if [[ -n $trailer_line ]] && [[ -n $added ]]; then")
 # Step 5: REVIEW-FIXED-TREE must NOT be a red word. A mutant that adds it to the
 # red list brands every legitimate easy-fix review as a failure.
+# A review that CANNOT be adjudicated must say so, never pass by silence.
+mutant("scripts/controller/h-codex-review.sh", "review-adjudication-skip-silent.sh",
+       '''  echo "h-codex-review: $worktree is not a git checkout, so the review cannot be adjudicated; the launch proceeds and the run is marked ADJUDICATION-SKIPPED" >&2
+fi''',
+       '''  :
+fi''')
 mutant("scripts/controller/job-check.sh", "job-check-fixed-tree-red.sh",
        "  for verdict in REVIEW-MODIFIED-TREE REVIEW-BUDGET REVIEW-NO-REPORT REVIEW-NOT-SETTLED; do\n    grep -qF -- \"$verdict\" \"$done_file\" && review_verdict=$verdict",
        "  for verdict in REVIEW-MODIFIED-TREE REVIEW-BUDGET REVIEW-NO-REPORT REVIEW-NOT-SETTLED REVIEW-FIXED-TREE; do\n    grep -qF -- \"$verdict\" \"$done_file\" && review_verdict=$verdict")
