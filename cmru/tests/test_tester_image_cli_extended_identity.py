@@ -32,10 +32,19 @@ assert PUBLISHED != PINNED_DIGEST
 # the builder passes the latter explicitly so the build and its identity check agree.
 RELEASE = re.search(r"^ARG TESTER_UNIFIED_BASE_IMAGE=(\S+)$", DOCKERFILE.read_text("utf-8"), re.MULTILINE)
 RELEASE_BASE = RELEASE.group(1) if RELEASE else ""
-DEV = re.search(r'^: "\${base_image:=([^}"]+)}"$', BUILDER.read_text("utf-8"), re.MULTILINE)
-DEV_BASE = DEV.group(1) if DEV else ""
-assert DEV_BASE
-assert DEV_BASE != RELEASE_BASE
+
+
+def _derived_dev_base() -> str:
+    dev = re.search(r'^: "\${base_image:=([^}"]+)}"$', BUILDER.read_text("utf-8"), re.MULTILINE)
+    return dev.group(1) if dev else ""
+
+
+# build-image.sh is the module's skip key, so keep its read in the guarded helper:
+# the isolated canary omits the builder and skips this module, as it did before.
+DEV_BASE = _derived_dev_base() if BUILDER.is_file() else ""
+if BUILDER.is_file():
+    assert DEV_BASE
+    assert DEV_BASE != RELEASE_BASE
 # The zero-release upstream base the bootstrap guide selects explicitly.
 UPSTREAM_BASE = "mcr.microsoft.com/devcontainers/python:3.14-trixie"
 assert UPSTREAM_BASE not in (DEV_BASE, RELEASE_BASE)
