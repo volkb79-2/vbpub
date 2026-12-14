@@ -65,10 +65,26 @@ def now_utc() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
 
 
+def tmux_socket_argv() -> list[str]:
+    """An EXPLICIT `-S <socket>`, or nothing - never TMUX_TMPDIR, which is not a boundary.
+
+    Measured 2026-12-14 in this cockpit: with TMUX and TMUX_PANE removed and TMUX_TMPDIR set to a
+    fresh empty directory, `tmux list-sessions` still answered with the LIVE default server's
+    sessions (vscode-1, vscode-2). TMUX_TMPDIR only decides where a server is CREATED; it does not
+    isolate a client from an existing one, so a test built on it silently reaches the operator's
+    server. Only an explicit socket (`-S`) does. CONTROLLER_TMUX_SOCKET is the seam a test sets to
+    name a socket that does not exist; unset, tmux uses whatever the caller's environment selects,
+    exactly as before (the operator's own pane).
+    """
+    socket = os.environ.get("CONTROLLER_TMUX_SOCKET", "")
+    return ["-S", socket] if socket else []
+
+
 def tmux(*argv: str) -> str:
     """One tmux call; its output on success, a loud Refusal otherwise."""
+    prefix = tmux_socket_argv()
     try:
-        completed = subprocess.run(["tmux", *argv], capture_output=True, text=True, timeout=30)
+        completed = subprocess.run(["tmux", *prefix, *argv], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as error:
         raise Refusal(f"tmux could not be run: {error}") from error
     if completed.returncode != 0:
@@ -123,7 +139,18 @@ def pane_state(pane: str) -> dict[str, Any]:
 
 
 def pane_command(pane: str) -> str:
-    out = tmux("list-panes", "-t", pane, "-F", "#{pane_current_command}")
+    # The one PRE-WRITE fact: the pane exists. Two distinct failures, two distinct reasons:
+    # no such pane (tmux: "can't find pane: %N") and NO SERVER AT ALL (tmux: "error connecting to
+    # /tmp/tmux-NNN/default (No such file or directory)"). Both are exit 2 with nothing written;
+    # neither is a broken-tool message, and a missing tmux binary stays named as such by tmux().
+    try:
+        out = tmux("list-panes", "-t", pane, "-F", "#{pane_current_command}")
+    except Refusal as error:
+        message = str(error)
+        if "error connecting" in message or "No such file or directory" in message:
+            raise Refusal(f"can't find pane {pane}: no tmux server answers here ({message}); "
+                          "ctl compact types into a live pane, so run it inside that pane's session") from error
+        raise Refusal(message) from error
     return out.strip()
 
 
