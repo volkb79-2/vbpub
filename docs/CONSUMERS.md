@@ -31,6 +31,12 @@ Fill both Telegram values only if notifications are wanted; supply neither or
 both. The minimal Debian v2 configuration does not accept the older
 `notify_backend` or Mattermost keys.
 
+The `/tmp` tmpfs is capped by `tmp_size_gib` (unset = half the effective swap
+total; 2 GiB when `swap_policy` is `off`), replacing Debian's inherited
+`size=50%`; see the
+[installer guide](../scripts/debian-install-v2/CONSUMERS.md#size-the-tmp-tmpfs)
+for the value and the design rationale.
+
 ### Install and rehearse
 
 ```bash

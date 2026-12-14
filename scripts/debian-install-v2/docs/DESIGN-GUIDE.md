@@ -325,6 +325,49 @@ is no `untouched` mode because it would leave the pool boundary unknown.
 Automatic swap sizing uses actual block-device bytes and guest `MemTotal`:
 `min(ceil(2 × RAM in GiB), round-half-up(20% of disk capacity in GiB))`.
 
+## The /tmp tmpfs ceiling
+
+Debian ships `/usr/lib/systemd/system/tmp.mount` with
+`Options=mode=1777,strictatime,nosuid,nodev,size=50%,nr_inodes=1m`. The
+`size=50%` default makes `/tmp` a tmpfs of half the host's RAM — about 3.9 GiB
+on an 8 GB decimal host. `debian-install-v2` used to inherit that default
+unchanged, and it is a hazard: a real fill left `/tmp` at 100 % with 0 bytes
+free, after which every `docker exec` failed with
+`write /tmp/runc-process…: no space left on device`. That surfaced to the
+operator as a completely misleading "the cockpit container is not running"
+error, because the container was fine and only the host's `/tmp` was full.
+
+The installer now writes an explicit ceiling instead of inheriting the
+default: a `tmp.mount` drop-in at
+`/etc/systemd/system/tmp.mount.d/90-vbpub-tmp-size.conf`. Unset
+`tmp_size_gib` means **half the effective swap total**, read through the same
+`_effective_swap_total_gb()` the swap plan uses (never a second swap-sizing
+path). An explicit `tmp_size_gib` (1–1024 GiB) wins. Where a derived half is
+below 1 GiB it is floored to 1 GiB, matching the config's own floor.
+
+Two alternatives were rejected and must not be reintroduced:
+
+- **`size=0`** (remove the limit). tmpfs pages are unreclaimable without swap,
+  and these hosts have no swap reserved for a runaway tmpfs, so an unbounded
+  fill pushes straight to disk thrash rather than being stopped.
+- **Omitting `size` entirely.** That restores exactly the 50 %-of-RAM default,
+  i.e. changes nothing — the bug this fixes.
+
+`swap_policy: off` has no swap total to halve, so the documented fallback
+`TMP_SIZE_OFF_SWAP_FALLBACK_GIB` (2 GiB) applies; this keeps `/tmp` bounded and
+usable on a swapless host without reintroducing the unbounded shape. An
+explicit `tmp_size_gib` still wins.
+
+A systemd `Options=` assignment is a string **list**: an overriding drop-in
+replaces the whole value, so the drop-in restates every stock option
+(`mode=1777`, `strictatime`, `nosuid`, `nodev`, `nr_inodes=1m`) beside the
+resolved `size=`. The installer also remounts the live `/tmp` (`mount -o
+remount,size=NG /tmp`) so the ceiling applies in the same stage-two run; where
+`/tmp` is not a tmpfs the drop-in is still written (so a future tmpfs `/tmp`
+is capped) but the `tmp_size` step is `skipped` and names the real filesystem
+type rather than claiming a cap that did not happen. A failed live remount is
+`warned`, never fatal: the durable drop-in is what survives.
+
 ### Why the swap report carries an ACHIEVED figure
 
 The configured total is the REQUESTED figure. The planner splits it into

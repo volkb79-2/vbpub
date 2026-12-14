@@ -172,6 +172,7 @@ def _stage2_harness(*, fail_before_cleanup: bool = False):
     installer._configure_zswap = configure_zswap
     installer._configure_iocost = lambda: events.append("iocost")
     installer._configure_cgroup2_flags = lambda: events.append("cgroup2")
+    installer._configure_tmp_size = lambda: events.append("tmp-size")
     installer._activate_swap_partitions = lambda: events.append("activate-swap")
     installer._health_gate_swap_devices = lambda: events.append("swap-health")
     installer._run_cpu_benchmark = lambda: events.append("cpu-benchmark")

@@ -103,6 +103,32 @@ systemd-tmpfiles --create --boot /etc/tmpfiles.d/vbpub-ksm.conf
 
 The `--boot` option is required for the drop-in's `w!` entries.
 
+## Size the /tmp tmpfs
+
+`/tmp` is a tmpfs. Debian's `tmp.mount` sizes it at 50 % of RAM by default;
+this installer writes an explicit ceiling instead. Leave `tmp_size_gib` unset
+to size it at half the effective swap total (2 GiB when `swap_policy` is
+`off`), or set an integer GiB value (1–1024) to pin it:
+
+```json
+{
+  "schema_version": 1,
+  "tmp_size_gib": 8
+}
+```
+
+The installer writes `/etc/systemd/system/tmp.mount.d/90-vbpub-tmp-size.conf`
+and remounts the live `/tmp` now. After a completed install, confirm the
+ceiling systemd reports:
+
+```bash
+systemctl show -p Options tmp.mount
+findmnt -no SIZE,TARGET /tmp
+```
+
+The [design rationale](DESIGN-GUIDE.md#the-tmp-tmpfs-ceiling) explains the
+default rule and why `size=0` and omitting `size` were rejected.
+
 ## Control-plane service MemoryMin floors
 
 The default install writes systemd drop-ins for
