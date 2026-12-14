@@ -36,7 +36,7 @@ All notable changes to debian-install-v2 are recorded here.
   to the planner's 64 MiB extent minimum. Root-raise advice is rendered from the accepted candidate,
   and every LVM sentence names every edit that candidate makes, including a percentage `pv_size`
   reduction alongside the LV-size and/or `vg_free_gib` reduction. The whole search runs only on the
-  refusal path; its measured worst-case fallback search is 64,001 `plan_pool` probes and about 1.03 s.
+  refusal path; its measured worst-case fallback search is 64,001 `plan_pool` probes and about 1.1 s.
   Partition-volume advice is tried before root-only. For LVM, `pv_size` is tried before
   `vg_free_gib`, LV-size reduction, and their combination. A `"*"` PV tries the unchanged root-only
   raise before the LV-size fallback. The final
