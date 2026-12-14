@@ -5236,3 +5236,119 @@ ahead shared `main`: one `.git` is shared by dozens of worktrees, and
 rather than a refusal (`:5060-5064`). KI-239 is the same shared-checkout hazard
 one step later, with a WRITE instead of a refusal; the two should be reasoned
 about together.
+
+
+## KI-240 - an unscoped `cmru release`/`cmru build` cannot create its worktree — the scope token is the whole project list
+
+**Status:** measured, OPEN (found 2026-12-14 while releasing `cmru-v8.1.1`).
+
+**What happened.** An unscoped `cmru release` (no project argument) builds the
+worktree scope token from the WHOLE project list. The measured scope token was
+**326 bytes** against the filesystem's **255-byte** component limit, so worktree
+creation failed with `[Errno 36] File name too long`. The same branch/worktree
+naming path serves `cmru build`.
+
+**Where it happens.** The externally visible project scope is joined at
+`cmru/src/cmru/cli.py:8072` (`scope=','.join(release_scope)`) and passed to
+`create_workspace`. `_sanitize_scope` sanitises it at
+`cmru/src/cmru/transaction.py:640-650`, but does not bound its length, and
+`_worktree_dirname` at `cmru/src/cmru/transaction.py:725` uses the resulting
+flat branch string as the worktree directory basename. A project list longer
+than the filesystem component limit therefore makes the transaction impossible
+to create.
+
+**Proposed fix.** Keep the literal project list in the token while it is short;
+otherwise use a bounded token of the form `<N>-projects-<short-hash>`. Normal
+short scopes keep their current readable names.
+
+**Why shortening the directory name is safe.** The authoritative full scope is
+ALREADY persisted in a sidecar directory and re-read:
+`cmru/src/cmru/transaction.py:1013-1019`, used when resuming at
+`cmru/src/cmru/cli.py:2763` and when inspecting/reporting retained releases at
+`cmru/src/cmru/cli.py:6325`. The worktree basename is only an address. A shorter
+name therefore cannot lose project scope, and cannot weaken scope validation
+or cleanup.
+
+**Tests required.** (1) A many-project scope produces a worktree basename
+within the filesystem component limit while short scopes remain readable. (2)
+Resume and cleanup recover the FULL project scope from the sidecar, not from the
+bounded directory name.
+
+
+## KI-241 - a project can auto-install its own artifact after a successful build and/or release (opt-in, per project)
+
+**Status:** PROPOSAL (2026-12-14), from operator direction. Not implemented.
+
+**Requirement.** Do not make installation automatic for every project. Add an
+opt-in, per-project configuration option, separate for build and for release;
+when enabled, the project's artifact is live after a successful build and/or
+successful release.
+
+**Finding.** The artifact is retained locally, but nothing makes it live. Today
+the operator must perform a manual rollout and find the retained file first. The
+retained artifact lives at `cmru/artifacts/<tag>/dist/…` in the CALLER's repo.
+For `cmru-v8.1.1`, the retained wheel's sha256 (`dbe9cfacc4dc8a18…`) is
+byte-identical to the published GitHub asset. That same-sha basis is what lets
+the local install consume the retained bytes without rebuilding or downloading.
+
+**Proposed configuration and destinations.** Add
+`[project.<name>.auto_install]`, with separate `after_build` and
+`after_release`
+destination lists. Either key may be absent; both absent means disabled and
+byte-for-byte today's behaviour. Destinations are typed so an artifact/destination
+mismatch is a PARSE error: `venv:` for `wheel`, `docker:` for `oci-image`, and
+`path:` for `tarball`. The allowed artifact kinds are exactly
+`_VALID_ARTIFACTS = {"wheel", "tarball", "oci-image", "bundle"}` at
+`cmru/src/cmru/config.py:690`; `bundle` is refused rather than guessed.
+
+**Ordering and failure semantics.** Install only after the build or release
+transaction has finished. The install consumes the in-process retained artifact
+path, so it does not rebuild, re-download, or search for the file afterwards.
+An install failure is DEGRADED, never a failed release: a published, tagged
+release is never rolled back because one local install failed. Digest
+verification and `.cockpit-tool-rollouts.json` recording are reused from
+`mdt-cockpit/scripts/rollout-cockpit-tools.sh` rather than inventing a second
+transport.
+
+**Existing installer reused.** `mdt-cockpit/scripts/rollout-cockpit-tools.sh`
+accepts `--tag <name>-v<semver>`, verifies a `.whl.sha256` sidecar, installs
+`--no-index --no-deps` into `/opt/mdt/venv`, records
+`.cockpit-tool-rollouts.json`, and is idempotent and reversible by container
+recreate.
+
+**Design reference.**
+`.controller-state/sessions/1b51f133-6891-457d-a531-323b611404ef/reports/DESIGN-auto-install-and-artifact-channels-2026-12-14.md`,
+sections 2, 3, 4 and 8.
+
+**Close when.** The six tests in sections 8.1-8.6 of the design document exist,
+and one release with the option enabled installs a verified, recorded artifact.
+
+
+## KI-242 - dev builds have no distribution channel, so a dev host cannot follow "internal" even though a release is the same bytes
+
+**Status:** PROPOSAL (2026-12-14), from operator direction. Not implemented.
+
+**Finding.** `mdt-cockpit/scripts/rollout-cockpit-tools.sh` accepts only
+`<name>-v<semver>` tags, and nothing publishes an unreleased build anywhere.
+A dev build can therefore reach `v1001`/`r1002` only by being rebuilt there.
+
+**Operator direction and measured basis.** A public release should also be an
+internal build at the same sha. This is measured true for `cmru-v8.1.1`: its
+retained wheel and published asset share the digest `dbe9cfac…`. The released
+and internal channels therefore differ ONLY in what they admit; no second build
+and no second artifact store are needed.
+
+**Proposed change.** Publish dev builds as `<name>-dev-<shortsha>` prereleases
+for wheels and as `:dev-<shortsha>` image tags. Teach
+`rollout-cockpit-tools.sh` the `--channel released|internal` selector, with an
+exact `--tag` still winning. Add a per-host timer that runs the already-idempotent
+pull; a released-only host admits released tags, while an internal host admits
+both released and dev tags.
+
+**Deliberately not built.** Do not add a `cmru roll` that ssh's to hosts. That
+would be a deployment system requiring authentication, rollback, health checks
+and secrets, and would create a third parallel mechanism. cmru publishes; hosts
+pull.
+
+**Close when.** A dev build published here is installable on `v1001` through
+the internal channel, and a released-only host cannot see it.
