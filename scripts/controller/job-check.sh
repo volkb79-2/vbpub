@@ -17,7 +17,11 @@
 #                      last message can read like a finished one. Check
 #                      <run>.prime.md and the worktree, then start a successor.
 # All three are red flags here; none is `SUCCESS` and none is `EMPTY-RUN`.
-# Usage: job-check.sh <run-name> <worktree-path> <luna|sol|deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode|claude|any|none> [absolute-report-path ...]
+# Usage: job-check.sh <run-name> <worktree-path> <luna|sol|deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode|claude|any|none> [--lane <lane>] [--project-dir <dir>] [absolute-report-path ...]
+#   --lane / --project-dir bind final-head gate evidence to the lane and project dir this
+#   run was actually judged on. One controller logs every project dir's gate into one
+#   directory, so a same-commit PASS in another lane or another project dir is not evidence
+#   for this one; without these flags the check keeps its older permissive behaviour.
 # shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
 case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
@@ -26,8 +30,23 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
 controller_init || exit 2
-[[ $# -ge 3 ]] || { echo "usage: $0 <run-name> <worktree-path> <luna|sol|deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode|claude|any|none> [absolute-report-path ...]" >&2; exit 2; }
+[[ $# -ge 3 ]] || { echo "usage: $0 <run-name> <worktree-path> <luna|sol|deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode|claude|any|none> [--lane <lane>] [--project-dir <dir>] [absolute-report-path ...]" >&2; exit 2; }
 run=$1 worktree=$2 route=$3; shift 3
+# A1/unit 3: gate evidence must name the PROJECT DIR and the exact LANE it judged, not
+# merely some lane that passed at this commit. Both are inputs here because one controller
+# hosts many project dirs (`scripts/controller`, `cmru`, `agctl`, `nyxloom`, ...) and a
+# same-commit PASS in one of them is not evidence about another.
+gate_project_dir='' gate_lane=''
+reports=()
+while (( $# )); do
+  case $1 in
+    --project-dir) [[ $# -ge 2 ]] || { echo "--project-dir needs a value" >&2; exit 2; }
+                   gate_project_dir=$2; shift 2 ;;
+    --lane) [[ $# -ge 2 ]] || { echo "--lane needs a value" >&2; exit 2; }
+            gate_lane=$2; shift 2 ;;
+    *) reports+=("$1"); shift ;;
+  esac
+done
 [[ $run =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $run != *..* ]] || { echo "invalid run name" >&2; exit 2; }
 probe_run_lock() {
   # $1 the run name's lock file. Sets lock_state to `held` (a wrapper holds the
@@ -470,7 +489,7 @@ else
   if [[ $ahead =~ ^[0-9]+$ ]] && (( ahead > 0 )); then
     gate_log=''
     while IFS= read -r -d '' candidate; do
-      if python3 - "$candidate" "$head_full" "$CONTROLLER_LOGS_DIR" "$@" <<'PY'
+      if python3 - "$candidate" "$head_full" "$CONTROLLER_LOGS_DIR" "$gate_lane" "$gate_project_dir" "${reports[@]}" <<'PY'
 import pathlib
 import re
 import sys
@@ -478,19 +497,53 @@ import sys
 candidate = pathlib.Path(sys.argv[1])
 head_full = sys.argv[2]
 logs_dir = pathlib.Path(sys.argv[3])
-report_args = sys.argv[4:]
+want_lane = sys.argv[4]
+want_project = sys.argv[5]
+report_args = sys.argv[6:]
 text = candidate.read_text(encoding="utf-8", errors="replace")
 head = re.escape(head_full)
 bound = bool(re.search(
     r"(?m)(?:^|[ \t])run-gate\.commit=" + head + r"(?=$|[ \t\r])",
     text,
 ))
+# A1: bind the LANE, not "some lane". Each line is (lane, verdict). When the caller
+# names a lane, only that lane's own verdict line may decide; another lane's PASS at
+# the same commit is a different claim. run-gate's shard form (`<lane>.shardKofN`)
+# belongs to the same lane and stays acceptable.
 verdicts = re.findall(
-    r"(?im)^\s*run-gate:\s*lane\b[^\r\n]*\bverdict\s+([A-Z][A-Z_]*)\b",
+    r"(?im)^\s*run-gate:\s*lane\s+'([^']*)'[^\r\n]*\bverdict\s+([A-Z][A-Z_]*)\b",
     text,
 )
-final_verdict = verdicts[-1].upper() if verdicts else ""
+if want_lane:
+    def same_lane(name):
+        return name == want_lane or re.fullmatch(
+            re.escape(want_lane) + r"\.shard[0-9]+of[0-9]+", name) is not None
+    verdicts = [(n, v) for (n, v) in verdicts if same_lane(n)]
+final_verdict = verdicts[-1][1].upper() if verdicts else ""
 passed = final_verdict == "PASS"
+# A1: the project dir is a fact only when the log names it. Two published shapes carry
+# it -- the wrapper header `lane=<project-dir>:<lane>` and run-gate's own docker argv
+# label `run-gate.project=<name>`. Neither is universal, so an ABSENT project is
+# reported as not named (never as a failure); a DIFFERENT one is a failure, because a
+# same-commit PASS in another project dir is not evidence here.
+project_state = "not-named"
+if want_project:
+    header = re.search(r"(?m)^remote-gate\.sh: .*\blane=([^:\s]+):[^:\s]+", text)
+    if header is not None:
+        project_state = "bound" if header.group(1) == want_project else "other"
+if want_project and project_state != "other":
+    # run-gate's label carries the TOML project NAME, not the dir, so a label alone
+    # cannot contradict a dir; it is only a positive when the dir's own basename
+    # happens to match (the `scripts/controller` -> `controller` case).
+    label = re.search(r"(?m)(?:^|[ \t])run-gate\.project=([^\s]+)", text)
+    if label is not None and label.group(1) == want_project.rstrip("/").split("/")[-1]:
+        project_state = "bound"
+if project_state == "other":
+    print(
+        "GATE EVIDENCE PROJECT MISMATCH: the wrapper header names "
+        f"{header.group(1)}, not {want_project}"
+    )
+passed = passed and project_state != "other"
 
 if passed and not bound:
     collected = re.findall(
@@ -561,7 +614,7 @@ PY
   fi
 fi
 
-for report in "$@"; do
+for report in ${reports[@]+"${reports[@]}"}; do
   if [[ $report != /* ]]; then echo "REPORT PATH NOT ABSOLUTE: $report"; red=1; continue; fi
   if [[ ! -f $report ]]; then echo "REPORT MISSING: $report"; red=1; continue; fi
   size=$(stat -c %s "$report")

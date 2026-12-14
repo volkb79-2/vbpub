@@ -404,6 +404,60 @@ CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main
   "$SRC" healthy "$REPO" luna > "$ROOT/healthy-after-stray.out" 2>&1 \
   || fail 'clean worktree did not recover after report-litter fixture removal'
 
+# --- A1: the gate log must name the LANE and the PROJECT DIR it judged -------------
+# One controller logs every project dir's gate into one directory, so a same-commit
+# PASS in another lane or another project is not evidence for this one.
+write_scoped_gate_log() {
+  # $1 lane, $2 project dir (for the wrapper header), $3 optional extra docker label line
+  local head
+  head=$(git -C "$REPO" rev-parse HEAD)
+  rm -f -- "$CONTROLLER_LOGS_DIR"/*.log
+  {
+    printf 'remote-gate.sh: host=v1001 run=rgw-scoped lane=%s:%s requested=%s\n' "$2" "$1" "$head"
+    printf 'run-gate: docker argv: docker run -d --label run-gate.commit=%s\n' "$head"
+    [[ -z ${3:-} ]] || printf 'run-gate: docker argv: docker run -d %s\n' "$3"
+    printf "run-gate: lane '%s' verdict PASS; exit_code 0\n" "$1"
+  } > "$CONTROLLER_LOGS_DIR/scoped.log"
+}
+write_report
+write_scoped_gate_log suite scripts/controller
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" healthy "$REPO" luna --lane suite --project-dir scripts/controller > "$ROOT/scoped-match.out" 2>&1 \
+  || { cat "$ROOT/scoped-match.out" >&2; fail 'a gate bound to the requested lane and project dir was rejected'; }
+contains "$ROOT/scoped-match.out" 'gate evidence:' 'a lane- and project-bound gate log is accepted'
+
+# Another lane PASSing at this commit is NOT this lane's evidence.
+write_scoped_gate_log suite-other scripts/controller
+if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" healthy "$REPO" luna --lane suite --project-dir scripts/controller > "$ROOT/scoped-lane-mismatch.out" 2>&1; then
+  fail 'a same-commit PASS in a DIFFERENT lane was accepted as this lane evidence'
+fi
+contains "$ROOT/scoped-lane-mismatch.out" 'GATE EVIDENCE MISSING' 'a different lane verdict line does not bind this lane'
+
+# The same lane in a DIFFERENT project dir is not evidence either.
+write_scoped_gate_log suite cmru
+if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" healthy "$REPO" luna --lane suite --project-dir scripts/controller > "$ROOT/scoped-project-mismatch.out" 2>&1; then
+  fail 'a same-commit PASS in a DIFFERENT project dir was accepted as this project evidence'
+fi
+contains "$ROOT/scoped-project-mismatch.out" 'GATE EVIDENCE PROJECT MISMATCH' 'the header project dir must match the requested one'
+
+# run-gate's own shard form belongs to the same lane and stays acceptable.
+write_scoped_gate_log 'suite.shard1of2' scripts/controller
+printf "run-gate: lane 'suite.shard2of2' verdict PASS; exit_code 0\n" >> "$CONTROLLER_LOGS_DIR/scoped.log"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" healthy "$REPO" luna --lane suite --project-dir scripts/controller > "$ROOT/scoped-shard.out" 2>&1 \
+  || { cat "$ROOT/scoped-shard.out" >&2; fail 'a shard verdict line for the requested lane was rejected'; }
+contains "$ROOT/scoped-shard.out" 'gate evidence:' 'a shard landing names the requested lane'
+not_contains "$ROOT/scoped-shard.out" 'GATE EVIDENCE PROJECT MISMATCH' 'shard lane naming is not a project mismatch'
+
+# Without --lane/--project-dir the check stays permissive (prototype behaviour).
+write_scoped_gate_log suite scripts/controller
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" healthy "$REPO" luna > "$ROOT/scoped-unscoped.out" 2>&1 \
+  || { cat "$ROOT/scoped-unscoped.out" >&2; fail 'a gate log without a --lane request was rejected'; }
+write_gate_log
+
 cp "$SCRIPT_DIR/fixtures/stalled-run.jsonl" "$HOME_ROOT/runs/stalled.jsonl"
 printf 'EXIT=0\n' > "$HOME_ROOT/runs/stalled.done"
 if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
