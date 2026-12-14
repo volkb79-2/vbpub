@@ -397,39 +397,44 @@ def decision_warning(removed: str, decisions_file: Path | None = None) -> str | 
 
 
 # ── mechanical checks (step 3): facts an agent used to re-verify by hand ─────
-def check_elements(elements: dict[str, Path], resume_prompt: Path) -> dict[str, Any]:
-    checks: dict[str, Any] = {}
+def check_texts(texts: dict[str, str], resume_prompt_text: str) -> None:
+    """Refuse BEFORE anything is written. Measured 2026-12-14: these checks ran AFTER the writes,
+    so a bad prompt or a duplicated text left a NEW handoff block and a NEW STATE section behind
+    and then refused — a partial run whose own block number made the retry impossible (the
+    numbering check then saw the block it had just written). Every refusal here is about CONTENT
+    the caller supplies, so every one of them can be decided before the first byte changes."""
     seen: dict[str, str] = {}
-    for name, path in elements.items():
-        text = path.read_text(encoding="utf-8")
+    for name, text in texts.items():
         if not text.strip():
-            raise Refusal(f"{name} was written empty: {path}")
-        # Keyed on the CONTENT, not on the role: two elements with the same bytes are the same
-        # text whatever they are called, and the guidance ("what to keep") must never be the
-        # resume prompt ("what to do next") - that is the failure where a successor is told
-        # nothing after the compaction it just performed.
+            raise Refusal(f"{name} is empty; nothing would be recorded")
         digest_key = text.strip()
         if digest_key in seen:
             raise Refusal(
-                f"{name} ({path}) is byte-identical to {seen[digest_key]}; "
+                f"{name} is byte-identical to {seen[digest_key]}; "
                 "the guidance and the resume prompt must not be the same text"
             )
         seen[digest_key] = name
-        checks[name] = {"path": str(path), "bytes": len(text.encode())}
-    prompt_text = resume_prompt.read_text(encoding="utf-8")
-    # The prompt must name a file the successor will actually open, and a first action.
-    referenced = re.findall(r"(/[\w./-]+\.(?:md|sh|txt))", prompt_text)
+    referenced = re.findall(r"(/[\w./-]+\.(?:md|sh|txt))", resume_prompt_text)
     missing = [ref for ref in referenced if not Path(ref).exists()]
     if missing:
         raise Refusal("the resume prompt names files that do not exist: " + ", ".join(missing))
-    if not re.search(r"(?i)first (tool )?call|first action", prompt_text):
+    if not re.search(r"(?i)first (tool )?call|first action", resume_prompt_text):
         raise Refusal("the resume prompt names no first action; a successor would start adrift")
-    checks["resume_prompt"] = {
-        "path": str(resume_prompt),
-        "bytes": len(prompt_text.encode()),
-        "references": len(referenced),
-        "first_action_named": True,
-    }
+
+
+def file_report(elements: dict[str, Path], resume_prompt: Path) -> dict[str, Any]:
+    """What landed on disk, for the JSON report. It REFUSES only on a write that did not land
+    (an empty file after an atomic write is a failed write, not a caller mistake)."""
+    checks: dict[str, Any] = {}
+    for name, path in elements.items():
+        text = path.read_text(encoding="utf-8")
+        if not text.strip():
+            raise Refusal(f"{name} was written empty: {path}; the write did not land")
+        checks[name] = {"path": str(path), "bytes": len(text.encode())}
+    prompt_text = resume_prompt.read_text(encoding="utf-8")
+    referenced = re.findall(r"(/[\w./-]+\.(?:md|sh|txt))", prompt_text)
+    checks["resume_prompt"] = {"path": str(resume_prompt), "bytes": len(prompt_text.encode()),
+                               "references": len(referenced)}
     return checks
 
 
@@ -471,14 +476,25 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     if not section_text.strip():
         raise Refusal(f"the STATE section is empty ({args.state_text}); nothing would be recorded")
 
+    # Step 1b: every CONTENT refusal is decided here, BEFORE the first write. A refusal after the
+    # writes is a partial run: the handoff gains a block and STATE gains a section that the caller
+    # was told did not happen, and the next attempt is then refused by the block number it wrote.
+    check_texts(
+        {"handover block": block, "guidance": guidance_text, "resume prompt": prompt_text,
+         "STATE section": section_text},
+        prompt_text,
+    )
+
     # Step 2: persist. Order matters only for the report; each write is independent and atomic.
     handover = prepend_handover_block(handoff, block)
     state_result = append_state_section(state, section_text, archive, state_dir / "DECISIONS.md")
     write_atomic(guidance, guidance_text.rstrip("\n") + "\n")
     write_atomic(prompt_path, prompt_text.rstrip("\n") + "\n")
 
-    # Step 3: checks over what was just written.
-    checks = check_elements(
+    # Step 3: checks over what was just written (sizes and the bytes on disk; the content was
+    # already decided in step 1b, so nothing here can refuse for a reason the caller could have
+    # been told before the write).
+    checks = file_report(
         {"handover_block": handover_block, "guidance": guidance, "resume_prompt": prompt_path},
         prompt_path,
     )

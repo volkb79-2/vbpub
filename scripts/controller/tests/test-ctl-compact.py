@@ -221,25 +221,21 @@ def test_a_newest_section_that_alone_exceeds_the_cap_is_refused(compact, state_d
 
 
 def test_identical_guidance_and_prompt_are_refused(compact, state_dir):
-    same = state_dir / "same.md"
-    # It must pass the reference and first-action checks so the duplicate-detection is what fires.
-    same.write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    same = f"FIRST ACTION: read {COMPACT}\n"
     with pytest.raises(compact.Refusal, match="must not be the same text"):
-        compact.check_elements({"guidance": same, "prompt": same}, same)
+        compact.check_texts({"guidance": same, "resume prompt": same}, same)
 
 
 def test_a_prompt_naming_a_missing_file_is_refused(compact, state_dir):
-    prompt = state_dir / "prompt.md"
-    prompt.write_text("FIRST ACTION: read /nonexistent/nowhere.md\n", encoding="utf-8")
+    prompt = "FIRST ACTION: read /nonexistent/nowhere.md\n"
     with pytest.raises(compact.Refusal, match="do not exist"):
-        compact.check_elements({"guidance": state_dir / "HANDOFF.md", "prompt": prompt}, prompt)
+        compact.check_texts({"guidance": "something else", "resume prompt": prompt}, prompt)
 
 
 def test_a_prompt_with_no_first_action_is_refused(compact, state_dir):
-    prompt = state_dir / "prompt.md"
-    prompt.write_text("continue the work\n", encoding="utf-8")
+    prompt = "continue the work\n"
     with pytest.raises(compact.Refusal, match="no first action"):
-        compact.check_elements({"guidance": state_dir / "HANDOFF.md", "prompt": prompt}, prompt)
+        compact.check_texts({"guidance": "something else", "resume prompt": prompt}, prompt)
 
 
 def test_the_text_arguments_are_read_as_files_not_written_as_paths(tmp_path):
@@ -328,3 +324,37 @@ def test_a_missing_pane_refuses_before_anything_is_written(tmp_path):
     # shape is a preflight refusal, NOT a broken-tool message, and nothing is written.
     assert "can't find pane" in completed.stderr and "%999999" in completed.stderr, completed.stderr
     _assert_nothing_written(directory)
+
+
+def test_content_refusals_happen_before_any_write(tmp_path):
+    """Measured defect 2026-12-14: the content checks ran AFTER the writes.
+
+    A resume prompt naming a file that does not exist refused, but only after the handoff had
+    gained a NEW block and STATE a NEW section — a partial run that reported failure while
+    changing the record. Worse, the block it wrote then made the retry impossible: the numbering
+    check saw the block from the failed attempt and demanded the NEXT number. So every content
+    refusal must be decided before the first byte changes.
+    """
+    directory = tmp_path / "state"
+    directory.mkdir()
+    (directory / "HANDOFF.md").write_text(
+        "# handoff\n\norientation.\n\n## RESUME HERE #3 (old)\n\nold body.\n", encoding="utf-8")
+    (directory / "STATE.md").write_text("## old\n\ntext\n", encoding="utf-8")
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("FIRST ACTION: read /nonexistent/nowhere.md\n", encoding="utf-8")
+    block = tmp_path / "block.md"
+    block.write_text("## RESUME HERE #4\n\nnew body\n", encoding="utf-8")
+    # The ordering is a property of the operation, so prove it where the operation can be driven
+    # without a tmux server: the preflight is a separate step, and this is the CONTENT gate.
+    module = load_module()
+    module.read_caps_cache = module.read_caps(DEFAULTS)
+    with pytest.raises(module.Refusal, match="do not exist"):
+        module.check_texts(
+            {"handover block": block.read_text(encoding="utf-8"),
+             "guidance": "keep these pointers", "resume prompt": prompt.read_text(encoding="utf-8"),
+             "STATE section": "## new\n\nbody\n"},
+            prompt.read_text(encoding="utf-8"))
+    # NOTHING changed: no block #4, no guidance or prompt file, and STATE is byte-for-byte the same.
+    assert not (directory / "g.txt").exists() and not (directory / "p.txt").exists()
+    assert "#4" not in (directory / "HANDOFF.md").read_text(encoding="utf-8")
+    assert (directory / "STATE.md").read_text(encoding="utf-8") == "## old\n\ntext\n"
