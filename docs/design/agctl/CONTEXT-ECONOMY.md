@@ -319,6 +319,13 @@ the doctor report) and by hand; not by resume-read.sh, which must stay small. Ou
 | H2 size | the H1 files | > 24,576 B |
 | S1 stale successor | `.controller-state/handovers/vbpub-<topic>-successor.md` for topic in platform, core, assay, hostobs, edge, rollback | mtime more than 24 h older than `.controller-state/<topic>/STATE.md`; any other file in `handovers/` once as `not-a-programme-controller` |
 | B1 closed backlog | `git ls-files '*KNOWN_ISSUES_TODO_BACKLOG.md' '*/nyxloom-trove/4-backlog.md'` | the closed entries exceed 30% of the file's bytes. An entry starts at a line matching `^#{2,3} [A-Z][A-Z0-9]*-[0-9]+` and runs to the next such line. It is closed if its first line matching `^\s*(\*\*)?Status:?(\*\*)?:?\s*(\*\*)?([A-Z-]+)` has a value in DONE, FIXED, CLOSED, RESOLVED, IMPLEMENTED, SUPERSEDED, WONTFIX |
+| D1 decision over-share | `.controller-state/{,<topic>/}DECISIONS.md` | the live decision file exceeds 9,000 B. The message names `DECISIONS-archive.md` as where implemented-in/revoked entries go. NOT a read cap: `resume-read.sh` has its own (`RESUME_READ_CAP_DECISION_FILE`) |
+| D2 unimplemented accumulation | same | an entry that is still binding (no `implemented-in:` line, status not revoked/superseded/implemented) and that is undated, or first dated more than 21 days before today. A question, never a removal: age alone is not a reason to drop a decision |
+| D3 decision buried in STATE | `.controller-state/{,<topic>/}STATE.md` | a section whose HEADING matches `^#{2,4} … (DECIDED\|DECISION\|DECISIONS\|BINDING)` and whose body cites no entry id present in that topic's `DECISIONS.md`. Reported once per section. Deliberately structural: `never`/`must not` in ordinary incident prose is not a decision section, and a rule that fires on every such line is the noise the operator rejected |
+
+The D rules implement `DECISION-decisions-vs-state-20261214.md`: STATE holds events and measurements and may rotate;
+a binding decision lives in `DECISIONS.md` until it is implemented, revoked or superseded, and the TOOL supplies the
+trigger while the CONTROLLER judges what to keep.
 
 Tests (`scripts/controller/tests/test-ctl-hygiene.sh`, fake tree): each rule at threshold and one above, an undated
 marker line, a dead link, edge's UPDATE blocks, a backlog entry with no Status line (counts as open).

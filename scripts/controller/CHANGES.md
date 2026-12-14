@@ -6,6 +6,33 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Decisions outlive state: DECISIONS.md, the D rules, and the decision warning (2026-12-14)
+- Operator: "state sounds more like things that happened and get stale. decisions should persist until
+  revoked or changed. so trimming state is fine, trimming decisions only when they already resulted in
+  code and docs and guidelines." and "the trigger/incentive has to come from our tool. and it should
+  not be hard boundries like a controller 'i have to rewrite to save 300 words'".
+- `DECISIONS.md` is a controller's live decision file: one `## DEC-NNN` entry, a `status:` line
+  (binding|implemented-in|revoked|superseded-by), a date. An entry leaves only when it carries an
+  `implemented-in:` artefact, a revocation or a superseding id; age is never a reason. `STATE.md`
+  stays events and measurements and may be rotated freely. Record:
+  `docs/design/agctl/DECISION-decisions-vs-state-20261214.md`.
+- `ctl-hygiene.sh` gained D1 (live decision file over its 9,000 B share), D2 (a still-binding entry
+  undated or older than 21 days - a QUESTION, never a removal) and D3 (a STATE section whose HEADING
+  declares a decision but whose body cites no entry in `DECISIONS.md`, reported once per section).
+  D3 is structural on purpose: a first cut matched `never`/`must not` anywhere and fired 90+ times on
+  ordinary incident prose in five topics - the exact noise the operator rejected.
+- `ctl compact` names a decision section it is about to rotate out (`decision_warning` in its JSON)
+  instead of silently dropping it: only the ROTATED text is checked, and it is a report, never a
+  refusal. Rotation still moves whole sections; the read cap is unchanged.
+- `resume-read.sh` prints `DECISIONS.md` as its own slice when the file exists (a topic without one
+  is silent, not `MISSING`). Its cap is `RESUME_READ_CAP_DECISION_FILE` (4000 B), added to
+  `fit_caps`; `RESUME_READ_TOTAL` stays 26500 because the Bash tool inlines output under 30,000
+  characters and the per-slice caps scale down instead.
+- Tests: `test-ctl-hygiene.sh` covers D1 threshold, an implemented and a revoked entry (both quiet),
+  a stale binding entry, D3 positive, D3 quiet via a cited entry, D3 quiet on a non-declaring heading,
+  and the no-decision-file case. `test-ctl-compact.py` covers the rotation warning present and absent.
+  `test-resume-read.sh` covers the DECISIONS slice present/absent.
+
 ### AGC-22: the pane survives its harness, and a starter can reuse it (2026-12-14)
 - Operator, 2026-12-13: "the operator should be able to start a new controller (or resume one) in
   an existing tmux pane, the tmux pane should not close when the harness ends."

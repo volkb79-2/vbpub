@@ -40,7 +40,16 @@ try:
 except ValueError:
     print("HYGIENE error HYGIENE_TODAY: ValueError (threshold a YYYY-MM-DD date)")
 state_name = os.path.basename(state_dir.rstrip("/")) or ".controller-state"
-TOPICS = ("platform", "core", "assay", "hostobs", "edge", "rollback")
+TOPICS = ("platform", "core", "assay", "hostobs", "edge", "rollback", "agctl")
+# The live decision file each topic MAY keep (DECISION-decisions-vs-state-20261214.md). Absent is
+# normal: a topic with no DECISIONS.md has its decisions in its handoff, which rule D3 reports.
+DECISION_FILE = "DECISIONS.md"
+DECISION_ARCHIVE = "DECISIONS-archive.md"
+DECISION_BUDGET_BYTES = 9000      # this topic's share of the resume-read budget; the file is NOT a read cap
+DECISION_STALE_DAYS = 21          # a still-binding entry older than this is a question, never a removal
+# Binding-decision language: a line in a rotated/rotating STATE section that says a rule now binds.
+BLINDING = re.compile(r"\b(DECIDED|BINDING|DECISION|SUPERSEDES|SUPERSEDED|must not|never|only when)\b", re.I)
+STATUS_LINE = re.compile(r"^\s*(?:\*\*)?status(?:\*\*)?\s*[:=]\s*(?:\*\*)?\[?([A-Za-z-]+)\]?")
 
 
 def finding(rule, where, value, threshold):
@@ -140,6 +149,87 @@ def successor_rules():
                 behind = os.stat(state).st_mtime - os.stat(path).st_mtime
                 if behind > 24 * 3600:
                     finding("S1", state_rel(path), f"{behind / 3600:.1f} h older than {state_rel(state)}", "24 h")
+
+# ---- D1, D2, D3: decisions outlive state (DECISION-decisions-vs-state-20261214.md) -----------------------------
+decision_entry = re.compile(r"^## ([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)\b")
+IMPLEMENTED = re.compile(r"(?:\*\*)?implemented[- ]in(?:\*\*)?\s*[:=]\s*(\S+)", re.I)
+ENTRY_DATE = re.compile(r"\b(20[0-9]{2}-[01][0-9]-[0-3][0-9])\b")
+
+
+def decision_roots():
+    """(topic, state dir) for the main controller and every topic that keeps one."""
+    roots = [("main", state_dir)]
+    roots += [(topic, os.path.join(state_dir, topic)) for topic in TOPICS]
+    return [(topic, path) for topic, path in roots if os.path.isdir(path)]
+
+
+def decision_entries(data):
+    """[(id, bytes, status, implemented_in, first date)] for each `## <ID>` entry."""
+    entries, current = [], None
+    for raw in data.splitlines(keepends=True):
+        line = raw.decode("utf-8", errors="replace")
+        match = decision_entry.match(line)
+        if match:
+            current = [match.group(1), 0, "", "", None]
+            entries.append(current)
+        if current is None:
+            continue
+        current[1] += len(raw)
+        found = STATUS_LINE.match(line)
+        if found and not current[2]:
+            current[2] = found.group(1).lower()
+        found = IMPLEMENTED.search(line)
+        if found and not current[3]:
+            current[3] = found.group(1)
+        found = ENTRY_DATE.search(line)
+        if found and current[4] is None:
+            current[4] = found.group(1)
+    return entries
+
+
+@section("D1-D3")
+def decision_rules():
+    for topic, root in decision_roots():
+        decisions = os.path.join(root, DECISION_FILE)
+        data = read(decisions)
+        declared = set()
+        if data is not None:
+            declared = {entry[0] for entry in decision_entries(data)}
+            if len(data) > DECISION_BUDGET_BYTES:
+                finding("D1", state_rel(decisions), f"{len(data)} B live decisions",
+                        f"{DECISION_BUDGET_BYTES} B; move entries with implemented-in/revoked to {DECISION_ARCHIVE}")
+            for entry in decision_entries(data):
+                eid, size, status, implemented, date = entry
+                if implemented or status in ("revoked", "superseded-by", "implemented-in", "implemented", "done"):
+                    continue
+                try:
+                    age = (today - datetime.date.fromisoformat(date)).days if date else None
+                except ValueError:
+                    age = None
+                if date and age is not None and age > DECISION_STALE_DAYS:
+                    finding("D2", f"{state_rel(decisions)}#{eid}",
+                            f"still binding, first dated {date} ({age} days)", "an implemented-in path, a revocation, or a re-affirmation")
+                elif not date:
+                    finding("D2", f"{state_rel(decisions)}#{eid}",
+                            "still binding, no date on the entry", "a YYYY-MM-DD date on the entry")
+        # D3: a STATE section that DECLARES ITSELF a decision record but has no entry in the decision
+        # file. Structural, not lexical: "never"/"must not" appear in ordinary incident prose, and a
+        # rule that fires on every such line is noise (the operator's "not a hard boundary" rule).
+        # Match the HEADING, and report at most once per section.
+        state = os.path.join(root, "STATE.md")
+        blob = read(state)
+        if blob is None:
+            continue
+        lines = blob.decode("utf-8", errors="replace").splitlines()
+        DECLARES = re.compile(r"^#{2,4}\s*(?:.*\b)?(DECIDED|DECISION|DECISIONS|BINDING)\b", re.I)
+        heads = [(i, line) for i, line in enumerate(lines, 1) if DECLARES.match(line)]
+        for index, (number, heading) in enumerate(heads):
+            end = heads[index + 1][0] - 1 if index + 1 < len(heads) else len(lines)
+            body = "\n".join(lines[number:end])
+            if any(eid in body for eid in declared):
+                continue   # the section cites the decision-file entry, so the record lives there
+            finding("D3", f"{state_rel(state)}:{number}", "decision section with no decision-file entry",
+                    f"a {DECISION_FILE} entry for it, or the entry id cited in the section")
 
 # ---- B1: closed backlog entries ----------------------------------------------------------------------------------------
 @section("B1")

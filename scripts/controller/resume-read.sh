@@ -81,6 +81,10 @@ CAP_GIT=${RESUME_READ_CAP_GIT:?RESUME_READ_CAP_GIT is not set: it comes from scr
 CAP_STATE=${RESUME_READ_CAP_STATE:?RESUME_READ_CAP_STATE is not set: it comes from scripts/controller/.env.controller}
 CAP_SUCCESSOR=${RESUME_READ_CAP_SUCCESSOR:?RESUME_READ_CAP_SUCCESSOR is not set: it comes from scripts/controller/.env.controller}
 CAP_HEADINGS=${RESUME_READ_CAP_HEADINGS:?RESUME_READ_CAP_HEADINGS is not set: it comes from scripts/controller/.env.controller}
+# Decisions are NOT state: a binding decision outlives the STATE section it was written in, so it
+# is printed from its own file (DECISION-decisions-vs-state-20261214.md). Its cap is generous on
+# purpose: the point is that a successor reads the rules that still bind without re-deriving them.
+CAP_DECISION_FILE=${RESUME_READ_CAP_DECISION_FILE:?RESUME_READ_CAP_DECISION_FILE is not set: it comes from scripts/controller/.env.controller}
 
 # The caps a role's slices are printed under, scaled to fit the output budget: main prints PRIME,
 # block, update lines, section 8, the last decision sections and the git log; a topic prints STATE,
@@ -246,9 +250,9 @@ read_topic() {
   # MISSING header, so a restarting session always learns which it was. There is no list
   # of which topics "have a handoff": the old hard-coded one silently dropped a project
   # trove's handoff, and a list is the thing that drifted.
-  mapfile -t caps < <(fit_caps "$CAP_STATE" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SUCCESSOR" "$CAP_PRIME" "$CAP_HEADINGS" "$CAP_SECTION8")
+  mapfile -t caps < <(fit_caps "$CAP_STATE" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SUCCESSOR" "$CAP_PRIME" "$CAP_HEADINGS" "$CAP_SECTION8" "$CAP_DECISION_FILE")
   CAP_STATE=${caps[0]} CAP_BLOCK=${caps[1]} CAP_UPDATES=${caps[2]} CAP_SUCCESSOR=${caps[3]}
-  CAP_PRIME=${caps[4]} CAP_HEADINGS=${caps[5]} CAP_SECTION8=${caps[6]}
+  CAP_PRIME=${caps[4]} CAP_HEADINGS=${caps[5]} CAP_SECTION8=${caps[6]} CAP_DECISION_FILE=${caps[7]}
   # A registered session directory owns this role's STATE/HANDOFF/HANDOVER;
   # the central topic directory is frozen durable history and is only read when
   # the session has no such file (e.g. before the first migration).
@@ -258,6 +262,11 @@ read_topic() {
   if [[ -n $sdir && -e $sdir/STATE.md ]]; then base=$sdir; fi
   state_oversize "$base/STATE.md" "$CAP_STATE"
   whole_file "$base/STATE.md" "STATE" "$CAP_STATE"
+  # Decisions survive STATE rotation, so a successor reads them from their own file. Absent is
+  # normal (a topic with no DECISIONS.md keeps its decisions in its handoff + STATE for now).
+  if [[ -e $base/DECISIONS.md ]]; then
+    whole_file "$base/DECISIONS.md" "DECISIONS (binding; valid until revoked or changed)" "$CAP_DECISION_FILE"
+  fi
   resume_block "$base/HANDOFF.md"
   successor=$base/HANDOVER.md
   [[ -e $successor ]] || successor=$state/handovers/vbpub-$topic-successor.md

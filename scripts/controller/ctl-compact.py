@@ -306,7 +306,28 @@ def append_state_section(state: Path, section: str, archive: Path) -> dict[str, 
         "rotated": rotated,
         "archive": str(archive) if rotated else None,
         "archive_bytes": archive_bytes,
+        # DECISION-decisions-vs-state-20261214.md: a section rotated out is gone from a successor's
+        # read, so if it declares a decision the controller must move it to the decision file FIRST.
+        # A report, never a refusal: the controller judges, the tool only names what leaves.
+        "decision_warning": decision_warning(removed) if rotated else None,
     }
+
+
+DECISION_HEADING = re.compile(r"^#{2,4}\s*(?:.*\b)?(DECIDED|DECISION|DECISIONS|BINDING)\b", re.I | re.MULTILINE)
+
+
+def decision_warning(removed: str) -> str | None:
+    """Name the decision sections about to leave the live file, or None.
+
+    Cheap and non-blocking on purpose: the cost of a false positive is one sentence the controller
+    ignores, and the cost of a false negative is a binding rule a successor can no longer read.
+    """
+    if not DECISION_HEADING.search(removed):
+        return None
+    return (
+        "the rotated text declares a decision; move it to DECISIONS.md (status: binding) before it "
+        "leaves the live STATE file, or cite its decision id in the section"
+    )
 
 
 # ── mechanical checks (step 3): facts an agent used to re-verify by hand ─────
