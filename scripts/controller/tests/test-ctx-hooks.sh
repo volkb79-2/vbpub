@@ -1219,6 +1219,78 @@ contains "$ROOT/pt.out" '0-call grace' 'the deny names the configured grace'
 CTX_FORCE_AT=350000 pt "$ROOT/pt-hi.jsonl" s8 Bash '{"command":"ls"}'
 is_allowed || fail 'CTX_FORCE_AT did not move the forced yield'
 
+# 18c. the tmux host-server guard: a Paned Bash tool inherits $TMUX (the cockpit's default
+#      server), so TMUX_TMPDIR is not isolation; destructive verbs are refused unless the lab
+#      or an explicit socket is used. This is the 2026-12-13T14:57:16Z incident (the probe
+#      `TMUX_TMPDIR=... tmux kill-server` killed every session in the devcontainer).
+guard_json() { python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$1"; }
+guard_call() { # guard_call <command> [extra pt args]
+  local command=$1
+  shift
+  pt "$ROOT/pt-lo.jsonl" s-guard Bash "$(guard_json "$command")" "$@"
+}
+guard_denied() { # guard_denied <needle>: the reason is a PreToolUse deny naming the needle
+  python3 - "$ROOT/pt.out" "$1" <<'PY'
+import json, sys
+out = json.load(open(sys.argv[1], encoding="utf-8"))["hookSpecificOutput"]
+assert out["hookEventName"] == "PreToolUse" and out["permissionDecision"] == "deny", out
+assert sys.argv[2] in out["permissionDecisionReason"], out["permissionDecisionReason"]
+PY
+}
+guard_call 'tmux kill-server'
+guard_denied 'lab.sh run' || fail 'the tmux kill-server guard did not deny the default server'
+# shellcheck disable=SC2016 # the fixture carries a literal $S
+guard_call 'TMUX_TMPDIR=$S tmux list-panes -t %1'
+guard_denied 'NOT isolation' || fail 'TMUX_TMPDIR was accepted as a private server (the 2026-12-13 shape)'
+# shellcheck disable=SC2016 # the fixture carries a literal $S
+guard_call 'TMUX_TMPDIR=$S tmux kill-server'
+guard_denied 'NOT isolation' || fail 'TMUX_TMPDIR + kill-server was not treated as the host server'
+guard_call 'tmux kill-session'
+guard_denied 'bare' || fail 'a bare tmux kill-session was allowed'
+guard_call "bash -c 'tmux kill-server'"
+guard_denied 'kill-server' || fail 'a -c-wrapped tmux kill-server was allowed'
+# a wrapper must not hide the verb: sudo/env/xargs and a shell -c payload all keep
+# tmux+kill-server in one segment.
+guard_call 'sudo tmux kill-server'
+guard_denied 'lab.sh run' || fail 'sudo hid tmux kill-server'
+guard_call 'env tmux kill-server'
+guard_denied 'lab.sh run' || fail 'env hid tmux kill-server'
+guard_call 'xargs tmux kill-server'
+guard_denied 'lab.sh run' || fail 'xargs hid tmux kill-server'
+# a reader is not an executor: echo/grep/rg of the words pass
+guard_call 'echo "tmux kill-server"'
+is_allowed || fail 'echoing the words was denied'
+guard_call "rg -n 'tmux kill-server' docs"
+is_allowed || fail 'searching for the words was denied'
+guard_call "bash -c 'grep kill-server notes'"
+is_allowed || fail 'a shell -c grep without tmux was denied'
+guard_call 'docker exec lab tmux kill-server'
+is_allowed || fail 'a command targeting another environment was denied'
+# the harness-facing CLI (pi) uses the same policy
+printf '%s' '{"command":"tmux kill-server"}' | python3 "$HOOKS" tmux-guard > "$ROOT/tg-cli-deny.out" \
+  || fail 'the tmux-guard CLI failed'
+contains "$ROOT/tg-cli-deny.out" '"block": true' 'the tmux-guard CLI did not block kill-server'
+printf '%s' '{"command":"tmux list-panes"}' | python3 "$HOOKS" tmux-guard > "$ROOT/tg-cli-allow.out" \
+  || fail 'the tmux-guard CLI failed on an allowed command'
+contains "$ROOT/tg-cli-allow.out" '"block": false' 'the tmux-guard CLI blocked a read-only probe'
+guard_call 'tmux kill-server' --session-kind spawned
+guard_denied 'lab.sh run' || fail 'a spawned session bypassed the tmux guard'
+guard_call 'tmux kill-session -t vbpub-lab'
+is_allowed || fail 'a targeted tmux kill-session was denied'
+guard_call 'tmux new-window -n agctl '"'"'CLAUDE_OD_ACCOUNT=volker claude-od --resume x'"'"''
+is_allowed || fail 'a tmux window creation was denied'
+guard_call 'tmux list-panes -t %1'
+is_allowed || fail 'a read-only tmux probe was denied'
+guard_call 'pgrep -af tmux'
+is_allowed || fail 'a process search was denied'
+guard_call "scripts/controller/lab.sh run -- bash -c 'tmux kill-server'"
+is_allowed || fail 'the lab wrapper was denied'
+guard_call 'env -u TMUX tmux -L probe kill-server'
+is_allowed || fail 'an explicit private socket was denied'
+guard_call 'tmux -L probe kill-server'
+is_allowed || fail 'an explicit -L socket was denied'
+contains "$PT/hooks/hook-log.jsonl" '"ev": "tmux-deny"' 'a tmux deny is logged'
+
 # 18a. M2/L1: the fill is never read from the pre-compaction tail, and the grace count of the
 #      fill band that ended is dropped by pre-compact and by session-start.
 python3 - "$ROOT/pt-compacted.jsonl" <<'PY'
@@ -1527,3 +1599,31 @@ PY
 unset FAKE_EXTRACT_OFFERS
 
 echo 'PASS controller ctx hooks: readback build, marker, numbering, failure, timeout, subagent, 200/250/300k ladder, forced yield, prune, extract option probe'
+# review: `env -u TMUX` alone is NOT isolation; without -L/-S tmux falls back to
+# the same default socket, which is this cockpit's server.
+guard_call 'env -u TMUX tmux kill-server'
+guard_denied 'kill-server' || fail 'env -u TMUX reached the default server'
+guard_call 'env -u TMUX tmux -L lab1 kill-server'
+is_allowed || fail 'an explicit private socket was denied'
+# review: the lab exemption is anchored and segment-scoped; a reader cannot
+# execute through substitution, backticks, find -exec or rg --pre; a single `&`
+# is a segment boundary.
+guard_call 'scripts/controller/lab.sh run -- true; tmux kill-server'
+guard_denied 'kill-server' || fail 'a lab segment exempted a following kill-server'
+guard_call 'tmux kill-server # lab.sh run'
+guard_denied 'kill-server' || fail 'a lab comment exempted kill-server'
+# shellcheck disable=SC2016 # the fixture carries a literal $(...)
+guard_call 'echo $(tmux kill-server)'
+guard_denied 'kill-server' || fail 'command substitution bypassed the reader rule'
+# shellcheck disable=SC2016 # the fixture carries literal backticks
+guard_call 'echo `tmux kill-server`'
+guard_denied 'kill-server' || fail 'backticks bypassed the reader rule'
+guard_call "find . -exec tmux kill-server {} \\;"
+guard_denied 'kill-server' || fail 'find -exec bypassed the reader rule'
+guard_call "rg --pre 'tmux kill-server' ."
+guard_denied 'kill-server' || fail 'rg --pre bypassed the reader rule'
+guard_call 'true & tmux kill-server'
+guard_denied 'kill-server' || fail 'a single & hid the verb'
+# shellcheck disable=SC2016 # the fixture carries a literal $(...)
+guard_call 'scripts/controller/lab.sh run -- echo $(tmux kill-server)'
+guard_denied 'kill-server' || fail 'a lab prefix hid an outer command substitution'
