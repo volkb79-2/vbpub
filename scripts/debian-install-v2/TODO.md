@@ -56,9 +56,11 @@ means "stage two must never run again".
 `stage2_done` remains the caller-facing completion marker: the bundle's `completionMarker`, the unit's
 `ExecStartPost` cleanup, and `_refuse_completed_install()` all keep using it. Bootstrap's resume shortcut and
 `Installer.resume()` now share ONE predicate: stage two is complete iff the installer sentinel exists OR
-`stage2_done` exists AND the state manifest independently records `phase == "done"` or
-`status == "success"`. A caller-written marker beside stage-one's unfinished state therefore cannot make
-either resume path no-op; missing or invalid state is treated as incomplete.
+`stage2_done` exists AND (`phase == "done"` AND `status == "success"` OR the fixed
+`/var/lib/vbpub/install-v2-complete` marker exists). A caller-written marker beside stage-one's unfinished
+state therefore cannot make either resume path no-op; missing, invalid, or internally contradictory state is
+treated as incomplete. Both genuine completion paths save the two state keys together, so requiring both is
+the zero-risk form.
 
 **The contract nobody wrote down.** Stage one does *not* complete the disk work. It installs the packages,
 writes `/etc/vbpub/bootstrap.env`, writes `vbpub-bootstrap-stage2.service`, touches
@@ -98,6 +100,18 @@ Either way it needs a witness: a caller writes `stage2_done` → the unit still 
 **The interim workaround held.** Removing the marker write from the acceptance seed's generator (and
 re-running against the `installed` checkpoint) produced a genuine stage two: the unit ran on the next boot
 and the disk gained `@cow`, a grown root and the `/srv/cow` row. So (a) is a workaround, not a fix.
+
+## OPEN (DIV2-BL-31, 2026-12-14): the Netcup poller still trusts caller-visible `stage2_done`
+
+This is pre-existing and is not part of DIV2-BL-29. `scripts/netcup/install-host.py` polls only the
+`completionMarker` returned by `build_customscript_bundle`, which remains `<state_dir>/stage2_done`. A failure
+can therefore leave a caller-visible `stage2_done` where no installer sentinel exists: ext4 `_stage2()` can
+fail after the caller writes it, or a failure can happen before resume even enters its guarded block.
+
+The in-product completion predicate is now safe: it requires the installer sentinel, or `stage2_done` backed
+by completed state or the fixed installer-only disk-work marker. The third-party Netcup poller is not safe
+because it observes only `stage2_done`; it can report success when stage two failed. Moving that poller to the
+installer-only evidence needs its own change and witness.
 
 ## OPEN (DIV2-BL-30, 2026-12-14): the shrink-safety probe is ext-only and runs on a btrfs root
 

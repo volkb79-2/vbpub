@@ -301,6 +301,7 @@ class Installer:
         self._stage2_installer_sentinel = (
             Path(config.state_dir) / STAGE2_INSTALLER_COMPLETE_SENTINEL
         )
+        self._install_complete_marker = Path(INSTALL_COMPLETE_MARKER)
         if inspect_host:
             self.inspect()
 
@@ -308,9 +309,11 @@ class Installer:
     def stage2_complete(self) -> bool:
         """Whether stage two is settled and resume must be a pure no-op.
 
-        The installer-owned sentinel is authoritative. stage2_done is
-        caller-facing, so it is only legacy evidence of completion when the
-        state manifest independently records a completed stage two.
+        The installer-owned sentinel is authoritative. stage2_done only proves
+        that a caller was told the run finished. For a legacy install without
+        the sentinel, the fixed install-complete marker proves that the disk
+        work happened; saved phase=done/status=success is the only fallback
+        when that marker is absent.
         """
         if (
             self._stage2_installer_sentinel.exists()
@@ -322,11 +325,16 @@ class Installer:
             or self._completion_marker.is_symlink()
         ):
             return False
+        if (
+            self._install_complete_marker.exists()
+            or self._install_complete_marker.is_symlink()
+        ):
+            return True
         try:
             state = self.state.load()
-        except StateError:
+        except (StateError, UnicodeError):
             return False
-        return state.get("phase") == "done" or state.get("status") == "success"
+        return state.get("phase") == "done" and state.get("status") == "success"
 
     def inspect(self) -> None:
         """Read release and root device from the host (can raise: call it inside failure_guard)."""

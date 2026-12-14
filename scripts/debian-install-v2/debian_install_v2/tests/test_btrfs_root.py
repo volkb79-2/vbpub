@@ -138,6 +138,7 @@ def _btrfs_installer(
     config_data["log_dir"] = str(tmp_path / "logs")
     config = Config(**config_data)
     installer = Installer(config, actions or BoundaryActions(), inspect_host=False)
+    installer._install_complete_marker = tmp_path / "install-v2-complete"
     installer.root_fs = "btrfs"
     installer.root_disk = "vda"
     installer.root_partition_path = "/dev/vda2"
@@ -2110,6 +2111,38 @@ def test_caller_marker_with_unfinished_state_runs_stage2(
     assert state["status"] == "running"
 
 
+def test_legacy_disk_marker_survives_post_stage2_failure(
+    tmp_path, monkeypatch,
+):
+    """A finished disk stays complete even when a late post-step records failure."""
+    actions = BoundaryActions()
+    installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
+    marker = Path(installer.config.state_dir) / "stage2_done"
+    install_complete = installer._install_complete_marker
+    marker.touch()
+    install_complete.touch()
+    installer.state.save(phase="stage2", status="failed")
+    monkeypatch.setattr(
+        installer,
+        "_stage2",
+        lambda: (_ for _ in ()).throw(AssertionError("legacy stage2 reran")),
+    )
+    monkeypatch.setattr(
+        installer,
+        "_secure_bootstrap_files",
+        lambda: (_ for _ in ()).throw(AssertionError("bootstrap cleanup reran")),
+    )
+    monkeypatch.setattr(
+        installer,
+        "_snapshot_host_setup_once",
+        lambda: (_ for _ in ()).throw(AssertionError("snapshot reran")),
+    )
+
+    assert installer.stage2_complete is True
+    assert installer.resume() is False
+    assert not actions.planned
+
+
 def test_legacy_stage2_done_with_completed_state_is_a_pure_noop(
     tmp_path, monkeypatch,
 ):
@@ -2175,6 +2208,32 @@ def test_legacy_marker_with_missing_or_invalid_state_is_not_complete(
     )
 
     installer = Installer(config, BoundaryActions(), inspect_host=False)
+
+    assert installer.stage2_complete is False
+
+
+def test_caller_marker_with_invalid_utf8_state_is_not_complete(
+    tmp_path, monkeypatch,
+):
+    """Invalid UTF-8 state is incomplete, not an exception from the predicate."""
+    actions = BoundaryActions()
+    installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
+    marker = Path(installer.config.state_dir) / "stage2_done"
+    marker.touch()
+    installer.state.path.write_bytes(b"\xff")
+
+    assert installer.stage2_complete is False
+
+
+def test_contradictory_completed_state_is_not_complete(
+    tmp_path, monkeypatch,
+):
+    """A caller marker cannot certify phase=done together with status=failed."""
+    actions = BoundaryActions()
+    installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
+    marker = Path(installer.config.state_dir) / "stage2_done"
+    marker.touch()
+    installer.state.save(phase="done", status="failed")
 
     assert installer.stage2_complete is False
 

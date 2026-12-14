@@ -540,11 +540,14 @@ uses `env -u DR_STATE` so it alone is visible to the rollback layer.
 `stage2_done` remains caller-facing, so it is not completion evidence by
 itself. Resume is a no-op iff the installer-only
 `stage2_installer_complete` sentinel exists, or a legacy `stage2_done` marker
-is backed by saved `phase=done`/`status=success` state. This keeps genuine
-pre-sentinel installs as no-ops while making a caller-written marker beside
-stage-one's running state run stage two, including its snapshot once. When
-the command is absent or the root is unmanaged, v2 records a named skip
-rather than inventing a snapshot.
+is backed by saved `phase=done`/`status=success` state or the fixed
+`/var/lib/vbpub/install-v2-complete` disk-work marker. The fixed marker proves
+the installer mutated the disk before a later controller-key or notification
+step failed; `stage2_done` alone only proves that the caller was told the run
+finished. This keeps genuine pre-sentinel installs as no-ops while making a
+caller-written marker beside stage-one's running state run stage two,
+including its snapshot once. When the command is absent or the root is
+unmanaged, v2 records a named skip rather than inventing a snapshot.
 
 For C4's rollback-to-the-pre-v2-initial-state boundary, v2's marker and saved
 done state are inside `/var/lib` and therefore roll back with the OS state.
