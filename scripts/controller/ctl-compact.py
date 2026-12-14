@@ -414,7 +414,18 @@ def check_texts(texts: dict[str, str], resume_prompt_text: str) -> None:
                 "the guidance and the resume prompt must not be the same text"
             )
         seen[digest_key] = name
-    referenced = re.findall(r"(/[\w./-]+\.(?:md|sh|txt))", resume_prompt_text)
+    # Every path the prompt names must exist. The pattern must match a path STARTING at a
+    # path boundary — a `/`-anchored run, or a bare relative one — or it also matches the
+    # tail of a relative path (`agctl/docs/x.md` yielded `/docs/x.md`, tested from /) and
+    # refuses a prompt whose every path is correct. Measured 2026-12-14: that refused
+    # q25's own prompt. An optional leading `~/` and an optional trailing punctuation are
+    # part of the token, not of the path.
+    referenced = []
+    for match in re.finditer(r"(?<![\w./-])(~?/?[\w][\w./-]*\.(?:md|sh|txt|py))", resume_prompt_text):
+        token = match.group(1).rstrip(".,;:")
+        if token.startswith("~"):
+            token = str(Path(token).expanduser())
+        referenced.append(token)
     missing = [ref for ref in referenced if not Path(ref).exists()]
     if missing:
         raise Refusal("the resume prompt names files that do not exist: " + ", ".join(missing))

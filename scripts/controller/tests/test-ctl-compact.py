@@ -232,6 +232,26 @@ def test_a_prompt_naming_a_missing_file_is_refused(compact, state_dir):
         compact.check_texts({"guidance": "something else", "resume prompt": prompt}, prompt)
 
 
+def test_a_relative_path_in_the_prompt_is_tested_whole_not_as_its_tail(compact, state_dir, tmp_path):
+    # Measured 2026-12-14: the pattern was `/`-anchored, so `agctl/docs/x.md` was checked
+    # as `/docs/x.md` from `/` and refused. Every relative path in a resume prompt failed,
+    # which is how q25's own prompt was rejected with every path correct.
+    prompt = "FIRST ACTION: read agctl/docs/x.md and scripts/controller/resume-read.sh\n"
+    target = tmp_path / "tree" / "agctl" / "docs"
+    target.mkdir(parents=True)
+    (target / "x.md").write_text("x", encoding="utf-8")
+    runner = tmp_path / "tree" / "scripts" / "controller"
+    runner.mkdir(parents=True)
+    (runner / "resume-read.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+
+    monkeypatched = os.getcwd(), tmp_path / "tree"
+    os.chdir(monkeypatched[1])
+    try:
+        compact.check_texts({"guidance": "something else", "resume prompt": prompt}, prompt)
+    finally:
+        os.chdir(monkeypatched[0])
+
+
 def test_a_prompt_with_no_first_action_is_refused(compact, state_dir):
     prompt = "continue the work\n"
     with pytest.raises(compact.Refusal, match="no first action"):
