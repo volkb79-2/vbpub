@@ -14,6 +14,13 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
   a drain root, successful completion now warns once with every caller-local path and the exact
   future-release remedy instead of letting a later `rel-*` worktree removal silently delete
   the only evidence.
+- `cmru release` now sources the exact checked-out commit by default, so a release can ship local
+  work without first pushing it to `origin/main`. `--from-origin-main` is the explicit opt-in for
+  the fetched snapshot and the only release source for `--allow-uncommitted`; selected-project
+  paths must otherwise be clean for a real HEAD release. Local-main divergence remains advisory.
+  Successful releases retain `origin/<candidate>` because it carries the tagged commit, and
+  promotion failure after publication preserves the artifacts and retained candidate while
+  exiting non-zero with merge-then-`abandon` recovery.
 
 - KI-152 FIXED: a resumed R2 campaign now reuses fingerprint-matched survivor results only when their evidence proves a complete, normal, event-free run. Timeouts, crashes, incomplete/eventful results, and changed campaign/source/test/fixture fingerprints are rerun instead of consuming the campaign window ahead of later candidates.
 

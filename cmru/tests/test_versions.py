@@ -4764,7 +4764,7 @@ def test_preview_reports_a_record_older_than_the_limit_as_stale_with_its_refresh
         def now(cls, tz=None):
             return now if tz else now.replace(tzinfo=None)
 
-    root_config, project_root = _stale_record_estate(
+    root_config, _project_root = _stale_record_estate(
         tmp_path, versions.RECORD_MAX_AGE_DAYS + 1,
     )
     monkeypatch.setattr(versions, "datetime", FixedDateTime)
@@ -4780,7 +4780,7 @@ def test_preview_reports_a_record_older_than_the_limit_as_stale_with_its_refresh
     assert "STALE" in captured.out
     assert "Records older than 28 days are stale" in captured.out
     expected_command = (
-        f"cmru versions resolve --config {project_root / 'cmru.toml'} --target pypi.requests"
+        f"cmru versions resolve --config {root_config} demo --target pypi.requests"
     )
     # No shell metacharacters in this path, so shlex quoting leaves it bare; the
     # quoting itself is asserted below with a path that does need it.
@@ -4897,7 +4897,7 @@ age_source = "fixture"
     # arguments, the pasted command reaches the same target the record is in.
     assert shlex.split(record["refresh_record"]) == [
         "cmru", "versions", "resolve",
-        "--config", str(project_root / "cmru.toml"), "--target", "pypi.requests",
+        "--config", str(root_path), "demo", "--target", "pypi.requests",
     ]
 
 

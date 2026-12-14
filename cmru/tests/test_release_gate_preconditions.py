@@ -677,6 +677,7 @@ def _release_precondition_args(**updates):
         "dry_run": True,
         "resume": None,
         "from_worktree": False,
+        "from_origin_main": False,
         "minor": True,
         "major": False,
         "set_version": None,
@@ -722,10 +723,10 @@ def _mock_cli_release_preconditions(monkeypatch, tmp_path, *, changed=True):
     )
     monkeypatch.setattr(
         cli, "_project_config_for_release_snapshot",
-        lambda *_args: project,
+        lambda *_args, **_kwargs: project,
     )
     monkeypatch.setattr(
-        cli, "_orchestration_env_for_release_snapshot", lambda *_args: {},
+        cli, "_orchestration_env_for_release_snapshot", lambda *_args, **_kwargs: {},
     )
     monkeypatch.setattr(
         cli, "_known_project_scope_names", lambda _configs: frozenset({"cmru"}),
@@ -739,6 +740,9 @@ def _mock_cli_release_preconditions(monkeypatch, tmp_path, *, changed=True):
     )
     monkeypatch.setattr(
         cli.transaction, "fetch_origin_main", lambda *_args, **_kwargs: "b" * 40,
+    )
+    monkeypatch.setattr(
+        cli.transaction, "local_head_commit", lambda *_args, **_kwargs: "b" * 40,
     )
     return configs
 
@@ -859,7 +863,7 @@ def test_release_precondition_uses_source_snapshot_image_not_stale_caller_config
     }
     monkeypatch.setattr(
         cli, "_orchestration_env_for_release_snapshot",
-        lambda *_args: {
+        lambda *_args, **_kwargs: {
             "CMRU_WHEEL_BUILDER_IMAGE": "wheel-builder:source",
             "CMRU_TESTER_CGROUP_PROBE_IMAGE": source_probe,
         },
@@ -1512,12 +1516,17 @@ def _mock_dind_scope(monkeypatch, tmp_path, texts, *, orchestration_env=None):
         lambda root, **_kwargs: fetched.append(root) or "b" * 40,
     )
     monkeypatch.setattr(
+        cli.transaction, "local_head_commit", lambda *_args, **_kwargs: "b" * 40,
+    )
+    monkeypatch.setattr(
         cli, "_project_snapshot_config_text",
-        lambda _root, _revision, _config, _configs, name: (Path(name) / "cmru.toml", texts[name]),
+        lambda _root, _revision, _config, _configs, name, **_kwargs: (
+            Path(name) / "cmru.toml", texts[name],
+        ),
     )
     monkeypatch.setattr(
         cli, "_orchestration_env_for_release_snapshot",
-        lambda *_args: dict(image_defaults),
+        lambda *_args, **_kwargs: dict(image_defaults),
     )
     return configs, fetched
 
@@ -1682,7 +1691,9 @@ def test_dind_preflight_adds_a_ciu_row_next_to_unchanged_cmru_rows(
     texts = {"cmru": _CMRU_TOML_FULL, "ciu": _CIU_TOML}
     monkeypatch.setattr(
         cli, "_project_snapshot_config_text",
-        lambda _root, _revision, _config, _configs, name: (Path(name) / "cmru.toml", texts[name]),
+        lambda _root, _revision, _config, _configs, name, **_kwargs: (
+            Path(name) / "cmru.toml", texts[name],
+        ),
     )
     monkeypatch.setattr(
         release_preconditions, "evaluate_release_gate_preconditions",
@@ -1913,7 +1924,7 @@ def test_dind_preflight_fetches_one_revision_per_git_family_and_honours_from_wor
     )
     monkeypatch.setattr(
         cli, "_project_snapshot_config_text",
-        lambda _root, revision, _config, _configs, name: (
+        lambda _root, revision, _config, _configs, name, **_kwargs: (
             pytest.fail("feature revision expected") if revision != "c" * 40
             else (Path(name) / "cmru.toml", _CIU_TOML)
         ),
@@ -1938,13 +1949,15 @@ def test_dind_preflight_reads_the_fetched_origin_revision_and_the_moved_config_p
         cli.transaction, "fetch_origin_main", lambda root, **_kwargs: fetched.append(root) or "f" * 40,
     )
     monkeypatch.setattr(
-        cli, "_orchestration_env_for_release_snapshot", lambda *_args: {},
+        cli, "_orchestration_env_for_release_snapshot", lambda *_args, **_kwargs: {},
     )
     paths_asked = []
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",
-        lambda root, revision, config, _configs, names: paths_asked.append((root, revision, list(names)))
-        or {"ciu": Path("new/ciu/cmru.toml")},
+        lambda root, revision, config, _configs, names, **_kwargs: (
+            paths_asked.append((root, revision, list(names)))
+            or {"ciu": Path("new/ciu/cmru.toml")}
+        ),
     )
     reads = []
     monkeypatch.setattr(
@@ -1971,7 +1984,7 @@ def test_dind_preflight_surfaces_an_unreadable_config_like_the_cmru_path(
 ):
     configs, _ = _mock_dind_scope(monkeypatch, tmp_path, {"ciu": _CIU_TOML})
 
-    def unreadable(*_args):
+    def unreadable(*_args, **_kwargs):
         raise RuntimeError("cannot read ciu/cmru.toml from release source")
 
     monkeypatch.setattr(cli, "_project_snapshot_config_text", unreadable)
@@ -2021,8 +2034,10 @@ def test_dind_preflight_reads_origin_main_for_args_without_from_worktree(
     revisions_read = []
     monkeypatch.setattr(
         cli, "_project_snapshot_config_text",
-        lambda _root, revision, _config, _configs, name: revisions_read.append(revision)
-        or (Path(name) / "cmru.toml", _CIU_TOML),
+        lambda _root, revision, _config, _configs, name, **_kwargs: (
+            revisions_read.append(revision)
+            or (Path(name) / "cmru.toml", _CIU_TOML)
+        ),
     )
     _fake_docker_missing(monkeypatch, "not-any-image", [])
 
@@ -2247,7 +2262,7 @@ def test_project_config_for_release_snapshot_parses_source_config_without_a_work
     config_text = (Path(__file__).resolve().parents[1] / "cmru.toml").read_text("utf-8")
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",
-        lambda *_args: {"cmru": config_rel},
+        lambda *_args, **_kwargs: {"cmru": config_rel},
     )
     monkeypatch.setattr(
         cli, "_read_git_path_at_commit", lambda *_args, **_kwargs: config_text,
@@ -2323,15 +2338,18 @@ def test_actual_release_stops_before_dispatch_when_probe_image_is_missing(
     )
     monkeypatch.setattr(cli.transaction, "fetch_origin_main", lambda *_args, **_kwargs: "b" * 40)
     monkeypatch.setattr(
+        cli.transaction, "local_head_commit", lambda *_args, **_kwargs: "b" * 40,
+    )
+    monkeypatch.setattr(
         cli, "_release_gate_preconditions_before_dispatch",
         lambda *_args, **_kwargs: "b" * 40,
     )
     monkeypatch.setattr(
         cli, "_project_snapshot_config_text",
-        lambda *_args: (Path("cmru/cmru.toml"), config_text),
+        lambda *_args, **_kwargs: (Path("cmru/cmru.toml"), config_text),
     )
     monkeypatch.setattr(
-        cli, "_orchestration_env_for_release_snapshot", lambda *_args: {},
+        cli, "_orchestration_env_for_release_snapshot", lambda *_args, **_kwargs: {},
     )
     monkeypatch.setattr(
         release_preconditions.shutil, "which", lambda _command: "/usr/bin/docker",
@@ -2416,6 +2434,9 @@ def _prepare_release_launcher_to_workspace(monkeypatch, tmp_path, *, feature=Fal
     monkeypatch.setattr(
         cli.transaction, "source_git_root_for_projects", lambda *_args: tmp_path,
     )
+    monkeypatch.setattr(
+        cli.transaction, "local_head_commit", lambda *_args, **_kwargs: "e" * 40,
+    )
     monkeypatch.setattr(cli, "_consume_release_snapshot_handoff", lambda *_args: None)
     monkeypatch.setattr(cli, "_child_release_args", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(cli.transaction, "release_lock", lambda *_args: nullcontext())
@@ -2483,6 +2504,7 @@ def test_release_launcher_labels_the_ref_used_for_its_divergence_report(
 ):
     _project, configs, args = _prepare_release_launcher_to_workspace(monkeypatch, tmp_path)
     args.ahead_check_ref = check_ref
+    args.from_origin_main = True
     revision = "e" * 40
     monkeypatch.setattr(
         cli, "_release_gate_preconditions_before_dispatch",
@@ -2529,6 +2551,7 @@ def test_main_divergence_is_immutable():
 
 def test_release_launcher_rechecks_origin_snapshot_before_workspace_creation(tmp_path, monkeypatch):
     _project, configs, args = _prepare_release_launcher_to_workspace(monkeypatch, tmp_path)
+    args.from_origin_main = True
     revision = "e" * 40
     monkeypatch.setattr(
         cli, "_release_gate_preconditions_before_dispatch",
@@ -2552,6 +2575,7 @@ def test_release_launcher_rechecks_origin_snapshot_before_workspace_creation(tmp
 
 def test_release_launcher_refuses_origin_advance_after_precondition_check(tmp_path, monkeypatch):
     _project, configs, args = _prepare_release_launcher_to_workspace(monkeypatch, tmp_path)
+    args.from_origin_main = True
     monkeypatch.setattr(
         cli, "_release_gate_preconditions_before_dispatch",
         lambda *_args, **_kwargs: "e" * 40,

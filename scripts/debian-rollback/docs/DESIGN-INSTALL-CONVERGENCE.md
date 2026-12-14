@@ -97,22 +97,34 @@ netcup, `ttyS0` last in vm-lab), and the ISO gets a netcup build option. A new D
 
 ## 3. What v2 needs on a btrfs or ZFS root
 
-**C9.** On a btrfs or ZFS root v2 writes no partition table and resizes no filesystem. It detects the root type at
-start and accepts only `partitioning.root: "*"`, `reserve_gb: 0`, data `none` or `subvolumes`; anything else is
-refused at load (`layout_policy.disk_spec`, `v2/debian_install_v2/layout_policy.py:550`). `schema_version` 2 (`config.py:27`).
+**C9.** On a btrfs or ZFS root v2 DOES EDIT THE PARTITION TABLE, and only in the two ways the shared plan names: it
+writes the swap/data shape (`_apply_known_swap_shape`, `sfdisk`) **when the live table does not already match the
+configured plan** — `_stage2_btrfs` skips that call when `_swap_partitions_already_planned_in_table` is true, which
+is the case for a swap-off/subvolume plan like the committed example — and it grows the root with `sfdisk
+--no-reread -N <n>` + `partx -u` (`_grow_root_to_plan`, `:5066-5075`). The root-grow write is NOT
+swap-conditional: it runs whenever `target_size > current_size`, so the table IS edited even on a swap-off plan like
+the committed example. What it does NOT do on these roots is the
+ext4-only half: there is no shrink hook. "Writes no partition table" is therefore false for this path; what is true
+is that it never invents a table, it applies the shared plan. It detects the root type at start; multi-device btrfs
+and ZFS are refused there, while the shared shape rules accept every `partitioning.root` (`keep`, a size, a
+percentage, `"*"`) and every `reserve_gb` exactly as they do on ext4 (`layout_policy.disk_spec`,
+`v2/debian_install_v2/layout_policy.py`). Schema 2 is required for btrfs (`btrfs_config_requires_schema_version_2`);
+`schema_version` is `config.py:29`. The ISO-installed mode is a CONFIG CHOICE, not a loader rule: its committed
+example is `root: "*"` because the rollback installer reserves the disk tail for v2 to grow into
+(`poc/install-btrfs.sh:29`), and `root: "keep"` would leave that tail unused.
 
 | Change | Where |
 |---|---|
 | Root discovery with `findmnt -n -o SOURCE,FSTYPE --nofsroot /` (without it btrfs prints `/dev/vda2[/@os-…]` and fails the `fullmatch`); ZFS maps the pool's one vdev to its partition; multi-device refused | `_discover_root`, `installer.py:307-316` |
 | Shrink facts, plan, hook and verify: ext4 only | `:2627-2672`, `:2701-2776`, `:2778-2862`; stage one `:4659-4685` |
-| Growth: ext4 only | `:3845-3950`, `:3966-3975`; stage two `:4827` |
-| Root-cap guards (cloud-init, growroot): ext4 only | `:2416-2418`, `:4777-4785` |
+| Growth: both root filesystems — `_grow_root_to_plan` runs for btrfs too, dispatching through `_root_backend` (`BtrfsBackend`: `btrfs filesystem resize max /`) | `installer.py:422-424`, `:5025-5052`; btrfs stage two `:6242-6272` |
+| Root-cap guards (cloud-init, growroot): both root filesystems — `_configure_root_cap_boot_guards` gates on `_root_guarded()` (`root.kind != "star"`), not on ext4, and `_stage2_btrfs` calls it | `:2692-2694`, `:6091-6099`; stage two calls at `:6221`, `:6278` |
 | Swap: btrfs uses `swap_partition_count` swapfiles in `/swap`, same size formula; ZFS needs `swap_policy: off`; health gate and removal know swapfiles | `:2187-2380`, `:3590-3643`; `v2/docs/DESIGN-GUIDE.md:283-296` |
 | Data kind `subvolumes`: top-level btrfs subvolumes outside every state, `nocow` per volume, `subvol=` with the root's option set; the partition-volume `subvol` and `fs: zfs` refusals stay | `layout_policy.py:356-363`, `:382-383`; `installer.py:3730-3732`, fstab `:3827`, `:4213` |
 | Data mounts at or above an excluded path refused, below accepted | `layout_policy.py:112-132` |
 | Layer present: stage units export `DR_STATE=none` (`DESIGN-CORE-SPLIT.md:297-299`); stage two ends with one `dr-state snapshot --reason host-setup` | stage units |
 | No cloud-init: the cleanup policy is a no-op | `installer.py:4752-4771` |
-| Lane `r1-vm-iso-btrfs` (vm-lab OVMF guest from the dr ISO) beside `r1-vm-real-commit`; v2's own harness is BIOS only (`RESEARCH-2026-11.md:38`) | `v2/run-gate.toml:117` |
+| Lane `r1-vm-iso-btrfs` (vm-lab OVMF guest from the dr ISO) beside `r1-vm-real-commit`; v2's own harness is BIOS only (`RESEARCH-2026-11.md:38`) | **NOT DECLARED** — no such lane exists in `v2/run-gate.toml` (its lane headers are `r0-r1` 54, `r2` 111, `r3` 128, `fake-integration` 146, `r1-vm-real-commit` 168, `gate` 188); IC-M1c owes it (`v2/TODO.md`, the IC-M1c entry) |
 
 Unchanged: the next-boot kernel is the highest `/boot/vmlinuz-*` (`installer.py:1475-1480`), dr-state's newest pair
 (`files/usr/local/lib/dr-state/dr_state/storage/btrfs.py:195`, `files/usr/local/lib/dr-state/dr_state/ids.py:198`); v2 never edits GRUB or the command line (`update-grub` allowlisted, unused, `actions.py:130`).
@@ -215,7 +227,7 @@ swap-partition experiment may revise C6's ZFS no-swap rule.
 
 | IC-M | Content | Order | Acceptance (vm-lab OVMF guest) |
 |---|---|---|---|
-| IC-M1 | ISO btrfs + GRUB, layer on; v2 via C4; section 2, C8, section 3, C11 | after r2 acceptance, P-21, P-25, P-31b; v2 code may start at acceptance | boots from the disk alone; `rootflags=subvol=@os-000001-…`; default subvolume 5; D18 and `@cow` mounted; swapfile on; v2 stage two marker; `host-setup` snapshot; bundle gone; GRUB upgrade leaves ESP and NVRAM unchanged; v2 `r0-r1`, `r1-vm-iso-btrfs`, dr `offline` PASS |
+| IC-M1 | ISO btrfs + GRUB, layer on; v2 via C4; section 2, C8, section 3, C11 | after r2 acceptance, P-21, P-25, P-31b; v2 code may start at acceptance | boots from the disk alone; `rootflags=subvol=@os-000001-…`; default subvolume 5; D18 and `@cow` mounted; swapfile on; v2 stage two marker; `host-setup` snapshot; bundle gone; GRUB upgrade leaves ESP and NVRAM unchanged; v2 `r0-r1` PASS, dr `offline` PASS, and `r1-vm-iso-btrfs` PASS once IC-M1c DECLARES that lane (it does not exist today — see §C9) |
 | P-40 | release matrix | Depends 22-26, 33, IC-M1 (C17) | as PLAN-rollback P-40 |
 | IC-M2 | P-27a enroll, ready layouts; P-27b foreign btrfs | 27a after P-22, P-24; 27b after 27a | `offline` covers refusals and re-runs; guests: `ROLLBACK=off` then enroll; `@rootfs`, subvolume-5 and `@`/`@home` guests; an injected boot failure falls back to the source and `abort` restores it; no `EFI/debian` after a GRUB upgrade |
 | IC-M4 | r1002 reinstall (C18) | after IC-M1, P-40 or C17 subset, C8 | boots, SSH, v2 stage two, runner finds `/srv/cow`, restore list applied; apt snapshot, older state via the console, `set-default` back |

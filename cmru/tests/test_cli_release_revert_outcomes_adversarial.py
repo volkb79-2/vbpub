@@ -21,7 +21,7 @@ def fake_release_preflight(monkeypatch):
     )
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",
-        lambda _root, _base, _config, _configs, names: {
+        lambda _root, _base, _config, _configs, names, **_kwargs: {
             name: Path(name) / "cmru.toml" for name in names
         },
     )
@@ -29,6 +29,9 @@ def fake_release_preflight(monkeypatch):
     monkeypatch.setattr(cli, "_read_origin_tag_refs", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(cli.transaction, "write_release_tag_snapshot", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(cli.transaction, "clear_plan_refused", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        cli.transaction, "read_release_promotion_failure", lambda *_args, **_kwargs: None,
+    )
 
 
 def _loaded(tmp_path):
@@ -61,7 +64,9 @@ def test_release_failure_retains_candidate_without_automatic_revert(monkeypatch,
         lambda *args, **kwargs: transaction._SyncLocalMainResult(True),
     )
     monkeypatch.setattr(cli.transaction, "remove_workspace", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("failed releases retain worktree")))
-    exc = cli.main(["release", "alpha", "--config", str(tmp_path / "cmru.toml")])
+    exc = cli.main([
+        "release", "alpha", "--from-origin-main", "--config", str(tmp_path / "cmru.toml"),
+    ])
     assert exc == 1
     captured = capsys.readouterr()
     output = captured.out + captured.err
@@ -105,7 +110,10 @@ def _failing_dry_run_fixture(monkeypatch, tmp_path, *, pushed=False, results=Non
 
 def test_ki91_failed_new_dry_run_discards_its_disposable_worktree(monkeypatch, tmp_path, capsys):
     workspace, calls = _failing_dry_run_fixture(monkeypatch, tmp_path)
-    exc = cli.main(["release", "alpha", "--dry-run", "--config", str(tmp_path / "cmru.toml")])
+    exc = cli.main([
+        "release", "alpha", "--from-origin-main", "--dry-run",
+        "--config", str(tmp_path / "cmru.toml"),
+    ])
     assert exc == 1
     # The worktree and branch go, the sidecars go, and the caller's main is not touched.
     assert calls == [("remove", workspace.branch), ("forget", workspace.branch)]
@@ -123,7 +131,10 @@ def test_ki91_dry_run_discard_never_touches_a_pushed_or_published_candidate(
 ):
     """Controlled wrong: a candidate with remote or publication evidence is not a dry run's."""
     workspace, calls = _failing_dry_run_fixture(monkeypatch, tmp_path, pushed=pushed, results=results)
-    exc = cli.main(["release", "alpha", "--dry-run", "--config", str(tmp_path / "cmru.toml")])
+    exc = cli.main([
+        "release", "alpha", "--from-origin-main", "--dry-run",
+        "--config", str(tmp_path / "cmru.toml"),
+    ])
     assert exc == 1
     assert ("remove", workspace.branch) not in calls
     assert ("forget", workspace.branch) not in calls
@@ -138,7 +149,9 @@ def test_ki91_failed_real_release_still_retains(monkeypatch, tmp_path, capsys):
         "version": "0", "wheel_sha256": "0", "distribution_sha256": "0",
     })
     monkeypatch.setattr(cli, "_preflight_multi_family_release_tag_support", lambda *a, **k: None)
-    exc = cli.main(["release", "alpha", "--config", str(tmp_path / "cmru.toml")])
+    exc = cli.main([
+        "release", "alpha", "--from-origin-main", "--config", str(tmp_path / "cmru.toml"),
+    ])
     assert exc == 1
     assert ("remove", workspace.branch) not in calls
     captured = capsys.readouterr()
