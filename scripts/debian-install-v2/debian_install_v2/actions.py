@@ -427,6 +427,13 @@ class HostActions:
         content = Path(source).read_text(encoding="utf-8")
         self.write_file(destination, content, mode)
 
+    def read_file(self, path: str) -> str:
+        """Read one absolute normalized host file."""
+        target = PurePosixPath(path)
+        if not path.startswith("/") or ".." in target.parts:
+            raise ActionError(f"path must be absolute and normalized: {path}")
+        return Path(path).read_text(encoding="utf-8")
+
     def exists(self, path: str) -> bool:
         return Path(path).exists()
 

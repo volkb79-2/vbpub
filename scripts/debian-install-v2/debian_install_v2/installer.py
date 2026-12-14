@@ -23,6 +23,8 @@ from . import root_backends
 from .actions import ActionError, ActionTimeout, ActionUnreapable, HostActions
 from .config import (
     IO_BENCHMARK_OUTER_TIMEOUT_S,
+    TMP_SIZE_GIB_MAX,
+    TMP_SIZE_GIB_MIN,
     TMP_SIZE_OFF_SWAP_FALLBACK_GIB,
     Config,
     ConfigError,
@@ -191,7 +193,7 @@ class InstallerError(RuntimeError):
 
 
 class _TmpMountIndeterminate(InstallerError):
-    """findmnt could not establish whether /tmp is its own mount."""
+    """The live /tmp mount state could not be determined."""
 
 
 class HostIdentityRefusal(InstallerError):
@@ -286,6 +288,7 @@ class Installer:
         self._notify_stage = "stage1"
         # Shown in the "Install complete" notification (set when io.cost is skipped).
         self._iocost_note = ""
+        self._tmp_size_clamp_detail = ""
         # One line for the "Install complete" milestone (scores + result URL; never the claim link).
         self._cpu_benchmark_note = ""
         self.release = ""
@@ -2702,18 +2705,12 @@ MaxFileSec=1month
         return self._disk_spec().root.kind != "star"
 
     def _memory_total_bytes(self) -> int:
-        """MemTotal for swap sizing AND the control-plane MemoryMin RAM bound.
-
-        One reader for both consumers: a dry run has no host to measure, so it
-        keeps the same 8 GiB planning assumption swap sizing already uses; a
-        live run reads the real /proc/meminfo and refuses if it is unreadable
-        rather than inventing a host size.
-        """
+        """Read MemTotal once for swap sizing, the live /tmp cap, and the MemoryMin RAM bound."""
         if self.actions.dry_run:
             return 8 * GIB
         unreadable = (
             "cannot determine MemTotal from /proc/meminfo (needed for automatic "
-            "swap sizing and for the control-plane MemoryMin RAM bound)"
+            "swap sizing, the live /tmp cap, and the control-plane MemoryMin RAM bound)"
         )
         try:
             text = Path("/proc/meminfo").read_text(encoding="utf-8")
@@ -2739,90 +2736,113 @@ MaxFileSec=1month
             raise InstallerError(f"cannot derive automatic swap size: {exc}") from exc
 
     def _resolve_tmp_size_gib(self) -> int:
-        """The effective /tmp tmpfs ceiling, in GiB (config.tmp_size_gib).
-
-        An explicit tmp_size_gib wins. Otherwise it is HALF the effective swap
-        total, read through the same `_effective_swap_total_gb()` the swap plan
-        uses -- there is deliberately no second swap-sizing path here.
-
-        With `swap_policy: off` there is no swap total to halve, and tmpfs
-        pages are unreclaimable without swap on these hosts, so "half of
-        nothing" is not a ceiling that protects anything; the documented
-        `TMP_SIZE_OFF_SWAP_FALLBACK_GIB` applies instead (see that constant and
-        docs/DESIGN-GUIDE.md "The /tmp tmpfs ceiling"). A swap-derived half
-        below 1 GiB is floored to 1 GiB, matching the config's own 1-GiB floor:
-        a fractional or sub-GiB tmpfs is not a useful ceiling.
-        """
+        """Return the documented 1..1024 GiB ceiling, deriving half the effective swap unless configured."""
+        self._tmp_size_clamp_detail = ""
         if self.config.tmp_size_gib is not None:
             return self.config.tmp_size_gib
         if self.config.swap_policy == "off":
-            return TMP_SIZE_OFF_SWAP_FALLBACK_GIB
-        return max(1, self._effective_swap_total_gb() // 2)
+            derived_gib = TMP_SIZE_OFF_SWAP_FALLBACK_GIB
+        else:
+            derived_gib = max(TMP_SIZE_GIB_MIN, self._effective_swap_total_gb() // 2)
+        if derived_gib > TMP_SIZE_GIB_MAX:
+            self._tmp_size_clamp_detail = (
+                f"derived {derived_gib} GiB from swap, clamped to the documented "
+                f"{TMP_SIZE_GIB_MAX} GiB ceiling"
+            )
+            return TMP_SIZE_GIB_MAX
+        return derived_gib
 
     def _tmp_fstype(self) -> str | None:
-        """The live filesystem type at /tmp, or None when /tmp is not its own mount.
-
-        util-linux findmnt exits 1 with no diagnostic when the exact target is
-        not a mount point. Through HostActions that failure text is exactly
-        ``action failed (1): <description>\\n``; only that empty-output shape is
-        the legitimate "no tmpfs to cap" answer. Any other failure, or an
-        exit-zero empty row, is indeterminate and must be reported as such.
-        """
-        description = "read the /tmp filesystem type"
-        not_a_mount_error = f"action failed (1): {description}\n"
+        """Read /tmp's exact mount row from mountinfo; None means it is not its own mount."""
         try:
-            row = self._run(
-                ["/usr/bin/findmnt", "-rn", "-o", "SOURCE,FSTYPE", "/tmp"],
-                description,
-            ).split()
-        except ActionError as exc:
-            if str(exc) == not_a_mount_error:
-                return None
+            mountinfo = self.actions.read_file("/proc/self/mountinfo")
+        except (OSError, UnicodeDecodeError) as exc:
             raise _TmpMountIndeterminate(
-                " ".join(str(exc).split()) or "findmnt failed without output"
+                "cannot read /proc/self/mountinfo: "
+                f"{' '.join(str(exc).split()) or 'no output'}"
             ) from exc
-        if not row:
-            raise _TmpMountIndeterminate("findmnt exited 0 with no row")
-        if len(row) != 2:
-            raise InstallerError(f"/tmp mount discovery is malformed: {row!r}")
-        return row[1]
+        fstypes: list[str] = []
+        for line in mountinfo.splitlines():
+            if not line.strip():
+                continue
+            fields = line.split()
+            if len(fields) < 5:
+                raise _TmpMountIndeterminate(f"malformed mountinfo row: {line!r}")
+            mount_point = re.sub(
+                r"\\([0-7]{3})",
+                lambda match: chr(int(match.group(1), 8)),
+                fields[4],
+            )
+            if mount_point != "/tmp":
+                continue
+            if " - " not in line:
+                raise _TmpMountIndeterminate(f"malformed mountinfo /tmp row: {line!r}")
+            after_separator = line.split(" - ", 1)[1].split()
+            if len(after_separator) < 3:
+                raise _TmpMountIndeterminate(f"malformed mountinfo /tmp row: {line!r}")
+            fstypes.append(after_separator[0])
+        if not fstypes:
+            return None
+        if len(set(fstypes)) != 1:
+            raise _TmpMountIndeterminate(
+                f"multiple /tmp mounts report filesystem types {sorted(set(fstypes))}"
+            )
+        return fstypes[0]
+
+    def _tmp_live_size_gib(self, dropin_size_gib: int) -> tuple[int, str]:
+        """Return the live remount ceiling and the reason when it differs from the drop-in."""
+        if self.actions.dry_run:
+            raise InstallerError("cannot determine a live /tmp ceiling in a dry run")
+        memory_gib = self._memory_total_bytes() // GIB
+        live_size_gib = min(dropin_size_gib, memory_gib)
+        if live_size_gib == dropin_size_gib:
+            return live_size_gib, ""
+        try:
+            swap_active = bool(self._active_swap_sources())
+        except (ActionError, InstallerError):
+            swap_active = None
+        reason = "this host's RAM"
+        if swap_active is False:
+            reason += ", because swap is not active yet during stage two"
+        elif swap_active is True:
+            reason += ", because the live ceiling stays RAM-bounded"
+        return live_size_gib, (
+            f"the drop-in is {dropin_size_gib} GiB; the live remount is capped to "
+            f"{live_size_gib} GiB, {reason}"
+        )
 
     @staticmethod
     def _tmp_live_size_matches(observed_options: str, size_gib: int) -> bool:
-        """Whether a live tmpfs OPTIONS row contains the resolved size in any reported unit.
-
-        The kernel normalizes tmpfs sizes when it reports them (an 8G remount is
-        commonly printed as 8388608k), so matching the literal ``size=8G`` text
-        would reject a mount that actually has the requested ceiling.
-        """
+        """Whether a live tmpfs row has exactly one size member equal to the resolved ceiling."""
         expected_bytes = size_gib * GIB
         units = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}
-        for option in observed_options.split(","):
-            match = re.fullmatch(r"size=([0-9]+)([kKmMgGtT]?)", option.strip())
-            if match:
-                amount, unit = match.groups()
-                if int(amount) * units[unit.lower()] == expected_bytes:
-                    return True
-        return False
+        size_members = [
+            option.strip()
+            for option in observed_options.split(",")
+            if option.strip().startswith("size=")
+        ]
+        if len(size_members) != 1:
+            return False
+        match = re.fullmatch(r"size=([0-9]+)([kKmMgGtT]?)", size_members[0])
+        if not match:
+            return False
+        amount, unit = match.groups()
+        return int(amount) * units[unit.lower()] == expected_bytes
 
     def _configure_tmp_size(self) -> None:
-        """Write the tmp.mount drop-in and cap the live /tmp tmpfs.
-
-        The drop-in is the durable ceiling (applied on every boot); the live
-        remount makes it take effect now, in this same stage-two run, rather
-        than waiting for a reboot. A host whose /tmp is not a tmpfs gets the
-        drop-in written but the step says `skipped` naming the real filesystem
-        type -- the installer must never claim it capped a tmpfs that is not
-        there.
-        """
+        """Write our durable drop-in and verify the live remount without claiming the next boot."""
         size_gib = self._resolve_tmp_size_gib()
+        clamp_detail = (
+            f"; {self._tmp_size_clamp_detail}" if self._tmp_size_clamp_detail else ""
+        )
         dropin = f"/etc/systemd/system/{TMP_MOUNT_UNIT}.d/{TMP_MOUNT_DROPIN}"
         self.actions.write_file(dropin, render_tmp_mount_dropin(size_gib))
         self._run(["/usr/bin/systemctl", "daemon-reload"], "reload systemd units")
         if self.actions.dry_run:
             self._mark_step(
                 "tmp_size", "planned",
-                f"{size_gib} GiB tmp.mount ceiling drop-in (live remount skipped in a dry run)",
+                f"{size_gib} GiB tmp.mount ceiling drop-in (live remount skipped in a dry run)"
+                f"{clamp_detail}",
             )
             return
         try:
@@ -2831,45 +2851,66 @@ MaxFileSec=1month
             self._mark_step(
                 "tmp_size", "warned",
                 f"{size_gib} GiB tmp.mount drop-in written; live /tmp filesystem "
-                f"type could not be determined: {exc}; live ceiling not applied",
+                f"type could not be determined: {exc}; live ceiling not applied"
+                f"{clamp_detail}",
             )
             return
         if fstype != "tmpfs":
             self._mark_step(
                 "tmp_size", "skipped",
                 f"{size_gib} GiB tmp.mount drop-in written, but /tmp is not a tmpfs "
-                f"({fstype or 'no /tmp mount'}); nothing to remount",
+                f"({fstype or 'no /tmp mount'}); nothing to remount{clamp_detail}",
             )
             return
+        live_size_gib, live_detail = self._tmp_live_size_gib(size_gib)
+        live_detail_suffix = f"; {live_detail}" if live_detail else ""
         error = self._try_run(
-            ["/usr/bin/mount", "-o", f"remount,size={size_gib}G", "/tmp"],
+            ["/usr/bin/mount", "-o", f"remount,size={live_size_gib}G", "/tmp"],
             "apply the /tmp ceiling to the live tmpfs",
         )
         if error:
             self._mark_step(
                 "tmp_size", "warned",
-                f"{size_gib} GiB tmp.mount drop-in written; live remount failed: {error}",
+                f"{size_gib} GiB tmp.mount drop-in written; live remount to "
+                f"{live_size_gib} GiB failed: {error}{live_detail_suffix}{clamp_detail}",
             )
             return
         dropin_dir = str(Path(dropin).parent)
         override_warnings: list[str] = []
-        try:
-            dropin_names = self.actions.list_files(dropin_dir)
-        except OSError as exc:
-            override_warnings.append(
-                "the drop-in directory could not be inspected: "
-                f"{' '.join(str(exc).split()) or 'no output'}; "
-                "a later override cannot be ruled out"
-            )
-        else:
-            later_dropins = sorted(
-                name for name in dropin_names if name > TMP_MOUNT_DROPIN
-            )
-            if later_dropins:
+        for directory in (dropin_dir, f"/run/systemd/system/{TMP_MOUNT_UNIT}.d"):
+            try:
+                dropin_names = self.actions.list_files(directory)
+            except FileNotFoundError:
+                if directory == dropin_dir:
+                    override_warnings.append(
+                        f"the drop-in directory {directory} could not be inspected; "
+                        "a later override cannot be ruled out"
+                    )
+                continue
+            except OSError as exc:
                 override_warnings.append(
-                    f"later tmp.mount drop-in(s) {', '.join(later_dropins)} "
-                    "override this value at the next boot"
+                    f"the drop-in directory {directory} could not be inspected: "
+                    f"{' '.join(str(exc).split()) or 'no output'}; "
+                    "a later override cannot be ruled out"
                 )
+                continue
+            for name in sorted(dropin_names):
+                if name <= TMP_MOUNT_DROPIN:
+                    continue
+                path = f"{directory}/{name}"
+                try:
+                    content = self.actions.read_file(path)
+                except OSError as exc:
+                    override_warnings.append(
+                        f"later drop-in {path} could not be read: "
+                        f"{' '.join(str(exc).split()) or 'no output'}; "
+                        "an Options= override cannot be ruled out"
+                    )
+                    continue
+                if re.search(r"^\s*Options\s*=", content, re.MULTILINE):
+                    override_warnings.append(
+                        f"later Options= drop-in {path} can override ours at the next boot"
+                    )
         override_detail = "".join(
             f"; {warning}" for warning in override_warnings
         )
@@ -2881,31 +2922,34 @@ MaxFileSec=1month
         except (ActionError, InstallerError) as exc:
             self._mark_step(
                 "tmp_size", "warned",
-                f"{size_gib} GiB tmp.mount drop-in written and live remount "
-                f"completed, but /tmp options could not be read back: "
+                f"{size_gib} GiB tmp.mount drop-in written and live remount to "
+                f"{live_size_gib} GiB completed, but /tmp options could not be read back: "
                 f"{' '.join(str(exc).split()) or 'no output'}; success is unverified"
-                f"{override_detail}",
+                f"{live_detail_suffix}{clamp_detail}{override_detail}",
             )
             return
-        if not self._tmp_live_size_matches(observed_options, size_gib):
+        if not self._tmp_live_size_matches(observed_options, live_size_gib):
             self._mark_step(
                 "tmp_size", "warned",
-                f"{size_gib} GiB tmp.mount drop-in written and live remount "
-                f"completed, but observed /tmp options are {observed_options!r}; "
-                f"size={size_gib}G is not live{override_detail}",
+                f"{size_gib} GiB tmp.mount drop-in written and live remount to "
+                f"{live_size_gib} GiB completed, but observed /tmp options are "
+                f"{observed_options!r}; size={live_size_gib}G is not live"
+                f"{live_detail_suffix}{clamp_detail}{override_detail}",
             )
             return
         if override_detail:
             self._mark_step(
                 "tmp_size", "warned",
-                f"{size_gib} GiB tmp.mount drop-in written; live /tmp options are "
-                f"{observed_options!r}, but {override_detail.removeprefix('; ')}",
+                f"{size_gib} GiB tmp.mount drop-in written; live /tmp verified at "
+                f"{live_size_gib} GiB, but {override_detail.removeprefix('; ')}"
+                f"{live_detail_suffix}{clamp_detail}",
             )
             return
         self._mark_step(
             "tmp_size", "success",
-            f"/tmp tmpfs verified live at {size_gib} GiB; tmp.mount drop-in "
-            "has no later override",
+            f"/tmp tmpfs verified live at {live_size_gib} GiB; {TMP_MOUNT_DROPIN} "
+            f"written at {size_gib} GiB; no later Options= drop-in in /etc or /run"
+            f"{live_detail_suffix}{clamp_detail}",
         )
 
     def _live_partition_entries(
