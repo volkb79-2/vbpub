@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 
+import pytest
 from cli_extended import CliIdentity
 
 from agctl.cli import build_cli
@@ -160,3 +161,215 @@ def test_two_concurrent_registers_have_exactly_one_winner(tmp_path, monkeypatch)
 
     assert outcomes.count("ok") == 1
     assert any("already registered" in outcome for outcome in outcomes)
+
+
+def test_an_empty_registry_lists_as_empty_rather_than_an_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    status, stdout, stderr = _run(["job", "list"])
+
+    assert status == 0 and stderr == ""
+    assert stdout == "no registered jobs\n"
+
+
+def test_a_corrupt_record_is_reported_unreadable_and_hides_no_other_job(tmp_path, monkeypatch):
+    # The plan's own requirement: the caller reports the corrupt file separately
+    # instead of silently dropping it. Both the JobError ("cannot read") and the
+    # unreadable row are part of that contract.
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    assert _run(["job", "register", "--id", "good"])[0] == 0
+    (tmp_path / "jobs" / "bad.json").write_text("{not json", encoding="utf-8")
+
+    status, stdout, stderr = _run(["job", "list", "--json"])
+    assert status == 0 and stderr == ""
+    jobs_out = json.loads(stdout)["jobs"]
+    by_id = {row["id"]: row for row in jobs_out}
+    assert by_id["good"]["state"] == "registered"
+    assert by_id["bad"] == {
+        "schema": "agctl-job/1",
+        "id": "bad",
+        "state": "unreadable",
+        "path": str(tmp_path / "jobs" / "bad.json"),
+    }
+
+
+def test_a_corrupt_record_refuses_a_state_change_with_its_reason(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    (tmp_path / "jobs").mkdir(parents=True)
+    (tmp_path / "jobs" / "broken.json").write_text("{not json", encoding="utf-8")
+
+    status, _, stderr = _run(["job", "event", "--id", "broken", "--state", "started"])
+    assert status == 2
+    assert "cannot read" in stderr
+
+
+def test_registering_with_a_note_carries_it_into_the_first_event(tmp_path, monkeypatch):
+    from agctl import jobs
+
+    record = jobs.register(str(tmp_path), "noted", note="started by the controller")
+    events = jobs.read_events(str(tmp_path), "noted")
+
+    assert record["note"] == "started by the controller"
+    assert events == [
+        {
+            "schema": "agctl-job-event/1",
+            "id": "noted",
+            "state": "registered",
+            "at": record["created"],
+            "note": "started by the controller",
+        }
+    ]
+
+
+def test_a_state_change_note_is_kept_on_the_record(tmp_path, monkeypatch):
+    from agctl import jobs
+
+    jobs.register(str(tmp_path), "noted")
+    record = jobs.emit(str(tmp_path), "noted", "failed", note="gate said no")
+
+    assert record["state"] == "failed"
+    assert record["note"] == "gate said no"
+
+
+def test_a_failed_record_write_removes_its_temp_file(tmp_path, monkeypatch):
+    # The atomic replace is the only thing that publishes a record; when it fails
+    # the partial temp must not be left behind for the next writer to trip over.
+    import os
+
+    from agctl import jobs
+
+    monkeypatch.setattr(jobs.os, "replace", lambda *_: (_ for _ in ()).throw(OSError("disk full")))
+
+    with pytest.raises(OSError, match="disk full"):
+        jobs._write_record(tmp_path / "jobs" / "x.json", {"id": "x"})
+
+    leftovers = [name for name in os.listdir(tmp_path / "jobs") if name.endswith(".tmp")]
+    assert leftovers == []
+
+
+def test_a_failed_record_write_tolerates_a_temp_file_someone_else_removed(tmp_path, monkeypatch):
+    # Same failure, but a concurrent cleaner got there first: the except must not
+    # turn a missing temp into a second, unrelated exception.
+    import os
+
+    from agctl import jobs
+
+    def replace_then_vanish(source, target):
+        os.unlink(source)
+        raise OSError("rename failed")
+
+    monkeypatch.setattr(jobs.os, "replace", replace_then_vanish)
+
+    with pytest.raises(OSError, match="rename failed"):
+        jobs._write_record(tmp_path / "jobs" / "y.json", {"id": "y"})
+
+
+def test_replaying_an_event_log_skips_blank_and_malformed_lines(tmp_path, monkeypatch):
+    from agctl import jobs
+
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+
+    assert _run(["job", "register", "--id", "messy"])[0] == 0
+    event_file = tmp_path / "jobs" / "messy.events.jsonl"
+    with open(event_file, "a", encoding="utf-8") as target:
+        target.write("\n   \n{not json\n")
+
+    events = jobs.read_events(str(tmp_path), "messy")
+
+    assert [event["state"] for event in events] == ["registered"]
+
+
+def test_replaying_an_absent_event_log_yields_no_events_rather_than_an_error(tmp_path, monkeypatch):
+    from agctl import jobs
+
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+
+    assert _run(["job", "register", "--id", "quiet"])[0] == 0
+    (tmp_path / "jobs" / "quiet.events.jsonl").unlink()
+
+    assert jobs.read_events(str(tmp_path), "quiet") == []
+
+
+def test_follow_reports_only_complete_lines_and_skips_junk_while_it_waits(tmp_path, monkeypatch):
+    from agctl import jobs
+
+    # A waiting reader sees the log grow; blank and malformed lines must not
+    # become events, and a missing log must not raise.
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+
+    assert _run(["job", "register", "--id", "growing"])[0] == 0
+    event_file = tmp_path / "jobs" / "growing.events.jsonl"
+    with open(event_file, "a", encoding="utf-8") as target:
+        target.write("\n   \n{not json\n")
+
+    seen, terminal = jobs.follow(str(tmp_path), "growing", wait_seconds=0.2, poll_seconds=0.05)
+
+    assert [event["state"] for event in seen] == ["registered"]
+    assert terminal is False
+
+
+def test_follow_on_a_log_that_never_appears_ends_at_its_deadline(tmp_path, monkeypatch):
+    from agctl import jobs
+
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+
+    assert _run(["job", "register", "--id", "quiet"])[0] == 0
+    (tmp_path / "jobs" / "quiet.events.jsonl").unlink()
+
+    seen, terminal = jobs.follow(str(tmp_path), "quiet", wait_seconds=0.2, poll_seconds=0.05)
+
+    assert seen == [] and terminal is False
+
+
+def test_follow_flags_a_terminal_event_and_keeps_reading_what_follows_it(tmp_path, monkeypatch):
+    # A producer may append past its own terminal event (a supervisor noting why).
+    # The reader must return the terminal flag from THAT line while still handing
+    # back the later lines, rather than truncating the log at the first one.
+    from agctl import jobs
+
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    assert _run(["job", "register", "--id", "chatty"])[0] == 0
+    event_file = tmp_path / "jobs" / "chatty.events.jsonl"
+    with open(event_file, "a", encoding="utf-8") as target:
+        target.write('{"schema":"agctl-job-event/1","id":"chatty","state":"completed","at":"2026-12-14T00:00:00Z"}\n')
+        target.write('{"schema":"agctl-job-event/1","id":"chatty","state":"aborted","at":"2026-12-14T00:00:01Z"}\n')
+
+    seen, terminal = jobs.follow(str(tmp_path), "chatty", wait_seconds=0.2, poll_seconds=0.05)
+
+    assert [event["state"] for event in seen] == ["registered", "completed", "aborted"]
+    assert terminal is True
+
+
+def test_subscribe_json_and_follow_emit_one_payload(tmp_path, monkeypatch):
+    from agctl import jobs
+
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    assert _run(["job", "register", "--id", "watched"])[0] == 0
+
+    status, stdout, stderr = _run(
+        ["job", "subscribe", "--id", "watched", "--follow", "--wait", "0.2", "--json"]
+    )
+
+    assert status == 1
+    payload = json.loads(stdout)
+    assert payload["schema"] == "agctl-job-events/1"
+    assert [event["state"] for event in payload["events"]] == ["registered"]
+    assert payload["terminal"] is False
+    assert "no terminal event" in stderr
+
+
+def test_subscribe_refuses_an_id_that_is_a_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    status, _, stderr = _run(["job", "subscribe", "--id", "a/b"])
+
+    assert status == 2
+    assert "not a path" in stderr
+
+
+def test_the_human_list_names_the_run_of_each_job(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    assert _run(["job", "register", "--id", "nightly", "--run", "gate-run-nightly"])[0] == 0
+
+    status, stdout, stderr = _run(["job", "list"])
+    assert status == 0 and stderr == ""
+    assert stdout.splitlines()[0].startswith("registered")
+    assert "run=gate-run-nightly" in stdout
