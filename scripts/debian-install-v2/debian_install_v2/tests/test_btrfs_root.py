@@ -2089,34 +2089,66 @@ def test_stage2_dry_run_writes_neither_completion_nor_installer_sentinel(tmp_pat
     assert not sentinel.exists()
 
 
-def test_stage_two_rerun_after_completion_marker_plans_nothing(tmp_path, monkeypatch):
+def test_caller_marker_with_unfinished_state_runs_stage2(
+    tmp_path, monkeypatch,
+):
+    """stage2_done alone is caller evidence, not proof that stage two ran."""
     actions = BoundaryActions()
-    installer = _btrfs_installer(tmp_path, actions=actions)
+    installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
     marker = Path(installer.config.state_dir) / "stage2_done"
-    marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()
-    monkeypatch.setattr(installer, "_stage2", lambda: (_ for _ in ()).throw(AssertionError("stage2 reran")))
-    monkeypatch.setattr(installer, "_secure_bootstrap_files", lambda: (_ for _ in ()).throw(
-        AssertionError("bootstrap cleanup reran")
-    ))
-    monkeypatch.setattr(installer, "_snapshot_host_setup_once", lambda: (_ for _ in ()).throw(
-        AssertionError("snapshot reran")
-    ))
-    monkeypatch.setattr(installer.state, "load", lambda: (_ for _ in ()).throw(AssertionError("state loaded")))
+    called = []
+    monkeypatch.setattr(installer, "_stage2", lambda: called.append("stage2"))
+    monkeypatch.setattr(installer, "_remove_controller_ssh_key", lambda: None)
 
+    assert installer.stage2_complete is False
+    assert installer.resume() is True
+
+    assert called == ["stage2"]
+    state = installer.state.load()
+    assert state["phase"] == "stage2"
+    assert state["status"] == "running"
+
+
+def test_legacy_stage2_done_with_completed_state_is_a_pure_noop(
+    tmp_path, monkeypatch,
+):
+    """A genuine pre-sentinel completion keeps its old resume-noop behavior."""
+    actions = BoundaryActions()
+    installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
+    marker = Path(installer.config.state_dir) / "stage2_done"
+    marker.touch()
+    installer.state.save(phase="done", status="success")
+    monkeypatch.setattr(
+        installer,
+        "_stage2",
+        lambda: (_ for _ in ()).throw(AssertionError("completed stage2 reran")),
+    )
+    monkeypatch.setattr(
+        installer,
+        "_secure_bootstrap_files",
+        lambda: (_ for _ in ()).throw(AssertionError("bootstrap cleanup reran")),
+    )
+    monkeypatch.setattr(
+        installer,
+        "_snapshot_host_setup_once",
+        lambda: (_ for _ in ()).throw(AssertionError("snapshot reran")),
+    )
+
+    assert installer.stage2_complete is True
     assert installer.resume() is False
-
     assert not actions.planned
 
 
-def test_completed_resume_skips_host_discovery(tmp_path):
+def test_installer_sentinel_alone_marks_stage2_complete(tmp_path):
+    """The installer-owned sentinel is sufficient without stage2_done or state."""
     actions = BoundaryActions(errors={
         ("/usr/bin/findmnt", "-n", "-o", "SOURCE,FSTYPE", "--nofsroot", "/"):
             HostIdentityRefusal("host discovery must not run"),
     })
     installer = _btrfs_installer(tmp_path, actions=actions)
-    marker = Path(installer.config.state_dir) / "stage2_done"
-    marker.touch()
+    sentinel = Path(installer.config.state_dir) / STAGE2_INSTALLER_COMPLETE_SENTINEL
+    sentinel.touch()
 
     completed = Installer(installer.config, actions, inspect_host=False)
     completed._inspect_on_resume = True
@@ -2124,6 +2156,27 @@ def test_completed_resume_skips_host_discovery(tmp_path):
     assert completed.stage2_complete is True
     assert completed.resume() is False
     assert not actions.planned
+
+
+@pytest.mark.parametrize("state_content", [None, "{"])
+def test_legacy_marker_with_missing_or_invalid_state_is_not_complete(
+    tmp_path, state_content,
+):
+    """Caller-only markers cannot become completion through unreadable state."""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True)
+    (state_dir / "stage2_done").touch()
+    if state_content is not None:
+        (state_dir / "state.json").write_text(state_content, encoding="utf-8")
+    config = Config(
+        state_dir=str(state_dir),
+        log_dir=str(tmp_path / "logs"),
+        credential_mode="systemd",
+    )
+
+    installer = Installer(config, BoundaryActions(), inspect_host=False)
+
+    assert installer.stage2_complete is False
 
 
 # ------------------------------------------------------- stage2 unit / env

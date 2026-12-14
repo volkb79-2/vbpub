@@ -46,13 +46,19 @@ rename during that would invalidate the exact ISO the sequence was proven on. Ba
 `stage2_done` containing `rc=0` sitting beside a disk whose root was still 13.50 GiB with **no `@cow`
 subvolume** and no `/srv/cow` fstab row.
 
-**Implementation state (2026-12-14): (a) IMPLEMENTED, not yet witnessed live.** The installer now owns a
-separate `<state_dir>/stage2_installer_complete` sentinel and the stage-two unit's skip condition is
-`ConditionPathExists=!<state_dir>/stage2_installer_complete`. The brief calls this option (a); in the original
-fix-direction list below it is (b), so the option labels are transposed. `stage2_done` is unchanged as the
-caller-facing completion marker, including the bundle's `completionMarker`, the unit's `ExecStartPost` cleanup,
-and the installer's resume idempotence checks. Both genuine non-dry-run completion paths (btrfs in
-`_stage2_btrfs()` and ext4 in `resume()`) write the new sentinel.
+**Implementation state (2026-12-14): the separate installer-only sentinel (listed as (b) in this entry's own
+fix-direction list) is IMPLEMENTED, not yet witnessed live.** The sentinel is
+`<state_dir>/stage2_installer_complete`, and the stage-two unit's skip condition is
+`ConditionPathExists=!<state_dir>/stage2_installer_complete`. Both genuine non-dry-run completion paths
+(btrfs in `_stage2_btrfs()` and ext4 in `resume()`) write it, and `disable-stage2` writes it because disabling
+means "stage two must never run again".
+
+`stage2_done` remains the caller-facing completion marker: the bundle's `completionMarker`, the unit's
+`ExecStartPost` cleanup, and `_refuse_completed_install()` all keep using it. Bootstrap's resume shortcut and
+`Installer.resume()` now share ONE predicate: stage two is complete iff the installer sentinel exists OR
+`stage2_done` exists AND the state manifest independently records `phase == "done"` or
+`status == "success"`. A caller-written marker beside stage-one's unfinished state therefore cannot make
+either resume path no-op; missing or invalid state is treated as incomplete.
 
 **The contract nobody wrote down.** Stage one does *not* complete the disk work. It installs the packages,
 writes `/etc/vbpub/bootstrap.env`, writes `vbpub-bootstrap-stage2.service`, touches
@@ -61,7 +67,7 @@ that unit, which runs `resume --yes` on the *next* boot and is what calls `_stag
 (`installer.py:6176`): the root grow (`_grow_root_to_plan()`), the data area (`_configure_data_area()`, which
 creates `@cow`), the swap partitions, and finally the genuine completion marker.
 
-The unit carries, by design (`installer.py:5537`):
+Before this fix, the unit carried:
 
 ```
 ConditionPathExists=/var/lib/vbpub/bootstrap/stage1_done

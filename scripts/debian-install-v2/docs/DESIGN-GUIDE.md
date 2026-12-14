@@ -529,15 +529,22 @@ path, IC-M1b/c handoff pieces, and the VM/runner acceptance are also outside
 this package; see the README's btrfs section for the exact split.
 
 When the rollback layer is present and `dr-state list` shows a managed running
-state, stage two first writes `phase=done` and `stage2_done`, then takes one
-final `dr-state snapshot --reason host-setup`. The marker exists at snapshot
-time, so the checkpoint contains a completed stage two; the snapshot remains
-the last change to the OS state. Its failure removes the marker again and fails
+state, stage two first writes `phase=done`, `stage2_done`, and
+`stage2_installer_complete`, then takes one final
+`dr-state snapshot --reason host-setup`. The markers exist at snapshot time,
+so the checkpoint contains a completed stage two; the snapshot remains the
+last change to the OS state. Its failure removes both markers again and fails
 stage two. Both v2 stage environments set `DR_STATE=none`; the snapshot call
-uses `env -u DR_STATE` so it alone is visible to the rollback layer. A re-run
-after `stage2_done` is a no-op, including no second snapshot. When the command
-is absent or the root is unmanaged, v2 records a named skip rather than
-inventing a snapshot.
+uses `env -u DR_STATE` so it alone is visible to the rollback layer.
+
+`stage2_done` remains caller-facing, so it is not completion evidence by
+itself. Resume is a no-op iff the installer-only
+`stage2_installer_complete` sentinel exists, or a legacy `stage2_done` marker
+is backed by saved `phase=done`/`status=success` state. This keeps genuine
+pre-sentinel installs as no-ops while making a caller-written marker beside
+stage-one's running state run stage two, including its snapshot once. When
+the command is absent or the root is unmanaged, v2 records a named skip
+rather than inventing a snapshot.
 
 For C4's rollback-to-the-pre-v2-initial-state boundary, v2's marker and saved
 done state are inside `/var/lib` and therefore roll back with the OS state.

@@ -558,6 +558,37 @@ def test_disable_stage2_sets_state(tmp_path):
     )
 
 
+def test_disable_stage2_writes_sentinel_and_next_resume_noops(
+    tmp_path, monkeypatch,
+):
+    """A disabled stage two must remain disabled across a later resume."""
+    from debian_install_v2.tests.test_fake_integration import FakeHostActions
+    config = Config(
+        state_dir=str(tmp_path / "state"), log_dir=str(tmp_path / "logs"),
+        telegram_bot_token="", telegram_chat_id="",
+        auto_reboot_after_stage1=False,
+        credential_mode="systemd",
+    )
+    actions = FakeHostActions()
+    actions.outputs[("/usr/bin/findmnt", "-n", "-o", "SOURCE,FSTYPE", "--nofsroot", "/")] = "/dev/vda3 ext4\n"
+    installer = Installer(config, actions)
+    StateStore(config.state_dir).save_new(StateStore.new(config))
+
+    installer.disable_stage2()
+
+    state_dir = Path(config.state_dir)
+    assert (state_dir / "stage2_done").exists()
+    assert (state_dir / STAGE2_INSTALLER_COMPLETE_SENTINEL).exists()
+    monkeypatch.setattr(
+        installer,
+        "_stage2",
+        lambda: (_ for _ in ()).throw(AssertionError("disabled stage2 ran")),
+    )
+    planned = list(actions.planned)
+    assert installer.resume() is False
+    assert actions.planned == planned
+
+
 def test_resume_removes_controller_ssh_key_only_after_stage2_done_marker(tmp_path, monkeypatch):
     # Regression, 2026-09-09 (v1001 round 12, the first fully successful
     # live install this whole effort): _remove_controller_ssh_key() used
