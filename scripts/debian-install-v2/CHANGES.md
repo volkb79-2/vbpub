@@ -25,10 +25,12 @@ All notable changes to debian-install-v2 are recorded here.
   remaining headroom. It does not spend the whole edit on the first volume or leave one volume at or
   below its floor while another still has usable slack. The first-eight cap bounds repeated one-dial
   probes; it is safe because the all-volume joint candidate considers every percentage volume and
-  covers a one-dial edit on any later volume as a special case. A fixed reserve is not a separate
-  fallback pass: when `reserve_gb` is nonzero, the search also tests its zero-reserve candidates
-  jointly with the root and data dials, and reuses the all-volume joint candidate instead of repeating
-  the capped one-dial probes under zero reserve. An LVM candidate must pass `plan_pool` and also
+  covers a one-dial edit on any later volume as a special case. A fixed reserve is no longer
+  considered only as a separate fallback: when `reserve_gb` is nonzero, the search also tests its
+  zero-reserve candidates jointly with the root and data dials, and reuses the all-volume joint
+  candidate instead of repeating the capped one-dial probes under zero reserve. A root-unchanged
+  reserve-only witness remains the last fallback after those joint candidates fail. An LVM candidate
+  must pass `plan_pool` and also
   `plan_lvs` with the PV's estimated VG extents. The `lvm-volume-sizes` candidate carries the same
   reduced LV sizes that `plan_lvs` validates: fixed-GiB LVs are lowered to 1 GiB and percentage LVs
   to the planner's 64 MiB extent minimum. Root-raise advice is rendered from the accepted candidate,
