@@ -416,12 +416,27 @@ else
   echo 'verdict:  NO RUN RECORD CREATED'
 fi
 echo "admission: weight=${weight}MiB slots=${#held[@]}/$slots slice_oom_kill_delta=$oomd"
-# A budget verdict is run-gate's own kill: its anchored verdict line wins over the exit code and the slice delta. OOM
-# evidence is the runner-measured slice delta only; no word in the lane's output counts.
-if (( run_created && rc != 0 )) && [[ $rg_verdict != BUDGET_EXCEEDED ]] && (( oomd > 0 )); then
-  echo 'verdict:  INCONCLUSIVE-OOM (an OOM kill happened in the host gate slice during this run; NOT a lane FAIL, retry with fewer neighbours)'
+# A10/CTL-62: OOM attribution is LANE-LOCAL, not the shared gate slice. run-gate snapshots
+# ITS OWN cgroup before and after the lane (run_gate.py:1516-1547) and, on any resource event
+# during execution, prints an anchored `verdict ERROR; reason ... cgroup resource event during
+# execution (memory.events oom_kill +N ...)`. That is the only lane-local OOM signal in the
+# estate: neither run-gate nor the runner classifies a container's OOMKilled state, and a
+# stream that simply ends with no verdict could be a timeout, a cancel or a crash, so it is
+# never read as an OOM. The shared `oomd` slice delta is a WARNING: any OTHER lane in
+# dev-gates.slice can bump it, so it must not turn this lane's real FAIL into
+# INCONCLUSIVE-OOM. A budget verdict stays run-gate's own kill and keeps its code.
+lane_oom=0
+if (( run_created )) && [[ $rg_verdict == ERROR ]] && grep -q 'cgroup resource event during execution' <<< "$rg_line" \
+   && grep -q 'memory.events oom_kill +' <<< "$rg_line"; then
+  lane_oom=1
+fi
+if (( run_created && rc != 0 )) && [[ $rg_verdict != BUDGET_EXCEEDED ]] && (( lane_oom )); then
+  echo 'verdict:  INCONCLUSIVE-OOM (this lane'"'"'s own cgroup recorded an oom_kill during the run; NOT a lane FAIL, retry with fewer neighbours)'
   (( log_written )) && echo 'remote-gate: INCONCLUSIVE-OOM' >> "$final"
   exit 76
+fi
+if (( run_created && rc != 0 )) && (( oomd > 0 )); then
+  echo 'admission: WARNING slice_oom_kill_delta>0 during a failing lane, but no lane-local OOM evidence; the slice is shared, so this is not attributed to this lane'
 fi
 if (( pass_unbound )); then exit 3; fi
 if (( rc == 0 && !run_created )); then exit 3; fi
