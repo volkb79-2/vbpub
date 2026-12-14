@@ -256,7 +256,14 @@ if PATH="$ROOT/bin:$PATH" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$R
   "$HX_WRAPPER" runner-a 'echo must-not-run' > "$ROOT/hx-fail.out" 2>&1; then fail 'failed provider identity was accepted'; fi
 [[ ! -e $ROOT/ssh.log ]] || fail 'SSH ran after provider identity refusal'
 
-mkdir -p "$ROOT/worktree"
+# A REAL git checkout, because the review wrappers adjudicate the tree they
+# reviewed (A4/AGC-10): `review_adjudicate` records the before/after state, and
+# a directory that is not a repository cannot be recorded -- the wrapper refuses
+# it, which is the same refusal h-pi-review.sh has always made.
+git init -q -- "$ROOT/worktree" || fail 'cannot create the fixture worktree'
+git -C "$ROOT/worktree" config user.email fixture@example.com
+git -C "$ROOT/worktree" config user.name Fixture
+git -C "$ROOT/worktree" commit -q --allow-empty -m 'fixture base' || fail 'cannot seed the fixture worktree'
 printf 'brief\n' > "$ROOT/brief.md"
 
 check_ctl38_last_text_all_paths() {

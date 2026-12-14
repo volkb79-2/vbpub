@@ -99,7 +99,8 @@ done
 # exercises them only through a wrapper, which would not kill a lib mutant that
 # the wrapper never reaches).
 for review_adjudication_mutant in \
-  review-adjudication-foreign-any-trailer review-adjudication-verdict-overwrites; do
+  review-adjudication-foreign-any-trailer review-adjudication-verdict-overwrites \
+  review-adjudicate-any-outcome-clean review-adjudicate-no-foreign; do
   expect_killed "$review_adjudication_mutant" \
     env LIB_SCRIPT="$ROOT/mutants/scripts/controller/$review_adjudication_mutant.sh" \
       bash "$SCRIPT_DIR/test-review-adjudication.sh"

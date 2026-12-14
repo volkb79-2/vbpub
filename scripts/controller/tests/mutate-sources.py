@@ -693,6 +693,17 @@ mutant("scripts/controller/lib.sh", "review-adjudication-foreign-any-trailer.sh"
 mutant("scripts/controller/lib.sh", "review-adjudication-verdict-overwrites.sh",
        '  if marker_is_ours; then\n    printf \'%s\\n\' "$word" >> "$marker_path" || return 2',
        '  if marker_is_ours; then\n    printf \'%s\\n\' "$word" > "$marker_path" || return 2')
+# Step 3: `review_adjudicate` is the one adjudicator the Codex and Claude review
+# wrappers call instead of `exec`ing their child. A mutant that lets an unsettled
+# or report-less review read CLEAN is the defect this whole unit exists to close.
+mutant("scripts/controller/lib.sh", "review-adjudicate-any-outcome-clean.sh",
+       "  case $outcome in\n    SUCCESS | UNCOMMITTED)",
+       "  case $outcome in\n    SUCCESS | UNCOMMITTED | CONTEXT-FULL | ERROR | INCOMPLETE)")
+# The foreign-commit branch must actually RED the run; a mutant that drops it
+# lets an untrailered commit be reported as an allowed fix.
+mutant("scripts/controller/lib.sh", "review-adjudicate-no-foreign.sh",
+       "    if [[ -z $foreign ]] && [[ -n $trailer_line ]] && [[ -n $added ]]; then",
+       "    if [[ -n $trailer_line ]] && [[ -n $added ]]; then")
 mutant("scripts/controller/lib.sh", "usage-retry-time-only-lib.sh",
        'r"[A-Za-z]{3,9}\\s+\\d{1,2}(?:st|nd|rd|th)?,\\s+\\d{4}\\s+\\d{1,2}:\\d{2}(?:\\s*[AP]M)?"',
        'r"NEVER_MATCH_A_DATED_RETRY"')

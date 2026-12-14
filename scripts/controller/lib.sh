@@ -1133,3 +1133,127 @@ controller_host_api_check() {
   controller_host_argv command "$host" api_check || return 2
   (cd -- "$CONTROLLER_HOME" && "${command[@]}")
 }
+
+# --- step 3 of the same design: adjudicate a review that MAY write -----------
+#
+# `h-pi-review.sh` can be its own wrapper because pi review holds no write tool:
+# the tree cannot move, so any change is a defect. `h-codex-review.sh` and
+# `h-claude-review.sh` wrap harnesses that DO hold write authority, and the
+# operator (2026-12-13) explicitly allows an easy fix under the reviewer's own
+# trailer. They were `exec` shims until 2026-12-14: an `exec` cannot run code
+# after its child settles, so neither could adjudicate anything at all and a
+# tree-modifying or unsettled review read GREEN to every consumer.
+#
+# This is the ONE implementation both now use. Steps 1-2 built its pieces:
+# `record_tree_state` (what moved), `read_run_outcome` (how it settled),
+# `reviewer_commits_added` / `reviewer_commits_foreign` (WHO moved it), and
+# `review_verdict_line` (where the verdict belongs).
+#
+# Usage: review_adjudicate <worktree> <marker> <before-head> <before-state-digest>
+#                          <route-trailer> <launch-rc>
+#   <marker>                the run's `<run>.done`; `marker_before` must be set
+#                           by the caller before its launch (the lib contract).
+#   <before-head>           HEAD recorded before the launch.
+#   <before-state-digest>   a digest of the WHOLE recorded state before the
+#                           launch (`review_tree_digest` produces one), so any
+#                           leg moving -- not just HEAD -- is seen.
+#   <route-trailer>         the reviewer's exact trailer line, from
+#                           job-check.sh's one mapping. An EMPTY value means the
+#                           caller could not name one: then no change can be
+#                           attributed to the reviewer and any change is foreign.
+#   <launch-rc>             the child's exit status.
+# Exit: 0 clean (settled success, no foreign change); 4 REVIEW-MODIFIED-TREE;
+#       2 REVIEW-NO-REPORT; 6 REVIEW-NOT-SETTLED; otherwise the launch status.
+# The verdict is ALSO written beside the marker's `EXIT=` line; a caller that
+# only reads the exit status still gets the class printed on stderr.
+review_tree_digest() {
+  # One value covering every leg `record_tree_state` records, so an adjudicator
+  # can compare a whole before/after state instead of re-listing the legs (the
+  # list is the recorder's, and a second copy of it is the duplication hazard
+  # this file exists to avoid).
+  local wt=$1
+  record_tree_state "$wt" || return 1
+  printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
+    "$TREE_HEAD" "$TREE_SYMHEAD" "$TREE_STATUS" "$TREE_INDEX" \
+    "$TREE_EXCLUDE" "$TREE_UNTRACKED" "$TREE_DIFF" | git hash-object --stdin 2>/dev/null
+}
+
+review_adjudicate() {
+  local wt=$1 marker_file=$2 before_head=$3 before_digest=$4 trailer_line=$5 launch_rc=$6
+  local after_digest='' moved=0 foreign='' outcome=''
+  [[ -n $wt && -n $marker_file ]] || return 2
+  if ! after_digest=$(review_tree_digest "$wt"); then
+    # The after-state cannot be read: the guarantee can no longer be certified.
+    # That is a modification verdict, never a pass (the same rule h-pi-review.sh
+    # applies to its own unreadable after-state).
+    review_verdict_line "$marker_file" REVIEW-MODIFIED-TREE
+    echo 'REVIEW-MODIFIED-TREE: the reviewed worktree state can no longer be read' >&2
+    return 4
+  fi
+  [[ $after_digest == "$before_digest" ]] || moved=1
+
+  # WHO moved it. A commit under the reviewer's own trailer is an ALLOWED easy
+  # fix; anything else is foreign. An empty trailer names no reviewer, so every
+  # added commit is foreign -- doubt, never certify.
+  if (( moved )); then
+    foreign=$(reviewer_commits_added "$wt" "$before_head" 2>/dev/null |
+      reviewer_commits_foreign "$wt" "${trailer_line:-no-trailer-exists}" 2>/dev/null || true)
+    # A tree that moved with NO new commits and no trailer is a working-tree
+    # edit, which no trailer can authorise.
+    [[ -n $foreign ]] || foreign=''
+    # ONE place decides the tree verdict. An earlier draft had three branches
+    # that each wrote REVIEW-MODIFIED-TREE and returned 4 with a different
+    # message; a mutant of any one of them SURVIVED because the others caught
+    # the same case (an equivalence survivor, CTL-126). Collapsing them means a
+    # mutant of this single decision is a real failure.
+    added=$(git -C "$wt" --no-optional-locks rev-list "$before_head..HEAD" 2>/dev/null)
+    if [[ -z $foreign ]] && [[ -n $trailer_line ]] && [[ -n $added ]]; then
+      : # every added commit carries the reviewer's own trailer: an ALLOWED fix
+    else
+      local reason='the review changed the worktree without committing it under its own trailer'
+      if [[ -n $foreign ]]; then
+        reason="the review changed the tree with a commit that is not its own: $foreign"
+      elif [[ -z $trailer_line ]]; then
+        reason='the review changed the tree and no reviewer trailer was named, so no change can be its own'
+      fi
+      review_verdict_line "$marker_file" REVIEW-MODIFIED-TREE || true
+      printf 'REVIEW-MODIFIED-TREE: %s\n' "$reason" >&2
+      return 4
+    fi
+    review_verdict_line "$marker_file" REVIEW-FIXED-TREE || true
+    echo "REVIEW-FIXED-TREE: the review changed the tree only under its own trailer${trailer_line:+ ($trailer_line)}" >&2
+  fi
+
+  # HOW it settled. A settled success class with review text is the only clean
+  # path; everything else earns a verdict so no reader sees the run as green.
+  read_run_outcome || outcome=''
+  outcome=${run_outcome:-}
+  if (( launch_rc != 0 )); then
+    echo "the review ended with launch exit $launch_rc (class ${outcome:-unknown})" >&2
+    return "$launch_rc"
+  fi
+  # The SETTLED-SUCCESS classes are each harness's own vocabulary, and they
+  # differ: pi and Claude write SUCCESS / UNCOMMITTED, while codex-impl.sh writes
+  # CODE-EXIT for ANY exit-0 run that left no --report (a review is not given one,
+  # because the reviewer writes its own text). So the test is not a hardcoded
+  # whitelist -- it is "the child exited 0 AND settled in a class that is not a
+  # known failure" -- which is both harness-agnostic and strictly narrower than
+  # the launch status alone.
+  case $outcome in
+    CONTEXT-FULL | TOOL-CALL-NO-TEXT | NO-REPORT | INCOMPLETE | ERROR | \
+    USAGE-LIMIT | EMPTY-COMPLETION | EMPTY-COMPLETION-RETRIES-EXHAUSTED | \
+    USAGE-LIMIT-RETRIES-EXHAUSTED | CONTEXT-BLOCKED | HUNG-TOOL)
+      review_verdict_line "$marker_file" REVIEW-NOT-SETTLED || true
+      echo "REVIEW-NOT-SETTLED: the review settled in class $outcome, which is a failure class, not a success" >&2
+      return 6
+      ;;
+    *)
+      if [[ ! -s ${CONTROLLER_RUNS_DIR:-}/$(basename -- "$marker_file" .done).last.txt ]]; then
+        review_verdict_line "$marker_file" REVIEW-NO-REPORT || true
+        echo "REVIEW-NO-REPORT: the review settled in class ${outcome:-unknown} with no review text" >&2
+        return 2
+      fi
+      return 0
+      ;;
+  esac
+}
