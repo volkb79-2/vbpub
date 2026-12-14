@@ -29,6 +29,22 @@
 # ANTHROPIC_MODEL, never from a tier alias. This wrapper passes NO --model: the
 # launcher's own pin is the single source (DEC-002/DEC-006).
 #
+# THE ROLE IS A PROMPT (AGC-17's remainder, AGC-14's shape). Every launch appends
+# the mode's fixed rule paragraph from the shared template set
+# (`implementer-prompt-rules.md`, or `review-prompt-rules.md` when
+# CLAUDE_JOB_ROLE=review), exactly as pi-impl.sh and codex-impl.sh do; a launcher
+# that cannot read the paragraph refuses the launch instead of starting an agent
+# with no role contract. One shared line is written FOR the Codex routes -- the
+# provenance trailer example -- so this wrapper renders it to the trailer a
+# Claude run actually carries (`Co-Authored-By: Claude <pinned model>`), and
+# refuses if that example is no longer present rather than appending a
+# falsehood about the run's own commits.
+#
+# NOT appended: the E-021 implementer yield block. It is rendered for the pi and
+# codex context extensions; a Claude job has no equivalent enforcement (AGC-14
+# item 5), so claiming it here would instruct an agent about a mechanism it does
+# not have.
+#
 # Exit codes: 0 the child exited 0 and (with --report) the report exists;
 # 2 usage, an unreadable worktree/prompt, an invalid run name, or a run name
 # already owned by a live wrapper (nothing launched); 3 the worktree is not a git
@@ -78,6 +94,23 @@ done
 git -C "$worktree" rev-parse --git-dir >/dev/null 2>&1 || { echo "h-claude-job: not a git checkout: $worktree" >&2; exit 3; }
 [[ -r $prompt ]] || { echo "h-claude-job: unreadable prompt: $prompt" >&2; exit 2; }
 
+# The role and its rule paragraph are validated BEFORE the name is claimed or a
+# pane is started: a detach that reported `DETACHED` for a launch whose child
+# will refuse is a false success, and the whole point of appending the paragraph
+# is that a launch without it is not this wrapper's contract.
+role=${CLAUDE_JOB_ROLE:?CLAUDE_JOB_ROLE is not configured (see .env.controller)}
+case $role in
+  implementer|review) ;;
+  *) echo "h-claude-job: CLAUDE_JOB_ROLE must be implementer or review (got '$role')" >&2; exit 2 ;;
+esac
+rule_file=$SCRIPT_DIR/implementer-prompt-rules.md
+[[ $role != review ]] || rule_file=$SCRIPT_DIR/review-prompt-rules.md
+if [[ ! -r $rule_file ]]; then
+  echo "h-claude-job: $role prompt rule file is missing or unreadable: $rule_file" >&2
+  echo '  every launch appends its fixed rule paragraph; a prompt without it is not the contract this wrapper promises' >&2
+  exit 2
+fi
+
 out=${CONTROLLER_RUNS_DIR:?CONTROLLER_RUNS_DIR is not configured (see .env.controller)}
 mkdir -p -- "$out" || exit 2
 claude_bin=${CLAUDE_JOB_CLAUDE:-claude}
@@ -112,14 +145,37 @@ fi
 model=${ANTHROPIC_MODEL:?ANTHROPIC_MODEL is not set: the launcher pins the real model id (CTL-122)}
 route=${CLAUDE_JOB_ROUTE:?CLAUDE_JOB_ROUTE is not configured (see .env.controller)}
 
+# The composed prompt (AGC-17's remainder): the caller's brief, then the mode's
+# rule paragraph. The RENDERED paragraph varies only in the trailer example the
+# shared file carries for the Codex routes; everything else is verbatim, so one
+# template still owns the contract for every harness (AGC-14's wanted shape).
 prompt_text=$(cat -- "$prompt") || { echo "h-claude-job: cannot read $prompt" >&2; controller_run_release; exit 2; }
+rules_text=$(cat -- "$rule_file") || { echo "h-claude-job: cannot read $rule_file" >&2; controller_run_release; exit 2; }
+codex_trailer_line='Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>'
+# The Claude trailer is the estate's established shape and the ONE string
+# `job-check.sh`'s `claude` route accepts; the pinned model stays in `.route`
+# and `.done`, where a reader (and the attribution rule) expects it.
+claude_trailer_line='Co-Authored-By: Claude Code <noreply@anthropic.com>'
+if [[ $rules_text == *"$codex_trailer_line"* ]]; then
+  # Quoted substitutions: bash 5.2 expands an unquoted `&` to the matched text.
+  rules_text=${rules_text//"$codex_trailer_line"/"$claude_trailer_line"}
+elif [[ $rules_text == *'Co-Authored-By:'* ]]; then
+  # A rule file that talks about trailers but no longer names the example this
+  # wrapper knows is a drifted template: refuse rather than append instructions
+  # pointing a Claude run at a Codex trailer.
+  echo "h-claude-job: $rule_file mentions a trailer but not the example this wrapper renders" >&2
+  echo '  update the rendering here with the template change instead of appending a stale paragraph' >&2
+  controller_run_release; exit 2
+fi
+printf -v prompt_text '%s\n%s' "$prompt_text" "$rules_text"
 : > "$out/$name.jsonl"
 : > "$out/$name.err"
 : > "$out/$name.events"
 printf '%s\n' "$worktree" > "$out/$name.wt"
-printf 'harness=claude route=%s account=%s model=%s effort=%s\n' \
+printf 'harness=claude route=%s account=%s model=%s effort=%s role=%s\n' \
   "$route" "${CLAUDE_OD_ACCOUNT:?CLAUDE_OD_ACCOUNT is not configured (see .env.controller)}" \
-  "$model" "${CLAUDE_JOB_EFFORT:?CLAUDE_JOB_EFFORT is not configured (see .env.controller)}" > "$out/$name.route"
+  "$model" "${CLAUDE_JOB_EFFORT:?CLAUDE_JOB_EFFORT is not configured (see .env.controller)}" \
+  "$role" > "$out/$name.route"
 
 # The child must not inherit the name-lock descriptor: a claude process can
 # outlive a killed wrapper, and an inherited flock is what strands a run name
@@ -193,7 +249,7 @@ elif [[ -n $(git -C "$worktree" status --porcelain 2>/dev/null) ]]; then
   outcome=UNCOMMITTED
 fi
 
-printf 'EXIT=%s OUTCOME=%s HARNESS=claude MODEL=%s\n' "$rc" "$outcome" "$model" > "$out/$name.done"
+printf 'EXIT=%s OUTCOME=%s HARNESS=claude MODEL=%s ROLE=%s\n' "$rc" "$outcome" "$model" "$role" > "$out/$name.done"
 controller_run_release
 [[ $outcome == NO-REPORT ]] && exit 4
 exit "$rc"
