@@ -6,6 +6,18 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### The pre-tool-use hook guards the cockpit's tmux server (incident 2026-12-13T14:57:16Z)
+- A `TMUX_TMPDIR=... tmux kill-server` probe, intended to be private, killed the devcontainer's
+  default tmux server and every session in it. `TMUX_TMPDIR` does not override an inherited
+  `$TMUX`, and a pane exports it; tmux consults `TMUX_TMPDIR` only when it creates a server.
+- The already-wired `pre-tool-use` hook now refuses `tmux kill-server`, a bare `tmux kill-session`,
+  and any `tmux` command that sets `TMUX_TMPDIR` without an explicit `-L`/`-S` socket, for every
+  session kind and below the forced-yield threshold. `scripts/controller/lab.sh run -- ...`,
+  `env -u TMUX tmux -L <unique> ...`, and a targeted `kill-session -t <name>` pass; the deny
+  reason names the lab. `tests/test-ctx-hooks.sh` covers the deny and allow shapes.
+- The agctl no-server test's isolation is fixed in its branch: strip `TMUX`/`TMUX_PANE` rather
+  than merely setting `TMUX_TMPDIR`, so the fixture cannot silently reach the live server.
+
 ### The ephemeral Codex-review rewrite is deleted, not merged (operator 2026-12-13)
 - An unmerged, uncommitted 474-line rewrite of `codex-review.sh` (worktree invariance by hashing
   HEAD/index/untracked modes/diff, atomic report publication, NOT-SETTLED handling) was deleted.

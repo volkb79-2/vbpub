@@ -1219,6 +1219,52 @@ contains "$ROOT/pt.out" '0-call grace' 'the deny names the configured grace'
 CTX_FORCE_AT=350000 pt "$ROOT/pt-hi.jsonl" s8 Bash '{"command":"ls"}'
 is_allowed || fail 'CTX_FORCE_AT did not move the forced yield'
 
+# 18c. the tmux host-server guard: a Paned Bash tool inherits $TMUX (the cockpit's default
+#      server), so TMUX_TMPDIR is not isolation; destructive verbs are refused unless the lab
+#      or an explicit socket is used. This is the 2026-12-13T14:57:16Z incident (the probe
+#      `TMUX_TMPDIR=... tmux kill-server` killed every session in the devcontainer).
+guard_json() { python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$1"; }
+guard_call() { # guard_call <command> [extra pt args]
+  local command=$1
+  shift
+  pt "$ROOT/pt-lo.jsonl" s-guard Bash "$(guard_json "$command")" "$@"
+}
+guard_denied() { # guard_denied <needle>: the reason is a PreToolUse deny naming the needle
+  python3 - "$ROOT/pt.out" "$1" <<'PY'
+import json, sys
+out = json.load(open(sys.argv[1], encoding="utf-8"))["hookSpecificOutput"]
+assert out["hookEventName"] == "PreToolUse" and out["permissionDecision"] == "deny", out
+assert sys.argv[2] in out["permissionDecisionReason"], out["permissionDecisionReason"]
+PY
+}
+guard_call 'tmux kill-server'
+guard_denied 'lab.sh run' || fail 'the tmux kill-server guard did not deny the default server'
+guard_call 'TMUX_TMPDIR=$S tmux list-panes -t %1'
+guard_denied 'NOT isolation' || fail 'TMUX_TMPDIR was accepted as a private server (the 2026-12-13 shape)'
+guard_call 'TMUX_TMPDIR=$S tmux kill-server'
+guard_denied 'NOT isolation' || fail 'TMUX_TMPDIR + kill-server was not treated as the host server'
+guard_call 'tmux kill-session'
+guard_denied 'bare' || fail 'a bare tmux kill-session was allowed'
+guard_call "bash -c 'tmux kill-server'"
+guard_denied 'kill-server' || fail 'a -c-wrapped tmux kill-server was allowed'
+guard_call 'tmux kill-server' --session-kind spawned
+guard_denied 'lab.sh run' || fail 'a spawned session bypassed the tmux guard'
+guard_call 'tmux kill-session -t vbpub-lab'
+is_allowed || fail 'a targeted tmux kill-session was denied'
+guard_call 'tmux new-window -n agctl '"'"'CLAUDE_OD_ACCOUNT=volker claude-od --resume x'"'"''
+is_allowed || fail 'a tmux window creation was denied'
+guard_call 'tmux list-panes -t %1'
+is_allowed || fail 'a read-only tmux probe was denied'
+guard_call 'pgrep -af tmux'
+is_allowed || fail 'a process search was denied'
+guard_call "scripts/controller/lab.sh run -- bash -c 'tmux kill-server'"
+is_allowed || fail 'the lab wrapper was denied'
+guard_call 'env -u TMUX tmux -L probe kill-server'
+is_allowed || fail 'an explicit private socket was denied'
+guard_call 'tmux -L probe kill-server'
+is_allowed || fail 'an explicit -L socket was denied'
+contains "$PT/hooks/hook-log.jsonl" '"ev": "tmux-deny"' 'a tmux deny is logged'
+
 # 18a. M2/L1: the fill is never read from the pre-compaction tail, and the grace count of the
 #      fill band that ended is dropped by pre-compact and by session-start.
 python3 - "$ROOT/pt-compacted.jsonl" <<'PY'

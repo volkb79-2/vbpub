@@ -54,6 +54,11 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                    hook's own resolved one refuse the match).
                  Everything else is denied until the fill is below FORCE_AT again.
                  Unreadable fill or state: fail open (nothing is denied).
+                 Independently of the fill, an instruction-independent guard refuses
+                 tmux commands that would reach the cockpit's default server: `tmux
+                 kill-server`, a bare `tmux kill-session`, and any `tmux` command
+                 carrying TMUX_TMPDIR (which does NOT override an inherited TMUX).
+                 An explicit `-L`/`-S` socket, `env -u TMUX`, or `lab.sh run` passes.
   pre-compact    builds the readback into `<state dir>/readback-<session_id>-N.md`
                  (state in `<state dir>/hooks/readback-state-<session_id>.json`:
                  every session has its own files and `--since` marker), DROPS this
@@ -1324,6 +1329,77 @@ def is_handover_call(hook: dict, state: Path, repo: Path | None) -> bool:
     return False
 
 
+# ------------------------------------------------------- tmux host-server guard
+# The Bash tool runs inside a tmux pane, so it inherits TMUX (the socket of this
+# cockpit's ONE default server). TMUX_TMPDIR does NOT override that: tmux consults
+# it only when it CREATES a server. On 2026-12-13T14:57:16Z a
+# `TMUX_TMPDIR=... tmux kill-server` probe, meant to be private, killed the
+# default server and every session/agent in this devcontainer. Destructive verbs
+# are therefore refused unless the command runs in the lab or binds its own
+# socket explicitly.
+_TMUX_SEGMENT = re.compile(
+    r"(?:^|[;&|(\n])\s*(?:[A-Za-z_][A-Za-z0-9_]*=(\"[^\"]*\"|'[^']*'|\S+)\s+)*"
+    r"(?:(?:command|exec|nohup|setsid|time)\s+)*tmux\b(?P<args>[^;&|\n]*)",
+    re.MULTILINE,
+)
+_TMUX_SOCKET = re.compile(r"(?:^|\s)(?:-L|-S|--socket)\s+\S+")
+TMUX_GUARD_ALLOW = ("lab.sh run", "env -u TMUX", "env --unset=TMUX")
+
+
+def tmux_guard_reason(hook: dict) -> str | None:
+    """A deny reason for a tmux command that could reach the cockpit's default
+    server, or None. Fail open: anything unreadable or not a Bash call passes."""
+    if str(hook.get("tool_name") or "") != "Bash":
+        return None
+    data = hook.get("tool_input")
+    if not isinstance(data, dict):
+        return None
+    command = data.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return None
+    if any(marker in command for marker in TMUX_GUARD_ALLOW):
+        return None
+    if not re.search(r"\btmux\b", command):
+        return None
+    socket = _TMUX_SOCKET.search(command)
+    lab = "scripts/controller/lab.sh"
+    if "TMUX_TMPDIR" in command and not socket:
+        return (
+            "TMUX_TMPDIR is NOT isolation here: this Bash tool inherits $TMUX (the default "
+            "server's socket) from its pane, and tmux prefers $TMUX over TMUX_TMPDIR, so this "
+            f"command would reach the cockpit's real server. Run it in the lab (`{lab} run -- "
+            "<command>`), or bind a real private socket: `env -u TMUX tmux -L <unique-name> ...`."
+        )
+    for match in _TMUX_SEGMENT.finditer(command):
+        args = match.group("args") or ""
+        if not args:
+            continue
+        if "kill-server" in args and not _TMUX_SOCKET.search(args):
+            return (
+                "`tmux kill-server` is refused in the cockpit: it ends the container's ONE "
+                "default server and every session and agent in it (exactly the "
+                "2026-12-13T14:57:16Z incident). Run it in the lab "
+                f"(`{lab} run -- <command>`), or bind a private socket: "
+                "`env -u TMUX tmux -L <unique-name> kill-server`."
+            )
+        if re.search(r"\bkill-session\b", args) and not re.search(r"\s-t\s*\S", args):
+            return (
+                "A bare `tmux kill-session` ends the CURRENT session (and everything in it). "
+                "Name the target (`tmux kill-session -t <session>`), run it in the lab "
+                f"(`{lab} run -- <command>`), or bind a private socket with `-L`/`-S`."
+            )
+    # A `bash -c`/`sh -c` payload hides the tmux word from the command-word scan;
+    # the the fatal verb is still refused unless the wrapper is the lab or a socket.
+    if "kill-server" in command and not socket and re.search(r"(?:bash|sh|zsh)\s+-[a-z]*c", command):
+        return (
+            "`tmux kill-server` is refused in the cockpit (the command hides it in a "
+            "shell `-c` payload): it ends the container's ONE default server and every "
+            f"session. Run the experiment in the lab (`{lab} run -- <command>`), or bind a "
+            "private socket: `env -u TMUX tmux -L <unique-name> ...`."
+        )
+    return None
+
+
 def force_decision(
     hook: dict, state: Path | None, repo: Path | None, session: str, who: str, fill: int | None,
     limits: tuple[int, int, int, int],
@@ -1451,6 +1527,16 @@ def run(mode: str, args: argparse.Namespace) -> int:
         return 0
 
     if mode == "pre-tool-use":
+        # The tmux host-server guard runs for EVERY Bash call, including spawned
+        # agents and below the forced-yield threshold. Fail open on its own errors.
+        tmux_reason = tmux_guard_reason(hook)
+        if tmux_reason is not None:
+            log(log_path, {"ev": "tmux-deny", "tool": hook.get("tool_name")})
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": tmux_reason,
+            }}))
+            return 0
         # The forced yield. Fail open: any trouble reading the fill or the state denies nothing.
         if session_kind(args, hook) == "spawned":
             return 0
