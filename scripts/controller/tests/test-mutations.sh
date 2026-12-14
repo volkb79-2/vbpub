@@ -103,6 +103,10 @@ expect_killed job-gate-evidence-binding \
   env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-gate-binding.sh" bash "$SCRIPT_DIR/test-job-check.sh"
 expect_killed job-gate-final-verdict \
   env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-gate-final-verdict.sh" bash "$SCRIPT_DIR/test-job-check.sh"
+expect_killed job-gate-lane-binding \
+  env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-gate-lane-binding.sh" bash "$SCRIPT_DIR/test-job-check.sh"
+expect_killed job-gate-project-binding \
+  env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-gate-project-binding.sh" bash "$SCRIPT_DIR/test-job-check.sh"
 expect_killed job-report-head-binding \
   env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-report-head.sh" bash "$SCRIPT_DIR/test-job-check.sh"
 expect_killed job-reasoning-end-classification \
