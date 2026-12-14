@@ -255,7 +255,32 @@ def pi_review_argv_mutant(name: str, before: str, after: str) -> Path:
 pi_review_argv_mutant("pi-review-tools-wide",
                      "read,grep,find,ls",
                      "read,grep,find,ls,bash")
-pi_review_mutant("pi-review-status-no-uall",
+def pi_review_lib_mutant(name: str, before: str, after: str) -> Path:
+    """A mutant of a helper that now lives in `lib.sh` (moved there by unit 4's
+    A4 so every review entry point shares ONE tree recorder).
+
+    The variant directory still needs `pi-review.sh` and its siblings, so the
+    same copy list is made; the mutation then applies to the variant's OWN
+    `lib.sh`, because the launcher sources the lib from its script directory.
+    Addressing `lib.sh` in the repo root would mutate every lane's shared
+    helper, which is the opposite of a per-mutant directory."""
+    variant = controller / name
+    variant.mkdir(parents=True)
+    for filename in ("pi-review.sh", "pi-impl.sh", "pi-live.py", "opendesign-accounts.py",
+                     "continue-empty-completion.md", "review-prompt-rules.md",
+                     "implementer-prompt-rules.md", "implementer-yield-block.md", "pi-review-argv"):
+        shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
+    copy_config(variant)
+    shutil.copytree(repo / "scripts/controller" / "pi-shims", variant / "pi-shims")
+    source = repo / "scripts/controller/lib.sh"
+    original = source.read_text(encoding="utf-8")
+    if original.count(before) != 1:
+        raise SystemExit(f"{source}: expected one mutation target, found {original.count(before)}: {before!r}")
+    (variant / "lib.sh").write_text(original.replace(before, after, 1), encoding="utf-8")
+    return variant / "pi-review.sh"
+
+
+pi_review_lib_mutant("pi-review-status-no-uall",
        '  status=$(git -C "$wt" --no-optional-locks status --porcelain=v1 -uall 2>/dev/null) || return 1',
        '  status=$(git -C "$wt" --no-optional-locks status --porcelain=v1 2>/dev/null) || return 1')
 pi_review_mutant("pi-review-budget-off",

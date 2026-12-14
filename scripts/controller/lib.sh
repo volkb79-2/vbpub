@@ -918,6 +918,120 @@ except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
 PY
 }
 
+# --- review adjudication, shared by every review entry point (A4/AGC-10) ------
+#
+# These three helpers lived inside `h-pi-review.sh` until 2026-12-14. They are
+# moved here UNCHANGED (same names, same contract) so every review wrapper can
+# adjudicate with the same code instead of growing a second copy: the design is
+# `docs/DESIGN-REVIEW-ADJUDICATION-2026-12-14.md` (unit 4's A4).
+#
+# CALLER CONTRACT for `marker_is_ours` and `read_run_outcome` (dynamic scope,
+# which is why they take no arguments):
+#   `marker`        absolute path of the run's `<run>.done`
+#   `marker_before` `stat -c %y` of that path before the launch, or the word
+#                  `absent` when it did not exist. A marker whose mtime did not
+#                  change belongs to an EARLIER run of the name; stamping a fact
+#                  onto it would record a launch that never started (r1 #7).
+# `read_run_outcome` additionally sets the caller's `run_outcome` to the class
+# word from line 1, or the empty string.
+#
+# `record_tree_state` takes the worktree as $1 and sets the seven TREE_*
+# globals in the caller's scope.
+TREE_HEAD=''
+TREE_SYMHEAD=''
+TREE_STATUS=''
+TREE_INDEX=''
+TREE_EXCLUDE=''
+TREE_UNTRACKED=''
+TREE_DIFF=''
+# shellcheck disable=SC2034 # the TREE_* globals are SET inside this function and
+# READ by the caller after it returns (the same dynamic-scope contract as
+# `marker_before` / `run_outcome`). shellcheck cannot see a reader in another
+# file, so the suppression belongs on the function that performs the writes.
+record_tree_state() {
+  local wt=$1 head symhead status index exclude untracked diff path
+  head=$(git -C "$wt" --no-optional-locks rev-parse HEAD 2>/dev/null) || return 1
+  # The symbolic HEAD: a branch switch at the same commit moves this and nothing
+  # else, so `rev-parse HEAD` alone would certify a tree that is now on a
+  # scratch branch (the next fix round would commit onto it).
+  if symhead=$(git -C "$wt" --no-optional-locks symbolic-ref -q HEAD 2>/dev/null); then
+    :
+  else
+    symhead=DETACHED
+  fi
+  status=$(git -C "$wt" --no-optional-locks status --porcelain=v1 -uall 2>/dev/null) || return 1
+  # The index ENTRY flags (`-v`, not just `-s`): `--assume-unchanged` and
+  # `--skip-worktree` hide a tracked edit from both `status` and `diff HEAD`.
+  index=$(git -C "$wt" --no-optional-locks ls-files -s -v -z 2>/dev/null |
+    git hash-object --stdin 2>/dev/null) || return 1
+  # `info/exclude` is the other way to hide new files from `status`. It is read
+  # through --git-path. NOTE: `info/exclude` belongs to the REPOSITORY, not to one
+  # worktree, so in a linked worktree this resolves to the common dir's file and
+  # another session editing it would flag a review (a false alarm, the safe
+  # direction). An absent file is recorded as absent rather than as empty.
+  path=$(git -C "$wt" --no-optional-locks rev-parse --git-path info/exclude 2>/dev/null) || return 1
+  [[ $path == /* ]] || path=$wt/$path
+  if [[ -e $path ]]; then
+    exclude=$(git hash-object -- "$path" 2>/dev/null) || return 1
+  else
+    exclude=ABSENT
+  fi
+  # The CONTENT of pre-existing untracked files: `?? f` has the same status line
+  # before and after, so an edit to a file the implementer left behind would
+  # otherwise escape. Every path is hashed (sorted, so the digest is stable); a
+  # list that cannot be read is a failed record, never an empty one.
+  untracked=$(git -C "$wt" --no-optional-locks ls-files -o --exclude-standard -z 2>/dev/null |
+    xargs -0 -r git -C "$wt" --no-optional-locks hash-object -- 2>/dev/null |
+    git hash-object --stdin 2>/dev/null) || return 1
+  # `diff HEAD` covers staged and unstaged tracked changes in one value; `--binary`
+  # keeps the bytes (not the patch text) the thing that is hashed. Every config
+  # hook that could rewrite the output is disabled: an external driver or a
+  # textconv attribute is not part of the tree being compared.
+  diff=$(git -C "$wt" --no-optional-locks diff --no-ext-diff --no-textconv --no-color HEAD --binary 2>/dev/null |
+    git hash-object --stdin 2>/dev/null) || return 1
+  TREE_HEAD=$head
+  TREE_SYMHEAD=$symhead
+  TREE_STATUS=$status
+  TREE_INDEX=$index
+  TREE_EXCLUDE=$exclude
+  TREE_UNTRACKED=$untracked
+  TREE_DIFF=$diff
+  return 0
+}
+
+# Did THIS invocation write the name's completion marker? A marker that existed
+# before the launch belongs to an earlier run of the name, and appending to it
+# would record a fact about a launch that never started (r1 #7).
+# shellcheck disable=SC2154 # `marker` and `marker_before` are the caller's
+# dynamic-scope contract (stated in the section header above); their reader is
+# this file, their writer is the wrapper.
+marker_is_ours() {
+  local now
+  now=$(stat -c %y -- "$marker" 2>/dev/null || printf 'absent')
+  [[ $marker_before == absent && $now != absent ]] && return 0
+  [[ $marker_before != absent && $now != "$marker_before" ]] && return 0
+  return 1
+}
+
+# The outcome class the job wrapper recorded for THIS launch: line 1 of the
+# marker, which is `<run>.done`'s historical `EXIT=<n> OUTCOME=<class>`. A
+# marker that is not ours belongs to an earlier invocation of the name and
+# answers nothing about this run.
+# shellcheck disable=SC2154 # `marker` is the caller's contract (see above).
+read_run_outcome() {
+  local first
+  run_outcome=''
+  marker_is_ours || return 1
+  first=$(head -n 1 "$marker" 2>/dev/null) || return 1
+  case $first in
+    *OUTCOME=*) run_outcome=${first#*OUTCOME=} ;;
+    *) return 1 ;;
+  esac
+  run_outcome=${run_outcome%%[[:space:]]*}
+  [[ -n $run_outcome ]] || return 1
+  return 0
+}
+
 controller_host_api_check() {
   # The provider control-panel identity check for ONE host, run through the OPTO-IN switch
   # (CONTROLLER_HOST_API_CHECK_REQUIRED, classified by controller_flag_state). Every caller

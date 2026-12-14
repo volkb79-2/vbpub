@@ -286,63 +286,9 @@ else
 fi
 review_route=${review_route:-deepseek-pi-$review_account}
 
-TREE_HEAD=''
-TREE_SYMHEAD=''
-TREE_STATUS=''
-TREE_INDEX=''
-TREE_EXCLUDE=''
-TREE_UNTRACKED=''
-TREE_DIFF=''
-record_tree_state() {
-  local wt=$1 head symhead status index exclude untracked diff path
-  head=$(git -C "$wt" --no-optional-locks rev-parse HEAD 2>/dev/null) || return 1
-  # The symbolic HEAD: a branch switch at the same commit moves this and nothing
-  # else, so `rev-parse HEAD` alone would certify a tree that is now on a
-  # scratch branch (the next fix round would commit onto it).
-  if symhead=$(git -C "$wt" --no-optional-locks symbolic-ref -q HEAD 2>/dev/null); then
-    :
-  else
-    symhead=DETACHED
-  fi
-  status=$(git -C "$wt" --no-optional-locks status --porcelain=v1 -uall 2>/dev/null) || return 1
-  # The index ENTRY flags (`-v`, not just `-s`): `--assume-unchanged` and
-  # `--skip-worktree` hide a tracked edit from both `status` and `diff HEAD`.
-  index=$(git -C "$wt" --no-optional-locks ls-files -s -v -z 2>/dev/null |
-    git hash-object --stdin 2>/dev/null) || return 1
-  # `info/exclude` is the other way to hide new files from `status`. It is read
-  # through --git-path. NOTE: `info/exclude` belongs to the REPOSITORY, not to one
-  # worktree, so in a linked worktree this resolves to the common dir's file and
-  # another session editing it would flag a review (a false alarm, the safe
-  # direction). An absent file is recorded as absent rather than as empty.
-  path=$(git -C "$wt" --no-optional-locks rev-parse --git-path info/exclude 2>/dev/null) || return 1
-  [[ $path == /* ]] || path=$wt/$path
-  if [[ -e $path ]]; then
-    exclude=$(git hash-object -- "$path" 2>/dev/null) || return 1
-  else
-    exclude=ABSENT
-  fi
-  # The CONTENT of pre-existing untracked files: `?? f` has the same status line
-  # before and after, so an edit to a file the implementer left behind would
-  # otherwise escape. Every path is hashed (sorted, so the digest is stable); a
-  # list that cannot be read is a failed record, never an empty one.
-  untracked=$(git -C "$wt" --no-optional-locks ls-files -o --exclude-standard -z 2>/dev/null |
-    xargs -0 -r git -C "$wt" --no-optional-locks hash-object -- 2>/dev/null |
-    git hash-object --stdin 2>/dev/null) || return 1
-  # `diff HEAD` covers staged and unstaged tracked changes in one value; `--binary`
-  # keeps the bytes (not the patch text) the thing that is hashed. Every config
-  # hook that could rewrite the output is disabled: an external driver or a
-  # textconv attribute is not part of the tree being compared.
-  diff=$(git -C "$wt" --no-optional-locks diff --no-ext-diff --no-textconv --no-color HEAD --binary 2>/dev/null |
-    git hash-object --stdin 2>/dev/null) || return 1
-  TREE_HEAD=$head
-  TREE_SYMHEAD=$symhead
-  TREE_STATUS=$status
-  TREE_INDEX=$index
-  TREE_EXCLUDE=$exclude
-  TREE_UNTRACKED=$untracked
-  TREE_DIFF=$diff
-  return 0
-}
+# The tree-state recorder, the marker-ownership test and the outcome reader are
+# SHARED with every other review entry point and live in `lib.sh` (A4/AGC-10,
+# `docs/DESIGN-REVIEW-ADJUDICATION-2026-12-14.md`); this wrapper only calls them.
 # A worktree whose state cannot be recorded must not launch: the read-only
 # guarantee would rest on a comparison that was never made.
 if ! record_tree_state "$worktree"; then
@@ -391,16 +337,8 @@ marker=$CONTROLLER_RUNS_DIR/$name.done
 # stamp a fact onto somebody else's record.
 marker_before=$(stat -c %y -- "$marker" 2>/dev/null || printf 'absent')
 
-# Did THIS invocation write the name's completion marker? A marker that existed
-# before the launch belongs to an earlier run of the name, and appending to it
-# would record a fact about a launch that never started (r1 #7).
-marker_is_ours() {
-  local now
-  now=$(stat -c %y -- "$marker" 2>/dev/null || printf 'absent')
-  [[ $marker_before == absent && $now != absent ]] && return 0
-  [[ $marker_before != absent && $now != "$marker_before" ]] && return 0
-  return 1
-}
+# `marker_is_ours` is defined in lib.sh and reads `marker` / `marker_before` from
+# this scope (shared with every review entry point, A4/AGC-10).
 
 # --- the material a writer-less, shell-less reviewer is given -----------------
 # pi runs with `read`, `grep`, `find` and `ls` only, so it can neither run `git`
@@ -756,23 +694,9 @@ fi
 # certify a review that was explicitly cut off mid-way, which is the class of
 # failure this wrapper exists to close.
 run_outcome=''
-read_run_outcome() {
-  # The outcome class pi-impl.sh recorded for THIS launch: line 1 of the
-  # marker, which is `<run>.done`'s historical `EXIT=<n> OUTCOME=<class>`. A
-  # marker that is not ours belongs to an earlier invocation of the name and
-  # answers nothing about this run.
-  local first
-  run_outcome=''
-  marker_is_ours || return 1
-  first=$(head -n 1 "$marker" 2>/dev/null) || return 1
-  case $first in
-    *OUTCOME=*) run_outcome=${first#*OUTCOME=} ;;
-    *) return 1 ;;
-  esac
-  run_outcome=${run_outcome%%[[:space:]]*}
-  [[ -n $run_outcome ]] || return 1
-  return 0
-}
+# `read_run_outcome` is defined in lib.sh: it reads the class from the marker in
+# THIS scope (shared with every review entry point, A4/AGC-10) and sets the
+# `run_outcome` declared on the line above.
 marker=$CONTROLLER_RUNS_DIR/$name.done
 # Read once, for every exit path: the class is the reason printed beside a
 # nonzero status too.
