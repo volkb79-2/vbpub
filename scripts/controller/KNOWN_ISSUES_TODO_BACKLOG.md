@@ -3479,7 +3479,9 @@ session get told?" is unanswerable from the tool's own log — the state dir bec
 
 ## CTL-124 — a codex steer can sit unsent in the composer and the launcher calls it success
 
-**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/codex-tmux.sh`,
+**State:** implemented 2026-12-14 — `codex-tmux.sh` receipt + `ctl steer -H codex <pane> <file>`;
+guarded by `tests/test-codex-steer.sh` (six REAL lab frames). · **Severity:** high · **Owner:** vbpub-agctl ·
+**Links:** `scripts/controller/codex-tmux.sh`,
 `scripts/controller/pi-ctl-launch.sh`, peer vbpub-47 (measured 2026-12-14)
 
 **Measured by a peer lane, not inferred.** A steer pasted into a BUSY codex pane (`load-buffer` + `paste-buffer` +
@@ -3505,7 +3507,14 @@ peer hit it twice in one session.
 come from the composer's own state, the same way `ctl compact` preflight reads the pane instead of trusting its
 own keystroke.
 
-**The three tells, measured by the peer (use these, do not invent more):** `tab to queue message` in the footer
+**MEASURED MYSELF IN THE LAB (codex 0.169.1) — and the peer's three tells are INCOMPLETE.**
+The composer is the LAST row starting with `›` (a ONE-ROW prompt line, NOT a bordered `│` box; the first
+extractor looked for `│`, found none, and called every state unsent). **After Enter the submitted text STAYS
+in the composer for the WHOLE turn** — measured: it cleared only when the reply landed, ~35 s — so neither
+"text present" nor "text gone" is a receipt. The real submission tell is `Waiting for startup  · esc cancel`;
+a queued message shows `Queued follow-up inputs`; a running turn shows `esc to interrupt`. The implemented
+receipt matches those, and `--steer` exits 4 when none is present (it never infers success from the paste).
+**Peer's original three tells, kept for the record:** `tab to queue message` in the footer
 = UNSENT; `Queued follow-up inputs` = QUEUED; both absent with an EMPTY composer = SENT. And the poll must treat
 "the brief's text is still rendered under the composer" as unsent even when `capture-pane` also shows the same
 text in scrollback: the transcript and the composer render identical text, which is why the current 25-character
