@@ -1736,6 +1736,21 @@ Configuration is flags or environment (`CTX_STATE_DIR`,
 state directory defaults to the nearest `.controller-state` at or above the hook
 input's `cwd`, so no checkout path is hard-coded.
 
+**`pre-tool-use` is also the tmux host-server guard.** A Bash call runs inside a
+pane and inherits `TMUX` (the cockpit's ONE default server); `TMUX_TMPDIR` does
+NOT override it (tmux consults that variable only when it CREATES a server). The
+same `PreToolUse` entry therefore refuses, before the forced-yield logic and for
+every session kind: `tmux kill-server`, a bare `tmux kill-session` (it ends the
+current session), and any `tmux` command that sets `TMUX_TMPDIR` without an
+explicit `-L`/`-S` socket. A command wrapped in `scripts/controller/lab.sh run --
+...`, `env -u TMUX tmux -L <unique> ...`, or a targeted `kill-session -t <name>`
+passes; the deny reason names the correct remedy. This exists because a probe
+intended to be private (`TMUX_TMPDIR=... tmux kill-server`, measured
+2026-12-13T14:57:16Z) killed the devcontainer's default server and every session
+in it: `TMUX_TMPDIR` alone is not isolation. The controller test
+`tests/test-ctl-compact.py` applies the same rule by stripping `TMUX`/`TMUX_PANE`
+for its no-server fixture.
+
 **What is passed to the extract depends on what the installed one offers.**
 `--tail-prose-tokens`, `--goal-file` and `--goal-prompt` exist only on a newer
 `nyxloom-harness`; the installed 0.13.0 does not have them and refuses an
