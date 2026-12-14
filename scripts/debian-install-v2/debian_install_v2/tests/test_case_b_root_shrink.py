@@ -235,8 +235,10 @@ def test_btrfs_root_shrink_plan_is_refused_in_a_dry_run_without_ext_probes(tmp_p
     )
 
 
-def test_btrfs_swap_on_fixed_root_shrink_is_plan_caused(tmp_path, monkeypatch):
-    """A fixed root cannot be helped by reducing tail swap, so it is plan-caused directly."""
+def test_btrfs_fixed_root_replans_actual_tail_swap_geometry_before_naming_a_raise(
+    tmp_path, monkeypatch
+):
+    """A 32 GiB tail rejects the raised root; only a proven swap reduction may be named."""
     calls = []
     real_plan_pool = layout_policy.plan_pool
 
@@ -259,14 +261,33 @@ def test_btrfs_swap_on_fixed_root_shrink_is_plan_caused(tmp_path, monkeypatch):
             root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
         )
     current_size = _root_size_evidence(20 * 1024 ** 3 // 512)
-    planned_size = _root_size_evidence(10 * 1024 ** 3 // 512)
-    assert str(raised.value) == BTRFS_PLAN_ROOT_SHRINK_FIXED_REFUSAL.format(
-        current_size=current_size,
-        planned_size=planned_size,
-        remedy=f"raise partitioning.root to at least the current {current_size}",
+    actual_pool_end = (
+        layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
+        - 32 * 1024 ** 3 // 512
     )
-    assert len(calls) == 2
-    assert calls[-1] == layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
+    minimum_pool_end = (
+        layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
+        - layout_policy.SECTORS_PER_GIB
+    )
+    message = str(raised.value)
+    assert "over-allocates the pool by 3.19 GiB" in message
+    assert "raise partitioning.root to at least" not in message
+    assert "reduce swap_disk_total_gb to 1 GiB" in message
+    assert f"re-planned root {current_size}" in message
+    assert calls == [actual_pool_end, actual_pool_end, minimum_pool_end]
+
+    with pytest.raises(layout_policy.LayoutPolicyError, match="over-allocates the pool"):
+        plan_at_pool_end(
+            installer,
+            partitioning={"root": 20, "reserve_gb": "*"},
+            pool_end=actual_pool_end,
+        )
+    minimum = plan_at_pool_end(
+        installer,
+        partitioning={"root": 20, "reserve_gb": "*"},
+        pool_end=minimum_pool_end,
+    )
+    assert minimum.root_size >= 20 * 1024 ** 3 // 512
 
 
 def test_btrfs_percentage_root_shrink_uses_the_percentage_remedy(tmp_path):
@@ -307,13 +328,19 @@ def test_btrfs_percentage_root_shrink_uses_the_percentage_remedy(tmp_path):
     assert message == BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.format(
         current_size=_root_size_evidence(20 * 1024 ** 3 // 512),
         planned_size=_root_size_evidence(planned_root_sectors),
+        remedy=(
+            "raising partitioning.root requires lowering the partitioning.data "
+            "volume percentages in the same change, or use a larger pool"
+        ),
     )
     assert "lowering the partitioning.data volume percentages" in message
     assert "larger pool" in message
 
 
-def test_btrfs_percentage_root_fix_plans_after_lowering_data_percentage(tmp_path):
-    """The percentage remedy's same-change root/data re-plan is accepted and preserves root."""
+def test_btrfs_percentage_root_fix_with_swap_off_plans_after_lowering_data_percentage(
+    tmp_path,
+):
+    """With swap off, the GPT-safe boundary is this case's actual installed pool."""
     installer, _ = make_btrfs_case_b_installer(
         tmp_path,
         disk_facts=(
@@ -354,8 +381,102 @@ def test_btrfs_percentage_root_fix_plans_after_lowering_data_percentage(tmp_path
     assert remedy.root_size >= 20 * 1024 ** 3 // 512
 
 
+def test_btrfs_percentage_100_root_remedy_names_reserve_gb(tmp_path):
+    """A 100% root without data can grow only by lowering its fixed reserve."""
+    installer, _ = make_btrfs_case_b_installer(
+        tmp_path,
+        disk_facts=(
+            DISK_GIB * 1024 ** 3 // 512,
+            ROOT_START,
+            20 * 1024 ** 3 // 512,
+        ),
+        swap_policy="off",
+        swap_disk_total_gb=None,
+        swap_partition_count=0,
+        partitioning={
+            "root": "100%",
+            "reserve_gb": 40,
+            "data": {"kind": "none"},
+        },
+    )
+    with pytest.raises(InstallerError) as raised:
+        installer._resolve_swap_plan(
+            root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
+        )
+    message = str(raised.value)
+    assert "lowering partitioning.reserve_gb" in message
+    assert "partitioning.data volume percentages" not in message
+
+    remedy = plan_at_pool_end(
+        installer,
+        partitioning={
+            "root": "100%",
+            "reserve_gb": 25,
+            "data": {"kind": "none"},
+        },
+    )
+    assert remedy.root_size >= 20 * 1024 ** 3 // 512
+
+
+def test_btrfs_percentage_lvm_remedy_names_pv_size_at_actual_tail_swap_end(tmp_path):
+    """LVM percentages compete through pv_size; 46/54 preserves root with a 1 GiB tail."""
+    installer, _ = make_btrfs_case_b_installer(
+        tmp_path,
+        disk_facts=(
+            DISK_GIB * 1024 ** 3 // 512,
+            ROOT_START,
+            20 * 1024 ** 3 // 512,
+        ),
+        preserve_root_size_gb=4,
+        swap_policy="on",
+        swap_disk_total_gb=1,
+        swap_partition_count=1,
+        partitioning={
+            "root": "25%",
+            "reserve_gb": 4,
+            "data": {
+                "kind": "lvm",
+                "vg": "vg_data",
+                "pv_size": "75%",
+                "volumes": [
+                    {"name": "data", "size": "*", "fs": "ext4", "mount": "/data"}
+                ],
+            },
+        },
+    )
+    with pytest.raises(InstallerError) as raised:
+        installer._resolve_swap_plan(
+            root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
+        )
+    message = str(raised.value)
+    assert "lowering partitioning.data.pv_size" in message
+    assert "partitioning.data volume percentages" not in message
+
+    actual_pool_end = (
+        layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
+        - layout_policy.SECTORS_PER_GIB
+    )
+    remedy = plan_at_pool_end(
+        installer,
+        partitioning={
+            "root": "46%",
+            "reserve_gb": 4,
+            "data": {
+                "kind": "lvm",
+                "vg": "vg_data",
+                "pv_size": "54%",
+                "volumes": [
+                    {"name": "data", "size": "*", "fs": "ext4", "mount": "/data"}
+                ],
+            },
+        },
+        pool_end=actual_pool_end,
+    )
+    assert remedy.root_size >= 20 * 1024 ** 3 // 512
+
+
 def test_btrfs_fixed_root_refusal_names_allocation_or_disk_fix_when_root_alone_fails(tmp_path):
-    """The 20 GiB fixed-root re-plan fails with 29 GiB data and names the extra levers."""
+    """The raised root fails with 29 GiB data; the message must not present it as the fix."""
     installer, _ = make_btrfs_case_b_installer(
         tmp_path,
         disk_facts=(
@@ -380,7 +501,12 @@ def test_btrfs_fixed_root_refusal_names_allocation_or_disk_fix_when_root_alone_f
             root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
         )
     message = str(raised.value)
-    assert f"raise partitioning.root to at least the current {_root_size_evidence(20 * 1024 ** 3 // 512)}" in message
+    assert (
+        f"raising partitioning.root to the current "
+        f"{_root_size_evidence(20 * 1024 ** 3 // 512)}"
+    ) in message
+    assert "raise partitioning.root to at least" not in message
+    assert "over-allocates the pool" in message
     assert "plan_pool" in message
     assert "partitioning.data" in message
     assert "partitioning.reserve_gb" in message
@@ -539,14 +665,13 @@ def test_btrfs_fixed_root_shrink_names_the_plan_cause_at_the_decision_point(tmp_
     assert "block size" not in message
 
 
-def test_btrfs_fixed_root_raise_remedy_replans_successfully(tmp_path, monkeypatch):
-    """The ordinary fixed-root remedy is accepted by the same classifier plan_pool call."""
-    calls = 0
+def test_btrfs_fixed_root_raise_replans_against_actual_tail_swap_pool(tmp_path, monkeypatch):
+    """A 4 GiB tail accepts the raised root, so every re-plan uses that installed boundary."""
+    calls = []
     real_plan_pool = layout_policy.plan_pool
 
     def counting_plan_pool(*args, **kwargs):
-        nonlocal calls
-        calls += 1
+        calls.append(kwargs["pool_end"])
         return real_plan_pool(*args, **kwargs)
 
     monkeypatch.setattr(layout_policy, "plan_pool", counting_plan_pool)
@@ -557,9 +682,9 @@ def test_btrfs_fixed_root_raise_remedy_replans_successfully(tmp_path, monkeypatc
             ROOT_START,
             20 * 1024 ** 3 // 512,
         ),
-        swap_policy="off",
-        swap_disk_total_gb=None,
-        swap_partition_count=0,
+        swap_policy="on",
+        swap_disk_total_gb=4,
+        swap_partition_count=1,
         partitioning={"root": 10, "reserve_gb": "*"},
     )
     with pytest.raises(InstallerError) as raised:
@@ -567,12 +692,20 @@ def test_btrfs_fixed_root_raise_remedy_replans_successfully(tmp_path, monkeypatc
             root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
         )
     message = str(raised.value)
-    remedy = plan_at_pool_end(installer, partitioning={"root": 20, "reserve_gb": "*"})
+    actual_pool_end = (
+        layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512)
+        - 4 * 1024 ** 3 // 512
+    )
+    remedy = plan_at_pool_end(
+        installer,
+        partitioning={"root": 20, "reserve_gb": "*"},
+        pool_end=actual_pool_end,
+    )
     assert remedy.root_size >= 20 * 1024 ** 3 // 512
     assert message.endswith(
         f"raise partitioning.root to at least the current {_root_size_evidence(20 * 1024 ** 3 // 512)}"
     )
-    assert calls == 3  # actual plan, remedy re-plan, and the explicit test re-plan
+    assert calls == [actual_pool_end, actual_pool_end, actual_pool_end]
 
 
 def test_btrfs_root_sizes_one_mib_apart_render_distinctly(tmp_path):

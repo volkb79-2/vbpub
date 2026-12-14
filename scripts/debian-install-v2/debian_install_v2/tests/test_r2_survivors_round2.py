@@ -246,8 +246,8 @@ def test_config_line_509_a_btrfs_swap_on_plan_keeps_its_positive_count() -> None
 # --------------------------------------------------------- layout_policy.py
 
 
-def test_layout_policy_line_476_an_absent_nocow_key_means_copy_on_write() -> None:
-    """layout_policy.py:476 `nocow = item.get("nocow", False)`.
+def test_parse_subvolume_an_absent_nocow_key_means_copy_on_write() -> None:
+    """`layout_policy._parse_subvolume` resolves an omitted `nocow` key to False.
 
     False->True makes an OMITTED `nocow` key mean NOCOW. The key is optional
     (only `name` and `mount` are required), so a subvolume that leaves it out

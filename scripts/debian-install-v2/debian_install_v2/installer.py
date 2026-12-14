@@ -106,9 +106,7 @@ BTRFS_PLAN_ROOT_SHRINK_FIXED_REFUSAL = (
 )
 BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL = (
     "the plan itself would shrink the btrfs root from {current_size} to "
-    "{planned_size}; btrfs cannot shrink it; raising partitioning.root requires "
-    "lowering the partitioning.data volume percentages in the same change, or "
-    "use a larger pool"
+    "{planned_size}; btrfs cannot shrink it; {remedy}"
 )
 BTRFS_PLAN_ROOT_SHRINK_STAR_REFUSAL = (
     "the plan itself would shrink the btrfs root from {current_size} to "
@@ -2688,6 +2686,7 @@ MaxFileSec=1month
                     root_start,
                     target_root_size,
                     root_spec=spec,
+                    pool_end=max_root_end,
                     pool_end_without_tail_swap=boundary,
                     current_sectors=root_size,
                     safety_facts=root_safety_facts,
@@ -2908,6 +2907,7 @@ MaxFileSec=1month
         target_sectors: int,
         *,
         root_spec: layout_policy.DiskSpec,
+        pool_end: int,
         pool_end_without_tail_swap: int,
         current_sectors: int,
         safety_facts: tuple[int, int, int] | None = None,
@@ -2929,12 +2929,13 @@ MaxFileSec=1month
                     remedy = self._btrfs_fixed_root_raise_remedy(
                         root_spec,
                         root_start=root_start,
-                        pool_end=pool_end_without_tail_swap,
+                        pool_end=pool_end,
+                        pool_end_without_tail_swap=pool_end_without_tail_swap,
                         current_sectors=current_sectors,
                     )
                 elif root_spec.root.kind == "percent":
                     template = BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL
-                    remedy = ""
+                    remedy = self._btrfs_percentage_root_raise_remedy(root_spec)
                 else:
                     template = BTRFS_PLAN_ROOT_SHRINK_STAR_REFUSAL
                     remedy = ""
@@ -2989,9 +2990,10 @@ MaxFileSec=1month
         *,
         root_start: int,
         pool_end: int,
+        pool_end_without_tail_swap: int,
         current_sectors: int,
     ) -> str:
-        """Name a fixed-root remedy only after re-planning the classifier arguments."""
+        """Name a fixed-root raise only if the installed plan accepts that root."""
         current_size = _root_size_evidence(current_sectors)
         minimum_gib = max(
             1,
@@ -3010,11 +3012,17 @@ MaxFileSec=1month
                 min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
             )
         except layout_policy.LayoutPolicyError as exc:
+            alternatives = self._btrfs_swap_reduction_remedy(
+                raise_spec,
+                root_start=root_start,
+                current_sectors=current_sectors,
+                pool_end_without_tail_swap=pool_end_without_tail_swap,
+            )
             return (
-                f"raise partitioning.root to at least the current {current_size}, "
-                f"but that root alone is rejected by plan_pool ({exc}); lower "
-                "partitioning.data volume sizes or partitioning.reserve_gb, "
-                "or use a larger disk"
+                f"the fixed target remains {root_spec.root.describe()} even with tail "
+                "swap excluded, so the shrink is plan-caused; against the installed "
+                f"pool, raising partitioning.root to the current {current_size} is "
+                f"rejected by plan_pool ({exc}); {alternatives}"
             )
         if raise_plan.root_size < current_sectors:  # pragma: no cover - fixed root cannot shrink
             return (
@@ -3022,6 +3030,26 @@ MaxFileSec=1month
                 "but the re-planned root still shrinks; use a larger disk"
             )
         return f"raise partitioning.root to at least the current {current_size}"
+
+    @staticmethod
+    def _btrfs_percentage_root_raise_remedy(
+        root_spec: layout_policy.DiskSpec,
+    ) -> str:
+        """Name the percentage pool entry that actually competes with the fixed reserve."""
+        if root_spec.data.kind == "partitions":
+            return (
+                "raising partitioning.root requires lowering the partitioning.data "
+                "volume percentages in the same change, or use a larger pool"
+            )
+        if root_spec.data.kind == "lvm":
+            return (
+                "raising partitioning.root requires lowering partitioning.data.pv_size "
+                "in the same change, or use a larger pool"
+            )
+        return (
+            "lowering partitioning.reserve_gb in the same change (which grows the "
+            "percentage root), or use a larger pool"
+        )
 
     def _btrfs_swap_reduction_remedy(
         self,
