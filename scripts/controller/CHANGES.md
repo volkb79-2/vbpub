@@ -12,9 +12,13 @@ no separate version number, so entries are grouped by the work that landed.
   `$TMUX`, and a pane exports it; tmux consults `TMUX_TMPDIR` only when it creates a server.
 - The already-wired `pre-tool-use` hook now refuses `tmux kill-server`, a bare `tmux kill-session`,
   and any `tmux` command that sets `TMUX_TMPDIR` without an explicit `-L`/`-S` socket, for every
-  session kind and below the forced-yield threshold. `scripts/controller/lab.sh run -- ...`,
+  session kind and below the forced-yield threshold. Wrappers (`sudo`, `env`, `xargs`, `bash -c`)
+  do not hide the verb; readers (`echo`, `grep`, `rg`) and `lab.sh run -- ...`,
   `env -u TMUX tmux -L <unique> ...`, and a targeted `kill-session -t <name>` pass; the deny
   reason names the lab. `tests/test-ctx-hooks.sh` covers the deny and allow shapes.
+- The pi-ctl extension runs the same policy for its bash `tool_call` via `ctx-hooks.py tmux-guard`
+  (commands without `tmux` are filtered before any process starts; every error fails open), so a
+  pi controller gets the same refusal as a Claude one.
 - The agctl no-server test's isolation is fixed in its branch: strip `TMUX`/`TMUX_PANE` rather
   than merely setting `TMUX_TMPDIR`, so the fixture cannot silently reach the live server.
 

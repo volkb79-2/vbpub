@@ -1,7 +1,8 @@
 import fsModule from "node:fs";
 import pathModule from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { spawn as spawnProcess } from "node:child_process";
+import { spawn as spawnProcess, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 export const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -310,6 +311,42 @@ function shellQuote(value) {
 	return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+// The tmux host-server guard is shared with the Claude PreToolUse hook: one policy in
+// hooks/ctx-hooks.py, two harness adapters. The pi-ctl extension calls it for its bash
+// tool_call; a command without the word `tmux` is filtered here so no process is spawned.
+// Fail open on every error (a broken guard must not stop a controller), matching the hook.
+export const TMUX_GUARD_SCRIPT = fileURLToPath(new URL("../hooks/ctx-hooks.py", import.meta.url));
+
+export function tmuxGuardReason(command, options = {}) {
+	const {
+		python = "python3",
+		script = TMUX_GUARD_SCRIPT,
+		run = spawnSync,
+		env = process.env,
+		timeoutMs = 5000,
+	} = options;
+	if (typeof command !== "string" || !/\btmux\b/.test(command)) return null;
+	let result;
+	try {
+		result = run(python, [script, "tmux-guard"], {
+			input: JSON.stringify({ command }),
+			encoding: "utf8",
+			timeout: timeoutMs,
+			env,
+			maxBuffer: 1024 * 1024,
+		});
+	} catch {
+		return null;
+	}
+	if (!result || result.error || result.status !== 0 || typeof result.stdout !== "string") return null;
+	try {
+		const parsed = JSON.parse(result.stdout);
+		return parsed?.block === true && typeof parsed.reason === "string" && parsed.reason ? parsed.reason : null;
+	} catch {
+		return null;
+	}
+}
+
 export function createController(pi, injected = {}, overrides = {}) {
 	if (!pi || typeof pi.on !== "function" || typeof pi.registerTool !== "function" || typeof pi.sendMessage !== "function") {
 		throw new Error("pi API must provide on, registerTool and sendMessage");
@@ -318,6 +355,7 @@ export function createController(pi, injected = {}, overrides = {}) {
 	const path = injected.path ?? pathModule;
 	const timers = injected.timers ?? globalThis;
 	const spawn = injected.spawn ?? spawnProcess;
+	const tmuxGuard = injected.tmuxGuard ?? tmuxGuardReason;
 	const now = injected.now ?? Date.now;
 	const makeId = injected.makeId ?? randomUUID;
 	const pid = injected.pid ?? process.pid;
@@ -2189,6 +2227,18 @@ export function createController(pi, injected = {}, overrides = {}) {
 	};
 	pi.registerTool(stopMonitorTool);
 
+	pi.on("tool_call", (event) => {
+		if (event?.toolName !== "bash") return undefined;
+		const command = event.input?.command;
+		if (typeof command !== "string" || !/\btmux\b/.test(command)) return undefined;
+		let reason = null;
+		try {
+			reason = tmuxGuard(command, { env });
+		} catch {
+			return undefined;
+		}
+		return reason ? { block: true, reason } : undefined;
+	});
 	pi.on("session_start", async (event, ctx) => {
 		stopped = false;
 		currentContext = ctx;
