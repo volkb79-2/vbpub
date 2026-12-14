@@ -2111,16 +2111,42 @@ def test_caller_marker_with_unfinished_state_runs_stage2(
     assert state["status"] == "running"
 
 
-def test_legacy_disk_marker_survives_post_stage2_failure(
+def test_failed_legacy_cleanup_is_not_settled_and_resume_reruns(
     tmp_path, monkeypatch,
 ):
-    """A finished disk stays complete even when a late post-step records failure."""
+    """A marker written before a failed cleanup tail does not settle stage two."""
+    actions = BoundaryActions()
+    installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
+    installer.root_fs = "ext4"
+    installer.root_partition_path = "/dev/vda3"
+    installer.root_number = 3
+    marker = Path(installer.config.state_dir) / "stage2_done"
+    marker.touch()
+    installer._install_complete_marker.touch()
+    installer.state.mark_step("cloud_init_cache_cleanup", "failed", "clean")
+    installer.state.save(phase="stage2", status="failed")
+    called = []
+    monkeypatch.setattr(installer, "_stage2", lambda: called.append("stage2"))
+    monkeypatch.setattr(installer, "_remove_controller_ssh_key", lambda: None)
+
+    assert installer.stage2_complete is False
+    assert installer.resume() is True
+
+    assert called == ["stage2"]
+
+
+@pytest.mark.parametrize("cleanup_status", ["success", "skipped"])
+def test_legacy_disk_marker_survives_post_stage2_failure(
+    tmp_path, monkeypatch, cleanup_status,
+):
+    """Successful or skipped cleanup proves a later failure happened after the guarded tail."""
     actions = BoundaryActions()
     installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
     marker = Path(installer.config.state_dir) / "stage2_done"
     install_complete = installer._install_complete_marker
     marker.touch()
     install_complete.touch()
+    installer.state.mark_step("cloud_init_cache_cleanup", cleanup_status, cleanup_status)
     installer.state.save(phase="stage2", status="failed")
     monkeypatch.setattr(
         installer,
@@ -2141,6 +2167,20 @@ def test_legacy_disk_marker_survives_post_stage2_failure(
     assert installer.stage2_complete is True
     assert installer.resume() is False
     assert not actions.planned
+
+
+def test_legacy_fixed_marker_without_cleanup_step_is_not_complete(
+    tmp_path, monkeypatch,
+):
+    """Both markers without the cleanup step are not enough to prove the guarded tail ran."""
+    actions = BoundaryActions()
+    installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
+    marker = Path(installer.config.state_dir) / "stage2_done"
+    marker.touch()
+    installer._install_complete_marker.touch()
+    installer.state.save(phase="stage2", status="failed")
+
+    assert installer.stage2_complete is False
 
 
 def test_legacy_stage2_done_with_completed_state_is_a_pure_noop(
