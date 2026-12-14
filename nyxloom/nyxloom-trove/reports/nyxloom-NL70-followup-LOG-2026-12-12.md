@@ -1471,3 +1471,49 @@ gate for either post-gate log commit.
   `git diff --check` is clean. No tests or gate were run for this log-only
   correction; the caller will run the registered project gate on the integrated
   candidate.
+
+## 2026-12-14 — integrated merge final gate evidence
+
+- The integrated gate candidate is merge commit
+  `004f117d57c02d3741c83cdaf04a5a6816d9ff64`, with parents
+  `aaaa26408902dfb78adb15766280ed8db8bc5aad` and latest main
+  `06be854be6a4859ae5ce6d2b7cf894338af957f9`. The main delta since
+  `554ad5e9` contains only `cmru/docs/SPEC.md` (4 insertions, 3 deletions).
+- The registered `nyxloom:tester-unified` gate passed at that exact candidate:
+  run `rgw-20261214T041108-p2017693-tester-unified-v1001`, host `v1001`,
+  explicit base `846faa9a158d8355639ce1f4f9a5951cd918e441`. The structured
+  verdict records PASS, exit 0, R0 PASS, R1 PASS, 2,974/2,974 changed
+  executable lines, 628/628 branches, 14 considered files, and 100.0%;
+  Assay was `12.4.2.dev3083+g004f117d5`. R1 roots are `src`,
+  `tools/jsonl-metrics.py`, and `tools/nl70_receipt_row.py`.
+- Gate evidence:
+  - Structured verdict:
+    `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261214T041108-p2017693-tester-unified-v1001.verdict-1.json`
+  - Wrapper log:
+    `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261214T041108-p2017693-tester-unified-v1001.log`
+  - Controller lane log:
+    `/home/vscode/controller/remote-gates/rgw-20261214T041108-p2017693-tester-unified-v1001/lane.log`
+- Source fields are kept distinct: the structured verdict records the judged
+  commit, resolved explicit base, verdict, coverage, Assay version, and R1
+  roots. The wrapper log records the run id and host and reports
+  `slice_oom_kill_delta=0` for the host gate-slice aggregate. This is not
+  per-lane memory accounting; the lane log says the lane declares no
+  `resources.memory` and is not memory-accounted.
+- After writing this section and before commit, the working-tree diff from the
+  fixed gate SHA (covering this pending append) was:
+
+  ```text
+  $ git diff --name-only 004f117d57c02d3741c83cdaf04a5a6816d9ff64
+  nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md
+  exit status: 0
+  ```
+
+  `git diff --check` exited 0 with no output.
+- Self-review of the complete pending diff: it appends only this evidence
+  section. The merge parents, main delta, gate fields, and artifact paths match
+  their recorded sources; the OOM field is scoped to the host gate-slice
+  aggregate, and lane memory accounting is reported separately. The whole-tree
+  command is a working-tree diff from the fixed gate SHA, not a commit-range
+  comparison. The registered gate passed at `004f117d`; this log-only append
+  was made after that gate and makes no code or test change. No tests or gate
+  were run for this append, and the gate was not rerun.
