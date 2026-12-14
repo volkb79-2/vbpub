@@ -70,6 +70,8 @@ def _load(tmp_path: Path, text: str):
     ('[project.auto_install]\nafter_release = ["venv:/opt/mdt/venv"]', "bundle", "bundle"),
     ('[project.remote_rollout]\nafter_release = ["dc-rollout:/missing"]', "bundle", "bundle"),
     ('[project.remote_rollout]\nother = []', "wheel", "unknown keys"),
+    ('auto_install = "venv:/opt/mdt/venv"', "wheel", "must be a table"),
+    ('remote_rollout = "dc-rollout:/hook"', "wheel", "must be a table"),
 ])
 def test_config_refusals_name_project_and_destination(tmp_path, capsys, extra, artifacts, problem):
     with pytest.raises(SystemExit) as exc:
@@ -453,3 +455,223 @@ def test_cmru_has_no_remote_transport():
     assert '"ssh"' not in text and "'ssh'" not in text
     assert "CONTROLLER_REMOTE_GATE_HOSTS" not in text
     assert text.count("subprocess.run(argv, capture_output=True, text=True, check=False)") == 1
+
+
+@pytest.mark.parametrize("problem,change", [
+    ("manifest project", lambda manifest: manifest.update(project="other")),
+    ("unsafe retained artifact directory", lambda manifest: manifest["artifacts"][0].update(directory="../dist")),
+    ("unsafe retained artifact directory", lambda manifest: manifest["artifacts"][0].update(directory=3)),
+    ("unsafe retained artifact directory", lambda manifest: manifest["artifacts"][0].update(directory=r"dist\evil")),
+    ("unsafe retained artifact path", lambda manifest: manifest["artifacts"][0]["files"][0].update(path="../escape.whl")),
+    ("unsafe retained artifact path", lambda manifest: manifest["artifacts"][0]["files"][0].update(path=None)),
+    ("unsafe retained artifact path", lambda manifest: manifest["artifacts"][0]["files"][0].update(path=r"dist\evil.whl")),
+    ("unsafe retained artifact path", lambda manifest: manifest["artifacts"][0]["files"][0].update(path="/escape.whl")),
+    ("exactly one retained artifact", lambda manifest: manifest["artifacts"][0].update(files=[])),
+    ("exactly one retained artifact", lambda manifest: manifest["artifacts"][0]["files"][0].update(path="notes.txt")),
+    ("source commit", lambda manifest: manifest.update(source_commit="")),
+])
+def test_retained_manifest_refuses_unsafe_or_incomplete_inventory(tmp_path, problem, change):
+    wheel = _wheel(tmp_path, "internal")
+    manifest_path = wheel.parent.parent / "build.json"
+    manifest = json.loads(manifest_path.read_text())
+    change(manifest)
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(rollout.RolloutError, match=problem):
+        rollout._retained_artifact(_project(tmp_path, "internal"), [wheel.parent.parent], "build-1", "internal")
+
+
+def test_retained_artifact_refuses_wrong_root_missing_file_and_wrong_distribution(tmp_path):
+    wheel = _wheel(tmp_path, "released")
+    project = _project(tmp_path, "released")
+    root = wheel.parent.parent
+    with pytest.raises(rollout.RolloutError, match="expected one retained artifact root"):
+        rollout._retained_artifact(project, [tmp_path], "demo-v1.2.3", "released")
+    with pytest.raises(rollout.RolloutError, match="expected one retained artifact root"):
+        rollout._retained_artifact(project, [root, root], "demo-v1.2.3", "released")
+    wheel.unlink()
+    with pytest.raises(rollout.RolloutError, match="retained artifact is missing"):
+        rollout._retained_artifact(project, [root], "demo-v1.2.3", "released")
+    wheel.write_bytes(b"retained wheel bytes")
+    project.scm_dist = "other"
+    with pytest.raises(rollout.RolloutError, match="configured distribution"):
+        rollout._retained_artifact(project, [root], "demo-v1.2.3", "released")
+    project.scm_dist = "demo"
+    moved = root.with_name("moved")
+    root.rename(moved)
+    root.symlink_to(moved, target_is_directory=True)
+    with pytest.raises(rollout.RolloutError, match="root is missing or unsafe"):
+        rollout._retained_artifact(project, [root], "demo-v1.2.3", "released")
+
+
+def test_retained_nonwheel_internal_version_and_bad_name(tmp_path):
+    wheel = _wheel(tmp_path, "internal")
+    root = wheel.parent.parent
+    archive = wheel.with_name("demo-v1.2.3.tar.xz")
+    wheel.rename(archive)
+    manifest = json.loads((root / "build.json").read_text())
+    entry = manifest["artifacts"][0]["files"][0]
+    entry["path"] = archive.name
+    (root / "build.json").write_text(json.dumps(manifest))
+    project = _project(tmp_path, "internal")
+    project.artifacts = ("tarball",)
+    assert rollout._retained_artifact(project, [root], "build-1", "internal").version == "1.2.3"
+    bad = archive.with_name("wrong.tar.xz")
+    archive.rename(bad)
+    entry["path"] = bad.name
+    (root / "build.json").write_text(json.dumps(manifest))
+    with pytest.raises(rollout.RolloutError, match="cannot read version"):
+        rollout._retained_artifact(project, [root], "build-1", "internal")
+
+
+def test_retained_release_coordinate_must_match_wheel(tmp_path):
+    wheel = _wheel(tmp_path, "released")
+    root = wheel.parent.parent
+    manifest = json.loads((root / "release.json").read_text())
+    entry = manifest["artifacts"][0]["files"][0]
+    renamed = wheel.with_name("demo-2.0.0-py3-none-any.whl")
+    wheel.rename(renamed)
+    entry["path"] = renamed.name
+    (root / "release.json").write_text(json.dumps(manifest))
+    with pytest.raises(rollout.RolloutError, match="does not match retained wheel tag"):
+        rollout._retained_artifact(_project(tmp_path, "released"), [root], "demo-v1.2.3", "released")
+
+
+def test_evidence_fallback_paths_are_project_scoped(tmp_path):
+    project = _project(tmp_path, "released")
+    expected = tmp_path / "demo/evidence/cmru-rollout"
+    assert rollout._fallback_evidence_path(project, [], "../bad").parent == expected
+    assert rollout._fallback_evidence_path(project, [tmp_path / "demo/artifacts/other"], "demo-v1").parent == expected
+    assert rollout._fallback_evidence_path(project, [tmp_path / "other/artifacts/demo-v1"], "demo-v1").parent == expected
+    assert rollout._fallback_evidence_path(project, [tmp_path / "demo/logs/demo-v1"], "demo-v1").parent == expected
+    assert rollout._fallback_evidence_path(project, [tmp_path / "demo/logs/cmru-release/demo-v1"], "demo-v1").parent == expected
+
+
+def test_evidence_atomic_write_cleans_temporary_on_replace_failure(tmp_path, monkeypatch):
+    destination = tmp_path / "evidence/event.json"
+    def fail_replace(_source, _destination):
+        raise OSError("read-only evidence")
+    monkeypatch.setattr(rollout.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="read-only evidence"):
+        rollout._write_evidence(destination, {"status": "ok"})
+    assert list(destination.parent.iterdir()) == []
+
+
+def test_local_probe_refuses_missing_python_and_failed_probe(tmp_path):
+    venv = tmp_path / "venv"
+    with pytest.raises(rollout.LocalInstallError, match="no executable Python"):
+        rollout._installed_version(venv, "demo")
+    python = venv / "bin/python"
+    python.parent.mkdir(parents=True)
+    python.write_text("#!/bin/sh\necho probe-failed >&2\nexit 9\n")
+    python.chmod(0o755)
+    with pytest.raises(rollout.LocalInstallError, match="probe-failed"):
+        rollout._installed_version(venv, "demo")
+
+
+def test_installer_override_refuses_non_executable_file(tmp_path, monkeypatch):
+    installer = tmp_path / "installer.sh"
+    installer.write_text("#!/bin/sh\nexit 0\n")
+    monkeypatch.setenv("CMRU_ROLLOUT_INSTALLER", str(installer))
+    with pytest.raises(rollout.LocalInstallError, match="CMRU_ROLLOUT_INSTALLER"):
+        rollout._resolve_installer()
+
+
+def test_local_installer_refuses_wrong_wheel_name_and_nonzero_script(tmp_path, monkeypatch):
+    wheel = _wheel(tmp_path, "internal")
+    retained = rollout._retained_artifact(_project(tmp_path, "internal"), [wheel.parent.parent], "build-1", "internal")
+    installer = tmp_path / "installer.sh"
+    installer.write_text("#!/bin/sh\n" + rollout.INSTALLER_BASE_LINE + "\n"
+                         + rollout.INSTALLER_VENV_LINE + "\necho install-failed >&2\nexit 7\n")
+    installer.chmod(0o755)
+    monkeypatch.setenv("CMRU_ROLLOUT_INSTALLER", str(installer))
+    monkeypatch.setattr(rollout, "_installed_version", lambda *_: "1.0.0")
+    wrong = rollout.RetainedArtifact(wheel.with_name("wrong-1.2.3-py3-none-any.whl"), retained.sha256,
+                                     retained.version, retained.tag, retained.commit, retained.evidence_path)
+    with pytest.raises(rollout.LocalInstallError, match="installer expects"):
+        rollout._install_local("venv:/opt/mdt/venv", _project(tmp_path, "internal"), wrong)
+    with pytest.raises(rollout.LocalInstallError, match="installer exit 7: install-failed"):
+        rollout._install_local("venv:/opt/mdt/venv", _project(tmp_path, "internal"), retained)
+
+
+def test_hook_spawn_error_is_reported_with_argv(tmp_path, monkeypatch):
+    wheel = _wheel(tmp_path, "internal")
+    hook = tmp_path / "hook.sh"
+    hook.write_text("#!/bin/sh\n")
+    hook.chmod(0o755)
+    retained = rollout._retained_artifact(_project(tmp_path, "internal"), [wheel.parent.parent], "build-1", "internal")
+    def fail_spawn(*_args, **_kwargs):
+        raise OSError("exec denied")
+    monkeypatch.setattr(rollout.subprocess, "run", fail_spawn)
+    report = rollout._invoke_hook(f"dc-rollout:{hook}", _project(tmp_path, "internal"), retained, "internal")
+    assert report["status"] == "DEGRADED"
+    assert report["stderr_tail"] == "exec denied"
+    assert report["argv"][-2:] == ["--evidence", str(retained.evidence_path)]
+
+
+def test_rollout_evidence_failures_keep_transaction_degraded(tmp_path, monkeypatch):
+    wheel = _wheel(tmp_path, "internal")
+    root = wheel.parent.parent
+    project = _project(tmp_path, "internal")
+    assert rollout.run_post_transaction({"demo": project}, ["demo"], [root], {"demo": "build-1"},
+                                        channel="internal", commit="a" * 40) == []
+    project.remote_rollout = {"after_build": ("dc-rollout:/missing/hook",)}
+    original_write = rollout._write_evidence
+    def fail_write(_path, _data):
+        raise OSError("disk full")
+    monkeypatch.setattr(rollout, "_write_evidence", fail_write)
+    missing = rollout.run_post_transaction({"demo": project}, ["demo"], [], {"demo": "build-1"},
+                                            channel="internal", commit="a" * 40)
+    assert missing[0]["status"] == "DEGRADED"
+    assert "could not write evidence" in missing[0]["error"]
+    before_hook = rollout.run_post_transaction({"demo": project}, ["demo"], [root], {"demo": "build-1"},
+                                                channel="internal", commit="a" * 40)
+    assert before_hook[0]["status"] == "DEGRADED"
+    assert "could not write evidence" in before_hook[0]["error"]
+    monkeypatch.setattr(rollout, "_write_evidence", original_write)
+    calls = []
+    def fail_second(path, data):
+        calls.append(data.copy())
+        if len(calls) == 2:
+            raise OSError("update denied")
+        original_write(path, data)
+    monkeypatch.setattr(rollout, "_write_evidence", fail_second)
+    after_hook = rollout.run_post_transaction({"demo": project}, ["demo"], [root], {"demo": "build-1"},
+                                               channel="internal", commit="a" * 40)
+    assert after_hook[0]["status"] == "DEGRADED"
+    assert "could not update evidence" in after_hook[0]["error"]
+    assert len(calls) == 2
+
+
+def test_local_failure_and_evidence_failure_are_reported(tmp_path, monkeypatch):
+    wheel = _wheel(tmp_path, "internal")
+    root = wheel.parent.parent
+    project = _project(tmp_path, "internal")
+    project.auto_install = {"after_build": ("venv:/opt/mdt/venv",)}
+    def fail_install(*_args):
+        raise rollout.LocalInstallError("install refused")
+    monkeypatch.setattr(rollout, "_install_local", fail_install)
+    result = rollout.run_post_transaction({"demo": project}, ["demo"], [root], {"demo": "build-1"},
+                                           channel="internal", commit="a" * 40)
+    assert result[0]["status"] == "DEGRADED"
+    assert "install refused" in result[0]["error"]
+    def fail_write(*_args):
+        raise OSError("disk full")
+    monkeypatch.setattr(rollout, "_write_evidence", fail_write)
+    result = rollout.run_post_transaction({"demo": project}, ["demo"], [root], {"demo": "build-1"},
+                                           channel="internal", commit="a" * 40)
+    assert result[0]["status"] == "DEGRADED"
+    assert "could not write evidence" in result[0]["error"]
+
+
+def test_current_local_version_still_runs_configured_remote_hook(tmp_path, monkeypatch):
+    wheel = _wheel(tmp_path, "internal")
+    project = _project(tmp_path, "internal")
+    project.auto_install = {"after_build": ("venv:/opt/mdt/venv",)}
+    project.remote_rollout = {"after_build": ("dc-rollout:/missing/hook",)}
+    monkeypatch.setattr(rollout, "_installed_version", lambda *_: "1.2.3")
+    outcome = rollout.run_post_transaction({"demo": project}, ["demo"], [wheel.parent.parent],
+                                            {"demo": "build-1"}, channel="internal", commit="a" * 40)
+    assert outcome[0]["status"] == "DEGRADED"
+    evidence = json.loads((tmp_path / "demo/evidence/cmru-rollout/build-1.json").read_text())
+    assert evidence["local"]["status"] == "already current"
+    assert evidence["remote"]["status"] == "DEGRADED"

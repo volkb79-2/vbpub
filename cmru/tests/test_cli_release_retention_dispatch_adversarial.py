@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -94,6 +95,32 @@ def test_resumed_release_retains_by_default_with_no_flags(monkeypatch, tmp_path,
     assert out.count("[WARN] Release evidence was retained only") == 1
     assert str(retained[0]) in out and str(retained[1]) in out
     assert "--drain-root" in out and "removable caller worktree" in out
+
+
+def test_resumed_release_runs_rollout_after_retention(monkeypatch, tmp_path, capsys):
+    retained = [tmp_path / "demo/artifacts/demo-v1"]
+    workspace, seen = _dispatch_fixture(monkeypatch, tmp_path, retained)
+    original_config = cli.load_config(tmp_path / "cmru.toml")
+    project = replace(original_config[1]["demo"], remote_rollout={"after_release": ("dc-rollout:/hook",)})
+    monkeypatch.setattr(cli, "load_config", lambda _: (
+        original_config[0], {"demo": project}, *original_config[2:],
+    ))
+    order = []
+    original_retain = cli.transaction.retain_success_outputs
+    def record_retain(*args, **kwargs):
+        order.append("retained")
+        return original_retain(*args, **kwargs)
+    monkeypatch.setattr(cli.transaction, "retain_success_outputs", record_retain)
+    def fake_rollout(configs, names, paths, coordinates, *, channel, commit):
+        order.append("rollout")
+        assert configs == {"demo": project} and names == ["demo"]
+        assert paths == retained and coordinates == {"demo": "demo-v1"}
+        assert (channel, commit) == ("released", "a" * 40)
+        return [{"name": "demo", "status": "DEGRADED", "error": "hook /hook exit 7"}]
+    monkeypatch.setattr(cli.rollout, "run_post_transaction", fake_rollout)
+    assert cli.main(["release", "--resume", str(workspace.path), "--config", str(tmp_path / "cmru.toml")]) == 0
+    assert order == ["retained", "rollout"] and len(seen) == 1
+    assert "post-transaction rollout DEGRADED: hook /hook exit 7" in capsys.readouterr().out
 
 
 def test_resumed_release_with_drain_root_reports_durable_paths_without_warning(

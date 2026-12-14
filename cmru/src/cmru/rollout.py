@@ -112,11 +112,7 @@ def _retained_artifact(
     elif channel == "released" and coordinate.startswith(f"{name}-v"):
         version = coordinate[len(name) + 2:]
     else:
-        stem = wheel.name
-        for suffix in (".tar.xz", ".tar.gz", ".tgz", ".pyz"):
-            if stem.endswith(suffix):
-                stem = stem[:-len(suffix)]
-                break
+        stem = re.sub(r"\.(?:tar\.(?:xz|gz)|tgz|pyz)$", "", wheel.name)
         match = re.fullmatch(re.escape(name) + r"-v?(.+)", stem)
         if not match:
             raise RolloutError(f"{name}: cannot read version from retained artifact {wheel.name}")
@@ -356,7 +352,7 @@ def run_post_transaction(
                     outcome.update(status="DEGRADED", error=f"could not write evidence {wheel.evidence_path}: {exc}")
                     outcomes.append(outcome)
                     continue
-            elif not remote:
+            else:
                 outcome.update(status="already current")
                 outcome.pop("evidence")
         if remote:
