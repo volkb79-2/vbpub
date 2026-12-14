@@ -39829,6 +39829,65 @@ class TestTempRootConfig:
         assert stale.is_dir() and old_default.is_dir()
         assert f"system temp {default}; configured temp {configured}" in output
 
+    def test_doctor_records_the_configured_temp_root(
+            self, tmp_path, monkeypatch, capsys):
+        """`doctor` must report an OK root and FAIL a broken one, and neither
+        may raise: the first two arms of its temp-root record are the only
+        place an operator learns the effective source."""
+        repo = make_repo(tmp_path)
+        configured = tmp_path / "configured"
+        configured.mkdir()
+        monkeypatch.chdir(make_project(
+            repo, self._HOST_LANE.replace(
+                "[environments.local]",
+                f"[defaults]\ntemp_root = {json.dumps(str(configured))}\n"
+                "[environments.local]")))
+        assert run_gate.main(["doctor"]) == 0
+        output = capsys.readouterr().out
+        assert "[OK] temp root" in output
+        assert str(configured) in output
+        assert "[defaults].temp_root in" in output
+
+    def test_doctor_fails_a_broken_configured_temp_root(
+            self, tmp_path, monkeypatch, capsys):
+        repo = make_repo(tmp_path)
+        configured = tmp_path / "configured"
+        configured.write_text("not a directory")
+        monkeypatch.chdir(make_project(
+            repo, self._HOST_LANE.replace(
+                "[environments.local]",
+                f"[defaults]\ntemp_root = {json.dumps(str(configured))}\n"
+                "[environments.local]")))
+        # `doctor` exits 2 for any FAIL check (`return 2 if fail_n else 0`,
+        # run_gate.py:13231) — not 1. Measured, not assumed.
+        assert run_gate.main(["doctor"]) == 2
+        captured = capsys.readouterr()
+        output = captured.out + captured.err
+        assert "[FAIL] temp root" in output
+        assert "not a directory" in output
+
+    def test_active_scratch_run_receives_the_resolved_temp_root(
+            self, tmp_path, monkeypatch):
+        """`_dispatch` is what hands the resolution to the scratch run; without
+        it `_scratch_root` would silently use the built-in default."""
+        repo = make_repo(tmp_path)
+        configured = tmp_path / "configured"
+        configured.mkdir()
+        project = make_project(
+            repo, self._HOST_LANE.replace(
+                "[environments.local]",
+                f"[defaults]\ntemp_root = {json.dumps(str(configured))}\n"
+                "[environments.local]"))
+        state = run_gate._active_scratch_run()
+        assert state is not None, "the suite fixture must open a scratch run"
+        monkeypatch.setattr(run_gate, "_begin_scratch_run", lambda: state)
+        monkeypatch.chdir(project)
+        assert run_gate.main(["suite", "--dry-run"]) == 0
+        assert state.explicit_temp_root is True
+        assert state.temp_root == configured
+        assert f"[defaults].temp_root in {project / 'run-gate.toml'}" in \
+            state.temp_root_source
+
     def test_prune_does_not_remove_the_configured_base_itself(
             self, tmp_path, monkeypatch, capsys):
         repo = make_repo(tmp_path)
