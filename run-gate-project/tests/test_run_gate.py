@@ -39888,6 +39888,27 @@ class TestTempRootConfig:
         assert f"[defaults].temp_root in {project / 'run-gate.toml'}" in \
             state.temp_root_source
 
+    def test_dispatch_without_an_active_scratch_run_still_refuses(
+            self, tmp_path, monkeypatch, capsys):
+        """`_dispatch` is a public entry point (nested invocations call it
+        directly), so the two `None` arms must be real decisions: no active
+        scratch run means the resolution is simply not recorded, and an
+        explicit root then refuses by name instead of preflighting nothing.
+        """
+        repo = make_repo(tmp_path)
+        configured = tmp_path / "configured"
+        configured.mkdir()
+        project = make_project(
+            repo, self._HOST_LANE.replace(
+                "[environments.local]",
+                f"[defaults]\ntemp_root = {json.dumps(str(configured))}\n"
+                "[environments.local]"))
+        monkeypatch.setattr(run_gate, "_active_scratch_run", lambda: None)
+        monkeypatch.chdir(project)
+        result = run_gate._dispatch(["suite", "--dry-run"])
+        assert result.verdict == "ERROR"
+        assert "requires an active scratch run" in result.reason
+
     def test_prune_does_not_remove_the_configured_base_itself(
             self, tmp_path, monkeypatch, capsys):
         repo = make_repo(tmp_path)
