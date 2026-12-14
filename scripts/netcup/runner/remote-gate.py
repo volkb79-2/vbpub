@@ -1454,7 +1454,20 @@ def collect(ctx: Ctx, host: Host, meta: dict, run_dir: Path) -> int:
         raise GateError(
             f"run {name}: lane {meta['lane']} reported PASS but job.log does not bind checkout to {meta['sha']}", 3)
     reason = reason_of(lane_log, job_log, verdict, rc)
-    result = {"lane": meta["lane"], "verdict": verdict, "exit_code": rc}
+    # THE RECORD CARRIES THE BINDING (CTL-118). Until now the PASS check above ran and its OUTCOME was
+    # then thrown away: `result` was built without a sha, so a reader could not tell a binding that
+    # passed from one that never ran. Measured live on 2026-12-14, twice, on runs that PASSED:
+    # `result.json` was exactly {"lane", "verdict", "exit_code"}. `meta["sha"]` is the REQUESTED sha
+    # and the check above proved the job checked that exact commit out, so recording it here states
+    # what was VERIFIED, not what was asked for.
+    # `binding` says WHICH fact `sha` is: "verified" only when the PASS check above passed (the job's
+    # own checkout line matched), else "requested" (what was asked for; unproven). A single field
+    # cannot be honest both ways, and a reader that treats an unverified sha as bound is exactly the
+    # false-PASS hazard this entry is about.
+    bound = verdict == "PASS" and job_binds_sha(job_log, meta["sha"])
+    result = {"lane": meta["lane"], "verdict": verdict, "exit_code": rc,
+              "sha": meta["sha"], "project_dir": meta.get("project_dir", ""),
+              "binding": "verified" if bound else "requested"}
     if reason:
         result["reason"] = reason
     (run_dir / "result.json").write_text(json.dumps(result) + "\n")

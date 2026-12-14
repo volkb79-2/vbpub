@@ -365,9 +365,16 @@ wait -n -p done_pid "$done_waiter" || true
 python3 "$READER" --hosts-file "$ROOT/controller/reader-hosts.json" --out-dir "$ROOT/controller/remote-gates" collect "$name" \
   > "$ROOT/collect.out" 2>&1 || { cat "$ROOT/collect.out" >&2; fail 'collect could not recover the interrupted run record'; }
 contains "$ROOT/collect.out" "lane small verdict PASS; exit_code 0" 'collect reads the interrupted run after completion'
-python3 - "$ROOT/controller/remote-gates/$name/result.json" <<'PY' || fail 'collect did not write the interrupted run result'
+python3 - "$ROOT/controller/remote-gates/$name/result.json" "$SHA" <<'PY' || fail 'collect did not write the interrupted run result'
 import json, sys
-assert json.load(open(sys.argv[1], encoding="utf-8"))["verdict"] == "PASS"
+result = json.load(open(sys.argv[1], encoding="utf-8"))
+assert result["verdict"] == "PASS", result
+# CTL-118: the record must carry WHAT IT WAS BOUND TO, not only the verdict. A PASS whose record
+# omits the sha cannot be told apart from one that was never checked -- which is how two live
+# 2026-12-14 runs shipped a PASS no reader could tie to a tree.
+assert result["sha"] == sys.argv[2], f"sha is {result.get('sha')!r}, expected {sys.argv[2]!r}"
+assert result["binding"] == "verified", f"a PASS must record binding=verified, got {result.get('binding')!r}"
+assert result["project_dir"], "the record must name the project the lane judged"
 PY
 [[ $(find "$ROOT/controller/logs" -name '*.verdict-*.json' | wc -l) == 0 ]] \
   || fail 'the interrupted wrapper published a final log or copied artifacts without running'
