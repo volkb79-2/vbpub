@@ -152,7 +152,8 @@ def _held(paths: tuple[pathlib.Path, ...]) -> ag_sources.LockTable:
 
 def _view(git: gitstate.GitView, run_set: ag_runs.RunSet, *, slots=(), results=(), peers=(), handover: float | None = 1000.0,
           now: float = 4000.0, locks: ag_sources.LockTable | None = None, merge_queue: str = "",
-          slots_detail: str = "", results_detail: str = "", peers_detail: tuple[str, ...] = ()) -> agg.View:
+          slots_detail: str = "", results_detail: str = "", peers_detail: tuple[str, ...] = (),
+          phase: str = "", phase_next: str = "", phase_detail: str = "") -> agg.View:
     return agg.View(
         git=git, run_set=run_set, slots=tuple(slots), results=tuple(results), peers=tuple(peers),
         handover_path="/repo/.controller-state/HANDOFF.md", handover_mtime=handover,
@@ -160,6 +161,7 @@ def _view(git: gitstate.GitView, run_set: ag_runs.RunSet, *, slots=(), results=(
         locks=locks if locks is not None else ag_sources.LockTable((), True, ""),
         slots_detail=slots_detail, results_detail=results_detail, peers_detail=peers_detail,
         merge_queue=merge_queue, merge_queue_detail="" if merge_queue else "no MERGE QUEUE line in the handover",
+        phase=phase, phase_next=phase_next, phase_detail=phase_detail,
     )
 
 
@@ -551,6 +553,9 @@ def test_the_header_lists_merge_candidates_leases_live_runs_and_ages(tmp_path):
     text = agg.render_header(agg.rows_from_inputs(view), view)
 
     assert text.splitlines() == [
+        # AGC-25: the caller's own claim leads the block, and `none` is a real answer for a
+        # session that never emitted — never a default phase, which would claim work is happening.
+        "PHASE none",
         "MERGE 1: plat-19m-acceptkit-20261125_020339 " + "2" * 9,
         "LEASES 1: v1001 v1001.slot1 pid 7",
         "LIVE 1: plat-19m-pi-y1 luna <50k",
@@ -677,10 +682,13 @@ def test_each_header_line_is_bounded_so_the_later_sections_survive_a_large_estat
 
     assert len(text.encode("utf-8")) <= agg.HEADER_LIMIT
     assert agg.HEADER_MARKER not in text
-    assert [line.split()[0] for line in lines] == ["MERGE", "LEASES", "LIVE", "PEERS", "HANDOVER"]
-    assert "+192 more" in lines[0]
-    assert "+92 more" in lines[2]
-    assert "+42 more" in lines[3]
+    # PHASE leads (AGC-25) and is ONE bounded line whatever the estate, so it neither
+    # crowds the block nor gets crowded out by it.
+    assert [line.split()[0] for line in lines] == ["PHASE", "MERGE", "LEASES", "LIVE", "PEERS", "HANDOVER"]
+    assert lines[0] == "PHASE none"
+    assert "+192 more" in lines[1]
+    assert "+92 more" in lines[3]
+    assert "+42 more" in lines[4]
 
 
 def test_the_merge_queue_line_is_read_from_the_handover_when_it_exists(tmp_path):
@@ -688,7 +696,7 @@ def test_the_merge_queue_line_is_read_from_the_handover_when_it_exists(tmp_path)
 
     text = agg.render_header(agg.rows_from_inputs(view), view)
 
-    assert text.splitlines()[0] == "MERGE QUEUE 1: q293 plat-19m, q294 core-ciu [the current handover's MERGE QUEUE line (prose), unverified]"
+    assert text.splitlines()[1] == "MERGE QUEUE 1: q293 plat-19m, q294 core-ciu [the current handover's MERGE QUEUE line (prose), unverified]"
 
 
 def test_the_merge_line_falls_back_to_unmerged_branches_only_when_the_queue_is_absent(tmp_path):
@@ -698,7 +706,7 @@ def test_the_merge_line_falls_back_to_unmerged_branches_only_when_the_queue_is_a
 
     # The label itself says which source this is: `MERGE` is the DESIGN 8 item 1d fallback,
     # `MERGE QUEUE` is the handover line.
-    assert text.splitlines()[0] == "MERGE 1: plat-19m-acceptkit " + "2" * 9
+    assert text.splitlines()[1] == "MERGE 1: plat-19m-acceptkit " + "2" * 9
     assert "MERGE QUEUE" not in text
     assert view.merge_queue_detail == "no MERGE QUEUE line in the handover"
 
@@ -864,7 +872,7 @@ def test_the_header_flag_prints_the_header_text(monkeypatch, tmp_path):
 
     assert agg.run(Args(header=True), runtime, config=_config(tmp_path)) == 0
 
-    assert str(runtime.output.last).startswith("MERGE 1: plat-19m-acceptkit")
+    assert str(runtime.output.last).startswith("PHASE none\nMERGE 1: plat-19m-acceptkit")
 
 
 def test_the_header_refuses_a_json_request_with_the_documented_exit_code(monkeypatch, tmp_path):
@@ -1000,3 +1008,82 @@ def test_a_merge_list_that_is_present_but_does_not_name_the_branch_is_no(tmp_pat
 
     assert row.unmerged == ("plat-19m-acceptkit",)
     assert "merge candidate" in row.fields["merged"].detail
+
+
+def test_the_header_renders_a_claim_as_one_phase_line(tmp_path):
+    # The rendering half: what `_own_phase` returns is what the header shows.
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, ()), phase="READY-FOR-COMPACT",
+                 phase_next="handover written")
+    text = agg.render_header(agg.rows_from_inputs(view), view)
+    assert text.splitlines()[0] == 'PHASE READY-FOR-COMPACT next="handover written"'
+
+
+def test_a_long_next_step_is_bounded_in_the_phase_line(tmp_path):
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, ()), phase="IMPLEMENTING",
+                 phase_next="x" * 200)
+    line = agg._phase_line(view)
+    assert len(line.encode("utf-8")) < 120
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        ({"phase": "", "phase_detail": ""}, "PHASE none"),
+        ({"phase": "", "phase_detail": "no CTL_SESSION_ID in this shell"}, "PHASE no CTL_SESSION_ID in this shell"),
+        ({"phase": "BLOCKED", "phase_next": ""}, "PHASE BLOCKED"),
+    ],
+)
+def test_the_phase_line_distinguishes_never_said_from_could_not_read(kwargs, expected, tmp_path):
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, ()), **kwargs)
+    assert agg._phase_line(view) == expected
+
+
+def test_own_phase_reads_the_callers_emitted_claim(tmp_path, monkeypatch):
+    # The reading half: the SAME resolution `agctl state` uses, so a session sees its own
+    # claim — and `none` when it has never spoken.
+    from agctl import state_cli
+    from agctl import state as ag_state
+
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    monkeypatch.setenv("CTL_SESSION_ID", "own-session")
+    state_cli.append(
+        state_cli.state_path("own-session"),
+        ag_state.SessionState(session="own-session", phase="READY-FOR-COMPACT", next="handover written"),
+    )
+
+    assert agg._own_phase() == ("READY-FOR-COMPACT", "handover written", "")
+
+
+def test_own_phase_reports_a_session_id_that_cannot_be_a_filename(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    monkeypatch.setenv("CTL_SESSION_ID", "../escape")
+    phase, next_text, detail = agg._own_phase()
+    assert phase == "" and next_text == ""
+    assert "not a path" in detail
+
+
+def test_own_phase_says_so_when_the_shell_carries_no_session_id(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    monkeypatch.delenv("CTL_SESSION_ID", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    phase, _next, detail = agg._own_phase()
+    assert phase == "" and "no CTL_SESSION_ID" in detail
+
+
+def test_own_phase_reports_an_unreadable_state_file_instead_of_none(tmp_path, monkeypatch):
+    # A permission error is not "never said": the detail must say so, because a blank
+    # would read as "no phase applies", which is itself a claim.
+    from agctl import state_cli
+
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    monkeypatch.setenv("CTL_SESSION_ID", "locked")
+    path = state_cli.state_path("locked")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("", encoding="utf-8")
+    path.chmod(0o000)
+    try:
+        phase, _next, detail = agg._own_phase()
+    finally:
+        path.chmod(0o644)
+    assert phase == ""
+    assert "cannot read" in detail
