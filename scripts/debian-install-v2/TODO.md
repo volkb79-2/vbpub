@@ -114,6 +114,25 @@ documented check is not its real check** (with the vfat UUID shape and the `stag
 and IC-M1c should be rewritten to name the fstab row plus the errno differential, or to define the
 check as a `btrfs` operation run with full privilege on the host after first boot.
 
+### And IC-M1's "swapfile on" cannot be met by the swap mechanism that exists
+
+`debian-rollback/docs/DESIGN-INSTALL-CONVERGENCE.md` §C6 says btrfs swap is **a swapfile in `@swap`**, made by
+v2 with `btrfs filesystem mkswapfile` (listed as unknown **U7**). Measured: **`mkswapfile` appears nowhere
+outside those two design lines** — there is no implementation. `BtrfsBackend.format_swap`
+(`root_backends.py:145`) is explicitly "a swap partition is a plain block device: the same `mkswap` ran on ext4
+hosts", and `@swap` is in `RESERVED_BTRFS_SUBVOLUMES` (`layout_policy.py:107-111`) precisely because it belongs
+to the ISO layout, so a config may not declare it.
+
+So today `swap_policy: on` on a btrfs root produces **swap partitions carved out of the disk tail** and refuses
+without `swap_partition_count >= 1` (`layout_policy.py:652-656`) — which is *not* what the milestone text
+describes. Two consequences:
+
+- An acceptance run cannot honestly record "swapfile on" from a btrfs install until U7 is implemented. A
+  `PARTUUID=… none swap sw` row with no `/swap/swapfile` is a **different** mechanism, and writing "swap on"
+  against the milestone would be the same class of false green as the `stage2_done` marker.
+- The existing acceptance sequence ran `swap_policy: off`, so **neither** shape has been exercised. Say
+  which one the milestone means before claiming either.
+
 ## OPEN (IC-M1a follow-ups, 2026-11-24): btrfs swap, installed-host re-benchmark, and integration
 
 **Status:** open by the IC-M1a package split; no host or VM work belongs here.
