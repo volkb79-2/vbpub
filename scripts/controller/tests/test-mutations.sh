@@ -72,6 +72,11 @@ expect_killed compact-resume-no-changed-receipt \
 expect_killed compact-resume-no-session-id-check \
   env COMPACT_RESUME_SCRIPT="$ROOT/mutants/scripts/controller/compact-resume-no-session-id-check" \
     bash "$SCRIPT_DIR/test-compact-resume.sh"
+# A6: the socket seam lives in resume-lib.sh, which the wrapper sources from its own
+# directory, so this mutant is a VARIANT DIRECTORY addressed as its compact-resume.sh.
+expect_killed resume-lib-socket-ignored \
+  env COMPACT_RESUME_SCRIPT="$ROOT/mutants-resume-socket-ignored/scripts/controller/compact-resume.sh" \
+    bash "$SCRIPT_DIR/test-compact-resume.sh"
 expect_killed compact-receipt-any-source \
   env CTX_HOOKS_SCRIPT="$ROOT/mutants/scripts/controller/compact-receipt-any-source" \
     bash "$SCRIPT_DIR/test-ctx-hooks.sh"
