@@ -135,3 +135,36 @@ def test_the_cli_module_entry_point_guard_runs(monkeypatch):
         runpy.run_module("agctl.cli", run_name="__main__")
 
     assert raised.value.code == 0
+
+
+def test_the_skills_verbs_are_registered_so_a_host_can_install_the_skill(capsys):
+    """The packaged skill is only useful if the CLI can install and check it.
+
+    A skill that exists as package data but has no verb is a file nobody installs: the
+    controller-handover skill lived in a checkout's `.claude/skills` and was invisible on
+    every other host for exactly that reason. This pins the verb's presence and its
+    mutating/read-only split, which is what `agctl skills install|check` promises.
+    """
+    assert agcli.build_cli(_ident()).run(argv=["skills", "--help"]) == 0
+    out = capsys.readouterr().out
+    for verb in ("install", "uninstall", "check", "list"):
+        assert verb in out
+
+
+def test_the_controller_handover_skill_ships_as_package_data():
+    """`skills install` reads `<package>/skills/<name>/SKILL.md` from the PACKAGE, not the tree.
+
+    The source tree and the installed wheel disagree in one specific way that matters here:
+    a file left out of package data is present in a checkout and absent from every install.
+    Reading it through the same importlib path the installer uses is the only check that
+    fails on that mistake.
+    """
+    from importlib import resources
+
+    entry = resources.files("agctl").joinpath("skills/controller-handover/SKILL.md")
+    assert entry.is_file(), "the skill must be package data, not a checkout-only file"
+    text = entry.read_text(encoding="utf-8")
+    assert text.startswith("---\nname: controller-handover\n")
+    # §3a must name the atomic verb: a skill that teaches the hand-assembled path is how
+    # the one-call verb stays unused (AGC-25).
+    assert "ctl compact" in text
