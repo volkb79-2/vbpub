@@ -16,6 +16,7 @@ from debian_install_v2.state import StateError, StateStore
 from debian_install_v2.templates import (
     CONTROL_PLANE_MEMORY_MIN,
     CONTROL_PLANE_SYSTEM_SLICE_UNIT,
+    STAGE2_INSTALLER_COMPLETE_SENTINEL,
     control_plane_system_slice_memory_min_bytes,
 )
 
@@ -620,6 +621,32 @@ def test_resume_loads_credentials_and_thread(tmp_path, monkeypatch):
     assert state["telegram_thread_id"] == "789"
     assert state["status"] == "success"
     assert (state_dir / "stage2_done").exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_ext4_stage2_completion_sentinel_tracks_real_completion_and_dry_run(
+    tmp_path, monkeypatch, dry_run,
+):
+    """The ext4 completion path must write the unit sentinel only for a real run."""
+    from debian_install_v2.tests.test_fake_integration import FakeHostActions
+    config = Config(
+        state_dir=str(tmp_path / "state"), log_dir=str(tmp_path / "logs"),
+        telegram_bot_token="", telegram_chat_id="",
+        auto_reboot_after_stage1=False,
+        credential_mode="systemd",
+    )
+    actions = FakeHostActions()
+    actions.dry_run = dry_run
+    actions.outputs[("/usr/bin/findmnt", "-n", "-o", "SOURCE,FSTYPE", "--nofsroot", "/")] = "/dev/vda3 ext4\n"
+    installer = Installer(config, actions)
+    StateStore(config.state_dir).save_new(StateStore.new(config))
+    monkeypatch.setattr(installer, "_stage2", lambda: None)
+
+    assert installer.resume() is True
+
+    state_dir = Path(config.state_dir)
+    assert (state_dir / "stage2_done").exists() is not dry_run
+    assert (state_dir / STAGE2_INSTALLER_COMPLETE_SENTINEL).exists() is not dry_run
 
 
 def test_resume_failure_records_state(tmp_path, monkeypatch):

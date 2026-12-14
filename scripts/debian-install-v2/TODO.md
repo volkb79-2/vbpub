@@ -40,11 +40,19 @@ import in the test suite at once, so it wants its own gate).
 **What this is NOT:** it is not part of IC-M1c. IC-M1c proves the install-and-consume sequence; a
 rename during that would invalidate the exact ISO the sequence was proven on. Backlogged deliberately.
 
-## OPEN (DIV2-BL-29, 2026-12-14): a caller must NOT write `stage2_done` — it defeats the stage-two unit
+## IMPLEMENTED, NOT YET WITNESSED (DIV2-BL-29, 2026-12-14): a caller must NOT write `stage2_done` — it defeats the stage-two unit
 
 **Found live on r1002** while running the IC-M1c acceptance sequence, and it produced a *false green*: a
 `stage2_done` containing `rc=0` sitting beside a disk whose root was still 13.50 GiB with **no `@cow`
 subvolume** and no `/srv/cow` fstab row.
+
+**Implementation state (2026-12-14): (a) IMPLEMENTED, not yet witnessed live.** The installer now owns a
+separate `<state_dir>/stage2_installer_complete` sentinel and the stage-two unit's skip condition is
+`ConditionPathExists=!<state_dir>/stage2_installer_complete`. The brief calls this option (a); in the original
+fix-direction list below it is (b), so the option labels are transposed. `stage2_done` is unchanged as the
+caller-facing completion marker, including the bundle's `completionMarker`, the unit's `ExecStartPost` cleanup,
+and the installer's resume idempotence checks. Both genuine non-dry-run completion paths (btrfs in
+`_stage2_btrfs()` and ext4 in `resume()`) write the new sentinel.
 
 **The contract nobody wrote down.** Stage one does *not* complete the disk work. It installs the packages,
 writes `/etc/vbpub/bootstrap.env`, writes `vbpub-bootstrap-stage2.service`, touches
@@ -78,8 +86,8 @@ that stage two has not run yet; or
 stray `stage2_done` cannot suppress the unit.
 
 Either way it needs a witness: a caller writes `stage2_done` → the unit still runs → `@cow` exists.
-**Until this is fixed, no acceptance result may trust a `stage2_done` written by a caller; read `@cow`, the
-root size and the fstab instead.**
+**Until this is witnessed live, no acceptance result may trust a `stage2_done` written by a caller; read
+`@cow`, the root size and the fstab instead.**
 
 **The interim workaround held.** Removing the marker write from the acceptance seed's generator (and
 re-running against the `installed` checkpoint) produced a genuine stage two: the unit ran on the next boot
