@@ -499,6 +499,24 @@ the wrong method, not silently used); a review verb whose argv is asserted read-
 reseed that refuses an API-key and an expired source. The point is that an operator cannot pick the
 wrong launcher or believe a healthy account is dead.
 
+**MEASURED 2026-12-14 (unit 8 groundwork; nothing implemented):**
+- **The half that already exists is the path derivation, not the probe.** `providers.py` already
+  resolves each account's `auth_home` from the registry (`:223-240`), and `cli._credential` already
+  reports `ready` / `not_ready` with a reason that names the file — but it only checks that
+  `auth.json` EXISTS. A dead/expired subscription has a file and reads `ready`, which is precisely
+  the "believe a healthy account is dead" failure inverted. Readiness therefore needs a live
+  `pi auth check --provider openai-codex` under `PI_CODING_AGENT_DIR=<auth_home>`, and the
+  `_credential` docstring's promise ("credential readiness … never availability") is the boundary
+  that keeps the static check honest.
+- **`agctl pi check` cannot live in `cli.py`.** That module's contract (`cli.py:1-8`) is "Nothing in
+  this module opens a source for writing, takes a lock, or reaches a host or the network". A probe
+  spawns `pi`. It belongs in its own module with its own fake-agent-dir tests; `cli.py` gets the
+  verb registration only.
+- **`agctl run` / `agctl review` are a different size of change**: they select a LAUNCHER and a mode
+  and must refuse implementer argv from `review`. The `.mode` / `session-modes` records
+  (`h-pi-job.sh:374-420`) already hold the truth, so the verb can report from them rather than restate
+  them — but selecting a launcher means agctl would start a process, which no verb does today.
+
 ## AGC-4 — the machine plan source and a real gate-to-package join
 
 **State:** open · **Severity:** medium · **Owner:** platform · **Links:** reopens AGC-1, docs/design/agctl/DESIGN.md sections 3 and 4a, agctl/src/agctl/runs.py, agctl/src/agctl/sources.py
