@@ -66,6 +66,13 @@ def _versions_targets(text: str, config_path: Path) -> dict:
     return targets if isinstance(targets, dict) else {}
 
 
+def test_internal_target_expectation_names_the_new_tester_manifests():
+    assert {
+        ("tester-unified-go/cmru.toml", "oci.tester-base"),
+        ("tester-unified-rust/cmru.toml", "oci.tester-base"),
+    } <= INTERNAL_TARGETS
+
+
 def test_migrated_own_targets_declare_internal_on_the_oci_source():
     declared = {}
     offenders = []
