@@ -85,7 +85,18 @@ root size and the fstab instead.**
 re-running against the `installed` checkpoint) produced a genuine stage two: the unit ran on the next boot
 and the disk gained `@cow`, a grown root and the `/srv/cow` row. So (a) is a workaround, not a fix.
 
-## OPEN (DIV2-BL-30, 2026-12-14): the shrink-safety probe is ext-only and runs on a btrfs root
+## IMPLEMENTED, NOT YET WITNESSED (DIV2-BL-30, 2026-12-14): the shrink-safety probe is ext-only and runs on a btrfs root
+
+**Implemented in `9547de15d`.** `_validate_root_shrink_target` now refuses a btrfs shrink plan
+at the decision point, and `_root_filesystem_facts` carries the same refusal before either
+ext-only probe. The operator-facing refusal is:
+
+```
+the btrfs root cannot be shrunk to fit swap; reduce swap_disk_total_gb or use a larger disk
+```
+
+Fake-boundary tests cover the swap plan, a dry run, the action list, and the unchanged ext4
+probe/error shape. The remote gate witness is still pending.
 
 **Found live** on the first swap-partition acceptance attempt (`swap_policy: on`,
 `swap_partition_count: 1`, on an ISO-installed btrfs root). Stage one ended `rc=1` with:
@@ -117,11 +128,10 @@ it — so the planner proposed shrinking, on a filesystem that deliberately has 
 2. **The failure is late and opaque.** `action failed (19): read root filesystem block size` names an
    internal action, not the operator's decision (`swap_disk_total_gb` too large for the remaining space).
 
-**Fix direction:** compute `minimum_blocks` by backend — the btrfs branch should either skip shrink
-validation entirely (there is nothing to validate, the operation cannot happen) or answer from
-`btrfs filesystem usage` / the planned geometry rather than `resize2fs`. Add a test that drives
-`swap_policy: on` on a btrfs root with an insufficient tail and asserts a **named** refusal instead of an
-action failure.
+**Implemented fix:** the btrfs branch skips shrink validation entirely because the operation cannot
+happen, and refuses by the operator's remedy before either ext tool. The required test drives
+`swap_policy: on` on a btrfs root with an insufficient tail and asserts the **named** refusal instead of
+an action failure.
 
 **Not the same as IC-M1c:** this is independent of the mount-option item, and it is the first time
 `swap_policy: on` has ever been run on a btrfs root.
