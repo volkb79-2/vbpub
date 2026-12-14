@@ -128,8 +128,8 @@ it — so the planner proposed shrinking, on a filesystem that deliberately has 
 2. **The failure is late and opaque.** `action failed (19): read root filesystem block size` names an
    internal action, not the operator's decision (`swap_disk_total_gb` too large for the remaining space).
 
-**Implemented fix:** the btrfs branch skips shrink validation entirely because the operation cannot
-happen, and refuses by the operator's remedy before either ext tool. The required test drives
+**Implemented fix:** the btrfs branch refuses shrink validation at its decision point because the
+operation cannot happen, before either ext tool. The required test drives
 `swap_policy: on` on a btrfs root with an insufficient tail and asserts the **named** refusal instead of
 an action failure.
 
