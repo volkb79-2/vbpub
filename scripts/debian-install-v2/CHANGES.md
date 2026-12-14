@@ -4,6 +4,25 @@ All notable changes to debian-install-v2 are recorded here.
 
 ## [Unreleased]
 
+### Added (`tmp_size_gib`: an explicit /tmp tmpfs ceiling)
+- New optional config key `tmp_size_gib` (1–1024 GiB, or `null` for the
+  derived default). The installer writes a `tmp.mount` drop-in
+  (`/etc/systemd/system/tmp.mount.d/90-vbpub-tmp-size.conf`, step `tmp_size`)
+  that restates the stock options beside an explicit `size=`, and remounts the
+  live `/tmp` in the same stage-two run when a positive whole-GiB RAM cap
+  exists. This replaces Debian's inherited
+  `size=50%` (half of RAM) default: a real fill of that tmpfs once left 0 bytes
+  free and every `docker exec` failed with a misleading "container is not
+  running" error. Unset means half the effective swap total (reusing
+  `_effective_swap_total_gb()`), or the documented 2 GiB fallback when
+  `swap_policy` is `off`. `size=0` and omitting `size` were rejected (unbounded
+  thrash / the same 50 % default); rationale in
+  `docs/DESIGN-GUIDE.md` "The /tmp tmpfs ceiling". Before reporting success,
+  the step asks the manager for `tmp.mount`'s `DropInPaths`, `FragmentPath` and
+  `LoadState`, reads every loaded drop-in except its own, warns on another
+  `Options=` assignment or an indeterminate effective set, and reads findmnt's
+  `OPTIONS` stdout without merging diagnostic stderr.
+
 ### Changed (btrfs root owns the disk plan; ROOT_GIB geometry)
 - A btrfs root now takes the SAME disk plan as an ext4 root: the root partition
   and filesystem are grown to the planned size, the tail swap partitions are
