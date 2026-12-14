@@ -610,7 +610,11 @@ FAKE_VERDICT_LINE="note: run-gate: lane 'small' verdict BUDGET_EXCEEDED; exit_co
 # a plain failure, so the lane's own code stands and the tilted line is never promoted.
 [[ $rc == 1 ]] || fail "a verdict line not at the line start is not run-gate's (exit $rc, expected 1)"
 not_contains "$ROOT/unanchored.out" 'INCONCLUSIVE-OOM' 'an unanchored line is not a terminal verdict and not OOM attribution'
-not_contains "$ROOT/unanchored.out" "verdict:  BUDGET_EXCEEDED" 'an unanchored line is never promoted to this lane'"'"'s verdict'
+# The anchored-line rule is the ONLY thing that keeps a mid-line quote out of the verdict:
+# a `/^[ \t]*run-gate:/`-style match (or an unanchored `index($0, prefix) >= 1`) would report
+# the tilted line itself as this lane's verdict. Pin the unanchored text out of the report.
+not_contains "$ROOT/unanchored.out" "verdict:  note: run-gate:" 'an unanchored line is never promoted to this lane'"'"'s verdict'
+contains "$ROOT/unanchored.out" 'NO VERDICT LINE' 'a run with no anchored verdict prints NO VERDICT LINE'
 
 # a run-gate budget kill (its exit 4) is a budget verdict, not an OOM: its anchored line wins over the delta
 reset_logs

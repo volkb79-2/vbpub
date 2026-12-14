@@ -1966,8 +1966,8 @@ mutant("scripts/controller/remote-gate.sh", "remote-gate-weight-min.sh",
 mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-delta.sh",
        '(( oomd > 0 ))', '(( oomd > 5 ))')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-slice-attribution.sh",
-       '[[ $rg_verdict != BUDGET_EXCEEDED ]] && (( lane_oom )); then',
-       '[[ $rg_verdict != BUDGET_EXCEEDED ]] && (( 1 )); then')
+       'if (( run_created && rc != 0 )) && (( lane_oom )); then',
+       'if (( run_created && rc != 0 )); then')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-lane-local-ignored.sh",
        "  lane_oom=1", "  lane_oom=0  # lane-local OOM line ignored")
 mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-any-cgroup-event.sh",
@@ -1990,8 +1990,12 @@ def resume_socket_variant() -> Path:
 
 
 resume_socket_variant()
-mutant("scripts/controller/remote-gate.sh", "remote-gate-budget-verdict.sh",
-       '[[ $rg_verdict != BUDGET_EXCEEDED ]]', 'true')
+# A10 (2026-12-14): the old `remote-gate-budget-verdict` mutant guarded the OOM branch with
+# `[[ $rg_verdict != BUDGET_EXCEEDED ]]`, which became UNREACHABLE once lane_oom required
+# `$rg_verdict == ERROR`. It survived by equivalence, not by a surviving defect, so the guard
+# was removed and the mutant with it. A budget verdict now keeps its code through the
+# `rg_verdict == ERROR` condition itself; `test-remote-gate.sh` still witnesses that
+# (`budget`, `budgetoom`, `shard-budget` cases).
 mutant("scripts/controller/remote-gate.sh", "remote-gate-verdict-anchor.sh",
        'if (accepted && index($0, prefix) == 1) line = $0',
        'if (accepted && index($0, prefix) >= 1) line = $0')
