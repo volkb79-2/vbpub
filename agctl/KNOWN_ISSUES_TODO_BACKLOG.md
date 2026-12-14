@@ -294,7 +294,27 @@ persistent pane, both of which already exist.
 
 ## AGC-21 — routine operations need agent-written mini scripts; the tool is missing verbs
 
-**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.2, `.controller-state` archiving convention, `resume-read.sh`, compaction guidance/prompt files
+**State:** open — A5 FIXED 2026-12-14 (`2c60d1171`, plan-then-apply); A6 DIAGNOSED, NOT YET FIXED (below) ·
+**Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.2, `.controller-state` archiving convention, `resume-read.sh`, compaction guidance/prompt files
+
+**A5 FIXED (`2c60d1171`).** `ctl compact` used to persist the HANDOVER block and only then run the
+STATE append, whose cap and rotation refusals fire AFTER a write — so a refusal left a new block behind
+while telling the caller nothing happened, and the retry failed on the block number the failed run had
+written. Every element now plans (`write=False`) then applies; the post-write cap check is gone because
+the plan decides it. Witnessed: a STATE refusal leaves HANDOFF byte-identical.
+
+**A6 DIAGNOSED, NOT FIXED (measured 2026-12-14 by reading).** `ctl-compact.py` preflights the pane
+through `tmux_socket_argv()` (an explicit `-S <socket>`, because `TMUX_TMPDIR` does not isolate a
+client — see that function's docstring) and then launches `h-claude-compact.sh`, which sources
+`resume-lib.sh`. **Every tmux call in that library is bare** — `check_pane` (`has-session`),
+`resolve_pane` (`display -p`), `foot`/`read` `capture-pane`, `send_chunk`/`press_enter` (`send-keys`)
+— so once `CONTROLLER_TMUX_SOCKET` is set the helper resolves the target on a DIFFERENT server from
+the one the preflight validated. The preflight's guarantee does not reach the keystrokes. Six helpers
+source that library (`h-claude-compact.sh`, `h-claude-new.sh`, `compact-resume.sh`,
+`clear-resume.sh`, `pi-compact-resume.sh`, `ctl-keepalive.sh`), so the fix is to carry the socket in
+`resume-lib.sh` next to `pane` and cover the callers — that is why it needs its own lane rather than
+riding the current one. **All six currently pass only because `CONTROLLER_TMUX_SOCKET` is unset in
+every real path**, which is exactly the configuration a test cannot exercise.
 
 **Problem.** The antipattern, stated by the operator: *"no handrolled edits of 3-5 files in
 separate tool calls each … no agent-written mini python scripts to edit the files in the right
