@@ -482,3 +482,233 @@ So a series review is **not** a per-package review with a stronger model. It is:
 Consequence for AGC-10: the role set needs a distinct `series-reviewer` whose **prompt states a
 whole-diff scope**, and whose **trigger is an explicit controller declaration at the merge point**.
 It is not inferred from a hook or a plan.yaml grouping.
+
+## 13. OPERATOR STEERING 2026-12-13 (third round) — drop the snapshots; analyse the SESSION, not a scraped number
+
+### 13.1 Snapshot-derived "remaining" is removed, not merely downgraded (§12.2 corrected again)
+
+Operator: *"snapshot-derived 'remaining' is not an allowance figure at all. plain useless to be
+removed."*
+
+So the `rate_limits` rollout scraping goes **out of the product**, not into a "stale snapshot"
+class. It is not a lower bound worth a column, a tie-break or a label — it is a number that looks
+like an allowance and is not one, which is worse than no number.
+
+**Live is the only allowance source.** For **OpenAI** that is the Codex **app-server over
+JSON-RPC** (the channel `codex-models.sh` already speaks; no inference cost). Agreed and adopted.
+
+**Two readers stay as open backlog entries, not as written-off rows** (operator):
+- **Anthropic** — no usable subscription API today. Keep the entry open.
+- **Open Design** — needs reading *and* a web-site login.
+
+Until a reader exists for one of them, its allowance is **unknown**, printed as unknown, and never
+rendered as a figure.
+
+### 13.2 Analysis, where it is actually wanted: the SESSION FILE (this steering supersedes §13.1's scope)
+
+Operator: *"if we want some analysis (and we do, e.g. for estimating the optimal compaction point,
+so we can dynamically inform on compaction pressure towards self-compaction), we want dynamic
+analysis of the session file (currently territory of `nyxloom-harness` but might need new features
+for this)."*
+
+This is the real requirement behind "allowance", and it is a **different question** from "how much
+has this account used": it is **"how full is THIS session, and when should it compact?"**
+
+Design consequences:
+- The input is the **session transcript** (Claude `.jsonl`, pi session, codex rollout), read live
+  while the session runs — not a provider API and not a controller run record.
+- The output is **compaction pressure**: a signal the controller can act on, so self-compaction
+  is *informed* rather than triggered by a fixed line count or a lucky `/compact`.
+- Ownership: the analysis is **`nyxloom-harness` territory today** (`nyxloom/tools/jsonl-metrics.py`
+  is the existing measured tool, per the user-global CLAUDE.md). If it needs new features, they are
+  added **there**, not invented inside `scripts/controller`. The controller consumes a signal; it
+  does not grow a second transcript parser.
+- This replaces the earlier assumption that `ctx-hooks.py`-style thresholds are the whole story: a
+  threshold is a coarse stand-in for a measurement that the session file can actually provide.
+
+### 13.3 So the corrected mental model of "availability"
+
+Two unrelated concerns were being conflated under one word:
+1. **Account allowance / entitlement** — "may this account serve a turn now, and on which models?"
+   → **live** reads only (OpenAI app-server today; Anthropic and Open Design open entries).
+2. **Session pressure** — "how close is this session to needing compaction?"
+   → **session-file analysis** in nyxloom-harness.
+
+Neither is a scraped rollout snapshot, and neither is a launch gate. `agctl` presents both as
+**information**; the controller decides. Nothing here may block a launch.
+
+## 14. OPERATOR DESIGN GOALS 2026-12-13 (fourth round) — cross-harness communication, panes, tracked monitors
+
+Persist these as design goals. They are goals, not a mandate to build machinery now; §11.1's
+"keep it simple, fail loudly" applies.
+
+### 14.1 Cross-harness communication and session steering
+
+Operator: *"we want to allow cross-harness communication, session steering (e.g. from controller to
+impl agent), so leveraging the tmux pane we use, e.g. typing and reading might help, our tools
+might help with that. self-compaction is a example i think."*
+
+- **Self-compaction is the worked example**: the controller types `/compact <guidance>` into a
+  pane, waits for a receipt, then types the resume prompt. That is controller→agent steering over
+  tmux, and it already exists (`h-claude-compact.sh`).
+- The goal is that the **same channel** carries a steer (a course correction, an answer, a
+  interrupt) to an implementer or reviewer regardless of harness.
+- Existing partial tools: `pi-ctl-send.sh` (pi), `ctl` `send`, pane reading. What is missing is one
+  **harness-neutral** send/read contract.
+- **Keep it simple first.** tmux typing and pane reading are the mechanism; do not build a message
+  bus. Fail loudly on a missing pane or an unreadable pane; never swallow the failure.
+
+### 14.2 Error discipline (operator, explicit)
+
+*"checks are good, just fail loudly on errors, dont swallow, informative error messages."*
+
+So: a check that cannot establish its fact **fails** with a message naming what it tried and what
+it needed. No silent fallback, no `2>/dev/null || true` around a precondition. This is consistent
+with §11.1 (trust the agent for policy) and opposed to it only where a *fact* is unverifiable —
+and there the answer is a loud failure, not a guess.
+
+### 14.3 Harnesses must survive the controller's pane closing
+
+Operator: *"currently i often cannot close a harness without losing background agents or running
+monitors."*
+
+The goal: **an agent and its monitors outlive the controller's pane.**
+- Agents are started in **separate tmux panes** — which also makes them directly readable and
+  followable by the operator.
+- Closing the controller's own harness therefore costs nothing but the controller's session.
+This is the concrete reason `h-claude-job`/`h-codex-job` must be launched detached and why the
+controller must never own a child whose death kills the work.
+
+### 14.4 Monitors are tracked by agctl, and agents SUBSCRIBE to them
+
+Operator: *"monitors would get tracked by agctl, agent(s) could subscribe to it, e.g. 2 controllers
+(or a reviewer) wants to know when a long running VM job finished or produced some trigger output.
+agctl could even wait e.g. 2min for events to arrive and notify the agent in a concated prompt on
+the results. (saving calls, like tool batching)"*
+
+Design shape:
+- A monitor is **registered** with agctl (id, what it watches, the owner, the state) so it survives
+  the session that started it and is discoverable by anyone who needs it.
+- Many subscribers per monitor: two controllers, or a reviewer, can wait on the same long-running
+  VM job.
+- **Batching is the point**: `agctl` may block for a bounded window (e.g. 2 min) and then deliver
+  all events that arrived as **one concatenated result**, instead of the agent polling once per
+  event and spending a call each time.
+- This directly serves §13.2's compaction pressure too: a monitor can report "pressure is rising"
+  as an event rather than requiring a transcript poll.
+
+**Simplicity constraint:** the first version is a tracked registration + a bounded wait that returns
+what arrived. Not an event bus, not a pub/sub broker. A subscriber that misses the window re-reads
+state, and a monitor that is gone is a loud error.
+
+## 15. OPERATOR DESIGN GOALS 2026-12-13 (fifth round) — self-restart across accounts, and atomic agent operations
+
+### 15.1 Self-restart onto another account/harness is a first-class goal (and corrects §14.3's claim)
+
+Operator: *"even another thing a level up: self-restart with a different provider/account would be
+great. if the session limit of our current account gets near zero, the agent gets informed, can
+request/schedule a self-restart in the existing (persistent tmux pane) on a different account
+(and/or harness/provider/account/model/effort) — all state and handover prompt is persisted, a fresh
+session would be started almost losslessly."*
+
+This is a **capability claim I got wrong** before it: I said a monitor cannot outlive the session.
+It can, and the correction is structural:
+
+- The **pane** is persistent and is not owned by the harness. A helper process launched **detached
+  from the session** (via agctl) can outlive it, and can type into that pane afterwards — including
+  restarting a harness there. So "make it outlive my session" does not need a harness-internal
+  monitor; it needs a detached helper plus the pane, both of which we already have.
+- The agent is **informed** when its account's session limit approaches exhaustion (live read,
+  §12.2), then **requests or schedules a self-restart** onto a different
+  harness/provider/account/model/effort.
+- Losslessness comes from what is already persisted: STATE, HANDOFF, the guidance and resume
+  prompts. A fresh session in the same pane resumes from those. This is the same path as
+  self-compaction (§14.1), one level up: instead of compacting in place, start fresh elsewhere.
+
+Priority: **higher than monitors** (operator: "monitors are medium prio"). It is the answer to both
+"my account is nearly out" and "I need to keep working".
+
+### 15.2 Atomic agent operations — no hand-rolled multi-file edits, no agent-written mini scripts
+
+Operator: *"make the agents pre self-compaction about atomic - no handrolled edits of 3-5 files in
+separate tool calls each: a single tool call instead to write/do everything e.g. via agctl. no
+agent-written mini python scripts to edit the files in the right place and verify the contents!
+that would our tool should provide robustly."*
+
+The antipattern (self-evidenced in this session and in the paste): an agent writes a heredoc
+`python3 - <<'PY'` that splits a state file, archives a slice, rewrites a pointer comment, then
+re-reads and re-verifies — several calls, one fragile script, and every failure mode is the
+agent's own invention. It happened repeatedly here (STATE.md archiving, and my own
+`cat >> file <<'MD'` appends).
+
+Wanted — a **tool-provided atomic verb per real operation**, so the agent asks for an outcome and
+gets it, rather than hand-assembling file surgery:
+- **state/handover append or rotate** (write the section, archive the overflow, update the pointer,
+  verify the total) as ONE call;
+- **handover write + guidance + resume prompt** as one call (the three files the compaction path
+  needs, which today I write in three separate steps);
+- **a tracked-file edit with its own verification** (change, then prove the change is present and
+  nothing else moved);
+- each verb **fails loudly** and is idempotent-or-refuses, never best-effort (§14.2).
+
+The rule this imposes on us: **if a routine operation needs an agent-written script to be safe, the
+tool is missing a verb.** That is a backlog item, not a prompt instruction.
+
+### 15.3 Order of the goals after this round
+
+Self-restart (15.1) sits **above** monitors (15.2's medium priority is AGC-18). The corrected
+priority order in Phase A:
+
+1. AGC-10 role contract + shared templates; AGC-17 Claude job/review entry point (both unblock
+   "every harness carries every role").
+2. **Atomic operations verbs (15.2)** — because every agent, including this one, currently pays the
+   antipattern cost on every handover.
+3. **Self-restart onto another account (15.1)** — informed by live allowance, executed in the
+   persistent pane by a detached helper.
+4. AGC-19 send/read, AGC-18 monitors (medium), AGC-16 session pressure.
+
+## 16. OPERATOR STEERING 2026-12-13 (sixth round) — self-compact is ONE call; harness tiers
+
+### 16.1 Self-compaction becomes a single tool operation (§15.2 applied to the worked example)
+
+Operator: *"'tool-provided atomic verb per real operation' — the whole self-compact would become a
+single tool call optimally, mechanical checks like consistency are possible via our tool,
+requirements can be checked, ... our tool would persist/change all elements then return the call
+(even return tmux state if prompt field is clear to edit and afterwards do the `/compact`)."*
+
+So self-compact is not "write three files, then launch a helper". It is **one verb** whose whole
+sequence runs inside it:
+
+1. **preflight** — is the pane present, idle, and is the prompt field clear enough to type into?
+   A pane that is mid-turn refuses (loudly), rather than typing into a busy editor.
+2. **persist every element** — the handover block, the compaction guidance, the resume prompt, and
+   any rotation/archival, each placed and verified inside the same operation.
+3. **mechanical checks in the tool** — caps, required fields, the archive/pointer totals, that the
+   guidance actually names a first action. These are checks the tool can make deterministically,
+   which is exactly why the agent should not hand-build them.
+4. **do the `/compact`** — type the guidance, wait for the receipt bound to the session id.
+5. **return** — and report the outcome including tmux state, so the caller learns in the same call
+   whether the prompt field was clear and whether the receipt arrived.
+
+It is **atomic in the sense that matters**: the caller makes ONE call that either completes the
+whole path or fails naming the step it could not establish. Not a filesystem transaction — a single
+operation with no intermediate state an agent has to hand-verify.
+
+Consequences: the three separate writes I performed today (handover append, guidance, prompt) are
+one call; the receipt verification is the tool's job, not the agent's; and AGC-21's rule now has a
+concrete first implementation rather than a sketch.
+
+### 16.2 Harness support tiers (operator, binding)
+
+*"we can remove support for opencode for now. first grade support for claude, and pi, second grade
+for codex."*
+
+| Tier | Harness | Meaning |
+|---|---|---|
+| **First grade** | **claude, pi** | full: job, review, role contract, self-compact, restart, steering. Any gap here is a defect. |
+| **Second grade** | **codex** | supported and kept working, but not the yardstick; a missing capability is a backlog item, not a blocker. |
+| **Removed (for now)** | **opencode** | do not spend effort. `ctl` must be **honest** about the removal — refuse with a message that says opencode support is removed, rather than silently dropping the case or pretending it is unknown. |
+
+This reorders AGC-17's scope: `h-claude-job.sh`/`h-claude-review.sh` come first (first grade),
+alongside pi's existing entry points; codex keeps working at its current level; opencode's job arm
+is retired with an explicit refusal.
