@@ -571,10 +571,31 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     except OSError as error:
         raise Refusal(f"cannot launch {helper}: {error}; the files are written and are the recovery",
                       exit_code=4)
+    launched_at = now_utc()   # ONE clock reading: three calls could straddle a second boundary
 
     return {
         "schema": "agctl-compact/1",
-        "completed_at": now_utc(),
+        # THE THREE RECEIPTS ARE SEPARATE FACTS (A7, A8). This object is returned the moment the
+        # helper is LAUNCHED, while the restart and the prompt are still in the future; one
+        # `completed_at` beside a `next` sentence asked a reader to tell the three apart from the
+        # prose. Each is now its own receipt with its own name, so "what has actually happened" is
+        # read off a field and not inferred from a sentence.
+        #
+        # Note what "launched" can and cannot mean: Popen returned a pid, which proves the process
+        # was STARTED, not that it reached a pane. `confirmed` is set only by the helper's own
+        # receipt (the SessionStart(compact) marker bound to the session id), which this verb never
+        # sees — so it is `None` here by construction, not by omission.
+        "launched_at": launched_at,
+        "receipts": {
+            "launch": {"at": launched_at, "pid": process.pid, "log": str(log)},
+            "restart": {"confirmed": None,
+                        "reason": "the helper has not reported a SessionStart(compact) receipt; "
+                                  "watch helper.log and this run's own pane"},
+            "prompt": {"submitted": None,
+                       "reason": "sent only after the helper observes the restart receipt"},
+        },
+        # Kept for the existing readers and for the launch-time meaning they already give it.
+        "completed_at": launched_at,
         "pane": facts,
         "elements": checks,
         "handover": handover,
