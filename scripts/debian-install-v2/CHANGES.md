@@ -13,17 +13,20 @@ All notable changes to debian-install-v2 are recorded here.
   reduction, the applicable data/reserve allocation, or a larger disk. The swap-less plan remains
   the diagnostic that shows the plan, not the disk, caused the shrink. A swap shrink names
   `swap_policy: "off"` when the legal 1 GiB minimum still shrinks. Percentage-root remedies
-  now search the same-change alternatives the message can name against the actual installed pool.
-  The search raises the root by descending percentage steps while lowering exactly one competing
-  partition-volume percentage, or the LVM `pv_size`, and tries a root-only raise where a non-percent
-  entry (`none`, `subvolumes`, a `"*"` partition volume or `"*"` LVM PV) absorbs it. Each candidate
-  is verified as a full plan: `plan_pool` must grow the root, and an LVM candidate must also pass
-  `plan_lvs` with the PV's estimated VG extents. The most specific proven sentence wins. Only when
-  the search finds no such candidate is a fixed-reserve reduction measured with the same full-plan
-  check. The final "use a larger pool to grow the percentage root" fallback means exactly that the
-  searched same-change candidates were rejected or did not grow the root; it is not a claim that
-  no percentage-based lever exists. `"*"`-root and size-bearing refusal messages remain in sync
-  with the accepted planner contract.
+  now search a bounded joint space of same-change alternatives against the actual installed pool.
+  The proof predicate is `plan_pool(...).root_size >= current_sectors`; growing past the planned
+  size is not enough when that plan would shrink the installed root. The search tests every integer
+  root basis point above the configured percentage (at most 10,000 values), paired with the
+  competing dials: the first eight percentage data volumes individually and then a joint reduction
+  across all percentage volumes, or the LVM `pv_size`; for LVM it also tests `vg_free_gib = 0` and
+  every non-star LV at its supported minimum, alone and together with the free-space reduction. An
+  LVM candidate must pass `plan_pool` and also `plan_lvs` with the PV's estimated VG extents.
+  Partition-volume advice is tried before root-only. For LVM, `pv_size` is tried before
+  `vg_free_gib`, LV-size reduction, their combination, and root-only. A fixed-reserve reduction
+  follows only after those searches fail. The final
+  "use a larger pool to grow the percentage root" fallback means no witness was found in this
+  explicitly bounded search, not that no same-change edit exists outside it. `"*"`-root and
+  size-bearing refusal messages remain in sync with the accepted planner contract.
 
 ### Changed (btrfs root owns the disk plan; ROOT_GIB geometry)
 - A btrfs root now takes the SAME disk plan as an ext4 root: the root partition

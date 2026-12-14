@@ -1244,8 +1244,8 @@ def test_btrfs_percentage_lvm_fixed_lv_is_searched_as_a_joint_edit(tmp_path):
     assert "use a larger pool to grow the percentage root" not in remedy
 
 
-def test_btrfs_percentage_lvm_large_fixed_lv_is_not_called_pv_size_alone(tmp_path):
-    """A 29 GiB LV blocks a PV-only edit; the volume size is part of the proven lever."""
+def test_btrfs_percentage_lvm_pv_size_uses_an_integer_root_step(tmp_path):
+    """A 55-basis-point root/PV edit reaches current where the old 50-bp ladder missed it."""
     partitioning = {
         "root": "40%",
         "reserve_gb": 0,
@@ -1258,7 +1258,7 @@ def test_btrfs_percentage_lvm_large_fixed_lv_is_not_called_pv_size_alone(tmp_pat
             ],
         },
     }
-    _, _, planned, remedy = _percentage_remedy_case(
+    _, spec, planned, remedy = _percentage_remedy_case(
         tmp_path,
         partitioning=partitioning,
         disk_gib=50,
@@ -1266,10 +1266,26 @@ def test_btrfs_percentage_lvm_large_fixed_lv_is_not_called_pv_size_alone(tmp_pat
     )
     assert planned.root_size == 40_941_568
     assert remedy == (
-        "raising partitioning.root requires lowering the partitioning.data LVM "
-        "volume sizes in the same change, or use a larger pool"
+        "raising partitioning.root requires lowering partitioning.data.pv_size "
+        "in the same change, or use a larger pool"
     )
-    assert "lowering partitioning.data.pv_size in the same change" not in remedy
+    witness = replace(
+        spec,
+        root=layout_policy.Size("percent", 4055),
+        data=replace(spec.data, pv_size=layout_policy.Size("percent", 5945)),
+    )
+    witness_plan = layout_policy.plan_pool(
+        witness,
+        root_start=ROOT_START,
+        pool_end=layout_policy.gpt_safe_end(DISK_GIB * 1024 ** 3 // 512),
+        root_current_size=41_500_000,
+        min_root_sectors=4 * 1024 ** 3 // 512,
+    )
+    assert witness_plan.root_size == 41_504_768
+    layout_policy.plan_lvs(
+        witness.data,
+        layout_policy.estimate_vg_extents(witness_plan.extents[0][1]),
+    )
 
 
 def test_btrfs_percentage_remedy_rejects_a_non_shrinking_call(tmp_path):

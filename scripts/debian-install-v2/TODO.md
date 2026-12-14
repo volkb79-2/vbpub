@@ -106,7 +106,19 @@ plan-caused, fixed root:
 the plan itself would shrink the btrfs root from the current fixed size to the configured smaller size; btrfs cannot shrink it; raise partitioning.root to at least the current size only when that re-plan fits the actual installed pool; otherwise the message reports the actual rejection and names a proven swap reduction, the applicable partitioning.data/partitioning.reserve_gb allocation, or a larger disk
 
 plan-caused, percentage root:
-the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; the remedy is chosen by searching same-change alternatives against the actual installed pool. The search raises the root by descending percentage steps while lowering exactly ONE competing `partitioning.data` volume percentage, or the LVM `partitioning.data.pv_size`; where none/subvolumes or a `"*"` partition volume/LVM PV absorbs the increase, it also tries a root-only percentage raise. Every candidate must pass the FULL plan: `plan_pool` must grow the root, and an LVM candidate must also pass `plan_lvs` with the PV's estimated VG extents. The most specific proven sentence wins. A partitioning.reserve_gb reduction is named only when the same full-plan check proves it grows the root. Otherwise the message says use a larger pool to grow the percentage root, meaning the searched same-change candidates were rejected or did not grow the root; it does not claim that no percentage-based lever exists.
+the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; the remedy is chosen
+by a bounded joint search over same-change edits against the actual installed pool. Every candidate
+must pass the FULL plan, with the exact predicate `plan_pool(...).root_size >= current_sectors`
+(not merely growth past the planned size), and an LVM candidate must also pass `plan_lvs` with the
+PV's estimated VG extents. The search checks every integer root basis point by one from the
+configured percentage through 100%, paired with the first eight percentage data volumes
+individually, a joint reduction across all percentage volumes, or the LVM `pv_size`; it also tests
+`vg_free_gib = 0` and every non-star LV at its supported minimum, separately and combined.
+Partition-volume advice precedes root-only. For LVM, `pv_size` precedes `vg_free_gib`, LV-size
+reduction, their combination, and root-only. A `partitioning.reserve_gb` reduction is tried only
+after that search. Otherwise the message says use a larger pool to grow the percentage root,
+meaning the bounded search found no witness; it does not claim that no same-change edit exists
+outside the searched space.
 
 plan-caused, "*" root:
 the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; use a larger disk or smaller partitioning.data/partitioning.reserve_gb allocations
