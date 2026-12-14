@@ -10,6 +10,7 @@ item 4), which this file does not attempt.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 
