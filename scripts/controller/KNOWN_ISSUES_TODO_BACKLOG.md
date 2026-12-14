@@ -3447,3 +3447,31 @@ are already in the hook input (`keys` proves it).
 
 **Why medium.** Without it, every future diagnosis costs a transcript read, and an operator question of the form "did my
 session get told?" is unanswerable from the tool's own log — the state dir becomes write-only evidence.
+
+## CTL-124 — a codex steer can sit unsent in the composer and the launcher calls it success
+
+**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/codex-tmux.sh`,
+`scripts/controller/pi-ctl-launch.sh`, peer vbpub-47 (measured 2026-12-14)
+
+**Measured by a peer lane, not inferred.** A steer pasted into a BUSY codex pane (`load-buffer` + `paste-buffer` +
+`send-keys Enter`) printed `STEERED` and then sat **unsent in the composer for ~20 minutes**. Codex accepts text
+mid-turn only via `Tab` ("tab to queue message" in its footer, which moves it under `Queued follow-up inputs`).
+The operator, not the tool, noticed.
+
+**The same shape is in the launch path.** `codex-tmux.sh` ends by grepping the pane for the brief's first 25
+characters and printing a WARN on a miss. A committed message and an unsent composer render identically to
+`capture-pane`, so:
+1. the check cannot distinguish "submitted" from "still in the composer";
+2. a hit is not a receipt either (a peer's brief had landed AND the probe matched, so the probe proves nothing);
+3. it exits 0 with a WARN, so the caller proceeds believing delivery succeeded.
+
+**Wanted.** After paste + Enter, poll ~30 s for the SENT signature — an empty composer (`› Ask Codex to do
+anything` with no user text under it) plus either a `Queued follow-up inputs` block or the text gone. If the
+text is still in the composer (footer shows `tab to queue message`), send `Tab` and re-check. If it still is
+not queued, **exit with a distinct non-zero code** (4 = accepted by the composer but not submitted) instead of
+WARN + 0. Then a `--steer <pane> <file>` verb with the same check: steering now has a real contract, and the
+peer hit it twice in one session.
+
+**Not fixable by a longer sleep.** The failure is that "pasted" was treated as the receipt; the receipt has to
+come from the composer's own state, the same way `ctl compact` preflight reads the pane instead of trusting its
+own keystroke.

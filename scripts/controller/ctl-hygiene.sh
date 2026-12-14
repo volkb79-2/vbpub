@@ -40,16 +40,28 @@ try:
 except ValueError:
     print("HYGIENE error HYGIENE_TODAY: ValueError (threshold a YYYY-MM-DD date)")
 state_name = os.path.basename(state_dir.rstrip("/")) or ".controller-state"
-TOPICS = ("platform", "core", "assay", "hostobs", "edge", "rollback", "agctl")
+# Every registered topic, in the same order resume-read.sh's TOPICS uses. A topic missing here
+# is invisible to D1/D2/D3 even though a successor READs it: `cmru` (shell + state under this
+# directory) and `truenas` (its own) were both absent while holding declaring STATE sections.
+TOPICS = ("platform", "core", "assay", "hostobs", "edge", "rollback", "agctl", "cmru", "truenas")
 # The live decision file each topic MAY keep (DECISION-decisions-vs-state-20261214.md). Absent is
 # normal: a topic with no DECISIONS.md has its decisions in its handoff, which rule D3 reports.
 DECISION_FILE = "DECISIONS.md"
 DECISION_ARCHIVE = "DECISIONS-archive.md"
 DECISION_BUDGET_BYTES = 9000      # this topic's share of the resume-read budget; the file is NOT a read cap
 DECISION_STALE_DAYS = 21          # a still-binding entry older than this is a question, never a removal
-# Binding-decision language: a line in a rotated/rotating STATE section that says a rule now binds.
-BLINDING = re.compile(r"\b(DECIDED|BINDING|DECISION|SUPERSEDES|SUPERSEDED|must not|never|only when)\b", re.I)
 STATUS_LINE = re.compile(r"^\s*(?:\*\*)?status(?:\*\*)?\s*[:=]\s*(?:\*\*)?\[?([A-Za-z-]+)\]?")
+# The documented removal forms are LINES, not status values: `implemented-in:`, `revoked:`,
+# `superseded-by:`. Only `implemented-in` used to be recognised as a key, so a correctly
+# revoked or superseded entry was still reported as a stale binding rule.
+KEY_LINE = re.compile(r"^\s*(?:\*\*)?(implemented[- ]in|revoked|superseded[- ]by)(?:\*\*)?\s*[:=]\s*(\S)", re.I)
+# A CITATION is one of the file's ids as a TOKEN (DEC-002 is not DEC-0021) anywhere in the
+# section. Known limit, deliberately not engineered around: a section that cites an old id
+# and then adds a NEW unrecorded rule is quiet here. Making the test stricter (only a
+# list-item form) silenced real sections that cite the file in prose, and this notifier's
+# job is to raise a question for the controller, not to adjudicate.
+def cites(body, declared):
+    return any(re.search(r"\b%s\b" % re.escape(eid), body) for eid in declared)
 
 
 def finding(rule, where, value, threshold):
@@ -164,7 +176,14 @@ def decision_roots():
 
 
 def decision_entries(data):
-    """[(id, bytes, status, implemented_in, first date)] for each `## <ID>` entry."""
+    """[(id, bytes, status, retire-key, first date)] for each `## <ID>` entry.
+
+    `status` is the `status:` line's value; `retire-key` is the key word of an
+    `implemented-in:` / `revoked:` / `superseded-by:` LINE, which is the documented removal
+    form (the `status:` value is only the shorter of the two). They are separate fields:
+    `status: binding` together with `implemented-in: X` is the commonest shape, and one
+    field cannot hold both.
+    """
     entries, current = [], None
     for raw in data.splitlines(keepends=True):
         line = raw.decode("utf-8", errors="replace")
@@ -178,9 +197,9 @@ def decision_entries(data):
         found = STATUS_LINE.match(line)
         if found and not current[2]:
             current[2] = found.group(1).lower()
-        found = IMPLEMENTED.search(line)
+        found = KEY_LINE.match(line)
         if found and not current[3]:
-            current[3] = found.group(1)
+            current[3] = found.group(1).lower().replace(" ", "-")
         found = ENTRY_DATE.search(line)
         if found and current[4] is None:
             current[4] = found.group(1)
@@ -199,8 +218,9 @@ def decision_rules():
                 finding("D1", state_rel(decisions), f"{len(data)} B live decisions",
                         f"{DECISION_BUDGET_BYTES} B; move entries with implemented-in/revoked to {DECISION_ARCHIVE}")
             for entry in decision_entries(data):
-                eid, size, status, implemented, date = entry
-                if implemented or status in ("revoked", "superseded-by", "implemented-in", "implemented", "done"):
+                eid, size, status, retire, date = entry
+                # Retired by either documented form: a `status:` value or a key line.
+                if retire or status in ("revoked", "superseded-by", "implemented-in", "implemented", "done"):
                     continue
                 try:
                     age = (today - datetime.date.fromisoformat(date)).days if date else None
@@ -209,7 +229,11 @@ def decision_rules():
                 if date and age is not None and age > DECISION_STALE_DAYS:
                     finding("D2", f"{state_rel(decisions)}#{eid}",
                             f"still binding, first dated {date} ({age} days)", "an implemented-in path, a revocation, or a re-affirmation")
-                elif not date:
+                elif age is None:
+                    # `age is None` also covers a date-SHAPED token that is not a calendar date
+                    # (2026-13-31): that entry is undated in every sense that matters, and the
+                    # old `elif not date` left it silently unreported (M2 already treats an
+                    # impossible date as undated).
                     finding("D2", f"{state_rel(decisions)}#{eid}",
                             "still binding, no date on the entry", "a YYYY-MM-DD date on the entry")
         # D3: a STATE section that DECLARES ITSELF a decision record but has no entry in the decision
@@ -226,8 +250,8 @@ def decision_rules():
         for index, (number, heading) in enumerate(heads):
             end = heads[index + 1][0] - 1 if index + 1 < len(heads) else len(lines)
             body = "\n".join(lines[number:end])
-            if any(eid in body for eid in declared):
-                continue   # the section cites the decision-file entry, so the record lives there
+            if cites(body, declared):
+                continue   # the section names a decision-file entry: the record lives there
             finding("D3", f"{state_rel(state)}:{number}", "decision section with no decision-file entry",
                     f"a {DECISION_FILE} entry for it, or the entry id cited in the section")
 

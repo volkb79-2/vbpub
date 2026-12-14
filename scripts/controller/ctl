@@ -8,7 +8,7 @@
 #
 # verbs:
 #   start    -H pi|codex|claude    start (or resume) a controller/window
-#   resume   -H pi                 resume the role's recorded session
+#   resume   -H pi|claude        resume the role's recorded session (claude takes the id)
 #   restart  -H pi|claude --compact|--new
 #                                  replace a pane's context (compact retains jobs,
 #                                  new is a clean slate)

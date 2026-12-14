@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC1091 # the shared config/help helper is sourced by path, not followed
 # claude-window.sh — START or RESUME a Claude Code session in its OWN tmux window.
-# Usage: claude-window.sh [--account subscription|volker|github2] [--resume <session-id|1>] [--new] [options]
+# Usage: claude-window.sh [--account anthropic:subscription|opendesign:<acct>] [--resume <session-id>] [--new] [options]
 #
 # WHY THIS EXISTS. The operator's own restart recipe was:
 #     S=$(tmux display-message -p '#{session_name}')
@@ -23,7 +23,7 @@
 #
 # Options:
 #   --account LABEL   account-home.py label, default $CTL_ACCOUNT_WINDOW_CLAUDE (anthropic:subscription)
-#   --resume ID       continue that Claude session id; `--resume 1` = the interactive picker
+#   --resume ID       continue that Claude session id (CLI accepts an id, a name or a search term)
 #   --new             start a fresh session (default when --resume is absent)
 #   --name NAME       tmux window name (default: the role, or the basename of the work dir)
 #   --cwd DIR         working directory for the window (default: this shell's cwd)
@@ -34,7 +34,7 @@
 # within the timeout (the pane is left open and readable, NOT killed).
 set -uo pipefail
 
-usage() { sed -n '3,/^# Exit codes/{s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}" >&2; }
+usage() { controller_help_page "${BASH_SOURCE[0]}"; }
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
@@ -52,7 +52,9 @@ while (($#)); do
   case $1 in
     --account) (($# >= 2)) || { echo 'ERROR: --account needs a label' >&2; exit 2; }; account=$2; shift ;;
     --account=*) account=${1#--account=} ;;
-    --resume) (($# >= 2)) || { echo 'ERROR: --resume needs a session id or 1' >&2; exit 2; }; resume_id=$2; mode=resume; shift ;;
+    --resume) (($# >= 2)) || { echo 'ERROR: --resume needs a session id or 1' >&2; exit 2; }
+              case $2 in -*) echo 'ERROR: --resume needs a session id, not an option' >&2; exit 2 ;; esac
+              resume_id=$2; mode=resume; shift ;;
     --resume=*) resume_id=${1#--resume=}; mode=resume ;;
     --new) mode=new; resume_id= ;;
     --name) (($# >= 2)) || { echo 'ERROR: --name needs a value' >&2; exit 2; }; name=$2; shift ;;
@@ -73,7 +75,13 @@ current_session=$(tmux display-message -p '#{session_name}' 2>/dev/null) || {
   exit 2
 }
 [[ -n $current_session ]] || { echo 'ERROR: could not read the current tmux session name' >&2; exit 2; }
-[[ -n $name ]] || name=claude
+# The window name must distinguish panes: `claude` for every window made every launch
+# indistinguishable in `tmux list-windows` (the operator cannot tell which pane is which).
+# The managed-pane role (PI_CTL_NAME) wins when it is set; otherwise the work dir's name.
+if [[ -z $name ]]; then
+  name=claude-$(basename -- "$cwd")
+  [[ -n ${PI_CTL_NAME-} ]] && name=$PI_CTL_NAME
+fi
 
 # The account is a PROVIDER account label (record §12.1: the label is cross-harness), so the
 # harness is derived from its provider half, never guessed: `anthropic:<x>` is plain `claude`,
@@ -103,8 +111,11 @@ case $account in
 esac
 
 case $mode in
+  # A FRESH session is a bare `claude`: there is no `--new` flag (measured 2026-14-14 on
+  # 2.1.346: `claude --new` exits 1 with "unknown option '--new'", so every default start
+  # produced a dead pane and the success path was unreachable).
   resume) launch+=(--resume "$resume_id") ;;
-  new) launch+=(--new) ;;
+  new) : ;;
 esac
 launch+=("${harness_args[@]}")
 
@@ -119,7 +130,7 @@ done
 # CLAUDE_CODE_SESSION_ID/CLAUDECODE etc. from the CALLING pane must not leak into the new session:
 # env -u them, so the new window is a genuinely separate session (a leaked id is how a "new" window
 # resumes the old one). The account route (CLAUDE_OD_ACCOUNT) is set, never inherited.
-env_unset='-u CLAUDE_CODE_SESSION_ID -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT'
+env_unset='-u CLAUDE_CODE_SESSION_ID -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT'
 pane_command="env $env_unset $pane_command"
 
 pane=$(tmux new-window -d -P -F '#{pane_id}' -t "$current_session" -n "$name" -c "$cwd" "$pane_command") || {
@@ -128,6 +139,7 @@ pane=$(tmux new-window -d -P -F '#{pane_id}' -t "$current_session" -n "$name" -c
 # AGC-22: the window outlives its harness. Set AFTER creation so it is in force before the harness
 # can exit; a window that never becomes ready is left OPEN and readable, not killed.
 tmux set-option -w -t "$pane" remain-on-exit on 2>/dev/null || {
+  tmux kill-pane -t "$pane" 2>/dev/null || true   # do not leave an unprotected orphan behind (codex-tmux.sh does the same)
   echo "ERROR: tmux could not set remain-on-exit on $pane; the pane would die with its harness" >&2
   exit 2; }
 
@@ -135,11 +147,21 @@ tmux set-option -w -t "$pane" remain-on-exit on 2>/dev/null || {
 # Same marker resume-lib.sh uses so the two cannot disagree about "idle Claude". A pane that exits
 # (pane_dead=1) is reported as a DEATH with its own exit code, never as a slow start.
 ready_timeout=${CTL_CLAUDE_WINDOW_READY_SECONDS:?CTL_CLAUDE_WINDOW_READY_SECONDS is not set (see .env.controller)}
+[[ $ready_timeout =~ ^[0-9]+$ ]] || { printf "ERROR: CTL_CLAUDE_WINDOW_READY_SECONDS is not a number: %s\n" "$ready_timeout" >&2; exit 2; }
 ready=0 dead=0
 for ((tick = 0; tick < ready_timeout; tick++)); do
   state=$(tmux display-message -p -t "$pane" '#{pane_dead}' 2>/dev/null) || { dead=1; break; }
   if [[ $state == 1 ]]; then dead=1; break; fi
-  if tmux capture-pane -p -t "$pane" 2>/dev/null | grep -qF -- '? for shortcuts'; then ready=1; break; fi
+  # READY = an idle prompt box, read STRUCTURALLY: the input row (`❯`) with a horizontal rule
+  # directly below it, and NO busy marker in the window. The old marker (`? for shortcuts`) is
+  # one of a ROTATING tips (measured 2026-14-14: a settled idle pane shows
+  # `⏵⏵ bypass permissions on …` instead, so every healthy launch timed out and exited 3).
+  frame=$(tmux capture-pane -p -t "$pane" 2>/dev/null) || true
+  # Alternation, NOT a bracket: in a byte locale (C or POSIX, which is what a batch shell often
+  # inherits) `[│>❯]` is read as a byte set and never matches the multibyte marker.
+  if grep -q 'esc to interrupt' <<<"$frame"; then :            # its own turn is running
+  elif grep -qE '^(❯|>|│)[[:space:]]*$' <<<"$frame" && grep -qE '^[─━]{10,}' <<<"$frame"; then ready=1; break
+  fi
   sleep 1
 done
 if (( ! ready )); then
