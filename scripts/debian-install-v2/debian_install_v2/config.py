@@ -122,6 +122,15 @@ class Config:
     swap_partition_count: int = 4
     swap_priority: int = 10
     swap_discard: bool = True
+    # Explicit ceiling for the /tmp tmpfs (tmp.mount). None means derive it as
+    # half the effective swap total (installer._effective_swap_total_gb, or
+    # TMP_SIZE_OFF_SWAP_FALLBACK_GIB when swap_policy=off). Debian's stock
+    # tmp.mount uses `size=50%` (of RAM), which is too large to leave
+    # implicit: a runaway fill there once stopped every `docker exec` with a
+    # misleading "container is not running" error. The reasoning and the two
+    # rejected options (size=0, omitting size) are in docs/DESIGN-GUIDE.md
+    # "The /tmp tmpfs ceiling".
+    tmp_size_gib: int | None = None
     # The explicit disk plan (README "Disk layout", docs/DESIGN-data-area-v2.md):
     #   {"root": "*"|"keep"|GiB|"N%", "reserve_gb": 0|GiB|"*",
     #    "data": {"kind": "none"|"partitions"|"lvm"|"subvolumes", "vg", "pv_size", "vg_free_gib",
@@ -346,6 +355,15 @@ def _reject_obsolete(data: dict[str, Any]) -> None:
 
 
 MAX_ADDRESS_POOLS = 16
+# Fallback /tmp tmpfs size when tmp_size_gib is unset AND swap_policy=off.
+# "Half the effective swap total" has no meaning with no swap, and tmpfs pages
+# are unreclaimable without swap (these hosts have none; see the DESIGN-GUIDE
+# entry), so a zero/unbounded /tmp is the exact failure this ceiling exists to
+# prevent. 2 GiB keeps the stock 50%-of-8-GiB-decimal-host shape (which was
+# 3.9 GiB) but bounded, and is still ample for package/postinst work and
+# `docker exec` scratch. An operator who wants a different value on a
+# swapless host sets tmp_size_gib explicitly.
+TMP_SIZE_OFF_SWAP_FALLBACK_GIB = 2
 
 
 def validate_address_pools(pools: Any) -> None:
@@ -415,6 +433,10 @@ def validate_config(config: Config) -> None:
         isinstance(config.swap_disk_total_gb, bool) or not isinstance(config.swap_disk_total_gb, int)
     ):
         raise ConfigError("swap_disk_total_gb must be an integer GiB value or null for auto")
+    if config.tmp_size_gib is not None and (
+        isinstance(config.tmp_size_gib, bool) or not isinstance(config.tmp_size_gib, int)
+    ):
+        raise ConfigError("tmp_size_gib must be an integer GiB value or null for the derived default")
     string_names = [
         "log_dir", "state_dir", "stage2_output",
         "telegram_bot_token", "telegram_chat_id",
@@ -493,6 +515,15 @@ def validate_config(config: Config) -> None:
         or not 1 <= config.swap_disk_total_gb <= 10240
     ):
         raise ConfigError("swap_disk_total_gb must be an integer from 1 to 10240 or null for auto")
+    # A /tmp tmpfs lives in RAM, so the upper bound is deliberately far below
+    # swap_disk_total_gb's disk-derived 10240: a ceiling larger than any host's
+    # RAM would just inherit the unbounded shape this key replaces. 1 GiB is
+    # the floor, not 0 -- a zero-size tmpfs is unusable (see DESIGN-GUIDE).
+    if config.tmp_size_gib is not None and (
+        not _SIZE_RE.fullmatch(str(config.tmp_size_gib))
+        or not 1 <= config.tmp_size_gib <= 1024
+    ):
+        raise ConfigError("tmp_size_gib must be an integer from 1 to 1024 GiB or null for the derived default")
     # Keep schema 1's usual positive-count contract, but let a benchmarked
     # zero-slot request reach root discovery so an ext4 plan can report the
     # named tail-span refusal. A btrfs root has no config-level swap rule: the

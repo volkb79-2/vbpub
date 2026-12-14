@@ -1384,6 +1384,7 @@ def test_stage_two_benchmark_result_is_consumed_by_iocost_after_the_table_write(
     monkeypatch.setattr(installer, "_configure_ksm", lambda: None)
     monkeypatch.setattr(installer, "_configure_oomd", lambda: None)
     monkeypatch.setattr(installer, "_configure_fstrim", lambda: None)
+    monkeypatch.setattr(installer, "_configure_tmp_size", lambda: None)
     monkeypatch.setattr(installer, "_configure_auto_reboot", lambda: None)
     run_benchmark = installer._run_io_benchmark
     def prepare_span_cycle():

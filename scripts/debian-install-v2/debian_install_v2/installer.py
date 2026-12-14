@@ -23,6 +23,7 @@ from . import root_backends
 from .actions import ActionError, ActionTimeout, ActionUnreapable, HostActions
 from .config import (
     IO_BENCHMARK_OUTER_TIMEOUT_S,
+    TMP_SIZE_OFF_SWAP_FALLBACK_GIB,
     Config,
     ConfigError,
     load_config,
@@ -79,6 +80,9 @@ from .templates import (
     SWAP_HEALTH_SCRIPT,
     SWAP_SYSCTL,
     THP_TMPFILES,
+    TMP_MOUNT_DROPIN,
+    TMP_MOUNT_UNIT,
+    render_tmp_mount_dropin,
     render_ksm_tmpfiles,
     UNATTENDED_UPGRADES_CONFIG,
     ZSWAP_MODULES_LOAD,
@@ -2729,6 +2733,93 @@ MaxFileSec=1month
             )
         except ValueError as exc:
             raise InstallerError(f"cannot derive automatic swap size: {exc}") from exc
+
+    def _resolve_tmp_size_gib(self) -> int:
+        """The effective /tmp tmpfs ceiling, in GiB (config.tmp_size_gib).
+
+        An explicit tmp_size_gib wins. Otherwise it is HALF the effective swap
+        total, read through the same `_effective_swap_total_gb()` the swap plan
+        uses -- there is deliberately no second swap-sizing path here.
+
+        With `swap_policy: off` there is no swap total to halve, and tmpfs
+        pages are unreclaimable without swap on these hosts, so "half of
+        nothing" is not a ceiling that protects anything; the documented
+        `TMP_SIZE_OFF_SWAP_FALLBACK_GIB` applies instead (see that constant and
+        docs/DESIGN-GUIDE.md "The /tmp tmpfs ceiling"). A swap-derived half
+        below 1 GiB is floored to 1 GiB, matching the config's own 1-GiB floor:
+        a fractional or sub-GiB tmpfs is not a useful ceiling.
+        """
+        if self.config.tmp_size_gib is not None:
+            return self.config.tmp_size_gib
+        if self.config.swap_policy == "off":
+            return TMP_SIZE_OFF_SWAP_FALLBACK_GIB
+        return max(1, self._effective_swap_total_gb() // 2)
+
+    def _tmp_fstype(self) -> str | None:
+        """The live filesystem type at /tmp, or None when /tmp is not its own mount.
+
+        findmnt exits non-zero for "not a mount point", which is exactly the
+        "there is no tmpfs to cap" case -- returning None there (instead of
+        letting the caller assume success) is what keeps a non-tmpfs host from
+        being reported as capped.
+        """
+        try:
+            row = self._run(
+                ["/usr/bin/findmnt", "-rn", "-o", "SOURCE,FSTYPE", "/tmp"],
+                "read the /tmp filesystem type",
+            ).split()
+        except ActionError:
+            return None
+        # No row at all is the "not a mount point" shape (and what an unimplemented
+        # command double returns); treat it as "no tmpfs to cap", never as success.
+        if not row:
+            return None
+        if len(row) != 2:
+            raise InstallerError(f"/tmp mount discovery is malformed: {row!r}")
+        return row[1]
+
+    def _configure_tmp_size(self) -> None:
+        """Write the tmp.mount drop-in and cap the live /tmp tmpfs.
+
+        The drop-in is the durable ceiling (applied on every boot); the live
+        remount makes it take effect now, in this same stage-two run, rather
+        than waiting for a reboot. A host whose /tmp is not a tmpfs gets the
+        drop-in written but the step says `skipped` naming the real filesystem
+        type -- the installer must never claim it capped a tmpfs that is not
+        there.
+        """
+        size_gib = self._resolve_tmp_size_gib()
+        dropin = f"/etc/systemd/system/{TMP_MOUNT_UNIT}.d/{TMP_MOUNT_DROPIN}"
+        self.actions.write_file(dropin, render_tmp_mount_dropin(size_gib))
+        self._run(["/usr/bin/systemctl", "daemon-reload"], "reload systemd units")
+        if self.actions.dry_run:
+            self._mark_step(
+                "tmp_size", "planned",
+                f"{size_gib} GiB tmp.mount ceiling drop-in (live remount skipped in a dry run)",
+            )
+            return
+        fstype = self._tmp_fstype()
+        if fstype != "tmpfs":
+            self._mark_step(
+                "tmp_size", "skipped",
+                f"{size_gib} GiB tmp.mount drop-in written, but /tmp is not a tmpfs "
+                f"({fstype or 'no /tmp mount'}); nothing to remount",
+            )
+            return
+        error = self._try_run(
+            ["/usr/bin/mount", "-o", f"remount,size={size_gib}G", "/tmp"],
+            "apply the /tmp ceiling to the live tmpfs",
+        )
+        if error:
+            self._mark_step(
+                "tmp_size", "warned",
+                f"{size_gib} GiB tmp.mount drop-in written; live remount failed: {error}",
+            )
+            return
+        self._mark_step(
+            "tmp_size", "success",
+            f"/tmp tmpfs capped at {size_gib} GiB (tmp.mount drop-in applied now)",
+        )
 
     def _live_partition_entries(
         self, disk_sectors: int, root_start: int, root_size: int
@@ -6205,6 +6296,10 @@ MaxFileSec=1month
             self._configure_oomd()
         if self.config.run_fstrim:
             self._configure_fstrim()
+        # The /tmp tmpfs ceiling is not gated by a run_* switch (it replaces a
+        # inherited 50%-of-RAM default that once broke `docker exec`), so it
+        # applies on every install. See _configure_tmp_size().
+        self._configure_tmp_size()
         if self.config.run_auto_reboot:
             self._configure_auto_reboot()
         if self.config.run_io_benchmark:
@@ -6262,6 +6357,10 @@ MaxFileSec=1month
             self._configure_oomd()
         if self.config.run_fstrim:
             self._configure_fstrim()
+        # The /tmp tmpfs ceiling is not gated by a run_* switch (it replaces a
+        # inherited 50%-of-RAM default that once broke `docker exec`), so it
+        # applies on every install, btrfs root included.
+        self._configure_tmp_size()
         if self.config.run_auto_reboot:
             self._configure_auto_reboot()
         self._mark_step(

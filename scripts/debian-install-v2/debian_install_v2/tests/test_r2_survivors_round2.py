@@ -1057,7 +1057,7 @@ def test_installer_line_5397_a_data_kind_none_plan_does_not_configure_a_data_are
     for name in (
         "_configure_control_plane_memory_min", "_packages", "_configure_zswap",
         "_configure_cgroup2_flags", "_configure_ksm", "_configure_oomd",
-        "_configure_fstrim", "_configure_auto_reboot", "_configure_iocost",
+        "_configure_fstrim", "_configure_tmp_size", "_configure_auto_reboot", "_configure_iocost",
         "_health_gate_swap_devices", "_verify_control_plane_memory_min",
         "_run_cpu_benchmark", "_release_apt_timers", "_cleanup_cloud_init_cache",
     ):
