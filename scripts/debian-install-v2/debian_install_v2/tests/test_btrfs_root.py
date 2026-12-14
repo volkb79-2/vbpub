@@ -2183,6 +2183,25 @@ def test_legacy_fixed_marker_without_cleanup_step_is_not_complete(
     assert installer.stage2_complete is False
 
 
+def test_legacy_fixed_marker_with_malformed_cleanup_status_is_not_complete(
+    tmp_path, monkeypatch,
+):
+    """Malformed step data is incomplete evidence, not an exception from the predicate."""
+    actions = BoundaryActions()
+    installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
+    marker = Path(installer.config.state_dir) / "stage2_done"
+    marker.touch()
+    installer._install_complete_marker.touch()
+    manifest = installer.state.load()
+    manifest["steps"]["cloud_init_cache_cleanup"] = {
+        "status": ["malformed"],
+        "detail": "foreign state",
+    }
+    installer.state.path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert installer.stage2_complete is False
+
+
 def test_legacy_stage2_done_with_completed_state_is_a_pure_noop(
     tmp_path, monkeypatch,
 ):

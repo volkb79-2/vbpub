@@ -342,7 +342,7 @@ class Installer:
                 else {}
             )
             status = cleanup.get("status") if isinstance(cleanup, dict) else None
-            return status in {"success", "skipped"}
+            return status == "success" or status == "skipped"
         return state.get("phase") == "done" and state.get("status") == "success"
 
     def inspect(self) -> None:
