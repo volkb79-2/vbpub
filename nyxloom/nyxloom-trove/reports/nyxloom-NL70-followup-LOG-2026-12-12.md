@@ -1428,3 +1428,18 @@
 
 - No gate is claimed for the two post-gate log-only commits. No release or push
   occurred.
+
+## 2026-12-14 — durable final code-gate-to-HEAD range proof
+
+Immediately after first log-only commit `12aa779cec4031e33bc533bd3f40e5a01284ef5e`,
+I ran this exact range command; it prints only the append-only follow-up log
+(exit status 0):
+
+```text
+$ git diff --name-only f53420a0c7a496a4f99b42b78b2af637b2cd2259..HEAD
+nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md
+exit status: 0
+```
+
+This records the pre-commit proof for this second log-only commit. It claims no
+gate for either post-gate log commit.
