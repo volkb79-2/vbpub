@@ -188,6 +188,16 @@ silently redirect nested CMRU commands to another installed wheel.
 The rationale is in the [runtime-bound project command design](docs/DESIGN-GUIDE.md#project-commands-use-the-transactions-cmru-runtime),
 and the complete config pair is in [CONSUMERS.md](docs/CONSUMERS.md#1-the-two-files).
 
+Wheel projects may opt into installation after a successful retained build or
+published release with `[project.auto_install]`, and may invoke one remote push
+hook with `[project.remote_rollout]`. Both are project-local and disabled when
+absent. CMRU verifies the retained wheel and passes one event to the hook; the
+hook selects its own hosts. A remote failure is reported as `DEGRADED` while a
+published release and tag stand. Cockpits do not update themselves: a human
+invokes the rollout or configures this hook. See the
+[rollout design](docs/DESIGN-GUIDE.md#post-transaction-rollout-is-a-project-decision)
+and the [adoption example](docs/CONSUMERS.md#opt-in-post-transaction-rollout).
+
 ## Verbs
 
 ```bash

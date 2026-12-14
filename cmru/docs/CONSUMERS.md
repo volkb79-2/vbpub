@@ -2564,6 +2564,100 @@ Adopt with these boundaries in mind — each is a deliberate, fail-closed gap, t
 
 ---
 
+## Opt in post-transaction rollout
+
+A wheel project can install its retained bytes locally and call one executable
+hook after each successful boundary. This standalone `cmru.toml` is pasteable;
+change the project identity, commands and absolute hook path for your project.
+Omit either table to disable that behavior. The reference hook reads its own
+fleet from `scripts/hooks/hook-install-artifact.toml`; a host can override it
+with `HOOK_ROLLOUT_HOSTS="v1001 r1002"`. That list is separate from gate hosts.
+Each boundary accepts at most one absolute destination. `venv:` requires a
+wheel-only project, and both tables refuse `bundle`. A `dc-rollout:` hook path
+need not exist when the config is parsed on another host; CMRU requires it to
+be executable when that boundary runs.
+
+```toml
+schema_version = 1
+
+[github]
+owner = "octocat"
+repo = "example-wheel"
+owner_type = "user"
+token_source = "cmru"
+
+[targets]
+host = "github"
+registry = []
+
+[runtime]
+kind = "none"
+
+[project]
+id = "example-wheel"
+description = "Example wheel"
+prefix = "example-wheel-v"
+artifacts = ["wheel"]
+
+[project.auto_install]
+after_build = ["venv:/opt/mdt/venv"]
+after_release = ["venv:/opt/mdt/venv"]
+
+[project.remote_rollout]
+after_build = []
+after_release = ["dc-rollout:/home/vscode/controller/bin/hook-install-artifact.sh"]
+
+[project.version]
+strategy = "scm"
+bump = "conventional"
+
+[project.release]
+git_tag = true
+build_step = "build"
+artifact_dirs = ["dist"]
+
+[steps.run-tests]
+quiet = true
+commands = [{ label = "test", argv = ["true"], cwd = "." }]
+
+[steps.build]
+quiet = true
+commands = [{ label = "build", argv = ["true"], cwd = "." }]
+
+[steps.push]
+quiet = true
+commands = [{ label = "push", argv = ["true"], cwd = "." }]
+```
+
+Install the reference hook's three files together at the configured path from
+the vbpub repository root:
+
+```bash
+install -d /home/vscode/controller/bin
+install -m 0755 scripts/hooks/hook-install-artifact.sh /home/vscode/controller/bin/
+install -m 0644 scripts/hooks/hook-install-artifact.py /home/vscode/controller/bin/
+install -m 0644 scripts/hooks/hook-install-artifact.toml /home/vscode/controller/bin/
+```
+
+CMRU invokes the hook from the checkout, where it locates `hx.sh` and the
+cockpit installer source. When invoking the hook elsewhere, set
+`HOOK_ROLLOUT_SOURCE_ROOT` to an absolute vbpub checkout. The hook changes no
+bare-host files; `hx.sh` carries a `docker exec` command into each host's
+cockpit. Its configured host aliases and release URL can be changed in the
+hook's TOML file or overridden with `HOOK_ROLLOUT_HOSTS` and
+`HOOK_ROLLOUT_RELEASE_BASE`.
+
+Set `after_build` in `remote_rollout` to the same hook path to push unpublished
+dev wheels. The hook receives `--artifact ABS --sha256 HEX --name NAME --version
+VER --channel internal --evidence ABS`; a release additionally passes `--tag
+NAME-vVER` and uses `--channel released`. It returns a final line such as
+`ROLLOUT-TARGETS: v1001=ok:internal r1002=fail:internal:digest-mismatch`.
+CMRU records its exit code, final line and stderr tail under
+`<project>/evidence/cmru-rollout/<build-id-or-tag>.json`. A missing hook or a
+failed host is `DEGRADED`; the retained build or published/tagged release stands.
+There is no automatic pull in the cockpit. To dry-run the reference hook without
+contacting any host, pass the same event arguments with `--dry-run`.
+
 ## See also
 
 - [`../README.md`](../README.md) — the model, verbs, and templates (WHAT).
