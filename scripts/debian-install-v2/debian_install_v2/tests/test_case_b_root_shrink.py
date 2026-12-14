@@ -254,6 +254,7 @@ def test_btrfs_fixed_root_replans_actual_tail_swap_geometry_before_naming_a_rais
             ROOT_START,
             20 * 1024 ** 3 // 512,
         ),
+        preserve_root_size_gb=4,
         partitioning={"root": 10, "reserve_gb": "*"},
     )
     with pytest.raises(InstallerError) as raised:
@@ -441,6 +442,116 @@ def test_btrfs_percentage_100_root_remedy_names_reserve_gb(tmp_path):
         },
     )
     assert remedy.root_size >= 20 * 1024 ** 3 // 512
+
+
+@pytest.mark.parametrize(
+    ("reserve_shape", "partitioning", "expected_remedy"),
+    [
+        (
+            "fixed-nonzero-none",
+            {
+                "root": "100%",
+                "reserve_gb": 40,
+                "data": {"kind": "none"},
+            },
+            (
+                "lowering partitioning.reserve_gb in the same change (which grows the "
+                "percentage root), or use a larger pool"
+            ),
+        ),
+        (
+            "zero-none",
+            {
+                "root": "100%",
+                "reserve_gb": 0,
+                "data": {"kind": "none"},
+            },
+            (
+                "raising partitioning.root's percentage allocation in the same change, "
+                "or use a larger pool"
+            ),
+        ),
+        (
+            "star-subvolumes",
+            {
+                "root": "25%",
+                "reserve_gb": "*",
+                "data": {
+                    "kind": "subvolumes",
+                    "volumes": [{"name": "@cow", "mount": "/srv/cow"}],
+                },
+            },
+            (
+                "raising partitioning.root's percentage allocation in the same change, "
+                "or use a larger pool"
+            ),
+        ),
+    ],
+)
+def test_btrfs_percentage_root_remedy_covers_accepted_reserve_shapes(
+    reserve_shape, partitioning, expected_remedy
+):
+    """The full classifier message names only a reducible reserve lever."""
+    spec = layout_policy.disk_spec(
+        partitioning,
+        root_fs="btrfs",
+        schema_version=2,
+        swap_policy="off",
+        swap_partition_count=0,
+    )
+    current_size = _root_size_evidence(20 * 1024 ** 3 // 512)
+    planned_size = _root_size_evidence(12 * 1024 ** 3 // 512)
+    message = BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.format(
+        current_size=current_size,
+        planned_size=planned_size,
+        remedy=Installer._btrfs_percentage_root_raise_remedy(spec),
+    )
+    assert message == BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.format(
+        current_size=current_size,
+        planned_size=planned_size,
+        remedy=expected_remedy,
+    ), reserve_shape
+
+
+def test_btrfs_percentage_star_reserve_subvolumes_uses_honest_remedy(tmp_path):
+    """The accepted percentage/star/subvolumes plan reaches the classifier."""
+    installer, _ = make_btrfs_case_b_installer(
+        tmp_path,
+        disk_facts=(
+            DISK_GIB * 1024 ** 3 // 512,
+            ROOT_START,
+            20 * 1024 ** 3 // 512,
+        ),
+        preserve_root_size_gb=4,
+        swap_policy="off",
+        swap_disk_total_gb=None,
+        swap_partition_count=0,
+        partitioning={
+            "root": "25%",
+            "reserve_gb": "*",
+            "data": {
+                "kind": "subvolumes",
+                "volumes": [{"name": "@cow", "mount": "/srv/cow"}],
+            },
+        },
+    )
+    with pytest.raises(InstallerError) as raised:
+        installer._resolve_swap_plan(
+            root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
+        )
+    disk_sectors = DISK_GIB * 1024 ** 3 // 512
+    pool_end = layout_policy.gpt_safe_end(disk_sectors)
+    planned_root_sectors = (
+        (pool_end - ROOT_START) * 25 // 100 // layout_policy.ALIGN
+    ) * layout_policy.ALIGN
+    assert str(raised.value) == BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.format(
+        current_size=_root_size_evidence(20 * 1024 ** 3 // 512),
+        planned_size=_root_size_evidence(planned_root_sectors),
+        remedy=(
+            "raising partitioning.root's percentage allocation in the same change, "
+            "or use a larger pool"
+        ),
+    )
 
 
 def test_btrfs_percentage_lvm_remedy_names_pv_size_at_actual_tail_swap_end(tmp_path):
@@ -723,6 +834,7 @@ def test_btrfs_fixed_root_raise_replans_against_actual_tail_swap_pool(tmp_path, 
             ROOT_START,
             20 * 1024 ** 3 // 512,
         ),
+        preserve_root_size_gb=4,
         swap_policy="on",
         swap_disk_total_gb=4,
         swap_partition_count=1,

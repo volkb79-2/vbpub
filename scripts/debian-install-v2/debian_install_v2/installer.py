@@ -3035,7 +3035,14 @@ MaxFileSec=1month
     def _btrfs_percentage_root_raise_remedy(
         root_spec: layout_policy.DiskSpec,
     ) -> str:
-        """Name the percentage pool entry that actually competes with the fixed reserve."""
+        """Name a remedy that actually exists for this percentage-root pool.
+
+        For accepted data kinds that have no competing data entry (``none`` and
+        ``subvolumes``), only a fixed positive ``reserve_gb`` can be lowered to
+        grow the percentage root. A zero reserve has nothing to lower, and a
+        ``"*"`` reserve is the remainder rather than a fixed allocation, so
+        those shapes instead name raising the root percentage and a larger pool.
+        """
         if root_spec.data.kind == "partitions":
             return (
                 "raising partitioning.root requires lowering the partitioning.data "
@@ -3046,9 +3053,14 @@ MaxFileSec=1month
                 "raising partitioning.root requires lowering partitioning.data.pv_size "
                 "in the same change, or use a larger pool"
             )
+        if root_spec.reserve.kind == "gib" and root_spec.reserve.value > 0:
+            return (
+                "lowering partitioning.reserve_gb in the same change (which grows the "
+                "percentage root), or use a larger pool"
+            )
         return (
-            "lowering partitioning.reserve_gb in the same change (which grows the "
-            "percentage root), or use a larger pool"
+            "raising partitioning.root's percentage allocation in the same change, "
+            "or use a larger pool"
         )
 
     def _btrfs_swap_reduction_remedy(
