@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from debian_install_v2 import layout_policy
+from debian_install_v2 import installer as installer_module
 from debian_install_v2.config import Config
 from debian_install_v2.installer import (
     BTRFS_PLAN_ROOT_SHRINK_FIXED_REFUSAL,
@@ -1216,6 +1217,69 @@ def test_btrfs_percentage_advice_must_reach_the_root_on_disk(tmp_path):
     assert "lowering the partitioning.data volume percentages" not in remedy
 
 
+def test_btrfs_percentage_joint_reduction_spreads_ten_volumes_above_their_floors(tmp_path):
+    """The joint candidate spreads the needed edit instead of flooring its first volume."""
+    partitioning = {
+        "root": "90%",
+        "reserve_gb": 0,
+        "data": {
+            "kind": "partitions",
+            "volumes": [
+                {
+                    "size": "1%",
+                    "label": f"V{index}",
+                    "mount": f"/data/v{index}",
+                    "fs": "ext4",
+                }
+                for index in range(10)
+            ],
+        },
+    }
+    _, spec, planned, remedy = _percentage_remedy_case(
+        tmp_path,
+        partitioning=partitioning,
+        disk_gib=50,
+        current_sectors=93_500_000,
+    )
+    assert planned.root_size == 92_119_040
+    assert remedy == (
+        "raising partitioning.root requires lowering the partitioning.data "
+        "volume percentages in the same change, or use a larger pool"
+    )
+    assert "use a larger pool to grow the percentage root" not in remedy
+
+    pool_end = layout_policy.gpt_safe_end(50 * 1024 ** 3 // 512)
+    joint = installer_module._partition_joint_rebalance_trial(
+        spec,
+        step=140,
+        minimum_bp_by_index=installer_module._partition_percentage_floors(
+            spec,
+            root_start=ROOT_START,
+            pool_end=pool_end,
+        ),
+    )
+    assert joint is not None
+    assert [volume.size.value for volume in joint.data.volumes] == [86] * 10
+
+    spread = replace(
+        joint,
+        root=layout_policy.Size("percent", 9140),
+    )
+    spread_plan = layout_policy.plan_pool(
+        spread,
+        root_start=ROOT_START,
+        pool_end=pool_end,
+        root_current_size=93_500_000,
+        min_root_sectors=4 * 1024 ** 3 // 512,
+    )
+    assert spread_plan.root_size == 93_550_592
+    assert spread_plan.root_size >= 93_500_000
+    assert all(
+        length >= layout_policy.MIN_SECTORS["ext4"]
+        for _start, length in spread_plan.extents
+    )
+
+
 def test_btrfs_percentage_lvm_fixed_lv_is_searched_as_a_joint_edit(tmp_path):
     """The 21 GiB shape needs a root/PV rebalance plus an LV reduction to reach current."""
     partitioning = {
@@ -1242,6 +1306,59 @@ def test_btrfs_percentage_lvm_fixed_lv_is_searched_as_a_joint_edit(tmp_path):
         "volume sizes in the same change, or use a larger pool"
     )
     assert "use a larger pool to grow the percentage root" not in remedy
+
+
+def test_btrfs_percentage_lvm_reduced_candidate_actually_lowers_the_fixed_lv(tmp_path):
+    """The lvm-volume-sizes advice carries an LV edit and both planners accept it."""
+    partitioning = {
+        "root": "59.60%",
+        "reserve_gb": 0,
+        "data": {
+            "kind": "lvm",
+            "vg": "vg0",
+            "pv_size": "40.40%",
+            "volumes": [
+                {"size": 8, "name": "lv0", "mount": "/srv/lv", "fs": "ext4"}
+            ],
+        },
+    }
+    installer, spec, planned, remedy = _percentage_remedy_case(
+        tmp_path,
+        partitioning=partitioning,
+        disk_gib=21,
+        current_sectors=31_457_280,
+    )
+    assert planned.root_size == 24_756_224
+    assert remedy == (
+        "raising partitioning.root requires lowering the partitioning.data LVM "
+        "volume sizes in the same change, or use a larger pool"
+    )
+
+    nominal = replace(
+        spec,
+        root=layout_policy.Size("percent", 7580),
+        data=replace(spec.data, pv_size=layout_policy.Size("percent", 2420)),
+    )
+    reduced = installer._lvm_volume_reduction_candidate(
+        nominal,
+        root_start=ROOT_START,
+        pool_end=layout_policy.gpt_safe_end(21 * 1024 ** 3 // 512),
+        current_sectors=31_457_280,
+    )
+    assert reduced is not None
+    assert reduced.data.volumes[0].size == layout_policy.Size("gib", 1)
+    reduced_plan = layout_policy.plan_pool(
+        reduced,
+        root_start=ROOT_START,
+        pool_end=layout_policy.gpt_safe_end(21 * 1024 ** 3 // 512),
+        root_current_size=31_457_280,
+        min_root_sectors=4 * 1024 ** 3 // 512,
+    )
+    assert reduced_plan.root_size >= 31_457_280
+    layout_policy.plan_lvs(
+        reduced.data,
+        layout_policy.estimate_vg_extents(reduced_plan.extents[0][1]),
+    )
 
 
 def test_btrfs_percentage_lvm_pv_size_uses_an_integer_root_step(tmp_path):

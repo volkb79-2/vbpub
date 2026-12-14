@@ -113,7 +113,13 @@ must pass the FULL plan, with the exact predicate `plan_pool(...).root_size >= c
 PV's estimated VG extents. The search checks every integer root basis point by one from the
 configured percentage through 100%, paired with the first eight percentage data volumes
 individually, a joint reduction across all percentage volumes, or the LVM `pv_size`; it also tests
-`vg_free_gib = 0` and every non-star LV at its supported minimum, separately and combined.
+`vg_free_gib = 0` and every non-star LV at its supported minimum, separately and combined. The
+joint partition candidate computes each volume's floor from the actual pool and its filesystem,
+then allocates the required reduction in proportion to each volume's remaining headroom. The
+first-eight cap bounds one-dial probes only; the all-volume joint candidate covers later volumes.
+The `lvm-volume-sizes` candidate itself lowers fixed-GiB LVs to 1 GiB and percentage LVs to the
+planner's 64 MiB extent minimum before `plan_lvs` validates it, so the advice and counterfactual
+describe the same edit.
 Partition-volume advice precedes root-only. For LVM, `pv_size` precedes `vg_free_gib`, LV-size
 reduction, and their combination; a `"*"` PV tries the unchanged root-only raise before the
 LV-size fallback. A `partitioning.reserve_gb` reduction is tried only after that search.
