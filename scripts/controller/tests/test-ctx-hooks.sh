@@ -1239,8 +1239,10 @@ PY
 }
 guard_call 'tmux kill-server'
 guard_denied 'lab.sh run' || fail 'the tmux kill-server guard did not deny the default server'
+# shellcheck disable=SC2016 # the fixture carries a literal $S
 guard_call 'TMUX_TMPDIR=$S tmux list-panes -t %1'
 guard_denied 'NOT isolation' || fail 'TMUX_TMPDIR was accepted as a private server (the 2026-12-13 shape)'
+# shellcheck disable=SC2016 # the fixture carries a literal $S
 guard_call 'TMUX_TMPDIR=$S tmux kill-server'
 guard_denied 'NOT isolation' || fail 'TMUX_TMPDIR + kill-server was not treated as the host server'
 guard_call 'tmux kill-session'
@@ -1610,8 +1612,10 @@ guard_call 'scripts/controller/lab.sh run -- true; tmux kill-server'
 guard_denied 'kill-server' || fail 'a lab segment exempted a following kill-server'
 guard_call 'tmux kill-server # lab.sh run'
 guard_denied 'kill-server' || fail 'a lab comment exempted kill-server'
+# shellcheck disable=SC2016 # the fixture carries a literal $(...)
 guard_call 'echo $(tmux kill-server)'
 guard_denied 'kill-server' || fail 'command substitution bypassed the reader rule'
+# shellcheck disable=SC2016 # the fixture carries literal backticks
 guard_call 'echo `tmux kill-server`'
 guard_denied 'kill-server' || fail 'backticks bypassed the reader rule'
 guard_call "find . -exec tmux kill-server {} \\;"
@@ -1620,5 +1624,6 @@ guard_call "rg --pre 'tmux kill-server' ."
 guard_denied 'kill-server' || fail 'rg --pre bypassed the reader rule'
 guard_call 'true & tmux kill-server'
 guard_denied 'kill-server' || fail 'a single & hid the verb'
+# shellcheck disable=SC2016 # the fixture carries a literal $(...)
 guard_call 'scripts/controller/lab.sh run -- echo $(tmux kill-server)'
 guard_denied 'kill-server' || fail 'a lab prefix hid an outer command substitution'
