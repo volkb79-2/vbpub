@@ -349,9 +349,20 @@ def test_local_installer_source_contract_change_refuses_with_version(tmp_path, m
 
 def test_internal_local_install_uses_retained_file_url_and_records_after_verification(tmp_path, monkeypatch):
     wheel = _wheel(tmp_path, "internal")
-    monkeypatch.setenv(
-        "CMRU_ROLLOUT_INSTALLER", str(ROOT / "mdt-cockpit/scripts/rollout-cockpit-tools.sh"),
+    installer = tmp_path / "installer.sh"
+    installer.write_text(
+        "#!/usr/bin/env bash\nset -euo pipefail\n"
+        + rollout.INSTALLER_BASE_LINE + "\n"
+        + rollout.INSTALLER_VENV_LINE + "\n"
+        + '[[ "$1" == "--tag" && "$2" == "demo-v1.2.3" ]]\n'
+        + 'asset="${base#file://}/$2/demo-1.2.3-py3-none-any.whl"\n'
+        + 'expected=$(cut -d" " -f1 "$asset.sha256")\n'
+        + 'actual=$(sha256sum "$asset" | cut -d" " -f1)\n'
+        + '[[ "$actual" == "$expected" ]]\n'
+        + '"$venv_prefix/bin/python" -m pip install "$asset"\n',
     )
+    installer.chmod(0o755)
+    monkeypatch.setenv("CMRU_ROLLOUT_INSTALLER", str(installer))
     venv = tmp_path / "target-venv"
     (venv / "bin").mkdir(parents=True)
     version_file = venv / "installed-version"
@@ -361,7 +372,6 @@ def test_internal_local_install_uses_retained_file_url_and_records_after_verific
         '#!/usr/bin/env bash\nset -euo pipefail\n'
         f'version_file={version_file}\n'
         'if [[ "$1" == "-m" ]]; then echo 1.2.3 > "$version_file"; exit 0; fi\n'
-        'if [[ "$1" == "-" && "$#" -ge 5 ]]; then printf "{}\\n" > "$2"; exit 0; fi\n'
         'cat "$version_file"\n'
     )
     python.chmod(0o755)
@@ -375,7 +385,6 @@ def test_internal_local_install_uses_retained_file_url_and_records_after_verific
     assert version_file.read_text().strip() == "1.2.3"
     evidence = json.loads((tmp_path / "demo/evidence/cmru-rollout/build-1.json").read_text())
     assert evidence["local"]["status"] == "installed and verified"
-    assert (venv / ".cockpit-tool-rollouts.json").is_file()
 
 
 def test_reference_hook_dry_run_never_contacts_host(tmp_path, monkeypatch):

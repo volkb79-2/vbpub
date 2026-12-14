@@ -60,6 +60,9 @@ SUITE_COLLECTION_INPUTS = (
     Path("tester-base/Dockerfile"),
     Path("tester-base/ksm-optin.c"),
     Path("wings-patchstack/stack.conf"),
+    Path("scripts/hooks/hook-install-artifact.sh"),
+    Path("scripts/hooks/hook-install-artifact.py"),
+    Path("scripts/hooks/hook-install-artifact.toml"),
 )
 # mutation_campaign fingerprints and dirty-checks exactly the pathspecs of the
 # four fixture constants, so the collection inputs join this one rather than

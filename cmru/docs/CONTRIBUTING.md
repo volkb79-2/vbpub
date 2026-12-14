@@ -5,6 +5,11 @@ the retained-artifact digest check, the exact hook argv, and the evidence file
 in sync. The reference hook is under `scripts/hooks/` and owns its fleet; CMRU
 must not acquire a host list or transport. See
 [the design](DESIGN-GUIDE.md#post-transaction-rollout-is-a-project-decision).
+When adding an executable `src/cmru/` module, list it in all three Assay
+`whole_target` inventories in `assay.toml`. A test that reads a repository-root
+file outside `cmru/` must declare it in `tools/project_fixture.py` and the
+miniature estate in `tests/test_project_fixture.py`; use a stand-in instead of
+reading another project's source when the test only needs an interface.
 
 `SPEC.md` is normative: it says what cmru MUST do. This file is the other half —
 what actually bites you while changing it. Add to it when something costs you an
