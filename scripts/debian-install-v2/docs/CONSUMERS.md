@@ -351,11 +351,11 @@ these paths differ.
 
 Use this mode when the rollback ISO already created a single-device btrfs
 root with the top-level `/.top` layout. v2 discovers the root type, writes no
-partition table, and does not grow or shrink either the partition or
-filesystem. Schema 1 configurations remain valid and retain their ext4 meaning;
-btrfs requires schema 2. Every other root in IC-M1a is an explicit refusal:
-multi-device btrfs reports `root_multi_device`, and ZFS reports
-`root_fs_unsupported` until IC-M6.
+partition table, and grows the root into the disk tail the installer reserved
+for it (`root: "*"`); it never shrinks it. Schema 1 configurations remain valid
+and retain their ext4 meaning; btrfs requires schema 2. Every other root in
+IC-M1a is an explicit refusal: multi-device btrfs reports `root_multi_device`,
+and ZFS reports `root_fs_unsupported` until IC-M6.
 
 For r1002's CoW area, use `@cow` mounted at `/srv/cow`:
 
@@ -390,6 +390,24 @@ accepted for compatibility; the btrfs stage records it as skipped with
 applied by stage two; a `swap_policy: "on"` btrfs host ends up with the planned
 tail swaps active and in `/etc/fstab`, and its root partition and filesystem
 grown to the planned end.
+
+`examples/iso-btrfs-cow.json` is the committed, runnable form of that block. It
+exists because **neither released profile can drive this mode**: `vanilla` and
+`default` are `schema_version` 1, which keeps its legacy ext4 meaning and which
+a btrfs root refuses by name. Drive it with the placeholder flag, because
+`retain_controller_ssh_key: true` with no key refuses outright:
+
+```bash
+./debian-install-v2.py build-customscript \
+  --config examples/iso-btrfs-cow.json --controller-ssh-placeholder
+```
+
+`debian_install_v2/tests/test_user_docs.py::test_committed_examples_load_and_a_btrfs_root_one_is_carried`
+loads every committed example through the strict loader and the btrfs disk-plan
+contract, and builds this one's bundle exactly as above. This file only
+describes the plan; it does not install anything, and the live acceptance for
+this mode is IC-M1c's `r1-vm-iso-btrfs` lane, which is **not yet declared** in
+`run-gate.toml` (see the IC-M1c entry in `TODO.md`).
 
 v2 creates only top-level `@...` children under `/.top` (subvolid 5) on the
 same btrfs backing partition as `/`. Per-volume `nocow` is applied with

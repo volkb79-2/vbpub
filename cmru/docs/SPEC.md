@@ -113,13 +113,17 @@ lower-versioned tags below that point are never fetched and MUST NOT be reported
 
 `cmru versions preview` also gives a **record-age verdict** (KI-233). A committed record whose own
 `resolved_at` is older than `RECORD_MAX_AGE_DAYS` (28 days — twice the 14-day default window) is
-reported `STALE` together with the exact `cmru versions resolve --config FILE --target ID` that
-refreshes it, and `preview` then exits 4 (`REFUSED`) because nothing is invalid and one refresh
-clears it. A fresh record reports `fresh`. The verdict judges the record's `resolved_at`, never the
-`age_window_days` of the target: a target with `age_window_days = 0` still gets the signal, because
-the record is what a consumer reads. `preview --json` carries the same facts as `recorded_at`,
-`stale_record` and `refresh_record` on each target, deliberately as their own keys rather than as
-`status` values, whose four spellings are already a published contract.
+reported `STALE` together with the exact `cmru versions resolve` command that refreshes it, and
+`preview` then exits 4 (`REFUSED`) because nothing is invalid and one refresh clears it. A root
+record names its root config (`--config ROOT --target ID`); a project record names the orchestration
+root and its positional project (`--config ROOT PROJECT --target ID`) because a project config
+alone lacks the estate `[github]` facts. A dev-build record also carries `--dev-build`. When no
+orchestration root is known for a project record, `refresh_record` is JSON `null` rather than a
+command that cannot run. A fresh record reports `fresh`. The verdict judges the record's
+`resolved_at`, never the `age_window_days` of the target: a target with `age_window_days = 0` still
+gets the signal, because the record is what a consumer reads. `preview --json` carries the same
+facts as `recorded_at`, `stale_record` and `refresh_record` on each target, deliberately as their
+own keys rather than as `status` values, whose four spellings are already a published contract.
 
 **S-CLI.7 — The installed CLI grammar has one source.** The `cmru` entrypoint
 MUST declare its public verbs, arguments, aliases, option

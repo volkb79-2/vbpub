@@ -23,6 +23,19 @@
   `iobench_raw_unavailable_on_btrfs`; io.cost stays unconfigured there.
 - Re-benchmarking an installed ext4 host remains open. The existing
   `tools/swap-bench-window.sh` behavior is unchanged by WP-10 P3.
+- **IC-M1c owes the acceptance lane, and the docs cited one that does not exist.**
+  `r1-vm-iso-btrfs` was cited as `run-gate.toml:117` in
+  `debian-rollback/docs/DESIGN-INSTALL-CONVERGENCE.md` §C9; that line is
+  `clean_tree = false` inside `[lanes.r2]` (`jobs = 2` is line 116, the one
+  above it), and no lane of that name has ever been
+  declared (`run-gate.toml` carries `r0-r1`, `r2`, `r3`, `fake-integration`,
+  `r1-vm-real-commit`, `gate`). The citation now says so instead of pointing at
+  the wrong line. **The lane is still owed**; `examples/iso-btrfs-cow.json` gives
+  it a config to drive and does not stand in for the run.
+- The ISO-installed btrfs root has **no live evidence at all**: `test_btrfs_root.py`
+  is fake-boundary by its own docstring, and `btrfs filesystem resize max /` has
+  only run against that boundary and a dry run (see the line above this pair).
+  IC-M1c is the required integration check; nothing in this package discharges it.
 - IC-M1b owns the dr first-boot hook/bundle handoff, the ISO netcup console
   option, and `/.top` mode 0700. IC-M1c owns the `r1-vm-iso-btrfs` lane and the
   runner's btrfs CoW mount/acceptance. IC-M1a must not add those files or claim
