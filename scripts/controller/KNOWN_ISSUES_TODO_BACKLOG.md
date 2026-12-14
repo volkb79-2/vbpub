@@ -3265,6 +3265,18 @@ would refuse this good run too.
 
 ## CTL-119 — the config parser's two pre-existing value widenings (trailing comment, quote concatenation)
 
+**State:** open for the two widenings below; the **READ-ONLY half is FIXED** (`4b1807e34`) · **Severity:** medium ·
+**Owner:** vbpub-agctl · **Links:** `scripts/controller/lib.sh`, `tests/test-controller-config.sh`, CTL-125
+
+**FIXED 2026-12-14 — a read-only inspection no longer executes discarded configuration.** The loader `eval`ed
+every value and only THEN asked whether the caller's environment already wins, so a host line for a
+caller-overridden key still ran its command substitution while being thrown away; `ctl-doctor.sh` calls the same
+loader, which made a CHECK execute the host file's commands. The precedence test now runs before the expansion.
+Witnessed both ways: a caller-owned key whose host line is `$( : > marker ; echo v )` leaves no marker and keeps
+the caller's value, while the same shape for a key the caller does NOT own still expands and still writes the
+marker (so the fix stops expansion only for discarded keys). Reverting the order fails the first; disabling
+expansion fails the second. **The two widenings below remain open.**
+
 Filed from the B658 review (2026-12-13) as deliberately out of that fix's scope, because both pre-date the
 statement-refusal change and neither is the defaults-run hazard B658 was about:
 
