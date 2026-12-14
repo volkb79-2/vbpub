@@ -3265,8 +3265,19 @@ would refuse this good run too.
 
 ## CTL-119 — the config parser's two pre-existing value widenings (trailing comment, quote concatenation)
 
-**State:** open for the two widenings below; the **READ-ONLY half is FIXED** (`4b1807e34`) · **Severity:** medium ·
-**Owner:** vbpub-agctl · **Links:** `scripts/controller/lib.sh`, `tests/test-controller-config.sh`, CTL-125
+**State:** open for the two widenings below; the **READ-ONLY half is FIXED** (`4b1807e34`, completed in
+`77f5582f8`) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/lib.sh`,
+`tests/test-controller-config.sh`, `tests/mutate-sources.py`, `tests/test-hardening-tools.sh`, CTL-125
+
+**THE MUTATION HARNESS REFUSED THE FIRST SHAPE OF THE FIX — and that was the harness working.**
+`tests/mutate-sources.py` addresses a mutation target by its EXACT TEXT and aborts with
+`expected one mutation target, found N` if it appears more or fewer than once. The first fix wrote the
+caller-precedence condition at TWO sites (before the expansion and at the assignment point), so the
+registered lane FAILED on it rather than mutating the wrong one of the two. The condition is now the
+function `controller_config_precedence_wins()` (rc 0 = the line applies, rc 1 = the caller's value wins),
+called from both sites and reading its operands through bash's dynamic scoping, so there is one text and
+two callers. **Lesson for the next change here: a condition that must hold at two points becomes a
+function, or it breaks the mutation runner.**
 
 **FIXED 2026-12-14 — a read-only inspection no longer executes discarded configuration.** The loader `eval`ed
 every value and only THEN asked whether the caller's environment already wins, so a host line for a
@@ -3275,6 +3286,10 @@ loader, which made a CHECK execute the host file's commands. The precedence test
 Witnessed both ways: a caller-owned key whose host line is `$( : > marker ; echo v )` leaves no marker and keeps
 the caller's value, while the same shape for a key the caller does NOT own still expands and still writes the
 marker (so the fix stops expansion only for discarded keys). Reverting the order fails the first; disabling
+expansion fails the second. **Each mutant is judged by the test the suite names for it, not the nearest one:**
+`controller-run-dir-override` is judged by `test-hardening-tools.sh` (`test-mutations.sh:475`), and I first
+checked it against `test-controller-config.sh`, which reported a false "survives". Verified killed with its own
+witness: `FAIL: environment run directory did not override the local configuration file`.
 expansion fails the second. **The two widenings below remain open.**
 
 Filed from the B658 review (2026-12-13) as deliberately out of that fix's scope, because both pre-date the
