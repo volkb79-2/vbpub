@@ -21,6 +21,9 @@ All notable changes to debian-install-v2 are recorded here.
   across all percentage volumes, or the LVM `pv_size`; for LVM it also tests `vg_free_gib = 0` and
   every non-star LV at its supported minimum, alone and together with the free-space reduction. An
   LVM candidate must pass `plan_pool` and also `plan_lvs` with the PV's estimated VG extents.
+  The eight-dial cap bounds one-dial advice at fewer than 100,000 `plan_pool` probes from a root
+  percentage below 100% (the joint all-volume candidate covers repairs that require several
+  percentages), and the whole search runs only on the refusal path.
   Partition-volume advice is tried before root-only. For LVM, `pv_size` is tried before
   `vg_free_gib`, LV-size reduction, and their combination. A `"*"` PV tries the unchanged root-only
   raise before the LV-size fallback. A fixed-reserve reduction follows only after those searches
