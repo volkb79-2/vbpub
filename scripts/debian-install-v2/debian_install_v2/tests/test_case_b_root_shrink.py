@@ -16,7 +16,13 @@ from pathlib import Path
 import pytest
 
 from debian_install_v2.config import Config
-from debian_install_v2.installer import Installer, InstallerError
+from debian_install_v2.installer import (
+    BTRFS_PLAN_ROOT_SHRINK_REFUSAL,
+    BTRFS_ROOT_SHRINK_REFUSAL,
+    BTRFS_SWAP_ROOT_SHRINK_REFUSAL,
+    Installer,
+    InstallerError,
+)
 from debian_install_v2.state import StateStore
 from debian_install_v2.tests.test_fake_integration import FakeHostActions
 
@@ -92,9 +98,11 @@ def make_case_a_installer(tmp_path: Path) -> tuple[Installer, FakeHostActions]:
     return installer, actions
 
 
-def make_btrfs_case_b_installer(tmp_path: Path) -> tuple[Installer, FakeHostActions]:
+def make_btrfs_case_b_installer(
+    tmp_path: Path, **config_overrides
+) -> tuple[Installer, FakeHostActions]:
     """A btrfs root on the same 50 GiB disk whose 45 GiB root leaves too little tail."""
-    config = Config(
+    defaults = dict(
         schema_version=2,
         state_dir=str(tmp_path / "state"),
         log_dir=str(tmp_path / "logs"),
@@ -106,6 +114,8 @@ def make_btrfs_case_b_installer(tmp_path: Path) -> tuple[Installer, FakeHostActi
         swap_partition_count=8,
         partitioning={},
     )
+    defaults.update(config_overrides)
+    config = Config(**defaults)
     actions = FakeHostActions()
     actions.outputs[("/usr/sbin/blockdev", "--getsize64", "/dev/vda")] = str(DISK_GIB * 1024 ** 3)
     actions.outputs[("/usr/sbin/sfdisk", "--dump", "/dev/vda")] = CASE_B_DUMP
@@ -143,12 +153,12 @@ def test_root_filesystem_facts_parses_real_tool_output(tmp_path):
 
 def test_btrfs_root_shrink_plan_is_refused_by_the_operator_decision_before_ext_probes(tmp_path):
     """A swap plan that needs a btrfs shrink must name the operator's remedy, not an ext-tool failure."""
+    # The separate probe-boundary test below independently witnesses the lower guard.
     installer, actions = make_btrfs_case_b_installer(tmp_path)
     with pytest.raises(InstallerError) as raised:
         installer._resolve_swap_plan()
     message = str(raised.value)
-    assert "the btrfs root cannot be shrunk to fit swap" in message
-    assert "reduce swap_disk_total_gb" in message
+    assert message == BTRFS_SWAP_ROOT_SHRINK_REFUSAL
     assert "dumpe2fs" not in message
     assert "block size" not in message
     assert not any(
@@ -168,24 +178,49 @@ def test_btrfs_root_shrink_plan_is_refused_in_a_dry_run_without_ext_probes(tmp_p
     )
     with pytest.raises(
         InstallerError,
-        match="the btrfs root cannot be shrunk to fit swap",
-    ):
+    ) as raised:
         installer._resolve_swap_plan()
+    assert str(raised.value) == BTRFS_SWAP_ROOT_SHRINK_REFUSAL
     assert not any(
         Path(action.argv[0]).name in {"dumpe2fs", "resize2fs"}
         for action in actions.planned
     )
 
 
+def test_btrfs_fixed_root_shrink_names_the_plan_cause_at_the_decision_point(tmp_path):
+    """Pre-supplied facts bypass the probe, so only the decision-point guard can raise here."""
+    installer, _ = make_btrfs_case_b_installer(
+        tmp_path,
+        swap_policy="off",
+        swap_disk_total_gb=None,
+        swap_partition_count=0,
+        partitioning={"root": 10, "reserve_gb": "*"},
+    )
+    installer._disk_facts = lambda: (
+        DISK_GIB * 1024 ** 3 // 512,
+        ROOT_START,
+        20 * 1024 ** 3 // 512,
+    )
+    with pytest.raises(InstallerError) as raised:
+        installer._resolve_swap_plan(
+            root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
+        )
+    message = str(raised.value)
+    assert message == BTRFS_PLAN_ROOT_SHRINK_REFUSAL.format(
+        current_gib=20,
+        planned_gib=10,
+    )
+    assert "dumpe2fs" not in message
+    assert "block size" not in message
+
+
 def test_btrfs_root_filesystem_facts_refuses_before_the_dry_run_placeholder(tmp_path):
     """The probe boundary independently refuses btrfs instead of inventing ext filesystem facts."""
     installer, actions = make_btrfs_case_b_installer(tmp_path)
     actions.dry_run = True
-    with pytest.raises(
-        InstallerError,
-        match="the btrfs root cannot be shrunk to fit swap",
-    ):
+    with pytest.raises(InstallerError) as raised:
         installer._root_filesystem_facts()
+    assert str(raised.value) == BTRFS_ROOT_SHRINK_REFUSAL
     assert not any(
         Path(action.argv[0]).name in {"dumpe2fs", "resize2fs"}
         for action in actions.planned

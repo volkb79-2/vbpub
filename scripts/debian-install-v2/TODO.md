@@ -85,18 +85,24 @@ root size and the fstab instead.**
 re-running against the `installed` checkpoint) produced a genuine stage two: the unit ran on the next boot
 and the disk gained `@cow`, a grown root and the `/srv/cow` row. So (a) is a workaround, not a fix.
 
-## IMPLEMENTED, NOT YET WITNESSED (DIV2-BL-30, 2026-12-14): the shrink-safety probe is ext-only and runs on a btrfs root
+## IMPLEMENTED, REMOTE GATE PENDING (DIV2-BL-30, 2026-12-14): the ext-only shrink-safety probe DID run on a btrfs root before the fix
 
-**Implemented in `9547de15d`.** `_validate_root_shrink_target` now refuses a btrfs shrink plan
-at the decision point, and `_root_filesystem_facts` carries the same refusal before either
-ext-only probe. The operator-facing refusal is:
+**Implemented in `45b41090d`, this branch's own commit.** The branch was cherry-picked onto
+`origin/main` because its original commit `9547de15d` was on a separate line based on an older
+integration head, not on the current `origin/main`. `_validate_root_shrink_target` now refuses a
+btrfs shrink plan at the decision point, and `_root_filesystem_facts` carries a generic refusal
+before either ext-only probe. The operator-facing refusal names the actual cause:
 
 ```
+swap-caused:
 the btrfs root cannot be shrunk to fit swap; reduce swap_disk_total_gb or use a larger disk
+
+plan-caused:
+the plan itself would shrink the btrfs root from 20.00 GiB to 10.00 GiB; btrfs cannot shrink it; raise partitioning.root or use a larger disk
 ```
 
-Fake-boundary tests cover the swap plan, a dry run, the action list, and the unchanged ext4
-probe/error shape. The remote gate witness is still pending.
+Fake-boundary tests cover both causes, a dry run, the pre-supplied-facts decision point, the action
+list, and the unchanged ext4 probe/error shape. The remote gate witness is still pending.
 
 **Found live** on the first swap-partition acceptance attempt (`swap_policy: on`,
 `swap_partition_count: 1`, on an ISO-installed btrfs root). Stage one ended `rc=1` with:
@@ -105,18 +111,19 @@ probe/error shape. The remote gate witness is still pending.
 [ERROR] action failed (19): read root filesystem block size
 ```
 
-**Where it comes from.** `_validate_root_shrink_target` → `_root_shrink_safety_facts`
-(`installer.py:2906`) → `_root_filesystem_facts` (`installer.py:2920-2950`) runs **`dumpe2fs -h`** and
-**`resize2fs -P`** against `self.root_partition_path` to read `(block_size, minimum_blocks)`. Those are
-**ext2/3/4-only tools**; on a btrfs root `dumpe2fs` exits non-zero, the action fails, and the run stops there.
-The btrfs backend has no equivalent read-only pair.
+**Where it comes from.** `_validate_root_shrink_target` → `_root_shrink_safety_facts` →
+`_root_filesystem_facts` runs **`dumpe2fs -h`** and **`resize2fs -P`** against
+`self.root_partition_path` to read `(block_size, minimum_blocks)`. Those are **ext2/3/4-only
+tools**; on a btrfs root `dumpe2fs` exits non-zero, the action fails, and the run stops there. The
+btrfs backend has no equivalent read-only pair.
 
-**When it runs.** Only on the branch `if target_root_size < root_size` (`installer.py:2654-2658`, gated by
-`validate_shrink_safety`). So it needs a plan that implies a **shrink**. In the failing run that happened
-because the guest was booted from a disk whose stage two had ALREADY grown the root 13.50 → 19.50 GiB, and
-4 GiB of swap (`automatic_swap_size_gb` = min(2 × 4 GiB RAM, 20 % of 20 GiB) = 4 GiB) no longer fitted after
-it — so the planner proposed shrinking, on a filesystem that deliberately has **no** shrink hook
-(`root_shrink: skipped, no btrfs shrink hook: the root cannot be shrunk`).
+**When it runs.** Only on the branch `if target_root_size < root_size` in
+`_plan_swap_partitions`, gated by `validate_shrink_safety`. So it needs a plan that implies a
+**shrink**. In the failing run that happened because the guest was booted from a disk whose stage two
+had ALREADY grown the root 13.50 → 19.50 GiB, and 4 GiB of swap (`automatic_swap_size_gb` =
+min(2 × 4 GiB RAM, 20 % of 20 GiB) = 4 GiB) no longer fitted after it — so the planner proposed
+shrinking, on a filesystem that deliberately has **no** shrink hook (`root_shrink: skipped, no btrfs
+shrink hook: the root cannot be shrunk`).
 
 **Two defects, not one:**
 
@@ -129,9 +136,9 @@ it — so the planner proposed shrinking, on a filesystem that deliberately has 
    internal action, not the operator's decision (`swap_disk_total_gb` too large for the remaining space).
 
 **Implemented fix:** the btrfs branch refuses shrink validation at its decision point because the
-operation cannot happen, before either ext tool. The required test drives
-`swap_policy: on` on a btrfs root with an insufficient tail and asserts the **named** refusal instead of
-an action failure.
+operation cannot happen, before either ext tool. Tests drive both a swap-caused shrink and a
+fixed-`partitioning.root` shrink with swap off. The latter pre-supplies safety facts so removing the
+decision-point guard cannot be masked by the lower probe-boundary guard.
 
 **Not the same as IC-M1c:** this is independent of the mount-option item, and it is the first time
 `swap_policy: on` has ever been run on a btrfs root.

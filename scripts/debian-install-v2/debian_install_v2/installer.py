@@ -93,8 +93,17 @@ SUPPORTED_RELEASES = {"trixie", "forky"}
 FAILED_UNIT_NAME = "vbpub-bootstrap-failed@.service"
 SWAP_TYPE_GUID = "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f"
 BTRFS_ROOT_SHRINK_REFUSAL = (
+    "the btrfs root cannot be shrunk; "
+    "raise partitioning.root or use a larger disk"
+)
+BTRFS_SWAP_ROOT_SHRINK_REFUSAL = (
     "the btrfs root cannot be shrunk to fit swap; "
     "reduce swap_disk_total_gb or use a larger disk"
+)
+BTRFS_PLAN_ROOT_SHRINK_REFUSAL = (
+    "the plan itself would shrink the btrfs root from {current_gib:.2f} GiB to "
+    "{planned_gib:.2f} GiB; btrfs cannot shrink it; "
+    "raise partitioning.root or use a larger disk"
 )
 _LOG = logging.getLogger("debian_install_v2.installer")
 
@@ -2660,6 +2669,7 @@ MaxFileSec=1month
                 self._validate_root_shrink_target(
                     root_start,
                     target_root_size,
+                    current_sectors=root_size,
                     safety_facts=root_safety_facts,
                 )
         return partitions, target_root_size
@@ -2877,10 +2887,18 @@ MaxFileSec=1month
         root_start: int,
         target_sectors: int,
         *,
+        current_sectors: int,
         safety_facts: tuple[int, int, int] | None = None,
     ) -> None:
         if self._is_btrfs_root():
-            raise InstallerError(BTRFS_ROOT_SHRINK_REFUSAL)
+            if self.config.swap_policy == "on":
+                raise InstallerError(BTRFS_SWAP_ROOT_SHRINK_REFUSAL)
+            raise InstallerError(
+                BTRFS_PLAN_ROOT_SHRINK_REFUSAL.format(
+                    current_gib=current_sectors * 512 / GIB,
+                    planned_gib=target_sectors * 512 / GIB,
+                )
+            )
         sector = 512
         target_bytes = target_sectors * sector
         minimum_root_bytes = self.config.preserve_root_size_gb * GIB
