@@ -539,6 +539,15 @@ missing is an authoritative package identity in the gate record: `meta.json` nam
 directory (`cmru`, `agctl`), never the package or the run. DESIGN 4a's own follow-up ("a holder
 line ... beside each slot it takes") implies a `remote-gate.sh` change, which the controller
 must agree to first.
+**CORRECTION 2026-12-14 (measured against the writer, `scripts/netcup/runner/remote-gate.py:1270`).**
+The sentence above is **half wrong**: `meta.json` DOES carry the run identity — its keys are
+`name` (the gate RUN id, `<repo>-<timestamp>-<pid>-<lane>-<host>`), `host`, `repo`, `run_gate`,
+`lane`, `project_dir`, `sha`, `base`. What it genuinely lacks is a **package/plan identity**
+(nothing names `P-core-08` or `AGC-4`). So (b)'s join can already go project + LANE + RUN + SHA
+without any `remote-gate.sh` change; what still needs the controller's agreement is adding the
+PACKAGE, which is a caller-supplied label rather than something the runner could infer.
+`agctl/src/agctl/estate.py:16-18` says only "names a project DIRECTORY, not a package" — that
+half is accurate and needs no change; the "or the run" wording was in this entry alone.
 
 **Wanted.** (a) read `plan.yaml` with the section 3 schema and map, keeping `unverified` only
 for prose; (b) settle the package↔project join once `remote-gate.sh` records the package or the
