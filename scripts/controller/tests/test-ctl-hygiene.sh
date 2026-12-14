@@ -201,6 +201,35 @@ env -i HOME="$T/home" PATH="$PATH" HYGIENE_REPO="$T/wt" HYGIENE_TODAY="$TODAY" b
 has 'H1 .controller-state/HANDOFF.md: 3 blocks' 'run from a linked worktree it reads the main checkout state'
 has "M1 $T/home/.claude/projects/-workspaces-vbpub/memory/MEMORY.md: 71 lines" 'the memory directory defaults to the one under HOME'
 
+# --- D1, D2, D3: decisions outlive state (DECISION-decisions-vs-state-20261214.md)
+# An entry is `## <ID> <title>` (an id like DEC-001: letters, a hyphen, digits), a `status:` line
+# and an `implemented-in:` line. The D rules report over-share and staleness; they never move anything.
+new_tree decisions; mkdir -p "$S/agctl"
+# D1: a live decision file past its share budget, all entries still binding and undated.
+{ printf '## DEC-001 — still binding, no date\nstatus: binding\n'; n_bytes 9500; } > "$S/agctl/DECISIONS.md"
+hyg
+has 'D1 state/agctl/DECISIONS.md: 95[0-9]+ B live decisions' 'a live decision file past its share budget'
+has 'D2 state/agctl/DECISIONS.md#DEC-001: still binding, no date' 'an undated binding entry is a question'
+# D2 happy path: an implemented-in path and an old entry that is NOT still binding are both quiet.
+{ printf '## DEC-002 — implemented\nstatus: binding\nimplemented-in: scripts/controller/ctl\n'
+  printf '## DEC-003 — revoked long ago\nstatus: revoked\n2020-01-01\n'; } > "$S/agctl/DECISIONS.md"
+hyg; lacks 'D1 ' 'a small decision file is quiet'; lacks 'D2 ' 'implemented and revoked entries are quiet'
+# D2 stale: a still-binding, dated, old entry is reported with its age.
+{ printf '## DEC-004 — old but still binding\nstatus: binding\n2020-01-01\n'; } > "$S/agctl/DECISIONS.md"
+hyg; has 'D2 state/agctl/DECISIONS.md#DEC-004: still binding, first dated 2020-01-01 \(' 'an old binding entry is a question, never a removal'
+# D3: a STATE section that declares itself a decision, with no entry in the decision file.
+printf '## Decisions (binding)\n- never push without a lane\n' > "$S/agctl/STATE.md"
+hyg; has 'D3 state/agctl/STATE.md:1: decision section with no decision-file entry' 'a decision section that is not in the file'
+# D3 quiet: the same section, now citing an entry that exists in the decision file.
+printf '## Decisions (binding)\n- DEC-004: never push without a lane\n' > "$S/agctl/STATE.md"
+hyg; lacks 'D3 ' 'a section citing a decision entry is a pointer, not a record'
+# D3 quiet: ordinary prose that merely uses "never"/"must not" is not a decision section.
+printf '## 2026-12-14 incident\n- the probe never returned; we must not use that socket\n' > "$S/agctl/STATE.md"
+hyg; lacks 'D3 ' 'a heading that does not declare a decision is quiet, whatever the body says'
+# D3/D1 quiet for a topic with no DECISIONS.md and no decision section, but D-rules still see the main dir.
+rm -f "$S/agctl/DECISIONS.md"; printf '## 2026-12-14 events only\n' > "$S/agctl/STATE.md"
+hyg; lacks 'D1 ' 'no decision file, nothing to report'; lacks 'D2 ' 'no decision file, nothing to report'
+
 # --- the script changes nothing it reads
 new_tree readonly; mkdir -p "$S/platform"
 n_lines 80 > "$M/MEMORY.md"; blocks 5 > "$S/HANDOFF.md"; blocks 3 > "$S/platform/STATE.md"; : > "$S/handovers/x.md"

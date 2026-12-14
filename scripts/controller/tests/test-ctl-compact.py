@@ -118,6 +118,28 @@ def test_state_rotation_moves_whole_sections_and_writes_a_pointer(compact, state
     assert "## second section" not in live
 
 
+def test_rotation_names_a_decision_section_it_would_drop(compact, state_dir):
+    """DECISION-decisions-vs-state-20261214.md: a binding decision must not leave the live file unrecorded."""
+    padding = "P" * (compact.read_caps_cache["state"] // 2)
+    (state_dir / "STATE.md").write_text(
+        f"# state\n\n## Decisions (binding)\n\n{padding}\n\n## later\n\n{padding}\n",
+        encoding="utf-8",
+    )
+    result = compact.append_state_section(state_dir / "STATE.md", "## newest\n\nB\n", state_dir / "STATE-archive.md")
+    assert result["rotated"] == 1, result
+    assert result["decision_warning"] and "DECISIONS.md" in result["decision_warning"], result
+
+
+def test_rotation_of_events_only_says_nothing_about_decisions(compact, state_dir):
+    padding = "P" * (compact.read_caps_cache["state"] // 2)
+    (state_dir / "STATE.md").write_text(
+        f"# state\n\n## 2026-12-14 gate events\n\n{padding}\n\n## another event\n\n{padding}\n", encoding="utf-8"
+    )
+    result = compact.append_state_section(state_dir / "STATE.md", "## newest\n\nB\n", state_dir / "STATE-archive.md")
+    assert result["rotated"] == 1, result
+    assert result["decision_warning"] is None, result
+
+
 def test_a_newest_section_that_alone_exceeds_the_cap_is_refused(compact, state_dir):
     """Rotation removes OLDER sections; it must never be asked to cut the one being written.
 

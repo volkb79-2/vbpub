@@ -324,4 +324,15 @@ grep -E '^WARN STATE\.md is [0-9]+ B, cap [0-9]+ B: shorten it' "$O" > /dev/null
 rr platform
 not_contains "$O" 'WARN STATE.md is' 'a STATE.md under its cap is not warned about'
 
+# A DECISIONS.md, when it exists, is read as its own slice; when absent, it prints nothing and does
+# not become a MISSING line (a topic that keeps its decisions in STATE is normal, not broken).
+printf '## DEC-001 — the rule\nstatus: binding\n\nnever push without a lane\n' > "$STATE/platform/DECISIONS.md"
+rr platform
+contains "$O" 'DECISIONS (binding; valid until revoked or changed)' 'a DECISIONS.md gets its own labelled slice'
+contains "$O" 'never push without a lane' 'the decision text reaches the successor'
+rm -f "$STATE/platform/DECISIONS.md"
+rr platform
+not_contains "$O" 'DECISIONS' 'an absent DECISIONS.md prints no slice'
+not_contains "$O" 'MISSING' 'an absent DECISIONS.md is not a MISSING slice'
+
 echo 'PASS resume-read: slices per role, caps, MISSING, successor-newer rule, exit 2, read-only'
