@@ -6,6 +6,41 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### AGC-22: the pane survives its harness, and a starter can reuse it (2026-12-14)
+- Operator, 2026-12-13: "the operator should be able to start a new controller (or resume one) in
+  an existing tmux pane, the tmux pane should not close when the harness ends."
+- The kit's two pane STARTERS now mark their window `remain-on-exit`
+  (`pi-ctl-launch.sh` and `codex-tmux.sh`), so the harness is the transient thing and the pane id
+  stays valid after it exits. Before this, `grep -rn remain-on-exit` over `scripts/controller/`
+  returned nothing: a pane died with its child, taking with it the id a controller had recorded,
+  and AGC-20's self-restart had no pane to restart into.
+- NOT covered here: `ctl start -H claude` execs `claude-od` in the caller's own shell, so it creates
+  no pane and has none to preserve. Giving claude a pane starter is AGC-17; that starter must set
+  `remain-on-exit` the same way, or claude panes keep dying with their harness.
+- `pi-ctl-launch.sh --pane %N` starts the role in an EXISTING pane. The pane must be DEAD
+  (`#{pane_dead}=1`); a live pane is refused by name, never replaced. Without `--pane`, the launcher
+  respawns a dead window it already owns for that exact role (`pi-<role>`, single pane) so corpses
+  do not accumulate; otherwise it adds a new window as before.
+- Readiness now asks `#{pane_dead}` rather than "does the id answer": with `remain-on-exit` a
+  corpse still resolves, so the old probe would have reported a dead harness as a slow start.
+- Tests: `test-pi-ctl.sh` covers the created-window `remain-on-exit`, the dead-pane respawn (pane id
+  preserved, no second window, no duplicate window option), and the no-dead-window case that must
+  still add a window. A pane whose harness exits must remain readable and restartable.
+
+### TMUX_TMPDIR is not a boundary; the no-server fixture uses an explicit socket (2026-12-14)
+- The "no tmux server" case in `test-ctl-compact.py` was built on `TMUX_TMPDIR`, which is not a
+  client boundary. Measured twice: (1) 2026-12-13 the fixture kept an inherited `TMUX`, silently
+  reached the cockpit's LIVE default server, and a probe there ran `kill-server` on it
+  (14:57:16Z, every session in the devcontainer); (2) 2026-12-14, with `TMUX`/`TMUX_PANE` removed
+  AND `TMUX_TMPDIR` set to a fresh empty directory, `tmux list-sessions` still answered with the
+  live `vscode-1` and `vscode-2` sessions. TMUX_TMPDIR only decides where a server is CREATED.
+- The honest fixture is an explicit socket: `-S <path>` naming a socket that does not exist, and
+  `CONTROLLER_TMUX_SOCKET` passes that same `-S` into `ctl-compact.py`'s own tmux calls, so the
+  tool and the fixture cannot disagree about which server is asked. No `list-sessions` probe runs
+  in the tests at all - nothing there can touch a live server.
+- `pane_command` now reports two distinct preflight refusals, a missing pane and a missing server,
+  without either reading as a broken tool. Exit code stays 2 and nothing is written.
+
 ### The ephemeral Codex-review rewrite is deleted, not merged (operator 2026-12-13)
 - An unmerged, uncommitted 474-line rewrite of `codex-review.sh` (worktree invariance by hashing
   HEAD/index/untracked modes/diff, atomic report publication, NOT-SETTLED handling) was deleted.

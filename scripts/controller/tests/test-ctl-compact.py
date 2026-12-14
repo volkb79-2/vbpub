@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -152,13 +153,9 @@ def test_a_prompt_with_no_first_action_is_refused(compact, state_dir):
         compact.check_elements({"guidance": state_dir / "HANDOFF.md", "prompt": prompt}, prompt)
 
 
-def test_a_busy_or_foreign_pane_refuses_before_anything_is_written(tmp_path):
-    """The fail-path the operator cares about: a busy pane must not be typed into."""
-    directory = tmp_path / "state"
-    directory.mkdir()
-    (directory / "HANDOFF.md").write_text("## RESUME HERE #1\n\nx\n", encoding="utf-8")
-    argv = [
-        sys.executable, str(COMPACT), "--pane", "%999999",
+def _compact_argv(directory: Path, pane: str) -> list[str]:
+    return [
+        sys.executable, str(COMPACT), "--pane", pane,
         "--state-dir", str(directory), "--guidance", "g.txt", "--prompt", "p.txt",
         "--handover-block", str(directory / "HANDOFF.md"),
         "--guidance-text", str(directory / "HANDOFF.md"),
@@ -166,10 +163,49 @@ def test_a_busy_or_foreign_pane_refuses_before_anything_is_written(tmp_path):
         "--state-text", str(directory / "HANDOFF.md"),
         "--defaults", str(DEFAULTS),
     ]
-    completed = subprocess.run(argv, capture_output=True, text=True, timeout=60)
-    assert completed.returncode == 2, completed.stderr
-    assert "can't find pane" in completed.stderr
-    # nothing was written: the preflight runs BEFORE every write
+
+
+def _assert_nothing_written(directory: Path) -> None:
+    # The preflight runs BEFORE every write, so a refusal must leave the state
+    # directory exactly as it was: the one file this test put there.
     assert not (directory / "g.txt").exists()
     assert not (directory / "p.txt").exists()
-    assert len(list(directory.iterdir())) == 1
+    assert sorted(entry.name for entry in directory.iterdir()) == ["HANDOFF.md"]
+
+
+def _no_server_env(tmp_path: Path) -> dict[str, str]:
+    """An environment with NO tmux server, even when the test itself runs inside a pane.
+
+    An EXPLICIT `-S <socket>` naming a path that does not exist, and nothing else. Removing TMUX
+    and TMUX_PANE is NOT enough, and TMUX_TMPDIR is NOT a boundary - both measured 2026-12-14 in
+    this cockpit:
+
+      * with TMUX and TMUX_PANE removed and TMUX_TMPDIR pointing at a fresh empty directory,
+        `tmux list-sessions` still answered with the LIVE default server's sessions;
+      * that is how the earlier incident happened: a "private" TMUX_TMPDIR reached the cockpit's
+        real server, and a probe there ran `kill-server` on it (2026-12-13T14:57:16Z, every
+        session in the devcontainer).
+
+    `-S /tmp/.../absent.sock` cannot reach any live server: tmux connects to exactly that path.
+    `CONTROLLER_TMUX_SOCKET` passes the same `-S` into ctl-compact.py's own calls, so the tool and
+    this fixture cannot disagree about which server is being asked. No `list-sessions` probe is run
+    here: with a real socket path, every tmux verb that could touch a live server is unnecessary.
+    """
+    socket = tmp_path / "absent.sock"
+    env = {key: value for key, value in os.environ.items() if key not in ("TMUX", "TMUX_PANE")}
+    env["CONTROLLER_TMUX_SOCKET"] = str(socket)
+    return env
+
+
+def test_a_missing_pane_refuses_before_anything_is_written(tmp_path):
+    """The fail-path the operator cares about: a pane that is not there gets nothing typed into it."""
+    directory = tmp_path / "state"
+    directory.mkdir()
+    (directory / "HANDOFF.md").write_text("## RESUME HERE #1\n\nx\n", encoding="utf-8")
+    env = _no_server_env(tmp_path)
+    completed = subprocess.run(_compact_argv(directory, "%999999"), capture_output=True, text=True, timeout=60, env=env)
+    assert completed.returncode == 2, completed.stderr
+    # A socket path that does not exist: tmux answers "can't find pane: %999999". Either failure
+    # shape is a preflight refusal, NOT a broken-tool message, and nothing is written.
+    assert "can't find pane" in completed.stderr and "%999999" in completed.stderr, completed.stderr
+    _assert_nothing_written(directory)
