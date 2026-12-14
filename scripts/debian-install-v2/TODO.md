@@ -1,6 +1,45 @@
 <!-- Evidence scrub 2026-11-10: environment-specific host identities, addresses, controller paths, and key material were normalized to neutral placeholders; command output and verdict text are otherwise unchanged. -->
 # debian-install-v2 — TODO / backlog
 
+## DECIDED (operator, 2026-12-14): the rename and the top-level move — DIV2-BL-28
+
+**State:** decided, not started. Operator's words:
+
+> "so lets move the rename to backlog but decided: existing v1 goes to legacy, current v2 goes to
+> `debian-host-provisioner` as top level project, not below scripts. --- once your work is done, do the
+> rename/move/refactor. as you said this will be a large merge."
+
+Three parts, and the order matters because part 3 collides with every current path:
+
+1. **`scripts/debian-install/` (v1, the legacy shell bootstrap) moves under `scripts/legacy/`.**
+   It is still referenced from `README.md:65`, `docs/SWAP_CONFIGURATIONS.md:584`,
+   `scripts/ssh-keygen-deploy.py:90`, `scripts/setup-authorized-keys-server.sh:78` and
+   `install-debian.json:14` (a `curl | bash` of `bootstrap.sh`). Those are live entry points, so each
+   reference is updated in the same change, not left to rot.
+2. **`scripts/debian-install-v2/` becomes a TOP-LEVEL project `debian-host-provisioner/`** — a sibling
+   of `cmru`, `assay`, `hostobs` and `vm-lab`, not a member of `scripts/`.
+3. **The `-v2` suffix dies with the move**, and so does the `Debian host installer` banner: the tool
+   *provisions and converges* a host. `install` is one of its verbs, not its identity.
+
+**Why it is a "large merge" rather than a `git mv`:** measured 2026-12-14 on `fdf0b186e` —
+**262 files** mention the old name, **1829 textual occurrences**, **691 occurrences of the
+`debian_install_v2` Python package name**, **153 tracked files** under the directory. The Python
+package directory itself (> `<dir>/debian_install_v2/`) is an **import name**, so it changes too.
+
+**The published-path hazard (DR-156's neighbour).** The seed ISO and `build-customscript` both EMBED a
+bootstrap URL (`customscript.py` `BOOTSTRAP_URL_TEMPLATE`, `raw.githubusercontent.com/.../
+scripts/debian-install-v2/bootstrap-remote.py`). Every seed ISO built before this rename points at the
+old path, and the fetch runs **on a fresh Debian box at boot with no tooling but `python3`**. So the old
+path needs a **self-contained compatibility shim** for at least one release, or every existing seed
+breaks at its first boot. Same for every profile/branch combination already in the wild.
+
+**Do it in this order, one gated change each, so a failure is bisectable:** shim at the old path first →
+move the tree → sweep the textual references → sweep the Python package name last (it breaks every
+import in the test suite at once, so it wants its own gate).
+
+**What this is NOT:** it is not part of IC-M1c. IC-M1c proves the install-and-consume sequence; a
+rename during that would invalidate the exact ISO the sequence was proven on. Backlogged deliberately.
+
 ## OPEN (IC-M1a follow-ups, 2026-11-24): btrfs swap, installed-host re-benchmark, and integration
 
 **Status:** open by the IC-M1a package split; no host or VM work belongs here.
