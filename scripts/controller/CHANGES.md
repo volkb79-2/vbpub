@@ -10,12 +10,21 @@ no separate version number, so entries are grouped by the work that landed.
 - A `TMUX_TMPDIR=... tmux kill-server` probe, intended to be private, killed the devcontainer's
   default tmux server and every session in it. `TMUX_TMPDIR` does not override an inherited
   `$TMUX`, and a pane exports it; tmux consults `TMUX_TMPDIR` only when it creates a server.
-- The already-wired `pre-tool-use` hook now refuses `tmux kill-server`, a bare `tmux kill-session`,
+- The `pre-tool-use` hook now refuses `tmux kill-server`, a bare `tmux kill-session`,
   and any `tmux` command that sets `TMUX_TMPDIR` without an explicit `-L`/`-S` socket, for every
   session kind and below the forced-yield threshold. Wrappers (`sudo`, `env`, `xargs`, `bash -c`)
-  do not hide the verb; readers (`echo`, `grep`, `rg`) and `lab.sh run -- ...`,
-  `env -u TMUX tmux -L <unique> ...`, and a targeted `kill-session -t <name>` pass; the deny
-  reason names the lab. `tests/test-ctx-hooks.sh` covers the deny and allow shapes.
+  do not hide the verb; `lab.sh run -- ...`, an explicit `-L`/`-S` socket and a targeted
+  `kill-session -t <name>` pass; the deny reason names the lab. `tests/test-ctx-hooks.sh` covers
+  the deny and allow shapes.
+- Review fixed four bypasses in the first pass: `env -u TMUX` was allowed although without
+  `-L`/`-S` it falls back to the default socket (this cockpit's server); a `lab.sh run` substring
+  exempted the whole command; readers could execute via `$()`/backticks/`find -exec`/`rg --pre`;
+  and a single `&` did not split segments. Each has a test.
+- The hook is wired at the user level (`~/.claude/settings.json`) and the main checkout's local
+  duplicate is removed, so the forced-yield grace is not counted twice; a session in a worktree
+  (where the incident ran) now gets the policy. Known limits: the guard is a text-level brake,
+  not a sandbox (it fails open; `python3 -c`, `eval` and `docker exec <this cockpit>` bypass it),
+  and bare pi plus the user `!` path are not covered (pi-ctl's bash tool is).
 - The pi-ctl extension runs the same policy for its bash `tool_call` via `ctx-hooks.py tmux-guard`
   (commands without `tmux` are filtered before any process starts; every error fails open), so a
   pi controller gets the same refusal as a Claude one.
