@@ -2329,6 +2329,77 @@ def _assert_no_symlink_components(
             raise RuntimeError(f"{name}: {subject} path is or crosses a symlink: {current}")
 
 
+def _resolve_release_drain_root(repo_root: Path, drain_root: Path | str) -> Path:
+    """Resolve an explicit, existing durable root outside the caller worktree."""
+    raw = Path(drain_root).expanduser()
+    if not raw.is_absolute():
+        raw = Path.cwd() / raw
+    current = Path(raw.anchor)
+    for part in raw.parts[1:]:
+        current /= part
+        if current.is_symlink():
+            message = f"release drain root path is or crosses a symlink: {current}"
+            raise RefusedBeforeChange(message)
+    try:
+        resolved = raw.resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise RefusedBeforeChange(
+            f"release drain root is absent: {raw}; create the durable directory first"
+        ) from exc
+    except OSError as exc:
+        raise RefusedBeforeChange(
+            f"cannot inspect release drain root {raw}: {exc}"
+        ) from exc
+    if not resolved.is_dir():
+        message = f"release drain root is not a directory: {resolved}"
+        raise RefusedBeforeChange(message)
+    caller = repo_root.expanduser().resolve()
+    if resolved == caller or caller in resolved.parents:
+        message = (
+            "release drain root must be outside the caller worktree so removing that "
+            f"worktree cannot delete retained evidence: caller={caller}, drain={resolved}"
+        )
+        raise RefusedBeforeChange(message)
+    return resolved
+
+
+def _require_release_drain_root_outside_transaction(
+    drain_destination: Path, transaction_root: Path,
+) -> None:
+    """Refuse a drain root inside the transaction worktree removed on success."""
+    transaction_root = transaction_root.resolve()
+    if (
+        drain_destination == transaction_root
+        or transaction_root in drain_destination.parents
+    ):
+        message = (
+            "release drain root must be outside the internal release transaction "
+            f"worktree, which is removed after success: transaction={transaction_root}, "
+            f"drain={drain_destination}"
+        )
+        raise RefusedBeforeChange(message)
+
+
+def _retained_coordinate_id(name: str, immutable_id: object) -> str:
+    """Return one safe directory component for an immutable release result."""
+    if not isinstance(immutable_id, str) or not immutable_id:
+        raise RuntimeError(f"{name}: release result has no immutable ID")
+    coordinate = Path(immutable_id)
+    if coordinate.name != immutable_id or coordinate.is_absolute() or immutable_id in {".", ".."}:
+        raise RuntimeError(
+            f"{name}: release result is not a safe immutable coordinate: {immutable_id!r}"
+        )
+    return immutable_id
+
+
+def _require_drain_coordinate(root: Path, path: Path, name: str) -> None:
+    """Refuse a drain coordinate that crosses a symlink or escapes its root."""
+    try:
+        _assert_no_symlink_components(root, path, name, subject="drain destination")
+    except RuntimeError as exc:
+        raise RefusedBeforeChange(str(exc)) from exc
+
+
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -3067,6 +3138,8 @@ def retain_success_outputs(
     retain_logs: bool,
     retain_artifacts: bool,
     retain_evidence: bool = True,
+    drain_root: Path | str | None = None,
+    drain_root_resolved: bool = False,
 ) -> list[Path]:
     """Move selected completed-release evidence out before deleting the worktree.
 
@@ -3083,27 +3156,73 @@ def retain_success_outputs(
     does not discard the other evidence, logs, or artifacts: all available
     outputs are retained, the evidence manifest records the missing declarations,
     and the whole release ends with :class:`ReleaseEvidenceRetentionDegraded`.
+
+    ``drain_root`` is an explicit durable destination outside the caller worktree.
+    When supplied, the same project-relative coordinates move there instead of
+    into the caller checkout. The root must already exist; destination
+    coordinates may not cross symlinks or overwrite an existing immutable
+    record. Root validation happens before any output move; each project's
+    destination is validated before that project's first move. The caller keeps
+    the internal transaction for inspection on refusal.
+
+    ``drain_root_resolved`` is for the release launcher, which resolves and
+    validates the root once in preflight and passes that exact path here. Direct
+    callers leave it false so their supplied root is validated at entry.
     """
     retained: list[Path] = []
     missing_evidence: list[str] = []
-    retention_root = workspace.repo_root.resolve()
-    for name, immutable_id in results.items():
+    if drain_root is None:
+        drain_destination = None
+    elif drain_root_resolved:
+        drain_destination = Path(drain_root)
+        if not drain_destination.is_absolute():
+            raise RuntimeError("a preflight-resolved release drain root must be absolute")
+    else:
+        drain_destination = _resolve_release_drain_root(workspace.repo_root, drain_root)
+    transaction_root = workspace.path.resolve()
+    if drain_destination is not None:
+        _require_release_drain_root_outside_transaction(
+            drain_destination, transaction_root,
+        )
+    retention_root = drain_destination or workspace.repo_root.resolve()
+    for name, raw_immutable_id in results.items():
         project = projects.get(name)
         if project is None:
             raise RuntimeError(f"release result names unknown project: {name}")
+        immutable_id = _retained_coordinate_id(name, raw_immutable_id)
         project_root = getattr(project, "project_root", None)
         if project_root is None:
             raise RuntimeError(f"{name}: cannot retain outputs without project_root")
         project_root = Path(project_root).resolve()
-        relative = project_root.relative_to(workspace.repo_root.resolve())
+        try:
+            relative = project_root.relative_to(workspace.repo_root.resolve())
+        except ValueError as exc:
+            raise RuntimeError(
+                f"{name}: project_root is outside the selected Git workspace "
+                f"{workspace.repo_root}: {project_root}"
+            ) from exc
+        destination_project_root = (
+            retention_root / relative
+            if drain_destination is not None
+            else project_root
+        )
         child_root = workspace.path / relative
         source_logs = child_root / "logs"
-        target_logs = project_root / "logs" / "cmru-release" / immutable_id
+        target_logs = destination_project_root / "logs" / "cmru-release" / immutable_id
+        if drain_destination is not None:
+            _require_drain_coordinate(drain_destination, target_logs, name)
         if retain_logs and source_logs.exists() and target_logs.exists():
-            raise RuntimeError(f"{name}: retained log destination already exists: {target_logs}")
+            error = (
+                RefusedBeforeChange
+                if drain_destination is not None
+                else RuntimeError
+            )
+            raise error(f"{name}: retained log destination already exists: {target_logs}")
 
         artifact_dirs: tuple[str, ...] = ()
-        target_root = project_root / "artifacts" / immutable_id
+        target_root = destination_project_root / "artifacts" / immutable_id
+        if drain_destination is not None:
+            _require_drain_coordinate(drain_destination, target_root, name)
         artifact_sources: list[tuple[str, Path, Path]] = []
         if retain_artifacts:
             artifact_dirs = tuple(getattr(project, "artifact_dirs", ()) or ())
@@ -3114,7 +3233,12 @@ def retain_success_outputs(
         attempt_artifacts = retain_artifacts and bool(artifact_dirs)
         if attempt_artifacts:
             if target_root.exists():
-                raise RuntimeError(f"{name}: retained artifact destination already exists: {target_root}")
+                error = (
+                    RefusedBeforeChange
+                    if drain_destination is not None
+                    else RuntimeError
+                )
+                raise error(f"{name}: retained artifact destination already exists: {target_root}")
             seen_names: set[str] = set()
             for raw_dir in artifact_dirs:
                 source = child_root / raw_dir
@@ -3126,18 +3250,35 @@ def retain_success_outputs(
                 seen_names.add(target_name)
                 target = target_root / target_name
                 if target.exists():
-                    raise RuntimeError(f"{name}: artifact directory destination already exists: {target}")
+                    error = (
+                        RefusedBeforeChange
+                        if drain_destination is not None
+                        else RuntimeError
+                    )
+                    raise error(
+                        f"{name}: artifact directory destination already exists: {target}"
+                    )
                 artifact_sources.append((target_name, source, target))
 
         evidence_paths = tuple(getattr(project, "evidence_paths", ()) or ())
-        evidence_root = project_root / "evidence" / "cmru-release" / immutable_id
+        evidence_root = destination_project_root / "evidence" / "cmru-release" / immutable_id
         evidence_sources: list[tuple[str, Path, Path, str]] = []
         project_missing: list[str] = []
         attempt_evidence = retain_evidence and bool(evidence_paths)
         if attempt_evidence:
-            _assert_no_symlink_components(project_root, evidence_root, name)
+            if drain_destination is not None:
+                _require_drain_coordinate(drain_destination, evidence_root, name)
+            else:
+                _assert_no_symlink_components(project_root, evidence_root, name)
             if evidence_root.exists() or evidence_root.is_symlink():
-                raise RuntimeError(f"{name}: retained evidence destination already exists: {evidence_root}")
+                error = (
+                    RefusedBeforeChange
+                    if drain_destination is not None
+                    else RuntimeError
+                )
+                raise error(
+                    f"{name}: retained evidence destination already exists: {evidence_root}"
+                )
             seen_paths: list[tuple[Path, str]] = []
             for raw_path in evidence_paths:
                 relative = _declared_evidence_path(name, raw_path)
@@ -3167,15 +3308,24 @@ def retain_success_outputs(
                     )
                 _evidence_hashes(source, relative, name)
                 target = evidence_root / relative
-                _assert_no_symlink_components(project_root, target, name)
+                if drain_destination is not None:
+                    _require_drain_coordinate(drain_destination, target, name)
+                else:
+                    _assert_no_symlink_components(project_root, target, name)
                 if target.exists() or target.is_symlink():
-                    raise RuntimeError(f"{name}: evidence destination already exists: {target}")
+                    error = (
+                        RefusedBeforeChange
+                        if drain_destination is not None
+                        else RuntimeError
+                    )
+                    raise error(f"{name}: evidence destination already exists: {target}")
                 evidence_sources.append((relative.as_posix(), source, target, kind))
 
         will_write = (retain_logs and source_logs.exists()) or attempt_artifacts or attempt_evidence
         if will_write:
             _mkdir_below(
-                retention_root, project_root, "create retained release project directory",
+                retention_root, destination_project_root,
+                "create retained release project directory",
             )
 
         log_parent = target_logs.parent
@@ -3209,7 +3359,10 @@ def retain_success_outputs(
                         evidence_root, target.parent,
                         "create retained release evidence path",
                     )
-                    _assert_no_symlink_components(project_root, target, name)
+                    if drain_destination is not None:
+                        _require_drain_coordinate(drain_destination, target, name)
+                    else:
+                        _assert_no_symlink_components(project_root, target, name)
 
             if retain_logs and source_logs.exists():
                 _require_real_directory_root(retention_root, "move retained release logs")
@@ -3295,7 +3448,7 @@ def retain_success_outputs(
                     pass
             if not evidence_parent_existed:
                 _remove_empty_evidence_parent_chain(
-                    evidence_parent, project_root, rollback_errors
+                    evidence_parent, destination_project_root, rollback_errors
                 )
             if rollback_errors:
                 raise RuntimeError(f"{name}: retention rollback failed") from rollback_errors[0]

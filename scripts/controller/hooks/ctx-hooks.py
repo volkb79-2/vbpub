@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Controller context hooks: pressure notes, readback building, recovery notes.
 
-Usage: ctx-hooks.py <statusline|post-tool-use|pre-tool-use|pre-compact|session-start|stop> [options]
+Usage: ctx-hooks.py <statusline|post-tool-use|pre-tool-use|pre-compact|session-start|stop|tmux-guard> [options]
 
 Reads the harness hook JSON from stdin and NEVER raises: a hook failure must
 not disturb the session (every error path logs one line, prints nothing that
@@ -54,6 +54,16 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                    hook's own resolved one refuse the match).
                  Everything else is denied until the fill is below FORCE_AT again.
                  Unreadable fill or state: fail open (nothing is denied).
+                 Independently of the fill, an instruction-independent guard refuses
+                 tmux commands that would reach the cockpit's default server: `tmux
+                 kill-server`, a bare `tmux kill-session`, and any `tmux` command
+                 carrying TMUX_TMPDIR (which does NOT override an inherited TMUX).
+                 An explicit `-L`/`-S` socket or `lab.sh run -- ...` passes;
+                 `env -u TMUX` alone does NOT: without -L/-S tmux falls back to
+                 the default socket, which is this cockpit's server.
+  tmux-guard     the SAME policy for a harness that calls it as a tool (pi-ctl's
+                 bash `tool_call`): reads {"command": "..."} on stdin and prints
+                 {"block": bool, "reason": "..."}; never fails (fail open).
   pre-compact    builds the readback into `<state dir>/readback-<session_id>-N.md`
                  (state in `<state dir>/hooks/readback-state-<session_id>.json`:
                  every session has its own files and `--since` marker), DROPS this
@@ -1324,6 +1334,105 @@ def is_handover_call(hook: dict, state: Path, repo: Path | None) -> bool:
     return False
 
 
+# ------------------------------------------------------- tmux host-server guard
+# The Bash tool runs inside a tmux pane, so it inherits TMUX (the socket of this
+# cockpit's ONE default server). TMUX_TMPDIR does NOT override that: tmux consults
+# it only when it CREATES a server. On 2026-12-13T14:57:16Z a
+# `TMUX_TMPDIR=... tmux kill-server` probe, meant to be private, killed the
+# default server and every agent/session in this devcontainer. Destructive verbs
+# are therefore refused unless the command runs in the lab or binds its own
+# socket explicitly. `env -u TMUX` alone is NOT a pass either: it removes the
+# inherited hint, then tmux falls back to the SAME default socket path; only
+# -L/-S names another server. Both Claude (the PreToolUse hook) and pi (the
+# pi-ctl extension) call THIS policy: pi runs `ctx-hooks.py tmux-guard`.
+_TMUX_SOCKET = re.compile(r"(?:^|\s)(?:-L|-S|--socket)\s+\S+")
+# The lab wrapper is matched only at the START of a segment: `tmux kill-server
+# # lab.sh run` must not inherit the exemption, and `lab.sh run -- true; tmux
+# kill-server` must still check the second segment.
+_TMUX_LAB = re.compile(
+    r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|\S+)\s+)*"
+    r"(?:sudo\s+)?(?:[^\s;&|]*/)?lab\.sh\s+run\b"
+)
+# A reader is not an executor when it only READS the words. Command
+# substitution, process substitution, backticks and a reader's own exec hooks
+# execute; find/sed/awk/less/more/man themselves can execute, so they are not
+# in the benign set.
+_TMUX_SUBST = re.compile(r"\$\(|`|<\(|>\(")
+_TMUX_READER_EXEC = re.compile(r"--pre(?:\s|=)|--compress-program(?:\s|=)")
+_TMUX_BENIGN = {
+    "echo", "printf", "grep", "rg", "cat", "head", "tail", "ls", "wc", "sort",
+    "uniq", "test", "[", "true", "false", "diff",
+    # These target ANOTHER environment (the host or a container), not this
+    # cockpit's default server; the supported lab path is `lab.sh run` anyway.
+    "mdt", "docker",
+}
+
+
+def _tmux_first_word(segment: str) -> str:
+    """The command word of a shell segment, after leading VAR=value assignments."""
+    for word in segment.split():
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", word):
+            continue
+        return word.strip("()'\"")
+    return ""
+
+
+def tmux_guard_reason(hook: dict) -> str | None:
+    """A deny reason for a tmux command that could reach the cockpit's default
+    server, or None. Fail open: anything unreadable or not a Bash call passes."""
+    if str(hook.get("tool_name") or "") != "Bash":
+        return None
+    data = hook.get("tool_input")
+    if not isinstance(data, dict):
+        return None
+    command = data.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return None
+    if not re.search(r"\btmux\b", command):
+        return None
+    lab = "scripts/controller/lab.sh"
+    has_tmpdir = "TMUX_TMPDIR" in command
+    # Split on EVERY shell control operator, including a single `&`: otherwise
+    # `true & tmux kill-server` keeps a benign first word in the same segment.
+    for segment in re.split(r"[;&|\n]", command):
+        # The lab wrapper runs its payload inside the lab, but a command
+        # substitution is expanded by THIS shell before lab.sh starts, so a
+        # lab-prefixed segment that substitutes is checked normally.
+        if not segment.strip() or (_TMUX_LAB.search(segment)
+                                   and not _TMUX_SUBST.search(segment)):
+            continue
+        if not re.search(r"\btmux\b", segment):
+            continue
+        if has_tmpdir and not _TMUX_SOCKET.search(segment):
+            return (
+                "TMUX_TMPDIR is NOT isolation here: this Bash tool inherits $TMUX (the default "
+                "server's socket) from its pane, and tmux prefers $TMUX over TMUX_TMPDIR, so this "
+                f"command would reach the cockpit's real server. Run it in the lab (`{lab} run -- "
+                "<command>`), or bind a real private socket: `env -u TMUX tmux -L <unique-name> ...`."
+            )
+        word = _tmux_first_word(segment)
+        if (word in _TMUX_BENIGN and not _TMUX_SUBST.search(segment)
+                and not (word in ("rg", "sort") and _TMUX_READER_EXEC.search(segment))):
+            continue
+        socket = _TMUX_SOCKET.search(segment)
+        if re.search(r"\bkill-server\b", segment) and not socket:
+            return (
+                "`tmux kill-server` is refused in the cockpit: it ends the container's ONE "
+                "default server and every session and agent in it (exactly the "
+                "2026-12-13T14:57:16Z incident). Run it in the lab "
+                f"(`{lab} run -- <command>`), or bind a private socket: "
+                "`env -u TMUX tmux -L <unique-name> kill-server`."
+            )
+        if (re.search(r"\bkill-session\b", segment) and not re.search(r"\s-t\s*\S", segment)
+                and not socket):
+            return (
+                "A bare `tmux kill-session` ends the CURRENT session (and everything in it). "
+                "Name the target (`tmux kill-session -t <session>`), run it in the lab "
+                f"(`{lab} run -- <command>`), or bind a private socket with `-L`/`-S`."
+            )
+    return None
+
+
 def force_decision(
     hook: dict, state: Path | None, repo: Path | None, session: str, who: str, fill: int | None,
     limits: tuple[int, int, int, int],
@@ -1381,6 +1490,15 @@ def run(mode: str, args: argparse.Namespace) -> int:
             hook = {}
     except Exception:
         hook = {}
+    if mode == "tmux-guard":
+        # A harness-facing CLI (pi-ctl's bash tool_call): one policy, one owner.
+        command = hook.get("command")
+        if command is None:
+            data = hook.get("tool_input")
+            command = data.get("command") if isinstance(data, dict) else None
+        reason = tmux_guard_reason({"tool_name": "Bash", "tool_input": {"command": command}})
+        print(json.dumps({"block": reason is not None, "reason": reason or ""}))
+        return 0
     state = resolve_state_dir(args, hook)
     log_path = resolve_log(args, state)
     global ACTIVE_LOG
@@ -1451,6 +1569,16 @@ def run(mode: str, args: argparse.Namespace) -> int:
         return 0
 
     if mode == "pre-tool-use":
+        # The tmux host-server guard runs for EVERY Bash call, including spawned
+        # agents and below the forced-yield threshold. Fail open on its own errors.
+        tmux_reason = tmux_guard_reason(hook)
+        if tmux_reason is not None:
+            log(log_path, {"ev": "tmux-deny", "tool": hook.get("tool_name")})
+            print(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": tmux_reason,
+            }}))
+            return 0
         # The forced yield. Fail open: any trouble reading the fill or the state denies nothing.
         if session_kind(args, hook) == "spawned":
             return 0

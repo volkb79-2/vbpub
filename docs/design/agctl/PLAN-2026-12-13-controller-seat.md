@@ -56,6 +56,12 @@ beside this file.
 8. **A controller launch hint outranks the config default (record §11.6).** Resolution is
    hint → controller policy → default-for-availability, and a route suggestion never overrides
    the hint.
+9. **Agents must outlive the controller's pane (record §14.3).** Agents start in separate tmux
+   panes, detached; the operator can read and follow them directly, and closing the controller's
+   harness costs only the controller.
+10. **Fail loudly (record §14.2).** A check that cannot establish its fact fails with a message
+    naming what it tried and what it needed — never a silent fallback, never `2>/dev/null || true`
+    around a precondition.
 
 ## Package order (corrected 2026-12-13 — supersedes the earlier order; see record §11.8)
 
@@ -68,7 +74,12 @@ call agctl where that is cheaper than porting it.
 | 1 | CTL-40 rejected + plan filed (this record) | **merged** `4c565f8a1`, `35a698627` | local only, unpushed |
 | 2 | AGC-9: merge `codex-review-ephemeral-20261212` | **merged** `0d5763a57` | merge product's lane still owed (pool was full) |
 | 3 | AGC-10 + the review-rules rewrite: `AGENT_ROLE`, role templates on ALL THREE harnesses, remove `review-prompt-rules.md`'s "execute nothing" ban, add self-review / per-package review / series review / easy-fixes / suggestions | next | docs first, then wrapper wiring on claude+codex+pi + suite |
+| 3a | **AGC-17: `h-claude-job.sh` / `h-claude-review.sh`** | next (with 3) | without it "every harness carries every role" is false on day one; detached, own tmux pane. **First grade = claude + pi; codex second grade; opencode REMOVED** (§16.2) |
+| 3b | **AGC-13 skills as package data** (pointers into the shared template set) | moves ahead of the sweep | nearly free once the templates are shared data, and makes the contract durable at once |
 | 4 | **Phase A consistency sweep** | planned | the three launchers must agree on observable behaviour; no new rigor |
+| 4a | **AGC-21 atomic-vocabulary verbs** (state/handover rotate, verified edit, archive-and-point) **and the whole self-compact as ONE call** | planned — moved UP | §16.1: pane preflight + persist all elements + in-tool checks + `/compact` + receipt, one call, tmux state returned. Every agent pays the antipattern cost on every handover |
+| 4b | **AGC-20 self-restart onto another account/harness** (informed by live allowance, executed in the persistent pane by a detached helper) | planned — above monitors | almost lossless via the persisted STATE/HANDOFF/guidance/resume prompt; self-compaction one level up |
+| 4c | **AGC-19 cross-harness send/read over tmux**; **AGC-18 tracked monitors + subscribe + bounded wait** (medium); **AGC-16 session-file compaction pressure** (nyxloom-harness) | planned | simple first; loud failures, never swallowed (§14.2) |
 | 5 | **Core features** | planned | self-compaction reliable; all harnesses reachable; providers/accounts incl. `pi:openai-codex-*`; `routes check` + availability + suggestion |
 | 6 | AGC-13 skills as package data + agctl release | planned | release gated on the wheel installing skills |
 | 7 | AGC-11 `agctl accounts` / `agctl limits` | planned | must present **measured / hint / unknown**, never fake a number (§11.7) |

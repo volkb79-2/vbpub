@@ -41,6 +41,34 @@ no separate version number, so entries are grouped by the work that landed.
 - `pane_command` now reports two distinct preflight refusals, a missing pane and a missing server,
   without either reading as a broken tool. Exit code stays 2 and nothing is written.
 
+### The pre-tool-use hook guards the cockpit's tmux server (incident 2026-12-13T14:57:16Z)
+- A `TMUX_TMPDIR=... tmux kill-server` probe, intended to be private, killed the devcontainer's
+  default tmux server and every session in it. `TMUX_TMPDIR` does not override an inherited
+  `$TMUX`, and a pane exports it; tmux consults `TMUX_TMPDIR` only when it creates a server.
+- The `pre-tool-use` hook now refuses `tmux kill-server`, a bare `tmux kill-session`,
+  and any `tmux` command that sets `TMUX_TMPDIR` without an explicit `-L`/`-S` socket, for every
+  session kind and below the forced-yield threshold. Wrappers (`sudo`, `env`, `xargs`, `bash -c`)
+  do not hide the verb; `lab.sh run -- ...`, an explicit `-L`/`-S` socket and a targeted
+  `kill-session -t <name>` pass; the deny reason names the lab. `tests/test-ctx-hooks.sh` covers
+  the deny and allow shapes.
+- Review fixed four bypasses in the first pass: `env -u TMUX` was allowed although without
+  `-L`/`-S` it falls back to the default socket (this cockpit's server); a `lab.sh run` substring
+  exempted the whole command; readers could execute via `$()`/backticks/`find -exec`/`rg --pre`;
+  and a single `&` did not split segments. Each has a test.
+- The hook is wired at the user level (`~/.claude/settings.json`) and the main checkout's local
+  duplicate is removed, so the forced-yield grace is not counted twice; a session in a worktree
+  (where the incident ran) now gets the policy. Known limits: the guard is a text-level brake,
+  not a sandbox (it fails open; `python3 -c`, `eval` and `docker exec <this cockpit>` bypass it),
+  and bare pi plus the user `!` path are not covered (pi-ctl's bash tool is).
+- The pi-ctl extension runs the same policy for its bash `tool_call` via `ctx-hooks.py tmux-guard`
+  (commands without `tmux` are filtered before any process starts; every error fails open), so a
+  pi controller gets the same refusal as a Claude one.
+- The no-server TEST FIXTURE needed more than this hook. Stripping `TMUX`/`TMUX_PANE` is NOT
+  enough: measured 2026-12-14, with both removed and `TMUX_TMPDIR` set to a fresh empty directory,
+  a listing still answered from the LIVE default server. The fixture now binds an explicit `-S`
+  socket that does not exist, and `CONTROLLER_TMUX_SOCKET` passes the same handle into
+  `ctl-compact.py`; see the AGC-22 entry above.
+
 ### The ephemeral Codex-review rewrite is deleted, not merged (operator 2026-12-13)
 - An unmerged, uncommitted 474-line rewrite of `codex-review.sh` (worktree invariance by hashing
   HEAD/index/untracked modes/diff, atomic report publication, NOT-SETTLED handling) was deleted.

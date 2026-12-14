@@ -2989,6 +2989,19 @@ effects = ["Stops at configuration discovery (exit 2); nothing is retained or di
 test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[release/option-spelling/--discard/--discard]"]
 
 [[cases]]
+id = "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--drain-root/--drain-root"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:6b48984b772cf817ff3da2c0f5c41d321069a6c8eb42fcbe139a237d31cebab3"
+rationale = "--drain-root names an explicit durable destination for validated successful-release logs, artifacts, and gate evidence. It has no implicit default; CMRU validates existence and root safety before moving outputs."
+invocation = ["release", "--drain-root", "/tmp/durable-release-evidence"]
+expected_exit_status = 2
+expected_stdout_contains = ""
+expected_stderr_contains = "config file not found"
+effects = ["The option is accepted, then configuration discovery refuses (exit 2); no drain path is inspected or written."]
+test_ids = ["tests/test_cli_review_cases.py::test_reviewed_case[release/option-spelling/--drain-root/--drain-root]"]
+
+[[cases]]
 id = "case:route:entrypoint:cmru/release/option-spelling/option:route:entrypoint:cmru/release/--dry-run/--dry-run"
 state = "active"
 decision = "accept"

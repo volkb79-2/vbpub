@@ -21,6 +21,32 @@ All notable changes to `agctl` are recorded here.
 - **A series is a review scope at the merge point**, not a role tier: the whole diff of a completed
   group (e.g. 2 backlog items x 3 packages, all 6) reviewed once before that group merges to main.
   The controller declares it; nothing infers it.
+- **Self-restart onto another account is a first-class goal (AGC-20)**: when an account's session
+  limit nears exhaustion the agent is informed, can request/schedule a restart naming a different
+  harness/provider/account/model/effort, and it runs **in the existing persistent tmux pane** via a
+  detached helper — so it outlives the dying session, and is almost lossless from the persisted
+  STATE/HANDOFF/guidance/resume prompt. This corrected a claim: a harness-internal monitor dies with
+  the session, but the **pane does not**.
+- **The whole self-compact becomes ONE call** (record §16.1): pane preflight (present, idle, prompt
+  field clear), persist every element (handover, guidance, resume prompt, rotation), in-tool
+  mechanical checks (caps, totals, a named first action), then `/compact` and the receipt bound to
+  the session id — returning the outcome including tmux state. Atomic meaning one call completes
+  the path or fails naming the step, not a filesystem transaction.
+- **Harness support tiers** (operator, record §16.2): first grade **claude + pi** (a gap is a
+  defect), second grade **codex**, **opencode REMOVED for now** — `ctl` must refuse it explicitly
+  rather than drop the case.
+- **Atomic verbs, not agent-written mini scripts (AGC-21)**: no hand-rolled 3-5-file edits across
+  separate calls, no heredoc `python3` that splits/archives/patches/verifies a state file. If a
+  routine operation needs an agent-written script to be safe, **the tool is missing a verb**.
+- **Snapshot-derived "remaining" is REMOVED** (not downgraded): a number that looks like an
+  allowance and is not one is worse than no number. **Live is the only allowance source** — for
+  OpenAI the Codex app-server JSON-RPC. Anthropic (no usable subscription API) and Open Design
+  (needs reading plus a web-site login) stay **open backlog entries** with allowance unknown.
+- **Analysis belongs on the SESSION FILE, not on account usage.** For estimating the optimal
+  compaction point — dynamic compaction pressure driving self-compaction — read the running
+  transcript (Claude `.jsonl`, pi session, codex rollout). That is `nyxloom-harness` territory
+  (`nyxloom/tools/jsonl-metrics.py`); the controller consumes the signal and does not grow a
+  second parser. Filed as AGC-16.
 - **Rate-limit snapshots are a lower bound, not an allowance**: they cannot attribute consumption
   across a shared account and are stale by construction. Allowance is **live** (the provider's own
   channel — Codex's app-server RPC, no inference cost), **stale snapshot** (tie-break only), or
@@ -46,6 +72,10 @@ All notable changes to `agctl` are recorded here.
   briefed as an implementer and carried the E-021 yield block.
 - `test-wrappers.sh` now drives the review **wrapper** with `CODEX_RUN_MODE=implementer` set by the
   caller, so the suite fails if the wrapper stops selecting the mode itself.
+- Lanes: branch head PASS (`rgw-20261213T114517-p2564978-suite-v1001`), merge product PASS
+  (`rgw-20261213T123008-p2658913-suite-v1001`, bound to `run-gate.commit=0d5763a575fa`, exit 0).
+  Scope: both are the `suite` lane against fake-`codex` fixtures, so they prove the merge broke
+  nothing — not that the wrapper selects its role against a live harness.
 - Merge `0d5763a57` resolved three conflicts by keeping both sides' orthogonal additions
   (`${project_doc_args[@]}` from main, `${codex_exec_flags[@]}` from the branch) at all three
   `codex exec` invocations. The separate ephemeral-report rewrite that shared that worktree is
