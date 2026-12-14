@@ -16,6 +16,8 @@
 #   review   -H pi|codex           run a review to completion
 #   compact                        ONE call for the whole self-compaction path (claude pane)
 #   send                           queue one peer message into a pi inbox
+#   steer  -H codex <pane> <file>  deliver text into a RUNNING pane with a receipt
+#                                  (prints SENT|QUEUED; exit 4 = still unsent in the composer)
 #   status                         read-only controller snapshot
 #   config                         which configuration layers are read
 #   accounts                       account label -> provider -> home
@@ -111,6 +113,11 @@ case $verb in
     esac ;;
   compact) run ctl-compact.py "$@" ;;
   send) run pi-ctl-send.sh "$@" ;;
+  steer)
+    case $harness in
+      codex) run codex-tmux.sh --steer "$@" ;;
+      *) refuse "steer is implemented for codex only" 'use: ctl steer -H codex <pane> <file>' ;;
+    esac ;;
   status) run ctl-status.sh "$@" ;;
   models) run codex-models.sh "$@" ;;
   doctor) run ctl-doctor.sh "$@" ;;
