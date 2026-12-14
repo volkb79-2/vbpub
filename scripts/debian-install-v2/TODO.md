@@ -118,7 +118,9 @@ check as a `btrfs` operation run with full privilege on the host after first boo
 
 `debian-rollback/docs/DESIGN-INSTALL-CONVERGENCE.md` §C6 says btrfs swap is **a swapfile in `@swap`**, made by
 v2 with `btrfs filesystem mkswapfile` (listed as unknown **U7**). Measured: **`mkswapfile` appears nowhere
-outside those two design lines** — there is no implementation. `BtrfsBackend.format_swap`
+outside those two design lines** — there is no implementation in this tree. **The tool itself is present
+upstream** (`btrfs-progs v6.14` on Debian 13 responds to `btrfs filesystem mkswapfile --help`, default 2 GiB,
+minimum 40 KiB), so this is a **wiring gap, not a capability gap**. `BtrfsBackend.format_swap`
 (`root_backends.py:145`) is explicitly "a swap partition is a plain block device: the same `mkswap` ran on ext4
 hosts", and `@swap` is in `RESERVED_BTRFS_SUBVOLUMES` (`layout_policy.py:107-111`) precisely because it belongs
 to the ISO layout, so a config may not declare it.
