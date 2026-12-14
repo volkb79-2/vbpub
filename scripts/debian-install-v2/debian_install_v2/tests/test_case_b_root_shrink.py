@@ -1335,10 +1335,9 @@ def test_btrfs_percentage_reserve_is_searched_jointly_with_root_and_volume(tmp_p
 def test_btrfs_percentage_fallback_worst_case_is_the_measured_probe_bound(
     tmp_path, monkeypatch
 ):
-    """Pin the full grid and the record that names its measured probe bound."""
+    """Pin both exact probe boundaries and the record that names them."""
     disk_gib = 20_000
     root_start = 2048
-    current_sectors = 41_938_841_600
     partitioning = {
         "root": "1%",
         "reserve_gb": 1,
@@ -1359,50 +1358,64 @@ def test_btrfs_percentage_fallback_worst_case_is_the_measured_probe_bound(
     }
     spec = layout_policy.parse_partitioning(partitioning)
     pool_end = layout_policy.gpt_safe_end(disk_gib * 1024 ** 3 // 512)
-    planned = layout_policy.plan_pool(
-        spec,
-        root_start=root_start,
-        pool_end=pool_end,
-        root_current_size=current_sectors,
-        min_root_sectors=4 * 1024 ** 3 // 512,
-    )
-    assert planned.root_size == 419_407_872
-    assert current_sectors > planned.root_size
-
-    installer, _ = make_btrfs_case_b_installer(
-        tmp_path,
-        disk_facts=(disk_gib * 1024 ** 3 // 512, root_start, current_sectors),
-        preserve_root_size_gb=4,
-        swap_policy="off",
-        swap_disk_total_gb=None,
-        swap_partition_count=0,
-        partitioning=partitioning,
-    )
-    calls = 0
     real_plan_pool = layout_policy.plan_pool
-
-    def counting_plan_pool(*args, **kwargs):
-        nonlocal calls
-        calls += 1
-        return real_plan_pool(*args, **kwargs)
-
-    monkeypatch.setattr(layout_policy, "plan_pool", counting_plan_pool)
-    remedy = installer._btrfs_percentage_root_raise_remedy(
-        spec,
-        root_start=root_start,
-        pool_end=pool_end,
-        current_sectors=current_sectors,
-        planned_sectors=planned.root_size,
+    fallback = "use a larger pool to grow the percentage root"
+    cases = (
+        (41_938_841_600, 79_199, False),
+        (41_938_841_601, 79_201, True),
     )
+    for current_sectors, expected_calls, exhausted in cases:
+        case_dir = tmp_path / str(current_sectors)
+        case_dir.mkdir()
+        planned = real_plan_pool(
+            spec,
+            root_start=root_start,
+            pool_end=pool_end,
+            root_current_size=current_sectors,
+            min_root_sectors=4 * 1024 ** 3 // 512,
+        )
+        assert planned.root_size == 419_407_872
+        assert current_sectors > planned.root_size
 
-    # This twelve-volume LVM shape reaches eight 9,900-basis-point candidate
-    # grids; the accepted witness is reached on the measured 79,199th probe.
-    assert calls <= 79_199
-    assert "lowering partitioning.reserve_gb" in remedy
+        installer, _ = make_btrfs_case_b_installer(
+            case_dir,
+            disk_facts=(disk_gib * 1024 ** 3 // 512, root_start, current_sectors),
+            preserve_root_size_gb=4,
+            swap_policy="off",
+            swap_disk_total_gb=None,
+            swap_partition_count=0,
+            partitioning=partitioning,
+        )
+        calls = 0
+
+        def counting_plan_pool(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return real_plan_pool(*args, **kwargs)
+
+        monkeypatch.setattr(layout_policy, "plan_pool", counting_plan_pool)
+        remedy = installer._btrfs_percentage_root_raise_remedy(
+            spec,
+            root_start=root_start,
+            pool_end=pool_end,
+            current_sectors=current_sectors,
+            planned_sectors=planned.root_size,
+        )
+
+        assert calls == expected_calls
+        if exhausted:
+            assert remedy == fallback
+        else:
+            assert remedy != fallback
+            assert "lowering partitioning.reserve_gb" in remedy
+
     project = Path(__file__).resolve().parents[2]
     for name in ("CHANGES.md", "TODO.md"):
         text = (project / name).read_text(encoding="utf-8")
         assert "79,199" in text, name
+        assert "79,201" in text, name
+        assert "current_sectors=41,938,841,600" in text, name
+        assert "current_sectors=41,938,841,601" in text, name
         assert "64,001" not in text, name
 
 
