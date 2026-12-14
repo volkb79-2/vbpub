@@ -10,6 +10,7 @@ item 4), which this file does not attempt.
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -1332,90 +1333,122 @@ def test_btrfs_percentage_reserve_is_searched_jointly_with_root_and_volume(tmp_p
     assert witness_plan.root_size >= 20_000_000
 
 
-def test_btrfs_percentage_fallback_worst_case_is_the_measured_probe_bound(
+def test_btrfs_percentage_fallback_bound_is_derived_from_the_full_grid(
     tmp_path, monkeypatch
 ):
-    """Pin both exact probe boundaries and the record that names them."""
+    """Derive and pin the exhausted grid bound on its maximising shapes."""
     disk_gib = 20_000
     root_start = 2048
-    partitioning = {
-        "root": "1%",
-        "reserve_gb": 1,
-        "data": {
-            "kind": "lvm",
-            "vg": "vg0",
-            "pv_size": "99%",
-            "vg_free_gib": 1,
-            "volumes": [
-                {"name": "fixed", "size": 1, "mount": "/srv/fixed", "fs": "ext4"},
-                *[
-                    {"name": f"pct{index}", "size": "8%", "fs": "none"}
-                    for index in range(1, 11)
-                ],
-                {"name": "star", "size": "*", "mount": "/srv/star", "fs": "ext4"},
-            ],
-        },
-    }
-    spec = layout_policy.parse_partitioning(partitioning)
     pool_end = layout_policy.gpt_safe_end(disk_gib * 1024 ** 3 // 512)
     real_plan_pool = layout_policy.plan_pool
     fallback = "use a larger pool to grow the percentage root"
+    boundary_sectors = 41_938_841_600
     cases = (
-        (41_938_841_600, 79_199, False),
-        (41_938_841_601, 79_201, True),
+        # The executable maximum: 8 families x 9,999 basis points + 1.
+        ("minimum-root", "0.01%", "99.99%", 1, 4_192_256, 79_991, 79_993),
+        # preserve_root_size_gb=4 requires the next legal root, 0.03%.
+        ("4-gib-floor", "0.03%", "99.97%", 4, 12_580_864, 79_975, 79_977),
+        # Existing non-maximal evidence: a 1% root leaves only 9,900 steps.
+        ("one-percent-non-maximal", "1%", "99%", 4, 419_407_872, 79_199, 79_201),
     )
-    for current_sectors, expected_calls, exhausted in cases:
-        case_dir = tmp_path / str(current_sectors)
+    for name, root, pv_size, preserve_gib, planned_root, accepted_calls, exhausted_calls in cases:
+        partitioning = {
+            "root": root,
+            "reserve_gb": 1,
+            "data": {
+                "kind": "lvm",
+                "vg": "vg0",
+                "pv_size": pv_size,
+                "vg_free_gib": 1,
+                "volumes": [
+                    {"name": "fixed", "size": 1, "mount": "/srv/fixed", "fs": "ext4"},
+                    *[
+                        {"name": f"pct{index}", "size": "8%", "fs": "none"}
+                        for index in range(1, 11)
+                    ],
+                    {"name": "star", "size": "*", "mount": "/srv/star", "fs": "ext4"},
+                ],
+            },
+        }
+        spec = layout_policy.parse_partitioning(partitioning)
+        candidates = installer_module._percentage_raise_candidates(
+            spec,
+            root_start=root_start,
+            pool_end=pool_end,
+        )
+        family_counts = Counter(label for label, _candidate in candidates)
+        families = len(family_counts)
+        basis_points = installer_module._PERCENTAGE_ROOT_BP_LIMIT - spec.root.value
+        assert families <= 8, name
+        assert max(family_counts.values()) == basis_points, name
+        assert len(candidates) == families * basis_points, name
+        assert exhausted_calls == families * basis_points + 1, name
+
+        case_dir = tmp_path / name
         case_dir.mkdir()
-        planned = real_plan_pool(
-            spec,
-            root_start=root_start,
-            pool_end=pool_end,
-            root_current_size=current_sectors,
-            min_root_sectors=4 * 1024 ** 3 // 512,
-        )
-        assert planned.root_size == 419_407_872
-        assert current_sectors > planned.root_size
+        for offset, expected_calls in ((0, accepted_calls), (1, exhausted_calls)):
+            current_sectors = boundary_sectors + offset
+            planned = real_plan_pool(
+                spec,
+                root_start=root_start,
+                pool_end=pool_end,
+                root_current_size=current_sectors,
+                min_root_sectors=preserve_gib * 1024 ** 3 // 512,
+            )
+            assert planned.root_size == planned_root, name
+            assert current_sectors > planned.root_size, name
 
-        installer, _ = make_btrfs_case_b_installer(
-            case_dir,
-            disk_facts=(disk_gib * 1024 ** 3 // 512, root_start, current_sectors),
-            preserve_root_size_gb=4,
-            swap_policy="off",
-            swap_disk_total_gb=None,
-            swap_partition_count=0,
-            partitioning=partitioning,
-        )
-        calls = 0
+            installer, _ = make_btrfs_case_b_installer(
+                case_dir / str(current_sectors),
+                disk_facts=(
+                    disk_gib * 1024 ** 3 // 512,
+                    root_start,
+                    current_sectors,
+                ),
+                preserve_root_size_gb=preserve_gib,
+                swap_policy="off",
+                swap_disk_total_gb=None,
+                swap_partition_count=0,
+                partitioning=partitioning,
+            )
+            calls = 0
 
-        def counting_plan_pool(*args, **kwargs):
-            nonlocal calls
-            calls += 1
-            return real_plan_pool(*args, **kwargs)
+            def counting_plan_pool(*args, **kwargs):
+                nonlocal calls
+                calls += 1
+                return real_plan_pool(*args, **kwargs)
 
-        monkeypatch.setattr(layout_policy, "plan_pool", counting_plan_pool)
-        remedy = installer._btrfs_percentage_root_raise_remedy(
-            spec,
-            root_start=root_start,
-            pool_end=pool_end,
-            current_sectors=current_sectors,
-            planned_sectors=planned.root_size,
-        )
+            monkeypatch.setattr(layout_policy, "plan_pool", counting_plan_pool)
+            remedy = installer._btrfs_percentage_root_raise_remedy(
+                spec,
+                root_start=root_start,
+                pool_end=pool_end,
+                current_sectors=current_sectors,
+                planned_sectors=planned.root_size,
+            )
 
-        assert calls == expected_calls
-        if exhausted:
-            assert remedy == fallback
-        else:
-            assert remedy != fallback
-            assert "lowering partitioning.reserve_gb" in remedy
+            assert calls == expected_calls, name
+            if offset:
+                assert remedy == fallback, name
+            else:
+                assert remedy != fallback, name
+            monkeypatch.setattr(layout_policy, "plan_pool", real_plan_pool)
 
     project = Path(__file__).resolve().parents[2]
     for name in ("CHANGES.md", "TODO.md"):
         text = (project / name).read_text(encoding="utf-8")
+        assert "79,993" in text, name
+        assert "79,977" in text, name
         assert "79,199" in text, name
         assert "79,201" in text, name
+        assert "non-maximal" in text, name
+        assert "8 * 9,999 + 1 = 79,993" in text, name
+        assert "8 * 9,997 + 1 = 79,977" in text, name
+        assert "root_size=4,192,256" in text, name
+        assert "root_size=12,580,864" in text, name
         assert "current_sectors=41,938,841,600" in text, name
         assert "current_sectors=41,938,841,601" in text, name
+        assert "79,201-call exhaustion path is the worst case" not in text, name
         assert "64,001" not in text, name
 
 

@@ -120,17 +120,27 @@ first-eight cap bounds one-dial probes only; the all-volume joint candidate cove
 When a fixed `partitioning.reserve_gb` is present, zero-reserve candidates are part of the same
 joint root/data search, not only a separate pass; the all-volume joint candidate substitutes for
 repeated one-dial reserve probes. A root-unchanged reserve-only witness remains the last fallback
-after the joint candidates fail. The shape that reaches the most expensive path is a 20,000 GiB
-disk with `root_start=2048`, `preserve_root_size_gb=4`, `root="1%"`, `reserve_gb=1`, LVM
-`pv_size="99%"`, `vg_free_gib=1`, and 12 volumes: one 1 GiB ext4 LV, ten `"8%"` `fs: none`
-LVs, and one `"*"` ext4 LV, against planned `root_size=419,407,872`. This shape has two
-measured fallback `plan_pool` boundaries. At `current_sectors=41,938,841,600`, the search
-reaches an accepted witness on call 79,199; the advice names the accepted edits and is not
-the plain larger-pool fallback. At `current_sectors=41,938,841,601`, one sector larger,
-all 79,200 generated candidates fail, and the final reserve-only probe raises the total to
-79,201 calls; the grid is exhausted and the advice is exactly `"use a larger pool to grow
-the percentage root"`. The 79,201-call exhaustion path is the worst case. Elapsed time is
-environment-specific and is not the deterministic bound.
+after the joint candidates fail. The bound follows from the grid, not from one representative
+shape. The LVM branch has at most eight candidate families per root basis point: `pv_size`,
+`vg_free_gib = 0`, LV-size reduction, and LV-size plus free-space reduction, each also tried
+under zero reserve when the configured reserve is nonzero. A percentage root leaves at most 9,999
+basis points above its configured value, and exhaustion adds one final reserve-only probe, so the
+executable upper bound is `8 * 9,999 + 1 = 79,993` calls. The 79,993-call policy is attained by
+a 20,000 GiB disk with `root_start=2048`, `preserve_root_size_gb=1`, `root="0.01%"`,
+`reserve_gb=1`, LVM `pv_size="99.99%"`, `vg_free_gib=1`, and 12 volumes: one 1 GiB ext4 LV,
+ten `"8%"` `fs: none` LVs, and one `"*"` ext4 LV, against planned `root_size=4,192,256`.
+At `current_sectors=41,938,841,600`, the search reaches an accepted witness on call 79,991;
+at `current_sectors=41,938,841,601`, all 79,992 generated candidates fail and the final probe
+raises the total to 79,993 calls. With `preserve_root_size_gb=4`, the minimum legal root is
+`"0.03%"`, leaving 9,997 basis points; the attaining shape changes `pv_size` to `"99.97%"`,
+reaches an accepted witness at `current_sectors=41,938,841,600` on call 79,975, and exhausts
+all 79,976 candidates plus the final probe at `current_sectors=41,938,841,601`, for
+`8 * 9,997 + 1 = 79,977` calls. The 4 GiB-floor shape plans `root_size=12,580,864`; the
+1 GiB-floor shape plans `root_size=4,192,256`. The earlier 20,000 GiB disk with
+`preserve_root_size_gb=4`, `root="1%"`, and `pv_size="99%"` is the non-maximal shape used in the
+exact-count regression test: at `current_sectors=41,938,841,600` it accepts on call 79,199,
+and at `current_sectors=41,938,841,601` its 79,200 candidates plus final probe exhaust at
+79,201. Elapsed time is environment-specific and is not the deterministic bound.
 The `lvm-volume-sizes` candidate itself lowers fixed-GiB LVs to 1 GiB and percentage LVs to the
 planner's 64 MiB extent minimum before `plan_lvs` validates it. Advice is rendered from the accepted
 candidate, so every LVM sentence names every edit it performs, including a percentage `pv_size`
