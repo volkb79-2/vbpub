@@ -49,8 +49,10 @@ that never spoke; the default phase would claim work is happening.
 * **The three validations happen before any write:** the closed phase set, `next`
   ≤ 120 characters with no double quote and no newline (the claim IS one line), and the
   `--at` stamp shape. A refusal is exit 2 and names the alternatives.
-* **Consumers are the next unit.** `ctlstat`'s Progress column and NL-97 switch from
-  guessing to reading `state show`; neither is changed by this decision's implementation.
+* **The consumer that exists is `agctl estate --header`.** The estate header now carries the
+  caller's own claim as one `PHASE` line, so the hook that injects it shows where THIS session
+  stands. `ctlstat`'s "Progress column" and NL-97 are named in the older docs but were never
+  built; that is a separate unit, and this decision does not claim them.
 
 ## 5. What this does NOT claim
 

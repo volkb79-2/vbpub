@@ -224,6 +224,12 @@ class View:
     peers_detail: tuple[str, ...] = ()
     merge_queue: str = ""
     merge_queue_detail: str = ""
+    # The CALLER's own state claim (AGC-25's emitter), read from its per-session file. Empty
+    # when the session never emitted or the read failed; the header then prints `PHASE none`
+    # rather than inventing a phase, which is the whole rule the vocabulary exists for.
+    phase: str = ""
+    phase_next: str = ""
+    phase_detail: str = ""
 
 
 def _run_status(record: ag_runs.RunRecord, locks: ag_sources.LockTable) -> str:
@@ -669,6 +675,7 @@ def render_header(rows: list[Row], view: View) -> str:
     """
 
     lines = [
+        _phase_line(view),
         _merge_line(rows, view),
         _bounded_line(
             "LEASES",
@@ -683,6 +690,46 @@ def render_header(rows: list[Row], view: View) -> str:
     # `_truncate` is total: it returns the block unchanged when it already fits, so the cap is
     # guaranteed in one place instead of an `if` here and another cut inside.
     return _truncate(lines) + "\n"
+
+
+def _own_phase() -> tuple[str, str, str]:
+    """The caller's own state claim as `(phase, next, detail)`.
+
+    Which session "the caller" is: $CTL_SESSION_ID, then $CLAUDE_CODE_SESSION_ID — the SAME
+    resolution `agctl state` uses, so a session sees its own claim and not a neighbour's. A
+    session that never emitted is not an error: `("", "", "")` renders as `PHASE none`, and
+    a session id too odd to be a filename renders its reason instead of a phase.
+    """
+
+    from . import state_cli  # local: estate must not need the writer merely to import
+
+    session = os.environ.get("CTL_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not session:
+        return "", "", "no CTL_SESSION_ID in this shell, so no own claim can be read"
+    try:
+        path = state_cli.state_path(session)
+    except ValueError as error:
+        return "", "", str(error)
+    try:
+        claim = state_cli.read(path)
+    except OSError as error:
+        return "", "", f"cannot read {path}: {error}"
+    if claim is None:
+        return "", "", ""
+    return claim.phase, claim.next, ""
+
+
+def _phase_line(view: View) -> str:
+    """`PHASE <word> next="…"` — a CLAIM, shown beside the measured rows and never replacing them.
+
+    `none` distinguishes "this session has not said" from a phase, and a read failure says
+    why instead of printing a blank that would look like "no phase applies".
+    """
+
+    if not view.phase:
+        return "PHASE " + ("none" if not view.phase_detail else _cut(view.phase_detail, HEADER_NOTE_LIMIT))
+    tail = f' next="{_cut(view.phase_next, 80)}"' if view.phase_next else ""
+    return f"PHASE {view.phase}{tail}"
 
 
 def _truncate(lines: list[str]) -> str:
@@ -736,6 +783,7 @@ def read_view(config: ag_config.Config, *, now: float | None = None, cwd: Path |
     peer_scan = ag_sources.scan_peers(config)
     handover_path, handover_mtime, handover_detail = ag_sources.read_own_handover(config)
     merge_queue, merge_queue_detail = _merge_queue(handover_path if handover_mtime is not None else "")
+    phase, phase_next, phase_detail = _own_phase()
     return View(
         git=git,
         run_set=ag_runs.read(config),
@@ -752,6 +800,9 @@ def read_view(config: ag_config.Config, *, now: float | None = None, cwd: Path |
         peers_detail=peer_scan.unreadable,
         merge_queue=merge_queue,
         merge_queue_detail=merge_queue_detail,
+        phase=phase,
+        phase_next=phase_next,
+        phase_detail=phase_detail,
     )
 
 
