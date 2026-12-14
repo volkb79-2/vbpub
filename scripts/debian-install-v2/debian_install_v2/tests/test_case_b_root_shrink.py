@@ -229,7 +229,7 @@ def test_btrfs_swap_on_fixed_root_shrink_is_plan_caused(tmp_path, monkeypatch):
 
 
 def test_btrfs_percentage_root_shrink_uses_the_percentage_remedy(tmp_path):
-    """A growable percentage root still below current without swap needs its own pool remedy."""
+    """A legal 25% root, 75% data and 4 GiB reserve still shrinks without tail swap."""
     installer, _ = make_btrfs_case_b_installer(
         tmp_path,
         disk_facts=(
@@ -238,15 +238,35 @@ def test_btrfs_percentage_root_shrink_uses_the_percentage_remedy(tmp_path):
             20 * 1024 ** 3 // 512,
         ),
         preserve_root_size_gb=4,
-        partitioning={"root": "25%", "reserve_gb": "*"},
+        swap_disk_total_gb=1,
+        swap_partition_count=1,
+        partitioning={
+            "root": "25%",
+            "reserve_gb": 4,
+            "data": {
+                "kind": "partitions",
+                "volumes": [{"size": "75%", "fs": "none", "label": "BL30_DATA"}],
+            },
+        },
     )
     with pytest.raises(InstallerError) as raised:
         installer._resolve_swap_plan(
             root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
         )
     message = str(raised.value)
-    assert "raise partitioning.root or support it with a larger pool" in message
-    assert message.startswith(BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.split("{planned_size}")[0])
+    disk_sectors = DISK_GIB * 1024 ** 3 // 512
+    swap_sectors = 1 * 1024 ** 3 // 512
+    reserve_sectors = 4 * 1024 ** 3 // 512
+    pool_end = (
+        layout_policy.gpt_safe_end(disk_sectors) - swap_sectors - reserve_sectors
+    )
+    planned_root_sectors = (
+        (pool_end - ROOT_START) * 25 // 100 // layout_policy.ALIGN
+    ) * layout_policy.ALIGN
+    assert message == BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL.format(
+        current_size=_root_size_evidence(20 * 1024 ** 3 // 512),
+        planned_size=_root_size_evidence(planned_root_sectors),
+    )
 
 
 def test_btrfs_star_root_shrink_uses_the_star_remedy(tmp_path):
@@ -267,8 +287,15 @@ def test_btrfs_star_root_shrink_uses_the_star_remedy(tmp_path):
             root_safety_facts=(4096, 2_000_000, 8 * 1024 ** 3),
         )
     message = str(raised.value)
-    assert "use more disk space or a smaller data/reserve allocation" in message
-    assert message.startswith(BTRFS_PLAN_ROOT_SHRINK_STAR_REFUSAL.split("{planned_size}")[0])
+    disk_sectors = DISK_GIB * 1024 ** 3 // 512
+    pool_end = (
+        layout_policy.gpt_safe_end(disk_sectors) - 1 * 1024 ** 3 // 512
+    )
+    planned_root_sectors = pool_end - ROOT_START - 35 * 1024 ** 3 // 512
+    assert message == BTRFS_PLAN_ROOT_SHRINK_STAR_REFUSAL.format(
+        current_size=_root_size_evidence(20 * 1024 ** 3 // 512),
+        planned_size=_root_size_evidence(planned_root_sectors),
+    )
 
 
 def test_btrfs_swap_less_plan_pool_error_is_plan_caused(tmp_path, monkeypatch):
@@ -288,8 +315,15 @@ def test_btrfs_swap_less_plan_pool_error_is_plan_caused(tmp_path, monkeypatch):
     with pytest.raises(InstallerError) as raised:
         installer._resolve_swap_plan()
     message = str(raised.value)
-    assert "use more disk space or a smaller data/reserve allocation" in message
-    assert message.startswith(BTRFS_PLAN_ROOT_SHRINK_STAR_REFUSAL.split("{planned_size}")[0])
+    disk_sectors = DISK_GIB * 1024 ** 3 // 512
+    pool_end = (
+        layout_policy.gpt_safe_end(disk_sectors) - 32 * 1024 ** 3 // 512
+    )
+    planned_root_sectors = pool_end - ROOT_START
+    assert message == BTRFS_PLAN_ROOT_SHRINK_STAR_REFUSAL.format(
+        current_size=_root_size_evidence(45 * 1024 ** 3 // 512),
+        planned_size=_root_size_evidence(planned_root_sectors),
+    )
 
 
 def test_btrfs_fixed_root_shrink_names_the_plan_cause_at_the_decision_point(tmp_path):
