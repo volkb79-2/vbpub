@@ -106,6 +106,49 @@ RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=pri
     || { echo "FAIL: the committed default was lost when the host file set one key ($PI_CTL_MODEL)" >&2; exit 1; }
 ) || fail 'the caller did not beat the host file, or the default was lost'
 
+# 4b. A KEY THE CALLER ALREADY OWNS IS NEVER EXPANDED (CTL-119 / A9). The
+#     loader used to `eval` every value and only THEN ask whether the caller's
+#     environment already wins, so a host line for a caller-overridden key still
+#     executed its command substitution while being discarded. `ctl-doctor.sh`
+#     calls the same loader, so a read-only INSPECTION executed the host file's
+#     commands. The marker file is the witness: it exists only if `$(...)` ran.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h4b
+  mkdir -p "$CONTROLLER_HOME"
+  marker=$ROOT/h4b-expanded
+  rm -f -- "$marker"
+  printf 'PI_CTL_THINKING=$( : > %s ; echo host-value )\n' "$marker" \
+    > "$CONTROLLER_HOME/.env.controller.local"
+  export PI_CTL_THINKING=caller-max
+  controller_load_config
+  [[ $PI_CTL_THINKING == caller-max ]] \
+    || { echo "FAIL: the host file beat the caller's exported value ($PI_CTL_THINKING)" >&2; exit 1; }
+  [[ ! -e $marker ]] \
+    || { echo "FAIL: a discarded host line for a caller-owned key still had its command substitution executed ($marker)" >&2; exit 1; }
+) || fail 'a caller-overridden host line was evaluated before its precedence was decided'
+
+# 4c. The same line MUST still execute when the key is one the caller does not
+#     own -- the fix must not disable expansion, only stop it for discarded keys.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h4c
+  mkdir -p "$CONTROLLER_HOME"
+  marker=$ROOT/h4c-expanded
+  rm -f -- "$marker"
+  printf 'PI_CTL_MODEL=$( : > %s ; echo host-model )\n' "$marker" \
+    > "$CONTROLLER_HOME/.env.controller.local"
+  controller_load_config
+  [[ $PI_CTL_MODEL == host-model ]] \
+    || { echo "FAIL: a live host line's command substitution no longer expands ($PI_CTL_MODEL)" >&2; exit 1; }
+  [[ -e $marker ]] \
+    || { echo "FAIL: a live host line was not expanded at all ($marker)" >&2; exit 1; }
+) || fail 'a host line for a key the caller does not own stopped being expanded'
+
 # 5. An explicitly EMPTY caller value must NOT beat the host file (L8):
 #    `PI_TRANSPORT=` has to still take controller.local.env's value, or a caller
 #    could not clear-and-fall-back and an empty value would silently mean the

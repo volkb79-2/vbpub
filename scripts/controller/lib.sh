@@ -101,6 +101,22 @@ controller_apply_config_file() {
     elif [[ $value =~ $config_re_double ]]; then
       value=${BASH_REMATCH[1]}
     fi
+    # A KEY THE CALLER ALREADY OWNS IS NEVER EXPANDED (CTL-119, A9). This check
+    # used to run AFTER the `eval` below, so a host line for a caller-overridden
+    # key still executed its command substitution (and still reported a broken
+    # expansion) even though the line was about to be discarded. Evaluating text
+    # whose value nobody will ever read is how a read-only inspection executes
+    # commands: `ctl-doctor.sh` loads the same file, so a CHECK ran the host
+    # file's commands. Refusing-by-precedence must be decided before the text is
+    # interpreted, exactly as `continue` below already describes.
+    #
+    # The same condition is repeated verbatim at the assignment point below --
+    # that one also covers "the key is set by THIS file's earlier line", which
+    # `seen_keys` records as the loop runs.
+    if [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then
+      (( may_replace_defaults )) || continue
+      [[ $origin_keys == *" $key "* ]] || continue
+    fi
     # Expand the value exactly as the previous loader did. It sourced the file
     # with `set -a` and `.`, so `PI_SESSION_DIR="$HOME/.pi/agent/sessions"`
     # expanded AT LOAD TIME and every existing host file depends on that. A
@@ -147,6 +163,11 @@ controller_apply_config_file() {
     # otherwise a caller could not clear-and-fall-back, and an empty value would
     # silently mean the wrong transport. `-v` alone is not enough; it treats a
     # set-but-empty variable as a value.
+    #
+    # The identical test now runs BEFORE the expansion too. This one is kept
+    # because the loop has advanced since: a key THIS file set on an earlier
+    # line is in `seen_keys`, so it must still be assignable here, while the
+    # early copy could not see it yet.
     if [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then
       (( may_replace_defaults )) || continue
       [[ $origin_keys == *" $key "* ]] || continue
