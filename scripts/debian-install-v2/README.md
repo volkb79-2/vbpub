@@ -598,13 +598,18 @@ IC-M1c. The data row remains harmless and continues to document the intent.
 
 When the cloud-init package is absent, a requested cleanup is a named no-op,
 not an error. When `/usr/local/sbin/dr-state` exists and reports a managed
-running `@os-*` state, stage two writes `phase=done` and `stage2_done` before
-exactly one `dr-state snapshot --reason host-setup`; the snapshot is the last
-change to the OS state and captures a completed stage two. A snapshot failure
-removes `stage2_done` and fails stage two.
+running `@os-*` state, stage two writes `phase=done`, `stage2_done`, and
+`stage2_installer_complete` before exactly one
+`dr-state snapshot --reason host-setup`; the snapshot is the last change to
+the OS state and captures a completed stage two. A snapshot failure removes
+both completion files and fails stage two.
 If the layer is absent or reports an unmanaged root, no snapshot is taken and
-the summary says why. A stage-two re-run after the completion marker exists
-plans nothing and takes no second snapshot. Both v2 stage paths export
+the summary says why. A stage-two re-run plans nothing and takes no second
+snapshot only when the installer sentinel exists, or when the legacy
+`stage2_done` marker is backed by saved `phase=done`/`status=success` state
+or the fixed `/var/lib/vbpub/install-v2-complete` disk-work marker. A
+caller-written marker beside unfinished state cannot suppress the run. Both
+v2 stage paths export
 `DR_STATE=none`; only the final snapshot call clears it for its own invocation.
 
 The stage-two unit removes the C4 first-boot bundle only after the completion

@@ -40,11 +40,41 @@ import in the test suite at once, so it wants its own gate).
 **What this is NOT:** it is not part of IC-M1c. IC-M1c proves the install-and-consume sequence; a
 rename during that would invalidate the exact ISO the sequence was proven on. Backlogged deliberately.
 
-## OPEN (DIV2-BL-29, 2026-12-14): a caller must NOT write `stage2_done` — it defeats the stage-two unit
+## IMPLEMENTED, NOT YET WITNESSED (DIV2-BL-29, 2026-12-14): historical finding — a caller-written `stage2_done` defeated the stage-two unit
 
 **Found live on r1002** while running the IC-M1c acceptance sequence, and it produced a *false green*: a
 `stage2_done` containing `rc=0` sitting beside a disk whose root was still 13.50 GiB with **no `@cow`
 subvolume** and no `/srv/cow` fstab row.
+
+**Implementation state (2026-12-14): the separate installer-only sentinel (listed as (b) in this entry's own
+fix-direction list) is IMPLEMENTED, not yet witnessed live.** The sentinel is
+`<state_dir>/stage2_installer_complete`, and the stage-two unit's skip condition is
+`ConditionPathExists=!<state_dir>/stage2_installer_complete`. Both genuine non-dry-run completion paths
+(btrfs in `_stage2_btrfs()` and ext4 in `resume()`) write it, and `disable-stage2` writes it because disabling
+means "stage two must never run again".
+
+`stage2_done` remains the caller-facing completion marker: the bundle's `completionMarker`, the unit's
+`ExecStartPost` cleanup, and `_refuse_completed_install()` all keep using it. Bootstrap's resume shortcut and
+`Installer.resume()` now share ONE predicate: stage two is complete iff the installer sentinel exists OR
+`stage2_done` exists AND either the fixed `/var/lib/vbpub/install-v2-complete` marker and a
+`cloud_init_cache_cleanup` step in `success`/`skipped` exist, or saved `phase == "done"` AND
+`status == "success"` exists without the fixed marker. The cleanup step is the evidence that the guarded
+stage-two tail completed: both filesystem paths write the fixed marker immediately before that step, and a
+later post-stage-two failure can therefore remain settled. A caller-written marker beside stage-one's
+unfinished state cannot make either resume path no-op, and a fixed marker left by a failure inside the guarded
+tail is not enough by itself. Missing, invalid, or internally contradictory saved state does not certify
+completion.
+
+**Known direct-API limitation:** `Installer.resume()` called directly (not via the CLI) can trust a foreign
+manifest: a schema-valid `state.json` copied from another state directory with `phase=done,status=success`,
+beside a caller-written `stage2_done`, makes `stage2_complete` True before `resume()` reaches its own
+saved-`state_dir` check. The CLI refuses that mismatch earlier (`_stage2_config()`). This was true of the old
+marker-only predicate too.
+
+**Known CLI coverage limit:** the UTF-8 guard is not reachable from the CLI: invalid UTF-8 in `state.json`
+raises `UnicodeDecodeError` out of `bootstrap.py`'s `_stage2_config()` before an `Installer` exists. The
+property is safe, but the CLI path is not covered; `_make_resume_installer()` catches only `StateError` and
+would need the catch.
 
 **The contract nobody wrote down.** Stage one does *not* complete the disk work. It installs the packages,
 writes `/etc/vbpub/bootstrap.env`, writes `vbpub-bootstrap-stage2.service`, touches
@@ -53,7 +83,7 @@ that unit, which runs `resume --yes` on the *next* boot and is what calls `_stag
 (`installer.py:6176`): the root grow (`_grow_root_to_plan()`), the data area (`_configure_data_area()`, which
 creates `@cow`), the swap partitions, and finally the genuine completion marker.
 
-The unit carries, by design (`installer.py:5537`):
+Before this fix, the unit carried:
 
 ```
 ConditionPathExists=/var/lib/vbpub/bootstrap/stage1_done
@@ -78,12 +108,24 @@ that stage two has not run yet; or
 stray `stage2_done` cannot suppress the unit.
 
 Either way it needs a witness: a caller writes `stage2_done` → the unit still runs → `@cow` exists.
-**Until this is fixed, no acceptance result may trust a `stage2_done` written by a caller; read `@cow`, the
-root size and the fstab instead.**
+**Until this is witnessed live, no acceptance result may trust a `stage2_done` written by a caller; read
+`@cow`, the root size and the fstab instead.**
 
 **The interim workaround held.** Removing the marker write from the acceptance seed's generator (and
 re-running against the `installed` checkpoint) produced a genuine stage two: the unit ran on the next boot
 and the disk gained `@cow`, a grown root and the `/srv/cow` row. So (a) is a workaround, not a fix.
+
+## OPEN (DIV2-BL-31, 2026-12-14): the Netcup poller still trusts caller-visible `stage2_done`
+
+This is pre-existing and is not part of DIV2-BL-29. `scripts/netcup/install-host.py` polls only the
+`completionMarker` returned by `build_customscript_bundle`, which remains `<state_dir>/stage2_done`. A failure
+can therefore leave a caller-visible `stage2_done` where no installer sentinel exists: ext4 `_stage2()` can
+fail after the caller writes it, or a failure can happen before resume even enters its guarded block.
+
+The in-product completion predicate is now safe: it requires the installer sentinel, or `stage2_done` backed
+by completed state or the fixed installer-only disk-work marker. The third-party Netcup poller is not safe
+because it observes only `stage2_done`; it can report success when stage two failed. Moving that poller to the
+installer-only evidence needs its own change and witness.
 
 ## OPEN (DIV2-BL-30, 2026-12-14): the shrink-safety probe is ext-only and runs on a btrfs root
 

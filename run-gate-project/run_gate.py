@@ -2712,9 +2712,18 @@ def _validate_config(cfg: dict, path: Path, *, central: bool) -> dict:
         defaults = cfg["defaults"]
         if not isinstance(defaults, dict):
             fail(f"{where}: 'defaults' must be a table")
-        _check_keys(defaults, {"ksm"}, f"{where} [defaults]")
+        _check_keys(defaults, {"ksm", "temp_root"}, f"{where} [defaults]")
         if "ksm" in defaults and type(defaults["ksm"]) is not bool:
             fail(f"{where} [defaults]: 'ksm' must be a boolean")
+        if "temp_root" in defaults:
+            value = defaults["temp_root"]
+            if (not isinstance(value, str) or not value.startswith("/")
+                    or "\x00" in value
+                    or any(part in ("", ".", "..")
+                           for part in value.split("/")[1:])):
+                fail(f"{where} [defaults]: 'temp_root' must be a canonical "
+                     "absolute host/runner-visible path without empty, '.' "
+                     "or '..' components")
     if "resources" in cfg:
         _validate_resource_table(cfg["resources"], f"{where} [resources]",
                                  "central" if central else "project")
@@ -2798,6 +2807,47 @@ def resolve_ksm_setting(lane: dict, project: dict, central: dict, *,
         if isinstance(defaults, dict) and "ksm" in defaults:
             return defaults["ksm"], f"[{scope} defaults].ksm"
     return KSM_DEFAULT_ENABLED, "built-in default"
+
+
+def resolve_temp_root(project: dict, project_path: Path, central: dict,
+                      central_path: Path | None) -> tuple[Path, str, bool]:
+    """Resolve scratch placement once: project > central > existing temp dir."""
+    for config, path in ((project, project_path), (central, central_path)):
+        defaults = config.get("defaults", {})
+        if "temp_root" in defaults:
+            return (Path(defaults["temp_root"]),
+                    f"[defaults].temp_root in {path}", True)
+    return _builtin_temp_root(), "built-in default", False
+
+
+def _builtin_temp_root() -> Path:
+    return Path(tempfile.gettempdir())
+
+
+def check_configured_temp_root(path: Path, source: str) -> None:
+    """Check a declared runner-side base without creating it for doctor."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        fail(f"{source}: temp root {path} does not exist — create this "
+             "host/runner-visible directory and bind-mount it into the "
+             "run-gate container if needed")
+    except OSError as exc:
+        fail(f"{source}: cannot inspect temp root {path}: {exc}")
+    if stat.S_ISLNK(info.st_mode):
+        fail(f"{source}: temp root {path} is a symlink — declare a real "
+             "host/runner-visible directory")
+    if not stat.S_ISDIR(info.st_mode):
+        fail(f"{source}: temp root {path} is not a directory — create a "
+             "real host/runner-visible directory")
+    if not os.access(path, os.W_OK | os.X_OK):
+        fail(f"{source}: temp root {path} is not writable — make this "
+             "host/runner-visible directory writable by the run-gate user")
+    try:
+        physical_path(path)
+    except GateError as exc:
+        fail(f"{source}: temp root {path} is not host-visible: {exc} — "
+             "bind-mount the existing directory into the run-gate container")
 
 
 def _resource_table(scope: dict) -> dict:
@@ -12353,7 +12403,7 @@ def _scratch_prune_category(area: str, name: str) -> tuple[str, str | None] | No
     if area == "repo-tmp":
         return (f"{SCRATCH_STORE_TMP}/<run-id>", name) \
             if SCRATCH_RUN_ID_RE.fullmatch(name) else None
-    if area in ("repo-direct", "system-temp") \
+    if area in ("repo-direct", "system-temp", "configured-temp") \
             and name.startswith(SCRATCH_TEMP_PREFIX):
         run_id = name.removeprefix(SCRATCH_TEMP_PREFIX)
         return ("run-gate-<run-id>", run_id) \
@@ -12362,7 +12412,8 @@ def _scratch_prune_category(area: str, name: str) -> tuple[str, str | None] | No
 
 
 def prune_run_gate_scratch(repo: Path, project_dir: Path, lanes: dict,
-                           temp_dir: Path, proc_root: Path,
+                           temp_dir: Path, configured_temp_root: Path,
+                           proc_root: Path,
                            explicit_age: str | None, *,
                            dry_run: bool = False) -> int:
     threshold, threshold_source = _scratch_prune_age_seconds(lanes, explicit_age)
@@ -12377,16 +12428,21 @@ def prune_run_gate_scratch(repo: Path, project_dir: Path, lanes: dict,
     now = time.time()
     store = repo / ".run-gate"
     legacy = tuple(prefix + "*" for prefix in SCRATCH_LEGACY_PREFIXES)
-    areas = (
+    areas = [
         ("repo-direct", store, legacy),
         ("repo-tmp", store / SCRATCH_STORE_TMP, ("tmp/<run-id>",)),
         ("system-temp", temp_dir, legacy + ("run-gate-<run-id>",)),
-    )
+    ]
+    if configured_temp_root != temp_dir:
+        areas.append(("configured-temp", configured_temp_root,
+                      legacy + ("run-gate-<run-id>",)))
     counts = {(str(base), prefix): [0, 0, 0, 0, 0]
               for _area, base, prefixes in areas
               for prefix in prefixes}
+    configured_note = (f"; configured temp {configured_temp_root}"
+                       if configured_temp_root != temp_dir else "")
     print(f"{PROG}: doctor --prune: scratch store {store}; "
-          f"system temp {temp_dir}; older than {threshold}s "
+          f"system temp {temp_dir}{configured_note}; older than {threshold}s "
           f"({threshold_source}); dry-run={str(dry_run).lower()}", flush=True)
     for area, base, _prefixes in areas:
         try:
@@ -12406,6 +12462,8 @@ def prune_run_gate_scratch(repo: Path, project_dir: Path, lanes: dict,
                 key = (str(base), label)
                 counts.setdefault(key, [0, 0, 0, 0, 0])
                 path = base / name
+                if area != "configured-temp" and path == configured_temp_root:
+                    continue  # the configured base is never its own orphan
                 try:
                     info = os.stat(name, dir_fd=fd, follow_symlinks=False)
                 except OSError as exc:
@@ -12460,12 +12518,16 @@ def prune_run_gate_scratch(repo: Path, project_dir: Path, lanes: dict,
 
 
 def cmd_doctor_prune(lanes: dict, project_dir: Path, cfg_path: Path,
+                     temp_root: Path, temp_root_source: str,
+                     explicit_temp_root: bool,
                      explicit_age: str | None, dry_run: bool) -> int:
     print(f"{PROG}: doctor --prune: {cfg_path}; no container probes",
           flush=True)
+    if explicit_temp_root:
+        check_configured_temp_root(temp_root, temp_root_source)
     repo = _git_toplevel_if_available(project_dir) or project_dir.resolve()
     return prune_run_gate_scratch(
-        repo, project_dir, lanes, Path(tempfile.gettempdir()),
+        repo, project_dir, lanes, Path(tempfile.gettempdir()), temp_root,
         Path(os.environ.get(PROC_ROOT_ENV_VAR, "/proc")),
         explicit_age, dry_run=dry_run)
 
@@ -12506,6 +12568,19 @@ def cmd_doctor(lanes: dict, project_dir: Path, cfg: dict, central: dict,
     def record(status: str, topic: str, detail: str) -> None:
         results.append((status, topic, detail))
         print(f"run-gate: doctor: [{status}] {topic}: {detail}", flush=True)
+
+    temp_root, temp_source, explicit_temp_root = resolve_temp_root(
+        cfg, cfg_path, central, central_path)
+    if explicit_temp_root:
+        try:
+            check_configured_temp_root(temp_root, temp_source)
+        except GateError as exc:
+            record("FAIL", "temp root", str(exc))
+        else:
+            record("OK", "temp root", f"{temp_root} (source: {temp_source})")
+    else:
+        record("INFO", "temp root", f"{temp_root} (source: {temp_source}; "
+               "allocation may use the in-repo .run-gate/tmp fallback)")
 
     if worktree_override:
         print(f"run-gate: doctor: --worktree {worktree_override} — this "
@@ -17215,6 +17290,9 @@ class _ScratchRun:
     run_id: str
     root: Path | None = None
     physical_root: Path | None = None
+    temp_root: Path | None = None
+    temp_root_source: str = "built-in default"
+    explicit_temp_root: bool = False
 
 
 _SCRATCH_LOCAL = threading.local()
@@ -17259,6 +17337,28 @@ def _write_scratch_owner(root: Path, state: _ScratchRun) -> None:
 def _scratch_root(repo: Path, state: _ScratchRun) -> tuple[Path, Path]:
     if state.root is not None and state.physical_root is not None:
         return state.root, state.physical_root
+    temp_root = state.temp_root if state.temp_root is not None else _builtin_temp_root()
+    if state.explicit_temp_root:
+        if state.temp_root is None:
+            fail_infra("configured temp root is missing from scratch run state")
+        check_configured_temp_root(temp_root, state.temp_root_source)
+        candidate = temp_root / f"{SCRATCH_TEMP_PREFIX}{state.run_id}"
+        created = False
+        try:
+            candidate.mkdir(mode=0o700)
+            created = True
+            candidate.chmod(0o700)
+            _write_scratch_owner(candidate, state)
+            physical = physical_path(candidate)
+        except (OSError, GateError) as exc:
+            if created:
+                shutil.rmtree(candidate, ignore_errors=True)
+            fail(f"{state.temp_root_source}: cannot allocate private scratch "
+                 f"under {temp_root}: {exc} — make the configured "
+                 "host/runner-visible directory writable and bind-mounted")
+        state.root = candidate
+        state.physical_root = physical
+        return candidate, physical
     last = "no candidate directory"
     for fallback in (False, True):
         candidate = None
@@ -17271,7 +17371,7 @@ def _scratch_root(repo: Path, state: _ScratchRun) -> tuple[Path, Path]:
                 _ensure_scratch_base(temp_root)
                 candidate = temp_root / state.run_id
             else:
-                candidate = (Path(tempfile.gettempdir())
+                candidate = (temp_root
                              / f"{SCRATCH_TEMP_PREFIX}{state.run_id}")
             candidate.mkdir(mode=0o700)
             created = True
@@ -23355,6 +23455,13 @@ def _dispatch(argv: list[str] | None = None, *,
                 worktree=event_worktree, repo=event_repo)
         (cfg, cfg_path, central, central_path,
          cfg_sha256, central_cfg_sha256) = load_config_snapshot(project_dir)
+        temp_root, temp_root_source, explicit_temp_root = resolve_temp_root(
+            cfg, cfg_path, central, central_path)
+        scratch_state = _active_scratch_run()
+        if scratch_state is not None:
+            scratch_state.temp_root = temp_root
+            scratch_state.temp_root_source = temp_root_source
+            scratch_state.explicit_temp_root = explicit_temp_root
         if args.lane == "status":
             if (args.target is not None or args.list or args.check_env
                     or args.root is not None or args.base is not None
@@ -23436,8 +23543,9 @@ def _dispatch(argv: list[str] | None = None, *,
         if args.lane == "doctor":
             if args.prune:
                 code = cmd_doctor_prune(
-                    lanes, project_dir, cfg_path, args.older_than,
-                    args.dry_run)
+                    lanes, project_dir, cfg_path, temp_root,
+                    temp_root_source, explicit_temp_root,
+                    args.older_than, args.dry_run)
                 if code == 1:
                     return LaneResult(
                         "FAIL", reason="scratch-prune-errors")
@@ -23524,6 +23632,11 @@ def _dispatch(argv: list[str] | None = None, *,
                  f"{', '.join(sorted(lanes)) or '(none)'} (config: {cfg_path}"
                  f"{f'; shared: {central_path}' if central_path else ''})")
         lane = lanes[args.lane]
+        if explicit_temp_root:
+            check_configured_temp_root(temp_root, temp_root_source)
+        print(f"{PROG}: temp root {temp_root} (source: {temp_root_source}"
+              f"{'; fallback: <repo>/.run-gate/tmp when unavailable' if not explicit_temp_root else ''})",
+              flush=True)
         if r2_flex_requested:
             # RG-265: validated and attached BEFORE anything is keyed by the
             # lane name -- a shard becomes its own lane instance from here on.
@@ -23640,6 +23753,11 @@ def _dispatch(argv: list[str] | None = None, *,
         # pointer recipe embeds {worktree} into bash strings regardless of
         # what this particular lane does with it.
         check_worktree_charset(worktree)
+        if explicit_temp_root:
+            if scratch_state is None:
+                fail_infra("configured temp root preflight requires an active "
+                           "scratch run")
+            _scratch_root(repo, scratch_state)
         validate_resource_mount_inputs(resource_settings,
                                        env.get("mode", "host"), repo,
                                        worktree)

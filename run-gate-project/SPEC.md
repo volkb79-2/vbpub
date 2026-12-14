@@ -477,8 +477,21 @@ disagree, §8 amendments win, then README, then CONSUMERS.
   branch name; project config shadows an inherited value). `[assay]` accepts
   shared judge defaults and the inventory import policy (`R-49`). `[admission]`
   is forbidden in a central config and is never inherited (`R-50`).
-  `[defaults]` accepts the boolean `ksm`; project defaults take precedence
-  over central defaults.
+  `[defaults]` accepts the boolean `ksm` and optional string `temp_root`.
+  `temp_root` is a canonical absolute host/runner-visible directory path,
+  not a container path: no NUL or empty, `.` or `..` component is allowed.
+  Project `[defaults].temp_root` wins over central `[defaults].temp_root`;
+  absent both, the built-in `tempfile.gettempdir()` candidate keeps the
+  existing behavior (normally `/tmp`, or `TMPDIR` if set). There is no CLI
+  or lane override. A declared root must already be a real, writable,
+  host-visible directory; a missing, non-directory, symlinked, unwritable,
+  or unmapped root refuses at exit 2 before a lane starts, with no `/tmp`
+  or in-repo fallback. It must be bind-mounted where Run-Gate itself runs
+  inside a container. Live and `--dry-run` output name the effective root
+  and its config-file source, or `built-in default`; `doctor` reports it.
+  `doctor --prune` keeps scanning the actual system temp as `system-temp`
+  and also scans a distinct configured root as `configured-temp`. Project
+  defaults also take precedence over central defaults for `ksm`.
 - `R-07` `[environments.<name>]`: `mode` is required and must be exactly
   `"ephemeral"`, `"exec"`, or `"host"` — the name selects no behavior.
   `ephemeral` requires `image` and starts a fresh container per invocation;
@@ -856,8 +869,9 @@ disagree, §8 amendments win, then README, then CONSUMERS.
   such as cgprofile's observer socket from being used.
 
 - `R-58` **Scratch lifetime (RG-294/RG-295).** Every `main()` invocation has
-  one lazy run id (pid, start time, random suffix) and one 0700 root: host-
-  visible `<tempdir>/run-gate-<run-id>/`, else
+  one lazy run id (pid, start time, random suffix) and one 0700 root. With
+  `temp_root` absent, it tries host-visible
+  `<tempdir>/run-gate-<run-id>/`, then
   `<repo>/.run-gate/tmp/<run-id>/` (creating a fresh default-umask
   `.run-gate`, whose symlinks are accepted). Each root carries `.owner.json`
   with pid, process start ticks, boot id and pid-namespace inode. Private
