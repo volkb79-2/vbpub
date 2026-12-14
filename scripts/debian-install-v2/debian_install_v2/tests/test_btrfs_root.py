@@ -21,6 +21,7 @@ from debian_install_v2.customscript import build_customscript_bundle
 from debian_install_v2.installer import (
     INSTALL_COMPLETE_MARKER,
     ROLLBACK_STATE_COMMAND,
+    STAGE2_INSTALLER_COMPLETE_SENTINEL,
     HostIdentityRefusal,
     Installer,
     InstallerError,
@@ -137,6 +138,7 @@ def _btrfs_installer(
     config_data["log_dir"] = str(tmp_path / "logs")
     config = Config(**config_data)
     installer = Installer(config, actions or BoundaryActions(), inspect_host=False)
+    installer._install_complete_marker = tmp_path / "install-v2-complete"
     installer.root_fs = "btrfs"
     installer.root_disk = "vda"
     installer.root_partition_path = "/dev/vda2"
@@ -1899,6 +1901,29 @@ def _resume_btrfs_installer(
     return installer
 
 
+def _ext4_installer(tmp_path: Path, monkeypatch) -> Installer:
+    """An ext4, schema-2 installer wired to a real StateStore."""
+    config = Config(
+        schema_version=2,
+        swap_policy="on",
+        swap_partition_count=4,
+        credential_mode="systemd",
+        state_dir=str(tmp_path / "state"),
+        log_dir=str(tmp_path / "logs"),
+    )
+    installer = Installer(config, BoundaryActions(), inspect_host=False)
+    installer._install_complete_marker = tmp_path / "install-v2-complete"
+    installer.root_fs = "ext4"
+    installer.root_disk = "vda"
+    installer.root_partition_path = "/dev/vda3"
+    installer.root_number = 3
+    store = StateStore(config.state_dir)
+    store.save_new(StateStore.new(config))
+    installer.state = store
+    monkeypatch.setattr(installer, "_secure_bootstrap_files", lambda: None)
+    return installer
+
+
 def test_host_setup_snapshot_runs_once_and_is_the_last_successful_step(tmp_path):
     actions = _snapshot_actions()
     installer = _btrfs_installer(tmp_path, actions=actions)
@@ -2037,11 +2062,13 @@ def test_resume_failed_snapshot_removes_marker_and_fails_stage_two(tmp_path, mon
     actions = _snapshot_actions(errors={snapshot_argv: ActionError("snapshot failed")})
     installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
     marker = Path(installer.config.state_dir) / "stage2_done"
+    sentinel = Path(installer.config.state_dir) / STAGE2_INSTALLER_COMPLETE_SENTINEL
 
     with pytest.raises(ActionError, match="snapshot failed"):
         installer.resume()
 
     assert not marker.exists()
+    assert not sentinel.exists()
     state = installer.state.load()
     assert state["status"] == "failed"
     assert state["phase"] == "stage2"
@@ -2071,47 +2098,174 @@ def test_btrfs_complete_summary_names_the_layer_skip(tmp_path, monkeypatch):
 # ------------------------------------------------------------- stage2 rerun
 
 
-def test_btrfs_stage_two_dry_run_does_not_create_the_completion_marker(tmp_path):
-    """A planned run must not look like a finished host (TODO B2)."""
+def test_stage2_dry_run_writes_neither_completion_nor_installer_sentinel(tmp_path):
+    """A planned run must not make the host look complete or suppress the unit."""
     actions = BoundaryActions()
     actions.dry_run = True
     installer = _btrfs_installer(tmp_path, actions=actions)
     _stub_layout_steps(installer)
     marker = Path(installer.config.state_dir) / "stage2_done"
+    sentinel = Path(installer.config.state_dir) / STAGE2_INSTALLER_COMPLETE_SENTINEL
 
     installer._stage2()
 
     assert not marker.exists()
+    assert not sentinel.exists()
 
 
-def test_stage_two_rerun_after_completion_marker_plans_nothing(tmp_path, monkeypatch):
+def test_caller_marker_with_unfinished_state_runs_stage2(
+    tmp_path, monkeypatch,
+):
+    """stage2_done alone is caller evidence, not proof that stage two ran."""
     actions = BoundaryActions()
-    installer = _btrfs_installer(tmp_path, actions=actions)
+    installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
     marker = Path(installer.config.state_dir) / "stage2_done"
-    marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()
-    monkeypatch.setattr(installer, "_stage2", lambda: (_ for _ in ()).throw(AssertionError("stage2 reran")))
-    monkeypatch.setattr(installer, "_secure_bootstrap_files", lambda: (_ for _ in ()).throw(
-        AssertionError("bootstrap cleanup reran")
-    ))
-    monkeypatch.setattr(installer, "_snapshot_host_setup_once", lambda: (_ for _ in ()).throw(
-        AssertionError("snapshot reran")
-    ))
-    monkeypatch.setattr(installer.state, "load", lambda: (_ for _ in ()).throw(AssertionError("state loaded")))
+    called = []
+    monkeypatch.setattr(installer, "_stage2", lambda: called.append("stage2"))
+    monkeypatch.setattr(installer, "_remove_controller_ssh_key", lambda: None)
 
+    assert installer.stage2_complete is False
+    assert installer.resume() is True
+
+    assert called == ["stage2"]
+    state = installer.state.load()
+    assert state["phase"] == "stage2"
+    assert state["status"] == "running"
+
+
+def test_failed_legacy_cleanup_is_not_settled_and_resume_reruns(
+    tmp_path, monkeypatch,
+):
+    """A marker written before a failed cleanup tail does not settle stage two."""
+    installer = _ext4_installer(tmp_path, monkeypatch)
+    marker = Path(installer.config.state_dir) / "stage2_done"
+    marker.touch()
+    installer._install_complete_marker.touch()
+    installer.state.mark_step("cloud_init_cache_cleanup", "failed", "clean")
+    installer.state.save(phase="stage2", status="failed")
+    called = []
+    monkeypatch.setattr(installer, "_stage2", lambda: called.append("stage2"))
+    monkeypatch.setattr(installer, "_remove_controller_ssh_key", lambda: None)
+
+    state = installer.state.load()
+    assert marker.exists()
+    assert installer._install_complete_marker.exists()
+    assert state["steps"]["cloud_init_cache_cleanup"]["status"] == "failed"
+    assert state["phase"] == "stage2"
+    assert state["status"] == "failed"
+    assert installer.stage2_complete is False
+    assert installer.resume() is True
+
+    assert called == ["stage2"]
+
+
+@pytest.mark.parametrize("cleanup_status", ["success", "skipped"])
+def test_legacy_disk_marker_survives_post_stage2_failure(
+    tmp_path, monkeypatch, cleanup_status,
+):
+    """Successful or skipped cleanup proves a later failure happened after the guarded tail."""
+    actions = BoundaryActions()
+    installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
+    marker = Path(installer.config.state_dir) / "stage2_done"
+    install_complete = installer._install_complete_marker
+    marker.touch()
+    install_complete.touch()
+    installer.state.mark_step("cloud_init_cache_cleanup", cleanup_status, cleanup_status)
+    installer.state.save(phase="stage2", status="failed")
+    monkeypatch.setattr(
+        installer,
+        "_stage2",
+        lambda: (_ for _ in ()).throw(AssertionError("legacy stage2 reran")),
+    )
+    monkeypatch.setattr(
+        installer,
+        "_secure_bootstrap_files",
+        lambda: (_ for _ in ()).throw(AssertionError("bootstrap cleanup reran")),
+    )
+    monkeypatch.setattr(
+        installer,
+        "_snapshot_host_setup_once",
+        lambda: (_ for _ in ()).throw(AssertionError("snapshot reran")),
+    )
+
+    assert installer.stage2_complete is True
     assert installer.resume() is False
-
     assert not actions.planned
 
 
-def test_completed_resume_skips_host_discovery(tmp_path):
+def test_legacy_fixed_marker_without_cleanup_step_is_not_complete(
+    tmp_path, monkeypatch,
+):
+    """Both markers without the cleanup step are not enough to prove the guarded tail ran."""
+    actions = BoundaryActions()
+    installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
+    marker = Path(installer.config.state_dir) / "stage2_done"
+    marker.touch()
+    installer._install_complete_marker.touch()
+    installer.state.save(phase="stage2", status="failed")
+
+    assert installer.stage2_complete is False
+
+
+def test_legacy_fixed_marker_with_malformed_cleanup_status_is_not_complete(
+    tmp_path, monkeypatch,
+):
+    """Malformed step data is incomplete evidence, not an exception from the predicate."""
+    actions = BoundaryActions()
+    installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
+    marker = Path(installer.config.state_dir) / "stage2_done"
+    marker.touch()
+    installer._install_complete_marker.touch()
+    manifest = installer.state.load()
+    manifest["steps"]["cloud_init_cache_cleanup"] = {
+        "status": ["malformed"],
+        "detail": "foreign state",
+    }
+    installer.state.path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    assert installer.stage2_complete is False
+
+
+def test_legacy_stage2_done_with_completed_state_is_a_pure_noop(
+    tmp_path, monkeypatch,
+):
+    """A genuine pre-sentinel completion keeps its old resume-noop behavior."""
+    actions = BoundaryActions()
+    installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
+    marker = Path(installer.config.state_dir) / "stage2_done"
+    marker.touch()
+    installer.state.save(phase="done", status="success")
+    monkeypatch.setattr(
+        installer,
+        "_stage2",
+        lambda: (_ for _ in ()).throw(AssertionError("completed stage2 reran")),
+    )
+    monkeypatch.setattr(
+        installer,
+        "_secure_bootstrap_files",
+        lambda: (_ for _ in ()).throw(AssertionError("bootstrap cleanup reran")),
+    )
+    monkeypatch.setattr(
+        installer,
+        "_snapshot_host_setup_once",
+        lambda: (_ for _ in ()).throw(AssertionError("snapshot reran")),
+    )
+
+    assert installer.stage2_complete is True
+    assert installer.resume() is False
+    assert not actions.planned
+
+
+def test_installer_sentinel_alone_marks_stage2_complete(tmp_path):
+    """The installer-owned sentinel is sufficient without stage2_done or state."""
     actions = BoundaryActions(errors={
         ("/usr/bin/findmnt", "-n", "-o", "SOURCE,FSTYPE", "--nofsroot", "/"):
             HostIdentityRefusal("host discovery must not run"),
     })
     installer = _btrfs_installer(tmp_path, actions=actions)
-    marker = Path(installer.config.state_dir) / "stage2_done"
-    marker.touch()
+    sentinel = Path(installer.config.state_dir) / STAGE2_INSTALLER_COMPLETE_SENTINEL
+    sentinel.touch()
 
     completed = Installer(installer.config, actions, inspect_host=False)
     completed._inspect_on_resume = True
@@ -2119,6 +2273,53 @@ def test_completed_resume_skips_host_discovery(tmp_path):
     assert completed.stage2_complete is True
     assert completed.resume() is False
     assert not actions.planned
+
+
+@pytest.mark.parametrize("state_content", [None, "{"])
+def test_legacy_marker_with_missing_or_invalid_state_is_not_complete(
+    tmp_path, state_content,
+):
+    """Caller-only markers cannot become completion through unreadable state."""
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(parents=True)
+    (state_dir / "stage2_done").touch()
+    if state_content is not None:
+        (state_dir / "state.json").write_text(state_content, encoding="utf-8")
+    config = Config(
+        state_dir=str(state_dir),
+        log_dir=str(tmp_path / "logs"),
+        credential_mode="systemd",
+    )
+
+    installer = Installer(config, BoundaryActions(), inspect_host=False)
+
+    assert installer.stage2_complete is False
+
+
+def test_caller_marker_with_invalid_utf8_state_is_not_complete(
+    tmp_path, monkeypatch,
+):
+    """Invalid UTF-8 state is incomplete, not an exception from the predicate."""
+    actions = BoundaryActions()
+    installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
+    marker = Path(installer.config.state_dir) / "stage2_done"
+    marker.touch()
+    installer.state.path.write_bytes(b"\xff")
+
+    assert installer.stage2_complete is False
+
+
+def test_contradictory_completed_state_is_not_complete(
+    tmp_path, monkeypatch,
+):
+    """A caller marker cannot certify phase=done together with status=failed."""
+    actions = BoundaryActions()
+    installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
+    marker = Path(installer.config.state_dir) / "stage2_done"
+    marker.touch()
+    installer.state.save(phase="done", status="failed")
+
+    assert installer.stage2_complete is False
 
 
 # ------------------------------------------------------- stage2 unit / env
@@ -2143,6 +2344,28 @@ def test_stage_two_unit_has_the_exact_firstboot_cleanup_line(tmp_path):
     assert "%" not in cleanup_lines[0]
 
 
+def test_stage2_unit_guard_is_not_the_caller_marker(tmp_path):
+    """A caller-written stage2_done must not suppress the reboot-crossing unit."""
+    actions = BoundaryActions()
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    caller_marker = Path(installer.config.state_dir) / "stage2_done"
+    caller_marker.parent.mkdir(parents=True, exist_ok=True)
+    caller_marker.touch()
+    installer._install_stage2()
+
+    unit = actions.files["/etc/systemd/system/vbpub-bootstrap-stage2.service"]
+    state_dir = installer.config.state_dir
+    guard_lines = [
+        line for line in unit.splitlines()
+        if line.startswith("ConditionPathExists=")
+    ]
+    assert guard_lines == [
+        f"ConditionPathExists={state_dir}/stage1_done",
+        f"ConditionPathExists=!{state_dir}/{STAGE2_INSTALLER_COMPLETE_SENTINEL}",
+    ]
+    assert f"ConditionPathExists=!{state_dir}/stage2_done" not in unit
+
+
 def test_stage_two_unit_full_render_is_golden(tmp_path):
     actions = BoundaryActions()
     installer = _btrfs_installer(tmp_path, actions=actions)
@@ -2158,7 +2381,7 @@ Description=vbpub debian install stage2
 After=network-online.target local-fs.target
 Wants=network-online.target
 ConditionPathExists={state_dir}/stage1_done
-ConditionPathExists=!{state_dir}/stage2_done
+ConditionPathExists=!{state_dir}/{STAGE2_INSTALLER_COMPLETE_SENTINEL}
 OnFailure=vbpub-bootstrap-failed@%n.service
 
 [Service]
@@ -2198,7 +2421,8 @@ def test_stage_units_export_dr_state_none(tmp_path):
     assert "DR_STATE=none" in bundle["customScript"]
 
 
-def test_stage2_btrfs_writes_schema_two_completion_marker(tmp_path, monkeypatch):
+def test_stage2_completion_writes_installer_sentinel(tmp_path, monkeypatch):
+    """Genuine btrfs completion writes the unit sentinel and preserves stage2_done."""
     actions = BoundaryActions()
     installer = _btrfs_installer(tmp_path, actions=actions)
     _stub_layout_steps(installer)
@@ -2214,6 +2438,8 @@ def test_stage2_btrfs_writes_schema_two_completion_marker(tmp_path, monkeypatch)
     installer._stage2()
 
     assert actions.files[INSTALL_COMPLETE_MARKER] == "schema_version=2\n"
+    assert (Path(installer.config.state_dir) / "stage2_done").exists()
+    assert (Path(installer.config.state_dir) / STAGE2_INSTALLER_COMPLETE_SENTINEL).exists()
     assert installer.state.saved[-1] == {"phase": "done", "status": "success"}
 
 

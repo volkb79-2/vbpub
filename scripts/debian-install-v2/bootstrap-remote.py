@@ -28,7 +28,7 @@ imports the wheel directly (zipimport; no pip) and uses the shared CLI contract.
 
 Usage (root):
   BOOTSTRAP_URL=https://raw.githubusercontent.com/volkb79-2/vbpub/main/scripts/debian-install-v2/bootstrap-remote.py \\
-  SWAP_DISK_TOTAL_GB=auto SWAP_PARTITION_COUNT=4 ROOT_RESIZE_POLICY=resize SWAP_POLICY=on \\
+  SWAP_DISK_TOTAL_GB=auto SWAP_PARTITION_COUNT=4 SWAP_POLICY=on \\
   ZSWAP_COMPRESSOR=zstd ZSWAP_POOL_PERCENT=25 \\
   AUTO_REBOOT_AFTER_STAGE1=yes NEVER_REBOOT=no \\
   TELEGRAM_BOT_TOKEN=123:token TELEGRAM_CHAT_ID=456 \\
@@ -60,9 +60,14 @@ merged in last (wins over the named vars above):
              (default main), INSTALL_DIR (default /opt/vbpub-debian-install-v2),
              REPO_COMMIT (optional full SHA: fetch and verify exactly that
              commit instead of the moving branch head)
-  Disk:      ROOT_RESIZE_POLICY (resize|untouched|grow-only),
-             SWAP_POLICY (on|off|untouched)
-  Swap:      SWAP_DISK_TOTAL_GB (integer GiB or auto),
+  Disk:      ROOT_RESIZE_POLICY is REMOVED (not deprecated) and setting it
+             is refused: root sizing comes from the config's
+             partitioning.root ("keep" retains, GiB or percentage is the
+             target, "*" takes what is available), in the same plan as data
+             and swap.
+  Swap:      SWAP_POLICY (on|off). 'untouched' is refused: a disk plan must
+             own the full layout.
+             SWAP_DISK_TOTAL_GB (integer GiB or auto),
              SWAP_PARTITION_COUNT, SWAP_PRIORITY, SWAP_DISCARD,
              PRESERVE_ROOT_SIZE_GB
   zswap:     ZSWAP_COMPRESSOR, ZSWAP_POOL_PERCENT, ZSWAP_ACCEPT_THRESHOLD_PERCENT,
