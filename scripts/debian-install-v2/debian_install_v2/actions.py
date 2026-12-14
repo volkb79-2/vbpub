@@ -430,5 +430,12 @@ class HostActions:
     def exists(self, path: str) -> bool:
         return Path(path).exists()
 
+    def list_files(self, path: str) -> list[str]:
+        """The file names directly under one absolute directory."""
+        target = PurePosixPath(path)
+        if not path.startswith("/") or ".." in target.parts:
+            raise ActionError(f"directory path must be absolute and normalized: {path}")
+        return sorted(entry.name for entry in Path(path).iterdir() if entry.is_file())
+
     def which(self, executable: str) -> bool:
         return shutil.which(executable) is not None
