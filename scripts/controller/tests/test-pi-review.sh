@@ -1025,6 +1025,22 @@ check_report_appeared_before_write() {
 # same class: exit 2 with REVIEW-NO-REPORT in the marker. Here `cp` is the step
 # that fails -- a PATH shim refuses it -- which is the other of the two
 # post-launch branch bodies and leaves a success-class PI_IMPL marker behind.
+# The skip word must reach the third reader too. job-status is the liveness
+# read a controller uses most, and an unverified review that reads there as a
+# plain FINISHED EXIT=0 is exactly the silence this unit exists to close.
+check_adjudication_skip_visible() {
+  local out=$ROOT/rev-skip-readers
+  printf 'EXIT=0 OUTCOME=SUCCESS\nADJUDICATION-SKIPPED\n' > "$RUNS/rev-skip.done"
+  printf 'deepseek-pi-volker\n' > "$RUNS/rev-skip.route"
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" rev-skip > "$out.status" 2>&1 \
+    || { cat "$out.status" >&2; fail 'job-status failed on an unadjudicated review'; }
+  grep -qF 'rev-skip: FINISHED EXIT=0 OUTCOME=SUCCESS (not adjudicated' "$out.status" \
+    || { cat "$out.status" >&2; fail 'job-status did not say the review was not adjudicated'; }
+  # It is a NOTE: not a red class, and not a reason for job-check to fail the run.
+  ! grep -qF 'rev-skip: FINISHED REVIEW-' "$out.status" \
+    || fail 'job-status turned an unadjudicated review into a red review class'
+}
+
 check_report_write_failure_flagged() {
   local rc=0 shim=$ROOT/cp-shim real_cp
   clean_worktree
@@ -1242,6 +1258,7 @@ check_budget_stop_verifies_group
 check_report_symlink_inside_worktree_refused
 check_report_appeared_before_write
 check_report_write_failure_flagged
+check_adjudication_skip_visible
 check_budget_stop_records_form
 check_docs
 

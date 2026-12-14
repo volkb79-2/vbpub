@@ -116,6 +116,13 @@ contains "$ROOT/status-pi-fixed.out" 'REVIEW-FIXED-TREE' \
 if grep -qF 'REVIEW-FIXED-TREE EXIT=' "$ROOT/status-pi-fixed.out"; then
   fail 'an allowed reviewer fix was printed as a RED verdict beside the marker line'
 fi
+# ADJUDICATION-SKIPPED must be visible: an unverified review must not look clear.
+printf 'EXIT=0 OUTCOME=SUCCESS\nADJUDICATION-SKIPPED\n' > "$HOME_ROOT/runs/pi-review-skip.done"
+printf '{"type":"session","id":"pi-session-fixture"}\n' > "$HOME_ROOT/runs/pi-review-skip.jsonl"
+printf 'deepseek-pi-github2\n' > "$HOME_ROOT/runs/pi-review-skip.route"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO "$SRC" > "$ROOT/status-pi-skip.out" 2>&1
+contains "$ROOT/status-pi-skip.out" 'ADJUDICATION-SKIPPED' \
+  'status shows that a review could not be adjudicated'
 
 # The fourth verdict, and the no-marker fallback shape: pi-review.sh writes
 # `EXIT=5 OUTCOME=REVIEW-BUDGET` as line 1 when the launch left no marker. The

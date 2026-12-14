@@ -67,6 +67,34 @@ def account_helper_mutant(name: str, before: str, after: str) -> Path:
     return variant
 
 
+def wrapper_mutant(source: str, name: str, before: str, after: str) -> Path:
+    """A review-wrapper mutant staged in its own directory WITH its siblings.
+
+    The wrappers launch `$SCRIPT_DIR/codex-impl.sh` (a path, not a command), so a
+    variant sitting alone in `controller/` dies at launch with "No such file or
+    directory" -- a kill that proves nothing about the change it carries. Stage
+    the whole sibling set the launch reads, exactly as the account mutants do.
+    """
+    original = (repo / source).read_text(encoding="utf-8")
+    count = original.count(before)
+    if count != 1:
+        raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
+    variant = controller / name.removesuffix(".sh")
+    variant.mkdir(parents=True, exist_ok=True)
+    # ctl-limits.sh is resolved as $SCRIPT_DIR/ctl-limits.sh by codex-impl.sh, so
+    # a variant without it loses the weekly information line and the limits check
+    # fails for a missing file rather than for the change under test.
+    for filename in ("lib.sh", "codex-impl.sh", "pi-impl.sh", "resume-usage-limited.sh",
+                     "ctl-limits.sh", "continue-empty-completion.md", "implementer-prompt-rules.md",
+                     "implementer-yield-block.md", "review-prompt-rules.md", "pi-review-argv"):
+        shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
+    copy_config(variant)
+    target = variant / name
+    target.write_text(original.replace(before, after, 1), encoding="utf-8")
+    target.chmod(0o755)
+    return target
+
+
 def mutant(source: str, name: str, before: str, after: str, destination: Path = controller) -> Path:
     original = (repo / source).read_text(encoding="utf-8")
     count = original.count(before)
@@ -707,7 +735,20 @@ mutant("scripts/controller/lib.sh", "review-adjudicate-no-foreign.sh",
 # Step 5: REVIEW-FIXED-TREE must NOT be a red word. A mutant that adds it to the
 # red list brands every legitimate easy-fix review as a failure.
 # A review that CANNOT be adjudicated must say so, never pass by silence.
-mutant("scripts/controller/h-codex-review.sh", "review-adjudication-skip-silent.sh",
+# The three CONSUMERS must each report the skip. A reader that hides it leaves an
+# unverified review reading as a clean run -- the same silence, one layer down.
+mutant("scripts/controller/job-check.sh", "job-check-adjudication-skip-silent.sh",
+       """  if grep -qF -- 'ADJUDICATION-SKIPPED' "$done_file"; then
+    echo "ADJUDICATION-SKIPPED: the review could not be adjudicated (the reviewed path is not a git checkout); its tree is unverified (see $done_file)"
+  fi""",
+       "  :")
+mutant("scripts/controller/ctl-status.sh", "ctl-status-adjudication-skip-silent.sh",
+       '  grep -qF -- \'ADJUDICATION-SKIPPED\' "$marker" && note_words="${note_words:+$note_words }ADJUDICATION-SKIPPED"',
+       '  :')
+mutant("scripts/controller/job-status.sh", "job-status-adjudication-skip-silent.sh",
+       '    if any("ADJUDICATION-SKIPPED" in line for line in marker):\n        status = f"{status} (not adjudicated: the reviewed path is not a git checkout)"',
+       '    if False:\n        status = f"{status} (not adjudicated: the reviewed path is not a git checkout)"')
+wrapper_mutant("scripts/controller/h-codex-review.sh", "review-adjudication-skip-silent.sh",
        '''  echo "h-codex-review: $worktree is not a git checkout, so the review cannot be adjudicated; the launch proceeds and the run is marked ADJUDICATION-SKIPPED" >&2
 fi''',
        '''  :
