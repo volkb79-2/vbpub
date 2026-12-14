@@ -262,6 +262,38 @@ visible to Git status. Ignore rules do not hide changes to tracked files.
 `cmru release` owns the separate source-first flow.
 See [KI-10](../KNOWN_ISSUES_TODO_BACKLOG.md#ki-10--publish-retained-build-output-by-id--shipped).
 
+## Post-transaction rollout is a project decision
+
+The optional `auto_install` and `remote_rollout` tables live in each project's
+`cmru.toml`. Their `after_build` and `after_release` lists are independent because
+an internal build is unpublished while a release has a public tag. Each list
+holds at most one destination. A `venv:` destination uses the cockpit installer
+against the exact retained wheel and the digest from its retained manifest. It
+creates an installer sidecar only in a temporary local file URL staging area,
+so an internal build can install before publication without changing the exact
+retained inventory. CMRU finds the installer through `CMRU_ROLLOUT_INSTALLER`
+or `PATH`, independent of its own installation path. The current installer has
+no asset-base argument, so the local adapter checks its 2026-12-14-v1 source
+contract and substitutes the temporary base URL in a private copy. A `dc-rollout:` destination
+is one executable hook called once with the artifact and its digest; that hook
+selects hosts. CMRU never reads a rollout host table or opens a remote session.
+The reference hook uses the existing `hx.sh` primitive to reach the bare host,
+where its only operation is `docker exec` into the cockpit. Internal artifacts
+move over that command's stdin and are hashed inside the cockpit before pip;
+released artifacts are fetched over HTTPS inside the cockpit and checked against
+both the CMRU digest and the public sidecar before the shipped installer uses
+those same verified bytes.
+
+Retention and publication finish before rollout. A hook failure or a missing
+`ROLLOUT-TARGETS:` final line is recorded as `DEGRADED`; the release and tag
+stand and callers should repair the affected hosts from the evidence instead
+of retrying the release. A local install mismatch also records `DEGRADED` because
+the source transaction has already succeeded. Neither channel schedules a
+future pull: cockpits update only when a human starts an install or the project
+enables a hook. The reference hook's fleet and release URL are in its own
+committed config file, with host-owned environment overrides. See the
+[adoption instructions](CONSUMERS.md#opt-in-post-transaction-rollout).
+
 `cmru run` keeps orchestration's configured `default_steps` when no explicit
 step flag is supplied; help names that policy because a default may include
 publishing. Its dry-run resolves the same target, steps, and configured order,

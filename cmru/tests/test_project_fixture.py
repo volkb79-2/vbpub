@@ -26,6 +26,9 @@ SUPPORT_FILES = (
     "assay/src/assay/git.py",
     "docs/BOOTSTRAP-FROM-ZERO.md",
     "wings-patchstack/stack.conf",
+    "scripts/hooks/hook-install-artifact.sh",
+    "scripts/hooks/hook-install-artifact.py",
+    "scripts/hooks/hook-install-artifact.toml",
 )
 
 
@@ -51,6 +54,9 @@ def _estate(repo_root: Path) -> Path:
         "tester-base/Dockerfile",
         "tester-base/ksm-optin.c",
         "wings-patchstack/stack.conf",
+        "scripts/hooks/hook-install-artifact.sh",
+        "scripts/hooks/hook-install-artifact.py",
+        "scripts/hooks/hook-install-artifact.toml",
         "tester-unified/Dockerfile",
         "tester-unified/gen-requirements.py",
         "tester-unified/build-image.sh",
