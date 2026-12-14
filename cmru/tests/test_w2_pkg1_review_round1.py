@@ -44,7 +44,9 @@ def _common_patches(monkeypatch, tmp_path, projects):
     monkeypatch.setattr(cli.transaction, "local_head_commit", lambda *_, **__: "b" * 40)
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",
-        lambda _root, _base, _config, _configs, names: {n: Path(n) / "cmru.toml" for n in names},
+        lambda _root, _base, _config, _configs, names, **_kwargs: {
+            name: Path(name) / "cmru.toml" for name in names
+        },
     )
     monkeypatch.setattr(cli, "require_project_publish_credentials", lambda *a, **k: None)
     monkeypatch.setattr(cli.transaction, "source_git_root_for_projects", lambda root, _p: root)

@@ -129,7 +129,7 @@ def mocked_invocation_context(monkeypatch):
     )
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",
-        lambda _root, _base, _config_path, _configs, names: {
+        lambda _root, _base, _config_path, _configs, names, **_kwargs: {
             name: Path(name) / "cmru.toml" for name in names
         },
     )
@@ -317,7 +317,10 @@ def test_release_proceeds_when_uncommitted_changes_are_explicitly_allowed(monkey
             lambda _root, **_kwargs: transaction._SyncLocalMainResult(True),
         )
 
-        exc = cli.main(["release", "--config", str(config), "alpha", "--allow-uncommitted"])
+        exc = cli.main([
+            "release", "--config", str(config), "alpha",
+            "--allow-uncommitted", "--from-origin-main",
+        ])
 
         assert exc == 0
         assert "ran-child" in calls
@@ -358,7 +361,9 @@ def test_release_refuses_unsupported_git_before_creating_candidate_or_running_ch
         transaction, "run_child", lambda *_args, **_kwargs: calls.append("child"),
     )
 
-    result = cli.main(["release", "--config", str(config), "alpha"])
+    result = cli.main([
+        "release", "--config", str(config), "alpha", "--from-origin-main",
+    ])
 
     assert result == 1
     assert calls == ["fetch"]
@@ -486,6 +491,7 @@ cwd = "alpha"
     monkeypatch.setattr(transaction, "remove_workspace", lambda _workspace: calls.append("removed"))
     monkeypatch.setattr(transaction, "remove_backup_branch", lambda _workspace, **_kwargs: calls.append("backup-removed"))
     monkeypatch.setattr(transaction, "forget_release_scope", lambda _root, _w: None)
+    monkeypatch.setattr(transaction, "clear_release_promotion_failure", lambda *_args: None)
     monkeypatch.setattr(
         transaction, "_sync_local_main_result",
         lambda _root, **_kwargs: calls.append("synced") or transaction._SyncLocalMainResult(True),
@@ -493,7 +499,7 @@ cwd = "alpha"
 
     argv = [
             "release", "--config", str(config), "alpha",
-            "--discard", "logs", "--discard", "artifacts",
+            "--discard", "logs", "--discard", "artifacts", "--from-origin-main",
         ]
     if use_internal_snapshot:
         snapshot_fd, snapshot_writer = os.pipe()
@@ -510,9 +516,9 @@ cwd = "alpha"
     assert calls.index("tag-inspection-preflight") < calls.index("workspace")
     assert [
         "alpha", "--discard", "logs", "--discard", "artifacts",
-        "--config", "cmru.toml",
+        "--from-origin-main", "--config", "cmru.toml",
     ] in calls
-    assert "backup-removed" in calls
+    assert "backup-removed" not in calls
     assert "synced" in calls
     assert "removed" in calls
 
@@ -584,7 +590,7 @@ def test_multi_family_release_preflights_origin_policies_before_dispatch(
     )
 
     result = cli.main([
-        "release", "untagged,tagged", "--config", str(config),
+        "release", "untagged,tagged", "--config", str(config), "--from-origin-main",
     ])
 
     assert result == 1
@@ -654,7 +660,9 @@ def test_multi_family_release_with_untagged_origin_policies_needs_no_tag_support
         lambda *_args, **kwargs: dispatched.append(kwargs["origin_main_snapshots"]) or 0,
     )
 
-    assert cli.main(["release", "left,right", "--config", str(config)]) == 0
+    assert cli.main([
+        "release", "left,right", "--config", str(config), "--from-origin-main",
+    ]) == 0
     assert fetched == roots
     assert dispatched == [{root: "f" * 40 for root in roots}]
 
@@ -696,7 +704,9 @@ def test_multi_family_preflight_fetch_failure_stops_before_dispatch(
         lambda *_args, **_kwargs: pytest.fail("family dispatched after preflight fetch failure"),
     )
 
-    assert cli.main(["release", "left,right", "--config", str(config)]) == 1
+    assert cli.main([
+        "release", "left,right", "--config", str(config), "--from-origin-main",
+    ]) == 1
     assert fetched == roots
     assert "origin/main fetch refused" in capsys.readouterr().err
 
@@ -1349,9 +1359,11 @@ def test_release_refuses_handoff_after_origin_main_moves(tmp_path, monkeypatch, 
         lambda *_args, **_kwargs: pytest.fail("workspace created after origin/main moved"),
     )
 
-    assert cli.main(["release", "alpha", "--config", str(config)]) == 4  # refused, nothing changed
+    assert cli.main([
+        "release", "alpha", "--config", str(config), "--from-origin-main",
+    ]) == 4  # refused, nothing changed
     err = capsys.readouterr().err
-    assert "origin/main changed after the multi-family release preflight" in err
+    assert "origin-main release source changed after preflight" in err
     assert "unexpected" not in err
 
 
