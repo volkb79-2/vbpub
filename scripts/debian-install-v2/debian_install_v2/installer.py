@@ -92,6 +92,10 @@ from .userconfig import BASHRC_ALIASES_SNIPPET, USER_RC_FILES
 SUPPORTED_RELEASES = {"trixie", "forky"}
 FAILED_UNIT_NAME = "vbpub-bootstrap-failed@.service"
 SWAP_TYPE_GUID = "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f"
+BTRFS_ROOT_SHRINK_REFUSAL = (
+    "the btrfs root cannot be shrunk to fit swap; "
+    "reduce swap_disk_total_gb or use a larger disk"
+)
 _LOG = logging.getLogger("debian_install_v2.installer")
 
 TELEGRAM_MESSAGE_LIMIT = 4096
@@ -2875,6 +2879,8 @@ MaxFileSec=1month
         *,
         safety_facts: tuple[int, int, int] | None = None,
     ) -> None:
+        if self._is_btrfs_root():
+            raise InstallerError(BTRFS_ROOT_SHRINK_REFUSAL)
         sector = 512
         target_bytes = target_sectors * sector
         minimum_root_bytes = self.config.preserve_root_size_gb * GIB
@@ -2925,6 +2931,8 @@ MaxFileSec=1month
         actual shrink, which needs the offline window the initramfs hook
         provides (see CASE-B-ROOT-SHRINK-DESIGN.md).
         """
+        if self._is_btrfs_root():
+            raise InstallerError(BTRFS_ROOT_SHRINK_REFUSAL)
         if self.actions.dry_run:
             return 4096, 1_000_000
         dumpe2fs_output = self._run(
