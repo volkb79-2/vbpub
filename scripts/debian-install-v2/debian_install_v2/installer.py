@@ -23,6 +23,9 @@ from . import root_backends
 from .actions import ActionError, ActionTimeout, ActionUnreapable, HostActions
 from .config import (
     IO_BENCHMARK_OUTER_TIMEOUT_S,
+    TMP_SIZE_GIB_MAX,
+    TMP_SIZE_GIB_MIN,
+    TMP_SIZE_OFF_SWAP_FALLBACK_GIB,
     Config,
     ConfigError,
     load_config,
@@ -80,6 +83,10 @@ from .templates import (
     SWAP_HEALTH_SCRIPT,
     SWAP_SYSCTL,
     THP_TMPFILES,
+    TMP_MOUNT_DROPIN,
+    TMP_MOUNT_DROPIN_PATH,
+    TMP_MOUNT_UNIT,
+    render_tmp_mount_dropin,
     render_ksm_tmpfiles,
     UNATTENDED_UPGRADES_CONFIG,
     ZSWAP_MODULES_LOAD,
@@ -187,6 +194,10 @@ class InstallerError(RuntimeError):
     """Expected host-precondition or installer-operation failure."""
 
 
+class _TmpMountIndeterminate(InstallerError):
+    """The live /tmp mount state could not be determined."""
+
+
 class HostIdentityRefusal(InstallerError):
     """This is not the kind of host the config/installer is for.
 
@@ -279,6 +290,7 @@ class Installer:
         self._notify_stage = "stage1"
         # Shown in the "Install complete" notification (set when io.cost is skipped).
         self._iocost_note = ""
+        self._tmp_size_clamp_detail = ""
         # One line for the "Install complete" milestone (scores + result URL; never the claim link).
         self._cpu_benchmark_note = ""
         self.release = ""
@@ -358,6 +370,7 @@ class Installer:
         dangerous: bool = False,
         input: str | None = None,
         timeout: float | None = None,
+        merge_stderr: bool = True,
     ) -> str:
         # input is forwarded only when actually supplied (not just non-None
         # by default) so the many pre-existing test doubles for
@@ -370,6 +383,8 @@ class Installer:
         # timeout likewise: only the io benchmark's sync/umount/mkfs/tool pass one.
         if timeout is not None:
             kwargs["timeout"] = timeout
+        if not merge_stderr:
+            kwargs["merge_stderr"] = False
         output = self.actions.run(argv, **kwargs)
         return (output or "").strip()
 
@@ -2736,18 +2751,12 @@ MaxFileSec=1month
         return self._disk_spec().root.kind != "star"
 
     def _memory_total_bytes(self) -> int:
-        """MemTotal for swap sizing AND the control-plane MemoryMin RAM bound.
-
-        One reader for both consumers: a dry run has no host to measure, so it
-        keeps the same 8 GiB planning assumption swap sizing already uses; a
-        live run reads the real /proc/meminfo and refuses if it is unreadable
-        rather than inventing a host size.
-        """
+        """Read MemTotal once for swap sizing, the live /tmp cap, and the MemoryMin RAM bound."""
         if self.actions.dry_run:
             return 8 * GIB
         unreadable = (
             "cannot determine MemTotal from /proc/meminfo (needed for automatic "
-            "swap sizing and for the control-plane MemoryMin RAM bound)"
+            "swap sizing, the live /tmp cap, and the control-plane MemoryMin RAM bound)"
         )
         try:
             text = Path("/proc/meminfo").read_text(encoding="utf-8")
@@ -2771,6 +2780,322 @@ MaxFileSec=1month
             )
         except ValueError as exc:
             raise InstallerError(f"cannot derive automatic swap size: {exc}") from exc
+
+    def _resolve_tmp_size_gib(self) -> int:
+        """Return the documented 1..1024 GiB ceiling, deriving half the effective swap unless configured."""
+        self._tmp_size_clamp_detail = ""
+        if self.config.tmp_size_gib is not None:
+            return self.config.tmp_size_gib
+        if self.config.swap_policy == "off":
+            derived_gib = TMP_SIZE_OFF_SWAP_FALLBACK_GIB
+        else:
+            derived_gib = max(TMP_SIZE_GIB_MIN, self._effective_swap_total_gb() // 2)
+        if derived_gib > TMP_SIZE_GIB_MAX:
+            self._tmp_size_clamp_detail = (
+                f"derived {derived_gib} GiB from swap, clamped to the documented "
+                f"{TMP_SIZE_GIB_MAX} GiB ceiling"
+            )
+            return TMP_SIZE_GIB_MAX
+        return derived_gib
+
+    def _tmp_fstype(self) -> str | None:
+        """Read /tmp's exact mount row from mountinfo; None means it is not its own mount."""
+        try:
+            mountinfo = self.actions.read_file("/proc/self/mountinfo")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise _TmpMountIndeterminate(
+                "cannot read /proc/self/mountinfo: "
+                f"{' '.join(str(exc).split()) or 'no output'}"
+            ) from exc
+        fstypes: list[str] = []
+        rows = 0
+        for line in mountinfo.splitlines():
+            if not line.strip():
+                continue
+            rows += 1
+            before_separator, separator, after_separator_text = line.partition(" - ")
+            fields_before_separator = before_separator.split()
+            target = ""
+            if len(fields_before_separator) >= 5:
+                mount_point = re.sub(
+                    r"\\([0-7]{3})",
+                    lambda match: chr(int(match.group(1), 8)),
+                    fields_before_separator[4],
+                )
+                if mount_point == "/tmp":
+                    target = " /tmp"
+            if not separator or len(fields_before_separator) < 6:
+                raise _TmpMountIndeterminate(f"malformed mountinfo{target} row: {line!r}")
+            after_separator = after_separator_text.split()
+            if len(after_separator) < 3:
+                raise _TmpMountIndeterminate(f"malformed mountinfo{target} row: {line!r}")
+            if mount_point != "/tmp":
+                continue
+            fstypes.append(after_separator[0])
+        if not rows:
+            raise _TmpMountIndeterminate("/proc/self/mountinfo is empty")
+        if not fstypes:
+            return None
+        if len(set(fstypes)) != 1:
+            raise _TmpMountIndeterminate(
+                f"multiple /tmp mounts report filesystem types {sorted(set(fstypes))}"
+            )
+        return fstypes[0]
+
+    def _tmp_live_size_gib(self, dropin_size_gib: int) -> tuple[int | None, str]:
+        """Return the live ceiling and any cap, or None and why the remount is refused."""
+        if self.actions.dry_run:
+            raise InstallerError("cannot determine a live /tmp ceiling in a dry run")
+        memory_bytes = self._memory_total_bytes()
+        memory_gib = memory_bytes // GIB
+        if memory_gib < 1:
+            return None, (
+                f"MemTotal is {memory_bytes // (1024**2)} MiB, below 1 GiB; "
+                "the live remount was not attempted because a size=0G tmpfs "
+                "remount would remove the limit"
+            )
+        live_size_gib = min(dropin_size_gib, memory_gib)
+        if live_size_gib == dropin_size_gib:
+            return live_size_gib, ""
+        try:
+            swap_active = bool(self._active_swap_sources())
+        except (ActionError, InstallerError):
+            swap_active = None
+        reason = "this host's RAM"
+        if swap_active is False:
+            reason += ", because swap is not active yet during stage two"
+        elif swap_active is True:
+            reason += ", because the live ceiling stays RAM-bounded"
+        return live_size_gib, (
+            f"the drop-in is {dropin_size_gib} GiB; the live remount is capped to "
+            f"{live_size_gib} GiB, {reason}"
+        )
+
+    @staticmethod
+    def _tmp_live_size_matches(observed_options: str, size_gib: int) -> bool:
+        """Whether exactly one live OPTIONS row has exactly one matching size member."""
+        lines = observed_options.splitlines()
+        if len(lines) != 1 or not lines[0].strip():
+            return False
+        observed_options = lines[0].strip()
+        expected_bytes = size_gib * GIB
+        units = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}
+        size_members = [
+            option.strip()
+            for option in observed_options.split(",")
+            if option.strip().startswith("size=")
+        ]
+        if len(size_members) != 1:
+            return False
+        match = re.fullmatch(r"size=([0-9]+)([kKmMgGtT]?)", size_members[0])
+        if not match:
+            return False
+        amount, unit = match.groups()
+        return int(amount) * units[unit.lower()] == expected_bytes
+
+    def _configure_tmp_size(self) -> None:
+        """Write our drop-in, ask systemd what it loaded, and verify the live remount."""
+        size_gib = self._resolve_tmp_size_gib()
+        clamp_detail = (
+            f"; {self._tmp_size_clamp_detail}" if self._tmp_size_clamp_detail else ""
+        )
+        self.actions.write_file(TMP_MOUNT_DROPIN_PATH, render_tmp_mount_dropin(size_gib))
+        self._run(["/usr/bin/systemctl", "daemon-reload"], "reload systemd units")
+        if self.actions.dry_run:
+            self._mark_step(
+                "tmp_size", "planned",
+                f"{size_gib} GiB tmp.mount ceiling drop-in (live remount skipped in a dry run)"
+                f"{clamp_detail}",
+            )
+            return
+        override_warnings: list[str] = []
+        manager_dropin_count: int | None = None
+        try:
+            manager_output = self._run(
+                [
+                    "/usr/bin/systemctl",
+                    "show",
+                    TMP_MOUNT_UNIT,
+                    "-p",
+                    "DropInPaths",
+                    "-p",
+                    "FragmentPath",
+                    "-p",
+                    "LoadState",
+                ],
+                "inspect the manager's effective tmp.mount drop-ins",
+            )
+        except (ActionError, InstallerError) as exc:
+            override_warnings.append(
+                "systemctl show could not establish tmp.mount's effective drop-in set: "
+                f"{' '.join(str(exc).split()) or 'no output'}; an Options= override "
+                "cannot be ruled out"
+            )
+        else:
+            properties: dict[str, str] = {}
+            malformed_properties: list[str] = []
+            for line in manager_output.splitlines():
+                name, separator, value = line.partition("=")
+                if not separator:
+                    malformed_properties.append(line)
+                    continue
+                if name in properties:
+                    malformed_properties.append(line)
+                    continue
+                properties[name] = value.strip()
+            required = {"DropInPaths", "FragmentPath", "LoadState"}
+            missing = sorted(required - properties.keys())
+            if malformed_properties:
+                override_warnings.append(
+                    "systemctl show returned malformed tmp.mount properties "
+                    f"{malformed_properties!r}; the effective drop-in set could not "
+                    "be established"
+                )
+            elif missing:
+                override_warnings.append(
+                    "systemctl show omitted tmp.mount properties "
+                    f"{', '.join(missing)}; the effective drop-in set could not be "
+                    "established"
+                )
+            else:
+                load_state = properties["LoadState"]
+                manager_dropins = properties["DropInPaths"].split()
+                if load_state in {"masked", "not-found"}:
+                    override_warnings.append(
+                        "systemctl reports tmp.mount "
+                        f"LoadState={load_state}; the written drop-in does not "
+                        "govern this unit"
+                    )
+                elif load_state != "loaded":
+                    override_warnings.append(
+                        "systemctl reports tmp.mount "
+                        f"LoadState={load_state or 'missing'}; the effective "
+                        "drop-in set could not be established"
+                    )
+                if not manager_dropins:
+                    override_warnings.append(
+                        "systemctl show returned no usable tmp.mount DropInPaths; "
+                        "the effective drop-in set could not be established, so an "
+                        "Options= override cannot be ruled out"
+                    )
+                elif any(not Path(path).is_absolute() for path in manager_dropins):
+                    override_warnings.append(
+                        "systemctl show returned a non-absolute tmp.mount DropInPaths "
+                        f"entry: {properties['DropInPaths']!r}; the effective drop-in "
+                        "set could not be established"
+                    )
+                else:
+                    manager_dropin_count = len(manager_dropins)
+                    if TMP_MOUNT_DROPIN_PATH not in manager_dropins:
+                        override_warnings.append(
+                            f"systemctl did not report our drop-in "
+                            f"{TMP_MOUNT_DROPIN_PATH} among tmp.mount's loaded paths; "
+                            "the effective drop-in set could not be established"
+                        )
+                    for path in manager_dropins:
+                        if path == TMP_MOUNT_DROPIN_PATH:
+                            continue
+                        try:
+                            content = self.actions.read_file(path)
+                        except (OSError, UnicodeDecodeError) as exc:
+                            override_warnings.append(
+                                f"loaded drop-in {path} could not be read: "
+                                f"{' '.join(str(exc).split()) or 'no output'}; "
+                                "an Options= override cannot be ruled out"
+                            )
+                            continue
+                        if re.search(r"^\s*Options\s*=", content, re.MULTILINE):
+                            override_warnings.append(
+                                f"loaded drop-in {path} assigns Options=; the final "
+                                "boot-time value may differ from ours"
+                            )
+        override_detail = "".join(
+            f"; {warning}" for warning in override_warnings
+        )
+        try:
+            fstype = self._tmp_fstype()
+        except _TmpMountIndeterminate as exc:
+            self._mark_step(
+                "tmp_size", "warned",
+                f"{size_gib} GiB tmp.mount drop-in written; live /tmp filesystem "
+                f"type could not be determined: {exc}; live ceiling not applied"
+                f"{clamp_detail}{override_detail}",
+            )
+            return
+        if fstype != "tmpfs":
+            base_detail = (
+                f"{size_gib} GiB tmp.mount drop-in written, but /tmp is not a tmpfs "
+                f"({fstype or 'no /tmp mount'}); nothing to remount{clamp_detail}"
+            )
+            self._mark_step(
+                "tmp_size",
+                "warned" if override_warnings else "skipped",
+                base_detail + override_detail,
+            )
+            return
+        live_size_gib, live_detail = self._tmp_live_size_gib(size_gib)
+        if live_size_gib is None:
+            self._mark_step(
+                "tmp_size", "warned",
+                f"{size_gib} GiB tmp.mount drop-in written; {live_detail}"
+                f"{clamp_detail}{override_detail}",
+            )
+            return
+        live_detail_suffix = f"; {live_detail}" if live_detail else ""
+        error = self._try_run(
+            ["/usr/bin/mount", "-o", f"remount,size={live_size_gib}G", "/tmp"],
+            "apply the /tmp ceiling to the live tmpfs",
+        )
+        if error:
+            self._mark_step(
+                "tmp_size", "warned",
+                f"{size_gib} GiB tmp.mount drop-in written; live remount to "
+                f"{live_size_gib} GiB failed: {error}{live_detail_suffix}{clamp_detail}"
+                f"{override_detail}",
+            )
+            return
+        try:
+            observed_options = self._run(
+                ["/usr/bin/findmnt", "-rn", "-o", "OPTIONS", "/tmp"],
+                "read the live /tmp mount options",
+                merge_stderr=False,
+            )
+        except (ActionError, InstallerError) as exc:
+            self._mark_step(
+                "tmp_size", "warned",
+                f"{size_gib} GiB tmp.mount drop-in written and live remount to "
+                f"{live_size_gib} GiB completed, but /tmp options could not be read back: "
+                f"{' '.join(str(exc).split()) or 'no output'}; success is unverified"
+                f"{live_detail_suffix}{clamp_detail}{override_detail}",
+            )
+            return
+        if not self._tmp_live_size_matches(observed_options, live_size_gib):
+            self._mark_step(
+                "tmp_size", "warned",
+                f"{size_gib} GiB tmp.mount drop-in written and live remount to "
+                f"{live_size_gib} GiB completed, but the observed /tmp OPTIONS "
+                f"read-back {observed_options!r} does not establish exactly one "
+                f"size={live_size_gib}G member"
+                f"{live_detail_suffix}{clamp_detail}{override_detail}",
+            )
+            return
+        if override_detail:
+            self._mark_step(
+                "tmp_size", "warned",
+                f"{size_gib} GiB tmp.mount drop-in written; live /tmp verified at "
+                f"{live_size_gib} GiB, but {override_detail.removeprefix('; ')}"
+                f"{live_detail_suffix}{clamp_detail}",
+            )
+            return
+        dropin_noun = "drop-in" if manager_dropin_count == 1 else "drop-ins"
+        self._mark_step(
+            "tmp_size",
+            "success",
+            f"/tmp tmpfs verified live at {live_size_gib} GiB; {TMP_MOUNT_DROPIN} "
+            f"written at {size_gib} GiB; systemctl reported {manager_dropin_count} "
+            f"loaded tmp.mount {dropin_noun}; none but ours assigns Options="
+            f"{live_detail_suffix}{clamp_detail}",
+        )
 
     def _live_partition_entries(
         self, disk_sectors: int, root_start: int, root_size: int
@@ -6249,6 +6574,10 @@ MaxFileSec=1month
             self._configure_oomd()
         if self.config.run_fstrim:
             self._configure_fstrim()
+        # The /tmp tmpfs ceiling is not gated by a run_* switch (it replaces a
+        # inherited 50%-of-RAM default that once broke `docker exec`), so it
+        # applies on every install. See _configure_tmp_size().
+        self._configure_tmp_size()
         if self.config.run_auto_reboot:
             self._configure_auto_reboot()
         if self.config.run_io_benchmark:
@@ -6306,6 +6635,10 @@ MaxFileSec=1month
             self._configure_oomd()
         if self.config.run_fstrim:
             self._configure_fstrim()
+        # The /tmp tmpfs ceiling is not gated by a run_* switch (it replaces a
+        # inherited 50%-of-RAM default that once broke `docker exec`), so it
+        # applies on every install, btrfs root included.
+        self._configure_tmp_size()
         if self.config.run_auto_reboot:
             self._configure_auto_reboot()
         self._mark_step(

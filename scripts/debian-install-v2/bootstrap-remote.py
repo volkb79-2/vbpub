@@ -69,7 +69,8 @@ merged in last (wins over the named vars above):
              own the full layout.
              SWAP_DISK_TOTAL_GB (integer GiB or auto),
              SWAP_PARTITION_COUNT, SWAP_PRIORITY, SWAP_DISCARD,
-             PRESERVE_ROOT_SIZE_GB
+             PRESERVE_ROOT_SIZE_GB, TMP_SIZE_GIB (integer GiB or auto = half
+             the swap total; 2 GiB when swap_policy is off)
   zswap:     ZSWAP_COMPRESSOR, ZSWAP_POOL_PERCENT, ZSWAP_ACCEPT_THRESHOLD_PERCENT,
              ZSWAP_SHRINKER_ENABLED (yes/no), VM_SWAPPINESS (0-200), IOCOST_ENABLED
              (yes/no). ZSWAP_ZPOOL is removed: ignored with a warning.
@@ -188,8 +189,13 @@ _INT_FIELDS = {
     "ZSWAP_ACCEPT_THRESHOLD_PERCENT": "zswap_accept_threshold_percent",
     "VM_SWAPPINESS": "vm_swappiness",
     "DOCKER_CLEANUP_MAX_AGE_HOURS": "docker_cleanup_max_age_hours",
+    "TMP_SIZE_GIB": "tmp_size_gib",
 }
 _LEGACY_INT_FIELDS = {"SWAP_FILE_COUNT": "swap_partition_count"}
+# Optional-integer fields: an explicit `auto` clears an inherited profile value
+# to None (the field's "derive the default" sentinel). swap_disk_total_gb and
+# tmp_size_gib are both optional, so both accept it.
+_AUTO_INT_ENV_VARS = {"SWAP_DISK_TOTAL_GB", "TMP_SIZE_GIB"}
 _POLICY_STRING_FIELDS = {
     "SWAP_POLICY": "swap_policy",
 }
@@ -320,7 +326,7 @@ def build_config() -> dict:
         config[field] = value
     for env_name, field in _INT_FIELDS.items():
         raw_value = os.environ.get(env_name)
-        is_auto = env_name == "SWAP_DISK_TOTAL_GB" and raw_value is not None and raw_value.strip().lower() == "auto"
+        is_auto = env_name in _AUTO_INT_ENV_VARS and raw_value is not None and raw_value.strip().lower() == "auto"
         value = None if is_auto else _env_int(env_name)
         if is_auto:
             # An explicit `auto` must clear a fixed value inherited from the
