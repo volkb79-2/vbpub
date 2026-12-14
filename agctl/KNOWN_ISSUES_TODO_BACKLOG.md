@@ -386,7 +386,11 @@ the wheel installing the skills.
 
 ## AGC-14 — series review has no rule paragraph, the E-021 yield block names one harness, and OpenCode and Claude have no contract
 
-**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `implementer-prompt-rules.md` (no series paragraph), `implementer-yield-block.md` (names `pi-impl.sh`), `h-opencode-job.sh` (no rule file at all), `h-claude-*` (interactive only), AGC-10
+**State:** open — CORRECTED 2026-12-14: gap 3's **Claude half is SHIPPED** (`57d317fce`/`e5318ea29`, see AGC-17), and
+what replaces the filed claim is its exact opposite — the dispatcher runs Claude's job and review, and `ctl harness`
+prints a refusal for both · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `implementer-prompt-rules.md`
+(no series paragraph), `implementer-yield-block.md` (names `pi-impl.sh`), `h-opencode-job.sh` (no rule file at all),
+`h-claude-job.sh`/`h-claude-review.sh`, `ctl:106,113,155`, AGC-10, AGC-17
 
 **Problem.** Three gaps the role work must close, measured by reading:
 
@@ -399,8 +403,15 @@ the wheel installing the skills.
    wrapper while two append it, so a Codex implementer is told a falsehood about its own launch.
 3. **OpenCode and Claude have no role contract.** `h-opencode-job.sh` appends no rule paragraph at
    all — an OpenCode implementer gets no self-review step, no trailer instruction and no yield
-   block — and `h-claude-*` are interactive helpers with no job/review entry point. `ctl` refuses
-   `review -H opencode` and `job -H claude`.
+   block — and `ctl` refuses `review -H opencode`.
+   **CORRECTION 2026-12-14 (measured by reading the dispatcher and its own help):** the Claude half of this
+   sentence is stale and backwards. `ctl job -H claude` dispatches to `h-claude-job.sh` (`ctl:106`) and
+   `ctl review -H claude` to `h-claude-review.sh` (`ctl:113`); neither is refused. What is wrong is the
+   reverse: `ctl harness` — the one page a operator reads to learn what is refused — prints
+   `claude  …  job -  review -  compact|new` (`ctl:155`), i.e. an explicit REFUSAL for two verbs that work.
+   The help table is the bug, not the dispatcher. This is the same class as AGC-13's stale instructions,
+   one layer out. Fix it with the rest of the role work (AGC-10): make `ctl harness` derive its row from
+   the `case` arms it describes, so the table cannot disagree with the dispatcher again.
 
 **Wanted.** One role-template set appended by every launcher that starts an agent, with per-harness
 notes where a capability differs (write authority, transport, yield support) instead of per-harness
@@ -566,13 +577,12 @@ identity and budget, and every catalogue, status readout and compaction decision
 ## AGC-25 — sessions have no state vocabulary, so a mechanical analyser cannot say where one is
 
 **State:** VOCABULARY CLOSED and the EMITTER SHIPPED (`agctl state emit|show`, DEC-007); the CONSOLE half
-is the remaining unit · **Severity:** high · **Owner:** vbpub-agctl (vocabulary) +
-vbpub-nyxloom (the consumer) ·
+is the remaining unit — the emitted word has ONE consumer today and it is not the console ·
+**Severity:** high · **Owner:** vbpub-agctl (vocabulary) + vbpub-nyxloom (the consumer) ·
 **Implemented:** `agctl/src/agctl/state.py` (closed set + two reader questions) and
 `agctl/src/agctl/state_cli.py` (the writer); the skill half moved to
-`agctl/src/agctl/skills/controller-handover/SKILL.md` (`1dae61f43`). ·
-**Links:** `scripts/controller/implementer-successor-block.md` (`READY run=…`), `scripts/controller/implementer-yield-block.md`
-(`YIELD run=…`), `docs/design/agctl/DESIGN.md` §7 (`DONE|PARTIAL|BLOCKED`), `.claude/skills/controller-handover`, AGC-16, AGC-17
+`agctl/src/agctl/skills/controller-handover/SKILL.md` (`1dae61f43`). **Verified 2026-12-14 by reading
+`cli.py:395-402`:** `emit`/`show` are registered as real verbs, not a documented intent. ·
 **Links:** `scripts/controller/implementer-successor-block.md` (`READY run=…`), `scripts/controller/implementer-yield-block.md`
 (`YIELD run=…`), `docs/design/agctl/DESIGN.md` §7 (`DONE|PARTIAL|BLOCKED`), `.claude/skills/controller-handover`, AGC-16, AGC-17
 
