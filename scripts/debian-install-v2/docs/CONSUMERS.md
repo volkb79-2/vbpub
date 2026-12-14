@@ -436,12 +436,17 @@ installed ext4 host is a separate later package; `tools/swap-bench-window.sh`
 is unchanged.
 
 With the rollback layer present and a managed running state, a completing
-stage two writes `phase=done` and `stage2_done` before one
+stage two writes `phase=done`, `stage2_done`, and
+`stage2_installer_complete` before one
 `dr-state snapshot --reason host-setup`; the snapshot therefore records a
-completed stage two. Snapshot failure removes the marker and fails the install.
-Layer absence/unmanaged roots are recorded as named skips. The v2 stage
-environments set `DR_STATE=none`; the snapshot call clears it only for that
-command. A re-run after `stage2_done` takes no second snapshot.
+completed stage two. Snapshot failure removes both completion files and fails
+the install. Layer absence/unmanaged roots are recorded as named skips. The v2
+stage environments set `DR_STATE=none`; the snapshot call clears it only for
+that command. A resume takes no second snapshot only when the installer-only
+sentinel exists, or a legacy `stage2_done` is backed by saved
+`phase=done`/`status=success` state or the fixed installer-only
+`/var/lib/vbpub/install-v2-complete` disk-work marker. Never treat a
+caller-written `stage2_done` alone as completion.
 
 The dr first-boot hook/bundle handoff, ISO netcup console option, `/.top` mode
 0700, and the runner's btrfs CoW mount are IC-M1b/c, not this package. Until

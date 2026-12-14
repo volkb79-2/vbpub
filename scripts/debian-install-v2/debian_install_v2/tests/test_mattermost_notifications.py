@@ -25,7 +25,10 @@ from debian_install_v2.config import (
     validate_config,
 )
 from debian_install_v2.customscript import build_customscript_bundle
-from debian_install_v2.installer import Installer
+from debian_install_v2.installer import (
+    STAGE2_INSTALLER_COMPLETE_SENTINEL,
+    Installer,
+)
 from debian_install_v2.state import StateStore
 from debian_install_v2.templates import NOTIFY_SCRIPT
 
@@ -257,6 +260,9 @@ def test_every_milestone_is_posted_with_the_common_prefix(tmp_path, monkeypatch)
         installer.install()
     monkeypatch.setattr(installer, "_stage2", lambda: (_ for _ in ()).throw(RuntimeError("stage2 broke")))
     (Path(installer.config.state_dir) / "stage2_done").unlink(missing_ok=True)
+    (Path(installer.config.state_dir) / STAGE2_INSTALLER_COMPLETE_SENTINEL).unlink(
+        missing_ok=True
+    )
     with pytest.raises(RuntimeError):
         installer.resume()
     assert len(posts) == 8, posts

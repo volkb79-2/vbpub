@@ -75,6 +75,7 @@ from .templates import (
     REBOOT_CHECK_TIMER,
     ROOT_SHRINK_BUILD_HOOK,
     ROOT_SHRINK_LOCAL_PREMOUNT_HOOK,
+    STAGE2_INSTALLER_COMPLETE_SENTINEL,
     STAGE2_SERVICE,
     SWAP_HEALTH_SCRIPT,
     SWAP_SYSCTL,
@@ -297,16 +298,52 @@ class Installer:
         # step posts are suppressed so the ONE failure post is the first message.
         self._in_failure_handling = False
         self._completion_marker = Path(config.state_dir) / "stage2_done"
-        self._stage2_complete = (
-            self._completion_marker.exists() or self._completion_marker.is_symlink()
+        self._stage2_installer_sentinel = (
+            Path(config.state_dir) / STAGE2_INSTALLER_COMPLETE_SENTINEL
         )
+        self._install_complete_marker = Path(INSTALL_COMPLETE_MARKER)
         if inspect_host:
             self.inspect()
 
     @property
     def stage2_complete(self) -> bool:
-        """Whether a completed stage two makes resume a pure no-op."""
-        return self._stage2_complete
+        """Whether stage two is settled and resume must be a pure no-op.
+
+        The installer-owned sentinel is authoritative. stage2_done only proves
+        that a caller was told the run finished. For a legacy install without
+        the sentinel, the fixed install-complete marker must be paired with a
+        completed cloud-init cleanup step: the marker is written before that
+        guarded tail, while a success/skipped cleanup record proves the tail
+        finished. Saved phase=done/status=success remains the fallback for a
+        completed install that predates the fixed marker.
+        """
+        if (
+            self._stage2_installer_sentinel.exists()
+            or self._stage2_installer_sentinel.is_symlink()
+        ):
+            return True
+        if not (
+            self._completion_marker.exists()
+            or self._completion_marker.is_symlink()
+        ):
+            return False
+        try:
+            state = self.state.load()
+        except (StateError, UnicodeError):
+            return False
+        if (
+            self._install_complete_marker.exists()
+            or self._install_complete_marker.is_symlink()
+        ):
+            steps = state.get("steps", {})
+            cleanup = (
+                steps.get("cloud_init_cache_cleanup", {})
+                if isinstance(steps, dict)
+                else {}
+            )
+            status = cleanup.get("status") if isinstance(cleanup, dict) else None
+            return status == "success" or status == "skipped"
+        return state.get("phase") == "done" and state.get("status") == "success"
 
     def inspect(self) -> None:
         """Read release and root device from the host (can raise: call it inside failure_guard)."""
@@ -686,8 +723,7 @@ class Installer:
         self._stage1()
 
     def resume(self) -> bool:
-        if self._completion_marker.exists() or self._completion_marker.is_symlink():
-            self._stage2_complete = True
+        if self.stage2_complete:
             # A rerun after completion is a pure no-op: no plan, notifications,
             # host actions, or another host-setup snapshot.
             return False
@@ -771,7 +807,9 @@ class Installer:
                 self.state.save(status="success", phase="done")
                 if not self.actions.dry_run:
                     self._completion_marker.touch(mode=0o600)
-            self._stage2_complete = True
+                    # The unit keys its retry guard on this separate sentinel.
+                    # stage2_done remains the caller-facing completion marker.
+                    self._stage2_installer_sentinel.touch(mode=0o600)
             # The host-setup snapshot is the last change to the OS state.
             # Only NOW, after the marker external pollers watch for already
             # exists on disk, revoke the controller key: this used to run
@@ -811,8 +849,9 @@ class Installer:
                 )
         except BaseException as exc:
             if self._is_btrfs_root() and not stage2_returned:
+                # Neither completion claim may survive a failed stage two.
                 self._completion_marker.unlink(missing_ok=True)
-                self._stage2_complete = False
+                self._stage2_installer_sentinel.unlink(missing_ok=True)
             self.state.save(status="failed", phase="stage2", last_error=str(exc))
             self._restore_apt_timers_after_failure()
             try:
@@ -1066,9 +1105,12 @@ class Installer:
 
     def disable_stage2(self) -> None:
         self._run(["/usr/bin/systemctl", "disable", "vbpub-bootstrap-stage2.service"], "disable stage2 unit")
-        marker = Path(self.config.state_dir) / "stage2_done"
         if not self.actions.dry_run:
-            marker.touch(mode=0o600)
+            # Disabling is an installer decision that stage two must never run
+            # again. Set the sentinel first: it is what prevents a manual resume
+            # from re-running disabled work if the caller marker write then fails.
+            self._stage2_installer_sentinel.touch(mode=0o600)
+            self._completion_marker.touch(mode=0o600)
         self._mark_step("stage2", "disabled", "unit disabled and completion marker set")
 
     def _apt_get(self, args: list[str], description: str, dangerous: bool = False) -> str:
@@ -5518,6 +5560,7 @@ MaxFileSec=1month
         self.actions.write_file(env_file, env, 0o600)
         service = STAGE2_SERVICE.format(
             state_dir=self.config.state_dir,
+            installer_complete_sentinel=STAGE2_INSTALLER_COMPLETE_SENTINEL,
             completion_marker=f"{self.config.state_dir}/stage2_done",
             env_file=env_file,
             python=python,
@@ -5992,6 +6035,7 @@ MaxFileSec=1month
         """Apply the configured cloud-init cache policy after install work succeeds."""
         mode = self.config.cloud_init_cleanup_mode
         if mode == "retain":
+            self._mark_step("cloud_init_cache_cleanup", "skipped", "policy retain")
             return
         if not self.actions.dry_run and not self.actions.exists("/usr/bin/cloud-init"):
             self._mark_step(
@@ -6296,4 +6340,7 @@ MaxFileSec=1month
         # must not be confused.
         if not self.actions.dry_run:
             self._completion_marker.touch(mode=0o600)
+            # The unit keys its retry guard on this separate sentinel.
+            # stage2_done remains the caller-facing completion marker.
+            self._stage2_installer_sentinel.touch(mode=0o600)
         self._snapshot_host_setup_once()
