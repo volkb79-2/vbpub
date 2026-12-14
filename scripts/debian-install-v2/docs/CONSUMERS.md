@@ -444,8 +444,9 @@ the install. Layer absence/unmanaged roots are recorded as named skips. The v2
 stage environments set `DR_STATE=none`; the snapshot call clears it only for
 that command. A resume takes no second snapshot only when the installer-only
 sentinel exists, or a legacy `stage2_done` is backed by saved
-`phase=done`/`status=success` state. Never treat a caller-written
-`stage2_done` alone as completion.
+`phase=done`/`status=success` state or the fixed installer-only
+`/var/lib/vbpub/install-v2-complete` disk-work marker. Never treat a
+caller-written `stage2_done` alone as completion.
 
 The dr first-boot hook/bundle handoff, ISO netcup console option, `/.top` mode
 0700, and the runner's btrfs CoW mount are IC-M1b/c, not this package. Until

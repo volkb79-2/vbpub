@@ -606,9 +606,10 @@ both completion files and fails stage two.
 If the layer is absent or reports an unmanaged root, no snapshot is taken and
 the summary says why. A stage-two re-run plans nothing and takes no second
 snapshot only when the installer sentinel exists, or when the legacy
-`stage2_done` marker is backed by saved `phase=done`/`status=success` state.
-A caller-written marker beside unfinished state cannot suppress the run.
-Both v2 stage paths export
+`stage2_done` marker is backed by saved `phase=done`/`status=success` state
+or the fixed `/var/lib/vbpub/install-v2-complete` disk-work marker. A
+caller-written marker beside unfinished state cannot suppress the run. Both
+v2 stage paths export
 `DR_STATE=none`; only the final snapshot call clears it for its own invocation.
 
 The stage-two unit removes the C4 first-boot bundle only after the completion
