@@ -3393,3 +3393,35 @@ expensive version of this defect is a duplicated `--no-ff` merge or a lane run b
 and a test kills the mutant that reports success for a queued wake-up. The controller-side hygiene rule
 ("schedule one wake-up; treat a cancelled id as possibly still armed") is a workaround for this entry and
 should be retired with it, not documented as policy.
+
+## CTL-122 — the harness's own model id wins over the launcher's env, so the tier alias is deleted, not relabelled
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl (kit) + mdt-cockpit (shipped settings) ·
+**Links:** `mdt-cockpit/customization/claude-od.d/settings.json`, `~/.claude/settings.json` `modelSettings`, AGC-24
+
+**Measured 2026-12-14.** The cmru controller pane (`claude-od --resume 1b51f133`) DISPLAYS `sonnet[1m]` while its own
+transcript's last usage row names the model `deepseek-v4.1-flash-eco`. So the alias maps correctly at the wire, and the
+displayed name is the tier alias plus the CLI's 1M guess for an id it does not know.
+
+**The finding that changes the design.** `~/.claude/settings.json` carries `modelSettings.<id>.autoCompactWindow` for
+`claude-sonnet-5`, `claude-fable-5`, `claude-opus-5-5`, … and for `deepseek-v4.1-flash-eco` (300000). Those rows are
+harness settings keyed by the REAL model id, and in this pane they apply — so at least one resolution path uses the real
+id, not the alias. If the session's model were resolved through the env alias, `deepseek-v4.1-flash-eco`'s 300000 row
+could not be in force at all.
+
+Conclusion: do **not** try to fix the display with `ANTHROPIC_DEFAULT_<TIER>_MODEL_NAME` /
+`ANTHROPIC_CUSTOM_MODEL_OPTION` (AGC-24's first approach). Label the env ALIASES and the real model becomes a tier label
+that can go stale against `modelSettings` and `autoCompactWindow`. **Delete the three aliases**; set the launcher's model
+with **`ANTHROPIC_MODEL`** (a real model id; the same variable a user's `~/.claude/settings.json` uses), so the id the
+session runs and the id it prints are the same one. If `ANTHROPIC_MODEL` is not honoured on the OD route, the launcher
+refuses an unset/unknown model by name rather than silently re-introducing an alias.
+
+**Also required with the deletion:** `claude-od` must refuse `--model sonnet|opus|haiku` when the tier vars are absent —
+otherwise the CLI sends a literal Anthropic id to the Open Design gateway and the 404 surfaces as "model not found",
+the exact failure the launcher's base-URL check already refuses to let through.
+
+**Verify in `lab.sh`** (never in the cockpit): (a) `ANTHROPIC_MODEL=<id>` is honoured on the OD route; (b) the footer then
+names the real id and drops `[1m]`; (c) `modelSettings.<that id>.autoCompactWindow` is the number in force. Only then
+delete the aliases from the shipped settings too, and reconcile the shipped `200000` against the real `300000`.
+
+This SUPERSEDES AGC-24's relabel approach; AGC-24 stays as the record of the drift and the denominator defect.
