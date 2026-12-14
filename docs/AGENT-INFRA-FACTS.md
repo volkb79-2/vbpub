@@ -224,6 +224,19 @@ Thresholds come from `scripts/controller/context-policy.json` (soft 120 000, har
   writes end the boundary, but that command scan is heuristic: arbitrary programs can
   write in ways it cannot recognize, so the output does not claim a complete boundary
   when Bash calls are present.
+- Claude `jsonl-metrics.py` call indices count each safe `message.id` once
+  when at least one copy has a timezone-qualified timestamp and a recognized
+  token dimension. The index uses the first qualified copy's timestamp, even
+  when the deduplicated representative itself has a missing, invalid, or naive
+  timestamp. Conflicting or unidentified usage rows are omitted; tool blocks
+  from all copies of a message share its unique call index. A copy with a
+  missing, invalid, or naive timestamp contributes no call or tool index only
+  when no other copy of the same `message.id` has a qualified timestamp.
+  `jsonl-metrics.py` indexes conversation rows including sidechains;
+  session-family extraction filters sidechain rows when primary-thread rows
+  exist, so mixed transcripts can have different call totals.
+  Readset, orientation, and boundary outputs do not currently report an
+  excluded-row count.
 - `pi-impl.sh` appends `implementer-prompt-rules.md` (which carries the batching rule) and
   the yield block. It does **not** append `implementer-run-and-selfcheck-block.md` — the
   caller must. Rendered, with the package's own project and lanes.

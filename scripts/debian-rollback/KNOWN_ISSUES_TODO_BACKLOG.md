@@ -152,9 +152,17 @@ The release matrix ran against a disk installed by the **combined ISO** built fr
 
 ## DR-108 — Secure Boot on systemd-boot
 
-**State:** parked · **Severity:** low · **Owner:** rollback · **Links:** scripts/debian-rollback/docs/DESIGN-GUIDE.md
+**State:** closed — superseded (2026-12-14) · **Severity:** low · **Owner:** rollback · **Links:** scripts/debian-rollback/docs/DESIGN-GUIDE.md, DR-186
 
-**Problem.** The GRUB target is non-Secure-Boot and systemd-boot is the Secure Boot path (DESIGN-GUIDE D27), but no signed boot chain is built or tested. **Wanted.** Revive it when a desktop target needs Secure Boot (DESIGN-GUIDE D10).
+**Problem (as filed).** The GRUB target is non-Secure-Boot and systemd-boot is the Secure Boot path (DESIGN-GUIDE D27), but no signed boot chain is built or tested. **Wanted.** Revive it when a desktop target needs Secure Boot (DESIGN-GUIDE D10).
+
+**Superseded 2026-12-14 — do not revive.** The premise above was backwards. D27 has been rewritten: **GRUB
+is the Secure Boot path**. `install-btrfs.sh --secure-boot` installs Debian's signed shim + signed GRUB chain
+(`poc/install-btrfs.sh:386-391`) and refuses `--secure-boot --bootloader systemd-boot` by name
+(`:212-219`), and all three ISO builders refuse that pair identically. So "GRUB is non-SB" and
+"systemd-boot is the SB path" are both false as of the signed-chain work, and this item's premise no
+longer exists. A signed systemd-boot chain would be a *new* product decision, not the revival of this
+one. The proof DR-186 owns is what establishes the GRUB chain; nothing here depends on systemd-boot.
 
 ## DR-109 — Low-memory install and swap experiment (DESIGN-GUIDE D25)
 
@@ -642,6 +650,23 @@ the prefix, not at `/EFI/dr`). What remains open for DR-186 is only (b): the in-
 stage-2-verification and a rollback-to-an-earlier-state under Secure Boot, still blocked by DR-189 (no console login
 while `networking.service` blocks) — and note the serial console went silent after cloud-init's IPv6-only report at
 11:10Z with no `getty` line, so this guest has no usable console either.
+
+**Update 2026-12-14 — the stated blocker is gone, and a second one was hiding behind it.**
+i. **DR-189 is closed** (`State: closed`, merged `f6c231b32` for btrfs and `3d7129111` for ZFS, verified on real
+   installed btrfs and ZFS disks 2026-12-09 and 2026-12-12). The "no console login while `networking.service`
+   blocks" sentence above is therefore stale: that host now reaches a login with no DHCP answer. Half of (b) —
+   a login to run `mokutil` in — is available.
+ii. **But `mokutil` and `efi-readvar` are not in the target payload.** Neither `poc/`, `files/` nor `iso/` installs
+   `mokutil` or `efitools`, so the installed system this item wants to interrogate has no such command. **The
+   in-guest half of (b) cannot be recorded until the payload carries the tool**, and that is a payload decision
+   (a new package in the target) rather than a run.
+iii. The console finding above still stands as a risk, not a blocker: with DR-189 closed, a getty should appear.
+   Verify it on the next run rather than assuming either state.
+
+So the order for closing this is: add `mokutil` to the target payload (or record the SB state another way, e.g.
+`efivarfs` reads of `SecureBoot`/`PK`), then one SB-ON boot that records `mokutil --sb-state`, `efi-readvar`, and
+a rollback to an earlier state. The firmware state, signed-chain load and delegator are already PROVEN (above);
+only the in-guest verification and the SB rollback are missing.
 
 ## DR-187 — Duplicate ESP UUIDs are ambiguous to GRUB search
 

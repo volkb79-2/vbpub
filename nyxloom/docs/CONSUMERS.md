@@ -1043,7 +1043,7 @@ nyxloom-harness extract-debug /path/to/session.jsonl --profile all --no-color | 
 ```
 
 `extract-report` has three text shapes: `report-sheet` (default) is the
-compact overview, `report-detailed` is a readable one-row-per-call table, and
+compact overview, `report-detailed` is a readable one-row-per-rendered-event table, and
 `csv` is for spreadsheet/script ingestion. JSON is available for the two
 report shapes. The old `--detailed` spelling selects CSV. Pi output retains
 known finite numeric usage and cost dimensions; missing values stay unknown,
@@ -1055,6 +1055,144 @@ values blank.
 nyxloom-harness extract-report /path/to/session.jsonl --type report-detailed
 nyxloom-harness extract-report /path/to/session.jsonl --type csv > calls.csv
 ```
+
+### Extract a session-family usage report
+
+Use `extract-usage` when you need separate parent and subagent session rows.
+`extract-report`'s `↳agents` rows summarize a block and do not list each
+subagent's model, token totals, context, or duration. Supply the host-configured
+controller run directory to resolve linked Claude, Codex, and Pi run streams; the run
+directory is not necessarily beside the launcher script. The report reads only
+names linked from family launch metadata and ignores unrelated files in that
+shared directory.
+
+```bash
+nyxloom-harness extract-usage SESSION_ID --runs-dir "$CONTROLLER_RUNS_DIR"
+nyxloom-harness extract-usage SESSION_ID --runs-dir "$CONTROLLER_RUNS_DIR" --json
+```
+
+Reasonix can resolve as the requested primary family member, but its transcript
+usage is not parsed. Its token totals remain unknown and the report includes
+`unsupported_session_source` to mark partial coverage.
+
+The report shows one row per family member and controller run, including the
+source path and observed thread IDs, the latest timezone-qualified compaction
+when its order is knowable, a sampled parent context curve, and totals by model
+and UTC day. Codex exec usage is cumulative per thread: each linked run-file
+row contains the increment since the previous linked snapshot, while
+`thread_totals` exposes only the latest cumulative snapshot; earlier snapshots
+are superseded. Model/day totals use the same successive deltas. The
+`compactions` array lists timezone-qualified entries chronologically, followed
+by entries with unusable timestamps in source order. Real `codex exec --json`
+streams commonly omit model, effort, and timestamp on `turn.completed`;
+those values group under `unknown`,
+and First/Last/Wall remain `?`. A source with no recognized token-usage record
+has unknown token totals and an informational `no_usage_recorded` issue; explicit
+zero snapshots remain measured zeros. Cross-file snapshot deduplication
+requires a thread ID; unscoped snapshots are compared only within their file
+and can overcount if the same thread resumes in another file. Pi
+post-compaction token counts are estimates. The known common compaction
+`trigger` values are `auto` and `manual`; Pi's `reason: "threshold"` and
+`reason: "manual"` normalize to those values. Claude's other valid trigger
+strings are preserved. Pi maps only `threshold` and `manual`; other Pi reasons
+and invalid or missing source values produce `null`. Missing token dimensions remain
+unknown, and transcript content is never rendered. In the text report, token cells
+show `—` when no usage record was observed, `— (K unknown)` when every observed
+usage record omitted a dimension, and `N (M/K unknown)` when a recorded subtotal
+has omissions. Usage-token cells use `—` rather than `?` because they distinguish
+no records observed, every record missing, a partial subtotal, and a complete
+total. A `?` marks a source value that was not reported or cannot be derived from
+it: it can be a token count (for example a context-curve, peak-context, or
+compaction token count) or a non-token value such as cost, model, or duration;
+a measured duration ends in `s`. Codex exec thread totals show the latest
+cumulative snapshot, and earlier snapshots are superseded, so a dimension the
+latest snapshot omits is unknown, not zero, and renders
+`— (latest snapshot omitted; K snapshot(s) observed)` instead of a zero subtotal;
+the thread-totals header singularizes its turn count the same way
+(`1 observed turn`). The table's legend repeats these forms. Claude assistant
+rows with the same safe `message.id` collapse to one usage observation. Claude
+usage rows are read in one pass; content-free records and ordered event
+references are buffered so duplicates can be resolved before aggregation without
+changing context or compaction order. Memory grows with unique safe IDs and
+retained non-ID events, O(normalized source rows) in the worst case.
+`extract-report` applies the same identity and conflict rules to its usage
+columns while preserving source rows; it attributes usage to the first rendered
+non-boundary row for a safe message ID and marks every other rendered row for
+that message as a non-owner (a boundary row that renders before the owner
+included), not as missing usage. Its CSV adds `usage_duplicate` and
+`usage_unowned`; those names retain legacy duplicate terminology, but they are
+accounting ownership markers. `usage_duplicate` marks a row whose message usage
+another rendered row owns, so a boundary row that renders before its owner is
+marked without duplicate content; the report-sheet JSON `n_duplicate_rows`
+count is the number of such rows. `usage_unowned` means the message has usage
+but no rendered non-boundary owner. The CSV cells are `True` or `False`, and
+the two columns are appended after all existing columns. `report-detailed`
+shows a `USAGE_STATE` column whose cells are blank, `non-owner`, or `unowned`,
+with a legend under the table. The condensed report labels its aggregate column
+and footer count `non-owner` and keeps unowned rows separate. Boundary-only
+Claude usage is counted by `extract-usage` but has no rendered row to include
+in `extract-report` block aggregates, so the two commands can report different
+totals for that source.
+Tool names remain row-level: identical tool-name sequences on repeated rows
+with the same marker, message identity, and sidechain status count once;
+`AskUserQuestion` stays with its Q&A boundary row when its source row also has
+prose.
+Its compact report labels Claude's `manual` compaction trigger as `Steered`;
+`extract-usage` preserves the source value `manual`.
+`jsonl-metrics.py` counts a Claude call
+once per safe ID and keeps tool blocks from every copy on that call's index.
+Identical copies collapse informationally. Conflicting usage signatures make
+that call's token and cost values unknown, keep metadata from the first row,
+and make coverage indeterminate. Rows without a safe ID remain separate calls
+with unknown token and cost values. Conflicted or unidentified costs are
+withheld from the reported-cost subtotal and are not observed zeroes. An unavailable or
+non-directory `--runs-dir` also produces an indeterminate issue while readable
+session data is preserved;
+`--every` must be a positive integer and fails during argument parsing.
+
+The `--json` contract is `session-family-usage-v1`, defined in
+[`src/nyxloom/schemas/session-family-usage-v1.schema.json`](../src/nyxloom/schemas/session-family-usage-v1.schema.json).
+Its top-level keys are
+`schema_version`, `family`, `sessions`, `parent_context_growth`, `compactions`, `last_compaction`,
+`last_compaction_status`, `compactions_with_naive_timestamps`, `thread_totals`,
+`totals`, and `estimates`. Session rows include `source_path` and `thread_ids`
+for traceability. Token dimensions carry `total`, `recorded_total`, and
+`missing_records`; `total` is `null` when usage is absent or a record omitted
+that dimension. Rows withheld because their Claude ID is unidentified or
+conflicted, or their row UUID is ambiguous, also count in `missing_records`;
+`family.issues` gives the reason.
+Skipped malformed source rows do not increment `missing_records` or null
+numeric dimension totals. Check `family.status` and `family.issues` before
+treating a numeric total as a complete family total.
+`usage_observed` and `usage_records_observed` distinguish
+missing usage from an observed zero; they can be true while one or more token
+dimensions remain unknown. `recorded_cost_usd.total` sums only costs reported
+by sources, and `calls_reporting_usd` counts those calls; it is not an
+estimated full-family cost when some calls report no cost. That count does not
+distinguish a source omission from cost withheld for a row UUID that maps to
+multiple Claude message IDs or a conflict; consult `family.issues` for the
+reason. Each issue has
+`code`, `disposition`, `path`, and `detail`; dispositions are `informational`, `partial`, or
+`indeterminate`. The vocabulary includes `malformed_source_record`, `no_usage_recorded`,
+`unidentified_claude_usage`,
+`ambiguous_claude_usage`, `conflicting_claude_usage`,
+`run_source_relocated`, duplicate-source codes, and the informational usage-row
+code `duplicate_claude_usage`. The session-extract README lists missing,
+unsupported, and unreadable-source codes by disposition. A
+`malformed_source_record` detail gives the number of
+skipped malformed JSONL lines or OpenCode message rows and the first one-based
+physical line or per-session query row. It does not include row content. A live
+JSONL transcript can end while its final write is in progress, so a `partial`
+status during an active session is expected. Read errors report how many
+normalized source records were delivered before the failure. The
+schema also closes the issue-code, disposition,
+session-role, compaction-status, and context-point-kind enums.
+
+`--runs-dir` matches a linked missing path by filename only. A same-basename
+file may belong to another run; distinct missing references with that basename
+can both resolve to one file, which duplicate detection then counts once. The
+`run_source_relocated` issue states that identity is unverified. Omit the option
+when no alternate path is set; an explicitly empty value is rejected.
 
 Discover sessions under tool-specific environment roots. Directory scanning
 recurses by default (`--recurse true` is explicit); `--recurse false` limits

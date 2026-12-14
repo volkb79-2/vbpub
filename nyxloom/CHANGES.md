@@ -8,8 +8,93 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 - Widen managed backlog entry `type` choices to `feature`, `bugfix`, `docs`,
   `cleanup`, `decision`, and `enhancement`. This is backwards compatible:
   every previously valid value remains valid.
+- Claude `extract-report` keeps tool names and timestamps on source rows even
+  when repeated content-block usage is counted once, including tool names on
+  boundary rows such as `AskUserQuestion`. Identical tool-name sequences on
+  repeated rows with the same marker, message identity, and sidechain status
+  count once, while repeated tool blocks within one row remain separate
+  occurrences. Boundary-only message usage has no owning row and is absent
+  from block/session aggregates; condensed reports count non-owner and
+  unowned rows, and show `—` when an agent row has no counted calls. The
+  `extract-usage` family report can include boundary-only usage that
+  `extract-report` cannot assign. Claude messages with recorded usage but no
+  rendered event also remain outside `extract-report` totals; NL-94 tracks
+  this pre-existing gap. The `jsonl-metrics.py` call index now uses a
+  later qualified timestamp when the first duplicate copy has an invalid
+  timestamp; tool indices stay aligned
+  with that message's unique call. In `report-sheet --json`, each first-response
+  token field is `null` when there is no counted first response or that token
+  dimension is unknown. `first_response_context_size` is `null` when there is no
+  first response or the row has no measurable context size;
+  `first_response_timestamp` is an empty string when there is no first response.
+  The trailing token sums `sum_input_tokens`, `sum_cache_creation_tokens`,
+  `sum_cache_read_tokens`, and `sum_output_tokens` are `null` when no counted
+  trailing rows exist or any counted trailing row has an unknown dimension.
+  `sum_cost_usd` covers only counted rows whose kind is `api_call`,
+  `checkpoint`, `assistant_minor`, `thinking_only`, or `qa` across the whole
+  block, including a trigger row of one of those kinds; operator and lifecycle
+  rows are excluded. It is `null` when those eligible costs are absent or
+  unknown and for Pi, whose cost currency is unverified. JSON consumers must
+  distinguish `null` from a measured zero. Per-call JSON rows
+  expose both `usage_duplicate` and `usage_unowned`; detailed event rows expose
+  those values in a `USAGE_STATE` column whose cells are blank, `non-owner`, or
+  `unowned`, with a legend that names them as accounting ownership markers rather
+  than content repeats. Its CSV appends two fixed columns,
+  `usage_duplicate` and `usage_unowned`, after all previously existing columns
+  for every source kind, preserving their column positions; CSV cells are
+  `True` or `False`. Usage-report `missing_records` coverage text includes
+  ambiguous row UUIDs.
+
+- The published `session-family-usage-v1` schema now accepts the emitted
+  `path_resolution_failed` issue. The Claude adapter and shared usage projection
+  use the same JSONL reader, keeping event and tool attribution indexes aligned
+  when malformed JSON or non-object rows are skipped; NL-92's broader malformed
+  source-coverage contract remains open.
+- The shared JSONL reader replacement-decodes invalid UTF-8 to preserve
+  row/index alignment. Rendered extraction text may now contain U+FFFD where
+  invalid bytes were previously silently omitted; this presentation effect
+  does not change usage totals.
 
 ### Added
+- `nyxloom-harness extract-usage SESSION_OR_FAMILY` reports per-session,
+  subagent, and linked Codex-run token use, context growth, compactions, and
+  model/day totals in text or JSON. It reads JSONL incrementally, emits no
+  transcript content, shares the normalized usage reader with `extract-report`
+  and `jsonl-metrics.py`, and keeps unknown dimensions explicit: text token cells
+  show `—` when no usage record was observed, `— (K unknown)` when every observed
+  usage record omitted a dimension, and `N (M/K unknown)` when a recorded subtotal
+  has omissions; usage-token cells use `—` rather than `?` because they distinguish
+  no records, all missing, a partial subtotal, and a complete total. A `?` marks a
+  source value that was not reported or cannot be derived from it, including token
+  counts such as context-curve and compaction token counts as well as non-token
+  values such as cost, model, or duration; a measured duration ends in `s`. Codex
+  exec cumulative usage is counted once per run with separate turn totals; thread
+  totals show the latest cumulative snapshot and earlier snapshots are superseded,
+  so a dimension the latest snapshot omits is unknown, not zero, and renders
+  `— (latest snapshot omitted; K snapshot(s) observed)` instead of a zero subtotal;
+  the thread-totals header singularizes its turn count the same way
+  (`1 observed turn`).
+  Pi compactions use their source schema and exclude failed attempts. Controller
+  logs use the host-configured `--runs-dir`, and
+  repeated sources do not mark an otherwise complete report partial. Claude
+  content-block rows collapse by
+  safe `message.id`; rows without a safe ID retain call counts but make token
+  and cost totals unknown. Claude usage rows are read in one pass and duplicate
+  usage is resolved before aggregation while preserving compaction order.
+  Skipped malformed JSONL lines and OpenCode message rows are disclosed as
+  partial coverage without including row content. Those skips do not change
+  numeric token totals or `missing_records`; consumers should check
+  `family.status` before treating totals as complete. A live JSONL transcript
+  can be partial while its last write is in progress. Conflicting repeats make
+  token and cost values unknown, retain the first row's metadata, and mark the
+  family indeterminate. In `extract-report`, repeated content-block rows now
+  attribute usage once to the first rendered non-boundary row without making
+  aggregates unknown; row UUIDs mapping to multiple message IDs are withheld
+  and disclosed as indeterminate.
+- `extract-report` Pi rows now use the shared usage projection for recorded
+  effort, compaction trigger, token counts, and available duration; missing
+  source duration stays absent instead of rendering as `0.0s`. Pi's manual
+  compaction reason is exposed as `manual`, matching the family report.
 - `nyxloom-harness search --view hits` searches normalized source records with
   regex/literal matching, role and record-type filters, normalized context,
   counts, and JSON output across explicit session-family, project, store,

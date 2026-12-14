@@ -115,7 +115,7 @@ changing the rendering mode. The two render modes cannot be combined, and
 JSON output contains no ANSI styling.
 
 `extract-report --type report-sheet` is the compact operator overview;
-`report-detailed` is a readable row per API call; `csv` is for spreadsheets
+`report-detailed` is a readable row per rendered event; `csv` is for spreadsheets
 and scripts. The old `--detailed` spelling aliases `csv`. `extract-sessions`
 accepts `claude`, `codex`, `opencode`, or `pi` to infer environment-aware
 roots, or a path. Pi sessions are listed flat because its one-file-per-session
@@ -124,6 +124,436 @@ session file, a Pi store, or a project directory whose recorded cwd selects
 the sessions. Directory discovery recurses by default; for example,
 `CODEX_HOME="$HOME/.codex2" nyxloom-harness extract-sessions codex` scans
 `~/.codex2/sessions` and its dated subdirectories.
+
+Claude `report-detailed`/CSV rows retain their source markers, but usage is
+counted once per safe `message.id` and attributed to the first rendered
+non-boundary row for that message. Every other rendered row for the same
+message has blank usage fields and is marked `usage_duplicate`, including a
+boundary row that renders *before* the owner: the marker means "not the usage
+owner for accounting", not "a later copy in source order", and not evidence
+that the row repeats the same content. Boundary-only messages have no row to
+own their usage, so their boundary rows are marked `usage_unowned` and also
+have blank usage fields. Both are excluded from block
+aggregates, with separate `n_duplicate_rows` and `n_unowned_rows` counters in
+report-sheet JSON and `non-owner`/`unowned` columns and footer counts in the
+condensed table. When a block has no counted trailing calls, its
+`↳agents` call and token sums show `—` instead of a measured zero. Source
+`model`, `effort`, tool names, and timestamps remain row facts when the source
+marker identifies one record, even if it has no safe `message.id`; they are
+withheld when a marker maps to several message IDs. A repeated row with the
+same marker,
+message identity, sidechain status, and tool-name sequence contributes its
+tool names once;
+repeated tool blocks within one row remain separate occurrences. An `AskUserQuestion`
+tool name stays on that row's Q&A boundary even when the row also has prose.
+Conflicting repeats,
+row UUIDs mapping to multiple message IDs, and rows without a safe ID also have
+blank usage fields
+because their token and cost values are unknown.
+`jsonl-metrics.py curve` uses the same ID and conflict policy for its call
+indices, and tool indices stay aligned with those unique calls. If the first
+copy of a safe message ID has an unusable timestamp, a later timestamp-qualified
+copy supplies that call's index timestamp.
+
+The CSV columns `usage_duplicate` and `usage_unowned` retain their legacy
+duplicate terminology for tooling compatibility, but they are accounting
+ownership markers, not content comparisons. `usage_duplicate` marks a row whose
+message usage another rendered row owns for accounting, whatever its source
+position; a boundary row that renders before its owner is therefore marked even
+though it contains no repeated content, and the report-sheet JSON
+`n_duplicate_rows` count is the number of such rows. `usage_unowned` means the
+message has usage but no rendered non-boundary owner. `report-detailed` shows a
+`USAGE_STATE` column whose cells are blank, `non-owner`, or `unowned`, with an
+explanatory legend under the table; the condensed table labels its aggregate
+column and footer count `non-owner` and keeps `unowned` separate. Per-call JSON
+uses the same boolean field names.
+Every CSV report appends these two fixed columns after all previously existing
+columns, including Pi usage/cost and profile columns, so existing column
+positions stay stable. Their cells are `True` or `False`. Consumers that
+require an exact column count must accept the two trailing booleans.
+`extract-usage` counts
+boundary-only source usage that `extract-report` cannot assign to a rendered
+row; family totals can therefore be higher than extract-report's block totals.
+Claude messages with
+recorded usage but no rendered event (for example, a tool-only assistant
+message while tool-call rows are disabled) are also absent from
+`extract-report`; `extract-usage` counts them. NL-94 tracks this gap.
+
+## Session-family usage report
+
+`extract-usage SESSION_OR_FAMILY` resolves a session family and prints one
+content-free row per parent/session, subagent, and linked controller run
+(including Codex runs). Launch records identify controller run names, but the
+controller run directory is host-configured; pass `--runs-dir "$CONTROLLER_RUNS_DIR"`
+to supply that configured directory. For every family-linked run reference, an
+explicitly supplied directory is the configured source for a matching resolved
+basename: the configured file is read even when the originally derived sibling
+path still exists, so the same run is counted once. A candidate that resolves to
+the same physical path adds no issue; a different candidate is a filename-only
+relocation, so the source identity is unverified and coverage is partial. With no
+matching candidate the original reference keeps its missing or unreadable
+behavior. Only run names linked from family metadata are read; unrelated files
+in a shared run directory are ignored.
+Linked files may be Claude transcripts, Pi run streams, Codex rollouts, or
+`codex exec --json` logs. OpenCode's
+`opencode run --format json` stream has no usage adapter yet; it appears as an
+unsupported partial-coverage issue rather than a zero-usage run. `--json`
+emits the same data as structured JSON; `--every N` controls parent
+context-curve sampling (default 25 calls, or every call with `--every 1`);
+`N` must be positive and is rejected before session lookup. A missing,
+unreadable, or non-directory `--runs-dir` adds an indeterminate
+`runs_dir_unavailable` issue while readable family sessions are still shown.
+
+One invocation answers the common operator questions together:
+
+```bash
+nyxloom-harness extract-usage SESSION_ID \
+  --runs-dir "$CONTROLLER_RUNS_DIR"
+```
+
+The text report starts with a family header and session table, then shows the
+latest family compaction, its trigger and token change. The header gives the
+subagent, linked-run, and Codex-run counts. The session table gives each
+transcript's model, effort, source path, thread ID, timestamps, assistant-call
+and completed-turn counts, input/output/cache token totals, peak context and last
+observed context. A text token cell shows `—` when no usage record was
+observed, the recorded subtotal with `(M/K unknown)` when some accounted
+calls/turns omit that dimension or report no recognized token usage, and
+`— (K unknown)` when every accounted call/turn omits it. Every assistant call
+and completed turn is accounted for: a call with no recognized token usage
+contributes no token observation but increments the gap count, so a mixed
+source keeps its recorded subtotal visible. Usage-token cells use `—` rather
+than `?` because they distinguish no
+records observed, every record missing, a partial subtotal, and a complete total.
+A legend line under the table repeats these forms and explains that `?` marks a
+source value that was not reported or cannot be derived from it, which can be a
+token count (for example a context-curve, peak-context, or compaction token count)
+or a non-token value such as cost, model, or duration; a measured duration ends in
+`s`. JSON keeps the three-field `total`/`recorded_total`/`missing_records` shape. A
+configured `--runs-dir` relocation is shown separately from duplicate-source notes. Every
+source-derived text value in the text report (root and session IDs, model, effort,
+thread, and compaction labels, source paths and timestamps, and issue paths and
+details) is escaped at the rendering boundary: `|`, CR, and LF become `\|`,
+`\r`, and `\n`; TAB becomes `\t`; every other Unicode `Cc` control becomes
+lowercase `\xNN`; and Unicode `Zl`/`Zp` separators become lowercase `\uNNNN`.
+Unicode `Cs` surrogate characters also become lowercase `\uNNNN`.
+This prevents source values from forging rows, table cells, sections, or lines.
+Ordinary printable values are unchanged, and JSON keeps the original source
+values. The parent curve includes each sampling interval, each
+compaction boundary and the final observed call; child rows retain their peak
+and last context values.
+In JSON, the known common compaction `trigger` values are `auto` and `manual`;
+Pi's `reason: "threshold"` and `reason: "manual"` normalize to those values.
+Claude's other valid source trigger strings are preserved. Pi maps only
+`threshold` and `manual`; other Pi reasons and invalid/missing source values
+produce `null`.
+Model and UTC-day totals follow, with source-reported costs when available.
+Codex exec usage is cumulative per thread: `thread_totals` exposes only the
+latest cumulative snapshot, and earlier snapshots are superseded, while each
+run-file session row and model/day totals show successive deltas across linked
+files. A dimension the latest snapshot omits is unknown, not zero; the text
+renders it as `— (latest snapshot omitted; K snapshot(s) observed)` instead of the
+accumulator's zero subtotal, and JSON keeps `total` as `null`. The thread-totals
+header singularizes its turn count the same way (`1 observed turn`). It has no
+per-call context observation, so its context fields remain unknown. Real `codex exec
+--json` streams commonly omit model, effort, and timestamp on `turn.completed`;
+those values group under `unknown`, and First/Last/Wall remain `?`. A source
+with no recognized token usage at all has unknown token totals and an
+informational `no_usage_recorded` note; a mixed source with some recognized
+usage does not get that note even when individual calls or turns omit usage.
+Every completed `codex exec --json` turn is counted, including one whose
+`usage` is absent, null, or empty: it has unknown token dimensions, no observed
+usage record, and still counts toward its thread's turn count; the thread total
+follows the latest snapshot as above. Compaction-only sources can still have
+compaction rows. An explicit zero snapshot remains a measured zero. The first observed snapshot
+is attributed to its known model and day, or to `unknown`; if a stream starts
+mid-thread, those group totals may include earlier usage. Cross-file snapshot
+deduplication requires a thread ID; unscoped snapshots are compared only within
+their file and can overcount if the same thread resumes in another file.
+
+A configured `--runs-dir` match is by resolved basename only. The configured
+file is read even when the derived sibling path still exists, so the same run
+is counted once; because that identity is unverified, the relocation is
+partial coverage. A configured file may belong to another run with the same
+basename. If two distinct missing family references share a basename, both
+resolve to that one file and duplicate detection may count it only once. A
+family-supplied issue keeps its declared disposition: duplicate identity is
+informational only when it names the same physical file, while an incoming
+`duplicate_member` or `duplicate_run` marked partial stays partial and makes
+family coverage partial. Duplicate identities found by the report are compared
+by resolved source path: repeated references to the same physical file are
+informational and counted once, while the same family member or run ID at a
+distinct file path (including a linked run that collides with a family member)
+is deduplicated from displayed rows and adds a partial `duplicate_member` or
+`duplicate_run` issue naming the conflict. Omit `--runs-dir` when no alternate
+directory is configured; an explicitly empty path is rejected.
+
+With `--json`, the frozen `session-family-usage-v1` object is defined by
+[`schemas/session-family-usage-v1.schema.json`](../schemas/session-family-usage-v1.schema.json)
+and has `schema_version`, `family`,
+`sessions`, `parent_context_growth`, `compactions`, `last_compaction`,
+`last_compaction_status`, `compactions_with_naive_timestamps`, `thread_totals`,
+`totals`, and `estimates`. Session rows include source identity and traceability
+(`client`, `source_format`, `source_path`, `thread_ids`), model/effort and time
+fields, assistant/turn counts, context values, and token/cost dimensions. Each
+token dimension has `total`, `recorded_total`, and `missing_records`; `total`
+is `null` when no usage was observed or any accounted call/turn omitted that
+dimension, including a call or turn with no recognized token usage at all.
+Rows withheld because their Claude ID is unidentified, conflicted, or mapped
+from an ambiguous row UUID also increment `missing_records`; `family.issues`
+gives the reason.
+Skipped malformed source rows do not increment `missing_records` or null
+numeric dimension totals. Check `family.status` and `family.issues` before
+treating a numeric total as a complete family total.
+`usage_observed` and `usage_records_observed` distinguish absent usage from
+explicit zeroes; they can be true while one or more dimensions remain unknown.
+`recorded_cost_usd.total` sums only costs reported by sources, and
+`calls_reporting_usd` counts those calls; the total is not an estimate when
+some calls report no cost. Withheld conflicts do not increment this count,
+just as source omissions do not; `family.issues` distinguishes known conflicts.
+`family.issues` entries have `code`, `disposition`,
+`path`, and `detail`; dispositions are `informational`, `partial`, and `indeterminate`.
+`family.status` is `complete` when no coverage issue exists, `partial` when a
+partial issue exists, or `indeterminate` when any indeterminate issue exists.
+Claude assistant rows that share a safe `message.id` count as one API usage
+observation even when Claude writes one row per content block. Claude usage
+rows are read in one pass. The report buffers content-free usage records and
+ordered event references, then resolves duplicate IDs before aggregation so
+context and compaction order stay intact. Memory grows with unique safe IDs and
+retained non-ID events; in the worst case that is O(normalized source rows).
+Transcript text is never retained. Duplicate IDs use the first row as their
+representative, except that when it has no usage observation and a later copy
+does, the first usage-bearing copy is promoted and supplies the reported
+metadata. Identical usage copies collapse informationally. If copies with
+usage have different signatures, the representative's token and cost
+dimensions are unknown and the conflict makes family coverage indeterminate.
+Timestamp, model, effort, and context metadata come from that representative.
+This reader uses safe `message.id` and preserves source order for the selected
+representative.
+That differs from the historical requestId/last-line rule in the
+[2026-10-28 usage analysis](../../../docs/plan-usage-analysis-2026-10-28.md#streaming-duplicates):
+the shared reader has no requestId projection, and a message ID is the stable
+identity available across content-block copies. `extract-report` now applies
+the same deduplication to usage columns while retaining its source rows;
+`jsonl-metrics.py` counts one call per ID and retains tool blocks from every
+copy. Conflicts, row UUIDs whose usage-bearing assistant rows map to multiple
+message IDs, and missing IDs remain unknown on all three surfaces.
+Rows without a safe ID remain separate calls, but their token and cost values
+are unknown and the family is indeterminate because they cannot be reliably
+deduplicated. A row UUID is ambiguous only when its usage-bearing assistant
+rows resolve to more than one message identity, including a safe ID alongside
+a missing ID. Assistant rows without usage do not contribute to this ambiguity.
+An ambiguous row UUID, conflict, or missing ID withholds its cost as unknown:
+it is excluded from the reported-cost subtotal, not counted as an observed
+zero.
+Record selection precedes usage ID and conflict handling. Session extraction
+excludes Claude sidechain conversation rows when the transcript contains
+primary-thread records, while `jsonl-metrics.py` indexes conversation records
+including sidechain rows. Totals can therefore differ for a mixed transcript;
+this record-universe difference is separate from the ID and conflict policy
+applied to the selected rows.
+Informational codes include `duplicate_member` and `duplicate_run` when the
+duplicate identity is the same physical file, `duplicate_claude_usage`
+(repeated Claude usage rows collapsed by message ID after comparing
+signatures; conflicts have a separate issue), and `no_usage_recorded` (a
+readable source with no recognized token usage).
+Partial codes include `duplicate_member` and `duplicate_run` when the same
+identity appears at a distinct file path, `run_source_relocated` (a
+filename-only match whose source identity is unverified),
+`duplicate_file_alias`, `duplicate_sidecar_id`,
+`duplicate_subagent_id`, `invalid_subagent_transcript`, `malformed_sidecar`,
+`malformed_source_record`, `missing_family_entry`, `missing_member_cwd`, `missing_parent`,
+`missing_pi_session`, `missing_primary`, `missing_primary_id`,
+`missing_project_metadata`, `missing_run_log`, `missing_session_id`,
+`missing_sidecar`, `missing_subagent_transcript`, `orphan_sidecar`,
+`primary_identity_mismatch`, `unresolved_run_path`, `unsupported_run_log`, and
+`unsupported_session_source`. Indeterminate codes include
+`incomplete_claude_family`, `parent_cycle`, `unlisted_requested_subagent`, and
+`unreadable_claude_project_store`, `unreadable_claude_store`,
+`unreadable_claude_store_entry`, `unreadable_claude_transcript`,
+`unreadable_codex_transcript`, `unreadable_family_entry`,
+`unreadable_launch_transcript`, `unreadable_opencode_store`,
+`unreadable_pi_session`, `unreadable_pi_store`, `unreadable_primary`,
+`unreadable_run_log`, `unreadable_session`, `unreadable_sidecar`,
+`unreadable_subagent_directory`, and `unreadable_subagent_transcript`,
+`unidentified_claude_usage`, `ambiguous_claude_usage`,
+`conflicting_claude_usage`, and
+`runs_dir_unavailable`, and `path_resolution_failed`.
+`unidentified_claude_usage` marks rows whose missing safe ID makes token and
+cost totals indeterminate. `conflicting_claude_usage` marks repeated IDs with
+different usage signatures; their token and cost values are unknown under an
+indeterminate family status. `ambiguous_claude_usage` marks row UUIDs whose
+assistant usage rows map to multiple message identities; usage for those rows
+is unknown because the events cannot be associated with one message ID.
+`unsupported_session_source` and
+`unsupported_run_log` remain partial when a source reader raises a parse or
+format error; any normalized records read before the error are preserved and
+counted in the issue detail. `malformed_source_record` marks skipped nonblank
+JSONL lines that were invalid JSON or non-object JSON, and OpenCode message rows
+whose `data` was invalid JSON or non-object JSON. Its issue detail gives their
+count and first one-based physical line or per-session query row, without row
+content. A live JSONL transcript can end while its final write is in progress,
+so `partial` during an active session is expected; the report still discloses
+the skipped line and does not count it as usage.
+
+This package README is the complete inventory of the schema's string-valued
+enums. Adopter docs point here for completeness; `docs/CONSUMERS.md` also
+summarizes common codes by disposition. The generator accepts string-valued
+enums only and fails closed if an enum is mixed or contains a non-string value,
+so it never silently omits a schema choice. From the nyxloom project root, run
+`PYTHONPATH=src python -m nyxloom.session_extract.usage.enum_docs --check` to
+verify the block without writing (exit 0 when current, exit 1 when stale, and
+exit 2 for invalid or unreadable inputs or malformed markers), or append
+`--write` to regenerate it after schema changes.
+
+String-enum inventory from `../schemas/session-family-usage-v1.schema.json`
+(JSON Pointer locations, values in schema order):
+
+<!-- BEGIN GENERATED SESSION-FAMILY-USAGE-V1 ENUMS -->
+- `/$defs/compaction/properties/role/enum`
+  - `controller`
+  - `controller-run`
+  - `codex-run`
+  - `session`
+  - `subagent`
+- `/$defs/contextPoint/properties/kind/enum`
+  - `sample`
+  - `compaction`
+  - `final`
+- `/$defs/family/properties/client/enum`
+  - `claude`
+  - `codex`
+  - `codex-exec`
+  - `opencode`
+  - `pi`
+  - `reasonix`
+- `/$defs/family/properties/status/enum`
+  - `complete`
+  - `partial`
+  - `indeterminate`
+- `/$defs/issue/properties/code/enum`
+  - `ambiguous_claude_usage`
+  - `conflicting_claude_usage`
+  - `duplicate_claude_usage`
+  - `duplicate_file_alias`
+  - `duplicate_member`
+  - `duplicate_run`
+  - `duplicate_sidecar_id`
+  - `duplicate_subagent_id`
+  - `incomplete_claude_family`
+  - `invalid_subagent_transcript`
+  - `malformed_sidecar`
+  - `malformed_source_record`
+  - `missing_family_entry`
+  - `missing_member_cwd`
+  - `missing_parent`
+  - `missing_pi_session`
+  - `missing_primary`
+  - `missing_primary_id`
+  - `missing_project_metadata`
+  - `missing_run_log`
+  - `missing_session_id`
+  - `missing_sidecar`
+  - `missing_subagent_transcript`
+  - `no_usage_recorded`
+  - `orphan_sidecar`
+  - `parent_cycle`
+  - `path_resolution_failed`
+  - `primary_identity_mismatch`
+  - `run_source_relocated`
+  - `runs_dir_unavailable`
+  - `unlisted_requested_subagent`
+  - `unidentified_claude_usage`
+  - `unreadable_claude_project_store`
+  - `unreadable_claude_store`
+  - `unreadable_claude_store_entry`
+  - `unreadable_claude_transcript`
+  - `unreadable_codex_transcript`
+  - `unreadable_family_entry`
+  - `unreadable_launch_transcript`
+  - `unreadable_opencode_store`
+  - `unreadable_pi_session`
+  - `unreadable_pi_store`
+  - `unreadable_primary`
+  - `unreadable_run_log`
+  - `unreadable_session`
+  - `unreadable_sidecar`
+  - `unreadable_subagent_directory`
+  - `unreadable_subagent_transcript`
+  - `unresolved_run_path`
+  - `unsupported_run_log`
+  - `unsupported_session_source`
+- `/$defs/issue/properties/disposition/enum`
+  - `informational`
+  - `partial`
+  - `indeterminate`
+- `/$defs/session/properties/client/enum`
+  - `claude`
+  - `codex`
+  - `codex-exec`
+  - `opencode`
+  - `pi`
+  - `reasonix`
+- `/$defs/session/properties/role/enum`
+  - `controller`
+  - `controller-run`
+  - `codex-run`
+  - `session`
+  - `subagent`
+- `/$defs/session/properties/source_format/enum`
+  - `claude-code`
+  - `codex`
+  - `codex-exec`
+  - `opencode`
+  - `pi`
+  - `reasonix`
+- `/properties/last_compaction_status/enum`
+  - `none`
+  - `available`
+  - `timezone-unqualified`
+  - `missing-or-invalid-timestamp`
+<!-- END GENERATED SESSION-FAMILY-USAGE-V1 ENUMS -->
+Missing codes identify absent family, member, or run metadata; duplicate and
+alias codes identify repeated references. Unsupported codes mean a source
+reader could not parse or recognize the source fully. Unreadable codes mean
+the source could not be inspected reliably.
+
+Transcripts are read line by line, and only usage metadata is retained. Message
+text, tool arguments, results, and compaction summaries are never included in
+this report. Missing token dimensions remain unknown instead of being treated
+as zero. Context tokens are derived from input + cache-creation + cache-read
+usage, not from a model's internal context counter. Codex fresh input subtracts
+each cache subset present on that record; an absent subset is treated as zero
+for this derived value, which can overstate fresh input, while the corresponding
+cache dimension remains unknown. When the reported raw input is smaller than
+the sum of its reported cache subsets, fresh input and the derived context size
+are unknown rather than clamped to zero. Pi cost dimensions retain their recorded
+values, but the source does not establish their currency; no dollar price is
+estimated. Pi run compactions use `reason`, `tokensBefore`, and
+`estimatedTokensAfter`; failed and aborted attempts are skipped, and the
+post-compaction estimate is labeled. OpenCode assistant messages are counted directly from
+SQLite, including calls with partial token metadata and no rendered prose. A
+compaction curve point without a source pre-token count carries the last
+observed context and is marked estimated. The parent curve keeps source order
+when timestamps are missing, have no timezone, or move backward.
+The report names the latest compaction only when every family compaction has a
+timezone-qualified timestamp; otherwise its order is unknown and the report
+says so. The `compactions` array lists timezone-qualified entries
+chronologically, followed by entries with unusable timestamps in source order.
+Each entry has `session_id` and `role` for the owning session, the source
+`timestamp` and `timestamp_timezone_known`, the normalized `trigger`,
+`before_tokens` and `after_tokens` (with `after_estimated` marking a source
+post-compaction estimate), `duration_ms`, `summary_usage` and `summary_cost`,
+plus the ordered `since_previous_seconds` and `previous_session_id` links.
+`context_estimated` is true when the source recorded no pre-compaction token
+count and the curve uses the last observed context instead.
+`since_previous_seconds` and `previous_session_id` are set only when every
+family compaction has a timezone-qualified timestamp. For Pi, `summary_usage`
+and `summary_cost` carry the summarizer call's usage and cost; that usage is
+excluded from the session `tokens` and `recorded_cost_usd` totals, so consumers
+that need summarizer usage must read these compaction fields.
+`extract-report`'s `↳agents` rows remain block aggregates; use `extract-usage`
+when you need the individual session rows.
 
 ## Mechanical stall detection (Codex)
 
@@ -583,6 +1013,11 @@ follow.py       JsonlTailer/JsonlSource/OpencodeSource/FollowSelector/
                 checkpoint-scoring lookahead buffer, attention detection and
                 delivery -- see "Follow mode" below.
 ```
+
+The shared JSONL reader decodes malformed UTF-8 with replacement, so extraction
+and usage projections keep their source-record indexes aligned. Extracted text
+can now contain U+FFFD where earlier decoding dropped invalid bytes. This text
+compatibility change does not change usage totals.
 
 ## Pointing at a session by id alone
 
@@ -1292,8 +1727,8 @@ remaining bullets are still open:
   default for the newest epoch; `all` relaxes stop limits and selects every
   epoch for broad prose extraction. Explicit selection and gap flags override
   matching profile values. `extract-report --type csv` includes per-profile
-  running-word columns; the human-readable report shapes remain oriented to
-  per-call review.
+  running-word columns; `report-detailed` remains oriented to rendered-event
+  review.
 - **CLI-version-aware schema-drift detection** — every adapter's docstring
   already states its verified `cli_version`/`version` range (see
   `adapters/codex.py`'s 0.147.0 schema-break finding). Nothing today checks
