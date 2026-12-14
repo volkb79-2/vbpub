@@ -2635,6 +2635,18 @@ def retain_successful_build_outputs(
                     raise RuntimeError(f"{name}: artifact directory name collision: {target.name}")
                 _require_real_directory_root(retention_root, "copy retained build artifacts")
                 shutil.copytree(source, target, symlinks=True)
+                # Opted-in build rollouts need the same digest sidecar as published
+                # releases. Seal it inside build.json's exact-file inventory.
+                if any(
+                    getattr(project, table, {}).get("after_build")
+                    for table in ("auto_install", "remote_rollout")
+                ):
+                    for wheel in target.rglob("*.whl"):
+                        sidecar = wheel.with_name(wheel.name + ".sha256")
+                        if not sidecar.exists():
+                            sidecar.write_text(
+                                f"{_sha256_file(wheel)}  {wheel.name}\n", encoding="utf-8",
+                            )
                 files = _safe_digest_tree(target)
                 if not files:
                     raise RuntimeError(f"{name}: declared artifact directory is empty: {source}")

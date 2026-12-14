@@ -36,6 +36,7 @@ def test_build_refuses_uncommitted_snapshot_before_fetch_or_workspace(monkeypatc
 
 
 def test_build_success_runs_child_retains_outputs_and_reports_cleanup_command(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli.rollout, "run_post_transaction", lambda *_a, **_kw: pytest.fail("absent rollout invoked"))
     project = cli.ProjectConfig("demo", {}, {}, project_root=tmp_path / "demo", build_step="build")
     monkeypatch.setattr(cli, "_resolve_config", lambda _: tmp_path / "cmru.toml")
     monkeypatch.setattr(cli, "load_config", lambda _: _config(tmp_path, project))

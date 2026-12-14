@@ -28,6 +28,7 @@ import tomllib
 from cmru.runner import StepConfig, execute_step, parse_step as _runner_parse_step
 from cmru import record_step
 from cmru import transaction
+from cmru import rollout
 from cmru import exit_codes
 from cmru.build_images import BUILD_IMAGE_ENV_NAMES
 from cmru.git_auth import GitHubGitAuth, run_local_git, run_remote_git
@@ -121,6 +122,8 @@ class ProjectConfig(ResolvesLazyTokens):
     # First-party artifacts this project's own tests/tooling consume (S15). Empty ⇒
     # no declared tool dependency (today's behaviour, unchanged).
     tool_dependencies: tuple = ()
+    auto_install: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    remote_rollout: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     # Scope names from the full orchestration registry, retained when a
     # release child loads only selected projects from its candidate tree.
     known_project_names: frozenset[str] = frozenset()
@@ -243,6 +246,16 @@ def _report_successful_release_retention(
         "<absolute-existing-directory-outside-the-caller-worktree>` with the same "
         "release arguments."
     )
+
+
+def _report_rollout_outcomes(outcomes: Sequence[dict]) -> None:
+    for outcome in outcomes:
+        if outcome["status"] == "DEGRADED":
+            log_warn(f"{outcome['name']}: post-transaction rollout DEGRADED: {outcome['error']}")
+        elif outcome["status"] == "already current":
+            log_info(f"{outcome['name']}: local installation already current; nothing written")
+        else:
+            log_info(f"{outcome['name']}: post-transaction rollout verified; evidence: {outcome['evidence']}")
 
 
 def _apply_output_options(args: object) -> None:
@@ -865,6 +878,8 @@ def load_config(
             token_source=forge.github.token_source,
             github_token=forge.project_tokens.get(name, raw_field(forge.github, "token") or ""),
             tool_dependencies=tuple(parsed.tool_dependencies),
+            auto_install=parsed.auto_install,
+            remote_rollout=parsed.remote_rollout,
             runtime_kind=parsed.runtime_kind,
             known_project_names=known_project_names,
         )
@@ -6648,6 +6663,11 @@ def _dispatch(args, runtime):
                             f"debugging: {workspace.path}\n{exc}"
                         )
                         _sys.exit(1)
+                    if rollout.has_destinations(configs, names, "after_build"):
+                        _report_rollout_outcomes(rollout.run_post_transaction(
+                            configs, names, retained, {name: retained[0].name for name in names},
+                            channel="internal", commit=base,
+                        ))
                     try:
                         transaction.remove_workspace(workspace)
                     except _DOMAIN_ERRORS as exc:
@@ -7684,6 +7704,7 @@ def _project_config_for_release_snapshot(
         artifact_dirs=tuple(parsed.artifact_dirs), evidence_paths=tuple(parsed.evidence_paths),
         build_step=parsed.build_step, record_step=parsed.record_step,
         runtime_kind=parsed.runtime_kind, tool_dependencies=tuple(parsed.tool_dependencies),
+        auto_install=parsed.auto_install, remote_rollout=parsed.remote_rollout,
     )
 
 
@@ -8148,6 +8169,11 @@ def _release_launcher(
                         release_results,
                         **retention_kwargs,
                     )
+                if rollout.has_destinations(configs, release_scope, "after_release"):
+                    _report_rollout_outcomes(rollout.run_post_transaction(
+                        configs, release_scope, retained, release_results,
+                        channel="released", commit=_git(workspace.path, "rev-parse", "HEAD"),
+                    ))
                 _report_successful_release_retention(
                     retained,
                     drain_root=selected_drain_root,

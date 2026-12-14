@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import dataclasses
 import subprocess
 from types import SimpleNamespace
@@ -223,6 +224,22 @@ def test_successful_build_retention_writes_sorted_manifest_and_reuses_existing_p
     manifest = json.loads(manifest_text)
     assert manifest_text == json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     assert (artifacts_root / "dist" / "demo.whl").read_bytes() == b"wheel bytes"
+
+
+def test_opted_in_build_sidecar_is_sealed_in_retained_manifest(tmp_path):
+    root, project, workspace = _retention_workspace(tmp_path)
+    project.auto_install = {"after_build": ("venv:/opt/mdt/venv",)}
+    retained = transaction.retain_successful_build_outputs(
+        root, workspace, {"demo": project}, ["demo"], source_mode="origin-main",
+    )
+    artifact_root = retained[1]
+    sidecar = artifact_root / "dist/demo.whl.sha256"
+    assert sidecar.read_text() == (
+        hashlib.sha256(b"wheel bytes").hexdigest() + "  demo.whl\n"
+    )
+    manifest = json.loads((artifact_root / "build.json").read_text())
+    paths = {entry["path"] for entry in manifest["artifacts"][0]["files"]}
+    assert paths == {"demo.whl", "demo.whl.sha256"}
 
 
 def test_build_retention_refuses_to_replace_an_existing_output(tmp_path):
