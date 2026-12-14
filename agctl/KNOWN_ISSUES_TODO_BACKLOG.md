@@ -526,6 +526,17 @@ must agree to first.
 for prose; (b) settle the package↔project join once `remote-gate.sh` records the package or the
 run name beside the slot, and drop the head heuristic.
 
+**Update 2026-12-14 (unit 3, part b, part one):** the HEAD-only join is now bounded by a
+LANE and PROJECT requirement on the controller side. `job-check.sh` takes `--lane <lane>` and
+`--project-dir <dir>`: with `--lane` only that lane's own verdict line decides (the
+`<lane>.shardKofN` form still belongs to it), and with `--project-dir` a wrapper header naming
+a DIFFERENT dir prints `GATE EVIDENCE PROJECT MISMATCH`. Verified in the controller suite both
+ways and registered as mutants `job-gate-lane-binding` / `job-gate-project-binding`. What
+remains of (b) is the PACKAGE identity in the record (`meta.json` still names the project dir,
+never the package or run), which is the `remote-gate.sh` change this entry asks for, and the
+flags default OFF so a bare caller keeps the old permissive behaviour — no design decision
+has been taken on whether they should be mandatory. (a) is untouched.
+
 ## AGC-5 — no R2 mutation lane and no canary lane
 
 **State:** open · **Severity:** medium · **Owner:** platform · **Links:** reopens AGC-2, agctl/run-gate.toml
