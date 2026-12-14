@@ -423,6 +423,13 @@ def check_texts(texts: dict[str, str], resume_prompt_text: str) -> None:
     referenced = []
     for match in re.finditer(r"(?<![\w./-])(~?/?[\w][\w./-]*\.(?:md|sh|txt|py))", resume_prompt_text):
         token = match.group(1).rstrip(".,;:")
+        # A BARE filename is prose, not a reference: "read STATE.md" names a file by its
+        # role, and proving it exists from whichever cwd the caller had is not a fact this
+        # check can own. Only an explicit path — one that starts at `/`, `~/` or carries a
+        # directory separator — is tested. (Measured 2026-12-14: the first fix matched bare
+        # names and refused a correct prompt over `STATE.md`.)
+        if "/" not in token:
+            continue
         if token.startswith("~"):
             token = str(Path(token).expanduser())
         referenced.append(token)
