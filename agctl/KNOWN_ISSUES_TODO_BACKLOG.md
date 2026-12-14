@@ -386,11 +386,12 @@ the wheel installing the skills.
 
 ## AGC-14 — series review has no rule paragraph, the E-021 yield block names one harness, and OpenCode and Claude have no contract
 
-**State:** open — CORRECTED 2026-12-14: gap 3's **Claude half is SHIPPED** (`57d317fce`/`e5318ea29`, see AGC-17), and
-what replaces the filed claim is its exact opposite — the dispatcher runs Claude's job and review, and `ctl harness`
-prints a refusal for both · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `implementer-prompt-rules.md`
-(no series paragraph), `implementer-yield-block.md` (names `pi-impl.sh`), `h-opencode-job.sh` (no rule file at all),
-`h-claude-job.sh`/`h-claude-review.sh`, `ctl:106,113,155`, AGC-10, AGC-17
+**State:** open — gap 1 and 2 (the rule paragraph, the yield block's harness text) stand. Gap 3's **Claude half is
+SHIPPED** (`57d317fce`/`e5318ea29`, see AGC-17), and the stale sentence is corrected below. The `ctl harness` table
+defect that correction uncovered is **FIXED** (`717bf8534`) with a witness that derives it from the dispatcher.
+· **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `implementer-prompt-rules.md` (no series paragraph),
+`implementer-yield-block.md` (names `pi-impl.sh`), `h-opencode-job.sh` (no rule file at all),
+`h-claude-job.sh`/`h-claude-review.sh`, `ctl:106,113`, `tests/test-ctl.sh`, AGC-10, AGC-17
 
 **Problem.** Three gaps the role work must close, measured by reading:
 
@@ -407,11 +408,14 @@ prints a refusal for both · **Severity:** medium · **Owner:** vbpub-agctl · *
    **CORRECTION 2026-12-14 (measured by reading the dispatcher and its own help):** the Claude half of this
    sentence is stale and backwards. `ctl job -H claude` dispatches to `h-claude-job.sh` (`ctl:106`) and
    `ctl review -H claude` to `h-claude-review.sh` (`ctl:113`); neither is refused. What is wrong is the
-   reverse: `ctl harness` — the one page a operator reads to learn what is refused — prints
-   `claude  …  job -  review -  compact|new` (`ctl:155`), i.e. an explicit REFUSAL for two verbs that work.
-   The help table is the bug, not the dispatcher. This is the same class as AGC-13's stale instructions,
-   one layer out. Fix it with the rest of the role work (AGC-10): make `ctl harness` derive its row from
-   the `case` arms it describes, so the table cannot disagree with the dispatcher again.
+   reverse: `ctl harness` — the one page an operator reads to learn what is refused — printed
+   `claude  …  job -  review -  compact|new`, i.e. an explicit REFUSAL for two verbs that work. The help
+   table is the bug, not the dispatcher. **FIXED 2026-12-14 (`717bf8534`):** the row is corrected, `ctl`'s
+   usage header now says `start` refuses opencode, and `tests/test-ctl.sh` derives every (verb, harness)
+   cell from the dispatcher's `case` arms by reading `ctl` itself, failing BOTH when the table denies a
+   dispatch that exists and when it promises one that does not. Mutation-checked in both directions.
+   **The remaining work is gap 3's OpenCode half** — `h-opencode-job.sh` still appends no rule paragraph —
+   and the role work in AGC-10.
 
 **Wanted.** One role-template set appended by every launcher that starts an agent, with per-harness
 notes where a capability differs (write authority, transport, yield support) instead of per-harness
