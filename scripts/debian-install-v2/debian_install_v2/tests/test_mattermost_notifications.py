@@ -257,6 +257,9 @@ def test_every_milestone_is_posted_with_the_common_prefix(tmp_path, monkeypatch)
         installer.install()
     monkeypatch.setattr(installer, "_stage2", lambda: (_ for _ in ()).throw(RuntimeError("stage2 broke")))
     (Path(installer.config.state_dir) / "stage2_done").unlink(missing_ok=True)
+    (Path(installer.config.state_dir) / "stage2_installer_complete").unlink(
+        missing_ok=True
+    )
     with pytest.raises(RuntimeError):
         installer.resume()
     assert len(posts) == 8, posts

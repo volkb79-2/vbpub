@@ -301,16 +301,32 @@ class Installer:
         self._stage2_installer_sentinel = (
             Path(config.state_dir) / STAGE2_INSTALLER_COMPLETE_SENTINEL
         )
-        self._stage2_complete = (
-            self._completion_marker.exists() or self._completion_marker.is_symlink()
-        )
         if inspect_host:
             self.inspect()
 
     @property
     def stage2_complete(self) -> bool:
-        """Whether a completed stage two makes resume a pure no-op."""
-        return self._stage2_complete
+        """Whether stage two is settled and resume must be a pure no-op.
+
+        The installer-owned sentinel is authoritative. stage2_done is
+        caller-facing, so it is only legacy evidence of completion when the
+        state manifest independently records a completed stage two.
+        """
+        if (
+            self._stage2_installer_sentinel.exists()
+            or self._stage2_installer_sentinel.is_symlink()
+        ):
+            return True
+        if not (
+            self._completion_marker.exists()
+            or self._completion_marker.is_symlink()
+        ):
+            return False
+        try:
+            state = self.state.load()
+        except StateError:
+            return False
+        return state.get("phase") == "done" or state.get("status") == "success"
 
     def inspect(self) -> None:
         """Read release and root device from the host (can raise: call it inside failure_guard)."""
@@ -690,8 +706,7 @@ class Installer:
         self._stage1()
 
     def resume(self) -> bool:
-        if self._completion_marker.exists() or self._completion_marker.is_symlink():
-            self._stage2_complete = True
+        if self.stage2_complete:
             # A rerun after completion is a pure no-op: no plan, notifications,
             # host actions, or another host-setup snapshot.
             return False
@@ -778,7 +793,6 @@ class Installer:
                     # The unit keys its retry guard on this separate sentinel.
                     # stage2_done remains the caller-facing completion marker.
                     self._stage2_installer_sentinel.touch(mode=0o600)
-            self._stage2_complete = True
             # The host-setup snapshot is the last change to the OS state.
             # Only NOW, after the marker external pollers watch for already
             # exists on disk, revoke the controller key: this used to run
@@ -821,7 +835,6 @@ class Installer:
                 # Neither completion claim may survive a failed stage two.
                 self._completion_marker.unlink(missing_ok=True)
                 self._stage2_installer_sentinel.unlink(missing_ok=True)
-                self._stage2_complete = False
             self.state.save(status="failed", phase="stage2", last_error=str(exc))
             self._restore_apt_timers_after_failure()
             try:
@@ -1075,9 +1088,11 @@ class Installer:
 
     def disable_stage2(self) -> None:
         self._run(["/usr/bin/systemctl", "disable", "vbpub-bootstrap-stage2.service"], "disable stage2 unit")
-        marker = Path(self.config.state_dir) / "stage2_done"
         if not self.actions.dry_run:
-            marker.touch(mode=0o600)
+            self._completion_marker.touch(mode=0o600)
+            # Disabling is an installer decision that stage two must never run
+            # again, so both the caller-facing marker and the unit sentinel are set.
+            self._stage2_installer_sentinel.touch(mode=0o600)
         self._mark_step("stage2", "disabled", "unit disabled and completion marker set")
 
     def _apt_get(self, args: list[str], description: str, dangerous: bool = False) -> str:

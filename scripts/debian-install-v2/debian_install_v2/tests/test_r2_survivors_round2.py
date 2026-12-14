@@ -29,7 +29,12 @@ from debian_install_v2 import actions as actions_module
 from debian_install_v2 import layout_policy as lp
 from debian_install_v2.actions import ActionError, HostActions
 from debian_install_v2.config import Config, ConfigError, load_config
-from debian_install_v2.installer import HostIdentityRefusal, Installer, InstallerError
+from debian_install_v2.installer import (
+    STAGE2_INSTALLER_COMPLETE_SENTINEL,
+    HostIdentityRefusal,
+    Installer,
+    InstallerError,
+)
 from debian_install_v2.state import StateStore
 from debian_install_v2.tests.test_btrfs_root import (
     VALID_PARTITIONING,
@@ -525,23 +530,22 @@ def test_installer_line_457_swap_off_plans_report_no_swap_allocation(
     assert "Swap partition:" not in message
 
 
-def test_installer_line_660_a_completed_rerun_still_reports_stage2_complete(
+def test_legacy_completed_state_still_reports_stage2_complete(
     tmp_path: Path,
+    monkeypatch,
 ) -> None:
-    """installer.py:660 `self._stage2_complete = True` (completed-rerun early return).
+    """A legacy marker plus completed state remains a completed-rerun no-op.
 
-    The marker is created AFTER the installer was constructed, so the
-    constructor's own `_completion_marker.exists()` check is False and line
-    660 is the only thing that reports the completed state. True->False leaves
-    `stage2_complete` False although the run is a completed no-op.
+    The marker and manifest are created AFTER the installer was constructed,
+    proving the predicate must be evaluated dynamically rather than cached.
     """
-    installer = _btrfs_installer(tmp_path)
+    installer = _resume_btrfs_installer(tmp_path, BoundaryActions(), monkeypatch)
     marker = Path(installer.config.state_dir) / "stage2_done"
-    marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()
+    installer.state.save(phase="done", status="success")
 
-    assert installer.resume() is False
     assert installer.stage2_complete is True
+    assert installer.resume() is False
 
 
 def _failing_resume_installer(tmp_path: Path, monkeypatch, stage2) -> Installer:
@@ -572,10 +576,10 @@ def _ext4_installer(tmp_path: Path, monkeypatch) -> Installer:
     return installer
 
 
-def test_installer_line_739_a_post_stage2_failure_keeps_the_completion_marker(
+def test_post_stage2_failure_keeps_the_completion_marker(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:739 `stage2_returned = True`.
+    """The stage2-returned flag separates completed work from earlier failure.
 
     True->False makes the failure path believe stage2 never returned, so an
     exception from the controller-key step (which runs only after stage2
@@ -584,7 +588,16 @@ def test_installer_line_739_a_post_stage2_failure_keeps_the_completion_marker(
     """
     installer = _failing_resume_installer(tmp_path, monkeypatch, lambda: None)
     marker = Path(installer.config.state_dir) / "stage2_done"
-    installer._stage2 = marker.touch
+    sentinel = (
+        Path(installer.config.state_dir) / STAGE2_INSTALLER_COMPLETE_SENTINEL
+    )
+
+    def complete_stage2() -> None:
+        installer.state.save(phase="done", status="success")
+        marker.touch()
+        sentinel.touch()
+
+    installer._stage2 = complete_stage2
     monkeypatch.setattr(
         installer, "_remove_controller_ssh_key",
         lambda: (_ for _ in ()).throw(RuntimeError("key removal boom")),
@@ -593,16 +606,16 @@ def test_installer_line_739_a_post_stage2_failure_keeps_the_completion_marker(
     with pytest.raises(RuntimeError, match="key removal boom"):
         installer.resume()
     assert marker.exists()
+    assert sentinel.exists()
 
 
-def test_installer_line_744_a_completed_stage2_is_reported_as_complete(
+def test_ext4_completion_satisfies_stage2_complete_predicate(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:744 `self._stage2_complete = True` (successful-stage2 path).
+    """A successful ext4 resume satisfies the completion predicate on disk.
 
-    True->False leaves an ext4 resume that just wrote its completion marker
-    reporting `stage2_complete` False, so the caller believes a finished run
-    is still incomplete.
+    The state manifest records completion and both completion markers exist, so
+    a caller believes a finished run is complete.
     """
     installer = _ext4_installer(tmp_path, monkeypatch)
     monkeypatch.setattr(installer, "_stage2", lambda: None)
@@ -611,19 +624,26 @@ def test_installer_line_744_a_completed_stage2_is_reported_as_complete(
     assert installer.stage2_complete is True
 
 
-def test_installer_line_783_a_failure_after_a_returned_stage2_keeps_the_marker(
+def test_failure_after_returned_stage2_keeps_the_marker(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:783 `if self._is_btrfs_root() and not stage2_returned`.
+    """Only a btrfs failure BEFORE `_stage2()` returns may remove completion.
 
-    And->Or unlinks the completion marker for ANY btrfs failure, including one
-    from the retained-key prune that runs only after stage2 returned and the
-    marker exists. The original keeps the marker because stage2 itself did
-    finish.
+    A failure from the retained-key prune runs after stage2 returned and the
+    marker exists; stage2 itself did finish, so the marker must remain.
     """
     installer = _failing_resume_installer(tmp_path, monkeypatch, lambda: None)
     marker = Path(installer.config.state_dir) / "stage2_done"
-    installer._stage2 = marker.touch
+    sentinel = (
+        Path(installer.config.state_dir) / STAGE2_INSTALLER_COMPLETE_SENTINEL
+    )
+
+    def complete_stage2() -> None:
+        installer.state.save(phase="done", status="success")
+        marker.touch()
+        sentinel.touch()
+
+    installer._stage2 = complete_stage2
     monkeypatch.setattr(installer, "_controller_key_retained", lambda: True)
     monkeypatch.setattr(
         installer, "_prune_stale_controller_keys",
@@ -633,16 +653,16 @@ def test_installer_line_783_a_failure_after_a_returned_stage2_keeps_the_marker(
     with pytest.raises(RuntimeError, match="prune boom"):
         installer.resume()
     assert marker.exists()
+    assert sentinel.exists()
 
 
-def test_installer_line_784_unlink_tolerates_an_absent_marker(
+def test_stage2_failure_unlink_tolerates_an_absent_marker(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:784 `self._completion_marker.unlink(missing_ok=True)`.
+    """Stage-two failure cleanup tolerates a completion marker that never existed.
 
-    True->False makes the failure path raise FileNotFoundError from the unlink
-    when stage2 failed before any marker existed, hiding the real stage2 error
-    from the operator and from the failure notification.
+    Raising FileNotFoundError here would hide the real stage2 error from the
+    operator and from the failure notification.
     """
     def stage2_boom() -> None:
         raise RuntimeError("stage2 boom")
@@ -654,13 +674,13 @@ def test_installer_line_784_unlink_tolerates_an_absent_marker(
         installer.resume()
 
 
-def test_installer_line_785_a_failed_stage2_is_not_complete(
+def test_failed_stage2_is_not_complete(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:785 `self._stage2_complete = False` (failure path).
+    """A failed stage two must not satisfy the completion predicate.
 
-    False->True reports a failed stage2 as complete even though its exception
-    propagated and the state records the failure.
+    Failure cleanup removes both completion claims and the state records the
+    failure, so a fresh check cannot report completion.
     """
     def stage2_boom() -> None:
         raise RuntimeError("stage2 boom")
