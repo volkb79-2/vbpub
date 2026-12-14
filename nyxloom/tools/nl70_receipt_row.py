@@ -129,7 +129,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print("nl70_receipt_row: report row is current", file=sys.stderr)
                 return 0
             print(
-                "nl70_receipt_row: report row is stale; run with --write to refresh",
+                "nl70_receipt_row: report row is stale; "
+                "re-run with --write (instead of --check)",
                 file=sys.stderr,
             )
             return 1
