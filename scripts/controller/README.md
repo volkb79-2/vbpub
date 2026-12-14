@@ -1731,8 +1731,8 @@ per mode) plus one new `PreToolUse` entry. Controller thresholds: 200k INFORM, 2
 300k forced (`CTX_INFORM_AT`, `CTX_URGE_AT`, `CTX_FORCE_AT`, `CTX_FORCE_GRACE`).
 Configuration is flags or environment (`CTX_STATE_DIR`,
 `CTX_EXTRACT_CMD`,
-`CTX_READBACK_BUDGET_TOKENS` = 30000, `CTX_READBACK_TAIL_PROSE_TOKENS` =
-10000, `CTX_READBACK_GOAL_FILE`, `CTX_READBACK_GOAL_PROMPT`,
+`CTX_READBACK_BUDGET_TOKENS` and `CTX_READBACK_TAIL_PROSE_TOKENS` (defaults
+30000/10000, from `context-policy.json`), `CTX_READBACK_GOAL_FILE`, `CTX_READBACK_GOAL_PROMPT`,
 `CTX_READBACK_REDACT_PATTERNS`, `CTX_SESSION_KIND`, `CTX_HOOK_ROLE`,
 `CTX_REPO_ROOT`, `CTX_HANDOFF_FILE`, `CTX_READBACK_TIMEOUT`, `CTX_HOOK_LOG`); the
 state directory defaults to the nearest `.controller-state` at or above the hook

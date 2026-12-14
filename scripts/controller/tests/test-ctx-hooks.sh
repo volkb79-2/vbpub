@@ -1068,6 +1068,29 @@ mkdir -p "$SOLO/.controller-state"
 printf '%s' "$SOLO_JSON" | CTX_STATE_DIR='' python3 "$SOLO/scripts/controller/hooks/ctx-hooks.py" post-tool-use > "$ROOT/solo2.out" 2>&1 \
   || fail 'the script-repo fallback failed'
 [[ -f $SOLO/.controller-state/hooks/hook-log.jsonl ]] || fail 'the script repo state directory was not used'
+
+# 17b. The readback budgets are DERIVATIONS of the policy beside the hook, not
+# literals in it: an edit to the policy must move what the extract is asked for.
+# The solo tree is a real copy with its own policy file, so editing THAT one
+# cannot affect the real checkout this test runs from.
+python3 - "$SOLO/scripts/controller/context-policy.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+with open(path, encoding="utf-8") as source:
+    document = json.load(source)
+document["controller"]["readback_budget_tokens"] = 41000
+document["controller"]["readback_tail_prose_tokens"] = 7000
+with open(path, "w", encoding="utf-8") as target:
+    json.dump(document, target, indent=2)
+PY
+: > "$FAKE_EXTRACT_LOG"
+printf '%s' "$SOLO_JSON" | CTX_STATE_DIR='' python3 "$SOLO/scripts/controller/hooks/ctx-hooks.py" pre-compact \
+  --state-dir "$ROOT/state-solo3" --extract "$BIN/fake-extract" > "$ROOT/solo3.out" 2>&1 \
+  || fail 'a pre-compact build from the solo tree failed'
+contains "$FAKE_EXTRACT_LOG" '--budget-tokens 41000' \
+  'the readback budget follows the policy file, not a literal in the hook'
+contains "$FAKE_EXTRACT_LOG" '--tail-prose-tokens 7000' \
+  'the prose tail follows the policy file, not a literal in the hook'
 [[ ! -e $ROOT/elsewhere/.controller-state ]] || fail 'the hook wrote under the cwd'
 
 # 18. pre-tool-use, the forced yield: 5 grace calls from 300k, then every call is denied except the
