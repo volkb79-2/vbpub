@@ -61,7 +61,8 @@ verb you have not checked is a usage error (exit 2), not a silent plain-text run
 
 ```bash
 cmru release --dry-run               # plan the whole transaction, change nothing
-cmru release                         # isolated: prepare, gate, integrate, tag, build, publish
+cmru release                         # isolated from the checked-out commit: prepare → gate → tag → build → publish → promote
+cmru release --from-origin-main      # explicit fetched-origin snapshot instead of HEAD
 cmru release ciu --set-version 7.0.0 # explicit version (exactly one project)
 cmru release ciu --from-worktree     # release the exact pushed feature branch commit
 cmru release ciu --from-worktree --secret-file /path/to/main/cmru.secret.toml
@@ -81,17 +82,23 @@ project's gate, or hand-tag to get around a failing gate on your own; a project 
 is still refused; `--resume` uses the recorded choice and refuses the flag. A body retry (`cmru publish <project> --from-checkout --release-tag TAG`) restates the fact from evidence and otherwise refuses until `--gates-ran` or `--gates-skipped REASON` is given.
 
 `cmru release` runs the ENTIRE release as one transaction in its own worktree.
-By default it snapshots `origin/main` (`--allow-uncommitted` allows project edits
-to be omitted from that snapshot; `--ahead-check-ref REF` sets the local-ahead
-guard's comparison ref). Those two options apply only to the default source and
-are refused for feature-source releases or resumes. `--ref` is a deprecated alias
-of `--ahead-check-ref`.
+By default it releases the exact checked-out commit, so a real HEAD release refuses uncommitted
+changes under selected-project paths. `--from-origin-main` explicitly releases the fetched
+`origin/main` snapshot instead. `--allow-uncommitted` is valid only with that explicit option:
+it omits project edits from the fetched snapshot and is refused for HEAD, feature-source and
+resume. Local-main ahead/behind is advisory, never an upfront refusal. `--ahead-check-ref REF`
+sets the comparison ref for that advisory report; `--ref` is its deprecated alias.
 `--from-worktree` instead requires a clean named non-main branch whose fetched
 `origin/<branch>` tip exactly matches local `HEAD`. It supports one Git family,
 does not push the source branch or update/sync either main, and retains its
-generated same-named origin candidate after publication as the PR branch. The
-release may be public before the PR merges; use a fast-forward or merge commit
-to preserve the tagged SHA. `--secret-file PATH` explicitly selects the root
+generated same-named origin candidate after publication as the PR branch. A successful default
+release removes the candidate worktree but retains `origin/<candidate>` as the branch carrying
+the tagged commit; retire it with `cmru abandon <candidate>` once its merge state is resolved.
+The release may be public before the PR merges; use a fast-forward or merge commit
+to preserve the tagged SHA. If publication succeeds but promotion fails, the run exits non-zero
+with the artifacts, branch, tagged SHA and worktree preserved; `origin/main` and local main remain
+unchanged. Merge the branch into main (fast-forward or `--no-ff`, preserving the tagged SHA),
+then run `cmru abandon <candidate>`. `--secret-file PATH` explicitly selects the root
 credential document; an inferred path in another worktree is advice only.
 After the PR merge, run `cmru abandon <candidate> --dry-run` from a checkout
 with origin credentials, usually the main checkout; `abandon` has no `--secret-file` (only
@@ -264,7 +271,8 @@ resume target that does not match the retained scope), `3` prerequisite missing 
 required tool, a credential such as `GITHUB_PUSH_PAT`, a declared step or a derived
 working directory is absent, or cmru is not installed as a distribution), `4`
 refused by policy or verification with nothing changed (an unsafe or incomplete
-retained build record, no release gate declared, local `main` ahead of origin), `5`
+retained build record, no release gate declared, `--allow-uncommitted` on HEAD, or
+dirty selected-project paths), `5`
 a registry rate limit stopped a `versions` verb (partial progress is saved; rerun later).
 
 A deliberate refusal prints one `[ERROR] <message>` line with its exit code; it is
