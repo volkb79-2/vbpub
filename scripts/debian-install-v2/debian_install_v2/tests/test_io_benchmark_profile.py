@@ -214,7 +214,7 @@ STUB_BUDGETS = {"veryquick": 210, "quick": 720, "standard": 3600}
 
 
 def runner_argv(root: Path, *, profile: str, state_dir: Path, output: Path) -> list[str]:
-    """The exact argv shape the installer builds (installer.py:3729-3741)."""
+    """The exact runner argv shape built by ``Installer._run_io_benchmark``."""
     return [
         str(root / "tools" / "iobench-install-runner"),
         "--profile", profile,
@@ -365,7 +365,7 @@ def test_the_runner_argv_passes_the_production_allowlist_and_the_old_shape_does_
 
 @pytest.mark.parametrize("profile", IO_BENCHMARK_PROFILES)
 def test_a_failure_before_the_runner_starts_still_names_the_rung(tmp_path, profile):
-    """The generic warned path (installer.py:3768) names the rung, not only its `started` detail."""
+    """``Installer._run_io_benchmark``'s warned path names the rung, not only its `started` detail."""
     installer, disk = make(tmp_path, io_benchmark_profile=profile)
     make_span(installer, disk)
     disk.fail["apt-get"] = "simulated apt-get failure: install fio"   # before the runner starts

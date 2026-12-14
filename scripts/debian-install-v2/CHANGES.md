@@ -5,10 +5,13 @@ All notable changes to debian-install-v2 are recorded here.
 ## [Unreleased]
 
 ### Fixed
-- A plan that would require shrinking a btrfs root is refused before any ext-only probe. A swap
-  shrink names `reduce swap_disk_total_gb` as its remedy. A fixed root target is classified as
-  plan-caused directly; other root kinds are classified by re-planning the same pool without tail
-  swap. Plan-caused refusals name both sizes with sectors and give the remedy for that root kind.
+- A plan that would require shrinking a btrfs root is refused before any ext-only probe. A fixed
+  root target is classified as plan-caused directly; other root kinds are classified by
+  re-planning the same pool without tail swap. Remedies are re-planned before they are named: a
+  fixed root says to lower data/reserve allocations or use a larger disk when raising the root
+  alone is rejected, and a swap shrink names `swap_policy: "off"` when the legal 1 GiB minimum
+  still shrinks. Percentage-root, `"*"`-root, and size-bearing refusal messages remain in sync
+  with the accepted planner contract.
 
 ### Changed (btrfs root owns the disk plan; ROOT_GIB geometry)
 - A btrfs root now takes the SAME disk plan as an ext4 root: the root partition
@@ -217,7 +220,7 @@ All notable changes to debian-install-v2 are recorded here.
   four remaining survivors are recorded as equivalent by proof, not waived:
   `_completion_skip_summary()` (`return ""` whose sole caller tests truthiness),
   `_configure_btrfs_subvolumes()` (`mounted` is reassigned on both paths before it is
-  read), and `layout_policy.py:236` (the only `DataVolume` construction whose
+  read), and `layout_policy.DataVolume` (the only construction whose
   `nocow` field is read always passes it explicitly). No installer behaviour
   changed.
 

@@ -87,7 +87,8 @@ and the disk gained `@cow`, a grown root and the `/srv/cow` row. So (a) is a wor
 
 ## IMPLEMENTED, REMOTE GATE PENDING (DIV2-BL-30, 2026-12-14): the ext-only shrink-safety probe DID run on a btrfs root before the fix
 
-**Implemented in `45b41090d`, with the cause-specific refusal completed in `05878af2e`.** The branch was cherry-picked onto
+**Implemented in `45b41090d`, with the fixed/swap cause refusal in `05878af2e` and the
+measured counterfactual classification in `0b7e1e01f`.** The branch was cherry-picked onto
 `origin/main` because its original commit `9547de15d` was on a separate line based on an older
 integration head, not on the current `origin/main`. `_validate_root_shrink_target` now refuses a
 btrfs shrink plan at the decision point, and `_root_filesystem_facts` carries a generic refusal
@@ -98,21 +99,22 @@ the root kind:
 
 ```
 swap-caused:
-the btrfs root cannot be shrunk to fit swap; reduce swap_disk_total_gb or use a larger disk
+the btrfs root cannot be shrunk to fit swap; <a re-planned remedy: reduce swap only when 1 GiB (the legal minimum) preserves the current root; otherwise set swap_policy: "off", or use a larger disk>
 
 plan-caused, fixed root:
-the plan itself would shrink the btrfs root from 20.000 GiB (41943040 sectors) to 10.000 GiB (20971520 sectors); btrfs cannot shrink it; raise partitioning.root to at least the current 20.000 GiB (41943040 sectors)
+the plan itself would shrink the btrfs root from the current fixed size to the configured smaller size; btrfs cannot shrink it; raise partitioning.root to at least the current size, when that re-plan fits, otherwise lower partitioning.data/partitioning.reserve_gb or use a larger disk
 
 plan-caused, percentage root:
-the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; raise partitioning.root or support it with a larger pool
+the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; raising partitioning.root requires lowering the partitioning.data volume percentages in the same change, or use a larger pool
 
 plan-caused, "*" root:
-the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; use more disk space or a smaller data/reserve allocation
+the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; use a larger disk or smaller partitioning.data/partitioning.reserve_gb allocations
 ```
 
 Fake-boundary tests cover both causes, a dry run, the pre-supplied-facts decision point, the action
-list, every root-kind remedy, the swap-less-plan exception, size rendering, and the unchanged ext4
-probe/error shape. The remote gate witness is still pending.
+list, every root-kind remedy, the same-argument re-plans that prove a fixed root and percentage
+rebalance fit, the legal-minimum-swap/swap-off split, the swap-less-plan exception, size rendering,
+and the unchanged ext4 probe/error shape. The remote gate witness is still pending.
 
 **Known limitation (pre-existing, not fixed on this branch).** `_is_btrfs_root()` fails open before
 discovery because `root_fs` defaults to `"ext4"` and `_discover_root()`'s dry-run branch hardcodes
@@ -938,7 +940,7 @@ input.
 
 **Finding.** `budget_per_candidate` is `auto`, derived from the baseline measured at start. A quiet baseline (46.5 s, bound 139.6 s) followed by a loaded host ended eight slow `layout_policy.py` candidates as `budget_exceeded` with reason `LANE_TIMEOUT` although the lane bound was far off; under a loaded baseline (97.8 s, bound 293 s) the same head had none. Resume rejected earlier records in a new checkout: the 14-record rejection of 2026-11-24 is explained by the absolute `{worktree}` `PYTHONPATH` that `c2d7d6729`..`2ea1912ca` put in `env_passthrough` (assay B577's filed cause); the 186-record rejection of 2026-11-25 happened at a head where that value was ALREADY checkout-relative, and its cause (from code and recorded fingerprints, not reproduced) is the per-run `assay-liveness-*` directory that liveness, on by default in the old lane, prepends to the passed-through `PYTHONPATH` (`liveness.py:600-603`, `mutation.py:1601-1609`). A `kind = "command"` lane cannot shard either way.
 
-**Do.** Convert the lane to a native R2 assay lane (shards, resume across checkouts) and take the verdict off host load: assay's CPU-time bound when it lands, else an explicit `budget_per_candidate` from the measured slow candidates (it is part of the judge identity, so it rebinds records). Check whether one per-candidate timeout should stop the remaining candidates. Record the four equivalent survivors (`_completion_skip_summary()`, `_configure_btrfs_subvolumes()`, `layout_policy.py:236`; proofs in CHANGES.md, not waivers). In the `_ensure_btrfs_subvolume()` survivor test, also assert that no create-path `btrfs subvolume create` is planned.
+**Do.** Convert the lane to a native R2 assay lane (shards, resume across checkouts) and take the verdict off host load: assay's CPU-time bound when it lands, else an explicit `budget_per_candidate` from the measured slow candidates (it is part of the judge identity, so it rebinds records). Check whether one per-candidate timeout should stop the remaining candidates. Record the four equivalent survivors (`_completion_skip_summary()`, `_configure_btrfs_subvolumes()`, `layout_policy.DataVolume`; proofs in CHANGES.md, not waivers). In the `_ensure_btrfs_subvolume()` survivor test, also assert that no create-path `btrfs subvolume create` is planned.
 
 **Done (2026-11-26, this worktree).** `run-gate.toml [lanes.r2]` is `kind = "assay"` / `assay_lane = "r2"` (tester-unified, cgprofile observer, `jobs = 2`, `budget = "450m"`, `resources` 2g/8192 pids/`io_sync = "durable"`, no `shared`), so `--shard`, `--merge-shards`, `--carry-over`, `--merge-state` and `--only-candidates` are legal on it. `assay.toml [lanes.r2]` keeps its judge policy and now DECLARES a checkout-relative env (`PYTHONPATH = ".:../../libraries/cowtree/src"`) with `PATH` as the only passthrough: PYTHONPATH is out of `env_passthrough` entirely, so no passthrough value can carry a checkout path into `judge_sha256`, which is stronger than the relative value `c17b2f5f9` had already put there before this change (`f57ae80e2`). `judge.mutation.budget_per_candidate = "10m"` replaces `auto` (twice the 293 s bound under which all 194 candidates completed). The `_ensure_btrfs_subvolume()` test asserts no create-path argv is planned. `docs/R2-RUNBOOK.md` carries the procedure. Verified locally: `assay.cli lanes` accepts the lane, and `assay.cli plan r2 --request-base fdf60ffdc` plans 194 (shards 0/3 58, 1/3 72, 2/3 64); `run-gate r2 --shard 0/3 --dry-run` builds the native argv with `--shard`, `--merge-state` and `--jobs 2`; `run-gate r2 --merge-shards 3 --dry-run` REFUSES with the three missing store paths, which is the strict-merge proof.
 

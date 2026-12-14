@@ -138,5 +138,5 @@ at candidate #1.
 
 `_completion_skip_summary()` (`return ""` whose caller tests truthiness),
 `_configure_btrfs_subvolumes()` (`mounted` is reassigned on both paths) and
-`layout_policy.py:236` are EQUIVALENT **by proof, not waived**
+`layout_policy.DataVolume` is EQUIVALENT **by proof, not waived**
 (`../CHANGES.md`); a NEW survivor needs killing tests.

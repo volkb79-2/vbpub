@@ -98,22 +98,22 @@ BTRFS_ROOT_SHRINK_REFUSAL = (
 )
 BTRFS_SWAP_ROOT_SHRINK_REFUSAL = (
     "the btrfs root cannot be shrunk to fit swap; "
-    "reduce swap_disk_total_gb or use a larger disk"
+    "{remedy}"
 )
 BTRFS_PLAN_ROOT_SHRINK_FIXED_REFUSAL = (
     "the plan itself would shrink the btrfs root from {current_size} to "
-    "{planned_size}; btrfs cannot shrink it; raise partitioning.root to at least "
-    "the current {current_size}"
+    "{planned_size}; btrfs cannot shrink it; {remedy}"
 )
 BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL = (
     "the plan itself would shrink the btrfs root from {current_size} to "
-    "{planned_size}; btrfs cannot shrink it; raise partitioning.root or support "
-    "it with a larger pool"
+    "{planned_size}; btrfs cannot shrink it; raising partitioning.root requires "
+    "lowering the partitioning.data volume percentages in the same change, or "
+    "use a larger pool"
 )
 BTRFS_PLAN_ROOT_SHRINK_STAR_REFUSAL = (
     "the plan itself would shrink the btrfs root from {current_size} to "
-    "{planned_size}; btrfs cannot shrink it; use more disk space or a smaller "
-    "data/reserve allocation"
+    "{planned_size}; btrfs cannot shrink it; use a larger disk or smaller "
+    "partitioning.data/partitioning.reserve_gb allocations"
 )
 _LOG = logging.getLogger("debian_install_v2.installer")
 
@@ -2926,17 +2926,35 @@ MaxFileSec=1month
                 planned_size = _root_size_evidence(target_sectors)
                 if root_spec.root.kind == "gib":
                     template = BTRFS_PLAN_ROOT_SHRINK_FIXED_REFUSAL
+                    remedy = self._btrfs_fixed_root_raise_remedy(
+                        root_spec,
+                        root_start=root_start,
+                        pool_end=pool_end_without_tail_swap,
+                        current_sectors=current_sectors,
+                    )
                 elif root_spec.root.kind == "percent":
                     template = BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL
+                    remedy = ""
                 else:
                     template = BTRFS_PLAN_ROOT_SHRINK_STAR_REFUSAL
+                    remedy = ""
                 raise InstallerError(
                     template.format(
                         current_size=current_size,
                         planned_size=planned_size,
+                        remedy=remedy,
                     )
                 )
-            raise InstallerError(BTRFS_SWAP_ROOT_SHRINK_REFUSAL)
+            raise InstallerError(
+                BTRFS_SWAP_ROOT_SHRINK_REFUSAL.format(
+                    remedy=self._btrfs_swap_reduction_remedy(
+                        root_spec,
+                        root_start=root_start,
+                        current_sectors=current_sectors,
+                        pool_end_without_tail_swap=pool_end_without_tail_swap,
+                    )
+                )
+            )
         sector = 512
         target_bytes = target_sectors * sector
         minimum_root_bytes = self.config.preserve_root_size_gb * GIB
@@ -2964,6 +2982,100 @@ MaxFileSec=1month
                 f"root size is {target_bytes / GIB:.2f} GiB (including a 256 MiB safety margin); "
                 "remove data or reduce the swap target"
             )
+
+    def _btrfs_fixed_root_raise_remedy(
+        self,
+        root_spec: layout_policy.DiskSpec,
+        *,
+        root_start: int,
+        pool_end: int,
+        current_sectors: int,
+    ) -> str:
+        """Name a fixed-root remedy only after re-planning the classifier arguments."""
+        current_size = _root_size_evidence(current_sectors)
+        minimum_gib = max(
+            1,
+            (current_sectors * 512 + GIB - 1) // GIB,
+        )
+        raise_spec = replace(
+            root_spec,
+            root=layout_policy.Size("gib", minimum_gib),
+        )
+        try:
+            raise_plan = layout_policy.plan_pool(
+                raise_spec,
+                root_start=root_start,
+                pool_end=pool_end,
+                root_current_size=current_sectors,
+                min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
+            )
+        except layout_policy.LayoutPolicyError as exc:
+            return (
+                f"raise partitioning.root to at least the current {current_size}, "
+                f"but that root alone is rejected by plan_pool ({exc}); lower "
+                "partitioning.data volume sizes or partitioning.reserve_gb, "
+                "or use a larger disk"
+            )
+        if raise_plan.root_size < current_sectors:  # pragma: no cover - fixed root cannot shrink
+            return (
+                f"raise partitioning.root to at least the current {current_size}, "
+                "but the re-planned root still shrinks; use a larger disk"
+            )
+        return f"raise partitioning.root to at least the current {current_size}"
+
+    def _btrfs_swap_reduction_remedy(
+        self,
+        root_spec: layout_policy.DiskSpec,
+        *,
+        root_start: int,
+        current_sectors: int,
+        pool_end_without_tail_swap: int,
+    ) -> str:
+        """Name a swap reduction only when a second plan_pool call proves it works."""
+        minimum_swap_sectors = layout_policy.SECTORS_PER_GIB
+        minimum_pool_end = pool_end_without_tail_swap - minimum_swap_sectors
+        try:
+            minimum_plan = layout_policy.plan_pool(
+                root_spec,
+                root_start=root_start,
+                pool_end=minimum_pool_end,
+                root_current_size=current_sectors,
+                min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
+            )
+        except layout_policy.LayoutPolicyError:
+            minimum_plan = None
+        if minimum_plan is not None and minimum_plan.root_size >= current_sectors:
+            return (
+                "reduce swap_disk_total_gb to 1 GiB (the legal minimum; re-planned "
+                f"root {_root_size_evidence(minimum_plan.root_size)}) or use a larger disk"
+            )
+
+        try:
+            swap_off_plan = layout_policy.plan_pool(
+                root_spec,
+                root_start=root_start,
+                pool_end=pool_end_without_tail_swap,
+                root_current_size=current_sectors,
+                min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
+            )
+        except layout_policy.LayoutPolicyError:
+            swap_off_plan = None
+        if swap_off_plan is not None and swap_off_plan.root_size >= current_sectors:
+            minimum_note = (
+                "is also rejected by plan_pool"
+                if minimum_plan is None else
+                f"still leaves root at {_root_size_evidence(minimum_plan.root_size)}"
+            )
+            return (
+                f"reduce swap_disk_total_gb to 1 GiB (the legal minimum) {minimum_note}; "
+                'set swap_policy: "off" (re-planned root '
+                f"{_root_size_evidence(swap_off_plan.root_size)}) or use a larger disk"
+            )
+        return (
+            "use a larger disk or lower the partitioning.data/"
+            "partitioning.reserve_gb allocations; neither the minimum-swap nor "
+            "swap-off re-plan preserves the current root"
+        )
 
     def _btrfs_plan_shrinks_without_tail_swap(
         self,
