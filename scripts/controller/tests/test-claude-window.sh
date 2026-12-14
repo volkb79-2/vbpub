@@ -10,7 +10,7 @@ set -uo pipefail
 #   * `remain-on-exit` set on it (AGC-22: the window outlives its harness);
 #   * the account decides the route: `subscription` -> plain claude, `opendesign:volker`
 #     -> claude-od with CLAUDE_OD_ACCOUNT=volker and the key read from the FILE (never argv);
-#   * `--resume ID` continues that session; `--new` is a fresh one;
+#   * `--resume ID` continues that session; a bare claude is a fresh one (there is no --new flag);
 #   * a pane that exits (pane_dead=1) is reported as a DEATH (exit 3), not a slow start;
 #   * not inside tmux is a usage refusal (exit 2), and nothing is created.
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -47,7 +47,11 @@ case ${1-} in
   set-option) printf '%s\0' "$@" >> "$CW_SETOPT"; exit 0 ;;
   capture-pane)
     [[ ${CW_DEAD:-0} == 1 ]] && exit 1
-    [[ ${CW_READY:-1} == 1 ]] && printf 'some output\n\n> \n? for shortcuts\n' || printf 'login dialog\n'
+    # The REAL settled idle shape (measured on 2.1.346): the input row, a rule under it, and
+    # the mode line. `? for shortcuts` is one rotating tip and appears only sometimes, which is
+    # why the launcher must not depend on it.
+    if [[ ${CW_READY:-1} == 1 ]]; then printf 'some output\n\n──────────────────────────────\n❯ \n──────────────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n'
+    else printf 'login dialog\n'; fi
     exit 0 ;;
   *) exit 2 ;;
 esac
@@ -90,7 +94,7 @@ pane_command() { # the element that is the PANE COMMAND: it starts with `env -u 
   printf ''
 }
 
-# 1. New session, subscription account: a DETACHED window, remain-on-exit, plain claude --new.
+# 1. New session, subscription account: a DETACHED window, remain-on-exit, plain claude.
 out=$(run --name cmru 2>"$ROOT/err1"); rc=$?
 [[ $rc -eq 0 ]] || fail "new-session launch exited $rc: $(cat "$ROOT/err1")"
 [[ $out == '%7' ]] || fail "pane id not printed on stdout (got: $out)"
@@ -105,11 +109,13 @@ contains remain-on-exit "${s[@]}"
 contains on "${s[@]}"
 cmd=$(pane_command)
 [[ $cmd == *"'claude'"* ]] || fail "plain claude is not the pane command: $cmd"
-[[ $cmd == *"'--new'"* ]] || fail "claude was not started with --new: $cmd"
+# `--new` is NOT a claude flag (measured 2.1.346: "unknown option '--new'", so every default
+# start died); a bare claude is the fresh session.
+[[ $cmd != *"'--new'"* ]] || fail "claude was started with a flag it does not have: $cmd"
 [[ $cmd != *claude-od* ]] || fail 'claude-od ran for the subscription account'
 [[ $cmd == *'-u CLAUDE_CODE_SESSION_ID'* ]] || fail 'the caller session id was not stripped from the new window'
 
-# 2. Resume an id: claude --resume <id>, and it must NOT be a fresh --new.
+# 2. Resume an id: claude --resume <id>, and no --new either.
 out=$(run --resume 1b51f133-6891-457d-a531-323b611404ef 2>"$ROOT/err2"); rc=$?
 [[ $rc -eq 0 ]] || fail "resume launch exited $rc: $(cat "$ROOT/err2")"
 cmd=$(pane_command)

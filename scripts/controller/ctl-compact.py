@@ -121,7 +121,10 @@ def read_caps(config: Path) -> dict[str, int]:
 # The one thing that must be true BEFORE anything is written: the pane is a Claude Code session
 # sitting at an empty input line. The markers are the same ones resime-lib.sh uses, because two
 # tools disagreeing about "idle" is how text gets typed into a running turn.
-IDLE_MARKER = "? for shortcuts"
+# An idle pane's proof. `? for shortcuts` is one of the ROTATING tips and a settled pane often shows
+# the mode line instead (measured 2026-12-14 on 2.1.346: a fresh idle pane, several alike, none carried
+# the tip), so either is accepted. Both are footer text, never something a transcript line prints.
+IDLE_MARKERS = ("? for shortcuts", "bypass permissions on")
 BUSY_MARKERS = ("esc to interrupt", "ctrl+b to run in background", "waiting for")
 # The marker an EMPTY-but-in-use prompt shows. A controller's own pane, in its own turn, is exactly
 # this: the prompt is clear (nothing typed) and the turn is running. That is not a hazard - nothing
@@ -146,7 +149,7 @@ def pane_state_from_text(captured: str, pane: str = "%test") -> dict[str, Any]:
     lines = [line for line in captured.splitlines() if line.strip()]
     footer = "\n".join(lines[-8:])
     busy = next((marker for marker in BUSY_MARKERS if marker in footer), None)
-    idle = IDLE_MARKER in footer
+    idle = any(marker in footer for marker in IDLE_MARKERS)
     # "Own turn" is busy ONLY in the `esc to interrupt` sense: the harness is generating, the input
     # line is EMPTY, nothing can be typed into it, and no dialog waits. A draft, a dialog or a
     # missing box is not this state, so it stays a refusal. The draft check looks at the FOOTER

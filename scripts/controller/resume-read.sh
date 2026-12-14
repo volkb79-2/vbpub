@@ -250,9 +250,6 @@ read_topic() {
   # MISSING header, so a restarting session always learns which it was. There is no list
   # of which topics "have a handoff": the old hard-coded one silently dropped a project
   # trove's handoff, and a list is the thing that drifted.
-  mapfile -t caps < <(fit_caps "$CAP_STATE" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SUCCESSOR" "$CAP_PRIME" "$CAP_HEADINGS" "$CAP_SECTION8" "$CAP_DECISION_FILE")
-  CAP_STATE=${caps[0]} CAP_BLOCK=${caps[1]} CAP_UPDATES=${caps[2]} CAP_SUCCESSOR=${caps[3]}
-  CAP_PRIME=${caps[4]} CAP_HEADINGS=${caps[5]} CAP_SECTION8=${caps[6]} CAP_DECISION_FILE=${caps[7]}
   # A registered session directory owns this role's STATE/HANDOFF/HANDOVER;
   # the central topic directory is frozen durable history and is only read when
   # the session has no such file (e.g. before the first migration).
@@ -260,6 +257,16 @@ read_topic() {
   local sdir
   sdir=$(session_dir "$topic" "$state")
   if [[ -n $sdir && -e $sdir/STATE.md ]]; then base=$sdir; fi
+  # The decision cap belongs in the budget ONLY when the slice is printed. Counting it
+  # unconditionally scaled every other slice down by its share (STATE 15000 -> 13032 on a
+  # tree with no DECISIONS.md), which is a silent cut nobody asked for: a successor read
+  # less state than the operator's 15 kB cap allows, and the oversize warning compares
+  # against the scaled cap so it stayed quiet too.
+  local decision_cap=0
+  [[ -e $base/DECISIONS.md ]] && decision_cap=$CAP_DECISION_FILE
+  mapfile -t caps < <(fit_caps "$CAP_STATE" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SUCCESSOR" "$CAP_PRIME" "$CAP_HEADINGS" "$CAP_SECTION8" "$decision_cap")
+  CAP_STATE=${caps[0]} CAP_BLOCK=${caps[1]} CAP_UPDATES=${caps[2]} CAP_SUCCESSOR=${caps[3]}
+  CAP_PRIME=${caps[4]} CAP_HEADINGS=${caps[5]} CAP_SECTION8=${caps[6]} CAP_DECISION_FILE=${caps[7]}
   state_oversize "$base/STATE.md" "$CAP_STATE"
   whole_file "$base/STATE.md" "STATE" "$CAP_STATE"
   # Decisions survive STATE rotation, so a successor reads them from their own file. Absent is

@@ -282,22 +282,48 @@ defaults() { # defaults <SLICE>...: the committed default of each cap
   done
 }
 caps_main="$(defaults CAP_PRIME CAP_BLOCK CAP_UPDATES CAP_SECTION8 CAP_DECISIONS CAP_GIT)"
-caps_topic="$(defaults CAP_STATE CAP_BLOCK CAP_UPDATES CAP_SUCCESSOR CAP_PRIME CAP_HEADINGS CAP_SECTION8)"
-caps_plain="$(defaults CAP_STATE CAP_SUCCESSOR CAP_PRIME CAP_HEADINGS CAP_SECTION8)"
+# A topic's slices are the seven below PLUS the DECISIONS slice when the file exists, so the
+# widest shape has to count it: leaving it out let a cap that is printed on every read of a
+# tree with DECISIONS.md (the common case) go unmeasured here.
+caps_topic="$(defaults CAP_STATE CAP_BLOCK CAP_UPDATES CAP_SUCCESSOR CAP_PRIME CAP_HEADINGS CAP_SECTION8 CAP_DECISION_FILE)"
+caps_plain="$(defaults CAP_STATE CAP_SUCCESSOR CAP_PRIME CAP_HEADINGS CAP_SECTION8 CAP_DECISION_FILE)"
 TOTAL=$(defaults TOTAL)
+CAP_STATE_WANTED=$(defaults CAP_STATE)
 [[ $TOTAL =~ ^[0-9]+$ ]] || fail "RESUME_READ_TOTAL is not a number: $TOTAL"
 (( TOTAL > 0 )) || fail "RESUME_READ_TOTAL is not positive: $TOTAL"
 (( TOTAL <= 27000 )) || fail "the output budget must stay under the 30,000-character inline limit: $TOTAL"
 # (the three role shapes: main, the widest topic, and the plain topic without a HANDOFF slice)
+# The invariant is the one the runtime promises: what a role PRINTS fits the budget. A shape
+# whose written caps exceed it is legal and is scaled proportionally by fit_caps (the widest
+# topic shape does exactly that when a DECISIONS.md is present: the operator's 15000 B STATE
+# cap plus a 4000 B decision slice cannot both fit 26500). Asserting the raw sum instead made
+# this guard assert something the tool never promised, and a cap that was scaled away on
+# every read went unnoticed. So: apply the same arithmetic, then bound the result.
 budget_check() { # budget_check <role> <caps>
-  local total
-  total=$(awk '{ total += $1 } END { print total + 0 }' <<< "$2")
-  [[ $total =~ ^[0-9]+$ ]] || fail "the $1 default caps are not numbers: $2"
-  (( total <= TOTAL )) || fail "the $1 default caps sum to $total B, over the $TOTAL B budget: $2"
+  local caps=$2 sum scale=0 scaled total
+  sum=$(awk '{ total += $1 } END { print total + 0 }' <<< "$caps")
+  [[ $sum =~ ^[0-9]+$ ]] || fail "the $1 default caps are not numbers: $caps"
+  (( sum > TOTAL )) && scale=$((sum - TOTAL))
+  scaled=$(awk -v s="$sum" -v k="$scale" '{ printf "%d\n", $1 - ($1 * k + s - 1) / s }' <<< "$caps")
+  total=$(awk '{ total += $1 } END { print total + 0 }' <<< "$scaled")
+  (( total <= TOTAL )) || fail "the $1 default caps do not fit the $TOTAL B budget even after scaling: $total from $caps"
 }
 budget_check main "$caps_main"
 budget_check topic "$caps_topic"
 budget_check plain "$caps_plain"
+# The regression this shape now guards: a slice that is NOT printed must not consume budget.
+# On a topic tree with no DECISIONS.md the STATE cap has to arrive at its configured value, not
+# at a share of it (it used to arrive at 13032 of 15000, and the oversize WARN compares against
+# the scaled cap, so the cut was invisible).
+mkdir -p "$STATE/platform"
+{ printf '## Now\n'; printf 'no-decision-slice-%s\n' $(seq 1 700); } > "$STATE/platform/STATE.md"
+rm -f "$STATE/platform/DECISIONS.md"
+rr platform
+contains "$O" "cap ${CAP_STATE_WANTED} B) ==" 'an absent DECISIONS.md does not shrink the STATE cap'
+{ printf '## Now\n'; printf 'with-decision-slice-%s\n' $(seq 1 700); } > "$STATE/platform/STATE.md"
+printf '## DEC-001 — the rule\nstatus: binding\n\nthe slice is printed\n' > "$STATE/platform/DECISIONS.md"
+rr platform
+not_contains "$O" "cap ${CAP_STATE_WANTED} B) ==" 'a present DECISIONS.md shares the budget (STATE is scaled below its cap)'
 # a budget below the requested caps scales them down (proportionally, in whole bytes)
 rr main RESUME_READ_TOTAL=100 RESUME_READ_CAP_PRIME=1000
 premain=$(grep -E '^== .*\[PRIME\] ' "$O" | sed -n -E 's/.*cap ([0-9]+) B\) ==$/\1/p')

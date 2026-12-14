@@ -151,6 +151,11 @@ def test_pane_state_separates_own_turn_from_a_draft_or_dialog():
     idle = "Done\n\n> \n  ⏵⏵ bypass permissions on · ? for shortcuts"
     state = load_module().pane_state_from_text(idle)
     assert state["ready"] is True and state["idle"] is True, state
+    # Measured 2026-12-14: a settled idle pane often shows ONLY the mode line - `? for shortcuts`
+    # is one rotating tip. Reading only that marker made every healthy pane look unavailable.
+    settled = "Done\n\n> \n\n──────────────────────────────\n❯ \n──────────────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+    state = load_module().pane_state_from_text(settled)
+    assert state["ready"] is True and state["idle"] is True, state
 
 
 def test_rotation_names_a_decision_section_it_would_drop(compact, state_dir):
