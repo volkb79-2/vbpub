@@ -2832,7 +2832,7 @@ def check_configured_temp_root(path: Path, source: str) -> None:
         fail(f"{source}: temp root {path} does not exist — create this "
              "host/runner-visible directory and bind-mount it into the "
              "run-gate container if needed")
-    except OSError as exc:  # pragma: no cover - unreadable, root-only fixtures
+    except OSError as exc:
         fail(f"{source}: cannot inspect temp root {path}: {exc}")
     if stat.S_ISLNK(info.st_mode):
         fail(f"{source}: temp root {path} is a symlink — declare a real "
@@ -17339,7 +17339,7 @@ def _scratch_root(repo: Path, state: _ScratchRun) -> tuple[Path, Path]:
         return state.root, state.physical_root
     temp_root = state.temp_root if state.temp_root is not None else _builtin_temp_root()
     if state.explicit_temp_root:
-        if state.temp_root is None:  # pragma: no cover - _dispatch sets both
+        if state.temp_root is None:
             fail_infra("configured temp root is missing from scratch run state")
         check_configured_temp_root(temp_root, state.temp_root_source)
         candidate = temp_root / f"{SCRATCH_TEMP_PREFIX}{state.run_id}"
@@ -17351,7 +17351,7 @@ def _scratch_root(repo: Path, state: _ScratchRun) -> tuple[Path, Path]:
             _write_scratch_owner(candidate, state)
             physical = physical_path(candidate)
         except (OSError, GateError) as exc:
-            if created:  # pragma: no cover - mkdir succeeded, a later step failed
+            if created:
                 shutil.rmtree(candidate, ignore_errors=True)
             fail(f"{state.temp_root_source}: cannot allocate private scratch "
                  f"under {temp_root}: {exc} — make the configured "

@@ -39888,6 +39888,71 @@ class TestTempRootConfig:
         assert f"[defaults].temp_root in {project / 'run-gate.toml'}" in \
             state.temp_root_source
 
+    def test_unreadable_configured_root_refuses_by_name(
+            self, tmp_path, monkeypatch, capsys):
+        """`lstat` can fail with something other than ENOENT on a path that
+        exists; the arm must be a named refusal, not a traceback."""
+        repo = make_repo(tmp_path)
+        configured = tmp_path / "configured"
+        configured.mkdir()
+        project = make_project(
+            repo, self._HOST_LANE.replace(
+                "[environments.local]",
+                f"[defaults]\ntemp_root = {json.dumps(str(configured))}\n"
+                "[environments.local]"))
+        original_lstat = Path.lstat
+        def lstat(path, *args, **kwargs):
+            if path == configured:
+                raise PermissionError("root-only path")
+            return original_lstat(path, *args, **kwargs)
+        monkeypatch.setattr(Path, "lstat", lstat)
+        monkeypatch.chdir(project)
+        assert run_gate.main(["suite"]) == 2
+        captured = capsys.readouterr()
+        output = captured.out + captured.err
+        assert "cannot inspect temp root" in output
+        assert "root-only path" in output
+
+    def test_scratch_run_with_only_the_flag_refuses_by_name(
+            self, tmp_path, monkeypatch):
+        """A `_ScratchRun` with `explicit_temp_root` set and no root is a
+        broken caller; it must be a named infrastructure refusal, never an
+        AttributeError two frames later."""
+        repo = make_repo(tmp_path)
+        project = make_project(repo, self._HOST_LANE)
+        state = run_gate._ScratchRun(run_gate._active_scratch_run().run_id,
+                                     explicit_temp_root=True)
+        with pytest.raises(run_gate.GateInfraError) as error:
+            run_gate._scratch_root(project, state)
+        assert "missing from scratch run state" in str(error.value)
+
+    def test_a_later_allocation_failure_removes_the_made_directory(
+            self, tmp_path, monkeypatch):
+        """`mkdir` succeeding and a LATER step failing must not leave a
+        half-made scratch root behind."""
+        repo = make_repo(tmp_path)
+        configured = tmp_path / "configured"
+        configured.mkdir()
+        project = make_project(
+            repo, self._HOST_LANE.replace(
+                "[environments.local]",
+                f"[defaults]\ntemp_root = {json.dumps(str(configured))}\n"
+                "[environments.local]"))
+        state = run_gate._ScratchRun(run_gate._active_scratch_run().run_id,
+                                     temp_root=configured,
+                                     explicit_temp_root=True)
+        original_chmod = Path.chmod
+        def chmod(path, *args, **kwargs):
+            if path.parent == configured:
+                raise PermissionError("a later step refused")
+            return original_chmod(path, *args, **kwargs)
+        monkeypatch.setattr(Path, "chmod", chmod)
+        with pytest.raises(run_gate.GateError) as error:
+            run_gate._scratch_root(project, state)
+        assert "cannot allocate private scratch" in str(error.value)
+        assert not (configured / f"run-gate-{state.run_id}").exists(), \
+            "the half-made scratch root was left behind"
+
     def test_dispatch_without_an_active_scratch_run_still_refuses(
             self, tmp_path, monkeypatch, capsys):
         """`_dispatch` is a public entry point (nested invocations call it
