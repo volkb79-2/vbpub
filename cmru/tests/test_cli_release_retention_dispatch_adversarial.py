@@ -76,6 +76,7 @@ def _dispatch_fixture(monkeypatch, tmp_path, retained, *, evidence_paths=()):
 
 
 def test_resumed_release_retains_by_default_with_no_flags(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(cli.rollout, "run_post_transaction", lambda *_a, **_kw: pytest.fail("absent rollout invoked"))
     retained = [tmp_path / "demo" / "logs" / "cmru-release" / "demo-v1", tmp_path / "demo" / "artifacts" / "demo-v1"]
     workspace, seen = _dispatch_fixture(monkeypatch, tmp_path, retained)
     checked = []
