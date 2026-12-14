@@ -120,6 +120,47 @@ def _root_size_evidence(sectors: int) -> str:
     """Render root bytes without hiding MiB-scale differences."""
     return f"{sectors * 512 / GIB:.3f} GiB ({sectors} sectors)"
 
+
+def _percentage_rebalance_trial(
+    root_spec: layout_policy.DiskSpec,
+) -> layout_policy.DiskSpec | None:
+    """Trial root +1% and its competing percentage allocation -1%, in one change."""
+    step = 100
+    if root_spec.root.kind != "percent" or root_spec.root.value + step > 10000:
+        return None
+    new_root = layout_policy.Size("percent", root_spec.root.value + step)
+    if root_spec.data.kind == "partitions":
+        if not any(v.size.kind == "percent" for v in root_spec.data.volumes):
+            return None
+        volumes = tuple(
+            replace(v, size=layout_policy.Size("percent", v.size.value - step))
+            if v.size.kind == "percent"
+            else v
+            for v in root_spec.data.volumes
+        )
+        return replace(
+            root_spec,
+            root=new_root,
+            data=layout_policy.DataArea("partitions", volumes=volumes),
+        )
+    if root_spec.data.kind == "lvm":
+        pv = root_spec.data.pv_size
+        if pv.kind != "percent" or pv.value < step:
+            return None
+        return replace(
+            root_spec,
+            root=new_root,
+            data=layout_policy.DataArea(
+                "lvm",
+                vg=root_spec.data.vg,
+                volumes=root_spec.data.volumes,
+                pv_size=layout_policy.Size("percent", pv.value - step),
+                vg_free_gib=root_spec.data.vg_free_gib,
+            ),
+        )
+    return None
+
+
 TELEGRAM_MESSAGE_LIMIT = 4096
 CLOUD_INIT_USER_DATA_CACHE = "/var/lib/cloud/instance/user-data.txt"
 CLOUD_INIT_USER_DATA_CACHE_FILES = (
@@ -3047,20 +3088,25 @@ MaxFileSec=1month
         planned_sectors: int,
     ) -> str:
         """Name a percentage-root remedy only when a re-plan proves that lever."""
-        raise_spec = replace(
-            root_spec,
-            root=layout_policy.Size("percent", 10000),
-        )
-        try:
-            raise_plan = layout_policy.plan_pool(
-                raise_spec,
-                root_start=root_start,
-                pool_end=pool_end,
-                root_current_size=current_sectors,
-                min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
+        if root_spec.data.kind in {"partitions", "lvm"}:
+            raise_spec = _percentage_rebalance_trial(root_spec)
+        else:
+            raise_spec = replace(
+                root_spec,
+                root=layout_policy.Size("percent", 10000),
             )
-        except layout_policy.LayoutPolicyError:
-            raise_plan = None
+        raise_plan = None
+        if raise_spec is not None:
+            try:
+                raise_plan = layout_policy.plan_pool(
+                    raise_spec,
+                    root_start=root_start,
+                    pool_end=pool_end,
+                    root_current_size=current_sectors,
+                    min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
+                )
+            except layout_policy.LayoutPolicyError:
+                pass
         if raise_plan is not None and raise_plan.root_size > planned_sectors:
             if root_spec.data.kind == "partitions":
                 return (
