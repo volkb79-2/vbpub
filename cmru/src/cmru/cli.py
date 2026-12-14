@@ -878,8 +878,8 @@ def load_config(
             token_source=forge.github.token_source,
             github_token=forge.project_tokens.get(name, raw_field(forge.github, "token") or ""),
             tool_dependencies=tuple(parsed.tool_dependencies),
-            auto_install=parsed.auto_install,
-            remote_rollout=parsed.remote_rollout,
+            auto_install=getattr(parsed, "auto_install", {}),
+            remote_rollout=getattr(parsed, "remote_rollout", {}),
             runtime_kind=parsed.runtime_kind,
             known_project_names=known_project_names,
         )
@@ -7704,7 +7704,8 @@ def _project_config_for_release_snapshot(
         artifact_dirs=tuple(parsed.artifact_dirs), evidence_paths=tuple(parsed.evidence_paths),
         build_step=parsed.build_step, record_step=parsed.record_step,
         runtime_kind=parsed.runtime_kind, tool_dependencies=tuple(parsed.tool_dependencies),
-        auto_install=parsed.auto_install, remote_rollout=parsed.remote_rollout,
+        auto_install=getattr(parsed, "auto_install", {}),
+        remote_rollout=getattr(parsed, "remote_rollout", {}),
     )
 
 
