@@ -849,6 +849,9 @@ def test_nl70_receipt_row_cli_check_current_and_stale_without_writing(
     )
     assert stale_code == 1
     assert stale_output.out == ""
+    assert stale_output.err == (
+        "nl70_receipt_row: report row is stale; run with --write to refresh\n"
+    )
     assert report_path.read_bytes() == stale
 
 

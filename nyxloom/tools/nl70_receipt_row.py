@@ -128,7 +128,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             if updated == report:
                 print("nl70_receipt_row: report row is current", file=sys.stderr)
                 return 0
-            print("nl70_receipt_row: report row is stale", file=sys.stderr)
+            print(
+                "nl70_receipt_row: report row is stale; run with --write to refresh",
+                file=sys.stderr,
+            )
             return 1
         if args.write:
             if updated != report:
