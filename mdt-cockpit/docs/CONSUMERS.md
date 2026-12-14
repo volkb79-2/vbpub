@@ -819,7 +819,7 @@ mkdir -p ~/.config/claude-od
 cp /usr/local/share/mdt-cockpit/claude-od.d/settings.json ~/.config/claude-od/settings.json
 claude-od                                  # Github2 (default), deepseek-v4.1-flash-eco
 CLAUDE_OD_ACCOUNT=volker claude-od         # the other account, same models
-claude-od --model opus --effort max         # deepseek-v4-pro at max effort
+claude-od --model deepseek-v4-pro --effort max   # the pro sibling at max effort
 ```
 
 `claude-od` sets no `CLAUDE_CONFIG_DIR`, so Open Design sessions land in the same `~/.claude`
