@@ -917,8 +917,11 @@ from which the note tells it to stop, not a target to reach.
 
 **Pi implementers are the exception: the wrapper states their yield rule.** A
 `deepseek-pi` implementer launched through `scripts/controller/pi-impl.sh` follows the
-E-021 yield block that wrapper appends to every implementer prompt (soft 120000 tokens,
-hard 250000, set with `E021_SOFT`/`E021_HARD`), not the 200k sentence above: it yields at
+E-021 yield block that wrapper appends to every implementer prompt (the shipped
+thresholds are in `scripts/controller/context-policy.json` — `soft_tokens` 220000 and
+`hard_tokens` 252000, overridden per launch with `E021_SOFT`/`E021_HARD`; a launcher's
+own rendering wins, so read the block it appended rather than these numbers), not the
+200k sentence above: it yields at
 a subtask boundary from the soft threshold, and writes the priming brief the block
 defines. Review mode carries no block and keeps its own rules. How a controller briefs
 the run, reads the YIELD line and starts a successor is in
@@ -1032,8 +1035,9 @@ programme `PRIME-main-controller.md`, the newest `RESUME HERE #N` block of the r
 `HANDOFF.md` (`.controller-state/sessions/index.tsv`) with
 its `(#N ...)` update lines, the last 40 lines of `PROGRAM.md` section 8, the last 3 sections
 of `operator-decisions.md`, `git log --oneline -8 origin/main` and the worktree count; for a
-topic its `STATE.md` (platform and assay also the newest RESUME block of their `HANDOFF.md`),
-its successor handover only when newer than `STATE.md`, `PRIME-<topic>.md`, and the
+topic its `STATE.md` and — **decided by the FILE, not a list** — the newest RESUME block of its
+`HANDOFF.md` whenever that file has one (platform and assay do today),
+plus its topic `DECISIONS.md` when present; its successor handover only when newer than `STATE.md`, `PRIME-<topic>.md`, and the
 `PROGRAM.md` section 1-3 headings plus the section 8 tail. It is read-only and offline; a
 missing file is a `MISSING` header, not a failure. The hook then prints the handover's
 `FIRST ACTION` and `READ FIRST` lines (main controller only) and the session's own readback

@@ -40,7 +40,13 @@ where = ["src"]
 # wheel, and `agctl skills check` answers "is my copy current?" in one call. A
 # checkout-only `.claude/skills` copy was the wrong home — it is invisible on any
 # other host and silently absent in every other checkout.
-agctl = ["skills/*/*", "skills/*/**/*"]
+#
+# The two `*.sample.toml` files ship for the same reason, with a different
+# failure shape: CONSUMERS.md section 1 tells a consumer to `install` them
+# somewhere, and it had to add "run this from a checkout, a wheel does not ship
+# them" (AGC-7). A guide that cannot be followed from the artefact it documents
+# is a broken guide, so the samples travel with the module that reads them.
+agctl = ["skills/*/*", "skills/*/**/*", "*.sample.toml"]
 
 # Version from the git tag `agctl-vX.Y.Z` minted by the release contract in cmru.toml; no
 # fallback_version, so a build without git metadata fails instead of inventing a number
