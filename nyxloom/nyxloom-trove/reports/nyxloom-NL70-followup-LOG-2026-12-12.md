@@ -1298,3 +1298,59 @@
   the report says canary-rejection R3 was not run; `:29` only says the refresh
   does not claim a gate for its own changes. The earlier pointer note therefore
   misclassified `:29` as pending main/worktree text.
+
+## 2026-12-14 — Volker round-3 dispositions and final gate close-out
+
+- The Volker round-3 review at
+  `/workspaces/vbpub/artifacts/release-program-20261027/pi/reports/nyxloom-NL70-final-review-2026-12-14-volker-round3.md`
+  returned **PASS, no blockers**. Its caller-owned route and mode records say
+  `deepseek-pi-volker` and `review`; the route marker names the route, while
+  model and effort are caller-recorded separately rather than encoded by that
+  marker. The records are
+  `/workspaces/vbpub/artifacts/release-program-20261027/codex/runs/nyxloom-nl70-final-review-20261214-volker-round3.route`,
+  `.mode`, and `.done`; the now-present completion record says
+  `EXIT=0 OUTCOME=SUCCESS`.
+- Round-3 dispositions: N-A is fixed in the series report: the default-path
+  row-freshness test reads the committed report, and a stale docs-only marked
+  row can fail R0. N-G is fixed in `nyxloom/tools/nl70_receipt_row.py` and
+  `nyxloom/tests/test_usage_documentation.py` with the exact stale-row diagnostic
+  `nl70_receipt_row: report row is stale; run with --write to refresh` and an
+  exact-stderr assertion in the CLI test. N-H is fixed by correcting the
+  run-619 wrapper pointer to
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261213T204135-p703656-tester-unified-v1001.log`.
+  N-B is closed by the post-gate whole-tree proof recorded below. N-C through
+  N-F are corrected in the preceding round-3 evidence and pointer-corrections
+  append.
+- Final registered `tester-unified` gate:
+  `rgw-20261214T024233-p1695417-tester-unified-v1001`, host `v1001`, ran at
+  commit `fe3d6cc03fd610462d24536f6068efded9660042` against base
+  `846faa9a158d8355639ce1f4f9a5951cd918e441`. The structured verdict records
+  PASS, exit 0, R0 PASS, R1 PASS, 2,973/2,973 changed executable lines,
+  628/628 branches, 14 considered files, and 100.0%; Assay was
+  `12.4.2.dev3059+gfe3d6cc03`. The resolved R1 roots are `src`,
+  `tools/jsonl-metrics.py`, and `tools/nl70_receipt_row.py`. The structured
+  verdict contains the base and judged results but no run id, host, or
+  `slice_oom_kill_delta`; those run and host fields are evidenced by the
+  wrapper log. Its `slice_oom_kill_delta=0` is the host gate-slice aggregate,
+  not lane memory accounting. The lane log says `tester-unified` declares no
+  `resources.memory` and is not memory-accounted. Evidence: structured verdict
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261214T024233-p1695417-tester-unified-v1001.verdict-1.json`,
+  wrapper log
+  `/workspaces/vbpub/artifacts/release-program-20261027/logs/rgw-20261214T024233-p1695417-tester-unified-v1001.log`,
+  and controller lane log
+  `/home/vscode/controller/remote-gates/rgw-20261214T024233-p1695417-tester-unified-v1001/lane.log`.
+- The gate head is the merge commit whose second parent is current main
+  `ed5005b317c7c1068a587efa8089412d69eb3611`; the worktree was clean at that
+  head before this append. After appending, the exact whole-tree proof
+  `git diff --name-only fe3d6cc03fd610462d24536f6068efded9660042` (exit 0)
+  printed only
+  `nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md`.
+  `git diff --check` produced no output and exited 0.
+- Self-review: the review dispositions match the round-3 report and the
+  corrected report, CLI source/test, and wrapper pointer in the gate tree. The
+  gate facts are separated by their source artifacts, including the host-slice
+  scope of the OOM delta. The route marker is not presented as a model name.
+  The recorded whole-tree output is the exact sole changed path, with no
+  whitespace errors. I found no discrepancy, overclaim, or unintended file
+  change; no new gate result or release claim is made for this log-only append.
+- No gate was run for this log-only append. No release or push occurred.
