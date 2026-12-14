@@ -670,6 +670,8 @@ OnCalendar=daily
 
 TMP_MOUNT_UNIT = "tmp.mount"
 TMP_MOUNT_DROPIN = "90-vbpub-tmp-size.conf"
+TMP_MOUNT_DROPIN_DIR = f"/etc/systemd/system/{TMP_MOUNT_UNIT}.d"
+TMP_MOUNT_DROPIN_PATH = f"{TMP_MOUNT_DROPIN_DIR}/{TMP_MOUNT_DROPIN}"
 # The stock tmp.mount [Mount] Options= string this installer re-states. A
 # systemd `Options=` assignment is a string LIST, so an overriding drop-in
 # REPLACES the whole value: dropping any of these would silently change

@@ -18,8 +18,10 @@ All notable changes to debian-install-v2 are recorded here.
   `swap_policy` is `off`. `size=0` and omitting `size` were rejected (unbounded
   thrash / the same 50 % default); rationale in
   `docs/DESIGN-GUIDE.md` "The /tmp tmpfs ceiling". Before reporting success,
-  the step scans all four systemd `tmp.mount` drop-in directories and reads
-  findmnt's `OPTIONS` stdout without merging diagnostic stderr.
+  the step asks the manager for `tmp.mount`'s `DropInPaths`, `FragmentPath` and
+  `LoadState`, reads every loaded drop-in except its own, warns on another
+  `Options=` assignment or an indeterminate effective set, and reads findmnt's
+  `OPTIONS` stdout without merging diagnostic stderr.
 
 ### Changed (btrfs root owns the disk plan; ROOT_GIB geometry)
 - A btrfs root now takes the SAME disk plan as an ext4 root: the root partition

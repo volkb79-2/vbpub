@@ -14,8 +14,6 @@ reader, so a failure from one cannot masquerade as a fact from the other.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from debian_install_v2.actions import ActionError, HostActions, PlannedAction
@@ -30,16 +28,12 @@ from debian_install_v2.disk_layout import GIB, automatic_swap_size_gb
 from debian_install_v2.installer import Installer
 from debian_install_v2.templates import (
     TMP_MOUNT_DROPIN,
+    TMP_MOUNT_DROPIN_PATH,
     TMP_MOUNT_STOCK_OPTIONS_WITHOUT_SIZE,
-    TMP_MOUNT_UNIT,
     render_tmp_mount_dropin,
 )
 
-DROPIN_PATH = f"/etc/systemd/system/{TMP_MOUNT_UNIT}.d/{TMP_MOUNT_DROPIN}"
-ETC_DROPIN_DIR = str(Path(DROPIN_PATH).parent)
-RUN_DROPIN_DIR = f"/run/systemd/system/{TMP_MOUNT_UNIT}.d"
-USR_LOCAL_LIB_DROPIN_DIR = f"/usr/local/lib/systemd/system/{TMP_MOUNT_UNIT}.d"
-USR_LIB_DROPIN_DIR = f"/usr/lib/systemd/system/{TMP_MOUNT_UNIT}.d"
+DROPIN_PATH = TMP_MOUNT_DROPIN_PATH
 MOUNTINFO_PATH = "/proc/self/mountinfo"
 
 
@@ -61,10 +55,11 @@ class _RecordingActions(HostActions):
         tmp_mountinfo_error: str | None = None,
         tmp_options: str | None = None,
         tmp_options_stderr: str = "",
-        later_dropins: list[str] | None = None,
-        dropin_files: dict[str, list[str]] | None = None,
+        dropin_paths: list[str] | None = None,
         dropin_contents: dict[str, str | bytes] | None = None,
-        dropin_list_error: str | None = None,
+        systemctl_show_output: str | None = None,
+        systemctl_show_error: str | None = None,
+        load_state: str = "loaded",
         dry_run=False,
     ):
         super().__init__(dry_run=dry_run)
@@ -76,16 +71,18 @@ class _RecordingActions(HostActions):
         self.tmp_mountinfo_error = tmp_mountinfo_error
         self.tmp_options = tmp_options
         self.tmp_options_stderr = tmp_options_stderr
-        self.later_dropins = list(later_dropins or [])
-        self.dropin_files = {ETC_DROPIN_DIR: self.later_dropins}
-        self.dropin_files.update(dropin_files or {})
+        self.dropin_paths = (
+            [DROPIN_PATH] if dropin_paths is None else list(dropin_paths)
+        )
         self.dropin_contents = dict(dropin_contents or {})
-        self.dropin_list_error = dropin_list_error
+        self.systemctl_show_output = systemctl_show_output
+        self.systemctl_show_error = systemctl_show_error
+        self.load_state = load_state
         self.remount_error: str | None = None
         self.remounts: list[tuple[str, ...]] = []
         self.options_reads: list[tuple[str, ...]] = []
         self.options_merge_stderr: list[bool] = []
-        self.dropin_lists: list[str] = []
+        self.systemctl_shows: list[tuple[str, ...]] = []
         self.file_reads: list[str] = []
 
     def run(
@@ -100,6 +97,17 @@ class _RecordingActions(HostActions):
         self._validate(list(argv))
         key = tuple(argv)
         self.planned.append(PlannedAction(key, description or " ".join(argv), dangerous))
+        if argv[0] == "/usr/bin/systemctl" and argv[1:2] == ["show"]:
+            self.systemctl_shows.append(key)
+            if self.systemctl_show_error:
+                raise ActionError(self.systemctl_show_error)
+            if self.systemctl_show_output is not None:
+                return self.systemctl_show_output
+            return (
+                f"DropInPaths={' '.join(self.dropin_paths)}\n"
+                "FragmentPath=/usr/lib/systemd/system/tmp.mount\n"
+                f"LoadState={self.load_state}\n"
+            )
         if argv[0] == "/usr/bin/findmnt" and argv[-1] == "/tmp":
             field = argv[argv.index("-o") + 1]
             if field == "OPTIONS":
@@ -140,12 +148,6 @@ class _RecordingActions(HostActions):
         else:
             self.files[path] = content
 
-    def list_files(self, path: str) -> list[str]:
-        self.dropin_lists.append(path)
-        if self.dropin_list_error:
-            raise OSError(self.dropin_list_error)
-        return list(self.dropin_files.get(path, []))
-
     def read_file(self, path: str) -> str:
         self.file_reads.append(path)
         if path == MOUNTINFO_PATH:
@@ -159,7 +161,7 @@ class _RecordingActions(HostActions):
                 f"36 29 0:36 / /tmp rw,nosuid,nodev - {self.tmp_fstype} "
                 "tmpfs rw\n"
             )
-        content = self.dropin_contents.get(path, "[Mount]\nOptions=size=1G\n")
+        content = self.dropin_contents.get(path, "[Mount]\n")
         if isinstance(content, bytes):
             return content.decode("utf-8")
         return content
@@ -315,9 +317,25 @@ def test_configure_reports_success_only_after_a_matching_live_readback(tmp_path)
     assert actions.options_reads == [
         ("/usr/bin/findmnt", "-rn", "-o", "OPTIONS", "/tmp")
     ]
+    assert actions.systemctl_shows == [
+        (
+            "/usr/bin/systemctl",
+            "show",
+            "tmp.mount",
+            "-p",
+            "DropInPaths",
+            "-p",
+            "FragmentPath",
+            "-p",
+            "LoadState",
+        )
+    ]
     step = installer.state.load()["steps"]["tmp_size"]
     assert step["status"] == "success"
     assert "8 GiB" in step["detail"]
+    assert "systemctl reported 1 loaded tmp.mount drop-in" in step["detail"]
+    assert "none but ours assigns Options=" in step["detail"]
+    assert DROPIN_PATH not in actions.file_reads
 
 
 def test_configure_uses_mountinfo_when_findmnt_existence_read_fails(tmp_path):
@@ -445,6 +463,21 @@ def test_configure_ignores_separate_findmnt_stderr_on_a_valid_readback(tmp_path)
     assert "LIBMOUNT_DEBUG" not in step["detail"]
 
 
+def test_configure_warns_when_findmnt_returns_only_separate_stderr(tmp_path):
+    """An exit-zero probe with an empty stdout and a diagnostic on stderr is not a size."""
+    actions = _RecordingActions(
+        tmp_options="",
+        tmp_options_stderr="LIBMOUNT_DEBUG: diagnostic only",
+    )
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "warned"
+    assert "OPTIONS read-back ''" in step["detail"]
+    assert actions.options_merge_stderr == [False]
+    assert "LIBMOUNT_DEBUG" not in step["detail"]
+
+
 def test_configure_still_warns_on_a_real_failed_readback_with_stderr(tmp_path):
     """Separating diagnostics must not turn a genuinely wrong OPTIONS value into success."""
     actions = _RecordingActions(
@@ -471,15 +504,15 @@ def test_configure_warns_when_live_options_readback_has_multiple_lines(tmp_path)
 
 
 def test_configure_warns_when_a_later_run_dropin_assigns_options(tmp_path):
-    """A later /run Options= assignment can win over ours at boot, so the step cannot report success."""
-    later = "99-site-tmp-size.conf"
-    path = f"{RUN_DROPIN_DIR}/{later}"
+    """Every manager-loaded type-wide and control-path Options= assignment is inspected."""
+    control = "/etc/systemd/system.control/tmp.mount.d/99-site.conf"
+    type_wide = "/etc/systemd/system/mount.d/99-global.conf"
     actions = _RecordingActions(
-        dropin_files={
-            ETC_DROPIN_DIR: [TMP_MOUNT_DROPIN],
-            RUN_DROPIN_DIR: [later],
+        dropin_paths=[DROPIN_PATH, control, type_wide],
+        dropin_contents={
+            control: "[Mount]\nOptions=size=99G\n",
+            type_wide: "[Mount]\nOptions=size=50%\n",
         },
-        dropin_contents={path: "[Mount]\nOptions=size=99G\n"},
     )
     installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
     installer._configure_tmp_size()
@@ -487,112 +520,79 @@ def test_configure_warns_when_a_later_run_dropin_assigns_options(tmp_path):
     assert actions.remounts == [("/usr/bin/mount", "-o", "remount,size=8G", "/tmp")]
     step = installer.state.load()["steps"]["tmp_size"]
     assert step["status"] == "warned"
-    assert RUN_DROPIN_DIR in actions.dropin_lists
-    assert ETC_DROPIN_DIR in actions.dropin_lists
-    assert later in step["detail"]
-    assert RUN_DROPIN_DIR in step["detail"]
-    assert "later Options= drop-in" in step["detail"]
+    assert actions.systemctl_shows == [
+        (
+            "/usr/bin/systemctl",
+            "show",
+            "tmp.mount",
+            "-p",
+            "DropInPaths",
+            "-p",
+            "FragmentPath",
+            "-p",
+            "LoadState",
+        )
+    ]
+    assert control in actions.file_reads
+    assert type_wide in actions.file_reads
+    assert control in step["detail"]
+    assert type_wide in step["detail"]
+    assert "assigns Options=" in step["detail"]
 
 
-def test_configure_warns_when_a_later_usr_lib_dropin_assigns_options(tmp_path):
-    """A later basename in a vendor directory is applied after ours regardless of directory."""
-    later = "99-vendor-tmp-size.conf"
-    path = f"{USR_LIB_DROPIN_DIR}/{later}"
+def test_configure_warns_when_a_manager_loaded_vendor_dropin_assigns_options(tmp_path):
+    """The manager's loaded-path list reaches vendor drop-ins outside the write directory."""
+    path = "/usr/lib/systemd/system/tmp.mount.d/99-vendor-tmp-size.conf"
     actions = _RecordingActions(
-        dropin_files={
-            ETC_DROPIN_DIR: [TMP_MOUNT_DROPIN],
-            USR_LIB_DROPIN_DIR: [later],
-        },
+        dropin_paths=[DROPIN_PATH, path],
         dropin_contents={path: "[Mount]\nOptions=size=50%\n"},
     )
     installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
     installer._configure_tmp_size()
     step = installer.state.load()["steps"]["tmp_size"]
     assert step["status"] == "warned"
-    assert USR_LIB_DROPIN_DIR in actions.dropin_lists
     assert path in step["detail"]
-    assert "later Options= drop-in" in step["detail"]
+    assert "assigns Options=" in step["detail"]
 
 
-def test_configure_ignores_a_same_named_vendor_dropin_shadowed_by_etc(tmp_path):
-    """For one basename systemd uses the /etc file; lower-precedence duplicates are not loaded."""
-    path = f"{USR_LIB_DROPIN_DIR}/{TMP_MOUNT_DROPIN}"
+def test_configure_inspects_only_the_shadowing_manager_reported_dropin(tmp_path):
+    """A higher-precedence basename shadows its lower copy; the manager reports which one loaded."""
+    shadowing = "/etc/systemd/system/tmp.mount.d/99-shadowed.conf"
+    shadowed = "/run/systemd/system/tmp.mount.d/99-shadowed.conf"
     actions = _RecordingActions(
-        dropin_files={
-            ETC_DROPIN_DIR: [TMP_MOUNT_DROPIN],
-            USR_LIB_DROPIN_DIR: [TMP_MOUNT_DROPIN],
+        dropin_paths=[DROPIN_PATH, shadowing],
+        dropin_contents={
+            shadowing: "[Mount]\n# no Options assignment\n",
+            shadowed: "[Mount]\nOptions=size=50%\n",
         },
-        dropin_contents={path: "[Mount]\nOptions=size=99G\n"},
     )
     installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
     installer._configure_tmp_size()
     step = installer.state.load()["steps"]["tmp_size"]
     assert step["status"] == "success"
-    assert USR_LIB_DROPIN_DIR in actions.dropin_lists
-    assert path not in actions.file_reads
-
-
-def test_configure_ignores_a_same_named_run_dropin_shadowed_by_etc(tmp_path):
-    """systemd puts /etc before /run, so a same-named /run file cannot displace the one we wrote."""
-    path = f"{RUN_DROPIN_DIR}/{TMP_MOUNT_DROPIN}"
-    actions = _RecordingActions(
-        dropin_files={
-            ETC_DROPIN_DIR: [TMP_MOUNT_DROPIN],
-            RUN_DROPIN_DIR: [TMP_MOUNT_DROPIN],
-        },
-        dropin_contents={path: "[Mount]\nOptions=size=99G\n"},
-    )
-    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
-    installer._configure_tmp_size()
-    step = installer.state.load()["steps"]["tmp_size"]
-    assert step["status"] == "success"
-    assert {
-        ETC_DROPIN_DIR,
-        RUN_DROPIN_DIR,
-        USR_LOCAL_LIB_DROPIN_DIR,
-        USR_LIB_DROPIN_DIR,
-    } <= set(actions.dropin_lists)
-    assert path not in actions.file_reads
-
-
-def test_configure_ignores_a_later_readme_without_options(tmp_path):
-    """A file systemd does not load as a drop-in cannot override the mount at boot."""
-    name = "README.md"
-    path = f"{ETC_DROPIN_DIR}/{name}"
-    actions = _RecordingActions(
-        later_dropins=[TMP_MOUNT_DROPIN, name],
-        dropin_contents={path: "This README documents the later drop-ins.\n"},
-    )
-    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
-    installer._configure_tmp_size()
-    step = installer.state.load()["steps"]["tmp_size"]
-    assert step["status"] == "success"
-    assert path not in actions.file_reads
-    assert name not in step["detail"]
-
-
-def test_configure_ignores_options_in_a_later_non_conf_file(tmp_path):
-    """Example text in a file systemd does not load must not warn about an override."""
-    name = "README.md"
-    path = f"{ETC_DROPIN_DIR}/{name}"
-    actions = _RecordingActions(
-        later_dropins=[TMP_MOUNT_DROPIN, name],
-        dropin_contents={path: "Example:\nOptions=size=99G\n"},
-    )
-    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
-    installer._configure_tmp_size()
-    step = installer.state.load()["steps"]["tmp_size"]
-    assert step["status"] == "success"
-    assert path not in actions.file_reads
-    assert name not in step["detail"]
+    assert actions.systemctl_shows == [
+        (
+            "/usr/bin/systemctl",
+            "show",
+            "tmp.mount",
+            "-p",
+            "DropInPaths",
+            "-p",
+            "FragmentPath",
+            "-p",
+            "LoadState",
+        )
+    ]
+    assert shadowing in actions.file_reads
+    assert shadowed not in actions.file_reads
+    assert shadowed not in step["detail"]
 
 
 def test_configure_warns_when_a_later_conf_is_not_valid_utf8(tmp_path):
-    """An undecodable later drop-in cannot be inspected, so an override cannot be ruled out."""
-    later = "99-site-tmp-size.conf"
-    path = f"{ETC_DROPIN_DIR}/{later}"
+    """An undecodable manager-loaded drop-in cannot be inspected, so an override cannot be ruled out."""
+    path = "/etc/systemd/system/tmp.mount.d/99-site-tmp-size.conf"
     actions = _RecordingActions(
-        later_dropins=[TMP_MOUNT_DROPIN, later],
+        dropin_paths=[DROPIN_PATH, path],
         dropin_contents={path: b"\xff[Mount]\nOptions=size=99G\n"},
     )
     installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
@@ -602,6 +602,89 @@ def test_configure_warns_when_a_later_conf_is_not_valid_utf8(tmp_path):
     assert path in step["detail"]
     assert "could not be read" in step["detail"]
     assert "an Options= override cannot be ruled out" in step["detail"]
+
+
+def test_configure_succeeds_when_all_manager_reported_foreign_dropins_have_no_options(
+    tmp_path,
+):
+    """Loaded files without Options= do not contradict what our own loaded drop-in assigns."""
+    other = "/etc/systemd/system/mount.d/50-description-only.conf"
+    actions = _RecordingActions(
+        dropin_paths=[DROPIN_PATH, other],
+        dropin_contents={other: "[Mount]\n# no Options assignment\n"},
+    )
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "success"
+    assert other in actions.file_reads
+    assert "systemctl reported 2 loaded tmp.mount drop-ins" in step["detail"]
+
+
+def test_configure_fails_closed_when_manager_omits_our_written_dropin(tmp_path):
+    """A manager list that does not include our path cannot certify that our file governs."""
+    other = "/etc/systemd/system/mount.d/50-description-only.conf"
+    actions = _RecordingActions(
+        dropin_paths=[other],
+        dropin_contents={other: "[Mount]\n# no Options assignment\n"},
+    )
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "warned"
+    assert f"did not report our drop-in {DROPIN_PATH}" in step["detail"]
+    assert "effective drop-in set could not be established" in step["detail"]
+
+
+def test_configure_fails_closed_when_manager_show_fails(tmp_path):
+    """A failed manager query cannot certify the loaded set even when the live remount works."""
+    actions = _RecordingActions(systemctl_show_error="manager unavailable")
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "warned"
+    assert "could not establish tmp.mount's effective drop-in set" in step["detail"]
+    assert "manager unavailable" in step["detail"]
+    assert "an Options= override cannot be ruled out" in step["detail"]
+
+
+def test_configure_fails_closed_without_a_usable_dropin_paths_property(tmp_path):
+    """An omitted DropInPaths property is unknown manager state, never an empty verified set."""
+    actions = _RecordingActions(
+        systemctl_show_output=(
+            "FragmentPath=/usr/lib/systemd/system/tmp.mount\n"
+            "LoadState=loaded\n"
+        )
+    )
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "warned"
+    assert "omitted tmp.mount properties DropInPaths" in step["detail"]
+    assert "effective drop-in set could not be established" in step["detail"]
+
+
+def test_configure_fails_closed_on_an_empty_dropin_paths_property(tmp_path):
+    """The property is present but empty after our write, so it cannot identify a governing set."""
+    actions = _RecordingActions(dropin_paths=[])
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "warned"
+    assert "returned no usable tmp.mount DropInPaths" in step["detail"]
+    assert "an Options= override cannot be ruled out" in step["detail"]
+
+
+@pytest.mark.parametrize("load_state", ["masked", "not-found"])
+def test_configure_reports_an_unloaded_tmp_mount_honestly(tmp_path, load_state):
+    """A masked or absent unit is not governed by the drop-in, even if its path was written."""
+    actions = _RecordingActions(load_state=load_state)
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "warned"
+    assert f"LoadState={load_state}" in step["detail"]
+    assert "the written drop-in does not govern this unit" in step["detail"]
 
 
 def test_configure_caps_the_live_remount_at_host_ram(tmp_path):
