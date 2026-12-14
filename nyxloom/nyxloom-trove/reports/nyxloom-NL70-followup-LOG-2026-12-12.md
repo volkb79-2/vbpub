@@ -1443,3 +1443,31 @@ exit status: 0
 
 This records the pre-commit proof for this second log-only commit. It claims no
 gate for either post-gate log commit.
+
+## 2026-12-14 — Volker round-5 wording corrections (N-P, N-Q)
+
+- **N-P — range-proof revision clarified:** the recorded command
+  `git diff --name-only f53420a0c7a496a4f99b42b78b2af637b2cd2259..HEAD`
+  was run with `HEAD=12aa779cec4031e33bc533bd3f40e5a01284ef5e`. Its one-path
+  output proves the range through that first log-only commit, not through the
+  later `94a1af94efdbef008ebd635ec9683bc8dbead134` commit. The separate
+  fixed-SHA check was:
+
+  ```text
+  $ git diff --name-only f53420a0c7a496a4f99b42b78b2af637b2cd2259 94a1af94efdbef008ebd635ec9683bc8dbead134
+  nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md
+  exit status: 0
+  ```
+
+  This establishes that the range through `94a1af94e` contains only the
+  follow-up log. The range command above was not run at `94a1af94e`.
+- **N-Q — diagnostic history clarified:** the N-G diagnostic quoted in the
+  round-3 dispositions was accurate at that earlier revision. N-K supersedes
+  it; the current diagnostic is exactly
+  `nl70_receipt_row: report row is stale; re-run with --write (instead of --check)`.
+- Self-review of the complete pending diff: it appends only these corrections
+  to this log. The wording matches the recorded command revision, fixed SHAs,
+  and output above. `git diff --name-only` lists only this follow-up log, and
+  `git diff --check` is clean. No tests or gate were run for this log-only
+  correction; the caller will run the registered project gate on the integrated
+  candidate.
