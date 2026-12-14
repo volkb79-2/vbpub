@@ -430,7 +430,9 @@ if (( run_created )) && [[ $rg_verdict == ERROR ]] && grep -q 'cgroup resource e
    && grep -q 'memory.events oom_kill +' <<< "$rg_line"; then
   lane_oom=1
 fi
-if (( run_created && rc != 0 )) && [[ $rg_verdict != BUDGET_EXCEEDED ]] && (( lane_oom )); then
+# `lane_oom` can only be 1 when `rg_verdict == ERROR` (set above), so a budget verdict
+# can never reach this branch; the old `!= BUDGET_EXCEEDED` guard here was dead code.
+if (( run_created && rc != 0 )) && (( lane_oom )); then
   echo 'verdict:  INCONCLUSIVE-OOM (this lane'"'"'s own cgroup recorded an oom_kill during the run; NOT a lane FAIL, retry with fewer neighbours)'
   (( log_written )) && echo 'remote-gate: INCONCLUSIVE-OOM' >> "$final"
   exit 76
