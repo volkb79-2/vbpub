@@ -560,7 +560,13 @@ identity and budget, and every catalogue, status readout and compaction decision
 
 ## AGC-25 — sessions have no state vocabulary, so a mechanical analyser cannot say where one is
 
-**State:** open · **Severity:** high · **Owner:** vbpub-agctl (vocabulary) + vbpub-nyxloom (the consumer) ·
+**State:** implemented-in `fe19dc292` (vocabulary) + the skill half at `.claude/skills/controller-handover/SKILL.md` §3a
+(already names `ctl compact` as the DEFAULT one call) · **Severity:** high · **Owner:** vbpub-agctl (vocabulary) +
+vbpub-nyxloom (the consumer) ·
+**Implemented:** `agctl/src/agctl/state.py` (14 tests, 100 % line+branch) defines the closed set and the two reader
+questions; the EMITTERS are the open remainder below.
+**Links:** `scripts/controller/implementer-successor-block.md` (`READY run=…`), `scripts/controller/implementer-yield-block.md`
+(`YIELD run=…`), `docs/design/agctl/DESIGN.md` §7 (`DONE|PARTIAL|BLOCKED`), `.claude/skills/controller-handover`, AGC-16, AGC-17
 **Links:** `scripts/controller/implementer-successor-block.md` (`READY run=…`), `scripts/controller/implementer-yield-block.md`
 (`YIELD run=…`), `docs/design/agctl/DESIGN.md` §7 (`DONE|PARTIAL|BLOCKED`), `.claude/skills/controller-handover`, AGC-16, AGC-17
 
@@ -596,3 +602,35 @@ STATE session=<id or name> at=<UTC> phase=<CONVERGING|READY-TO-IMPLEMENT|IMPLEME
 merged). Rewrite §3a to name `ctl compact` first and the helper as its implementation; a skill that teaches the
 hand-assembled path is how the atomic verb stays unused. Prove with `agctl skills install|check|list` once the package
 half of AGC-23's skill item lands.
+
+## AGC-27 — agctl's declared gate is RED at origin/main: 33 lines of jobs.py/jobs_cli.py have no witness
+
+**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `agctl/run-gate.toml` (lane `tests`,
+`--cov-fail-under=100`), `src/agctl/jobs.py`, `src/agctl/jobs_cli.py`
+
+**Measured 2026-12-14 at pristine `origin/main`** (clean worktree, the lane's own argv):
+`pytest tests --cov=agctl --cov-branch --cov-fail-under=100` → **537 passed but "FAIL Required test coverage of 100 %
+not reached. Total coverage: 98.89 %."** The missing lines are all in the `agctl job` package
+(`jobs.py` 25 lines: 59-60, 73-78, 153, 187, 195, 200-203, 221, 224-228, 259-260, 270, 273-275, `279->267`;
+`jobs_cli.py` 6 lines: 65-68, 91-92, 94), plus two single lines in `config.py:264` and `context/verbs.py:245`.
+
+**Why it matters:** the package's own manifest says the floor is "a regression guard from the first commit, not an
+aspiration, because every line of this package is a decision about what an unknown estate may print." That guard is
+currently failing, which means **every agctl gate run is red for a reason unrelated to the change being gated** — the
+exact condition under which a real regression gets waved through as "the known red one".
+
+**Wanted:** the six uncovered jobs paths get tests (a per-job writer lock contention, the temp-name rename, a follow
+reader crossing a partial line, the error exits), and the two single-line gaps in config/verbs are closed or carry a
+`# pragma: no cover` with a stated reason. Then the lane is green and stays a guard.
+
+**Not mine to fix in passing:** found while landing AGC-25 (`fe19dc292`), whose own module is at 100 %; a fix belongs in a
+unit of its own with its own gate run, not smuggled into a feature commit.
+
+**Remaining (this item is implemented, not closed):** the VOCABULARY exists and is tested; nothing EMITS it yet.
+The open half is the writer(s) named under "Wanted": a `ctl state` verb (or the `Stop` hook writing the last known
+phase), and the two consumers (`ctlstat`'s Progress column, NL-97's compaction-point reader) switching to it.
+Until an emitter exists a session still carries no tag, so the consumers keep guessing; that is the next item, and
+it must not be closed by the mere existence of the parser. The DESIGN §3a sketch of the vocabulary (`session at
+phase next`) is now realised in code with two deliberate tightenings: `READY-FOR-COMPACT` is distinct from
+`AT-BOUNDARY` (the latter asserts a clean tree only; compacting on it would compact with no handover), and
+`parse` returns `None` for "never said" rather than defaulting to `CONVERGING`, which would claim work is happening.
