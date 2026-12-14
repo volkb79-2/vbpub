@@ -158,7 +158,7 @@ become the coarse fallback for harnesses whose session file cannot be read.
 
 ## AGC-17 — Claude has no job or review entry point, so the framework cannot start it
 
-**State:** implemented-in `57d317fce` · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl` (`job`/`review` harness cases), `h-claude-new.sh`, `h-claude-compact.sh`, record §14.3
+**State:** implemented-in `57d317fce` (entry point) + `e5318ea29` (role paragraph) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl` (`job`/`review` harness cases), `h-claude-new.sh`, `h-claude-compact.sh`, record §14.3
 
 **Problem.** Measured 2026-12-13: `ctl job` accepts pi, codex and opencode; `ctl review` accepts pi
 and codex; both **refuse claude by name**. Claude — the most-used harness in this estate — is
@@ -643,7 +643,13 @@ empty file, never an invented message); there is no USAGE-LIMIT class because cl
 not distinguish a provider 402 from any other failure, so an unexplained nonzero exit stays ERROR
 rather than claiming a class the stream does not prove.
 
-**Still open (small):** the role PROMPT. `h-claude-job.sh` launches the brief as given; it does not
-yet append the shared rule paragraph the way `codex-impl.sh` does (`implementer-prompt-rules.md` /
-`review-prompt-rules.md`). A caller must include it, or a claude job runs with no role paragraph —
-the same shape AGC-14 fixed for the other harnesses.
+**Role PROMPT (AGC-17's remainder, closed by `e5318ea29`):** the job validates
+`CLAUDE_JOB_ROLE` (`implementer`|`review`) and the mode's rule file BEFORE claiming the name or starting
+a pane, then appends `implementer-prompt-rules.md` / `review-prompt-rules.md`. One line of that shared
+file is written FOR the Codex routes (the provenance trailer example), so the wrapper renders it to the
+trailer a Claude run carries (`Co-Authored-By: Claude Code <noreply@anthropic.com>`) and REFUSES if that
+example is gone rather than appending a falsehood; `job-check.sh` gained the matching `claude` route and
+the test asserts the rendered trailer is the one the checker accepts (measured: a mismatch would make
+every Claude run's provenance read NO/WRONG TRAILER). The E-021 yield block stays unappended on purpose —
+it is rendered for the pi/codex context extensions and a Claude job has no equivalent enforcement
+(AGC-14 item 5).
