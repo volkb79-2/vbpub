@@ -84,11 +84,11 @@ steer_verb() {
   tmux delete-buffer -b "steer-$$" 2>/dev/null || true
   sleep 1
   tmux send-keys -t "$pane" Enter
-  receipt=$(codex_wait_receipt "$pane" "${CTL_CODEX_SENT_SECONDS:-30}" 1) || true
+  receipt=$(codex_wait_receipt "$pane" "${CTL_CODEX_SENT_SECONDS:?CTL_CODEX_SENT_SECONDS is not configured (see .env.controller)}" 1) || true
   case $receipt in
     SUBMITTED|QUEUED|SENT) printf '%s\n' "$receipt"; exit 0 ;;
     *)
-      echo "ERROR the steer is still UNSENT in $pane's composer after ${CTL_CODEX_SENT_SECONDS:-30}s" >&2
+      echo "ERROR the steer is still UNSENT in $pane's composer after ${CTL_CODEX_SENT_SECONDS:?unset}s" >&2
       echo "ERROR codex queues mid-turn only via Tab and that did not take; read: tmux capture-pane -p -t $pane" >&2
       exit 4 ;;
   esac
@@ -193,11 +193,11 @@ tmux send-keys -t "$pane" Enter
 #   'tab to queue message'      -> UNSENT (still in the composer)
 #   'Queued follow-up inputs'   -> QUEUED  (submitted, will be delivered)
 #   neither + EMPTY composer    -> SENT
-receipt=$(codex_wait_receipt "$pane" "${CTL_CODEX_SENT_SECONDS:-30}" 1) || true
+receipt=$(codex_wait_receipt "$pane" "${CTL_CODEX_SENT_SECONDS:?CTL_CODEX_SENT_SECONDS is not configured (see .env.controller)}" 1) || true
 case $receipt in
   SUBMITTED|QUEUED|SENT) ;;
   *)
-    echo "ERROR the brief is still UNSENT in $pane's composer after ${CTL_CODEX_SENT_SECONDS:-30}s" >&2
+    echo "ERROR the brief is still UNSENT in $pane's composer after ${CTL_CODEX_SENT_SECONDS:?unset}s" >&2
     echo "ERROR codex queues mid-turn only via Tab and that did not take; read: tmux capture-pane -p -t $pane" >&2
     exit 4 ;;
 esac
