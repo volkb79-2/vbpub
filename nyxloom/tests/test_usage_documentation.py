@@ -604,41 +604,36 @@ def test_nl70_receipt_renderer_rejects_malformed_shapes(
         _nl70_row_renderer()(receipt)
 
 
-def _resolves_into_tools_tree(root: str) -> bool:
-    path = Path(root)
-    if not path.is_absolute():
-        path = PROJECT / path
-    try:
-        path.resolve().relative_to((PROJECT / "tools").resolve())
-    except ValueError:
-        return False
-    return True
-
-
-def _is_exact_top_level_tool_file(root: str, top_level_tools: set[str]) -> bool:
-    return _resolves_into_tools_tree(root) and root in top_level_tools
+def _is_exact_top_level_tool_file(
+    root: str,
+    top_level_tools: set[str],
+    project_root: Path = PROJECT,
+) -> bool:
+    return root in top_level_tools and (project_root / root).is_file()
 
 
 def _tool_roots_from_source_roots(
     source_roots: list[str], top_level_tools: set[str]
 ) -> set[str]:
-    declarations = [root for root in source_roots if _resolves_into_tools_tree(root)]
-    tool_roots = set(declarations)
-    assert len(declarations) == len(tool_roots)
+    assert source_roots.count("src") == 1
+    assert len(source_roots) == len(set(source_roots))
     assert all(
-        _is_exact_top_level_tool_file(root, top_level_tools) for root in tool_roots
+        root == "src" or _is_exact_top_level_tool_file(root, top_level_tools)
+        for root in source_roots
     )
-    return tool_roots
+    return set(source_roots) - {"src"}
 
 
-def test_tester_unified_judges_or_explains_every_top_level_tool():
+def test_tester_unified_judges_or_explains_every_top_level_python_tool():
     assay = tomllib.loads(
         (PROJECT / "assay.toml").read_text(encoding="utf-8")
     )
     lane = assay["lanes"]["tester-unified"]
     source_roots = lane["judge"]["source_roots"]
     top_level_tools = {
-        f"tools/{path.name}" for path in (PROJECT / "tools").glob("*.py")
+        f"tools/{path.name}"
+        for path in (PROJECT / "tools").glob("*.py")
+        if path.is_file()
     }
     tool_roots = _tool_roots_from_source_roots(source_roots, top_level_tools)
 
@@ -649,9 +644,8 @@ def test_tester_unified_judges_or_explains_every_top_level_tool():
         "tools/jsonl-metrics.py",
         "tools/nl70_receipt_row.py",
     }
-    # Exclusion reasons are reviewer-authored prose. This test pins the exact
-    # exclusion paths and requires nonblank reasons; semantic quality remains
-    # a review responsibility.
+    # This test checks exact exclusion paths and nonblank reasons; semantic
+    # reason quality remains reviewer-owned.
     excluded_tools = {
         "tools/count_changed_lines.py": (
             "Out-of-band evidence helper that independently recounts changed "
@@ -680,7 +674,6 @@ def test_tester_unified_judges_or_explains_every_top_level_tool():
     }
 
     assert "R1" in lane["rigor"]
-    assert "tools" not in source_roots
     assert required_tool_roots <= tool_roots
     assert all(
         _is_exact_top_level_tool_file(root, top_level_tools)
@@ -698,21 +691,52 @@ def test_tester_unified_judges_or_explains_every_top_level_tool():
 @pytest.mark.parametrize(
     "root",
     [
-        "tools",
+        ".",
+        "src/..",
+        "tools/..",
         "./tools",
         "src/../tools",
+        "tools",
         str(PROJECT / "tools"),
+        str(PROJECT.parent),
+        str(PROJECT / "tools" / "nl70_receipt_row.py"),
+        "./tools/nl70_receipt_row.py",
+        "tools/../tools/nl70_receipt_row.py",
     ],
-    ids=["canonical-directory", "dot-alias", "parent-alias", "absolute-directory"],
+    ids=[
+        "project-root",
+        "src-parent-alias",
+        "tools-parent-alias",
+        "dot-tools-alias",
+        "src-tools-parent-alias",
+        "canonical-tools-directory",
+        "absolute-tools-directory",
+        "absolute-parent-directory",
+        "absolute-tool-file",
+        "dot-tool-file-alias",
+        "nested-parent-tool-file-alias",
+    ],
 )
 def test_nl70_tool_inventory_rejects_noncanonical_tools_root_aliases(root):
     top_level_tools = {
-        f"tools/{path.name}" for path in (PROJECT / "tools").glob("*.py")
+        f"tools/{path.name}"
+        for path in (PROJECT / "tools").glob("*.py")
+        if path.is_file()
     }
 
-    assert _resolves_into_tools_tree(root)
     with pytest.raises(AssertionError):
-        _tool_roots_from_source_roots([root], top_level_tools)
+        _tool_roots_from_source_roots(["src", root], top_level_tools)
+
+
+def test_nl70_tool_inventory_rejects_directory_named_python_file(tmp_path):
+    tools_dir = tmp_path / "tools"
+    tools_dir.mkdir()
+    (tools_dir / "directory.py").mkdir()
+    synthetic_tools = {"tools/directory.py"}
+
+    assert not _is_exact_top_level_tool_file(
+        "tools/directory.py", synthetic_tools, project_root=tmp_path
+    )
 
 
 def test_nl70_receipt_row_replacement_rejects_invalid_utf8():
@@ -981,17 +1005,25 @@ def test_nl70_receipt_row_cli_invalid_input_and_conflicting_flags_do_not_write(
     assert report_path.read_bytes() == original
 
 
+@pytest.mark.parametrize("mode", ["--check", "--write"], ids=["check", "write"])
 def test_nl70_receipt_row_cli_rejects_valid_non_object_json_without_writing(
-    tmp_path, monkeypatch, capsys
+    mode, tmp_path, monkeypatch, capsys
 ):
     receipt_path = tmp_path / "receipt.json"
     report_path = tmp_path / "series-report.md"
     receipt_path.write_text("[]", encoding="utf-8")
-    original = b"before\nunchanged report\nafter\n"
+    module = runpy.run_path(str(NL70_RECEIPT_TOOL))
+    original = (
+        b"before\n|"
+        + module["RECEIPT_ROW_START"].encode()
+        + b" stale "
+        + module["RECEIPT_ROW_END"].encode()
+        + b"|\nafter\n"
+    )
     report_path.write_bytes(original)
 
     code, output = _invoke_nl70_receipt_row(
-        ["--check", "--receipt", str(receipt_path), "--report", str(report_path)],
+        [mode, "--receipt", str(receipt_path), "--report", str(report_path)],
         monkeypatch,
         capsys,
     )
