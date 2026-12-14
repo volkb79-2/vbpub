@@ -21,6 +21,7 @@ from debian_install_v2.customscript import build_customscript_bundle
 from debian_install_v2.installer import (
     INSTALL_COMPLETE_MARKER,
     ROLLBACK_STATE_COMMAND,
+    STAGE2_INSTALLER_COMPLETE_SENTINEL,
     HostIdentityRefusal,
     Installer,
     InstallerError,
@@ -2037,11 +2038,13 @@ def test_resume_failed_snapshot_removes_marker_and_fails_stage_two(tmp_path, mon
     actions = _snapshot_actions(errors={snapshot_argv: ActionError("snapshot failed")})
     installer = _resume_btrfs_installer(tmp_path, actions, monkeypatch)
     marker = Path(installer.config.state_dir) / "stage2_done"
+    sentinel = Path(installer.config.state_dir) / STAGE2_INSTALLER_COMPLETE_SENTINEL
 
     with pytest.raises(ActionError, match="snapshot failed"):
         installer.resume()
 
     assert not marker.exists()
+    assert not sentinel.exists()
     state = installer.state.load()
     assert state["status"] == "failed"
     assert state["phase"] == "stage2"
@@ -2071,17 +2074,19 @@ def test_btrfs_complete_summary_names_the_layer_skip(tmp_path, monkeypatch):
 # ------------------------------------------------------------- stage2 rerun
 
 
-def test_btrfs_stage_two_dry_run_does_not_create_the_completion_marker(tmp_path):
-    """A planned run must not look like a finished host (TODO B2)."""
+def test_stage2_dry_run_writes_neither_completion_nor_installer_sentinel(tmp_path):
+    """A planned run must not make the host look complete or suppress the unit."""
     actions = BoundaryActions()
     actions.dry_run = True
     installer = _btrfs_installer(tmp_path, actions=actions)
     _stub_layout_steps(installer)
     marker = Path(installer.config.state_dir) / "stage2_done"
+    sentinel = Path(installer.config.state_dir) / STAGE2_INSTALLER_COMPLETE_SENTINEL
 
     installer._stage2()
 
     assert not marker.exists()
+    assert not sentinel.exists()
 
 
 def test_stage_two_rerun_after_completion_marker_plans_nothing(tmp_path, monkeypatch):
@@ -2143,6 +2148,28 @@ def test_stage_two_unit_has_the_exact_firstboot_cleanup_line(tmp_path):
     assert "%" not in cleanup_lines[0]
 
 
+def test_stage2_unit_guard_is_not_the_caller_marker(tmp_path):
+    """A caller-written stage2_done must not suppress the reboot-crossing unit."""
+    actions = BoundaryActions()
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    caller_marker = Path(installer.config.state_dir) / "stage2_done"
+    caller_marker.parent.mkdir(parents=True, exist_ok=True)
+    caller_marker.touch()
+    installer._install_stage2()
+
+    unit = actions.files["/etc/systemd/system/vbpub-bootstrap-stage2.service"]
+    state_dir = installer.config.state_dir
+    guard_lines = [
+        line for line in unit.splitlines()
+        if line.startswith("ConditionPathExists=")
+    ]
+    assert guard_lines == [
+        f"ConditionPathExists={state_dir}/stage1_done",
+        f"ConditionPathExists=!{state_dir}/{STAGE2_INSTALLER_COMPLETE_SENTINEL}",
+    ]
+    assert f"ConditionPathExists=!{state_dir}/stage2_done" not in unit
+
+
 def test_stage_two_unit_full_render_is_golden(tmp_path):
     actions = BoundaryActions()
     installer = _btrfs_installer(tmp_path, actions=actions)
@@ -2158,7 +2185,7 @@ Description=vbpub debian install stage2
 After=network-online.target local-fs.target
 Wants=network-online.target
 ConditionPathExists={state_dir}/stage1_done
-ConditionPathExists=!{state_dir}/stage2_done
+ConditionPathExists=!{state_dir}/{STAGE2_INSTALLER_COMPLETE_SENTINEL}
 OnFailure=vbpub-bootstrap-failed@%n.service
 
 [Service]
@@ -2198,7 +2225,8 @@ def test_stage_units_export_dr_state_none(tmp_path):
     assert "DR_STATE=none" in bundle["customScript"]
 
 
-def test_stage2_btrfs_writes_schema_two_completion_marker(tmp_path, monkeypatch):
+def test_stage2_completion_writes_installer_sentinel(tmp_path, monkeypatch):
+    """Genuine btrfs completion writes the unit sentinel and preserves stage2_done."""
     actions = BoundaryActions()
     installer = _btrfs_installer(tmp_path, actions=actions)
     _stub_layout_steps(installer)
@@ -2214,6 +2242,8 @@ def test_stage2_btrfs_writes_schema_two_completion_marker(tmp_path, monkeypatch)
     installer._stage2()
 
     assert actions.files[INSTALL_COMPLETE_MARKER] == "schema_version=2\n"
+    assert (Path(installer.config.state_dir) / "stage2_done").exists()
+    assert (Path(installer.config.state_dir) / STAGE2_INSTALLER_COMPLETE_SENTINEL).exists()
     assert installer.state.saved[-1] == {"phase": "done", "status": "success"}
 
 

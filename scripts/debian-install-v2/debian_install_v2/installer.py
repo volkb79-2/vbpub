@@ -75,6 +75,7 @@ from .templates import (
     REBOOT_CHECK_TIMER,
     ROOT_SHRINK_BUILD_HOOK,
     ROOT_SHRINK_LOCAL_PREMOUNT_HOOK,
+    STAGE2_INSTALLER_COMPLETE_SENTINEL,
     STAGE2_SERVICE,
     SWAP_HEALTH_SCRIPT,
     SWAP_SYSCTL,
@@ -297,6 +298,9 @@ class Installer:
         # step posts are suppressed so the ONE failure post is the first message.
         self._in_failure_handling = False
         self._completion_marker = Path(config.state_dir) / "stage2_done"
+        self._stage2_installer_sentinel = (
+            Path(config.state_dir) / STAGE2_INSTALLER_COMPLETE_SENTINEL
+        )
         self._stage2_complete = (
             self._completion_marker.exists() or self._completion_marker.is_symlink()
         )
@@ -771,6 +775,9 @@ class Installer:
                 self.state.save(status="success", phase="done")
                 if not self.actions.dry_run:
                     self._completion_marker.touch(mode=0o600)
+                    # The unit keys its retry guard on this separate sentinel.
+                    # stage2_done remains the caller-facing completion marker.
+                    self._stage2_installer_sentinel.touch(mode=0o600)
             self._stage2_complete = True
             # The host-setup snapshot is the last change to the OS state.
             # Only NOW, after the marker external pollers watch for already
@@ -811,7 +818,9 @@ class Installer:
                 )
         except BaseException as exc:
             if self._is_btrfs_root() and not stage2_returned:
+                # Neither completion claim may survive a failed stage two.
                 self._completion_marker.unlink(missing_ok=True)
+                self._stage2_installer_sentinel.unlink(missing_ok=True)
                 self._stage2_complete = False
             self.state.save(status="failed", phase="stage2", last_error=str(exc))
             self._restore_apt_timers_after_failure()
@@ -5518,6 +5527,7 @@ MaxFileSec=1month
         self.actions.write_file(env_file, env, 0o600)
         service = STAGE2_SERVICE.format(
             state_dir=self.config.state_dir,
+            installer_complete_sentinel=STAGE2_INSTALLER_COMPLETE_SENTINEL,
             completion_marker=f"{self.config.state_dir}/stage2_done",
             env_file=env_file,
             python=python,
@@ -6296,4 +6306,7 @@ MaxFileSec=1month
         # must not be confused.
         if not self.actions.dry_run:
             self._completion_marker.touch(mode=0o600)
+            # The unit keys its retry guard on this separate sentinel.
+            # stage2_done remains the caller-facing completion marker.
+            self._stage2_installer_sentinel.touch(mode=0o600)
         self._snapshot_host_setup_once()

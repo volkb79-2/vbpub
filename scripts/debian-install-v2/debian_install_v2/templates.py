@@ -1034,13 +1034,18 @@ blockdev --rereadpt "$DISK" 2>/dev/null || true
 """
 
 
+# The stage-two unit's retry guard must not trust stage2_done: that marker is
+# returned to customScript callers, who may write it after stage one and before
+# the reboot-crossing stage two has run. Only the installer writes this sentinel.
+STAGE2_INSTALLER_COMPLETE_SENTINEL = "stage2_installer_complete"
+
 STAGE2_SERVICE = """\
 [Unit]
 Description=vbpub debian install stage2
 After=network-online.target local-fs.target
 Wants=network-online.target
 ConditionPathExists={state_dir}/stage1_done
-ConditionPathExists=!{state_dir}/stage2_done
+ConditionPathExists=!{state_dir}/{installer_complete_sentinel}
 OnFailure={failed_unit}
 
 [Service]
