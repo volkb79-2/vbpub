@@ -194,7 +194,9 @@ hook with `[project.remote_rollout]`. Both are project-local and disabled when
 absent. CMRU verifies the retained wheel and passes one event to the hook; the
 hook selects its own hosts. A remote failure is reported as `DEGRADED` while a
 published release and tag stand. Cockpits do not update themselves: a human
-invokes the rollout or configures this hook. See the
+invokes the rollout or configures this hook. Local installation resolves
+`rollout-cockpit-tools.sh` from `CMRU_ROLLOUT_INSTALLER` (absolute executable
+path) or `PATH`; an installed CMRU wheel does not assume a source checkout. See the
 [rollout design](docs/DESIGN-GUIDE.md#post-transaction-rollout-is-a-project-decision)
 and the [adoption example](docs/CONSUMERS.md#opt-in-post-transaction-rollout).
 
