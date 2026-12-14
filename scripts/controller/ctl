@@ -68,16 +68,19 @@ case $verb in
     case $harness in
       pi) run pi-ctl-launch.sh "$@" ;;
       codex) run codex-tmux.sh "$@" ;;
-      claude)
-        command -v claude-od >/dev/null 2>&1 || refuse 'claude-od is not on PATH' 'install the claude-od launcher or use -H pi'
-        exec claude-od "$@" ;;
+      # A claude "start" is a NEW (or resumed) session in its OWN detached tmux window in the
+      # caller's session - never an exec into the caller's shell, which left no pane to resume,
+      # read or restart (operator, 2026-12-14: "it automatically opens in a new window. this is
+      # valuable, should be default").
+      claude) run claude-window.sh "$@" ;;
       opencode) refuse 'there is no pane starter for opencode' 'use: ctl job -H opencode …' ;;
       *) refuse "unknown harness: $harness" 'use pi, codex, claude or opencode' ;;
     esac ;;
   resume)
     case $harness in
       pi) run pi-ctl-launch.sh "$@" ;;
-      *) refuse "resume is implemented for pi only (pi-ctl-launch resumes a recorded role)" 'use: ctl start -H codex …' ;;
+      claude) run claude-window.sh --resume "$@" ;;
+      *) refuse "resume is implemented for pi (a recorded role) and claude (--resume <session id>)" 'use: ctl start -H codex …' ;;
     esac ;;
   restart)
     mode='' args=()
@@ -140,7 +143,7 @@ case $verb in
     printf 'harness   pane   resume   job   review   restart\n'
     printf 'pi        yes    yes      yes   yes      compact|new\n'
     printf 'codex     yes    no       yes   yes      -\n'
-    printf 'claude    yes    no       -     -        compact|new\n'
+    printf 'claude    yes    yes      -     -        compact|new\n'
     printf 'opencode  no     -        yes   -        -\n' ;;
   help) usage; exit 0 ;;
   *) printf 'ctl: unknown verb: %s\n' "$verb" >&2; usage >&2; exit 2 ;;

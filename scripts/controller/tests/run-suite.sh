@@ -87,6 +87,7 @@ files=(
   "$SCRIPT_DIR/test-ctl-keepalive.sh"
   "$SCRIPT_DIR/test-ctl.sh"
   "$SCRIPT_DIR/../ctl"
+  "$SCRIPT_DIR/../claude-window.sh"
   "$SCRIPT_DIR/test-config-centralized.sh"
   "$SCRIPT_DIR/run-suite.sh"
   "$queue_test"
