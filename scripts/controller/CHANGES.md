@@ -6,6 +6,48 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Review adjudication: an unadjudicated review never reads as a clean one (2026-12-14)
+- Unit 4/A4. `h-codex-review.sh` and `h-claude-review.sh` no longer `exec` their job
+  wrapper: they snapshot the tree, run the child in their own lifetime, and adjudicate
+  what it did (`review_adjudicate`, shared in lib.sh). Verdicts, written beside the
+  child's own `EXIT=` line so a reader sampling line 1 alone still sees them:
+  `REVIEW-FIXED-TREE` (every added commit carries the reviewer's own trailer -- the
+  operator allows an easy fix, 2026-12-13), `REVIEW-MODIFIED-TREE`, `REVIEW-NO-REPORT`,
+  `REVIEW-NOT-SETTLED`. `--detach` is refused, because a detached run cannot be
+  adjudicated.
+- A review that CANNOT be adjudicated (the path is not a git checkout) is marked
+  `ADJUDICATION-SKIPPED` and every one of the three readers SHOWS it: `job-check`
+  prints the skip line and stays green, `ctl-status` appends it to the row's note slot
+  beside `REVIEW-FIXED-TREE` (one variable, `note_words`, because the row has one slot
+  and a second copy drifts), `job-status` appends `(not adjudicated: ...)` to its line.
+  An unverified review must never read exactly like a clean one.
+- `mutate-sources.py` gained `wrapper_mutant()`: a review wrapper launches
+  `$SCRIPT_DIR/codex-impl.sh` BY PATH, so a variant staged alone died with "No such
+  file or directory" -- a kill that proved nothing. The variant now carries the
+  sibling set its launch reads, `ctl-limits.sh` included.
+
+### The readback budgets are policy, not literals in the hook (2026-12-14)
+- `hooks/ctx-hooks.py` carried `READBACK_BUDGET_TOKENS = 30_000` and
+  `READBACK_TAIL_PROSE_TOKENS = 10_000` as Python literals while
+  `docs/CONFIGURATION.md` and `README.md` called both host settings -- and
+  `test-config-centralized.sh` could not see it, because its `env_int("CTX_X", <number>)`
+  rule never matched a bare named constant. Both are now DERIVATIONS of
+  `context-policy.json`'s `controller` block (`readback_budget_tokens`,
+  `readback_tail_prose_tokens`), like every other threshold the hook reads, and the
+  policy refuses a missing or invalid value instead of choosing one.
+- `.env.controller` would have been DEAD CONFIG: Claude Code invokes the hook directly
+  (`settings.json` names the script path) and the hook never calls
+  `controller_load_config`, so no key there reaches it.
+- Witness: the solo-copy fixture (a hook copy with its OWN policy file) is edited to
+  41000/7000 and the fake extract must be asked for those numbers; the mutant
+  `ctx-hooks-readback-budget-literal` puts the constant back and is killed by it.
+- **Measured (unit 7/B3, `docs/UNIT7-B3-COUNTERFACTUAL-2026-12-14.md`):** on
+  `b0e61dd5`'s transcript the 30000 budget yields ZERO prose blocks, 40000 yields 52 and
+  the installed tool's own preset default 50000 yields 107. The loss is the BUDGET
+  NUMBER, not the selector: the protected class (105 operator turns + 49 interview
+  answers) alone exceeds 30000. The selector is unchanged and no `nyxloom` code moved.
+
+
 ### Decisions outlive state: DECISIONS.md, the D rules, and the decision warning (2026-12-14)
 - Operator: "state sounds more like things that happened and get stale. decisions should persist until
   revoked or changed. so trimming state is fine, trimming decisions only when they already resulted in
