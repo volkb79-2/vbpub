@@ -3475,3 +3475,9 @@ peer hit it twice in one session.
 **Not fixable by a longer sleep.** The failure is that "pasted" was treated as the receipt; the receipt has to
 come from the composer's own state, the same way `ctl compact` preflight reads the pane instead of trusting its
 own keystroke.
+
+**The three tells, measured by the peer (use these, do not invent more):** `tab to queue message` in the footer
+= UNSENT; `Queued follow-up inputs` = QUEUED; both absent with an EMPTY composer = SENT. And the poll must treat
+"the brief's text is still rendered under the composer" as unsent even when `capture-pane` also shows the same
+text in scrollback: the transcript and the composer render identical text, which is why the current 25-character
+probe cannot decide anything.
