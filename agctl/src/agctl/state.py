@@ -108,6 +108,11 @@ class SessionState:
             raise StateError(f"next is {len(self.next)} characters; the limit is {NEXT_LIMIT}")
         if '"' in self.next:
             raise StateError('next must not contain a double quote; consumers split on it')
+        if "\n" in self.next or "\r" in self.next:
+            # The claim IS the last line: a newline inside `next` would split it in
+            # two, and a reader that matches whole lines would keep only the half
+            # that happens to start with the prefix.
+            raise StateError("next must be one line; a newline inside it splits the claim")
 
     @property
     def compacts_cheaply(self) -> bool:
@@ -206,3 +211,28 @@ def read_transcript(text: str) -> SessionState | None:
     if line is None:
         return None
     return parse(line)
+
+
+def last_claim(text: str) -> SessionState | None:
+    """The last line of `text` that both starts with the prefix AND parses.
+
+    A writer appends, so a reader can arrive mid-write and see a truncated final
+    line (`STATE session=s at=2026-12-14T0`). That line is not a claim — it is an
+    incomplete write — so it must be SKIPPED, not raised on and not returned
+    half-formed. Walking backwards also keeps the "last wins" rule for a file that
+    accumulated many claims.
+
+    This is the counterpart to :func:`parse`, which deliberately refuses a line
+    that is not a state line: the difference is that `parse` is handed ONE line
+    by a caller that chose it, while this function is handed a file that may be
+    mid-append. Nothing that fails to parse is ever returned as empty state.
+    """
+
+    for line in reversed(text.splitlines()):
+        if not line.startswith(PREFIX):
+            continue
+        try:
+            return parse(line)
+        except StateError:
+            continue
+    return None

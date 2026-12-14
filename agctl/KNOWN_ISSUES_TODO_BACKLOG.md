@@ -560,11 +560,12 @@ identity and budget, and every catalogue, status readout and compaction decision
 
 ## AGC-25 — sessions have no state vocabulary, so a mechanical analyser cannot say where one is
 
-**State:** VOCABULARY CLOSED; the skill half closed when it moved to `agctl/src/agctl/skills/controller-handover/SKILL.md` (`1dae61f43`) 
-(already names `ctl compact` as the DEFAULT one call) · **Severity:** high · **Owner:** vbpub-agctl (vocabulary) +
+**State:** VOCABULARY CLOSED and the EMITTER SHIPPED (`agctl state emit|show`, DEC-007); the CONSOLE half
+is the remaining unit · **Severity:** high · **Owner:** vbpub-agctl (vocabulary) +
 vbpub-nyxloom (the consumer) ·
-**Implemented:** `agctl/src/agctl/state.py` (14 tests, 100 % line+branch) defines the closed set and the two reader
-questions; the EMITTERS are the open remainder below.
+**Implemented:** `agctl/src/agctl/state.py` (closed set + two reader questions) and
+`agctl/src/agctl/state_cli.py` (the writer); the skill half moved to
+`agctl/src/agctl/skills/controller-handover/SKILL.md` (`1dae61f43`). ·
 **Links:** `scripts/controller/implementer-successor-block.md` (`READY run=…`), `scripts/controller/implementer-yield-block.md`
 (`YIELD run=…`), `docs/design/agctl/DESIGN.md` §7 (`DONE|PARTIAL|BLOCKED`), `.claude/skills/controller-handover`, AGC-16, AGC-17
 **Links:** `scripts/controller/implementer-successor-block.md` (`READY run=…`), `scripts/controller/implementer-yield-block.md`
@@ -629,14 +630,24 @@ piping `--json`/`--env` never reaches. Verified: 572 passed (was 555), **100.00 
 `run-gate.commit=407d148deb30` reported **PASS, Total coverage 100.00 %**. Three mutation checks (terminal flag, note
 on record, corrupt-record refusal) each killed exactly the witness that names them. **The floor is a guard again.**
 
-**Remaining (this item is implemented, not closed):** the VOCABULARY exists and is tested; nothing EMITS it yet.
-The open half is the writer(s) named under "Wanted": a `ctl state` verb (or the `Stop` hook writing the last known
-phase), and the two consumers (`ctlstat`'s Progress column, NL-97's compaction-point reader) switching to it.
-Until an emitter exists a session still carries no tag, so the consumers keep guessing; that is the next item, and
-it must not be closed by the mere existence of the parser. The DESIGN §3a sketch of the vocabulary (`session at
-phase next`) is now realised in code with two deliberate tightenings: `READY-FOR-COMPACT` is distinct from
-`AT-BOUNDARY` (the latter asserts a clean tree only; compacting on it would compact with no handover), and
-`parse` returns `None` for "never said" rather than defaulting to `CONVERGING`, which would claim work is happening.
+**EMITTER (2026-12-14, DEC-007): `agctl state emit` / `state show`.** The vocabulary now has a
+writer. A session supplies its own phase; the verb validates (closed set, `next` ≤ 120 with no
+quote and no newline, a UTC `--at` shape) BEFORE writing, appends to
+`$CONTROLLER_HOME/state/<session>.state`, and `show` returns the last COMPLETE claim plus
+`compacts_cheaply`/`awaits_human`. A hook was REJECTED as the writer: a `Stop` hook knows only
+that a turn ended and cannot tell a boundary from a waited-on human, so it would manufacture
+the claim the vocabulary exists to prevent. The implementation found and fixed two real defects
+in `state.py`: `read_transcript` parsed a truncated final line instead of skipping it (a reader
+arriving mid-append crashed), and `next` could carry a newline and split the one-line claim.
+Decision doc: `docs/design/agctl/DECISION-state-emitter-20261214.md`.
+
+**Remaining (the CONSOLE half):** the two consumers — `ctlstat`'s Progress column and NL-97's
+compaction-point reader — still guess from git and files; they switch to the verb next. That is
+the only open part of this item.
+
+**Design notes worth keeping:** `READY-FOR-COMPACT` is distinct from `AT-BOUNDARY` (the latter
+asserts a clean tree only; compacting on it would compact with no handover), and `parse` returns
+`None` for "never said" rather than defaulting to `CONVERGING`, which would claim work is happening.
 
 **Implemented:** `h-claude-job.sh` + `h-claude-review.sh`, wired into `ctl job -H claude` and
 `ctl review -H claude`; `tests/test-claude-job.sh` covers the six contract paths against a fake
