@@ -93,11 +93,29 @@ root size and the fstab instead.**
 - Btrfs swap and the root grow are **applied**: a btrfs config may set
   `swap_policy: on` with a positive `swap_partition_count`, and stage two
   activates the planned tail swaps and grows the root partition and
-  filesystem through `root_backends.py`'s `BtrfsBackend`. **Unproven live:**
-  `btrfs filesystem resize max /` has only been exercised against the fake
-  boundary and a dry run, so one live probe must confirm the
+  filesystem through `root_backends.py`'s `BtrfsBackend`. **PROVEN LIVE
+  2026-12-14** on a 20 GiB QEMU guest (4096 MiB, TCG) installed by the dr ISO
+  and consumed by stage two via `vbpub-bootstrap-stage2.service`: the kernel
+  logged
+
+  ```
+  BTRFS info (device vda2): resize device /dev/vda2 (devid 1)
+      from 14494466048 to 20935868416
+  ```
+
+  i.e. the root grew 13.50 GiB -> 19.50 GiB on a real installer-produced
+  btrfs root, not the fake boundary and not a dry run. This closes the
+  "one live probe must confirm the resize" item below. **What this does and
+  does not cover:** the grow demonstrably happened and the device line came
+  from the kernel rather than from the tool's own reporting; the
+  `filesystem show --raw` read-back is still asserted only by the tool, so a
+  later acceptance run should capture that line too before a release note
+  quotes the geometry it reports.
+- ~~**Unproven live:** `btrfs filesystem resize max /` has only been exercised
+  against the fake boundary and a dry run, so one live probe must confirm the
   `filesystem show --raw` device line and the resize before a release note
-  claims it.
+  claims it.~~ **Resize: PROVEN (2026-12-14, see the entry above).
+  `filesystem show --raw` read-back: still tool-reported only.**
 - Btrfs benchmark support remains open. Planning retains
   `btrfs_iobench_raw_unavailable`, and stage two records
   `iobench_raw_unavailable_on_btrfs`; io.cost stays unconfigured there.
