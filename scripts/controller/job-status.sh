@@ -351,6 +351,12 @@ def finished_line(name):
     for verdict in ("REVIEW-MODIFIED-TREE", "REVIEW-BUDGET", "REVIEW-NO-REPORT", "REVIEW-NOT-SETTLED"):
         if any(verdict in line for line in marker):
             status = f"{verdict} {status}"
+    # REVIEW-FIXED-TREE is a NOTE, never a red word: the reviewer made an easy
+    # fix under its own trailer, which the operator allows (2026-12-13).
+    # Reporting it keeps a legitimate fix visible without turning it into a
+    # defect (unit 4's step 5).
+    if any("REVIEW-FIXED-TREE" in line for line in marker):
+        status = f"{status} (reviewer fixed the tree under its own trailer)"
     return f"{name}: FINISHED {status}"
 
 

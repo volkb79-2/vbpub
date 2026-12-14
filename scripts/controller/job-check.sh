@@ -149,6 +149,12 @@ if [[ -e $done_file ]]; then
     echo "$review_verdict: the review did not complete cleanly (see $done_file)"
     red=1
   fi
+  # REVIEW-FIXED-TREE is NOT red: the reviewer made an easy fix under its own
+  # trailer, which the operator allows (2026-12-13). It is reported so a
+  # legitimate fix is visible, never counted as a defect (unit 4's step 5).
+  if grep -qF -- 'REVIEW-FIXED-TREE' "$done_file"; then
+    echo "REVIEW-FIXED-TREE: the review fixed the tree under its own trailer (see $done_file)"
+  fi
 else
   # No completion marker. The word RUNNING asserts that a process exists, so it
   # is read from the run name's own owner record (the same `<name>.lock` every
