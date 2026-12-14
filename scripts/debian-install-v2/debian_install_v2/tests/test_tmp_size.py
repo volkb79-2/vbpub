@@ -339,6 +339,17 @@ def test_configure_warns_when_mountinfo_is_unreadable(tmp_path):
     assert "permission denied" in step["detail"]
 
 
+def test_configure_warns_when_mountinfo_is_empty(tmp_path):
+    """An empty mount table is malformed host state, not evidence that /tmp has no mount."""
+    actions = _RecordingActions(tmp_mountinfo="\n")
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    assert actions.remounts == []
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "warned"
+    assert "/proc/self/mountinfo is empty" in step["detail"]
+
+
 def test_configure_warns_when_mountinfo_has_a_malformed_tmp_row(tmp_path):
     """A malformed non-empty /tmp row is indeterminate, so it must become a warned step not an exception."""
     row = "36 29 0:36 / /tmp rw,nosuid,nodev - tmpfs\n"
