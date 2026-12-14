@@ -118,8 +118,9 @@ joint partition candidate computes each volume's floor from the actual pool and 
 then allocates the required reduction in proportion to each volume's remaining headroom. The
 first-eight cap bounds one-dial probes only; the all-volume joint candidate covers later volumes.
 When a fixed `partitioning.reserve_gb` is present, zero-reserve candidates are part of the same
-joint root/data search rather than a separate pass; the all-volume joint candidate substitutes for
-repeated one-dial reserve probes. The whole fallback search is bounded at 64,001 `plan_pool` probes
+joint root/data search, not only a separate pass; the all-volume joint candidate substitutes for
+repeated one-dial reserve probes. A root-unchanged reserve-only witness remains the last fallback
+after the joint candidates fail. The whole fallback search is bounded at 64,001 `plan_pool` probes
 and measured about 1.03 s on the worst reserve-bearing LVM shape.
 The `lvm-volume-sizes` candidate itself lowers fixed-GiB LVs to 1 GiB and percentage LVs to the
 planner's 64 MiB extent minimum before `plan_lvs` validates it. Advice is rendered from the accepted
