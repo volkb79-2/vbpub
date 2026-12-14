@@ -1261,3 +1261,13 @@
   produced no output (empty), exit 0. The whole-tree proof
   `git diff --name-only 20b42b7486bdc129269118d44fa695b82f0d9974`
   produced only `nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md`, exit 0. `git diff --check` passed with no output, exit 0. No test or gate was run for this log-only append; no push or release occurred.
+
+## 2026-12-14 — structured verdict base-field correction
+
+- Correction to the preceding round-2 evidence wording: the structured verdict
+  does contain the resolved base at
+  `judgment.resolved.base=846faa9a158d8355639ce1f4f9a5951cd918e441`. The fields
+  absent from that verdict are the host, remote-gate run id, and
+  `slice_oom_kill_delta`; the remote-gate wrapper log records those fields.
+  This wording correction changes no gate result, coverage figure, or
+  host-slice scope explanation.
