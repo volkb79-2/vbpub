@@ -324,6 +324,13 @@ mutant("scripts/controller/job-check.sh", "job-check-gate-binding.sh",
        "sys.exit(0 if bound and passed else 1)", "sys.exit(0)")
 mutant("scripts/controller/job-check.sh", "job-check-gate-final-verdict.sh",
        'passed = final_verdict == "PASS"', 'passed = final_verdict in ("PASS", "FAIL")')
+# A1: `--lane` restricts the verdict to that lane; without it any lane's line decides.
+mutant("scripts/controller/job-check.sh", "job-check-gate-lane-binding.sh",
+       "    verdicts = [(n, v) for (n, v) in verdicts if same_lane(n)]",
+       "    pass  # lane filter removed: any lane's verdict line decides")
+# A1: a header naming ANOTHER project dir is not this project's evidence.
+mutant("scripts/controller/job-check.sh", "job-check-gate-project-binding.sh",
+       'passed = passed and project_state != "other"', 'passed = passed  # project mismatch tolerated')
 mutant("scripts/controller/job-check.sh", "job-check-report-head.sh",
        'if (( worktree_exists )) && [[ -n $head_full ]] && ! grep -Fq -- "$head_full" "$report" && ! grep -Fq -- "$head_short" "$report"; then',
        'if False; then')
