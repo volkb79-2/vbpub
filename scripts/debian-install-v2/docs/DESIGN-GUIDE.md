@@ -363,12 +363,14 @@ explicit `tmp_size_gib` still wins.
 A systemd `Options=` assignment is a string **list**: an overriding drop-in
 replaces the whole value, so the drop-in restates every stock option
 (`mode=1777`, `strictatime`, `nosuid`, `nodev`, `nr_inodes=1m`) beside the
-resolved `size=`. The live remount uses `min(derived, MemTotal)` because stage
-two has disabled swap until its later activation and tmpfs pages are
-unreclaimable in that window; the drop-in keeps the swap-derived value for the
-steady state. If the two differ, the step detail names both values and the RAM
-bound. `success` verifies the live value actually read back, not merely that
-the remount command exited zero.
+resolved `size=`. The drop-in always carries the configured `tmp_size_gib` or,
+when it is unset, its resolved derived value, so the steady-state ceiling after
+boot is what the operator asked for. The live remount in this stage-two run is
+additionally capped at `min(resolved, MemTotal)`, explicit values included,
+because swap is not active yet at that point and tmpfs pages are unreclaimable
+in that window. If the two differ, the `tmp_size` step detail names both
+values and the RAM bound. `success` verifies the live value actually read
+back, not merely that the remount command exited zero.
 
 Mount existence is read from `/proc/self/mountinfo` by exact `/tmp` mount
 point, with kernel octal escaping decoded; findmnt is used only for the live
@@ -376,7 +378,8 @@ point, with kernel octal escaping decoded; findmnt is used only for the live
 unreadable or malformed mountinfo is `warned`, never `skipped`. The override
 scan is intentionally narrow: later-sorting files in our `/etc` drop-in
 directory and `/run/systemd/system/tmp.mount.d/` produce a warning only when
-their content assigns `Options=`, naming both the file and directory. The
+the later-sorting `.conf` file's content assigns `Options=`, naming both the
+file and directory. The
 step does not claim the whole boot outcome or replace systemd's general
 drop-in resolver. Where `/tmp` is not a tmpfs the drop-in is still written
 (so a future tmpfs `/tmp` is capped) but the step is `skipped` and names the

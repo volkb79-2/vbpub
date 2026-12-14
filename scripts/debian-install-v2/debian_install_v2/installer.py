@@ -2767,19 +2767,21 @@ MaxFileSec=1month
             if not line.strip():
                 continue
             rows += 1
-            fields = line.split()
-            if len(fields) < 5:
-                raise _TmpMountIndeterminate(f"malformed mountinfo row: {line!r}")
-            mount_point = re.sub(
-                r"\\([0-7]{3})",
-                lambda match: chr(int(match.group(1), 8)),
-                fields[4],
-            )
-            if " - " not in line:
-                raise _TmpMountIndeterminate(f"malformed mountinfo row: {line!r}")
-            after_separator = line.split(" - ", 1)[1].split()
+            before_separator, separator, after_separator_text = line.partition(" - ")
+            fields_before_separator = before_separator.split()
+            target = ""
+            if len(fields_before_separator) >= 5:
+                mount_point = re.sub(
+                    r"\\([0-7]{3})",
+                    lambda match: chr(int(match.group(1), 8)),
+                    fields_before_separator[4],
+                )
+                if mount_point == "/tmp":
+                    target = " /tmp"
+            if not separator or len(fields_before_separator) < 6:
+                raise _TmpMountIndeterminate(f"malformed mountinfo{target} row: {line!r}")
+            after_separator = after_separator_text.split()
             if len(after_separator) < 3:
-                target = " /tmp" if mount_point == "/tmp" else ""
                 raise _TmpMountIndeterminate(f"malformed mountinfo{target} row: {line!r}")
             if mount_point != "/tmp":
                 continue
@@ -2818,7 +2820,11 @@ MaxFileSec=1month
 
     @staticmethod
     def _tmp_live_size_matches(observed_options: str, size_gib: int) -> bool:
-        """Whether a live tmpfs row has exactly one size member equal to the resolved ceiling."""
+        """Whether exactly one live OPTIONS row has exactly one matching size member."""
+        lines = observed_options.splitlines()
+        if len(lines) != 1 or not lines[0].strip():
+            return False
+        observed_options = lines[0].strip()
         expected_bytes = size_gib * GIB
         units = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}
         size_members = [
@@ -2902,10 +2908,12 @@ MaxFileSec=1month
             for name in sorted(dropin_names):
                 if name <= TMP_MOUNT_DROPIN:
                     continue
+                if not name.endswith(".conf"):
+                    continue
                 path = f"{directory}/{name}"
                 try:
                     content = self.actions.read_file(path)
-                except OSError as exc:
+                except (OSError, UnicodeDecodeError) as exc:
                     override_warnings.append(
                         f"later drop-in {path} could not be read: "
                         f"{' '.join(str(exc).split()) or 'no output'}; "
@@ -2937,8 +2945,9 @@ MaxFileSec=1month
             self._mark_step(
                 "tmp_size", "warned",
                 f"{size_gib} GiB tmp.mount drop-in written and live remount to "
-                f"{live_size_gib} GiB completed, but observed /tmp options are "
-                f"{observed_options!r}; size={live_size_gib}G is not live"
+                f"{live_size_gib} GiB completed, but the observed /tmp OPTIONS "
+                f"read-back {observed_options!r} does not establish exactly one "
+                f"size={live_size_gib}G member"
                 f"{live_detail_suffix}{clamp_detail}{override_detail}",
             )
             return
