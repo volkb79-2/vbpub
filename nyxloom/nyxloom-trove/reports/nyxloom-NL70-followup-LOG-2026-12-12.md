@@ -1605,3 +1605,54 @@ gate for either post-gate log commit.
   fields match the recorded commands and artifacts; no tests or gate were
   rerun for this log-only correction. No other findings remain open in this
   append.
+
+## 2026-12-14 — round-7 corrections N-W/N-V
+
+- **N-W — Git path proof, not a downstream filter status.** The earlier
+  `git diff --name-only ... | rg '^nyxloom/'` entry recorded `rg`'s exit 1.
+  That status alone cannot prove `git diff` succeeded: a failing producer can
+  also leave `rg` with no matches. The direct Git pathspec command below is the
+  authoritative proof that this main-sync range has no `nyxloom/` paths:
+
+  ```text
+  $ git diff --name-only 2c324e6925b16e5f79fc502f13a542d15d565b1d c7ff29aa329441153a3dea7daf1eea46992d70ef -- nyxloom
+  [no output]
+  exit status: 0
+  ```
+
+- **N-V — exact merge parentage and ancestry.** The first command proves the
+  remote `origin/main` tip `a1671360f1f54f421ffe708e9feec47842bda109` is a
+  parent of `c7ff29aa329441153a3dea7daf1eea46992d70ef`. The second proves the
+  final gate candidate `28229727c106fb643a065a26c6d624887e9ed963` has the
+  branch tip and latest local main as its parents. The third directly verifies
+  that the remote tip is an ancestor of that main tip.
+
+  ```text
+  $ git rev-list --parents -n1 c7ff29aa329441153a3dea7daf1eea46992d70ef
+  c7ff29aa329441153a3dea7daf1eea46992d70ef 808e9081a3385dc197d536528cd779487dc55c62 a1671360f1f54f421ffe708e9feec47842bda109
+  exit status: 0
+
+  $ git rev-list --parents -n1 28229727c106fb643a065a26c6d624887e9ed963
+  28229727c106fb643a065a26c6d624887e9ed963 c7d6402aa2f916150c48254cf86a9c7922b23cfa c7ff29aa329441153a3dea7daf1eea46992d70ef
+  exit status: 0
+
+  $ git merge-base --is-ancestor a1671360f1f54f421ffe708e9feec47842bda109 c7ff29aa329441153a3dea7daf1eea46992d70ef
+  [no output]
+  exit status: 0
+  ```
+
+- **Precommit diff evidence:** after this append, the required fixed-SHA check
+  produced exactly this output (exit 0):
+
+  ```text
+  $ git diff --name-only 28229727c106fb643a065a26c6d624887e9ed963
+  nyxloom/nyxloom-trove/reports/nyxloom-NL70-followup-LOG-2026-12-12.md
+  $ git diff --check
+  exit 0; no output
+  ```
+
+- **Self-review:** this append records the producer's successful empty
+  pathspec result and all three parentage/ancestry command results with their
+  statuses. The claims match those outputs; it changes no code or tests and
+  leaves the prior N-S/N-T section untouched. No tests or gate were run or
+  rerun for this log-only correction.
