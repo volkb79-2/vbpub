@@ -13,7 +13,7 @@ unset PI_TEST_FOCUS
 unset PI_CTL_CORE_MODULE
 unset CONTROLLER_OD_STATE CONTROLLER_OD_PREFER_EXPIRING CONTROLLER_OD_UNKNOWN_BLOCK_SECONDS OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2
 unset CONTROLLER_OD_ACCOUNTS_SCRIPT OPENCODE_COMMAND OPENCODE_MODEL OPENCODE_PROVIDER OPENCODE_IMPL_SCRIPT
-unset PI_IMPL_SCRIPT PI_PIDNS_WORKER_SCRIPT PI_PIDNS_WRAPPER_SCRIPT
+unset PI_IMPL_SCRIPT PI_PIDNS_WORKER_SCRIPT PI_PIDNS_WRAPPER_SCRIPT CODEX_REVIEW_SCRIPT
 # The pi seams pi-review.sh exports for its own child, and the review budget: an
 # ambient PI_EXTRA_ARGS (exactly what a review launcher exports) would refuse or
 # widen every launch these mutants are judged through.
@@ -110,6 +110,21 @@ expect_killed job-check-fixed-tree-red \
   env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-fixed-tree-red.sh" bash "$SCRIPT_DIR/test-job-check.sh"
 expect_killed ctl-status-fixed-tree-red \
   env CTL_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/ctl-status-fixed-tree-red.sh" bash "$SCRIPT_DIR/test-ctl-status.sh"
+# ADJUDICATION-SKIPPED: the wrapper must SAY it, and each of the three readers
+# must SHOW it. A silent wrapper leaves the launch unexplained; a silent reader
+# leaves an unverified review reading as a clean run.
+expect_killed review-adjudication-skip-silent \
+  env CODEX_REVIEW_SCRIPT="$ROOT/mutants/scripts/controller/review-adjudication-skip-silent/review-adjudication-skip-silent.sh" \
+    bash "$SCRIPT_DIR/test-ctl-limits.sh"
+expect_killed job-check-adjudication-skip-silent \
+  env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-adjudication-skip-silent.sh" \
+    bash "$SCRIPT_DIR/test-job-check.sh"
+expect_killed ctl-status-adjudication-skip-silent \
+  env CTL_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/ctl-status-adjudication-skip-silent.sh" \
+    bash "$SCRIPT_DIR/test-ctl-status.sh"
+expect_killed job-status-adjudication-skip-silent \
+  env JOB_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/job-status-adjudication-skip-silent.sh" \
+    bash "$SCRIPT_DIR/test-pi-review.sh"
 expect_killed ctl-infra-attention-threshold \
   env CTL_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/ctl-status-infra.sh" bash "$SCRIPT_DIR/test-ctl-status.sh"
 expect_killed ctl-pause-newer-than-pass \

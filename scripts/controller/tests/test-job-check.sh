@@ -230,6 +230,15 @@ contains "$ROOT/pi-review-fixed.out" 'REVIEW-FIXED-TREE: the review fixed the tr
 if grep -qF 'did not complete cleanly' "$ROOT/pi-review-fixed.out"; then
   fail 'an allowed reviewer fix was reported as a review that did not complete cleanly'
 fi
+# ADJUDICATION-SKIPPED: no tree comparison was possible (the path is not a
+# checkout). It must be REPORTED -- an unverified review that reads like a clean
+# one is the failure mode the whole unit exists to close.
+cp "$SCRIPT_DIR/fixtures/pi-success.jsonl" "$HOME_ROOT/runs/pi-review-skip.jsonl"
+printf 'EXIT=0 OUTCOME=SUCCESS\nADJUDICATION-SKIPPED\n' > "$HOME_ROOT/runs/pi-review-skip.done"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" pi-review-skip "$REPO" deepseek-pi-volker > "$ROOT/pi-review-skip.out" 2>&1 || true
+contains "$ROOT/pi-review-skip.out" 'ADJUDICATION-SKIPPED: the review could not be adjudicated' \
+  'an unadjudicated review is reported rather than reading as clean'
 # The other two review verdicts are read the same way: a budget stop and a
 # settled run that produced no review text can BOTH stand beside `EXIT=0`.
 for verdict in REVIEW-BUDGET REVIEW-NO-REPORT REVIEW-NOT-SETTLED; do

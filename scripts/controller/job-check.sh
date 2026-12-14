@@ -155,6 +155,13 @@ if [[ -e $done_file ]]; then
   if grep -qF -- 'REVIEW-FIXED-TREE' "$done_file"; then
     echo "REVIEW-FIXED-TREE: the review fixed the tree under its own trailer (see $done_file)"
   fi
+  # ADJUDICATION-SKIPPED: the reviewed path is not a git checkout, so the wrapper
+  # could not compare the tree at all. That is NOT a pass -- the read-only
+  # guarantee was never taken -- but it is also not the reviewer's fault, so it
+  # is reported as an unverified row rather than a red one.
+  if grep -qF -- 'ADJUDICATION-SKIPPED' "$done_file"; then
+    echo "ADJUDICATION-SKIPPED: the review could not be adjudicated (the reviewed path is not a git checkout); its tree is unverified (see $done_file)"
+  fi
 else
   # No completion marker. The word RUNNING asserts that a process exists, so it
   # is read from the run name's own owner record (the same `<name>.lock` every

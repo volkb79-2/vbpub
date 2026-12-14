@@ -357,6 +357,10 @@ def finished_line(name):
     # defect (unit 4's step 5).
     if any("REVIEW-FIXED-TREE" in line for line in marker):
         status = f"{status} (reviewer fixed the tree under its own trailer)"
+    # No tree comparison was possible, so the review is UNVERIFIED -- a note, not
+    # a pass and not a failure of the reviewer.
+    if any("ADJUDICATION-SKIPPED" in line for line in marker):
+        status = f"{status} (not adjudicated: the reviewed path is not a git checkout)"
     return f"{name}: FINISHED {status}"
 
 

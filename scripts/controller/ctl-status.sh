@@ -28,17 +28,22 @@ done_state() {
   # under its own trailer, which the operator allows (2026-12-13). It is read
   # separately so a legitimate fix is visible rather than either hidden or
   # counted as a defect (unit 4's step 5).
-  local fixed_note=''
-  grep -qF -- 'REVIEW-FIXED-TREE' "$marker" && fixed_note='REVIEW-FIXED-TREE'
+  # The words that qualify the row without making it red. One variable for both,
+  # because the row has one slot for them and a second copy would drift.
+  local note_words=''
+  grep -qF -- 'REVIEW-FIXED-TREE' "$marker" && note_words='REVIEW-FIXED-TREE'
+  # ADJUDICATION-SKIPPED: no tree comparison was possible (the path is not a
+  # checkout). Shown as a note so an unverified review never reads as a clear one.
+  grep -qF -- 'ADJUDICATION-SKIPPED' "$marker" && note_words="${note_words:+$note_words }ADJUDICATION-SKIPPED"
   if [[ -n $verdict ]]; then
     # The no-marker fallback writes the verdict INTO line 1: printing it twice
     # in one row is noise, not evidence.
     case $first in
-      *"$verdict"*) printf '%s' "$first${fixed_note:+ $fixed_note}" ;;
-      *) printf '%s %s%s' "$verdict" "$first" "${fixed_note:+ $fixed_note}" ;;
+      *"$verdict"*) printf '%s' "$first${note_words:+ $note_words}" ;;
+      *) printf '%s %s%s' "$verdict" "$first" "${note_words:+ $note_words}" ;;
     esac
   else
-    printf '%s%s' "$first" "${fixed_note:+ $fixed_note}"
+    printf '%s%s' "$first" "${note_words:+ $note_words}"
   fi
 }
 
