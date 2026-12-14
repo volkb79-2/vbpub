@@ -7,7 +7,7 @@
 # usage: ctl [-H|--harness pi|codex|claude|opencode] <verb> [args...]
 #
 # verbs:
-#   start    -H pi|codex|claude    start (or resume) a controller/window
+#   start    -H pi|codex|claude    start (or resume) a controller/window (opencode is REFUSED; see `ctl harness`)
 #   resume   -H pi|claude        resume the role's recorded session (claude takes the id)
 #   restart  -H pi|claude --compact|--new
 #                                  replace a pane's context (compact retains jobs,
@@ -149,10 +149,14 @@ case $verb in
     fi
     printf 'caller environment: wins over both\n' ;;
   harness)
+    # THIS TABLE IS A COPY OF THE `case $verb` ARMS BELOW and has lied once
+    # (claude printed `job -  review -` while `ctl:106`/`ctl:113` dispatch both).
+    # tests/test-ctl.sh derives every row from the dispatcher arms, so an edit to
+    # one and not the other is a failing witness rather than a false promise.
     printf 'harness   pane   resume   job   review   restart\n'
     printf 'pi        yes    yes      yes   yes      compact|new\n'
     printf 'codex     yes    no       yes   yes      -\n'
-    printf 'claude    yes    yes      -     -        compact|new\n'
+    printf 'claude    yes    yes      yes   yes      compact|new\n'
     printf 'opencode  no     -        yes   -        -\n' ;;
   help) usage; exit 0 ;;
   *) printf 'ctl: unknown verb: %s\n' "$verb" >&2; usage >&2; exit 2 ;;

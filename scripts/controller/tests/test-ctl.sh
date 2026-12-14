@@ -79,4 +79,39 @@ for pair in "${alias_pairs[@]}"; do
   bash "$SCRIPT_DIR/../$link" --help >/dev/null 2>&1 || fail "$link --help failed"
 done
 
-echo "PASS ctl: verbs listed, pass-through byte-identical, config/accounts/harness answer, refusals exit 2, $((${#entries[@]}+1)) help pages exit 0"
+# 7. `ctl harness` is a COPY of the dispatcher's `case $verb` arms, and it printed
+#    `claude  job -  review -` while `ctl:106`/`ctl:113` dispatch both. A copy that
+#    is only asserted once ("it names pi") cannot catch that. Derive every row from
+#    the SOURCE: grep the arm for each (verb, harness) pair, and the table must agree
+#    with it in both directions -- a dispatch the table denies, and a dispatch the
+#    table promises that does not exist.
+ctl_src=$SCRIPT_DIR/../ctl
+out=$(bash "$CTL" harness 2>&1) || fail 'ctl harness failed'
+for harness_name in pi codex claude opencode; do
+  row=$(grep -E "^$harness_name +" <<<"$out") || fail "ctl harness has no row for $harness_name"
+  # Column order in the table is fixed; read it by name rather than by position guessing.
+  # shellcheck disable=SC2034 # the five column names ARE used: `${!verb_name}` is an indirect expansion
+  read -r _col_h pane resume job review restart <<<"$row"
+  for verb_name in resume job review restart; do
+    col=${!verb_name}
+    # Does the dispatcher have an arm for this harness under this verb?
+    dispatched=no
+    if awk -v v="  $verb_name)" -v h="      $harness_name)" '
+         index($0, v) == 1 {inv=1; next}
+         inv && /^  [a-z][a-z0-9_]*)/ {inv=0}
+         inv && index($0, h) == 1 {found=1; exit}
+         END {exit !found}' "$ctl_src"; then
+      dispatched=yes
+    fi
+    # The table spells "not dispatched" two ways: `no` in the resume column and
+    # `-` everywhere else. Both mean the same thing to a reader.
+    case $col in
+      no|-) table=no ;;
+      *) table=yes ;;
+    esac
+    [[ $dispatched == "$table" ]] \
+      || fail "ctl harness says $harness_name $verb_name=$col but the dispatcher's arms say dispatched=$dispatched"
+  done
+done
+
+echo "PASS ctl: verbs listed, pass-through byte-identical, config/accounts/harness answer, refusals exit 2, $((${#entries[@]}+1)) help pages exit 0, harness table matches the dispatcher"
