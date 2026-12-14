@@ -648,6 +648,54 @@ def test_configure_fails_closed_when_manager_show_fails(tmp_path):
     assert "an Options= override cannot be ruled out" in step["detail"]
 
 
+@pytest.mark.parametrize(
+    ("systemctl_show_output", "expected_warning"),
+    [
+        pytest.param(
+            f"DropInPaths={DROPIN_PATH}\n"
+            "FragmentPath=/usr/lib/systemd/system/tmp.mount\n"
+            "LoadState=loaded\n"
+            "this-is-not-a-property\n",
+            "['this-is-not-a-property']",
+            id="malformed-property-line",
+        ),
+        pytest.param(
+            f"DropInPaths={DROPIN_PATH}\n"
+            "FragmentPath=/usr/lib/systemd/system/tmp.mount\n"
+            "LoadState=loaded\n"
+            "DropInPaths=/run/systemd/system/tmp.mount.d/99-duplicate.conf\n",
+            "['DropInPaths=/run/systemd/system/tmp.mount.d/99-duplicate.conf']",
+            id="duplicate-required-property",
+        ),
+        pytest.param(
+            "DropInPaths=relative-dropin.conf\n"
+            "FragmentPath=/usr/lib/systemd/system/tmp.mount\n"
+            "LoadState=loaded\n",
+            "returned a non-absolute tmp.mount DropInPaths entry: "
+            "'relative-dropin.conf'",
+            id="non-absolute-dropin-path",
+        ),
+        pytest.param(
+            f"DropInPaths={DROPIN_PATH}\n"
+            "FragmentPath=/usr/lib/systemd/system/tmp.mount\n"
+            "LoadState=error\n",
+            "LoadState=error; the effective drop-in set could not be established",
+            id="unexpected-load-state",
+        ),
+    ],
+)
+def test_configure_fails_closed_on_bad_manager_property_evidence(
+    tmp_path, systemctl_show_output, expected_warning
+):
+    """Malformed manager facts cannot certify tmp.mount's effective drop-in set."""
+    actions = _RecordingActions(systemctl_show_output=systemctl_show_output)
+    installer = _installer(tmp_path, actions=actions, swap_disk_total_gb=16)
+    installer._configure_tmp_size()
+    step = installer.state.load()["steps"]["tmp_size"]
+    assert step["status"] == "warned"
+    assert expected_warning in step["detail"]
+
+
 def test_configure_fails_closed_without_a_usable_dropin_paths_property(tmp_path):
     """An omitted DropInPaths property is unknown manager state, never an empty verified set."""
     actions = _RecordingActions(
@@ -683,6 +731,9 @@ def test_configure_reports_an_unloaded_tmp_mount_honestly(tmp_path, load_state):
     installer._configure_tmp_size()
     step = installer.state.load()["steps"]["tmp_size"]
     assert step["status"] == "warned"
+    assert actions.remounts == [
+        ("/usr/bin/mount", "-o", "remount,size=8G", "/tmp")
+    ]
     assert f"LoadState={load_state}" in step["detail"]
     assert "the written drop-in does not govern this unit" in step["detail"]
 
