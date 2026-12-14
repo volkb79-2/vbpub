@@ -1354,3 +1354,27 @@
   whitespace errors. I found no discrepancy, overclaim, or unintended file
   change; no new gate result or release claim is made for this log-only append.
 - No gate was run for this log-only append. No release or push occurred.
+
+## 2026-12-14 — Volker round-4 nit corrections (N-I, N-J, N-K)
+
+- **N-I — LOW-E report-row accuracy:** the series report now says the renderer
+  moved to a standalone tool and updater behavior was tested with temporary
+  receipt/report files. It also states that the product suite reads the
+  committed receipt and checks the committed report row through the
+  default-path test, so a docs-only row edit can fail R0. This matches
+  `test_nl70_receipt_row_default_paths_and_report_are_current` and the
+  temporary-file CLI tests.
+- **N-J — post-gate proof status:** the design recommendation 2 row now points
+  to this append-only log's whole-tree proof for gate head
+  `fe3d6cc03fd610462d24536f6068efded9660042` and identifies the series report
+  as a dated snapshot that makes no claim about later gates.
+- **N-K — stale `--check` remedy:** the CLI now says exactly
+  `nl70_receipt_row: report row is stale; re-run with --write (instead of --check)`;
+  the existing exact-stderr assertion was updated. Exit 1, empty stdout, and
+  unchanged report bytes remain asserted, as does the separate current-row
+  oracle.
+- Files changed: `nyxloom/tools/nl70_receipt_row.py`,
+  `nyxloom/tests/test_usage_documentation.py`,
+  `nyxloom/nyxloom-trove/reports/nyxloom-NL70-series-report-2026-12-13.md`,
+  and this follow-up log. The committed receipt row was not refreshed.
+- No gate has yet run for this code change; no release or push occurred.
