@@ -34,7 +34,7 @@ if ! CONTROLLER_TEST_PARALLEL_OD_STARTS=0 bash "$SCRIPT_DIR/test-wrappers.sh" > 
   exit 1
 fi
 echo 'PASS unmutated wrapper tests before wrapper mutation checks'
-for baseline in test-job-check.sh test-hardening-tools.sh test-controller-config.sh test-gate-slots.sh test-pi-impl.sh test-pi-pidns.sh test-pi-review.sh test-pi-ctl.sh test-pi-ctl-send.sh; do
+for baseline in test-job-check.sh test-hardening-tools.sh test-controller-config.sh test-gate-slots.sh test-pi-impl.sh test-pi-pidns.sh test-pi-review.sh test-pi-ctl.sh test-pi-ctl-send.sh test-review-adjudication.sh; do
   if ! bash "$SCRIPT_DIR/$baseline" > "$ROOT/${baseline%.sh}-unmutated.log" 2>&1; then
     cat "$ROOT/${baseline%.sh}-unmutated.log" >&2
     echo "FAIL: unmutated $baseline must pass before its mutants are judged" >&2
@@ -93,6 +93,16 @@ for pi_review_mutant in \
   expect_killed "$pi_review_mutant" \
     env PI_REVIEW_SCRIPT="$ROOT/mutants/scripts/controller/$pi_review_mutant/pi-review.sh" \
       bash "$SCRIPT_DIR/test-pi-review.sh"
+done
+# Unit 4's A4: the SHARED adjudication helpers live in lib.sh, so their mutants
+# are judged by the lib-level test that names the behaviour (test-pi-review.sh
+# exercises them only through a wrapper, which would not kill a lib mutant that
+# the wrapper never reaches).
+for review_adjudication_mutant in \
+  review-adjudication-foreign-any-trailer review-adjudication-verdict-overwrites; do
+  expect_killed "$review_adjudication_mutant" \
+    env LIB_SCRIPT="$ROOT/mutants/scripts/controller/$review_adjudication_mutant.sh" \
+      bash "$SCRIPT_DIR/test-review-adjudication.sh"
 done
 expect_killed ctl-infra-attention-threshold \
   env CTL_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/ctl-status-infra.sh" bash "$SCRIPT_DIR/test-ctl-status.sh"

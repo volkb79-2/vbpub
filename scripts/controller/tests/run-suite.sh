@@ -72,6 +72,7 @@ files=(
   "$SCRIPT_DIR/test-pi-ctl-send.sh"
   "$SCRIPT_DIR/test-pi-pidns.sh"
   "$SCRIPT_DIR/test-pi-review.sh"
+  "$SCRIPT_DIR/test-review-adjudication.sh"
   "$SCRIPT_DIR/test-hardening-tools.sh"
   "$SCRIPT_DIR/test-gate-slots.sh"
   "$SCRIPT_DIR/test-ctx-hooks.sh"

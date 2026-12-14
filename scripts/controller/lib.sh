@@ -1032,6 +1032,92 @@ read_run_outcome() {
   return 0
 }
 
+# --- step 2 of the same design: did the REVIEWER change the tree? -------------
+#
+# `record_tree_state` alone cannot tell a Codex/Claude review whether a changed
+# tree is a defect: those harnesses hold write authority and the operator
+# (2026-12-13) EXPLICITLY allows a reviewer to make easy fixes under its own
+# trailer. Pi's answer -- any change is REVIEW-MODIFIED-TREE and therefore RED
+# -- is right for pi (a shell-less, writer-less reader) and wrong here.
+#
+# So the comparison is split: WHAT moved comes from `record_tree_state`, and WHO
+# moved it comes from the commits the reviewer added. `reviewer_commits_added`
+# returns the commits reachable from HEAD that were not reachable from the
+# recorded before-state, and `reviewer_commits_foreign` among those ONLY the
+# ones whose trailer is NOT the reviewer's route trailer. An empty foreign set
+# with a changed tree means "the reviewer fixed things under its own trailer".
+#
+# The trailer table is NOT restated here: `job-check.sh:95-120` already owns the
+# route -> exact-trailer mapping (including `any`'s allowed SET and `none`), and a
+# second literal copy is the duplicate-definition hazard that halted a lane
+# (CTL-126). A caller passes the ONE expected trailer line it knows.
+#
+# Usage: reviewer_commits_added <worktree> <before-head>
+#        reviewer_commits_foreign <worktree> <trailer-line> [commit...]
+# The second form reads its commits from stdin when none are given (one sha per
+# line), so a caller can pipe the first form into it.
+reviewer_commits_added() {
+  # $1 worktree, $2 the HEAD recorded before the launch. Prints one sha per line.
+  local wt=$1 before=$2
+  [[ -n $wt && -n $before ]] || return 2
+  git -C "$wt" --no-optional-locks rev-list "$before..HEAD" 2>/dev/null || return 1
+}
+
+reviewer_commits_foreign() {
+  # $1 worktree, $2 the reviewer's expected trailer line (exact, as job-check's
+  # table spells it). $3.. are commits; with none, they are read from stdin.
+  # Prints, one per line, every commit whose body does NOT carry that trailer.
+  local wt=$1 trailer=$2 sha body
+  shift 2
+  [[ -n $wt && -n $trailer ]] || return 2
+  # NOT `commits`: job-check.sh keeps a SCALAR `commits` of its own, and the
+  # suite's shellcheck follows `# shellcheck source=lib.sh` and analyses this
+  # file INLINED into the caller -- a same-named array here is then a real
+  # SC2178/SC2128 collision (measured: the lane failed on it). A distinct name
+  # keeps the two files' variables from colliding when one is sourced by the
+  # other, which is what following the directive models.
+  local -a foreign_candidates=("$@")
+  if (( ${#foreign_candidates[@]} == 0 )); then
+    local line
+    while IFS= read -r line; do
+      [[ -n $line ]] && foreign_candidates+=("$line")
+    done
+  fi
+  for sha in "${foreign_candidates[@]}"; do
+    [[ -n $sha ]] || continue
+    body=$(git -C "$wt" --no-optional-locks log -1 --format=%B "$sha" 2>/dev/null) || {
+      # A commit whose body cannot be read is FOREIGN, not clean: the safe
+      # direction for a verdict is to doubt, never to certify.
+      printf '%s\n' "$sha"
+      continue
+    }
+    [[ $body == *"$trailer"* ]] || printf '%s\n' "$sha"
+  done
+  return 0
+}
+
+# Write the review's verdict line beside the job wrapper's own `EXIT=` line.
+# `review_verdict_line <marker> <word>` appends `<word>` to the marker only when
+# THIS invocation wrote that marker (the `marker_is_ours` contract above) or the
+# name had none at all, so a verdict can never be stamped onto an earlier
+# run's record. Returns 2 when the marker belongs to an earlier invocation and
+# nothing was written -- the caller must report that rather than claim success.
+review_verdict_line() {
+  local marker_path=$1 word=$2
+  [[ -n $marker_path && -n $word ]] || return 2
+  if marker_is_ours; then
+    printf '%s\n' "$word" >> "$marker_path" || return 2
+    return 0
+  fi
+  if [[ $marker_before == absent ]]; then
+    # No marker of its own: record the verdict alone rather than leaving the run
+    # with no evidence, the same shape h-pi-review.sh uses for a budget stop.
+    printf 'EXIT=5 OUTCOME=%s\n' "$word" > "$marker_path" || return 2
+    return 0
+  fi
+  return 2
+}
+
 controller_host_api_check() {
   # The provider control-panel identity check for ONE host, run through the OPTO-IN switch
   # (CONTROLLER_HOST_API_CHECK_REQUIRED, classified by controller_flag_state). Every caller

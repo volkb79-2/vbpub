@@ -680,6 +680,19 @@ mutant("scripts/controller/job-check.sh", "job-check-usage-limit-message-flags.s
        'if not usage_limited:', 'if True:')
 mutant("scripts/controller/job-check.sh", "job-check-reattach-evidence.sh",
        'if reattach_ok:', 'if False:')
+# Unit 4's A4 (step 2): the review adjudication helpers, judged by
+# tests/test-review-adjudication.sh through LIB_SCRIPT. Each mutant must be
+# killed by a NAMED assertion in that test, not by a crash.
+# (1) Every commit reads as FOREIGN, so a reviewer's own easy fix is branded a
+# defect -- the exact false RED this split exists to prevent.
+mutant("scripts/controller/lib.sh", "review-adjudication-foreign-any-trailer.sh",
+       '    [[ $body == *"$trailer"* ]] || printf \'%s\\n\' "$sha"',
+       '    printf \'%s\\n\' "$sha"')
+# (2) The verdict OVERWRITES the marker instead of being appended beside the
+# wrapper's own line, so the run's outcome class is destroyed.
+mutant("scripts/controller/lib.sh", "review-adjudication-verdict-overwrites.sh",
+       '  if marker_is_ours; then\n    printf \'%s\\n\' "$word" >> "$marker_path" || return 2',
+       '  if marker_is_ours; then\n    printf \'%s\\n\' "$word" > "$marker_path" || return 2')
 mutant("scripts/controller/lib.sh", "usage-retry-time-only-lib.sh",
        'r"[A-Za-z]{3,9}\\s+\\d{1,2}(?:st|nd|rd|th)?,\\s+\\d{4}\\s+\\d{1,2}:\\d{2}(?:\\s*[AP]M)?"',
        'r"NEVER_MATCH_A_DATED_RETRY"')
