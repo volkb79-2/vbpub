@@ -329,7 +329,9 @@ the validated logs, artifacts, and evidence directly to the same
 that root, so the internal transaction and caller worktree contain no second mutable copy.
 Each project's drain-root destination is checked before that project's first output move, and
 any refusal happens before worktree cleanup; the internal candidate remains available for
-inspection. This is the required path for a release driven from a removable `rel-*` worktree.
+inspection. Post-transaction rollout consumes that retained destination when configured;
+`--drain-root` continues to choose the same durable retention root. This is the
+required path for a release driven from a removable `rel-*` worktree.
 
 If no drain root is configured, a successful release still keeps the caller-local coordinates,
 then prints one prominent completion warning naming every retained path and stating that

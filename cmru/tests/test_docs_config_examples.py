@@ -146,7 +146,25 @@ def test_every_documented_toml_example_is_current_toml_and_versioned(tmp_path):
     # `test_consumers_bundle_name_template_example_is_the_contract_name` loads with the
     # shipped archive-template validator.
     # A sixth block is the `[github] token_source` credential-source example (KI-94).
-    assert block_counts == {"README.md": 0, "DESIGN-GUIDE.md": 0, "CONSUMERS.md": 6}
+    assert block_counts == {"README.md": 0, "DESIGN-GUIDE.md": 0, "CONSUMERS.md": 7}
+
+
+def test_post_transaction_rollout_example_loads_with_shipped_reader(tmp_path):
+    text = (ROOT / "docs" / "CONSUMERS.md").read_text(encoding="utf-8")
+    section = text.split("## Opt in post-transaction rollout", 1)[1].split("## See also", 1)[0]
+    example = re.search(r"```toml\n(.*?)```", section, flags=re.DOTALL)
+    assert example is not None
+    path = tmp_path / "cmru.toml"
+    path.write_text(example.group(1), encoding="utf-8")
+    project = load_forge_config(path).projects["example-wheel"]
+    assert project.auto_install["after_build"] == ("venv:/opt/mdt/venv",)
+    assert project.remote_rollout["after_release"] == (
+        "dc-rollout:/home/vscode/controller/bin/hook-install-artifact.sh",
+    )
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    design = (ROOT / "docs" / "DESIGN-GUIDE.md").read_text(encoding="utf-8")
+    assert "docs/CONSUMERS.md#opt-in-post-transaction-rollout" in readme
+    assert "CONSUMERS.md#opt-in-post-transaction-rollout" in design
 
 
 def test_consumers_bundle_name_template_example_is_the_contract_name():

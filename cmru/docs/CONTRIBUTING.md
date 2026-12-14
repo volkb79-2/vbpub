@@ -1,5 +1,11 @@
 # Working on cmru — things that cost someone real time
 
+Post-transaction rollout changes must keep the project-local config parser,
+the retained-artifact digest check, the exact hook argv, and the evidence file
+in sync. The reference hook is under `scripts/hooks/` and owns its fleet; CMRU
+must not acquire a host list or transport. See
+[the design](DESIGN-GUIDE.md#post-transaction-rollout-is-a-project-decision).
+
 `SPEC.md` is normative: it says what cmru MUST do. This file is the other half —
 what actually bites you while changing it. Add to it when something costs you an
 hour.
