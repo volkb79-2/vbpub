@@ -1956,8 +1956,19 @@ mutant("scripts/controller/remote-gate.sh", "remote-gate-slot-roundup.sh",
        'need=$(( (weight + unit - 1) / unit ));', 'need=$(( weight / unit ));')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-weight-min.sh",
        '    w = min(cands)', '    w = max(cands)')
+# A10/CTL-62: the lane-local cgroup oom_kill line is the ONLY OOM attribution; a shared
+# slice delta is a warning. n = the mutant restores the slice-delta attribution o = the
+# lane-local signal is ignored p = any cgroup event (pids.max too) counts as an OOM.
 mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-delta.sh",
        '(( oomd > 0 ))', '(( oomd > 5 ))')
+mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-slice-attribution.sh",
+       '[[ $rg_verdict != BUDGET_EXCEEDED ]] && (( lane_oom )); then',
+       '[[ $rg_verdict != BUDGET_EXCEEDED ]] && (( 1 )); then')
+mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-lane-local-ignored.sh",
+       "  lane_oom=1", "  lane_oom=0  # lane-local OOM line ignored")
+mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-any-cgroup-event.sh",
+       "   && grep -q 'memory.events oom_kill +' <<< \"$rg_line\"; then",
+       "   && grep -q 'cgroup resource event during execution' <<< \"$rg_line\"; then")
 mutant("scripts/controller/remote-gate.sh", "remote-gate-budget-verdict.sh",
        '[[ $rg_verdict != BUDGET_EXCEEDED ]]', 'true')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-verdict-anchor.sh",
