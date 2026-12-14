@@ -1124,8 +1124,8 @@ tries to create the private root before a lane starts. If either check fails,
 it refuses instead of reverting to `/tmp`: a successful run under the wrong
 scratch policy would hide an operator's placement error. `doctor --prune`
 scans the resolved directory as well as system temp so both new and older
-scratch remain reclaimable. This setting
-does not choose Assay's durable `state_root` or its snapshot `TMPDIR`; those
+scratch remain reclaimable. This setting does not choose Assay's durable
+`state_root` or its snapshot `TMPDIR`; those
 paths have separate owners. See [the consumer recipe](../CONSUMERS.md#private-run-gate-scratch-root)
 and [the schema contract](../SPEC.md#3-config-schema-both-files-schema_version-must-equal-1).
 
