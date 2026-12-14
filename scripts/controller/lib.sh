@@ -38,6 +38,39 @@ controller_config_line_kind() {
   fi
 }
 
+controller_config_precedence_wins() {
+  # For the CURRENT line of controller_apply_config_file: is this key still the caller's?
+  #
+  # True = the caller's exported value wins, so this line must be skipped. Reads
+  # `key`, `seen_keys`, `may_replace_defaults` and `origin_keys` from the caller by
+  # bash's dynamic scoping (a `local` in the caller is still visible here), which is
+  # why it takes no arguments and must stay a function of that loader.
+  #
+  # It exists as a function, not as a repeated condition, because
+  # tests/mutate-sources.py addresses a mutation target by its exact text and refuses
+  # a source where that text occurs twice: when this condition was written out at
+  # both call sites, the registered lane failed with "expected one mutation target,
+  # found 2". One text, two callers.
+  #
+  # A key already set in the environment is never overwritten, so an explicit caller
+  # value always wins. A plain `. file` with `set -a` would clobber it -- silently
+  # inverting the precedence an operator expects. The second layer (the host file)
+  # must be able to override the committed default set, or it could not change
+  # anything the default already names; it may only replace keys whose value CAME
+  # from the default set (`CONTROLLER_CONFIG_DEFAULT_KEYS`).
+  #
+  # An explicitly EMPTY caller value does NOT win (L8 in pi-impl.sh/pi-rpc.sh):
+  # `PI_TRANSPORT=` must still take the value from controller.local.env, because
+  # otherwise a caller could not clear-and-fall-back, and an empty value would
+  # silently mean the wrong transport. `-v` alone is not enough; it treats a
+  # set-but-empty variable as a value.
+  # RC 0 = THIS LINE APPLIES. RC 1 = the caller's value wins, so skip the line.
+  [[ -v $key && -n ${!key-} && $seen_keys != *" $key "* ]] || return 0   # not caller-owned
+  (( may_replace_defaults )) || return 1        # caller value wins, no override allowed
+  [[ $origin_keys == *" $key "* ]] || return 1  # caller value wins, key not ours to replace
+  return 0                    # a DEFAULT-set key: the host file may replace it
+}
+
 controller_apply_config_file() {
   # $1 = a KEY=value file. $2 = may_replace_defaults (1 = yes).
   #
@@ -110,13 +143,13 @@ controller_apply_config_file() {
     # file's commands. Refusing-by-precedence must be decided before the text is
     # interpreted, exactly as `continue` below already describes.
     #
-    # The same condition is repeated verbatim at the assignment point below --
-    # that one also covers "the key is set by THIS file's earlier line", which
-    # `seen_keys` records as the loop runs.
-    if [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then
-      (( may_replace_defaults )) || continue
-      [[ $origin_keys == *" $key "* ]] || continue
-    fi
+    # ONE PREDICATE, TWO CALL SITES. It is a function rather than a repeated
+    # condition because tests/mutate-sources.py addresses each mutation target by
+    # its exact text and refuses a source where that text appears twice: a copy
+    # here and a copy at the assignment point made the registered lane FAIL with
+    # "expected one mutation target, found 2". `key` and `seen_keys` are visible
+    # inside by bash's dynamic scoping, so the callers pass nothing.
+    controller_config_precedence_wins || continue
     # Expand the value exactly as the previous loader did. It sourced the file
     # with `set -a` and `.`, so `PI_SESSION_DIR="$HOME/.pi/agent/sessions"`
     # expanded AT LOAD TIME and every existing host file depends on that. A
@@ -164,14 +197,11 @@ controller_apply_config_file() {
     # silently mean the wrong transport. `-v` alone is not enough; it treats a
     # set-but-empty variable as a value.
     #
-    # The identical test now runs BEFORE the expansion too. This one is kept
-    # because the loop has advanced since: a key THIS file set on an earlier
-    # line is in `seen_keys`, so it must still be assignable here, while the
-    # early copy could not see it yet.
-    if [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then
-      (( may_replace_defaults )) || continue
-      [[ $origin_keys == *" $key "* ]] || continue
-    fi
+    # The SAME predicate also runs BEFORE the expansion (see the call above); it is
+    # kept here because the loop has advanced since: a key THIS file set on an earlier
+    # line is in `seen_keys`, so it must still be assignable here, while the early
+    # call could not see it yet. The function is the single source for both.
+    controller_config_precedence_wins || continue
     seen_keys+="$key "
     # Assign NOW so a later line in this file can reference it; keep the pending
     # entry so the final applied value is the last one for this key.
