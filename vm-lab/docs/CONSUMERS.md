@@ -694,6 +694,60 @@ added — proves nothing about the case the fixture exists for. When reading a b
 that boot's own last marker (e.g. the getty line) before concluding a line is absent; counting mid-boot
 reads a truncated log.
 
+## Long acceptance runs: go interactive first, checkpoint the disk, automate last
+
+A multi-hour acceptance run (a real install, then a boot of the installed disk) should not be written
+as one automated lane and discovered broken at the end. The order that costs least is: drive it by
+hand, prove each step, then freeze the proven sequence into the lane. This is a practice, not a
+tool: vm-lab deliberately exposes no live VM snapshot, so **"snapshot and roll back" means the disk,
+at a stop, not the guest's RAM.**
+
+### What is and is not available
+
+| Want | Available? | How |
+|---|---|---|
+| Watch a guest while it runs | **yes** | `console serial` (interactive), `console record` (durable transcript), `console mark` (print a token for the current end of the log), `console wait-for-text` (wait for a pattern), `console text` (current screen once), `console screendump` (a frame as a PPM) |
+| Type into the guest | **yes** | `console type`, `console sendkey`, `console reset` |
+| Keep an installed disk, restart later | **yes** | `stop --name` keeps the disk, firmware state and serial log; `start --resume` reuses them |
+| **A checkpoint of a disk you can go back to** | **yes, at a stop** | `disk promote` a *stopped* guest's `disk.raw` to a read-only base, then boot a **new** guest from it |
+| A live RAM snapshot (`savevm`/`loadvm`) | **no** | not exposed; a guest cannot be rolled back to a mid-boot instant |
+
+That last row is the one to know before planning. It is an **absence, not a prohibition**: vm-lab
+states no reason it lacks a RAM snapshot, so do not read one into this note. What the tool does
+guarantee is the disk checkpoint: a *running* guest cannot be promoted (the refusal says why — its
+disk is not a consistent image), so the honest checkpoint is **stop, promote, start a new guest from
+the promoted base**. Anything that needs to survive is already on the disk by then.
+
+### The practice
+
+1. **Keep the base immutable.** A raw base is reflink-cloned into `<state-dir>/disk.raw`, so
+   re-running from the same base costs a clone, not a rebuild. Never write to the base.
+2. **Checkpoint at the boundaries that are worth re-running.** An install is the expensive half; a
+   boot of the installed disk is the cheap half. So `stop` + `disk promote` right after the install
+   completes, and iterate on the boot half against that promoted base as many times as needed. A
+   wrong assertion then costs a boot, not an install.
+3. **Prove the step you are about to automate, by hand, first.** Each interactive step that works
+   becomes one command in the lane; each that needed a retry becomes a note about why. The lane then
+   runs a sequence someone has already seen work, which is the difference between a lane that is
+   *reviewed* and a lane that is *believed*.
+4. **Watch for the guest's own last marker, not an absence.** `console mark` prints a token for the
+   current end of the serial log; reading the log mid-boot shows a truncated file, so "the line is
+   not there" has to be judged after the marker that should precede it. (This is the same rule as the
+   fixture section above, and it cost a run.)
+5. **Parallel guests are legal, and the cap is memory, not count.** `--max-concurrent-guests` bounds
+   how many start at once and the admission check is `current-usage-plus-next-guest-cap`. Every guest
+   is **TCG regardless of host** — `-machine q35,accel=tcg` is hard-coded and vm-lab has no KVM path
+   — so wall-clock per guest is long and the useful parallelism is a few guests on *different* cases,
+   not many guests on the same one.
+
+### Why this is written down here
+
+The 2026-12-14 v2/IC-M1c planning found the two mistakes this prevents: a lane cited as evidence that
+had never run (see `debian-rollback/docs/DESIGN-INSTALL-CONVERGENCE.md` §C9, where `r1-vm-iso-btrfs`
+was referenced at a line that says something else and the lane had never been declared), and a plan
+that treated one long run as the unit of iteration. Both are cheap to avoid by checkpointing the disk
+and automating a sequence that already works.
+
 ## TrueNAS
 
 TrueNAS guests are started with `scripts/truenas/tcg_vm.py`. See the
