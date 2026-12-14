@@ -83,6 +83,7 @@ from .templates import (
     SWAP_SYSCTL,
     THP_TMPFILES,
     TMP_MOUNT_DROPIN,
+    TMP_MOUNT_DROPIN_PATH,
     TMP_MOUNT_UNIT,
     render_tmp_mount_dropin,
     render_ksm_tmpfiles,
@@ -112,17 +113,6 @@ CLOUD_INIT_USER_DATA_CACHE_FILES = (
 # state_dir. A retained NoCloud ISO can run runcmd again after `cloud-init clean`.
 INSTALL_COMPLETE_MARKER = "/var/lib/vbpub/install-v2-complete"
 ROLLBACK_STATE_COMMAND = "/usr/local/sbin/dr-state"
-
-# systemd searches these in precedence order: /etc > /run > /usr/local/lib >
-# /usr/lib. For each drop-in basename, the first file found wins and
-# lower-precedence duplicates are shadowed. Files with different basenames are
-# all loaded and applied lexicographically across these directories.
-_TMP_MOUNT_DROPIN_DIRS = (
-    f"/etc/systemd/system/{TMP_MOUNT_UNIT}.d",
-    f"/run/systemd/system/{TMP_MOUNT_UNIT}.d",
-    f"/usr/local/lib/systemd/system/{TMP_MOUNT_UNIT}.d",
-    f"/usr/lib/systemd/system/{TMP_MOUNT_UNIT}.d",
-)
 
 # LT-F-r1002-01: stage2's apt-get exited 100 because unattended-upgrade (started
 # by apt-daily-upgrade.service 4 s earlier) held the dpkg lock. Every apt-get the
@@ -2862,14 +2852,12 @@ MaxFileSec=1month
         return int(amount) * units[unit.lower()] == expected_bytes
 
     def _configure_tmp_size(self) -> None:
-        """Write our durable drop-in and verify the live remount without claiming the next boot."""
+        """Write our drop-in, ask systemd what it loaded, and verify the live remount."""
         size_gib = self._resolve_tmp_size_gib()
         clamp_detail = (
             f"; {self._tmp_size_clamp_detail}" if self._tmp_size_clamp_detail else ""
         )
-        dropin_dir = _TMP_MOUNT_DROPIN_DIRS[0]
-        dropin = f"{dropin_dir}/{TMP_MOUNT_DROPIN}"
-        self.actions.write_file(dropin, render_tmp_mount_dropin(size_gib))
+        self.actions.write_file(TMP_MOUNT_DROPIN_PATH, render_tmp_mount_dropin(size_gib))
         self._run(["/usr/bin/systemctl", "daemon-reload"], "reload systemd units")
         if self.actions.dry_run:
             self._mark_step(
@@ -2878,6 +2866,110 @@ MaxFileSec=1month
                 f"{clamp_detail}",
             )
             return
+        override_warnings: list[str] = []
+        manager_dropin_count: int | None = None
+        try:
+            manager_output = self._run(
+                [
+                    "/usr/bin/systemctl",
+                    "show",
+                    TMP_MOUNT_UNIT,
+                    "-p",
+                    "DropInPaths",
+                    "-p",
+                    "FragmentPath",
+                    "-p",
+                    "LoadState",
+                ],
+                "inspect the manager's effective tmp.mount drop-ins",
+            )
+        except (ActionError, InstallerError) as exc:
+            override_warnings.append(
+                "systemctl show could not establish tmp.mount's effective drop-in set: "
+                f"{' '.join(str(exc).split()) or 'no output'}; an Options= override "
+                "cannot be ruled out"
+            )
+        else:
+            properties: dict[str, str] = {}
+            malformed_properties: list[str] = []
+            for line in manager_output.splitlines():
+                name, separator, value = line.partition("=")
+                if not separator:
+                    malformed_properties.append(line)
+                    continue
+                if name in properties:
+                    malformed_properties.append(line)
+                    continue
+                properties[name] = value.strip()
+            required = {"DropInPaths", "FragmentPath", "LoadState"}
+            missing = sorted(required - properties.keys())
+            if malformed_properties:
+                override_warnings.append(
+                    "systemctl show returned malformed tmp.mount properties "
+                    f"{malformed_properties!r}; the effective drop-in set could not "
+                    "be established"
+                )
+            elif missing:
+                override_warnings.append(
+                    "systemctl show omitted tmp.mount properties "
+                    f"{', '.join(missing)}; the effective drop-in set could not be "
+                    "established"
+                )
+            else:
+                load_state = properties["LoadState"]
+                manager_dropins = properties["DropInPaths"].split()
+                if load_state in {"masked", "not-found"}:
+                    override_warnings.append(
+                        "systemctl reports tmp.mount "
+                        f"LoadState={load_state}; the written drop-in does not "
+                        "govern this unit"
+                    )
+                elif load_state != "loaded":
+                    override_warnings.append(
+                        "systemctl reports tmp.mount "
+                        f"LoadState={load_state or 'missing'}; the effective "
+                        "drop-in set could not be established"
+                    )
+                if not manager_dropins:
+                    override_warnings.append(
+                        "systemctl show returned no usable tmp.mount DropInPaths; "
+                        "the effective drop-in set could not be established, so an "
+                        "Options= override cannot be ruled out"
+                    )
+                elif any(not Path(path).is_absolute() for path in manager_dropins):
+                    override_warnings.append(
+                        "systemctl show returned a non-absolute tmp.mount DropInPaths "
+                        f"entry: {properties['DropInPaths']!r}; the effective drop-in "
+                        "set could not be established"
+                    )
+                else:
+                    manager_dropin_count = len(manager_dropins)
+                    if TMP_MOUNT_DROPIN_PATH not in manager_dropins:
+                        override_warnings.append(
+                            f"systemctl did not report our drop-in "
+                            f"{TMP_MOUNT_DROPIN_PATH} among tmp.mount's loaded paths; "
+                            "the effective drop-in set could not be established"
+                        )
+                    for path in manager_dropins:
+                        if path == TMP_MOUNT_DROPIN_PATH:
+                            continue
+                        try:
+                            content = self.actions.read_file(path)
+                        except (OSError, UnicodeDecodeError) as exc:
+                            override_warnings.append(
+                                f"loaded drop-in {path} could not be read: "
+                                f"{' '.join(str(exc).split()) or 'no output'}; "
+                                "an Options= override cannot be ruled out"
+                            )
+                            continue
+                        if re.search(r"^\s*Options\s*=", content, re.MULTILINE):
+                            override_warnings.append(
+                                f"loaded drop-in {path} assigns Options=; the final "
+                                "boot-time value may differ from ours"
+                            )
+        override_detail = "".join(
+            f"; {warning}" for warning in override_warnings
+        )
         try:
             fstype = self._tmp_fstype()
         except _TmpMountIndeterminate as exc:
@@ -2885,14 +2977,18 @@ MaxFileSec=1month
                 "tmp_size", "warned",
                 f"{size_gib} GiB tmp.mount drop-in written; live /tmp filesystem "
                 f"type could not be determined: {exc}; live ceiling not applied"
-                f"{clamp_detail}",
+                f"{clamp_detail}{override_detail}",
             )
             return
         if fstype != "tmpfs":
-            self._mark_step(
-                "tmp_size", "skipped",
+            base_detail = (
                 f"{size_gib} GiB tmp.mount drop-in written, but /tmp is not a tmpfs "
-                f"({fstype or 'no /tmp mount'}); nothing to remount{clamp_detail}",
+                f"({fstype or 'no /tmp mount'}); nothing to remount{clamp_detail}"
+            )
+            self._mark_step(
+                "tmp_size",
+                "warned" if override_warnings else "skipped",
+                base_detail + override_detail,
             )
             return
         live_size_gib, live_detail = self._tmp_live_size_gib(size_gib)
@@ -2900,7 +2996,7 @@ MaxFileSec=1month
             self._mark_step(
                 "tmp_size", "warned",
                 f"{size_gib} GiB tmp.mount drop-in written; {live_detail}"
-                f"{clamp_detail}",
+                f"{clamp_detail}{override_detail}",
             )
             return
         live_detail_suffix = f"; {live_detail}" if live_detail else ""
@@ -2912,56 +3008,10 @@ MaxFileSec=1month
             self._mark_step(
                 "tmp_size", "warned",
                 f"{size_gib} GiB tmp.mount drop-in written; live remount to "
-                f"{live_size_gib} GiB failed: {error}{live_detail_suffix}{clamp_detail}",
+                f"{live_size_gib} GiB failed: {error}{live_detail_suffix}{clamp_detail}"
+                f"{override_detail}",
             )
             return
-        override_warnings: list[str] = []
-        effective_dropins: dict[str, str] = {}
-        for directory in _TMP_MOUNT_DROPIN_DIRS:
-            try:
-                dropin_names = self.actions.list_files(directory)
-            except FileNotFoundError:
-                if directory == dropin_dir:
-                    override_warnings.append(
-                        f"the drop-in directory {directory} could not be inspected; "
-                        "a later override cannot be ruled out"
-                    )
-                continue
-            except OSError as exc:
-                override_warnings.append(
-                    f"the drop-in directory {directory} could not be inspected: "
-                    f"{' '.join(str(exc).split()) or 'no output'}; "
-                    "a later override cannot be ruled out"
-                )
-                continue
-            for name in sorted(dropin_names):
-                if name < TMP_MOUNT_DROPIN:
-                    continue
-                if not name.endswith(".conf"):
-                    continue
-                if name in effective_dropins:
-                    continue
-                path = f"{directory}/{name}"
-                effective_dropins[name] = path
-        for name, path in sorted(effective_dropins.items()):
-            if name == TMP_MOUNT_DROPIN:
-                continue
-            try:
-                content = self.actions.read_file(path)
-            except (OSError, UnicodeDecodeError) as exc:
-                override_warnings.append(
-                    f"later drop-in {path} could not be read: "
-                    f"{' '.join(str(exc).split()) or 'no output'}; "
-                    "an Options= override cannot be ruled out"
-                )
-                continue
-            if re.search(r"^\s*Options\s*=", content, re.MULTILINE):
-                override_warnings.append(
-                    f"later Options= drop-in {path} can override ours at the next boot"
-                )
-        override_detail = "".join(
-            f"; {warning}" for warning in override_warnings
-        )
         try:
             observed_options = self._run(
                 ["/usr/bin/findmnt", "-rn", "-o", "OPTIONS", "/tmp"],
@@ -2995,11 +3045,13 @@ MaxFileSec=1month
                 f"{live_detail_suffix}{clamp_detail}",
             )
             return
+        dropin_noun = "drop-in" if manager_dropin_count == 1 else "drop-ins"
         self._mark_step(
-            "tmp_size", "success",
+            "tmp_size",
+            "success",
             f"/tmp tmpfs verified live at {live_size_gib} GiB; {TMP_MOUNT_DROPIN} "
-            f"written at {size_gib} GiB; no later Options= drop-in in systemd's "
-            "tmp.mount search path"
+            f"written at {size_gib} GiB; systemctl reported {manager_dropin_count} "
+            f"loaded tmp.mount {dropin_noun}; none but ours assigns Options="
             f"{live_detail_suffix}{clamp_detail}",
         )
 

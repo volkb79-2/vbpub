@@ -95,3 +95,32 @@ def test_separate_stderr_keeps_probe_diagnostics_out_of_the_value(monkeypatch):
     )
     assert output == "rw,size=8G\n"
     assert calls[0]["stderr"] is subprocess.PIPE
+
+
+def test_bounded_run_with_separate_stderr_returns_only_stdout(monkeypatch):
+    """The timeout path applies merge_stderr=False without folding diagnostics into the value."""
+    spawn_calls: list[dict[str, object]] = []
+    communicate_calls: list[tuple[str | None, float]] = []
+
+    class FakePopen:
+        def __init__(self, argv, **kwargs):
+            spawn_calls.append({"argv": argv, **kwargs})
+            self.returncode = 0
+            self.stdout = None
+            self.stdin = None
+
+        def communicate(self, input=None, timeout=None):
+            communicate_calls.append((input, timeout))
+            return "rw,size=8G\n", "LIBMOUNT_DEBUG: diagnostic only\n"
+
+    monkeypatch.setattr("debian_install_v2.actions.subprocess.Popen", FakePopen)
+    actions = HostActions()
+    output = actions.run(
+        ["/usr/bin/findmnt", "-rn", "-o", "OPTIONS", "/tmp"],
+        timeout=1.0,
+        merge_stderr=False,
+    )
+    assert output == "rw,size=8G\n"
+    assert spawn_calls[0]["argv"] == ["/usr/bin/findmnt", "-rn", "-o", "OPTIONS", "/tmp"]
+    assert spawn_calls[0]["stderr"] is subprocess.PIPE
+    assert communicate_calls == [(None, 1.0)]

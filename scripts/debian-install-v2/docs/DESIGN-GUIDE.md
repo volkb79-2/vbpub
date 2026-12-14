@@ -363,10 +363,18 @@ explicit `tmp_size_gib` still wins.
 A systemd `Options=` assignment is a string **list**: an overriding drop-in
 replaces the whole value, so the drop-in restates every stock option
 (`mode=1777`, `strictatime`, `nosuid`, `nodev`, `nr_inodes=1m`) beside the
-resolved `size=`. The drop-in always carries the configured `tmp_size_gib` or,
-when it is unset, its resolved derived value, so the steady-state ceiling after
-boot is what the operator asked for. The live remount in this stage-two run is
-additionally capped at `min(resolved, MemTotal)`, explicit values included,
+resolved `size=`. Our drop-in always carries the configured `tmp_size_gib` or,
+when it is unset, its resolved derived value. That is the value our file
+assigns, not proof of the final value after every systemd drop-in: another
+loaded file that assigns `Options=` can determine the boot-time ceiling. After
+`daemon-reload`, the installer asks the manager for `DropInPaths`, `FragmentPath`
+and `LoadState`, reads every reported drop-in except its own, and warns if any
+other loaded drop-in assigns `Options=`. It also warns and never reports
+`success` when the manager query fails, reports no usable `DropInPaths`, omits
+our file, or reports `tmp.mount` as `masked`/`not-found`, because in those cases
+the final effective value cannot be established. The live remount in this
+stage-two run is additionally capped at
+`min(resolved, MemTotal)`, explicit values included,
 because swap is not active yet at that point and tmpfs pages are unreclaimable
 in that window. If the two differ, the `tmp_size` step detail names both
 values and the RAM bound. On a host whose `MemTotal` is below 1 GiB there is no
@@ -381,19 +389,18 @@ data.
 Mount existence is read from `/proc/self/mountinfo` by exact `/tmp` mount
 point, with kernel octal escaping decoded; findmnt is used only for the live
 `OPTIONS` value. No `/tmp` row is positive evidence for `skipped`; an
-unreadable or malformed mountinfo is `warned`, never `skipped`. The override
-scan covers systemd's `tmp.mount` drop-in search path in its precedence order:
-`/etc`, `/run`, `/usr/local/lib`, then `/usr/lib`. A same-basename file in a
-lower-precedence directory is shadowed by the one in the first directory that
-has that basename; because `/etc` precedes `/run`, a same-named `/run` file does
-not displace ours. Files with different basenames are all loaded and applied
-lexicographically regardless of directory, so a later-sorting `.conf` anywhere
-in that path produces a warning when its effective content assigns `Options=`.
-The warning names both the file and directory. The step does not replace
-systemd's general drop-in resolver. Where `/tmp` is not a tmpfs the drop-in is
-still written (so a future tmpfs `/tmp` is capped) but the step is `skipped`
-and names the real filesystem type. A failed live remount is `warned`, never
-fatal: the durable drop-in is what survives.
+unreadable or malformed mountinfo is `warned`, never `skipped`. The installer
+does not re-implement systemd's drop-in search path: it uses the manager's
+`DropInPaths` list, which already accounts for control/attached directories,
+generators, type-wide `mount.d/`, dash prefixes, aliases and basename shadowing.
+Every loaded path except `/etc/systemd/system/tmp.mount.d/90-vbpub-tmp-size.conf`
+is read, and an `Options=` assignment is reported by its full path. A manager
+failure or an unusable path list is `warned`, because an override cannot be
+ruled out. Where `/tmp` is not a tmpfs the drop-in is still written (so a future
+tmpfs `/tmp` is capped), but a verified manager state records `skipped` and
+names the real filesystem type; an uncertain or conflicting manager state
+records `warned`. A failed live remount is `warned`, never fatal: the durable
+drop-in is what survives.
 
 ### Why the swap report carries an ACHIEVED figure
 
