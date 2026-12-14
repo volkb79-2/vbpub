@@ -103,6 +103,20 @@ def test_parse_refuses_a_line_missing_its_required_fields() -> None:
     assert "phase" in str(refused.value)
 
 
+def test_a_line_without_next_parses_with_an_empty_next() -> None:
+    # An older writer may emit no `next=` at all. That is an absent field, not a missing
+    # requirement: the line still says which session is in which phase.
+    parsed = state.parse("STATE session=s at=2026-12-14T13:20:00Z phase=CONVERGING")
+    assert parsed.next == ""
+    assert parsed.phase == "CONVERGING"
+
+
+def test_phase_hint_names_every_phase_exactly_once() -> None:
+    hint = state.phase_hint()
+    for phase in state.PHASES:
+        assert hint.count(phase) == 1
+
+
 def test_the_session_field_never_matches_inside_next_prose() -> None:
     # A `next="session=x"` must not be read as the session field: the match is word-anchored.
     parsed = state.parse(
