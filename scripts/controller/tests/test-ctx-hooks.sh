@@ -1597,3 +1597,28 @@ PY
 unset FAKE_EXTRACT_OFFERS
 
 echo 'PASS controller ctx hooks: readback build, marker, numbering, failure, timeout, subagent, 200/250/300k ladder, forced yield, prune, extract option probe'
+# review: `env -u TMUX` alone is NOT isolation; without -L/-S tmux falls back to
+# the same default socket, which is this cockpit's server.
+guard_call 'env -u TMUX tmux kill-server'
+guard_denied 'kill-server' || fail 'env -u TMUX reached the default server'
+guard_call 'env -u TMUX tmux -L lab1 kill-server'
+is_allowed || fail 'an explicit private socket was denied'
+# review: the lab exemption is anchored and segment-scoped; a reader cannot
+# execute through substitution, backticks, find -exec or rg --pre; a single `&`
+# is a segment boundary.
+guard_call 'scripts/controller/lab.sh run -- true; tmux kill-server'
+guard_denied 'kill-server' || fail 'a lab segment exempted a following kill-server'
+guard_call 'tmux kill-server # lab.sh run'
+guard_denied 'kill-server' || fail 'a lab comment exempted kill-server'
+guard_call 'echo $(tmux kill-server)'
+guard_denied 'kill-server' || fail 'command substitution bypassed the reader rule'
+guard_call 'echo `tmux kill-server`'
+guard_denied 'kill-server' || fail 'backticks bypassed the reader rule'
+guard_call "find . -exec tmux kill-server {} \\;"
+guard_denied 'kill-server' || fail 'find -exec bypassed the reader rule'
+guard_call "rg --pre 'tmux kill-server' ."
+guard_denied 'kill-server' || fail 'rg --pre bypassed the reader rule'
+guard_call 'true & tmux kill-server'
+guard_denied 'kill-server' || fail 'a single & hid the verb'
+guard_call 'scripts/controller/lab.sh run -- echo $(tmux kill-server)'
+guard_denied 'kill-server' || fail 'a lab prefix hid an outer command substitution'

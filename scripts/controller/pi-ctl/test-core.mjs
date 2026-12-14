@@ -1499,4 +1499,9 @@ test("tmuxGuardReason: the shared hook answers through the real script", () => {
 	// path (the pure unit test above injects the spawn and would not notice drift).
 	assert.equal(tmuxGuardReason("tmux list-panes -t %1"), null);
 	assert.match(tmuxGuardReason("tmux kill-server") ?? "", /kill-server/);
+	// review: `env -u TMUX` alone falls back to the default socket; only -L/-S
+	// names another server, and a lab segment does not exempt a following one.
+	assert.match(tmuxGuardReason("env -u TMUX tmux kill-server") ?? "", /kill-server/);
+	assert.equal(tmuxGuardReason("env -u TMUX tmux -L lab1 kill-server"), null);
+	assert.match(tmuxGuardReason("scripts/controller/lab.sh run -- true; tmux kill-server") ?? "", /kill-server/);
 });
