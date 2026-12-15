@@ -1346,7 +1346,7 @@ def growth_rate(calls: list[Call]) -> dict:
     span = last.idx - first.idx
     rate = (last.context - first.context) / span
     return {
-        "tokens_per_call": None if rate is None else round(rate, 1),
+        "tokens_per_call": round(rate, 1),
         "from_idx": first.idx,
         "to_idx": last.idx,
         "basis": basis,

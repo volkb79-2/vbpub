@@ -248,7 +248,7 @@ def test_no_settings_file_at_all_is_unknown(metrics, tmp_path):
 
 def test_a_fill_without_a_window_has_no_percentage(metrics, tmp_path, monkeypatch, capsys):
     """The whole point of the verb: a fill is reported, the window is UNKNOWN, and
-    neither a percentage nor a headroom appears. 0 % or a defaulted denominator
+    neither a percentage nor numeric headroom appears. 0 % or a defaulted denominator
     would read as "room to spare" in exactly the case where a session may be
     about to compact."""
     tri = _write_jsonl(tmp_path / "s.jsonl", [_call(100000), _call(180000)])
