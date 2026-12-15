@@ -255,7 +255,8 @@ def test_touched_project_warning_is_flushed_before_merge_starts(tmp_path, monkey
     monkeypatch.setattr(transaction, "run_local_git", local_git)
     monkeypatch.setattr(transaction, "_git", git)
 
-    assert transaction._merge_origin_main_into_candidate(
+    transaction._merge_origin_main_into_candidate(
         workspace, git_auth=None, project_paths=("demo",), release_label="demo-v1",
-    ) is True
+    )
+    assert "changed project paths: demo/source.py" in output.visible
     assert output.pending == ""
