@@ -122,45 +122,45 @@ flip instead of a rebuild.
   are a SEPARATE deploy target with its own lifecycle. Do not fold them into the cockpit tree
   and then wonder why a lane cannot find its runner.
 
-## 4a. CONFIG LIVES IN THE PERSISTED HOME — the operator's correction, and why it is a design rule
+## 4a. CONFIG: defaults DEPLOY with the wheel, values live in `~/.config/agctl/` — DECIDED
 
-**Operator, verbatim (2026-12-15):**
-> "`.env.controller at a repo root` actually that is bad, the repo is just sources, if we run a
-> wheel from venv, the corresponding config needs to be in our mounted/persisted home, like
-> `~/.env.controller`, but tbh agctl has config too, so maybe considering they get merged at
-> some time, how about placing everything in …"
+**Operator, verbatim (2026-12-15), second round — this is the decision:**
+> "`.env.controller` as the defaults get deployed with the product wheel deploy next to the
+> wheel - get replaced with a new deploy, owned by the product maintainer. the override is
+> `.env.controller.local` goes to `~/.config/agctl/` with any live/override config of agctl,
+> because later on all config will be in `~/.config/agctl/` only, the `.env.controller.local`
+> will go away eventually - migrated into python toml for agctl."
 
-This is not a path nit; it invalidates the assumption in §4 that the deploy tree can carry the
-config story. **The rule it establishes:**
+**The rule, and it is the same rule as §4 stated from the other side:**
 
-> **A deployed tree carries DEFAULTS. The persisted home carries VALUES.**
-> Nothing a rollout replaces may hold a credential, a host list or an operator setting —
-> because every rollout would silently wipe it, exactly as the cockpit venv already reverts
-> on container recreate.
+> **DEFAULTS travel with the artifact and are replaced by a rollout. VALUES live in the
+> persisted home and are never touched by a rollout.**
 
-That rules out shipping `.env.controller` inside `/opt/mdt/controller/<version>/` and rules out
-any config under the wheel's package data.
+That is why the deploy carrying `.env.controller` is CORRECT and not a wipe: the file holds
+estate policy, the maintainer owns it, and replacing it on a deploy is the intended lifecycle.
+What must never sit in the deploy tree is a credential, a host list or an operator setting —
+those are the override file's job, and the override file lives under `~/.config/agctl/`.
 
-**The second half is a real migration, not a file move:** `agctl` already reads its own
-`agctl.toml`, so the product would otherwise own **two config systems for one product**. Two
-shapes:
+**The three layers, restated with their final homes:**
 
-- **(A) Merge into one file.** The scripts source it; agctl parses it. Simplest to explain
-  ("your config is here"), and the hardest to get right: a shell script sources a file that a
-  Python tool parses, so quoting, comments and expansion rules differ and any value that means
-  something different to the two readers is a silent misread.
-- **(B) Two files, ONE home, ONE precedence rule.** `~/.env.controller` for the shell-facing
-  values the scripts source today; agctl's config beside it in the same home directory; a
-  single documented precedence, and a migration that reads the OLD repo-root file when the
-  home file is absent while printing a visible warning.
+| layer | today | after the deploy |
+|---|---|---|
+| committed defaults | `scripts/controller/.env.controller` (repo) | **ships beside the wheel**, replaced per rollout, maintainer-owned |
+| host overrides | `~/controller/.env.controller.local` (measured live, 3714 B, 0600) | **`~/.config/agctl/`** |
+| agctl's own config | `~/controller/agctl.toml` (absent today; `config.py:382` reads `home/agctl.toml`) | **`~/.config/agctl/`** |
 
-**Recommendation: (B).** Boring and safe, and it keeps the shell's sourcing semantics intact —
-which is the thing that actually runs a controller launch. (A) is a later consolidation if the
-two vocabularies ever genuinely converge; do not start there.
+**Precedence is unchanged and already implemented** (`lib.sh:374-400`): defaults → override file
+→ the caller's real environment, which always wins.
 
-**Migration requirement for either shape:** the reader order is `home → legacy repo root → refuse`,
-and the legacy hit is WARNED every time it is used, so a deployment that forgot to migrate a
-value is visible rather than quietly correct on the operator's machine and wrong on the next.
+**The stated end state — record it so a later session does not treat `.env.controller.local` as
+permanent:** everything converges into ONE `~/.config/agctl/` TOML. The shell-sourced
+`.env.controller.local` is transitional and retires when its values are migrated into agctl's
+python config. So `~/.config/agctl/` being "named after a python tool" is not the misfit it
+looks like today: it is the destination, and the shell file is the thing in transit.
+
+**Migration requirement while both exist:** read `~/.config/agctl/` first, fall back to the
+legacy `~/controller/` paths, and WARN on every legacy hit — so a rollout that forgot to copy a
+value is visible rather than quietly right on this cockpit and wrong on the next.
 
 **Rejected, now for a stated reason:** shipping the scripts as wheel package data. It couples
 every script edit to a wheel rebuild and puts executables inside a python package where the
@@ -224,3 +224,5 @@ because `remote-gate.sh` is what every lane verdict comes from. So:
 3. Does the cockpit keep a checkout at all in the end, or is it purely deployed? **Settled in
    direction by the operator's "deploy the scripts as well", but the END state — no checkout
    whatsoever, or a checkout kept only for building/gating — is still open.**
+4. ~~Config home~~ — **DECIDED (§4a):** defaults deploy beside the wheel; values live in
+   `~/.config/agctl/`; `.env.controller.local` is transitional and converges into agctl's TOML.
