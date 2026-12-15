@@ -4,7 +4,8 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-usage: pi-ctl-launch.sh [--print-command] [--fresh] [--pane %N] <role>
+usage: pi-ctl-launch.sh [--print-command] [--fresh] [--pane %N]
+                        [--provider P --model M --thinking T] <role>
 
 Start or resume a pi sub-controller in tmux. PI_CTL_PROVIDER accepts
 opendesign_volker (default) or opendesign_github2.
@@ -12,6 +13,15 @@ opendesign_volker (default) or opendesign_github2.
 --pane %N  start the harness in an EXISTING pane instead of making one. The pane
            must be DEAD (its child already exited); a live pane is refused, never
            replaced. The pane id is preserved across the respawn.
+
+--provider/--model/--thinking
+           name the ROUTE this launch runs, overriding PI_CTL_PROVIDER /
+           PI_CTL_MODEL / PI_CTL_THINKING (AGC-20). This is how a session restarts
+           ITSELF onto another account, model or effort in the pane it already
+           occupies: the env files describe the DEFAULT, and a self-restart names
+           a different tuple deliberately. A caller-named value always beats the
+           configured one -- the kit's established precedence (a host value is a
+           default, never an override).
 EOF
 }
 
@@ -19,10 +29,33 @@ print_command=0
 fresh=0
 target_pane=
 role=
+# AGC-20: the route a SELF-RESTART names. Empty means "use the configured value",
+# which is the ordinary launch; a value here is a caller-named override, so it must
+# win over the env file exactly as every other caller-named value does in this kit.
+route_provider=''
+route_model=''
+route_thinking=''
 while (($#)); do
   case $1 in
     --print-command) print_command=1 ;;
     --fresh) fresh=1 ;;
+    --provider|--model|--thinking)
+      flag=$1
+      (($# >= 2)) || { echo "ERROR: $flag needs a value" >&2; exit 2; }
+      case $flag in
+        --provider) route_provider=$2 ;;
+        --model) route_model=$2 ;;
+        --thinking) route_thinking=$2 ;;
+      esac
+      shift
+      ;;
+    --provider=*|--model=*|--thinking=*)
+      case $1 in
+        --provider=*) route_provider=${1#--provider=} ;;
+        --model=*) route_model=${1#--model=} ;;
+        --thinking=*) route_thinking=${1#--thinking=} ;;
+      esac
+      ;;
     --pane)
       (($# >= 2)) || { echo 'ERROR: --pane needs a pane id (%N)' >&2; exit 2; }
       target_pane=$2
@@ -94,12 +127,44 @@ MAIN_ROOT=$(dirname -- "$COMMON_GIT_DIR")
 controller_load_config || exit 2
 
 provider=${PI_CTL_PROVIDER:?PI_CTL_PROVIDER is not configured (see .env.controller)}
-case $provider in
-  opendesign_volker|opendesign_github2) ;;
-  *) printf 'ERROR: PI_CTL_PROVIDER must be opendesign_volker or opendesign_github2\n' >&2; exit 2 ;;
-esac
 model=${PI_CTL_MODEL:?PI_CTL_MODEL is not configured (see .env.controller)}
 thinking=${PI_CTL_THINKING:?PI_CTL_THINKING is not configured (see .env.controller)}
+
+# AGC-20: a caller-NAMED route wins over the configured default, and it wins HERE --
+# after the config is loaded, so the default is still required to EXIST (an unset
+# PI_CTL_PROVIDER is a broken configuration, not something a flag papers over). The
+# kit's precedence rule is one-directional: a caller's value beats a file's value,
+# and a file's value is a default rather than an override.
+[[ -z $route_provider ]] || provider=$route_provider
+[[ -z $route_model ]] || model=$route_model
+[[ -z $route_thinking ]] || thinking=$route_thinking
+
+# A value that was overridden is ANNOUNCED, never silently discarded: the kit's
+# rule for a configured value is "a default for launches that name none", and a
+# default that a caller stepped over must still be visible -- otherwise a broken
+# entry in the env file stays hidden for exactly as long as somebody keeps naming
+# the field on the command line, and surfaces on the next launch that does not.
+named=''
+[[ -z $route_provider ]] || named="$named provider"
+[[ -z $route_model ]] || named="$named model"
+[[ -z $route_thinking ]] || named="$named thinking"
+if [[ -n $named ]]; then
+  printf 'pi-ctl-launch: caller-named route overrides the configured default (%s )\n' "$named" >&2
+fi
+
+# Validate the FINAL values, whoever named them: a self-restart is exactly the path
+# where an unchecked value would otherwise reach a launch.
+case $provider in
+  opendesign_volker|opendesign_github2) ;;
+  *) printf 'ERROR: provider must be opendesign_volker or opendesign_github2, not %q\n' "$provider" >&2; exit 2 ;;
+esac
+# The effort set is pi's OWN introspection grammar (AGC-6's `preflight`), not a list
+# invented here: an effort pi does not accept must be refused at the launch that
+# names it rather than discovered at the first token.
+case $thinking in
+  off|minimal|low|medium|high|xhigh|max) ;;
+  *) printf 'ERROR: thinking must be one of off, minimal, low, medium, high, xhigh, max, not %q\n' "$thinking" >&2; exit 2 ;;
+esac
 cwd_input=${PI_CTL_CWD:-$REPO_ROOT}
 [[ -d $cwd_input ]] || { printf 'ERROR: PI_CTL_CWD is not a directory: %s\n' "$cwd_input" >&2; exit 2; }
 cwd=$(cd -- "$cwd_input" && pwd -P)
