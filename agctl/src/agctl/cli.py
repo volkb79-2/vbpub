@@ -420,6 +420,56 @@ def review_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
     return _run_mode_view(args, runtime, "review")
 
 
+def preflight_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
+    """`agctl preflight`: effort legality from a harness probe, availability never claimed.
+
+    Exit codes name the three LEGALITY outcomes only; availability is not an outcome this
+    verb can report, and there is no code for it:
+
+        0  legal
+        2  illegal (the harness named a set that excludes this effort, or refused the model)
+        1  undecided (the probe was unreachable or unreadable -- NOT "unsupported")
+    """
+
+    from . import launch as launch_reader
+    from . import pi_rpc as rpc
+
+    agent_dir = args.agent_dir
+    if not agent_dir:
+        # A default is a convenience, but a probed path must be a real one: an empty
+        # default here would make every call `unreachable` for the wrong reason.
+        return _preflight_requires_agent_dir(runtime)
+    result = rpc.introspect(
+        args.provider, args.model, agent_dir=agent_dir, env=os.environ
+    )
+    verdict = launch_reader.assess(
+        provider=args.provider,
+        model=args.model,
+        effort=args.effort,
+        probe_state=result.state,
+        probe_levels=result.levels,
+        probe_detail=result.detail,
+        agent_dir=result.agent_dir,
+    )
+    runtime.output.primary(
+        launch_reader.payload(verdict) if runtime.json_mode else launch_reader.render(verdict)
+    )
+    if verdict.legality == launch_reader.LEGAL:
+        return 0
+    if verdict.legality == launch_reader.ILLEGAL:
+        return 2
+    return 1
+
+
+def _preflight_requires_agent_dir(runtime: CliRuntime) -> int:
+    runtime.output.primary(
+        "preflight: --agent-dir is required; the probe reads a pi agent directory and there "
+        "is no default that would be correct for every account (an empty default would report "
+        "`unreachable` for the wrong reason)"
+    )
+    return 1
+
+
 def resume_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
     """`agctl resume`: decide a cached resume's outcome BEFORE anything launches (AGC-6).
 
@@ -899,6 +949,37 @@ def build_cli(cli_identity: CliIdentity | None = None):
                 handler=handler,
             )
         )
+    registry.register(
+        VerbSpec(
+            "preflight",
+            description="report what a harness probe can and cannot establish: effort LEGALITY "
+            "only, never availability, which no preflight can prove (AGC-6) — writes nothing",
+            group="EXPLORATION",
+            examples=(
+                "agctl preflight --provider openai-codex --model gpt-6-luna --effort high",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--provider",), "the provider id the selection names", group="INPUT",
+                    metavar="ID", parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--model",), "the model id the selection names", group="INPUT",
+                    metavar="ID", parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--effort",), "the effort to check for legality", group="INPUT",
+                    metavar="LEVEL", parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--agent-dir",), "the pi agent directory to probe (default: the one the "
+                    "provider's account declares)", group="INPUT", metavar="PATH",
+                ),
+            ),
+            handler=preflight_view,
+        ),
+    )
     registry.register(
         VerbSpec(
             "resume",
