@@ -22,8 +22,14 @@
 # implementer, so the flag is only needed for `series-reviewer`.
 #   compact                        ONE call for the whole self-compaction path (claude pane)
 #   send                           queue one peer message into a pi inbox
-#   steer  -H codex <pane> <file>  deliver text into a RUNNING pane with a receipt
-#                                  (prints SENT|QUEUED; exit 4 = still unsent in the composer)
+#   steer  <pane> <file>           deliver text into a RUNNING pane, on ANY harness
+#                                  (AGC-19: the mechanism is the pane, not the harness)
+#   pane   <send|send-text|read|wait-idle|exists> <pane> [arg]
+#                                  the harness-neutral pane contract itself; `read` prints
+#                                  the visible screen, `wait-idle` waits for it to stop moving.
+#                                  NOT a message bus, and it does not prove the harness
+#                                  SUBMITTED a paste -- a busy composer can hold one.
+#   wait-pane <pane> [SECS]        shorthand for `pane wait-idle`
 #   status                         read-only controller snapshot
 #   config                         which configuration layers are read
 #   accounts                       account label -> provider -> home
@@ -155,10 +161,13 @@ case $verb in
   compact) run ctl-compact.py "$@" ;;
   send) run pi-ctl-send.sh "$@" ;;
   steer)
-    case $harness in
-      codex) run codex-tmux.sh --steer "$@" ;;
-      *) refuse "steer is implemented for codex only" 'use: ctl steer -H codex <pane> <file>' ;;
-    esac ;;
+    # EVERY harness, because the mechanism is the PANE, not the harness (AGC-19).
+    # `codex-tmux.sh --steer` keeps its own stricter receipt for codex; this arm
+    # no longer routes through it, so a Codex caller that wants the receipt asks
+    # for it by name instead of getting it only for one harness.
+    run ctl-pane.sh send "$@" ;;
+  pane) run ctl-pane.sh "$@" ;;
+  wait-pane) shift; run ctl-pane.sh wait-idle "$@" ;;
   status) run ctl-status.sh "$@" ;;
   models) run codex-models.sh "$@" ;;
   doctor) run ctl-doctor.sh "$@" ;;
