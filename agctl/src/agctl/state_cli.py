@@ -95,6 +95,94 @@ def append(path: Path, claim: state.SessionState, *, at: str | None = None) -> s
     return rendered
 
 
+STATE_SUFFIX = ".state"
+
+
+def sessions() -> tuple[list[state.SessionState], str]:
+    """Every session's LAST claim, newest first, plus the reason none could be listed.
+
+    AGC-25's console half needs this and NOTHING had it: `emit` writes one file per session and
+    `show` reads exactly the session it is asked for, so no reader could answer the operator's
+    actual question -- *where is ANY session* -- without being handed a session id first. A
+    consumer that must already know every name cannot discover one it was not told about, which
+    is the same "the session existed and was invisible" failure AGC-23 measured in the pi stores.
+
+    The directory is a SOURCE, so an unreadable one is reported as the reason and an empty list,
+    never as "no sessions" -- `agctl sessions` already sets that precedent for its two stores.
+
+    A file that does not parse is skipped rather than fatal: a half-written claim is not a claim
+    (the rule `read` already applies per file), and one broken session must not hide the others.
+    """
+
+    directory = _state_dir()
+    # An ABSENT directory is a real answer -- a controller that never emitted has none -- so it
+    # returns no rows and NO reason. A PRESENT one that cannot be read is the opposite fact, and
+    # the two must not collapse into one another.
+    if not directory.exists():
+        return [], ""
+    # `iterdir`, NOT `glob`: `Path.glob` SWALLOWS OSError and yields nothing, so an unreadable
+    # directory would render as "no session has spoken" -- the absence-for-emptiness answer this
+    # module exists to refuse. Measured: `Path('/tmp/x/non-dir').glob('*.state')` returns `[]`
+    # without raising, and a `chmod 000` directory does the same.
+    try:
+        entries = sorted(
+            entry for entry in directory.iterdir() if entry.name.endswith(STATE_SUFFIX)
+        )
+    except OSError as error:
+        return [], f"cannot read {directory}: {error}"
+    claims: list[state.SessionState] = []
+    for entry in entries:
+        claim = read(entry)
+        if claim is None:
+            continue
+        claims.append(claim)
+    # Newest first, and a claim with no `at` sorts LAST rather than first: an older writer's
+    # claim is not evidence of being the most recent one.
+    claims.sort(key=lambda claim: (claim.at or "", claim.session), reverse=True)
+    return claims, ""
+
+
+def list_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
+    claims, detail = sessions()
+    payload = {
+        "schema": "agctl-state-list/1",
+        # The reason an unreadable directory could not be listed, so a consumer can tell
+        # "no session has spoken" from "I could not look" -- the absence-for-emptiness rule.
+        "detail": detail,
+        "sessions": [
+            {
+                "session": claim.session,
+                "at": claim.at,
+                "phase": claim.phase,
+                "next": claim.next,
+                # The two questions the vocabulary answers, per session, still marked as CLAIMS:
+                # every console consumer scores file and git evidence beside them.
+                "compacts_cheaply": claim.compacts_cheaply,
+                "awaits_human": claim.awaits_human,
+            }
+            for claim in claims
+        ],
+    }
+    if runtime.json_mode:
+        runtime.output.primary(payload)
+        return 0
+    if detail:
+        runtime.output.primary(f"UNKNOWN {detail}")
+        return 0
+    if not claims:
+        runtime.output.primary("no session has claimed a state")
+        return 0
+    runtime.output.primary(
+        "\n".join(
+            f"{claim.phase:20} {claim.session}"
+            + (f" at={claim.at}" if claim.at else " at=unknown")
+            + (f' next="{claim.next}"' if claim.next else "")
+            for claim in claims
+        )
+    )
+    return 0
+
+
 def emit_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
     session = args.session or os.environ.get("CTL_SESSION_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID")
     if not session:
@@ -239,6 +327,17 @@ def build_state_cli(parent_identity: CliIdentity):
                 ),
             ),
             handler=show_view,
+        )
+    )
+    registry.register(
+        VerbSpec(
+            "list",
+            description="print every session's last claim, newest first, with the two questions answered "
+            "per session; UNKNOWN when the state directory cannot be read (read-only)",
+            group=VerbGroup.EXPLORATION.value,
+            examples=("agctl state list", "agctl state list --json"),
+            include_progress=False,
+            handler=list_view,
         )
     )
     return registry.build()
