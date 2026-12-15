@@ -357,7 +357,7 @@ default change with a migration question. Decide once, and make `ctl` able to sa
 
 ## AGC-20 — self-restart onto another account/harness disappears with the session
 
-**State:** PARTLY LANDED — every want has a mechanism (`ee0a43d85` route naming, `ad4699ca4` the orchestration, `3434818d3` the trigger, `ed4a6fde0` the bounded join, corrected in `8f48a480c`), but **the join cannot yet APPLY a restart**: it fails closed (exit 4) because the decision and the executor do not share a route identity (AGC-31). What remains is the route RESOLVER, then arming the check, then an end-to-end limit event · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.1, `h-claude-compact.sh`, `pi-compact-resume.sh`, `ctl` (`restart`), AGC-17, AGC-11
+**State:** PARTLY LANDED — every want has a mechanism (`ee0a43d85` route naming, `ad4699ca4` the orchestration, `3434818d3` the trigger, `ed4a6fde0` the bounded join corrected in `8f48a480c`, and AGC-31's resolver `4e697d4c9` making `--apply` APPLY a key_var route). What remains is ARMING the check (nothing calls the join on a schedule) and AGC-32 (a subscription route has no pane launcher to apply onto), then an end-to-end limit event · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.1, `h-claude-compact.sh`, `pi-compact-resume.sh`, `ctl` (`restart`), AGC-17, AGC-11, AGC-31, AGC-32
 
 **Problem.** When an account's session limit gets near zero, the only remedies today are "wait for
 the reset" or "start a different harness by hand". There is no way for an agent to be **informed**
@@ -404,6 +404,16 @@ AGC-11's live reader exists, nothing wires it to a running session), want 3's *s
 (the detached helper and persistent pane exist; nothing schedules a restart for a future condition),
 and the route-aware `ctl restart` itself (this commits the launcher's capability, and `ctl restart`
 still does not pass the flags through). Those are the next slices.
+
+**LANDED 2026-15 (`4e697d4c9`) — `--apply` can APPLY now (AGC-31's resolver).** The join stops
+at a decided route id no longer: `route-resolve.sh` translates it to the launcher tuple from the
+REGISTRY, the effort is checked for legality with `agctl preflight` before a pane is touched, and
+the executor gets `--provider/--model/--thinking` plus the route's own exit verb. Exit 3 = applied.
+A route this kit cannot execute (a subscription account — see **AGC-32**) still refuses with 4,
+naming both halves, rather than relaunching onto the env default. **WHAT IS STILL MISSING HERE:
+nothing CALLS the join.** It remains a one-shot a controller arms, and arming it is this item's
+remainder — with the standing warning not to build a naive `while true` poller (`ctl-keepalive.sh`
+is already detached and reported by `ctl-doctor`).
 
 **LANDED 2026-15 (`ed4a6fde0`) — the JOIN, bounded and plan-first.** `ctl-restart-check.sh` does
 ONE check and exits: it reads the allowance (`agctl limits --json`), asks `agctl restart-due`, and
@@ -1372,8 +1382,9 @@ first lane passed on a head that predated them, which is exactly why the second 
 
 ## AGC-31 — the restart decision names a REGISTRY route id and the executor takes a LAUNCHER tuple
 
-**State:** open · **Severity:** medium (the safe behaviour is already in force: `--apply` fails
-closed, so nothing is wrongly restarted) · **Owner:** vbpub-agctl · **Links:**
+**State:** FIXED in `4e697d4c9` (resolver landed; NOT yet lane-verified) · **Severity:** medium (the
+safe behaviour was already in force: `--apply` failed closed, so nothing was wrongly restarted) ·
+**Owner:** vbpub-agctl · **Links:** `scripts/controller/route-resolve.sh`,
 `scripts/controller/ctl-restart-check.sh`, `scripts/controller/route-relaunch.sh`,
 `agctl/src/agctl/restart.py`, `agctl/src/agctl/routes.py`, `agctl.toml` routes, AGC-20
 
@@ -1415,3 +1426,79 @@ chose. Design constraints, each with a reason already paid for elsewhere in this
 
 **Not this item.** Re-deciding the restart (that stays `restart-due`'s authority); arming the
 check automatically (AGC-20's own remaining half); and any change to `routes.toml`'s schema.
+
+---
+
+**LANDED 2026-15 (`4e697d4c9`) — the resolver, and the join that now APPLIES.**
+
+`scripts/controller/route-resolve.sh <route-id>` prints ONE JSON tuple
+(`route/provider/model/effort/thinking/account/agent_dir/harness/quit_verb`) and exits 0.
+`ctl-restart-check.sh --apply` now resolves the decided id, hands the executor that tuple and
+the route's own exit verb, and exits 3. Every constraint above is kept, and each was measured:
+
+1. **Registry only.** The tuple comes from `agctl routes --json --route <id>`; the credential
+   SOURCE from `agctl providers --json`. `.env.controller` is never read. A test pins that the
+   registry was asked for that exact id.
+2. **Resolved by id through the loader**, so an undeclared id is `routes.py`'s own exit-2
+   refusal naming the declared ids — the resolver passes it through rather than inventing a
+   second opinion.
+3. **Legality before a pane.** `agctl preflight` is asked about the TRANSLATED tuple; exit 2
+   (illegal) → resolver exit 5; exit 1 (undecided/unreachable) → resolver exit 6. They are
+   kept apart on purpose: unreachable is not unsupported.
+4. **`route-relaunch.sh` unchanged**; the resolver is a separate executable, so both halves
+   are provable alone.
+5. **A route this kit cannot execute REFUSES (exit 4), naming both halves.** Two such shapes,
+   both measured:
+
+**THE TRANSLATION IS A JOIN ON DECLARED FACTS, not a name rewrite, and the live pi is what
+says so (measured 2026-12-15).** One service can be several pi providers (`opendesign_volker`
+and `opendesign_github2` share a baseUrl and api), and a subscription account is selected by
+`PI_CODING_AGENT_DIR` while its provider token stays the api dialect (`openai-codex`). The rule
+the resolver implements:
+
+* **`key_var` account** → token = `<provider id>_<last component of key_var, lowercased>`:
+  `OPENDESIGN_API_KEY_VOLKER` → `opendesign_volker` (pi's own `models.json` declares that
+  provider entry with `apiKey: "$OPENDESIGN_API_KEY_VOLKER"`, so both sides come from the same
+  key variable). The pane's existing `~/.env.ai` load supplies the key.
+* **`auth_home` account** → NO PANE LAUNCHER IN THIS KIT TAKES AN AGENT DIRECTORY
+  (`pi-ctl-launch.sh` accepts only the two opendesign tokens), so this is the exit-4 refusal
+  naming the agent directory and the launcher that cannot take it. **This is the one shape a
+  subscription restart still needs: a launcher flag (AGC-32 below).**
+
+**TWO MUTANTS, both KILLED on their named property** (measured): `route-resolve-guess-provider`
+(prints `provider: "volker"` — a lowercased variable name, a provider pi does not know) and
+`ctl-restart-check-drop-resolved-tuple` (the executor gets no `--provider/--model/--thinking`
+and relaunches onto the env default — this defect, exactly). Both tests' subjects are seams
+(`ROUTE_RESOLVE_SCRIPT`, `CTL_RESTART_CHECK_SCRIPT`). `shellcheck -x` clean at default severity.
+
+**NOT DONE, and it is the next step:** arming the check (AGC-20's own remainder; the join is
+still a one-shot a controller must call), and AGC-32 (the pane launcher's agent-dir flag, which
+is what would let a subscription route be applied rather than refused).
+
+## AGC-32 — a subscription route cannot be relaunched into a PANE: no launcher takes an agent directory
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/route-resolve.sh`, `scripts/controller/pi-ctl-launch.sh`,
+`scripts/controller/pi-ctl-pane.sh`, AGC-31, AGC-20, AGC-6
+
+**Found by AGC-31's resolver, and it is the only route shape the resolver must refuse.**
+`providers.toml`'s subscription accounts are selected by `auth_home` (`~/.pi-codex-github2`),
+and `h-pi-job.sh`'s implementer path launches them by setting `PI_CODING_AGENT_DIR` before
+`pi auth check`/launch. But the PANE launcher (`pi-ctl-launch.sh` → `pi-ctl-pane.sh`) takes
+only `provider model thinking` and validates the provider against `opendesign_volker|
+opendesign_github2` (pi-ctl-launch.sh:158). So a registry route on a subscription account can
+be decided, resolved, and legality-checked, and still cannot be APPLIED into a pane.
+
+**Wanted.** `pi-ctl-launch.sh --agent-dir <path>` (and `pi-ctl-pane.sh` accepting it), passed
+through as `PI_CODING_AGENT_DIR` to the pane's environment exactly as `h-pi-job.sh:1425-1460`
+already does, with the provider token being the api dialect (`openai-codex`). Then
+`route-resolve.sh`'s `auth_home` branch becomes a translation instead of a refusal.
+
+**Constraints, each already paid for elsewhere:** the pane validates the provider against a
+closed list, so the list must either accept the dialect token or the agent-dir path must be a
+SEPARATE selection mode that does not silently widen it; `PI_CTL_BIN`/`PI_CTL_SESSION_DIR` stay
+the pane's own; and the session id, lock and prime-file rules are unchanged (a route change is
+still a relaunch into the same pane, never a new session namespace).
+
+**Not this item.** Any change to `routes.toml`/`providers.toml`, and the agent dir's own
+credential seeding (that is AGC-8's `auth reseed`).
