@@ -681,3 +681,22 @@ def test_an_unreadable_transcript_does_not_lose_the_other_files(metrics, monkeyp
     assert "UNREADABLE" in text.out                  # the bad one said so, by name
     assert "missing.jsonl" in text.out
     assert "1 of 2 transcript(s) unreadable" in text.err
+
+
+def test_a_figure_less_entry_lets_the_next_spelling_answer(metrics, tmp_path):
+    """An entry that names the model but carries NO usable figure must not stop the
+    loop: the next spelling can still answer for the same model.
+
+    Covers the branch a rewritten loop left uncovered (line 1304's FALSE edge --
+    `raw` is neither a figure nor "auto", so neither `break` runs): with only the
+    "auto" and figure cases witnessed, the code could `return None` for ANY
+    figure-less entry and every other test would still pass.
+    """
+    home = tmp_path / "home"
+    _settings(home, ".claude/settings.json",
+              {"modelSettings": {"claude-opus-5-5-20261101": {"autoCompactWindow": "300000"},
+                                 "claude-opus-5-5": {"autoCompactWindow": 320000}}})
+    # A string of digits is not a figure (see test_a_value_that_is_not_a_figure_is_refused),
+    # so the dated spelling answers nothing and the bare spelling answers 320000.
+    assert metrics.window_for_model("claude-opus-5-5-20261101", home=home) == (
+        320000, f"{home}/.claude/settings.json:modelSettings.claude-opus-5-5.autoCompactWindow")
