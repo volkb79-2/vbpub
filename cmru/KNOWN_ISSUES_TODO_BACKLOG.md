@@ -4920,8 +4920,8 @@ reasons, writing nothing. **Both hold**; see item 0 and item 2.
 
 ## KI-233 - a committed `resolved` record has no staleness signal for consumers
 
-**Status:** OPEN (filed 2026-12-04, found while auditing base-image pins estate-wide). Severity:
-minor, but it silently defeats the freshness rule.
+**Status:** FIXED (implemented earlier; the entry was left OPEN and is corrected 2026-12-15
+while preparing the 8.2.0 release). Filed 2026-12-04 while auditing base-image pins estate-wide.
 
 **Problem.** A consumer that compares its Dockerfile pin against the committed record compares
 `released_at` against the cutoff derived from the record's own `resolved_at` — both historical
@@ -4942,6 +4942,12 @@ target still needs a record-age signal.
 **Close when.** A test drives a record aged past the limit and gets a non-zero `check` (or a
 documented stale status in `--json`), and the estate's pin tests either use that verdict or the
 docs name it as their contract.
+
+**Verified against the code, 2026-12-15.** Met as the first option: `versions.RECORD_MAX_AGE_DAYS`
+is `2 * DEFAULT_AGE_WINDOW_DAYS`; `preview` halves report `stale_record` and `refresh_record`; a
+record aged `RECORD_MAX_AGE_DAYS + 1` drives exit 4 with a `STALE` line and the exact resolve command
+(`tests/test_versions.py`, `_stale_record_estate`). Staleness deliberately does not move the
+published `status` spelling, which the same test pins.
 
 ## KI-234 - a Docker Hub 429 can be reported with no window detail (`x-ratelimit-*` is not read)
 
