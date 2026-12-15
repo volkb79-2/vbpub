@@ -1646,8 +1646,18 @@ def _bash_redirect_targets(command: str) -> list[str]:
             raw_target = shell_tokens[index + 1]
             if raw_target in shell_operators or raw_target.startswith(("/dev/", "&")):
                 continue
-            # A quoted empty word is valid syntax but is not a file target.
-            target = next(iter(shlex.split(raw_target, posix=True)), "")
+            # A quoted empty word is valid syntax but is not a file target. The
+            # split is inside its own guard because `raw_target` here is already
+            # LEXED by the punctuation-preserving pass above, so it can carry an
+            # unbalanced quote that the whole-script validation never saw: a real
+            # multi-line command with `echo '=== x ==='; git log --format='%h'`
+            # raised "No closing quotation" out of this line and aborted
+            # `boundaries` for the entire transcript (measured 2026-12-15). A
+            # target that cannot be unquoted is still a target, just unquoted.
+            try:
+                target = next(iter(shlex.split(raw_target, posix=True)), "")
+            except ValueError:
+                target = raw_target.strip("'\"")
             target = _strip_shell_closing_punctuation(target)
             if is_find_exec and target in {"{}", r"\{}"}:
                 target = "<find target>"
