@@ -24,14 +24,16 @@
 # (`opendesign_volker` reads `OPENDESIGN_API_KEY_VOLKER`), and a subscription account is
 # selected by `PI_CODING_AGENT_DIR` while its provider token stays the api dialect
 # (`openai-codex`). So an account is translated from the thing that actually selects it:
-#   * `key_var`  -> the token is that variable's name lowercased, and the pane's existing
+#   * `key_var`  -> the token is `<provider id>_<last component of the variable, lowercased>`
+#                   (measured: `OPENDESIGN_API_KEY_VOLKER` is `opendesign_volker`; the WHOLE
+#                   name lowercased is a provider pi REFUSES), and the pane's existing
 #                   `~/.env.ai` load supplies the key (pi-ctl-pane.sh's own contract);
-#   * `auth_home`-> the token is the provider's `api_dialect` and the account is chosen by
-#                   the agent directory. NO launcher in the kit takes an agent directory
-#                   for a PANE (pi-ctl-launch.sh accepts only the two opendesign tokens),
-#                   so that route is REFUSED naming both halves -- a silent fallback to
-#                   pi's default would relaunch onto the wrong account, which is the
-#                   defect, not a convenience.
+#   * `auth_home`-> the provider token is the account's declared provider id and the account is
+#                   chosen by the AGENT DIRECTORY, passed through `--agent-dir` (AGC-32).
+#                   pi-ctl-launch.sh puts it in the PANE's environment and route-relaunch.sh
+#                   forwards it. Before AGC-32 no launcher took one, so this shape REFUSED --
+#                   and a silent fallback would have relaunched onto a different ACCOUNT,
+#                   which is the defect this program exists to correct.
 #
 # EFFORT IS CHECKED FOR LEGALITY BEFORE ANY PANE IS TOUCHED (`agctl preflight`). An effort
 # the harness cannot serve is a REFUSAL here, where nothing has been typed; discovering it
@@ -136,10 +138,27 @@ sys.exit(2)' "$provider" "$account" 2>/dev/null
 
 agent_for_probe='-' quit_verb='/quit' provider_token=''
 if [[ $auth_home != - ]]; then
-  # A subscription account is selected by its agent directory, and the provider token is
-  # the api dialect. NO PANE LAUNCHER TAKES AN AGENT DIRECTORY (pi-ctl-launch.sh accepts
-  # only the two opendesign tokens), so this translation has an executor-side gap.
-  fail "route '$route_id' selects account '$account' by its agent directory ($auth_home), and pi-ctl-launch.sh (the pane launcher route-relaunch.sh calls) takes no agent directory; refusing rather than relaunching onto another account" 4
+  # A SUBSCRIPTION account is selected by its agent directory, not by an API key: pi reads its
+  # credentials from $PI_CODING_AGENT_DIR and two accounts can share a provider and model, so the
+  # PATH is what names the account. AGC-32 closed the executor-side gap: pi-ctl-launch.sh now
+  # takes --agent-dir and puts it in the PANE's environment, and route-relaunch.sh forwards it.
+  # The provider token is the subscription provider itself (the account's declared provider id),
+  # which is what `pi` answers to for this account; the agent dir is what picks WHICH subscription.
+  #
+  # The dir must be a path this kit may launch with: absolute, or `~/` for the run user's home.
+  # A relative one would resolve against whatever cwd the pane inherited -- a different ACCOUNT,
+  # not a broken path, which is the failure this refuses to have.
+  # `~/` is a PATTERN here, not an expansion: the kit accepts that SPELLING and pi resolves it
+  # under the run user's home (the same rule pi-impl.sh:1222 and pi-ctl-launch.sh apply).
+  # shellcheck disable=SC2088
+  case $auth_home in
+    /*|'~/'*) ;;
+    *) fail "route '$route_id' selects account '$account' by agent directory '$auth_home', which is neither absolute nor ~/-rooted; it would resolve against the pane's cwd and could select a DIFFERENT account" 4 ;;
+  esac
+  provider_token=$provider
+  [[ $provider_token =~ ^[a-z][a-z0-9_-]*$ ]] \
+    || fail "provider id '$provider' is not a name pi can use as a subscription provider token"
+  agent_for_probe=$auth_home
 elif [[ $key_var != - ]]; then
   # pi names one API-key provider per KEY VARIABLE, by a rule that is not a single
   # lowercasing: `OPENDESIGN_API_KEY_VOLKER` is `opendesign_volker`, i.e. the SERVICE half

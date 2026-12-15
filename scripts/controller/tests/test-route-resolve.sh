@@ -121,13 +121,30 @@ grep -qF -- '--provider opendesign_volker --model deepseek-v4.1-flash-eco --effo
 # ... and it is a TRANSLATOR: no pane-touching program ran.
 ! grep -q 'tmux\|send-keys\|RELAUNCH' "$CALLS" || { cat "$CALLS" >&2; fail 'the resolver touched a pane'; }
 
-# 2. An agent-directory account is REFUSED, naming both halves: no pane launcher in this
-#    kit takes an agent directory, and a silent fallback would relaunch onto another account.
+# 2. An agent-directory account now RESOLVES (AGC-32): pi-ctl-launch.sh takes --agent-dir and
+#    puts it in the pane environment, so the subscription shape has an executor. The tuple must
+#    carry the DIR, because the dir -- not the provider -- is what names that account: two
+#    subscription accounts can share a provider and a model. This used to refuse with 4.
 write_routes "$ROUTE_AUTHHOME"; write_providers "$PROVIDER_AUTHHOME"
+rc=0; out=$(FAKE_PREFLIGHT_RC=0 run_resolve impl-github2-luna) || rc=$?
+(( rc == 0 )) || { cat "$ROOT/stderr" >&2; fail "an agent-directory route must now resolve, got $rc"; }
+grep -qF '"agent_dir": "/home/x/.pi-codex-github2"' <<<"$out" \
+  || { echo "$out" >&2; fail 'the resolved tuple did not carry the AGENT DIRECTORY (the account selector)'; }
+grep -qF '"provider": "openai-codex"' <<<"$out" \
+  || { echo "$out" >&2; fail 'the subscription provider token was not the declared provider id'; }
+# The DIR is what the legality probe is asked about: probing the api-key default would report
+# legality for an account this launch is not going to use.
+grep -qF -- '--agent-dir /home/x/.pi-codex-github2' "$CALLS" \
+  || { cat "$CALLS" >&2; fail 'preflight was not asked about the AGENT DIRECTORY this route selects'; }
+# A RELATIVE auth_home is REFUSED, because it resolves against the pane's cwd and would select a
+# DIFFERENT ACCOUNT -- the silent-wrong-account defect AGC-31 exists to stop.
+write_providers "$(printf '%s' "$PROVIDER_AUTHHOME" | python3 -c 'import json,sys
+doc = json.load(sys.stdin)
+doc["accounts"][0]["auth_home"] = "relative/.pi-codex-github2"
+print(json.dumps(doc))')"
 rc=0; run_resolve impl-github2-luna > /dev/null || rc=$?
-(( rc == 4 )) || { cat "$ROOT/stderr" >&2; fail "an agent-directory route must refuse with 4, got $rc"; }
-grep -qF '/home/x/.pi-codex-github2' "$ROOT/stderr" || { cat "$ROOT/stderr" >&2; fail 'the refusal did not name the agent directory it cannot pass'; }
-grep -qi 'pi-ctl-launch' "$ROOT/stderr" || { cat "$ROOT/stderr" >&2; fail 'the refusal did not name the launcher that cannot take it'; }
+(( rc == 4 )) || { cat "$ROOT/stderr" >&2; fail "a RELATIVE agent directory must refuse with 4, got $rc"; }
+grep -qF 'relative/.pi-codex-github2' "$ROOT/stderr" || { cat "$ROOT/stderr" >&2; fail 'the relative-dir refusal did not name the path'; }
 
 # 3. A route that does not admit pi is refused with 4 rather than handed to pi's launcher.
 write_routes '{"id":"claude-route","provider":"opendesign","account":"volker","model":"deepseek-v4.1-flash-eco","effort":{"value":"high","stated_by":"route"},"harnesses":["claude"]}'
@@ -174,4 +191,4 @@ grep -q 'usage:' "$ROOT/stderr" || fail 'the usage line was not printed'
 rc=0; bash "$TARGET" od-eco --nope 2>"$ROOT/stderr" || rc=$?
 (( rc == 2 )) || fail "an unknown option must refuse with 2, got $rc"
 
-echo 'PASS route resolve: a key_var route resolves the launcher tuple from the REGISTRY; an agent-directory route and a non-pi route refuse naming both halves; an undeclared id passes the loader refusal through; an incomplete tuple, an unresolvable account, an illegal effort and an undecided probe each refuse with their own code; no pane-touching program ever runs'
+echo 'PASS route resolve: a key_var route resolves the launcher tuple from the REGISTRY; an agent-directory route RESOLVES carrying its dir as the account selector while a RELATIVE dir refuses (AGC-32); a non-pi route refuses naming both halves; an undeclared id passes the loader refusal through; an incomplete tuple, an unresolvable account, an illegal effort and an undecided probe each refuse with their own code; no pane-touching program ever runs'

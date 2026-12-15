@@ -22,6 +22,19 @@ opendesign_volker (default) or opendesign_github2.
            a different tuple deliberately. A caller-named value always beats the
            configured one -- the kit's established precedence (a host value is a
            default, never an override).
+
+--agent-dir PATH
+           the pi AGENT DIRECTORY this launch selects (AGC-32). A SUBSCRIPTION
+           account is not chosen by an API key at all: pi reads its credentials
+           from $PI_CODING_AGENT_DIR (default $HOME/.pi/agent), so two accounts
+           with the same provider and model are distinguishable ONLY by this
+           path. Without it a subscription route cannot be launched into a pane
+           and route-resolve.sh refuses that shape rather than relaunching onto
+           a different account. The path must be ABSOLUTE or start with ~/ (the
+           pi-impl.sh rule, for the same reason: it becomes a launch path).
+           An API-key route does NOT need it, and passing one there is refused
+           -- the token already selects the account, and a second selector
+           would be a second opinion about which credential pi uses.
 EOF
 }
 
@@ -35,10 +48,21 @@ role=
 route_provider=''
 route_model=''
 route_thinking=''
+# AGC-32: the SUBSCRIPTION account's selector. Absent means "this launch uses the provider's
+# API-key dialect", which is every launch that existed before this flag.
+route_agent_dir=''
 while (($#)); do
   case $1 in
     --print-command) print_command=1 ;;
     --fresh) fresh=1 ;;
+    --agent-dir)
+      (($# >= 2)) || { echo 'ERROR: --agent-dir needs a path' >&2; exit 2; }
+      # An EMPTY value is not "no selector": it would read as absent and launch the API-key
+      # dialect this subscription route exists to avoid, with NO error anywhere.
+      [[ -n $2 ]] || { echo 'ERROR: --agent-dir needs a non-empty path' >&2; exit 2; }
+      route_agent_dir=$2
+      shift
+      ;;
     --provider|--model|--thinking)
       flag=$1
       (($# >= 2)) || { echo "ERROR: $flag needs a value" >&2; exit 2; }
@@ -55,6 +79,11 @@ while (($#)); do
         --model=*) route_model=${1#--model=} ;;
         --thinking=*) route_thinking=${1#--thinking=} ;;
       esac
+      ;;
+    --agent-dir=*)
+      # The `=` form gets the same empty-value refusal as the space form.
+      [[ -n ${1#--agent-dir=} ]] || { echo 'ERROR: --agent-dir needs a non-empty path' >&2; exit 2; }
+      route_agent_dir=${1#--agent-dir=}
       ;;
     --pane)
       (($# >= 2)) || { echo 'ERROR: --pane needs a pane id (%N)' >&2; exit 2; }
@@ -77,6 +106,21 @@ done
   printf 'ERROR: --pane takes a tmux pane id of the form %%N, not %q\n' "$target_pane" >&2
   exit 2
 }
+# AGC-32: the agent directory becomes a LAUNCH path, so it is validated the way pi-impl.sh
+# validates its own (absolute, or `~/` for the run user's home): a relative path would resolve
+# against whatever cwd the pane happened to inherit, and the wrong directory is a different
+# ACCOUNT, not a broken path.
+# `~/` below is a PATTERN, not an expansion: it is accepted as a SPELLING (pi resolves it under
+# the run user's home), exactly as pi-impl.sh's own check does.
+# shellcheck disable=SC2088
+if [[ -n $route_agent_dir ]]; then
+  case $route_agent_dir in
+    /*) ;;
+    '~/'*) ;;
+    *) printf 'ERROR: --agent-dir must be an absolute path or start with ~/ (got %q)\n' "$route_agent_dir" >&2
+       exit 2 ;;
+  esac
+fi
 [[ -n $role ]] || { usage; exit 2; }
 [[ $role =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || {
   printf 'ERROR: invalid controller role name: %s\n' "$role" >&2
@@ -113,7 +157,12 @@ reject_symlink_components() {
 }
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd -P)
+# A PATH SEAM, in the same class as KEEPALIVE_PROC: it decides WHERE this launcher looks, never
+# WHAT it launches, and its absence has the derived answer. It exists because the root is derived
+# from $BASH_SOURCE, so a mutant staged outside the repo could never run at all -- it died at
+# `git -C ... rev-parse` ("not a git repository", measured 2026-12-15) instead of on the change it
+# carries, and a kill that proves nothing is worse than no mutant.
+REPO_ROOT=${PI_CTL_REPO_ROOT:-$(cd -- "$SCRIPT_DIR/../.." && pwd -P)}
 COMMON_GIT_DIR=$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir)
 MAIN_ROOT=$(dirname -- "$COMMON_GIT_DIR")
 : "${HOME:?HOME is required}"
@@ -245,6 +294,12 @@ pi_args=(--no-extensions --no-approve
   --provider "$provider" --model "$model" --thinking "$thinking"
   --session-dir "$session_dir" --session-id "$session_id" --name "$session_name")
 controller_env=()
+# AGC-32: a SUBSCRIPTION route is selected by this variable and by nothing else, so it must
+# reach the pane's environment. It is set here from the FLAG (or from an already-exported
+# value), never invented: an unset selector means this launch is an API-key route, which is
+# every launch that existed before the flag. `pi` reads it at process start (pi-impl.sh:1464
+# exports it for the same reason), so it belongs in the pane env, not in this shell.
+if [[ -n $route_agent_dir ]]; then controller_env+=("PI_CODING_AGENT_DIR=$route_agent_dir"); fi
 for env_name in PI_CTL_POLL_MS PI_CTL_MAX_MESSAGE_BYTES PI_CTL_MAX_SEND_BYTES \
   PI_CTL_SEND_LIMIT PI_CTL_INBOUND_LIMIT PI_CTL_LOOP_WINDOW_SECONDS \
   PI_CTL_COMPACT_AT PI_CTL_COMPACT_BACKOFF_SECONDS PI_CTL_PIDNS; do

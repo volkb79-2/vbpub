@@ -3,7 +3,13 @@
 # shellcheck disable=SC1091 # the shared config loader is sourced by path, not followed
 # Relaunch a harness in an EXISTING pane under a DIFFERENT route (AGC-20, want 2 + want 3).
 #
-# Usage: route-relaunch.sh <pane> [--provider P] [--model M] [--thinking T] [--quit /exit] <role>
+# Usage: route-relaunch.sh <pane> [--provider P] [--model M] [--thinking T] [--agent-dir PATH]
+#                         [--quit /exit] <role>
+#
+# --agent-dir PATH  the pi AGENT DIRECTORY this relaunch selects (AGC-32). A SUBSCRIPTION
+#                   account is chosen by that path and by nothing else, so a route whose
+#                   credential source is an `auth_home` cannot be relaunched without it. It is
+#                   forwarded to pi-ctl-launch.sh, which puts it in the PANE's environment.
 #
 # Why this exists, and why it is not a flag on `ctl restart`. AGC-20's remaining want reads like
 # "make `ctl restart` pass the route through", and that CANNOT work: `ctl restart` dispatches to
@@ -55,10 +61,10 @@ role=''
 quit_verb='/quit'
 while (($#)); do
   case $1 in
-    --provider|--model|--thinking)
+    --provider|--model|--thinking|--agent-dir)
       (($# >= 2)) || fail "$1 needs a value"
       route_args+=("$1" "$2"); shift ;;
-    --provider=*|--model=*|--thinking=*) route_args+=("$1") ;;
+    --provider=*|--model=*|--thinking=*|--agent-dir=*) route_args+=("$1") ;;
     --quit)
       # The EXIT VERB is the harness's own: pi's `/quit` and claude's `/exit` are different
       # commands, and a caller that launched a claude pane with pi's verb would type a literal
