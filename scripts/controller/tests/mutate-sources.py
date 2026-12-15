@@ -378,6 +378,22 @@ mutant("scripts/controller/route-relaunch.sh", "route-relaunch-hardcoded-quit.sh
        # claude pane gets a literal string typed at it, and the session never exits.
        'send-keys -t "$pane" "$quit_verb" Enter',
        'send-keys -t "$pane" \'/quit\' Enter')
+# AGC-31: the resolver's two load-bearing properties. Each is judged by its own test,
+# through the test's own subject seam, so the mutant is the SUBJECT rather than the
+# real file.
+mutant("scripts/controller/ctl-restart-check.sh", "ctl-restart-check-drop-resolved-tuple.sh",
+       # The APPLY branch must hand the executor the tuple the RESOLVER returned. Dropping it
+       # (or letting the env default stand in) relaunches onto the account the decision exists
+       # to escape -- the very defect AGC-31 corrects.
+       '--quit "$launcher_quit" "$role"',
+       '"$role"')
+mutant("scripts/controller/route-resolve.sh", "route-resolve-guess-provider.sh",
+       # The provider token must be the SERVICE plus the account half of the account's declared
+       # key_var, never a lowercased variable name: pi does not know every variable name as a
+       # provider (measured 2026-12-15: `OPENDESIGN_API_KEY_VOLKER` is `opendesign_volker`,
+       # while its lowercased spelling is a provider pi refuses).
+       'provider_token=${provider}_$(',
+       'provider_token=$(')
 mutant("scripts/controller/ctl-restart-check.sh", "ctl-restart-check-drop-last-candidate.sh",
        "while IFS= read -r candidate || [[ -n $candidate ]]; do",
        "while IFS= read -r candidate; do")

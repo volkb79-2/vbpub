@@ -72,6 +72,7 @@ files=(
   "$SCRIPT_DIR/test-pi-route-override.sh"
   "$SCRIPT_DIR/test-route-relaunch.sh"
   "$SCRIPT_DIR/test-ctl-restart-check.sh"
+  "$SCRIPT_DIR/test-route-resolve.sh"
   "$SCRIPT_DIR/test-ctl-relaunch.sh"
   "$SCRIPT_DIR/test-pi-ctl-send.sh"
   "$SCRIPT_DIR/test-pi-pidns.sh"
@@ -135,6 +136,7 @@ bash "$SCRIPT_DIR/test-pi-ctl.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-route-override.sh" || exit $?
 bash "$SCRIPT_DIR/test-route-relaunch.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-restart-check.sh" || exit $?
+bash "$SCRIPT_DIR/test-route-resolve.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-relaunch.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-ctl-send.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-pidns.sh" || exit $?

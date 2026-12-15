@@ -52,6 +52,16 @@ exit "${FAKE_RELAUNCH_RC:-0}"
 SH
 chmod +x "$BIN/route-relaunch.sh"
 
+# A fake RESOLVER: prints the launcher tuple for the route id it was given, or refuses.
+cat > "$BIN/route-resolve.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'RESOLVE %s\n' "$*" >> "$CALLS"
+[[ ${1-} == "$FAKE_RESOLVE_ROUTE" ]] || { printf 'route-resolve: the registry refused %s\n' "${1-}" >&2; exit 2; }
+printf '%s\n' "${FAKE_RESOLVE_JSON:-{\}}"
+exit "${FAKE_RESOLVE_RC:-4}"
+SH
+chmod +x "$BIN/route-resolve.sh"
+
 write_allowance() { # $1 = class, $2 = used_percent (empty for none)
   python3 - "$ROOT/allowance.json" "$1" "$2" <<'PY'
 import json, sys, time
@@ -68,6 +78,7 @@ run_check() { # $1 = due rc, $2 = due JSON, rest = launcher args
   : > "$CALLS"
   FAKE_DUE_RC=$rc FAKE_DUE_JSON=$verdict CALLS=$CALLS \
     CTL_RESTART_AGCTL="$BIN/agctl" CTL_RESTART_RELAUNCH="$BIN/route-relaunch.sh" \
+    CTL_RESTART_RESOLVER="$BIN/route-resolve.sh" \
     CTL_RESTART_AT_OR_ABOVE=90 CTL_RESTART_CLEAR_AT_OR_BELOW=70 CTL_RESTART_MAX_AGE_SECONDS=600 \
     CTL_RESTART_CANDIDATES="${FAKE_CANDIDATES:-deepseek-volker,eligible}" \
     bash "$TARGET" "$@" 2>"$ROOT/stderr"
@@ -114,14 +125,40 @@ rc=0; run_check 0 '{"outcome":"restart","route":""}' --allowance-json "$ROOT/all
 ! grep -q 'RELAUNCH' "$CALLS" || fail 'it relaunched although the decision named no route'
 grep -qi 'names no route' "$ROOT/stderr" || fail 'the nameless route was not called out'
 
-# 4. DUE, WITH --apply: FAILS CLOSED (AGC-31). The decided route is a REGISTRY id and the
-#    executor takes the launcher tuple; until a resolver joins them, applying would relaunch
-#    onto the env DEFAULT. Measured 2026-12-15: it did exactly that (RELAUNCH %9 assay, no
-#    route argument). So the applied path refuses with 4 and reaches NO executor.
-rc=0; run_check 0 '{"outcome":"restart","route":"routeB"}' --allowance-json "$ROOT/allowance.json" --apply assay || rc=$?
-(( rc == 4 )) || { cat "$ROOT/stderr" >&2; fail "an applied restart must fail closed with 4, got $rc"; }
+# 4. DUE, WITH --apply, and the resolver REFUSES: the applied path fails closed with 4 and
+#    reaches NO executor. The decided route is a REGISTRY id and the executor takes the
+#    launcher tuple; when that translation is unavailable, relaunching would land on the
+#    env DEFAULT -- which can be the exhausted account the decision exists to escape
+#    (measured 2026-12-15: a due-onto-routeB decision produced `RELAUNCH %9 assay`).
+rc=0; FAKE_RESOLVE_ROUTE=NOMATCH FAKE_RESOLVE_RC=4 run_check 0 '{"outcome":"restart","route":"routeB"}' --allowance-json "$ROOT/allowance.json" --apply assay || rc=$?
+(( rc == 4 )) || { cat "$ROOT/stderr" >&2; fail "a refusal from the resolver must fail closed with 4, got $rc"; }
 ! grep -q 'RELAUNCH' "$CALLS" || { cat "$CALLS" >&2; fail 'it relaunched onto an unmapped route (the AGC-31 defect)'; }
 grep -qF "route 'routeB'" "$ROOT/stderr" || fail 'the refusal did not name the route it could not map'
+
+# 4b. DUE, WITH --apply, and the resolver ANSWERS: the tuple it returned is what the
+#     executor is given, including the harness's OWN exit verb -- never the env default and
+#     never pi's /quit for a harness that uses /exit.
+DUE_TUPLE='{"route":"routeB","provider":"opendesign_volker","model":"deepseek-v4.1-flash-eco","effort":"high","thinking":"high","account":"volker","agent_dir":null,"harness":"pi","quit_verb":"/exit"}'
+rc=0; FAKE_RESOLVE_ROUTE=routeB FAKE_RESOLVE_RC=0 FAKE_RESOLVE_JSON="$DUE_TUPLE" \
+  CTL_RESTART_PANE='%9' run_check 0 '{"outcome":"restart","route":"routeB"}' --allowance-json "$ROOT/allowance.json" --apply assay || rc=$?
+(( rc == 3 )) || { cat "$ROOT/stderr" >&2; fail "an applied restart must exit 3, got $rc"; }
+grep -qF -- 'RESOLVE routeB' "$CALLS" || { cat "$CALLS" >&2; fail 'the decided route id was not resolved'; }
+grep -qF -- 'RELAUNCH %9 --provider opendesign_volker --model deepseek-v4.1-flash-eco --thinking high --quit /exit assay' "$CALLS" \
+  || { cat "$CALLS" >&2; fail 'the executor was not given the RESUMED tuple, its exit verb and the pane'; }
+
+# 4c. An applied restart with NO pane refuses by name instead of planning a relaunch it
+#     cannot perform.
+rc=0; FAKE_RESOLVE_ROUTE=routeB FAKE_RESOLVE_RC=0 FAKE_RESOLVE_JSON="$DUE_TUPLE" \
+  run_check 0 '{"outcome":"restart","route":"routeB"}' --allowance-json "$ROOT/allowance.json" --apply assay || rc=$?
+(( rc == 2 )) || { cat "$ROOT/stderr" >&2; fail "an applied restart without a pane must refuse with 2, got $rc"; }
+! grep -q 'RELAUNCH' "$CALLS" || { cat "$CALLS" >&2; fail 'it relaunched with no pane'; }
+grep -qi 'needs the pane' "$ROOT/stderr" || { cat "$ROOT/stderr" >&2; fail 'the missing pane was not named'; }
+
+# 4d. A resolver payload this join cannot read is a refusal, not a launch on a guess.
+rc=0; FAKE_RESOLVE_ROUTE=routeB FAKE_RESOLVE_RC=0 FAKE_RESOLVE_JSON='not json' \
+  CTL_RESTART_PANE='%9' run_check 0 '{"outcome":"restart","route":"routeB"}' --allowance-json "$ROOT/allowance.json" --apply assay || rc=$?
+(( rc == 4 )) || { cat "$ROOT/stderr" >&2; fail "an unreadable resolver payload must refuse with 4, got $rc"; }
+! grep -q 'RELAUNCH' "$CALLS" || fail 'it relaunched on an unreadable payload'
 
 # 5. DUE but refused (no eligible route): exit 4 passes through, nothing applied.
 rc=0; run_check 4 '{"outcome":"refuse","route":""}' --allowance-json "$ROOT/allowance.json" --apply assay || rc=$?
