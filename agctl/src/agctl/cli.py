@@ -249,6 +249,41 @@ def render_routes(payload: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def auth_reseed_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
+    """`agctl auth reseed`: plan first, and write ONLY when `--apply` is passed.
+
+    Dry-run is the default because the write replaces a live credential: the script's own
+    contract is `[--dry-run]`, and inverting that default would make an accidental flag
+    omission overwrite a working login. Nothing is written without `--apply`, and the
+    report never carries a token value.
+    """
+
+    from . import accounts as accounts_registry
+    from . import reseed as reseed_reader
+
+    resolved = ag_config.load()
+    path = _named_registry(args, resolved.home / "accounts.toml")
+    registry = accounts_registry.load(path)
+    planned = reseed_reader.plan(
+        registry, from_label=args.from_account, to_label=args.to_account
+    )
+    applied = False
+    wrote = None
+    if args.apply and planned.writes:
+        wrote = reseed_reader.apply(planned)
+        applied = True
+    if runtime.json_mode:
+        runtime.output.primary(
+            reseed_reader.payload(planned, applied=applied, wrote=wrote)
+        )
+    else:
+        runtime.output.primary(
+            reseed_reader.describe(planned)
+            + (" " + f"WROTE {wrote}" if wrote is not None else "")
+        )
+    return 0 if planned.writes else 2
+
+
 def _run_mode_view(args: argparse.Namespace, runtime: CliRuntime, verb: str | None) -> int:
     """Shared body of `run` and `review`: decide the mode, report it, write nothing.
 
@@ -555,6 +590,49 @@ def build_cli(cli_identity: CliIdentity | None = None):
                 handler=handler,
             )
         )
+    registry.register(
+        VerbSpec(
+            "auth",
+            description="re-seed a pi account's own auth.json from its codex home: plan first, "
+            "write only with --apply, and never print a token value (AGC-8) — writes with "
+            "--apply only",
+            group="EXPLORATION",
+            examples=(
+                "agctl auth reseed --from-account codex:github2 --to-account pi:github2",
+                "agctl auth reseed --from-account codex:github2 --to-account pi:github2 --apply",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--registry",),
+                    "the account registry file to load (default: $CONTROLLER_HOME/accounts.toml)",
+                    group="INPUT",
+                    metavar="PATH",
+                ),
+                OptionSpec(
+                    ("--from-account",),
+                    "the codex-home account label the tokens are read FROM",
+                    group="INPUT",
+                    metavar="LABEL",
+                    parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--to-account",),
+                    "the pi account label whose auth.json is written",
+                    group="INPUT",
+                    metavar="LABEL",
+                    parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--apply",),
+                    "write the reseed; WITHOUT it the plan is printed and nothing is touched",
+                    group="OUTPUT CONTROL",
+                    parser_kwargs={"action": "store_true"},
+                ),
+            ),
+            handler=auth_reseed_view,
+        ),
+    )
     registry.register(
         VerbSpec(
             "pi",
