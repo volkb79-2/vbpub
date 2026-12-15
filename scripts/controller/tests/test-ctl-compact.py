@@ -145,6 +145,15 @@ def test_pane_state_separates_own_turn_from_a_draft_or_dialog():
     draft = "Doing work\n\n> /compact please\n  ⏵⏵ bypass permissions on · esc to interrupt"
     state = load_module().pane_state_from_text(draft)
     assert state["ready"] is False, state
+    # THE LIVE MARKER IS `❯` (U+276F), not `>`. Measured 2026-12-15: DRAFT_RE's character class
+    # held only `│` and `>`, so a draft typed at a REAL prompt read as an EMPTY input line --
+    # `pane_state_from_text("❯ half-written message")` returned draft=False, idle=True. The
+    # witness above passed because it used the older spelling. ctl-relaunch.py refuses on this
+    # same verdict, so the miss would have exited a session over someone's half-typed message.
+    live_draft = "Doing work\n\n──────────────────────────────\n❯ half-written message\n──────────────────────────────\n  ⏵⏵ bypass permissions on"
+    state = load_module().pane_state_from_text(live_draft)
+    assert state["draft"] is True, state
+    assert state["idle"] is False, f"a draft at the LIVE prompt marker read as an empty input line: {state}"
     dialog = "Do you want to proceed?\n  ⏵⏵ bypass permissions on · waiting for"
     state = load_module().pane_state_from_text(dialog)
     assert state["ready"] is False, state
@@ -490,3 +499,159 @@ def test_content_refusals_happen_before_any_write(tmp_path):
     assert not (directory / "g.txt").exists() and not (directory / "p.txt").exists()
     assert "#4" not in (directory / "HANDOFF.md").read_text(encoding="utf-8")
     assert (directory / "STATE.md").read_text(encoding="utf-8") == "## old\n\ntext\n"
+
+
+# ── AGC-30 finding 8, the ctl-compact.py half ────────────────────────────────
+# Each of these names a write target the help calls "within the state dir". Measured 2026-12-15:
+# none of it was checked, so `--handoff /etc/passwd` was `Path(..) / "/etc/passwd"` and an
+# absolute name won the join outright.
+def _names(**overrides: str) -> dict[str, str]:
+    names = {"handoff": "HANDOFF.md", "state": "STATE.md", "archive": "STATE-archive.md",
+             "guidance": "g.txt", "prompt": "p.txt", "log": "compact-launch.log"}
+    names.update(overrides)
+    return names
+
+
+def test_an_absolute_write_target_is_refused(compact, state_dir):
+    outside = "/etc/passwd"
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory") as caught:
+        compact.resolve_write_targets(state_dir, _names(log=outside))
+    # The refusal must name BOTH halves: the name given and where it actually landed.
+    assert outside in str(caught.value) and str(state_dir.resolve()) in str(caught.value)
+
+
+def test_a_parent_relative_write_target_is_refused(compact, state_dir):
+    # `../HANDOFF.md` is not a spelling of anything under the state dir; the next open writes
+    # through it wherever it lands.
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(handoff="../HANDOFF.md"))
+
+
+def test_a_deeper_parent_relative_target_is_refused(compact, state_dir):
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(guidance="sub/../../g.txt"))
+
+
+def test_a_symlink_in_the_state_dir_cannot_redirect_a_write(compact, state_dir, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (state_dir / "linked").symlink_to(elsewhere)
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(prompt="linked/p.txt"))
+
+
+def test_a_dangling_symlink_is_measured_where_the_write_would_land(compact, state_dir, tmp_path):
+    """The shape `realpath -e` CANNOT resolve, and the reason resolution is non-strict.
+
+    A link whose target does not exist is still a link: the write follows it. Strict
+    resolution would either fail (as `realpath -e` does) or settle for the link's own name,
+    and either answer measures a path the write never touches.
+    """
+    gone = tmp_path / "gone"
+    (state_dir / "vanishing").symlink_to(gone)
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(archive="vanishing/STATE-archive.md"))
+
+
+def test_the_state_dir_itself_is_not_a_write_target(compact, state_dir):
+    # `.` resolves to the root, and replacing a directory with a file is not what "within"
+    # means. The parent test above would accept it as a prefix, so it is its own refusal.
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(handoff="."))
+
+
+def test_two_names_that_resolve_to_one_file_are_refused(compact, state_dir):
+    """The defect the review names by example: the guidance REPLACES the handover.
+
+    Nothing refused it before, and the run reported the handover's earlier write as landed
+    while the file held the guidance.
+    """
+    with pytest.raises(compact.Refusal, match="both resolve to") as caught:
+        compact.resolve_write_targets(state_dir, _names(guidance="HANDOFF.md"))
+    assert "--handoff" in str(caught.value) and "--guidance" in str(caught.value)
+
+
+def test_collision_through_a_symlink_is_refused_too(compact, state_dir):
+    # Distinctness is on the RESOLVED path, so two different spellings of one file collide.
+    (state_dir / "alias.md").symlink_to(state_dir / "HANDOFF.md")
+    with pytest.raises(compact.Refusal, match="both resolve to"):
+        compact.resolve_write_targets(state_dir, _names(prompt="alias.md"))
+
+
+def test_a_collision_not_involving_the_handoff_is_refused_too(compact, state_dir):
+    # The check must cover every PAIR, not only pairs with the handoff. `--prompt` and `--log`
+    # both landing on one file is the same defect one step later: the helper's log would
+    # overwrite the resume prompt a successor is re-primed from.
+    with pytest.raises(compact.Refusal, match="both resolve to") as caught:
+        compact.resolve_write_targets(state_dir, _names(prompt="shared.txt", log="shared.txt"))
+    message = str(caught.value)
+    assert "--prompt" in message and "--log" in message
+    assert "--handoff" not in message
+
+
+def test_a_nested_target_inside_the_state_dir_is_allowed(compact, state_dir):
+    # The rule is containment, not flatness: this verb writes only these six names today, but a
+    # subdirectory is still inside, and refusing it would be a new limit the finding never asked
+    # for. `write_atomic` creates the parent, so the nested case works.
+    resolved = compact.resolve_write_targets(state_dir, _names(log="sub/helper.log"))
+    assert resolved["log"] == (state_dir / "sub" / "helper.log").resolve()
+    assert resolved["handoff"] == (state_dir / "HANDOFF.md").resolve()
+
+
+def test_every_write_target_is_covered_not_just_the_first(compact, state_dir):
+    # One target at a time, or a check wired to a single field passes six refusals.
+    for field_name in compact.WRITE_TARGETS:
+        with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+            compact.resolve_write_targets(state_dir, _names(**{field_name: "../escaped"}))
+
+
+def test_a_redirected_target_refuses_before_the_pane_is_consulted(tmp_path):
+    """Exit 2, not exit 3: a caller's path mistake must not depend on a live tmux server.
+
+    Driven in an environment with NO server, so a preflight-first order would answer
+    "can't find pane" (exit 2 on a bad pane, but by a different code path) and write nothing.
+    The assertion is on WHICH refusal: the containment one, naming the escaping argument.
+    """
+    directory = tmp_path / "state"
+    directory.mkdir()
+    (directory / "HANDOFF.md").write_text("## RESUME HERE #1\n\nx\n", encoding="utf-8")
+    argv = [
+        sys.executable, str(COMPACT), "--pane", "%999999",
+        "--state-dir", str(directory), "--handoff", "../HANDOFF.md",
+        "--guidance", "g.txt", "--prompt", "p.txt",
+        "--handover-block", str(directory / "HANDOFF.md"),
+        "--guidance-text", str(directory / "HANDOFF.md"),
+        "--prompt-text", str(directory / "HANDOFF.md"),
+        "--state-text", str(directory / "HANDOFF.md"),
+        "--defaults", str(DEFAULTS),
+    ]
+    completed = subprocess.run(argv, capture_output=True, text=True, timeout=60,
+                               env=_no_server_env(tmp_path))
+    assert completed.returncode == 2, completed.stderr
+    assert "NOT inside the state directory" in completed.stderr, completed.stderr
+    assert "can't find pane" not in completed.stderr, completed.stderr
+    _assert_nothing_written(directory)
+
+
+def test_a_collided_target_refuses_before_the_pane_is_consulted(tmp_path):
+    directory = tmp_path / "state"
+    directory.mkdir()
+    (directory / "HANDOFF.md").write_text("## RESUME HERE #1\n\nx\n", encoding="utf-8")
+    argv = [
+        sys.executable, str(COMPACT), "--pane", "%999999",
+        "--state-dir", str(directory), "--guidance", "HANDOFF.md",
+        "--prompt", "p.txt",
+        "--handover-block", str(directory / "HANDOFF.md"),
+        "--guidance-text", str(directory / "HANDOFF.md"),
+        "--prompt-text", str(directory / "HANDOFF.md"),
+        "--state-text", str(directory / "HANDOFF.md"),
+        "--defaults", str(DEFAULTS),
+    ]
+    completed = subprocess.run(argv, capture_output=True, text=True, timeout=60,
+                               env=_no_server_env(tmp_path))
+    assert completed.returncode == 2, completed.stderr
+    assert "both resolve to" in completed.stderr, completed.stderr
+    # Byte-identical: the handover is not replaced by the guidance, which is the whole point.
+    assert (directory / "HANDOFF.md").read_text(encoding="utf-8") == "## RESUME HERE #1\n\nx\n"
+    _assert_nothing_written(directory)
+

@@ -20,7 +20,17 @@ JOB_STATUS=${JOB_STATUS_SCRIPT:-$SCRIPT_DIR/../job-status.sh}
 JOB_CHECK=${JOB_CHECK_SCRIPT:-$SCRIPT_DIR/../job-check.sh}
 CTL_STATUS=${CTL_STATUS_SCRIPT:-$SCRIPT_DIR/../ctl-status.sh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-pi-review-test.XXXXXX")
-cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
+# Per-check cleanup, run before the root is removed. A check that starts a
+# background process MUST register its kill here: `fail` exits the script, and a
+# surviving child inherits the caller's stdout and holds the pipe open, so the
+# suite would HANG instead of failing (measured on the receipt check's owner).
+cleanup_steps=()
+add_cleanup() { cleanup_steps+=("$1"); }
+cleanup() {
+  local step
+  for step in "${cleanup_steps[@]}"; do eval "$step" || true; done
+  [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"
+}
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
@@ -481,18 +491,25 @@ argv0_elements() {
 }
 assert_review_argv0() {
   local i model thinking session_dir prompt_arg
-  local -a permitted_review=(--tools 'read,grep,find,ls' --exclude-tools 'mcp__*' --no-extensions --no-mcp) expected=()
+  # `--no-extensions --no-mcp` only: the tool narrowing is REVERSED (AGC-10,
+  # operator 2026-12-13), so a review carries the implementer tool set and the
+  # read-only rule lives in the appended paragraph, not in the argv.
+  local -a permitted_review=(--no-extensions --no-mcp) expected=()
   argv0_elements
-  if (( ${#ARGV0[@]} != 17 )); then
-    fail "review argv has ${#ARGV0[@]} elements, expected 17 (${ARGV0[*]})"
+  if (( ${#ARGV0[@]} != 13 )); then
+    fail "review argv has ${#ARGV0[@]} elements, expected 13 (${ARGV0[*]})"
   fi
+  for i in "${ARGV0[@]}"; do
+    [[ $i != --tools && $i != 'read,grep,find,ls' ]] \
+      || fail "review argv narrows pi's tools again ($i); a role is a prompt, not a sandbox"
+  done
   [[ ${ARGV0[0]} == -p && ${ARGV0[1]} == --mode && ${ARGV0[2]} == json && ${ARGV0[3]} == --model \
-    && ${ARGV0[5]} == --thinking && ${ARGV0[7]} == --session-dir && ${ARGV0[15]} == -- ]] \
+    && ${ARGV0[5]} == --thinking && ${ARGV0[7]} == --session-dir && ${ARGV0[11]} == -- ]] \
     || fail "review argv base or prompt separator is not in the permitted position (${ARGV0[*]})"
   model=${ARGV0[4]}
   thinking=${ARGV0[6]}
   session_dir=${ARGV0[8]}
-  prompt_arg=${ARGV0[16]}
+  prompt_arg=${ARGV0[12]}
   expected=(-p --mode json --model "$model" --thinking "$thinking" --session-dir "$session_dir" \
     "${permitted_review[@]}" -- "$prompt_arg")
   if (( ${#ARGV0[@]} != ${#expected[@]} )); then
@@ -504,24 +521,32 @@ assert_review_argv0() {
   done
 }
 
-# pi's docs: the default tools are read, bash, edit and write, and `--tools` REPLACES
-# the selection. A review must therefore name the whole read-only set as one
-# element and must not name a shell or a writer anywhere in its argv.
+# A review used to launch with `--tools read,grep,find,ls`. That narrowing is
+# REVERSED (AGC-10, operator 2026-12-13: a role is a prompt, never a sandbox),
+# so what this case now witnesses is the ABSENCE of it: the reviewer gets
+# pi's own tool set, and the argv carries only the extension switches.
 check_read_only_tool_set() {
   local rc=0
   launch rev-toolset none --implementer-run impl-volker || rc=$?
   if (( rc != 0 )); then
     cat "$ROOT/rev-toolset.launch.log" >&2
-    fail "a review with the read-only tool set exited $rc"
+    fail "a review launch exited $rc"
   fi
   assert_review_argv0
+  # The rule is still a rule -- it just lives in the prompt now, and this is the
+  # witness that the prompt carries it.
+  contains "$PI_PROMPT_LOG" 'You may fix small things yourself' \
+    'the review prompt states the write authority the operator granted'
+  contains "$PI_PROMPT_LOG" 'You may run things' \
+    'the review prompt grants the execution the retired ban forbade'
 }
 
-# The launcher no longer exports the read-only list: it sets pi-impl.sh's REVIEW
-# mode and lets the wrapper own the argv. A caller's own PI_EXTRA_ARGS therefore
-# cannot widen the review, and it cannot narrow it either -- review mode refuses
-# a seam that adds anything, so the launcher clears it instead of replacing it
-# with a second copy of the list.
+# The launcher no longer exports a tool list: it sets pi-impl.sh's REVIEW mode
+# and lets the wrapper own the argv. A caller's own PI_EXTRA_ARGS therefore
+# cannot widen the review -- review mode refuses a seam that adds anything, so
+# the launcher clears it. This case stays load-bearing AFTER the reversal: the
+# reviewer now has a real tool set, so a caller-injected `--tools` is the thing
+# that must still not arrive.
 check_caller_extra_args_replaced() {
   local rc=0
   local PI_EXTRA_ARGS_TEST=$'--tools\nbash,read'
@@ -532,7 +557,7 @@ check_caller_extra_args_replaced() {
   fi
   assert_review_argv0
   contains "$ROOT/rev-extrawide.launch.log" 'run mode review' \
-    'the review is launched in pi-impl.sh review mode, which owns the tool set'
+    'the review is launched in pi-impl.sh review mode, which owns the argv'
   [[ $(cat "$RUNS/rev-extrawide.mode") == review ]] \
     || fail 'a review launch did not record its mode beside the implementer records'
 }
@@ -1041,6 +1066,84 @@ check_adjudication_skip_visible() {
     || fail 'job-status turned an unadjudicated review into a red review class'
 }
 
+# AGC-30 #4: the child's `.done` is NOT the review's completion. The child job
+# wrapper writes `EXIT=0 OUTCOME=SUCCESS` the moment the reviewer settles, but
+# the wrapper adjudicates only after that, so a poll taken in the window reads a
+# clean finish for a review that is about to be refused. The review owner's
+# receipt (`<run>.review`) is the fix, and the point of the witness is that the
+# SAME marker answers DIFFERENTLY depending on whether the receipt is there --
+# a check that only ran with the receipt present would pass on a tree where the
+# readers never consult it at all.
+check_review_receipt_window() {
+  local out=$ROOT/rev-window name=rev-window
+  # The owner the receipt names MUST be killed however this check ends. `fail`
+  # exits the whole script, and a surviving `sleep` holds the caller's pipe open
+  # so `tail` never sees EOF -- measured: an earlier draft hung a suite run this
+  # way. So the owner is owned by a variable and cleaned by the EXIT trap, not by
+  # the happy path alone.
+  receipt_owner=''
+  # shellcheck disable=SC2016 # the step is a STRING evaluated at cleanup time, not now
+  add_cleanup 'if [[ -n ${receipt_owner} ]]; then kill "$receipt_owner" 2>/dev/null || true; fi'
+  # The child settled and its marker reads exactly like a clean review.
+  printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$RUNS/$name.done"
+  printf 'deepseek-pi-volker\n' > "$RUNS/$name.route"
+  rm -f "$RUNS/$name.review"
+
+  # 1. WITHOUT the receipt: the run is finished. This is the behaviour the
+  # pre-fix tree had in the window too, so asserting it keeps the witness
+  # honest -- the fix must NOT make an adjudicated review read as running.
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" > "$out.status.plain" 2>&1 \
+    || { cat "$out.status.plain" >&2; fail 'job-status failed on a settled review'; }
+  grep -qF "$name: FINISHED EXIT=0 OUTCOME=SUCCESS" "$out.status.plain" \
+    || { cat "$out.status.plain" >&2; fail 'a review with no receipt must read as finished'; }
+
+  # 2. WITH the receipt: NOT adjudicated, and the owner's claim is named. A
+  # live owner is used deliberately -- a dead pid would be `orphaned`, and the
+  # `pending` word is what a controller polls during the run.
+  sleep 300 & receipt_owner=$!
+  local owner=$receipt_owner ticks
+  ticks=$(awk '{print $22}' "/proc/$owner/stat" 2>/dev/null || printf '')
+  printf 'STATE=PENDING\nOWNER_PID=%s\nOWNER_START_TICKS=%s\nWHAT=worktree=%s head=deadbeef\n' \
+    "$owner" "$ticks" "$WORKTREE" > "$RUNS/$name.review"
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" > "$out.status.pending" 2>&1 \
+    || { cat "$out.status.pending" >&2; fail 'job-status failed on a review whose owner is adjudicating'; }
+  grep -qF "$name: REVIEW-NOT-ADJUDICATED (the review is still running" "$out.status.pending" \
+    || { cat "$out.status.pending" >&2; fail 'job-status read a pending review as finished'; }
+  grep -qF 'FINISHED' "$out.status.pending" \
+    && fail 'job-status still printed FINISHED while the review was un-adjudicated'
+
+  # 3. The other two readers agree, and job-check calls it RED: a verdict nobody
+  # published is not a review this checker may pass.
+  # ctl-status lists a row per `.jsonl` stream, newest 20 only, so the name must
+  # HAVE a stream to be listed at all (this check's first draft asserted a row
+  # that was never printed, which reads identically to the bug it was hunting).
+  : > "$RUNS/$name.jsonl"
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$CTL_STATUS" > "$out.status.ctl" 2>&1 \
+    || { cat "$out.status.ctl" >&2; fail 'ctl-status failed on a pending review'; }
+  grep -qF "$name route=deepseek-pi-volker REVIEW-NOT-ADJUDICATED" "$out.status.ctl" \
+    || { cat "$out.status.ctl" >&2; fail 'ctl-status read a pending review as a settled one'; }
+
+  local jc_rc=0
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_CHECK" "$name" "$WORKTREE" deepseek-pi-volker \
+    > "$out.status.check" 2>&1 || jc_rc=$?
+  (( jc_rc != 0 )) || { cat "$out.status.check" >&2; fail 'job-check passed a review nobody adjudicated'; }
+  grep -qF 'REVIEW-NOT-ADJUDICATED' "$out.status.check" \
+    || { cat "$out.status.check" >&2; fail 'job-check did not name the un-adjudicated review'; }
+
+  # 4. An owner that is GONE reads as orphaned, not as still running: the receipt
+  # alone must not make a dead review look alive forever.
+  printf 'STATE=PENDING\nOWNER_PID=999999\nOWNER_START_TICKS=1\n' > "$RUNS/$name.review"
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" > "$out.status.orphan" 2>&1 \
+    || { cat "$out.status.orphan" >&2; fail 'job-status failed on an orphaned receipt'; }
+  grep -qF "$name: REVIEW-NOT-ADJUDICATED (the review owner is gone" "$out.status.orphan" \
+    || { cat "$out.status.orphan" >&2; fail 'job-status did not distinguish a dead owner from a live one'; }
+
+  kill "$owner" 2>/dev/null || true
+  receipt_owner=''
+  rm -f "$RUNS/$name.review" "$RUNS/$name.done" "$RUNS/$name.route" "$RUNS/$name.jsonl"
+  return 0
+}
+
 check_report_write_failure_flagged() {
   local rc=0 shim=$ROOT/cp-shim real_cp
   clean_worktree
@@ -1168,7 +1271,7 @@ check_docs() {
   contains "$readme" 'REVIEW-MODIFIED-TREE' 'README documents the modified-tree flag'
   # shellcheck disable=SC2016 # the backticked route row is the literal README text
   contains "$readme" '| `deepseek-pi-<other>` | `pi-review.sh` |' 'README keeps the pi review route row'
-  contains "$readme" '--tools read,grep,find,ls' 'README names the reviewer tool set it enforces'
+  contains "$readme" 'a role is a prompt, not a sandbox' 'README states the role-is-a-prompt rule for reviews'
   contains "$readme" 'PI_REVIEW_MAX_SECONDS' 'README names the wall-clock budget'
   contains "$readme" 'PI_REVIEW_MAX_STREAM_BYTES' 'README names the stream budget'
   contains "$readme" 'REVIEW-BUDGET' 'README documents the budget verdict'
@@ -1259,6 +1362,7 @@ check_report_symlink_inside_worktree_refused
 check_report_appeared_before_write
 check_report_write_failure_flagged
 check_adjudication_skip_visible
+check_review_receipt_window
 check_budget_stop_records_form
 check_docs
 

@@ -46,7 +46,19 @@ Do not rebuild it.
 
 ## AGC-10 — the role is cross-harness, but it is spelled per harness and implemented in three degrees
 
-**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `h-pi-job.sh` / `h-pi-review.sh` (`PI_RUN_MODE`), `h-codex-job.sh` (`CODEX_RUN_MODE`), `h-opencode-job.sh` and `h-claude-*` (none), `implementer-prompt-rules.md`, `review-prompt-rules.md`, `rules.md:91-93`, `BRIEF-TEMPLATE.md` section 9i
+**State:** MOSTLY FIXED in this milestone (`d2cc28162` P1-P3 + `6795e093a` P4); `ctl` role plumbing and the reviewer preamble remain · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `lib.sh` `agent_role()`, `h-pi-job.sh` / `h-pi-review.sh` (`PI_RUN_MODE` alias), `h-codex-job.sh` (`CODEX_RUN_MODE` alias), `h-claude-job.sh` (`CLAUDE_JOB_ROLE` alias), `implementer-prompt-rules.md`, `review-prompt-rules.md`, `series-review-prompt-rules.md`, `rules.md:91-93`, `BRIEF-TEMPLATE.md` section 9i
+
+**Fixed 2026-12-15.** One `AGENT_ROLE` resolver in `lib.sh` answers for every harness, with the
+three old spellings as one-release aliases. The precedence is by ORIGIN, not by name, and the
+reason is worth keeping: only a CALLER-versus-CALLER disagreement is a real conflict, because a
+host-file value is a DEFAULT for a launch that names none (pi's L8) and a shipped default is the
+migration itself. `h-codex-review.sh` takes back a caller's `CODEX_RUN_MODE` by name, since a
+review shim IS the review entry point (the AGC-9 fix). The "execute nothing" ban is gone and
+`pi-review-argv` no longer narrows pi's tools (operator 2026-13 §11.5/§12.1); the review
+wrapper's before/after tree comparison is what replaces the crippled tool set.
+`series-review-prompt-rules.md` gives the whole-diff role the paragraph it never had, selected
+BY ROLE on all three harnesses and on pi's continuation path. `<run>.role` is recorded so
+`series-reviewer` cannot collapse to `reviewer` across a resume.
 
 **Problem.** A role (`implementer | reviewer | series-reviewer | controller`) is harness
 independent, but it is two different variables, absent on two harnesses, and the role decides
@@ -211,7 +223,38 @@ appended from the shared template set; run record and marker written like pi/cod
 
 ## AGC-18 — monitors are not trackable and agents cannot subscribe to one
 
-**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-keepalive.sh`, record §14.4
+**State:** DONE 2026-12-15 in `cb7c758a0`, all four wants · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `src/agctl/jobs.py`, `src/agctl/jobs_cli.py`, record §14.4
+
+**What landed.** The registry already had the file-shaped half (a record survives
+its producer, any session reads the same file); the CONTRACT was missing, which
+is why three of the four wants below were unmeetable when measured:
+
+1. **Registered** — the record now carries a required `owner` (refused blank, with
+   the reason) and an optional `watches`, so `job list` answers "who started this,
+   what is it waiting on" and not merely "a file exists".
+2. **Subscribe** — unchanged in mechanism (any session reads the same file), but
+   now exercised as a two-subscriber fan-out in `tests/test_jobs.py`.
+3. **Batched bounded wait** — every event carries a monotonic `seq` appended under
+   the same lock, and `subscribe --follow --after SEQ` returns only what followed.
+   The cursor is a `seq` and not a timestamp because the record's clock is
+   second-resolution: two events may share a second, so an `at`-keyed cursor would
+   either replay one or skip its neighbour. Two subscribers each keep their own
+   cursor and each spend ONE call on the window.
+4. **Loud on absence** — this was the measured defect and it was a silent
+   **exit 0 with no output**: `job subscribe --id typo` (and `--json` with an empty
+   events list) reported success for a monitor that did not exist, and
+   `read_events` returned `[]`. An empty list is indistinguishable from
+   "registered, nothing yet" — precisely the confusion §14.2 forbids. Both now
+   refuse with "no registered job" and exit 2.
+
+Verified: 794 passed, **100.00%** line+branch at the package's own floor.
+
+**Not built, deliberately (still true after the DONE — this is the ceiling of
+version one):** there is no push, no broker and no producer-side discovery; the
+"monitor" is a registered record plus an append-only log, exactly §14.4's
+"first version is a tracked registration + a bounded wait that returns what
+arrived". A monitor that stops emitting is visible as an un-advanced cursor, not
+as an error.
 
 **Problem.** Monitors exist only as a session's own `Monitor`/watcher process. Only
 `ctl-keepalive.sh` is shared. A monitor dies with the session that started it, cannot be discovered
@@ -277,7 +320,23 @@ the same or claude panes keep dying with their harness.
 
 ## AGC-23 — one session store per purpose, so the operator cannot find the session to resume
 
-**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `h-pi-job.sh:1301`, `pi-ctl-launch.sh`, record §14.1, AGC-19
+**State:** the READ half is DONE (`22ba0b05b`, `agctl sessions`); the store POLICY half is open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `h-pi-job.sh:1341`, `pi-ctl-launch.sh`, `src/agctl/sessions.py`, record §14.1, AGC-19
+
+**Read half landed 2026-12-15.** `agctl sessions` (`src/agctl/sessions.py`, 10 witnesses in
+`tests/test_sessions.py`) lists BOTH stores and names the resume mechanism each row needs —
+`pi /resume` for a project session, `ctl job -H pi … resume <id>` for a flat one, with the flat
+label saying in as many words that `/resume` will not list it. It reads only; nothing moved.
+Re-measured on the cockpit the same day: **790** flat session files, **26** across **10**
+project directories — the premise holds.
+
+**Still open — the POLICY half, and it needs a decision, not a patch:** whether
+`h-pi-job.sh:1341` should write where `/resume` looks. That is a one-line default change with a
+migration question (790 existing sessions an operator may still want), so it is the next unit
+and it starts by asking which of the two the operator wants — a changed default, or the lookup
+staying the answer. `agctl sessions` makes either choice measurable; it does not make the choice.
+
+**Also open:** `pi-ctl-launch.sh` writes to its own directory too, so the policy has to name
+every writer, not just `h-pi-job.sh`.
 
 **Operator, 2026-12-13:** *"we also need to reconsider why we use a special session directory, i just
 couldn't find a session i wanted to continue."*
@@ -298,7 +357,7 @@ default change with a migration question. Decide once, and make `ctl` able to sa
 
 ## AGC-20 — self-restart onto another account/harness disappears with the session
 
-**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.1, `h-claude-compact.sh`, `pi-compact-resume.sh`, `ctl` (`restart`), AGC-17, AGC-11
+**State:** PARTLY LANDED — every want has a mechanism (`ee0a43d85` route naming, `ad4699ca4` the orchestration, `3434818d3` the trigger, `ed4a6fde0` the bounded join corrected in `8f48a480c`, and AGC-31's resolver `4e697d4c9` making `--apply` APPLY a key_var route). What remains is ARMING the check (nothing calls the join on a schedule) and AGC-32 (a subscription route has no pane launcher to apply onto), then an end-to-end limit event · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.1, `h-claude-compact.sh`, `pi-compact-resume.sh`, `ctl` (`restart`), AGC-17, AGC-11, AGC-31, AGC-32
 
 **Problem.** When an account's session limit gets near zero, the only remedies today are "wait for
 the reset" or "start a different harness by hand". There is no way for an agent to be **informed**
@@ -321,6 +380,110 @@ persistent pane, both of which already exist.
 4. It is **almost lossless**: STATE, HANDOFF, compaction guidance and the resume prompt are already
    persisted, and the fresh session primes from them. This is self-compaction one level up — instead
    of compacting in place, start fresh elsewhere.
+
+**LANDED 2026-15 (`ee0a43d85`) — want 2's mechanism: a launch can name its ROUTE.**
+Measured first, and the measurement narrowed the unit a long way: `ctl restart` (`ctl:127-140`)
+re-runs the SAME harness and **carries no route**, and `grep route resume-lib.sh
+pi-resume-lib.sh` returned **zero hits** — so a restarted session inherited whatever the ambient
+environment happened to say, and nothing could move an agent onto another account/model/effort.
+But the pieces existed: `pi-ctl-launch.sh` already takes `--pane %N` (AGC-22's half) and resolves
+provider/model/thinking from configuration, and `selection.py`/`runmode.py`/`resume.py` supply the
+decisions. So this was **not** a second launcher — it was letting a caller NAME that route.
+`--provider/--model/--thinking` now do, under the kit's established precedence (a caller's value
+beats a configured file value, which is a default and never an override). **Counterfactual: on
+HEAD these flags hit `--*) usage; exit 2`** — the self-restart was refused outright. Two choices
+made rather than assumed: the route is validated AFTER the override so the values that actually
+reach a launch are the ones checked (`thinking` against pi's own set, AGC-6's grammar), and an
+overridden configured value is **announced, never silently discarded** — refusing it would break
+the precedence rule, hiding it would keep a broken env entry invisible for as long as somebody
+names the field. Six witnesses in `test-pi-route-override.sh` (registered in BOTH `run-suite.sh`
+lists), driven through `--print-command`, which starts nothing.
+
+**What is NOT done in AGC-20:** want 1 (the agent being *informed* of approaching exhaustion —
+AGC-11's live reader exists, nothing wires it to a running session), want 3's *scheduling* half
+(the detached helper and persistent pane exist; nothing schedules a restart for a future condition),
+and the route-aware `ctl restart` itself (this commits the launcher's capability, and `ctl restart`
+still does not pass the flags through). Those are the next slices.
+
+**LANDED 2026-15 (`4e697d4c9`) — `--apply` can APPLY now (AGC-31's resolver).** The join stops
+at a decided route id no longer: `route-resolve.sh` translates it to the launcher tuple from the
+REGISTRY, the effort is checked for legality with `agctl preflight` before a pane is touched, and
+the executor gets `--provider/--model/--thinking` plus the route's own exit verb. Exit 3 = applied.
+A route this kit cannot execute (a subscription account — see **AGC-32**) still refuses with 4,
+naming both halves, rather than relaunching onto the env default. **WHAT IS STILL MISSING HERE:
+nothing CALLS the join.** It remains a one-shot a controller arms, and arming it is this item's
+remainder — with the standing warning not to build a naive `while true` poller (`ctl-keepalive.sh`
+is already detached and reported by `ctl-doctor`).
+
+**LANDED 2026-15 (`ed4a6fde0`) — the JOIN, bounded and plan-first.** `ctl-restart-check.sh` does
+ONE check and exits: it reads the allowance (`agctl limits --json`), asks `agctl restart-due`, and
+only on a DUE answer calls `route-relaunch.sh`. **Deliberately NOT a daemon** — `restart.py`
+records why a background poller is the shape that costs a working session, so a controller ARMS
+this (its /loop, cron, or a detached helper) rather than leaving it running; the same reason
+`ctl-keepalive.sh` has `--once`. **Plan by default, write only with `--apply`**: a restart ends a
+session that may be mid-turn, and every writing verb in this kit plans first. It **does not
+re-decide** (`unknown`/stale never fire because `restart-due` says so; a join that re-decided
+would be a second authority that drifts), and it passes the allowance CLASS through rather than
+defaulting it. Both joined programs are seams with real defaults, so the join is provable
+without agctl, a harness, a pane or a healthy window. Witnesses: not-due and unknown never
+reach the executor; `--apply` required to restart; exit 4 passes through; a failed relaunch is
+an error; arguments refused before any program runs. **Counterfactual: removing the `--apply`
+guard makes it restart immediately (exit 3 where the test wants 1).**
+
+**LANDED 2026-15 (`3434818d3`) — the TRIGGER: when a self-restart is due, and when it must NOT fire.**
+`agctl/src/agctl/restart.py` closes want 1's decision half: `agctl limits` reads the live window
+and `route-relaunch.sh` performs the restart, and this decides *whether* — `runmode.py`'s shape
+again (decide and report, launch nothing). **A decision rather than a watcher, deliberately:** a
+background poller that fires a relaunch is the shape that costs a working session, so the trigger
+is an explicit judgement with a reason and the CALLER applies it. Two rules carry the safety: an
+**`unknown` window NEVER fires** (no measurement is not evidence of exhaustion — the same collapse
+`resume.py`/`launch.py` refuse, here it would restart a healthy session) and a **figure older than
+the policy bound NEVER fires** (it describes a past window). **Hysteresis is required, not
+optional:** `at_or_above` acts and `clear_at_or_below` clears, because without the second number a
+restart landing in the same window fires again immediately; the policy REFUSES a clear threshold at
+or above the act threshold instead of trusting a caller to notice. **A due restart with no
+eligible route REFUSES** (exit 4) and names every candidate and its reason — relaunching onto an
+exhausted account spends the operation and the context for nothing. `restart-due` exposes it with
+exit codes a detached helper can branch on (0 due / 1 not-yet / 4 refused), and a malformed
+`--candidate` is refused by name because `eligible` is the value that FIRES. 14 witnesses; two
+counterfactuals discriminate (promoting `unknown` to exhausted fails one, collapsing staleness
+fails another). Full suite 868 passed.
+
+**LANDED 2026-15 (`ad4699ca4`) — the orchestration: ASK EXIT → WAIT DEAD → RELAUNCH.**
+`scripts/controller/route-relaunch.sh` composes AGC-22's pane reuse with the route naming in
+`ee0a43d85`: it types `/quit` at the session's prompt (**a REQUEST, never a signal**), waits for
+`pane_dead=1` bounded (a timeout **fails**, exit 3), then relaunches with `--pane %N` and the named
+route. **The order is the whole problem and the two failure modes run in OPPOSITE directions:**
+skipping the wait races a live pane, which the launcher refuses loudly — fine; the dangerous one is
+a helper that **KILLS a working session to make the wait pass**, so there is **no `kill` in any
+path**, a session that does not exit is REPORTED and left running. The launcher is a **SEAM**, not
+a hard-coded sibling, because a test must stand in for a program this script CALLS — and that was
+learned the hard way: my first counterfactual bypassed the seam and "proved" nothing (the reversed
+launch never reached the call log); re-run through the seam it catches the reversal (quit=2,
+launch=1). **A counterfactual must be measured in the PRODUCTION call contract or it grades a
+different program.** Witness `tests/test-route-relaunch.sh` (both `run-suite.sh` lists): order,
+never-dying pane, untypeable pane, vanished pane, failed relaunch, and argument validation.
+
+**MEASURED 2026-15 — why the remaining want is NOT flag plumbing, and what it really needs.**
+The obvious next step looked like "make `ctl restart` pass `--provider/--model/--thinking` down to
+the resume helpers". **That cannot work, and the reason is structural:** `ctl restart` dispatches to
+`pi-compact-resume.sh` / `pi-new-resume.sh` / `compact-resume.sh` / `clear-resume.sh`, and each of
+those **types a slash-command into an ALREADY-RUNNING harness** (`/compact`, `/new`, `/clear`). A
+`/new` starts a fresh session *inside the same pi process*, so the account, model and effort stay
+whatever that process was launched with — a slash-command has no way to change them. (Console
+parity: Claude Code behaves the same, and `/compact` does not even reload settings —
+`settings-read-at-process-start`.)
+
+So a self-restart onto another route needs a **full harness RELAUNCH into the same pane**, which is
+`pi-ctl-launch.sh --pane %N` — the capability AGC-22 landed and `ee0a43d85` gave a route. But that
+launcher **requires the pane to be DEAD** (`pane_dead=1`, `pi-ctl-launch.sh:328-335`, refusing a live
+pane rather than replacing it). During a limit-driven self-restart the harness is by definition
+still ALIVE. Therefore the real unit is a THREE-STEP ORCHESTRATION that does not exist yet:
+ask the running session to exit → wait for the pane to go dead (bounded, with a timeout that FAILS
+rather than relaunching over a live process) → relaunch with `--pane %N` and the new route. Ordering
+matters: reversing steps 2 and 3 is the defect of killing a working session or of racing the new
+launch into a pane that is still occupied. **This is why the commit above is "want 2's mechanism"
+and not "want 2 done".**
 
 **Priority:** above monitors (operator: monitors are medium priority).
 
@@ -738,7 +901,65 @@ surface) and a canary lane that proves the gate rejects a seeded defect.
 
 ## AGC-6 — provider routes, Pi launch and the remaining controller verbs
 
-**State:** open (phase 1 partly landed) · **Severity:** low · **Owner:** vbpub-agctl · **Links:** docs/design/agctl/DESIGN.md sections 4-9
+**State:** open — Phase 1 is now all but the LAUNCH integration: **the RPC adapter and `status providers` LANDED 2026-12-15 in `161d12f7b`**, and **strict cached-resume with the explicit cold-fallback opt-in LANDED 2026-15 in `1623f5b47`** · **Severity:** low · **Owner:** vbpub-agctl · **Links:** docs/design/agctl/DESIGN.md sections 4-9, `src/agctl/pi_rpc.py`, `src/agctl/status_cli.py`, `src/agctl/resume.py`
+
+**LANDED 2026-12-15 (`161d12f7b`) — the Pi RPC adapter, and the estimate it replaces.** The
+blocker recorded below ("`get_available_thinking_levels` has no entry point in this tree") was
+**STALE**: the entry point is `pi --mode rpc`, which answers `set_model` and
+`get_available_thinking_levels` as id-correlated response records on stdin/stdout. `pi_rpc.py`
+is the adapter and `agctl status providers` is the surface. Measured live on pi 1.10.0:
+`openai-codex/gpt-6-luna` (agent dir `~/.pi-codex-github2`) reports
+`off, minimal, low, medium, high, xhigh, max` — the same set DESIGN §5.4 records from its
+2026-12-05 measurement, so the two sources agree.
+
+**The **lesson** the stale premise teaches, recorded because it cost a round:** "there is no entry point" was inferred from `grep`ing *this repository* for the *method name*. The entry point is a CLI MODE of a third-party harness, so the absence of an in-tree caller proved nothing about whether the capability existed. Measure the HARNESS's interface, not the callers we happen to have written.
+
+**LANDED 2026-15 (`1623f5b47`) — strict cached resume as a DECISION, and a cold start that
+cannot happen silently.** Measured first, and the measurement is why this is a decision layer
+rather than a launch: DESIGN.md lines 36-37 state the whole contract, and `grep` found
+`resume_mode`, `resume_source`, `RESUME-UNAVAILABLE` and `cold` **nowhere in the code** — the
+policy existed only as prose, and the bash kit has no cold-fallback either. `agctl/src/agctl/
+resume.py` is the shape `runmode.py` already established: it DECIDES and REPORTS and launches
+nothing; `scripts/controller/**` is deliberately untouched (DESIGN §159 forbids editing it as
+part of the agctl implementation). What it refuses, each rule being the harm it prevents: an
+answer outside a CLOSED vocabulary is an ERROR (the one answer it must never invent is
+"unavailable"); **INDETERMINATE is an ERROR and never a cold start**, since a timeout is not a
+cache miss and a cold start there would discard a context that may still exist; UNAVAILABLE
+refuses unless `--cold-resume-allowed`, which without `--cold-prompt` also refuses (the original
+prompt continues work and reusing it would begin the work over while the record said "resumed");
+a cold start retains the source tuple unless a named field is replaced; and a CACHED answer
+IGNORES the cold arguments, so a fallback can never fire while the cache was available. `UNASKED`
+is a fourth answer beside the vocabulary — same outcome as indeterminate, different FACT, so a
+caller who passed nothing is not sent hunting a transport failure. The `resume` verb exposes it
+with exit codes a shell caller can act on (0 proceed / 2 refused / 3 error) rather than prose.
+19 witnesses including three CLI-level for the exit map; two counterfactuals confirm they
+discriminate (collapsing INDETERMINATE into UNAVAILABLE fails one, reusing the cached prompt for
+a cold start fails another); full suite 843 passed.
+
+**LANDED 2026-15 (`4757b1514`) — the preflight, with legality and availability kept APART.**
+`agctl/src/agctl/launch.py` + the `preflight` verb implement the warning above as behaviour
+rather than as a comment, because the failure it prevents is SILENT: a launcher asks pi "is this
+model supported at this effort?", gets a yes, reports the run as preflighted, and it dies at the
+first token while every record says it was legal. So `legality` (`legal | illegal | undecided`)
+is a field the harness IS authoritative about, and `availability` is a SEPARATE field that is
+**always `unverified`** — a field rather than an absent fact, so a reader sees it. There is
+deliberately **no `verify_availability` helper**: the only way to establish availability is to
+generate a token, which is the launch itself. An `unreachable`/`unreadable` probe is `undecided`
+with the effort `unknown`, NEVER `illegal` with it `unsupported` — "we could not ask" is not "the
+answer was no", the same distinction `resume.py` refuses for a cached session. A `model-refused`
+probe is authoritative about the MODEL (so `illegal`) but says nothing about the effort. Exit
+codes name the three LEGALITY outcomes only (0 legal / 2 illegal / 1 undecided); there is no code
+for availability because it is not an outcome this verb can report. **Measured live against the
+github2 agent dir:** `gpt-6-luna` at `high` → legal, with the harness's real set (`off, minimal,
+low, medium, high, xhigh, max`), availability still `unverified` — the probe said yes and the
+module refuses to call that availability. 11 witnesses; two counterfactuals confirm they
+discriminate (promoting legality to `available` fails four, collapsing `undecided` into `illegal`
+fails two). Full suite 854 passed.
+
+**Still open in Phase 1.** The Pi harness launch EXECUTION integration — the run registry
+writes, stream parsing and event appending that consume `resume.py`'s decision and `launch.py`'s
+preflight — and `agctl limits` (blocked on the Phase-1b usage reader).
+
 
 **Landed (P01 and P02, 2026-12-05).** The Phase-1 configuration half: `agctl/src/agctl/providers.py`,
 `routes.py`, `capability.py` and `creds.py` load `$CONTROLLER_HOME/providers.toml` and
@@ -763,6 +984,27 @@ harness launch/resume or the provider availability view. The existing controller
 **Wanted.** Implement rev 5 in phases: (0) docs-only design gate; (1) Pi provider/route configuration, capability validation, read-only provider/account/model availability, effort introspection and Pi run/resume with strict cached-resume semantics plus an explicit, surfaced cold-fallback opt-in; (1b) one supported provider usage reader (OpenDesign first), which is the only way `agctl limits` replaces `unknown` with a dated figure; (2) Claude Code controller/agent adapters; (3) the Codex adapter only after Claude Code (Codex wrapper parity itself already stands on `main`, CTL-102 `48a33b676`); then an agreed Pi shim cutover and retirement after coverage. Host/fleetd status is deferred. The remaining `plan.yaml`, handover, `check`, `finalize`, `prime`, and `successor` routines retain separate packages/lanes. No Phase-1 code starts until the operator reviews the rev-5 design.
 
 **Contracts fixed by the round-1 design review (2026-12-05).** Every `[route.<id>]` states `effort` explicitly and no launch ever reads a provider default; agent directories are the literal `~/.pi-codex-volker` and `~/.pi-codex-github2`; the supported-effort set comes from the harness's own introspection (`get_available_thinking_levels` over pi's RPC), which wins over a `thinkingLevelMap` in configuration. A Phase-1 review that lets a route omit `effort`, or reads effort legality out of config, is a defect against DESIGN §5.1/§5.4.
+
+**Measured 2026-12-15 — what `status providers` can and cannot deliver today.** The design gate
+is satisfied (DESIGN.md:3 records the operator's approval of rev 5 at `689e043d6`, 2026-12-05),
+so Phase-1 implementation is unblocked. The remaining surface splits cleanly and must NOT be
+built as one piece:
+
+- **Deliverable now, with no new adapter:** the *configured* view — each route's model and stated
+  effort, each account's readiness (already `credential: ready|not_ready` in `providers_payload`),
+  and model availability reported as **`unknown` with its reason**, because no source has
+  answered. DESIGN §5.3 is explicit that this is the honest milestone-1 answer, not a shortfall.
+- **NOT deliverable yet:** `get_available_thinking_levels` has **no entry point in this tree**
+  (`grep` finds it only in DESIGN.md and this backlog). Per-model effort support therefore
+  cannot be reported as anything but `unknown` until a Pi RPC adapter exists — and §5.3's
+  contract forbids reading it out of a `thinkingLevelMap`, so there is no shortcut that would be
+  honest.
+- **Also still open:** the Pi harness launch/resume with strict cached-resume semantics and the
+  explicit cold-fallback opt-in (a separate, larger unit).
+
+A `status` verb registered with only an `unknown`-for-effort subcommand would be a surface that
+promises more than it can answer, so it waits for the RPC adapter rather than shipping a
+furniture verb. The configured view is already reachable through `providers`/`routes`/`select`.
 
 ## AGC-24 — claude-od shows an Anthropic alias name in `/model` and the footer, so the real model is invisible
 
@@ -798,11 +1040,15 @@ identity and budget, and every catalogue, status readout and compaction decision
 
 ## AGC-25 — sessions have no state vocabulary, so a mechanical analyser cannot say where one is
 
-**State:** VOCABULARY CLOSED and the EMITTER SHIPPED (`agctl state emit|show`, DEC-007); the CONSOLE half
-is the remaining unit — the emitted word has ONE consumer today and it is not the console ·
+**State:** the VOCABULARY IS CLOSED and its CONSOLE surface now exists — `agctl state emit|show|list`
+(DEC-007, DEC-008). `list` is the primitive both named consumers were blocked on: until it landed
+nothing could enumerate claims, so a reader had to be told every session id in advance. `ctlstat`'s
+Progress column and NL-97's compaction-point reader consume it when they are built; both are other
+projects' units, and this item no longer holds them. **Not yet lane-verified** (the agctl `tests` lane
+is green locally at 885/100 % but has not been run at this commit). ·
 **Severity:** high · **Owner:** vbpub-agctl (vocabulary) + vbpub-nyxloom (the consumer) ·
 **Implemented:** `agctl/src/agctl/state.py` (closed set + two reader questions) and
-`agctl/src/agctl/state_cli.py` (the writer); the skill half moved to
+`agctl/src/agctl/state_cli.py` (the writer AND the enumerator); the skill half moved to
 `agctl/src/agctl/skills/controller-handover/SKILL.md` (`1dae61f43`). **Verified 2026-12-14 by reading
 `cli.py:395-402`:** `emit`/`show` are registered as real verbs, not a documented intent. ·
 **Links:** `scripts/controller/implementer-successor-block.md` (`READY run=…`), `scripts/controller/implementer-yield-block.md`
@@ -843,8 +1089,8 @@ half of AGC-23's skill item lands.
 
 ## AGC-26 — a session cannot relaunch itself onto newly installed infra
 
-**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/claude-window.sh`,
-`ctl` (`start -H claude`), AGC-17, AGC-20, AGC-22, AGC-14
+**State:** LANDED in `7f87f6ce0` (wants 1, 2 and 3's consumer all in; NOT yet lane-verified) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/claude-window.sh`,
+`ctl` (`start -H claude`, `relaunch`, `relaunch-run`), AGC-17, AGC-20, AGC-22, AGC-14
 
 **Provenance (read this before acting).** This number existed for a round as a *phantom*: four HANDOFF blocks
 and five compaction prompts listed "AGC-26" as an open unit while NO backlog entry defined it. It was first
@@ -883,6 +1129,114 @@ behind the review's BLOCKING set.
 waited-on human — the DEC-007 reasoning); a signal to the harness PID is refused (the devcontainer's PID-1
 lesson); and "just tell the operator to restart" is the status quo this item exists to remove.
 
+**LANDED 2026-15 (`20a5a2d32`) — WANT 1, the request and its receipt.** `ctl relaunch --session S --pane %N
+[--provider/--model/--thinking] [--resume-session-id ID]` writes ONE marker under
+`$CONTROLLER_HOME/relaunch/<session>.request` and exits; `--status` reads it back as
+`none|pending|taken|orphaned|refused` — **from the FILE, never a process name**. Two decisions worth
+keeping: the WRITE path records **no owner** (the verb is a one-shot CLI that exits immediately, so
+an owner there would read `orphaned` seconds later — ownership belongs to whoever TAKES the marker,
+which is what `TAKEN` is for), and **any** existing marker needs `--force` (a taken one names a
+helper holding the request, a pending one is work not yet done, a refused one is a decision a human
+must read first). The bar is **stricter than `ctl compact`'s on purpose**: `ctl compact` accepts an
+`own_turn` pane because a session compacting ITSELF is that state, but a relaunch EXITS the session,
+so an own turn is ending work mid-flight and a draft is someone typing — both are exit 3, nothing
+written.
+
+**TWO PRE-EXISTING DEFECTS in `ctl-compact.py`, found because this verb reuses its classifier rather
+than keeping a second opinion about "idle":** `DRAFT_RE`'s class was `[│>]`, omitting `❯` (U+276F),
+the LIVE prompt marker measured on 2.1.346 — a draft at a real prompt read as an EMPTY input line;
+and `ready` never consulted `draft`/`dialog`, so even with the marker corrected a draft read
+`ready=True` and `preflight` would have let the compaction helper **type over a half-written
+message**. Both fixed with the reasoning at the site and a witness that uses the LIVE marker; the
+36 compact tests pass and the `ready` mutation restores the old verdict.
+
+**LANDED 2026-15 (`25d61c926`) — WANT 2, the detached helper.** `ctl relaunch-run <marker>` waits
+for the pane to reach an idle boundary, types **the harness's OWN exit verb** (`/exit` claude,
+`/quit` pi), waits for `pane_dead`, and respawns the pane with the marker's route. The respawn is
+DELEGATED to `route-relaunch.sh` rather than reimplemented — a second "ask, wait, relaunch" would
+be a second place for the order to be wrong. It is launched `setsid nohup`, never from the session
+it is about (that session is the one that exits), and it never sends a signal.
+
+**THE DEFECT ITS OWN TEST CAUGHT, recorded because it would be re-made otherwise.** The helper
+first reused `ctl-compact.py`'s `ready`, which ACCEPTS `own_turn` (harness generating, empty
+prompt) because a session compacting ITSELF is exactly that state. Measured 2026-12-15: a pane
+showing `esc to interrupt` above an empty prompt read `ready=True`, so the helper would have typed
+`/exit` **into a running turn**. The relaunch bar is the one `ctl-relaunch.py` already states —
+**idle AND not draft AND not dialog** — and the general rule is that a reused predicate carries
+the CALLER it was designed for.
+
+**TWO VOCABULARY CORRECTIONS the test forced** (both in `ctl-relaunch.py`):
+* `--harness` is REQUIRED to write a request and is RECORDED: the exit verb and the launcher both
+  come from it, so a marker without one makes the helper guess which program it is about to end;
+* **`DONE` is a terminal state.** Before it a SUCCESSFUL relaunch left a marker reading `orphaned`
+  the moment its helper exited — the same word a CRASHED helper leaves, so "it worked" and "it
+  died" were indistinguishable from the file. `REFUSED` now covers every refusal after the read,
+  with its reason as a field.
+
+**LANDED 2026-15 (`808efeec1`) — THE LANE CAUGHT WHAT THE TESTS COULD NOT, twice over.**
+
+The lane on `25d61c926` failed exit 1 with **one** finding and **every other step passing**: the
+helper carried four INLINE timing defaults (`CTL_RELAUNCH_RUN_IDLE_TRIES=600`, `_POLL=2`,
+`_DEAD_TRIES=120`, `_EXIT_TRIES=30`). That is the config-centralization rule, and the estate had
+already paid for it once — `ctl-pane.sh` shipped its two cadences inline and the same suite step
+caught it (AGC-19). The waits are estate policy ("how long before concluding a pane will never
+settle"), not properties of the file, so they now live in `.env.controller` as
+`CTL_RELAUNCH_{IDLE_TRIES,POLL_SECONDS,DEAD_TRIES,EXIT_TRIES}` and are read through
+ctl-compact.py's `read_caps`, which REFUSES a missing key rather than guessing. The helper gained
+`--defaults` so a test can supply its own four numbers: without that seam the helper's own test
+**hung for twenty minutes** in its "never idle" scenario, which is how the change announced itself.
+
+**`--harness pi` COULD NEVER BE WRITTEN, and no test noticed.** `ctl-relaunch.py` judged the pane
+with ctl-compact.py's `preflight`, and that function refuses any pane that is not a Claude Code
+session — correctly, because every one of ITS callers types `/compact`. Measured 2026-12-15 with a
+fake tmux: **every** pi request died on "not a Claude Code session" before the harness was even
+consulted, so the verb existed for a pi relaunch it could not record. A pi pane has no `❯` (that
+is Claude's marker), so only pi-resume-lib.sh's rule/editor rule can read it. The Claude branch
+keeps the full preflight; the pi branch runs pi-resume-lib.sh's `pane_state` and holds the SAME
+three-term bar (idle AND not draft AND not dialog). **This is the "a reused predicate carries its
+CALLER" lesson a tenth time, in a new shape: the predicate was right, the caller was wrong.**
+
+**A THIRD DEFECT, found while fixing the second.** The helper's own pane check accepted
+`claude`/`node`/`pi` INDISCRIMINATELY, so a pi marker found in a claude pane passed — and the
+helper would have typed pi's `/quit` **into a running Claude session**, the exact mistake
+`route-relaunch.sh --quit` exists to prevent. It now requires the pane to run the harness the
+MARKER names (`claude` accepts `node`, because Claude Code runs under node; `pi` accepts `pi`) and
+refuses in both directions with nothing typed.
+
+Witnesses added: the pi READY path is proven against pi's **real measured layout** (two U+2500
+rules with the editor between them and the `NN.N%/NNNk (auto)` footer, no `❯`); a busy status on
+the top rule and a half-typed editor are both refusals; a defaults file missing a cadence refuses
+rather than inventing a wait; each harness/pane mismatch refuses. Two mutants registered and both
+KILLED on their named property (`ctl-relaunch-run-any-harness-in-any-pane`,
+`ctl-relaunch-claude-preflight-for-pi`).
+
+**LANDED 2026-15 (`7f87f6ce0`) — WANT 3's CONSUMER, and it is a LAUNCH, not a poll.**
+
+`ctl relaunch --arm` starts `ctl relaunch-run` (which does the waiting itself) and gets out of the
+way. The launch is DETACHED (`Popen(start_new_session=True)`, the portable spelling of `setsid`),
+and that is not decoration: the session the marker is about is usually the session CALLING the
+verb, so a child helper would be killed by the very `/exit` it carries out.
+
+**Why this is the consumer the item demanded and not the one it refused.** AGC-26 rejected a
+naive `while true` poller for the same reason it rejected a `Stop` hook (DEC-007): a poller
+consumes a marker the instant a turn ENDS, which is indistinguishable from the instant one
+STARTED. `--arm` polls nothing — the helper's own wait for the boundary is the only wait, and it
+already exists.
+
+**Without `--arm` NOTHING is launched**, and the reply says so in words ("the request is written
+and NOT armed"): a marker alone is exactly the gap this closed. An armed helper that cannot start
+reports `armed: false` with the reason rather than claiming success, and writes its log beside
+the marker.
+
+**ALSO REMOVED: a stale duplicate of the `--harness` unit in `test-ctl-relaunch.sh`** — two PASS
+lines and unit 7 twice, created by an earlier Edit whose `old_string` was a prefix of the new
+one. This session has now hit that shape twice; anchor an Edit on a WHOLE unit, never a prefix.
+
+**Mutant staging, the lesson again:** `pi_pane_facts` shells out to `pi-resume-lib.sh` BY PATH,
+so `mutate-sources.py` now stages `pi-resume-lib.sh`, `resume-lib.sh` and `lib.sh` beside the
+mutants. Without them the pi mutant died at a MISSING SIBLING — its kill would have proved
+nothing about the property it was registered for.
+
 ## AGC-27 — agctl's declared gate is RED at origin/main: 33 lines of jobs.py/jobs_cli.py have no witness
 
 **State:** CLOSED 2026-12-14 in `407d148de` · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
@@ -920,9 +1274,44 @@ in `state.py`: `read_transcript` parsed a truncated final line instead of skippi
 arriving mid-append crashed), and `next` could carry a newline and split the one-line claim.
 Decision doc: `docs/design/agctl/DECISION-state-emitter-20261214.md`.
 
-**Remaining (the CONSOLE half):** the two consumers — `ctlstat`'s Progress column and NL-97's
-compaction-point reader — still guess from git and files; they switch to the verb next. That is
-the only open part of this item.
+**THE CONSOLE HALF — the primitive landed 2026-12-15: `agctl state list`.** Both named consumers
+were blocked on the SAME missing thing, and it was not a console: `emit` writes one file per session
+and `show` reads exactly the ONE session a caller names, so **nothing could enumerate claims**. A
+reader that must already know every session id cannot discover one it was never told about — the
+identical "the session existed and was invisible" failure AGC-23 measured in the pi stores. `state
+list` prints every session's LAST claim, newest first, with `compacts_cheaply`/`awaits_human` per
+session, and the two absences kept apart: an **absent** state directory is `no session has claimed a
+state`, while a **present but unreadable** one is `UNKNOWN cannot read <dir>: <reason>`.
+
+**Why the verb lives in agctl and not in `ctl-status.sh` (measured 2026-12-15):** `ctl-status.sh` is
+the read-only controller snapshot, and **`agctl` is not installed in the cockpit** (`command -v agctl`
+exits 1; absent from `/opt/mdt/venv/bin`). Making the console depend on an uninstalled binary would
+break the surface it was meant to improve — the trap `route-resolve.sh` avoids with its `AGCTL` seam.
+And the item's two named consumers cannot host it today: `ctlstat`'s Progress column is a
+REQUIREMENTS document with no executable (`docs/design/ctlstat/REQUIREMENTS.md` §15.1, and the foldin
+review's AGC-25 line says so), while NL-97 is nyxloom's transcript verb. So `ctlstat` and NL-97
+become CONSUMERS of `state list`/`state show --json` when either is built; the vocabulary's console
+surface exists now.
+
+**TWO REAL DEFECTS the new witnesses caught, both absence-for-emptiness in a new place:**
+`Path.glob` **SWALLOWS `OSError` and yields nothing** (measured: a `chmod 000` directory and a
+plain file both return `[]` without raising), so the first draft rendered an unreadable directory as
+"no session has spoken"; and `iterdir` alone cannot tell an **absent** directory (a real `none`) from
+a **present-and-unreadable** one (an `unknown`), so the existence check is its own branch. Every
+`state.py`/`state_cli.py` line is at the gate's 100 % floor.
+
+**AGCTL'S GATE WAS RED BEFORE THIS UNIT, and the same run found it.** `scripts/controller`'s suite
+lane was green while `agctl`'s own lane (`remote-gate.sh v1001 agctl tests`) failed on
+`cli.py:435-478, 492-519, 523-528` at **89 %** against the declared 100 % floor: `restart-due`
+(AGC-20) and `preflight` (AGC-6) were added as CLI verbs, but only their MODULES had tests, so no
+test ran the view bodies and a caller following the documented examples would have been the first
+to execute them. `tests/test_cli_restart_preflight.py` now exercises both at the CLI boundary —
+including that a malformed `--candidate` REFUSES (2) rather than defaulting to eligible (the value
+that fires a restart), and that an unreachable probe is `undecided` (1), never `illegal` (2). The
+agctl gate is **885 passed at 100 % line+branch** locally.
+
+**Remaining for this item:** nothing in the vocabulary. `ctlstat`'s Progress column and NL-97's
+compaction-point reader consume `state list` when they are built; both are other projects' units.
 
 **Design notes worth keeping:** `READY-FOR-COMPACT` is distinct from `AT-BOUNDARY` (the latter
 asserts a clean tree only; compacting on it would compact with no handover), and `parse` returns
@@ -984,8 +1373,10 @@ nothing).
 
 ## AGC-29 — `ctl job -H opencode` still dispatches, but the operator REMOVED opencode support
 
-**State:** FIXED 2026-12-15 in `ee8c29933`, lane `rgw-20261215T065939-p313440-suite-v1001`
-pending. · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl:105,160`, `scripts/controller/opencode-impl.sh` → `h-opencode-job.sh`, `scripts/controller/tests/test-ctl.sh`, AGC-21 record §16.2, AGC-14 (closed-as-rejected)
+**State:** CLOSED 2026-12-15 — `ee8c29933`, judged by
+`rgw-20261215T065939-p313440-suite-v1001`: **`SUMMARY: PASS checks=651 reported=651 killed=651
+elapsed_seconds=2199`**, zero survivors, `binding = verified`. · **Severity:** medium ·
+**Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl:105,160`, `scripts/controller/opencode-impl.sh` → `h-opencode-job.sh`, `scripts/controller/tests/test-ctl.sh`, AGC-21 record §16.2, AGC-14 (closed-as-rejected)
 
 **Fixed 2026-12-15 (`ee8c29933`).** Three changes, each useless without the others: the `job` arm
 now `refuse`s naming `pi|codex|claude`, the `harness` row reads `opencode  no  -  -  -  -`, and
@@ -1029,3 +1420,293 @@ operator's and dated — deleting files would erase the record of it.
 **Close when:** `ctl job -H opencode` exits 2 with a "removed" message, `ctl harness` shows it as
 refused for `job`, `tests/test-ctl.sh` fails if either reverts, and no path reaches
 `opencode-impl.sh` from `ctl`.
+
+## AGC-30 — the 2026-12-14 holistic review's BLOCKING set: what is fixed, what is not
+
+**State:** CLOSED 2026-15 — all ten BLOCKING findings fixed, each with its measurement · **Severity:** high (was: a read-only path that executes shell, two directory boundaries that do not bind, and a review that reads green before it is adjudicated) · **Owner:** vbpub-agctl · **Links:** `agctl/docs/reviews/REVIEW-2026-12-14-holistic.md` (the report), AGC-4, AGC-21, AGC-23
+
+**Why this entry exists.** The operator's standing goal is to "act based on" that review, and the
+report itself records no tracking: **no file in the tree referenced it**, and the ten BLOCKING
+findings were carried only by the A1…A10 tags on commits. Tags are ambiguous estate-wide (the
+ASSay and nyxloom trees use the same numbers for different work), so the state of each finding
+was not answerable by reading anything. Verified finding by finding on 2026-12-15:
+
+**FIXED, with the commit that fixed it:**
+1. `job-check` certifying the wrong lane/project — `a347c4a71` + mutants `9ac70d90f`; the flags
+   now bind lane and project dir, and the `<lane>.shardKofN` form belongs to its lane.
+2. The estate view resurrecting a PASS the runner refused — `e5ef4b7c2` (A2/CTL-118),
+   `0cb7fd6bd` (collect checked the sha binding then wrote a record without it).
+3. OpenCode mixing/overwriting run evidence — `1228c48a8` (A3/CTL-37) claims the run name
+   before writing its records.
+5. `ctl compact` persisting a rejected handover — `2c60d1171` (A5): every element plans before
+   it applies, so a STATE refusal leaves HANDOFF byte-identical.
+6. The compaction helper reaching a different tmux server — `a05ed786d` (A6, claude half) and
+   `2f5f9e3ae` (A6, pi half), each pinned in both directions.
+7. Receipts that proved only a launch — `9fc0103b8` (A7, A8): launch, restart and prompt are
+   reported as separate receipts.
+10. Remote-gate admission / OOM scope — `a507c661c` (A10/CTL-62) attributes OOM to the lane's
+   own cgroup; `2ca453882` re-witnesses the anchor rule after dropping a dead guard.
+
+**RESOLVED 2026-15, with the measurement that closed each one (was: NOT FIXED):**
+- **#8, directory containment — FIXED BOTH HALVES 2026-15.** `ctl-session-dir.sh`
+  (`d98eb513a`) measures containment on the RESOLVED path (`realpath -e`, refusing when it cannot
+  resolve), and prints/creates the resolved path; three shapes witnessed — a `..` parent, a symlink
+  to an existing outside directory, and a DANGLING symlink, which changed the design because
+  `realpath -e` fails on it. `ctl-compact.py` (`43b686ab6`) resolves all six caller-named write
+  targets, requires each under the state dir, and refuses two names that resolve to ONE file.
+  Measured on the pre-fix tree, `--guidance ../x.txt` wrote 13 bytes OUTSIDE the state dir, and
+  `--guidance HANDOFF.md` REPLACED the handover while the run reported the handover's earlier
+  write as landed. Resolution is non-strict deliberately (every target may not exist yet, and
+  non-strict still follows a dangling symlink). 13 witnesses, one per target.
+- **#9, the `eval` on a read-only path — FIXED 2026-15 (`acef1ab51`).** Measured before the fix:
+  `A='lit-$HOME'` expanded (quotes re-decided by `eval`); `A=$(echo x; exit 7)` set A=x and
+  returned 0; `A=$(echo LEAK >&2; false)` returned 0 and assigned EMPTY (the review said the text
+  was echoed twice — it was SWALLOWED instead, which is worse). The loader now: evals ONCE in a
+  SUBSHELL with the substitution's status carried by `&&` (a subshell because `${VAR:?}` EXITS
+  rather than returning non-zero — the main-shell form killed the loader outright, caught by
+  test 5h); keeps a single-quoted value LITERAL; DEFINES the grammar (parameter references and
+  `$(...)`/backticks only, everything else refused by name); and reports failures by FILE, LINE
+  and KEY only, never repeating the captured diagnostic (it may BE the value). Measured on both
+  real host files: 12 parameter references, 0 substitutions, 0 single-quoted values — the
+  narrowing costs nothing. 5 new witnesses (9a-9e); 4 flip on HEAD, 9e passes on both by design.
+- **#4, the child's `.done` precedes adjudication — FIXED 2026-15 (`8c377f201`).** The review
+  OWNER now claims `<run>.review` before the launch and clears it on every way out (an EXIT trap,
+  not a list of exits: this wrapper has twenty, and one missed exit would leave a name pending
+  forever; measured that bash DOES run an EXIT trap on TERM, so a killed wrapper clears its claim
+  while a KILL leaves `orphaned`). All four readers consult the receipt BEFORE `.done` — that
+  ordering IS the fix, since the child writes `.done` inside exactly the window the receipt
+  covers: `job-status` prints `REVIEW-NOT-ADJUDICATED (pending|orphaned|stale)` instead of
+  `FINISHED`, `ctl-status` the same word in its row, `runs.py state()` returns `active`, and
+  `job-check` calls it **RED**. Liveness is the recorded pid's kernel start ticks, never a bare
+  `kill -0`. Counterfactual: on `HEAD`'s `runs.py` the witness reads `ended` where the fix says
+  `active`. **The witness also exposed two defects in the TEST harness itself:** a backgrounded
+  owner that `fail` did not kill held the caller's pipe open and HUNG the suite (a hang, not a
+  failure — a lane would never have returned), now registered in a cleanup hook; and the
+  ctl-status assertion looked for a row only printed for a name with a `.jsonl`, which reads
+  identically to the bug it was hunting.
+
+**A FOURTH FINDING FROM THE SAME ROUND, worse than the three above.** `tests/test-ctl-pane.sh`,
+written for AGC-19 in `96d9cd1e2`, was **never registered in `run-suite.sh`** — it ran in
+NO lane, and its only PASS line came from being run by hand. Fixed in `d98eb513a` (both it
+and the new `test-ctl-session-dir.sh` are now in the syntax list AND the dispatch list).
+**Generalise it:** a test file that exists is not a test that runs; `run-suite.sh` has an
+explicit dispatch list, so a new test needs an entry there or the lane's green says nothing
+about it. This is exactly how `ctl-pane.sh`'s inline config defaults reached a lane that
+failed on them.
+
+**Order, after 2026-15:** **#8, #9 and #4 are all CLOSED, and AGC-30 has no open BLOCKING item.**
+The seven in the "FIXED" list above were fixed earlier. **Every one of the ten is now either
+fixed with the commit that fixed it or fixed here with its measurement** -- the tracking entry
+exists precisely so that question is answerable by reading one file.
+
+**LANE-VERIFIED 2026-15.** Two suite lanes on v1001, both strong form:
+`rgw-20261215T095620-…` on `cf913923d` (`PASS checks=651 reported=651 killed=651`, 2165 s)
+and **`rgw-20261215T104600-p1702002-suite-v1001` on `8c377f201` (`PASS checks=651
+reported=651 killed=651`, 2228 s)**, both collected. `8c377f201` contains #8's `ctl-compact.py`
+half (`43b686ab6`), #9 (`acef1ab51`) and #4, so all three are now certified by a lane — the
+first lane passed on a head that predated them, which is exactly why the second was run.
+
+## AGC-31 — the restart decision names a REGISTRY route id and the executor takes a LAUNCHER tuple
+
+**State:** FIXED in `4e697d4c9` (resolver landed; NOT yet lane-verified) · **Severity:** medium (the
+safe behaviour was already in force: `--apply` failed closed, so nothing was wrongly restarted) ·
+**Owner:** vbpub-agctl · **Links:** `scripts/controller/route-resolve.sh`,
+`scripts/controller/ctl-restart-check.sh`, `scripts/controller/route-relaunch.sh`,
+`agctl/src/agctl/restart.py`, `agctl/src/agctl/routes.py`, `agctl.toml` routes, AGC-20
+
+**Problem, found while surveying AGC-26 and proven against the real programs.** AGC-20's join
+(`ed4a6fde0`) asks `agctl restart-due` for a decision and then calls
+`route-relaunch.sh <pane> <role>` **with no route argument**, so an APPLIED restart relaunches
+onto whatever `.env.controller` names — measured 2026-12-15: a `restart: DUE onto routeB`
+decision produced `RELAUNCH %9 vbpub-main`, i.e. onto the configured default. When the decision
+fired because the current account is at 95%, that default is exactly the account the restart
+exists to leave.
+
+The two halves do not share a route identity, and that is the whole difficulty:
+
+* `restart-due` names a **registry route id** — `routes.toml`'s `[[route]]` `id`, documented by
+  `routes.py` as provider + account + model + effort + harnesses;
+* `route-relaunch.sh` takes the **launcher tuple** `--provider/--model/--thinking`, validated
+  against pi's own provider/model/effort sets inside `pi-ctl-launch.sh`.
+
+**Already fixed (not this item).** `8f48a480c` made the join read the decided route from
+`restart-due --json` (never from prose), refuse when the payload names no route, and **fail
+closed with exit 4 on `--apply`**. So the defect cannot fire today. That commit also fixed a
+second, independent bug: the `tr`/`while read` candidate split dropped the LAST candidate (no
+trailing newline), which could silently remove the only eligible route.
+
+**Wanted.** A resolver — one program that turns a decided registry route id into the launcher
+tuple, ROUTE — so `ctl-restart-check.sh --apply` can relaunch onto the route the decision
+chose. Design constraints, each with a reason already paid for elsewhere in this kit:
+1. Read the tuple from the ROUTE REGISTRY (`agctl routes --json`), never from the prose of
+   `restart-due`, and never from `.env.controller` (that file is the DEFAULT, and a default
+   used as a destination is the defect AGC-31 exists to correct).
+2. Resolve by ID through the same loader (`routes.py`), so a typo is the loader's own
+   "unknown route" refusal rather than a launch on a half-right tuple.
+3. The resolved effort must pass `agctl preflight`'s LEGALITY test for the target harness
+   before a pane is touched; an illegal effort is a refusal, not a launch that dies.
+4. `route-relaunch.sh` keeps its signature; the resolver is a separate executable the join
+   calls, so both halves stay provable alone (the established AGC-20 shape).
+5. A registry route naming a harness whose launcher cannot take the tuple is a refusal naming
+   both, not a silent fallback to pi.
+
+**Not this item.** Re-deciding the restart (that stays `restart-due`'s authority); arming the
+check automatically (AGC-20's own remaining half); and any change to `routes.toml`'s schema.
+
+---
+
+**LANDED 2026-15 (`4e697d4c9`) — the resolver, and the join that now APPLIES.**
+
+`scripts/controller/route-resolve.sh <route-id>` prints ONE JSON tuple
+(`route/provider/model/effort/thinking/account/agent_dir/harness/quit_verb`) and exits 0.
+`ctl-restart-check.sh --apply` now resolves the decided id, hands the executor that tuple and
+the route's own exit verb, and exits 3. Every constraint above is kept, and each was measured:
+
+1. **Registry only.** The tuple comes from `agctl routes --json --route <id>`; the credential
+   SOURCE from `agctl providers --json`. `.env.controller` is never read. A test pins that the
+   registry was asked for that exact id.
+2. **Resolved by id through the loader**, so an undeclared id is `routes.py`'s own exit-2
+   refusal naming the declared ids — the resolver passes it through rather than inventing a
+   second opinion.
+3. **Legality before a pane.** `agctl preflight` is asked about the TRANSLATED tuple; exit 2
+   (illegal) → resolver exit 5; exit 1 (undecided/unreachable) → resolver exit 6. They are
+   kept apart on purpose: unreachable is not unsupported.
+4. **`route-relaunch.sh` unchanged**; the resolver is a separate executable, so both halves
+   are provable alone.
+5. **A route this kit cannot execute REFUSES (exit 4), naming both halves.** Two such shapes,
+   both measured:
+
+**THE TRANSLATION IS A JOIN ON DECLARED FACTS, not a name rewrite, and the live pi is what
+says so (measured 2026-12-15).** One service can be several pi providers (`opendesign_volker`
+and `opendesign_github2` share a baseUrl and api), and a subscription account is selected by
+`PI_CODING_AGENT_DIR` while its provider token stays the api dialect (`openai-codex`). The rule
+the resolver implements:
+
+* **`key_var` account** → token = `<provider id>_<last component of key_var, lowercased>`:
+  `OPENDESIGN_API_KEY_VOLKER` → `opendesign_volker` (pi's own `models.json` declares that
+  provider entry with `apiKey: "$OPENDESIGN_API_KEY_VOLKER"`, so both sides come from the same
+  key variable). The pane's existing `~/.env.ai` load supplies the key.
+* **`auth_home` account** → NO PANE LAUNCHER IN THIS KIT TAKES AN AGENT DIRECTORY
+  (`pi-ctl-launch.sh` accepts only the two opendesign tokens), so this is the exit-4 refusal
+  naming the agent directory and the launcher that cannot take it. **This is the one shape a
+  subscription restart still needs: a launcher flag (AGC-32 below).**
+
+**TWO MUTANTS, both KILLED on their named property** (measured): `route-resolve-guess-provider`
+(prints `provider: "volker"` — a lowercased variable name, a provider pi does not know) and
+`ctl-restart-check-drop-resolved-tuple` (the executor gets no `--provider/--model/--thinking`
+and relaunches onto the env default — this defect, exactly). Both tests' subjects are seams
+(`ROUTE_RESOLVE_SCRIPT`, `CTL_RESTART_CHECK_SCRIPT`). `shellcheck -x` clean at default severity.
+
+**NOT DONE, and it is the next step:** arming the check (AGC-20's own remainder; the join is
+still a one-shot a controller must call), and AGC-32 (the pane launcher's agent-dir flag, which
+is what would let a subscription route be applied rather than refused).
+
+## AGC-32 — a subscription route cannot be relaunched into a PANE: no launcher takes an agent directory
+
+**State:** FIXED in `f946c6bdd` (all three links of the join; NOT yet lane-verified) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/route-resolve.sh`, `scripts/controller/pi-ctl-launch.sh`,
+`scripts/controller/pi-ctl-pane.sh`, AGC-31, AGC-20, AGC-6
+
+**Found by AGC-31's resolver, and it is the only route shape the resolver must refuse.**
+`providers.toml`'s subscription accounts are selected by `auth_home` (`~/.pi-codex-github2`),
+and `h-pi-job.sh`'s implementer path launches them by setting `PI_CODING_AGENT_DIR` before
+`pi auth check`/launch. But the PANE launcher (`pi-ctl-launch.sh` → `pi-ctl-pane.sh`) takes
+only `provider model thinking` and validates the provider against `opendesign_volker|
+opendesign_github2` (pi-ctl-launch.sh:158). So a registry route on a subscription account can
+be decided, resolved, and legality-checked, and still cannot be APPLIED into a pane.
+
+**Wanted.** `pi-ctl-launch.sh --agent-dir <path>` (and `pi-ctl-pane.sh` accepting it), passed
+through as `PI_CODING_AGENT_DIR` to the pane's environment exactly as `h-pi-job.sh:1425-1460`
+already does, with the provider token being the api dialect (`openai-codex`). Then
+`route-resolve.sh`'s `auth_home` branch becomes a translation instead of a refusal.
+
+**Constraints, each already paid for elsewhere:** the pane validates the provider against a
+closed list, so the list must either accept the dialect token or the agent-dir path must be a
+SEPARATE selection mode that does not silently widen it; `PI_CTL_BIN`/`PI_CTL_SESSION_DIR` stay
+the pane's own; and the session id, lock and prime-file rules are unchanged (a route change is
+still a relaunch into the same pane, never a new session namespace).
+
+**Not this item.** Any change to `routes.toml`/`providers.toml`, and the agent dir's own
+credential seeding (that is AGC-8's `auth reseed`).
+
+**LANDED 2026-15 (`f946c6bdd`) — THE WHOLE JOIN, in the order a relaunch travels.**
+
+1. **The launcher.** `pi-ctl-launch.sh --agent-dir PATH` puts `PI_CODING_AGENT_DIR` in the PANE's
+   environment, which is where `pi` reads it (at process start — the same fact `pi-impl.sh:1464`
+   already relies on). The path must be ABSOLUTE or `~/`-rooted: a relative one resolves against
+   the pane's inherited cwd, which selects a **DIFFERENT ACCOUNT** rather than failing. An empty
+   value is refused AT THE FLAG, because `--agent-dir ''` would read as absent and silently launch
+   the API-key dialect this route exists to avoid.
+2. **The resolver.** `route-resolve.sh`'s `auth_home` branch is now a TRANSLATION, not a refusal:
+   the provider token is the account's declared provider id, and the tuple carries the dir. A
+   RELATIVE `auth_home` is still refused (exit 4), with the reason stated as what it actually is.
+3. **The executor and the join.** `route-relaunch.sh --agent-dir PATH` forwards it, and
+   `ctl-restart-check.sh --apply` hands it over **only when one resolved** — an API-key tuple sends
+   no flag at all, since a launcher given a selector on a key route refuses the launch.
+
+**THREE HARNESS DEFECTS found while making the mutants mean something**, each a "kill that proves
+nothing" from a different direction — and the third was in the MUTANT itself:
+
+* `test-pi-ctl.sh` **hard-coded the launcher**, so a mutant was judged on the REAL file and
+  "survived" whatever it did. It is now the `PI_CTL_LAUNCH_SCRIPT` seam.
+* `pi-ctl-launch.sh` derived `REPO_ROOT` from its own path with **no seam**, so a STAGED mutant
+  died at `git -C … rev-parse` ("not a git repository", rc 128) — before reaching its property.
+  `PI_CTL_REPO_ROOT` is that seam (same class as `KEEPALIVE_PROC`: it decides WHERE a program
+  looks, never WHAT it launches), and the TEST must also pass it explicitly, because `env -i`
+  starts empty and an inherited value never reaches the mutant.
+* `route-relaunch-drops-agent-dir` was anchored on the **`--agent-dir=` form and SURVIVED**: every
+  caller in this kit sends the SPACE form, so the test passed through an arm that had never been
+  mutated. **A mutant must be anchored on the spelling PRODUCTION uses.**
+
+**Witnesses:** the tuple carries the dir and preflight is asked about IT rather than the api-key
+default; an API-key route sends no `--agent-dir`; a subscription restart hands the executor
+`--provider openai-codex --model gpt-6-luna --thinking xhigh --agent-dir …`; the launcher puts the
+selector in the pane env and invents none when it was not given; a relative dir refuses. Four
+mutants, each killed on its NAMED property.
+
+**WHAT IS STILL NOT PROVEN:** nothing has LAUNCHED a real subscription pane from a resolved
+route — the witnesses are a fake tmux, a fake launcher and a fixture registry. That belongs to the
+first live applied restart onto an `auth_home` route.
+
+## AGC-33 — a job's prompt hard-codes ONE trailer, so every run signs itself as DeepSeek whatever route it launched on
+
+**State:** open, measured 2026-12-15 · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/implementer-prompt-rules.md:7`, `scripts/controller/h-pi-job.sh:1477`, `lib.sh` `review_trailer` (`:1047`),
+`job-check.sh:99-115`, `tests/test-codex-parity.sh:68`
+
+**Problem (measured, not inferred).** A job launched on **`openai-codex-github2`** (`.route` says so) committed three
+times carrying `Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>`, and `job-check.sh` scored them
+**`NO/WRONG TRAILER`** against the route actually used. The cause is not the mapping: `review_trailer` in
+`lib.sh:1047` and `job-check.sh:99-115` both map `deepseek|…-github2|…` correctly. The cause is that the
+prose the agent is TOLD to obey is a **fixed literal**:
+
+```
+implementer-prompt-rules.md:7
+Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>
+```
+
+`h-pi-job.sh:1477` reads that file and appends it **verbatim to every implementer prompt** (`(Codex
+gpt-6-luna …)` appears only as an aside on the next line). So the agent follows instructions and signs as
+DeepSeek; the wrapper then verifies against a mapping that already knew the right answer. The instruction
+and the verification disagree, and the instruction wins because the agent reads it.
+
+**Why `job-check` did not catch it before merge:** it reports against the mode the CALLER passes. A caller
+who passes `luna` (the model variable's value) gets `trailers OK`; a caller who passes `deepseek-pi-github2`
+(the route) gets three `NO/WRONG TRAILER` lines on the same commits. Measured both ways on the same run
+`agc16-pressure-r2-20261215`. So the check is only as honest as the mode argument, and nothing derives that
+argument from the route record the wrapper already writes.
+
+**Wanted.**
+1. The trailer line in the appended rules must be **rendered for the route**, not fixed. The wrapper already
+   resolves the route and already writes `<run>.route`; render `review_trailer "$route_shape"` into the
+   paragraph before appending, and refuse the launch if the route has no mapping (fail closed, never a guess).
+2. The same for `implementer-yield-block.md` and `review-prompt-rules.md` if they carry a trailer sentence.
+3. `job-check.sh` should default its mode to **the run's own `.route`** record rather than requiring the
+   caller to supply it, so "correct work, wrong trailer" cannot be reconciled by passing the friendlier
+   argument.
+4. A witness: launch a job on a NON-default route with a fixture and assert the prompt text carries that
+   route's trailer and NOT the DeepSeek one. `test-codex-parity.sh:68` asserts only the first 80 characters
+   of the rule file, which is why a wrong line 7 was never exercised.
+
+**Not a defect in any implementer's work:** the three commits' content is correct; only the provenance line
+is wrong. Correct the trailers at cherry-pick time until this is fixed.

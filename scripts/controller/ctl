@@ -14,10 +14,28 @@
 #                                  new is a clean slate)
 #   job      -H pi|codex|opencode|claude  run an implementation job to completion
 #   review   -H pi|codex|claude    run a review to completion
+#
+# EVERY VERB also takes `-r|--role implementer|reviewer|series-reviewer`, the
+# cross-harness role (AGC-10). It is exported as AGENT_ROLE and the harness
+# launchers resolve it through `agent_role`, so `-r reviewer` means the same
+# thing on pi, codex and claude. `review` defaults to reviewer and `job` to
+# implementer, so the flag is only needed for `series-reviewer`.
 #   compact                        ONE call for the whole self-compaction path (claude pane)
+#   relaunch                       record a request for THIS session to be replaced on a
+#                                  new route (AGC-26): a marker, never an exit or a launch
+#   relaunch-run <marker>          the DETACHED helper that CARRIES the request out (idle
+#                                  boundary -> the harness's OWN exit verb -> pane_dead ->
+#                                  respawn with the marker's route). Launch it with
+#                                  setsid nohup, never from the session it is about.
 #   send                           queue one peer message into a pi inbox
-#   steer  -H codex <pane> <file>  deliver text into a RUNNING pane with a receipt
-#                                  (prints SENT|QUEUED; exit 4 = still unsent in the composer)
+#   steer  <pane> <file>           deliver text into a RUNNING pane, on ANY harness
+#                                  (AGC-19: the mechanism is the pane, not the harness)
+#   pane   <send|send-text|read|wait-idle|exists> <pane> [arg]
+#                                  the harness-neutral pane contract itself; `read` prints
+#                                  the visible screen, `wait-idle` waits for it to stop moving.
+#                                  NOT a message bus, and it does not prove the harness
+#                                  SUBMITTED a paste -- a busy composer can hold one.
+#   wait-pane <pane> [SECS]        shorthand for `pane wait-idle`
 #   status                         read-only controller snapshot
 #   config                         which configuration layers are read
 #   accounts                       account label -> provider -> home
@@ -43,9 +61,15 @@ refuse() { # $1 = message, $2 = remedy
 }
 
 harness=pi
+role=''
 while (($#)); do
   case $1 in
     -H|--harness) harness=${2:-}; [[ -n $harness ]] || refuse 'the -H|--harness flag needs a harness name'; shift 2 ;;
+    # The ROLE is a cross-harness fact (AGC-10), so `ctl` asks for it once
+    # instead of making every caller learn which harness spells it how. An
+    # explicit `-r` wins; `AGENT_ROLE` in the caller's environment is the
+    # fallback the launchers already read for themselves.
+    -r|--role) role=${2:-}; [[ -n $role ]] || refuse 'the -r|--role flag needs a role'; shift 2 ;;
     -h|--help|help) usage; exit 0 ;;
     --) shift; break ;;
     *) break ;;
@@ -53,6 +77,28 @@ while (($#)); do
 done
 verb=${1:-help}
 shift || true
+# A role named here is exported as `AGENT_ROLE`, the one name every launcher
+# resolves through `agent_role`. The launchers still accept their own alias, so
+# an operator who has not migrated is not broken by this existing.
+if [[ -n $role ]]; then
+  # Validate HERE, so a typo dies at the operator's own entry point instead of
+  # reaching a launcher and starting under whatever its default happens to be.
+  # This is a CLOSED vocabulary, not a second implementation of `agent_role`'s
+  # precedence: `ctl` does not source lib.sh (line 3 says why), so it cannot
+  # call that resolver, and duplicating its origin logic here would be the
+  # CTL-126 hazard. The launchers still resolve the exported value themselves.
+  case $role in
+    implementer | reviewer | review | series-reviewer) ;;
+    *)
+      refuse "ctl: -r|--role must be implementer, reviewer or series-reviewer (got '$role')" \
+        'these are the roles every harness resolves through AGENT_ROLE'
+      ;;
+  esac
+  # `review` is the older spelling of `reviewer`; export the canonical one so a
+  # reader of the child's environment sees a single vocabulary.
+  [[ $role != review ]] || role=reviewer
+  export AGENT_ROLE=$role
+fi
 
 run() { # $1 = script name in this directory; remaining = its argv
   local script=$1; shift
@@ -119,12 +165,26 @@ case $verb in
       *) refuse "review is implemented for pi, codex and claude" 'use: ctl review -H pi …' ;;
     esac ;;
   compact) run ctl-compact.py "$@" ;;
+  relaunch)
+    # AGC-26: records a REQUEST for this session to be replaced on a new route. It exits
+    # nothing and launches nothing (the helper does that, from the marker), so it is safe to
+    # call from inside the session it is about -- which is the whole point.
+    run ctl-relaunch.py "$@" ;;
+  relaunch-run)
+    # The DETACHED helper that CARRIES a request out: idle boundary -> the harness's own exit
+    # verb -> pane_dead -> respawn with the marker's route. It must be launched DETACHED
+    # (`setsid nohup ctl relaunch-run <marker> &`), never from the session it is about: that
+    # session is the one about to exit.
+    run ctl-relaunch-run.py "$@" ;;
   send) run pi-ctl-send.sh "$@" ;;
   steer)
-    case $harness in
-      codex) run codex-tmux.sh --steer "$@" ;;
-      *) refuse "steer is implemented for codex only" 'use: ctl steer -H codex <pane> <file>' ;;
-    esac ;;
+    # EVERY harness, because the mechanism is the PANE, not the harness (AGC-19).
+    # `codex-tmux.sh --steer` keeps its own stricter receipt for codex; this arm
+    # no longer routes through it, so a Codex caller that wants the receipt asks
+    # for it by name instead of getting it only for one harness.
+    run ctl-pane.sh send "$@" ;;
+  pane) run ctl-pane.sh "$@" ;;
+  wait-pane) shift; run ctl-pane.sh wait-idle "$@" ;;
   status) run ctl-status.sh "$@" ;;
   models) run codex-models.sh "$@" ;;
   doctor) run ctl-doctor.sh "$@" ;;

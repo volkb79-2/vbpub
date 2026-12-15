@@ -17,6 +17,12 @@ PANE_SCRIPT=${PI_CTL_PANE_SCRIPT:-$CONTROLLER_DIR/pi-ctl-pane.sh}
 # some unrelated assertion further down ("pane did not explain the flock
 # requirement") and the reader looks in the wrong place entirely.
 [[ -f $PANE_SCRIPT ]] || { echo "FAIL: PI_CTL_PANE_SCRIPT names no file: $PANE_SCRIPT" >&2; exit 1; }
+# THE LAUNCHER ITSELF IS A SEAM, for the same reason and with a measured cost: it used to be
+# hard-coded, so a mutant of pi-ctl-launch.sh was judged by the REAL file and "survived" no matter
+# what it did -- a green that proves nothing (the lesson this kit states as "a test's subject must
+# be a seam"). Every invocation below goes through $LAUNCHER.
+LAUNCHER=${PI_CTL_LAUNCH_SCRIPT:-$CONTROLLER_DIR/pi-ctl-launch.sh}
+[[ -f $LAUNCHER ]] || { echo "FAIL: PI_CTL_LAUNCH_SCRIPT names no file: $LAUNCHER" >&2; exit 1; }
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-pi-ctl.XXXXXX")
 cleanup() { rm -rf -- "$ROOT"; }
 trap cleanup EXIT
@@ -192,7 +198,11 @@ run_launcher() {
     PI_CTL_COMPACT_AT PI_CTL_COMPACT_BACKOFF_SECONDS PI_CTL_STARTUP_TIMEOUT_SECONDS; do
     if [[ -v $env_name ]]; then configured+=("$env_name=${!env_name}"); fi
   done
+  # PI_CTL_REPO_ROOT is passed EXPLICITLY when a caller set it: `env -i` starts from an empty
+  # environment, so an inherited value would never reach a STAGED launcher and every mutant would
+  # die at `git -C ... rev-parse` instead of on the change it carries (measured 2026-12-15).
   env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_ROOT="$state_root" \
+    ${PI_CTL_REPO_ROOT:+PI_CTL_REPO_ROOT="$PI_CTL_REPO_ROOT"} \
     PI_CTL_CWD="$WORK_DIR" PI_CTL_PRIME="$PRIME" PI_CTL_BIN="$BIN/pi" \
     PI_CTL_SESSION_DIR="$ROOT/sessions" PI_CTL_TEST_TMUX_ARGV="$TMUX_ARGV" \
     PI_CTL_TEST_TMUX_KEYS="$ROOT/tmux.keys" PI_CTL_TEST_TMUX_STATE="$TMUX_STATE" \
@@ -205,8 +215,26 @@ run_launcher() {
     OPENDESIGN_API_KEY_VOLKER='ambient-volker-secret-marker' \
     OPENDESIGN_API_KEY_GITHUB2='ambient-github2-secret-marker' \
     "${configured[@]}" "${routing[@]}" \
-    "$CONTROLLER_DIR/pi-ctl-launch.sh" "$@"
+    "$LAUNCHER" "$@"
 }
+
+# AGC-32: a SUBSCRIPTION route is selected by PI_CODING_AGENT_DIR and by nothing else, so the
+# launcher must pass it into the PANE's environment. Two properties, and the second is the one
+# that would silently launch the wrong account: absent means absent (no selector is invented),
+# and present means present in the pane env (not merely in this shell).
+agent_dir_out=$(run_launcher --print-command --agent-dir "$ROOT/pi-codex-github2" hostobs)
+[[ $agent_dir_out == *"PI_CODING_AGENT_DIR=$ROOT/pi-codex-github2"* ]] \
+  || fail '--agent-dir did not reach the pane environment (the subscription account would not be selected)'
+plain_out=$(run_launcher --print-command hostobs)
+[[ $plain_out != *PI_CODING_AGENT_DIR* ]] \
+  || fail 'a launch without --agent-dir invented a PI_CODING_AGENT_DIR selector'
+if run_launcher --print-command --agent-dir 'relative/path' hostobs > "$ROOT/agent-rel.out" 2>&1; then
+  fail '--agent-dir accepted a RELATIVE path (it resolves against the pane cwd, which is a different account)'
+fi
+grep -q 'absolute path or start with ~/' "$ROOT/agent-rel.out" || fail 'the relative --agent-dir refusal did not say the rule'
+if run_launcher --print-command --agent-dir '' hostobs > "$ROOT/agent-empty.out" 2>&1; then
+  fail '--agent-dir accepted an EMPTY value (it reads as no selector and launches the API-key dialect)'
+fi
 
 print_output=$(run_launcher --print-command hostobs)
 [[ $print_output == *"opendesign_volker"* && $print_output == *"deepseek-v4.1-flash-eco"* && $print_output == *"high"* ]] \
@@ -247,7 +275,7 @@ grep -Fq 'PI_CTL_ROOT contains a symlink path component' "$ROOT/normalized-link.
 [[ ! -e $alias_target/normalized-root && ! -s $TMUX_ARGV ]] \
   || fail 'normalized symlink refusal created state or called tmux'
 
-if env -i HOME="$HOME_DIR" PATH="$EMPTY_BIN" /bin/bash "$CONTROLLER_DIR/pi-ctl-launch.sh" --print-command hostobs \
+if env -i HOME="$HOME_DIR" PATH="$EMPTY_BIN" /bin/bash "$LAUNCHER" --print-command hostobs \
   > "$ROOT/no-flock-launch.out" 2>&1; then
   fail 'launcher accepted a missing flock command'
 fi
@@ -414,7 +442,7 @@ if env -i HOME="$HOME_DIR" PATH="$PATH_VALUE" PI_CTL_ROOT="$STATE_ROOT" PI_CTL_C
   PI_CTL_PRIME="$ROOT/no-such-dir/PRIME-vbpub-assay.md" PI_CTL_BIN="$BIN/pi" \
   PI_CTL_SESSION_DIR="$ROOT/sessions" PI_CTL_TEST_TMUX_ARGV="$TMUX_ARGV" \
   PI_CTL_TEST_TMUX_KEYS="$ROOT/tmux.keys" PI_CTL_TEST_TMUX_STATE="$TMUX_STATE" \
-  "$CONTROLLER_DIR/pi-ctl-launch.sh" --fresh vbpub-assay > "$ROOT/missing-prime.out" 2>&1; then
+  "$LAUNCHER" --fresh vbpub-assay > "$ROOT/missing-prime.out" 2>&1; then
   fail 'launcher accepted a missing role rules file'
 fi
 grep -Fq 'is the tmux session name' "$ROOT/missing-prime.out" || fail 'missing rules refusal did not name the session-name mistake'
