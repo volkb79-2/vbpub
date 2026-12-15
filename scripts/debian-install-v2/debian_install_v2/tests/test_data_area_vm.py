@@ -213,7 +213,7 @@ def test_real_partition_data_area_on_loop_disk(tmp_path, monkeypatch):
         uuid = sh("blkid", "-s", "UUID", "-o", "value", cow)
         assert f"UUID={uuid} {MOUNT} btrfs noatime,user_subvol_rm_allowed,nofail 0 0" in fstab
         assert len(re.findall(
-            r"^PARTUUID=\S+ none swap sw,pri=.*nofail,x-systemd\.device-timeout=5s 0 0$",
+            r"^PARTUUID=\S+ none swap sw,pri=.*nofail,noauto 0 0$",
             fstab, re.M,
         )) == 4, fstab
         rows = sh("lsblk", "-P", "-o", "PATH,FSTYPE,LABEL", guest.loop).splitlines()
