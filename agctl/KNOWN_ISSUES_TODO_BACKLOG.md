@@ -46,7 +46,19 @@ Do not rebuild it.
 
 ## AGC-10 — the role is cross-harness, but it is spelled per harness and implemented in three degrees
 
-**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `h-pi-job.sh` / `h-pi-review.sh` (`PI_RUN_MODE`), `h-codex-job.sh` (`CODEX_RUN_MODE`), `h-opencode-job.sh` and `h-claude-*` (none), `implementer-prompt-rules.md`, `review-prompt-rules.md`, `rules.md:91-93`, `BRIEF-TEMPLATE.md` section 9i
+**State:** MOSTLY FIXED in this milestone (`d2cc28162` P1-P3 + `6795e093a` P4); `ctl` role plumbing and the reviewer preamble remain · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `lib.sh` `agent_role()`, `h-pi-job.sh` / `h-pi-review.sh` (`PI_RUN_MODE` alias), `h-codex-job.sh` (`CODEX_RUN_MODE` alias), `h-claude-job.sh` (`CLAUDE_JOB_ROLE` alias), `implementer-prompt-rules.md`, `review-prompt-rules.md`, `series-review-prompt-rules.md`, `rules.md:91-93`, `BRIEF-TEMPLATE.md` section 9i
+
+**Fixed 2026-12-15.** One `AGENT_ROLE` resolver in `lib.sh` answers for every harness, with the
+three old spellings as one-release aliases. The precedence is by ORIGIN, not by name, and the
+reason is worth keeping: only a CALLER-versus-CALLER disagreement is a real conflict, because a
+host-file value is a DEFAULT for a launch that names none (pi's L8) and a shipped default is the
+migration itself. `h-codex-review.sh` takes back a caller's `CODEX_RUN_MODE` by name, since a
+review shim IS the review entry point (the AGC-9 fix). The "execute nothing" ban is gone and
+`pi-review-argv` no longer narrows pi's tools (operator 2026-13 §11.5/§12.1); the review
+wrapper's before/after tree comparison is what replaces the crippled tool set.
+`series-review-prompt-rules.md` gives the whole-diff role the paragraph it never had, selected
+BY ROLE on all three harnesses and on pi's continuation path. `<run>.role` is recorded so
+`series-reviewer` cannot collapse to `reviewer` across a resume.
 
 **Problem.** A role (`implementer | reviewer | series-reviewer | controller`) is harness
 independent, but it is two different variables, absent on two harnesses, and the role decides
