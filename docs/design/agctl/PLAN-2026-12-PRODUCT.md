@@ -122,6 +122,46 @@ flip instead of a rebuild.
   are a SEPARATE deploy target with its own lifecycle. Do not fold them into the cockpit tree
   and then wonder why a lane cannot find its runner.
 
+## 4a. CONFIG LIVES IN THE PERSISTED HOME — the operator's correction, and why it is a design rule
+
+**Operator, verbatim (2026-12-15):**
+> "`.env.controller at a repo root` actually that is bad, the repo is just sources, if we run a
+> wheel from venv, the corresponding config needs to be in our mounted/persisted home, like
+> `~/.env.controller`, but tbh agctl has config too, so maybe considering they get merged at
+> some time, how about placing everything in …"
+
+This is not a path nit; it invalidates the assumption in §4 that the deploy tree can carry the
+config story. **The rule it establishes:**
+
+> **A deployed tree carries DEFAULTS. The persisted home carries VALUES.**
+> Nothing a rollout replaces may hold a credential, a host list or an operator setting —
+> because every rollout would silently wipe it, exactly as the cockpit venv already reverts
+> on container recreate.
+
+That rules out shipping `.env.controller` inside `/opt/mdt/controller/<version>/` and rules out
+any config under the wheel's package data.
+
+**The second half is a real migration, not a file move:** `agctl` already reads its own
+`agctl.toml`, so the product would otherwise own **two config systems for one product**. Two
+shapes:
+
+- **(A) Merge into one file.** The scripts source it; agctl parses it. Simplest to explain
+  ("your config is here"), and the hardest to get right: a shell script sources a file that a
+  Python tool parses, so quoting, comments and expansion rules differ and any value that means
+  something different to the two readers is a silent misread.
+- **(B) Two files, ONE home, ONE precedence rule.** `~/.env.controller` for the shell-facing
+  values the scripts source today; agctl's config beside it in the same home directory; a
+  single documented precedence, and a migration that reads the OLD repo-root file when the
+  home file is absent while printing a visible warning.
+
+**Recommendation: (B).** Boring and safe, and it keeps the shell's sourcing semantics intact —
+which is the thing that actually runs a controller launch. (A) is a later consolidation if the
+two vocabularies ever genuinely converge; do not start there.
+
+**Migration requirement for either shape:** the reader order is `home → legacy repo root → refuse`,
+and the legacy hit is WARNED every time it is used, so a deployment that forgot to migrate a
+value is visible rather than quietly correct on the operator's machine and wrong on the next.
+
 **Rejected, now for a stated reason:** shipping the scripts as wheel package data. It couples
 every script edit to a wheel rebuild and puts executables inside a python package where the
 hook wiring cannot address them by path; the parallel deploy keeps each artifact's version
@@ -144,6 +184,9 @@ Agreed with the operator: the wheel alone does not help. The deployment unit is
    while the old tree is still live.
 4. apply hook wiring (`hooks/ctx-hooks.py` path in `.claude/settings.local.json`) and the
    settings files — these must name the DEPLOYED path, not a checkout path.
+4a. **install the operator's config into the PERSISTED home** (§4a) and verify the reader
+   reports which file it used; a value still being read from a legacy repo root is a rollout
+   that did not finish, and must say so.
 5. **re-apply after container recreate** — the venv AND `/opt/mdt/controller` revert; this
    is a known trap, so the procedure must include it rather than rely on memory.
 6. verify with `agctl --help`, one real verb, and `agctl state list` against the live cockpit;
