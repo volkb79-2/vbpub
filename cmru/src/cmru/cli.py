@@ -9076,7 +9076,7 @@ def _abandon_tag_change_decision(
     if head_is_valid:
         ancestry = run_local_git(
             repo_root, "merge-base", "--is-ancestor", head, remote_main,
-            capture_output=True, text=True, check=False,
+            capture_output=True, check=False,
         )
         if ancestry.returncode == 0:
             ancestry_note = "yes"
@@ -9086,7 +9086,7 @@ def _abandon_tag_change_decision(
             ancestry_note = f"unknown (git merge-base exit {ancestry.returncode})"
 
     evidence = (
-        f"candidate head: {head or 'unavailable'}; "
+        f"candidate head: {head if head_is_valid else 'unavailable'}; "
         f"reachable from origin/main ({remote_main}): {ancestry_note}; "
         "origin tags pointing at candidate head: "
         + (", ".join(tags_at_head) if tags_at_head else "none")

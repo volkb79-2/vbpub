@@ -4920,8 +4920,8 @@ reasons, writing nothing. **Both hold**; see item 0 and item 2.
 
 ## KI-233 - a committed `resolved` record has no staleness signal for consumers
 
-**Status:** OPEN (filed 2026-12-04, found while auditing base-image pins estate-wide). Severity:
-minor, but it silently defeats the freshness rule.
+**Status:** FIXED (implemented earlier; the entry was left OPEN and is corrected 2026-12-15
+while preparing the 8.2.0 release). Filed 2026-12-04 while auditing base-image pins estate-wide.
 
 **Problem.** A consumer that compares its Dockerfile pin against the committed record compares
 `released_at` against the cutoff derived from the record's own `resolved_at` — both historical
@@ -4942,6 +4942,12 @@ target still needs a record-age signal.
 **Close when.** A test drives a record aged past the limit and gets a non-zero `check` (or a
 documented stale status in `--json`), and the estate's pin tests either use that verdict or the
 docs name it as their contract.
+
+**Verified against the code, 2026-12-15.** Met as the first option: `versions.RECORD_MAX_AGE_DAYS`
+is `2 * DEFAULT_AGE_WINDOW_DAYS`; `preview` halves report `stale_record` and `refresh_record`; a
+record aged `RECORD_MAX_AGE_DAYS + 1` drives exit 4 with a `STALE` line and the exact resolve command
+(`tests/test_versions.py`, `_stale_record_estate`). Staleness deliberately does not move the
+published `status` spelling, which the same test pins.
 
 ## KI-234 - a Docker Hub 429 can be reported with no window detail (`x-ratelimit-*` is not read)
 
@@ -5240,7 +5246,7 @@ about together.
 
 ## KI-240 - an unscoped `cmru release`/`cmru build` cannot create its worktree — the scope token is the whole project list
 
-**Status:** measured, OPEN (found 2026-12-14 while releasing `cmru-v8.1.1`).
+**Status:** FIXED in the 8.2.0 candidate (found 2026-12-14 while releasing `cmru-v8.1.1`).
 
 **What happened.** An unscoped `cmru release` (no project argument) builds the
 worktree scope token from the WHOLE project list. The measured scope token was
@@ -5273,6 +5279,13 @@ or cleanup.
 within the filesystem component limit while short scopes remain readable. (2)
 Resume and cleanup recover the FULL project scope from the sidecar, not from the
 bounded directory name.
+
+**Fix and verification.** The branch constructor bounds the sanitized scope against both the
+255-byte worktree component and the longest current release sidecar filename. Oversized scopes
+use `<N>-projects-<12-hex SHA-256 prefix>`; short scopes keep the literal token. A real Git
+transaction test covers both `release` and `build`, and a retained release round-trips the full
+40-project scope through resume, cleanup-side scope readers, and sidecar removal
+(`tests/test_ki240_scope_token.py`).
 
 
 ## KI-241 - a project can auto-install its own artifact after a successful build and/or release (opt-in, per project)

@@ -915,6 +915,153 @@ def _call_launcher(root, workspace, args, configs, preflight_handoff=None):
     return exc.value.code
 
 
+@pytest.mark.parametrize("origin_main", [False, True], ids=["head", "origin-main"])
+def test_new_release_refuses_dirty_project_with_the_selected_source_remedy(
+    tmp_path, monkeypatch, origin_main,
+):
+    from cli_extended import CliFailure
+
+    root, workspace, args, configs, _captured, handoff = _launcher_case(
+        monkeypatch, tmp_path, from_worktree=False,
+    )
+    args.from_origin_main = origin_main
+    monkeypatch.setattr(transaction, "local_head_commit", lambda *_a: "a" * 40)
+    monkeypatch.setattr(transaction, "fetch_origin_main", lambda *_a, **_k: "a" * 40)
+    monkeypatch.setattr(
+        cli, "_uncommitted_release_paths", lambda *_a: {"demo": ["src/dirty.py"]},
+    )
+
+    with pytest.raises(CliFailure) as caught:
+        _call_launcher(root, workspace, args, configs, handoff)
+
+    message = str(caught.value)
+    assert caught.value.exit_code == exit_codes.REFUSED
+    assert "src/dirty.py" not in message  # the path is printed separately
+    assert (
+        "checked-out commit is the default release source"
+        if not origin_main else "origin/main is the only default release source"
+    ) in message
+    if not origin_main:
+        assert "--allow-uncommitted is valid only with --from-origin-main" in message
+
+
+@pytest.mark.parametrize(
+    ("source", "from_worktree", "dry_run", "allow_uncommitted", "head_mode"),
+    [
+        ({"source_ref": "refs/heads/feature/release", "source_commit": "a" * 40}, True, False, False, False),
+        (None, False, True, False, False),
+        (None, False, False, True, False),
+        (None, False, False, False, True),
+    ],
+    ids=["feature-source", "dry-run", "allowed-uncommitted", "retained-head"],
+)
+def test_resume_does_not_refuse_dirty_paths_that_cannot_enter_its_candidate(
+    tmp_path, monkeypatch, capsys, source, from_worktree, dry_run,
+    allow_uncommitted, head_mode,
+):
+    root, workspace, args, configs, _captured, handoff = _launcher_case(
+        monkeypatch, tmp_path, source=source, from_worktree=from_worktree,
+        dry_run=dry_run, allow_uncommitted=allow_uncommitted,
+        resume=tmp_path / "retained",
+    )
+    if head_mode:
+        monkeypatch.setattr(transaction, "read_release_source_mode", lambda *_a, **_k: "head")
+    monkeypatch.setattr(
+        cli, "_uncommitted_release_paths", lambda *_a: {"demo": ["src/dirty.py"]},
+    )
+
+    assert _call_launcher(root, workspace, args, configs, handoff) == 0
+    assert "uncommitted changes" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("boundary", ["config", "tag-policy"])
+def test_feature_release_reads_its_own_snapshot_for_config_and_tag_policy(
+    tmp_path, monkeypatch, boundary,
+):
+    source = {
+        "source_ref": "refs/heads/feature/release",
+        "source_commit": "a" * 40,
+    }
+    root, workspace, args, configs, _captured, handoff = _launcher_case(
+        monkeypatch, tmp_path, source=source, from_worktree=True,
+    )
+    configs["demo"].git_tag = True
+
+    def config_paths(*_args, source_mode, **_kwargs):
+        if source_mode != "worktree":
+            raise RuntimeError("feature release read an unrelated snapshot")
+        return {"demo": Path("demo/cmru.toml")}
+
+    def tag_policy(*_args, source_mode, **_kwargs):
+        if source_mode != "worktree":
+            raise RuntimeError("feature release read an unrelated tag policy")
+        return True
+
+    if boundary == "config":
+        monkeypatch.setattr(cli, "_project_config_paths_at_snapshot", config_paths)
+    else:
+        monkeypatch.setattr(cli, "_project_git_tag_policy_at_snapshot", tag_policy)
+
+    assert _call_launcher(root, workspace, args, configs, handoff) == 0
+
+
+@pytest.mark.parametrize("flag", ["from_worktree", "from_origin_main"])
+@pytest.mark.parametrize("missing", [False, True], ids=["explicit-false", "absent"])
+def test_default_head_release_treats_false_or_absent_source_flags_as_head(
+    tmp_path, monkeypatch, capsys, flag, missing,
+):
+    root, workspace, args, configs, _captured, handoff = _launcher_case(
+        monkeypatch, tmp_path, from_worktree=False,
+    )
+    if missing:
+        delattr(args, flag)
+    monkeypatch.setattr(transaction, "local_head_commit", lambda *_a: "a" * 40)
+    monkeypatch.setattr(
+        transaction, "fetch_origin_main",
+        lambda *_a, **_k: pytest.fail("default release selected origin/main"),
+    )
+
+    assert _call_launcher(root, workspace, args, configs, handoff) == 0
+    assert "Release" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["explicit-false", "absent"])
+def test_feature_release_accepts_false_or_absent_origin_main_flag(
+    tmp_path, monkeypatch, capsys, missing,
+):
+    source = {
+        "source_ref": "refs/heads/feature/release",
+        "source_commit": "a" * 40,
+    }
+    root, workspace, args, configs, _captured, handoff = _launcher_case(
+        monkeypatch, tmp_path, source=source, from_worktree=True,
+    )
+    if missing:
+        delattr(args, "from_origin_main")
+
+    assert _call_launcher(root, workspace, args, configs, handoff) == 0
+    assert "retained candidate origin/cmru-release-demo" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["explicit-false", "absent"])
+def test_feature_resume_accepts_false_or_absent_origin_main_flag(
+    tmp_path, monkeypatch, capsys, missing,
+):
+    source = {
+        "source_ref": "refs/heads/feature/release",
+        "source_commit": "a" * 40,
+    }
+    root, workspace, args, configs, _captured, handoff = _launcher_case(
+        monkeypatch, tmp_path, source=source, from_worktree=True,
+        resume=tmp_path / "retained",
+    )
+    if missing:
+        delattr(args, "from_origin_main")
+
+    assert _call_launcher(root, workspace, args, configs, handoff) == 0
+    assert "No public release result was recorded" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     "kwargs,needle",
     [

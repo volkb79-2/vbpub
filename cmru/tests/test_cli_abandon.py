@@ -1460,6 +1460,105 @@ def test_abandon_rechecks_all_origin_tags_before_mutating(
     assert "retirable:" in capsys.readouterr().out
 
 
+def test_abandon_recheck_refuses_when_retirement_turns_false_without_text_change(
+    monkeypatch, tmp_path,
+):
+    candidate = _workspace(tmp_path, "cmru-release-20260924_120000-alpha-ab12cd")
+    head = "c" * 40
+    _install_abandon_inspection(
+        monkeypatch, tmp_path, candidate, snapshot={},
+        remote_tags={"refs/tags/alpha-v9": "d" * 40},
+        candidate_head=head, merge_codes={head: 1},
+    )
+    original = cli._abandon_tag_change_decision
+    calls = []
+
+    def decision(*args, **kwargs):
+        result = original(*args, **kwargs)
+        calls.append(result)
+        return (False, result[1]) if len(calls) == 2 else result
+
+    monkeypatch.setattr(cli, "_abandon_tag_change_decision", decision)
+    monkeypatch.setattr(
+        transaction, "abandon_workspace",
+        lambda *_a, **_k: pytest.fail("candidate retired after failed recheck"),
+    )
+
+    with pytest.raises(CliFailure, match="nothing was abandoned") as caught:
+        _invoke_abandon(candidate, branch=candidate.branch, dry_run=False, yes=True)
+
+    assert caught.value.exit_code == exit_codes.REFUSED
+    assert len(calls) == 2 and calls[0][0] is True and calls[1][1] == calls[0][1]
+
+
+def _abandon_git_case(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=root, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+    git("init", "-b", "main")
+    git("-c", "user.name=CMRU Test", "-c", "user.email=test@example.invalid",
+        "commit", "--allow-empty", "-m", "seed")
+    head = git("rev-parse", "HEAD")
+    branch = "cmru-release-20261215_000000-demo-ab12cd"
+    git("branch", branch)
+    return root, _workspace(root, branch, head), head
+
+
+def test_abandon_tag_evidence_reads_candidate_head_from_captured_git_output(tmp_path):
+    root, candidate, head = _abandon_git_case(tmp_path)
+
+    retirable, evidence = cli._abandon_tag_change_decision(
+        root, candidate, head, {}, [], None,
+    )
+
+    assert retirable is False
+    assert f"candidate head: {head}; reachable from origin/main ({head}): yes" in evidence
+
+
+def test_abandon_tag_evidence_reports_missing_branch_as_unavailable(tmp_path, capfd):
+    root, candidate, head = _abandon_git_case(tmp_path)
+    missing = _workspace(root, "cmru-release-absent", head)
+
+    retirable, evidence = cli._abandon_tag_change_decision(
+        root, missing, head, {}, [], None,
+    )
+
+    assert retirable is False
+    assert "candidate head: unavailable" in evidence
+    assert capfd.readouterr().err == ""
+
+
+def test_abandon_tag_evidence_handles_failed_git_lookup_without_exception(tmp_path, capfd):
+    root = tmp_path / "not-a-repository"
+    root.mkdir()
+    missing = _workspace(root, "cmru-release-absent", "a" * 40)
+
+    retirable, evidence = cli._abandon_tag_change_decision(
+        root, missing, "a" * 40, {}, [], None,
+    )
+
+    assert retirable is False
+    assert "candidate head: unavailable" in evidence
+    assert "not checked: candidate head is unavailable" in evidence
+    assert capfd.readouterr().err == ""
+
+
+def test_abandon_tag_evidence_captures_git_ancestry_diagnostic(tmp_path, capfd):
+    root, candidate, _head = _abandon_git_case(tmp_path)
+    absent_main = "f" * 40
+
+    retirable, evidence = cli._abandon_tag_change_decision(
+        root, candidate, absent_main, {}, [], None,
+    )
+
+    assert retirable is False
+    assert "reachable from origin/main" in evidence and "unknown (git merge-base exit" in evidence
+    assert capfd.readouterr().err == ""
+
+
 def test_abandon_a_scope_without_a_git_tag_project_and_without_a_record_stays_withheld(
     monkeypatch, tmp_path, capsys,
 ):
