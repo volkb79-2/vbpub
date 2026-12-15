@@ -296,7 +296,18 @@ partition must be unmounted, absent from `/proc/swaps`, and blank or carry only
 a swap signature. Each write uses the existing transaction: checksum-backed
 pre-change table, geometry and data checks, sfdisk, scoped partx updates,
 udev settle, and table readback. Every written swap fstab row has `nofail` and
-`x-systemd.device-timeout=5s`.
+`noauto`.
+
+`noauto` is deliberate: it prevents systemd-fstab-generator from enqueueing a
+per-row swap unit behind a generated device unit with a five-second coldplug
+timeout. Raising that timeout would preserve the same fragile ordering and,
+on the measured failure, could still leave zero swap active. The installer
+owns one activation path instead. `vbpub-swap-activate.service` waits for the
+named PARTUUID links, activates each configured source with its priority and
+discard policy, skips sources already active for idempotent recovery, and
+checks them against `swapon --show`. It is `RequiredBy=swap.target`, so a
+missing or inactive source makes `swap.target` dependency-failed and leaves a
+named journal failure rather than a healthy-looking zero-swap boot.
 
 The stage-two resume rule is derived from the live table and benchmark status:
 
