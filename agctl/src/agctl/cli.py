@@ -158,6 +158,127 @@ def routes_payload(routes_path: Path) -> dict[str, Any]:
     }
 
 
+def status_providers_payload(
+    routes_path: Path,
+    environment: Mapping[str, str],
+    *,
+    run: Any = None,
+) -> dict[str, Any]:
+    """The availability view: each route's configured tuple plus the LIVE effort set (AGC-6).
+
+    Two facts are kept apart on purpose, because DESIGN §5.3 and §5.4 refuse to let one
+    imply the other:
+
+    * `configured_effort` is the route's OWN stated value, marked `stated_by: route` — never
+      a provider default, which is documentation only (`inherited: false` below).
+    * `supported_efforts` is what the harness itself just reported for the route's
+      `(provider, model)`, via the RPC adapter, with its state and its reason. Where the
+      adapter could not answer, this says `unknown` **and why**, which is §5.3's milestone-1
+      answer rather than a shortfall to be papered over.
+
+    A route whose configured effort is outside the live set is reported as a MISMATCH. It is
+    a fact to surface, not a defect to hide: the launch path performs its own fresh
+    introspection and refuses with the set the harness gave it (§5.4 source 3), so this view
+    must be able to show that the refusal is coming.
+    """
+
+    from . import pi_rpc
+    from . import providers as provider_registry
+    from . import routes as route_registry
+
+    providers_path = routes_path.parent / "providers.toml"
+    providers = provider_registry.load(providers_path)
+    registry = route_registry.load(routes_path, providers)
+    rows: list[dict[str, Any]] = []
+    for route in registry.routes.values():
+        # BOTH references are resolved by the route loader before this runs: it refuses a
+        # provider it cannot find and an account that provider does not declare, naming what
+        # it WOULD have accepted. So these lookups cannot miss, and a `.get()` with a fallback
+        # branch here would be unreachable code pretending to be defensive.
+        account = providers.providers[route.provider].accounts[route.account]
+        agent_dir = account.auth_home
+        # A key-var account has no agent directory to point pi at, so there is nothing this
+        # adapter could ask about its models. That is an honest `unknown`, not a probe of some
+        # other account's directory.
+        if agent_dir is None:
+            harness_state = "unknown"
+            harness_detail = (
+                f"the account {route.account!r} declares no auth_home, so there is no "
+                "pi agent directory to introspect"
+            )
+            intro = None
+        else:
+            intro = pi_rpc.introspect(
+                route.provider, route.model, agent_dir=agent_dir, env=environment, run=run
+            )
+            harness_state = intro.state
+            harness_detail = intro.detail
+        level_values = None if intro is None or intro.levels is None else list(intro.levels)
+        mismatch = (
+            level_values is not None and route.effort not in level_values
+        )
+        rows.append(
+            {
+                "route": route.id,
+                "provider": route.provider,
+                "account": route.account,
+                "model": route.model,
+                "harnesses": list(route.harnesses),
+                "configured_effort": {"value": route.effort, "stated_by": "route"},
+                "supported_efforts": {
+                    "state": harness_state,
+                    "levels": level_values,
+                    "detail": harness_detail,
+                    "source": "pi --mode rpc: get_available_thinking_levels",
+                },
+                "effort_mismatch": mismatch,
+            }
+        )
+    return {
+        "schema": "agctl-status-providers/1",
+        "registry": str(registry.path),
+        "routes": rows,
+    }
+
+
+def render_status_providers(payload: dict[str, Any]) -> str:
+    """Human rows: the configured tuple, then the live set or the reason it is unknown."""
+
+    lines: list[str] = [f"{payload['registry']}"]
+    for row in payload["routes"]:
+        effort = row["configured_effort"]["value"]
+        supported = row["supported_efforts"]
+        if supported["levels"] is None:
+            answered = f"efforts unknown ({supported['state']}): {supported['detail']}"
+        else:
+            answered = "efforts " + ", ".join(supported["levels"])
+            if row["effort_mismatch"]:
+                answered += f"  MISMATCH: the route states {effort!r}"
+        lines.append(
+            f"{row['route']}  {row['provider']}/{row['model']}  effort={effort}  {answered}"
+        )
+    return "\n".join(lines)
+
+
+def status_providers_view(
+    args: argparse.Namespace,
+    runtime: CliRuntime,
+    *,
+    config: ag_config.Config | None = None,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """The `status providers` handler (AGC-6): the live, read-only availability view."""
+
+    resolved = ag_config.load(env) if config is None else config
+    environment = os.environ if env is None else env
+    path = _named_registry(args, resolved.home / "routes.toml")
+    payload = status_providers_payload(path, environment)
+    runtime.output.primary(
+        payload if runtime.json_mode else render_status_providers(payload)
+    )
+    return 0
+
+
 def _select(
     payload: dict[str, Any], table: str, kind: str, selector: str | None
 ) -> dict[str, Any]:
@@ -1025,6 +1146,18 @@ def build_cli(cli_identity: CliIdentity | None = None):
             "job",
             description="register background jobs and stream their events across sessions (mutating)",
             delegate=build_job_cli(resolved_identity),
+        )
+    )
+    from .status_cli import build_status_cli
+
+    registry.register(
+        VerbSpec(
+            "status",
+            description="live read-only availability: each route's configured tuple beside the "
+            "effort set the harness itself reports (AGC-6)",
+            delegate=build_status_cli(
+                resolved_identity, {"providers": status_providers_view}
+            ),
         )
     )
     # AGC-25's EMITTER. The vocabulary in `state.py` answers "is compaction cheap
