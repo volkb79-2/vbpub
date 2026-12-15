@@ -100,7 +100,7 @@ done
 # the wrapper never reaches).
 for review_adjudication_mutant in \
   review-adjudication-foreign-any-trailer review-adjudication-verdict-overwrites \
-  review-adjudicate-any-outcome-clean review-adjudicate-no-foreign; do
+  review-adjudicate-any-outcome-clean review-adjudicate-no-foreign review-trailer-drift; do
   expect_killed "$review_adjudication_mutant" \
     env LIB_SCRIPT="$ROOT/mutants/scripts/controller/$review_adjudication_mutant.sh" \
       bash "$SCRIPT_DIR/test-review-adjudication.sh"

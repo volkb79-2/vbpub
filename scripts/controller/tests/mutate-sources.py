@@ -727,6 +727,12 @@ mutant("scripts/controller/lib.sh", "review-adjudication-verdict-overwrites.sh",
 mutant("scripts/controller/lib.sh", "review-adjudicate-any-outcome-clean.sh",
        "    CONTEXT-FULL | TOOL-CALL-NO-TEXT | NO-REPORT | INCOMPLETE | ERROR | \\",
        "    CONTEXT-FULL | NO-REPORT | INCOMPLETE) \\")
+# The route -> trailer mapping must stay in ONE place. A wrapper's private copy
+# (which both wrappers had, while claiming to read job-check.sh's) drifts silently
+# because only job-check's was exercised; this mutant drifts the shared helper.
+mutant("scripts/controller/lib.sh", "review-trailer-drift.sh",
+       "    sol) printf 'Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>' ;;",
+       "    sol) printf 'Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>' ;;\n    claude) printf 'Co-Authored-By: Claude <noreply@anthropic.com>' ;;")
 # The foreign-commit branch must actually RED the run; a mutant that drops it
 # lets an untrailered commit be reported as an allowed fix.
 mutant("scripts/controller/lib.sh", "review-adjudicate-no-foreign.sh",

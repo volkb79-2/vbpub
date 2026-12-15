@@ -201,4 +201,49 @@ equal "$(adj_case codex-exit-no-text CODE-EXIT 0 0)" '2 REVIEW-NO-REPORT' \
 equal "$(adj_case nonzero SUCCESS 3 1)" '3 ' 'a nonzero launch passes its own status through'
 WT=$adj_wt
 
+# --- 8. review_trailer: ONE mapping, and it must AGREE with job-check's -------
+# The mapping used to exist THREE times (h-codex-review.sh, h-claude-review.sh,
+# job-check.sh), and the wrappers' comments claimed they READ job-check's -- they
+# did not. Only job-check's copy was exercised, so a drift there would have made
+# every wrapper's `reviewer_commits_foreign` accept or refuse the wrong commits.
+# This check reads job-check.sh's `single` trailer for each route and compares it
+# with the helper, so the two cannot silently disagree.
+job_check=$SCRIPT_DIR/../job-check.sh
+[[ -r $job_check ]] || fail 'job-check.sh is missing, so the agreement cannot be checked'
+single_trailer() {
+  # $1 route. Prints job-check.sh's `trailer` for a `trailer_mode=single` route
+  # whose case-label list names this route. The label may be an alternation
+  # (`deepseek|deepseek-volker|...`), so the label line is split rather than
+  # prefix-matched: a prefix test would miss every route in such a list.
+  awk -v route="$1" '
+    /^case \$route in/ { in_case = 1; next }
+    in_case && /^esac/ { in_case = 0; next }
+    in_case && /^  luna\)|^  .*[a-z|]\)$/ {
+      label = $1
+      sub(/\)$/, "", label)
+      n = split(label, parts, "|")
+      matched = 0
+      for (i = 1; i <= n; i++) if (parts[i] == route) matched = 1
+      if (matched) { in_route = 1; next }
+    }
+    in_route && /trailer_mode=single/ { single = 1 }
+    in_route && single && /trailer=\x27/ {
+      line = $0
+      sub(/^[ \t]*trailer=\x27/, "", line)
+      sub(/\x27$/, "", line)
+      print line
+      exit
+    }
+  ' "$job_check"
+}
+
+for route in luna sol claude deepseek-volker deepseek-pi-github2; do
+  want=$(single_trailer "$route")
+  [[ -n $want ]] || fail "job-check.sh names no single trailer for route $route"
+  got=$(review_trailer "$route") || fail "review_trailer refused route $route, which job-check knows"
+  [[ $got == "$want" ]] || fail "review_trailer($route) is '$got' but job-check.sh says '$want'"
+done
+review_trailer any && fail 'review_trailer accepted route `any`, which has no single trailer'
+review_trailer made-up && fail 'review_trailer accepted an unknown route'
+
 echo 'PASS review-adjudication: tree state and its index leg, marker ownership, outcome class, reviewer-trailer separation, verdict placement and refusal, and the seven verdicts review_adjudicate returns'
