@@ -1667,3 +1667,46 @@ mutants, each killed on its NAMED property.
 **WHAT IS STILL NOT PROVEN:** nothing has LAUNCHED a real subscription pane from a resolved
 route — the witnesses are a fake tmux, a fake launcher and a fixture registry. That belongs to the
 first live applied restart onto an `auth_home` route.
+
+## AGC-33 — a job's prompt hard-codes ONE trailer, so every run signs itself as DeepSeek whatever route it launched on
+
+**State:** open, measured 2026-12-15 · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/implementer-prompt-rules.md:7`, `scripts/controller/h-pi-job.sh:1477`, `lib.sh` `review_trailer` (`:1047`),
+`job-check.sh:99-115`, `tests/test-codex-parity.sh:68`
+
+**Problem (measured, not inferred).** A job launched on **`openai-codex-github2`** (`.route` says so) committed three
+times carrying `Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>`, and `job-check.sh` scored them
+**`NO/WRONG TRAILER`** against the route actually used. The cause is not the mapping: `review_trailer` in
+`lib.sh:1047` and `job-check.sh:99-115` both map `deepseek|…-github2|…` correctly. The cause is that the
+prose the agent is TOLD to obey is a **fixed literal**:
+
+```
+implementer-prompt-rules.md:7
+Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>
+```
+
+`h-pi-job.sh:1477` reads that file and appends it **verbatim to every implementer prompt** (`(Codex
+gpt-6-luna …)` appears only as an aside on the next line). So the agent follows instructions and signs as
+DeepSeek; the wrapper then verifies against a mapping that already knew the right answer. The instruction
+and the verification disagree, and the instruction wins because the agent reads it.
+
+**Why `job-check` did not catch it before merge:** it reports against the mode the CALLER passes. A caller
+who passes `luna` (the model variable's value) gets `trailers OK`; a caller who passes `deepseek-pi-github2`
+(the route) gets three `NO/WRONG TRAILER` lines on the same commits. Measured both ways on the same run
+`agc16-pressure-r2-20261215`. So the check is only as honest as the mode argument, and nothing derives that
+argument from the route record the wrapper already writes.
+
+**Wanted.**
+1. The trailer line in the appended rules must be **rendered for the route**, not fixed. The wrapper already
+   resolves the route and already writes `<run>.route`; render `review_trailer "$route_shape"` into the
+   paragraph before appending, and refuse the launch if the route has no mapping (fail closed, never a guess).
+2. The same for `implementer-yield-block.md` and `review-prompt-rules.md` if they carry a trailer sentence.
+3. `job-check.sh` should default its mode to **the run's own `.route`** record rather than requiring the
+   caller to supply it, so "correct work, wrong trailer" cannot be reconciled by passing the friendlier
+   argument.
+4. A witness: launch a job on a NON-default route with a fixture and assert the prompt text carries that
+   route's trailer and NOT the DeepSeek one. `test-codex-parity.sh:68` asserts only the first 80 characters
+   of the rule file, which is why a wrong line 7 was never exercised.
+
+**Not a defect in any implementer's work:** the three commits' content is correct; only the provenance line
+is wrong. Correct the trailers at cherry-pick time until this is fixed.
