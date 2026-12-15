@@ -122,6 +122,18 @@ case $route in
 esac
 run_file=$CONTROLLER_RUNS_DIR/$run.jsonl
 done_file=$CONTROLLER_RUNS_DIR/$run.done
+receipt_file=$CONTROLLER_RUNS_DIR/$run.review
+
+# The review owner's receipt means the review is NOT adjudicated yet: the child
+# has settled (or is still running) but the wrapper has not published its
+# verdict, so `.done`'s line 1 is a false certificate and every check below that
+# trusts it would certify a review that is about to be refused (AGC-30 #4).
+# This is a RED row, not a note: a review whose verdict nobody has published is
+# not a review this checker can pass.
+if [[ -e $receipt_file ]]; then
+  echo "REVIEW-NOT-ADJUDICATED: the review owner has not published a verdict ($receipt_file: $(review_receipt_state "$receipt_file")); $(head -n 1 "$done_file" 2>/dev/null || echo 'no .done yet') is the CHILD's record, not the review's"
+  red=1
+fi
 
 if [[ -e $done_file ]]; then
   done_status=$(head -n 1 "$done_file")

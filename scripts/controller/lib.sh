@@ -1442,6 +1442,99 @@ review_verdict_line() {
   return 2
 }
 
+# --- review completion is the REVIEW OWNER's receipt, not the child's .done ---
+#
+# The child job wrapper (`h-pi-job.sh:1921`) writes `EXIT=<rc> OUTCOME=<class>`
+# as `%s.done` the instant the reviewer's own process settles. `h-pi-review.sh`
+# launches that child in the BACKGROUND and adjudicates only afterwards: it
+# compares the reviewed tree and saves the report, and only then can it append
+# `REVIEW-MODIFIED-TREE` / `REVIEW-NO-REPORT` / `REVIEW-BUDGET` /
+# `REVIEW-NOT-SETTLED` beside line 1. Between those two moments a reader that
+# decides on the marker's PRESENCE reports a clean finish for a review that is
+# about to be refused (AGC-30 #4). `job-check.sh` already scans the WHOLE
+# marker, so its final record was never wrong; the defect is the WINDOW and the
+# presence-based readers (`job-status.sh finish`, `runs.py state()`,
+# `ctl-status.sh`).
+
+# The receipt `<run>.review`, in the runs dir beside `<run>.done`. BOTH readers
+# and writers derive it HERE, because a name derived twice drifts and the drift
+# is silent: a writer using one form and a reader another makes every review
+# read "pending" forever, or never.
+review_receipt_path() {
+  local runs_dir=$1 name=$2
+  [[ -n $runs_dir && -n $name ]] || return 2
+  printf '%s/%s.review\n' "$runs_dir" "$name"
+}
+
+# The owner side, BEFORE the child is launched: claim the name's receipt with a
+# PENDING state, so a poll taken while the child runs reads NOT-ADJUDICATED
+# rather than either "finished" (wrong) or "no record at all" (indistinguishable
+# from a run that never started). `<what>` is what the review is of -- printed
+# by the readers, so a pending row says WHICH review it awaits.
+review_receipt_pending() {
+  local path=$1 what=${2:-} pid='' ticks=''
+  [[ -n $path ]] || return 2
+  # The wrapper's OWN pid, not `$$`: every helper is called from a function, so
+  # `$$` would be the shell that started the wrapper and a subshell's pid would
+  # answer for a process that has already gone. BASHPID is the process the
+  # receipt's reader will actually ask /proc about.
+  # shellcheck disable=SC3028 # BASHPID is bash's own, and this file is bash
+  pid=${BASHPID:-$$}
+  ticks=$(controller_pid_start_ticks "$pid" 2>/dev/null || printf '%s' '-')
+  printf 'STATE=PENDING\nOWNER_PID=%s\nOWNER_START_TICKS=%s\nWHAT=%s\n' "$pid" "$ticks" "$what" > "$path"
+}
+
+# The owner side, AFTER the receipt is written: clear pending. Called on EVERY
+# path out of the wrapper, including the success path, so the readers' rule is
+# exactly "a receipt exists and no pending receipt exists". The receipt is ONE
+# file (`<run>.review`) under a single suffix, because `runs.py`'s record scanner
+# keys each run name on a set EXTENSIONS and a second suffix would split a
+# review across two names.
+review_receipt_clear() {
+  local path=$1
+  [[ -n $path ]] || return 2
+  rm -f -- "$path"
+}
+
+# The reader side: is this run's review still un-adjudicated? Prints one word,
+# always, so a caller never has to guess what "no output" meant:
+#   none      no pending receipt: adjudication is over (or none was ever begun)
+#   pending   the review owner claimed the name and has not published a verdict
+#   orphaned  the owner is gone (a killed wrapper; a death nothing else survives)
+# The owner is decided the way every other owner record is decided -- from
+# `/proc` and the recorded start ticks, never a bare `kill -0`, so a recycled
+# pid cannot answer for this review.
+review_receipt_state() {
+  local path=$1 pid='' ticks='' line token
+  [[ -e $path ]] || { printf 'none\n'; return 0; }
+  line=$(head -n 1 "$path" 2>/dev/null) || line=''
+  # The first line is the state word; the fields below it are read by key.
+  while IFS= read -r token; do
+    case $token in
+      OWNER_PID=*) pid=${token#OWNER_PID=} ;;
+      OWNER_START_TICKS=*) ticks=${token#OWNER_START_TICKS=} ;;
+    esac
+  done < "$path"
+  if [[ $pid =~ ^[0-9]+$ ]]; then
+    local live=''
+    # The helper prints `-` (not empty) when /proc cannot answer, so `-` is "the
+    # owner is not there", never a tick set that happens to differ.
+    live=$(controller_pid_start_ticks "$pid" 2>/dev/null || printf '%s' '-')
+    if [[ ! $live =~ ^[0-9]+$ ]]; then
+      printf 'orphaned\n'
+      return 0
+    fi
+    # A recorded tick set that no longer matches the kernel's is a recycled pid:
+    # the review's owner is gone even though the number answers for a stranger.
+    if [[ $ticks =~ ^[0-9]+$ && $live != "$ticks" ]]; then
+      printf 'orphaned\n'
+      return 0
+    fi
+  fi
+  printf 'pending\n'
+  return 0
+}
+
 controller_host_api_check() {
   # The provider control-panel identity check for ONE host, run through the OPTO-IN switch
   # (CONTROLLER_HOST_API_CHECK_REQUIRED, classified by controller_flag_state). Every caller

@@ -759,6 +759,43 @@ wrapper_mutant("scripts/controller/h-codex-review.sh", "review-adjudication-skip
 fi''',
        '''  :
 fi''')
+# AGC-30 #4: the review OWNER's receipt, not the child's `.done`, says when a
+# review is over. The child writes `.done` the moment the reviewer settles, but
+# the wrapper adjudicates after that, so each READER must consult the receipt
+# FIRST -- a reader that checks `.done` first reports FINISHED for exactly the
+# window the receipt exists to cover. And the writer must CLAIM the receipt
+# before the launch, or the window has no marker in it at all.
+mutant("scripts/controller/job-status.sh", "job-status-receipt-after-done.sh",
+       """    receipt = runs_dir / f"{name}.review"
+    if receipt.is_file():
+        state, what = receipt_state(receipt)
+        print(receipt_line(name, state, what))
+        continue
+    if (runs_dir / f"{name}.done").is_file():
+        print(finished_line(name))
+        continue""",
+       """    if (runs_dir / f"{name}.done").is_file():
+        print(finished_line(name))
+        continue
+    receipt = runs_dir / f"{name}.review"
+    if receipt.is_file():
+        state, what = receipt_state(receipt)
+        print(receipt_line(name, state, what))
+        continue""")
+mutant("scripts/controller/ctl-status.sh", "ctl-status-receipt-after-done.sh",
+       """    if [[ -f $CONTROLLER_HOME/runs/$name.review ]]; then""",
+       """    if [[ -f $CONTROLLER_HOME/runs/$name.done ]]; then""")
+mutant("scripts/controller/job-check.sh", "job-check-receipt-silent.sh",
+       """if [[ -e $receipt_file ]]; then
+  echo "REVIEW-NOT-ADJUDICATED: the review owner has not published a verdict ($receipt_file: $(review_receipt_state "$receipt_file")); $(head -n 1 "$done_file" 2>/dev/null || echo 'no .done yet') is the CHILD's record, not the review's"
+  red=1
+fi""",
+       """if false; then
+  red=1
+fi""")
+wrapper_mutant("scripts/controller/h-pi-review.sh", "review-receipt-never-claimed.sh",
+       'receipt=$(review_receipt_path "$CONTROLLER_RUNS_DIR" "$name")',
+       'receipt=')
 mutant("scripts/controller/job-check.sh", "job-check-fixed-tree-red.sh",
        "  for verdict in REVIEW-MODIFIED-TREE REVIEW-BUDGET REVIEW-NO-REPORT REVIEW-NOT-SETTLED; do\n    grep -qF -- \"$verdict\" \"$done_file\" && review_verdict=$verdict",
        "  for verdict in REVIEW-MODIFIED-TREE REVIEW-BUDGET REVIEW-NO-REPORT REVIEW-NOT-SETTLED REVIEW-FIXED-TREE; do\n    grep -qF -- \"$verdict\" \"$done_file\" && review_verdict=$verdict")

@@ -106,7 +106,14 @@ PY
     [[ -n $file ]] || continue
     name=${file##*/}; name=${name%.jsonl}; mtime=$(stat -c %Y "$file" 2>/dev/null || true)
     route=$(cat "$CONTROLLER_HOME/runs/$name.route" 2>/dev/null || echo unknown)
-    if [[ -f $CONTROLLER_HOME/runs/$name.done ]]; then
+    # The review owner's receipt outranks `.done`: the child writes `.done` the
+    # moment the reviewer settles, but the wrapper adjudicates after that, so a
+    # row read from `.done` alone shows a review about to be refused as finished
+    # (AGC-30 #4). Checked FIRST, for that same reason.
+    if [[ -f $CONTROLLER_HOME/runs/$name.review ]]; then
+      printf '  %s route=%s REVIEW-NOT-ADJUDICATED (%s) age=%s\n' "$name" "$route" \
+        "$(review_receipt_state "$CONTROLLER_HOME/runs/$name.review")" "$(age "$mtime")"
+    elif [[ -f $CONTROLLER_HOME/runs/$name.done ]]; then
       printf '  %s route=%s %s age=%s\n' "$name" "$route" \
         "$(done_state "$CONTROLLER_HOME/runs/$name.done")" "$(age "$mtime")"
     else

@@ -503,6 +503,24 @@ export AGENT_ROLE=reviewer PI_RUN_MODE=review PI_EXTRA_ARGS=''
 stream=$CONTROLLER_RUNS_DIR/$name.jsonl
 launch_rc=0
 budget_reason=''
+
+# The review owner claims the name's RECEIPT before the child can write its own
+# `.done` (AGC-30 #4). The child writes `EXIT=.. OUTCOME=..` the moment the
+# reviewer settles, but nothing is adjudicated until this wrapper has compared
+# the tree and saved the report; a presence-based reader in that window reports
+# a clean finish for a review that is about to be refused. The receipt is
+# cleared on EVERY way out (the trap below), so a reader's rule stays simple:
+# pending means un-adjudicated, and no pending receipt means the verdict stands.
+receipt=$(review_receipt_path "$CONTROLLER_RUNS_DIR" "$name")
+review_receipt_pending "$receipt" "worktree=$worktree head=$(git -C "$worktree" rev-parse HEAD 2>/dev/null || printf '?')"
+# An EXIT trap, not a list of exits: this wrapper has twenty of them, and a
+# missed one would leave a name permanently pending. Measured: bash runs an EXIT
+# trap on a TERM that reaches it, so a killed wrapper clears its claim too. A
+# KILL leaves the receipt behind, and the readers call that `orphaned` rather
+# than inventing a verdict from a dead owner.
+# shellcheck disable=SC2064 # the path is expanded NOW, deliberately: the trap must not depend on a later value
+trap 'review_receipt_clear "$receipt"' EXIT
+
 set -m
 # PI_REPORT is cleared: the reviewer cannot write the file, so pi-impl.sh must
 # not run its report check (that would always read NO-REPORT); the report is

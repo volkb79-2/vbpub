@@ -20,7 +20,17 @@ JOB_STATUS=${JOB_STATUS_SCRIPT:-$SCRIPT_DIR/../job-status.sh}
 JOB_CHECK=${JOB_CHECK_SCRIPT:-$SCRIPT_DIR/../job-check.sh}
 CTL_STATUS=${CTL_STATUS_SCRIPT:-$SCRIPT_DIR/../ctl-status.sh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-pi-review-test.XXXXXX")
-cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
+# Per-check cleanup, run before the root is removed. A check that starts a
+# background process MUST register its kill here: `fail` exits the script, and a
+# surviving child inherits the caller's stdout and holds the pipe open, so the
+# suite would HANG instead of failing (measured on the receipt check's owner).
+cleanup_steps=()
+add_cleanup() { cleanup_steps+=("$1"); }
+cleanup() {
+  local step
+  for step in "${cleanup_steps[@]}"; do eval "$step" || true; done
+  [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"
+}
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
@@ -1056,6 +1066,84 @@ check_adjudication_skip_visible() {
     || fail 'job-status turned an unadjudicated review into a red review class'
 }
 
+# AGC-30 #4: the child's `.done` is NOT the review's completion. The child job
+# wrapper writes `EXIT=0 OUTCOME=SUCCESS` the moment the reviewer settles, but
+# the wrapper adjudicates only after that, so a poll taken in the window reads a
+# clean finish for a review that is about to be refused. The review owner's
+# receipt (`<run>.review`) is the fix, and the point of the witness is that the
+# SAME marker answers DIFFERENTLY depending on whether the receipt is there --
+# a check that only ran with the receipt present would pass on a tree where the
+# readers never consult it at all.
+check_review_receipt_window() {
+  local out=$ROOT/rev-window name=rev-window
+  # The owner the receipt names MUST be killed however this check ends. `fail`
+  # exits the whole script, and a surviving `sleep` holds the caller's pipe open
+  # so `tail` never sees EOF -- measured: an earlier draft hung a suite run this
+  # way. So the owner is owned by a variable and cleaned by the EXIT trap, not by
+  # the happy path alone.
+  receipt_owner=''
+  # shellcheck disable=SC2016 # the step is a STRING evaluated at cleanup time, not now
+  add_cleanup 'if [[ -n ${receipt_owner} ]]; then kill "$receipt_owner" 2>/dev/null || true; fi'
+  # The child settled and its marker reads exactly like a clean review.
+  printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$RUNS/$name.done"
+  printf 'deepseek-pi-volker\n' > "$RUNS/$name.route"
+  rm -f "$RUNS/$name.review"
+
+  # 1. WITHOUT the receipt: the run is finished. This is the behaviour the
+  # pre-fix tree had in the window too, so asserting it keeps the witness
+  # honest -- the fix must NOT make an adjudicated review read as running.
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" > "$out.status.plain" 2>&1 \
+    || { cat "$out.status.plain" >&2; fail 'job-status failed on a settled review'; }
+  grep -qF "$name: FINISHED EXIT=0 OUTCOME=SUCCESS" "$out.status.plain" \
+    || { cat "$out.status.plain" >&2; fail 'a review with no receipt must read as finished'; }
+
+  # 2. WITH the receipt: NOT adjudicated, and the owner's claim is named. A
+  # live owner is used deliberately -- a dead pid would be `orphaned`, and the
+  # `pending` word is what a controller polls during the run.
+  sleep 300 & receipt_owner=$!
+  local owner=$receipt_owner ticks
+  ticks=$(awk '{print $22}' "/proc/$owner/stat" 2>/dev/null || printf '')
+  printf 'STATE=PENDING\nOWNER_PID=%s\nOWNER_START_TICKS=%s\nWHAT=worktree=%s head=deadbeef\n' \
+    "$owner" "$ticks" "$WORKTREE" > "$RUNS/$name.review"
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" > "$out.status.pending" 2>&1 \
+    || { cat "$out.status.pending" >&2; fail 'job-status failed on a review whose owner is adjudicating'; }
+  grep -qF "$name: REVIEW-NOT-ADJUDICATED (the review is still running" "$out.status.pending" \
+    || { cat "$out.status.pending" >&2; fail 'job-status read a pending review as finished'; }
+  grep -qF 'FINISHED' "$out.status.pending" \
+    && fail 'job-status still printed FINISHED while the review was un-adjudicated'
+
+  # 3. The other two readers agree, and job-check calls it RED: a verdict nobody
+  # published is not a review this checker may pass.
+  # ctl-status lists a row per `.jsonl` stream, newest 20 only, so the name must
+  # HAVE a stream to be listed at all (this check's first draft asserted a row
+  # that was never printed, which reads identically to the bug it was hunting).
+  : > "$RUNS/$name.jsonl"
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$CTL_STATUS" > "$out.status.ctl" 2>&1 \
+    || { cat "$out.status.ctl" >&2; fail 'ctl-status failed on a pending review'; }
+  grep -qF "$name route=deepseek-pi-volker REVIEW-NOT-ADJUDICATED" "$out.status.ctl" \
+    || { cat "$out.status.ctl" >&2; fail 'ctl-status read a pending review as a settled one'; }
+
+  local jc_rc=0
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_CHECK" "$name" "$WORKTREE" deepseek-pi-volker \
+    > "$out.status.check" 2>&1 || jc_rc=$?
+  (( jc_rc != 0 )) || { cat "$out.status.check" >&2; fail 'job-check passed a review nobody adjudicated'; }
+  grep -qF 'REVIEW-NOT-ADJUDICATED' "$out.status.check" \
+    || { cat "$out.status.check" >&2; fail 'job-check did not name the un-adjudicated review'; }
+
+  # 4. An owner that is GONE reads as orphaned, not as still running: the receipt
+  # alone must not make a dead review look alive forever.
+  printf 'STATE=PENDING\nOWNER_PID=999999\nOWNER_START_TICKS=1\n' > "$RUNS/$name.review"
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" > "$out.status.orphan" 2>&1 \
+    || { cat "$out.status.orphan" >&2; fail 'job-status failed on an orphaned receipt'; }
+  grep -qF "$name: REVIEW-NOT-ADJUDICATED (the review owner is gone" "$out.status.orphan" \
+    || { cat "$out.status.orphan" >&2; fail 'job-status did not distinguish a dead owner from a live one'; }
+
+  kill "$owner" 2>/dev/null || true
+  receipt_owner=''
+  rm -f "$RUNS/$name.review" "$RUNS/$name.done" "$RUNS/$name.route" "$RUNS/$name.jsonl"
+  return 0
+}
+
 check_report_write_failure_flagged() {
   local rc=0 shim=$ROOT/cp-shim real_cp
   clean_worktree
@@ -1274,6 +1362,7 @@ check_report_symlink_inside_worktree_refused
 check_report_appeared_before_write
 check_report_write_failure_flagged
 check_adjudication_skip_visible
+check_review_receipt_window
 check_budget_stop_records_form
 check_docs
 
