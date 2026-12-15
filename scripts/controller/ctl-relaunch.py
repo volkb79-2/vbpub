@@ -332,7 +332,7 @@ def request(args: argparse.Namespace) -> dict[str, Any]:
     ]
     body.extend(f"ROUTE_{field.upper()}={route[field]}" for field in ROUTE_FIELDS)
     write_atomic(path, "\n".join(body) + "\n")
-    return {
+    out: dict[str, Any] = {
         "schema": "agctl-relaunch/1",
         "outcome": "requested",
         "marker": str(path),
@@ -340,9 +340,58 @@ def request(args: argparse.Namespace) -> dict[str, Any]:
         "pane": facts,
         "route": route,
         "resume_session_id": args.resume_session_id or None,
-        "next": "a helper waits for this pane to be idle, types /exit (never a signal), waits for the "
-                "pane to go dead, then relaunches with the named route; this verb launched nothing",
     }
+    if args.arm:
+        out["helper"] = arm_helper(path, args.defaults, args.now)
+        out["next"] = ("the detached helper is armed: it waits for this pane to be idle, types the "
+                       "harness's own exit verb, waits for the pane to die, then relaunches with the "
+                       "named route")
+    else:
+        out["next"] = ("the request is written and NOT armed: nothing will carry it out until "
+                       "`setsid nohup ctl relaunch-run <marker> &` runs; this verb launched nothing")
+    return out
+
+
+def arm_helper(marker: Path, defaults: str, now: str) -> dict[str, Any]:
+    """Launch `ctl-relaunch-run` DETACHED — the consumer want 3 was missing.
+
+    THIS IS A LAUNCH, NOT A POLL. The reason AGC-26 refused a naive consumer is the reason a
+    hook cannot do this job either (DEC-007): a `Stop` hook fires every turn and cannot tell
+    an idle boundary from a waited-on human, so a poller over markers is just that hook in a
+    `while true` loop — it would consume a marker the moment a turn ENDED, which is
+    indistinguishable from the moment a turn STARTED. The helper already waits for the
+    boundary ITSELF, so the consumer only has to START it and get out of the way.
+
+    The launch must be DETACHED (`setsid`) and must never be a child of this caller: the session
+    the marker is about is usually the session calling this verb (`ctl relaunch` from ITS OWN
+    pane), and a child helper would be killed by the very `/exit` it carries out. Every other
+    detached helper in this kit is launched exactly this way (compact-resume.sh, ctl-keepalive.sh).
+    `start_new_session` is the portable spelling of `setsid` and needs no shell.
+
+    A helper that cannot be launched is NOT silent: the marker stays PENDING (nothing will
+    consume it), so this reports `armed: false` with the reason rather than claiming success.
+    """
+
+    helper = (SCRIPT_DIR / "ctl-relaunch-run.py")
+    argv = [sys.executable or "python3", str(helper), str(marker)]
+    if defaults:
+        argv += ["--defaults", defaults]
+    log_dir = marker.parent
+    log = log_dir / (marker.stem + ".helper.log")
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(f"{now} ctl relaunch --arm: launching {helper.name} for {marker.name}\n")
+            process = subprocess.Popen(
+                argv, stdout=handle, stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL, start_new_session=True, close_fds=True,
+            )
+    except (OSError, subprocess.SubprocessError) as error:
+        return {"armed": False, "reason": f"could not launch {helper.name}: {error}",
+                "log": str(log)}
+    return {"armed": True, "pid": process.pid, "log": str(log),
+            "argv": argv,
+            "note": "detached: this verb's exit does not stop it, and it waits for the pane itself"}
 
 
 def status(args: argparse.Namespace) -> dict[str, Any]:
@@ -372,7 +421,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--status", action="store_true",
                         help="report the marker's state instead of writing one")
     parser.add_argument("--force", action="store_true",
-                        help="replace a PENDING/TAKEN marker (only for a request you know is stale)")
+                        help="replace a PENDING/TAKEN/DONE/REFUSED marker (only for one you know is stale)")
+    parser.add_argument("--arm", action="store_true",
+                        help="launch the detached helper (ctl relaunch-run) that CARRIES the request "
+                             "out; without it the marker is written and nothing is armed")
     parser.add_argument("--provider", metavar="P", help="the route provider this session wants (AGC-20)")
     parser.add_argument("--model", metavar="M", help="the route model this session wants (AGC-20)")
     parser.add_argument("--thinking", metavar="T", help="the route effort this session wants (AGC-20)")
@@ -380,6 +432,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="the harness session id the relaunch should --resume")
     parser.add_argument("--controller-home", metavar="DIR",
                         help="controller home holding relaunch/ (default CONTROLLER_HOME)")
+    parser.add_argument("--defaults", default=str(SCRIPT_DIR / ".env.controller"), metavar="PATH",
+                        help="the controller defaults the armed helper reads its cadences from")
     parser.add_argument("--now", default="", metavar="UTC",
                         help="the request's UTC timestamp (tests pin it; default: read from the clock)")
     return parser
