@@ -17,23 +17,30 @@
 # respect -- the operator can see WHAT would happen before it does.
 #
 # **The decisions are NOT re-implemented here.** This script reads the allowance the caller
-# supplied (`agctl limits --json`), asks `agctl restart-due` whether a restart is due, and on a
-# DUE answer calls `route-relaunch.sh` -- the executor that ASK-EXITs, WAITs for the pane to go
-# dead, and RELAUNCHes. Three programs in `agctl`'s shape, each already proven separately; this is
-# only the JOIN, so it stays small enough to prove the join.
+# supplied (`agctl limits --json`), asks `agctl restart-due` whether a restart is due, translates
+# the decided route id with `route-resolve.sh`, and hands the tuple to `route-relaunch.sh` -- the
+# executor that ASK-EXITs, WAITs for the pane to go dead, and RELAUNCHes. Four programs in
+# `agctl`'s shape, each already proven separately; this is only the JOIN, so it stays small
+# enough to prove the join.
+#
+# **`--apply` needs the PANE to relaunch**, given as `CTL_RESTART_PANE=%N` (the same seam a test
+# drives). A check with no pane can decide and plan, but it cannot apply: the executor would
+# refuse the empty pane, and this join says so by name instead.
 #
 # **`unknown` and stale windows never fire**, and that is enforced by `agctl restart-due`, not
 # restated here: a join that re-decided would be a second authority, and the two would drift.
 #
 # Exit codes: 0 nothing due (the common, healthy case); 1 a restart is DUE but was not applied
 # (no --apply); 2 bad arguments; 3 the restart was applied; 4 due but refused (no eligible route,
-# or a route this join cannot yet map to launcher arguments -- see the `--apply` branch).
+# or a route `route-resolve.sh` could not translate into launcher arguments); the executor's own
+# refusal code when the relaunch itself refuses.
 #
-# KNOWN GAP, stated here so no reader assumes otherwise: `restart-due` decides the route by its
-# REGISTRY id, and `route-relaunch.sh` takes the launcher tuple. Until a resolver joins them, an
-# applied restart would land on the configured default and could return the session to the
-# account the decision exists to escape. So `--apply` fails closed (exit 4) rather than doing
-# that. Fixing it is AGC-31's remainder, not a change to make here.
+# THE TRANSLATION IS `route-resolve.sh`'s job, and it is not optional: `restart-due` decides the
+# route by its REGISTRY id and `route-relaunch.sh` takes the LAUNCHER tuple. An applied restart
+# used to land on the configured DEFAULT, which could return the session to the account the
+# decision exists to escape (measured 2026-12-15: a due-onto-routeB decision relaunched onto
+# `.env.controller`'s route). `--apply` now resolves the id first and REFUSES (exit 4) when the
+# translation is unavailable, so the default is never used as a destination.
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
@@ -60,7 +67,6 @@ done
 # real default, so production behaviour is unchanged by their existence.
 seam() { local v=CTL_RESTART_$1; printf '%s' "${!v:-$2}"; }
 agctl_bin=$(seam AGCTL agctl)
-# shellcheck disable=SC2034 # read and validated for the caller/test seam; the APPLY path refuses below
 relaunch_bin=$(seam RELAUNCH "$SCRIPT_DIR/route-relaunch.sh")
 at_or_above=$(seam AT_OR_ABOVE 90)
 clear_at_or_below=$(seam CLEAR_AT_OR_BELOW 70)
@@ -153,12 +159,50 @@ if (( ! apply )); then
   exit 1
 fi
 
-# FAIL CLOSED on a route this join cannot yet plan. `restart-due` names a route by its REGISTRY
-# id (`routes.toml`: provider + account + model + effort + harnesses); `route-relaunch.sh` takes
-# the LAUNCHER tuple (`--provider/--model/--thinking`). Nothing here resolves the first into the
-# second, so applying now would relaunch onto the env file's DEFAULT -- which can be the very
-# account the decision exists to escape (measured 2026-12-15: a due-onto-routeB decision
-# relaunched onto the configured default with no route argument at all). Refusing is the
-# correct outcome until the resolver exists; relaunching onto a guess is the defect.
-say "a restart is due for '$account' onto route '$chosen_route', but this join cannot map that route id to launcher arguments yet; nothing was applied"
-exit 4
+# RESOLVE the decided REGISTRY id into the LAUNCHER tuple, and REFUSE if that cannot be done.
+# `restart-due` decided a route id (`routes.toml`: provider + account + model + effort +
+# harnesses); the executor takes `--provider/--model/--thinking`. `route-resolve.sh` is that
+# translation and the ONLY thing consulted for it, so a tuple this join cannot obtain is a
+# refusal (exit 4) with the resolver's own reason -- never a relaunch onto the env file's
+# DEFAULT, which can be the very account the decision exists to escape (measured 2026-12-15:
+# a due-onto-routeB decision relaunched onto the configured default with no route argument).
+resolver=$(seam RESOLVER "$SCRIPT_DIR/route-resolve.sh")
+resolved='' resolve_rc=0
+resolved=$("$resolver" "$chosen_route" 2>&1) || resolve_rc=$?
+case $resolve_rc in
+  0) ;;
+  *)
+    say "a restart is due for '$account' onto route '$chosen_route', but this route cannot be resolved to launcher arguments: $resolved"
+    say "nothing was applied"
+    exit 4 ;;
+esac
+read -r launcher_provider launcher_model launcher_thinking launcher_quit < <(
+  printf '%s' "$resolved" | python3 -c 'import json, sys
+try:
+    doc = json.load(sys.stdin)
+except ValueError:
+    sys.exit(2)
+print(doc["provider"], doc["model"], doc["thinking"], doc.get("quit_verb", "/quit"))' 2>/dev/null
+) || {
+  say "the resolver answered for '$chosen_route' with a payload this join cannot read; nothing was applied"
+  exit 4
+}
+[[ -n $launcher_provider && -n $launcher_model && -n $launcher_thinking ]] || {
+  say "the resolver answered for '$chosen_route' with an incomplete tuple (provider='$launcher_provider' model='$launcher_model' thinking='$launcher_thinking'); nothing was applied"
+  exit 4
+}
+
+say "applying the restart for '$account' onto route '$chosen_route' ($launcher_provider/$launcher_model @ $launcher_thinking)"
+# The pane is where THIS check's session lives; a caller with no pane cannot be relaunched, and
+# that is a refusal rather than a no-op (the executor would refuse `''` anyway, but this names it).
+pane=$(seam PANE '')
+[[ $pane =~ ^%[0-9]+$ ]] || fail 'an applied restart needs the pane to relaunch (CTL_RESTART_PANE=%N); nothing was applied'
+"$relaunch_bin" "$pane" \
+  --provider "$launcher_provider" --model "$launcher_model" --thinking "$launcher_thinking" \
+  --quit "$launcher_quit" "$role" || {
+  rc=$?
+  say "the relaunch failed with exit $rc; route '$chosen_route' was resolved but NOT applied"
+  exit $rc
+}
+say "relaunched '$role' in $pane onto route '$chosen_route'"
+exit 3

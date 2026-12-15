@@ -137,6 +137,12 @@ expect_killed ctl-restart-check-drop-last-candidate \
   env CTL_RESTART_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/ctl-restart-check-drop-last-candidate.sh" bash "$SCRIPT_DIR/test-ctl-restart-check.sh"
 expect_killed ctl-restart-check-apply-any-route \
   env CTL_RESTART_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/ctl-restart-check-apply-any-route.sh" bash "$SCRIPT_DIR/test-ctl-restart-check.sh"
+# AGC-31: the resolver, and the join that must hand its tuple to the executor. Each mutant is
+# judged through its test's OWN subject seam, so the mutant is what is measured.
+expect_killed route-resolve-guess-provider \
+  env ROUTE_RESOLVE_SCRIPT="$ROOT/mutants/scripts/controller/route-resolve-guess-provider.sh" bash "$SCRIPT_DIR/test-route-resolve.sh"
+expect_killed ctl-restart-check-drop-resolved-tuple \
+  env CTL_RESTART_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/ctl-restart-check-drop-resolved-tuple.sh" bash "$SCRIPT_DIR/test-ctl-restart-check.sh"
 expect_killed job-empty-final-message-detector \
   env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-empty-final.sh" bash "$SCRIPT_DIR/test-job-check.sh"
 expect_killed job-tool-call-case-detection \
