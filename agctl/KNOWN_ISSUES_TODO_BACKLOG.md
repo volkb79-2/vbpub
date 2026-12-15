@@ -797,7 +797,26 @@ surface) and a canary lane that proves the gate rejects a seeded defect.
 
 ## AGC-6 — provider routes, Pi launch and the remaining controller verbs
 
-**State:** open (phase 1 partly landed) · **Severity:** low · **Owner:** vbpub-agctl · **Links:** docs/design/agctl/DESIGN.md sections 4-9
+**State:** open (phase 1 partly landed; **the RPC adapter and `status providers` LANDED 2026-12-15 in `161d12f7b`**) · **Severity:** low · **Owner:** vbpub-agctl · **Links:** docs/design/agctl/DESIGN.md sections 4-9, `src/agctl/pi_rpc.py`, `src/agctl/status_cli.py`
+
+**LANDED 2026-12-15 (`161d12f7b`) — the Pi RPC adapter, and the estimate it replaces.** The
+blocker recorded below ("`get_available_thinking_levels` has no entry point in this tree") was
+**STALE**: the entry point is `pi --mode rpc`, which answers `set_model` and
+`get_available_thinking_levels` as id-correlated response records on stdin/stdout. `pi_rpc.py`
+is the adapter and `agctl status providers` is the surface. Measured live on pi 1.10.0:
+`openai-codex/gpt-6-luna` (agent dir `~/.pi-codex-github2`) reports
+`off, minimal, low, medium, high, xhigh, max` — the same set DESIGN §5.4 records from its
+2026-12-05 measurement, so the two sources agree.
+
+**The **lesson** the stale premise teaches, recorded because it cost a round:** "there is no entry point" was inferred from `grep`ing *this repository* for the *method name*. The entry point is a CLI MODE of a third-party harness, so the absence of an in-tree caller proved nothing about whether the capability existed. Measure the HARNESS's interface, not the callers we happen to have written.
+
+**Still open in Phase 1.** The Pi harness launch/resume with strict cached-resume semantics and
+the explicit cold-fallback opt-in, and `agctl limits` (blocked on the Phase-1b usage reader).
+The adapter deliberately does NOT claim to serve as a launch preflight yet: `set_model`
+succeeding is not evidence the subscription will generate (it can accept the switch and refuse
+at the first token), so a launch integration must treat a successful introspection as a
+LEGALITY answer and never as an availability one.
+
 
 **Landed (P01 and P02, 2026-12-05).** The Phase-1 configuration half: `agctl/src/agctl/providers.py`,
 `routes.py`, `capability.py` and `creds.py` load `$CONTROLLER_HOME/providers.toml` and
