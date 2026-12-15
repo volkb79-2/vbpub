@@ -32,7 +32,12 @@ Because DONE/REFUSED exist, a successful relaunch no longer reads `orphaned` the
 this process exits — which is the same word a CRASHED helper leaves.
 
 Usage:
-    ctl-relaunch-run.py <marker> [--log FILE] [--session NAME]
+    ctl-relaunch-run.py <marker> [--log FILE] [--defaults PATH] [--rehearse]
+
+THE WAITS ARE CONFIGURATION, not literals here: they are read from `.env.controller`
+through ctl-compact.py's one parser (`CTL_RELAUNCH_IDLE_TRIES`, `_POLL_SECONDS`,
+`_DEAD_TRIES`, `_EXIT_TRIES`), and a missing one REFUSES rather than guessing.
+`ctl-pane.sh` shipped its two cadences inline and the suite lane caught it (AGC-19).
 
 Exit codes:
     0  the session exited and the pane was respawned (marker DONE)
@@ -193,12 +198,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("marker", metavar="MARKER", help="the request marker to carry out")
     parser.add_argument("--log", default="", metavar="FILE", help="append progress here")
+    parser.add_argument("--defaults", default=str(SCRIPT_DIR / ".env.controller"), metavar="PATH",
+                        help="the controller defaults the CADENCES come from (default: this kit's)")
     parser.add_argument("--rehearse", action="store_true",
                         help="take the marker, log every step, and stop before typing or relaunching "
                              "(the only way to prove the order without a live session)")
     args = parser.parse_args(argv)
 
     marker = Path(args.marker).expanduser()
+    defaults = Path(args.defaults).expanduser()
     log = Path(args.log).expanduser() if args.log else None
     now = stamp()
     say = lambda text: log_line(log, text, now)  # noqa: E731 — one-line, used everywhere
@@ -243,19 +251,33 @@ def main(argv: list[str] | None = None) -> int:
         })
         say(f"took {marker} (pid {os.getpid()})")
 
-        ticks = int(os.environ.get("CTL_RELAUNCH_RUN_IDLE_TRIES", "600"))
-        poll = float(os.environ.get("CTL_RELAUNCH_RUN_POLL", "2"))
-        dead_tries = int(os.environ.get("CTL_RELAUNCH_RUN_DEAD_TRIES", "120"))
-        exit_tries = int(os.environ.get("CTL_RELAUNCH_RUN_EXIT_TRIES", "30"))
+        # THE CADENCES ARE CONFIGURATION, not literals in this file. `ctl-pane.sh` shipped its
+        # two as inline fallbacks and the suite lane caught it (AGC-19, config-centralized);
+        # this helper's four are the same class of estate policy — how long a controller waits
+        # before concluding a pane will never settle — so they come from `.env.controller`
+        # through ctl-compact.py's ONE parser, and a missing key REFUSES rather than guessing.
+        # A refusal here is after the CLAIM, so it leaves REFUSED with its reason: a helper that
+        # could not read its own knobs acted on nothing.
+        caps = ctl_compact_markers.read_caps(defaults)
+        ticks = caps["relaunch_idle_tries"]
+        poll = float(caps["relaunch_poll_seconds"])
+        dead_tries = caps["relaunch_dead_tries"]
+        exit_tries = caps["relaunch_exit_tries"]
 
-        # Is the pane RUNNING the harness the marker names? This is a pre-flight CHECK, not
-        # the source of the verb: a claude marker found in a pi pane is a refusal, because
-        # the two disagree about what to exit and about what to launch back.
+        # Is the pane RUNNING the harness the marker NAMES? This is a pre-flight CHECK, not the
+        # source of the verb: the marker's harness decides the verb, and this decides whether the
+        # pane agrees. Measured 2026-12-15: the check used to accept `claude`/`node`/`pi`
+        # INDISCRIMINATELY, so a pi marker found in a claude pane (and the reverse) passed and the
+        # helper would have typed the wrong program's exit verb — the very mistake
+        # route-relaunch.sh's `--quit` exists to prevent. `node` is a claude pane: Claude Code runs
+        # under node, and that is why ctl-compact.py's own preflight accepts both spellings.
         running = pane_command(pane)
-        if running not in ("claude", "node", "pi"):
+        allowed = {"claude": ("claude", "node"), "pi": ("pi",)}.get(harness, ())
+        if running not in allowed:
             raise Refusal(
-                f"pane {pane} runs {running!r}, not a harness this helper exits; the marker "
-                f"names {harness!r}. Nothing typed"
+                f"pane {pane} runs {running!r}, and the marker names {harness!r} "
+                f"(a {harness} pane runs {allowed}); typing {verb} into the wrong program would "
+                "leave a literal string in a session that is still running. Nothing typed"
             )
 
         # WAIT FOR AN IDLE BOUNDARY. The same classifier `ctl compact` and `ctl relaunch` use:

@@ -33,12 +33,18 @@ set -uo pipefail
 case ${1-} in
   list-panes)
     [[ ${RL_PANE_EXISTS:-1} == 1 ]] || { echo "can't find pane: %9" >&2; exit 1; }
-    printf 'claude\n'; exit 0 ;;
+    printf '%s\n' "${RL_PANE_COMMAND:-claude}"; exit 0 ;;
   capture-pane)
+    # The PI layout is pi-resume-lib.sh's measured one: two U+2500 rules with the editor BETWEEN
+    # them, then `cwd • name` and the `NN.N%/NNNk (auto)` footer. It carries NO `❯` — that is a
+    # Claude marker — which is exactly why a Claude predicate cannot judge a pi pane.
     case ${RL_PANE_STATE:-ready} in
       ready) printf 'output\n\n──────────────────────────────\n❯ \n──────────────────────────────\n  ⏵⏵ bypass permissions on\n' ;;
       busy)  printf 'working...\n\n──────────────────────────────\n❯ \n──────────────────────────────\n  esc to interrupt\n' ;;
       draft) printf 'output\n\n──────────────────────────────\n❯ half-written message\n──────────────────────────────\n  ⏵⏵ bypass permissions on\n' ;;
+      pi-ready) printf 'output\n\n──────────────────────────────\n\n──────────────────────────────\n/tmp • probe\n7.1%%/328k (auto)\n' ;;
+      pi-busy) printf '── ⠙ Working ───────────────────────────\n\n──────────────────────────────\n/tmp • probe\n7.1%%/328k (auto)\n' ;;
+      pi-draft) printf '──────────────────────────────\nhalf-typed text\n──────────────────────────────\n/tmp • probe\n7.1%%/328k (auto)\n' ;;
       unreadable) printf 'garbage with no prompt box\n' ;;
     esac
     exit 0 ;;
@@ -51,6 +57,7 @@ run() { # rest = verb argv; RL_PANE_STATE / RL_PANE_EXISTS choose the scenario
   env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" \
     CONTROLLER_HOME="$ROOT/home/controller" \
     RL_PANE_EXISTS="${RL_PANE_EXISTS:-1}" RL_PANE_STATE="${RL_PANE_STATE:-ready}" \
+    RL_PANE_COMMAND="${RL_PANE_COMMAND:-claude}" \
     python3 -I "$TARGET" --controller-home "$ROOT/home/controller" "$@"
 }
 marker=$ROOT/home/controller/relaunch/s1.request
@@ -153,22 +160,21 @@ rc=0; run --session s1 --pane '%9' --harness opencode >/dev/null 2>"$ROOT/err7b"
 (( rc == 2 )) || fail "an unknown --harness must refuse with 2, got $rc"
 grep -qR 'opencode' "$ROOT/err7b" || { cat "$ROOT/err7b" >&2; fail 'the unknown harness was not named'; }
 # The harness the request names is RECORDED, because the helper reads it, not the caller.
-run --session s1 --pane '%9' --harness pi 2>/dev/null
+RL_PANE_COMMAND=pi RL_PANE_STATE=pi-ready run --session s1 --pane '%9' --harness pi 2>/dev/null
 grep -qx 'HARNESS=pi' "$marker" || { cat "$marker" >&2; fail 'the marker did not record the harness'; }
 
-echo 'PASS ctl relaunch: a ready pane writes a marker with route/pane/harness/resume identity; busy, draft and unreadable panes refuse with 3 writing nothing; a non-token name never reaches a path; a missing or unknown --harness refuses and nothing is written; a pending, refused or DONE marker needs --force; --status reads none/pending/orphaned/done from the file'
-#    verb (pi's /quit, claude's /exit) and the launcher both come from it, so a marker without
-#    one would make the helper guess which program it is about to end.
+# 8. THE PI PANE IS JUDGED BY PI'S OWN PREDICATE. Measured 2026-12-15: before this, a pi request
+#    could NEVER be written — ctl-compact.py's preflight refuses any non-Claude pane, and every
+#    `--harness pi` died on "not a Claude Code session" before the harness was consulted. The pi
+#    layout has NO `❯` (that is Claude's marker), so only pi-resume-lib.sh's rule/editor rule can
+#    read it. A pi box with an empty editor is READY; a busy status on the top rule and a
+#    half-typed editor are BOTH refusals with nothing written.
 rm -f "$marker"
-rc=0; run --session s1 --pane '%9' >/dev/null 2>"$ROOT/err7" || rc=$?
-(( rc == 2 )) || fail "a request with no --harness must refuse with 2, got $rc"
-grep -qi 'harness is required' "$ROOT/err7" || { cat "$ROOT/err7" >&2; fail 'the missing harness was not named'; }
-[[ ! -f $marker ]] || fail 'a request with no harness was written anyway'
-rc=0; run --session s1 --pane '%9' --harness opencode >/dev/null 2>"$ROOT/err7b" || rc=$?
-(( rc == 2 )) || fail "an unknown --harness must refuse with 2, got $rc"
-grep -qR 'opencode' "$ROOT/err7b" || { cat "$ROOT/err7b" >&2; fail 'the unknown harness was not named'; }
-# The harness the request names is RECORDED, because the helper reads it, not the caller.
-run --session s1 --pane '%9' --harness pi 2>/dev/null
-grep -qx 'HARNESS=pi' "$marker" || { cat "$marker" >&2; fail 'the marker did not record the harness'; }
+rc=0; RL_PANE_COMMAND=pi RL_PANE_STATE=pi-busy run --session s8 --pane '%9' --harness pi --provider p8 >/dev/null 2>"$ROOT/err8" || rc=$?
+(( rc == 3 )) || fail "a BUSY pi pane must refuse with 3, got $rc"
+[[ ! -f $marker ]] || fail 'a busy pi pane wrote a request anyway'
+rc=0; RL_PANE_COMMAND=pi RL_PANE_STATE=pi-draft run --session s8 --pane '%9' --harness pi --provider p8 >/dev/null 2>"$ROOT/err8b" || rc=$?
+(( rc == 3 )) || fail "a pi pane with a half-typed editor must refuse with 3, got $rc"
+[[ ! -f $marker ]] || fail 'a pi pane with a half-typed editor wrote a request anyway'
 
-echo 'PASS ctl relaunch: a ready pane writes a marker with route/pane/harness/resume identity; busy, draft and unreadable panes refuse with 3 writing nothing; a non-token name never reaches a path; a missing or unknown --harness refuses and nothing is written; a pending, refused or DONE marker needs --force; --status reads none/pending/orphaned/done from the file'
+echo 'PASS ctl relaunch: a ready pane writes a marker with route/pane/harness/resume identity; busy, draft and unreadable panes refuse with 3 writing nothing; a non-token name never reaches a path; a missing or unknown --harness refuses and nothing is written; a pending, refused or DONE marker needs --force; --status reads none/pending/orphaned/done from the file; a PI pane is judged by pi'"'"'s own predicate, so a pi request can be written at all'

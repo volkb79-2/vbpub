@@ -51,6 +51,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -219,6 +220,47 @@ def write_atomic(path: Path, text: str) -> None:
     os.replace(temp, path)
 
 
+def pi_pane_facts(pane: str) -> dict[str, Any]:
+    """The PI pane's readiness, from pi-resume-lib.sh — the one authority on a pi box.
+
+    `ctl-compact.py`'s `preflight` is not this predicate: it refuses anything that is not a
+    Claude Code pane because every one of ITS callers types `/compact`. A pi relaunch needs pi's
+    own answer, and pi-resume-lib.sh already states it ("Anything the helper cannot positively
+    read as an idle pi box is BUSY: the caller is about to type into this pane"). This wrapper
+    runs that library in bash and reads its verdict, rather than keeping a second opinion about
+    what a pi prompt looks like — which is how a relaunch would end a session mid-turn.
+
+    The three-term bar is the SAME one the Claude branch holds (idle AND not draft AND not
+    dialog): pi's `2` (editor has text) is a DRAFT, and anything it cannot read is BUSY.
+    """
+
+    script = (
+        'set -uo pipefail; RESUME_PREFIX=RLA; pane="$1"; log=/dev/null; '
+        '. "$2/pi-resume-lib.sh"; '
+        'if pane_state; then printf "ready\\n"; '
+        'elif (($? == 2)); then printf "draft\\n"; '
+        'else printf "busy\\n"; fi'
+    )
+    try:
+        completed = subprocess.run(
+            ["bash", "-c", script, "pi-pane-facts", pane, str(SCRIPT_DIR)],
+            capture_output=True, text=True, timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refusal(f"pane {pane} could not be read for a pi relaunch: {error}", exit_code=3) from error
+    verdict = completed.stdout.strip().splitlines()[-1:] or [""]
+    verdict = verdict[0]
+    if verdict == "ready":
+        return {"pane": pane, "idle": True, "own_turn": False, "draft": False,
+                "dialog": False, "ready": True, "busy_marker": None, "frame_tail": []}
+    if verdict == "draft":
+        return {"pane": pane, "idle": False, "own_turn": False, "draft": True,
+                "dialog": False, "ready": False, "busy_marker": None, "frame_tail": []}
+    return {"pane": pane, "idle": False, "own_turn": False, "draft": False,
+            "dialog": False, "ready": False, "busy_marker": "pi pane not readably idle",
+            "frame_tail": []}
+
+
 def request(args: argparse.Namespace) -> dict[str, Any]:
     directory = state_dir(args.controller_home)
     path = marker_path(directory, args.session)
@@ -238,7 +280,25 @@ def request(args: argparse.Namespace) -> dict[str, Any]:
     pane = args.pane
     if not pane:
         raise Refusal("--pane %N is required to write a relaunch request (it is the pane to replace)")
-    facts = ctl_compact_markers.preflight(pane)
+    if not args.harness:
+        raise Refusal("--harness is required to write a relaunch request: it decides the exit verb the "
+                      "helper types (pi's /quit, claude's /exit) and which launcher respawns the pane")
+    if args.harness not in HARNESSES:
+        raise Refusal(
+            f"--harness must name the program the helper will EXIT ({sorted(HARNESSES)}), not "
+            f"{args.harness!r}: the exit verb and the launcher both depend on it"
+        )
+    # THE PANE PREDICATE IS THE HARNESS'S, and ctl-compact.py's `preflight` refuses any pane that
+    # is not a Claude Code one because ITS callers type `/compact`. Measured 2026-12-15: with that
+    # predicate, `--harness pi` could NEVER be written — the verb exists for a pi relaunch, and
+    # every pi request died on "not a Claude Code session" before the harness was even consulted.
+    # So the CLAUDE branch keeps the full preflight (pane exists, is claude, is ready) and the PI
+    # branch uses pi-resume-lib.sh's own pane_state, which is the ONE authority on a pi box. Both
+    # still refuse on busy/draft/dialog/unreadable; neither takes a second opinion about "idle".
+    if args.harness == "claude":
+        facts = ctl_compact_markers.preflight(pane)
+    else:
+        facts = pi_pane_facts(pane)
     # A RELAUNCH has a STRICTER bar than a compaction, and the difference is deliberate:
     # ctl-compact.py accepts `own_turn` (harness generating, EMPTY prompt) because a session
     # compacting ITSELF is exactly that state. A relaunch EXITS the session, so an own turn
@@ -258,14 +318,6 @@ def request(args: argparse.Namespace) -> dict[str, Any]:
             f"pane {pane} is not IDLE for a relaunch: {reason}; a relaunch exits the session, so it "
             f"is only requested from an idle prompt (footer tail: {facts.get('frame_tail')})",
             exit_code=3,
-        )
-    if not args.harness:
-        raise Refusal("--harness is required to write a relaunch request: it decides the exit verb the "
-                      "helper types (pi's /quit, claude's /exit) and which launcher respawns the pane")
-    if args.harness not in HARNESSES:
-        raise Refusal(
-            f"--harness must name the program the helper will EXIT ({sorted(HARNESSES)}), not "
-            f"{args.harness!r}: the exit verb and the launcher both depend on it"
         )
     route = {field: getattr(args, field) or "" for field in ROUTE_FIELDS}
     # NO OWNER FIELDS: the writer exits immediately, so its pid would describe nothing.
