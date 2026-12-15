@@ -240,7 +240,42 @@ def test_copied_suite_rollout_hook_test_succeeds_without_source_override(tmp_pat
     env = os.environ.copy()
     env.pop("HOOK_ROLLOUT_SOURCE_ROOT", None)
 
-    result = subprocess.run(
+    result = _run_copied_rollout_hook_test(copied_project, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert "1 passed" in result.stdout, result.stdout
+
+
+def test_copied_suite_rollout_test_fails_when_fixture_omits_a_hook_source(tmp_path, monkeypatch, capsys):
+    missing_source = Path("mdt-cockpit/scripts/rollout-cockpit-tools.sh")
+    monkeypatch.setattr(
+        project_fixture,
+        "ROOT_CMRU_ARTIFACTS",
+        tuple(path for path in project_fixture.ROOT_CMRU_ARTIFACTS if path != missing_source),
+    )
+    repo_root = Path(__file__).resolve().parents[2]
+    workspace = tmp_path / "fixture"
+    copied_project = copy_project_fixture(
+        repo_root=repo_root,
+        project_root=repo_root / "cmru",
+        workspace=workspace,
+    )
+    env = os.environ.copy()
+    env.pop("HOOK_ROLLOUT_SOURCE_ROOT", None)
+
+    result = _run_copied_rollout_hook_test(copied_project, env)
+    output = result.stdout + result.stderr
+    expected_error = (
+        "hook setup failed: cannot find hx.sh and rollout-cockpit-tools.sh from "
+        f"{copied_project}; set HOOK_ROLLOUT_SOURCE_ROOT to the vbpub checkout"
+    )
+    assert result.returncode == 1, output
+    assert expected_error in output, output
+    with capsys.disabled():
+        print(f"KI243_NEGATIVE_CONTROL: {expected_error}")
+
+
+def _run_copied_rollout_hook_test(copied_project: Path, env: dict[str, str]):
+    return subprocess.run(
         [
             sys.executable, "-m", "pytest", "--cli-case-partial", "-q",
             "tests/test_rollout.py::test_reference_hook_dry_run_never_contacts_host",
@@ -251,8 +286,6 @@ def test_copied_suite_rollout_hook_test_succeeds_without_source_override(tmp_pat
         capture_output=True,
         check=False,
     )
-    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
-    assert "1 passed" in result.stdout, result.stdout
 
 
 @pytest.mark.parametrize("relative", [path.as_posix() for path in project_fixture.SUITE_COLLECTION_INPUTS])
