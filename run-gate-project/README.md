@@ -577,9 +577,10 @@ temp_root = "/mnt/gate-scratch"
 The project `run-gate.toml` can set the same key and takes precedence. A
 configured root must exist, be a real writable directory, and be visible on
 the host through Run-Gate's mount mapping; an invalid root refuses before the
-lane, without a fallback. `--dry-run`, `doctor`, and `doctor --prune` use the
-same selected root. This setting does not move Assay state or test-command
-temporary files. See the [consumer recipe](CONSUMERS.md#private-run-gate-scratch-root)
+lane, without a fallback. Because the path becomes a Docker mount source, it
+cannot contain commas, colons, LF, CR, or NUL. `--dry-run`, `doctor`, and
+`doctor --prune` use the same selected root. This setting does not move Assay
+state or test-command temporary files. See the [consumer recipe](CONSUMERS.md#private-run-gate-scratch-root)
 and [design rationale](docs/DESIGN-GUIDE.md#explicit-placement-of-run-gates-own-scratch).
 
 ### Run-Gate provides the Assay judge (RG-285)

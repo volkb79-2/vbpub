@@ -2850,10 +2850,12 @@ def check_configured_temp_root(path: Path, source: str) -> None:
         fail(f"{source}: temp root {path} is not writable — make this "
              "host/runner-visible directory writable by the run-gate user")
     try:
-        physical_path(path)
+        host_source = physical_path(path)
     except GateError as exc:
         fail(f"{source}: temp root {path} is not host-visible: {exc} — "
              "bind-mount the existing directory into the run-gate container")
+    validate_docker_mount_path(host_source,
+                               f"{source} temp root {path} host source")
 
 
 def _resource_table(scope: dict) -> dict:
@@ -2932,7 +2934,7 @@ def validate_docker_mount_path(path: Path | str, label: str) -> None:
         fail(f"{label} must be a non-empty filesystem path")
     if any(char in value for char in (",", ":", "\n", "\r", "\x00")):
         fail(f"{label} {value!r} is invalid for Docker mount syntax: paths "
-             "cannot contain commas, colons, or newlines")
+             "cannot contain commas, colons, LF, CR, or NUL")
 
 
 def validate_resource_mount_inputs(settings: dict, mode: str,
@@ -5878,6 +5880,9 @@ def physical_path(path: Path, mountinfo_text: str | None = None,
     if not best_mp:
         fail_infra(f"could not derive a physical host path for {path} from /proc/self/mountinfo "
                    f"— is the repo bind-mounted into this container?")
+    if best_root == "/":
+        fail_infra(f"mount point {best_mp} has no host-side counterpart "
+                   "(mountinfo root is '/')")
     return Path(best_root + str(path)[len(best_mp):])
 
 
@@ -12468,8 +12473,10 @@ def prune_run_gate_scratch(repo: Path, project_dir: Path, lanes: dict,
                 key = (str(base), label)
                 counts.setdefault(key, [0, 0, 0, 0, 0])
                 path = base / name
-                if area != "configured-temp" and path == configured_temp_root:
-                    continue  # the configured base is never its own orphan
+                if area != "configured-temp" and (
+                        path == configured_temp_root
+                        or configured_temp_root.is_relative_to(path)):
+                    continue  # preserve the configured base and its ancestors
                 try:
                     info = os.stat(name, dir_fd=fd, follow_symlinks=False)
                 except OSError as exc:

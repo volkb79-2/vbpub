@@ -402,9 +402,11 @@ def test_reference_hook_dry_run_never_contacts_host(tmp_path, monkeypatch):
         "--name", "demo", "--version", "1.2.3", "--channel", "internal",
         "--evidence", str(evidence), "--dry-run",
     ], capture_output=True, text=True, env={**os.environ, "HOOK_ROLLOUT_HOSTS": "test-one test-two"})
-    assert result.returncode == 0
-    assert "host=test-one channel=internal" in result.stdout
-    assert "host=test-two channel=internal" in result.stdout
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "DRY-RUN: host=test-one channel=internal transport=hx.sh cockpit=mdt-cockpit-runner",
+        "DRY-RUN: host=test-two channel=internal transport=hx.sh cockpit=mdt-cockpit-runner",
+    ]
     assert "ROLLOUT-TARGETS:" not in result.stdout
 
 

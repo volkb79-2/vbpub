@@ -33,12 +33,42 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: pending release notes begin -->
 
-### Added
-- Project-local `auto_install` and `remote_rollout` post-transaction destinations with manifest-backed retained-wheel digest evidence, installed-path installer resolution, and a reference cockpit push hook.
-
 <!-- cmru: pending release notes end -->
 
 <!-- cmru: release history -->
+
+## [8.2.0] - 2026-12-15
+<!-- cmru: generated -->
+<!-- cmru: source-end=10534c6ae04eaac6668a441a93db38f82a4ba6d9 -->
+
+### Added
+- feat(cmru): run configured rollout from retained artifacts (0819b8c62)
+
+### Fixed
+- fix(cmru): include rollout in full-suite contracts (d3b2d2844)
+- fix(cmru): preserve retained inventory and resolve rollout installer (a7099d198)
+
+### Changed
+- cmru: close KI-233 in the backlog -- already implemented, verified against the tests (55286d738)
+- cmru: cover the KI-240 no-room guard, which the release gate found uncovered (953f9bb5c)
+- cmru: assert survivor witnesses through archive and output behavior (75b2462dc)
+- cmru: bound many-project transaction scope tokens (KI-240) (30ed8b0ee)
+- cmru: cover release precondition survivor behavior (712215c65)
+- cmru: cover transaction and bundle R2 survivor behavior (5d53b7800)
+- cmru: distinguish cli release and abandon survivor behavior (461da8ec0)
+
+### Documentation
+- docs(cmru): explain rollout adoption and degraded outcomes (f163511f0)
+- docs(cmru): file KI-240 (unscoped release worktree name overflows 255 bytes), KI-241 (opt-in auto-install after build/release), KI-242 (dev builds have no internal channel) (9ece042cc)
+
+### Testing
+- test(cmru): register complete pytest lane for broad review (8ac05acdf)
+- test(cmru): cover rollout refusal and post-retention dispatch paths (8dd303dbc)
+
+<!-- cmru: pending release notes begin -->
+### Added
+- Project-local `auto_install` and `remote_rollout` post-transaction destinations with manifest-backed retained-wheel digest evidence, installed-path installer resolution, and a reference cockpit push hook.
+<!-- cmru: pending release notes end -->
 
 ## [8.1.1] - 2026-12-14
 <!-- cmru: generated -->
