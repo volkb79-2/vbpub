@@ -1278,11 +1278,21 @@ controller_run_claim "$name" || exit 2
 recheck_claimed_resume_mode || exit 2
 retire_existing=0
 
+review_wrapper_owned=0
+[[ ${PI_REVIEW_WRAPPER-} != 1 ]] || review_wrapper_owned=1
 if [[ $mode == new ]]; then
   existing=()
   while IFS= read -r extension; do
     if [[ -e $out/$name.$extension ]]; then existing+=("$out/$name.$extension"); fi
   done < <(controller_run_record_extensions)
+  # The review wrapper creates its current material and pending receipt before
+  # this child claims the name. Direct pi-impl forcereuse has no such owner, so
+  # stale review artifacts count as evidence there and must be retired.
+  if (( review_wrapper_owned == 0 )); then
+    for extension in review review-d; do
+      if [[ -e $out/$name.$extension ]]; then existing+=("$out/$name.$extension"); fi
+    done
+  fi
   if (( ${#existing[@]} > 0 )); then
     if [[ ${CONTROLLER_RUN_FORCE:?CONTROLLER_RUN_FORCE is not configured (see .env.controller)} != 1 ]]; then
       echo "controller run name already has evidence: $name" >&2
@@ -1577,7 +1587,7 @@ if (( retire_existing == 1 )); then
     echo "controller: could not preserve the pi session mode for $name; refusing to retire its records" >&2
     exit 2
   fi
-  if retired=$(controller_run_retire_records "$name"); then
+  if retired=$(controller_run_retire_records "$name" "$review_wrapper_owned"); then
     printf 'pi-impl: CONTROLLER_RUN_FORCE=1 retired %s records into %s\n' "$name" "$retired" >&2
     printf '  retired: %s\n' "${existing[@]}" >&2
   else

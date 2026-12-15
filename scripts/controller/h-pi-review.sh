@@ -534,7 +534,7 @@ set -m
 # than passed as an assignment: the sticky mode record is what a later resume
 # reads, and this launch must state its mode the same way every other launch
 # does.
-PI_ROUTE="$review_route" PI_REPORT='' \
+PI_REVIEW_WRAPPER=1 PI_ROUTE="$review_route" PI_REPORT='' \
   "$SCRIPT_DIR/pi-impl.sh" "$worktree" "$review_prompt" "$name" &
 launch_pid=$!
 set +m
