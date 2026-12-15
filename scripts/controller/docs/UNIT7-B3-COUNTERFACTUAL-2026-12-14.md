@@ -37,8 +37,9 @@ either the protected class fits and prose gets the remainder, or it does not fit
 prose gets nothing at all. There is no gradient where prose is "a bit thin"; it is
 either present or absent.
 
-**The shape is a CLIFF, not a slope.** At 30,000 the protected class (105 operator turns plus
-49 interview answers) exceeds the budget by 217 tokens, and the prose count is exactly ZERO.
+**The shape is a CLIFF, not a slope.** At 30,000 the protected class (105 operator turns and
+the interview answers that ride with them) is the WHOLE document -- 29,705 tokens against a
+29,705-token allowance -- and it overruns by 217, so the prose count is exactly ZERO.
 At 40,000 -- only 10,000 more -- 52 prose blocks survive. The allocation is binary at the
 boundary: either the protected class fits and prose gets the remainder, or it does not fit and
 prose gets nothing.
