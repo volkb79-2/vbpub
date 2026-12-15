@@ -1133,7 +1133,7 @@ refused for `job`, `tests/test-ctl.sh` fails if either reverts, and no path reac
 
 ## AGC-30 — the 2026-12-14 holistic review's BLOCKING set: what is fixed, what is not
 
-**State:** open · **Severity:** high (the residue includes a read-only path that executes shell and two directory boundaries that do not bind) · **Owner:** vbpub-agctl · **Links:** `agctl/docs/reviews/REVIEW-2026-12-14-holistic.md` (the report), AGC-4, AGC-21, AGC-23
+**State:** CLOSED 2026-15 — all ten BLOCKING findings fixed, each with its measurement · **Severity:** high (was: a read-only path that executes shell, two directory boundaries that do not bind, and a review that reads green before it is adjudicated) · **Owner:** vbpub-agctl · **Links:** `agctl/docs/reviews/REVIEW-2026-12-14-holistic.md` (the report), AGC-4, AGC-21, AGC-23
 
 **Why this entry exists.** The operator's standing goal is to "act based on" that review, and the
 report itself records no tracking: **no file in the tree referenced it**, and the ten BLOCKING
@@ -1179,12 +1179,21 @@ was not answerable by reading anything. Verified finding by finding on 2026-12-1
   and KEY only, never repeating the captured diagnostic (it may BE the value). Measured on both
   real host files: 12 parameter references, 0 substitutions, 0 single-quoted values — the
   narrowing costs nothing. 5 new witnesses (9a-9e); 4 flip on HEAD, 9e passes on both by design.
-- **#4, the child's `.done` precedes adjudication — OPEN, next.** `h-pi-job.sh:1921` writes
-  `EXIT=0 OUTCOME=SUCCESS`; `h-pi-review.sh` launches it in the background (`:514`) and only
-  adjudicates after `wait`. A poller in that window reads "FINISHED EXIT=0 OUTCOME=SUCCESS"
-  (`job-status.sh:340` `finished_line`, `runs.py:76` `state()`), before the wrapper can append
-  `REVIEW-NO-REPORT` / `REVIEW-MODIFIED-TREE`. The wrapper's own `marker_is_ours` guard makes it
-  correct AFTER the fact; the gap is the WINDOW, not the final record.
+- **#4, the child's `.done` precedes adjudication — FIXED 2026-15 (`8c377f201`).** The review
+  OWNER now claims `<run>.review` before the launch and clears it on every way out (an EXIT trap,
+  not a list of exits: this wrapper has twenty, and one missed exit would leave a name pending
+  forever; measured that bash DOES run an EXIT trap on TERM, so a killed wrapper clears its claim
+  while a KILL leaves `orphaned`). All four readers consult the receipt BEFORE `.done` — that
+  ordering IS the fix, since the child writes `.done` inside exactly the window the receipt
+  covers: `job-status` prints `REVIEW-NOT-ADJUDICATED (pending|orphaned|stale)` instead of
+  `FINISHED`, `ctl-status` the same word in its row, `runs.py state()` returns `active`, and
+  `job-check` calls it **RED**. Liveness is the recorded pid's kernel start ticks, never a bare
+  `kill -0`. Counterfactual: on `HEAD`'s `runs.py` the witness reads `ended` where the fix says
+  `active`. **The witness also exposed two defects in the TEST harness itself:** a backgrounded
+  owner that `fail` did not kill held the caller's pipe open and HUNG the suite (a hang, not a
+  failure — a lane would never have returned), now registered in a cleanup hook; and the
+  ctl-status assertion looked for a row only printed for a name with a `.jsonl`, which reads
+  identically to the bug it was hunting.
 
 **A FOURTH FINDING FROM THE SAME ROUND, worse than the three above.** `tests/test-ctl-pane.sh`,
 written for AGC-19 in `96d9cd1e2`, was **never registered in `run-suite.sh`** — it ran in
@@ -1195,6 +1204,13 @@ explicit dispatch list, so a new test needs an entry there or the lane's green s
 about it. This is exactly how `ctl-pane.sh`'s inline config defaults reached a lane that
 failed on them.
 
-**Order, after 2026-15:** #8 and #9 are CLOSED. **#4 is the one remaining BLOCKING finding**, and
-it needs the receipt ownership AGC-20/AGC-26 will want -- so it is the next unit. Beyond it,
-AGC-30 has no open BLOCKING item.
+**Order, after 2026-15:** **#8, #9 and #4 are all CLOSED, and AGC-30 has no open BLOCKING item.**
+The seven in the "FIXED" list above were fixed earlier. **Every one of the ten is now either
+fixed with the commit that fixed it or fixed here with its measurement** -- the tracking entry
+exists precisely so that question is answerable by reading one file.
+
+**Not verified by a lane yet:** `43b686ab6` (#8's `ctl-compact.py` half), `acef1ab51` (#9) and
+`8c377f201` (#4) all landed AFTER the only lane that has passed, `rgw-20261215T095620-…` on
+`cf913923d` (`PASS checks=651 reported=651 killed=651`, 2165 s). Each is witnessed by its own
+suite and its own counterfactual, but a green lane is independent evidence (see the round's own
+lesson: gate PASS and review-clean are independent). A lane on `8c377f201` is in flight.
