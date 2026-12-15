@@ -2036,3 +2036,62 @@ A witness launches on `openai-codex-github2` and asserts the prompt carries that
 AND that `job-check` accepts the recorded spelling. `implementer-prompt-rules.md:7` stays a
 rendered value (want 1) rather than a literal — but the ROUTE->MODE join is the larger half, and
 it is what the `luna`/`deepseek-pi-github2` asymmetry above actually proves.
+
+## AGC-40 — `remote-gate.sh` exits 0 when run-gate REFUSED the lane outright, so a nonexistent lane reads as a passing gate
+
+**State:** open, measured 2026-12-15 live · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/remote-gate.sh:427-441` (the exit chain), `:347-357` (`rg_verdict` derivation),
+`:412` (the verdict echo), AGC-38 (the same failure class)
+
+**Problem (measured).** At 21:31Z this session launched a post-merge gate as
+`remote-gate.sh v1001 nyxloom suite a01b88bc1`. Its background task recorded **`exited with code
+0`**, and its own captured output said:
+
+```
+verdict:  run-gate: lane 'suite' verdict ERROR; reason unknown lane 'suite' — known lanes: session-extract, tester-unified
+```
+
+Both are true. `result.json` in the run dir reads
+`{"lane": "suite", "verdict": "ERROR", "exit_code": 2, "sha": "a01b88bc1…"}` — run-gate refused
+the lane before it ran anything — and the wrapper returned success to its caller.
+
+The exit chain at `remote-gate.sh:441` is `exit "$rc"`, and every guard above it is narrow:
+
+- `lane_oom` → `exit 76`, but only when the verdict is `ERROR` AND the reason matches
+  `cgroup resource event` (`:427-431`);
+- `pass_unbound` → `exit 3`, but only for a **PASS** whose log does not bind the commit (`:355`);
+- `rc == 0 && !run_created` → `exit 3`.
+
+**A run record that WAS created, carrying a non-empty run-gate verdict that is not `PASS`, is
+never classified.** Whatever `rc` the lane's own command happened to produce wins, and in this
+case the refusal happened before the lane command, so `rc=0`.
+
+This is the same failure class as AGC-38: **a safety mechanism that reports success while doing
+nothing.** A controller (this one) read `exited with code 0` and was one step from treating an
+ungated head as gated. The reason it was caught is that the verdict line was ALSO captured —
+not because anything failed loudly.
+
+**Wanted.**
+1. **A created run record with a run-gate verdict that is neither `PASS` nor a shard `PASS` must
+   never exit 0.** The existing classes keep their codes (`INCONCLUSIVE-OOM` 76, `pass_unbound` 3,
+   `BUDGET_EXCEEDED` keeps the lane's code per the `:420-426` comment); everything else — `ERROR`,
+   `FAIL`, `INCONCLUSIVE`, absent — exits non-zero, naming the verdict and the run record. Exit 2
+   (usage/refusal) is the natural class for a verdict run-gate REFUSED before the lane ran, and 1
+   for a real lane FAIL, but the decision must be made against the whole existing exit-code
+   vocabulary in the header comment (`:21-29`) rather than invented here.
+2. **Name the lane set when the reason is `unknown lane`.** run-gate already prints the known lanes
+   in its reason string; the wrapper's echo passes it through (`:412`), so this half may need
+   nothing — verify before adding anything. What DOES need adding is that the caller's tooling
+   (`job-check`/`ctl`) surfaces it, which is AGC-33's route vocabulary problem in another form.
+3. **A witness**, and it is cheap: run the wrapper against a project dir whose `run-gate.toml`
+   does not declare the requested lane, and assert the wrapper exits non-zero. Then run it against
+   a declared lane and a seeded failing test, and assert it still exits with the lane's code and
+   is distinguishable from the refusal. Both are local-shape gates; the refusal half needs no
+   host.
+4. **AUDIT THE CALLERS for this window while fixing it.** Any place that reads a gate's exit
+   status as the verdict — this session's own habit of `exited with code 0` being one — is
+   downstream of this. `resume-read.sh`, `ctl-status.sh` and the gate watchers are the places to
+   look. Do not fix them speculatively; list them with what each would now see.
+
+**Not in scope:** any change to how run-gate judges. The defect is entirely the wrapper's
+classification of a verdict it already has in hand.
