@@ -258,6 +258,15 @@ check_a_created_record_with_no_verdict_and_binding_still_fails() {
     'an absent lane.log fails closed and points to the run record instead of claiming known lanes are shown'
   [[ $(find "$ROOT/controller/remote-gates" -name lane.log | wc -l) == 0 ]] || fail 'the absent-lane.log fixture unexpectedly created a lane.log'
 }
+check_a_different_lane_verdict_is_not_success() {
+  local rc=0
+  reset_logs
+  FAKE_VERDICT_LINE="run-gate: lane 'other' verdict BUDGET_EXCEEDED; exit_code 4" \
+    OOM_STEP=2 FAKE_RG_RC=0 rg gate-a proj small "$SHA" > "$ROOT/otherlane.out" 2>&1 || rc=$?
+  [[ $rc == 1 ]] || fail "a created record with only another lane's verdict exited $rc, expected 1"
+  contains "$ROOT/otherlane.out" 'verdict:  NO VERDICT LINE' 'another lane line does not become this lane verdict'
+  not_contains "$ROOT/otherlane.out" 'BUDGET_EXCEEDED' 'another lane budget verdict is not reported as this lane verdict'
+}
 check_a_pass_still_exits_zero() {
   reset_logs
   OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj small "$SHA" > "$ROOT/class-pass.out" 2>&1 || fail 'a bound PASS exited non-zero'
@@ -353,6 +362,7 @@ PY
     check_an_unknown_lane_is_not_success \
     check_a_created_record_with_no_verdict_line_is_not_success \
     check_a_created_record_with_no_verdict_and_binding_still_fails \
+    check_a_different_lane_verdict_is_not_success \
     check_a_lane_fail_is_distinguishable_from_a_refusal; do
     rc=0
     if REMOTE_GATE_SCRIPT=$reverted REMOTE_GATE_CHECK_ONLY=$check bash "$SCRIPT_DIR/test-remote-gate.sh" > "$ROOT/reverted-$check.out" 2>&1; then
@@ -374,6 +384,10 @@ PY
         contains "$ROOT/reverted-$check.out" 'FAIL: an unknown lane with absent lane.log exited 0, expected 2' \
           'the absent-lane.log witness fails on its refusal-code assertion after reverting the classifier'
         ;;
+      check_a_different_lane_verdict_is_not_success)
+        contains "$ROOT/reverted-$check.out" "FAIL: a created record with only another lane's verdict exited 0, expected 1" \
+          'the foreign-lane witness fails on its non-zero assertion after reverting the classifier'
+        ;;
       check_a_lane_fail_is_distinguishable_from_a_refusal)
         contains "$ROOT/reverted-$check.out" 'FAIL: unknown-lane refusal exited 0, expected 2' \
           'the FAIL/refusal witness fails on its refusal-code assertion after reverting the classifier'
@@ -387,7 +401,7 @@ PY
 }
 if [[ -n $CHECK_ONLY ]]; then
   case $CHECK_ONLY in
-    check_an_unknown_lane_is_not_success|check_a_created_record_with_no_verdict_line_is_not_success|check_a_created_record_with_no_verdict_and_binding_still_fails|check_a_pass_still_exits_zero|check_an_unbound_pass_still_exits_three|check_a_lane_fail_is_distinguishable_from_a_refusal)
+    check_an_unknown_lane_is_not_success|check_a_created_record_with_no_verdict_line_is_not_success|check_a_created_record_with_no_verdict_and_binding_still_fails|check_a_different_lane_verdict_is_not_success|check_a_pass_still_exits_zero|check_an_unbound_pass_still_exits_three|check_a_lane_fail_is_distinguishable_from_a_refusal)
       "$CHECK_ONLY"
       echo "PASS $CHECK_ONLY"
       exit 0
@@ -399,6 +413,7 @@ for check in \
   check_an_unknown_lane_is_not_success \
   check_a_created_record_with_no_verdict_line_is_not_success \
   check_a_created_record_with_no_verdict_and_binding_still_fails \
+  check_a_different_lane_verdict_is_not_success \
   check_a_pass_still_exits_zero \
   check_an_unbound_pass_still_exits_three \
   check_a_lane_fail_is_distinguishable_from_a_refusal \
@@ -780,11 +795,7 @@ FAKE_VERDICT_LINE=$FAIL_LINE FAKE_LANE_LOG=$NOISE OOM_STEP=2 FAKE_RG_RC=1 rg gat
 [[ $rc == 1 ]] || fail "a quoted budget word in lane output must not turn a slice delta into attribution (exit $rc, expected 1)"
 not_contains "$ROOT/noiseoom.out" 'INCONCLUSIVE-OOM' 'quoted lane words are not lane-local OOM evidence'
 contains "$ROOT/noiseoom.out" 'no lane-local OOM evidence' 'the slice delta with no lane-local cause is a WARNING'
-reset_logs
-FAKE_VERDICT_LINE="run-gate: lane 'other' verdict BUDGET_EXCEEDED; exit_code 4" OOM_STEP=2 FAKE_RG_RC=0 rg gate-a proj small "$SHA" > "$ROOT/otherlane.out" 2>&1; rc=$?
-# another lane's line is not this lane's verdict and not an OOM: with a clean exit code
-# this lane passed; the foreign budget line must not touch it.
-[[ $rc == 0 ]] || fail "a budget line for another lane changed this lane's result (exit $rc, expected 0)"
+check_a_different_lane_verdict_is_not_success
 not_contains "$ROOT/otherlane.out" 'BUDGET_EXCEEDED' 'another lane'"'"'s budget verdict is not printed as this lane'"'"'s'
 reset_logs
 FAKE_VERDICT_LINE="run-gate: lane 'small' verdict FAIL; exit_code 1; reason a test expected BUDGET_EXCEEDED" OOM_STEP=2 FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/reasonword.out" 2>&1; rc=$?
