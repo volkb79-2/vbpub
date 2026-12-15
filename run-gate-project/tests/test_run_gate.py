@@ -39891,6 +39891,41 @@ class TestTempRootConfig:
         assert symlink.is_symlink()
         assert regular_file.is_file()
 
+    def test_doctor_prune_invalid_temp_root_deletes_nothing(
+            self, tmp_path, monkeypatch, capsys):
+        repo = make_repo(tmp_path)
+        bad_root = tmp_path / "configured:bad"
+        project = make_project(
+            repo, self._HOST_LANE.replace(
+                "[environments.local]",
+                f"[defaults]\ntemp_root = {json.dumps(str(bad_root))}\n"
+                "[environments.local]"))
+        default = tmp_path / "system-temp"
+        default.mkdir()
+        system_stale = default / f"run-gate-{self._RUN_ID}"
+        system_stale.mkdir()
+        system_marker = system_stale / "preserve"
+        system_marker.write_text("keep")
+        repo_store = repo / ".run-gate"
+        repo_store.mkdir(exist_ok=True)
+        repo_stale = repo_store / "run-gate-test-prune-invalid-root"
+        repo_stale.mkdir()
+        repo_marker = repo_stale / "preserve"
+        repo_marker.write_text("keep")
+        old = (time.time() - 7200,) * 2
+        os.utime(system_stale, old)
+        os.utime(repo_stale, old)
+        monkeypatch.setattr(run_gate.tempfile, "gettempdir",
+                            lambda: str(default))
+        monkeypatch.chdir(project)
+
+        assert run_gate.main(["doctor", "--prune", "--older-than", "1h"]) == 2
+        error = capsys.readouterr().err
+        assert "temp_root" in error
+        assert "invalid for Docker mount syntax" in error
+        assert system_marker.is_file()
+        assert repo_marker.is_file()
+
     def test_doctor_records_the_configured_temp_root(
             self, tmp_path, monkeypatch, capsys):
         """`doctor` must report an OK root and FAIL a broken one, and neither
