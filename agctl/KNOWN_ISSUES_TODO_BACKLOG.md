@@ -386,9 +386,10 @@ saying so, not drop it silently.
 
 ## AGC-12 — the deterministic selector: policy in, explanation out
 
-**State:** CODE LANDED 2026-12-15 (`selection.py` + `agctl select` + `[[selection]]` policy in
-`agctl.toml`), 761 tests at 100.00% line and branch coverage on the dev host; the lane PASS is
-pending. · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` sections 5-7, `scripts/controller/docs/ROUTE-SELECTION-FINDINGS-AND-PLAN-2026-12-13.md`
+**State:** CLOSED 2026-12-15 — `0d29dd5a4` (`selection.py` + `agctl select` + `[[selection]]`
+policy), judged PASS by `rgw-20261215T024829-p3830671-assay-v1001`: R0/R1/R3 all PASS,
+2929/2929 statements and 1062/1062 branches, canary `control_outcome: PASS`,
+`binding = verified`. · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` sections 5-7, `scripts/controller/docs/ROUTE-SELECTION-FINDINGS-AND-PLAN-2026-12-13.md`
 
 **Problem.** There is no machine suitability model and no explained selection. The controller
 chooses a route name by hand; availability, reset order and task class live in prose, in
