@@ -40040,6 +40040,31 @@ class TestTempRootConfig:
         assert f"would remove {configured}\n" not in output
         assert configured.is_dir()
 
+    def test_prune_preserves_legacy_named_ancestor_of_configured_root(
+            self, tmp_path, monkeypatch, capsys):
+        # Isolated equivalent of /tmp/run-gate-test-keep/sub: the system-temp
+        # scan sees the legacy-named parent directly and must not remove it.
+        system_temp = tmp_path / "system-temp"
+        system_temp.mkdir()
+        ancestor = system_temp / "run-gate-test-keep"
+        configured = ancestor / "sub"
+        configured.mkdir(parents=True)
+        repo = make_repo(tmp_path)
+        project = make_project(
+            repo, self._HOST_LANE.replace(
+                "[environments.local]",
+                f"[defaults]\ntemp_root = {json.dumps(str(configured))}\n"
+                "[environments.local]"))
+        os.utime(ancestor, (time.time() - 7200,) * 2)
+        monkeypatch.setattr(run_gate.tempfile, "gettempdir",
+                            lambda: str(system_temp))
+        monkeypatch.chdir(project)
+        assert run_gate.main(["doctor", "--prune", "--older-than", "1h",
+                              "--dry-run"]) == 0
+        output = capsys.readouterr().out
+        assert f"would remove {ancestor}" not in output
+        assert ancestor.is_dir() and configured.is_dir()
+
     def test_project_beats_central_and_central_beats_builtin(self, tmp_path):
         project_file = tmp_path / "run-gate.toml"
         central_file = tmp_path / "run-gate.root.toml"
