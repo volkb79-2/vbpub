@@ -223,7 +223,38 @@ appended from the shared template set; run record and marker written like pi/cod
 
 ## AGC-18 — monitors are not trackable and agents cannot subscribe to one
 
-**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-keepalive.sh`, record §14.4
+**State:** DONE 2026-12-15 in `cb7c758a0`, all four wants · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `src/agctl/jobs.py`, `src/agctl/jobs_cli.py`, record §14.4
+
+**What landed.** The registry already had the file-shaped half (a record survives
+its producer, any session reads the same file); the CONTRACT was missing, which
+is why three of the four wants below were unmeetable when measured:
+
+1. **Registered** — the record now carries a required `owner` (refused blank, with
+   the reason) and an optional `watches`, so `job list` answers "who started this,
+   what is it waiting on" and not merely "a file exists".
+2. **Subscribe** — unchanged in mechanism (any session reads the same file), but
+   now exercised as a two-subscriber fan-out in `tests/test_jobs.py`.
+3. **Batched bounded wait** — every event carries a monotonic `seq` appended under
+   the same lock, and `subscribe --follow --after SEQ` returns only what followed.
+   The cursor is a `seq` and not a timestamp because the record's clock is
+   second-resolution: two events may share a second, so an `at`-keyed cursor would
+   either replay one or skip its neighbour. Two subscribers each keep their own
+   cursor and each spend ONE call on the window.
+4. **Loud on absence** — this was the measured defect and it was a silent
+   **exit 0 with no output**: `job subscribe --id typo` (and `--json` with an empty
+   events list) reported success for a monitor that did not exist, and
+   `read_events` returned `[]`. An empty list is indistinguishable from
+   "registered, nothing yet" — precisely the confusion §14.2 forbids. Both now
+   refuse with "no registered job" and exit 2.
+
+Verified: 794 passed, **100.00%** line+branch at the package's own floor.
+
+**Not built, deliberately (still true after the DONE — this is the ceiling of
+version one):** there is no push, no broker and no producer-side discovery; the
+"monitor" is a registered record plus an append-only log, exactly §14.4's
+"first version is a tracked registration + a bounded wait that returns what
+arrived". A monitor that stops emitting is visible as an un-advanced cursor, not
+as an error.
 
 **Problem.** Monitors exist only as a session's own `Monitor`/watcher process. Only
 `ctl-keepalive.sh` is shared. A monitor dies with the session that started it, cannot be discovered
