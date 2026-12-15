@@ -48,13 +48,15 @@ WantedBy=sysinit.target
 """
 
 
-def make(tmp_path: Path) -> Installer:
+def make(tmp_path: Path, **overrides) -> Installer:
+    tmp_path.mkdir(parents=True, exist_ok=True)
     config = Config(
         state_dir=str(tmp_path / "state"),
         log_dir=str(tmp_path / "logs"),
         telegram_bot_token="",
         telegram_chat_id="",
         credential_mode="systemd",
+        **overrides,
     )
     installer = Installer(config, HostActions(dry_run=True), inspect_host=False)
     installer.root_disk = "vda"
@@ -63,19 +65,24 @@ def make(tmp_path: Path) -> Installer:
     return installer
 
 
-def fake_swapon(tmp_path: Path, *, active: bool) -> tuple[Path, Path, Path]:
+def fake_swapon(
+    tmp_path: Path, *, active: bool, initially_active: tuple[Path, ...] = ()
+) -> tuple[Path, Path, Path]:
     swapon = tmp_path / "swapon"
     active_file = tmp_path / "active-swaps"
     log = tmp_path / "swapon.log"
-    active_file.write_text("", encoding="utf-8")
+    active_file.write_text(
+        "".join(f"{path}\n" for path in initially_active), encoding="utf-8"
+    )
+    log.write_text("", encoding="utf-8")
     swapon.write_text(
         """\
 #!/bin/sh
-printf '%s\\n' "$*" >> "$VBPUB_TEST_SWAP_LOG"
 if [ "$1" = "--show=NAME" ]; then
   [ "$VBPUB_TEST_SWAP_ACTIVE" = "1" ] && cat "$VBPUB_TEST_SWAP_NAMES"
   exit 0
 fi
+printf '%s\\n' "$*" >> "$VBPUB_TEST_SWAP_LOG"
 path=
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -94,13 +101,19 @@ printf '%s\\n' "$path" >> "$VBPUB_TEST_SWAP_NAMES"
 
 
 def run_activate_script(
-    tmp_path: Path, fstab: str, *, active: bool = True
+    tmp_path: Path,
+    fstab: str,
+    *,
+    active: bool = True,
+    initially_active: tuple[Path, ...] = (),
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     script = tmp_path / "vbpub-swap-activate"
     script.write_text(templates.SWAP_ACTIVATE_SCRIPT, encoding="utf-8")
     fstab_path = tmp_path / "fstab"
     fstab_path.write_text(fstab, encoding="utf-8")
-    swapon, active_file, log = fake_swapon(tmp_path, active=active)
+    swapon, active_file, log = fake_swapon(
+        tmp_path, active=active, initially_active=initially_active
+    )
     env = {
         **os.environ,
         "VBPUB_FSTAB": str(fstab_path),
@@ -135,6 +148,20 @@ def test_swap_activation_unit_literally_bypasses_generated_device_jobs(tmp_path)
     ) in [action.argv for action in installer.actions.planned]
     assert "RequiredBy=swap.target" in templates.SWAP_ACTIVATE_SERVICE
 
+    off = make(tmp_path / "off", swap_policy="off")
+    installed = {
+        "/etc/systemd/system/vbpub-swap-activate.service",
+        "/usr/lib/vbpub/vbpub-swap-activate",
+    }
+    off.actions.exists = lambda path: path in installed
+    off._disable_active_swap()
+    assert installed <= set(off.actions.dry_run_removals)
+    assert (
+        "/usr/bin/systemctl",
+        "disable",
+        "vbpub-swap-activate.service",
+    ) in [action.argv for action in off.actions.planned]
+
 
 def test_swap_activation_script_literally_uses_noauto_rows_and_their_priority_and_discard(
     tmp_path,
@@ -155,11 +182,26 @@ def test_swap_activation_script_literally_uses_noauto_rows_and_their_priority_an
     assert result.stdout == "vbpub-swap-activate: every configured swap source is active\n"
     assert result.stderr == ""
     assert log.read_text(encoding="utf-8").splitlines() == [
-        "--show=NAME --noheadings",
         f"{first} -p 10 --discard=once",
         f"{second} -p 20 --discard=pages",
     ]
     assert active_file.read_text(encoding="utf-8").splitlines() == [
+        str(first),
+        str(second),
+    ]
+
+    repeated, repeated_active, repeated_log = run_activate_script(
+        tmp_path,
+        (
+            f"{first} none swap sw,pri=10,discard=once,nofail,noauto 0 0\n"
+            f"{second} none swap sw,pri=20,discard=pages,nofail,noauto 0 0\n"
+        ),
+        initially_active=(first, second),
+    )
+    assert repeated.returncode == 0
+    assert repeated.stdout == "vbpub-swap-activate: every configured swap source is active\n"
+    assert repeated_log.read_text(encoding="utf-8") == ""
+    assert repeated_active.read_text(encoding="utf-8").splitlines() == [
         str(first),
         str(second),
     ]

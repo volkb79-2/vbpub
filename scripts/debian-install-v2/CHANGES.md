@@ -4,6 +4,49 @@ All notable changes to debian-install-v2 are recorded here.
 
 ## [Unreleased]
 
+### Fixed (installed swap activates after boot; the memory floor reaches /usr before local-fs)
+- A clean stage-two install rebooted with four correct 1 GiB `FSTYPE=swap`
+  PARTUUID partitions, all four `/dev/disk/by-partuuid/...` links present,
+  and all four rows in `/etc/fstab`, but `swapon --show` and `/proc/swaps`
+  empty. Starting one generated
+  `/dev/disk/by-partuuid/<id>.swap` also failed while its `.device` job was
+  the dependency; `swapon -a` immediately activated all four with
+  `PRIO=10`. The installed configuration was therefore proven good and only
+  the generated boot path was defective.
+- The reported 13 ms failure was measured originally at
+  `20:01:24.549835` ("Expecting device") to `20:01:24.562218` ("Job start
+  timed out"). A reconstructed boot did not reproduce a zero budget: the
+  generated device unit reported `JobTimeoutUSec=infinity
+  JobRunningTimeoutUSec=5s`; "Expecting device" was logged at monotonic
+  `18.960975`, the four job timeouts followed from `21.248972` through
+  `21.279443`, and `swap.target` was still reached at `21.287517`. This
+  refutes the narrower hypothesis that the whole budget was spent before
+  "Expecting device"; the measured defect is the generated swap/device job's
+  short running timeout and ordering, which allows zero-swap boots whether
+  the remaining budget is 13 ms or 2.3 s.
+- Installer fstab rows now use `nofail,noauto` and no longer carry
+  `x-systemd.device-timeout=5s`. `noauto` prevents systemd-fstab-generator
+  from enqueueing those generated swap jobs at all. The new
+  `/usr/lib/vbpub/vbpub-swap-activate` runs through
+  `vbpub-swap-activate.service` before `swap.target`, waits for every named
+  fstab source, activates it with the row's priority and discard policy,
+  verifies `/proc/swaps` through `swapon --show`, and exits non-zero naming
+  the absent or still-inactive source. The unit is `RequiredBy=swap.target`;
+  zero swap therefore makes `swap.target` dependency-failed rather than
+  looking healthy. On the reconstructed guest the fixed boot had all four
+  swaps active at monotonic `22.139702` and reached `swap.target` at
+  `22.178999`.
+- `vbpub-min-free-floor.service` failed `203/EXEC` at monotonic
+  `18.977072` because its script was under `/usr/local`, a separate btrfs
+  subvolume in this layout. `usr-local.mount` became active at `27.199456`
+  and `local-fs.target` at `28.251538`, after the unit needed the file.
+  Keeping `DefaultDependencies=no` and `Before=sysinit.target` is intentional
+  for the memory floor; adding `After=local-fs.target` would create an
+  impossible ordering. The executable now lives on the root subvolume at
+  `/usr/lib/vbpub/vbpub-min-free-floor`, and an old `/usr/local/sbin` copy is
+  removed when present. The fixed boot ran it successfully at monotonic
+  `19.689432`, before `/usr/local` mounted at `25.400530`.
+
 ### Added (`tmp_size_gib`: an explicit /tmp tmpfs ceiling)
 - New optional config key `tmp_size_gib` (1–1024 GiB, or `null` for the
   derived default). The installer writes a `tmp.mount` drop-in
@@ -146,7 +189,8 @@ All notable changes to debian-install-v2 are recorded here.
   contiguous tail swaps, then clears signatures and restores regular swaps.
   Added resume handling for the live table/step state and fail-closed handling
   for in-use, foreign-signed, or unreapable targets. Installer-written swap
-  fstab rows now include `nofail,x-systemd.device-timeout=5s`.
+  fstab rows at that milestone included `nofail,x-systemd.device-timeout=5s`;
+  the Unreleased boot-activation fix supersedes that generated-device path.
 - The legacy `partitioning.iobench_raw_gb` key is accepted only when absent or
   `false`; integer values fail with `iobench_raw_removed`. The install runner
   opts into iobench `raw_write` while retaining its exact size and PARTUUID
