@@ -265,7 +265,7 @@ def test_non_object_settings_and_non_object_model_entry_are_skipped(metrics, tmp
     # global default the session may never have had. The earlier expectation here
     # asserted 240000, which is the rule that was rejected.
     assert metrics.window_for_model(None, settings_paths=[malformed_entry]) == (
-        None, "unknown (transcript names no model)")
+        None, "unknown (no model found in the transcript)")
 
 
 def test_a_top_level_auto_is_unknown_and_blocks_a_lower_priority_value(metrics, tmp_path):
@@ -663,18 +663,22 @@ def test_an_unreadable_transcript_does_not_lose_the_other_files(metrics, monkeyp
 
     This is the series review's non-blocking finding made a witness: before the
     fix `load_calls` raised straight through `cmd_pressure`, so the first bad path
-    ended the run with a traceback, the files after it were never reported, and
-    the process exited 0 on an exception path -- a caller reading only the exit
-    status was told the whole run succeeded.
+    ended the run with a traceback and the files after it were never reported.
+    (The exit code was NOT the defect: an uncaught exception exits 1, and I had
+    wrongly measured 0 by reading `$?` after a pipe -- L4. The paired fix-review
+    caught that, so the claim here is corrected rather than repeated.)
 
     The witness names BOTH halves: the good file still prints, and the status is
     NON-ZERO so a scripted caller learns that something was not answered for.
     """
     good = _write_jsonl(tmp_path / "good.jsonl", [_call(20_000, uid="a")])
     missing = tmp_path / "missing.jsonl"       # never created
-    out = capsys.readouterr()
+    # THE MISSING FILE GOES FIRST. With the good file first, "the good file still
+    # prints" would also pass for a loop that stops after reporting a failure it
+    # has already reached -- it never had to recover from anything. Order is the
+    # whole evidence here (paired fix-review, non-blocking finding 4).
     with pytest.raises(SystemExit) as raised:
-        _run_cli(metrics, monkeypatch, capsys, "pressure", str(good), str(missing))
+        _run_cli(metrics, monkeypatch, capsys, "pressure", str(missing), str(good))
     assert raised.value.code == 2
     text = capsys.readouterr()
     assert "=== good.jsonl ===" in text.out          # the readable file still answered
