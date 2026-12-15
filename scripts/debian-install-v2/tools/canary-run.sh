@@ -32,8 +32,12 @@ canary() {
   # shellcheck disable=SC2064
   trap "rm -rf '$work'" RETURN
 
+  # The canaries exercise the tracked project. Generated VM disks, run logs,
+  # evidence and tool state can be many GiB and are not part of that tree.
   tar -C "$project_dir" \
-      --exclude=__pycache__ --exclude=.pytest_cache \
+      --exclude=__pycache__ --exclude=.pytest_cache --exclude=.coverage \
+      --exclude=.run-gate --exclude=.assay \
+      --exclude=vm-lab --exclude=artifacts --exclude=logs --exclude=evidence \
       -cf - . | tar -C "$work" -xf -
 
   if ! "$python_bin" - "$work/$file" "$find" "$replace" <<'PY'
