@@ -476,6 +476,36 @@ def routes_view(
     return 0
 
 
+def sessions_view(
+    args: argparse.Namespace, runtime: CliRuntime, *, env: Mapping[str, str] | None = None
+) -> int:
+    """The `sessions` handler: read both stores and say how each one resumes (AGC-23).
+
+    Read-only and store-agnostic: it never moves a file. The operator's complaint was
+    that a session they wanted to continue could not be FOUND, not that it was lost,
+    so the answer is a listing with the mechanism named per row.
+    """
+
+    from . import sessions as session_reader
+
+    environment = os.environ if env is None else env
+    root = getattr(args, "root", None)
+    limit = getattr(args, "limit", None)
+    if limit is not None and limit < 0:
+        raise CliFailure("--limit must not be negative", exit_code=2)
+    # `home` is threaded rather than read straight from `os.environ`, so the verb is
+    # testable without mutating the process environment.
+    stores = session_reader.discover(
+        Path(os.path.expanduser(root)) if root else None,
+        home=environment.get("HOME"),
+    )
+    if runtime.json_mode:
+        runtime.output.primary(session_reader.payload(stores))
+    else:
+        runtime.output.primary(session_reader.render(stores, limit=limit))
+    return 0
+
+
 def select_view(
     args: argparse.Namespace,
     runtime: CliRuntime,
@@ -945,6 +975,38 @@ def build_cli(cli_identity: CliIdentity | None = None):
                 ),
             ),
             handler=routes_view,
+        ),
+    )
+    registry.register(
+        VerbSpec(
+            "sessions",
+            description="list the controller's pi sessions in BOTH stores -- the flat directory "
+            "the kit writes and the per-project directory the harness's /resume lists -- with the "
+            "resume mechanism each one actually needs (AGC-23; read-only)",
+            group="EXPLORATION",
+            examples=(
+                "agctl sessions",
+                "agctl sessions --json",
+                "agctl sessions --limit 20",
+                "agctl sessions --root ~/.pi/agent/sessions",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--root",),
+                    "the session root to read (default: ~/.pi/agent/sessions)",
+                    group="INPUT",
+                    metavar="PATH",
+                ),
+                OptionSpec(
+                    ("--limit",),
+                    "show only the N newest sessions per store; the count of the rest is still printed",
+                    group="OUTPUT CONTROL",
+                    metavar="N",
+                    parser_kwargs={"type": int},
+                ),
+            ),
+            handler=sessions_view,
         ),
     )
     from .context.verbs import build_context_cli
