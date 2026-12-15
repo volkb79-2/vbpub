@@ -39758,7 +39758,7 @@ class TestTempRootConfig:
 
     @pytest.mark.parametrize("condition", [
         "missing", "file", "symlink", "unwritable", "unmapped",
-        "tmpfs-root", "mkdir-denied",
+        "tmpfs-root", "invalid-host-source", "mkdir-denied",
     ])
     def test_invalid_configured_root_refuses_before_lane_without_fallback(
             self, tmp_path, monkeypatch, capsys, condition):
@@ -39797,11 +39797,14 @@ class TestTempRootConfig:
                     raise run_gate.GateInfraError("no bind mount maps root")
                 return original_physical(path, *args, **kwargs)
             monkeypatch.setattr(run_gate, "physical_path", physical)
-        if condition == "tmpfs-root":
+        if condition in ("tmpfs-root", "invalid-host-source"):
             original_physical = run_gate.physical_path
+            mount_root = ("/" if condition == "tmpfs-root"
+                          else "/host/gate,scratch")
+            fstype = "tmpfs" if condition == "tmpfs-root" else "ext4"
             mountinfo = ("1 0 0:1 / / rw - overlay overlay rw\n"
-                         f"2 1 0:2 / {configured} rw,nosuid,nodev "
-                         "- tmpfs tmpfs rw")
+                         f"2 1 0:2 {mount_root} {configured} "
+                         f"rw,nosuid,nodev - {fstype} source rw")
             monkeypatch.setattr(
                 run_gate, "physical_path",
                 lambda path: original_physical(
@@ -39819,6 +39822,9 @@ class TestTempRootConfig:
         assert "temp_root" in error and str(configured) in error
         if condition == "tmpfs-root":
             assert "has no host-side counterpart" in error
+        if condition == "invalid-host-source":
+            assert "temp root host source" in error
+            assert "invalid for Docker mount syntax" in error
         assert not marker.exists(), "configured root refusal came after lane execution"
         assert not list(default.glob("run-gate-*"))
         assert not (repo / ".run-gate" / "tmp").exists()
