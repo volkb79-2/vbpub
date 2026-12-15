@@ -480,11 +480,13 @@ the wheel installing the skills.
 
 ## AGC-14 — series review has no rule paragraph, the E-021 yield block names one harness, and OpenCode and Claude have no contract
 
-**State:** open — gap 1 and 2 (the rule paragraph, the yield block's harness text) stand. Gap 3's **Claude half is
+**State:** open — gap 1 (the series paragraph in `implementer-prompt-rules.md`) stands;
+gap 2 (the successor block naming one wrapper) FIXED 2026-12-15. Gap 3's **Claude half is
 SHIPPED** (`57d317fce`/`e5318ea29`, see AGC-17), and the stale sentence is corrected below. The `ctl harness` table
 defect that correction uncovered is **FIXED** (`717bf8534`) with a witness that derives it from the dispatcher.
 · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `implementer-prompt-rules.md` (no series paragraph),
-`implementer-yield-block.md` (names `pi-impl.sh`), `h-opencode-job.sh` (no rule file at all),
+`implementer-successor-block.md` (names `pi-impl.sh` — NOT the yield block, which is clean; the
+claim was mis-attributed here at filing), `h-opencode-job.sh` (no rule file at all),
 `h-claude-job.sh`/`h-claude-review.sh`, `ctl:106,113`, `tests/test-ctl.sh`, AGC-10, AGC-17
 
 **Problem.** Three gaps the role work must close, measured by reading:
@@ -493,9 +495,14 @@ defect that correction uncovered is **FIXED** (`717bf8534`) with a witness that 
    specifies one, so a launcher rule file and the brief template disagree about what the contract
    is. If the role templates are to own the contract (AGC-10), the series paragraph must move into
    them, not stay in an unwritten brief rule.
-2. **The E-021 yield block is harness-specific by text.** `implementer-yield-block.md` says
-   "`pi-impl.sh` renders YOUR YIELD block"; `codex-impl.sh` appends it too. The text names one
-   wrapper while two append it, so a Codex implementer is told a falsehood about its own launch.
+2. **The E-021 successor block is harness-specific by text — FIXED 2026-12-15.** The sentence was
+   in `implementer-successor-block.md`, NOT `implementer-yield-block.md` (which is clean; the
+   filing attributed it to the wrong file and this entry now says so). The successor block told
+   a chain's successor "`pi-impl.sh` renders YOUR YIELD block", but `codex-impl.sh` renders it
+   too, so a Codex chain's successor was told a falsehood about its own launch. It now says the
+   implementer LAUNCHER renders it, names BOTH wrappers, and warns the successor not to assume
+   the wrapper its chain did not run. No test pinned the sentence: the block is controller-pasted
+   prose (BRIEF-TEMPLATE.md sed-renders it), not launcher output.
 3. **OpenCode and Claude have no role contract.** `h-opencode-job.sh` appends no rule paragraph at
    all — an OpenCode implementer gets no self-review step, no trailer instruction and no yield
    block — and `ctl` refuses `review -H opencode`.
