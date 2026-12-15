@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""``ctl relaunch`` — ask THIS session to be replaced on a new route (AGC-26).
+
+A session cannot relaunch itself onto newly installed infra. When a rollout changes
+what a harness would load — a skill installed by ``agctl skills install``, a
+wrapper's config block, a ``.env.controller`` value — the RUNNING process never
+sees it: **Claude Code reads its settings at process start and `/compact` does not
+reload them** (measured, ``settings-read-at-process-start.md``). The only remedies
+were "finish this session and relaunch by hand" or "start a new window".
+
+Why a VERB and not a hook. A ``Stop`` hook fires every turn and cannot tell an idle
+boundary from a waited-on human — the DEC-007 reasoning, which is why the state
+vocabulary also refused a hook as its writer. A session that decides it wants a new
+route SAYS SO, and this verb records that request; a distinct, detached helper
+carries it out.
+
+This file is the REQUEST half. It writes one marker file and exits::
+
+    $CONTROLLER_HOME/relaunch/<session>.request
+
+The file, never a process name, is the receipt. It carries the route the session
+wants (the AGC-20 dimensions), the session id to resume, the pane, and the OWNER's
+kernel start ticks so a reader can tell a live owner from a recycled pid — the same
+ownership discipline ``lib.sh``'s run and review receipts use. ``--status`` reads
+that file and reports ``pending`` / ``taken`` / ``refused`` / ``none`` from it.
+
+**The request is REFUSED unless the pane passes the same preflight `ctl compact`
+takes.** A wrong idle read kills a mid-work session, which is a data-loss class
+defect; so a busy pane, a draft in the input line, or a pane the tool cannot read
+is a refusal (exit 3), and nothing is written. Treating "could not read the pane" as
+idle is the failure this refuses to have.
+
+WHAT THIS VERB DOES NOT DO, said here so no caller assumes it: it does not exit the
+harness, and it does not launch anything. ``/exit`` is typed at an idle prompt by
+the helper, never a signal to a PID that may be someone else's (the devcontainer's
+PID-1 lesson).
+
+Exit codes:
+    0  the request was written (or ``--status`` succeeded and the marker says so)
+    2  bad arguments, an unwritable state directory, or a session name this tool
+       will not put in a path
+    3  the pane is not IDLE (busy, a draft, a dialog, or unreadable) — NOTHING written
+    4  the marker already exists (pending/refused) and --force was not given; with
+       ``--status``, the marker records ``refused``
+    5  ``--status``: the marker records a TAKEN owner that is gone (``orphaned``)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+# The pane markers are IMPORTED from ctl-compact.py rather than restated. Two tools
+# disagreeing about "idle" is how text gets typed into a running turn (the comment
+# above IDLE_MARKERS there says exactly this), and this verb refuses on the same
+# states the compaction helper waits for.
+SCRIPT_DIR = Path(__file__).resolve().parent
+
+
+def _load_compact_markers() -> Any:
+    """The pane classifier, loaded from ctl-compact.py BY PATH.
+
+    It is imported rather than copied because IDLE_MARKERS/BUSY_MARKERS/preflight are
+    the ONE authority on what "ready" means, and a second copy here would drift from
+    the file whose comment already warns that two tools disagreeing about "idle" is
+    how text lands in a running turn. Loaded by path because the file is a hyphenated
+    verb, not an importable module name.
+    """
+
+    import importlib.util
+    name = "ctl_compact_markers_source"
+    spec = importlib.util.spec_from_file_location(name, SCRIPT_DIR / "ctl-compact.py")
+    if spec is None or spec.loader is None:
+        raise SystemExit("ctl relaunch: cannot load ctl-compact.py (the pane-marker authority)")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+ctl_compact_markers = _load_compact_markers()
+
+SESSION_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+ROUTE_FIELDS = ("provider", "model", "thinking")
+
+
+# Refusal IS ctl-compact.py's class, not a second one: its preflight raises that type, and
+# catching a different class left every pane refusal as an uncaught traceback (measured
+# 2026-12-15: `can't find pane: %9` escaped `main`'s except clause and printed a stack).
+# Using the loaded class makes one exception vocabulary for both tools.
+Refusal = ctl_compact_markers.Refusal
+
+
+def state_dir(value: str | None) -> Path:
+    """The directory holding the request markers.
+
+    ``CONTROLLER_HOME/relaunch`` by default — the same home every other verb uses,
+    so a caller that set ``CONTROLLER_HOME`` writes and reads ONE estate.
+    """
+
+    if value:
+        home = Path(value).expanduser()
+    else:
+        home = Path(os.environ.get("CONTROLLER_HOME") or Path.home() / "controller").expanduser()
+    return home / "relaunch"
+
+
+def marker_path(directory: Path, session: str) -> Path:
+    # The session name reaches a PATH. An absolute name or a `..` component would
+    # land outside the directory (`Path(d) / "/etc/x"` IS `/etc/x`), so the name is
+    # a CLOSED TOKEN, validated before the join — the ctl-compact.py containment
+    # lesson, applied here because this name is caller-supplied.
+    if not SESSION_TOKEN_RE.match(session):
+        raise Refusal(
+            f"the session name {session!r} is not a plain token (letters, digits, dot, "
+            "underscore, dash; 64 max): it becomes part of a file name"
+        )
+    return directory / f"{session}.request"
+
+
+def read_fields(path: Path) -> dict[str, str]:
+    """The marker's ``KEY=value`` body, read by key. The FIRST line is the state word."""
+
+    fields: dict[str, str] = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return fields
+    for line in text.splitlines()[1:]:
+        if "=" in line:
+            key, _, value = line.partition("=")
+            fields[key] = value
+    return fields
+
+
+def owner_liveness(pid_text: str, ticks_text: str) -> str:
+    """``live`` / ``gone`` for a recorded owner, decided by /proc and kernel start ticks.
+
+    A recorded tick set that no longer matches the kernel's is a RECYCLED pid: the
+    owner is gone even though the number answers for a stranger. ``-`` is what
+    ``controller_pid_start_ticks`` prints when /proc cannot answer, so ``-`` means
+    "not there", never "a tick set that happens to differ".
+    """
+
+    if not pid_text.isdigit():
+        return "gone"
+    try:
+        stat = Path(f"/proc/{pid_text}/stat").read_text(encoding="utf-8")
+    except OSError:
+        return "gone"
+    rest = stat.rsplit(")", 1)[-1].split()
+    # field 22 of /proc/<pid>/stat is starttime; `rest` begins at field 3 (state),
+    # so field 22 is index 19 of the remainder.
+    kernel_ticks = rest[19] if len(rest) > 19 else ""
+    if ticks_text.isdigit() and kernel_ticks and kernel_ticks != ticks_text:
+        return "gone"
+    return "live"
+
+
+def marker_state(path: Path) -> tuple[str, dict[str, str]]:
+    """One word, always — so a reader never has to guess what "no output" meant.
+
+    ``PENDING`` carries NO owner, deliberately. The verb that WRITES the marker is a
+    one-shot CLI that exits within milliseconds, so recording ITS pid would make every
+    fresh request read ``orphaned`` moments later (measured 2026-12-15: a marker written
+    by a live process read orphaned on the next call). Ownership belongs to whoever
+    TAKES the request, and ``TAKEN`` is that claim — a helper writes ``TAKEN`` with its
+    own pid and start ticks. So the states are:
+
+        none      no marker: nothing was ever requested (or it was cleared)
+        pending   a request exists and NOBODY has taken it yet
+        taken     a helper claimed it; whether the claim is still live is a second question
+        orphaned  the marker records a refused OR a taken owner that has since gone —
+                  both mean "a human must look", and the fields say which
+        refused   the helper declined to act (its reason is a field)
+        unreadable the first line is not a state this tool writes
+    """
+
+    if not path.exists():
+        return "none", {}
+    fields = read_fields(path)
+    try:
+        word = path.read_text(encoding="utf-8").splitlines()[0].strip()
+    except OSError:
+        return "unreadable", fields
+    if word.startswith("STATE="):
+        word = word[len("STATE="):]
+    if word == "PENDING":
+        return "pending", fields
+    if word == "REFUSED":
+        return "refused", fields
+    if word == "TAKEN":
+        liveness = owner_liveness(fields.get("OWNER_PID", ""), fields.get("OWNER_START_TICKS", ""))
+        return ("taken" if liveness == "live" else "orphaned"), fields
+    return "unreadable", fields
+
+
+def write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(text, encoding="utf-8")
+    os.replace(temp, path)
+
+
+def request(args: argparse.Namespace) -> dict[str, Any]:
+    directory = state_dir(args.controller_home)
+    path = marker_path(directory, args.session)
+    # A marker that already exists is NOT overwritten blindly: it names a request
+    # somebody is holding, and replacing it would silently retarget their relaunch.
+    state, _ = marker_state(path)
+    # ANY existing marker needs --force, not just a live one: a TAKEN marker names a helper
+    # holding this request, a PENDING one is work someone has yet to do, and a REFUSED one is
+    # a decision a human must read before it is replaced. Overwriting any of them silently
+    # would retarget a relaunch that is already in motion.
+    if state not in ("none", "unreadable") and not args.force:
+        raise Refusal(
+            f"a relaunch request for {args.session!r} is already {state} at {path}; "
+            "pass --force only if you know that request is stale",
+            exit_code=4,
+        )
+    pane = args.pane
+    if not pane:
+        raise Refusal("--pane %N is required to write a relaunch request (it is the pane to replace)")
+    facts = ctl_compact_markers.preflight(pane)
+    # A RELAUNCH has a STRICTER bar than a compaction, and the difference is deliberate:
+    # ctl-compact.py accepts `own_turn` (harness generating, EMPTY prompt) because a session
+    # compacting ITSELF is exactly that state. A relaunch EXITS the session, so an own turn
+    # means ending a session mid-work, and a DRAFT means someone is typing there -- both are
+    # the data-loss class this verb refuses. Everything ctl-compact.py's `ready` permits
+    # MINUS the two states a relaunch must never act on.
+    if not (facts["idle"] and not facts["draft"] and not facts["dialog"]):
+        if facts["draft"]:
+            reason = "a draft is typed in the input line"
+        elif facts["dialog"]:
+            reason = "a dialog is open"
+        elif facts.get("busy_marker"):
+            reason = f"busy ({facts['busy_marker']})"
+        else:
+            reason = "no idle prompt box"
+        raise Refusal(
+            f"pane {pane} is not IDLE for a relaunch: {reason}; a relaunch exits the session, so it "
+            f"is only requested from an idle prompt (footer tail: {facts.get('frame_tail')})",
+            exit_code=3,
+        )
+    route = {field: getattr(args, field) or "" for field in ROUTE_FIELDS}
+    # NO OWNER FIELDS: the writer exits immediately, so its pid would describe nothing.
+    # `TAKEN` is where an owner is recorded (see marker_state's docstring).
+    body = [
+        "STATE=PENDING",
+        f"SESSION={args.session}",
+        f"PANE={pane}",
+        f"RESUME_SESSION_ID={args.resume_session_id or ''}",
+        f"REQUESTED_AT={args.now}",
+    ]
+    body.extend(f"ROUTE_{field.upper()}={route[field]}" for field in ROUTE_FIELDS)
+    write_atomic(path, "\n".join(body) + "\n")
+    return {
+        "schema": "agctl-relaunch/1",
+        "outcome": "requested",
+        "marker": str(path),
+        "session": args.session,
+        "pane": facts,
+        "route": route,
+        "resume_session_id": args.resume_session_id or None,
+        "next": "a helper waits for this pane to be idle, types /exit (never a signal), waits for the "
+                "pane to go dead, then relaunches with the named route; this verb launched nothing",
+    }
+
+
+def status(args: argparse.Namespace) -> dict[str, Any]:
+    directory = state_dir(args.controller_home)
+    path = marker_path(directory, args.session)
+    state, fields = marker_state(path)
+    out = {"schema": "agctl-relaunch-status/1", "marker": str(path), "state": state, **fields}
+    return out
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ctl relaunch",
+        description="Record a request for THIS session to be replaced on a new route (AGC-26). "
+                    "Writes one marker and exits; it exits nothing and launches nothing.",
+    )
+    parser.add_argument("--session", required=True, metavar="NAME",
+                        help="the session this request is for (a plain token; it names the marker file)")
+    # NOT required here: `--status` reads a marker and needs no pane. The WRITE path
+    # refuses a missing pane by name in `request()`, so the requirement is stated
+    # where it applies instead of making `--status` demand an irrelevant argument.
+    parser.add_argument("--pane", default="", metavar="%N",
+                        help="the tmux pane this session runs in (TMUX_PANE); required to write a request")
+    parser.add_argument("--status", action="store_true",
+                        help="report the marker's state instead of writing one")
+    parser.add_argument("--force", action="store_true",
+                        help="replace a PENDING/TAKEN marker (only for a request you know is stale)")
+    parser.add_argument("--provider", metavar="P", help="the route provider this session wants (AGC-20)")
+    parser.add_argument("--model", metavar="M", help="the route model this session wants (AGC-20)")
+    parser.add_argument("--thinking", metavar="T", help="the route effort this session wants (AGC-20)")
+    parser.add_argument("--resume-session-id", metavar="ID", dest="resume_session_id",
+                        help="the harness session id the relaunch should --resume")
+    parser.add_argument("--controller-home", metavar="DIR",
+                        help="controller home holding relaunch/ (default CONTROLLER_HOME)")
+    parser.add_argument("--now", default="", metavar="UTC",
+                        help="the request's UTC timestamp (tests pin it; default: read from the clock)")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.now:
+        import datetime as dt
+        args.now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        if args.status:
+            print(json.dumps(status(args), sort_keys=True))
+            state = status(args)["state"]
+            if state == "refused":
+                return 4
+            if state == "orphaned":
+                return 5
+            return 0
+        print(json.dumps(request(args), sort_keys=True))
+        return 0
+    except Refusal as refusal:
+        print(f"ctl relaunch: {refusal}", file=sys.stderr)
+        return refusal.exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
