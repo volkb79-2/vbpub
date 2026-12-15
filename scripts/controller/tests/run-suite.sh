@@ -69,6 +69,7 @@ files=(
   "$SCRIPT_DIR/test-pi-impl.sh"
   "$SCRIPT_DIR/test-pi-rpc.sh"
   "$SCRIPT_DIR/test-pi-ctl.sh"
+  "$SCRIPT_DIR/test-pi-route-override.sh"
   "$SCRIPT_DIR/test-pi-ctl-send.sh"
   "$SCRIPT_DIR/test-pi-pidns.sh"
   "$SCRIPT_DIR/test-pi-review.sh"
@@ -128,6 +129,7 @@ bash "$SCRIPT_DIR/test-codex-parity.sh" || exit $?
 bash "$SCRIPT_DIR/test-wrappers.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-impl.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-ctl.sh" || exit $?
+bash "$SCRIPT_DIR/test-pi-route-override.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-ctl-send.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-pidns.sh" || exit $?
 node --test --test-timeout=60000 --test-reporter=tap "$SCRIPT_DIR/test-pi-ctx.mjs" "$SCRIPT_DIR/test-pi-ctx-note.mjs" || exit $?
