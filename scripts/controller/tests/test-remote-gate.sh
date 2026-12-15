@@ -6,7 +6,7 @@ unset CONTROLLER_REMOTE_GATE_HOSTS CONTROLLER_REMOTE_HOSTS_FILE CONTROLLER_REMOT
 unset CONTROLLER_REMOTE_GATE_WORKROOT CONTROLLER_REMOTE_GATE_PY_REF CONTROLLER_REMOTE_REPO_NAME CONTROLLER_REMOTE_SLOTS CONTROLLER_REMOTE_BUDGET_MB CONTROLLER_REMOTE_WEIGHTS_FILE
 unset CONTROLLER_REMOTE_WEIGHT_MB CONTROLLER_REMOTE_SLOT_WAIT_S CONTROLLER_REMOTE_DRYRUN CONTROLLER_REMOTE_DRY_HOLD CONTROLLER_REMOTE_OUT CONTROLLER_REMOTE_WAIT_PSI
 unset REMOTE_GATE_V1001_SLOTS REMOTE_GATE_V1001_BUDGET_MB REMOTE_GATE_WEIGHT_MB REMOTE_GATE_SLOT_WAIT_S REMOTE_GATE_WAIT_PSI REMOTE_GATE_DRYRUN REMOTE_GATE_DRY_HOLD REMOTE_GATE_PY
-unset FAKE_RESULT_JSON
+unset FAKE_RESULT_JSON FAKE_LANE_LOG_ABSENT
 CHECK_ONLY=${REMOTE_GATE_CHECK_ONLY:-}
 unset REMOTE_GATE_CHECK_ONLY
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -99,7 +99,8 @@ open(os.path.join(d, "job.log"), "w").write(os.environ.get(
     "FAKE_JOB_LOG", f"2026-12-13T00:00:00Z checkout /x at {sha}\n"))
 # like the real lane.log: the lane's own output, then run-gate's verdict line for this lane last
 vline = os.environ.get("FAKE_VERDICT_LINE", f"run-gate: lane '{lane}' verdict PASS; exit_code 0")
-open(os.path.join(d, "lane.log"), "w").write(os.environ.get("FAKE_LANE_LOG", "lane ok\n") + vline + "\n")
+if os.environ.get("FAKE_LANE_LOG_ABSENT") != "1":
+    open(os.path.join(d, "lane.log"), "w").write(os.environ.get("FAKE_LANE_LOG", "lane ok\n") + vline + "\n")
 if "FAKE_RESULT_JSON" in os.environ:
     open(os.path.join(d, "result.json"), "w").write(os.environ["FAKE_RESULT_JSON"] + "\n")
 meta = {"name": name, "host": "r1002", "repo": "vbpub", "run_gate": "/fake/run-gate", "lane": lane,
@@ -220,8 +221,15 @@ run_unknown_lane() {
     FAKE_LANE_LOG="$UNKNOWN_LANE_DIAGNOSTIC"$'\n' OOM_STEP=0 FAKE_RG_RC=0 \
     rg gate-a proj suite "$SHA" > "$output" 2>&1
 }
+run_unknown_lane_without_lane_log() {
+  local output=$1
+  FAKE_LANE_LOG_ABSENT=1 FAKE_JOB_LOG="2026-12-13T00:00:00Z checkout /x at $SHA" FAKE_VERDICT_LINE=$UNKNOWN_LANE_VERDICT \
+    FAKE_RESULT_JSON="{\"lane\":\"suite\",\"verdict\":\"ERROR\",\"exit_code\":2,\"sha\":\"$SHA\",\"binding\":\"requested\"}" \
+    OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj suite "$SHA" > "$output" 2>&1
+}
 check_an_unknown_lane_is_not_success() {
   local rc=0
+  reset_logs
   grep -Fq '[lanes.suite]' "$ROOT/repo/proj/run-gate.toml" && fail 'the refusal fixture unexpectedly declares suite'
   run_unknown_lane "$ROOT/unknown-lane.out" || rc=$?
   [[ $rc != 0 ]] || fail 'a created unknown-lane ERROR record exited zero'
@@ -229,6 +237,26 @@ check_an_unknown_lane_is_not_success() {
   contains "$ROOT/unknown-lane.out" "$UNKNOWN_LANE_DIAGNOSTIC" 'the run-gate known-lanes diagnostic is passed through unchanged'
   contains "$ROOT/unknown-lane.out" "$UNKNOWN_LANE_VERDICT" 'the pinned unknown-lane verdict is printed'
   contains "$ROOT/unknown-lane.out" "run record: $ROOT/controller/remote-gates/" 'the refusal names its created run record'
+}
+check_a_created_record_with_no_verdict_line_is_not_success() {
+  local rc=0
+  reset_logs
+  FAKE_LANE_LOG='' FAKE_JOB_LOG="2026-12-13T00:00:00Z checkout /x at $SHA" FAKE_VERDICT_LINE='' \
+    FAKE_RESULT_JSON="{\"lane\":\"small\",\"verdict\":\"UNKNOWN\",\"exit_code\":0,\"sha\":\"$SHA\",\"binding\":\"requested\"}" \
+    OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj small "$SHA" > "$ROOT/no-verdict.out" 2>&1 || rc=$?
+  [[ $rc == 1 ]] || fail "a created run record without a pinnable verdict exited $rc, expected 1"
+  contains "$ROOT/no-verdict.out" 'verdict:  NO VERDICT LINE' 'a created record without a verdict is reported explicitly'
+  contains "$ROOT/no-verdict.out" "lane 'small' has non-PASS verdict NO VERDICT LINE" 'a missing verdict is rejected as a non-PASS result'
+}
+check_a_created_record_with_no_verdict_and_binding_still_fails() {
+  local rc=0
+  reset_logs
+  grep -Fq '[lanes.suite]' "$ROOT/repo/proj/run-gate.toml" && fail 'the refusal fixture unexpectedly declares suite'
+  run_unknown_lane_without_lane_log "$ROOT/unknown-lane-no-log.out" || rc=$?
+  [[ $rc == 2 ]] || fail "an unknown lane with absent lane.log exited $rc, expected 2"
+  contains "$ROOT/unknown-lane-no-log.out" 'known lanes were not captured; inspect run record:' \
+    'an absent lane.log fails closed and points to the run record instead of claiming known lanes are shown'
+  [[ $(find "$ROOT/controller/remote-gates" -name lane.log | wc -l) == 0 ]] || fail 'the absent-lane.log fixture unexpectedly created a lane.log'
 }
 check_a_pass_still_exits_zero() {
   reset_logs
@@ -284,31 +312,48 @@ check_classifier_reversion_is_detected() {
 import pathlib, sys
 path = pathlib.Path(sys.argv[1])
 source = path.read_text()
-hunk = '''# rg_is_shard is set only for a shard PASS; that also has rg_verdict=PASS. Require a pinned verdict:
-# a missing line or another lane's line is not this invocation's verdict.
-if (( run_created )) && [[ -n $rg_verdict && $rg_verdict != PASS ]]; then
-  if [[ $rg_verdict == ERROR && $result_exit_code == 2 && $rg_line == *"unknown lane '$lane'"* ]]; then
-    echo "remote-gate.sh: run-gate refused lane '$lane' (ERROR; result.json exit_code 2); run record: $run_dir (result: $run_dir/result.json); choose one of the known lanes shown below"
-    known_lanes_line=$(awk -v lane="$lane" '
-      index($0, "run-gate: unknown lane \\047" lane "\\047") == 1 && index($0, "known lanes:") { print; exit }
-    ' "$run_dir/lane.log" 2>/dev/null)
-    [[ -z $known_lanes_line ]] || printf '%s\\n' "$known_lanes_line"
-    exit 2
+hunk = '''# A shard reaches this classifier with rg_verdict=PASS only when its pinned line says PASS.
+# Success requires both that verdict and the checked host checkout; every other created record fails closed.
+gate_passed=0
+if (( run_created && checked >= 1 )) && [[ $rg_verdict == PASS ]]; then gate_passed=1; fi
+if (( run_created && unknown_lane_refusal )); then
+  known_lanes_line=$(awk -v lane="$lane" '
+    index($0, "run-gate: unknown lane \\047" lane "\\047") == 1 && index($0, "known lanes:") { print; exit }
+  ' "$run_dir/lane.log" 2>/dev/null)
+  if [[ -n $known_lanes_line ]]; then
+    echo "remote-gate.sh: run-gate refused lane '$lane' (ERROR; result.json exit_code 2); run record: $run_dir; choose one of the known lanes shown below"
+    printf '%s\\n' "$known_lanes_line"
+  else
+    echo "remote-gate.sh: run-gate refused lane '$lane' (ERROR; result.json exit_code 2); known lanes were not captured; inspect run record: $run_dir"
   fi
-  failure_rc=$rc
-  (( failure_rc != 0 )) || failure_rc=1
+  exit 2
+fi
+if (( gate_passed )); then
+  if (( rc == 0 )); then exit 0; fi
+  echo "remote-gate.sh: lane '$lane' has a pinned PASS but the runner exited $rc; run record: $run_dir (result: $run_dir/result.json)"
+  exit "$rc"
+fi
+failure_rc=$rc
+(( failure_rc != 0 )) || failure_rc=1
+if (( run_created )); then
   echo "remote-gate.sh: lane '$lane' has non-PASS verdict ${rg_verdict:-NO VERDICT LINE}; run record: $run_dir (result: $run_dir/result.json)"
   [[ -z $rg_line ]] || printf 'remote-gate.sh: pinned verdict line: %s\\n' "$rg_line"
-  exit "$failure_rc"
+else
+  echo "remote-gate.sh: runner exited $rc without creating a run record"
 fi
+exit "$failure_rc"
 '''
 if source.count(hunk) != 1:
     raise SystemExit(1)
 path.write_text(source.replace(hunk, "", 1))
 PY
-  # Removing the new classifier cannot invalidate the unchanged PASS/unbound-PASS controls;
-  # the two new non-PASS witnesses must fail against this scratch copy.
-  for check in check_an_unknown_lane_is_not_success check_a_lane_fail_is_distinguishable_from_a_refusal; do
+  # Removing exactly the final classifier must break every false-success witness, while the
+  # established bound-PASS and unbound-PASS controls remain valid against the scratch copy.
+  for check in \
+    check_an_unknown_lane_is_not_success \
+    check_a_created_record_with_no_verdict_line_is_not_success \
+    check_a_created_record_with_no_verdict_and_binding_still_fails \
+    check_a_lane_fail_is_distinguishable_from_a_refusal; do
     rc=0
     if REMOTE_GATE_SCRIPT=$reverted REMOTE_GATE_CHECK_ONLY=$check bash "$SCRIPT_DIR/test-remote-gate.sh" > "$ROOT/reverted-$check.out" 2>&1; then
       fail "$check unexpectedly passed with the classifier hunk reverted"
@@ -321,16 +366,28 @@ PY
         contains "$ROOT/reverted-$check.out" 'FAIL: a created unknown-lane ERROR record exited zero' \
           'the unknown-lane witness fails on its non-zero assertion after reverting the classifier'
         ;;
+      check_a_created_record_with_no_verdict_line_is_not_success)
+        contains "$ROOT/reverted-$check.out" 'FAIL: a created run record without a pinnable verdict exited 0, expected 1' \
+          'the no-verdict witness fails on its non-zero assertion after reverting the classifier'
+        ;;
+      check_a_created_record_with_no_verdict_and_binding_still_fails)
+        contains "$ROOT/reverted-$check.out" 'FAIL: an unknown lane with absent lane.log exited 0, expected 2' \
+          'the absent-lane.log witness fails on its refusal-code assertion after reverting the classifier'
+        ;;
       check_a_lane_fail_is_distinguishable_from_a_refusal)
         contains "$ROOT/reverted-$check.out" 'FAIL: unknown-lane refusal exited 0, expected 2' \
           'the FAIL/refusal witness fails on its refusal-code assertion after reverting the classifier'
         ;;
     esac
   done
+  for check in check_a_pass_still_exits_zero check_an_unbound_pass_still_exits_three; do
+    REMOTE_GATE_SCRIPT=$reverted REMOTE_GATE_CHECK_ONLY=$check bash "$SCRIPT_DIR/test-remote-gate.sh" \
+      > "$ROOT/reverted-control-$check.out" 2>&1 || fail "$check did not remain a valid control with the classifier removed"
+  done
 }
 if [[ -n $CHECK_ONLY ]]; then
   case $CHECK_ONLY in
-    check_an_unknown_lane_is_not_success|check_a_pass_still_exits_zero|check_an_unbound_pass_still_exits_three|check_a_lane_fail_is_distinguishable_from_a_refusal)
+    check_an_unknown_lane_is_not_success|check_a_created_record_with_no_verdict_line_is_not_success|check_a_created_record_with_no_verdict_and_binding_still_fails|check_a_pass_still_exits_zero|check_an_unbound_pass_still_exits_three|check_a_lane_fail_is_distinguishable_from_a_refusal)
       "$CHECK_ONLY"
       echo "PASS $CHECK_ONLY"
       exit 0
@@ -340,6 +397,8 @@ if [[ -n $CHECK_ONLY ]]; then
 fi
 for check in \
   check_an_unknown_lane_is_not_success \
+  check_a_created_record_with_no_verdict_line_is_not_success \
+  check_a_created_record_with_no_verdict_and_binding_still_fails \
   check_a_pass_still_exits_zero \
   check_an_unbound_pass_still_exits_three \
   check_a_lane_fail_is_distinguishable_from_a_refusal \
@@ -828,5 +887,35 @@ reset_logs
 ( cd "$ROOT" && CONTROLLER_REMOTE_GATE_WORKROOT="rel-root" rg gate-a proj small topic > /dev/null 2> "$ROOT/wr2.err" ) || { cat "$ROOT/wr2.err" >&2; fail 'workroot override (relative) failed'; }
 [[ $(sed -n 1p "$RG_LOG.cwd") == "$ROOT/rel-root/"* ]] || fail 'a relative workroot must resolve against the invocation directory'
 [[ $(git -C "$ROOT/repo" worktree list | wc -l) == 1 ]] || fail 'relative-override worktree was not removed'
+
+# The exit contract is a human-facing compatibility fact: keep the feature, rationale and adoption links live.
+README_SOURCE=$SCRIPT_DIR/../README.md
+DESIGN_SOURCE=$SCRIPT_DIR/../docs/DESIGN-GUIDE.md
+CONSUMERS_SOURCE=$SCRIPT_DIR/../docs/CONSUMERS.md
+contains "$README_SOURCE" 'docs/DESIGN-GUIDE.md#why-remote-gate-requires-a-pinned-bound-pass' \
+  'README links the remote-gate PASS rationale'
+contains "$README_SOURCE" 'docs/CONSUMERS.md#run-one-lane-on-a-remote-gate-worker' \
+  'README links the worked remote-gate invocation'
+contains "$CONSUMERS_SOURCE" '../README.md#run-one-lane-on-a-remote-gate-worker' \
+  'consumer guide links the remote-gate feature surface'
+contains "$CONSUMERS_SOURCE" 'DESIGN-GUIDE.md#why-remote-gate-requires-a-pinned-bound-pass' \
+  'consumer guide links the remote-gate rationale'
+anchor_of() {
+  awk -v target="$2" '
+    /^## / {
+      title = tolower(substr($0, 4))
+      gsub(/[^a-z0-9]+/, "-", title)
+      sub(/^-/, "", title); sub(/-$/, "", title)
+      if (title == target) found = 1
+    }
+    END { exit !found }
+  ' "$1"
+}
+anchor_of "$DESIGN_SOURCE" 'why-remote-gate-requires-a-pinned-bound-pass' || fail 'the remote-gate design anchor has no matching heading'
+anchor_of "$CONSUMERS_SOURCE" 'run-one-lane-on-a-remote-gate-worker' || fail 'the remote-gate consumer anchor has no matching heading'
+anchor_of "$README_SOURCE" 'run-one-lane-on-a-remote-gate-worker' || fail 'the remote-gate README anchor has no matching heading'
+contains "$README_SOURCE" 'a missing,' 'README documents fail-closed missing verdicts'
+contains "$CONSUMERS_SOURCE" 'Missing or unrecognized verdict evidence is non-zero' \
+  'consumer guidance documents fail-closed verdict handling'
 
 echo 'PASS remote-gate wrapper'
