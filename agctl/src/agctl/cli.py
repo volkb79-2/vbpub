@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
@@ -418,6 +419,63 @@ def review_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
     """`agctl review`: selects REVIEW mode. It cannot select implementer argv (AGC-8b)."""
 
     return _run_mode_view(args, runtime, "review")
+
+
+def restart_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
+    """`agctl restart-due`: is a limit-driven self-restart due, and onto what? (AGC-20 want 1)
+
+    Decides and reports; launches NOTHING. Exit codes name the decision so a detached helper
+    can branch without parsing prose:
+
+        0  a restart is DUE onto a named route
+        1  not yet (a healthy window, or no usable measurement -- the common case)
+        4  due but REFUSED: no eligible route would take it
+    """
+
+    from . import restart as restart_policy
+
+    policy = restart_policy.Policy(
+        at_or_above=args.at_or_above,
+        clear_at_or_below=args.clear_at_or_below,
+        max_age_seconds=args.max_age_seconds,
+    )
+    allowance = restart_policy.Allowance(
+        account=args.account,
+        klass=args.klass,
+        used_percent=args.used_percent,
+        observed_at=None if args.observed_at is None else args.observed_at,
+        detail=args.detail,
+    )
+    # A candidate is `route,eligible` or `route,no,reason`. Refusing a malformed entry by name
+    # beats guessing: an entry whose eligibility cannot be read must not default to eligible,
+    # because "eligible" is the value that FIRES a restart.
+    candidates = []
+    for entry in args.candidate or ():
+        fields = [field.strip() for field in entry.split(",")]
+        if len(fields) < 2 or fields[1] not in ("eligible", "no"):
+            runtime.output.primary(
+                f"restart-due: --candidate {entry!r} is not 'route,eligible' or 'route,no,reason'"
+            )
+            return 2
+        candidates.append(
+            restart_policy.Candidate(
+                route=fields[0],
+                eligible=fields[1] == "eligible",
+                reason=fields[2] if len(fields) > 2 else "",
+            )
+        )
+    candidates = tuple(candidates)
+    decision = restart_policy.decide(
+        allowance=allowance, candidates=candidates, policy=policy, now=time.time()
+    )
+    runtime.output.primary(
+        restart_policy.payload(decision) if runtime.json_mode else restart_policy.render(decision)
+    )
+    if decision.outcome == restart_policy.RESTART:
+        return 0
+    if decision.outcome == restart_policy.REFUSE:
+        return 4
+    return 1
 
 
 def preflight_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
@@ -949,6 +1007,44 @@ def build_cli(cli_identity: CliIdentity | None = None):
                 handler=handler,
             )
         )
+    registry.register(
+        VerbSpec(
+            "restart-due",
+            description="decide whether a limit-driven self-restart is DUE and onto which route: "
+            "an unknown or stale window never fires, and a due restart with no eligible route "
+            "REFUSES (AGC-20) — launches nothing",
+            group="EXPLORATION",
+            examples=(
+                "agctl restart-due --account github2 --klass live --used-percent 95 "
+                "--observed-at 1765800000 --at-or-above 90 --clear-at-or-below 70 "
+                "--max-age-seconds 600 --candidate deepseek-volker,eligible",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(("--account",), "the account whose window is being judged", group="INPUT",
+                           metavar="NAME", parser_kwargs={"required": True}),
+                OptionSpec(("--klass",), "the allowance CLASS from the reader: live or unknown",
+                           group="INPUT", metavar="CLASS", parser_kwargs={"required": True}),
+                OptionSpec(("--used-percent",), "the figure the reader reported; omit for none",
+                           group="INPUT", metavar="PCT", parser_kwargs={"type": float}),
+                OptionSpec(("--observed-at",), "the epoch the figure was observed at", group="INPUT",
+                           metavar="EPOCH", parser_kwargs={"type": float}),
+                OptionSpec(("--at-or-above",), "the used percent at which a restart is DUE",
+                           group="INPUT", metavar="PCT", parser_kwargs={"type": float, "required": True}),
+                OptionSpec(("--clear-at-or-below",), "the used percent below which a fired restart "
+                           "clears (hysteresis against flapping)", group="INPUT", metavar="PCT",
+                           parser_kwargs={"type": float, "required": True}),
+                OptionSpec(("--max-age-seconds",), "how old a figure may be and still decide",
+                           group="INPUT", metavar="SECONDS", parser_kwargs={"type": float, "required": True}),
+                OptionSpec(("--candidate",), "a candidate as 'route,eligible' or 'route,no,reason' "
+                           "(repeatable)", group="INPUT", metavar="SPEC",
+                           parser_kwargs={"action": "append"}),
+                OptionSpec(("--detail",), "free text about the window, printed in the reason",
+                           group="INPUT", metavar="TEXT"),
+            ),
+            handler=restart_view,
+        ),
+    )
     registry.register(
         VerbSpec(
             "preflight",
