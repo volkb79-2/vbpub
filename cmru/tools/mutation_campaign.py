@@ -1188,7 +1188,7 @@ def _campaign_tree_status(repo_root: Path, project_prefix: Path) -> str:
     paths = [prefix or "."]
     paths.append(f":(exclude){prefix + '/' if prefix else ''}.assay")
     paths.append(f":(exclude){prefix + '/' if prefix else ''}.run-gate")
-    paths.extend(project_fixture.ROOT_CMRU_ARTIFACTS)
+    paths.extend(path.as_posix() for path in project_fixture.ROOT_CMRU_ARTIFACTS)
     paths.extend(path.as_posix() for path in project_fixture.EXTERNAL_DOC_ARTIFACTS)
     paths.extend(path.as_posix() for path in project_fixture.SHARED_LIBRARIES)
     paths.extend(path.as_posix() for path in project_fixture.ESTATE_CONFIG_FIXTURES)
@@ -1590,7 +1590,7 @@ def _test_manifest(repo_root: Path, project_prefix: Path) -> dict[str, Any]:
     """Fingerprint tests and every tracked file copied into candidate fixtures."""
     project_root = repo_root / project_prefix
     pathspecs = [project_prefix.as_posix() or "."]
-    pathspecs.extend(project_fixture.ROOT_CMRU_ARTIFACTS)
+    pathspecs.extend(path.as_posix() for path in project_fixture.ROOT_CMRU_ARTIFACTS)
     pathspecs.extend(path.as_posix() for path in project_fixture.EXTERNAL_DOC_ARTIFACTS)
     pathspecs.extend(path.as_posix() for path in project_fixture.SHARED_LIBRARIES)
     pathspecs.extend(path.as_posix() for path in project_fixture.ESTATE_CONFIG_FIXTURES)

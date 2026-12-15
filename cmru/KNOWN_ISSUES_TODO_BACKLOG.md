@@ -14,6 +14,7 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
+| KI-243 | FIXED IN THIS BRANCH (filed 2026-12-15 after the cmru-v8.2.0 R2 campaign produced 8 shards / 8 FAIL / 0 outcomes: the mutation fixture carried neither `scripts/controller/hx.sh` nor `mdt-cockpit/scripts/rollout-cockpit-tools.sh`, so the copied suite's `test_reference_hook_dry_run_never_contacts_host` exited 2 and the known-good control failed before any mutant was judged. Both tracked files are now part of `ROOT_CMRU_ARTIFACTS` as exact file pathspecs, and `test_project_fixture.py` carries a positive guard (copied test passes with `HOOK_ROLLOUT_SOURCE_ROOT` unset) plus a negative control that omits one source and requires the hook's verbatim setup error. Fixture/tooling only: `cmru/src`, `pyproject.toml` and `libraries` are byte-identical to the `cmru-v8.2.0` tag, so no new release is needed) | `f4b2203c2`, `34dee1b2b`, `177361a29` |
 | KI-239 | CLOSED/FIXED at `da1bbca49` (operator decision: option (b)). Current-main cleanup now fast-forwards only when local `main` is strictly behind; ahead or diverged local `main` is refused before any Git mutation with exact counts and remedies, and the unreachable rebase conflict cleanup is removed. Remote `assay-r0-r1` PASS is bound to `da1bbca49d8637caf31561de47c3e312e704564a` with R1 100.0% and empty missing line/branch lists. | `3dc5f5d5c`, `da1bbca49` |
 | KI-238 | FIXED IN THIS BRANCH (filed and fixed 2026-12-10 after the 8.1.0 release refused for a SHARED-checkout reason: `assert_local_main_not_ahead` refused whenever `refs/heads/main` was ahead of `origin/main`, but that ref is one object-store-wide ref any concurrent session advances, and the release never reads it — its worktree is reset to a fetched `origin/main` and `--ahead-check-ref` was the only escape. Ahead is now an advisory `MainDivergence` report that names the ahead files when they touch a released project's paths, and the check is fail-open; `--ahead-check-ref` is kept unchanged) | — |
 | KI-229 | FIXED IN THIS BRANCH (filed 2026-12-04, operator decision: the age window is per target, `0` = record the digest with no minimum age; own published images opt out explicitly; commit `4ac345491`, tests `7b0111124`/`80708bc27`/`4c77247b3`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `4ac345491` |
@@ -5336,6 +5337,67 @@ sections 2, 3, 4 and 8.
 **Close when.** The six tests in sections 8.1-8.6 of the design document exist,
 and one release with the option enabled installs a verified, recorded artifact.
 
+
+## KI-243 - the mutation fixture omits the rollout hook's TWO source files, so the R2 known-good control fails before any mutant is judged
+
+**Status:** FIXED IN THIS BRANCH (filed and fixed 2026-12-15). Severity: high (it blocked the whole R2 lane, exactly as KI-209 did).
+Found by the `cmru-v8.2.0` distribution campaign: **8 shards, 8 FAIL, 0 recorded outcomes.**
+
+- **Symptom, verbatim from a shard.** The control command exits 1 after ~800 s of otherwise healthy
+  work, and the underlying test is:
+  ```
+  tests/test_rollout.py:405: AssertionError
+  E       AssertionError: assert 2 == 0
+  E        +  where 2 = CompletedProcess(args=['/tmp/cmru-mutation-baseline-…/fixture/scripts/hooks/hook-install-artifact.sh', …])
+  RuntimeError: the known-good mutation control failed with exit 1; its complete output is above in the lane log
+  ```
+  Identical on this host AND on `r1002` (collected `lane.log` at
+  `/home/vscode/controller/remote-gates/rgw-20261215T223754-p4157454-r2-r1002/lane.log`). Not a flake.
+- **Cause.** `tests/test_rollout.py::test_reference_hook_dry_run_never_contacts_host` runs the REAL
+  `scripts/hooks/hook-install-artifact.sh`, and that hook resolves its source root by requiring **BOTH**
+  of these to be files (`scripts/hooks/hook-install-artifact.py:31-32`):
+  - `scripts/controller/hx.sh`
+  - `mdt-cockpit/scripts/rollout-cockpit-tools.sh`
+  The mutation fixture (`cmru/tools/project_fixture.py`) carries neither. Its
+  `ROOT_CMRU_ARTIFACTS` already lists the three `scripts/hooks/` members but not these two run-time
+  dependencies, so the copied fixture has no source root and the hook exits 2:
+  `hook setup failed: cannot find hx.sh and rollout-cockpit-tools.sh from <fixture>; set
+  HOOK_ROLLOUT_SOURCE_ROOT to the vbpub checkout`.
+- **The product code is NOT at fault — measured.** Running the same hook against the real checkout:
+  ```
+  HOOK_ROLLOUT_SOURCE_ROOT=<worktree> HOOK_ROLLOUT_HOSTS="test-one test-two" \
+    bash scripts/hooks/hook-install-artifact.sh --artifact … --sha256 … --name demo --version 1.2.3 \
+         --channel internal --evidence … --dry-run
+  -> DRY-RUN: host=test-one channel=internal transport=hx.sh cockpit=mdt-cockpit-runner
+  -> DRY-RUN: host=test-two channel=internal transport=hx.sh cockpit=mdt-cockpit-runner
+     EXIT=0
+  ```
+  So the fixture is the defect, and `cmru-v8.2.0` itself needs no product change.
+- **Why the release gate stayed green.** The gate does not run this test under the fixture's conditions;
+  the default pytest `addopts` is `-v -p no:estate_test_policy`, while the campaign's control runs the
+  copied suite. The gate and the campaign exercise different source roots — the same conclusion KI-209
+  forced: they are not redundant.
+- **Fix.** Add the two paths to `ROOT_CMRU_ARTIFACTS` (they are tracked files at the release tag), so
+  the mutation fixture carries the hook's run-time source root. Widen the fixture-closure guard
+  (`test_project_fixture._scanned_modules`) if it does not already parse
+  `scripts/hooks/hook-install-artifact.py`, so a third resolution path fails the guard instead of an
+  R2 run. `mdt-cockpit/**` is a PEER path: copy it into the fixture by reading it, never edit it.
+- **Fixed by** `f4b2203c2` (the two exact file pathspecs in `ROOT_CMRU_ARTIFACTS`; every consumer
+  normalizes with `path.as_posix()`), `34dee1b2b` (positive guard:
+  `test_copied_suite_rollout_hook_test_succeeds_without_source_override`) and `177361a29` (negative
+  control: `test_copied_suite_rollout_test_fails_when_fixture_omits_a_hook_source`). No third
+  resolution path exists to widen the guard for: both hook reads are `is_file()` existence checks
+  rather than content reads, so `repo_root_scan` correctly reports them as predicate-only and the
+  copied-suite guards above are the right regression seam.
+- **Close when:** a fixture copy carries both files, the copied suite's
+  `test_reference_hook_dry_run_never_contacts_host` passes WITHOUT `HOOK_ROLLOUT_SOURCE_ROOT` being set
+  to the real checkout, and a measured negative control (one of the two paths removed from the constant)
+  makes that test fail with the production error verbatim. **ALL THREE MEASURED 2026-12-15** by the
+  controller in an isolated `/tmp` copy (no vbpub ancestor to fall back on): BEFORE (sources absent,
+  env unset) `exit 2` with `hook setup failed: cannot find hx.sh and rollout-cockpit-tools.sh from
+  /tmp/ki243-negctl-…; set HOOK_ROLLOUT_SOURCE_ROOT to the vbpub checkout`; AFTER (sources present, env
+  unset) `exit 0` with both `DRY-RUN: host=…` lines and `54 passed` on `tests/test_rollout.py`.
+  Re-running the 8-shard campaign is the remaining confirmation.
 
 ## KI-242 - dev builds have no distribution channel, so a dev host cannot follow "internal" even though a release is the same bytes
 
