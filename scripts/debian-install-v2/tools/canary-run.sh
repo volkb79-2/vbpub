@@ -18,6 +18,12 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 project_dir="$(dirname "$here")"
 python_bin="${DEBIAN_INSTALL_V2_PYTHON:-python3}"
 command -v "$python_bin" >/dev/null 2>&1 || { echo "canary: no usable python at $python_bin" >&2; exit 2; }
+git_bin="$(command -v git || true)"
+[ -n "$git_bin" ] || { echo "canary: git is required to copy the tracked project surface" >&2; exit 2; }
+if ! "$git_bin" -C "$project_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "canary: $project_dir is not inside a Git worktree; refusing an untracked full copy" >&2
+  exit 2
+fi
 
 only="${1:-}"
 pass=0 fail=0
@@ -32,9 +38,15 @@ canary() {
   # shellcheck disable=SC2064
   trap "rm -rf '$work'" RETURN
 
-  tar -C "$project_dir" \
-      --exclude=__pycache__ --exclude=.pytest_cache \
-      -cf - . | tar -C "$work" -xf -
+  # Copy exactly the tracked project surface. Generated VM state and run logs
+  # are untracked, while tracked vm-lab/docs evidence must survive the copy.
+  if ! "$git_bin" -C "$project_dir" ls-files -z -- . |
+      tar -C "$project_dir" --null -T - -cf - |
+      tar -C "$work" -xf -; then
+    printf '  %-34s BROKEN CANARY (tracked project copy failed)\n' "$name"
+    fail=$((fail + 1))
+    return 0
+  fi
 
   if ! "$python_bin" - "$work/$file" "$find" "$replace" <<'PY'
 import sys, pathlib
