@@ -5878,6 +5878,9 @@ def physical_path(path: Path, mountinfo_text: str | None = None,
     if not best_mp:
         fail_infra(f"could not derive a physical host path for {path} from /proc/self/mountinfo "
                    f"— is the repo bind-mounted into this container?")
+    if best_root == "/":
+        fail_infra(f"mount point {best_mp} has no host-side counterpart "
+                   "(mountinfo root is '/')")
     return Path(best_root + str(path)[len(best_mp):])
 
 
