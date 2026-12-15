@@ -103,6 +103,16 @@ fit_caps() {
 usage() {
   echo "usage: ${0##*/} <main|${TOPICS// /|}>" >&2
   echo "or a project sub-controller: <vbpub-<project>>, derived from PI_CTL_NAME and a STATE.md in .controller-state/<project>/" >&2
+  # A FAILED READ MUST SAY HOW TO FIX IT. The two prerequisites are not guessable --
+  # a new project has no STATE.md yet, and a state directory that does not exist
+  # cannot be named -- so an operator who is STARTING a project sees only this usage
+  # line and cannot tell that the missing piece is the file. Measured 2026-12-15:
+  # the operator made the directory, ran this, and got the usage text.
+  if [[ $# -eq 1 ]]; then
+    echo "  '${1}' is not a readable role. To START one, write .controller-state/${1}/STATE.md" >&2
+    echo "  first -- that file is what makes the role real, and its absence is how a typo is refused." >&2
+    echo "  Then rerun this. A new controller needs no repo edit and no list entry." >&2
+  fi
 }
 
 # session_dir <role> <state>: the role's OWN session directory, if registered.
@@ -327,5 +337,5 @@ if [[ $# -eq 1 ]]; then
     PROJECT_ROLE_TOPIC=$derived read_topic "$(state_dir)" "$derived"; exit 0
   fi
 fi
-usage
+usage "$@"
 exit 2
