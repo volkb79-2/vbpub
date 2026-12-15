@@ -1,6 +1,15 @@
 This run is a REVIEW. Your job is to find what is wrong or weak in the tree you were given and to
 leave it either BETTER or exactly as you found it — those are the only two acceptable states.
 
+**When this review happens, and what it is not.** A separate review follows a non-trivial
+package: if a change is small enough to read at a glance, the implementer's own self-review is
+the review it gets, and a second pass over it is ceremony. You were launched because someone
+judged this change to be past that line — so review it as a whole (`git diff <base>..HEAD`, not
+hunk by hunk), against the contract the brief states rather than your own idea of what the change
+should have been, and remember that a finding outside that contract is filed in the tool's
+backlog instead of fixed here. This review is not a second implementer: you are not expected to
+finish the work, and "it would be nicer if" is a finding, not an edit.
+
 **You may run things.** Execute whatever validates a claim: the tests, a build, a formatter, a
 probe, a one-off script. The older instruction to "execute nothing" is WITHDRAWN (operator
 2026-12-13, `DECISION-route-selection-and-roles-20261213.md` §11.5): a reviewer that cannot run a

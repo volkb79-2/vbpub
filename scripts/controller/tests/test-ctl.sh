@@ -63,7 +63,14 @@ bash "$CTL" -H slack job >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'an unknown har
 # stub in that slot witnesses the export exactly, with no real launcher involved.
 stubdir=$(mktemp -d "${TMPDIR:-/tmp}/ctl-role-stub.XXXXXX")
 cp -- "$CTL" "$stubdir/ctl"
-printf '#!/usr/bin/env bash\nprintf "AGENT_ROLE=%%s\\n" "${AGENT_ROLE-<unset>}"\n' > "$stubdir/ctl-doctor.sh"
+# The stub prints ITS OWN environment -- the single quotes are deliberate (the
+# `%%` and `${...}` must reach the stub unexpanded), which shellcheck cannot see
+# from here. Written through a quoted heredoc so the intent is explicit and the
+# SC2016 suppression is attached to the text it is about.
+cat > "$stubdir/ctl-doctor.sh" <<'STUB'
+#!/usr/bin/env bash
+printf 'AGENT_ROLE=%s\n' "${AGENT_ROLE-<unset>}"
+STUB
 chmod +x "$stubdir/ctl-doctor.sh"
 out=$(cd "$stubdir" && bash ./ctl -r series-reviewer doctor 2>&1) \
   || fail 'the stub-backend ctl doctor failed'
