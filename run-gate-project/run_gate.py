@@ -2934,7 +2934,7 @@ def validate_docker_mount_path(path: Path | str, label: str) -> None:
         fail(f"{label} must be a non-empty filesystem path")
     if any(char in value for char in (",", ":", "\n", "\r", "\x00")):
         fail(f"{label} {value!r} is invalid for Docker mount syntax: paths "
-             "cannot contain commas, colons, or newlines")
+             "cannot contain commas, colons, LF, CR, or NUL")
 
 
 def validate_resource_mount_inputs(settings: dict, mode: str,
