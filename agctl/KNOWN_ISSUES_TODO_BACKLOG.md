@@ -357,7 +357,7 @@ default change with a migration question. Decide once, and make `ctl` able to sa
 
 ## AGC-20 — self-restart onto another account/harness disappears with the session
 
-**State:** PARTLY LANDED — the DECISION half is complete end to end (`ee0a43d85` route naming, `ad4699ca4` the orchestration, `3434818d3` the trigger); what remains is the WIRING that runs it unattended (a detached helper polling `agctl limits` → `restart-due` → `route-relaunch.sh`) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.1, `h-claude-compact.sh`, `pi-compact-resume.sh`, `ctl` (`restart`), AGC-17, AGC-11
+**State:** PARTLY LANDED — every want has a mechanism (`ee0a43d85` route naming, `ad4699ca4` the orchestration, `3434818d3` the trigger, `ed4a6fde0` the bounded join, corrected in `8f48a480c`), but **the join cannot yet APPLY a restart**: it fails closed (exit 4) because the decision and the executor do not share a route identity (AGC-31). What remains is the route RESOLVER, then arming the check, then an end-to-end limit event · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.1, `h-claude-compact.sh`, `pi-compact-resume.sh`, `ctl` (`restart`), AGC-17, AGC-11
 
 **Problem.** When an account's session limit gets near zero, the only remedies today are "wait for
 the reset" or "start a different harness by hand". There is no way for an agent to be **informed**
@@ -404,6 +404,21 @@ AGC-11's live reader exists, nothing wires it to a running session), want 3's *s
 (the detached helper and persistent pane exist; nothing schedules a restart for a future condition),
 and the route-aware `ctl restart` itself (this commits the launcher's capability, and `ctl restart`
 still does not pass the flags through). Those are the next slices.
+
+**LANDED 2026-15 (`ed4a6fde0`) — the JOIN, bounded and plan-first.** `ctl-restart-check.sh` does
+ONE check and exits: it reads the allowance (`agctl limits --json`), asks `agctl restart-due`, and
+only on a DUE answer calls `route-relaunch.sh`. **Deliberately NOT a daemon** — `restart.py`
+records why a background poller is the shape that costs a working session, so a controller ARMS
+this (its /loop, cron, or a detached helper) rather than leaving it running; the same reason
+`ctl-keepalive.sh` has `--once`. **Plan by default, write only with `--apply`**: a restart ends a
+session that may be mid-turn, and every writing verb in this kit plans first. It **does not
+re-decide** (`unknown`/stale never fire because `restart-due` says so; a join that re-decided
+would be a second authority that drifts), and it passes the allowance CLASS through rather than
+defaulting it. Both joined programs are seams with real defaults, so the join is provable
+without agctl, a harness, a pane or a healthy window. Witnesses: not-due and unknown never
+reach the executor; `--apply` required to restart; exit 4 passes through; a failed relaunch is
+an error; arguments refused before any program runs. **Counterfactual: removing the `--apply`
+guard makes it restart immediately (exit 3 where the test wants 1).**
 
 **LANDED 2026-15 (`3434818d3`) — the TRIGGER: when a self-restart is due, and when it must NOT fire.**
 `agctl/src/agctl/restart.py` closes want 1's decision half: `agctl limits` reads the live window
@@ -1333,3 +1348,49 @@ and **`rgw-20261215T104600-p1702002-suite-v1001` on `8c377f201` (`PASS checks=65
 reported=651 killed=651`, 2228 s)**, both collected. `8c377f201` contains #8's `ctl-compact.py`
 half (`43b686ab6`), #9 (`acef1ab51`) and #4, so all three are now certified by a lane — the
 first lane passed on a head that predated them, which is exactly why the second was run.
+
+## AGC-31 — the restart decision names a REGISTRY route id and the executor takes a LAUNCHER tuple
+
+**State:** open · **Severity:** medium (the safe behaviour is already in force: `--apply` fails
+closed, so nothing is wrongly restarted) · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/ctl-restart-check.sh`, `scripts/controller/route-relaunch.sh`,
+`agctl/src/agctl/restart.py`, `agctl/src/agctl/routes.py`, `agctl.toml` routes, AGC-20
+
+**Problem, found while surveying AGC-26 and proven against the real programs.** AGC-20's join
+(`ed4a6fde0`) asks `agctl restart-due` for a decision and then calls
+`route-relaunch.sh <pane> <role>` **with no route argument**, so an APPLIED restart relaunches
+onto whatever `.env.controller` names — measured 2026-12-15: a `restart: DUE onto routeB`
+decision produced `RELAUNCH %9 vbpub-main`, i.e. onto the configured default. When the decision
+fired because the current account is at 95%, that default is exactly the account the restart
+exists to leave.
+
+The two halves do not share a route identity, and that is the whole difficulty:
+
+* `restart-due` names a **registry route id** — `routes.toml`'s `[[route]]` `id`, documented by
+  `routes.py` as provider + account + model + effort + harnesses;
+* `route-relaunch.sh` takes the **launcher tuple** `--provider/--model/--thinking`, validated
+  against pi's own provider/model/effort sets inside `pi-ctl-launch.sh`.
+
+**Already fixed (not this item).** `8f48a480c` made the join read the decided route from
+`restart-due --json` (never from prose), refuse when the payload names no route, and **fail
+closed with exit 4 on `--apply`**. So the defect cannot fire today. That commit also fixed a
+second, independent bug: the `tr`/`while read` candidate split dropped the LAST candidate (no
+trailing newline), which could silently remove the only eligible route.
+
+**Wanted.** A resolver — one program that turns a decided registry route id into the launcher
+tuple, ROUTE — so `ctl-restart-check.sh --apply` can relaunch onto the route the decision
+chose. Design constraints, each with a reason already paid for elsewhere in this kit:
+1. Read the tuple from the ROUTE REGISTRY (`agctl routes --json`), never from the prose of
+   `restart-due`, and never from `.env.controller` (that file is the DEFAULT, and a default
+   used as a destination is the defect AGC-31 exists to correct).
+2. Resolve by ID through the same loader (`routes.py`), so a typo is the loader's own
+   "unknown route" refusal rather than a launch on a half-right tuple.
+3. The resolved effort must pass `agctl preflight`'s LEGALITY test for the target harness
+   before a pane is touched; an illegal effort is a refusal, not a launch that dies.
+4. `route-relaunch.sh` keeps its signature; the resolver is a separate executable the join
+   calls, so both halves stay provable alone (the established AGC-20 shape).
+5. A registry route naming a harness whose launcher cannot take the tuple is a refusal naming
+   both, not a silent fallback to pi.
+
+**Not this item.** Re-deciding the restart (that stays `restart-due`'s authority); arming the
+check automatically (AGC-20's own remaining half); and any change to `routes.toml`'s schema.
