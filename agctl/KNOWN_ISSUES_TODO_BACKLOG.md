@@ -1564,7 +1564,7 @@ is what would let a subscription route be applied rather than refused).
 
 ## AGC-32 — a subscription route cannot be relaunched into a PANE: no launcher takes an agent directory
 
-**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+**State:** FIXED in `f946c6bdd` (all three links of the join; NOT yet lane-verified) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
 `scripts/controller/route-resolve.sh`, `scripts/controller/pi-ctl-launch.sh`,
 `scripts/controller/pi-ctl-pane.sh`, AGC-31, AGC-20, AGC-6
 
@@ -1589,3 +1589,42 @@ still a relaunch into the same pane, never a new session namespace).
 
 **Not this item.** Any change to `routes.toml`/`providers.toml`, and the agent dir's own
 credential seeding (that is AGC-8's `auth reseed`).
+
+**LANDED 2026-15 (`f946c6bdd`) — THE WHOLE JOIN, in the order a relaunch travels.**
+
+1. **The launcher.** `pi-ctl-launch.sh --agent-dir PATH` puts `PI_CODING_AGENT_DIR` in the PANE's
+   environment, which is where `pi` reads it (at process start — the same fact `pi-impl.sh:1464`
+   already relies on). The path must be ABSOLUTE or `~/`-rooted: a relative one resolves against
+   the pane's inherited cwd, which selects a **DIFFERENT ACCOUNT** rather than failing. An empty
+   value is refused AT THE FLAG, because `--agent-dir ''` would read as absent and silently launch
+   the API-key dialect this route exists to avoid.
+2. **The resolver.** `route-resolve.sh`'s `auth_home` branch is now a TRANSLATION, not a refusal:
+   the provider token is the account's declared provider id, and the tuple carries the dir. A
+   RELATIVE `auth_home` is still refused (exit 4), with the reason stated as what it actually is.
+3. **The executor and the join.** `route-relaunch.sh --agent-dir PATH` forwards it, and
+   `ctl-restart-check.sh --apply` hands it over **only when one resolved** — an API-key tuple sends
+   no flag at all, since a launcher given a selector on a key route refuses the launch.
+
+**THREE HARNESS DEFECTS found while making the mutants mean something**, each a "kill that proves
+nothing" from a different direction — and the third was in the MUTANT itself:
+
+* `test-pi-ctl.sh` **hard-coded the launcher**, so a mutant was judged on the REAL file and
+  "survived" whatever it did. It is now the `PI_CTL_LAUNCH_SCRIPT` seam.
+* `pi-ctl-launch.sh` derived `REPO_ROOT` from its own path with **no seam**, so a STAGED mutant
+  died at `git -C … rev-parse` ("not a git repository", rc 128) — before reaching its property.
+  `PI_CTL_REPO_ROOT` is that seam (same class as `KEEPALIVE_PROC`: it decides WHERE a program
+  looks, never WHAT it launches), and the TEST must also pass it explicitly, because `env -i`
+  starts empty and an inherited value never reaches the mutant.
+* `route-relaunch-drops-agent-dir` was anchored on the **`--agent-dir=` form and SURVIVED**: every
+  caller in this kit sends the SPACE form, so the test passed through an arm that had never been
+  mutated. **A mutant must be anchored on the spelling PRODUCTION uses.**
+
+**Witnesses:** the tuple carries the dir and preflight is asked about IT rather than the api-key
+default; an API-key route sends no `--agent-dir`; a subscription restart hands the executor
+`--provider openai-codex --model gpt-6-luna --thinking xhigh --agent-dir …`; the launcher puts the
+selector in the pane env and invents none when it was not given; a relative dir refuses. Four
+mutants, each killed on its NAMED property.
+
+**WHAT IS STILL NOT PROVEN:** nothing has LAUNCHED a real subscription pane from a resolved
+route — the witnesses are a fake tmux, a fake launcher and a fixture registry. That belongs to the
+first live applied restart onto an `auth_home` route.
