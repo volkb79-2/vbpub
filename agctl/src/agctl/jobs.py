@@ -93,18 +93,29 @@ def _job_lock(path: Path):
 
 def _append_event(path: Path, event: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    encoded = json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n"
-    with open(path, "a", encoding="utf-8") as target:
+    # A monotonically increasing `seq` under the same exclusive lock as the append.
+    # It is what lets a subscriber say "I have seen up to N" and be handed exactly
+    # what followed: a timestamp cannot, because two events may share a second
+    # (the record's clock is second-resolution) and a re-read would then either
+    # repeat one or silently skip its neighbour.
+    with open(path, "a+", encoding="utf-8") as target:
         fcntl.flock(target.fileno(), fcntl.LOCK_EX)
-        target.write(encoded)
-        target.flush()
-        fcntl.flock(target.fileno(), fcntl.LOCK_UN)
+        try:
+            target.seek(0)
+            seq = sum(1 for _ in target)
+            event["seq"] = seq
+            target.write(json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n")
+            target.flush()
+        finally:
+            fcntl.flock(target.fileno(), fcntl.LOCK_UN)
 
 
 def register(
     home: str | Path,
     job_id: str,
     *,
+    owner: str,
+    watches: str | None = None,
     run: str | None = None,
     pane: str | None = None,
     pid: int | None = None,
@@ -112,16 +123,31 @@ def register(
     note: str | None = None,
 ) -> dict[str, Any]:
     job_id = _validate_id(job_id)
+    # OWNER is required, not optional: the record exists so a monitor "survives the
+    # session that started it and is discoverable by anyone who needs it" (record
+    # section 14.4). A record nobody owns is discoverable as a file and unanswerable
+    # as a question -- "who started this, and may I trust its verdict?" -- so an
+    # absent owner is refused rather than stored as a gap a reader has to notice.
+    owner = owner.strip()
+    if not owner:
+        raise JobError(
+            f"job {job_id!r} needs an owner: name the session, pane or controller that "
+            "started it, so a later subscriber knows whom to ask"
+        )
     record_path, event_path = _paths(home, job_id)
     lock_path = record_path.with_suffix(".json.lock")
     with _job_lock(lock_path):
-        return _register_locked(job_id, record_path, event_path, run, pane, pid, source, note)
+        return _register_locked(
+            job_id, record_path, event_path, owner, watches, run, pane, pid, source, note
+        )
 
 
 def _register_locked(
     job_id: str,
     record_path: Path,
     event_path: Path,
+    owner: str,
+    watches: str | None,
     run: str | None,
     pane: str | None,
     pid: int | None,
@@ -138,8 +164,16 @@ def _register_locked(
         "state": "registered",
         "created": _now(),
         "updated": _now(),
+        "owner": owner,
     }
-    for key, value in (("run", run), ("pane", pane), ("pid", pid), ("source", source), ("note", note)):
+    for key, value in (
+        ("watches", watches),
+        ("run", run),
+        ("pane", pane),
+        ("pid", pid),
+        ("source", source),
+        ("note", note),
+    ):
         if value is not None:
             record[key] = value
     _write_record(record_path, record)
@@ -207,7 +241,12 @@ def list_jobs(home: str | Path) -> list[dict[str, Any]]:
 
 def read_events(home: str | Path, job_id: str) -> list[dict[str, Any]]:
     job_id = _validate_id(job_id)
-    _, event_path = _paths(home, job_id)
+    record_path, event_path = _paths(home, job_id)
+    # An ABSENT monitor is a loud error, not an empty list (record section 14.4:
+    # "a missed window and an absent monitor are loud errors"). An empty list is
+    # indistinguishable from "registered, nothing yet", so a subscriber that typed
+    # the wrong id would read silence as "quiet" and wait on nothing.
+    _read_record(record_path)
     return _read_events_file(event_path)
 
 
@@ -235,12 +274,19 @@ def follow(
     *,
     wait_seconds: float,
     notify: str | None = None,
+    after: int | None = None,
     poll_seconds: float = 0.2,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Print existing events now and keep reading until a terminal one appears.
 
     Returns (events, terminal_seen). The reader never closes over the producer's
     process: another session's completion is visible because the log is a file.
+
+    ``after`` names the last ``seq`` this subscriber already saw and returns only
+    what followed. It is what makes the bounded wait BATCHED rather than merely
+    long: two controllers, or a controller and a reviewer, each keep their own
+    cursor, each spends ONE call on the window, and neither is handed the other's
+    events as if they were new (record section 14.4).
     """
 
     job_id = _validate_id(job_id)
@@ -272,6 +318,8 @@ def follow(
                 event = json.loads(line)
             except json.JSONDecodeError:
                 print(f"jobs: skipping a malformed event line in {event_path}", file=sys.stderr)
+                continue
+            if after is not None and event.get("seq", -1) <= after:
                 continue
             seen.append(event)
             if event.get("state") in TERMINAL:

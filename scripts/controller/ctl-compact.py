@@ -97,11 +97,34 @@ def tmux(*argv: str) -> str:
 # The caps are NOT literals: resume-read.sh reads them from the same committed defaults, and a
 # tool that hard-codes 15000 would drift the moment that file is tuned. A missing key is a
 # refusal, not a guess (AGENTS.md "defaults and fallbacks are hazards").
+#
+# THE RELAUNCH CADENCES ARE CONFIGURATION TOO, for the same reason and with a measured
+# precedent: `ctl-pane.sh` shipped its two cadences as inline fallbacks and the suite lane caught
+# it (AGC-19). A relaunch's idle-wait, its poll interval, its dead-wait and its exit retries are
+# estate policy — how long a controller waits before concluding a pane will not settle — not
+# properties of this file, so they live in `.env.controller` beside every other knob and a
+# missing one REFUSES rather than guessing. `ctl-relaunch-run.py` reads them through read_caps,
+# which is why the map below carries non-RESUME_READ keys: the file is ONE parser, not two.
 CAP_KEYS = ("RESUME_READ_CAP_BLOCK", "RESUME_READ_CAP_STATE", "RESUME_READ_CAP_PRIME")
+CADENCE_KEYS = (
+    "CTL_RELAUNCH_IDLE_TRIES",
+    "CTL_RELAUNCH_POLL_SECONDS",
+    "CTL_RELAUNCH_DEAD_TRIES",
+    "CTL_RELAUNCH_EXIT_TRIES",
+)
+KEY_SUFFIXES = {
+    "RESUME_READ_CAP_BLOCK": "block",
+    "RESUME_READ_CAP_STATE": "state",
+    "RESUME_READ_CAP_PRIME": "prime",
+    "CTL_RELAUNCH_IDLE_TRIES": "relaunch_idle_tries",
+    "CTL_RELAUNCH_POLL_SECONDS": "relaunch_poll_seconds",
+    "CTL_RELAUNCH_DEAD_TRIES": "relaunch_dead_tries",
+    "CTL_RELAUNCH_EXIT_TRIES": "relaunch_exit_tries",
+}
 
 
 def read_caps(config: Path) -> dict[str, int]:
-    wanted = set(CAP_KEYS)
+    wanted = set(CAP_KEYS) | set(CADENCE_KEYS)
     found: dict[str, int] = {}
     try:
         lines = config.read_text(encoding="utf-8").splitlines()
@@ -114,7 +137,7 @@ def read_caps(config: Path) -> dict[str, int]:
     missing = sorted(wanted - set(found))
     if missing:
         raise Refusal(f"{config} does not define {', '.join(missing)}; the caps cannot be guessed")
-    return {key.replace("RESUME_READ_CAP_", "").lower(): value for key, value in found.items()}
+    return {KEY_SUFFIXES[key]: value for key, value in found.items()}
 
 
 # ── pane preflight ───────────────────────────────────────────────────────────
@@ -135,7 +158,13 @@ BUSY_PROMPT_MARKERS = ("esc to interrupt",)
 # A draft in the input line: the prompt marker followed by real text. It is a refusal because the
 # helper would type over someone's half-written message. Not anchored to the last line: a draft can
 # sit above the footer line when the footer wraps.
-DRAFT_RE = re.compile(r"^[│>]\s+[^\s?│].*$")
+# `❯` (U+276F) IS the live prompt marker on Claude Code 2.1.346; `>` and `│` are the older
+# and the box-side spellings. The character class omitted `❯` until 2026-12-15, so a draft typed
+# at a REAL prompt read as an EMPTY input line: measured
+# `pane_state_from_text("❯ half-written message")` → idle=True, draft=False. A relaunch
+# (ctl-relaunch.py) refuses on that same verdict, so the miss would have ended a session
+# over someone's half-typed message.
+DRAFT_RE = re.compile(r"^[│>❯]\s+[^\s?│❯].*$")
 DIALOG_MARKERS = ("waiting for", "Do you want", "❯ 1.", "❯ 2.")
 
 
@@ -158,13 +187,21 @@ def pane_state_from_text(captured: str, pane: str = "%test") -> dict[str, Any]:
     draft = any(DRAFT_RE.match(line) for line in lines[-8:])
     dialog = any(marker in footer for marker in DIALOG_MARKERS)
     own_turn = busy in BUSY_PROMPT_MARKERS and not dialog and not draft
+    # A DRAFT IS NOT IDLE, and a DIALOG IS NOT IDLE. `ready` used to be
+    # `(idle and busy is None) or own_turn`, which did not consult `draft` or `dialog` at all:
+    # measured 2026-12-15, `"❯ half-written message"` (a real prompt with a draft) returned
+    # idle=True and ready=True, so `preflight` would have let the helper TYPE OVER a half-written
+    # message. The draft marker was in the dict and every caller reasoned about it separately;
+    # the one verdict that gates typing did not. `own_turn` already excludes both, so the idle
+    # half is where the correction belongs.
+    idle_clean = idle and busy is None and not draft and not dialog
     return {
         "pane": pane,
-        "idle": idle and busy is None,
+        "idle": idle_clean,
         "own_turn": own_turn,
         # ready = the helper may start, because it WAITS for idle itself (h-claude-compact.sh
         # idle_or_exit) before typing. Idle, or our own empty-prompt running turn.
-        "ready": (idle and busy is None) or own_turn,
+        "ready": idle_clean or own_turn,
         "busy_marker": busy,
         "draft": draft,
         "dialog": dialog,
@@ -473,20 +510,81 @@ def file_report(elements: dict[str, Path], resume_prompt: Path) -> dict[str, Any
 # ── the operation ────────────────────────────────────────────────────────────
 read_caps_cache: dict[str, int] = {}
 
+# The six caller-named WRITE targets. `--handover-block` and the three `--*-text` inputs are
+# READ, so they are not here: a read cannot be redirected into a file the caller did not mean to
+# change, and refusing one would be a new refusal this finding does not ask for.
+WRITE_TARGETS = ("handoff", "state", "archive", "guidance", "prompt", "log")
+
+
+def resolve_write_targets(state_dir: Path, names: dict[str, str]) -> dict[str, Path]:
+    """Resolve every caller-named write target; prove containment AND distinctness (AGC-30 #8).
+
+    "within the state dir", which the help promises for each of these, was only a hope before
+    this existed. Measured 2026-12-15 on 3.14: `Path("..") / "/etc/passwd"` IS `/etc/passwd`
+    (an absolute name wins the join outright), `../x` is a spelling the next `open` simply
+    writes through, and a symlink sitting in the state dir points anywhere it likes. A textual
+    prefix test cannot see any of those, so containment is measured on the RESOLVED path —
+    the same rule `ctl-session-dir.sh` now applies (`d98eb513a`), for the same reason.
+
+    Distinctness is the second half and is not cosmetic: two names resolving to ONE file let
+    the guidance REPLACE the handover, and the command then reports the handover's earlier
+    write as landed. `--guidance HANDOFF.md` is the whole defect.
+
+    `Path.resolve()` is NON-STRICT here and that is deliberate: every target may legitimately
+    not exist yet (the guidance and prompt are created by this run). Non-strict resolution still
+    FOLLOWS a symlink whose target is missing, so a dangling link is measured where the write
+    would actually land rather than where its name sits — the case `realpath -e` cannot resolve
+    and which changed that half's design. Resolving costs nothing on every target, so every
+    target is resolved rather than only the ones that already exist.
+    """
+    root = state_dir.resolve()
+    resolved: dict[str, Path] = {}
+    for field_name in WRITE_TARGETS:
+        name = names[field_name]
+        target = (state_dir / name).resolve()
+        if target == root or root not in target.parents:
+            raise Refusal(
+                f"--{field_name} {name!r} resolves to {target}, which is NOT inside the state "
+                f"directory {root}; these names are file names within the state dir, not paths "
+                "(an absolute name, a `..` component or a symlink leaves it)"
+            )
+        resolved[field_name] = target
+    # Distinctness: one resolved path may own one element only.
+    owners: dict[Path, str] = {}
+    for field_name in WRITE_TARGETS:
+        target = resolved[field_name]
+        if target in owners:
+            raise Refusal(
+                f"--{owners[target]} and --{field_name} both resolve to {target}; writing them "
+                "in order would leave the LAST one's text in that file while this command "
+                "reported the earlier one's write, so name two different files"
+            )
+        owners[target] = field_name
+    return resolved
+
 
 def compact(args: argparse.Namespace) -> dict[str, Any]:
     state_dir = Path(args.state_dir).expanduser()
-    handoff = state_dir / args.handoff
-    state = state_dir / args.state
-    archive = state_dir / args.archive
-    guidance = state_dir / args.guidance
-    prompt_path = state_dir / args.prompt
     handover_block = Path(args.handover_block)
     for required in (state_dir, handover_block):
         if not required.exists():
             raise Refusal(f"missing: {required}")
     if not os.access(state_dir, os.W_OK):
         raise Refusal(f"the state directory is not writable: {state_dir}")
+    # Every target is resolved, checked and distinct BEFORE the pane preflight and before any
+    # write: a redirected write is a caller-mistake refusal (exit 2), not a pane state (exit 3),
+    # and it must not depend on a live tmux server to be caught.
+    targets = resolve_write_targets(
+        state_dir,
+        {"handoff": args.handoff, "state": args.state, "archive": args.archive,
+         "guidance": args.guidance, "prompt": args.prompt, "log": args.log},
+    )
+    handoff = targets["handoff"]
+    state = targets["state"]
+    archive = targets["archive"]
+    guidance = targets["guidance"]
+    prompt_path = targets["prompt"]
+    log_path = targets["log"]
 
     facts = preflight(args.pane)
 
@@ -551,7 +649,7 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     )
 
     # Step 4: the detached helper. setsid, so closing this harness cannot take it down with it.
-    log = state_dir / args.log
+    log = log_path
     helper = SCRIPT_DIR / "h-claude-compact.sh"
     if not helper.is_file():
         raise Refusal(f"the compaction helper is missing: {helper}", exit_code=4)

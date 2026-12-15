@@ -175,3 +175,118 @@ def test_show_refuses_when_no_session_id_is_available(tmp_path, monkeypatch):
     status, _, stderr = _run(["state", "show"])
     assert status == 2
     assert "no session id" in stderr
+
+
+def test_list_prints_every_session_newest_first_so_a_console_can_see_one_it_was_not_told_about(
+    tmp_path, monkeypatch
+):
+    # AGC-25's console half. `emit` writes and `show` reads ONE NAMED session, so until `list`
+    # existed a consumer had to know every session id in advance -- it could not discover one.
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    assert _run(["state", "emit", "--session", "old", "--phase", "CONVERGING"], monkeypatch=monkeypatch)[0] == 0
+    assert _run(["state", "emit", "--session", "new", "--phase", "READY-FOR-COMPACT",
+                 "--at", "2026-12-14T00:00:00Z"], monkeypatch=monkeypatch)[0] == 0
+
+    status, stdout, stderr = _run(["state", "list", "--json"], monkeypatch=monkeypatch)
+    assert status == 0 and stderr == ""
+    payload = json.loads(stdout)
+    assert payload["schema"] == "agctl-state-list/1"
+    assert payload["detail"] == ""
+    # `new` carries the supplied stamp and `old` carries the write time, which is STAMPED AFTER
+    # 2026-12-14 in this run -- so ordering by `at` puts `old` first. That is the point: the rows
+    # are ordered by the claim's own fact, not by which session a caller happened to ask about.
+    rows = payload["sessions"]
+    assert {row["session"] for row in rows} == {"old", "new"}
+    assert [row["at"] for row in rows] == sorted((row["at"] for row in rows), reverse=True)
+    new_row = next(row for row in rows if row["session"] == "new")
+    assert new_row["compacts_cheaply"] is True and new_row["awaits_human"] is False
+
+
+def test_list_is_ordered_by_the_claim_not_by_the_file_so_a_stale_claim_cannot_lead(
+    tmp_path, monkeypatch
+):
+    # A claim with NO `at` sorts LAST, never first: an older writer's untimed claim is not
+    # evidence of being the most recent one.
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "timed.state").write_text(
+        "STATE session=timed at=2026-12-14T00:00:00Z phase=AT-BOUNDARY\n", encoding="utf-8"
+    )
+    (state_dir / "untimed.state").write_text("STATE session=untimed phase=BLOCKED\n", encoding="utf-8")
+
+    status, stdout, _ = _run(["state", "list", "--json"], monkeypatch=monkeypatch)
+    rows = json.loads(stdout)["sessions"]
+    assert [row["session"] for row in rows][0] == "timed"
+    assert rows[-1]["session"] == "untimed" and rows[-1]["at"] is None
+    assert rows[-1]["awaits_human"] is True
+
+
+def test_list_says_unknown_when_the_state_directory_cannot_be_read(tmp_path, monkeypatch):
+    # "no session has spoken" and "I could not look" are different facts. A console that printed
+    # an empty list for an unreadable directory would report a quiet estate it never saw.
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    state_dir.chmod(0o000)
+    try:
+        status, stdout, _ = _run(["state", "list", "--json"], monkeypatch=monkeypatch)
+        assert status == 0
+        payload = json.loads(stdout)
+        assert payload["sessions"] == []
+        assert payload["detail"].startswith("cannot read ")
+    finally:
+        state_dir.chmod(0o755)
+    # ... and the TEXT form names it rather than printing a clean empty list.
+    state_dir.chmod(0o000)
+    try:
+        status, stdout, _ = _run(["state", "list"], monkeypatch=monkeypatch)
+        assert status == 0 and stdout.startswith("UNKNOWN ")
+    finally:
+        state_dir.chmod(0o755)
+
+
+def test_list_on_an_absent_state_directory_is_no_session_has_claimed_not_unknown(tmp_path, monkeypatch):
+    # A controller that has never had a claim written has no `state/` directory at all, and that
+    # IS the answer ("none"), not a read failure.
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    status, stdout, stderr = _run(["state", "list"], monkeypatch=monkeypatch)
+    assert status == 0 and stderr == ""
+    assert stdout == "no session has claimed a state\n"
+
+
+def test_list_skips_a_half_written_claim_instead_of_hiding_every_other_session(tmp_path, monkeypatch):
+    # `emit` appends, so a reader can arrive mid-write. One unparseable line must cost that
+    # session's row and nothing else -- the per-file rule `read` already states.
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "broken.state").write_text("STATE session=broken at=2026-12-14T0", encoding="utf-8")
+    assert _run(["state", "emit", "--session", "good", "--phase", "IMPLEMENTING"], monkeypatch=monkeypatch)[0] == 0
+
+    status, stdout, _ = _run(["state", "list", "--json"], monkeypatch=monkeypatch)
+    rows = json.loads(stdout)["sessions"]
+    assert [row["session"] for row in rows] == ["good"]
+
+
+def test_list_text_prints_a_phase_column_and_marks_a_missing_stamp_as_unknown(tmp_path, monkeypatch):
+    # The TEXT form is what a console reads, so it is witnessed rather than left to the JSON
+    # user: a claim with no `at` prints `at=unknown` (never a blank that reads as a time), and a
+    # claim with no `next` omits the quoted field instead of printing empty quotes.
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "timed.state").write_text(
+        "STATE session=timed at=2026-12-14T00:00:00Z phase=AWAITING-DECISION next=\"operator ruling\"\n",
+        encoding="utf-8",
+    )
+    (state_dir / "bare.state").write_text("STATE session=bare phase=CONVERGING\n", encoding="utf-8")
+
+    status, stdout, stderr = _run(["state", "list"], monkeypatch=monkeypatch)
+    assert status == 0 and stderr == ""
+    lines = stdout.splitlines()
+    assert "AWAITING-DECISION" in lines[0] and "session=timed" not in lines[0]
+    assert ' next="operator ruling"' in lines[0]
+    bare = next(line for line in lines if "bare" in line)
+    assert "at=unknown" in bare
+    assert '"' not in bare

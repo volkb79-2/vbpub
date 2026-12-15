@@ -4,7 +4,8 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-usage: pi-ctl-launch.sh [--print-command] [--fresh] [--pane %N] <role>
+usage: pi-ctl-launch.sh [--print-command] [--fresh] [--pane %N]
+                        [--provider P --model M --thinking T] <role>
 
 Start or resume a pi sub-controller in tmux. PI_CTL_PROVIDER accepts
 opendesign_volker (default) or opendesign_github2.
@@ -12,6 +13,28 @@ opendesign_volker (default) or opendesign_github2.
 --pane %N  start the harness in an EXISTING pane instead of making one. The pane
            must be DEAD (its child already exited); a live pane is refused, never
            replaced. The pane id is preserved across the respawn.
+
+--provider/--model/--thinking
+           name the ROUTE this launch runs, overriding PI_CTL_PROVIDER /
+           PI_CTL_MODEL / PI_CTL_THINKING (AGC-20). This is how a session restarts
+           ITSELF onto another account, model or effort in the pane it already
+           occupies: the env files describe the DEFAULT, and a self-restart names
+           a different tuple deliberately. A caller-named value always beats the
+           configured one -- the kit's established precedence (a host value is a
+           default, never an override).
+
+--agent-dir PATH
+           the pi AGENT DIRECTORY this launch selects (AGC-32). A SUBSCRIPTION
+           account is not chosen by an API key at all: pi reads its credentials
+           from $PI_CODING_AGENT_DIR (default $HOME/.pi/agent), so two accounts
+           with the same provider and model are distinguishable ONLY by this
+           path. Without it a subscription route cannot be launched into a pane
+           and route-resolve.sh refuses that shape rather than relaunching onto
+           a different account. The path must be ABSOLUTE or start with ~/ (the
+           pi-impl.sh rule, for the same reason: it becomes a launch path).
+           An API-key route does NOT need it, and passing one there is refused
+           -- the token already selects the account, and a second selector
+           would be a second opinion about which credential pi uses.
 EOF
 }
 
@@ -19,10 +42,49 @@ print_command=0
 fresh=0
 target_pane=
 role=
+# AGC-20: the route a SELF-RESTART names. Empty means "use the configured value",
+# which is the ordinary launch; a value here is a caller-named override, so it must
+# win over the env file exactly as every other caller-named value does in this kit.
+route_provider=''
+route_model=''
+route_thinking=''
+# AGC-32: the SUBSCRIPTION account's selector. Absent means "this launch uses the provider's
+# API-key dialect", which is every launch that existed before this flag.
+route_agent_dir=''
 while (($#)); do
   case $1 in
     --print-command) print_command=1 ;;
     --fresh) fresh=1 ;;
+    --agent-dir)
+      (($# >= 2)) || { echo 'ERROR: --agent-dir needs a path' >&2; exit 2; }
+      # An EMPTY value is not "no selector": it would read as absent and launch the API-key
+      # dialect this subscription route exists to avoid, with NO error anywhere.
+      [[ -n $2 ]] || { echo 'ERROR: --agent-dir needs a non-empty path' >&2; exit 2; }
+      route_agent_dir=$2
+      shift
+      ;;
+    --provider|--model|--thinking)
+      flag=$1
+      (($# >= 2)) || { echo "ERROR: $flag needs a value" >&2; exit 2; }
+      case $flag in
+        --provider) route_provider=$2 ;;
+        --model) route_model=$2 ;;
+        --thinking) route_thinking=$2 ;;
+      esac
+      shift
+      ;;
+    --provider=*|--model=*|--thinking=*)
+      case $1 in
+        --provider=*) route_provider=${1#--provider=} ;;
+        --model=*) route_model=${1#--model=} ;;
+        --thinking=*) route_thinking=${1#--thinking=} ;;
+      esac
+      ;;
+    --agent-dir=*)
+      # The `=` form gets the same empty-value refusal as the space form.
+      [[ -n ${1#--agent-dir=} ]] || { echo 'ERROR: --agent-dir needs a non-empty path' >&2; exit 2; }
+      route_agent_dir=${1#--agent-dir=}
+      ;;
     --pane)
       (($# >= 2)) || { echo 'ERROR: --pane needs a pane id (%N)' >&2; exit 2; }
       target_pane=$2
@@ -44,6 +106,21 @@ done
   printf 'ERROR: --pane takes a tmux pane id of the form %%N, not %q\n' "$target_pane" >&2
   exit 2
 }
+# AGC-32: the agent directory becomes a LAUNCH path, so it is validated the way pi-impl.sh
+# validates its own (absolute, or `~/` for the run user's home): a relative path would resolve
+# against whatever cwd the pane happened to inherit, and the wrong directory is a different
+# ACCOUNT, not a broken path.
+# `~/` below is a PATTERN, not an expansion: it is accepted as a SPELLING (pi resolves it under
+# the run user's home), exactly as pi-impl.sh's own check does.
+# shellcheck disable=SC2088
+if [[ -n $route_agent_dir ]]; then
+  case $route_agent_dir in
+    /*) ;;
+    '~/'*) ;;
+    *) printf 'ERROR: --agent-dir must be an absolute path or start with ~/ (got %q)\n' "$route_agent_dir" >&2
+       exit 2 ;;
+  esac
+fi
 [[ -n $role ]] || { usage; exit 2; }
 [[ $role =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || {
   printf 'ERROR: invalid controller role name: %s\n' "$role" >&2
@@ -80,7 +157,12 @@ reject_symlink_components() {
 }
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd -P)
+# A PATH SEAM, in the same class as KEEPALIVE_PROC: it decides WHERE this launcher looks, never
+# WHAT it launches, and its absence has the derived answer. It exists because the root is derived
+# from $BASH_SOURCE, so a mutant staged outside the repo could never run at all -- it died at
+# `git -C ... rev-parse` ("not a git repository", measured 2026-12-15) instead of on the change it
+# carries, and a kill that proves nothing is worse than no mutant.
+REPO_ROOT=${PI_CTL_REPO_ROOT:-$(cd -- "$SCRIPT_DIR/../.." && pwd -P)}
 COMMON_GIT_DIR=$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir)
 MAIN_ROOT=$(dirname -- "$COMMON_GIT_DIR")
 : "${HOME:?HOME is required}"
@@ -94,12 +176,44 @@ MAIN_ROOT=$(dirname -- "$COMMON_GIT_DIR")
 controller_load_config || exit 2
 
 provider=${PI_CTL_PROVIDER:?PI_CTL_PROVIDER is not configured (see .env.controller)}
-case $provider in
-  opendesign_volker|opendesign_github2) ;;
-  *) printf 'ERROR: PI_CTL_PROVIDER must be opendesign_volker or opendesign_github2\n' >&2; exit 2 ;;
-esac
 model=${PI_CTL_MODEL:?PI_CTL_MODEL is not configured (see .env.controller)}
 thinking=${PI_CTL_THINKING:?PI_CTL_THINKING is not configured (see .env.controller)}
+
+# AGC-20: a caller-NAMED route wins over the configured default, and it wins HERE --
+# after the config is loaded, so the default is still required to EXIST (an unset
+# PI_CTL_PROVIDER is a broken configuration, not something a flag papers over). The
+# kit's precedence rule is one-directional: a caller's value beats a file's value,
+# and a file's value is a default rather than an override.
+[[ -z $route_provider ]] || provider=$route_provider
+[[ -z $route_model ]] || model=$route_model
+[[ -z $route_thinking ]] || thinking=$route_thinking
+
+# A value that was overridden is ANNOUNCED, never silently discarded: the kit's
+# rule for a configured value is "a default for launches that name none", and a
+# default that a caller stepped over must still be visible -- otherwise a broken
+# entry in the env file stays hidden for exactly as long as somebody keeps naming
+# the field on the command line, and surfaces on the next launch that does not.
+named=''
+[[ -z $route_provider ]] || named="$named provider"
+[[ -z $route_model ]] || named="$named model"
+[[ -z $route_thinking ]] || named="$named thinking"
+if [[ -n $named ]]; then
+  printf 'pi-ctl-launch: caller-named route overrides the configured default (%s )\n' "$named" >&2
+fi
+
+# Validate the FINAL values, whoever named them: a self-restart is exactly the path
+# where an unchecked value would otherwise reach a launch.
+case $provider in
+  opendesign_volker|opendesign_github2) ;;
+  *) printf 'ERROR: provider must be opendesign_volker or opendesign_github2, not %q\n' "$provider" >&2; exit 2 ;;
+esac
+# The effort set is pi's OWN introspection grammar (AGC-6's `preflight`), not a list
+# invented here: an effort pi does not accept must be refused at the launch that
+# names it rather than discovered at the first token.
+case $thinking in
+  off|minimal|low|medium|high|xhigh|max) ;;
+  *) printf 'ERROR: thinking must be one of off, minimal, low, medium, high, xhigh, max, not %q\n' "$thinking" >&2; exit 2 ;;
+esac
 cwd_input=${PI_CTL_CWD:-$REPO_ROOT}
 [[ -d $cwd_input ]] || { printf 'ERROR: PI_CTL_CWD is not a directory: %s\n' "$cwd_input" >&2; exit 2; }
 cwd=$(cd -- "$cwd_input" && pwd -P)
@@ -180,6 +294,12 @@ pi_args=(--no-extensions --no-approve
   --provider "$provider" --model "$model" --thinking "$thinking"
   --session-dir "$session_dir" --session-id "$session_id" --name "$session_name")
 controller_env=()
+# AGC-32: a SUBSCRIPTION route is selected by this variable and by nothing else, so it must
+# reach the pane's environment. It is set here from the FLAG (or from an already-exported
+# value), never invented: an unset selector means this launch is an API-key route, which is
+# every launch that existed before the flag. `pi` reads it at process start (pi-impl.sh:1464
+# exports it for the same reason), so it belongs in the pane env, not in this shell.
+if [[ -n $route_agent_dir ]]; then controller_env+=("PI_CODING_AGENT_DIR=$route_agent_dir"); fi
 for env_name in PI_CTL_POLL_MS PI_CTL_MAX_MESSAGE_BYTES PI_CTL_MAX_SEND_BYTES \
   PI_CTL_SEND_LIMIT PI_CTL_INBOUND_LIMIT PI_CTL_LOOP_WINDOW_SECONDS \
   PI_CTL_COMPACT_AT PI_CTL_COMPACT_BACKOFF_SECONDS PI_CTL_PIDNS; do

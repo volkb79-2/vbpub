@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
@@ -158,6 +159,127 @@ def routes_payload(routes_path: Path) -> dict[str, Any]:
     }
 
 
+def status_providers_payload(
+    routes_path: Path,
+    environment: Mapping[str, str],
+    *,
+    run: Any = None,
+) -> dict[str, Any]:
+    """The availability view: each route's configured tuple plus the LIVE effort set (AGC-6).
+
+    Two facts are kept apart on purpose, because DESIGN §5.3 and §5.4 refuse to let one
+    imply the other:
+
+    * `configured_effort` is the route's OWN stated value, marked `stated_by: route` — never
+      a provider default, which is documentation only (`inherited: false` below).
+    * `supported_efforts` is what the harness itself just reported for the route's
+      `(provider, model)`, via the RPC adapter, with its state and its reason. Where the
+      adapter could not answer, this says `unknown` **and why**, which is §5.3's milestone-1
+      answer rather than a shortfall to be papered over.
+
+    A route whose configured effort is outside the live set is reported as a MISMATCH. It is
+    a fact to surface, not a defect to hide: the launch path performs its own fresh
+    introspection and refuses with the set the harness gave it (§5.4 source 3), so this view
+    must be able to show that the refusal is coming.
+    """
+
+    from . import pi_rpc
+    from . import providers as provider_registry
+    from . import routes as route_registry
+
+    providers_path = routes_path.parent / "providers.toml"
+    providers = provider_registry.load(providers_path)
+    registry = route_registry.load(routes_path, providers)
+    rows: list[dict[str, Any]] = []
+    for route in registry.routes.values():
+        # BOTH references are resolved by the route loader before this runs: it refuses a
+        # provider it cannot find and an account that provider does not declare, naming what
+        # it WOULD have accepted. So these lookups cannot miss, and a `.get()` with a fallback
+        # branch here would be unreachable code pretending to be defensive.
+        account = providers.providers[route.provider].accounts[route.account]
+        agent_dir = account.auth_home
+        # A key-var account has no agent directory to point pi at, so there is nothing this
+        # adapter could ask about its models. That is an honest `unknown`, not a probe of some
+        # other account's directory.
+        if agent_dir is None:
+            harness_state = "unknown"
+            harness_detail = (
+                f"the account {route.account!r} declares no auth_home, so there is no "
+                "pi agent directory to introspect"
+            )
+            intro = None
+        else:
+            intro = pi_rpc.introspect(
+                route.provider, route.model, agent_dir=agent_dir, env=environment, run=run
+            )
+            harness_state = intro.state
+            harness_detail = intro.detail
+        level_values = None if intro is None or intro.levels is None else list(intro.levels)
+        mismatch = (
+            level_values is not None and route.effort not in level_values
+        )
+        rows.append(
+            {
+                "route": route.id,
+                "provider": route.provider,
+                "account": route.account,
+                "model": route.model,
+                "harnesses": list(route.harnesses),
+                "configured_effort": {"value": route.effort, "stated_by": "route"},
+                "supported_efforts": {
+                    "state": harness_state,
+                    "levels": level_values,
+                    "detail": harness_detail,
+                    "source": "pi --mode rpc: get_available_thinking_levels",
+                },
+                "effort_mismatch": mismatch,
+            }
+        )
+    return {
+        "schema": "agctl-status-providers/1",
+        "registry": str(registry.path),
+        "routes": rows,
+    }
+
+
+def render_status_providers(payload: dict[str, Any]) -> str:
+    """Human rows: the configured tuple, then the live set or the reason it is unknown."""
+
+    lines: list[str] = [f"{payload['registry']}"]
+    for row in payload["routes"]:
+        effort = row["configured_effort"]["value"]
+        supported = row["supported_efforts"]
+        if supported["levels"] is None:
+            answered = f"efforts unknown ({supported['state']}): {supported['detail']}"
+        else:
+            answered = "efforts " + ", ".join(supported["levels"])
+            if row["effort_mismatch"]:
+                answered += f"  MISMATCH: the route states {effort!r}"
+        lines.append(
+            f"{row['route']}  {row['provider']}/{row['model']}  effort={effort}  {answered}"
+        )
+    return "\n".join(lines)
+
+
+def status_providers_view(
+    args: argparse.Namespace,
+    runtime: CliRuntime,
+    *,
+    config: ag_config.Config | None = None,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """The `status providers` handler (AGC-6): the live, read-only availability view."""
+
+    resolved = ag_config.load(env) if config is None else config
+    environment = os.environ if env is None else env
+    path = _named_registry(args, resolved.home / "routes.toml")
+    payload = status_providers_payload(path, environment)
+    runtime.output.primary(
+        payload if runtime.json_mode else render_status_providers(payload)
+    )
+    return 0
+
+
 def _select(
     payload: dict[str, Any], table: str, kind: str, selector: str | None
 ) -> dict[str, Any]:
@@ -297,6 +419,163 @@ def review_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
     """`agctl review`: selects REVIEW mode. It cannot select implementer argv (AGC-8b)."""
 
     return _run_mode_view(args, runtime, "review")
+
+
+def restart_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
+    """`agctl restart-due`: is a limit-driven self-restart due, and onto what? (AGC-20 want 1)
+
+    Decides and reports; launches NOTHING. Exit codes name the decision so a detached helper
+    can branch without parsing prose:
+
+        0  a restart is DUE onto a named route
+        1  not yet (a healthy window, or no usable measurement -- the common case)
+        4  due but REFUSED: no eligible route would take it
+    """
+
+    from . import restart as restart_policy
+
+    policy = restart_policy.Policy(
+        at_or_above=args.at_or_above,
+        clear_at_or_below=args.clear_at_or_below,
+        max_age_seconds=args.max_age_seconds,
+    )
+    allowance = restart_policy.Allowance(
+        account=args.account,
+        klass=args.klass,
+        used_percent=args.used_percent,
+        observed_at=None if args.observed_at is None else args.observed_at,
+        detail=args.detail,
+    )
+    # A candidate is `route,eligible` or `route,no,reason`. Refusing a malformed entry by name
+    # beats guessing: an entry whose eligibility cannot be read must not default to eligible,
+    # because "eligible" is the value that FIRES a restart.
+    candidates = []
+    for entry in args.candidate or ():
+        fields = [field.strip() for field in entry.split(",")]
+        if len(fields) < 2 or fields[1] not in ("eligible", "no"):
+            runtime.output.primary(
+                f"restart-due: --candidate {entry!r} is not 'route,eligible' or 'route,no,reason'"
+            )
+            return 2
+        candidates.append(
+            restart_policy.Candidate(
+                route=fields[0],
+                eligible=fields[1] == "eligible",
+                reason=fields[2] if len(fields) > 2 else "",
+            )
+        )
+    candidates = tuple(candidates)
+    decision = restart_policy.decide(
+        allowance=allowance, candidates=candidates, policy=policy, now=time.time()
+    )
+    runtime.output.primary(
+        restart_policy.payload(decision) if runtime.json_mode else restart_policy.render(decision)
+    )
+    if decision.outcome == restart_policy.RESTART:
+        return 0
+    if decision.outcome == restart_policy.REFUSE:
+        return 4
+    return 1
+
+
+def preflight_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
+    """`agctl preflight`: effort legality from a harness probe, availability never claimed.
+
+    Exit codes name the three LEGALITY outcomes only; availability is not an outcome this
+    verb can report, and there is no code for it:
+
+        0  legal
+        2  illegal (the harness named a set that excludes this effort, or refused the model)
+        1  undecided (the probe was unreachable or unreadable -- NOT "unsupported")
+    """
+
+    from . import launch as launch_reader
+    from . import pi_rpc as rpc
+
+    agent_dir = args.agent_dir
+    if not agent_dir:
+        # A default is a convenience, but a probed path must be a real one: an empty
+        # default here would make every call `unreachable` for the wrong reason.
+        return _preflight_requires_agent_dir(runtime)
+    result = rpc.introspect(
+        args.provider, args.model, agent_dir=agent_dir, env=os.environ
+    )
+    verdict = launch_reader.assess(
+        provider=args.provider,
+        model=args.model,
+        effort=args.effort,
+        probe_state=result.state,
+        probe_levels=result.levels,
+        probe_detail=result.detail,
+        agent_dir=result.agent_dir,
+    )
+    runtime.output.primary(
+        launch_reader.payload(verdict) if runtime.json_mode else launch_reader.render(verdict)
+    )
+    if verdict.legality == launch_reader.LEGAL:
+        return 0
+    if verdict.legality == launch_reader.ILLEGAL:
+        return 2
+    return 1
+
+
+def _preflight_requires_agent_dir(runtime: CliRuntime) -> int:
+    runtime.output.primary(
+        "preflight: --agent-dir is required; the probe reads a pi agent directory and there "
+        "is no default that would be correct for every account (an empty default would report "
+        "`unreachable` for the wrong reason)"
+    )
+    return 1
+
+
+def resume_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
+    """`agctl resume`: decide a cached resume's outcome BEFORE anything launches (AGC-6).
+
+    The harness answer is a CLOSED word, never free text, because the one answer this verb
+    must never invent is "unavailable": an invented cache miss licenses exactly the cold
+    start the design forbids. Exit codes separate the outcomes, so a shell caller does not
+    have to parse prose:
+
+        0  the resume proceeds (cached, or the explicitly permitted cold start)
+        2  refused without an error: `--cold-resume-allowed`/`--cold-prompt` missing
+        3  ERROR: the attempt was indeterminate or the answer was unreadable
+    """
+
+    from . import resume as resume_reader
+
+    # No answer is `UNASKED`, not `INDETERMINATE`: the outcome is the same (we could not
+    # establish the cache) but the FACT differs, and a reason naming a timeout would send
+    # a caller hunting a network that was never involved.
+    answer = args.cached_answer if args.cached_answer else resume_reader.UNASKED
+
+    source = resume_reader.Source(
+        run_id=args.resume,
+        harness=args.harness,
+        provider=args.provider,
+        account=args.account,
+        model=args.model,
+        effort=args.effort,
+        session_ref=args.session_ref,
+    )
+    attempt = resume_reader.Attempt(
+        prompt=args.prompt,
+        cold_resume_allowed=args.cold_resume_allowed,
+        cold_prompt=args.cold_prompt,
+        replacement_harness=args.replace_harness,
+        replacement_provider=args.replace_provider,
+        replacement_account=args.replace_account,
+        replacement_model=args.replace_model,
+        replacement_effort=args.replace_effort,
+    )
+    decision = resume_reader.decide(source=source, attempt=attempt, harness_answer=answer)
+    runtime.output.primary(
+        resume_reader.payload(decision) if runtime.json_mode else resume_reader.render(decision)
+    )
+    if decision.outcome == resume_reader.PROCEED_CACHED or decision.outcome == resume_reader.PROCEED_COLD:
+        return 0
+    if decision.outcome == resume_reader.ERROR:
+        return 3
+    return 2
 
 
 def pi_check_view(
@@ -473,6 +752,36 @@ def routes_view(
     path = _named_registry(args, resolved.home / "routes.toml")
     payload = _select(routes_payload(path), "routes", "route", args.route)
     runtime.output.primary(payload if runtime.json_mode else render_routes(payload))
+    return 0
+
+
+def sessions_view(
+    args: argparse.Namespace, runtime: CliRuntime, *, env: Mapping[str, str] | None = None
+) -> int:
+    """The `sessions` handler: read both stores and say how each one resumes (AGC-23).
+
+    Read-only and store-agnostic: it never moves a file. The operator's complaint was
+    that a session they wanted to continue could not be FOUND, not that it was lost,
+    so the answer is a listing with the mechanism named per row.
+    """
+
+    from . import sessions as session_reader
+
+    environment = os.environ if env is None else env
+    root = getattr(args, "root", None)
+    limit = getattr(args, "limit", None)
+    if limit is not None and limit < 0:
+        raise CliFailure("--limit must not be negative", exit_code=2)
+    # `home` is threaded rather than read straight from `os.environ`, so the verb is
+    # testable without mutating the process environment.
+    stores = session_reader.discover(
+        Path(os.path.expanduser(root)) if root else None,
+        home=environment.get("HOME"),
+    )
+    if runtime.json_mode:
+        runtime.output.primary(session_reader.payload(stores))
+    else:
+        runtime.output.primary(session_reader.render(stores, limit=limit))
     return 0
 
 
@@ -698,6 +1007,161 @@ def build_cli(cli_identity: CliIdentity | None = None):
                 handler=handler,
             )
         )
+    registry.register(
+        VerbSpec(
+            "restart-due",
+            description="decide whether a limit-driven self-restart is DUE and onto which route: "
+            "an unknown or stale window never fires, and a due restart with no eligible route "
+            "REFUSES (AGC-20) — launches nothing",
+            group="EXPLORATION",
+            examples=(
+                "agctl restart-due --account github2 --klass live --used-percent 95 "
+                "--observed-at 1765800000 --at-or-above 90 --clear-at-or-below 70 "
+                "--max-age-seconds 600 --candidate deepseek-volker,eligible",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(("--account",), "the account whose window is being judged", group="INPUT",
+                           metavar="NAME", parser_kwargs={"required": True}),
+                OptionSpec(("--klass",), "the allowance CLASS from the reader: live or unknown",
+                           group="INPUT", metavar="CLASS", parser_kwargs={"required": True}),
+                OptionSpec(("--used-percent",), "the figure the reader reported; omit for none",
+                           group="INPUT", metavar="PCT", parser_kwargs={"type": float}),
+                OptionSpec(("--observed-at",), "the epoch the figure was observed at", group="INPUT",
+                           metavar="EPOCH", parser_kwargs={"type": float}),
+                OptionSpec(("--at-or-above",), "the used percent at which a restart is DUE",
+                           group="INPUT", metavar="PCT", parser_kwargs={"type": float, "required": True}),
+                OptionSpec(("--clear-at-or-below",), "the used percent below which a fired restart "
+                           "clears (hysteresis against flapping)", group="INPUT", metavar="PCT",
+                           parser_kwargs={"type": float, "required": True}),
+                OptionSpec(("--max-age-seconds",), "how old a figure may be and still decide",
+                           group="INPUT", metavar="SECONDS", parser_kwargs={"type": float, "required": True}),
+                OptionSpec(("--candidate",), "a candidate as 'route,eligible' or 'route,no,reason' "
+                           "(repeatable)", group="INPUT", metavar="SPEC",
+                           parser_kwargs={"action": "append"}),
+                OptionSpec(("--detail",), "free text about the window, printed in the reason",
+                           group="INPUT", metavar="TEXT"),
+            ),
+            handler=restart_view,
+        ),
+    )
+    registry.register(
+        VerbSpec(
+            "preflight",
+            description="report what a harness probe can and cannot establish: effort LEGALITY "
+            "only, never availability, which no preflight can prove (AGC-6) — writes nothing",
+            group="EXPLORATION",
+            examples=(
+                "agctl preflight --provider openai-codex --model gpt-6-luna --effort high",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--provider",), "the provider id the selection names", group="INPUT",
+                    metavar="ID", parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--model",), "the model id the selection names", group="INPUT",
+                    metavar="ID", parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--effort",), "the effort to check for legality", group="INPUT",
+                    metavar="LEVEL", parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--agent-dir",), "the pi agent directory to probe (default: the one the "
+                    "provider's account declares)", group="INPUT", metavar="PATH",
+                ),
+            ),
+            handler=preflight_view,
+        ),
+    )
+    registry.register(
+        VerbSpec(
+            "resume",
+            description="decide a cached resume's outcome BEFORE anything launches: strict by "
+            "default, a cold start only with --cold-resume-allowed and a separate --cold-prompt, "
+            "and an indeterminate answer is an ERROR rather than a cache miss (AGC-6) — writes "
+            "nothing",
+            group="EXPLORATION",
+            examples=(
+                "agctl resume impl-1 --prompt continue.md --cached-answer cached",
+                "agctl resume impl-1 --prompt continue.md --cached-answer unavailable "
+                "--cold-resume-allowed --cold-prompt restart.md",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--resume",),
+                    "the source run id this resume continues (REF); it names the run whose "
+                    "identity tuple and session are preserved",
+                    group="INPUT",
+                    metavar="REF",
+                    parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--prompt",),
+                    "the prompt a CACHED resume continues with; it is never reused for a cold "
+                    "start, which answers a different question",
+                    group="INPUT",
+                    metavar="FILE",
+                    parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--cached-answer",),
+                    "the harness's own verdict on the cached session: cached, unavailable, or "
+                    "indeterminate. Omitted means nothing answered, which is INDETERMINATE and "
+                    "never a cache miss",
+                    group="INPUT",
+                    metavar="ANSWER",
+                ),
+                OptionSpec(
+                    ("--cold-resume-allowed",),
+                    "permit a NEW session when the cached one is authoritatively unavailable; "
+                    "absent, an unavailable cache ends the run RESUME-UNAVAILABLE",
+                    group="INPUT",
+                    parser_kwargs={"action": "store_true"},
+                ),
+                OptionSpec(
+                    ("--cold-prompt",),
+                    "the prompt the cold start runs with; required with --cold-resume-allowed, "
+                    "because the original --prompt must never be silently reused",
+                    group="INPUT",
+                    metavar="FILE",
+                ),
+                OptionSpec(
+                    ("--session-ref",),
+                    "the harness session reference the source run carries; a REFERENCE only, "
+                    "never a token, which stays in the harness's own store",
+                    group="INPUT",
+                    metavar="REF",
+                ),
+                # Each tuple field is its OWN option: flags in one OptionSpec are argparse
+                # aliases for a single destination, so a combined spec would make
+                # `--harness pi --model x` collapse into one value.
+                *(
+                    OptionSpec(
+                        (f"--{field}",),
+                        "the source run's identity tuple field, which a cold start retains",
+                        group="INPUT",
+                        metavar="VALUE",
+                    )
+                    for field in ("harness", "provider", "account", "model", "effort")
+                ),
+                *(
+                    OptionSpec(
+                        (f"--replace-{field}",),
+                        "replace this ONE tuple field for the cold start only; absent, the "
+                        "source value is retained rather than defaulted",
+                        group="INPUT",
+                        metavar="VALUE",
+                    )
+                    for field in ("harness", "provider", "account", "model", "effort")
+                ),
+            ),
+            handler=resume_view,
+        ),
+    )
     registry.register(
         VerbSpec(
             "auth",
@@ -947,6 +1411,38 @@ def build_cli(cli_identity: CliIdentity | None = None):
             handler=routes_view,
         ),
     )
+    registry.register(
+        VerbSpec(
+            "sessions",
+            description="list the controller's pi sessions in BOTH stores -- the flat directory "
+            "the kit writes and the per-project directory the harness's /resume lists -- with the "
+            "resume mechanism each one actually needs (AGC-23; read-only)",
+            group="EXPLORATION",
+            examples=(
+                "agctl sessions",
+                "agctl sessions --json",
+                "agctl sessions --limit 20",
+                "agctl sessions --root ~/.pi/agent/sessions",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--root",),
+                    "the session root to read (default: ~/.pi/agent/sessions)",
+                    group="INPUT",
+                    metavar="PATH",
+                ),
+                OptionSpec(
+                    ("--limit",),
+                    "show only the N newest sessions per store; the count of the rest is still printed",
+                    group="OUTPUT CONTROL",
+                    metavar="N",
+                    parser_kwargs={"type": int},
+                ),
+            ),
+            handler=sessions_view,
+        ),
+    )
     from .context.verbs import build_context_cli
 
     registry.register(
@@ -963,6 +1459,18 @@ def build_cli(cli_identity: CliIdentity | None = None):
             "job",
             description="register background jobs and stream their events across sessions (mutating)",
             delegate=build_job_cli(resolved_identity),
+        )
+    )
+    from .status_cli import build_status_cli
+
+    registry.register(
+        VerbSpec(
+            "status",
+            description="live read-only availability: each route's configured tuple beside the "
+            "effort set the harness itself reports (AGC-6)",
+            delegate=build_status_cli(
+                resolved_identity, {"providers": status_providers_view}
+            ),
         )
     )
     # AGC-25's EMITTER. The vocabulary in `state.py` answers "is compaction cheap

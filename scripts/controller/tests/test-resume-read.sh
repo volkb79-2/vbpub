@@ -180,6 +180,14 @@ mkdir -p "$STATE/nostate"
 rr nostate
 [[ $RC == 2 ]] || fail "a directory without STATE.md exited $RC, not 2"
 contains "$ROOT/err" 'usage:' 'a directory without STATE.md prints the usage'
+# (c2) AND IT SAYS HOW TO FIX ITSELF. Measured 2026-12-15: the operator made the
+#      directory for a new project, ran the read, and got only the usage line -- so
+#      the one piece still missing (the STATE.md) was not stated anywhere he looked.
+#      A refusal that names no remedy sends the reader back to the recipe that failed.
+contains "$ROOT/err" 'write .controller-state/nostate/STATE.md' \
+  'a refused role NAMES the file to create, not just that it is unreadable'
+contains "$ROOT/err" 'makes the role real' \
+  'and says WHY that file is the prerequisite, so it is not mistaken for boilerplate'
 # (d) PI_CTL_NAME that does not match the requested role is not consulted
 rr other PI_CTL_NAME=vbpub-agctl
 [[ $RC == 2 ]] || fail "a mismatched PI_CTL_NAME exited $RC, not 2"

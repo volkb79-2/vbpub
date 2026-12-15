@@ -40,9 +40,42 @@ else
   dir=$REPO/.controller-state/sessions/$id
 fi
 [[ $dir == /* ]] || { printf 'ctl-session-dir: session dir must be absolute: %s\n' "$dir" >&2; exit 2; }
-case $dir in "$REPO"/.controller-state/sessions/*) ;; *)
-  printf 'ctl-session-dir: session dir must be under %s/.controller-state/sessions/: %s\n' "$REPO" "$dir" >&2; exit 2 ;;
+# CONTAINMENT IS MEASURED ON THE RESOLVED PATH, never on the text (AGC-30 finding 8).
+# A textual prefix test accepts `../` parents and symlinks that point outside the
+# session root while still spelling the right prefix -- so the check would pass and
+# `mkdir -p` would write elsewhere. `realpath -e` resolves every component that
+# EXISTS; because this runs BEFORE `mkdir`, the last component legitimately may not
+# exist yet, so a non-resolving tail is resolved against its parent instead.
+sessions_root=$REPO/.controller-state/sessions
+resolved=$(realpath -e -- "$dir" 2>/dev/null) || resolved=''
+if [[ -z $resolved ]]; then
+  # The path does not fully resolve. TWO different situations, and conflating them
+  # was a real defect: (a) the directory is simply NEW, so only the final component
+  # is missing; (b) the final component is a SYMLINK, and `realpath -e` failed
+  # because its TARGET is missing. Treating (b) as (a) would resolve the link name
+  # as a plain leaf and then `mkdir` it, producing a confusing "File exists" from
+  # a path whose containment was never measured. So a symlink is refused by NAME.
+  parent=$(realpath -e -- "${dir%/*}" 2>/dev/null) || parent=''
+  leaf=${dir##*/}
+  leaf_path=${dir%/*}/$leaf
+  if [[ -L $leaf_path ]]; then
+    printf 'ctl-session-dir: session dir %s is a SYMLINK, and its target does not resolve: refusing a directory whose real location cannot be measured\n' "$dir" >&2
+    exit 2
+  fi
+  [[ -n $parent && -n $leaf && $leaf != */* && $leaf != .. && $leaf != . ]] || {
+    printf 'ctl-session-dir: cannot resolve the session dir %s: a parent component does not exist, or the name is not a plain directory name\n' "$dir" >&2
+    exit 2
+  }
+  resolved=$parent/$leaf
+fi
+root_resolved=$(realpath -e -- "$sessions_root" 2>/dev/null) || root_resolved=$sessions_root
+case $resolved in "$root_resolved"/?*) ;; *)
+  printf 'ctl-session-dir: session dir %s resolves to %s, which is NOT under %s (a parent component or a symlink leaves the session root)\n' "$dir" "$resolved" "$root_resolved" >&2
+  exit 2 ;;
 esac
+# The resolved path is what gets created and printed: reporting the caller's spelling
+# would advertise a directory whose containment was never measured.
+dir=$resolved
 mkdir -p -- "$dir"/{compact,briefs,reviews,runs}
 if ((print_export)); then
   printf 'export CTL_SESSION_DIR=%q CTL_SESSION_ID=%q\n' "$dir" "${id:-${dir##*/}}"

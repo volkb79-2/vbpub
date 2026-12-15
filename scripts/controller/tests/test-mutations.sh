@@ -129,6 +129,46 @@ expect_killed ctl-infra-attention-threshold \
   env CTL_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/ctl-status-infra.sh" bash "$SCRIPT_DIR/test-ctl-status.sh"
 expect_killed ctl-pause-newer-than-pass \
   env CTL_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/ctl-status-flag.sh" bash "$SCRIPT_DIR/test-ctl-status.sh"
+# AGC-31: the two defects the AGC-20 wiring shipped with. Judged through the test's
+# CTL_RESTART_CHECK_SCRIPT seam, so the mutant is the SUBJECT rather than the real file.
+expect_killed route-relaunch-hardcoded-quit \
+  env ROUTE_RELAUNCH_SCRIPT="$ROOT/mutants/scripts/controller/route-relaunch-hardcoded-quit.sh" bash "$SCRIPT_DIR/test-route-relaunch.sh"
+expect_killed ctl-restart-check-drop-last-candidate \
+  env CTL_RESTART_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/ctl-restart-check-drop-last-candidate.sh" bash "$SCRIPT_DIR/test-ctl-restart-check.sh"
+expect_killed ctl-restart-check-apply-any-route \
+  env CTL_RESTART_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/ctl-restart-check-apply-any-route.sh" bash "$SCRIPT_DIR/test-ctl-restart-check.sh"
+# AGC-31: the resolver, and the join that must hand its tuple to the executor. Each mutant is
+# judged through its test's OWN subject seam, so the mutant is what is measured.
+expect_killed route-resolve-guess-provider \
+  env ROUTE_RESOLVE_SCRIPT="$ROOT/mutants/scripts/controller/route-resolve-guess-provider.sh" bash "$SCRIPT_DIR/test-route-resolve.sh"
+expect_killed ctl-restart-check-drop-resolved-tuple \
+  env CTL_RESTART_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/ctl-restart-check-drop-resolved-tuple.sh" bash "$SCRIPT_DIR/test-ctl-restart-check.sh"
+# AGC-26 want 2: the helper that CARRIES the request out. Judged through its own subject seam.
+expect_killed ctl-relaunch-run-compact-idle-bar \
+  env CTL_RELAUNCH_RUN_SCRIPT="$ROOT/mutants/scripts/controller/ctl-relaunch-run-compact-idle-bar.py" bash "$SCRIPT_DIR/test-ctl-relaunch-run.sh"
+expect_killed ctl-relaunch-run-hardcoded-quit \
+  env CTL_RELAUNCH_RUN_SCRIPT="$ROOT/mutants/scripts/controller/ctl-relaunch-run-hardcoded-quit.py" bash "$SCRIPT_DIR/test-ctl-relaunch-run.sh"
+# AGC-32: the SUBSCRIPTION account's selector must survive all three links of the join --
+# resolve (the guard), forward (route-relaunch.sh), hand over (ctl-restart-check.sh).
+expect_killed ctl-restart-check-drops-agent-dir \
+  env CTL_RESTART_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/ctl-restart-check-drops-agent-dir.sh" bash "$SCRIPT_DIR/test-ctl-restart-check.sh"
+expect_killed route-relaunch-drops-agent-dir \
+  env ROUTE_RELAUNCH_SCRIPT="$ROOT/mutants/scripts/controller/route-relaunch-drops-agent-dir.sh" bash "$SCRIPT_DIR/test-route-relaunch.sh"
+expect_killed route-resolve-relative-agent-home \
+  env ROUTE_RESOLVE_SCRIPT="$ROOT/mutants/scripts/controller/route-resolve-relative-agent-home.sh" bash "$SCRIPT_DIR/test-route-resolve.sh"
+# The pane must RUN the harness the marker names, and a pi request must be WRITABLE at all:
+# both are measured defects of 2026-12-15, not hypotheticals.
+expect_killed ctl-relaunch-run-any-harness-in-any-pane \
+  env CTL_RELAUNCH_RUN_SCRIPT="$ROOT/mutants/scripts/controller/ctl-relaunch-run-any-harness-in-any-pane.py" bash "$SCRIPT_DIR/test-ctl-relaunch-run.sh"
+expect_killed ctl-relaunch-claude-preflight-for-pi \
+  env CTL_RELAUNCH_SCRIPT="$ROOT/mutants/scripts/controller/ctl-relaunch-claude-preflight-for-pi.py" bash "$SCRIPT_DIR/test-ctl-relaunch.sh"
+expect_killed ctl-relaunch-arm-not-detached \
+  env CTL_RELAUNCH_SCRIPT="$ROOT/mutants/scripts/controller/ctl-relaunch-arm-not-detached.py" bash "$SCRIPT_DIR/test-ctl-relaunch.sh"
+# AGC-32: the launcher must PUT the agent directory in the PANE env, or the subscription
+# account is silently not selected.
+expect_killed pi-ctl-launch-drops-agent-dir \
+  env PI_CTL_LAUNCH_SCRIPT="$ROOT/mutants/scripts/controller/pi-ctl-launch-drops-agent-dir/pi-ctl-launch-drops-agent-dir.sh" \
+      PI_CTL_REPO_ROOT="$REPO_ROOT" bash "$SCRIPT_DIR/test-pi-ctl.sh"
 expect_killed job-empty-final-message-detector \
   env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-empty-final.sh" bash "$SCRIPT_DIR/test-job-check.sh"
 expect_killed job-tool-call-case-detection \
