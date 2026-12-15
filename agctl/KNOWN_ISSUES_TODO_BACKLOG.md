@@ -1085,7 +1085,7 @@ half of AGC-23's skill item lands.
 
 ## AGC-26 — a session cannot relaunch itself onto newly installed infra
 
-**State:** PARTLY LANDED — wants 1 (the request marker + `--status`, `20a5a2d32`) and 2 (the DETACHED helper, `25d61c926`, corrected in `808efeec1`) are IN; **what remains is 3's CONSUMER: nothing arms the helper** · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/claude-window.sh`,
+**State:** LANDED in `7f87f6ce0` (wants 1, 2 and 3's consumer all in; NOT yet lane-verified) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/claude-window.sh`,
 `ctl` (`start -H claude`, `relaunch`, `relaunch-run`), AGC-17, AGC-20, AGC-22, AGC-14
 
 **Provenance (read this before acting).** This number existed for a round as a *phantom*: four HANDOFF blocks
@@ -1206,10 +1206,32 @@ rather than inventing a wait; each harness/pane mismatch refuses. Two mutants re
 KILLED on their named property (`ctl-relaunch-run-any-harness-in-any-pane`,
 `ctl-relaunch-claude-preflight-for-pi`).
 
-**WHAT REMAINS — want 3's CONSUMER.** Nothing arms the helper. `ctl relaunch` writes a marker and
-exits BY DESIGN (it must be safe to call from inside the session it is about), so whatever calls
-`ctl relaunch-run` is a separate decision — the same shape AGC-20's join faces, and it must not be
-a naive `while true` poller for the same reason.
+**LANDED 2026-15 (`7f87f6ce0`) — WANT 3's CONSUMER, and it is a LAUNCH, not a poll.**
+
+`ctl relaunch --arm` starts `ctl relaunch-run` (which does the waiting itself) and gets out of the
+way. The launch is DETACHED (`Popen(start_new_session=True)`, the portable spelling of `setsid`),
+and that is not decoration: the session the marker is about is usually the session CALLING the
+verb, so a child helper would be killed by the very `/exit` it carries out.
+
+**Why this is the consumer the item demanded and not the one it refused.** AGC-26 rejected a
+naive `while true` poller for the same reason it rejected a `Stop` hook (DEC-007): a poller
+consumes a marker the instant a turn ENDS, which is indistinguishable from the instant one
+STARTED. `--arm` polls nothing — the helper's own wait for the boundary is the only wait, and it
+already exists.
+
+**Without `--arm` NOTHING is launched**, and the reply says so in words ("the request is written
+and NOT armed"): a marker alone is exactly the gap this closed. An armed helper that cannot start
+reports `armed: false` with the reason rather than claiming success, and writes its log beside
+the marker.
+
+**ALSO REMOVED: a stale duplicate of the `--harness` unit in `test-ctl-relaunch.sh`** — two PASS
+lines and unit 7 twice, created by an earlier Edit whose `old_string` was a prefix of the new
+one. This session has now hit that shape twice; anchor an Edit on a WHOLE unit, never a prefix.
+
+**Mutant staging, the lesson again:** `pi_pane_facts` shells out to `pi-resume-lib.sh` BY PATH,
+so `mutate-sources.py` now stages `pi-resume-lib.sh`, `resume-lib.sh` and `lib.sh` beside the
+mutants. Without them the pi mutant died at a MISSING SIBLING — its kill would have proved
+nothing about the property it was registered for.
 
 ## AGC-27 — agctl's declared gate is RED at origin/main: 33 lines of jobs.py/jobs_cli.py have no witness
 
