@@ -200,8 +200,13 @@ pool boundary. When swap is managed, the installer deactivates active swap
 before its partition-table transaction.
 Root-shrink safety is checked before swapfile cleanup.
 Every swap row written to `/etc/fstab` includes `nofail` and
-`x-systemd.device-timeout=5s`, so a reboot during recovery does not wait
-indefinitely for a partition whose table is being restored.
+`noauto`. `noauto` prevents systemd-fstab-generator from creating a swap
+unit whose generated `.device` dependency can expire during coldplug. The
+installer-owned `vbpub-swap-activate.service` waits for every configured
+PARTUUID path, applies the row's priority and discard policy, and fails
+`swap.target` loudly if any source does not become active. See
+[the boot-activation rationale](docs/DESIGN-GUIDE.md#root-and-swap-policies)
+and [the post-reboot check](docs/CONSUMERS.md#disk-plan-and-offline-preview).
 
 `swap_disk_total_gb: null` (default) derives the total from actual disk
 capacity and guest RAM: `min(ceil(2 × RAM in GiB), round-half-up(20% of disk
@@ -986,7 +991,8 @@ restoration. The read-only extent probe, pre-run signature wipe, marker
 behavior, resume rules and exact unreapable recovery are described above and
 in [IO-BENCHMARK-DESIGN.md](IO-BENCHMARK-DESIGN.md). A no-tail plan warns
 `no_tail_swap_span`; dry-run records both table writes. Every installer-written
-swap fstab row includes `nofail,x-systemd.device-timeout=5s`.
+swap fstab row includes `nofail,noauto` and is activated after boot by
+`vbpub-swap-activate.service`.
 
 Results (`rbps`/`rseqiops`/`rrandiops`/`wbps`/`wseqiops`/`wrandiops`) go to
 `state_dir/io-benchmark.json` (mode `0600`, and it names the rung that produced

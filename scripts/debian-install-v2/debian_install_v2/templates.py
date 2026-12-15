@@ -383,7 +383,7 @@ vm.dirty_background_ratio = 5
 # The script takes the file to adjust as $1 so it is testable without /proc.
 MIN_FREE_FLOOR_SCRIPT = """\
 #!/bin/sh
-# /usr/local/sbin/vbpub-min-free-floor [PROC_FILE]
+# /usr/lib/vbpub/vbpub-min-free-floor [PROC_FILE]
 # Raise vm.min_free_kbytes to FLOOR_KB only when the kernel's value is lower;
 # never lower it (larger-RAM hosts compute a higher value themselves).
 set -eu
@@ -418,10 +418,131 @@ Before=sysinit.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/local/sbin/vbpub-min-free-floor
+ExecStart=/usr/lib/vbpub/vbpub-min-free-floor
 
 [Install]
 WantedBy=sysinit.target
+"""
+
+
+# Fstab rows are installer-owned but marked noauto: that keeps
+# systemd-fstab-generator from creating a swap unit pulled through a device
+# unit with a five-second coldplug timeout. This script is the one activation
+# path. It waits for the named PARTUUID paths, applies the priority/discard
+# policy recorded in fstab, and names the exact source that did not activate.
+SWAP_ACTIVATE_SCRIPT = """\
+#!/bin/sh
+# /usr/lib/vbpub/vbpub-swap-activate
+# Activate and verify every installer-owned swap row in /etc/fstab.
+set -u
+SWAPON=${VBPUB_SWAPON:-/usr/sbin/swapon}
+FSTAB=${VBPUB_FSTAB:-/etc/fstab}
+WAIT_SECONDS=${VBPUB_SWAP_WAIT_SECONDS:-15}
+case "$WAIT_SECONDS" in
+  ""|*[!0-9]*) echo "vbpub-swap-activate: invalid VBPUB_SWAP_WAIT_SECONDS=$WAIT_SECONDS" >&2; exit 1 ;;
+esac
+
+active_swap() { "$SWAPON" --show=NAME --noheadings 2>/dev/null | awk 'NF { print $1 }'; }
+
+resolve_source() {
+  case "$1" in
+    PARTUUID=*) printf '%s\n' "/dev/disk/by-partuuid/${1#PARTUUID=}" ;;
+    UUID=*) printf '%s\n' "/dev/disk/by-uuid/${1#UUID=}" ;;
+    LABEL=*) printf '%s\n' "/dev/disk/by-label/${1#LABEL=}" ;;
+    PARTLABEL=*) printf '%s\n' "/dev/disk/by-partlabel/${1#PARTLABEL=}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+rows=$(awk '$1 !~ /^#/ && $3 == "swap" { print $1 "|" $4 }' "$FSTAB")
+[ -n "$rows" ] || { echo "vbpub-swap-activate: no swap rows in $FSTAB" >&2; exit 1; }
+
+# Wait for the names, not for systemd's generated device-unit timeout. A boot
+# that cannot resolve every configured source fails swap.target by name.
+deadline=$(( $(cut -d. -f1 /proc/uptime) + WAIT_SECONDS ))
+while :; do
+  missing=""
+  for row in $rows; do
+    source=${row%%|*}
+    path=$(resolve_source "$source")
+    [ -e "$path" ] || missing="$missing $path"
+  done
+  [ -z "$missing" ] && break
+  if [ "$(cut -d. -f1 /proc/uptime)" -ge "$deadline" ]; then
+    echo "vbpub-swap-activate: swap device path(s) absent after ${WAIT_SECONDS}s:$missing" >&2
+    exit 1
+  fi
+  sleep 0.2
+done
+
+active=$(active_swap)
+for row in $rows; do
+  source=${row%%|*}
+  options=${row#*|}
+  path=$(resolve_source "$source")
+  canonical=$(readlink -f "$path" 2>/dev/null || true)
+  [ -n "$canonical" ] || canonical=$path
+  printf '%s\n' "$active" | grep -Fxq "$canonical" && continue
+  priority=""
+  discard=""
+  old_ifs=$IFS
+  IFS=,
+  set -f
+  for option in $options; do
+    case "$option" in
+      pri=*) priority=${option#pri=} ;;
+      discard=*) discard=${option#discard=} ;;
+      discard) discard=both ;;
+    esac
+  done
+  set +f
+  IFS=$old_ifs
+  set -- "$path"
+  [ -z "$priority" ] || set -- "$@" -p "$priority"
+  if [ "$discard" = "both" ]; then
+    set -- "$@" --discard
+  elif [ -n "$discard" ]; then
+    set -- "$@" "--discard=$discard"
+  fi
+  if ! "$SWAPON" "$@"; then
+    echo "vbpub-swap-activate: swapon failed for $source ($path)" >&2
+    exit 1
+  fi
+done
+
+active=$(active_swap)
+missing=""
+for row in $rows; do
+  source=${row%%|*}
+  path=$(resolve_source "$source")
+  canonical=$(readlink -f "$path" 2>/dev/null || true)
+  [ -n "$canonical" ] || canonical=$path
+  printf '%s\n' "$active" | grep -Fxq "$canonical" || missing="$missing $source($canonical)"
+done
+[ -z "$missing" ] || {
+  echo "vbpub-swap-activate: fstab swap source(s) inactive after activation:$missing" >&2
+  exit 1
+}
+echo "vbpub-swap-activate: every configured swap source is active"
+"""
+
+
+SWAP_ACTIVATE_SERVICE = """\
+[Unit]
+Description=Activate and verify fstab swap partitions
+DefaultDependencies=no
+After=zswap-config.service
+Before=swap.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/vbpub/vbpub-swap-activate
+FailureAction=none
+TimeoutStartSec=30s
+
+[Install]
+RequiredBy=swap.target
 """
 
 
