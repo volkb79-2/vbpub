@@ -176,13 +176,17 @@ case $resolve_rc in
     say "nothing was applied"
     exit 4 ;;
 esac
-read -r launcher_provider launcher_model launcher_thinking launcher_quit < <(
+read -r launcher_provider launcher_model launcher_thinking launcher_quit launcher_agent_dir < <(
   printf '%s' "$resolved" | python3 -c 'import json, sys
 try:
     doc = json.load(sys.stdin)
 except ValueError:
     sys.exit(2)
-print(doc["provider"], doc["model"], doc["thinking"], doc.get("quit_verb", "/quit"))' 2>/dev/null
+# agent_dir is EMPTY, not "-", when the route needs none: a subscription route carries a PATH
+# and an API-key route carries nothing, and an empty field is how the two are told apart without
+# inventing a sentinel the executor would have to interpret.
+print(doc["provider"], doc["model"], doc["thinking"], doc.get("quit_verb", "/quit"),
+      doc.get("agent_dir") or "")' 2>/dev/null
 ) || {
   say "the resolver answered for '$chosen_route' with a payload this join cannot read; nothing was applied"
   exit 4
@@ -192,13 +196,18 @@ print(doc["provider"], doc["model"], doc["thinking"], doc.get("quit_verb", "/qui
   exit 4
 }
 
-say "applying the restart for '$account' onto route '$chosen_route' ($launcher_provider/$launcher_model @ $launcher_thinking)"
+# AGC-32: the SUBSCRIPTION account travels as --agent-dir, and only when one resolved. Passing
+# it on an API-key route is refused by the launcher (the token already selects the account), so
+# the empty case must NOT send the flag at all -- an absent selector is a fact, not a default.
+route_exec_args=(--provider "$launcher_provider" --model "$launcher_model" --thinking "$launcher_thinking")
+[[ -z $launcher_agent_dir ]] || route_exec_args+=(--agent-dir "$launcher_agent_dir")
+
+say "applying the restart for '$account' onto route '$chosen_route' ($launcher_provider/$launcher_model @ $launcher_thinking${launcher_agent_dir:+ via $launcher_agent_dir})"
 # The pane is where THIS check's session lives; a caller with no pane cannot be relaunched, and
 # that is a refusal rather than a no-op (the executor would refuse `''` anyway, but this names it).
 pane=$(seam PANE '')
 [[ $pane =~ ^%[0-9]+$ ]] || fail 'an applied restart needs the pane to relaunch (CTL_RESTART_PANE=%N); nothing was applied'
-"$relaunch_bin" "$pane" \
-  --provider "$launcher_provider" --model "$launcher_model" --thinking "$launcher_thinking" \
+"$relaunch_bin" "$pane" "${route_exec_args[@]}" \
   --quit "$launcher_quit" "$role" || {
   rc=$?
   say "the relaunch failed with exit $rc; route '$chosen_route' was resolved but NOT applied"

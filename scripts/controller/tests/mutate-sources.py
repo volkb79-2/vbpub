@@ -381,6 +381,29 @@ mutant("scripts/controller/ctl-status.sh", "ctl-status-flag.sh",
 #       eligible route vanished from restart-due's argv;
 #   (b) applying a restart relaunched onto the env DEFAULT instead of the decided
 #       route, which can return the session to the exhausted account.
+mutant("scripts/controller/ctl-restart-check.sh", "ctl-restart-check-drops-agent-dir.sh",
+       # AGC-32: a SUBSCRIPTION route is selected by its agent DIRECTORY, so a join that resolves
+       # one and does not FORWARD it relaunches onto a different account with no error.
+       '[[ -z $launcher_agent_dir ]] || route_exec_args+=(--agent-dir "$launcher_agent_dir")',
+       ': # the agent dir was resolved and dropped')
+mutant("scripts/controller/route-relaunch.sh", "route-relaunch-drops-agent-dir.sh",
+       # The same defect one layer down: the executor is handed the route but not its selector.
+       # The anchor is the SPACE form, because that is what production sends -- every caller in
+       # this kit passes `--agent-dir PATH` as two words, and a mutant of only the `=` form
+       # SURVIVED (measured 2026-12-15): the test kept passing through the arm that was never
+       # mutated, which is a kill that proves nothing in the other direction.
+       '    --provider|--model|--thinking|--agent-dir)\n'
+       '      (($# >= 2)) || fail "$1 needs a value"\n'
+       '      route_args+=("$1" "$2"); shift ;;',
+       '    --provider|--model|--thinking)\n'
+       '      (($# >= 2)) || fail "$1 needs a value"\n'
+       '      route_args+=("$1" "$2"); shift ;;')
+mutant("scripts/controller/route-resolve.sh", "route-resolve-relative-agent-home.sh",
+       # A relative auth_home resolves against the pane's cwd, which selects a DIFFERENT ACCOUNT
+       # -- not a broken path. The GUARD is what stops a silent wrong account, so the mutation
+       # removes it: any path is accepted.
+       r"    /*|'~/'*) ;;",
+       r"    *) ;;")
 mutant("scripts/controller/route-relaunch.sh", "route-relaunch-hardcoded-quit.sh",
        # AGC-26: the exit verb must be the HARNESS's own. Hard-coding pi's /quit means a
        # claude pane gets a literal string typed at it, and the session never exits.
@@ -421,6 +444,19 @@ mutant("scripts/controller/ctl-relaunch-run.py", "ctl-relaunch-run-any-harness-i
        # (measured 2026-12-15: a pi marker in a claude pane passed the old check).
        'allowed = {"claude": ("claude", "node"), "pi": ("pi",)}.get(harness, ())',
        'allowed = ("claude", "node", "pi")')
+# AGC-32: a SUBSCRIPTION account is selected by PI_CODING_AGENT_DIR and by nothing else. A
+# launcher that accepts --agent-dir but does not PUT IT IN THE PANE ENVIRONMENT launches the
+# API-key dialect with no error anywhere -- the wrong account, silently. Staged through
+# wrapper_mutant because pi-ctl-launch.sh derives REPO_ROOT from its OWN PATH and runs
+# `git -C "$REPO_ROOT" rev-parse`: a copy sitting flat in `controller/` dies at git discovery
+# (measured 2026-12-15, rc=128 "not a git repository"), a kill that proves nothing.
+wrapper_mutant("scripts/controller/pi-ctl-launch.sh", "pi-ctl-launch-drops-agent-dir.sh",
+       'if [[ -n $route_agent_dir ]]; then controller_env+=("PI_CODING_AGENT_DIR=$route_agent_dir"); fi',
+       ': # the selector is accepted and dropped')
+# The staged variant is told the REAL repo root through the launcher's path seam
+# (PI_CTL_REPO_ROOT). Without it every variant dies at `git -C ... rev-parse` and the kill
+# says nothing about the change it carries; see the seam's comment in pi-ctl-launch.sh.
+_STAGED_REPO_ROOT = str(repo)
 mutant("scripts/controller/ctl-relaunch.py", "ctl-relaunch-arm-not-detached.py",
        # The armed helper must NOT share this caller's session: `ctl relaunch` is normally run
        # from the pane it is about, so a helper in that session dies with the /exit it carries

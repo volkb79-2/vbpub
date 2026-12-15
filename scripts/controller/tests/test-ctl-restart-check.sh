@@ -145,6 +145,19 @@ rc=0; FAKE_RESOLVE_ROUTE=routeB FAKE_RESOLVE_RC=0 FAKE_RESOLVE_JSON="$DUE_TUPLE"
 grep -qF -- 'RESOLVE routeB' "$CALLS" || { cat "$CALLS" >&2; fail 'the decided route id was not resolved'; }
 grep -qF -- 'RELAUNCH %9 --provider opendesign_volker --model deepseek-v4.1-flash-eco --thinking high --quit /exit assay' "$CALLS" \
   || { cat "$CALLS" >&2; fail 'the executor was not given the RESUMED tuple, its exit verb and the pane'; }
+# AGC-32: an API-key tuple carries NO agent dir, so the flag must not be sent at all — an
+# absent selector is a fact, and a launcher given one on a key route refuses the launch.
+! grep -qF -- '--agent-dir' "$CALLS" \
+  || { cat "$CALLS" >&2; fail 'an API-key route sent --agent-dir, which the launcher refuses'; }
+
+# 4b2. A SUBSCRIPTION tuple carries the agent dir, and the executor must be handed it: the dir,
+#      not the provider, is what names that account.
+SUB_TUPLE='{"route":"impl-github2-luna","provider":"openai-codex","model":"gpt-6-luna","effort":"xhigh","thinking":"xhigh","account":"github2","agent_dir":"/home/x/.pi-codex-github2","harness":"pi","quit_verb":"/quit"}'
+rc=0; FAKE_RESOLVE_ROUTE=impl-github2-luna FAKE_RESOLVE_RC=0 FAKE_RESOLVE_JSON="$SUB_TUPLE" \
+  CTL_RESTART_PANE='%9' run_check 0 '{"outcome":"restart","route":"impl-github2-luna"}' --allowance-json "$ROOT/allowance.json" --apply assay || rc=$?
+(( rc == 3 )) || { cat "$ROOT/stderr" >&2; fail "an applied SUBSCRIPTION restart must exit 3, got $rc"; }
+grep -qF -- 'RELAUNCH %9 --provider openai-codex --model gpt-6-luna --thinking xhigh --agent-dir /home/x/.pi-codex-github2 --quit /quit assay' "$CALLS" \
+  || { cat "$CALLS" >&2; fail 'a SUBSCRIPTION restart did not hand the AGENT DIRECTORY to the executor (it would relaunch onto another account)'; }
 
 # 4c. An applied restart with NO pane refuses by name instead of planning a relaunch it
 #     cannot perform.
@@ -179,4 +192,4 @@ grep -qF -- '--allowance-json file is required' "$ROOT/stderr" || { cat "$ROOT/s
 rc=0; bash "$TARGET" assay --allowance-json "$ROOT/nope.json" 2>"$ROOT/stderr" || rc=$?
 (( rc == 2 )) || fail "an unreadable allowance must refuse with exit 2, got $rc"
 
-echo 'PASS ctl restart check: a not-due or unknown allowance never reaches the executor; EVERY candidate reaches restart-due; the plan names the decided route; a nameless route refuses; --apply fails CLOSED on an unmapped route (AGC-31); a refused destination passes exit 4 through; a malformed decision is an error; arguments are refused before any program runs'
+echo 'PASS ctl restart check: a not-due or unknown allowance never reaches the executor; EVERY candidate reaches restart-due; the plan names the decided route; a nameless route refuses; --apply fails CLOSED on an unmapped route (AGC-31); --apply hands a SUBSCRIPTION route its AGENT DIRECTORY and an API-key route none (AGC-32); a refused destination passes exit 4 through; a malformed decision is an error; arguments are refused before any program runs'

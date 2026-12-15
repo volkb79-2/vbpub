@@ -101,6 +101,24 @@ fi
 grep -qF '/exit' "$CALLS" || { cat "$CALLS" >&2; fail 'the named exit verb was not the one typed'; }
 grep -qF '/quit' "$CALLS" && fail 'the default /quit was typed although --quit /exit was named'
 
+# 1b2. AGC-32: --agent-dir is forwarded to the LAUNCHER. The dir, not the provider, names a
+#      SUBSCRIPTION account, so an executor that keeps the route but drops the selector
+#      relaunches onto a DIFFERENT account with no error anywhere.
+: > "$CALLS"
+printf '1\n' > "$ROOT/dead"
+if run_relaunch 1 '%42' --provider openai-codex --agent-dir /home/x/.pi-codex-github2 assay; then :; else
+  cat "$ROOT/stderr" >&2; fail 'a route with an agent directory did not relaunch'
+fi
+grep -qF 'LAUNCH --pane %42 --provider openai-codex --agent-dir /home/x/.pi-codex-github2 assay' "$CALLS" \
+  || { cat "$CALLS" >&2; fail 'the launcher was not handed the AGENT DIRECTORY (the account selector); it would relaunch onto another account'; }
+# ... and an API-key route sends NO selector: the token already picks the account.
+: > "$CALLS"
+printf '1\n' > "$ROOT/dead"
+if run_relaunch 1 '%42' --provider opendesign_volker assay; then :; else
+  cat "$ROOT/stderr" >&2; fail 'an API-key route did not relaunch'
+fi
+! grep -qF -- '--agent-dir' "$CALLS" || { cat "$CALLS" >&2; fail 'an API-key route invented an agent directory'; }
+
 # 1c. an exit verb that is not a slash command is refused before anything is typed.
 : > "$CALLS"
 rc=0; run_relaunch 1 '%42' --quit 'exit; rm -rf /' assay || rc=$?
