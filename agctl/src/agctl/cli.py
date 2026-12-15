@@ -420,6 +420,56 @@ def review_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
     return _run_mode_view(args, runtime, "review")
 
 
+def resume_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
+    """`agctl resume`: decide a cached resume's outcome BEFORE anything launches (AGC-6).
+
+    The harness answer is a CLOSED word, never free text, because the one answer this verb
+    must never invent is "unavailable": an invented cache miss licenses exactly the cold
+    start the design forbids. Exit codes separate the outcomes, so a shell caller does not
+    have to parse prose:
+
+        0  the resume proceeds (cached, or the explicitly permitted cold start)
+        2  refused without an error: `--cold-resume-allowed`/`--cold-prompt` missing
+        3  ERROR: the attempt was indeterminate or the answer was unreadable
+    """
+
+    from . import resume as resume_reader
+
+    # No answer is `UNASKED`, not `INDETERMINATE`: the outcome is the same (we could not
+    # establish the cache) but the FACT differs, and a reason naming a timeout would send
+    # a caller hunting a network that was never involved.
+    answer = args.cached_answer if args.cached_answer else resume_reader.UNASKED
+
+    source = resume_reader.Source(
+        run_id=args.resume,
+        harness=args.harness,
+        provider=args.provider,
+        account=args.account,
+        model=args.model,
+        effort=args.effort,
+        session_ref=args.session_ref,
+    )
+    attempt = resume_reader.Attempt(
+        prompt=args.prompt,
+        cold_resume_allowed=args.cold_resume_allowed,
+        cold_prompt=args.cold_prompt,
+        replacement_harness=args.replace_harness,
+        replacement_provider=args.replace_provider,
+        replacement_account=args.replace_account,
+        replacement_model=args.replace_model,
+        replacement_effort=args.replace_effort,
+    )
+    decision = resume_reader.decide(source=source, attempt=attempt, harness_answer=answer)
+    runtime.output.primary(
+        resume_reader.payload(decision) if runtime.json_mode else resume_reader.render(decision)
+    )
+    if decision.outcome == resume_reader.PROCEED_CACHED or decision.outcome == resume_reader.PROCEED_COLD:
+        return 0
+    if decision.outcome == resume_reader.ERROR:
+        return 3
+    return 2
+
+
 def pi_check_view(
     args: argparse.Namespace,
     runtime: CliRuntime,
@@ -849,6 +899,92 @@ def build_cli(cli_identity: CliIdentity | None = None):
                 handler=handler,
             )
         )
+    registry.register(
+        VerbSpec(
+            "resume",
+            description="decide a cached resume's outcome BEFORE anything launches: strict by "
+            "default, a cold start only with --cold-resume-allowed and a separate --cold-prompt, "
+            "and an indeterminate answer is an ERROR rather than a cache miss (AGC-6) — writes "
+            "nothing",
+            group="EXPLORATION",
+            examples=(
+                "agctl resume impl-1 --prompt continue.md --cached-answer cached",
+                "agctl resume impl-1 --prompt continue.md --cached-answer unavailable "
+                "--cold-resume-allowed --cold-prompt restart.md",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--resume",),
+                    "the source run id this resume continues (REF); it names the run whose "
+                    "identity tuple and session are preserved",
+                    group="INPUT",
+                    metavar="REF",
+                    parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--prompt",),
+                    "the prompt a CACHED resume continues with; it is never reused for a cold "
+                    "start, which answers a different question",
+                    group="INPUT",
+                    metavar="FILE",
+                    parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--cached-answer",),
+                    "the harness's own verdict on the cached session: cached, unavailable, or "
+                    "indeterminate. Omitted means nothing answered, which is INDETERMINATE and "
+                    "never a cache miss",
+                    group="INPUT",
+                    metavar="ANSWER",
+                ),
+                OptionSpec(
+                    ("--cold-resume-allowed",),
+                    "permit a NEW session when the cached one is authoritatively unavailable; "
+                    "absent, an unavailable cache ends the run RESUME-UNAVAILABLE",
+                    group="INPUT",
+                    parser_kwargs={"action": "store_true"},
+                ),
+                OptionSpec(
+                    ("--cold-prompt",),
+                    "the prompt the cold start runs with; required with --cold-resume-allowed, "
+                    "because the original --prompt must never be silently reused",
+                    group="INPUT",
+                    metavar="FILE",
+                ),
+                OptionSpec(
+                    ("--session-ref",),
+                    "the harness session reference the source run carries; a REFERENCE only, "
+                    "never a token, which stays in the harness's own store",
+                    group="INPUT",
+                    metavar="REF",
+                ),
+                # Each tuple field is its OWN option: flags in one OptionSpec are argparse
+                # aliases for a single destination, so a combined spec would make
+                # `--harness pi --model x` collapse into one value.
+                *(
+                    OptionSpec(
+                        (f"--{field}",),
+                        "the source run's identity tuple field, which a cold start retains",
+                        group="INPUT",
+                        metavar="VALUE",
+                    )
+                    for field in ("harness", "provider", "account", "model", "effort")
+                ),
+                *(
+                    OptionSpec(
+                        (f"--replace-{field}",),
+                        "replace this ONE tuple field for the cold start only; absent, the "
+                        "source value is retained rather than defaulted",
+                        group="INPUT",
+                        metavar="VALUE",
+                    )
+                    for field in ("harness", "provider", "account", "model", "effort")
+                ),
+            ),
+            handler=resume_view,
+        ),
+    )
     registry.register(
         VerbSpec(
             "auth",
