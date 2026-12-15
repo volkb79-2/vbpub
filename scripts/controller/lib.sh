@@ -38,6 +38,56 @@ controller_config_line_kind() {
   fi
 }
 
+controller_config_value_is_expandable() {
+  # $1 = a configuration value (already stripped of outer quoting), $2 = file,
+  # $3 = line number, $4 = key. Refuses text this loader cannot interpret.
+  #
+  # The grammar is DELIBERATELY narrow, because the alternative is `eval`, and
+  # `eval` on a file's text executes it. Both real host files in this estate use
+  # parameter expansion only (0 of 47 lines carry `$(`); this refusal is about
+  # the shapes a typo produces, not about restricting what hosts write.
+  #
+  # REFUSED: a heredoc redirect, an inline output redirect, a background `&`, a
+  # pipeline outside a substitution, a `;`-separated command list at the top
+  # level. SUBSTITUTIONS are where these live legitimately, so the scan first
+  # BLANKS each `$(...)` and each backtick pair and then looks -- a value like
+  # `CONTROLLER_PROGRAM_DIR=$(git rev-parse --show-toplevel)` must still pass.
+  #
+  # Nothing a caller can write here reaches the message: only the file, the
+  # line and the key are printed (AGC-30 #9: "report only the file, line and
+  # field on failure"), because the text may be the very value that must not
+  # appear in a read-only command's output.
+  local value=$1 file=$2 line_no=$3 key=$4
+  local scrubbed=$value
+  # shellcheck disable=SC2016 # the PATTERNS are literal: `$(` and a backtick are what is being matched
+  local sub_re='[$][(][^()]*[)]' tick_re='`[^`]*`'
+  while [[ $scrubbed =~ $sub_re ]]; do scrubbed=${scrubbed//${BASH_REMATCH[0]}/ }; done
+  while [[ $scrubbed =~ $tick_re ]]; do scrubbed=${scrubbed//${BASH_REMATCH[0]}/ }; done
+  local shape=''
+  # Globs, not `=~`: the patterns here are single CHARACTERS, and a `[\ ]\>`-style
+  # regexp class both reads as a bracket expression and gets `shellcheck` into a
+  # worse mood than a case is.
+  case $scrubbed in
+    *'<<'*) shape='a heredoc' ;;
+    *' > '*) shape='an output redirect' ;;
+    *' < '*) shape='an input redirect' ;;
+    *'>'*) [[ ${scrubbed%>\*} == *' ' ]] && shape='an output redirect' ;;
+    *'<'*) [[ ${scrubbed%<\*} == *' ' ]] && shape='an input redirect' ;;
+    *) shape='' ;;
+  esac
+  if [[ -z $shape && $scrubbed == *'&'* ]]; then shape='a background command'; fi
+  if [[ -z $shape ]]; then
+    local outside=${scrubbed//\"/}
+    if [[ $outside == *'|'* ]]; then shape='a pipeline outside a substitution'; fi
+    if [[ $outside == *';'* ]]; then shape='a command list outside a substitution'; fi
+  fi
+  [[ -z $shape ]] && return 0
+  # shellcheck disable=SC2016 # `$(` is quoted TEXT in the message, not an expansion
+  printf 'controller: ERROR: the value of %s on configuration line %s of %s uses %s; this loader supports only variable references and $(...) / backtick substitution inside a value\n' \
+    "$key" "$line_no" "$file" "$shape" >&2
+  return 1
+}
+
 controller_config_precedence_wins() {
   # For the CURRENT line of controller_apply_config_file: is this key still the caller's?
   #
@@ -84,11 +134,11 @@ controller_apply_config_file() {
   # set, which is tracked in `CONTROLLER_CONFIG_DEFAULT_KEYS`; a key the caller
   # exported is still never touched.
   local file=$1 may_replace_defaults=${2:-0} line key value line_no=0 first_token
-  local expanded='' ansi_c=0 expansion_rc=0
+  local expanded='' ansi_c=0 single_quoted=0 expansion_rc=0
   local config_re_single="^'([^']*)'\$" config_re_double='^"([^"]*)"$'
   local config_re_ansi="^[$]'([^'\\\\]|\\\\.)*'\$"
   local config_ansi_prefix="\$'"
-  local error_file='' expansion_error=''
+  local error_file=''
   # Recorded, then applied, so a key named TWICE takes the LAST value, exactly as
   # `. file` does -- the host files rely on it (a default line followed by an
   # override line).
@@ -96,9 +146,10 @@ controller_apply_config_file() {
   local origin_keys=" ${CONTROLLER_CONFIG_DEFAULT_KEYS-} "
   local idx=0 found=0 seen_keys=' '
   [[ -r $file ]] || return 0
+  # shellcheck disable=SC2094 # this loop READS $file; nothing in it writes the config file back
   while IFS= read -r line || [[ -n $line ]]; do
     line_no=$((line_no + 1))
-    ansi_c=0 expansion_rc=0
+    ansi_c=0 expansion_rc=0 single_quoted=0
     line=${line%$'\r'}
     controller_config_line_kind "$line"
     [[ $REPLY == ignored ]] && continue
@@ -130,7 +181,14 @@ controller_apply_config_file() {
       [[ -z $error_file ]] || rm -f -- "$error_file"
       return 1
     elif [[ $value =~ $config_re_single ]]; then
+      # SINGLE QUOTES ARE LITERAL, as in the shell the file is written in. The old
+      # loader stripped them and handed the bare text to `eval`, where the shell
+      # re-decided the quoting: `A='literal-$HOME'` expanded `$HOME` (measured
+      # 2026-15). A literal value has nothing to expand, so it is used as text --
+      # no eval, no substitution, no variable reference. It must not later be
+      # rejected by the expandable-syntax check either, so it skips it.
       value=${BASH_REMATCH[1]}
+      single_quoted=1
     elif [[ $value =~ $config_re_double ]]; then
       value=${BASH_REMATCH[1]}
     fi
@@ -156,11 +214,33 @@ controller_apply_config_file() {
     # parser that keeps `$HOME` literal would silently change what those files
     # mean -- the value would still look configured.
     #
-    # `eval` is safe here because the text is first REQUIRED to match an
-    # assignment shape (the regexp above) whose right-hand side cannot contain
-    # a newline; a command substitution or backtick is still expanded, exactly
-    # like sourcing, which is why this file is host-owned and never committed.
-    if [[ -n $value ]]; then
+    # THE SUPPORTED SYNTAX IS: parameter expansion (`$NAME`, `${NAME}`, plus the
+    # usual bash operators) over variables set earlier in this same load, and
+    # COMMAND SUBSTITUTION. Nothing else. Measured 2026-15 against every real
+    # host file this estate has: 12 parameter references and 0 command
+    # substitutions. Anything this loader cannot interpret is REFUSED with its
+    # file and line rather than executed (AGC-30 #9: "define the supported
+    # expansion syntax").
+    #
+    # What that syntax must NOT do, each measured on the pre-fix code:
+    #   * a SINGLE-QUOTED value must stay literal. It did not: `A='x-$HOME'`
+    #     yielded `x-/home/...`, so quotes were being decided by the shell's
+    #     word-splitting instead of by the file's author.
+    #   * a substitution that FAILS must be refused. It was not:
+    #     `A=$(echo x; exit 7)` set A=x and returned 0, because the enclosing
+    #     `printf` succeeded. Inside `$(...)` the `exit` left a SUBSHELL; outside
+    #     the substitution it is the loader's own command and its status is
+    #     `eval`'s status, which is what the check below reads.
+    #   * the EXPANSION runs ONCE. It used to run the value twice -- once as a
+    #     command-substitution argument, once inside the printf -- so a value's
+    #     side effects happened twice.
+    # A single-quoted value is literal text; there is no expansion to interpret, so
+    # the grammar check does not apply to it (a `|` inside quotes is a pipe
+    # CHARACTER, not a pipeline).
+    # shellcheck disable=SC2094 # `$file` is passed to be NAMED in a message; this loop reads it and writes nothing
+    (( single_quoted )) || controller_config_value_is_expandable "$value" "$file" "$line_no" "$key" \
+      || return 1
+    if [[ -n $value ]] && (( ! single_quoted )); then
       if [[ -z $error_file ]]; then
         error_file=$(mktemp "${TMPDIR:-/tmp}/controller-config-expand.XXXXXX") || {
           printf 'controller: ERROR: cannot create a temporary file to interpret %s\n' "$file" >&2
@@ -172,15 +252,39 @@ controller_apply_config_file() {
         # would strip it. The strict $'...' shape contains no command to execute.
         eval "expanded=$value" 2>"$error_file" || expansion_rc=$?
       else
-        expanded=$(eval "printf '%s' \"$value\"") 2>"$error_file" || expansion_rc=$?
+        # THE EVAL RUNS IN A SUBSHELL, and `&&` carries its status (AGC-30 #9).
+        # Two properties, and the naive fix loses one or the other:
+        #   * the SUBSTITUTION'S OWN STATUS must be what is checked. The old shape
+        #     ran the value as an ARGUMENT to `printf`, so the thing whose status
+        #     was tested was the `printf` -- `A=$(echo x; exit 7)` set A=x and
+        #     returned 0.
+        #   * an expansion that TERMINATES the shell must not terminate THIS one.
+        #     `${VAR:?msg}` does not return non-zero, it exits; run in the main
+        #     shell it killed the whole loader (measured 2026-15, caught by test
+        #     5h of test-controller-config.sh) instead of refusing with a message.
+        # In a subshell the exit ends only that subshell, `&&` short-circuits, and
+        # the status arrives here as `expansion_rc` either way.
+        # The inner assignment is DOUBLE-QUOTED so a value containing spaces stays
+        # one word; `eval` then reads it as a quoted assignment, exactly the shape
+        # this transformer is meant to reproduce. Measured on all five shapes this
+        # estate uses (2026-15): `$HOME/x` expands, `a b  c` keeps its spaces, a
+        # substitution's own exit status (7) survives, `${VAR:?}` exits only the
+        # subshell, and a doubly-quoted value still yields its bare text.
+        expanded=''
+        # shellcheck disable=SC2154 # `inner` is assigned BY the eval on this line
+        expanded=$(eval "inner=\"$value\"" && printf '%s' "$inner") 2>"$error_file" \
+          || expansion_rc=$?
       fi
       if (( expansion_rc != 0 )); then
-        expansion_error=$(<"$error_file")
-        expansion_error=${expansion_error##*$'\n'}
-        [[ -n $expansion_error ]] || expansion_error='the shell rejected it'
-        printf 'controller: ERROR: cannot interpret the value of %s on configuration line %s of %s: %s\n' \
-          "$key" "$line_no" "$file" "$expansion_error" >&2
+        # THE DIAGNOSTIC IS NOT REPEATED (AGC-30 #9). The substituted command has
+        # already written its own message to this file, and that message may BE the
+        # value -- measured 2026-15: `A=$(echo SECRET >&2; false)` printed the
+        # secret from the substitution and then the loader printed it again,
+        # because it re-emitted the captured text. The file, line and key identify
+        # the line completely; a read-only command's report names no value.
         rm -f -- "$error_file"
+        printf 'controller: ERROR: cannot interpret the value of %s on configuration line %s of %s: the expansion printed a diagnostic of its own above, or the shell rejected it; the value is not repeated here\n' \
+          "$key" "$line_no" "$file" >&2
         return 1
       fi
       value=$expanded

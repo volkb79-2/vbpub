@@ -80,8 +80,7 @@ that derives it or validates it elsewhere:
 
 This is shell-assignment syntax PARSED (not sourced as a script) by
 `controller_load_config` (`scripts/controller/lib.sh`) in every controller tool:
-one `NAME=value` per line; a value is expanded with `eval`, so a substitution
-such as `A=$(cmd)` still runs. A line that is not a blank, comment, or
+one `NAME=value` per line. A line that is not a blank, comment, or
 `NAME=value` assignment is REFUSED with its leading token and line number, and
 an assignment whose value expansion fails is refused under its key; neither is
 skipped. `$'...'` ANSI-C quoting remains supported, so a newline inside a value
@@ -91,6 +90,25 @@ naming the `mv`; the new name wins when both exist, and
 `CONTROLLER_CONFIG_HOST_FILE` replaces the search entirely. `ctl-doctor.sh`
 preflights the same assignments-only shape, but the loader itself now enforces
 it for every caller.
+
+### The expansion grammar (AGC-30 finding 9)
+
+**SUPPORTED in a value:** parameter expansion (`$NAME`, `${NAME}`, and the usual
+bash operators) over variables set EARLIER in the same load, and command
+substitution (`$(...)`) or backticks. **A single-quoted value is LITERAL** and is
+never expanded. Anything else — a heredoc, a redirect, a background `&`, a
+pipeline or a `;` command list outside a substitution — is REFUSED with its
+file, line and key, because the alternative is `eval`ing it. A substitution that
+FAILS is refused too; before this a silently-failing `$(...; false)` was carried
+as an empty value and the load reported success. FAILURE REPORTS NAME THE FILE,
+LINE AND KEY and never repeat the substituted command's own diagnostic, which
+may be the very value that must not appear in a read-only report.
+
+**A substitution is a command the file asks to run**, so a read-only load
+(`ctl-doctor.sh`) still executes it. That is the price of supporting command
+substitution at all and the reason this file is host-owned and never committed;
+the alternative (an inert loader) would change what every existing host file
+means.
 Set the selected
 Codex profile directories, shared Codex session database, controller checkout,
 OpenCode command if needed, chosen CMRU engine venv, and provider token-file

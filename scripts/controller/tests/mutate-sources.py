@@ -791,6 +791,18 @@ mutant("scripts/controller/lib.sh", "controller-config-literal-ansi-c.sh",
 mutant("scripts/controller/lib.sh", "controller-config-swallow-host-refusal.sh",
        '    controller_apply_config_file "$host_file" 1 || return 2',
        '    controller_apply_config_file "$host_file" 1 || true')
+# AGC-30 finding 9. Each of these restores one measured defect, so a surviving
+# mutant means the witnesses beside test-controller-config.sh do not bind that
+# half of the fix.
+mutant("scripts/controller/lib.sh", "controller-config-expand-single-quoted.sh",
+       '    if [[ -n $value ]] && (( ! single_quoted )); then',
+       '    if [[ -n $value ]]; then')
+mutant("scripts/controller/lib.sh", "controller-config-eval-no-subshell.sh",
+       '        expanded=$(eval "inner=\\"$value\\"" && printf \'%s\' "$inner") 2>"$error_file" \\\n          || expansion_rc=$?',
+       '        expanded=$(eval "printf \'%s\' \\"$value\\"") 2>"$error_file" || expansion_rc=$?')
+mutant("scripts/controller/lib.sh", "controller-config-expand-without-grammar.sh",
+       '    (( single_quoted )) || controller_config_value_is_expandable "$value" "$file" "$line_no" "$key" \\\n      || return 1',
+       '    (( 1 )) || controller_config_value_is_expandable "$value" "$file" "$line_no" "$key" \\\n      || return 1')
 mutant("scripts/controller/resume-usage-limited.sh", "resume-usage-detection.sh",
        'if ! reset_time=$(usage_retry_text "$run_file" "$runs_dir/$run.err"); then continue; fi',
        'reset_time=unknown')
