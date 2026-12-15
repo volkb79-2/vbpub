@@ -97,11 +97,34 @@ def tmux(*argv: str) -> str:
 # The caps are NOT literals: resume-read.sh reads them from the same committed defaults, and a
 # tool that hard-codes 15000 would drift the moment that file is tuned. A missing key is a
 # refusal, not a guess (AGENTS.md "defaults and fallbacks are hazards").
+#
+# THE RELAUNCH CADENCES ARE CONFIGURATION TOO, for the same reason and with a measured
+# precedent: `ctl-pane.sh` shipped its two cadences as inline fallbacks and the suite lane caught
+# it (AGC-19). A relaunch's idle-wait, its poll interval, its dead-wait and its exit retries are
+# estate policy — how long a controller waits before concluding a pane will not settle — not
+# properties of this file, so they live in `.env.controller` beside every other knob and a
+# missing one REFUSES rather than guessing. `ctl-relaunch-run.py` reads them through read_caps,
+# which is why the map below carries non-RESUME_READ keys: the file is ONE parser, not two.
 CAP_KEYS = ("RESUME_READ_CAP_BLOCK", "RESUME_READ_CAP_STATE", "RESUME_READ_CAP_PRIME")
+CADENCE_KEYS = (
+    "CTL_RELAUNCH_IDLE_TRIES",
+    "CTL_RELAUNCH_POLL_SECONDS",
+    "CTL_RELAUNCH_DEAD_TRIES",
+    "CTL_RELAUNCH_EXIT_TRIES",
+)
+KEY_SUFFIXES = {
+    "RESUME_READ_CAP_BLOCK": "block",
+    "RESUME_READ_CAP_STATE": "state",
+    "RESUME_READ_CAP_PRIME": "prime",
+    "CTL_RELAUNCH_IDLE_TRIES": "relaunch_idle_tries",
+    "CTL_RELAUNCH_POLL_SECONDS": "relaunch_poll_seconds",
+    "CTL_RELAUNCH_DEAD_TRIES": "relaunch_dead_tries",
+    "CTL_RELAUNCH_EXIT_TRIES": "relaunch_exit_tries",
+}
 
 
 def read_caps(config: Path) -> dict[str, int]:
-    wanted = set(CAP_KEYS)
+    wanted = set(CAP_KEYS) | set(CADENCE_KEYS)
     found: dict[str, int] = {}
     try:
         lines = config.read_text(encoding="utf-8").splitlines()
@@ -114,7 +137,7 @@ def read_caps(config: Path) -> dict[str, int]:
     missing = sorted(wanted - set(found))
     if missing:
         raise Refusal(f"{config} does not define {', '.join(missing)}; the caps cannot be guessed")
-    return {key.replace("RESUME_READ_CAP_", "").lower(): value for key, value in found.items()}
+    return {KEY_SUFFIXES[key]: value for key, value in found.items()}
 
 
 # ── pane preflight ───────────────────────────────────────────────────────────

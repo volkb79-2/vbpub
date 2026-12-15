@@ -415,6 +415,18 @@ mutant("scripts/controller/ctl-relaunch-run.py", "ctl-relaunch-run-hardcoded-qui
        # for pi. Hard-coding one types a literal string at the wrong program.
        'tmux("send-keys", "-t", pane, verb, "Enter")',
        'tmux("send-keys", "-t", pane, "/quit", "Enter")')
+mutant("scripts/controller/ctl-relaunch-run.py", "ctl-relaunch-run-any-harness-in-any-pane.py",
+       # The pane must RUN the harness the marker names. Accepting claude/node/pi
+       # indiscriminately is what lets pi's /quit land in a running Claude session
+       # (measured 2026-12-15: a pi marker in a claude pane passed the old check).
+       'allowed = {"claude": ("claude", "node"), "pi": ("pi",)}.get(harness, ())',
+       'allowed = ("claude", "node", "pi")')
+mutant("scripts/controller/ctl-relaunch.py", "ctl-relaunch-claude-preflight-for-pi.py",
+       # A pi pane has NO `❯` (Claude's marker), so ctl-compact.py's Claude preflight can
+       # never pass it: the mutant sends every harness down that branch, which is exactly
+       # how `--harness pi` was un-writable before (measured 2026-12-15).
+       'if args.harness == "claude":\n        facts = ctl_compact_markers.preflight(pane)',
+       'if True:\n        facts = ctl_compact_markers.preflight(pane)')
 
 mutant("scripts/controller/ctl-restart-check.sh", "ctl-restart-check-drop-last-candidate.sh",
        "while IFS= read -r candidate || [[ -n $candidate ]]; do",

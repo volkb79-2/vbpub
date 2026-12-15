@@ -84,6 +84,20 @@ pathlib.Path(path).write_text(
 PY
 }
 
+# A defaults file with the four CADENCE keys and the three read caps: the helper REFUSES when a
+# cadence is missing (that refusal is scenario 10), so every other scenario supplies them. Small
+# numbers so a "never idle" wait costs a second, not twenty minutes.
+DEFAULTS=$ROOT/env.controller
+cat > "$DEFAULTS" <<'ENV'
+RESUME_READ_CAP_BLOCK=4000
+RESUME_READ_CAP_STATE=20000
+RESUME_READ_CAP_PRIME=4000
+CTL_RELAUNCH_IDLE_TRIES=4
+CTL_RELAUNCH_POLL_SECONDS=1
+CTL_RELAUNCH_DEAD_TRIES=4
+CTL_RELAUNCH_EXIT_TRIES=2
+ENV
+
 run_helper() { # rest = extra argv
   : > "$CALLS"
   : > "$ROOT/dead-counter"
@@ -93,10 +107,9 @@ run_helper() { # rest = extra argv
     RR_PANE_EXISTS="${RR_PANE_EXISTS:-1}" RR_PANE_COMMAND="${RR_PANE_COMMAND:-claude}" \
     RR_SEND_RC="${RR_SEND_RC:-0}" RR_DEAD_AFTER="${RR_DEAD_AFTER:-1}" \
     RR_EXECUTOR_RC="${RR_EXECUTOR_RC:-0}" \
-    CTL_RELAUNCH_RUN_IDLE_TRIES="${CTL_RELAUNCH_RUN_IDLE_TRIES:-4}" CTL_RELAUNCH_RUN_POLL=1 \
-    CTL_RELAUNCH_RUN_DEAD_TRIES="${CTL_RELAUNCH_RUN_DEAD_TRIES:-4}" CTL_RELAUNCH_RUN_EXIT_TRIES=2 \
     CTL_RELAUNCH_RUN_EXECUTOR="$BIN/route-relaunch.sh" \
-    python3 -I "$TARGET" "$ROOT/marker" --log "$ROOT/helper.log" "$@"
+    python3 -I "$TARGET" "$ROOT/marker" --log "$ROOT/helper.log" \
+    --defaults "${RR_DEFAULTS:-$DEFAULTS}" "$@"
 }
 
 # 1. THE WHOLE ORDER: idle boundary -> the harness's own exit verb -> pane_dead -> relaunch
@@ -208,4 +221,34 @@ rc=0; RR_PANE_EXISTS=0 run_helper || rc=$?
 ! grep -q 'send-keys' "$CALLS" || fail 'it typed into a pane that does not exist'
 grep -qx 'STATE=REFUSED' "$ROOT/marker" || fail 'a missing pane must leave the marker REFUSED'
 
-echo 'PASS ctl relaunch run: idle boundary -> the HARNESS'"'"'s own exit verb -> pane_dead -> the marker route relaunched -> DONE; a busy pane, a draft and a missing pane are never typed into; a pane that never dies refuses with 5 leaving the session running; a failed relaunch is 6 and says the pane is dead; a marker naming no route or an unknown harness refuses before anything is typed; an already-finished or orphaned marker is not acted on'
+# 12. A defaults file MISSING a cadence REFUSES rather than guessing: the waits are estate
+#     policy read from .env.controller, and an invented number is the config-centralized defect
+#     (ctl-pane.sh shipped its two cadences inline and the suite lane caught it, AGC-19).
+rm -f "$ROOT/marker"; write_marker claude
+write_capture ready
+printf 'RESUME_READ_CAP_BLOCK=4000\nRESUME_READ_CAP_STATE=20000\nRESUME_READ_CAP_PRIME=4000\nCTL_RELAUNCH_IDLE_TRIES=4\n' > "$ROOT/env-partial.controller"
+rc=0; RR_DEFAULTS="$ROOT/env-partial.controller" run_helper || rc=$?
+(( rc == 2 )) || { cat "$ROOT/helper.log" >&2; fail "missing cadences must refuse with 2, got $rc"; }
+! grep -q 'send-keys' "$CALLS" || { cat "$CALLS" >&2; fail 'it typed into the pane without reading its own cadences'; }
+grep -qx 'STATE=REFUSED' "$ROOT/marker" || { cat "$ROOT/marker" >&2; fail 'unreadable cadences must leave the marker REFUSED'; }
+grep -qF 'CTL_RELAUNCH_POLL_SECONDS' "$ROOT/marker" || { cat "$ROOT/marker" >&2; fail 'the refusal did not name the missing keys'; }
+
+# 13. THE PANE MUST RUN THE HARNESS THE MARKER NAMES. Measured 2026-12-15: the check accepted
+#     claude/node/pi INDISCRIMINATELY, so a pi marker in a claude pane passed and the helper typed
+#     pi's /quit into a running Claude session. Each direction refuses with nothing typed.
+rm -f "$ROOT/marker"; write_marker pi
+write_capture ready
+rc=0; RR_PANE_COMMAND=claude run_helper || rc=$?
+(( rc == 2 )) || { cat "$ROOT/helper.log" >&2; fail "a pi marker in a claude pane must refuse with 2, got $rc"; }
+! grep -q 'send-keys' "$CALLS" || { cat "$CALLS" >&2; fail 'it typed pi'"'"'s verb into a claude pane'; }
+grep -qx 'STATE=REFUSED' "$ROOT/marker" || fail 'a harness mismatch must leave the marker REFUSED'
+rm -f "$ROOT/marker"; write_marker claude
+rc=0; RR_PANE_COMMAND=pi run_helper || rc=$?
+(( rc == 2 )) || { cat "$ROOT/helper.log" >&2; fail "a claude marker in a pi pane must refuse with 2, got $rc"; }
+! grep -q 'send-keys' "$CALLS" || { cat "$CALLS" >&2; fail 'it typed claude'"'"'s verb into a pi pane'; }
+# `node` IS a claude pane (Claude Code runs under node), so that spelling must still be accepted.
+rm -f "$ROOT/marker"; write_marker claude
+rc=0; RR_PANE_COMMAND=node run_helper || rc=$?
+(( rc == 0 )) || { cat "$ROOT/helper.log" >&2; fail "a claude marker in a node pane must complete, got $rc"; }
+
+echo 'PASS ctl relaunch run: idle boundary -> the HARNESS'"'"'s own exit verb -> pane_dead -> the marker route relaunched -> DONE; a busy pane, a draft and a missing pane are never typed into; a pane that never dies refuses with 5 leaving the session running; a failed relaunch is 6 and says the pane is dead; a marker naming no route or an unknown harness refuses before anything is typed; an already-finished or orphaned marker is not acted on; a defaults file missing a cadence refuses rather than inventing a wait; a pane running the WRONG harness is refused in both directions'
