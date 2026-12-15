@@ -39825,7 +39825,8 @@ class TestTempRootConfig:
         if condition == "tmpfs-root":
             assert "has no host-side counterpart" in error
         if condition == "invalid-host-source":
-            assert "temp root host source" in error
+            assert "host source" in error
+            assert "/host/gate,scratch" in error
             assert "invalid for Docker mount syntax" in error
         assert not marker.exists(), "configured root refusal came after lane execution"
         assert not list(default.glob("run-gate-*"))

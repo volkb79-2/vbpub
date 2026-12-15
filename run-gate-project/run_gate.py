@@ -2855,7 +2855,7 @@ def check_configured_temp_root(path: Path, source: str) -> None:
         fail(f"{source}: temp root {path} is not host-visible: {exc} — "
              "bind-mount the existing directory into the run-gate container")
     validate_docker_mount_path(host_source,
-                               f"{source} temp root host source")
+                               f"{source} temp root {path} host source")
 
 
 def _resource_table(scope: dict) -> dict:
