@@ -90,6 +90,8 @@ files=(
   "$SCRIPT_DIR/test-resume-read.sh"
   "$SCRIPT_DIR/test-ctl-keepalive.sh"
   "$SCRIPT_DIR/test-ctl.sh"
+  "$SCRIPT_DIR/test-ctl-pane.sh"
+  "$SCRIPT_DIR/test-ctl-session-dir.sh"
   "$SCRIPT_DIR/../ctl"
   "$SCRIPT_DIR/../claude-window.sh"
   "$SCRIPT_DIR/test-config-centralized.sh"
@@ -146,6 +148,14 @@ bash "$SCRIPT_DIR/test-compact-resume.sh" || exit $?
 bash "$SCRIPT_DIR/test-pi-resume-helpers.sh" || exit $?
 bash "$SCRIPT_DIR/test-resume-read.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-keepalive.sh" || exit $?
+# AGC-19's pane contract and AGC-30's session-directory containment. BOTH were
+# written and never registered here until 2026-12-15: `test-ctl-pane.sh` shipped in
+# 96d9cd1e2 and ran in NO lane (its only PASS line before this came from running it
+# by hand), and `test-ctl-session-dir.sh` did not exist. A test the lane never runs
+# is a test that can regress silently -- which is exactly how `ctl-pane.sh`'s inline
+# config defaults reached a lane that failed on them months of edits later.
+bash "$SCRIPT_DIR/test-ctl-pane.sh" || exit $?
+bash "$SCRIPT_DIR/test-ctl-session-dir.sh" || exit $?
 # last, because it scans every file above: a config default this change swept out
 # cannot be reported by a check that ran before the sweep.
 bash "$SCRIPT_DIR/test-ctl.sh" || exit $?
