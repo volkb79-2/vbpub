@@ -797,7 +797,7 @@ surface) and a canary lane that proves the gate rejects a seeded defect.
 
 ## AGC-6 — provider routes, Pi launch and the remaining controller verbs
 
-**State:** open (phase 1 partly landed; **the RPC adapter and `status providers` LANDED 2026-12-15 in `161d12f7b`**) · **Severity:** low · **Owner:** vbpub-agctl · **Links:** docs/design/agctl/DESIGN.md sections 4-9, `src/agctl/pi_rpc.py`, `src/agctl/status_cli.py`
+**State:** open — Phase 1 is now all but the LAUNCH integration: **the RPC adapter and `status providers` LANDED 2026-12-15 in `161d12f7b`**, and **strict cached-resume with the explicit cold-fallback opt-in LANDED 2026-15 in `1623f5b47`** · **Severity:** low · **Owner:** vbpub-agctl · **Links:** docs/design/agctl/DESIGN.md sections 4-9, `src/agctl/pi_rpc.py`, `src/agctl/status_cli.py`, `src/agctl/resume.py`
 
 **LANDED 2026-12-15 (`161d12f7b`) — the Pi RPC adapter, and the estimate it replaces.** The
 blocker recorded below ("`get_available_thinking_levels` has no entry point in this tree") was
@@ -810,12 +810,33 @@ is the adapter and `agctl status providers` is the surface. Measured live on pi 
 
 **The **lesson** the stale premise teaches, recorded because it cost a round:** "there is no entry point" was inferred from `grep`ing *this repository* for the *method name*. The entry point is a CLI MODE of a third-party harness, so the absence of an in-tree caller proved nothing about whether the capability existed. Measure the HARNESS's interface, not the callers we happen to have written.
 
-**Still open in Phase 1.** The Pi harness launch/resume with strict cached-resume semantics and
-the explicit cold-fallback opt-in, and `agctl limits` (blocked on the Phase-1b usage reader).
-The adapter deliberately does NOT claim to serve as a launch preflight yet: `set_model`
-succeeding is not evidence the subscription will generate (it can accept the switch and refuse
-at the first token), so a launch integration must treat a successful introspection as a
-LEGALITY answer and never as an availability one.
+**LANDED 2026-15 (`1623f5b47`) — strict cached resume as a DECISION, and a cold start that
+cannot happen silently.** Measured first, and the measurement is why this is a decision layer
+rather than a launch: DESIGN.md lines 36-37 state the whole contract, and `grep` found
+`resume_mode`, `resume_source`, `RESUME-UNAVAILABLE` and `cold` **nowhere in the code** — the
+policy existed only as prose, and the bash kit has no cold-fallback either. `agctl/src/agctl/
+resume.py` is the shape `runmode.py` already established: it DECIDES and REPORTS and launches
+nothing; `scripts/controller/**` is deliberately untouched (DESIGN §159 forbids editing it as
+part of the agctl implementation). What it refuses, each rule being the harm it prevents: an
+answer outside a CLOSED vocabulary is an ERROR (the one answer it must never invent is
+"unavailable"); **INDETERMINATE is an ERROR and never a cold start**, since a timeout is not a
+cache miss and a cold start there would discard a context that may still exist; UNAVAILABLE
+refuses unless `--cold-resume-allowed`, which without `--cold-prompt` also refuses (the original
+prompt continues work and reusing it would begin the work over while the record said "resumed");
+a cold start retains the source tuple unless a named field is replaced; and a CACHED answer
+IGNORES the cold arguments, so a fallback can never fire while the cache was available. `UNASKED`
+is a fourth answer beside the vocabulary — same outcome as indeterminate, different FACT, so a
+caller who passed nothing is not sent hunting a transport failure. The `resume` verb exposes it
+with exit codes a shell caller can act on (0 proceed / 2 refused / 3 error) rather than prose.
+19 witnesses including three CLI-level for the exit map; two counterfactuals confirm they
+discriminate (collapsing INDETERMINATE into UNAVAILABLE fails one, reusing the cached prompt for
+a cold start fails another); full suite 843 passed.
+
+**Still open in Phase 1.** The Pi harness launch integration that CONSUMES this decision (the
+adapter deliberately does NOT claim to serve as a launch preflight: `set_model` succeeding is not
+evidence the subscription will generate — it can accept the switch and refuse at the first token
+— so a launch integration must treat a successful introspection as a LEGALITY answer and never as
+an availability one), and `agctl limits` (blocked on the Phase-1b usage reader).
 
 
 **Landed (P01 and P02, 2026-12-05).** The Phase-1 configuration half: `agctl/src/agctl/providers.py`,
