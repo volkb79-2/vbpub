@@ -578,16 +578,12 @@ controller_run_record_extensions() {
   # A successor of the SAME name must not read the previous run's position as its
   # own, so it is an evidence record like the rest: a new-mode launch refuses it
   # and CONTROLLER_RUN_FORCE=1 retires it instead of overwriting it.
-  # 'review' is the receipt file and 'review-d' is the material directory. Both
-  # are name-owned review evidence and must move aside on forced reuse; `.review`
-  # can also be a legacy material directory, so retirement uses `-e` and `mv`
-  # handles either file or directory without interpreting its contents.
   # 'ctl' (a DIRECTORY) and 'control.journal' are the pi RPC transport's control
   # channel (P-plat-3B(a)): the inbox and results a running pi accepts commands
   # from, and its audit journal. A name reused for a NEW run must not inherit the
   # previous run's queued commands or their answers, so both are retired like the
   # other records. Existence checks use `-e` so directories move whole as well.
-  printf '%s\n' 'done' 'jsonl' 'err' 'events' 'live' 'review' 'review-d' 'last.txt' 'wt' 'route' 'thread' 'mode' 'autoresume.log' 'prime.md' 'control.journal' 'ctl'
+  printf '%s\n' 'done' 'jsonl' 'err' 'events' 'live' 'last.txt' 'wt' 'route' 'thread' 'mode' 'autoresume.log' 'prime.md' 'control.journal' 'ctl'
 }
 
 controller_pid_alive() {
@@ -759,11 +755,11 @@ controller_run_retire_records() {
   # Move one run name's whole record set into retired/<name>/<utc-stamp>/ so the
   # name can be reused deliberately. Nothing is deleted: a retired record stays
   # readable, and the caller prints the identity it retired. Some record
-  # extensions are directories (`ctl` and `review-d`, plus legacy `.review`), so
+  # extensions are directories (`ctl` and, for legacy names, `.review`), so
   # every test here is an existence test and the move is `mv` without `-f`: a
   # directory moves whole and a second `mv` into the same archive would nest.
-  local name=${1:-} runs=${CONTROLLER_RUNS_DIR:-} stamp archive extension found=0
-  [[ -n $name && -n $runs ]] || return 2
+  local name=${1:-} keep_review=${2:-0} runs=${CONTROLLER_RUNS_DIR:-} stamp archive extension found=0
+  [[ -n $name && -n $runs && ( $keep_review == 0 || $keep_review == 1 ) ]] || return 2
   stamp=$(date -u +%Y%m%dT%H%M%S)
   archive=$runs/retired/$name/$stamp
   while IFS= read -r extension; do
@@ -772,6 +768,18 @@ controller_run_retire_records() {
     found=1
     mv -- "$runs/$name.$extension" "$archive/" || return 2
   done < <(controller_run_record_extensions)
+  # Review material and receipts are lifecycle records but cannot be part of the
+  # preflight extension list: h-pi-review creates them before its pi-impl child
+  # claims the run name. The wrapper passes keep_review=1 for those CURRENT
+  # artifacts; direct forced reuse archives stale review evidence here.
+  if (( keep_review == 0 )); then
+    for extension in review review-d; do
+      [[ -e $runs/$name.$extension ]] || continue
+      if (( found == 0 )); then mkdir -p -- "$archive" || return 2; fi
+      found=1
+      mv -- "$runs/$name.$extension" "$archive/" || return 2
+    done
+  fi
   (( found == 1 )) || return 1
   # Name the identity that was retired; nothing about the old owner is lost.
   if [[ -n ${CONTROLLER_RUN_PREVIOUS_OWNER:-} ]]; then
