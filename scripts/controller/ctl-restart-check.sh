@@ -26,7 +26,14 @@
 # restated here: a join that re-decided would be a second authority, and the two would drift.
 #
 # Exit codes: 0 nothing due (the common, healthy case); 1 a restart is DUE but was not applied
-# (no --apply); 2 bad arguments; 3 the restart was applied; 4 due but refused (no eligible route).
+# (no --apply); 2 bad arguments; 3 the restart was applied; 4 due but refused (no eligible route,
+# or a route this join cannot yet map to launcher arguments -- see the `--apply` branch).
+#
+# KNOWN GAP, stated here so no reader assumes otherwise: `restart-due` decides the route by its
+# REGISTRY id, and `route-relaunch.sh` takes the launcher tuple. Until a resolver joins them, an
+# applied restart would land on the configured default and could return the session to the
+# account the decision exists to escape. So `--apply` fails closed (exit 4) rather than doing
+# that. Fixing it is AGC-31's remainder, not a change to make here.
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
@@ -53,6 +60,7 @@ done
 # real default, so production behaviour is unchanged by their existence.
 seam() { local v=CTL_RESTART_$1; printf '%s' "${!v:-$2}"; }
 agctl_bin=$(seam AGCTL agctl)
+# shellcheck disable=SC2034 # read and validated for the caller/test seam; the APPLY path refuses below
 relaunch_bin=$(seam RELAUNCH "$SCRIPT_DIR/route-relaunch.sh")
 at_or_above=$(seam AT_OR_ABOVE 90)
 clear_at_or_below=$(seam CLEAR_AT_OR_BELOW 70)
@@ -88,18 +96,26 @@ PY
 # correct outcome, not a failure of this script.
 args=(
   restart-due
+  --json
   --account "$account" --klass "$klass"
   --at-or-above "$at_or_above" --clear-at-or-below "$clear_at_or_below"
   --max-age-seconds "$max_age_seconds"
 )
 [[ -n $used_percent ]] && args+=(--used-percent "$used_percent")
 [[ -n $observed_at ]] && args+=(--observed-at "$observed_at")
-while IFS= read -r candidate; do
+# A `while read` without a trailing newline DROPS the last line (measured 2026-12-15:
+# `printf 'a,no,x b,eligible' | tr ' ' '\n' | while read` yields only `a,no,x`). The candidate
+# list is the one thing a due restart branches on, so the last entry vanishing would silently
+# remove the ONLY eligible route and hand restart-due a refusal that looks like a healthy
+# window. `done < <(...)` does not re-open the stream, so the trailing `|| [[ -n $candidate ]]`
+# is what makes the final line readable rather than the fix a newline the caller might omit.
+while IFS= read -r candidate || [[ -n $candidate ]]; do
   [[ -n $candidate ]] && args+=(--candidate "$candidate")
 done < <(seam CANDIDATES '' | tr ' ' '\n')
 
 due_rc=0
-"$agctl_bin" "${args[@]}" || due_rc=$?
+verdict=''
+verdict=$("$agctl_bin" "${args[@]}") || due_rc=$?
 case $due_rc in
   0) ;;
   1)
@@ -114,13 +130,35 @@ case $due_rc in
     fail "agctl restart-due failed with exit $due_rc; nothing was applied" ;;
 esac
 
+# `restart-due` DECIDES THE ROUTE, and that is the whole point of it: the account at 95% must be
+# relaunched onto a DIFFERENT one, so a join that relaunches onto "whatever the env file names"
+# can put the session straight back onto the exhausted account. The route is read from the
+# MACHINE-readable payload (`--json`), never grepped out of the prose, because a parsed field is
+# a fact this script can refuse on while a substring is a guess. A payload with no `route` is
+# treated as a refusal to act, not as "use the default": an absent destination is exactly the
+# case where a default would be wrong.
+chosen_route=$(
+  printf '%s' "$verdict" | python3 -c 'import json, sys
+try:
+    doc = json.load(sys.stdin)
+except ValueError:
+    sys.exit(2)
+route = doc.get("route")
+print(route if isinstance(route, str) else "")' 2>/dev/null
+) || fail "cannot read the restart-due JSON payload; nothing was applied"
+[[ -n $chosen_route ]] || fail "restart-due says DUE but names no route; refusing to relaunch onto the configured default"
+
 if (( ! apply )); then
-  say "$account is DUE a restart; --apply was not given, so nothing was applied"
+  say "$account is DUE a restart onto '$chosen_route'; --apply was not given, so nothing was applied"
   exit 1
 fi
 
-say "applying the restart of role '$role'"
-if ! "$relaunch_bin" "$(seam PANE '')" "$role"; then
-  fail "the relaunch of '$role' failed; see its output above"
-fi
-exit 3
+# FAIL CLOSED on a route this join cannot yet plan. `restart-due` names a route by its REGISTRY
+# id (`routes.toml`: provider + account + model + effort + harnesses); `route-relaunch.sh` takes
+# the LAUNCHER tuple (`--provider/--model/--thinking`). Nothing here resolves the first into the
+# second, so applying now would relaunch onto the env file's DEFAULT -- which can be the very
+# account the decision exists to escape (measured 2026-12-15: a due-onto-routeB decision
+# relaunched onto the configured default with no route argument at all). Refusing is the
+# correct outcome until the resolver exists; relaunching onto a guess is the defect.
+say "a restart is due for '$account' onto route '$chosen_route', but this join cannot map that route id to launcher arguments yet; nothing was applied"
+exit 4
