@@ -884,8 +884,12 @@ fi
 # and it is APPENDED to the prompt of every launch; a launch without it is
 # refused rather than started without the rule (the same fail-closed shape as
 # the signal guard and the continuation prompt above).
+# The paragraph is chosen by the ROLE (AGC-10), so `series-reviewer` gets the
+# whole-diff scope paragraph and not the per-package one. It runs under pi's
+# `review` MODE (the tool/extension contract is the same); only the text differs.
 rules_file=$SCRIPT_DIR/implementer-prompt-rules.md
 [[ $run_mode != review ]] || rules_file=$SCRIPT_DIR/review-prompt-rules.md
+[[ ${requested_role:-} != series-reviewer ]] || rules_file=$SCRIPT_DIR/series-review-prompt-rules.md
 if [[ ! -r $rules_file ]]; then
   echo "pi $run_mode prompt rule file is missing or unreadable: $rules_file" >&2
   echo '  every launch appends its fixed rule paragraph; a prompt without it is not the contract this wrapper promises' >&2
@@ -1164,6 +1168,10 @@ recheck_claimed_resume_mode() {
       return 2
     }
     rules_file=$SCRIPT_DIR/review-prompt-rules.md
+    # Same role rule as the main selection above: a series review's paragraph is
+    # the whole-diff one. Resolved HERE too because this is the continuation path,
+    # and a continuation that silently switched scope would be the same defect.
+    [[ ${requested_role:-} != series-reviewer ]] || rules_file=$SCRIPT_DIR/series-review-prompt-rules.md
     if [[ ! -r $rules_file ]]; then
       echo "pi review prompt rule file is missing or unreadable: $rules_file" >&2
       return 2
