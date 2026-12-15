@@ -82,38 +82,75 @@ Move the ones that are **already pure reads** first, because they cannot break a
 is the script path described as deprecated. Never the reverse. This is the same
 "scripts consume agctl incrementally" agreement as §5 below.
 
-## 4. What the wheel must carry — the open packaging question
+## 4. What the wheel must carry — SETTLED BY THE OPERATOR: deploy the scripts too
 
-A wheel that shells out to `$REPO/scripts/controller/foo.sh` is not a product; it is a
-rooted wrapper. Three options, and this is the decision this plan does NOT take alone:
+**Operator, verbatim (2026-12-15):**
+> "we should deploy the scripts somewhere as well in parallel with the wheel so we get a
+> defined state deployed."
 
-1. **Ship the scripts as package data** (`agctl/scripts/…`) so the wheel is self-contained.
-   Then "the repo is sources, the wheel is the product" becomes literally true.
-   Risk: the scripts assume a checkout (`.env.controller`, `lib.sh` layering, tests that read
-   the repo). Verify each script's path assumptions before committing to it.
-2. **Require an installed script root** (a documented `AGCTL_SCRIPT_ROOT`, defaulting to a
-   checkout). Honest, zero churn, but the wheel is not usable without a checkout — which
-   defeats the operator's "repo not consumed live" goal.
-3. **Split**: ship the LIBRARY verbs (state, context, sessions, lane reads) self-contained,
-   and keep launches dependent on a checkout. Incremental and safe, but two deployment modes.
+This resolves the rooted-wrapper problem without waiting for a packaging decision: **the
+deployment unit is the wheel AND a deployed scripts tree, shipped together and versioned
+together.** The CLI resolves its script root to the DEPLOYED path, never to a checkout. A
+cockpit then holds a *defined state* — one wheel version plus one scripts version — rather
+than whatever the checkout happens to contain at that moment. That is exactly the operator's
+"repo becomes sources, not consumed live."
 
-**Recommendation:** (3) now, towards (1). Prove (1) script by script as each wave lands; do
-not promise it in one move.
+**The deployed layout (proposed; the paths are a decision to confirm):**
+
+```
+/opt/mdt/controller/<version>/
+    bin/            the scripts, executable as today (resume-read.sh, ctl, ctl-*.sh, …)
+    hooks/          ctx-hooks.py and the hook wiring it needs
+    lib/            lib.sh and the sourced helpers
+    VERSION         the same version string the wheel carries
+    MANIFEST.sha256 every deployed file, so a tree is verifiable and a partial copy is detectable
+/opt/mdt/controller/current -> <version>/     (one symlink, the only mutable thing)
+```
+
+`AGCTL_SCRIPT_ROOT` (or the CLI's own resolution) points at `/opt/mdt/controller/current/bin`.
+The one remaining freedom — where `current` points — is what makes a rollback a symlink
+flip instead of a rebuild.
+
+**What this must NOT assume, measured today:**
+- The scripts assume a checkout in places: `.env.controller` at the repo root, `lib.sh`'s
+  config layering, and tests that read the repo tree. **Each script's path assumptions must
+  be inventoried before the deploy tree is declared complete** — this is the real work in
+  this unit, not the copy.
+- The cockpit venv reverts on container recreate, and so will `/opt/mdt/controller`; the
+  deploy procedure needs its re-apply step, like the wheel.
+- `scripts/netcup/runner/**` (the gate runners) run on HOSTS, not in the cockpit, so they
+  are a SEPARATE deploy target with its own lifecycle. Do not fold them into the cockpit tree
+  and then wonder why a lane cannot find its runner.
+
+**Rejected, now for a stated reason:** shipping the scripts as wheel package data. It couples
+every script edit to a wheel rebuild and puts executables inside a python package where the
+hook wiring cannot address them by path; the parallel deploy keeps each artifact's version
+visible and lets `current` be flipped independently.
+
+**Consequence for waves (§3):** a wave is retired only when BOTH artifacts are deployed and
+that controller has used the CLI for a session. A wheel without a scripts tree is not a
+deployment.
 
 ## 5. Deployment — the unit is the bundle, not the wheel
 
 Agreed with the operator: the wheel alone does not help. The deployment unit is
-**wheel + scripts + hook wiring + settings**, documented as one procedure:
+**wheel + deployed scripts tree + hook wiring + settings**, documented as ONE procedure:
 
 1. build the wheel from a gated head (`python3 -m build --wheel`).
 2. install into `/opt/mdt/venv` from a **local wheel file** (the measured estate mechanism;
    there is no index), recording the sha256 like `cmru/dist/latest.json`.
-3. apply hook wiring (`hooks/ctx-hooks.py` path in `.claude/settings.local.json`) and the
-   settings files.
-4. **re-apply after container recreate** — the venv reverts; this is a known trap, so the
-   procedure must include it rather than rely on memory.
-5. verify with an `agctl --help` and one real verb, then a `agctl state list` against the
-   live cockpit.
+3. **stage the scripts tree at `/opt/mdt/controller/<version>/`** with a `MANIFEST.sha256`,
+   then flip `current` (§4). VERIFY the manifest before the flip, so a partial copy is caught
+   while the old tree is still live.
+4. apply hook wiring (`hooks/ctx-hooks.py` path in `.claude/settings.local.json`) and the
+   settings files — these must name the DEPLOYED path, not a checkout path.
+5. **re-apply after container recreate** — the venv AND `/opt/mdt/controller` revert; this
+   is a known trap, so the procedure must include it rather than rely on memory.
+6. verify with `agctl --help`, one real verb, and `agctl state list` against the live cockpit;
+   then verify the CLI resolves its script root to `current` and NOT to a checkout.
+
+**Rollback is the flip:** point `current` back at the previous `<version>/`. That is why the
+symlink is the only mutable thing in the layout.
 
 ## 6. Daemon — not yet, and here is the condition
 
@@ -138,6 +175,9 @@ because `remote-gate.sh` is what every lane verdict comes from. So:
 ## 8. Open questions for the operator
 
 1. Shape A (agctl grows the verbs) or B (a sibling `ctl` wheel)? Recommendation: A.
-2. Packaging (§4): library-first (3) towards self-contained (1)? Recommendation: yes.
-3. Does the cockpit keep a checkout at all in the end, or is it purely installed? This decides
-   whether §4 option 1 is mandatory or optional.
+2. **The deployed scripts tree's path and versioning** (§4): is `/opt/mdt/controller/<version>`
+   with a `current` symlink the right shape, and is the version string the wheel's version or
+   its own? Recommendation: one shared version; the symlink is the rollback.
+3. Does the cockpit keep a checkout at all in the end, or is it purely deployed? **Settled in
+   direction by the operator's "deploy the scripts as well", but the END state — no checkout
+   whatsoever, or a checkout kept only for building/gating — is still open.**
