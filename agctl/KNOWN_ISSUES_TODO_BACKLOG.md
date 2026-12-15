@@ -1130,3 +1130,58 @@ operator's and dated — deleting files would erase the record of it.
 **Close when:** `ctl job -H opencode` exits 2 with a "removed" message, `ctl harness` shows it as
 refused for `job`, `tests/test-ctl.sh` fails if either reverts, and no path reaches
 `opencode-impl.sh` from `ctl`.
+
+## AGC-30 — the 2026-12-14 holistic review's BLOCKING set: what is fixed, what is not
+
+**State:** open · **Severity:** high (the residue includes a read-only path that executes shell and two directory boundaries that do not bind) · **Owner:** vbpub-agctl · **Links:** `agctl/docs/reviews/REVIEW-2026-12-14-holistic.md` (the report), AGC-4, AGC-21, AGC-23
+
+**Why this entry exists.** The operator's standing goal is to "act based on" that review, and the
+report itself records no tracking: **no file in the tree referenced it**, and the ten BLOCKING
+findings were carried only by the A1…A10 tags on commits. Tags are ambiguous estate-wide (the
+ASSay and nyxloom trees use the same numbers for different work), so the state of each finding
+was not answerable by reading anything. Verified finding by finding on 2026-12-15:
+
+**FIXED, with the commit that fixed it:**
+1. `job-check` certifying the wrong lane/project — `a347c4a71` + mutants `9ac70d90f`; the flags
+   now bind lane and project dir, and the `<lane>.shardKofN` form belongs to its lane.
+2. The estate view resurrecting a PASS the runner refused — `e5ef4b7c2` (A2/CTL-118),
+   `0cb7fd6bd` (collect checked the sha binding then wrote a record without it).
+3. OpenCode mixing/overwriting run evidence — `1228c48a8` (A3/CTL-37) claims the run name
+   before writing its records.
+5. `ctl compact` persisting a rejected handover — `2c60d1171` (A5): every element plans before
+   it applies, so a STATE refusal leaves HANDOFF byte-identical.
+6. The compaction helper reaching a different tmux server — `a05ed786d` (A6, claude half) and
+   `2f5f9e3ae` (A6, pi half), each pinned in both directions.
+7. Receipts that proved only a launch — `9fc0103b8` (A7, A8): launch, restart and prompt are
+   reported as separate receipts.
+10. Remote-gate admission / OOM scope — `a507c661c` (A10/CTL-62) attributes OOM to the lane's
+   own cgroup; `2ca453882` re-witnesses the anchor rule after dropping a dead guard.
+
+**NOT FIXED, measured still present on 2026-12-15 (this is the open work):**
+- **#8, directory containment (both halves).** `ctl-session-dir.sh:41-44` checks a TEXTUAL
+  prefix only — `realpath`/`readlink` appears **zero** times in the file — so a parent
+  component or a symlink still escapes `.controller-state/sessions/`. `ctl-compact.py:445`
+  joins caller-supplied `--handoff/--state/--archive/--guidance/--prompt/--log` with
+  `state_dir` and checks neither containment nor that two names do not resolve to one file.
+  **Right:** resolve each target, require it under the bound session directory, and refuse a
+  collision before writing anything.
+- **#9, a read-only path that still executes shell.** The precedence predicate now runs
+  BEFORE the expansion (`lib.sh:152` before the `eval` at `173-175`), so the review's
+  "overridden values still get evaluated" half IS fixed. What remains is that the `eval` is
+  still on the path `ctl-doctor` (a read-only command) takes: the code's own comment says
+  "a command substitution or backtick is still expanded, exactly like sourcing". A
+  `*.local.env` line is host-owned by contract, so this is a stated trust boundary rather
+  than an unbounded defect — but README's "without changing it / never a value from the env
+  file" promise is wider than what the code does. **Right:** make the read-only path inert
+  (keep the literal text) and report only file, line and field on failure; or narrow the
+  README promise to the trust boundary the code actually keeps.
+- **#4, review completion before adjudication (ordering half).** `h-pi-review.sh` and the
+  Codex/Claude review shims were given the shared `read_run_outcome` marker (that is the
+  A4/AGC-10 work), but the child's `<run>.done` is still written by the job wrapper BEFORE
+  the outer review wrapper compares the tree, so a poll can still observe success before a
+  refusal is added. **Right:** let the review OWNER publish one final receipt after a fresh
+  report is saved, and keep the child marker out of the readers' success test until then.
+
+**Order.** #8 is first: it is the only one where a caller-supplied value can redirect a WRITE
+outside the directory the command promised. #9 second (the promise-vs-code mismatch), #4 third
+(it needs the same receipt ownership AGC-20/AGC-26 will want).
