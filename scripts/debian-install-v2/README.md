@@ -207,6 +207,10 @@ PARTUUID path, applies the row's priority and discard policy, and fails
 `swap.target` loudly if any source does not become active. See
 [the boot-activation rationale](docs/DESIGN-GUIDE.md#root-and-swap-policies)
 and [the post-reboot check](docs/CONSUMERS.md#disk-plan-and-offline-preview).
+The swap-activation unit and the
+`/usr/lib/vbpub/vbpub-min-free-floor` relocation apply to a fresh install or
+an unfinished resume. A host whose stage two has already completed must be
+reinstalled to receive them.
 
 `swap_disk_total_gb: null` (default) derives the total from actual disk
 capacity and guest RAM: `min(ceil(2 × RAM in GiB), round-half-up(20% of disk

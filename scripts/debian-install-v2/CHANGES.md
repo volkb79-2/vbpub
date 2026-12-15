@@ -5,6 +5,11 @@ All notable changes to debian-install-v2 are recorded here.
 ## [Unreleased]
 
 ### Fixed (installed swap activates after boot; the memory floor reaches /usr before local-fs)
+- The swap-activation unit and the `/usr/lib/vbpub/vbpub-min-free-floor`
+  relocation apply to a fresh install or an unfinished resume. A host whose
+  stage two has already completed must be reinstalled to receive them; the
+  completed-install refusal remains in place to stop a replayed cloud-init
+  seed from re-partitioning a live host.
 - A clean stage-two install rebooted with four correct 1 GiB `FSTYPE=swap`
   PARTUUID partitions, all four `/dev/disk/by-partuuid/...` links present,
   and all four rows in `/etc/fstab`, but `swapon --show` and `/proc/swaps`

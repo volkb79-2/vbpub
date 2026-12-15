@@ -442,7 +442,16 @@ case "$WAIT_SECONDS" in
   ""|*[!0-9]*) echo "vbpub-swap-activate: invalid VBPUB_SWAP_WAIT_SECONDS=$WAIT_SECONDS" >&2; exit 1 ;;
 esac
 
-active_swap() { "$SWAPON" --show=NAME --noheadings 2>/dev/null | awk 'NF { print $1 }'; }
+active_swap() {
+  _active_swap_names=$("$SWAPON" --show=NAME --noheadings) || return 1
+  printf '%s\n' "$_active_swap_names"
+}
+
+canonical_swap_path() {
+  _canonical_swap_path=$(readlink -f "$1" 2>/dev/null) || return 1
+  [ -n "$_canonical_swap_path" ] || return 1
+  printf '%s\n' "$_canonical_swap_path"
+}
 
 resolve_source() {
   case "$1" in
@@ -475,13 +484,19 @@ while :; do
   sleep 0.2
 done
 
-active=$(active_swap)
+active=$(active_swap) || {
+  echo "vbpub-swap-activate: could not inspect active swap sources with $SWAPON --show=NAME --noheadings" >&2
+  exit 1
+}
+activation_failures=""
 for row in $rows; do
   source=${row%%|*}
   options=${row#*|}
   path=$(resolve_source "$source")
-  canonical=$(readlink -f "$path" 2>/dev/null || true)
-  [ -n "$canonical" ] || canonical=$path
+  canonical=$(canonical_swap_path "$path") || {
+    echo "vbpub-swap-activate: could not canonicalize existing swap path $path" >&2
+    exit 1
+  }
   printf '%s\n' "$active" | grep -Fxq "$canonical" && continue
   priority=""
   discard=""
@@ -505,20 +520,28 @@ for row in $rows; do
     set -- "$@" "--discard=$discard"
   fi
   if ! "$SWAPON" "$@"; then
-    echo "vbpub-swap-activate: swapon failed for $source ($path)" >&2
-    exit 1
+    activation_failures="$activation_failures $source($path)"
   fi
 done
 
-active=$(active_swap)
+active=$(active_swap) || {
+  echo "vbpub-swap-activate: could not inspect active swap sources with $SWAPON --show=NAME --noheadings" >&2
+  exit 1
+}
 missing=""
 for row in $rows; do
   source=${row%%|*}
   path=$(resolve_source "$source")
-  canonical=$(readlink -f "$path" 2>/dev/null || true)
-  [ -n "$canonical" ] || canonical=$path
+  canonical=$(canonical_swap_path "$path") || {
+    echo "vbpub-swap-activate: could not canonicalize existing swap path $path" >&2
+    exit 1
+  }
   printf '%s\n' "$active" | grep -Fxq "$canonical" || missing="$missing $source($canonical)"
 done
+if [ -n "$activation_failures" ]; then
+  echo "vbpub-swap-activate: activation incomplete; swapon failed for:$activation_failures; inactive after activation:$missing" >&2
+  exit 1
+fi
 [ -z "$missing" ] || {
   echo "vbpub-swap-activate: fstab swap source(s) inactive after activation:$missing" >&2
   exit 1
