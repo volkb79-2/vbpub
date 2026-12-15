@@ -275,6 +275,20 @@ def test_ki167_extra_secret_names_validate_as_additive_basenames(
         bundle.parse_config(config)
 
 
+@pytest.mark.parametrize("name", [r"team\secret", ".."])
+def test_extra_secret_name_rejects_backslash_and_parent_component(tmp_path, name):
+    config = _write_bundle(tmp_path, extra_secret_names=(name,))
+
+    with pytest.raises(ValueError, match="one exact filename"):
+        bundle.parse_config(config)
+
+
+def test_extra_secret_name_allows_an_embedded_space(tmp_path):
+    config = _write_bundle(tmp_path, extra_secret_names=("team secret",))
+
+    assert bundle.parse_config(config).extra_secret_names == ["team secret"]
+
+
 def test_ki167_configured_secret_names_cannot_be_kept(tmp_path):
     config = _write_bundle(
         tmp_path, keep=("team-secret",), extra_secret_names=("team-secret",),
