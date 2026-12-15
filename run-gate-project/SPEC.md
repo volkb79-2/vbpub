@@ -479,7 +479,8 @@ disagree, §8 amendments win, then README, then CONSUMERS.
   is forbidden in a central config and is never inherited (`R-50`).
   `[defaults]` accepts the boolean `ksm` and optional string `temp_root`.
   `temp_root` is a canonical absolute host/runner-visible directory path,
-  not a container path: no NUL or empty, `.` or `..` component is allowed.
+  not a container path: commas, colons, LF, CR, and NUL are refused for
+  Docker mount syntax, and empty, `.` or `..` path components are refused.
   Project `[defaults].temp_root` wins over central `[defaults].temp_root`;
   absent both, the built-in `tempfile.gettempdir()` candidate keeps the
   existing behavior (normally `/tmp`, or `TMPDIR` if set). There is no CLI

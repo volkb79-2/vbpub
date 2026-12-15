@@ -39741,7 +39741,8 @@ class TestTempRootConfig:
         # The root becomes the parent of `-v` mount SOURCES (the git-config
         # overlays), so Docker's mount grammar must screen it here rather than
         # fail after admission and locks (review F1, measured).
-        '"/root/gate:scratch"', '"/root/a,b"',
+        '"/root/gate:scratch"', '"/root/a,b"', '"/root/a\\nb"',
+        '"/root/a\\rb"',
     ])
     def test_invalid_key_refuses_at_exit_two_naming_file_and_key(
             self, tmp_path, monkeypatch, capsys, value):
