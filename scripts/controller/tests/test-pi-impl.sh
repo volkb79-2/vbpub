@@ -3038,6 +3038,13 @@ check_rule_file_missing_refused() {
   # ban is really gone rather than reworded.
   contains "$REVIEW_RULES" 'You may run things' 'the review rule grants execution for validation'
   contains "$REVIEW_RULES" 'You may fix small things yourself' 'the review rule grants the small-fix authority'
+  # The PREAMBLE (decision §4 item 2): "a separate review follows a non-trivial
+  # package" used to be prose in rules.md that an agent may never be given; it is
+  # now part of the role template the wrapper appends to EVERY review.
+  contains "$REVIEW_RULES" 'A separate review follows a non-trivial' \
+    'the review rule carries the when-a-review-happens preamble'
+  contains "$REVIEW_RULES" 'not a second implementer' \
+    'the review rule says a reviewer does not finish the work'
   contains "$REVIEW_RULES" 'with your own provenance trailer' 'the review rule names the trailer a fix carries'
   not_contains 'Execute nothing that changes the tree' 'the retired execute-nothing ban is gone' "$REVIEW_RULES"
   not_contains 'Do not run tests or gates' 'the retired test-and-gate ban is gone' "$REVIEW_RULES"
