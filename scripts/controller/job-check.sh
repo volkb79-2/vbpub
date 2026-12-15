@@ -130,8 +130,11 @@ receipt_file=$CONTROLLER_RUNS_DIR/$run.review
 # trusts it would certify a review that is about to be refused (AGC-30 #4).
 # This is a RED row, not a note: a review whose verdict nobody has published is
 # not a review this checker can pass.
-if [[ -e $receipt_file ]]; then
+if [[ -f $receipt_file ]]; then
   echo "REVIEW-NOT-ADJUDICATED: the review owner has not published a verdict ($receipt_file: $(review_receipt_state "$receipt_file")); $(head -n 1 "$done_file" 2>/dev/null || echo 'no .done yet') is the CHILD's record, not the review's"
+  red=1
+elif [[ -e $receipt_file ]]; then
+  echo "REVIEW-RECEIPT-ANOMALY: $receipt_file exists but is not a regular file; adjudication state cannot be read"
   red=1
 fi
 

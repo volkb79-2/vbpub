@@ -578,13 +578,16 @@ controller_run_record_extensions() {
   # A successor of the SAME name must not read the previous run's position as its
   # own, so it is an evidence record like the rest: a new-mode launch refuses it
   # and CONTROLLER_RUN_FORCE=1 retires it instead of overwriting it.
+  # 'review' is the receipt file and 'review-d' is the material directory. Both
+  # are name-owned review evidence and must move aside on forced reuse; `.review`
+  # can also be a legacy material directory, so retirement uses `-e` and `mv`
+  # handles either file or directory without interpreting its contents.
   # 'ctl' (a DIRECTORY) and 'control.journal' are the pi RPC transport's control
   # channel (P-plat-3B(a)): the inbox and results a running pi accepts commands
   # from, and its audit journal. A name reused for a NEW run must not inherit the
   # previous run's queued commands or their answers, so both are retired like the
-  # other records; `mv` moves the directory whole, which is why the two readers
-  # below test existence (`-e`) rather than `-f`.
-  printf '%s\n' 'done' 'jsonl' 'err' 'events' 'live' 'last.txt' 'wt' 'route' 'thread' 'mode' 'autoresume.log' 'prime.md' 'control.journal' 'ctl'
+  # other records. Existence checks use `-e` so directories move whole as well.
+  printf '%s\n' 'done' 'jsonl' 'err' 'events' 'live' 'review' 'review-d' 'last.txt' 'wt' 'route' 'thread' 'mode' 'autoresume.log' 'prime.md' 'control.journal' 'ctl'
 }
 
 controller_pid_alive() {
@@ -755,10 +758,10 @@ controller_run_owner_pid() {
 controller_run_retire_records() {
   # Move one run name's whole record set into retired/<name>/<utc-stamp>/ so the
   # name can be reused deliberately. Nothing is deleted: a retired record stays
-  # readable, and the caller prints the identity it retired. One record extension
-  # is a DIRECTORY (`ctl`, the pi RPC control channel), so every test here is an
-  # existence test and the move is `mv` without `-f`: a directory moves whole and
-  # a second `mv` into the same archive would nest instead of fail.
+  # readable, and the caller prints the identity it retired. Some record
+  # extensions are directories (`ctl` and `review-d`, plus legacy `.review`), so
+  # every test here is an existence test and the move is `mv` without `-f`: a
+  # directory moves whole and a second `mv` into the same archive would nest.
   local name=${1:-} runs=${CONTROLLER_RUNS_DIR:-} stamp archive extension found=0
   [[ -n $name && -n $runs ]] || return 2
   stamp=$(date -u +%Y%m%dT%H%M%S)
@@ -1456,14 +1459,25 @@ review_verdict_line() {
 # presence-based readers (`job-status.sh finish`, `runs.py state()`,
 # `ctl-status.sh`).
 
-# The receipt `<run>.review`, in the runs dir beside `<run>.done`. BOTH readers
-# and writers derive it HERE, because a name derived twice drifts and the drift
-# is silent: a writer using one form and a reader another makes every review
-# read "pending" forever, or never.
+# The receipt `<run>.review`, in the runs dir beside `<run>.done`. Writers use
+# this single derivation; readers spell the same short suffix because it is the
+# path a controller checks. A writer using another form would silently strand
+# every review from its readers.
 review_receipt_path() {
   local runs_dir=$1 name=$2
   [[ -n $runs_dir && -n $name ]] || return 2
   printf '%s/%s.review\n' "$runs_dir" "$name"
+}
+
+# The review MATERIAL directory, `<run>.review-d/`, beside the receipt
+# `<run>.review`. The two shared a name until AGC-38: a directory and a file
+# cannot, and the collision failed silently in three places at once. The receipt
+# keeps the short name -- the path a reader spells -- and the material takes the
+# longer one. `-d` is invisible to runs.py's extension scan, which skips directories.
+review_material_path() {
+  local runs_dir=$1 name=$2
+  [[ -n $runs_dir && -n $name ]] || return 2
+  printf '%s/%s.review-d\n' "$runs_dir" "$name"
 }
 
 # The owner side, BEFORE the child is launched: claim the name's receipt with a
@@ -1481,7 +1495,15 @@ review_receipt_pending() {
   # shellcheck disable=SC3028 # BASHPID is bash's own, and this file is bash
   pid=${BASHPID:-$$}
   ticks=$(controller_pid_start_ticks "$pid" 2>/dev/null || printf '%s' '-')
-  printf 'STATE=PENDING\nOWNER_PID=%s\nOWNER_START_TICKS=%s\nWHAT=%s\n' "$pid" "$ticks" "$what" > "$path"
+  if printf 'STATE=PENDING\nOWNER_PID=%s\nOWNER_START_TICKS=%s\nWHAT=%s\n' "$pid" "$ticks" "$what" > "$path"; then
+    return 0
+  else
+    local rc=$?
+    # Bash reports the concrete redirection error (including its OS reason) on
+    # stderr; add the receipt path here as a stable caller-facing diagnostic.
+    printf 'cannot write review receipt %s (status %s)\n' "$path" "$rc" >&2
+    return "$rc"
+  fi
 }
 
 # The owner side, AFTER the receipt is written: clear pending. Called on EVERY
@@ -1489,7 +1511,8 @@ review_receipt_pending() {
 # exactly "a receipt exists and no pending receipt exists". The receipt is ONE
 # file (`<run>.review`) under a single suffix, because `runs.py`'s record scanner
 # keys each run name on a set EXTENSIONS and a second suffix would split a
-# review across two names.
+# review across two names. AGC-38 keeps that short receipt spelling by moving the
+# bulky material directory to `<run>.review-d/`; the scanner skips directories.
 review_receipt_clear() {
   local path=$1
   [[ -n $path ]] || return 2

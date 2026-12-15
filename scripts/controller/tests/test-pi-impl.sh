@@ -2747,9 +2747,9 @@ check_mode_session_thread_resume() {
   [[ $(cat "$runs/session-modes/$session") == review ]] || fail 'the learned session mode was not recorded as review'
 
   # A pre-session-record review from before `.mode` existed is represented by
-  # exactly its old `.thread` and pi-review's before-state material.
-  mkdir -p "$runs/legacy-review-material.review"
-  printf 'head=legacy\n' > "$runs/legacy-review-material.review/before-state.txt"
+  # exactly its old `.thread` and pi-review's `.review-d` before-state material.
+  mkdir -p "$runs/legacy-review-material.review-d"
+  printf 'head=legacy\n' > "$runs/legacy-review-material.review-d/before-state.txt"
   printf '%s\n' "$legacy_material_session" > "$runs/legacy-review-material.thread"
   argv_reset
   PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
@@ -2949,14 +2949,14 @@ check_mode_session_implementer_unchanged() {
     || fail 'the narrowed session record did not become review'
 }
 
-# A resume of a name that carries review MATERIAL but no mode record is a review:
+# A resume of a name that carries `.review-d` MATERIAL but no mode record is a review:
 # the session is known to be one, and the safe direction is failing closed. A
 # pre-existing implementer session (no record, no material) resumes unchanged.
 check_mode_record_missing_reads_review_evidence() {
   local runs=$CONTROLLER_ROOT/runs before after
   clean_worktree
-  mkdir -p "$runs/review-material-only.review"
-  printf 'head=abc\n' > "$runs/review-material-only.review/before-state.txt"
+  mkdir -p "$runs/review-material-only.review-d"
+  printf 'head=abc\n' > "$runs/review-material-only.review-d/before-state.txt"
   printf 'review-material-session\n' > "$runs/review-material-only.thread"
   before=$(pi_invocations)
   expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
@@ -3006,7 +3006,7 @@ check_mode_review_material_unreadable() {
   clean_worktree
   mkdir -p "$runs"
   printf '%s\n' "$session" > "$runs/unreadable-review-material.thread"
-  printf 'not a directory\n' > "$runs/unreadable-review-material.review"
+  printf 'not a directory\n' > "$runs/unreadable-review-material.review-d"
   before=$(pi_invocations)
   expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
     CONTROLLER_OD_STATE="$ROOT/unreadable-review-material-state.json" PI_LIVE=0 \

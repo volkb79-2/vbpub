@@ -113,6 +113,9 @@ PY
     if [[ -f $CONTROLLER_HOME/runs/$name.review ]]; then
       printf '  %s route=%s REVIEW-NOT-ADJUDICATED (%s) age=%s\n' "$name" "$route" \
         "$(review_receipt_state "$CONTROLLER_HOME/runs/$name.review")" "$(age "$mtime")"
+    elif [[ -e $CONTROLLER_HOME/runs/$name.review ]]; then
+      printf '  %s route=%s REVIEW-RECEIPT-ANOMALY (%s exists but is not a regular file; adjudication state cannot be read) age=%s\n' \
+        "$name" "$route" "$CONTROLLER_HOME/runs/$name.review" "$(age "$mtime")"
     elif [[ -f $CONTROLLER_HOME/runs/$name.done ]]; then
       printf '  %s route=%s %s age=%s\n' "$name" "$route" \
         "$(done_state "$CONTROLLER_HOME/runs/$name.done")" "$(age "$mtime")"

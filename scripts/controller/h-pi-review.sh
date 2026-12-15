@@ -37,7 +37,7 @@
 #    caught by evidence rather than prevented by crippling it.
 #
 #    The commits, the diff and the file list are still pre-rendered to
-#    <runs-dir>/<run>.review/ (OUTSIDE the reviewed worktree) so a review does
+#    <runs-dir>/<run>.review-d/ (OUTSIDE the reviewed worktree) so a review does
 #    not have to reconstruct them, and the review prompt still names those files.
 #    The mode is sticky per run name and per pi session: a later resume of this
 #    name is forced back into review mode even when the caller does not ask for
@@ -101,7 +101,7 @@
 # also records the learned session id. A manual `pi-impl.sh ... resume
 # <session-id>` of either that name or session is a review too (pi-impl.sh forces
 # review and refuses an implementer resume), and it does the same for a name
-# that carries <run>.review/ material but no mode record.
+# that carries <run>.review-d/ material but no mode record.
 #
 # Exit codes: 2 for the refusals above (usage, unreadable worktree, report
 # inside the worktree, an existing report, an earlier review of this name's own
@@ -219,11 +219,14 @@ fi
 
 # The review material lives per RUN NAME, and its before-state is the only
 # record of what the tree looked like when an EARLIER review of that name
-# started. A retried review re-renders <run>.review/ BEFORE pi-impl.sh refuses
+# started. A retried review re-renders <run>.review-d/ BEFORE pi-impl.sh refuses
 # the name (it refuses a name that already has evidence), which would delete
 # that record and leave a before-state describing a launch that never started.
 # Refuse here, before a single byte of it is rewritten.
-REVIEW_MATERIAL_DIR=$CONTROLLER_RUNS_DIR/$name.review
+REVIEW_MATERIAL_DIR=$(review_material_path "$CONTROLLER_RUNS_DIR" "$name") || {
+  printf 'cannot derive the review material path for run %s\n' "$name" >&2
+  exit 2
+}
 if [[ -e $REVIEW_MATERIAL_DIR/before-state.txt ]]; then
   echo "an earlier review of this name already recorded its before-state: $REVIEW_MATERIAL_DIR/before-state.txt" >&2
   echo '  a retried review must use a fresh run name; reusing this one would record a launch that never started' >&2
@@ -354,7 +357,7 @@ marker_before=$(stat -c %y -- "$marker" 2>/dev/null || printf 'absent')
 # pi runs with `read`, `grep`, `find` and `ls` only, so it can neither run `git`
 # nor write the report: the launcher renders the change for reading and saves
 # the run's final message as the report. Everything here lives in
-# <runs-dir>/<run>.review/, OUTSIDE the reviewed worktree -- a write inside it
+# <runs-dir>/<run>.review-d/, OUTSIDE the reviewed worktree -- a write inside it
 # would be exactly what the after-state comparison is looking for.
 # (REVIEW_MATERIAL_DIR is declared with the report/name refusals above, so the
 # refusal can run before this function writes anything.)
@@ -477,7 +480,7 @@ prepare_review_material() {
   return 0
 }
 if ! prepare_review_material "$worktree"; then
-  echo "cannot render the review material in $REVIEW_MATERIAL_DIR; nothing was launched" >&2
+  echo "cannot render the review material in $REVIEW_MATERIAL_DIR (.review-d); nothing was launched" >&2
   exit 2
 fi
 
@@ -512,7 +515,10 @@ budget_reason=''
 # cleared on EVERY way out (the trap below), so a reader's rule stays simple:
 # pending means un-adjudicated, and no pending receipt means the verdict stands.
 receipt=$(review_receipt_path "$CONTROLLER_RUNS_DIR" "$name")
-review_receipt_pending "$receipt" "worktree=$worktree head=$(git -C "$worktree" rev-parse HEAD 2>/dev/null || printf '?')"
+if ! review_receipt_pending "$receipt" "worktree=$worktree head=$(git -C "$worktree" rev-parse HEAD 2>/dev/null || printf '?')"; then
+  printf 'cannot claim the review receipt %s; nothing was launched\n' "$receipt" >&2
+  exit 2
+fi
 # An EXIT trap, not a list of exits: this wrapper has twenty of them, and a
 # missed one would leave a name permanently pending. Measured: bash runs an EXIT
 # trap on a TERM that reaches it, so a killed wrapper clears its claim too. A

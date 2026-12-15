@@ -135,6 +135,12 @@ case ${FAKE_PI_ACTION:-none} in
     git -C "$FAKE_PI_WORKTREE" update-index --assume-unchanged -- tracked.txt
     ;;
   exclude) printf 'hidden.txt\n' >> "$FAKE_PI_EXCLUDE" ;;
+  assert-review-paths)
+    [[ -d ${FAKE_REVIEW_MATERIAL_PATH:?} && -f ${FAKE_REVIEW_RECEIPT_PATH:?} ]] || exit 93
+    state=$(head -n 1 "$FAKE_REVIEW_RECEIPT_PATH") || exit 93
+    [[ $state == STATE=PENDING ]] || exit 93
+    printf 'material=directory receipt=file state=%s\n' "$state" > "${FAKE_REVIEW_ASSERTION:?}"
+    ;;
   slow) sleep "${FAKE_PI_SLOW_SECONDS:-2}" ;;
   *) echo "unknown FAKE_PI_ACTION=${FAKE_PI_ACTION}" >&2; exit 1 ;;
 esac
@@ -161,6 +167,8 @@ launch() {
       PI_EXTRA_ARGS="${PI_EXTRA_ARGS_TEST:-}" \
     FAKE_PI_REPORT="$report" \
     FAKE_PI_ACTION="$action" FAKE_PI_EDIT="$WORKTREE/tracked.txt" \
+    FAKE_REVIEW_MATERIAL_PATH="$RUNS/$run.review-d" FAKE_REVIEW_RECEIPT_PATH="$RUNS/$run.review" \
+    FAKE_REVIEW_ASSERTION="$ROOT/$run.paths" \
     FAKE_PI_SLOW_SECONDS="${FAKE_PI_SLOW_SECONDS_TEST:-${FAKE_PI_SLOW_SECONDS:-2}}" \
     FAKE_PI_UNTRACKED="${FAKE_PI_UNTRACKED_TEST:-$WORKTREE/untracked.txt}" FAKE_PI_WORKTREE="$WORKTREE" \
     FAKE_PI_UNTRACKED_DIR="$WORKTREE/scratch" \
@@ -891,7 +899,7 @@ check_non_success_classes_not_persisted() {
   [[ ! -e $REPORTS/rev-usage-limit.md ]] || fail 'a usage-limited review wrote a report'
 }
 
-# M2: <run>.review/ is rendered before pi-impl refuses a reused run name, so a
+# M2: <run>.review-d/ is rendered before pi-impl refuses a reused run name, so a
 # retry with the same name would rewrite the earlier invocation's before-state
 # and then refuse to launch. The refusal must come first, and the evidence must
 # survive byte for byte.
@@ -899,7 +907,7 @@ check_earlier_material_not_rewritten() {
   local rc=0 before_sha
   launch rev-material none --account volker || rc=$?
   (( rc == 0 )) || fail "the first review of a name exited $rc"
-  before_sha=$(git hash-object -- "$RUNS/rev-material.review/before-state.txt")
+  before_sha=$(git hash-object -- "$RUNS/rev-material.review-d/before-state.txt")
   # A retry of the same RUN NAME, with a fresh report path at the wrapper's
   # level: the name has evidence, so pi-impl would refuse it, and the material
   # must not be rewritten before that happens. That earlier before-state is the
@@ -912,14 +920,14 @@ check_earlier_material_not_rewritten() {
   (( rc == 2 )) || fail "a retry over an earlier review's material exited $rc, expected 2"
   contains "$ROOT/rev-material-retry.launch.log" 'an earlier review of this name already recorded its before-state' \
     'the earlier before-state is what refused the retry'
-  [[ $(git hash-object -- "$RUNS/rev-material.review/before-state.txt") == "$before_sha" ]] \
+  [[ $(git hash-object -- "$RUNS/rev-material.review-d/before-state.txt") == "$before_sha" ]] \
     || fail 'a refused retry rewrote the earlier review before-state'
   [[ ! -e $REPORTS/rev-material-retry.md ]] || fail 'a refused retry wrote a report'
 }
 
 # The malformed-budget refusal must come BEFORE the material is rendered: it
 # used to run after `prepare_review_material`, so a `PI_REVIEW_MAX_SECONDS=soon`
-# typo wrote a fresh `<run>.review/before-state.txt` and then refused -- leaving
+# typo wrote a fresh `<run>.review-d/before-state.txt` and then refused -- leaving
 # evidence of a launch that never happened.
 check_budget_refusal_before_material() {
   local before rc=0
@@ -929,7 +937,7 @@ check_budget_refusal_before_material() {
   contains "$ROOT/rev-budget-order.launch.log" 'PI_REVIEW_MAX_SECONDS must be a non-negative integer' \
     'the malformed value is what refused'
   [[ $(pi_invocations) == "$before" ]] || fail 'a review started with a malformed budget'
-  [[ ! -e $RUNS/rev-budget-order.review/before-state.txt ]] \
+  [[ ! -e $RUNS/rev-budget-order.review-d/before-state.txt ]] \
     || fail 'the malformed-budget refusal rendered a before-state before refusing'
 }
 
@@ -1144,6 +1152,116 @@ check_review_receipt_window() {
   return 0
 }
 
+check_review_material_and_receipt_are_distinct() {
+  local name=review-paths-distinct material=$RUNS/review-paths-distinct.review-d
+  clean_worktree
+  if ! launch "$name" assert-review-paths --account volker; then
+    cat "$ROOT/$name.launch.log" >&2
+    fail 'the fake pi did not observe review material and receipt together'
+  fi
+  [[ -d $material && -f $material/before-state.txt ]] \
+    || fail 'the review material directory was not rendered at .review-d'
+  contains "$ROOT/$name.paths" 'material=directory receipt=file state=STATE=PENDING' \
+    'the launch only proceeds when .review-d material and the .review receipt coexist'
+  [[ ! -e $RUNS/$name.review ]] || fail 'the successful wrapper did not clear its receipt'
+}
+
+check_a_failed_claim_refuses_the_launch() {
+  local name=review-claim-fails receipt=$RUNS/review-claim-fails.review rc=0
+  clean_worktree
+  rm -rf -- "$receipt" "$RUNS/$name.review-d" "$RUNS/$name.done" "$RUNS/$name.jsonl"
+  mkdir -p -- "$receipt"
+  if launch "$name" none --account volker; then
+    fail 'a review launched despite the receipt spelling being a directory'
+  else
+    rc=$?
+  fi
+  (( rc == 2 )) || fail "a failed receipt claim exited $rc, expected 2"
+  contains "$ROOT/$name.launch.log" "cannot claim the review receipt $receipt; nothing was launched" \
+    'a failed claim names its path and refuses before launch'
+  [[ ! -e $RUNS/$name.done && ! -e $RUNS/$name.jsonl ]] \
+    || fail 'a failed receipt claim left child run records'
+}
+
+check_a_legacy_material_dir_is_a_loud_anomaly() {
+  local name=legacy-material-anomaly receipt=$RUNS/legacy-material-anomaly.review rc=0
+  clean_worktree
+  mkdir -p -- "$receipt"
+  printf 'head=legacy\n' > "$receipt/before-state.txt"
+  printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$RUNS/$name.done"
+  printf 'deepseek-pi-volker\n' > "$RUNS/$name.route"
+  printf '%s\n' "$WORKTREE" > "$RUNS/$name.wt"
+  : > "$RUNS/$name.jsonl"
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" \
+    > "$ROOT/$name.job-status" 2>&1 || fail 'job-status failed on a legacy material directory'
+  contains "$ROOT/$name.job-status" "$name: REVIEW-RECEIPT-ANOMALY ($receipt exists" \
+    'job-status reports the path-specific non-file anomaly'
+  lacks "$ROOT/$name.job-status" 'FINISHED' 'job-status does not call the legacy directory finished'
+  lacks "$ROOT/$name.job-status" 'pending' 'job-status does not mistake the legacy directory for a pending receipt'
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" CONTROLLER_REPO="$WORKTREE" \
+    "$CTL_STATUS" > "$ROOT/$name.ctl-status" 2>&1 \
+    || fail 'ctl-status failed on a legacy material directory'
+  contains "$ROOT/$name.ctl-status" "$name route=deepseek-pi-volker REVIEW-RECEIPT-ANOMALY ($receipt exists" \
+    'ctl-status reports the path-specific non-file anomaly'
+  lacks "$ROOT/$name.ctl-status" 'FINISHED' 'ctl-status does not call the legacy directory finished'
+  lacks "$ROOT/$name.ctl-status" 'pending' 'ctl-status does not mistake the legacy directory for a pending receipt'
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" \
+    "$JOB_CHECK" "$name" "$WORKTREE" deepseek-pi-volker > "$ROOT/$name.job-check" 2>&1 || rc=$?
+  (( rc != 0 )) || fail 'job-check passed a legacy directory at the receipt spelling'
+  contains "$ROOT/$name.job-check" "REVIEW-RECEIPT-ANOMALY: $receipt exists" \
+    'job-check raises a path-specific red anomaly'
+  lacks "$ROOT/$name.job-check" 'pending' 'job-check does not mistake the legacy directory for a pending receipt'
+  lacks "$ROOT/$name.job-check" 'FINISHED' 'job-check does not call the legacy directory finished'
+}
+
+check_forcereuse_with_a_stale_receipt() {
+  local name=forcereuse-stale-receipt old_session=old-review-session archive rc=0
+  clean_worktree
+  mkdir -p -- "$RUNS/$name.review-d" "$RUNS/session-modes"
+  printf 'head=old-review\n' > "$RUNS/$name.review-d/before-state.txt"
+  printf 'STATE=PENDING\nOWNER_PID=999999\nOWNER_START_TICKS=1\nWHAT=old review\n' \
+    > "$RUNS/$name.review"
+  printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$RUNS/$name.done"
+  printf '%s\n' "$WORKTREE" > "$RUNS/$name.wt"
+  printf 'deepseek-pi-volker\n' > "$RUNS/$name.route"
+  printf '%s\n' "$old_session" > "$RUNS/$name.thread"
+  printf 'review\n' > "$RUNS/$name.mode"
+  printf '{"type":"session","id":"%s"}\n' "$old_session" > "$RUNS/$name.jsonl"
+
+  if PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+      PI_CTL_PIDNS=off CONTROLLER_RUN_FORCE=1 CONTROLLER_OD_STATE="$ROOT/$name-state.json" PI_LIVE=0 \
+      FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+      FAKE_PI_SESSION_ID=forcereuse-replacement-session FAKE_PI_RC=0 FAKE_PI_ACTION=none \
+      "$SCRIPT_DIR/../pi-impl.sh" "$WORKTREE" "$PROMPT" "$name" \
+      > "$ROOT/$name.launch.log" 2>&1 < /dev/null; then
+    :
+  else
+    rc=$?
+    cat "$ROOT/$name.launch.log" >&2
+    fail "forced reuse with a stale receipt exited $rc"
+  fi
+  archive=$(find "$RUNS/retired/$name" -mindepth 1 -maxdepth 1 -type d -print -quit)
+  [[ -n $archive ]] || fail 'forcereuse did not create a retired archive'
+  [[ -f $archive/$name.review && -f $archive/$name.review-d/before-state.txt ]] \
+    || fail 'forcereuse did not archive both the stale receipt and material directory'
+  [[ ! -e $RUNS/$name.review && ! -e $RUNS/$name.review-d ]] \
+    || fail 'forcereuse left old review evidence attached to the new run name'
+  [[ $(cat "$RUNS/session-modes/$old_session") == review ]] \
+    || fail 'forcereuse did not preserve the retired review session mode'
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" \
+    > "$ROOT/$name.status" 2>&1 || fail 'job-status failed after forced reuse'
+  contains "$ROOT/$name.status" "$name: FINISHED EXIT=0 OUTCOME=SUCCESS" \
+    'the replacement run is not blocked by the retired receipt'
+  lacks "$ROOT/$name.status" 'REVIEW-NOT-ADJUDICATED' \
+    'a stale receipt is not left to mark the replacement un-adjudicated'
+  # Before AGC-38, inspect_review_material looked at the receipt spelling and
+  # refused this FILE as unreadable material; leaving it unarchived would also
+  # make job-status keep reporting the replacement as not adjudicated.
+}
+
 check_report_write_failure_flagged() {
   local rc=0 shim=$ROOT/cp-shim real_cp
   clean_worktree
@@ -1280,7 +1398,9 @@ check_docs() {
   contains "$readme" 'default **7200**' 'README states the raised wall-clock default'
   contains "$readme" 'not confined to' 'README says the read tool is not confined to the worktree'
   contains "$readme" 'means exactly one thing' 'README states what exit 0 means for a review'
-  contains "$readme" '<run>.review/before-state.txt' 'README names the persisted before-state'
+  contains "$readme" '<run>.review-d/before-state.txt' 'README names the persisted review material before-state'
+  contains "$readme" '<runs-dir>/<run>.review-d/' 'README names the separate review material directory'
+  contains "$changes" 'Review material and receipt have distinct paths' 'CHANGES records AGC-38'
   contains "$readme" 'ls-files -s -v' 'README lists the index-flag comparison'
   contains "$readme" 'info/exclude' 'README lists the exclude comparison'
   contains "$readme" 'untracked files' 'README lists the untracked-content comparison'
@@ -1363,6 +1483,10 @@ check_report_appeared_before_write
 check_report_write_failure_flagged
 check_adjudication_skip_visible
 check_review_receipt_window
+check_review_material_and_receipt_are_distinct
+check_a_failed_claim_refuses_the_launch
+check_a_legacy_material_dir_is_a_loud_anomaly
+check_forcereuse_with_a_stale_receipt
 check_budget_stop_records_form
 check_docs
 
@@ -1408,7 +1532,7 @@ check_review_base() {
     cat "$ROOT/$run.launch.log" >&2
     fail 'an explicit --base review launch failed'
   fi
-  local material=$CONTROLLER_ROOT/runs/$run.review
+  local material=$CONTROLLER_ROOT/runs/$run.review-d
   [[ -f $material/base.txt ]] || fail 'the review base was not recorded with the material'
   grep -qxF "base=$first" "$material/base.txt" \
     || fail 'the recorded base is not the --base the caller passed'
@@ -1448,7 +1572,7 @@ check_review_base() {
     cat "$ROOT/$run3.launch.log" >&2
     fail 'a review with a derivable default base failed'
   fi
-  local material3=$CONTROLLER_ROOT/runs/$run3.review
+  local material3=$CONTROLLER_ROOT/runs/$run3.review-d
   [[ -f $material3/base.txt ]] || fail 'the default review base was not recorded'
   grep -qxF "base=$second" "$material3/base.txt" \
     || fail "the default base is not the branch upstream merge base (got: $(cat "$material3/base.txt"))"
@@ -1474,7 +1598,7 @@ check_review_base() {
     cat "$ROOT/$run3b.launch.log" >&2
     fail 'the no-upstream fallback review launch failed'
   fi
-  grep -qxF 'base_source=origin/main-fallback' "$CONTROLLER_ROOT/runs/$run3b.review/base.txt" \
+  grep -qxF 'base_source=origin/main-fallback' "$CONTROLLER_ROOT/runs/$run3b.review-d/base.txt" \
     || fail 'a merge-base fallback is not recorded as origin/main-fallback'
 
   # (c) An --base that is not a commit refuses, and never falls back to the
@@ -1492,7 +1616,7 @@ check_review_base() {
   fi
   grep -q 'is not a commit in' "$ROOT/$run4.launch.log" \
     || fail 'an unreadable --base does not name its refusal'
-  [[ ! -e $CONTROLLER_ROOT/runs/$run4.review/base.txt ]] \
+  [[ ! -e $CONTROLLER_ROOT/runs/$run4.review-d/base.txt ]] \
     || fail 'an unreadable --base still recorded a base'
 
   # (d) A repository with no origin/main and no HEAD^ refuses instead of

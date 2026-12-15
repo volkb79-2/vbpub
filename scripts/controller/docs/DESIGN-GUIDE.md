@@ -241,11 +241,18 @@ The mode is therefore `pi-impl.sh`'s own switch:
   unreadable or invalid name, session, or matching-name mode record is refused —
   no correct writer produces it, and guessing which word was meant is a fallback
   that cannot fail loudly. A missing name record is not the same fact: a name
-  carrying `<run>.review/before-state.txt` (written by `pi-review.sh` before its
+  carrying `<run>.review-d/before-state.txt` (written by `pi-review.sh` before its
   launch) is known to be a review and is resumed as one. A pre-existing
   implementer session without review evidence or any matching review record
   resumes unchanged rather than being turned into a review by a refusal it
   never asked for.
+- **The receipt keeps the short suffix; material takes `.review-d` (AGC-38).**
+  Readers and `agctl` already name `.review` as the receipt extension, and `agctl`
+  skips directories during its extension scan. Moving the material directory to
+  `.review-d/` therefore lets the regular-file receipt and material coexist without
+  changing that public scanner vocabulary. Moving the receipt instead would make
+  every reader and the scanner learn another suffix. Existing `.review/`
+  directories are left in place and the shell readers report them as anomalies.
 - **A host file is a default, not a request.** `.env.controller.local` is parsed
   by `controller_load_config`, never sourced, so a `PI_RUN_MODE=implementer` line
   in it can decide a launch only through the caller-first precedence. The

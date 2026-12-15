@@ -573,6 +573,12 @@ for name in names:
         state, what = receipt_state(receipt)
         print(receipt_line(name, state, what))
         continue
+    if receipt.exists():
+        print(
+            f"{name}: REVIEW-RECEIPT-ANOMALY ({receipt} exists but is not a regular file; "
+            "adjudication state cannot be read)"
+        )
+        continue
     if (runs_dir / f"{name}.done").is_file():
         print(finished_line(name))
         continue
