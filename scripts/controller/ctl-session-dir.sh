@@ -14,7 +14,15 @@
 # script. Standard subdirs (compact, briefs, reviews, runs) are created.
 set -euo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-REPO=$(cd -- "$SCRIPT_DIR/../.." && pwd -P)
+# The STATE root, which is NOT the install root. This script ships in the deployed flat bin/
+# (`docs/design/agctl/PLAN-2026-12-PRODUCT.md` §4b), where `../..` is some /opt/mdt path and
+# not the operator's checkout: the sessions it must resolve live in the checkout/home the
+# caller names. The other four state-root derivations in this tree (`resume-read.sh`,
+# `ctl-hygiene.sh`, `pi-ctl-launch.sh`, `h-pi-controller.sh`) already take exactly this
+# override; this one had none, so a deployed copy would have created session dirs under
+# /opt/mdt/controller and reported nothing wrong. Defaulted, not required: a checkout caller
+# keeps today's behaviour and needs no new configuration.
+REPO=${CTL_SESSION_REPO:-$(cd -- "$SCRIPT_DIR/../.." && pwd -P)}
 case ${1-} in -h|--help)
   sed -n '2,/^set -euo/{s/^# //;p}' "${BASH_SOURCE[0]}" | sed '$d'; exit 0 ;;
 esac

@@ -19,7 +19,14 @@
 # passes `check`; only `absent` and `stale` are installed without a flag.
 set -uo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd -P)
+# The STATE/source root, which is NOT the install root. In the deployed flat bin/
+# (`docs/design/agctl/PLAN-2026-12-PRODUCT.md` §4b) `../..` is an /opt/mdt path, so the
+# skill SOURCES below would resolve to nothing and the script would report a missing source
+# rather than a misconfigured root. The four sibling state-root derivations
+# (`resume-read.sh`, `ctl-hygiene.sh`, `pi-ctl-launch.sh`, `h-pi-controller.sh`) already take
+# an override of this same shape; this one had none. Defaulted, so a checkout caller is
+# unchanged.
+REPO_ROOT=${SKILLS_SYNC_REPO_ROOT:-$(cd -- "$SCRIPT_DIR/../.." && pwd -P)}
 
 STAMP=.controller-skills-stamp.json
 # shellcheck disable=SC2100  # a literal name, not arithmetic

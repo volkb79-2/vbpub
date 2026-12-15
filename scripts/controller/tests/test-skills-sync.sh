@@ -46,6 +46,45 @@ done
 run install || fail "second install exited non-zero"
 contains "$ROOT/out" "INFO every owned skill is already current" "second install is not idempotent"
 
+# 2b. THE STATE/SOURCE ROOT IS CONFIGURABLE, which is what makes this script deployable.
+# The deployed flat bin/ (PLAN-2026-12-PRODUCT.md §4b) puts the script under an install path
+# where `../..` is NOT a checkout: the owned SOURCES below would resolve to nothing and the
+# script would report a MISSING SOURCE, never that its root was misconfigured. This witness
+# points the override at a DIFFERENT tree's sources and asserts the install follows it,
+# rather than accepting the copy beside the script.
+other=$ROOT/other-repo
+mkdir -p -- "$other"
+for source in run-gate-project/.claude/skills/run-gate-cli \
+              assay/.claude/skills/assay-cli; do
+  mkdir -p -- "$other/${source%/*}"
+  cp -R -- "$SCRIPT_DIR/../../../$source" "$other/${source%/*}/"
+done
+dest2=$ROOT/home2
+mkdir -p -- "$dest2"
+# The stamp records the source-relative path and a content digest, so it is IDENTICAL for
+# two copies of the same skill and cannot show which root was read. Make the other tree's
+# source differ in CONTENT: the digest then names which copy was installed, which is the
+# only evidence that distinguishes the two roots at all. (Measured: the first version of
+# this witness asserted the stamp names the root, which it never does -- a witness that
+# asserts something the code does not record fails for the wrong reason.)
+printf '\n<!-- the other-repo copy -->\n' >> "$other/run-gate-project/.claude/skills/run-gate-cli/SKILL.md"
+SKILLS_SYNC_REPO_ROOT=$other bash "$script" install --dest "$dest2" >"$ROOT/out2" 2>"$ROOT/err2" \
+  || fail "install under SKILLS_SYNC_REPO_ROOT exited non-zero: $(cat "$ROOT/err2")"
+# Replicated EXACTLY from skills-sync.sh's tree_digest, not approximated: relative paths
+# with no leading "./", and the stamp file excluded. An approximation with either wrong
+# would differ from the product's own digest for reasons unrelated to the root.
+other_skill=$other/run-gate-project/.claude/skills/run-gate-cli
+expected_digest=$(while IFS= read -r f; do
+  printf '%s %s\n' "${f#"$other_skill"/}" "$(sha256sum "$f" | cut -d' ' -f1)"
+done < <(find "$other_skill" -type f ! -name .controller-skills-stamp.json -print | LC_ALL=C sort) |
+  sha256sum | cut -d' ' -f1)
+stamped=$(sed -n 's/.*"digest":"\([0-9a-f]*\)".*/\1/p' "$dest2/run-gate-cli/.controller-skills-stamp.json" 2>/dev/null || printf '')
+if [[ -n $stamped && $stamped == "$expected_digest" ]]; then
+  :
+else
+  fail "SKILLS_SYNC_REPO_ROOT was not honoured: installed digest ${stamped:-none} is not the other-repo source's $expected_digest"
+fi
+
 # 3. check passes while current.
 run check || fail "check refused a current install: $(cat "$ROOT/err")"
 
