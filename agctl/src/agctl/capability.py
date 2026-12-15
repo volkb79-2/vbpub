@@ -88,3 +88,15 @@ def check_effort(value: str) -> None:
         f"effort {value!r} is not supported; the valid values are: "
         f"{', '.join(ALL_EFFORTS)}"
     )
+
+
+def effort_rank(value: str) -> int:
+    """The position of an effort in `ALL_EFFORTS`, low to high; refuse an unknown one.
+
+    A selector compares a policy's quality floor against a route's stated effort, and that
+    comparison is only meaningful as an ORDER. The order is this module's to own: a second
+    list of seven names elsewhere is the drift `check_effort` already prevents.
+    """
+
+    check_effort(value)
+    return ALL_EFFORTS.index(value)

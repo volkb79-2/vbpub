@@ -1,0 +1,23 @@
+# Synthetic selection policy for AGC-12's `agctl select`; replace route ids and the floor
+# with the controller's own. This file is DATA, never a default: the live policies live in
+# `$CONTROLLER_HOME/agctl.toml`, and nothing falls back to this example.
+#
+# One `[[selection]]` per role. `routes` are the candidate ROUTE IDS the policy admits for
+# this role (declared in `routes.toml`); the selector ranks them by facts and explains every
+# one. `min_effort` is a QUALITY FLOOR: a route stating a lower effort is excluded BY NAME,
+# never silently downgraded toward the floor. `hint` is the controller's route hint — honoured
+# as given for the controller's lifetime, whatever the ranking says, per the operator's
+# resolution order (hint > policy > availability).
+
+[[selection]]
+role = "impl"
+routes = ["impl-github2-luna", "od-eco"]
+min_effort = "xhigh"
+# hint = "impl-github2-luna"
+
+[[selection]]
+role = "review"
+routes = ["review-sol"]
+# A review route deliberately does not scale with higher effort, so the floor is lower than
+# the impl policy's without being an oversight.
+min_effort = "medium"

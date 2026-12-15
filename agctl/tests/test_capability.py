@@ -104,3 +104,22 @@ def test_check_effort_never_clamps_or_narrows_a_valid_value():
     # A value the vocabulary accepts is returned unchanged: this function refuses, it does not
     # translate `xhigh` down to `high` for a dialect that reports fewer levels.
     assert ag_capability.check_effort("xhigh") is None
+
+
+def test_effort_rank_orders_the_vocabulary_low_to_high():
+    # A selector's "quality floor" is only a comparison if the seven names have an ORDER. The
+    # order is the vocabulary's own, so `off` is the floor and `max` the ceiling.
+    ranks = [ag_capability.effort_rank(value) for value in ag_capability.ALL_EFFORTS]
+    assert ranks == list(range(len(ag_capability.ALL_EFFORTS)))
+    assert ag_capability.effort_rank("off") < ag_capability.effort_rank("high")
+    assert ag_capability.effort_rank("high") < ag_capability.effort_rank("xhigh")
+
+
+def test_effort_rank_refuses_an_unknown_value_rather_than_inventing_a_position():
+    # The witness that ranking does not silently place an unknown effort somewhere: it refuses
+    # with the same message and exit code `check_effort` uses.
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_capability.effort_rank("maximum")
+
+    assert "maximum" in str(raised.value)
+    assert raised.value.exit_code == 2
