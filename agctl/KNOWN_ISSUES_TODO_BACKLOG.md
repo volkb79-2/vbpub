@@ -1158,13 +1158,19 @@ was not answerable by reading anything. Verified finding by finding on 2026-12-1
    own cgroup; `2ca453882` re-witnesses the anchor rule after dropping a dead guard.
 
 **NOT FIXED, measured still present on 2026-12-15 (this is the open work):**
-- **#8, directory containment (both halves).** `ctl-session-dir.sh:41-44` checks a TEXTUAL
-  prefix only — `realpath`/`readlink` appears **zero** times in the file — so a parent
-  component or a symlink still escapes `.controller-state/sessions/`. `ctl-compact.py:445`
-  joins caller-supplied `--handoff/--state/--archive/--guidance/--prompt/--log` with
-  `state_dir` and checks neither containment nor that two names do not resolve to one file.
-  **Right:** resolve each target, require it under the bound session directory, and refuse a
-  collision before writing anything.
+- **#8, directory containment — HALF FIXED 2026-12-15 (`d98eb513a`).** `ctl-session-dir.sh`
+  now measures containment on the RESOLVED path (`realpath -e`, refusing when it cannot
+  resolve), and prints/creates the resolved path. Three shapes are witnessed: a `..` parent,
+  a symlink to an existing outside directory, and a DANGLING symlink — that third one
+  changed the design, because `realpath -e` fails on it and the original fallback treated
+  the link name as a plain leaf, leaving `mkdir` to fail with "File exists" on a path whose
+  containment was never measured.
+  **STILL OPEN — the other half:** `ctl-compact.py` joins caller-supplied
+  `--handoff/--state/--archive/--guidance/--prompt/--log` with `state_dir` and checks neither
+  containment nor that two names do not resolve to one file (so the handover can be
+  replaced by guidance while the command reports the earlier handover write). **Right:**
+  resolve each target, require it under the bound session directory, and refuse a collision
+  before writing anything. That is the next unit.
 - **#9, a read-only path that still executes shell.** The precedence predicate now runs
   BEFORE the expansion (`lib.sh:152` before the `eval` at `173-175`), so the review's
   "overridden values still get evaluated" half IS fixed. What remains is that the `eval` is
@@ -1181,6 +1187,15 @@ was not answerable by reading anything. Verified finding by finding on 2026-12-1
   the outer review wrapper compares the tree, so a poll can still observe success before a
   refusal is added. **Right:** let the review OWNER publish one final receipt after a fresh
   report is saved, and keep the child marker out of the readers' success test until then.
+
+**A FOURTH FINDING FROM THE SAME ROUND, worse than the three above.** `tests/test-ctl-pane.sh`,
+written for AGC-19 in `96d9cd1e2`, was **never registered in `run-suite.sh`** — it ran in
+NO lane, and its only PASS line came from being run by hand. Fixed in `d98eb513a` (both it
+and the new `test-ctl-session-dir.sh` are now in the syntax list AND the dispatch list).
+**Generalise it:** a test file that exists is not a test that runs; `run-suite.sh` has an
+explicit dispatch list, so a new test needs an entry there or the lane's green says nothing
+about it. This is exactly how `ctl-pane.sh`'s inline config defaults reached a lane that
+failed on them.
 
 **Order.** #8 is first: it is the only one where a caller-supplied value can redirect a WRITE
 outside the directory the command promised. #9 second (the promise-vs-code mismatch), #4 third
