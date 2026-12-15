@@ -1710,3 +1710,133 @@ argument from the route record the wrapper already writes.
 
 **Not a defect in any implementer's work:** the three commits' content is correct; only the provenance line
 is wrong. Correct the trailers at cherry-pick time until this is fixed.
+
+## AGC-34 — `resume-read.sh` gates project roles on a hard-coded TOPICS list, so a new controller cannot exist until someone edits the script
+
+**State:** open, measured 2026-12-15 (operator-reported) · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/resume-read.sh:60` (`TOPICS=`), `:333` (the loop), `project_role()` `:314`, `PI_CTL_NAME` `:316`,
+AGENTS.md "product, not a script tree"
+
+**Operator, 2026-12-15, verbatim:** *"its topic isn't in the hard-coded list (platform core assay hostobs edge
+rollback cmru) hard coded list wtf??? we develop a generic solution/product! even having `main` controller is
+optional or reframed `main` is just another controller with special role (coordinate, merge, ...) if we chose it
+to be there. the user needs to be able to start a new controller like i tried to with `wp-aio` which i *would*
+tell in the prompt later what the new project is about and where to create proejct dir and files (indepenedatn
+of the state/decision/plan/... keeping what our framework is for)."*
+
+**Problem (measured).** `resume-read.sh` has TWO role-path decisions that disagree with each other:
+
+1. `TOPICS="platform core assay hostobs edge rollback cmru"` (line 60) — a **hard-coded literal list**, used
+   ONLY as the gate at line 333 (`for topic in $TOPICS; do if role == topic; read_topic; exit; done`). That path
+   exists to print extra registered-topic slices.
+2. `project_role()` (line 314) is already GENERIC: it derives the role from `PI_CTL_NAME` (`vbpub-X` -> `X`) or
+   from the role being the directory name, and it accepts the role iff `.controller-state/<role>/STATE.md` exists.
+   `read_topic` is then called for the derived role at line 337.
+
+So a new controller is NOT actually blocked by `TOPICS`: `project_role` handles `wp-aio` today, as long as
+`.controller-state/wp-aio/STATE.md` exists. **The hard-coded list is dead weight that only decides which slice
+VARIANT is printed, and its name invites every reader (and this controller, repeatedly) to conclude a new
+project needs a list edit.** Measured: with `.controller-state/wp-aio/STATE.md` present, `resume-read.sh wp-aio`
+resolves through `project_role`, not through `TOPICS`. The defect is twofold and concrete:
+
+- **Truth defect:** the list's presence says "these are the controllers", which is false: `main` is absent from
+  it (correctly, it has its own path), and a new project is absent by design.
+- **Maintenance defect:** any consumer that wants the registered list (the compaction prompt, a console verb,
+  an operator help page) will reach for `TOPICS` and silently miss a project that exists on disk.
+
+**Wanted (§10 product framing — the list becomes a derivation, never a literal).**
+1. Delete `TOPICS` as a literal. Enumerate project roles the same way `project_role()` already decides them:
+   a role is registered iff `.controller-state/<role>/STATE.md` exists (plus the session-dir override
+   `session_dir()` already honours). The list is then whatever is on disk, and the set of controllers is
+   whatever the operator has started — no edit to add one.
+2. `main` is reframed as ONE role among the roles with a distinguished FUNCTION (coordinate/merge), not a
+   privileged branch. `read_main` stays (its slice content genuinely differs) but its SELECTION must not be
+   special-cased as "the only role that isn't in TOPICS": a role with a `PROGRAM-*/PRIME-<role>.md` and a
+   HANDOFF block is a coordinator role, derivable like the rest.
+3. The usage text (line 104, `usage: ${0##*/} <main|${TOPICS// /|}>`) must DERIVE its role list from disk
+   (or from the same predicate) rather than interpolating a literal, so `--help` never advertises a set the
+   program does not enforce.
+4. A witness: create a fresh `.controller-state/<newrole>/STATE.md` in a fixture, assert `resume-read.sh
+   <newrole>` resolves through the DERIVED path and prints its STATE slice; delete it and assert the refusal.
+   `test-resume-read.sh` already has the `nostate` case for the refusal half (fixed `68c395a4e`); the half
+   still missing is the "a never-before-seen role WORKS with only a STATE.md" positivity.
+
+**Why this is filed rather than fixed here:** it is a product-shape change to the role model, and the operator
+directed all such work into a worktree. See AGC-35 (the `controller new` verb that makes starting one a
+command, not a recipe) and AGC-36 (`PI_CTL_NAME` and the names the operator asked to reflect on).
+
+## AGC-35 — starting a new controller is a RECIPE with three undocumented prerequisites, not a verb
+
+**State:** open, measured 2026-12-15 by the operator hitting all three live · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `T6` (AGC-21 §14.2), `ctl start -H claude`, `claude-window.sh`, `resume-read.sh`, `scripts/controller/hooks/ctx-hooks.py`, AGC-22, AGC-34
+
+**Problem (measured, all three at once).** The operator attempted `role wp-aio` and the published recipe
+failed in three independent ways, each discoverable only by failing:
+
+- (a) **`-H` must precede the verb.** `ctl start -H claude --new --name …` forwarded `start` as a *pi* role and
+  printed `pi-ctl-launch.sh` usage. Fixed in the wrapper's own usage text since, but the recipe as given did not
+  say it.
+- (b) **`--account` defaults to `anthropic:subscription`, which has no login here.** The pane launched, read
+  `Not logged in · run /login`, and a 30 s readiness timeout hid the cause. `claude-window.sh` now greps for that
+  string and names it (fixed `68c395a4e`), but a caller still has to know which account labels ARE logged in.
+- (c) **`resume-read.sh <project>` refuses until `.controller-state/<project>/STATE.md` exists** — and nothing
+  told the operator that writing that file is the whole prerequisite, or (worse) what a STATE.md skeleton
+  should CONTAIN. `usage()` now names the file (fixed `68c395a4e`), but the operator's follow-up is explicit:
+  *"your previous instruction said [STATE.md/PRIME.md recipe] but i have no idea what to put in it!"*
+
+**Wanted — one verb, `agctl controller new <project>` (or `ctl new`), that does all of it and prints the launch
+line.** It must, in ONE call (the same atomic shape as `ctl compact`, so it cannot half-exist):
+1. Refuse a role that already exists on disk, naming the existing STATE.md (no silent overwrite).
+2. Write `.controller-state/<project>/STATE.md` from a TEMPLATE the product ships (not prose in a doc): a
+   skeleton with the sections a state file is actually read by (`resume-read.sh` caps, block numbering, what
+   the controller is FOR, its scope, its first boundary). Prompt the caller for nothing it cannot infer.
+3. Write the `PRIME-<role>.md` if the role is a coordinator, or say in as many words that a project role reads
+   `<project>/PRIME.md` when present (the existing fallback) and that it can be added later.
+4. Dry-run/fail-closed account resolution: name the account labels that are LOGGED IN right now
+   (`account-home.py`-backed, which already lists them) rather than shipping a default with no login.
+5. Print the EXACT launch line, with `-H` before the verb and a resolved account: one copy-pasteable command,
+   never a recipe with placeholders.
+6. A witness that runs the verb on a fixture tree and asserts `resume-read.sh <project>` then works — the
+   completed loop, not the individual file writes.
+
+**Why it matters beyond convenience:** every operator error in this session was a *missing verb* impersonating
+a documentation gap. The estate's own doctrine (AGC-21 §14.2: "atomic verbs, one call each, fail loudly,
+idempotent-or-refuse") already specifies this shape; the controller-start path is the one entry point that
+never got it.
+
+## AGC-36 — `PI_CTL_NAME` and its family are misnamed for a cross-harness contract, and a Claude pane cannot derive its role at all
+
+**State:** open, measured 2026-12-15 (operator-reported) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `pi-ctl-pane.sh:48,134`, `h-pi-pane.sh:134`, `claude-window.sh` (no export), `resume-read.sh:316`, `lib.sh` `agent_role`, `CTX_HOOK_ROLE` / `AGENT_ROLE` / `PI_RUN_MODE`, `PI_SESSION_DIR` / `CTL_SESSION_DIR` / `RESUME_SESSION_DIR`
+
+**Operator, 2026-12-15, verbatim:** *"`PI_CTL_NAME consider the name - why is PI in it? reflect on all variable
+names!`"* and *"`claude-window.sh` does not export the role into the pane, so a Claude project controller
+cannot derive its role."*
+
+**Problem (measured).**
+1. **`PI_CTL_NAME` is pi-only in its SPELLING but cross-harness in its CONTRACT.** It is exported by
+   `pi-ctl-pane.sh:134` and `h-pi-pane.sh:134`, consumed by `resume-read.sh:316` (`project_role`) to decide
+   whether the current pane IS `vbpub-<project>`, and `pi-ctl-pane.sh:48` enforces it as the pane-identity
+   check. Nothing about it is pi-specific: it is the PANE's role name, and AGC-10 already established that a
+   role is cross-harness (`AGENT_ROLE`). So the "PI" prefix actively misleads — it says "do not look for this
+   on claude or codex" while the code depends on it being harness-neutral.
+2. **`claude-window.sh` exports NO role at all**, so a Claude project controller launched with
+   `--name vbpub-wp-aio` cannot derive its role: `resume-read.sh` finds `PI_CTL_NAME` unset, falls to
+   `project_role`'s directory-name branch (which works only if the pane's cwd happens to *be* the state dir
+   name), and otherwise refuses. This is the concrete break the operator hit.
+
+**Wanted.**
+1. **Rename `PI_CTL_NAME` -> `CTL_ROLE_NAME`** (the harness-neutral concept: the name a pane was launched
+   under), with `PI_CTL_NAME` kept as a one-release alias read by `resume-read.sh`/`pi-ctl-pane.sh` — the
+   SAME alias discipline `AGENT_ROLE` already uses for `PI_RUN_MODE`/`CODEX_RUN_MODE`/`CLAUDE_JOB_ROLE`
+   (a launcher that reads its alias and finds `CTL_ROLE_NAME` disagrees REFUSES rather than guessing).
+2. **`claude-window.sh` exports `CTL_ROLE_NAME` into the pane** (alongside whatever it already exports), so a
+   Claude controller is derivable exactly as a pi one is. Same for any codex pane starter.
+3. **Reflect on the whole family in ONE pass, not a piecemeal rename.** The names to reconcile are, at least:
+   `CTL_ROLE_NAME` (new) · `AGENT_ROLE` (already cross-harness — good) · `CTX_HOOK_ROLE` · `PI_RUN_MODE`
+   (alias of `AGENT_ROLE`) · `PI_SESSION_DIR` / `CTL_SESSION_DIR` / `RESUME_SESSION_DIR` (three spellings of
+   one lookup, `session_dir()`) · `PI_CTL_NAME`. The criterion is ONE concept -> ONE unprefixed name, with a
+   prefixed spelling allowed ONLY as a documented legacy alias. Write the mapping down in the decision record
+   (one table: concept, name, aliases, retirement release) so the rename is auditable and the aliases are
+   actually retired later.
+4. A witness: launch a claude-window fixture and assert `CTL_ROLE_NAME` is exported into it and
+   `resume-read.sh <project>` resolves from it — the same assertion for the pi path, so both harnesses are
+   pinned to one contract.
