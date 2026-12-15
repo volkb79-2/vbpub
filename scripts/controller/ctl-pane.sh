@@ -40,6 +40,15 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 2
 . "$SCRIPT_DIR/lib.sh"
 case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 
+# The two cadences `wait-idle` runs on are CONFIGURATION: they load from
+# `.env.controller` the same way every other estate knob does, so no literal here
+# can drift from the operand every command reads. `:?` rather than `:-` after the
+# load, because a key MISSING from the shipped defaults is estate drift and a
+# silent built-in fallback would hide it.
+controller_load_config || exit 2
+CTL_PANE_IDLE_SECONDS=${CTL_PANE_IDLE_SECONDS:?CTL_PANE_IDLE_SECONDS is not set: it comes from scripts/controller/.env.controller (seconds, 120 in the shipped default)}
+CTL_PANE_POLL_SECONDS=${CTL_PANE_POLL_SECONDS:?CTL_PANE_POLL_SECONDS is not set: it comes from scripts/controller/.env.controller (seconds, 5 in the shipped default)}
+
 usage() {
   echo "usage: $0 <send|send-text|read|wait-idle|exists> <pane> [file|text|SECS]" >&2
   exit 2
@@ -119,7 +128,13 @@ cmd_wait_idle() {
   # "Idle" is the only definition this layer can honestly own: the visible screen
   # has not changed for one poll interval. It is NOT "the harness finished";
   # a pane showing a spinner-free prompt that is still working looks identical.
-  local pane=$1 limit=${2:-${CTL_PANE_IDLE_SECONDS:-120}} last='' current='' waited=0
+  #
+  # The two cadences are CONFIGURATION, not literals in this file: they come from
+  # `.env.controller` like every other estate knob, and a missing one is a loud
+  # refusal naming the file rather than a silent built-in default (the
+  # config-centralization rule; AGC-19 shipped these as inline fallbacks and the
+  # suite lane caught it).
+  local pane=$1 limit=${2:-$CTL_PANE_IDLE_SECONDS} last='' current='' waited=0
   [[ $limit =~ ^[0-9]+$ ]] || { echo "ctl-pane: SECS must be a whole number of seconds (got '$limit')" >&2; return 2; }
   pane_target_ok "$pane" || return 2
   while (( waited < limit )); do
@@ -128,8 +143,8 @@ cmd_wait_idle() {
       return 0
     fi
     last=$current
-    sleep "${CTL_PANE_POLL_SECONDS:-5}"
-    waited=$(( waited + ${CTL_PANE_POLL_SECONDS:-5} ))
+    sleep "$CTL_PANE_POLL_SECONDS"
+    waited=$(( waited + CTL_PANE_POLL_SECONDS ))
   done
   echo "ctl-pane: $pane did not go idle within ${limit}s" >&2
   echo '  it may still be working; re-read the pane instead of assuming it finished' >&2
