@@ -6,6 +6,24 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### `ctl compact`'s write targets are contained and distinct (2026-12-15, AGC-30 #8)
+- Six caller-named write targets (`--handoff`, `--state`, `--archive`, `--guidance`, `--prompt`,
+  `--log`) are resolved and checked **before the pane preflight and before any write**. Before
+  this the help said "within the state dir" and nothing enforced it: `Path(state_dir) / "/etc/x"`
+  IS `/etc/x`, `../x` is a spelling the next `open` writes through, and a symlink in the state
+  dir points anywhere. Containment is measured on the RESOLVED path, the same rule
+  `ctl-session-dir.sh` applies.
+- **Two names resolving to ONE file now refuse.** `--guidance HANDOFF.md` used to write the
+  guidance over the handover and then report the handover's earlier write as landed; measured
+  end-to-end on the pre-fix tree, `HANDOFF.md` ended up holding 13 bytes of guidance text and no
+  block at all.
+- Resolution is **non-strict**: every target may legitimately not exist yet, and non-strict
+  resolution still follows a symlink whose target is missing — the case `realpath -e` cannot
+  resolve and which changed `ctl-session-dir.sh`'s design.
+- The two failures are caller mistakes (exit 2), not pane states (exit 3), so they are decided
+  without a live tmux server. 13 witnesses, including one per target (a check wired to a single
+  field would pass six refusals) and an end-to-end byte-identical assertion.
+
 ### One `AGENT_ROLE` for every harness; a reviewer may run and fix (2026-12-15, AGC-10)
 - `lib.sh` gains `agent_role <harness> <default>`, the ONE resolver. It reads `AGENT_ROLE`
   (`implementer | reviewer | series-reviewer`, with `review` as the older spelling) and treats
