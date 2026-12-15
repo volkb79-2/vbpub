@@ -100,7 +100,416 @@ from .userconfig import BASHRC_ALIASES_SNIPPET, USER_RC_FILES
 SUPPORTED_RELEASES = {"trixie", "forky"}
 FAILED_UNIT_NAME = "vbpub-bootstrap-failed@.service"
 SWAP_TYPE_GUID = "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f"
+BTRFS_ROOT_SHRINK_REFUSAL = (
+    "the btrfs root cannot be shrunk; "
+    "raise partitioning.root or use a larger disk"
+)
+BTRFS_SWAP_ROOT_SHRINK_REFUSAL = (
+    "the btrfs root cannot be shrunk to fit swap; "
+    "{remedy}"
+)
+BTRFS_PLAN_ROOT_SHRINK_FIXED_REFUSAL = (
+    "the plan itself would shrink the btrfs root from {current_size} to "
+    "{planned_size}; btrfs cannot shrink it; {remedy}"
+)
+BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL = (
+    "the plan itself would shrink the btrfs root from {current_size} to "
+    "{planned_size}; btrfs cannot shrink it; {remedy}"
+)
+BTRFS_PLAN_ROOT_SHRINK_STAR_REFUSAL = (
+    "the plan itself would shrink the btrfs root from {current_size} to "
+    "{planned_size}; btrfs cannot shrink it; use a larger disk or smaller "
+    "partitioning.data/partitioning.reserve_gb allocations"
+)
 _LOG = logging.getLogger("debian_install_v2.installer")
+
+
+def _root_size_evidence(sectors: int) -> str:
+    """Render root bytes without hiding MiB-scale differences."""
+    return f"{sectors * 512 / GIB:.3f} GiB ({sectors} sectors)"
+
+
+_PERCENTAGE_ROOT_BP_LIMIT = 10000
+# One-dial advice is capped to bound repeated plan_pool probes. The all-volume
+# joint candidate covers every percentage volume, including those after this
+# cap, so it remains the bounded witness for a reduction spread across many
+# dials.
+_PERCENTAGE_DIAL_LIMIT = 8
+
+
+def _percentage_rebalance_trial(
+    root_spec: layout_policy.DiskSpec,
+    *,
+    step: int = 100,
+    volume_index: int | None = None,
+) -> layout_policy.DiskSpec | None:
+    """Build one root raise with exactly one competing percentage lowered."""
+    if root_spec.root.kind != "percent" or root_spec.root.value + step > 10000:
+        return None
+    new_root = layout_policy.Size("percent", root_spec.root.value + step)
+    if root_spec.data.kind == "partitions":
+        percent_indexes = [
+            index for index, volume in enumerate(root_spec.data.volumes)
+            if volume.size.kind == "percent"
+        ]
+        if not percent_indexes:
+            return None
+        selected = percent_indexes[0] if volume_index is None else volume_index
+        if selected not in percent_indexes:
+            return None
+        selected_volume = root_spec.data.volumes[selected]
+        if selected_volume.size.value <= step:
+            return None
+        volumes = tuple(
+            replace(volume, size=layout_policy.Size("percent", volume.size.value - step))
+            if index == selected
+            else volume
+            for index, volume in enumerate(root_spec.data.volumes)
+        )
+        return replace(
+            root_spec,
+            root=new_root,
+            data=layout_policy.DataArea("partitions", volumes=volumes),
+        )
+    if root_spec.data.kind == "lvm":
+        pv = root_spec.data.pv_size
+        if pv.kind != "percent" or pv.value < step:
+            return None
+        return replace(
+            root_spec,
+            root=new_root,
+            data=layout_policy.DataArea(
+                "lvm",
+                vg=root_spec.data.vg,
+                volumes=root_spec.data.volumes,
+                pv_size=layout_policy.Size("percent", pv.value - step),
+                vg_free_gib=root_spec.data.vg_free_gib,
+            ),
+        )
+    return None
+
+
+def _partition_joint_rebalance_trial(
+    root_spec: layout_policy.DiskSpec,
+    *,
+    step: int,
+    minimum_bp_by_index: dict[int, int] | None = None,
+) -> layout_policy.DiskSpec | None:
+    """Raise root by ``step`` and spread the reduction over available volume slack."""
+    if (
+        root_spec.root.kind != "percent"
+        or root_spec.data.kind != "partitions"
+        or root_spec.root.value + step > _PERCENTAGE_ROOT_BP_LIMIT
+    ):
+        return None
+    percent_indexes = [
+        index for index, volume in enumerate(root_spec.data.volumes)
+        if volume.size.kind == "percent"
+    ]
+    if not percent_indexes:
+        return None
+    floors = minimum_bp_by_index or {}
+    capacities = {
+        index: max(
+            0,
+            root_spec.data.volumes[index].size.value - floors.get(index, 1),
+        )
+        for index in percent_indexes
+    }
+    total_capacity = sum(capacities.values())
+    if total_capacity < step:
+        return None
+
+    # Allocate in proportion to each volume's available headroom. This spreads
+    # a small joint edit evenly when the volumes have equal slack, instead of
+    # spending the whole edit on the first volume and crossing its floor.
+    reductions = {
+        index: step * capacities[index] // total_capacity
+        for index in percent_indexes
+    }
+    remaining = step - sum(reductions.values())
+    while remaining:
+        candidates = [
+            index for index in percent_indexes
+            if reductions[index] < capacities[index]
+        ]
+        if not candidates:
+            return None
+        index = max(candidates, key=lambda item: capacities[item] - reductions[item])
+        reductions[index] += 1
+        remaining -= 1
+
+    volumes = tuple(
+        replace(
+            volume,
+            size=layout_policy.Size(
+                "percent",
+                volume.size.value - reductions[index],
+            ),
+        )
+        if index in reductions
+        else volume
+        for index, volume in enumerate(root_spec.data.volumes)
+    )
+    return replace(
+        root_spec,
+        root=layout_policy.Size("percent", root_spec.root.value + step),
+        data=layout_policy.DataArea("partitions", volumes=tuple(volumes)),
+    )
+
+
+def _partition_percentage_floors(
+    root_spec: layout_policy.DiskSpec,
+    *,
+    root_start: int,
+    pool_end: int,
+) -> dict[int, int]:
+    """Return planner-equivalent minimum basis points for each percent volume."""
+    reserve_sectors = (
+        root_spec.reserve.value * layout_policy.SECTORS_PER_GIB
+        if root_spec.reserve.kind == "gib"
+        else 0
+    )
+    total = pool_end - root_start - reserve_sectors
+    if total <= 0:
+        return {}
+    return {
+        index: max(
+            1,
+            (
+                layout_policy.MIN_SECTORS[volume.fs] * _PERCENTAGE_ROOT_BP_LIMIT
+                + total
+                - 1
+            )
+            // total,
+        )
+        for index, volume in enumerate(root_spec.data.volumes)
+        if volume.size.kind == "percent"
+    }
+
+
+def _join_remedy_edits(edits: list[str]) -> str:
+    """Join edit phrases as a readable list."""
+    if len(edits) == 1:
+        return edits[0]
+    if len(edits) == 2:
+        return f"{edits[0]} and {edits[1]}"
+    return f"{', '.join(edits[:-1])}, and {edits[-1]}"
+
+
+def _percentage_root_remedy_sentence(
+    root_spec: layout_policy.DiskSpec,
+    candidate: layout_policy.DiskSpec,
+) -> str:
+    """Name every edit the accepted candidate makes beyond its root allocation."""
+    root_raised = (
+        candidate.root.kind == "percent"
+        and root_spec.root.kind == "percent"
+        and candidate.root.value > root_spec.root.value
+    )
+    reserve_lowered = (
+        root_spec.reserve.kind == "gib"
+        and root_spec.reserve.value > 0
+        and candidate.reserve.kind == "gib"
+        and candidate.reserve.value < root_spec.reserve.value
+    )
+    lowered_edits: list[str] = []
+    if candidate.data.kind == "partitions":
+        volume_edits = tuple(
+            candidate_volume.size
+            for candidate_volume, original_volume in zip(
+                candidate.data.volumes, root_spec.data.volumes
+            )
+            if candidate_volume.size != original_volume.size
+        )
+        if volume_edits:
+            lowered_edits.append("the partitioning.data volume percentages")
+    elif candidate.data.kind == "lvm":
+        if candidate.data.pv_size != root_spec.data.pv_size:
+            lowered_edits.append("partitioning.data.pv_size")
+        if any(
+            candidate_volume.size != original_volume.size
+            for candidate_volume, original_volume in zip(
+                candidate.data.volumes, root_spec.data.volumes
+            )
+        ):
+            lowered_edits.append("the partitioning.data LVM volume sizes")
+        if candidate.data.vg_free_gib < root_spec.data.vg_free_gib:
+            lowered_edits.append("partitioning.data.vg_free_gib")
+
+    if root_raised and not reserve_lowered:
+        if not lowered_edits:
+            return (
+                "raising partitioning.root's percentage allocation in the same change, "
+                "or use a larger pool"
+            )
+        return (
+            "raising partitioning.root requires lowering "
+            f"{_join_remedy_edits(lowered_edits)} in the same change, or use a larger pool"
+        )
+
+    actions: list[str] = []
+    if root_raised:
+        actions.append("raising partitioning.root")
+    if reserve_lowered:
+        actions.append("lowering partitioning.reserve_gb")
+    actions.extend(f"lowering {edit}" for edit in lowered_edits)
+    if actions:
+        growth = "" if root_raised else " (which grows the percentage root)"
+        return (
+            f"{_join_remedy_edits(actions)} in the same change{growth}, "
+            "or use a larger pool"
+        )
+    raise ValueError("percentage-root candidate must make at least one edit")
+
+
+def _percentage_raise_candidates(
+    root_spec: layout_policy.DiskSpec,
+    *,
+    root_start: int | None = None,
+    pool_end: int | None = None,
+) -> list[tuple[str, layout_policy.DiskSpec]]:
+    """Return prioritized candidates from a bounded joint percentage search."""
+    if root_spec.root.kind != "percent" or root_spec.root.value >= _PERCENTAGE_ROOT_BP_LIMIT:
+        return []
+    roots = range(root_spec.root.value + 1, _PERCENTAGE_ROOT_BP_LIMIT + 1)
+    candidates: list[tuple[str, layout_policy.DiskSpec]] = []
+    if root_spec.data.kind == "partitions":
+        minimum_bp_by_index = (
+            _partition_percentage_floors(
+                root_spec,
+                root_start=root_start,
+                pool_end=pool_end,
+            )
+            if root_start is not None and pool_end is not None
+            else None
+        )
+        percent_indexes = [
+            index for index, volume in enumerate(root_spec.data.volumes)
+            if volume.size.kind == "percent"
+        ][:_PERCENTAGE_DIAL_LIMIT]
+        for root_bp in roots:
+            step = root_bp - root_spec.root.value
+            for index in percent_indexes:
+                candidate = _percentage_rebalance_trial(
+                    root_spec, step=step, volume_index=index
+                )
+                if candidate is not None:
+                    candidates.append(("volume-percentages", candidate))
+        for root_bp in roots:
+            step = root_bp - root_spec.root.value
+            candidate = _partition_joint_rebalance_trial(
+                root_spec,
+                step=step,
+                minimum_bp_by_index=minimum_bp_by_index,
+            )
+            if candidate is not None:
+                candidates.append(("volume-percentages-joint", candidate))
+    elif root_spec.data.kind == "lvm":
+        pv = root_spec.data.pv_size
+        if pv.kind == "percent":
+            for root_bp in roots:
+                step = root_bp - root_spec.root.value
+                candidate = _percentage_rebalance_trial(root_spec, step=step)
+                if candidate is not None:
+                    candidates.append(("pv-size", candidate))
+            if root_spec.data.vg_free_gib > 0:
+                for root_bp in roots:
+                    step = root_bp - root_spec.root.value
+                    candidate = _percentage_rebalance_trial(root_spec, step=step)
+                    if candidate is not None:
+                        candidates.append((
+                            "vg-free-gib",
+                            replace(candidate, data=replace(candidate.data, vg_free_gib=0)),
+                        ))
+        root_only_first = pv.is_star
+        if root_only_first:
+            for root_bp in roots:
+                candidates.append((
+                    "full-raise",
+                    replace(root_spec, root=layout_policy.Size("percent", root_bp)),
+                ))
+            if root_spec.data.vg_free_gib > 0:
+                for root_bp in roots:
+                    candidates.append((
+                        "vg-free-gib",
+                        replace(
+                            root_spec,
+                            root=layout_policy.Size("percent", root_bp),
+                            data=replace(root_spec.data, vg_free_gib=0),
+                        ),
+                    ))
+        has_reducible_lv = any(
+            not volume.size.is_star for volume in root_spec.data.volumes
+        )
+        if has_reducible_lv:
+            for root_bp in roots:
+                step = root_bp - root_spec.root.value
+                if root_spec.data.pv_size.kind == "percent":
+                    candidate = _percentage_rebalance_trial(root_spec, step=step)
+                else:
+                    candidate = replace(
+                        root_spec,
+                        root=layout_policy.Size("percent", root_bp),
+                    )
+                if candidate is not None:
+                    candidates.append(("lvm-volume-sizes", candidate))
+            if root_spec.data.vg_free_gib > 0:
+                for root_bp in roots:
+                    step = root_bp - root_spec.root.value
+                    if root_spec.data.pv_size.kind == "percent":
+                        candidate = _percentage_rebalance_trial(root_spec, step=step)
+                    else:
+                        candidate = replace(
+                            root_spec,
+                            root=layout_policy.Size("percent", root_bp),
+                        )
+                    if candidate is not None:
+                        candidates.append((
+                            "lvm-volume-sizes-and-free",
+                            replace(candidate, data=replace(candidate.data, vg_free_gib=0)),
+                        ))
+
+    fixed_percentage_pool = (
+        root_spec.data.kind == "lvm" and root_spec.data.pv_size.kind == "percent"
+    ) or (
+        root_spec.data.kind == "partitions"
+        and not any(volume.size.is_star for volume in root_spec.data.volumes)
+        and root_spec.root.value
+        + sum(
+            volume.size.value
+            for volume in root_spec.data.volumes
+            if volume.size.kind == "percent"
+        )
+        == _PERCENTAGE_ROOT_BP_LIMIT
+    )
+    root_only_already_added = (
+        root_spec.data.kind == "lvm" and root_spec.data.pv_size.is_star
+    )
+    if not root_only_already_added and not fixed_percentage_pool:
+        for root_bp in roots:
+            candidates.append((
+                "full-raise",
+                replace(root_spec, root=layout_policy.Size("percent", root_bp)),
+            ))
+    if root_spec.reserve.kind == "gib" and root_spec.reserve.value > 0:
+        zero_reserve_spec = replace(
+            root_spec,
+            reserve=layout_policy.Size("gib", 0),
+        )
+        for label, candidate in _percentage_raise_candidates(
+            zero_reserve_spec,
+            root_start=root_start,
+            pool_end=pool_end,
+        ):
+            if label == "volume-percentages":
+                # The all-volume joint candidate covers any one-volume edit as
+                # a special case, so repeating the eight capped one-dial probes
+                # under zero reserve would only double the fallback cost.
+                continue
+            candidates.append((f"reserve-zero:{label}", candidate))
+    return candidates
+
 
 TELEGRAM_MESSAGE_LIMIT = 4096
 CLOUD_INIT_USER_DATA_CACHE = "/var/lib/cloud/instance/user-data.txt"
@@ -2645,6 +3054,9 @@ MaxFileSec=1month
 
         planned_swap_start = boundary - actual_swap_sectors if actual_swap_sectors else None
         planned_swaps = [(planned_swap_start, actual_swap_sectors)] if planned_swap_start is not None else []
+        # `max_root_end` is the same GPT-safe `boundary`, truncated at the
+        # first planned tail swap; the shrink classifier below uses `boundary`
+        # itself as the pool end that excludes that swap.
         max_root_end = self._pool_end(planned_swaps)
         max_root_size = max_root_end - root_start
         if max_root_size <= 0:
@@ -2713,6 +3125,10 @@ MaxFileSec=1month
                 self._validate_root_shrink_target(
                     root_start,
                     target_root_size,
+                    root_spec=spec,
+                    pool_end=max_root_end,
+                    pool_end_without_tail_swap=boundary,
+                    current_sectors=root_size,
                     safety_facts=root_safety_facts,
                 )
         return partitions, target_root_size
@@ -3240,8 +3656,62 @@ MaxFileSec=1month
         root_start: int,
         target_sectors: int,
         *,
+        root_spec: layout_policy.DiskSpec,
+        pool_end: int,
+        pool_end_without_tail_swap: int,
+        current_sectors: int,
         safety_facts: tuple[int, int, int] | None = None,
     ) -> None:
+        if self._is_btrfs_root():
+            # A fixed root below its current size is plan-caused by definition:
+            # removing tail swap cannot change a fixed target. Only growable
+            # root kinds need the swap-less counterfactual.
+            if root_spec.root.kind == "gib" or self._btrfs_plan_shrinks_without_tail_swap(
+                root_spec,
+                root_start=root_start,
+                current_sectors=current_sectors,
+                pool_end_without_tail_swap=pool_end_without_tail_swap,
+            ):
+                current_size = _root_size_evidence(current_sectors)
+                planned_size = _root_size_evidence(target_sectors)
+                if root_spec.root.kind == "gib":
+                    template = BTRFS_PLAN_ROOT_SHRINK_FIXED_REFUSAL
+                    remedy = self._btrfs_fixed_root_raise_remedy(
+                        root_spec,
+                        root_start=root_start,
+                        pool_end=pool_end,
+                        pool_end_without_tail_swap=pool_end_without_tail_swap,
+                        current_sectors=current_sectors,
+                    )
+                elif root_spec.root.kind == "percent":
+                    template = BTRFS_PLAN_ROOT_SHRINK_PERCENTAGE_REFUSAL
+                    remedy = self._btrfs_percentage_root_raise_remedy(
+                        root_spec,
+                        root_start=root_start,
+                        pool_end=pool_end,
+                        current_sectors=current_sectors,
+                        planned_sectors=target_sectors,
+                    )
+                else:
+                    template = BTRFS_PLAN_ROOT_SHRINK_STAR_REFUSAL
+                    remedy = ""
+                raise InstallerError(
+                    template.format(
+                        current_size=current_size,
+                        planned_size=planned_size,
+                        remedy=remedy,
+                    )
+                )
+            raise InstallerError(
+                BTRFS_SWAP_ROOT_SHRINK_REFUSAL.format(
+                    remedy=self._btrfs_swap_reduction_remedy(
+                        root_spec,
+                        root_start=root_start,
+                        current_sectors=current_sectors,
+                        pool_end_without_tail_swap=pool_end_without_tail_swap,
+                    )
+                )
+            )
         sector = 512
         target_bytes = target_sectors * sector
         minimum_root_bytes = self.config.preserve_root_size_gb * GIB
@@ -3270,6 +3740,286 @@ MaxFileSec=1month
                 "remove data or reduce the swap target"
             )
 
+    def _btrfs_fixed_root_raise_remedy(
+        self,
+        root_spec: layout_policy.DiskSpec,
+        *,
+        root_start: int,
+        pool_end: int,
+        pool_end_without_tail_swap: int,
+        current_sectors: int,
+    ) -> str:
+        """Name a fixed-root raise only if the installed plan accepts that root."""
+        current_size = _root_size_evidence(current_sectors)
+        minimum_gib = max(
+            1,
+            (current_sectors * 512 + GIB - 1) // GIB,
+        )
+        raise_spec = replace(
+            root_spec,
+            root=layout_policy.Size("gib", minimum_gib),
+        )
+        try:
+            raise_plan = layout_policy.plan_pool(
+                raise_spec,
+                root_start=root_start,
+                pool_end=pool_end,
+                root_current_size=current_sectors,
+                min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
+            )
+        except layout_policy.LayoutPolicyError as exc:
+            alternatives = self._btrfs_swap_reduction_remedy(
+                raise_spec,
+                root_start=root_start,
+                current_sectors=current_sectors,
+                pool_end_without_tail_swap=pool_end_without_tail_swap,
+            )
+            return (
+                f"the fixed target remains {root_spec.root.describe()} even with tail "
+                "swap excluded, so the shrink is plan-caused; against the installed "
+                f"pool, raising partitioning.root to the current {current_size} is "
+                f"rejected by plan_pool ({exc}); {alternatives}"
+            )
+        if raise_plan.root_size < current_sectors:  # pragma: no cover - fixed root cannot shrink
+            return (
+                f"raise partitioning.root to at least the current {current_size}, "
+                "but the re-planned root still shrinks; use a larger disk"
+            )
+        return f"raise partitioning.root to at least the current {current_size}"
+
+    def _trial_grows(
+        self,
+        spec: layout_policy.DiskSpec,
+        *,
+        root_start: int,
+        pool_end: int,
+        current_sectors: int,
+    ) -> bool:
+        """Prove one candidate reaches the installed root and its full plan fits."""
+        try:
+            plan = layout_policy.plan_pool(
+                spec,
+                root_start=root_start,
+                pool_end=pool_end,
+                root_current_size=current_sectors,
+                min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
+            )
+        except layout_policy.LayoutPolicyError:
+            return False
+        if plan.root_size < current_sectors:
+            return False
+        if spec.data.kind == "lvm":
+            pv_sectors = plan.extents[0][1] if plan.extents else 0
+            try:
+                layout_policy.plan_lvs(
+                    spec.data,
+                    layout_policy.estimate_vg_extents(pv_sectors),
+                )
+            except layout_policy.LayoutPolicyError:
+                return False
+        return True
+
+    def _lvm_volume_reduction_candidate(
+        self,
+        spec: layout_policy.DiskSpec,
+        *,
+        root_start: int,
+        pool_end: int,
+        current_sectors: int,
+    ) -> layout_policy.DiskSpec | None:
+        """Return a candidate whose LV reduction is part of the validated edit."""
+        try:
+            plan = layout_policy.plan_pool(
+                spec,
+                root_start=root_start,
+                pool_end=pool_end,
+                root_current_size=current_sectors,
+                min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
+            )
+        except layout_policy.LayoutPolicyError:
+            return None
+        if plan.root_size < current_sectors:
+            return None
+        pv_sectors = plan.extents[0][1] if plan.extents else 0
+        vg_extents = layout_policy.estimate_vg_extents(pv_sectors)
+        minimum_percent = (
+            max(
+                1,
+                (
+                    layout_policy.MIN_LV_EXTENTS * _PERCENTAGE_ROOT_BP_LIMIT
+                    + vg_extents
+                    - 1
+                )
+                // vg_extents,
+            )
+            if vg_extents
+            else 1
+        )
+        volumes = tuple(
+            volume
+            if volume.size.is_star
+            else replace(
+                volume,
+                size=(
+                    layout_policy.Size("gib", 1)
+                    if volume.size.kind == "gib"
+                    else layout_policy.Size(
+                        "percent",
+                        min(volume.size.value, minimum_percent),
+                    )
+                ),
+            )
+            for volume in spec.data.volumes
+        )
+        reduced = replace(spec, data=replace(spec.data, volumes=volumes))
+        if all(
+            reduced_volume.size == original.size
+            for reduced_volume, original in zip(reduced.data.volumes, spec.data.volumes)
+        ):
+            return None
+        try:
+            layout_policy.plan_lvs(reduced.data, vg_extents)
+        except layout_policy.LayoutPolicyError:
+            return None
+        return reduced
+
+    def _btrfs_percentage_root_raise_remedy(
+        self,
+        root_spec: layout_policy.DiskSpec,
+        *,
+        root_start: int,
+        pool_end: int,
+        current_sectors: int,
+        planned_sectors: int,
+    ) -> str:
+        """Search a bounded joint same-change space before naming a fallback."""
+        if planned_sectors >= current_sectors:
+            raise ValueError(
+                "percentage-root remedy requires a shrinking plan "
+                f"(planned {planned_sectors} sectors, current {current_sectors} sectors)"
+            )
+        for label, candidate in _percentage_raise_candidates(
+            root_spec,
+            root_start=root_start,
+            pool_end=pool_end,
+        ):
+            base_label = label.rsplit(":", 1)[-1]
+            if base_label.startswith("lvm-volume-sizes"):
+                candidate = self._lvm_volume_reduction_candidate(
+                    candidate,
+                    root_start=root_start,
+                    pool_end=pool_end,
+                    current_sectors=current_sectors,
+                )
+                proven = candidate is not None
+            else:
+                proven = Installer._trial_grows(
+                    self,
+                    candidate,
+                    root_start=root_start,
+                    pool_end=pool_end,
+                    current_sectors=current_sectors,
+                )
+            if not proven:
+                continue
+            return _percentage_root_remedy_sentence(root_spec, candidate)
+        if root_spec.reserve.kind == "gib" and root_spec.reserve.value > 0:
+            reserve_spec = replace(
+                root_spec,
+                reserve=layout_policy.Size("gib", 0),
+            )
+            if Installer._trial_grows(
+                self,
+                reserve_spec,
+                root_start=root_start,
+                pool_end=pool_end,
+                current_sectors=current_sectors,
+            ):
+                return (
+                    "lowering partitioning.reserve_gb in the same change (which grows the "
+                    "percentage root), or use a larger pool"
+                )
+        return "use a larger pool to grow the percentage root"
+
+    def _btrfs_swap_reduction_remedy(
+        self,
+        root_spec: layout_policy.DiskSpec,
+        *,
+        root_start: int,
+        current_sectors: int,
+        pool_end_without_tail_swap: int,
+    ) -> str:
+        """Name a swap reduction only when a second plan_pool call proves it works."""
+        minimum_swap_sectors = layout_policy.SECTORS_PER_GIB
+        minimum_pool_end = pool_end_without_tail_swap - minimum_swap_sectors
+        try:
+            minimum_plan = layout_policy.plan_pool(
+                root_spec,
+                root_start=root_start,
+                pool_end=minimum_pool_end,
+                root_current_size=current_sectors,
+                min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
+            )
+        except layout_policy.LayoutPolicyError:
+            minimum_plan = None
+        if minimum_plan is not None and minimum_plan.root_size >= current_sectors:
+            return (
+                "reduce swap_disk_total_gb to 1 GiB (the legal minimum; re-planned "
+                f"root {_root_size_evidence(minimum_plan.root_size)}) or use a larger disk"
+            )
+
+        try:
+            swap_off_plan = layout_policy.plan_pool(
+                root_spec,
+                root_start=root_start,
+                pool_end=pool_end_without_tail_swap,
+                root_current_size=current_sectors,
+                min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
+            )
+        except layout_policy.LayoutPolicyError:
+            swap_off_plan = None
+        if swap_off_plan is not None and swap_off_plan.root_size >= current_sectors:
+            minimum_note = (
+                "is also rejected by plan_pool"
+                if minimum_plan is None else
+                f"still leaves root at {_root_size_evidence(minimum_plan.root_size)}"
+            )
+            return (
+                f"reduce swap_disk_total_gb to 1 GiB (the legal minimum) {minimum_note}; "
+                'set swap_policy: "off" (re-planned root '
+                f"{_root_size_evidence(swap_off_plan.root_size)}) or use a larger disk"
+            )
+        return (
+            "use a larger disk or lower the partitioning.data/"
+            "partitioning.reserve_gb allocations; neither the minimum-swap nor "
+            "swap-off re-plan preserves the current root"
+        )
+
+    def _btrfs_plan_shrinks_without_tail_swap(
+        self,
+        root_spec: layout_policy.DiskSpec,
+        *,
+        root_start: int,
+        current_sectors: int,
+        pool_end_without_tail_swap: int,
+    ) -> bool:
+        """Measure whether root/data/reserve still shrink root when tail swap is removed."""
+        try:
+            no_swap_plan = layout_policy.plan_pool(
+                root_spec,
+                root_start=root_start,
+                pool_end=pool_end_without_tail_swap,
+                root_current_size=current_sectors,
+                min_root_sectors=self.config.preserve_root_size_gb * GIB // 512,
+            )
+        except layout_policy.LayoutPolicyError:
+            # A swap-less plan that cannot be laid out at all is evidence that
+            # root/data/reserve demand is infeasible without swap, so the
+            # shrink is plan-caused. Do not surface this probe-only exception
+            # as a second refusal: the classifier owns the operator message.
+            return True
+        return no_swap_plan.root_size < current_sectors
+
     def _root_shrink_safety_facts(self) -> tuple[int, int, int]:
         """Snapshot filesystem minimum and used bytes for one shrink decision."""
         block_size, minimum_blocks = self._root_filesystem_facts()
@@ -3292,6 +4042,8 @@ MaxFileSec=1month
         actual shrink, which needs the offline window the initramfs hook
         provides (see CASE-B-ROOT-SHRINK-DESIGN.md).
         """
+        if self._is_btrfs_root():
+            raise InstallerError(BTRFS_ROOT_SHRINK_REFUSAL)
         if self.actions.dry_run:
             return 4096, 1_000_000
         dumpe2fs_output = self._run(
