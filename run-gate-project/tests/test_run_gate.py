@@ -40199,6 +40199,40 @@ class TestTempRootConfig:
         assert f"[defaults].temp_root in {project / 'run-gate.toml'}" in output
         assert allocated and all(root.parent == configured for root in allocated)
 
+    def test_non_dry_run_lane_allocates_scratch_under_configured_root(
+            self, tmp_path, monkeypatch):
+        repo = make_repo(tmp_path)
+        configured = tmp_path / "configured"
+        configured.mkdir()
+        default = tmp_path / "system-temp"
+        default.mkdir()
+        marker = tmp_path / "lane-ran"
+        project = make_project(
+            repo, self._HOST_LANE.replace(
+                'argv = ["true"]',
+                f'argv = ["touch", {json.dumps(str(marker))}]').replace(
+                "[environments.local]",
+                f"[defaults]\ntemp_root = {json.dumps(str(configured))}\n"
+                "[environments.local]"))
+        allocations = []
+        original_scratch_root = run_gate._scratch_root
+        def scratch_root(repo_path, state):
+            root, physical = original_scratch_root(repo_path, state)
+            allocations.append((root, physical))
+            return root, physical
+        monkeypatch.setattr(run_gate, "_scratch_root", scratch_root)
+        monkeypatch.setattr(run_gate.tempfile, "gettempdir",
+                            lambda: str(default))
+        monkeypatch.chdir(project)
+
+        assert run_gate.main(["suite"]) == 0
+        assert marker.is_file(), "the non-dry-run host lane did not execute"
+        assert allocations
+        assert all(root.parent == configured for root, _physical in allocations)
+        assert all(default not in root.parents for root, _physical in allocations)
+        assert all(physical == run_gate.physical_path(root)
+                   for root, physical in allocations)
+
     def test_default_dry_run_keeps_temp_root_output_absent(
             self, tmp_path, monkeypatch, capsys):
         repo = make_repo(tmp_path)
