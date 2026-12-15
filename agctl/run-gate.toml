@@ -1,16 +1,25 @@
-# agctl's executable gate matrix. The single declared lane is `tests`: pytest inside
-# tester-unified, no cockpit run. The suite reads temp trees, fake source directories and
-# recorded git porcelain text only; it never reads the live estate, a run stream, a
-# credential or a session transcript, so the verdict cannot depend on host load.
+# agctl's executable gate matrix. Judgment policy lives in `assay.toml`
+# `[lanes.agctl]` (R0/R1/R3: the full pytest suite at the estate's 100%
+# line+branch floor, plus the canary). BEFORE 2026-12-15 this file declared only
+# an ad-hoc `tests` command lane, so a release could not claim the estate's
+# R levels and there was no lane proving the gate REJECTS a seeded defect
+# (AGC-5). This file stays the SSOT for HOW the gate runs and is parsed only by
+# the installed Run-Gate CLI (one parser, D-110).
 #
-# cli-extended is a REAL wheel dependency (CX-D1) and is not yet in tester-unified (DESIGN
-# section 2: "until T2 P7.0b ... the lane and shims set PYTHONPATH=libraries/cli-extended/src").
-# That path is put on PYTHONPATH here rather than into a vendored copy of the library.
+# THE `tests` LANE IS KEPT, DELIBERATELY. It is the fast, cockpit-visible
+# feedback path a controller runs interactively (~2 min), and it is what the
+# repository's own sessions call today. It is NOT a release gate: it carries no
+# rigor claim and no canary. The release conjunction is `gate`, below.
 #
-# The coverage floor is 100 % line+branch, the estate's target for a brand-new pure-Python
-# package (the same floor libraries/test-policy declares); it is a regression guard from the
-# first commit, not an aspiration, because every line of this package is a decision about
-# what an unknown estate may print.
+# cli-extended is a REAL wheel dependency (CX-D1) and is not yet in
+# tester-unified (DESIGN section 2: "until T2 P7.0b ... the lane and shims set
+# PYTHONPATH=libraries/cli-extended/src"). That path is put on PYTHONPATH rather
+# than into a vendored copy of the library, in BOTH lanes.
+#
+# The coverage floor is 100% line+branch, the estate's target for a brand-new
+# pure-Python package (the same floor libraries/test-policy declares); it is a
+# regression guard from the first commit, not an aspiration, because every line
+# of this package is a decision about what an unknown estate may print.
 schema_version = 1
 
 [lanes.tests]
@@ -30,3 +39,22 @@ artifacts = ["coverage.json"]
 [lanes.tests.resources]
 memory = "1g"
 io_sync = "durable"
+
+# Assay owns R0/R1/R3. The binding deadline is assay.toml [lanes.agctl]'s
+# budget (20m, baseline + canary); the rule is outer >= inner + 5m for the
+# container start and the editable assay install, and `run-gate lanes --check`
+# enforces that pairing. This lane carries no `resource_observer`: R2's native
+# observation is not requested here, so a cgroup observer would be dead weight.
+[lanes.assay]
+kind = "assay"
+assay_lane = "agctl"                # -> assay.toml [lanes.agctl]
+environment = "tester-unified"
+budget = "30m"
+# Internal vbpub lanes omit assay_command and pins deliberately: run-gate
+# installs assay from the selected worktree, and the verdict records the exact
+# runtime assay version and source commit.
+
+[lanes.assay.resources]
+pids = 8192
+memory = "2g"
+memory_swap = "8g"
