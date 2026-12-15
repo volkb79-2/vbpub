@@ -481,8 +481,15 @@ the wheel installing the skills.
 
 ## AGC-14 — series review has no rule paragraph, the E-021 yield block names one harness, and OpenCode and Claude have no contract
 
-**State:** open — gap 1 (the series paragraph in `implementer-prompt-rules.md`) stands;
-gap 2 (the successor block naming one wrapper) FIXED 2026-12-15. Gap 3's **Claude half is
+**State:** CLOSED-AS-REJECTED 2026-12-15 for gap 3's OpenCode half, by operator instruction:
+**OpenCode is not in this harness list at all**, so "give it a role contract" is the wrong shape
+of fix — there is nothing to contract with. `agctl/src/agctl/accounts.py:72` declares
+`HARNESSES = frozenset({"pi", "claude", "codex"})`, so an `opencode` account is refused at load
+as a harness no launcher can select, and AGC-21's binding operator decision (record §16.2) is
+that **opencode support is REMOVED for now** and `ctl` must refuse it with a message saying so.
+Gaps 1 and 2 are FIXED (`b2e0b3fa7`, `2efaeccf3`). **One discrepancy found while closing this
+is filed as its own item, AGC-29 (below in this file): `ctl:105` still DISPATCHES `job -H
+opencode` to `opencode-impl.sh`, contradicting that removal decision.** Gap 3's **Claude half is
 SHIPPED** (`57d317fce`/`e5318ea29`, see AGC-17), and the stale sentence is corrected below. The `ctl harness` table
 defect that correction uncovered is **FIXED** (`717bf8534`) with a witness that derives it from the dispatcher.
 · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `implementer-prompt-rules.md` (no series paragraph),
@@ -974,3 +981,39 @@ explicitly that `h-claude-review.sh` with a pinned id is the Claude path. Close 
 `CLAUDE.md` name the same launch surface and no section cites a deleted alias (`grep -n 'model .sonnet'` returns
 nothing).
 
+
+## AGC-29 — `ctl job -H opencode` still dispatches, but the operator REMOVED opencode support
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl:105,160`, `scripts/controller/opencode-impl.sh` → `h-opencode-job.sh`, `scripts/controller/tests/test-ctl.sh`, AGC-21 record §16.2, AGC-14 (closed-as-rejected)
+
+**Problem.** AGC-21 records a binding operator decision: harness tiers are **claude + pi** first
+grade, **codex** second grade, and **"opencode support REMOVED for now — `ctl` must refuse it with
+a message saying so, not drop it silently"**. Two places still contradict that:
+
+1. **`ctl:105` dispatches it.** `job)` `case $harness in opencode) run opencode-impl.sh "$@"`.
+   The symlink `opencode-impl.sh -> h-opencode-job.sh` exists, so the command runs.
+2. **`ctl:160` advertises it.** The `harness` table prints
+   `opencode  no  -  yes  -  -` — i.e. "job works". Since that table is derived from the
+   dispatcher arms by `tests/test-ctl.sh`, **the test passes because the dispatcher is wrong in
+   the same direction**: table and code agree, and both disagree with the decision.
+
+Found while closing AGC-14 gap 3 as rejected on the operator's instruction that opencode is not
+in our harness list. The `agctl` half is already correct and needs nothing:
+`accounts.py:72` declares `HARNESSES = frozenset({"pi", "claude", "codex"})`, so an `opencode`
+account is refused at load.
+
+**Wanted.** Make `ctl` refuse `job -H opencode` with a message saying the harness is REMOVED IN
+THIS MILESTONE (naming pi/codex/claude as what works), in the same `refuse … 'use: …'` shape the
+other arms use, so a caller is told what to do instead of only "no". Remove or keep the
+`opencode-impl.sh` symlink deliberately, and say which in the message's own comment. `ctl harness`
+then prints the truth for that row, and `tests/test-ctl.sh`'s derivation must be extended so it
+pins the REFUSAL — otherwise the next reader "fixes" the table back toward the dispatcher.
+
+**Why not simply delete the launcher:** AGC-21's `ctl:106` `start` arm already refuses opencode
+("there is no pane starter for opencode"), so the tool's TWO surfaces disagree about the same
+harness today. The fix must make them agree on REMOVED, and the removal decision is the
+operator's and dated — deleting files would erase the record of it.
+
+**Close when:** `ctl job -H opencode` exits 2 with a "removed" message, `ctl harness` shows it as
+refused for `job`, `tests/test-ctl.sh` fails if either reverts, and no path reaches
+`opencode-impl.sh` from `ctl`.
