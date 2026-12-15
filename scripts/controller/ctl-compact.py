@@ -473,20 +473,81 @@ def file_report(elements: dict[str, Path], resume_prompt: Path) -> dict[str, Any
 # ── the operation ────────────────────────────────────────────────────────────
 read_caps_cache: dict[str, int] = {}
 
+# The six caller-named WRITE targets. `--handover-block` and the three `--*-text` inputs are
+# READ, so they are not here: a read cannot be redirected into a file the caller did not mean to
+# change, and refusing one would be a new refusal this finding does not ask for.
+WRITE_TARGETS = ("handoff", "state", "archive", "guidance", "prompt", "log")
+
+
+def resolve_write_targets(state_dir: Path, names: dict[str, str]) -> dict[str, Path]:
+    """Resolve every caller-named write target; prove containment AND distinctness (AGC-30 #8).
+
+    "within the state dir", which the help promises for each of these, was only a hope before
+    this existed. Measured 2026-12-15 on 3.14: `Path("..") / "/etc/passwd"` IS `/etc/passwd`
+    (an absolute name wins the join outright), `../x` is a spelling the next `open` simply
+    writes through, and a symlink sitting in the state dir points anywhere it likes. A textual
+    prefix test cannot see any of those, so containment is measured on the RESOLVED path —
+    the same rule `ctl-session-dir.sh` now applies (`d98eb513a`), for the same reason.
+
+    Distinctness is the second half and is not cosmetic: two names resolving to ONE file let
+    the guidance REPLACE the handover, and the command then reports the handover's earlier
+    write as landed. `--guidance HANDOFF.md` is the whole defect.
+
+    `Path.resolve()` is NON-STRICT here and that is deliberate: every target may legitimately
+    not exist yet (the guidance and prompt are created by this run). Non-strict resolution still
+    FOLLOWS a symlink whose target is missing, so a dangling link is measured where the write
+    would actually land rather than where its name sits — the case `realpath -e` cannot resolve
+    and which changed that half's design. Resolving costs nothing on every target, so every
+    target is resolved rather than only the ones that already exist.
+    """
+    root = state_dir.resolve()
+    resolved: dict[str, Path] = {}
+    for field_name in WRITE_TARGETS:
+        name = names[field_name]
+        target = (state_dir / name).resolve()
+        if target == root or root not in target.parents:
+            raise Refusal(
+                f"--{field_name} {name!r} resolves to {target}, which is NOT inside the state "
+                f"directory {root}; these names are file names within the state dir, not paths "
+                "(an absolute name, a `..` component or a symlink leaves it)"
+            )
+        resolved[field_name] = target
+    # Distinctness: one resolved path may own one element only.
+    owners: dict[Path, str] = {}
+    for field_name in WRITE_TARGETS:
+        target = resolved[field_name]
+        if target in owners:
+            raise Refusal(
+                f"--{owners[target]} and --{field_name} both resolve to {target}; writing them "
+                "in order would leave the LAST one's text in that file while this command "
+                "reported the earlier one's write, so name two different files"
+            )
+        owners[target] = field_name
+    return resolved
+
 
 def compact(args: argparse.Namespace) -> dict[str, Any]:
     state_dir = Path(args.state_dir).expanduser()
-    handoff = state_dir / args.handoff
-    state = state_dir / args.state
-    archive = state_dir / args.archive
-    guidance = state_dir / args.guidance
-    prompt_path = state_dir / args.prompt
     handover_block = Path(args.handover_block)
     for required in (state_dir, handover_block):
         if not required.exists():
             raise Refusal(f"missing: {required}")
     if not os.access(state_dir, os.W_OK):
         raise Refusal(f"the state directory is not writable: {state_dir}")
+    # Every target is resolved, checked and distinct BEFORE the pane preflight and before any
+    # write: a redirected write is a caller-mistake refusal (exit 2), not a pane state (exit 3),
+    # and it must not depend on a live tmux server to be caught.
+    targets = resolve_write_targets(
+        state_dir,
+        {"handoff": args.handoff, "state": args.state, "archive": args.archive,
+         "guidance": args.guidance, "prompt": args.prompt, "log": args.log},
+    )
+    handoff = targets["handoff"]
+    state = targets["state"]
+    archive = targets["archive"]
+    guidance = targets["guidance"]
+    prompt_path = targets["prompt"]
+    log_path = targets["log"]
 
     facts = preflight(args.pane)
 
@@ -551,7 +612,7 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     )
 
     # Step 4: the detached helper. setsid, so closing this harness cannot take it down with it.
-    log = state_dir / args.log
+    log = log_path
     helper = SCRIPT_DIR / "h-claude-compact.sh"
     if not helper.is_file():
         raise Refusal(f"the compaction helper is missing: {helper}", exit_code=4)
