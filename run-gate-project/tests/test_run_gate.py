@@ -2406,6 +2406,14 @@ class TestPhysicalPath:
         with pytest.raises(run_gate.GateError):
             run_gate.physical_path(Path("/etc/passwd"), MOUNTINFO, container=True)
 
+    def test_tmpfs_mount_with_root_has_no_host_side_counterpart(self):
+        mountinfo = ("1 0 0:1 / / rw - overlay overlay rw\n"
+                     "2 1 0:2 / /mnt/scratch rw,nosuid,nodev - tmpfs tmpfs rw")
+        with pytest.raises(run_gate.GateInfraError,
+                           match=r"mount point /mnt/scratch has no host-side counterpart"):
+            run_gate.physical_path(Path("/mnt/scratch/run-gate-x"),
+                                   mountinfo, container=True)
+
     def test_outside_container_identity(self):
         p = Path("/some/where")
         assert run_gate.physical_path(p, "", container=False) == p
@@ -39750,7 +39758,7 @@ class TestTempRootConfig:
 
     @pytest.mark.parametrize("condition", [
         "missing", "file", "symlink", "unwritable", "unmapped",
-        "mkdir-denied",
+        "tmpfs-root", "mkdir-denied",
     ])
     def test_invalid_configured_root_refuses_before_lane_without_fallback(
             self, tmp_path, monkeypatch, capsys, condition):
@@ -39789,6 +39797,15 @@ class TestTempRootConfig:
                     raise run_gate.GateInfraError("no bind mount maps root")
                 return original_physical(path, *args, **kwargs)
             monkeypatch.setattr(run_gate, "physical_path", physical)
+        if condition == "tmpfs-root":
+            original_physical = run_gate.physical_path
+            mountinfo = ("1 0 0:1 / / rw - overlay overlay rw\n"
+                         f"2 1 0:2 / {configured} rw,nosuid,nodev "
+                         "- tmpfs tmpfs rw")
+            monkeypatch.setattr(
+                run_gate, "physical_path",
+                lambda path: original_physical(
+                    path, mountinfo_text=mountinfo, container=True))
         if condition == "mkdir-denied":
             original_mkdir = Path.mkdir
             def mkdir(path, *args, **kwargs):
@@ -39800,6 +39817,8 @@ class TestTempRootConfig:
         assert run_gate.main(["suite"]) == 2
         error = capsys.readouterr().err
         assert "temp_root" in error and str(configured) in error
+        if condition == "tmpfs-root":
+            assert "has no host-side counterpart" in error
         assert not marker.exists(), "configured root refusal came after lane execution"
         assert not list(default.glob("run-gate-*"))
         assert not (repo / ".run-gate" / "tmp").exists()
