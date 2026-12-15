@@ -1267,7 +1267,10 @@ def window_for_model(model: str | None, settings_paths=None,
     # in every usage record this tool reads, so its absence means the transcript is
     # not one this verb can answer for.
     if not names:
-        return None, "unknown (transcript names no model)"
+        # "No model FOUND", not "names no model": a usage record can lack a
+        # model field, so its absence is evidence about what this tool could read,
+        # not proof about what the transcript contains. (Paired fix-review.)
+        return None, "unknown (no model found in the transcript)"
     agreed: tuple[int, str] | None = None
     disagreed: list[str] = []
     for settings in settings_paths:
@@ -1484,9 +1487,15 @@ def cmd_pressure(args) -> None:
         # An UNREADABLE transcript is a fact about THAT FILE, not the end of the
         # report (series review, non-blocking finding): `pressure` takes several
         # files, and one bad path used to end the run with a traceback, losing
-        # every file after it AND reporting success (exit 0 on an exception path
-        # is the shape this estate treats as worst). Each file answers for
-        # itself; the exit status says whether any failed.
+        # every file after it. Each file now answers for itself.
+        #
+        # The paired fix-review CORRECTED a claim I made here: I wrote that the
+        # old path "exited 0", and it did not -- an uncaught OSError exits 1.
+        # My 0 came from reading `$?` AFTER A PIPE (the pipe's status was `tail`'s),
+        # which is the L4 measurement mistake. Measured unpiped, it is 1. So the
+        # exit code is NOT what this fix improves (1 -> 2 is not a regression
+        # repair); what it improves is that the REMAINING files are still
+        # reported, and that the count goes to stderr.
         try:
             row = pressure_row(path, args.window, getattr(args, "window_source", "") or "",
                                args.boundaries, settings_paths=settings_paths)
