@@ -1207,9 +1207,18 @@ mutant("scripts/controller/pi-impl.sh", "pi-force-retire-before-credentials.sh",
 # paragraph. Each mutant turns one refusal or one record into its nearest
 # neighbour; the mode checks in test-pi-impl.sh are the only ones that can see
 # them, so each is judged by the focused name that covers the guard it weakened.
-mutant("scripts/controller/pi-impl.sh", "pi-mode-value-guard.sh",
-       "      echo \"PI_RUN_MODE must be 'implementer' or 'review' (got '$requested_mode')\" >&2\n      exit 2\n",
-       "      : # unknown mode accepted\n")
+# AGC-10 moved the closed vocabulary into `agent_role` (lib.sh), so the mutant
+# follows it there. The nearest neighbour is the same defect it always was: an
+# unknown role silently accepted, which is a launch under the wrong paragraph.
+mutant("scripts/controller/lib.sh", "pi-mode-value-guard.sh",
+       "    *)\n"
+       "      printf 'AGENT_ROLE must be implementer, reviewer or series-reviewer (controller is not a job role), got %s\\n' \\\n"
+       "        \"$1\" >&2\n"
+       "      return 2\n"
+       "      ;;\n",
+       "    *)\n"
+       "      printf '%s' \"$1\" # unknown role accepted\n"
+       "      ;;\n")
 mutant("scripts/controller/pi-impl.sh", "pi-mode-jsonl-session-id-allowed.sh",
        " && $1 != *.jsonl ]]", " ]]")
 mutant("scripts/controller/pi-impl.sh", "pi-mode-unknown-session-allowed.sh",

@@ -54,6 +54,35 @@ grep -q 'ctl job -H pi' <<<"$out" || fail 'the opencode refusal does not name wh
 bash "$CTL" -H pi restart >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'restart without --compact/--new was not refused with 2'
 bash "$CTL" -H slack job >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'an unknown harness was not refused with 2'
 
+# 4b. The cross-harness ROLE (AGC-10). `-r` must reach the launcher as
+# `AGENT_ROLE`, the one name `agent_role` resolves, and an unusable role must be
+# refused rather than handed to a launcher that would start under a default.
+# What `ctl` must do is put the role in the CHILD's environment, and the only
+# honest way to see that is a backend that reports it. `ctl doctor` dispatches to
+# `ctl-doctor.sh` beside it, so a throwaway copy of the kit with an env-printing
+# stub in that slot witnesses the export exactly, with no real launcher involved.
+stubdir=$(mktemp -d "${TMPDIR:-/tmp}/ctl-role-stub.XXXXXX")
+cp -- "$CTL" "$stubdir/ctl"
+printf '#!/usr/bin/env bash\nprintf "AGENT_ROLE=%%s\\n" "${AGENT_ROLE-<unset>}"\n' > "$stubdir/ctl-doctor.sh"
+chmod +x "$stubdir/ctl-doctor.sh"
+out=$(cd "$stubdir" && bash ./ctl -r series-reviewer doctor 2>&1) \
+  || fail 'the stub-backend ctl doctor failed'
+[[ $out == 'AGENT_ROLE=series-reviewer' ]] \
+  || fail "ctl did not hand the role to its child: $out"
+# And the older spelling reaches the child canonically, so a reader of the
+# child's environment sees one vocabulary rather than two.
+out=$(cd "$stubdir" && bash ./ctl -r review doctor 2>&1) || fail 'the review alias run failed'
+[[ $out == 'AGENT_ROLE=reviewer' ]] || fail "ctl did not canonicalise 'review': $out"
+# No -r: nothing is set, and the backend decides its own default.
+out=$(cd "$stubdir" && env -u AGENT_ROLE bash ./ctl doctor 2>&1) || fail 'the no-role run failed'
+[[ $out == 'AGENT_ROLE=<unset>' ]] || fail "ctl set a role nobody asked for: $out"
+rm -rf -- "$stubdir"
+# The flag is a ROLE, not free text: `bogus` must die here, not at the launcher.
+rc=0; out=$(bash "$CTL" -r bogus -H pi job /tmp/x /tmp/y zz 2>&1) || rc=$?
+[[ $rc -eq 2 ]] || fail "ctl accepted the role 'bogus' (exit $rc)"
+grep -qi 'AGENT_ROLE' <<<"$out" || fail "the role refusal does not name AGENT_ROLE: $out"
+bash "$CTL" -r >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'a bare -r was not refused with 2'
+
 # 5. Every operator entry point answers --help with its own header, exit 0.
 entries=(pi-ctl-launch.sh pi-impl.sh codex-impl.sh opencode-impl.sh pi-review.sh codex-review.sh
   codex-tmux.sh claude-window.sh pi-compact-resume.sh pi-new-resume.sh compact-resume.sh clear-resume.sh
