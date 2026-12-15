@@ -1695,6 +1695,13 @@ release-tag refs before removing the local worktree and branch. When scope is re
 `cmru abandon`; it rechecks the captured refs and removes the origin candidate branch under a
 lease when the transaction recorded its push.
 
+For KI-240, the scope portion of a transaction name is kept literal only while the whole
+branch basename and the longest release sidecar filename fit a filesystem component. A longer
+comma-joined project list becomes `<N>-projects-<12-hex SHA-256 prefix>`; hashing the original
+list keeps the shortened address stable, while the full selected project list remains authoritative
+in the scope sidecar. Resume and cleanup read that sidecar rather than inferring membership from
+the branch name.
+
 An isolated release pushes its transaction branch to origin as a durable candidate. Each
 project is prepared and gated there, then its exact tag must be on origin before CMRU starts the
 build or publisher. Consumers resolve release artifacts through the published source tag. After
