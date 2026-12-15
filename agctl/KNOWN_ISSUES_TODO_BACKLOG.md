@@ -95,7 +95,39 @@ rather than silently promising it.
 
 ## AGC-11 — no allowance reader covers a Pi route, and accounts are not one registry
 
-**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-limits.sh` (four Codex routes), `scripts/controller/opendesign-accounts.py`, `scripts/controller/model-defaults.json`, `scripts/controller/account-home.py`, CTL-42, CTL-120
+**State:** DONE 2026-12-15 (the registry and both verbs; the Pi allowance reader stays
+`unknown` by ruling, see below) · **Severity:** medium · **Owner:** vbpub-agctl ·
+**Links:** `scripts/controller/ctl-limits.sh` (four Codex routes), `scripts/controller/opendesign-accounts.py`, `scripts/controller/model-defaults.json`, `scripts/controller/account-home.py`, CTL-42, CTL-120
+
+**What landed (2026-12-15, `58a9eb1df`):** `agctl/src/agctl/accounts.py` +
+`accounts.sample.toml` (the ONE registry: nine labels including the missing
+`pi:openai-codex-{github2,volker}`), `agctl/src/agctl/limits.py`, and the two verbs
+`agctl accounts` / `agctl limits`. Closes the registry half outright and the allowance half
+for Codex.
+
+**The finding that changed this item.** The backlog said "the only allowance source" for
+OpenAI was the app-server, and that no live reader existed yet. Measured 2026-12-15 on
+codex-cli **0.177.4**: `account/rateLimits/read` answers over the app-server with no
+inference spent. The method WITHOUT `/read` (`account/rateLimits`) is refused by the
+server, so the name is pinned to the one that answered. Live results on this host:
+`codex:github2` primary 0 % (300 min) / secondary 72 % (10080 min); `codex:volker`
+22 % / 43200 min; the two `pi:openai-codex-*` homes answer 401 because they hold Pi's
+auth, not Codex's, and are therefore `unknown` with that reason — never 0 %.
+
+**Why Pi stays `unknown`.** A Pi SUBSCRIPTION route has no non-generating allowance
+channel that has been measured; the recorded `rate_limits` snapshot is not one (record
+§12.2/§13.1), so Pi is reported `unknown`, labelled, never as a figure. That is the
+intended end state for this milestone, not an omission: the item names the registry as
+the deliverable and "no live reader yet" as the Pi state.
+
+**What is NOT done:** the Open Design local state is read as a HINT only (its
+`blocked_until_epoch`, with staleness), which is what the record asks for; the provider's
+402 remains authority. `agctl accounts` reports readiness, and there is deliberately no
+generation probe and no launch gate.
+
+**Original problem statement, kept for the record.**
+
+
 
 **Problem.** After the 2026-12-10 restore, `ctl-limits.sh` still enumerates exactly `luna`,
 `sol`, `deepseek-volker` and `deepseek-github2`; `grep` for `pi`/`openai-codex` finds nothing, so
@@ -566,12 +598,36 @@ has been taken on whether they should be mandatory. (a) is untouched.
 
 ## AGC-5 — no R2 mutation lane and no canary lane
 
-**State:** open · **Severity:** medium · **Owner:** platform · **Links:** reopens AGC-2, agctl/run-gate.toml
+**State:** CLOSED 2026-12-15 (R0/R1/R3 lane declared, run, PASSED; R2 remains async by
+estate policy, which is what the estate expects) · **Severity:** medium · **Owner:** platform · **Links:** reopens AGC-2, agctl/run-gate.toml
 
-**Problem.** `run-gate.toml` declares only `tests` (pytest with a 100 % line+branch coverage
-floor). The estate's release gate expects R0/R1, R3 (canary rejection) and, asynchronously,
-R2. Without an `assay.toml` judge and an R3 canary, a release of this project cannot claim
-those levels.
+**Evidence, one lane run, one commit:** `rgw-20261215T005600-p3507503-assay-v1001` judged
+`25ab1efa3757392a16f1dd07601551ddfd195d48` (`project_dir = agctl`,
+`binding = verified`) and returned **verdict PASS, exit_code 0**, with every claim PASS:
+R0 (the lane's command), R1 (the 100 % line+branch floor, `pct = 100.0`, 2912 statements /
+1056 branches) and **R3 `control_outcome: PASS`** — the canary's injected import-break in
+`sources.py` was DETECTED, which is the rejection proof this item asked for.
+
+The first three runs failed and each failure was real, which is why the item is closed on
+a PASS rather than on the config edit:
+1. `GIT_FAILED` — `topos/tests/fixtures/inspect_files/_danger/passwd_link` targets
+   `/etc/passwd`; assay's snapshot is REPOSITORY-wide, so the lane needs
+   `repository-minus-unsafe-symlinks` with all three such fixtures declared.
+2. R0 FAIL — a TEST defect: `test_limits.py` built its Codex account with
+   `auth_home = "~/.codex2"`, which exists on the dev host and not in the gate container,
+   where the reader correctly skips a missing home. The tests now create their own home.
+3. R1 FAIL at 99.92 % — the transport test replayed a single pre-joined payload, so the
+   between-messages `_pause` (which is what makes the app-server answer) was never
+   executed in the gate environment.
+
+**R2** is not in this lane and is not owed: the estate runs R2 asynchronously
+(`feedback-release-then-async-r2`), and `run-gate.toml` declares the `tests` lane plus
+`assay` with R0/R1/R3.
+
+**Original problem statement, kept for the record.** `run-gate.toml` declared only
+`tests` (pytest with a 100 % line+branch coverage floor). The estate's release gate
+expects R0/R1, R3 (canary rejection) and, asynchronously, R2. Without an `assay.toml`
+judge and an R3 canary, a release of this project cannot claim those levels.
 
 **Wanted.** An `assay.toml` judge lane for the readers (the parsers are the mutation-worthy
 surface) and a canary lane that proves the gate rejects a seeded defect.
