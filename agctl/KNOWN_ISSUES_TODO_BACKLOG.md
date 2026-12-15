@@ -2000,3 +2000,39 @@ teaches writing one. The tool enforces the habit the operator is asking to end.
 
 **Interim instruction given live:** the cmru session was steered a peer note (2026-12-15T21:17Z) with the
 measurement and the next-compaction rule; no reply was requested, because its current work is unrelated.
+
+**CORRECTION AND ADDITION, 2026-12-15T21:2xZ (measured on the same run):** the paragraph above
+"`Why job-check did not catch it`" is INCOMPLETE in a way that reached the wrong conclusion, and
+the earlier remediation ("correct the trailers to DeepSeek") was backwards. What was actually
+measured on `agc16-pressure-r2-20261215`:
+
+- `<run>.route` records **`openai-codex-github2`**. `job-check.sh` with that exact spelling
+  **REFUSES the invocation**: `unknown route: openai-codex-github2` (exit **2**). The pi
+  subscription spelling is not in `job-check`'s `case` at all — so the check cannot be run on the
+  route the wrapper actually wrote.
+- `job-check.sh … luna` reports `trailers OK`; `job-check.sh … deepseek-pi-github2` reports
+  `NO/WRONG TRAILER` on the same commits.
+- The commits carry `Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>`, and that is **CORRECT**
+  for this route: `~/.pi-codex-github2/settings.json` sets `defaultModel = gpt-6-luna`, so the
+  agent obeyed the right mapping (or the aside on `implementer-prompt-rules.md:10`), not line 7.
+
+So there are **two** vocabularies for one route and no join between them, which is stronger than
+the "fixed literal" claim above:
+
+1. **ROUTE ids are launcher-shaped** (`openai-codex-github2`, `deepseek-pi-volker`) and are what
+   `<run>.route` holds and what `ctl job`/`pi-review.sh` parse (`pi-review.sh:264-271` maps
+   `deepseek-pi-*` to an Open Design account and has NO arm for `openai-codex-*`).
+2. **TRAILER modes are model-shaped** (`luna`, `sol`, `deepseek…`) and are what `job-check.sh`
+   and `review_trailer` (`lib.sh:1047`) accept. `review_trailer openai-codex-github2` returns
+   **no mapping** (rc=1), so a review or job on that route has no trailer the estate can verify by
+   route name.
+
+**Their join is a DECLARED FACT, not a substring** (`~/.pi-codex-<account>/settings.json`
+`defaultModel`), which is exactly the shape `scripts/controller/route-resolve.sh` was built for
+(AGC-31: "a substring is a guess while a parsed field is a fact"). **The fix belongs there:** one
+resolver maps a launcher route id -> (model, trailer mode), and `job-check.sh` defaults its mode
+FROM `<run>.route` through it (want 3 above), refusing only when the resolver itself cannot decide.
+A witness launches on `openai-codex-github2` and asserts the prompt carries that route's trailer
+AND that `job-check` accepts the recorded spelling. `implementer-prompt-rules.md:7` stays a
+rendered value (want 1) rather than a literal — but the ROUTE->MODE join is the larger half, and
+it is what the `luna`/`deepseek-pi-github2` asymmetry above actually proves.
