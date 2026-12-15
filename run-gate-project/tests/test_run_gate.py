@@ -2406,6 +2406,14 @@ class TestPhysicalPath:
         with pytest.raises(run_gate.GateError):
             run_gate.physical_path(Path("/etc/passwd"), MOUNTINFO, container=True)
 
+    def test_tmpfs_mount_with_root_has_no_host_side_counterpart(self):
+        mountinfo = ("1 0 0:1 / / rw - overlay overlay rw\n"
+                     "2 1 0:2 / /mnt/scratch rw,nosuid,nodev - tmpfs tmpfs rw")
+        with pytest.raises(run_gate.GateInfraError,
+                           match=r"mount point /mnt/scratch has no host-side counterpart"):
+            run_gate.physical_path(Path("/mnt/scratch/run-gate-x"),
+                                   mountinfo, container=True)
+
     def test_outside_container_identity(self):
         p = Path("/some/where")
         assert run_gate.physical_path(p, "", container=False) == p
@@ -39733,7 +39741,8 @@ class TestTempRootConfig:
         # The root becomes the parent of `-v` mount SOURCES (the git-config
         # overlays), so Docker's mount grammar must screen it here rather than
         # fail after admission and locks (review F1, measured).
-        '"/root/gate:scratch"', '"/root/a,b"',
+        '"/root/gate:scratch"', '"/root/a,b"', '"/root/a\\nb"',
+        '"/root/a\\rb"',
     ])
     def test_invalid_key_refuses_at_exit_two_naming_file_and_key(
             self, tmp_path, monkeypatch, capsys, value):
@@ -39750,7 +39759,7 @@ class TestTempRootConfig:
 
     @pytest.mark.parametrize("condition", [
         "missing", "file", "symlink", "unwritable", "unmapped",
-        "mkdir-denied",
+        "tmpfs-root", "invalid-host-source", "mkdir-denied",
     ])
     def test_invalid_configured_root_refuses_before_lane_without_fallback(
             self, tmp_path, monkeypatch, capsys, condition):
@@ -39762,7 +39771,8 @@ class TestTempRootConfig:
             target = tmp_path / "target"
             target.mkdir()
             configured.symlink_to(target, target_is_directory=True)
-        elif condition in ("unwritable", "unmapped", "mkdir-denied"):
+        elif condition in ("unwritable", "unmapped", "tmpfs-root",
+                           "invalid-host-source", "mkdir-denied"):
             configured.mkdir()
         marker = tmp_path / "lane-ran"
         project = make_project(
@@ -39789,6 +39799,18 @@ class TestTempRootConfig:
                     raise run_gate.GateInfraError("no bind mount maps root")
                 return original_physical(path, *args, **kwargs)
             monkeypatch.setattr(run_gate, "physical_path", physical)
+        if condition in ("tmpfs-root", "invalid-host-source"):
+            original_physical = run_gate.physical_path
+            mount_root = ("/" if condition == "tmpfs-root"
+                          else "/host/gate,scratch")
+            fstype = "tmpfs" if condition == "tmpfs-root" else "ext4"
+            mountinfo = ("1 0 0:1 / / rw - overlay overlay rw\n"
+                         f"2 1 0:2 {mount_root} {configured} "
+                         f"rw,nosuid,nodev - {fstype} source rw")
+            monkeypatch.setattr(
+                run_gate, "physical_path",
+                lambda path: original_physical(
+                    path, mountinfo_text=mountinfo, container=True))
         if condition == "mkdir-denied":
             original_mkdir = Path.mkdir
             def mkdir(path, *args, **kwargs):
@@ -39800,6 +39822,12 @@ class TestTempRootConfig:
         assert run_gate.main(["suite"]) == 2
         error = capsys.readouterr().err
         assert "temp_root" in error and str(configured) in error
+        if condition == "tmpfs-root":
+            assert "has no host-side counterpart" in error
+        if condition == "invalid-host-source":
+            assert "host source" in error
+            assert "/host/gate,scratch" in error
+            assert "invalid for Docker mount syntax" in error
         assert not marker.exists(), "configured root refusal came after lane execution"
         assert not list(default.glob("run-gate-*"))
         assert not (repo / ".run-gate" / "tmp").exists()
@@ -39833,6 +39861,71 @@ class TestTempRootConfig:
         assert stale.is_dir() and old_default.is_dir()
         assert f"system temp {default}; configured temp {configured}" in output
 
+    def test_doctor_prune_refuses_symlink_and_file_in_configured_root(
+            self, tmp_path, monkeypatch, capsys):
+        repo = make_repo(tmp_path)
+        configured = tmp_path / "configured"
+        configured.mkdir()
+        default = tmp_path / "system-temp"
+        default.mkdir()
+        project = make_project(
+            repo, self._HOST_LANE.replace(
+                "[environments.local]",
+                f"[defaults]\ntemp_root = {json.dumps(str(configured))}\n"
+                "[environments.local]"))
+        symlink_target = tmp_path / "target"
+        symlink_target.mkdir()
+        symlink = configured / "run-gate-test-symlink"
+        symlink.symlink_to(symlink_target, target_is_directory=True)
+        regular_file = configured / "run-gate-test-file"
+        regular_file.write_text("keep me")
+        monkeypatch.setattr(run_gate.tempfile, "gettempdir",
+                            lambda: str(default))
+        monkeypatch.chdir(project)
+
+        assert run_gate.main(["doctor", "--prune", "--older-than", "1h"]) == 0
+        captured = capsys.readouterr()
+        assert f"WARNING: refusing symlink {symlink}" in captured.err
+        assert (f"WARNING: refusing non-directory scratch entry "
+                f"{regular_file}") in captured.err
+        assert symlink.is_symlink()
+        assert regular_file.is_file()
+
+    def test_doctor_prune_invalid_temp_root_deletes_nothing(
+            self, tmp_path, monkeypatch, capsys):
+        repo = make_repo(tmp_path)
+        bad_root = tmp_path / "configured:bad"
+        project = make_project(
+            repo, self._HOST_LANE.replace(
+                "[environments.local]",
+                f"[defaults]\ntemp_root = {json.dumps(str(bad_root))}\n"
+                "[environments.local]"))
+        default = tmp_path / "system-temp"
+        default.mkdir()
+        system_stale = default / f"run-gate-{self._RUN_ID}"
+        system_stale.mkdir()
+        system_marker = system_stale / "preserve"
+        system_marker.write_text("keep")
+        repo_store = repo / ".run-gate"
+        repo_store.mkdir(exist_ok=True)
+        repo_stale = repo_store / "run-gate-test-prune-invalid-root"
+        repo_stale.mkdir()
+        repo_marker = repo_stale / "preserve"
+        repo_marker.write_text("keep")
+        old = (time.time() - 7200,) * 2
+        os.utime(system_stale, old)
+        os.utime(repo_stale, old)
+        monkeypatch.setattr(run_gate.tempfile, "gettempdir",
+                            lambda: str(default))
+        monkeypatch.chdir(project)
+
+        assert run_gate.main(["doctor", "--prune", "--older-than", "1h"]) == 2
+        error = capsys.readouterr().err
+        assert "temp_root" in error
+        assert "invalid for Docker mount syntax" in error
+        assert system_marker.is_file()
+        assert repo_marker.is_file()
+
     def test_doctor_records_the_configured_temp_root(
             self, tmp_path, monkeypatch, capsys):
         """`doctor` must report an OK root and FAIL a broken one, and neither
@@ -39851,6 +39944,17 @@ class TestTempRootConfig:
         assert "[OK] temp root" in output
         assert str(configured) in output
         assert "[defaults].temp_root in" in output
+
+    def test_doctor_names_the_builtin_temp_root_when_key_is_absent(
+            self, tmp_path, monkeypatch, capsys):
+        repo = make_repo(tmp_path)
+        project = make_project(repo, self._HOST_LANE)
+        monkeypatch.chdir(project)
+        cfg, cfg_path, central, central_path = run_gate.load_config(project)
+        run_gate.cmd_doctor({}, project, cfg, central, cfg_path, central_path)
+        output = capsys.readouterr().out
+        assert "[INFO] temp root" in output
+        assert f"{tempfile.gettempdir()} (source: built-in default" in output
 
     def test_doctor_fails_a_broken_configured_temp_root(
             self, tmp_path, monkeypatch, capsys):
@@ -40004,6 +40108,31 @@ class TestTempRootConfig:
         assert f"would remove {configured}\n" not in output
         assert configured.is_dir()
 
+    def test_prune_preserves_legacy_named_ancestor_of_configured_root(
+            self, tmp_path, monkeypatch, capsys):
+        # Isolated equivalent of /tmp/run-gate-test-keep/sub: the system-temp
+        # scan sees the legacy-named parent directly and must not remove it.
+        system_temp = tmp_path / "system-temp"
+        system_temp.mkdir()
+        ancestor = system_temp / "run-gate-test-keep"
+        configured = ancestor / "sub"
+        configured.mkdir(parents=True)
+        repo = make_repo(tmp_path)
+        project = make_project(
+            repo, self._HOST_LANE.replace(
+                "[environments.local]",
+                f"[defaults]\ntemp_root = {json.dumps(str(configured))}\n"
+                "[environments.local]"))
+        os.utime(ancestor, (time.time() - 7200,) * 2)
+        monkeypatch.setattr(run_gate.tempfile, "gettempdir",
+                            lambda: str(system_temp))
+        monkeypatch.chdir(project)
+        assert run_gate.main(["doctor", "--prune", "--older-than", "1h",
+                              "--dry-run"]) == 0
+        output = capsys.readouterr().out
+        assert f"would remove {ancestor}" not in output
+        assert ancestor.is_dir() and configured.is_dir()
+
     def test_project_beats_central_and_central_beats_builtin(self, tmp_path):
         project_file = tmp_path / "run-gate.toml"
         central_file = tmp_path / "run-gate.root.toml"
@@ -40021,6 +40150,30 @@ class TestTempRootConfig:
             {}, project_file, {}, None)
         assert builtin == Path(tempfile.gettempdir())
         assert (source, explicit) == ("built-in default", False)
+
+    def test_central_temp_root_is_loaded_and_used_end_to_end(
+            self, tmp_path, monkeypatch, capsys):
+        repo = make_repo(tmp_path)
+        configured = tmp_path / "central-temp"
+        configured.mkdir()
+        central_file = repo / run_gate.ROOT_CONFIG_NAME
+        central_file.write_text(
+            "schema_version = 1\n\n[defaults]\n"
+            f"temp_root = {json.dumps(str(configured))}\n")
+        project = make_project(repo, self._HOST_LANE)
+        allocated = []
+        original_scratch_root = run_gate._scratch_root
+        def scratch_root(repo_path, state):
+            result = original_scratch_root(repo_path, state)
+            allocated.append(result[0])
+            return result
+        monkeypatch.setattr(run_gate, "_scratch_root", scratch_root)
+        monkeypatch.chdir(project)
+        assert run_gate.main(["suite", "--dry-run"]) == 0
+        output = capsys.readouterr().out
+        assert f"temp root {configured}" in output
+        assert f"[defaults].temp_root in {central_file}" in output
+        assert allocated and all(root.parent == configured for root in allocated)
 
     def test_lane_dry_run_discloses_effective_root_and_file(
             self, tmp_path, monkeypatch, capsys):
@@ -40045,6 +40198,87 @@ class TestTempRootConfig:
         assert f"temp root {configured}" in output
         assert f"[defaults].temp_root in {project / 'run-gate.toml'}" in output
         assert allocated and all(root.parent == configured for root in allocated)
+
+    def test_non_dry_run_lane_allocates_scratch_under_configured_root(
+            self, tmp_path, monkeypatch):
+        repo = make_repo(tmp_path)
+        configured = tmp_path / "configured"
+        configured.mkdir()
+        default = tmp_path / "system-temp"
+        default.mkdir()
+        marker = tmp_path / "lane-ran"
+        project = make_project(
+            repo, self._HOST_LANE.replace(
+                'argv = ["true"]',
+                f'argv = ["touch", {json.dumps(str(marker))}]').replace(
+                "[environments.local]",
+                f"[defaults]\ntemp_root = {json.dumps(str(configured))}\n"
+                "[environments.local]"))
+        allocations = []
+        original_scratch_root = run_gate._scratch_root
+        def scratch_root(repo_path, state):
+            root, physical = original_scratch_root(repo_path, state)
+            allocations.append((root, physical))
+            return root, physical
+        monkeypatch.setattr(run_gate, "_scratch_root", scratch_root)
+        monkeypatch.setattr(run_gate.tempfile, "gettempdir",
+                            lambda: str(default))
+        monkeypatch.chdir(project)
+
+        assert run_gate.main(["suite"]) == 0
+        assert marker.is_file(), "the non-dry-run host lane did not execute"
+        assert allocations
+        assert all(root.parent == configured for root, _physical in allocations)
+        assert all(default not in root.parents for root, _physical in allocations)
+        assert all(physical == run_gate.physical_path(root)
+                   for root, physical in allocations)
+
+    def test_default_dry_run_keeps_temp_root_output_absent(
+            self, tmp_path, monkeypatch, capsys):
+        repo = make_repo(tmp_path)
+        project = make_project(repo, self._HOST_LANE)
+        monkeypatch.chdir(project)
+        assert run_gate.main(["suite", "--dry-run"]) == 0
+        assert "temp root" not in capsys.readouterr().out
+
+    def test_bad_sequence_temp_root_refuses_before_admission_ticket(
+            self, tmp_path, monkeypatch, capsys):
+        repo = make_repo(tmp_path)
+        missing_root = tmp_path / "not-created"
+        config = self._HOST_LANE + (
+            '\n[admission]\nenabled = true\nticket_image = "ticket:v1"\n'
+            '\n[lanes.batch]\nkind = "sequence"\nlanes = ["suite"]\n'
+            '\n[defaults]\ntemp_root = '
+            f'{json.dumps(str(missing_root))}\n')
+        project = make_project(repo, config)
+        ticket = SimpleNamespace(
+            name="sequence-temp-root-ticket", waited_s=0.0,
+            override=False, admitted_at=time.time(),
+            admitted_monotonic=time.monotonic(), run_deadline=120,
+            result=lambda: {"ticket": "sequence-temp-root-ticket"})
+        acquired = []
+
+        class Manager:
+            def acquire(self, **_kwargs):
+                acquired.append(ticket)
+                return ticket
+
+            def release(self, active_ticket):
+                assert active_ticket is ticket
+
+        monkeypatch.setattr(run_gate, "_require_local_admission_endpoint",
+                            lambda _operation: None)
+        monkeypatch.setattr(run_gate, "_admission_manager",
+                            lambda _policy: (Manager(), "ticket:v1"))
+        monkeypatch.chdir(project)
+
+        assert run_gate.main(["batch"]) == 2
+        captured = capsys.readouterr()
+        assert "temp_root" in captured.err
+        assert str(missing_root) in captured.err
+        assert acquired == [], "sequence admission allocated a ticket"
+        assert "run-gate: admitted ticket sequence-temp-root-ticket" \
+            not in captured.out
 
 
 class TestKsmOptin:
