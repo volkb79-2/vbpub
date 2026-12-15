@@ -219,9 +219,21 @@ controller_apply_config_file() {
     if (( found == 0 )); then
       pending_keys+=("$key")
       pending_values+=("$value")
+      # BOTH ORIGINS ARE RECORDED FOR EVERY KEY. The default-set record used to
+      # exist only for a key the HOST file later overwrote -- it was bookkeeping
+      # for the precedence rule, not a provenance record. `agent_role` needs
+      # provenance, so a key the committed default set supplied must be
+      # remembered even when nothing overrides it; otherwise it looks like the
+      # caller's and a genuine `AGENT_ROLE` request collides with the shipped
+      # `AGENT_ROLE=implementer` (measured: the resolver refused every review
+      # launch until this was fixed).
       if (( may_replace_defaults == 0 )); then
         CONTROLLER_CONFIG_DEFAULT_KEYS="${CONTROLLER_CONFIG_DEFAULT_KEYS-} $key"
         origin_keys+="$key "
+      else
+        # The HOST layer, which is a DEFAULT for a launch that names none and NOT
+        # a request against a run record (pi's L8 rule).
+        CONTROLLER_CONFIG_HOST_KEYS="${CONTROLLER_CONFIG_HOST_KEYS-} $key"
       fi
     fi
   done < "$file"
@@ -937,6 +949,193 @@ review_trailer() {
     deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode)
       printf 'Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>' ;;
     *) return 1 ;;
+  esac
+}
+
+# --- one cross-harness role (AGC-10) -----------------------------------------
+#
+# `AGENT_ROLE` is the ONE selector for every harness; it answers the operator's
+# question — "wouldn't the role be used for claude or pi in the same way?" — with
+# yes (record `DECISION-route-selection-and-roles-20261213.md` §3, §11.5). Before
+# this, one concept had THREE spellings: `PI_RUN_MODE`, `CODEX_RUN_MODE` and
+# `CLAUDE_JOB_ROLE`. Each of them remains an ALIAS for one release (they appear
+# in `.env.controller`, `CONFIGURATION.md`, the tests and operator habit), then
+# retires; a launcher that reads its alias and finds `AGENT_ROLE` disagrees
+# refuses instead of guessing which one the operator meant.
+#
+# The roles are the record's four: `implementer`, `reviewer`, `series-reviewer`,
+# `controller`. `review` is accepted as an alias of `reviewer` (it is the older
+# spelling, not a fifth role). A role is a PROMPT, never a sandbox (operator
+# 2026-12-13, record §12.1), so nothing here narrows a harness's tools.
+#
+# `agent_role_rank` is the only thing a launch needs to compare roles with: a
+# later request may NARROW a recorded run (reviewer -> implementer) and may not
+# WIDEN one, because a reviewer holds the same write authority as an implementer
+# plus the authority to fix the tree it reviews. A rank is not a privilege
+# ladder: the same rank for `reviewer` and `series-reviewer` says only that
+# neither may be silently downgraded to `implementer`.
+AGENT_ROLE_ALIAS_VAR=''
+agent_role_alias_var() {
+  # $1 = harness. Sets AGENT_ROLE_ALIAS_VAR to the harness's one-release alias.
+  case $1 in
+    pi) AGENT_ROLE_ALIAS_VAR=PI_RUN_MODE ;;
+    codex) AGENT_ROLE_ALIAS_VAR=CODEX_RUN_MODE ;;
+    claude) AGENT_ROLE_ALIAS_VAR=CLAUDE_JOB_ROLE ;;
+    *) printf 'agent_role: unknown harness: %s\n' "$1" >&2; return 2 ;;
+  esac
+}
+
+agent_role_origin() {
+  # Prints where the named role key's value came from: `caller`, `host`,
+  # `default`, or `unset`.
+  #
+  # This is the question that decides whether a disagreement is a real one, and it
+  # is not a formality. `.env.controller` ships `CODEX_RUN_MODE=implementer` and
+  # `CLAUDE_JOB_ROLE=implementer`, so "both selectors are set" is true on every
+  # host with nothing typed. A shipped default disagreeing with `AGENT_ROLE` is
+  # the migration itself, not a conflict. A HOST file's value is likewise a
+  # default for launches that name none, which is pi's long-standing L8 rule -- so
+  # neither may block `AGENT_ROLE`. Only the CALLER's own export can conflict.
+  #
+  # `controller_load_config` records both non-caller origins
+  # (`CONTROLLER_CONFIG_DEFAULT_KEYS`, `CONTROLLER_CONFIG_HOST_KEYS`), so this
+  # asks that record instead of re-deriving precedence. A caller value is restored
+  # by a launcher AFTER the load (pi's capture/restore of PI_RUN_MODE does exactly
+  # this), and a restored caller value re-exports WITHOUT touching either record,
+  # so a key in a record stays that record's origin.
+  local name=$1
+  [[ -n ${!name+x} ]] || { printf 'unset'; return 0; }
+  case " ${CONTROLLER_CONFIG_DEFAULT_KEYS-} " in
+    *" $name "*) printf 'default'; return 0 ;;
+  esac
+  case " ${CONTROLLER_CONFIG_HOST_KEYS-} " in
+    *" $name "*) printf 'host'; return 0 ;;
+  esac
+  printf 'caller'
+}
+
+agent_role() {
+  # Usage: role=$(agent_role <harness> <default> [agent_role_caller_set] [alias_caller_set])
+  # Prints the canonical role. Returns 2, with a message on stderr, for a role it
+  # does not know or for two selectors that really disagree.
+  #
+  # The two optional 0/1 arguments carry what a launcher KNOWS and the key-based
+  # provenance cannot: whether the caller exported that name. It matters for the
+  # set-but-EMPTY case, and the reason is a real one. An empty caller value does
+  # not win in the loader (L8: a caller can clear-and-fall-back), so a host file
+  # then fills the variable and pi RESTORES the empty caller value afterwards.
+  # The variable is then the caller's again while the key still sits in the host
+  # record -- measured, and it made an explicitly empty `PI_RUN_MODE=` read as a
+  # host value instead of the refusal it must be. A launcher that captures the
+  # caller's environment before the load passes 1 here and the ambiguity is gone.
+  #
+  # Precedence, highest first: `AGENT_ROLE`, the harness's alias from the CALLER
+  # or the HOST file, the committed default set's alias (ignored when
+  # `AGENT_ROLE` is set), the caller's <default>. `AGENT_ROLE` beating a shipped
+  # `CODEX_RUN_MODE=implementer` is deliberate and is why this is a migration, not
+  # a precedence puzzle.
+  local harness=${1:?agent_role needs a harness} default=${2:?agent_role needs a default role}
+  local role_caller_known=${3-} alias_caller_known=${4-}
+  local role_value='' role_origin='' alias_value='' alias_origin=''
+  agent_role_alias_var "$harness" || return 2
+  role_origin=$(agent_role_origin AGENT_ROLE)
+  case $role_origin in unset|default|host|caller) ;; *) return 2 ;; esac
+  [[ $role_origin == unset ]] || role_value=$AGENT_ROLE
+  alias_origin=$(agent_role_origin "$AGENT_ROLE_ALIAS_VAR")
+  case $alias_origin in unset|default|host|caller) ;; *) return 2 ;; esac
+  [[ $alias_origin == unset ]] || alias_value=${!AGENT_ROLE_ALIAS_VAR}
+  # A launcher's own capture outranks the inference, in both directions. A
+  # NON-EMPTY value needs only the capture (the value itself says the caller
+  # named something); an EMPTY one needs the capture AND a non-empty value to
+  # prove a request, because `VAR=` is the documented clear-and-fall-back and
+  # must not become a refusal just because a launcher noticed it.
+  case $role_caller_known in
+    1) role_origin=caller ;;
+    0) [[ $role_origin == caller ]] && role_origin=host ;;
+  esac
+  case $alias_caller_known in
+    1) alias_origin=caller ;;
+    0) [[ $alias_origin == caller ]] && alias_origin=host ;;
+  esac
+
+  # A conflict needs TWO REQUESTS, and a request means the CALLER exported it.
+  # Everything else is a default somebody shipped and `AGENT_ROLE` may simply
+  # win over it. This distinction is not cosmetic: `.env.controller` sets
+  # `AGENT_ROLE=implementer`, so without it a caller's `PI_RUN_MODE=review` --
+  # the documented way to launch a pi review -- would be refused as a conflict
+  # with a line nobody typed (measured, and it broke every review launch).
+  if [[ $role_origin == caller ]] && [[ $alias_origin == caller ]] \
+    && [[ $(agent_role_canonical "$role_value") != "$(agent_role_canonical "$alias_value")" ]]; then
+    printf 'AGENT_ROLE=%s and %s=%s name two different roles; remove one (AGENT_ROLE is the name that remains)\n' \
+      "$role_value" "$AGENT_ROLE_ALIAS_VAR" "$alias_value" >&2
+    return 2
+  fi
+
+  # A caller's export beats any default, whichever name it used. A value the
+  # caller NAMED and we cannot read is a REFUSAL, not a fall-through: falling
+  # back to the default would turn a typo into a launch under the wrong role,
+  # which is the "default substitutes for a fact" failure the mode grammar
+  # already refuses elsewhere.
+  if [[ $role_origin == caller && -n $role_value ]]; then
+    agent_role_canonical "$role_value" || return 2
+    return 0
+  fi
+  # A caller who exported the alias as EMPTY is REFUSED, not defaulted. This is
+  # pi-impl.sh's long-standing rule ("an explicit empty value stays empty and is
+  # refused below"): `PI_RUN_MODE=` is a launch that said something unusable, and
+  # reading it as "unspecified" would let a typo-shaped configuration run under
+  # whatever the host file happens to name.
+  if [[ $alias_origin == caller && -z $alias_value ]]; then
+    printf '%s is set but empty: name a role, or unset it to take the configured default\n' \
+      "$AGENT_ROLE_ALIAS_VAR" >&2
+    return 2
+  fi
+  if [[ $role_origin == caller && -z $role_value ]]; then
+    printf 'AGENT_ROLE is set but empty: name a role, or unset it to take the configured default\n' >&2
+    return 2
+  fi
+  if [[ $alias_origin == caller && -n $alias_value ]]; then
+    agent_role_canonical "$alias_value" || return 2
+    return 0
+  fi
+  # No caller request: `AGENT_ROLE` is the canonical name and wins over an alias
+  # from the host file or the shipped default set.
+  if [[ $role_origin != unset ]]; then
+    agent_role_canonical "$role_value"
+    return
+  fi
+  if [[ $alias_origin != unset ]]; then
+    agent_role_canonical "$alias_value"
+    return
+  fi
+  agent_role_canonical "$default"
+}
+
+agent_role_canonical() {
+  # Prints the canonical role for any accepted spelling. Every caller maps through
+  # here so no two places can disagree about what `review` means.
+  case $1 in
+    implementer|reviewer|series-reviewer) printf '%s' "$1" ;;
+    review) printf '%s' reviewer ;;
+    *)
+      printf 'AGENT_ROLE must be implementer, reviewer or series-reviewer (controller is not a job role), got %s\n' \
+        "$1" >&2
+      return 2
+      ;;
+  esac
+}
+
+agent_role_rank() {
+  # Prints a role's rank for a widen/narrow comparison. Unknown roles are a
+  # refusal, never a default rank: a rank is what decides whether a resume may
+  # change authority, so a guess here is a silent authority change.
+  case $1 in
+    implementer) printf '0' ;;
+    reviewer|review|series-reviewer) printf '1' ;;
+    *)
+      printf 'agent_role_rank: unknown role: %s\n' "$1" >&2
+      return 2
+      ;;
   esac
 }
 #

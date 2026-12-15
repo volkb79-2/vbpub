@@ -481,18 +481,25 @@ argv0_elements() {
 }
 assert_review_argv0() {
   local i model thinking session_dir prompt_arg
-  local -a permitted_review=(--tools 'read,grep,find,ls' --exclude-tools 'mcp__*' --no-extensions --no-mcp) expected=()
+  # `--no-extensions --no-mcp` only: the tool narrowing is REVERSED (AGC-10,
+  # operator 2026-12-13), so a review carries the implementer tool set and the
+  # read-only rule lives in the appended paragraph, not in the argv.
+  local -a permitted_review=(--no-extensions --no-mcp) expected=()
   argv0_elements
-  if (( ${#ARGV0[@]} != 17 )); then
-    fail "review argv has ${#ARGV0[@]} elements, expected 17 (${ARGV0[*]})"
+  if (( ${#ARGV0[@]} != 13 )); then
+    fail "review argv has ${#ARGV0[@]} elements, expected 13 (${ARGV0[*]})"
   fi
+  for i in "${ARGV0[@]}"; do
+    [[ $i != --tools && $i != 'read,grep,find,ls' ]] \
+      || fail "review argv narrows pi's tools again ($i); a role is a prompt, not a sandbox"
+  done
   [[ ${ARGV0[0]} == -p && ${ARGV0[1]} == --mode && ${ARGV0[2]} == json && ${ARGV0[3]} == --model \
-    && ${ARGV0[5]} == --thinking && ${ARGV0[7]} == --session-dir && ${ARGV0[15]} == -- ]] \
+    && ${ARGV0[5]} == --thinking && ${ARGV0[7]} == --session-dir && ${ARGV0[11]} == -- ]] \
     || fail "review argv base or prompt separator is not in the permitted position (${ARGV0[*]})"
   model=${ARGV0[4]}
   thinking=${ARGV0[6]}
   session_dir=${ARGV0[8]}
-  prompt_arg=${ARGV0[16]}
+  prompt_arg=${ARGV0[12]}
   expected=(-p --mode json --model "$model" --thinking "$thinking" --session-dir "$session_dir" \
     "${permitted_review[@]}" -- "$prompt_arg")
   if (( ${#ARGV0[@]} != ${#expected[@]} )); then
@@ -504,24 +511,32 @@ assert_review_argv0() {
   done
 }
 
-# pi's docs: the default tools are read, bash, edit and write, and `--tools` REPLACES
-# the selection. A review must therefore name the whole read-only set as one
-# element and must not name a shell or a writer anywhere in its argv.
+# A review used to launch with `--tools read,grep,find,ls`. That narrowing is
+# REVERSED (AGC-10, operator 2026-12-13: a role is a prompt, never a sandbox),
+# so what this case now witnesses is the ABSENCE of it: the reviewer gets
+# pi's own tool set, and the argv carries only the extension switches.
 check_read_only_tool_set() {
   local rc=0
   launch rev-toolset none --implementer-run impl-volker || rc=$?
   if (( rc != 0 )); then
     cat "$ROOT/rev-toolset.launch.log" >&2
-    fail "a review with the read-only tool set exited $rc"
+    fail "a review launch exited $rc"
   fi
   assert_review_argv0
+  # The rule is still a rule -- it just lives in the prompt now, and this is the
+  # witness that the prompt carries it.
+  contains "$PI_PROMPT_LOG" 'You may fix small things yourself' \
+    'the review prompt states the write authority the operator granted'
+  contains "$PI_PROMPT_LOG" 'You may run things' \
+    'the review prompt grants the execution the retired ban forbade'
 }
 
-# The launcher no longer exports the read-only list: it sets pi-impl.sh's REVIEW
-# mode and lets the wrapper own the argv. A caller's own PI_EXTRA_ARGS therefore
-# cannot widen the review, and it cannot narrow it either -- review mode refuses
-# a seam that adds anything, so the launcher clears it instead of replacing it
-# with a second copy of the list.
+# The launcher no longer exports a tool list: it sets pi-impl.sh's REVIEW mode
+# and lets the wrapper own the argv. A caller's own PI_EXTRA_ARGS therefore
+# cannot widen the review -- review mode refuses a seam that adds anything, so
+# the launcher clears it. This case stays load-bearing AFTER the reversal: the
+# reviewer now has a real tool set, so a caller-injected `--tools` is the thing
+# that must still not arrive.
 check_caller_extra_args_replaced() {
   local rc=0
   local PI_EXTRA_ARGS_TEST=$'--tools\nbash,read'
@@ -532,7 +547,7 @@ check_caller_extra_args_replaced() {
   fi
   assert_review_argv0
   contains "$ROOT/rev-extrawide.launch.log" 'run mode review' \
-    'the review is launched in pi-impl.sh review mode, which owns the tool set'
+    'the review is launched in pi-impl.sh review mode, which owns the argv'
   [[ $(cat "$RUNS/rev-extrawide.mode") == review ]] \
     || fail 'a review launch did not record its mode beside the implementer records'
 }
@@ -1168,7 +1183,7 @@ check_docs() {
   contains "$readme" 'REVIEW-MODIFIED-TREE' 'README documents the modified-tree flag'
   # shellcheck disable=SC2016 # the backticked route row is the literal README text
   contains "$readme" '| `deepseek-pi-<other>` | `pi-review.sh` |' 'README keeps the pi review route row'
-  contains "$readme" '--tools read,grep,find,ls' 'README names the reviewer tool set it enforces'
+  contains "$readme" 'a role is a prompt, not a sandbox' 'README states the role-is-a-prompt rule for reviews'
   contains "$readme" 'PI_REVIEW_MAX_SECONDS' 'README names the wall-clock budget'
   contains "$readme" 'PI_REVIEW_MAX_STREAM_BYTES' 'README names the stream budget'
   contains "$readme" 'REVIEW-BUDGET' 'README documents the budget verdict'

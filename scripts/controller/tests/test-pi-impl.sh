@@ -467,9 +467,15 @@ argv_absent() {
 # Assert the LAST invocation has exactly the allowed review argv elements.
 # The explicit allow-list is independent of pi-review-argv, so a new flag in
 # that file or in base_pi_args cannot certify itself by appearing in both.
+#
+# The list is `--no-extensions --no-mcp` since the 2026-12-13 operator decision
+# (record §12.1, AGC-10): a review carries the SAME tools as an implementer, so
+# a reviewer can run the test that proves its finding. The narrowing that used
+# to be here is witnessed GONE: a review argv that carries a tool list again is
+# this wrapper re-encoding a policy as a capability restriction.
 assert_review_argv() {
   local prefix=$1 i model thinking session_dir prompt_arg delimiter_index
-  local -a file_argv=() permitted_review=(--tools 'read,grep,find,ls' --exclude-tools 'mcp__*' --no-extensions --no-mcp) expected=()
+  local -a file_argv=() permitted_review=(--no-extensions --no-mcp) expected=()
   mapfile -t file_argv < "$REVIEW_ARGV_FILE"
   if (( ${#file_argv[@]} != ${#permitted_review[@]} )); then
     fail "$prefix: pi-review-argv has ${#file_argv[@]} elements, expected ${#permitted_review[@]}"
@@ -479,8 +485,12 @@ assert_review_argv() {
       || fail "$prefix: pi-review-argv element $i is not permitted (${file_argv[i]})"
   done
   argv_elements
-  if (( ${#ARGV[@]} != 17 && ${#ARGV[@]} != 19 )); then
-    fail "$prefix: review argv has ${#ARGV[@]} elements, expected 17 or 19 (${ARGV[*]})"
+  for i in "${ARGV[@]}"; do
+    [[ $i != --tools && $i != read,grep,find,ls ]] \
+      || fail "$prefix: the review argv narrows pi's tools again ($i); a role is a prompt, not a sandbox"
+  done
+  if (( ${#ARGV[@]} != 13 && ${#ARGV[@]} != 15 )); then
+    fail "$prefix: review argv has ${#ARGV[@]} elements, expected 13 or 15 (${ARGV[*]})"
   fi
   [[ ${ARGV[0]} == -p && ${ARGV[1]} == --mode && ${ARGV[2]} == json && ${ARGV[3]} == --model \
     && ${ARGV[5]} == --thinking && ${ARGV[7]} == --session-dir ]] \
@@ -489,10 +499,13 @@ assert_review_argv() {
   thinking=${ARGV[6]}
   session_dir=${ARGV[8]}
   expected=(-p --mode json --model "$model" --thinking "$thinking" --session-dir "$session_dir" "${permitted_review[@]}")
-  if (( ${#ARGV[@]} == 19 )); then
-    [[ ${ARGV[15]} == --session && -n ${ARGV[16]} ]] \
+  # The resume pair follows the review list, so its index tracks the list's
+  # LENGTH rather than a literal: the list shrank when the tool narrowing was
+  # reversed, and a literal here would silently stop checking the suffix.
+  if (( ${#ARGV[@]} == 15 )); then
+    [[ ${ARGV[11]} == --session && -n ${ARGV[12]} ]] \
       || fail "$prefix: the resume suffix is not the permitted --session pair (${ARGV[*]})"
-    expected+=(--session "${ARGV[16]}")
+    expected+=(--session "${ARGV[12]}")
   fi
   delimiter_index=$((${#ARGV[@]} - 2))
   [[ ${ARGV[delimiter_index]} == -- ]] \
@@ -2349,20 +2362,28 @@ check_implementer_mode_unchanged() {
   argv_has_pair -e "$TEST_CONTROLLER/pi-pidns-extension.js" 'an implementer launch loads the fixed namespace extension'
   argv_has_pair -e "$TEST_CONTROLLER/pi-ctx-extension.js" 'an implementer launch loads the context signal extension'
   argv_absent '--no-mcp' 'an implementer launch does not carry the review MCP switch'
-  argv_absent 'read,grep,find,ls' 'an implementer launch does not carry the review tool list'
+  argv_absent 'read,grep,find,ls' 'an implementer launch does not carry a narrowed tool list'
   assert_mode_prompt implementer 'implementer launch' implementer-mode
   [[ $(cat "$CONTROLLER_ROOT/runs/implementer-mode.mode") == implementer ]] \
     || fail 'an implementer launch did not record its mode'
 }
 
-# The read-only set has ONE definition and the launcher never carries a second
-# copy of it: pi-review.sh sets the mode, it does not export the list.
+# The review argv has ONE definition and it does NOT narrow pi's tools (AGC-10,
+# operator 2026-12-13). Two direction checks, because both are load-bearing:
+# the file must not name a tool list again, and the launcher must not carry a
+# second copy of one.
 check_review_argv_single_definition() {
   local review_source=$SCRIPT_DIR/../pi-review.sh
   [[ -r $REVIEW_ARGV_FILE ]] || fail 'the review argv file is missing'
-  contains "$REVIEW_ARGV_FILE" 'read,grep,find,ls' 'the one review argv definition names the read-only set'
-  if sed 's/#.*$//' "$review_source" | grep -F -- '--tools read,grep,find,ls' >/dev/null; then
-    fail 'pi-review.sh carries a second copy of the review tool list instead of setting the mode'
+  if grep -F -- '--tools' "$REVIEW_ARGV_FILE" >/dev/null; then
+    fail 'pi-review-argv narrows the reviewer tools again; a role is a prompt, not a sandbox (operator 2026-12-13)'
+  fi
+  contains "$REVIEW_ARGV_FILE" '--no-extensions' 'the one review argv definition still disables extension discovery'
+  # `--no-extensions` on its own line and not a comment: the line-based check
+  # above would also match a commented-out `--tools` line, so this one strips
+  # comments first.
+  if sed 's/#.*$//' "$review_source" | grep -F -- '--tools' >/dev/null; then
+    fail 'pi-review.sh carries a second copy of a review tool list instead of setting the mode'
   fi
   contains "$review_source" 'PI_RUN_MODE=review' 'pi-review.sh launches in review mode'
 }
@@ -2374,13 +2395,13 @@ check_mode_value_refused() {
     FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
     FAKE_PI_SESSION_ID=mode-value-session FAKE_PI_RC=0 \
     PI_RUN_MODE=reviewe "$SRC" "$WORKTREE" "$PROMPT" mode-typo
-  contains "$ROOT/focused-command.out" "PI_RUN_MODE must be 'implementer' or 'review'" \
-    'an unknown run mode is refused by name'
+  contains "$ROOT/focused-command.out" 'AGENT_ROLE must be implementer, reviewer or series-reviewer' \
+    'an unknown run mode is refused by name (the one resolver in lib.sh owns the message)'
   expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
     FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
     FAKE_PI_SESSION_ID=mode-value-session FAKE_PI_RC=0 \
     PI_RUN_MODE='' "$SRC" "$WORKTREE" "$PROMPT" mode-empty
-  contains "$ROOT/focused-command.out" "PI_RUN_MODE must be 'implementer' or 'review'" \
+  contains "$ROOT/focused-command.out" 'PI_RUN_MODE is set but empty' \
     'a set-but-empty run mode is refused rather than read as unset'
 }
 
@@ -2868,7 +2889,7 @@ check_mode_session_implementer_unchanged() {
     > "$ROOT/fresh-session-implementer.launch.log" 2>&1 < /dev/null \
     || fail 'a pre-existing implementer session was changed into a review'
   argv_absent '--no-mcp' 'an implementer session does not acquire the review MCP switch'
-  argv_absent 'read,grep,find,ls' 'an implementer session does not acquire the review tool set'
+  argv_absent 'read,grep,find,ls' 'an implementer session does not acquire a narrowed tool list'
   argv_has --no-extensions 'an implementer resume selected by the session record disables extension discovery'
   argv_has_pair -e "$extension" 'an implementer resume selected by the session record loads the fixed extension'
   assert_mode_prompt implementer 'session implementer resume' fresh-session-implementer
@@ -2940,6 +2961,9 @@ check_mode_record_missing_reads_review_evidence() {
     > "$ROOT/mode-pre-existing.launch.log" 2>&1 < /dev/null \
     || fail 'a resume of a pre-existing implementer session was refused'
   argv_absent 'read,grep,find,ls' 'a pre-existing implementer session is NOT silently turned into a review'
+  # The review TOOL set is gone from every argv, so the discriminator above is
+  # now weak on its own. The mode record and the paragraph are what tell the two
+  # roles apart; this asserts the paragraph so the case keeps a real witness.
   assert_mode_prompt implementer 'pre-existing resume' mode-pre-existing
 }
 
@@ -2974,9 +2998,15 @@ check_rule_file_missing_refused() {
   contains "$rules" 'Never kill by pattern' 'the implementer rule refuses pattern kills'
   contains "$rules" 'no shell experiment' 'the implementer rule refuses shell experiments in the devcontainer'
   [[ -r $REVIEW_RULES ]] || fail 'the review rule paragraph file is missing'
-  contains "$REVIEW_RULES" 'Execute nothing that changes the tree' 'the review rule permits only read-only inspection'
-  contains "$REVIEW_RULES" 'Do not run tests or gates' 'the review rule refuses test and gate execution'
-  contains "$REVIEW_RULES" 'edit files or commit' 'the review rule refuses mutations and commits'
+  # The "execute nothing" ban is REMOVED (operator 2026-12-13, AGC-10): the
+  # reviewer may run what validates a claim and may commit small fixes. Three
+  # assertions, one per sentence of the granted authority, and one that the old
+  # ban is really gone rather than reworded.
+  contains "$REVIEW_RULES" 'You may run things' 'the review rule grants execution for validation'
+  contains "$REVIEW_RULES" 'You may fix small things yourself' 'the review rule grants the small-fix authority'
+  contains "$REVIEW_RULES" 'with your own provenance trailer' 'the review rule names the trailer a fix carries'
+  not_contains 'Execute nothing that changes the tree' 'the retired execute-nothing ban is gone' "$REVIEW_RULES"
+  not_contains 'Do not run tests or gates' 'the retired test-and-gate ban is gone' "$REVIEW_RULES"
   local mode mutilated
   for mode in implementer review; do
     mutilated=$ROOT/rules-missing-$mode
@@ -3312,7 +3342,7 @@ check_mode_rule_paragraph() {
     'the self-review asks whether the tests are witnesses'
   contains "$IMPLEMENTER_RULES" 'does not replace it' \
     'the self-review says it is not the independent review'
-  contains "$REVIEW_RULES" 'The review is read from' 'the review rule names what the review is read from'
+  contains "$REVIEW_RULES" 'Your final assistant message is the report' 'the review rule names where the report is'
   contains "$REVIEW_RULES" 'say that it is unknown' 'the review rule names the honest report of an unreadable fact'
 }
 
@@ -3417,7 +3447,7 @@ check_mode_local_env_not_weaker() {
     FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
     FAKE_PI_SESSION_ID=mode-env-empty-session FAKE_PI_RC=0 \
     PI_RUN_MODE='' "$SRC" "$WORKTREE" "$PROMPT" mode-env-empty
-  contains "$ROOT/focused-command.out" "PI_RUN_MODE must be 'implementer' or 'review'" \
+  contains "$ROOT/focused-command.out" 'PI_RUN_MODE is set but empty' \
     'an empty caller mode is refused even though the host file names implementer'
 }
 

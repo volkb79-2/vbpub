@@ -260,9 +260,9 @@ pi_review_mutant("pi-review-untracked-content-only",
 pi_review_mutant("pi-review-diff-only",
        '  [[ $TREE_DIFF == "$before_diff" ]] || changed="${changed:+$changed, }diff"',
        '  :')
-# One definition of the review's read-only set, in its own file: the mutant
-# widens it, and a review launched through pi-impl.sh's review mode must then
-# carry a shell -- so the check that asserts the tool list kills it.
+# One definition of the review argv, in its own file: the mutant RE-INTRODUCES
+# the tool narrowing that the operator reversed on 2026-12-13, and the suite
+# must kill it -- a role is a prompt, never a sandbox (AGC-10).
 def pi_review_argv_mutant(name: str, before: str, after: str) -> Path:
     variant = controller / name
     variant.mkdir(parents=True)
@@ -280,9 +280,9 @@ def pi_review_argv_mutant(name: str, before: str, after: str) -> Path:
     return variant / "pi-review.sh"
 
 
-pi_review_argv_mutant("pi-review-tools-wide",
-                     "read,grep,find,ls",
-                     "read,grep,find,ls,bash")
+pi_review_argv_mutant("pi-review-tools-narrowed-again",
+                     "--no-extensions\n",
+                     "--tools\nread,grep,find,ls\n--no-extensions\n")
 def pi_review_lib_mutant(name: str, before: str, after: str) -> Path:
     """A mutant of a helper that now lives in `lib.sh` (moved there by unit 4's
     A4 so every review entry point shares ONE tree recorder).

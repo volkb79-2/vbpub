@@ -245,11 +245,12 @@ Use this order for each implementation task.
    prompt already renders this run's own block. The rule paragraph and the block
    go to the first prompt and to the automatic EMPTY-COMPLETION continuation
    alike; a review prompt carries its own `review-prompt-rules.md` and never the
-   yield block. A review launch carries the read-only
-   tool set from `pi-review-argv` in the wrapper's OWN argv (first run, resume
-   and every automatic continuation), every prompt carries
-   `review-prompt-rules.md` (execute nothing), and `PI_EXTRA_ARGS` that would
-   widen it is refused. The mode is recorded as `<runs-dir>/<run>.mode` and
+   yield block. A review launch carries the extension switches from
+   `pi-review-argv` in the wrapper's OWN argv (first run, resume and every
+   automatic continuation), every prompt carries `review-prompt-rules.md`, and
+   a `PI_EXTRA_ARGS` that would add anything is refused. A role is a prompt, not
+   a sandbox: the reviewer has the same tools as an implementer and the rules
+   paragraph grants the execution and the small fixes. The mode is recorded as `<runs-dir>/<run>.mode` and
    `<runs-dir>/session-modes/<session-id>`; a resume records its known ID before
    invoking pi, and a first launch records it after pi returns with the ID.
    A resume also checks the session event in the bounded head of each run stream,
@@ -619,25 +620,32 @@ scripts/controller/pi-review.sh <worktree> <absolute-prompt-file> <run-name> \
   --report <absolute-review-path> --implementer-run <implementer-run>
 ```
 
-It wraps `pi-impl.sh` and gives the reviewer a **tool set without a shell and
-without a writer**: `--tools read,grep,find,ls --exclude-tools 'mcp__*'
---no-extensions --no-mcp`. That list has **one definition**, the tracked file
-`scripts/controller/pi-review-argv`, which `pi-impl.sh` reads in its own **review
-mode** and puts in its own argv; this launcher sets the mode
-(`PI_RUN_MODE=review`) instead of exporting a second copy of the list. Because
-the set lives in the wrapper's argv, it is carried by the first launch, by every
-automatic continuation and by a manual `resume` alike, and a review launched
-**directly** through `pi-impl.sh` with `PI_RUN_MODE=review` gets it too. In
-review mode `PI_EXTRA_ARGS` is refused (exit 2) when it would add or widen
-tools, `--exclude-tools`, builtin-tool switches, extensions, MCP, skills, prompt
-templates or project trust — and refused for **any** element at all, so a
-spelling the wrapper has not classified takes the same exit and the reason is
-printed. `pi`'s documented default tools are `read`, `bash`, `edit` and `write`
-(`pi --help`, `docs/cli.md`); `--tools` REPLACES that selection, so the set is
-named in full. This is an enforcement, not a detection: there is no tool in
-that set that can run a program, so a reviewer cannot loop in a shell or push a
-multi-gigabyte stream through one. What it needs instead is rendered before the
-launch into `<runs-dir>/<run>.review/`, OUTSIDE the reviewed worktree:
+It wraps `pi-impl.sh` and gives the reviewer the **same tools as an
+implementer**: a role is a prompt, not a sandbox (operator 2026-12-13,
+`docs/design/agctl/DECISION-route-selection-and-roles-20261213.md` §12.1). Until
+that decision the reviewer launched with `--tools read,grep,find,ls`; the
+narrowing is **reversed**, because a reviewer that cannot run a test can only
+guess whether its finding is true, and the rules (`rules.md`) already allowed it
+to fix small things. What remains in the tracked file
+`scripts/controller/pi-review-argv` is the extension policy —
+`--no-extensions --no-mcp` — which selects WHICH extensions load and restricts
+nothing the agent can DO. That list has **one definition**, and `pi-impl.sh`
+reads it in its own **review mode** and puts it in its own argv; this launcher
+sets the mode (`PI_RUN_MODE=review`, plus `AGENT_ROLE=reviewer`) instead of
+exporting a second copy. Because the argv lives in the wrapper, it is carried by
+the first launch, by every automatic continuation and by a manual `resume`
+alike, and a review launched **directly** through `pi-impl.sh` with
+`PI_RUN_MODE=review` gets it too. In review mode `PI_EXTRA_ARGS` is refused
+(exit 2) for **any** element at all — an extension, MCP, a skill, a prompt
+template, project trust, or a tool flag — so a spelling the wrapper has not
+classified takes the same exit and the reason is printed.
+
+The read-only rule is now **measured, not enforced**: the launcher records the
+reviewed worktree's state before the run and compares it after, so a change every
+commit of which carries the reviewer's own trailer is `REVIEW-FIXED-TREE`
+(allowed and reported) and any other change is `REVIEW-MODIFIED-TREE`. The
+rendered material is still written before the launch into
+`<runs-dir>/<run>.review/`, OUTSIDE the reviewed worktree:
 `commits.txt`, `diff.txt`, `files.txt` (`--name-status`), `uncommitted.diff`,
 `status.txt` and `before-state.txt`; the reviewer's copy of the prompt names
 those files. The reviewer does not write the report either — its FINAL

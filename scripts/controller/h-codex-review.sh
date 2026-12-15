@@ -62,6 +62,14 @@ export CODEX_ROUTE
 export CODEX_MODEL=${CODEX_REVIEW_MODEL:?CODEX_REVIEW_MODEL is not set: it comes from scripts/controller/.env.controller}
 export CODEX_EFFORT=${CODEX_REVIEW_EFFORT:?CODEX_REVIEW_EFFORT is not set: it comes from scripts/controller/.env.controller}
 export CODEX_HOME_OVERRIDE=${CODEX_HOME_REVIEW:-"$HOME/.codex"}
+# THIS SHIM IS THE REVIEW ENTRY POINT, so review is the role it launches under,
+# whatever the caller's environment said. That is the AGC-9 fix and it is
+# unchanged by `AGENT_ROLE`: before `agent_role` existed, `export CODEX_RUN_MODE=review`
+# simply overwrote a caller's `implementer`; with two selectors that disagree
+# being a REFUSAL (AGC-10), the override has to be taken back by name rather
+# than left to look like a conflict. A caller who really wants an implementer
+# run uses the JOB entry point -- that is what `ctl job -H codex` is.
+unset AGENT_ROLE CODEX_RUN_MODE
 export CODEX_RUN_MODE=review
 
 out=${CONTROLLER_RUNS_DIR:?CONTROLLER_RUNS_DIR is not configured (see .env.controller)}
