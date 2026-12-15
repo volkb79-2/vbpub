@@ -984,8 +984,10 @@ nothing).
 
 ## AGC-29 — `ctl job -H opencode` still dispatches, but the operator REMOVED opencode support
 
-**State:** FIXED 2026-12-15 in `ee8c29933`, lane `rgw-20261215T065939-p313440-suite-v1001`
-pending. · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl:105,160`, `scripts/controller/opencode-impl.sh` → `h-opencode-job.sh`, `scripts/controller/tests/test-ctl.sh`, AGC-21 record §16.2, AGC-14 (closed-as-rejected)
+**State:** CLOSED 2026-12-15 — `ee8c29933`, judged by
+`rgw-20261215T065939-p313440-suite-v1001`: **`SUMMARY: PASS checks=651 reported=651 killed=651
+elapsed_seconds=2199`**, zero survivors, `binding = verified`. · **Severity:** medium ·
+**Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl:105,160`, `scripts/controller/opencode-impl.sh` → `h-opencode-job.sh`, `scripts/controller/tests/test-ctl.sh`, AGC-21 record §16.2, AGC-14 (closed-as-rejected)
 
 **Fixed 2026-12-15 (`ee8c29933`).** Three changes, each useless without the others: the `job` arm
 now `refuse`s naming `pi|codex|claude`, the `harness` row reads `opencode  no  -  -  -  -`, and
