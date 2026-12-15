@@ -98,13 +98,18 @@ git -C "$worktree" rev-parse --git-dir >/dev/null 2>&1 || { echo "h-claude-job: 
 # pane is started: a detach that reported `DETACHED` for a launch whose child
 # will refuse is a false success, and the whole point of appending the paragraph
 # is that a launch without it is not this wrapper's contract.
-role=${CLAUDE_JOB_ROLE:?CLAUDE_JOB_ROLE is not configured (see .env.controller)}
-case $role in
-  implementer|review) ;;
-  *) echo "h-claude-job: CLAUDE_JOB_ROLE must be implementer or review (got '$role')" >&2; exit 2 ;;
-esac
+# The selector is `AGENT_ROLE` for every harness (AGC-10); `CLAUDE_JOB_ROLE`
+# remains its one-release alias and `h-claude-review.sh` still sets it, so a
+# review launched through that shim and one launched with `AGENT_ROLE=reviewer`
+# are the same role. `agent_role` refuses two selectors that disagree instead of
+# resolving by precedence, and answers `reviewer` for the older `review` spelling.
+role=$(agent_role claude implementer) || { echo 'h-claude-job: the launch role is not a usable role' >&2; exit 2; }
+# The role paragraph is selected by the ROLE, not by the alias spelling, so the
+# wiring points below cannot drift from `AGENT_ROLE`'s sense of these names.
 rule_file=$SCRIPT_DIR/implementer-prompt-rules.md
-[[ $role != review ]] || rule_file=$SCRIPT_DIR/review-prompt-rules.md
+case $role in
+  reviewer|series-reviewer) rule_file=$SCRIPT_DIR/review-prompt-rules.md ;;
+esac
 if [[ ! -r $rule_file ]]; then
   echo "h-claude-job: $role prompt rule file is missing or unreadable: $rule_file" >&2
   echo '  every launch appends its fixed rule paragraph; a prompt without it is not the contract this wrapper promises' >&2

@@ -17,32 +17,42 @@
 # implementer used. `--account` pins the review account directly, for an
 # implementer whose run record names none.
 #
-# Read-only, enforced and detected.
+# Read-only by POLICY, adjudicated by MEASUREMENT.
 #
-# 1. ENFORCED before the launch: the run is started in pi-impl.sh's REVIEW mode
-#    (`PI_RUN_MODE=review`), whose read-only tool set has no shell and no writer:
-#    `--tools read,grep,find,ls --exclude-tools mcp__* --no-extensions --no-mcp`.
-#    The list has ONE definition, the tracked file `pi-review-argv` beside
-#    pi-impl.sh; this launcher sets the mode and never carries a second copy of
-#    it. The reviewer cannot run a program, so it cannot loop in a shell or write
-#    a multi-gigabyte stream through one. What it needs instead is pre-rendered:
-#    the commits, the diff and the file list are written to
-#    <runs-dir>/<run>.review/ (OUTSIDE the reviewed worktree) and a copy of the
-#    prompt naming those files and the tool set is what pi reads. The mode is
-#    sticky per run name and per pi session: a later resume of this name is
-#    forced back into review mode even when the caller does not ask for it, and
-#    a resume of that session under a fresh name is also forced into review.
-#    Either resume is refused if the caller asks for implementer mode. pi-impl.sh also
-#    appends its own fixed review rule paragraph (`review-prompt-rules.md`:
-#    execute nothing) to the prompt of every launch.
-#    A review report is not written by the reviewer either (it has no write
-#    tool): the reviewer's FINAL assistant message is the report, and this
-#    wrapper persists it at --report after the run settles -- but ONLY for a
-#    settled SUCCESS/UNCOMMITTED class (see the exit codes).
-#    NOT prevented, and worth saying: the `read` tool is not confined to the
-#    worktree. It can read anything the wrapper's user can, including
-#    credentials under $HOME. The review prompt and the rendered material are
-#    the only inputs this wrapper controls.
+# 1. The role is a PROMPT, never a sandbox (operator 2026-12-13, record §12.1).
+#    pi review used to launch with `--tools read,grep,find,ls`, which made a
+#    policy choice a capability restriction: the reviewer could not run the test
+#    that would have proven its own finding, and could not make the small fix
+#    `rules.md` says reviewers may make. That narrowing is REVERSED. A review
+#    now launches with the same tools as an implementer -- only `--no-extensions`
+#    and `--no-mcp` remain in `pi-review-argv` (they select WHICH extensions load,
+#    not what the agent may do), and the read-only instruction lives in the
+#    appended `review-prompt-rules.md`.
+#
+#    What replaces the sandbox is a MEASUREMENT that cannot be argued with: this
+#    wrapper records the tree's state before the launch and compares it after.
+#    A change every commit of which carries the reviewer's own trailer is
+#    REVIEW-FIXED-TREE (allowed and reported); any other change is
+#    REVIEW-MODIFIED-TREE and the run is not green. So an over-eager reviewer is
+#    caught by evidence rather than prevented by crippling it.
+#
+#    The commits, the diff and the file list are still pre-rendered to
+#    <runs-dir>/<run>.review/ (OUTSIDE the reviewed worktree) so a review does
+#    not have to reconstruct them, and the review prompt still names those files.
+#    The mode is sticky per run name and per pi session: a later resume of this
+#    name is forced back into review mode even when the caller does not ask for
+#    it, and a resume of that session under a fresh name is also forced into
+#    review. Either resume is refused if the caller asks for implementer mode.
+#
+#    A review report is still requested as the reviewer's FINAL assistant
+#    message and persisted at --report after the run settles -- but ONLY for a
+#    settled SUCCESS/UNCOMMITTED class (see the exit codes), because a stopped
+#    run's last message is not a report.
+#    NOT prevented, and worth saying: every pi tool is not confined to the
+#    worktree. The reviewer can read anything the wrapper's user can, including
+#    credentials under $HOME, and can now write outside the worktree too -- the
+#    adjudication covers the WORKTREE only. The review prompt and the rendered
+#    material are the only inputs this wrapper controls.
 # 2. ENFORCED during the run: a review budget. PI_REVIEW_MAX_SECONDS (wall
 #    time, default 7200) and PI_REVIEW_MAX_STREAM_BYTES (<run>.jsonl size,
 #    default 268435456) are checked every PI_REVIEW_POLL_SECONDS (default 15).
@@ -460,9 +470,9 @@ prepare_review_material() {
     printf '* `%s/diff.txt` -- the full diff under review (no color, no external diff driver)\n' "$path"
     printf '* `%s/files.txt` -- the changed files with their status (`--name-status`)\n' "$path"
     printf '* `%s/status.txt` -- `git status --porcelain=v1 -uall` at launch time, so a pre-existing dirty tree is visible\n' "$path"
-    printf '\nRead those files (and the tree with `read`/`grep`/`find`/`ls`) and review the change.\n'
+    printf '\nRead those files (the rerendered material is faster than reconstructing it) and review the change.\n'
+    printf 'You MAY run what validates a claim and may commit small fixes under your own trailer; see YOUR RUN RULES.\n'
     printf 'Your FINAL assistant message IS the review report: pi-review.sh saves it verbatim to the report path.\n'
-    printf 'Do not attempt to write a file; there is no tool for it.\n'
   } > "$review_prompt" || return 1
   return 0
 }
@@ -471,17 +481,20 @@ if ! prepare_review_material "$worktree"; then
   exit 2
 fi
 
-# The read-only tool set has ONE definition: `pi-review-argv` beside
-# pi-impl.sh, which pi-impl.sh reads in review mode and puts in its own argv, so
-# the first run, every automatic continuation and every resume carry it alike.
-# This launcher sets the mode instead of exporting the list through the
-# PI_EXTRA_ARGS seam (which pi-impl.sh also refuses, by name, for anything that
-# would add a tool, an extension, a skill, a prompt template or project trust in
-# review mode). `export` is used so the value survives into the launch below;
-# a caller's PI_EXTRA_ARGS is cleared rather than replaced, because review mode
-# refuses a widened seam by name and does not need a restricted one.
+# The review argv has ONE definition: `pi-review-argv` beside pi-impl.sh, which
+# pi-impl.sh reads in review mode and puts in its own argv, so the first run,
+# every automatic continuation and every resume carry it alike. Since the
+# 2026-12-13 operator decision it carries `--no-extensions --no-mcp` only: the
+# tool narrowing that used to live there is gone, and the read-only rule is the
+# appended paragraph. This launcher still CLEARS a caller's PI_EXTRA_ARGS rather
+# than passing it through, because review mode refuses the widening seam by name
+# and a review that needs an extra argument has a bug in the argv file.
+#
+# `AGENT_ROLE` and its pi alias BOTH say reviewer: the alias is what the sticky
+# `.mode` record and every resume path already speak, and setting the canonical
+# name too keeps them agreeing (AGC-10).
 # shellcheck disable=SC2034 # PI_EXTRA_ARGS is read by pi-impl.sh, not here
-export PI_RUN_MODE=review PI_EXTRA_ARGS=''
+export AGENT_ROLE=reviewer PI_RUN_MODE=review PI_EXTRA_ARGS=''
 
 # --- the launch, under the budget --------------------------------------------
 # `set -m` puts the launch in its OWN process group, which is what makes a stop
