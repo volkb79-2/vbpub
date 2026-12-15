@@ -1941,3 +1941,62 @@ makes a safety mechanism report success while doing nothing — the failure clas
    `review_receipt_pending`, and assert the wrapper refuses (or that the path is distinct and the receipt
    is written). The existing tests never had both artefacts at one run name, which is why "Is a directory"
    was never seen.
+
+## AGC-39 — compaction guidance is a redundant 12 KB typed into the prompt, while the hook and the readback already re-prime the session
+
+**State:** open, measured 2026-12-15 (operator-reported) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/h-claude-compact.sh:83-86`, `scripts/controller/ctl-compact.py` (`--guidance-text` required),
+`scripts/controller/hooks/ctx-hooks.py` (`session-start`), `.claude/skills/controller-handover/SKILL.md`, AGC-37, AGC-25's note
+
+**Operator, 2026-12-15, verbatim:** *"claude `vbpub-cmru` has just written lots of KB of compact guidance into
+the compact prompt and is now compacting. i think we changed that to just `/compact` and write anything needed
+to files? and potentially use `nyxloom-harness extract` to recover some youngest KB of user prose to keep most
+recent converation prose lossles. do we have isntructions in scripts/controller updated? inform the claude
+session as needed. file backlog for us if needed as well."*
+
+**Problem (measured on the live pane).** Session `1b51f133` (`vbpub-cmru`, pane `%49`) compacted at
+**21:11Z**. Its own artifacts:
+
+| file | size | mtime |
+|---|---|---|
+| `…/compact/guidance.md` | **12,402 B** | 2026-12-15T21:09:09Z (heading still says "written 2026-12-14") |
+| `…/compact/prompt.md` | 5,424 B | 2026-12-15T21:08:44Z |
+| `readback-1b51f133-…-21.md` (SessionStart hook) | **119,646 B** | 2026-12-15T21:10Z |
+
+`h-claude-compact.sh:83-86` types `/compact ` and then **the whole guidance file as literal chunks**; the resume
+prompt is sent only AFTER the compact settles. So 12 KB of prose was spent from the context the compaction
+exists to relieve, at the worst possible moment, on a file being **re-used** rather than regenerated.
+
+**Why it is redundant, in the code's own terms.** The `SessionStart(compact)` hook (`ctx-hooks.py`
+`session-start`) already prints: the role rule, the ONE first command (`scripts/controller/resume-read.sh
+<role>`), the main controller's handover list taken from the newest `RESUME HERE` block, and THIS session's
+readback path, size and marker. Everything durable is already in STATE.md / HANDOFF.md / DECISIONS on disk and
+is read by `resume-read.sh`. A guidance file is a hand-typed copy of facts the hook delivers mechanically — and
+it was being typed from a file whose own scope text the operator cannot keep current (the 2026-12-14 heading).
+
+**The mechanism already supports the fix; the PROCEDURE does not.** `h-claude-compact.sh:84` is
+`[[ -z $guidance ]] || send_chunks "$guidance"` — bare `/compact` is an established, supported path. What
+keeps the 12 KB alive is that `ctl-compact.py` makes `--guidance-text` **required** and the handover skill
+teaches writing one. The tool enforces the habit the operator is asking to end.
+
+**Wanted.**
+1. **`/compact` with NOTHING after it is the DEFAULT** in `ctl compact` and in the handover skill. Guidance
+   becomes an explicit opt-in (`--guidance-text` optional; absent or empty means bare `/compact`), and the
+   tool must say in its result which of the two it typed, so a reader can tell.
+2. **The resume prompt STAYS required.** It is a different mechanism: it is sent after the compact settles and
+   it is what makes a session continue instead of idling at an empty prompt. Do not conflate the two; a change
+   that drops the resume prompt is a regression, not a cleanup.
+3. **Prose that exists ONLY in the pre-compaction conversation is recovered by measurement, not by retyping.**
+   `nyxloom-harness extract` against the session's own transcript produces the readback the hook already
+   builds (measured: 119,646 B, marker `88d6badb` at 21:10Z). "The youngest KB of user prose" should be a
+   readback PRESET concern (a prose budget in `extract`, already filed via NL-97/NL-71 territory), never
+   something a controller pastes into the prompt field.
+4. **Fix the DOCUMENTED default in the same change** (the same rule as AGC-25's §3a note and AGC-37's
+   point 5): `controller-handover` SKILL.md and the compaction guidance must teach bare `/compact` as the
+   normal path, guidance as the exception with a stated reason.
+5. A witness: `ctl compact` with no guidance text launches and types a bare `/compact`, asserted through the
+   fake-tmux seam `test-ctl-compact.py` already uses; and one with guidance still types it, so the opt-in is
+   proven to work in BOTH directions.
+
+**Interim instruction given live:** the cmru session was steered a peer note (2026-12-15T21:17Z) with the
+measurement and the next-compaction rule; no reply was requested, because its current work is unrelated.
