@@ -249,6 +249,45 @@ def render_routes(payload: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _run_mode_view(args: argparse.Namespace, runtime: CliRuntime, verb: str | None) -> int:
+    """Shared body of `run` and `review`: decide the mode, report it, write nothing.
+
+    The record stays the launcher's (`<runs-dir>/<name>.mode`); this verb only READS it and
+    reports the decision, which is the half AGC-8(b) says was missing. A decision that wrote
+    a record would be a second writer of the launcher's contract.
+    """
+
+    from . import runmode as runmode_reader
+
+    # `run`/`review` read the controller's own runs directory: the mode record lives there,
+    # so it is not a registry a caller points at (`--runs-dir` exists for a test or an
+    # alternate controller home, not for a per-invocation choice of where to look).
+    resolved = ag_config.load()
+    runs_dir = Path(args.runs_dir).expanduser() if args.runs_dir else resolved.runs_dirs[0]
+    decision = runmode_reader.decide(
+        runs_dir=runs_dir,
+        run_name=args.name,
+        verb=verb,
+        requested=args.mode,
+    )
+    runtime.output.primary(
+        runmode_reader.payload(decision) if runtime.json_mode else runmode_reader.render(decision)
+    )
+    return 0
+
+
+def run_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
+    """`agctl run`: selects IMPLEMENTER mode, and refuses a conflicting `--mode`."""
+
+    return _run_mode_view(args, runtime, "run")
+
+
+def review_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
+    """`agctl review`: selects REVIEW mode. It cannot select implementer argv (AGC-8b)."""
+
+    return _run_mode_view(args, runtime, "review")
+
+
 def pi_check_view(
     args: argparse.Namespace,
     runtime: CliRuntime,
@@ -462,6 +501,60 @@ def build_cli(cli_identity: CliIdentity | None = None):
             handler=_estate,
         ),
     )
+    for verb, handler, mode_word, summary in (
+        (
+            "run",
+            run_view,
+            "implementer",
+            "select IMPLEMENTER mode for a run and report the decision BEFORE the launch "
+            "(AGC-8b: the choice is a verb, not a forgotten flag); a conflicting `--mode` "
+            "is refused, and nothing is written",
+        ),
+        (
+            "review",
+            review_view,
+            "review",
+            "select REVIEW mode for a run and report the decision before the launch; it "
+            "CANNOT select implementer argv, and a recorded review can never be replaced "
+            "(AGC-8b); nothing is written",
+        ),
+    ):
+        registry.register(
+            VerbSpec(
+                verb,
+                description=summary,
+                group="EXPLORATION",
+                examples=(
+                    f"agctl {verb} --name impl-1",
+                    f"agctl {verb} --name impl-1 --json",
+                ),
+                include_progress=False,
+                options=(
+                    OptionSpec(
+                        ("--name",),
+                        "the run name whose recorded mode and session evidence decide this",
+                        group="INPUT",
+                        metavar="RUN",
+                        parser_kwargs={"required": True},
+                    ),
+                    OptionSpec(
+                        ("--runs-dir",),
+                        "the runs directory holding `<name>.mode` (default: the resolved "
+                        "controller runs directory)",
+                        group="INPUT",
+                        metavar="PATH",
+                    ),
+                    OptionSpec(
+                        ("--mode",),
+                        "the mode the caller asked for; a conflicting request is REFUSED, "
+                        "never silently overridden",
+                        group="INPUT",
+                        metavar="MODE",
+                    ),
+                ),
+                handler=handler,
+            )
+        )
     registry.register(
         VerbSpec(
             "pi",
