@@ -1840,3 +1840,104 @@ cannot derive its role."*
 4. A witness: launch a claude-window fixture and assert `CTL_ROLE_NAME` is exported into it and
    `resume-read.sh <project>` resolves from it — the same assertion for the pi path, so both harnesses are
    pinned to one contract.
+
+## AGC-37 — `ctl compact` is atomic INSIDE the tool but its inputs are written by N tool calls, so auto-compaction can fire before the handoff exists
+
+**State:** open, measured 2026-12-15 (operator-reported; this controller's own procedure) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py` (`--handover-block`, `--guidance-text`, `--prompt-text`, `--state-text`), `.claude/skills/controller-handover/SKILL.md`, AGC-21 §16.1, record §16.1
+
+**Operator, 2026-12-15, verbatim:** *"we aimed for atomic compaction, yet i noticed you used several tool calls
+to write state, guidance, ... independantly before compaction itself. so this does not work - with tight
+context auto-compcation could (and has) hit in between. cant you write update all files needed in a single
+call? or rework our `agctl` call to recieve the change/diff so it can do the actual edit in a robust way?"*
+
+**Problem (measured in this session).** §16.1's claim is that self-compaction is ONE operation. The TOOL half
+is: `ctl-compact.py` plans every element, decides every refusal before the first byte, then applies with
+temp+`os.replace`, then launches the helper. That part is genuinely atomic. The **caller half is not**, and
+§16.1 does not own it:
+
+```
+1. Write  /tmp/handover-block.md     <- tool call
+2. Write  /tmp/guidance.txt          <- tool call
+3. Write  /tmp/resume-prompt.txt     <- tool call
+4. Write  /tmp/state-section.md      <- tool call
+5. Bash   ctl compact --handover-block … --guidance-text … --prompt-text … --state-text …
+```
+
+Four of those five calls are the agent AUTHORING text. Auto-compaction can fire between any two of them, and
+the outcome it produces is the WORST one: the session is compacted with **no handover block, no guidance and
+no resume prompt**, because the payload never reached the tool. Before `ctl compact` existed an agent did the
+same thing by hand and at least knew it was unsafe; the atomic verb made it LOOK safe while leaving the
+exposure intact. The operator is right that this is the same defect one level up.
+
+**Wanted.**
+1. **ONE input, ONE call.** `ctl compact` grows `--spec <path|->` taking a SINGLE payload document that
+   carries all four texts plus the pane/state-dir/names, readable from **stdin**. The whole sequence then
+   becomes ONE Bash call:
+   `ctl compact --spec - <<'SPEC' … SPEC`. That is atomic with respect to auto-compaction, which no
+   multi-call sequence can be.
+2. **A format an agent can author without escaping bugs.** Prefer a section-delimited text format over JSON
+   — four markers (`=== HANDOVER ===` / `=== GUIDANCE ===` / `=== PROMPT ===` / `=== STATE ===`) with the
+   remainder verbatim. Multi-line markdown full of quotes and backslashes is exactly what JSON escaping gets
+   wrong, and a mis-escaped handover is a corrupted handover. (If JSON is kept, it must be validated as a
+   whole BEFORE any write, which the tool already does for its individual texts.)
+3. **Fail closed on ambiguity.** A `--spec` mixed with any of the four individual flags is a REFUSAL (exit 2),
+   never a merge: two authorities for one element is the CTL-126 duplication hazard.
+4. **The refusal vocabulary moves to the spec.** Every content check the tool already runs (empty guidance,
+   empty prompt, empty section, block numbering, caps) must run against the spec's sections identically — the
+   spec is an input format, not a second implementation.
+5. **Fix the DOCUMENTED procedure, not just the tool.** `controller-handover` SKILL.md and the compaction
+   guidance must teach the ONE-call form as the ONLY form; the four-file sequence is how the exposure gets
+   reintroduced even after the spec exists. This is the same defect shape AGC-25's note already caught for
+   §3a ("a skill that teaches the hand-assembled path is how the atomic verb stays unused").
+6. A witness: a fixture spec with all four sections drives the full `compact()` path and asserts every element
+   landed; and a fixture with a missing section is REFUSED before any file is written (no partial run).
+
+**Considered and NOT recommended:** taking a "diff/append instruction" and having the tool perform the edit
+(the operator's second option). It is strictly more machinery for the same guarantee, and it moves AUTHORING
+into a program that cannot know the successor's context. The single-payload form gets the same atomicity and
+keeps the authoring where the knowledge is. Revisit only if a caller appears that cannot emit one payload.
+
+**Separate, small, and mine:** until this lands, the controller's OWN procedure is four writes then a
+compact. It must be treated as unsafe whenever the window is tight. The interim rule is: write the payload in
+ONE call by OTHER means (e.g. one Write of a spec file followed immediately by one Bash call) — two calls is
+still exposed, so on a tight window, compact EARLY (the tool's whole purpose), never "just after this one write".
+
+## AGC-38 — the pi review RECEIPT path collides with the review MATERIAL directory, so the AGC-30 #4 pending claim never happens
+
+**State:** open, measured 2026-12-15 live · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `pi-review.sh:226` (`REVIEW_MATERIAL_DIR`), `h-pi-review.sh:226` (same), `lib.sh:1463-1467` (`review_receipt_path`), `pi-review.sh:515` / `h-pi-review.sh:515`, AGC-30 #4
+
+**Problem (measured).** Two different things want the SAME path `$CONTROLLER_RUNS_DIR/<name>.review`:
+
+- `pi-review.sh:226` — `REVIEW_MATERIAL_DIR=$CONTROLLER_RUNS_DIR/$name.review`, which `prepare_review_material`
+  creates as a **directory** holding `base.txt prompts diff.txt commits.txt files.txt status.txt`.
+- `lib.sh:1466` — `review_receipt_path` returns `$runs_dir/<name>.review`, and `review_receipt_pending`
+  writes it as a **file** (`printf 'STATE=PENDING…' > "$path"`).
+
+Measured live on `agc16-series-review-20261215` (this session's own AGC-16 review):
+
+```
+/workspaces/vbpub/scripts/controller/lib.sh: line 1484: …/agc16-series-review-20261215.review: Is a directory
+```
+
+The write fails, **nothing checks the return code** (`set -uo pipefail`, no `-e`, and line 515 does not test
+`$?`), so the wrapper launches the review with **no PENDING receipt on disk**. The consequences are exactly
+the window AGC-30 #4 was installed to close: a reader polling while the reviewer runs sees "no receipt" and
+cannot tell un-adjudicated from never-started, and the EXIT trap's `review_receipt_clear` (`rm -f` on a
+directory) fails the same silent way. **AGC-30 #4 is void for every pi review**, and this is a defect that
+makes a safety mechanism report success while doing nothing — the failure class this estate treats as worst.
+
+**Wanted.**
+1. **Two distinct paths, and the file's name must not be a suffix the directory already owns.** `runs.py`'s
+   scanner keys run names on a set of EXTENSIONS, which is why the receipt is one suffix and not two
+   (`lib.sh:1479-1482` says so explicitly) — so the collision cannot be fixed by picking another extension
+   blindly. Decide it against the scanner: either move the MATERIAL directory to a name the scanner does not
+   claim (e.g. `<name>.review-d/`) and keep `<name>.review` as the file, or move the receipt and teach the
+   scanner one more key. Whichever is chosen, `runs.py`'s extension set and both writers move TOGETHER.
+2. **`review_receipt_pending` must be fail-closed at its call site.** A wrapper that cannot claim the receipt
+   must REFUSE to launch (exit 2 naming the path and the OS error), not launch silently unclaimed. The whole
+   point of the receipt is that its ABSENCE is meaningful; a wrapper that proceeds without one corrupts that
+   meaning.
+3. A witness that would have caught it: create the material directory FIRST, then call
+   `review_receipt_pending`, and assert the wrapper refuses (or that the path is distinct and the receipt
+   is written). The existing tests never had both artefacts at one run name, which is why "Is a directory"
+   was never seen.
