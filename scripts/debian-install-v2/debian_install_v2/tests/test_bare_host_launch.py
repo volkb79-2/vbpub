@@ -64,7 +64,8 @@ def staged(tmp_path) -> Path:
     shutil.copytree(
         PROJECT, install_dir, dirs_exist_ok=True,
         ignore=shutil.ignore_patterns(
-            "__pycache__", ".pytest_cache", ".coverage*", ".run-gate", ".assay", "*.whl"
+            "__pycache__", ".pytest_cache", ".coverage*", ".run-gate", ".assay",
+            "vm-lab", "artifacts", "logs", "evidence", "*.whl",
         ),
     )
     built = build_wheel(tmp_path, WHEEL_NAME)
