@@ -32,13 +32,19 @@ env_passthrough = ["PATH"]
 budget = "20m"
 allow_argv_append = false
 
-# R1/R2/R3 require an explicit snapshot selection. agctl is a pure-Python
-# package with no symlinked fixture and no unsafe link anywhere in its tree, so
-# the plain `repository` snapshot is the honest choice: there is nothing to omit,
-# and `repository-minus-unsafe-symlinks` is refused by assay when the omission
-# list is empty (use `repository` instead).
+# R1/R2/R3 require an explicit snapshot selection. agctl's OWN tree holds no unsafe
+# link, but the snapshot is the REPOSITORY (assay's isolation is repository-wide), and
+# the repository does: `topos/tests/fixtures/inspect_files/_danger/passwd_link` targets
+# `/etc/passwd` — a deliberate fixture of another project's test suite, and the reason
+# `repository` mode failed GIT_FAILED on the first real lane run (2026-12-15T00:42Z).
+# Naming that link is what the omission mechanism exists for; `vm-lab` declares the same
+# link already. A declaration may name ONLY a link assay would otherwise refuse, so this
+# list cannot be widened into an arbitrary exclusion.
 [lanes.agctl.isolation]
-snapshot_selection = "repository"
+snapshot_selection = "repository-minus-unsafe-symlinks"
+unsafe_symlink_omissions = [
+  "topos/tests/fixtures/inspect_files/_danger/passwd_link",
+]
 
 [lanes.agctl.judge]
 language = "python"
