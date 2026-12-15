@@ -44,6 +44,13 @@ grep -q '^pi ' <<<"$out" || fail 'ctl harness does not name pi'
 # 4. Usage refusals are exit 2 and start nothing.
 bash "$CTL" nonsense >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'an unknown verb was not exit 2'
 bash "$CTL" -H opencode start >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'opencode start was not refused with 2'
+# AGC-29: the JOB arm used to run opencode-impl.sh against the operator's removal decision.
+# Assert BOTH the exit code and the WORDS, so a future arm that refuses for an unrelated
+# reason (a mistyped argument) cannot pass by exiting 2 alone.
+rc=0; out=$(bash "$CTL" -H opencode job /tmp/x /tmp/y zz 2>&1) || rc=$?
+[[ $rc -eq 2 ]] || fail "opencode job exited $rc, not the refusal's 2"
+grep -qi 'REMOVED' <<<"$out" || fail "opencode job was refused without saying it is REMOVED: $out"
+grep -q 'ctl job -H pi' <<<"$out" || fail 'the opencode refusal does not name what works instead'
 bash "$CTL" -H pi restart >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'restart without --compact/--new was not refused with 2'
 bash "$CTL" -H slack job >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'an unknown harness was not refused with 2'
 
@@ -94,12 +101,17 @@ for harness_name in pi codex claude opencode; do
   read -r _col_h pane resume job review restart <<<"$row"
   for verb_name in resume job review restart; do
     col=${!verb_name}
-    # Does the dispatcher have an arm for this harness under this verb?
+    # Does the dispatcher RUN something for this harness under this verb? A `refuse` arm is
+    # NOT a dispatch: it is the opposite, the harness being turned away with a message. AGC-29
+    # measured this: the job arm used to `run opencode-impl.sh`, and because this derivation
+    # counted any arm line as "dispatched", the table and the dispatcher agreed with each
+    # other while both contradicted the removal decision. Counting a refusal as a dispatch is
+    # how that stayed green, so the arm's ACTION is now what decides.
     dispatched=no
     if awk -v v="  $verb_name)" -v h="      $harness_name)" '
          index($0, v) == 1 {inv=1; next}
          inv && /^  [a-z][a-z0-9_]*)/ {inv=0}
-         inv && index($0, h) == 1 {found=1; exit}
+         inv && index($0, h) == 1 && $0 !~ /[; ]refuse / {found=1; exit}
          END {exit !found}' "$ctl_src"; then
       dispatched=yes
     fi

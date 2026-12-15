@@ -102,7 +102,12 @@ case $verb in
     case $harness in
       pi) run pi-impl.sh "$@" ;;
       codex) run codex-impl.sh "$@" ;;
-      opencode) run opencode-impl.sh "$@" ;;
+      # REMOVED IN THIS MILESTONE (AGC-21 record §16.2, operator). AGC-29: this arm used to
+      # `run opencode-impl.sh`, which contradicted the removal decision silently, and the
+      # `harness` table BELOW derived from these arms so table and code agreed while both
+      # were wrong. The refusal names what DOES work. The launcher files stay on disk: the
+      # decision is dated and reversible, and deleting them would erase the record of it.
+      opencode) refuse 'opencode support is REMOVED in this milestone' 'use: ctl job -H pi|codex|claude …' ;;
       claude) run h-claude-job.sh "$@" ;;
       *) refuse "unknown harness: $harness" 'use pi, codex, opencode or claude' ;;
     esac ;;
@@ -157,7 +162,7 @@ case $verb in
     printf 'pi        yes    yes      yes   yes      compact|new\n'
     printf 'codex     yes    no       yes   yes      -\n'
     printf 'claude    yes    yes      yes   yes      compact|new\n'
-    printf 'opencode  no     -        yes   -        -\n' ;;
+    printf 'opencode  no     -        -     -        -\n' ;;
   help) usage; exit 0 ;;
   *) printf 'ctl: unknown verb: %s\n' "$verb" >&2; usage >&2; exit 2 ;;
 esac
