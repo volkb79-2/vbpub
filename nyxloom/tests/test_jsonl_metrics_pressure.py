@@ -185,6 +185,28 @@ def test_a_model_suffix_is_stripped_before_the_lookup(metrics, tmp_path):
     assert metrics.window_for_model("claude-opus-5-5[1m]", home=home)[0] == 200000
 
 
+def test_an_auto_on_a_variant_stops_the_search_for_that_model(metrics, tmp_path):
+    """The lookup tries several SPELLINGS of one model (``x[1m]``, ``x-20261101``,
+    ``x``) and the FIRST entry that names it decides -- including when that entry
+    says "auto".
+
+    Line 1268 returns immediately on an "auto" so a later SPELLING is not consulted;
+    the uncovered edge was the loop continuing to the next name, which only happens
+    when an earlier spelling is "auto" and a later one carries a figure. Without
+    this, a settings file that spells the model two ways could report the second
+    spelling's number for a model whose own setting said "let the harness decide".
+    """
+    home = tmp_path / "home"
+    # The FIRST spelling names the model with a figure-less entry, so the loop must
+    # ADVANCE to the second spelling -- which says "auto" -- rather than stop at the
+    # first match. (An earlier version of this witness put "auto" on the first
+    # spelling, so the loop exited immediately and the edge stayed uncovered.)
+    _settings(home, ".claude/settings.json",
+              {"modelSettings": {"claude-opus-5-5-20261101": {"effortLevel": "high"},
+                                 "claude-opus-5-5": {"autoCompactWindow": "auto"}}})
+    assert metrics.window_for_model("claude-opus-5-5-20261101", home=home) == (None, "unknown")
+
+
 def test_an_all_auto_settings_file_reports_unknown_not_a_default(metrics, tmp_path):
     """A matching model entry of "auto" wins over the top-level figure and the
     lower-priority settings file. The harness will determine this model's real
