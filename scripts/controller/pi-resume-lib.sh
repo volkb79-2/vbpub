@@ -30,7 +30,14 @@ PI_BUSY_MARKERS=('Working' 'Compacting' 'Retrying (' 'Summarizing branch')
 # shellcheck source=resume-lib.sh
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/resume-lib.sh"
 
-pi_capture() { tmux capture-pane -p -t "$pane"; }
+pi_capture() {
+  # `tmux` here is resume-lib.sh's WRAPPER (sourced above), not the binary: that wrapper is what
+  # carries `-S "$CONTROLLER_TMUX_SOCKET"` when ctl-compact.py preflighted on an explicit socket.
+  # It resolves correctly only because this file sources resume-lib.sh BEFORE defining pi_capture,
+  # and nothing asserted that until tests/test-pi-resume-helpers.sh gained its socket cases — a
+  # helper that reached past the wrapper would type into a DIFFERENT server than the one checked.
+  tmux capture-pane -p -t "$pane"
+}
 
 pi_flat_rule() { # $1 = a line: only whitespace and U+2500, at least 20 of them (the box's bottom rule)
   local r=${1//[[:space:]]/}

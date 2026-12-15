@@ -1,0 +1,97 @@
+# agctl's release-gate test claim. Assay owns R0/R1/R3 here and R2 where a base
+# can be established; `run-gate.toml` wires the lanes and stays the outer hang
+# bound. AGC-5 in `KNOWN_ISSUES_TODO_BACKLOG.md`: the project declared only a
+# pytest lane, so a release of this project could not claim the estate's R levels.
+#
+# WHY THESE TARGETS. agctl is a reader: it parses a run's sidecars, a source
+# tree's git state, provider routes and session context. The parser modules are
+# where an unknown estate's OUTPUT decides a verdict, so they are the
+# mutation-worthy surface AGC-5 names: a mutated parser that still passes the
+# suite would mean the suite asserts the happy shape and not the decision.
+# `__init__.py`, `__main__.py` and the two `*_cli.py` shims are excluded on
+# purpose and named here rather than by a glob: they bind argparse to functions
+# the suite already covers, and mutating an argument string proves nothing about
+# a reader's decision.
+schema_version = 2
+
+[lanes.agctl]
+scope = "S1"
+rigor = ["R0", "R1", "R3"]
+enforcement = "gate"
+argv = [
+  "bash", "-c",
+  "PYTHONPATH=src:{root}/libraries/cli-extended/src PYTHONDONTWRITEBYTECODE=1 /opt/tester-venv/bin/python3 -m pytest tests -q --cov=agctl --cov-branch --cov-report=json:coverage.json",
+]
+# cli-extended is a real wheel dependency (CX-D1) and is NOT in tester-unified
+# yet; DESIGN section 2 keeps it a source root rather than a vendored copy. The
+# path is the worktree's own sibling, exactly as run-gate.toml states it.
+env = { PYTHONPATH = "src", PYTHONDONTWRITEBYTECODE = "1" }
+env_passthrough = ["PATH"]
+# The lane-wide deadline covers the baseline run AND the canary. run-gate.toml's
+# outer budget must stay >= this + 5m (the estate-lint check enforces the pairing).
+budget = "20m"
+allow_argv_append = false
+
+# R1/R2/R3 require an explicit snapshot selection. agctl's OWN tree holds no unsafe
+# link, but the snapshot is the REPOSITORY (assay's isolation is repository-wide), and
+# the repository does: `topos/tests/fixtures/inspect_files/_danger/passwd_link` targets
+# `/etc/passwd` — a deliberate fixture of another project's test suite, and the reason
+# `repository` mode failed GIT_FAILED on the first real lane run (2026-12-15T00:42Z).
+# Naming that link is what the omission mechanism exists for; `vm-lab` declares the same
+# link already. A declaration may name ONLY a link assay would otherwise refuse, so this
+# list cannot be widened into an arbitrary exclusion.
+[lanes.agctl.isolation]
+snapshot_selection = "repository-minus-unsafe-symlinks"
+unsafe_symlink_omissions = [
+  "topos/tests/fixtures/inspect_files/_danger/passwd_link",
+  "topos/tests/fixtures/inspect_files/cgroup_escape/system.slice/ssh.service/dangerous_link/passwd_escape",
+  "topos/tests/fixtures/inspect_files/cgroup_nonreg/system.slice/ssh.service/memory.current",
+]
+
+[lanes.agctl.judge]
+language = "python"
+source_roots = ["src"]
+# The estate's floor for a pure-Python package, and a regression guard from the
+# first commit: every line of this package is a decision about what an unknown
+# estate may print.
+fail_under = 100.0
+allow_excluded = false
+require_branch = true
+mode = "whole_target"
+targets = [
+  "src/agctl/bounded.py",
+  "src/agctl/capability.py",
+  "src/agctl/config.py",
+  "src/agctl/context/boundary.py",
+  "src/agctl/context/live.py",
+  "src/agctl/context/model.py",
+  "src/agctl/context/pi_session.py",
+  "src/agctl/context/verbs.py",
+  "src/agctl/creds.py",
+  "src/agctl/estate.py",
+  "src/agctl/gitstate.py",
+  "src/agctl/jobs.py",
+  "src/agctl/providers.py",
+  "src/agctl/routes.py",
+  "src/agctl/runs.py",
+  "src/agctl/sources.py",
+  "src/agctl/state.py",
+]
+# The CLI shims are DELIBERATELY not in `targets`, and this comment is why:
+# `__init__.py`, `__main__.py` and the three `*cli.py` shims bind argparse to
+# functions the suite already covers, so mutating an argument string would prove
+# nothing about a reader's decision. The judged list above is the whole parser
+# surface; assay has no `exclude` key, so an omission is stated here instead.
+[lanes.agctl.judge.coverage]
+format = "coverage-py-json"
+artifact = "coverage.json"
+
+[lanes.agctl.judge.canary]
+# R3: an import-break in a judged module proves the COMPLETE declared gate
+# rejects a known-bad snapshot, independent of whether the mutation campaign's
+# individual tests happen to catch a particular survivor. `sources.py` is chosen
+# because `estate.py` and every CLI path import it: breaking its import fails the
+# suite at collection, which is the unambiguous rejection.
+mechanism = "import-break"
+target = "src/agctl/sources.py"
+budget_per_attempt = "20m"

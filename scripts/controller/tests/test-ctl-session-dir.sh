@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2317  # helpers are invoked through variable assignments and the trap
+# shellcheck disable=SC2329
+# The session-directory contract's CONTAINMENT half (AGC-30 finding 8).
+#
+# The defect: the check used to compare TEXTUAL prefixes, so `../` parents and symlinks
+# spelling the right prefix passed it and `mkdir -p` then wrote outside the session root.
+# Every case here asserts on the RESOLVED path, because that is what gets created.
+#
+# The script is exercised in a THROWAWAY repo (a copy of the script under a fake repo
+# root), so a case can never touch the real `.controller-state/sessions/`.
+set -uo pipefail
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+UNDER_TEST=$SCRIPT_DIR/../ctl-session-dir.sh
+ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ctl-session-dir-test.XXXXXX")
+cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
+trap cleanup EXIT
+fails=0
+
+# A fake repo: <root>/repo/scripts/controller/ctl-session-dir.sh, so REPO resolves to
+# <root>/repo and the session root is <root>/repo/.controller-state/sessions.
+FAKE=$ROOT/repo
+mkdir -p -- "$FAKE/scripts/controller" "$FAKE/.controller-state/sessions"
+cp -- "$UNDER_TEST" "$FAKE/scripts/controller/ctl-session-dir.sh"
+chmod +x "$FAKE/scripts/controller/ctl-session-dir.sh"
+sd=$FAKE/scripts/controller/ctl-session-dir.sh
+
+ok()   { printf 'PASS %s\n' "$1"; }
+bad()  { printf 'FAIL %s\n' "$1"; fails=$((fails + 1)); }
+
+expect_ok() {  # <name> <expected-dir> <args...>
+  local name=$1 expected=$2; shift 2
+  local out
+  if out=$("$sd" "$@" 2>&1) && [[ $out == "$expected" ]]; then
+    ok "$name"
+  else
+    bad "$name (got: $(printf '%s' "$out" | tr '\n' ' '))"
+  fi
+}
+
+expect_refused() {  # <name> <message-fragment> <args...>
+  local name=$1 fragment=$2; shift 2
+  local out rc=0
+  out=$("$sd" "$@" 2>&1) || rc=$?
+  if (( rc == 2 )) && [[ $out == *"$fragment"* ]]; then
+    ok "$name"
+  else
+    bad "$name (rc=$rc, got: $(printf '%s' "$out" | tr '\n' ' '))"
+  fi
+}
+
+# --- the ordinary case still works -------------------------------------------------
+expect_ok 'a plain id resolves under the session root' \
+  "$FAKE/.controller-state/sessions/plain" core --id plain
+[[ -d $FAKE/.controller-state/sessions/plain/compact ]] \
+  || bad 'the standard subdirs are created'
+
+# --- the defect: textual prefix, real escape ---------------------------------------
+expect_refused 'a PARENT component is refused, not just measured textually' \
+  'is NOT under' core --id '../../escape'
+[[ -d $ROOT/escape ]] && bad 'the parent-component escape actually created a directory'
+rm -rf -- "$ROOT/escape"
+
+CTL_SESSION_DIR="$FAKE/.controller-state/sessions/../../escape-env" \
+  expect_refused 'CTL_SESSION_DIR with a parent component is refused too' \
+    'is NOT under' core
+
+# --- symlinks, both shapes ----------------------------------------------------------
+# (a) a symlink whose target EXISTS and is outside the root: resolvable, and the
+#     resolution is what makes the escape visible.
+mkdir -p -- "$ROOT/outside"
+ln -sfn "$ROOT/outside" "$FAKE/.controller-state/sessions/link-out"
+expect_refused 'a SYMLINK to an outside directory is refused by its RESOLVED path' \
+  'is NOT under' core --id link-out
+# (b) a symlink whose target does NOT exist: `realpath -e` cannot resolve it, and it
+#     must be refused BY NAME rather than fall through to a confusing mkdir.
+ln -sfn "$ROOT/dangling-target" "$FAKE/.controller-state/sessions/link-dangling"
+expect_refused 'a DANGLING symlink is refused rather than resolved as a plain name' \
+  'is a SYMLINK' core --id link-dangling
+[[ -d $FAKE/.controller-state/sessions/link-dangling ]] \
+  && bad 'a dangling symlink was turned into a real directory'
+rm -f -- "$FAKE/.controller-state/sessions/link-out" "$FAKE/.controller-state/sessions/link-dangling"
+
+# --- names that are not plain directory names ---------------------------------------
+expect_refused 'an id containing a slash is refused' \
+  'not a plain directory name' core --id 'a/b'
+# `..` RESOLVES (its parent exists), so the containment rule catches it first and
+# names the resolved path -- a more useful message than "not a plain name", and the
+# one an operator can act on.
+expect_refused 'an id of .. is refused by its RESOLVED parent' \
+  'is NOT under' core --id '..'
+CTL_SESSION_DIR='relative/path' \
+  expect_refused 'a relative CTL_SESSION_DIR is refused' \
+    'must be absolute' core
+expect_refused 'a role name with a slash is refused' \
+  'plain role name is required' 'a/b'
+
+# --- an EMPTY directory name cannot be built ---------------------------------------
+expect_refused 'an empty --id is refused at the flag' '--id needs a value' core --id ''
+
+# --- print-export reports the RESOLVED directory, not the caller's spelling ---------
+out=$(cd "$ROOT" && CTL_SESSION_DIR="$FAKE/.controller-state/sessions/./norm" "$sd" core --print-export 2>&1)
+if [[ $out == "export CTL_SESSION_DIR=$FAKE/.controller-state/sessions/norm"* ]]; then
+  ok 'print-export emits the RESOLVED path'
+else
+  bad "print-export emitted the caller's spelling: $out"
+fi
+
+# --- the real checkout is never touched ---------------------------------------------
+# An `A && ok || bad` chain is not if-then-else (SC2015): use a real branch, because
+# here the two outcomes are the two VERDICTS and running both would be nonsense.
+leaked=$(find /workspaces/vbpub/.controller-state/sessions -maxdepth 1 \
+  \( -name 'esc*' -o -name 'evil*' \) 2>/dev/null)
+if [[ -z $leaked ]]; then
+  ok 'no probe directory leaked into the real session root'
+else
+  bad "a probe directory leaked into the real session root: $leaked"
+fi
+
+printf '\n%s\n' "$( (( fails == 0 )) && echo 'test-ctl-session-dir: ALL PASS' || echo "test-ctl-session-dir: $fails FAILED" )"
+exit $(( fails > 0 ? 1 : 0 ))

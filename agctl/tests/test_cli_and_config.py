@@ -174,3 +174,64 @@ def test_a_toml_without_a_runs_table_contributes_no_legacy_dirs(tmp_path):
 
     assert resolved.toml_state == "loaded"
     assert resolved.toml_legacy_dirs == ()
+
+
+def test_a_selection_policy_is_validated_at_load(tmp_path):
+    # AGC-12's policy is read by EVERY verb that loads agctl.toml, so a malformed floor must
+    # refuse at LOAD rather than only at the one verb that happens to select.
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ag_config.TOML_NAME).write_text(
+        '[[selection]]\nrole = "impl"\nroutes = ["a"]\nmin_effort = "high"\n',
+        encoding="utf-8",
+    )
+
+    resolved = ag_config.load({"CONTROLLER_HOME": str(home)}, cwd=tmp_path)
+
+    (policy,) = resolved.selection
+    assert policy.role == "impl"
+    assert policy.routes == ("a",)
+    assert policy.min_effort == "high"
+
+
+def test_a_selection_entry_that_is_not_a_table_is_refused(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    # `selection = [...]` with a scalar element: the array parses but the element does not.
+    (home / ag_config.TOML_NAME).write_text(
+        'selection = [42]\n', encoding="utf-8"
+    )
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_config.load({"CONTROLLER_HOME": str(home)}, cwd=tmp_path)
+
+    assert "must be a table" in str(raised.value)
+    assert str(home / ag_config.TOML_NAME) in str(raised.value)
+
+
+def test_two_policies_for_one_role_are_refused(tmp_path):
+    # `select()` takes a role; two policies for one role would force it to guess which the
+    # controller meant, so the duplicate is refused at the file rather than at the verb.
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ag_config.TOML_NAME).write_text(
+        '[[selection]]\nrole = "impl"\nroutes = ["a"]\n\n'
+        '[[selection]]\nrole = "impl"\nroutes = ["b"]\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_config.load({"CONTROLLER_HOME": str(home)}, cwd=tmp_path)
+
+    assert "duplicates the policy role 'impl'" in str(raised.value)
+
+
+def test_a_selection_that_is_not_an_array_of_tables_is_refused(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ag_config.TOML_NAME).write_text('[selection]\nrole = "impl"\n', encoding="utf-8")
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_config.load({"CONTROLLER_HOME": str(home)}, cwd=tmp_path)
+
+    assert "[[selection]] must be an array of tables" in str(raised.value)

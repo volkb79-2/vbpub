@@ -218,6 +218,41 @@ def test_a_verdict_line_for_another_lane_is_not_this_lanes_verdict(tmp_path):
     assert result.verdict_source == "result.json"
 
 
+def test_a_binding_verified_record_outranks_a_lane_log_verdict_line(tmp_path):
+    """CTL-118: `collect` refuses a PASS whose log does not bind the requested sha.
+
+    The log line is written INSIDE the container and survives the refusal; the record
+    is written only after the runner verified the binding. So when the record says
+    `binding: verified`, a log line for this lane must not override its verdict.
+    """
+    _gate_dir(
+        tmp_path, "rgw-tests-3",
+        meta='{"host": "v1001", "project_dir": "cmru", "lane": "tests", "sha": "5e02d731b"}',
+        result='{"lane": "tests", "verdict": "FAIL", "exit_code": 1, "sha": "5e02d731b", "project_dir": "cmru", "binding": "verified"}',
+        lane_log="noise\nrun-gate: lane 'tests' verdict PASS; exit_code 0\n",
+    )
+
+    (result,) = ag_sources.read_results(_config(tmp_path))
+
+    assert result.verdict == "FAIL"
+    assert result.verdict_source == "result.json: binding verified"
+
+
+def test_an_unverified_record_does_not_outrank_the_lane_log(tmp_path):
+    """`binding: requested` means the runner never confirmed the sha; the log line stands."""
+    _gate_dir(
+        tmp_path, "rgw-tests-4",
+        meta='{"host": "v1001", "project_dir": "cmru", "lane": "tests", "sha": "5e02d731b"}',
+        result='{"lane": "tests", "verdict": "FAIL", "exit_code": 1, "sha": "5e02d731b", "project_dir": "cmru", "binding": "requested"}',
+        lane_log="run-gate: lane 'tests' verdict PASS; exit_code 0\n",
+    )
+
+    (result,) = ag_sources.read_results(_config(tmp_path))
+
+    assert result.verdict == "PASS"
+    assert result.verdict_source.endswith("lane.log: run-gate verdict line")
+
+
 def test_a_run_without_a_readable_meta_file_is_stated_unknown(tmp_path):
     _gate_dir(tmp_path, "rgw-odd", meta=None, result=None, lane_log=None)
 

@@ -1945,6 +1945,17 @@ post-release merge may conflict:
        e.g. .worktrees/cmru-release-20260819_143022-assay-abc123
 ```
 
+An unscoped many-project run uses the same command and recovery path:
+
+```bash
+cmru release
+cmru release --resume .worktrees/cmru-release-20261215_081234-40-projects-1a2b3c4d5e6f-abc123
+```
+
+The second line illustrates the bounded `<N>-projects-<short-hash>` name printed for a retained
+candidate; use the actual path from the failed run. Resume and cleanup read the full project
+selection from the transaction scope record, so the directory name need not list every project.
+
 Uncommitted changes under a selected project's path refuse a real HEAD release: the tag must name
 a committed source state. `--allow-uncommitted` is meaningful only with explicit
 `--from-origin-main`, where it knowingly omits those edits from the fetched snapshot. It is

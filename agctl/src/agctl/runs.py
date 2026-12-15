@@ -37,7 +37,9 @@ RUN_SCHEMA = "agctl-run/1"
 REGISTRY_STATES = ("launching", "running", "ended")
 
 # The extensions of a legacy record set, longest suffix first so `last.txt` is not read as `txt`.
-EXTENSIONS = ("last.txt", "done", "live", "wt", "route", "thread", "lock")
+# `review` is the review OWNER's receipt, not a verdict: its presence means the wrapper has
+# claimed the name and has not finished adjudicating (AGC-30 #4).
+EXTENSIONS = ("last.txt", "done", "live", "review", "wt", "route", "thread", "lock")
 
 OUTCOME_PREFIX = "OUTCOME="
 EXIT_PREFIX = "EXIT="
@@ -74,8 +76,18 @@ class RunRecord:
     paths: dict[str, Path] = field(default_factory=dict, repr=False)
 
     def state(self) -> str:
-        """`ended` or `active`; DIED is the caller's decision from the lock, never this reader's."""
+        """`ended` or `active`; DIED is the caller's decision from the lock, never this reader's.
 
+        A review OWNER's receipt (`<run>.review`) outranks `.done`. The child job wrapper
+        writes `.done` the instant the reviewer settles, but the review wrapper adjudicates
+        only afterwards -- it compares the reviewed tree and saves the report, and a poll taken
+        between those two moments must not read as a clean finish (AGC-30 #4). The receipt is
+        therefore the FIRST thing read here, and a run carrying one is ACTIVE whatever `.done`
+        already says.
+        """
+
+        if "review" in self.files:
+            return ACTIVE
         if self.registry_state == "ended" or "done" in self.files:
             return ENDED
         return ACTIVE

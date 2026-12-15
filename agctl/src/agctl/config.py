@@ -157,6 +157,10 @@ class Config:
     repo: str | None = None
     context: ContextSettings = field(default_factory=ContextSettings)
     role_profiles: tuple[RoleProfile, ...] = ()
+    # The AGC-12 selection policies, validated at load ([[selection]] in agctl.toml). Typed
+    # loosely here and narrowed by `selection.build_policy`, because importing `selection`
+    # at module scope would close a cycle through this module's own `ConfigError`.
+    selection: tuple[object, ...] = ()
 
 
 def expand(value: str, base: Path) -> Path:
@@ -286,16 +290,37 @@ def _role_profile(raw: object, position: int, path: Path) -> RoleProfile:
     )
 
 
-def _read_toml(path: Path) -> tuple[tuple[Path, ...], ContextSettings, tuple[RoleProfile, ...]]:
-    """Read strict runs, context and role-profile settings from one ``agctl.toml``."""
+def _selection_table(raw: object, position: int, path: Path) -> object:
+    """One `[[selection]]` table: validated HERE, through `selection.build_policy`.
+
+    The policy is validated at load rather than at use, so a malformed floor refuses every
+    verb that reads this file instead of one that happens to select. Imported lazily: the
+    cycle is config → selection → config (for `ConfigError`), and a lazy import is the
+    smallest break in it.
+    """
+
+    from .selection import build_policy
+
+    if not isinstance(raw, dict):
+        raise ConfigError(
+            f"{path}: [[selection]] entry {position} must be a table, found "
+            f"{type(raw).__name__}"
+        )
+    return build_policy(raw, path=path)
+
+
+def _read_toml(
+    path: Path,
+) -> tuple[tuple[Path, ...], ContextSettings, tuple[RoleProfile, ...], tuple[object, ...]]:
+    """Read strict runs, context, role-profile and selection settings from one ``agctl.toml``."""
 
     if not path.is_file():
-        return (), ContextSettings(), ()
+        return (), ContextSettings(), (), ()
     try:
         document = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ConfigError(f"{path}: cannot be read as TOML ({error})") from None
-    unknown_top = sorted(set(document) - {"runs", "context", "role_profile"})
+    unknown_top = sorted(set(document) - {"runs", "context", "role_profile", "selection"})
     if unknown_top:
         raise ConfigError(f"{path}: top level names unknown key(s): {', '.join(unknown_top)}")
 
@@ -326,7 +351,17 @@ def _read_toml(path: Path) -> tuple[tuple[Path, ...], ContextSettings, tuple[Rol
     if len(profile_ids) != len(set(profile_ids)):
         duplicate = next(profile_id for profile_id in profile_ids if profile_ids.count(profile_id) > 1)
         raise ConfigError(f"{path}: [[role_profile]].id duplicates profile id {duplicate!r}")
-    return legacy, context, profiles
+
+    selection_raw = document.get("selection", [])
+    if not isinstance(selection_raw, list):
+        raise ConfigError(f"{path}: [[selection]] must be an array of tables")
+    selections = tuple(_selection_table(item, index, path) for index, item in enumerate(selection_raw, 1))
+    # Two policies for one role: `select()` would have to guess which the controller meant.
+    roles = [getattr(policy, "role") for policy in selections]
+    if len(roles) != len(set(roles)):
+        duplicate_role = next(role for role in roles if roles.count(role) > 1)
+        raise ConfigError(f"{path}: [[selection]].role duplicates the policy role {duplicate_role!r}")
+    return legacy, context, profiles, selections
 
 
 def load(env: Mapping[str, str] | None = None, *, cwd: Path | None = None) -> Config:
@@ -352,7 +387,7 @@ def load(env: Mapping[str, str] | None = None, *, cwd: Path | None = None) -> Co
             # The caller named a file that has no other source: absence is a configuration
             # error, never silently "no settings".
             raise ConfigError(f"{TOML_VAR}={explicit}: file does not exist")
-    legacy, context, profiles = _read_toml(toml_path)
+    legacy, context, profiles, selections = _read_toml(toml_path)
     toml_state = "loaded" if toml_path.is_file() else "absent"
 
     repo_state: Path | None = None
@@ -377,4 +412,5 @@ def load(env: Mapping[str, str] | None = None, *, cwd: Path | None = None) -> Co
         repo=repo,
         context=context,
         role_profiles=profiles,
+        selection=selections,
     )

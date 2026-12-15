@@ -299,6 +299,41 @@ def test_a_record_without_a_done_file_is_active(tmp_path):
     assert record.exit_code is None
 
 
+def test_a_done_file_alone_still_reports_ended(tmp_path):
+    # The receipt must not make an adjudicated review look active. Without one,
+    # `.done` is the record and the run is over -- the shape every implementer
+    # run has, and the one the estate's ended count is computed from.
+    _write(tmp_path, "runs", "p.done", "EXIT=0 OUTCOME=SUCCESS\n")
+
+    record = ag_runs.read(_config(tmp_path)).by_id("p")
+
+    assert record.state() == ag_runs.ENDED
+
+
+def test_a_review_receipt_outranks_the_childs_done_file(tmp_path):
+    # AGC-30 #4. The child job wrapper writes `.done` the instant the reviewer
+    # settles, but the review wrapper adjudicates afterwards -- so while the
+    # owner's receipt is present the review is NOT over, whatever `.done` says.
+    # A reader that consulted `.done` first would report a clean finish for a
+    # review about to be refused.
+    _write(tmp_path, "runs", "p.done", "EXIT=0 OUTCOME=SUCCESS\n")
+    _write(
+        tmp_path,
+        "runs",
+        "p.review",
+        "STATE=PENDING\nOWNER_PID=12345\nOWNER_START_TICKS=99\nWHAT=head=abc\n",
+    )
+
+    record = ag_runs.read(_config(tmp_path)).by_id("p")
+
+    assert record.state() == ag_runs.ACTIVE
+    # The receipt is a claim, not a verdict: it must not inject a REVIEW-* token
+    # into the parsed outcome, or a pending review would read as a refused one.
+    assert record.review == ""
+    assert record.exit_code == 0
+    assert record.outcome == "SUCCESS"
+
+
 def test_an_unlistable_runs_directory_costs_its_records_but_not_the_others(tmp_path, monkeypatch):
     import agctl.bounded as bounded_module
 

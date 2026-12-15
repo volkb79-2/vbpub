@@ -77,23 +77,29 @@
 #                            implementer-yield-block.md (experiment E-021,
 #                            rendered for this run name; see E021_SOFT and
 #                            E021_HARD below).
-#   review                   pi's argv ALWAYS carries the read-only set defined
-#                            ONCE in pi-review-argv beside this script (no tool
-#                            that can run a program and none that can write), a
-#                            caller's PI_EXTRA_ARGS is refused by name when it
-#                            would add or widen tools, extensions, skills, prompt
-#                            templates or project trust, and every prompt gets
-#                            the fixed review rule paragraph in
-#                            review-prompt-rules.md instead.
+#   review                   pi's argv ALWAYS carries the extension switches
+#                            defined ONCE in pi-review-argv beside this script
+#                            (`--no-extensions --no-mcp`), a caller's
+#                            PI_EXTRA_ARGS is refused by name when it would add
+#                            or widen extensions, skills, prompt templates or
+#                            project trust, and every prompt gets the fixed
+#                            review rule paragraph in review-prompt-rules.md
+#                            instead.
+#
+# The review mode used to narrow pi's TOOLS to `read,grep,find,ls`. That is
+# REVERSED (operator 2026-12-13, record §12.1: a role is a PROMPT, never a
+# sandbox): a reviewer may run the test that proves its finding and may commit
+# a small fix under its own trailer, and `h-pi-review.sh` adjudicates the
+# worktree before/after so an unreported change is caught by measurement.
 #
 # Why a mode and not a caller convention: a review launched or RESUMED through
-# this wrapper directly (not through pi-review.sh) used to get the full
-# implementer tools unless the caller remembered to export the seam. A pi
-# reviewer once ran kill/trap scripts in the shared devcontainer for two hours,
-# and "the caller remembers" is exactly the kind of rule that does not hold. The
-# mode is therefore the wrapper's own switch, and the tool list has one
-# definition (pi-review-argv) shared with pi-review.sh, which sets the mode
-# instead of carrying a second copy of the literal list.
+# this wrapper directly (not through pi-review.sh) gets the wrong rule paragraph
+# unless the caller remembers to export the seam. A pi reviewer once ran
+# kill/trap scripts in the shared devcontainer for two hours, and "the caller
+# remembers" is exactly the kind of rule that does not hold. The mode is
+# therefore the wrapper's own switch, and the argv has one definition
+# (pi-review-argv) shared with pi-review.sh, which sets the mode instead of
+# carrying a second copy of the list.
 #
 # PI_TRANSPORT selects how pi is spoken to:
 #
@@ -250,6 +256,12 @@ caller_pi_extra_args_set=0
 caller_pi_run_mode=${PI_RUN_MODE-}
 caller_pi_run_mode_set=0
 [[ -v PI_RUN_MODE ]] && caller_pi_run_mode_set=1
+# The cross-harness selector (AGC-10) is captured with exactly the same rule as
+# its pi alias above: a caller's own request must not be flipped by a stale
+# `PI_RUN_MODE` or `AGENT_ROLE` line in the host's controller.local.env.
+caller_agent_role=${AGENT_ROLE-}
+caller_agent_role_set=0
+[[ -v AGENT_ROLE ]] && caller_agent_role_set=1
 caller_pi_transport=${PI_TRANSPORT-}
 # shellcheck source=lib.sh
 # shellcheck disable=SC1091 # lib.sh is linted separately; the source path is resolved at runtime.
@@ -295,6 +307,10 @@ if (( caller_pi_extra_args_set == 1 )); then PI_EXTRA_ARGS=$caller_pi_extra_args
 # file with `set -a`). A caller that sets nothing keeps whatever the file says;
 # an explicit empty value stays empty and is refused below.
 if (( caller_pi_run_mode_set == 1 )); then PI_RUN_MODE=$caller_pi_run_mode; fi
+# AGENT_ROLE is restored for the same reason and by the same rule: it is the
+# cross-harness selector (AGC-10), so a host file must not be able to decide a
+# caller's role for it either.
+if (( caller_agent_role_set == 1 )); then AGENT_ROLE=$caller_agent_role; fi
 # The transport is restored like PI_THINKING: only a NON-EMPTY caller value
 # beats controller.local.env. A stale `PI_TRANSPORT=rpc` in a host's file must
 # not decide how a caller's launch speaks to pi, and a caller that exported the
@@ -360,19 +376,35 @@ fi
 # nothing takes the default, one that named something wrong is told so.
 requested_mode=''
 request_origin=''
-if [[ -v PI_RUN_MODE ]]; then
-  requested_mode=$PI_RUN_MODE
-  case $requested_mode in
-    implementer | review) ;;
-    *)
-      echo "PI_RUN_MODE must be 'implementer' or 'review' (got '$requested_mode')" >&2
-      exit 2
-      ;;
+requested_role=''
+# TWO SPELLINGS, ONE DECISION (AGC-10). `AGENT_ROLE` is the cross-harness name
+# and `PI_RUN_MODE` its one-release pi alias; `agent_role` (lib.sh) owns which of
+# them wins and refuses a caller-side disagreement, so this block never
+# reimplements that precedence. pi's OWN mode vocabulary stays
+# `implementer|review` -- it is the `.mode` record's grammar and every resume
+# path reads it -- so the canonical role is TRANSLATED here and kept aside in
+# `requested_role` for the record and the rule-paragraph choice.
+#
+# `series-reviewer` is accepted and runs as a review today: pi's review template
+# carries no series-scope paragraph yet (the tracked role templates arrive
+# separately), but the ROLE is recorded as itself so no information is lost and
+# the paragraph is purely additive later.
+role_named=0
+[[ -v PI_RUN_MODE || -v AGENT_ROLE ]] && role_named=1
+if (( role_named )); then
+  requested_role=$(agent_role pi implementer "$caller_agent_role_set" "$caller_pi_run_mode_set") || exit 2
+  case $requested_role in
+    implementer) requested_mode=implementer ;;
+    reviewer | series-reviewer) requested_mode=review ;;
   esac
   # Who named it decides what it may do: a CALLER's value is a request (it may
   # narrow a recorded implementer run to review), while a value only the host's
   # controller.local.env supplied is a DEFAULT for launches that name none.
-  if (( caller_pi_run_mode_set == 1 )); then request_origin=caller; else request_origin=local-env; fi
+  if (( caller_agent_role_set == 1 || caller_pi_run_mode_set == 1 )); then
+    request_origin=caller
+  else
+    request_origin=local-env
+  fi
 fi
 mode_record=$CONTROLLER_RUNS_DIR/$name.mode
 session_modes_dir=$CONTROLLER_RUNS_DIR/session-modes
@@ -852,8 +884,12 @@ fi
 # and it is APPENDED to the prompt of every launch; a launch without it is
 # refused rather than started without the rule (the same fail-closed shape as
 # the signal guard and the continuation prompt above).
+# The paragraph is chosen by the ROLE (AGC-10), so `series-reviewer` gets the
+# whole-diff scope paragraph and not the per-package one. It runs under pi's
+# `review` MODE (the tool/extension contract is the same); only the text differs.
 rules_file=$SCRIPT_DIR/implementer-prompt-rules.md
 [[ $run_mode != review ]] || rules_file=$SCRIPT_DIR/review-prompt-rules.md
+[[ ${requested_role:-} != series-reviewer ]] || rules_file=$SCRIPT_DIR/series-review-prompt-rules.md
 if [[ ! -r $rules_file ]]; then
   echo "pi $run_mode prompt rule file is missing or unreadable: $rules_file" >&2
   echo '  every launch appends its fixed rule paragraph; a prompt without it is not the contract this wrapper promises' >&2
@@ -1132,6 +1168,10 @@ recheck_claimed_resume_mode() {
       return 2
     }
     rules_file=$SCRIPT_DIR/review-prompt-rules.md
+    # Same role rule as the main selection above: a series review's paragraph is
+    # the whole-diff one. Resolved HERE too because this is the continuation path,
+    # and a continuation that silently switched scope would be the same defect.
+    [[ ${requested_role:-} != series-reviewer ]] || rules_file=$SCRIPT_DIR/series-review-prompt-rules.md
     if [[ ! -r $rules_file ]]; then
       echo "pi review prompt rule file is missing or unreadable: $rules_file" >&2
       return 2
@@ -1551,6 +1591,12 @@ printf '%s\n' "$route_record" > "$out/$name.route"
 # got past every refusal, so a refused launch cannot change the mode a resume
 # will be forced into.
 printf '%s\n' "$run_mode" > "$out/$name.mode"
+# The CANONICAL role rides beside it (AGC-10). `.mode` keeps its two-word grammar
+# because every resume path reads it, so `series-reviewer` would otherwise be
+# indistinguishable from `reviewer` on a later resume and silently downgraded. A
+# resume reads this file and re-states the role it records; the mode stays the
+# authority for the tool set, exactly as before.
+printf '%s\n' "$(agent_role_canonical "${requested_role:-$run_mode}")" > "$out/$name.role"
 if [[ $mode == resume ]]; then
   rm -f -- "$out/$name.done"
   printf '%s\n' "$session_id" > "$out/$name.thread"

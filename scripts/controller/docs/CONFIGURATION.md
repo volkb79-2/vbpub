@@ -80,8 +80,7 @@ that derives it or validates it elsewhere:
 
 This is shell-assignment syntax PARSED (not sourced as a script) by
 `controller_load_config` (`scripts/controller/lib.sh`) in every controller tool:
-one `NAME=value` per line; a value is expanded with `eval`, so a substitution
-such as `A=$(cmd)` still runs. A line that is not a blank, comment, or
+one `NAME=value` per line. A line that is not a blank, comment, or
 `NAME=value` assignment is REFUSED with its leading token and line number, and
 an assignment whose value expansion fails is refused under its key; neither is
 skipped. `$'...'` ANSI-C quoting remains supported, so a newline inside a value
@@ -91,6 +90,25 @@ naming the `mv`; the new name wins when both exist, and
 `CONTROLLER_CONFIG_HOST_FILE` replaces the search entirely. `ctl-doctor.sh`
 preflights the same assignments-only shape, but the loader itself now enforces
 it for every caller.
+
+### The expansion grammar (AGC-30 finding 9)
+
+**SUPPORTED in a value:** parameter expansion (`$NAME`, `${NAME}`, and the usual
+bash operators) over variables set EARLIER in the same load, and command
+substitution (`$(...)`) or backticks. **A single-quoted value is LITERAL** and is
+never expanded. Anything else — a heredoc, a redirect, a background `&`, a
+pipeline or a `;` command list outside a substitution — is REFUSED with its
+file, line and key, because the alternative is `eval`ing it. A substitution that
+FAILS is refused too; before this a silently-failing `$(...; false)` was carried
+as an empty value and the load reported success. FAILURE REPORTS NAME THE FILE,
+LINE AND KEY and never repeat the substituted command's own diagnostic, which
+may be the very value that must not appear in a read-only report.
+
+**A substitution is a command the file asks to run**, so a read-only load
+(`ctl-doctor.sh`) still executes it. That is the price of supporting command
+substitution at all and the reason this file is host-owned and never committed;
+the alternative (an inert loader) would change what every existing host file
+means.
 Set the selected
 Codex profile directories, shared Codex session database, controller checkout,
 OpenCode command if needed, chosen CMRU engine venv, and provider token-file
@@ -124,7 +142,7 @@ Useful settings:
 | `E021_SOFT` / `E021_HARD` | The implementer's yield thresholds. Their DEFAULT is `context-policy.json`'s `soft_tokens`/`hard_tokens` (read by BOTH `pi-impl.sh` and `pi-ctx-extension.js`, so what the agent is TOLD and what the harness ENFORCES cannot disagree). Currently `220000`/`252000`: the soft threshold moved from 120000 (operator 2026-12-05) because an early yield is a LOSS for deepseek — measured, `agctl/docs/CONTEXT-ECONOMICS.md`. A caller may override both; they are validated at launch. |
 | `PI_TRANSPORT` | `print` (default, also when unset or empty) or `rpc`. `rpc` starts `pi-rpc-driver.py` instead of `pi -p --mode json -- <prompt>`: only the start of the argv changes, and a live run then accepts `state`, `steer`, `abort` and `compact` through `pi-run-ctl.sh`. A non-empty caller value beats `controller.local.env`, restored exactly like `PI_THINKING`; any other value is refused with exit 2 before the run name is claimed, and so is a missing or unreadable `pi-rpc-driver.py` beside the script. |
 | `PI_RUN_CTL_FROM` | Default sender recorded in a command queued by `pi-run-ctl.sh`; defaults to `controller` and is overridden per call by `--from <name>`. The name must match `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. |
-| `PI_RUN_MODE` | `implementer` (default) or `review`. Implementer bash and user `!`/`!!` commands run through the fixed PID namespace extension; extension discovery is disabled and worktree settings cannot replace it. Review mode puts the read-only set from `pi-review-argv` in the wrapper's own argv, refuses a `PI_EXTRA_ARGS` that would widen it, appends `review-prompt-rules.md` to every prompt and records `<runs-dir>/<run>.mode` plus `<runs-dir>/session-modes/<session-id>` (before pi on resume, after pi returns on a first launch). A resume requires an exact id in a session-mode record, `.thread`, or the bounded 64 KiB head of a run `.jsonl`; matching review mode or review material remains sticky across run names, including while a first review is running. Forced name reuse persists the old session mode before retiring its `.thread` and `.jsonl`, and refuses if that mode cannot be established. A caller implementer request on a recorded review is refused. Session records are monotonic. A value supplied only by `controller.local.env` is a default for launches that name none, never a request against a record. |
+| `PI_RUN_MODE` | `implementer` (default) or `review`. Implementer bash and user `!`/`!!` commands run through the fixed PID namespace extension; extension discovery is disabled and worktree settings cannot replace it. Review mode puts the read-only set from `pi-review-argv` in the wrapper's own argv, refuses a `PI_EXTRA_ARGS` that would widen it, appends `review-prompt-rules.md` to every prompt and records `<runs-dir>/<run>.mode` plus `<runs-dir>/session-modes/<session-id>` (before pi on resume, after pi returns on a first launch). A resume requires an exact id in a session-mode record, `.thread`, or the bounded 64 KiB head of a run `.jsonl`; matching review mode or review material remains sticky across run names, including while a first review is running. Forced name reuse persists the old session mode before retiring its `.thread` and `.jsonl`, and refuses if that mode cannot be established. A caller implementer request on a recorded review is refused. Session records are monotonic. A value supplied only by `controller.local.env` is a default for launches that name none, never a request against a record. **One-release alias of `AGENT_ROLE`** (AGC-10): `agent_role` reads it, so `PI_RUN_MODE=review` and `AGENT_ROLE=reviewer` are the same launch. The review argv it selects is `--no-extensions --no-mcp` only — the tool narrowing is reversed (2026-12-13). |
 | `PI_EXTRA_ARGS` | Extra pi argv elements, one per line. Refused for the launch contract `pi-impl.sh` owns. Extension load/disable spellings are classified once and refused in both modes: implementer mode must keep its fixed namespace extension, and review mode cannot enable extensions; review mode also refuses every extra element because its argv owns the tool selection. An explicitly exported empty value suppresses a `controller.local.env` value; unset allows that local value to be used. |
 | `CONTROLLER_OD_PREFER_EXPIRING` | Set to `1` to prefer the available Open Design account with the soonest recorded `window_end_epoch`; defaults to `0`. |
 | `CONTROLLER_OD_UNKNOWN_BLOCK_SECONDS` | Positive integer seconds to block an account when a 402 has no parseable reset time; defaults to `21600` (6 hours). |
@@ -169,8 +187,8 @@ Useful settings:
 | `CTX_SOFT_AGENT` | Agent soft threshold in tokens; default `200000`. Below it an agent gets only the context marker; from it, finish or return PARTIAL with a handoff report. |
 | `CTX_HOOK_ROLE` | `agent` or `controller`: the live hook's name for the session-kind override (`--session-kind` and `CTX_SESSION_KIND` win). |
 | `CTX_EXTRACT_CMD` | The extract command `hooks/ctx-hooks.py` runs; defaults to `nyxloom-harness` on `PATH`. |
-| `CTX_READBACK_BUDGET_TOKENS` | Readback budget for a controller session; defaults to `30000` (a spawned session's controller passes a smaller flag or this variable). |
-| `CTX_READBACK_TAIL_PROSE_TOKENS` | Recent-prose tail of the readback; defaults to `10000`. Passed as `--tail-prose-tokens` only when the INSTALLED extract's `--help` lists that option (the 0.13.0 does not); otherwise it is left out and named in the record's `dropped` list. |
+| `CTX_READBACK_BUDGET_TOKENS` | Readback budget for a controller session. Its DEFAULT is `context-policy.json`'s `controller.readback_budget_tokens` (`30000`), so an override is only the env var; a spawned session's controller passes a smaller flag or this variable. |
+| `CTX_READBACK_TAIL_PROSE_TOKENS` | Recent-prose tail of the readback; its default is `context-policy.json`'s `controller.readback_tail_prose_tokens` (`10000`). Passed as `--tail-prose-tokens` only when the INSTALLED extract's `--help` lists that option (the 0.13.0 does not); otherwise it is left out and named in the record's `dropped` list. |
 | `CTX_READBACK_GOAL_FILE` | Optional file pinning the readback's goal anchor instead of the session's first prompt. Same probe rule as the tail: `--goal-file` is passed only when the installed extract lists it, else it is `dropped`. |
 | `CTX_READBACK_GOAL_PROMPT` | `1` adds the session's first prompt as the goal anchor (`--goal-prompt`); implied by `CTX_SESSION_KIND=spawned`; a controller does not get it unless set. `CTX_READBACK_GOAL_FILE` wins. `--goal-prompt` follows the same probe rule as the other two. |
 | `CTX_READBACK_REDACT_PATTERNS` | Regexes, one per line, forwarded to the extract as `--redact-pattern` (the flag `--redact-pattern` is repeatable too). A matching paragraph is replaced in the whole readback, tail included. The hook shows `<REGEX>` in every command it logs, stores or prints. When patterns are configured it also withholds the extract's error text from its records (nyxloom 0.13.0 prints an invalid pattern there) and rewrites the readback's `[redacted paragraph -- matched ...` placeholder lines to `[redacted paragraph]` (0.13.0 names the matching pattern there). A readback built by hand is not rewritten, so never put a literal secret into a pattern. An invalid regex makes the extract refuse, so the build fails closed. |
@@ -189,7 +207,8 @@ full old-literal → key → line mapping.
 
 | Key | Default | Script that used to carry it inline |
 |---|---|---|
-| `CODEX_RUN_MODE` | `implementer` | `codex-impl.sh` |
+| `AGENT_ROLE` | `implementer` | `lib.sh` `agent_role()` — the cross-harness role (AGC-10) |
+| `CODEX_RUN_MODE` | `implementer` | `codex-impl.sh` (one-release alias of `AGENT_ROLE`) |
 | `CONTROLLER_RUN_FORCE` | `0` | `codex-impl.sh`, `pi-impl.sh` |
 | `OPENCODE_COMMAND`, `OPENCODE_PROVIDER` | `opencode`, `opendesign_github2` | `opencode-impl.sh` |
 | `PI_CTL_BIN`, `PI_CTL_STARTUP_TIMEOUT_SECONDS` | `pi`, `30` | `pi-ctl-launch.sh` |

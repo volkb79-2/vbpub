@@ -38,6 +38,89 @@ controller_config_line_kind() {
   fi
 }
 
+controller_config_value_is_expandable() {
+  # $1 = a configuration value (already stripped of outer quoting), $2 = file,
+  # $3 = line number, $4 = key. Refuses text this loader cannot interpret.
+  #
+  # The grammar is DELIBERATELY narrow, because the alternative is `eval`, and
+  # `eval` on a file's text executes it. Both real host files in this estate use
+  # parameter expansion only (0 of 47 lines carry `$(`); this refusal is about
+  # the shapes a typo produces, not about restricting what hosts write.
+  #
+  # REFUSED: a heredoc redirect, an inline output redirect, a background `&`, a
+  # pipeline outside a substitution, a `;`-separated command list at the top
+  # level. SUBSTITUTIONS are where these live legitimately, so the scan first
+  # BLANKS each `$(...)` and each backtick pair and then looks -- a value like
+  # `CONTROLLER_PROGRAM_DIR=$(git rev-parse --show-toplevel)` must still pass.
+  #
+  # Nothing a caller can write here reaches the message: only the file, the
+  # line and the key are printed (AGC-30 #9: "report only the file, line and
+  # field on failure"), because the text may be the very value that must not
+  # appear in a read-only command's output.
+  local value=$1 file=$2 line_no=$3 key=$4
+  local scrubbed=$value
+  # shellcheck disable=SC2016 # the PATTERNS are literal: `$(` and a backtick are what is being matched
+  local sub_re='[$][(][^()]*[)]' tick_re='`[^`]*`'
+  while [[ $scrubbed =~ $sub_re ]]; do scrubbed=${scrubbed//${BASH_REMATCH[0]}/ }; done
+  while [[ $scrubbed =~ $tick_re ]]; do scrubbed=${scrubbed//${BASH_REMATCH[0]}/ }; done
+  local shape=''
+  # Globs, not `=~`: the patterns here are single CHARACTERS, and a `[\ ]\>`-style
+  # regexp class both reads as a bracket expression and gets `shellcheck` into a
+  # worse mood than a case is.
+  case $scrubbed in
+    *'<<'*) shape='a heredoc' ;;
+    *' > '*) shape='an output redirect' ;;
+    *' < '*) shape='an input redirect' ;;
+    *'>'*) [[ ${scrubbed%>\*} == *' ' ]] && shape='an output redirect' ;;
+    *'<'*) [[ ${scrubbed%<\*} == *' ' ]] && shape='an input redirect' ;;
+    *) shape='' ;;
+  esac
+  if [[ -z $shape && $scrubbed == *'&'* ]]; then shape='a background command'; fi
+  if [[ -z $shape ]]; then
+    local outside=${scrubbed//\"/}
+    if [[ $outside == *'|'* ]]; then shape='a pipeline outside a substitution'; fi
+    if [[ $outside == *';'* ]]; then shape='a command list outside a substitution'; fi
+  fi
+  [[ -z $shape ]] && return 0
+  # shellcheck disable=SC2016 # `$(` is quoted TEXT in the message, not an expansion
+  printf 'controller: ERROR: the value of %s on configuration line %s of %s uses %s; this loader supports only variable references and $(...) / backtick substitution inside a value\n' \
+    "$key" "$line_no" "$file" "$shape" >&2
+  return 1
+}
+
+controller_config_precedence_wins() {
+  # For the CURRENT line of controller_apply_config_file: is this key still the caller's?
+  #
+  # True = the caller's exported value wins, so this line must be skipped. Reads
+  # `key`, `seen_keys`, `may_replace_defaults` and `origin_keys` from the caller by
+  # bash's dynamic scoping (a `local` in the caller is still visible here), which is
+  # why it takes no arguments and must stay a function of that loader.
+  #
+  # It exists as a function, not as a repeated condition, because
+  # tests/mutate-sources.py addresses a mutation target by its exact text and refuses
+  # a source where that text occurs twice: when this condition was written out at
+  # both call sites, the registered lane failed with "expected one mutation target,
+  # found 2". One text, two callers.
+  #
+  # A key already set in the environment is never overwritten, so an explicit caller
+  # value always wins. A plain `. file` with `set -a` would clobber it -- silently
+  # inverting the precedence an operator expects. The second layer (the host file)
+  # must be able to override the committed default set, or it could not change
+  # anything the default already names; it may only replace keys whose value CAME
+  # from the default set (`CONTROLLER_CONFIG_DEFAULT_KEYS`).
+  #
+  # An explicitly EMPTY caller value does NOT win (L8 in pi-impl.sh/pi-rpc.sh):
+  # `PI_TRANSPORT=` must still take the value from controller.local.env, because
+  # otherwise a caller could not clear-and-fall-back, and an empty value would
+  # silently mean the wrong transport. `-v` alone is not enough; it treats a
+  # set-but-empty variable as a value.
+  # RC 0 = THIS LINE APPLIES. RC 1 = the caller's value wins, so skip the line.
+  [[ -v $key && -n ${!key-} && $seen_keys != *" $key "* ]] || return 0   # not caller-owned
+  (( may_replace_defaults )) || return 1        # caller value wins, no override allowed
+  [[ $origin_keys == *" $key "* ]] || return 1  # caller value wins, key not ours to replace
+  return 0                    # a DEFAULT-set key: the host file may replace it
+}
+
 controller_apply_config_file() {
   # $1 = a KEY=value file. $2 = may_replace_defaults (1 = yes).
   #
@@ -51,11 +134,11 @@ controller_apply_config_file() {
   # set, which is tracked in `CONTROLLER_CONFIG_DEFAULT_KEYS`; a key the caller
   # exported is still never touched.
   local file=$1 may_replace_defaults=${2:-0} line key value line_no=0 first_token
-  local expanded='' ansi_c=0 expansion_rc=0
+  local expanded='' ansi_c=0 single_quoted=0 expansion_rc=0
   local config_re_single="^'([^']*)'\$" config_re_double='^"([^"]*)"$'
   local config_re_ansi="^[$]'([^'\\\\]|\\\\.)*'\$"
   local config_ansi_prefix="\$'"
-  local error_file='' expansion_error=''
+  local error_file=''
   # Recorded, then applied, so a key named TWICE takes the LAST value, exactly as
   # `. file` does -- the host files rely on it (a default line followed by an
   # override line).
@@ -63,9 +146,10 @@ controller_apply_config_file() {
   local origin_keys=" ${CONTROLLER_CONFIG_DEFAULT_KEYS-} "
   local idx=0 found=0 seen_keys=' '
   [[ -r $file ]] || return 0
+  # shellcheck disable=SC2094 # this loop READS $file; nothing in it writes the config file back
   while IFS= read -r line || [[ -n $line ]]; do
     line_no=$((line_no + 1))
-    ansi_c=0 expansion_rc=0
+    ansi_c=0 expansion_rc=0 single_quoted=0
     line=${line%$'\r'}
     controller_config_line_kind "$line"
     [[ $REPLY == ignored ]] && continue
@@ -97,21 +181,66 @@ controller_apply_config_file() {
       [[ -z $error_file ]] || rm -f -- "$error_file"
       return 1
     elif [[ $value =~ $config_re_single ]]; then
+      # SINGLE QUOTES ARE LITERAL, as in the shell the file is written in. The old
+      # loader stripped them and handed the bare text to `eval`, where the shell
+      # re-decided the quoting: `A='literal-$HOME'` expanded `$HOME` (measured
+      # 2026-15). A literal value has nothing to expand, so it is used as text --
+      # no eval, no substitution, no variable reference. It must not later be
+      # rejected by the expandable-syntax check either, so it skips it.
       value=${BASH_REMATCH[1]}
+      single_quoted=1
     elif [[ $value =~ $config_re_double ]]; then
       value=${BASH_REMATCH[1]}
     fi
+    # A KEY THE CALLER ALREADY OWNS IS NEVER EXPANDED (CTL-119, A9). This check
+    # used to run AFTER the `eval` below, so a host line for a caller-overridden
+    # key still executed its command substitution (and still reported a broken
+    # expansion) even though the line was about to be discarded. Evaluating text
+    # whose value nobody will ever read is how a read-only inspection executes
+    # commands: `ctl-doctor.sh` loads the same file, so a CHECK ran the host
+    # file's commands. Refusing-by-precedence must be decided before the text is
+    # interpreted, exactly as `continue` below already describes.
+    #
+    # ONE PREDICATE, TWO CALL SITES. It is a function rather than a repeated
+    # condition because tests/mutate-sources.py addresses each mutation target by
+    # its exact text and refuses a source where that text appears twice: a copy
+    # here and a copy at the assignment point made the registered lane FAIL with
+    # "expected one mutation target, found 2". `key` and `seen_keys` are visible
+    # inside by bash's dynamic scoping, so the callers pass nothing.
+    controller_config_precedence_wins || continue
     # Expand the value exactly as the previous loader did. It sourced the file
     # with `set -a` and `.`, so `PI_SESSION_DIR="$HOME/.pi/agent/sessions"`
     # expanded AT LOAD TIME and every existing host file depends on that. A
     # parser that keeps `$HOME` literal would silently change what those files
     # mean -- the value would still look configured.
     #
-    # `eval` is safe here because the text is first REQUIRED to match an
-    # assignment shape (the regexp above) whose right-hand side cannot contain
-    # a newline; a command substitution or backtick is still expanded, exactly
-    # like sourcing, which is why this file is host-owned and never committed.
-    if [[ -n $value ]]; then
+    # THE SUPPORTED SYNTAX IS: parameter expansion (`$NAME`, `${NAME}`, plus the
+    # usual bash operators) over variables set earlier in this same load, and
+    # COMMAND SUBSTITUTION. Nothing else. Measured 2026-15 against every real
+    # host file this estate has: 12 parameter references and 0 command
+    # substitutions. Anything this loader cannot interpret is REFUSED with its
+    # file and line rather than executed (AGC-30 #9: "define the supported
+    # expansion syntax").
+    #
+    # What that syntax must NOT do, each measured on the pre-fix code:
+    #   * a SINGLE-QUOTED value must stay literal. It did not: `A='x-$HOME'`
+    #     yielded `x-/home/...`, so quotes were being decided by the shell's
+    #     word-splitting instead of by the file's author.
+    #   * a substitution that FAILS must be refused. It was not:
+    #     `A=$(echo x; exit 7)` set A=x and returned 0, because the enclosing
+    #     `printf` succeeded. Inside `$(...)` the `exit` left a SUBSHELL; outside
+    #     the substitution it is the loader's own command and its status is
+    #     `eval`'s status, which is what the check below reads.
+    #   * the EXPANSION runs ONCE. It used to run the value twice -- once as a
+    #     command-substitution argument, once inside the printf -- so a value's
+    #     side effects happened twice.
+    # A single-quoted value is literal text; there is no expansion to interpret, so
+    # the grammar check does not apply to it (a `|` inside quotes is a pipe
+    # CHARACTER, not a pipeline).
+    # shellcheck disable=SC2094 # `$file` is passed to be NAMED in a message; this loop reads it and writes nothing
+    (( single_quoted )) || controller_config_value_is_expandable "$value" "$file" "$line_no" "$key" \
+      || return 1
+    if [[ -n $value ]] && (( ! single_quoted )); then
       if [[ -z $error_file ]]; then
         error_file=$(mktemp "${TMPDIR:-/tmp}/controller-config-expand.XXXXXX") || {
           printf 'controller: ERROR: cannot create a temporary file to interpret %s\n' "$file" >&2
@@ -123,15 +252,39 @@ controller_apply_config_file() {
         # would strip it. The strict $'...' shape contains no command to execute.
         eval "expanded=$value" 2>"$error_file" || expansion_rc=$?
       else
-        expanded=$(eval "printf '%s' \"$value\"") 2>"$error_file" || expansion_rc=$?
+        # THE EVAL RUNS IN A SUBSHELL, and `&&` carries its status (AGC-30 #9).
+        # Two properties, and the naive fix loses one or the other:
+        #   * the SUBSTITUTION'S OWN STATUS must be what is checked. The old shape
+        #     ran the value as an ARGUMENT to `printf`, so the thing whose status
+        #     was tested was the `printf` -- `A=$(echo x; exit 7)` set A=x and
+        #     returned 0.
+        #   * an expansion that TERMINATES the shell must not terminate THIS one.
+        #     `${VAR:?msg}` does not return non-zero, it exits; run in the main
+        #     shell it killed the whole loader (measured 2026-15, caught by test
+        #     5h of test-controller-config.sh) instead of refusing with a message.
+        # In a subshell the exit ends only that subshell, `&&` short-circuits, and
+        # the status arrives here as `expansion_rc` either way.
+        # The inner assignment is DOUBLE-QUOTED so a value containing spaces stays
+        # one word; `eval` then reads it as a quoted assignment, exactly the shape
+        # this transformer is meant to reproduce. Measured on all five shapes this
+        # estate uses (2026-15): `$HOME/x` expands, `a b  c` keeps its spaces, a
+        # substitution's own exit status (7) survives, `${VAR:?}` exits only the
+        # subshell, and a doubly-quoted value still yields its bare text.
+        expanded=''
+        # shellcheck disable=SC2154 # `inner` is assigned BY the eval on this line
+        expanded=$(eval "inner=\"$value\"" && printf '%s' "$inner") 2>"$error_file" \
+          || expansion_rc=$?
       fi
       if (( expansion_rc != 0 )); then
-        expansion_error=$(<"$error_file")
-        expansion_error=${expansion_error##*$'\n'}
-        [[ -n $expansion_error ]] || expansion_error='the shell rejected it'
-        printf 'controller: ERROR: cannot interpret the value of %s on configuration line %s of %s: %s\n' \
-          "$key" "$line_no" "$file" "$expansion_error" >&2
+        # THE DIAGNOSTIC IS NOT REPEATED (AGC-30 #9). The substituted command has
+        # already written its own message to this file, and that message may BE the
+        # value -- measured 2026-15: `A=$(echo SECRET >&2; false)` printed the
+        # secret from the substitution and then the loader printed it again,
+        # because it re-emitted the captured text. The file, line and key identify
+        # the line completely; a read-only command's report names no value.
         rm -f -- "$error_file"
+        printf 'controller: ERROR: cannot interpret the value of %s on configuration line %s of %s: the expansion printed a diagnostic of its own above, or the shell rejected it; the value is not repeated here\n' \
+          "$key" "$line_no" "$file" >&2
         return 1
       fi
       value=$expanded
@@ -147,10 +300,12 @@ controller_apply_config_file() {
     # otherwise a caller could not clear-and-fall-back, and an empty value would
     # silently mean the wrong transport. `-v` alone is not enough; it treats a
     # set-but-empty variable as a value.
-    if [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then
-      (( may_replace_defaults )) || continue
-      [[ $origin_keys == *" $key "* ]] || continue
-    fi
+    #
+    # The SAME predicate also runs BEFORE the expansion (see the call above); it is
+    # kept here because the loop has advanced since: a key THIS file set on an earlier
+    # line is in `seen_keys`, so it must still be assignable here, while the early
+    # call could not see it yet. The function is the single source for both.
+    controller_config_precedence_wins || continue
     seen_keys+="$key "
     # Assign NOW so a later line in this file can reference it; keep the pending
     # entry so the final applied value is the last one for this key.
@@ -168,9 +323,21 @@ controller_apply_config_file() {
     if (( found == 0 )); then
       pending_keys+=("$key")
       pending_values+=("$value")
+      # BOTH ORIGINS ARE RECORDED FOR EVERY KEY. The default-set record used to
+      # exist only for a key the HOST file later overwrote -- it was bookkeeping
+      # for the precedence rule, not a provenance record. `agent_role` needs
+      # provenance, so a key the committed default set supplied must be
+      # remembered even when nothing overrides it; otherwise it looks like the
+      # caller's and a genuine `AGENT_ROLE` request collides with the shipped
+      # `AGENT_ROLE=implementer` (measured: the resolver refused every review
+      # launch until this was fixed).
       if (( may_replace_defaults == 0 )); then
         CONTROLLER_CONFIG_DEFAULT_KEYS="${CONTROLLER_CONFIG_DEFAULT_KEYS-} $key"
         origin_keys+="$key "
+      else
+        # The HOST layer, which is a DEFAULT for a launch that names none and NOT
+        # a request against a run record (pi's L8 rule).
+        CONTROLLER_CONFIG_HOST_KEYS="${CONTROLLER_CONFIG_HOST_KEYS-} $key"
       fi
     fi
   done < "$file"
@@ -867,6 +1034,507 @@ except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
 PY
 }
 
+# --- review adjudication, shared by every review entry point (A4/AGC-10) ------
+#
+# `review_trailer` is the ONE route -> commit-trailer mapping. It lived as a
+# private `case` in BOTH `h-codex-review.sh` and `h-claude-review.sh` (whose
+# comments claimed they read `job-check.sh`'s mapping -- they did not), which is
+# the CTL-126 duplication hazard exactly: three spellings of one fact, and only
+# `job-check.sh`'s was exercised by a test. `job-check.sh` keeps its OWN
+# `trailer_mode`/`trailer`/`trailer_pattern` case because it needs the mode for
+# routes `any` and `none`, which no review route has; the SINGLE-trailer routes
+# here must agree with it, and `tests/test-review-adjudication.sh` pins that
+# agreement rather than trusting two copies to stay in step.
+review_trailer() {
+  case $1 in
+    sol) printf 'Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>' ;;
+    luna) printf 'Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>' ;;
+    claude) printf 'Co-Authored-By: Claude Code <noreply@anthropic.com>' ;;
+    deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode)
+      printf 'Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>' ;;
+    *) return 1 ;;
+  esac
+}
+
+# --- one cross-harness role (AGC-10) -----------------------------------------
+#
+# `AGENT_ROLE` is the ONE selector for every harness; it answers the operator's
+# question — "wouldn't the role be used for claude or pi in the same way?" — with
+# yes (record `DECISION-route-selection-and-roles-20261213.md` §3, §11.5). Before
+# this, one concept had THREE spellings: `PI_RUN_MODE`, `CODEX_RUN_MODE` and
+# `CLAUDE_JOB_ROLE`. Each of them remains an ALIAS for one release (they appear
+# in `.env.controller`, `CONFIGURATION.md`, the tests and operator habit), then
+# retires; a launcher that reads its alias and finds `AGENT_ROLE` disagrees
+# refuses instead of guessing which one the operator meant.
+#
+# The roles are the record's four: `implementer`, `reviewer`, `series-reviewer`,
+# `controller`. `review` is accepted as an alias of `reviewer` (it is the older
+# spelling, not a fifth role). A role is a PROMPT, never a sandbox (operator
+# 2026-12-13, record §12.1), so nothing here narrows a harness's tools.
+#
+# `agent_role_rank` is the only thing a launch needs to compare roles with: a
+# later request may NARROW a recorded run (reviewer -> implementer) and may not
+# WIDEN one, because a reviewer holds the same write authority as an implementer
+# plus the authority to fix the tree it reviews. A rank is not a privilege
+# ladder: the same rank for `reviewer` and `series-reviewer` says only that
+# neither may be silently downgraded to `implementer`.
+AGENT_ROLE_ALIAS_VAR=''
+agent_role_alias_var() {
+  # $1 = harness. Sets AGENT_ROLE_ALIAS_VAR to the harness's one-release alias.
+  case $1 in
+    pi) AGENT_ROLE_ALIAS_VAR=PI_RUN_MODE ;;
+    codex) AGENT_ROLE_ALIAS_VAR=CODEX_RUN_MODE ;;
+    claude) AGENT_ROLE_ALIAS_VAR=CLAUDE_JOB_ROLE ;;
+    *) printf 'agent_role: unknown harness: %s\n' "$1" >&2; return 2 ;;
+  esac
+}
+
+agent_role_origin() {
+  # Prints where the named role key's value came from: `caller`, `host`,
+  # `default`, or `unset`.
+  #
+  # This is the question that decides whether a disagreement is a real one, and it
+  # is not a formality. `.env.controller` ships `CODEX_RUN_MODE=implementer` and
+  # `CLAUDE_JOB_ROLE=implementer`, so "both selectors are set" is true on every
+  # host with nothing typed. A shipped default disagreeing with `AGENT_ROLE` is
+  # the migration itself, not a conflict. A HOST file's value is likewise a
+  # default for launches that name none, which is pi's long-standing L8 rule -- so
+  # neither may block `AGENT_ROLE`. Only the CALLER's own export can conflict.
+  #
+  # `controller_load_config` records both non-caller origins
+  # (`CONTROLLER_CONFIG_DEFAULT_KEYS`, `CONTROLLER_CONFIG_HOST_KEYS`), so this
+  # asks that record instead of re-deriving precedence. A caller value is restored
+  # by a launcher AFTER the load (pi's capture/restore of PI_RUN_MODE does exactly
+  # this), and a restored caller value re-exports WITHOUT touching either record,
+  # so a key in a record stays that record's origin.
+  local name=$1
+  [[ -n ${!name+x} ]] || { printf 'unset'; return 0; }
+  case " ${CONTROLLER_CONFIG_DEFAULT_KEYS-} " in
+    *" $name "*) printf 'default'; return 0 ;;
+  esac
+  case " ${CONTROLLER_CONFIG_HOST_KEYS-} " in
+    *" $name "*) printf 'host'; return 0 ;;
+  esac
+  printf 'caller'
+}
+
+agent_role() {
+  # Usage: role=$(agent_role <harness> <default> [agent_role_caller_set] [alias_caller_set])
+  # Prints the canonical role. Returns 2, with a message on stderr, for a role it
+  # does not know or for two selectors that really disagree.
+  #
+  # The two optional 0/1 arguments carry what a launcher KNOWS and the key-based
+  # provenance cannot: whether the caller exported that name. It matters for the
+  # set-but-EMPTY case, and the reason is a real one. An empty caller value does
+  # not win in the loader (L8: a caller can clear-and-fall-back), so a host file
+  # then fills the variable and pi RESTORES the empty caller value afterwards.
+  # The variable is then the caller's again while the key still sits in the host
+  # record -- measured, and it made an explicitly empty `PI_RUN_MODE=` read as a
+  # host value instead of the refusal it must be. A launcher that captures the
+  # caller's environment before the load passes 1 here and the ambiguity is gone.
+  #
+  # Precedence, highest first: `AGENT_ROLE`, the harness's alias from the CALLER
+  # or the HOST file, the committed default set's alias (ignored when
+  # `AGENT_ROLE` is set), the caller's <default>. `AGENT_ROLE` beating a shipped
+  # `CODEX_RUN_MODE=implementer` is deliberate and is why this is a migration, not
+  # a precedence puzzle.
+  local harness=${1:?agent_role needs a harness} default=${2:?agent_role needs a default role}
+  local role_caller_known=${3-} alias_caller_known=${4-}
+  local role_value='' role_origin='' alias_value='' alias_origin=''
+  agent_role_alias_var "$harness" || return 2
+  role_origin=$(agent_role_origin AGENT_ROLE)
+  case $role_origin in unset|default|host|caller) ;; *) return 2 ;; esac
+  [[ $role_origin == unset ]] || role_value=$AGENT_ROLE
+  alias_origin=$(agent_role_origin "$AGENT_ROLE_ALIAS_VAR")
+  case $alias_origin in unset|default|host|caller) ;; *) return 2 ;; esac
+  [[ $alias_origin == unset ]] || alias_value=${!AGENT_ROLE_ALIAS_VAR}
+  # A launcher's own capture outranks the inference, in both directions. A
+  # NON-EMPTY value needs only the capture (the value itself says the caller
+  # named something); an EMPTY one needs the capture AND a non-empty value to
+  # prove a request, because `VAR=` is the documented clear-and-fall-back and
+  # must not become a refusal just because a launcher noticed it.
+  case $role_caller_known in
+    1) role_origin=caller ;;
+    0) [[ $role_origin == caller ]] && role_origin=host ;;
+  esac
+  case $alias_caller_known in
+    1) alias_origin=caller ;;
+    0) [[ $alias_origin == caller ]] && alias_origin=host ;;
+  esac
+
+  # A conflict needs TWO REQUESTS, and a request means the CALLER exported it.
+  # Everything else is a default somebody shipped and `AGENT_ROLE` may simply
+  # win over it. This distinction is not cosmetic: `.env.controller` sets
+  # `AGENT_ROLE=implementer`, so without it a caller's `PI_RUN_MODE=review` --
+  # the documented way to launch a pi review -- would be refused as a conflict
+  # with a line nobody typed (measured, and it broke every review launch).
+  if [[ $role_origin == caller ]] && [[ $alias_origin == caller ]] \
+    && [[ $(agent_role_canonical "$role_value") != "$(agent_role_canonical "$alias_value")" ]]; then
+    printf 'AGENT_ROLE=%s and %s=%s name two different roles; remove one (AGENT_ROLE is the name that remains)\n' \
+      "$role_value" "$AGENT_ROLE_ALIAS_VAR" "$alias_value" >&2
+    return 2
+  fi
+
+  # A caller's export beats any default, whichever name it used. A value the
+  # caller NAMED and we cannot read is a REFUSAL, not a fall-through: falling
+  # back to the default would turn a typo into a launch under the wrong role,
+  # which is the "default substitutes for a fact" failure the mode grammar
+  # already refuses elsewhere.
+  if [[ $role_origin == caller && -n $role_value ]]; then
+    agent_role_canonical "$role_value" || return 2
+    return 0
+  fi
+  # A caller who exported the alias as EMPTY is REFUSED, not defaulted. This is
+  # pi-impl.sh's long-standing rule ("an explicit empty value stays empty and is
+  # refused below"): `PI_RUN_MODE=` is a launch that said something unusable, and
+  # reading it as "unspecified" would let a typo-shaped configuration run under
+  # whatever the host file happens to name.
+  if [[ $alias_origin == caller && -z $alias_value ]]; then
+    printf '%s is set but empty: name a role, or unset it to take the configured default\n' \
+      "$AGENT_ROLE_ALIAS_VAR" >&2
+    return 2
+  fi
+  if [[ $role_origin == caller && -z $role_value ]]; then
+    printf 'AGENT_ROLE is set but empty: name a role, or unset it to take the configured default\n' >&2
+    return 2
+  fi
+  if [[ $alias_origin == caller && -n $alias_value ]]; then
+    agent_role_canonical "$alias_value" || return 2
+    return 0
+  fi
+  # No caller request: `AGENT_ROLE` is the canonical name and wins over an alias
+  # from the host file or the shipped default set.
+  if [[ $role_origin != unset ]]; then
+    agent_role_canonical "$role_value"
+    return
+  fi
+  if [[ $alias_origin != unset ]]; then
+    agent_role_canonical "$alias_value"
+    return
+  fi
+  agent_role_canonical "$default"
+}
+
+agent_role_canonical() {
+  # Prints the canonical role for any accepted spelling. Every caller maps through
+  # here so no two places can disagree about what `review` means.
+  case $1 in
+    implementer|reviewer|series-reviewer) printf '%s' "$1" ;;
+    review) printf '%s' reviewer ;;
+    *)
+      printf 'AGENT_ROLE must be implementer, reviewer or series-reviewer (controller is not a job role), got %s\n' \
+        "$1" >&2
+      return 2
+      ;;
+  esac
+}
+
+agent_role_rank() {
+  # Prints a role's rank for a widen/narrow comparison. Unknown roles are a
+  # refusal, never a default rank: a rank is what decides whether a resume may
+  # change authority, so a guess here is a silent authority change.
+  case $1 in
+    implementer) printf '0' ;;
+    reviewer|review|series-reviewer) printf '1' ;;
+    *)
+      printf 'agent_role_rank: unknown role: %s\n' "$1" >&2
+      return 2
+      ;;
+  esac
+}
+#
+#
+# These three helpers lived inside `h-pi-review.sh` until 2026-12-14. They are
+# moved here UNCHANGED (same names, same contract) so every review wrapper can
+# adjudicate with the same code instead of growing a second copy: the design is
+# `docs/DESIGN-REVIEW-ADJUDICATION-2026-12-14.md` (unit 4's A4).
+#
+# CALLER CONTRACT for `marker_is_ours` and `read_run_outcome` (dynamic scope,
+# which is why they take no arguments):
+#   `marker`        absolute path of the run's `<run>.done`
+#   `marker_before` `stat -c %y` of that path before the launch, or the word
+#                  `absent` when it did not exist. A marker whose mtime did not
+#                  change belongs to an EARLIER run of the name; stamping a fact
+#                  onto it would record a launch that never started (r1 #7).
+# `read_run_outcome` additionally sets the caller's `run_outcome` to the class
+# word from line 1, or the empty string.
+#
+# `record_tree_state` takes the worktree as $1 and sets the seven TREE_*
+# globals in the caller's scope.
+TREE_HEAD=''
+TREE_SYMHEAD=''
+TREE_STATUS=''
+TREE_INDEX=''
+TREE_EXCLUDE=''
+TREE_UNTRACKED=''
+TREE_DIFF=''
+# shellcheck disable=SC2034 # the TREE_* globals are SET inside this function and
+# READ by the caller after it returns (the same dynamic-scope contract as
+# `marker_before` / `run_outcome`). shellcheck cannot see a reader in another
+# file, so the suppression belongs on the function that performs the writes.
+record_tree_state() {
+  local wt=$1 head symhead status index exclude untracked diff path
+  head=$(git -C "$wt" --no-optional-locks rev-parse HEAD 2>/dev/null) || return 1
+  # The symbolic HEAD: a branch switch at the same commit moves this and nothing
+  # else, so `rev-parse HEAD` alone would certify a tree that is now on a
+  # scratch branch (the next fix round would commit onto it).
+  if symhead=$(git -C "$wt" --no-optional-locks symbolic-ref -q HEAD 2>/dev/null); then
+    :
+  else
+    symhead=DETACHED
+  fi
+  status=$(git -C "$wt" --no-optional-locks status --porcelain=v1 -uall 2>/dev/null) || return 1
+  # The index ENTRY flags (`-v`, not just `-s`): `--assume-unchanged` and
+  # `--skip-worktree` hide a tracked edit from both `status` and `diff HEAD`.
+  index=$(git -C "$wt" --no-optional-locks ls-files -s -v -z 2>/dev/null |
+    git hash-object --stdin 2>/dev/null) || return 1
+  # `info/exclude` is the other way to hide new files from `status`. It is read
+  # through --git-path. NOTE: `info/exclude` belongs to the REPOSITORY, not to one
+  # worktree, so in a linked worktree this resolves to the common dir's file and
+  # another session editing it would flag a review (a false alarm, the safe
+  # direction). An absent file is recorded as absent rather than as empty.
+  path=$(git -C "$wt" --no-optional-locks rev-parse --git-path info/exclude 2>/dev/null) || return 1
+  [[ $path == /* ]] || path=$wt/$path
+  if [[ -e $path ]]; then
+    exclude=$(git hash-object -- "$path" 2>/dev/null) || return 1
+  else
+    exclude=ABSENT
+  fi
+  # The CONTENT of pre-existing untracked files: `?? f` has the same status line
+  # before and after, so an edit to a file the implementer left behind would
+  # otherwise escape. Every path is hashed (sorted, so the digest is stable); a
+  # list that cannot be read is a failed record, never an empty one.
+  untracked=$(git -C "$wt" --no-optional-locks ls-files -o --exclude-standard -z 2>/dev/null |
+    xargs -0 -r git -C "$wt" --no-optional-locks hash-object -- 2>/dev/null |
+    git hash-object --stdin 2>/dev/null) || return 1
+  # `diff HEAD` covers staged and unstaged tracked changes in one value; `--binary`
+  # keeps the bytes (not the patch text) the thing that is hashed. Every config
+  # hook that could rewrite the output is disabled: an external driver or a
+  # textconv attribute is not part of the tree being compared.
+  diff=$(git -C "$wt" --no-optional-locks diff --no-ext-diff --no-textconv --no-color HEAD --binary 2>/dev/null |
+    git hash-object --stdin 2>/dev/null) || return 1
+  TREE_HEAD=$head
+  TREE_SYMHEAD=$symhead
+  TREE_STATUS=$status
+  TREE_INDEX=$index
+  TREE_EXCLUDE=$exclude
+  TREE_UNTRACKED=$untracked
+  TREE_DIFF=$diff
+  return 0
+}
+
+# Did THIS invocation write the name's completion marker? A marker that existed
+# before the launch belongs to an earlier run of the name, and appending to it
+# would record a fact about a launch that never started (r1 #7).
+# shellcheck disable=SC2154 # `marker` and `marker_before` are the caller's
+# dynamic-scope contract (stated in the section header above); their reader is
+# this file, their writer is the wrapper.
+marker_is_ours() {
+  local now
+  now=$(stat -c %y -- "$marker" 2>/dev/null || printf 'absent')
+  [[ $marker_before == absent && $now != absent ]] && return 0
+  [[ $marker_before != absent && $now != "$marker_before" ]] && return 0
+  return 1
+}
+
+# The outcome class the job wrapper recorded for THIS launch: line 1 of the
+# marker, which is `<run>.done`'s historical `EXIT=<n> OUTCOME=<class>`. A
+# marker that is not ours belongs to an earlier invocation of the name and
+# answers nothing about this run.
+# shellcheck disable=SC2154 # `marker` is the caller's contract (see above).
+read_run_outcome() {
+  local first
+  run_outcome=''
+  marker_is_ours || return 1
+  first=$(head -n 1 "$marker" 2>/dev/null) || return 1
+  case $first in
+    *OUTCOME=*) run_outcome=${first#*OUTCOME=} ;;
+    *) return 1 ;;
+  esac
+  run_outcome=${run_outcome%%[[:space:]]*}
+  [[ -n $run_outcome ]] || return 1
+  return 0
+}
+
+# --- step 2 of the same design: did the REVIEWER change the tree? -------------
+#
+# `record_tree_state` alone cannot tell a Codex/Claude review whether a changed
+# tree is a defect: those harnesses hold write authority and the operator
+# (2026-12-13) EXPLICITLY allows a reviewer to make easy fixes under its own
+# trailer. Pi's answer -- any change is REVIEW-MODIFIED-TREE and therefore RED
+# -- is right for pi (a shell-less, writer-less reader) and wrong here.
+#
+# So the comparison is split: WHAT moved comes from `record_tree_state`, and WHO
+# moved it comes from the commits the reviewer added. `reviewer_commits_added`
+# returns the commits reachable from HEAD that were not reachable from the
+# recorded before-state, and `reviewer_commits_foreign` among those ONLY the
+# ones whose trailer is NOT the reviewer's route trailer. An empty foreign set
+# with a changed tree means "the reviewer fixed things under its own trailer".
+#
+# The trailer table is NOT restated here: `job-check.sh:95-120` already owns the
+# route -> exact-trailer mapping (including `any`'s allowed SET and `none`), and a
+# second literal copy is the duplicate-definition hazard that halted a lane
+# (CTL-126). A caller passes the ONE expected trailer line it knows.
+#
+# Usage: reviewer_commits_added <worktree> <before-head>
+#        reviewer_commits_foreign <worktree> <trailer-line> [commit...]
+# The second form reads its commits from stdin when none are given (one sha per
+# line), so a caller can pipe the first form into it.
+reviewer_commits_added() {
+  # $1 worktree, $2 the HEAD recorded before the launch. Prints one sha per line.
+  local wt=$1 before=$2
+  [[ -n $wt && -n $before ]] || return 2
+  git -C "$wt" --no-optional-locks rev-list "$before..HEAD" 2>/dev/null || return 1
+}
+
+reviewer_commits_foreign() {
+  # $1 worktree, $2 the reviewer's expected trailer line (exact, as job-check's
+  # table spells it). $3.. are commits; with none, they are read from stdin.
+  # Prints, one per line, every commit whose body does NOT carry that trailer.
+  local wt=$1 trailer=$2 sha body
+  shift 2
+  [[ -n $wt && -n $trailer ]] || return 2
+  # NOT `commits`: job-check.sh keeps a SCALAR `commits` of its own, and the
+  # suite's shellcheck follows `# shellcheck source=lib.sh` and analyses this
+  # file INLINED into the caller -- a same-named array here is then a real
+  # SC2178/SC2128 collision (measured: the lane failed on it). A distinct name
+  # keeps the two files' variables from colliding when one is sourced by the
+  # other, which is what following the directive models.
+  local -a foreign_candidates=("$@")
+  if (( ${#foreign_candidates[@]} == 0 )); then
+    local line
+    while IFS= read -r line; do
+      [[ -n $line ]] && foreign_candidates+=("$line")
+    done
+  fi
+  for sha in "${foreign_candidates[@]}"; do
+    [[ -n $sha ]] || continue
+    body=$(git -C "$wt" --no-optional-locks log -1 --format=%B "$sha" 2>/dev/null) || {
+      # A commit whose body cannot be read is FOREIGN, not clean: the safe
+      # direction for a verdict is to doubt, never to certify.
+      printf '%s\n' "$sha"
+      continue
+    }
+    [[ $body == *"$trailer"* ]] || printf '%s\n' "$sha"
+  done
+  return 0
+}
+
+# Write the review's verdict line beside the job wrapper's own `EXIT=` line.
+# `review_verdict_line <marker> <word>` appends `<word>` to the marker only when
+# THIS invocation wrote that marker (the `marker_is_ours` contract above) or the
+# name had none at all, so a verdict can never be stamped onto an earlier
+# run's record. Returns 2 when the marker belongs to an earlier invocation and
+# nothing was written -- the caller must report that rather than claim success.
+review_verdict_line() {
+  local marker_path=$1 word=$2
+  [[ -n $marker_path && -n $word ]] || return 2
+  if marker_is_ours; then
+    printf '%s\n' "$word" >> "$marker_path" || return 2
+    return 0
+  fi
+  if [[ $marker_before == absent ]]; then
+    # No marker of its own: record the verdict alone rather than leaving the run
+    # with no evidence, the same shape h-pi-review.sh uses for a budget stop.
+    printf 'EXIT=5 OUTCOME=%s\n' "$word" > "$marker_path" || return 2
+    return 0
+  fi
+  return 2
+}
+
+# --- review completion is the REVIEW OWNER's receipt, not the child's .done ---
+#
+# The child job wrapper (`h-pi-job.sh:1921`) writes `EXIT=<rc> OUTCOME=<class>`
+# as `%s.done` the instant the reviewer's own process settles. `h-pi-review.sh`
+# launches that child in the BACKGROUND and adjudicates only afterwards: it
+# compares the reviewed tree and saves the report, and only then can it append
+# `REVIEW-MODIFIED-TREE` / `REVIEW-NO-REPORT` / `REVIEW-BUDGET` /
+# `REVIEW-NOT-SETTLED` beside line 1. Between those two moments a reader that
+# decides on the marker's PRESENCE reports a clean finish for a review that is
+# about to be refused (AGC-30 #4). `job-check.sh` already scans the WHOLE
+# marker, so its final record was never wrong; the defect is the WINDOW and the
+# presence-based readers (`job-status.sh finish`, `runs.py state()`,
+# `ctl-status.sh`).
+
+# The receipt `<run>.review`, in the runs dir beside `<run>.done`. BOTH readers
+# and writers derive it HERE, because a name derived twice drifts and the drift
+# is silent: a writer using one form and a reader another makes every review
+# read "pending" forever, or never.
+review_receipt_path() {
+  local runs_dir=$1 name=$2
+  [[ -n $runs_dir && -n $name ]] || return 2
+  printf '%s/%s.review\n' "$runs_dir" "$name"
+}
+
+# The owner side, BEFORE the child is launched: claim the name's receipt with a
+# PENDING state, so a poll taken while the child runs reads NOT-ADJUDICATED
+# rather than either "finished" (wrong) or "no record at all" (indistinguishable
+# from a run that never started). `<what>` is what the review is of -- printed
+# by the readers, so a pending row says WHICH review it awaits.
+review_receipt_pending() {
+  local path=$1 what=${2:-} pid='' ticks=''
+  [[ -n $path ]] || return 2
+  # The wrapper's OWN pid, not `$$`: every helper is called from a function, so
+  # `$$` would be the shell that started the wrapper and a subshell's pid would
+  # answer for a process that has already gone. BASHPID is the process the
+  # receipt's reader will actually ask /proc about.
+  # shellcheck disable=SC3028 # BASHPID is bash's own, and this file is bash
+  pid=${BASHPID:-$$}
+  ticks=$(controller_pid_start_ticks "$pid" 2>/dev/null || printf '%s' '-')
+  printf 'STATE=PENDING\nOWNER_PID=%s\nOWNER_START_TICKS=%s\nWHAT=%s\n' "$pid" "$ticks" "$what" > "$path"
+}
+
+# The owner side, AFTER the receipt is written: clear pending. Called on EVERY
+# path out of the wrapper, including the success path, so the readers' rule is
+# exactly "a receipt exists and no pending receipt exists". The receipt is ONE
+# file (`<run>.review`) under a single suffix, because `runs.py`'s record scanner
+# keys each run name on a set EXTENSIONS and a second suffix would split a
+# review across two names.
+review_receipt_clear() {
+  local path=$1
+  [[ -n $path ]] || return 2
+  rm -f -- "$path"
+}
+
+# The reader side: is this run's review still un-adjudicated? Prints one word,
+# always, so a caller never has to guess what "no output" meant:
+#   none      no pending receipt: adjudication is over (or none was ever begun)
+#   pending   the review owner claimed the name and has not published a verdict
+#   orphaned  the owner is gone (a killed wrapper; a death nothing else survives)
+# The owner is decided the way every other owner record is decided -- from
+# `/proc` and the recorded start ticks, never a bare `kill -0`, so a recycled
+# pid cannot answer for this review.
+review_receipt_state() {
+  local path=$1 pid='' ticks='' line token
+  [[ -e $path ]] || { printf 'none\n'; return 0; }
+  line=$(head -n 1 "$path" 2>/dev/null) || line=''
+  # The first line is the state word; the fields below it are read by key.
+  while IFS= read -r token; do
+    case $token in
+      OWNER_PID=*) pid=${token#OWNER_PID=} ;;
+      OWNER_START_TICKS=*) ticks=${token#OWNER_START_TICKS=} ;;
+    esac
+  done < "$path"
+  if [[ $pid =~ ^[0-9]+$ ]]; then
+    local live=''
+    # The helper prints `-` (not empty) when /proc cannot answer, so `-` is "the
+    # owner is not there", never a tick set that happens to differ.
+    live=$(controller_pid_start_ticks "$pid" 2>/dev/null || printf '%s' '-')
+    if [[ ! $live =~ ^[0-9]+$ ]]; then
+      printf 'orphaned\n'
+      return 0
+    fi
+    # A recorded tick set that no longer matches the kernel's is a recycled pid:
+    # the review's owner is gone even though the number answers for a stranger.
+    if [[ $ticks =~ ^[0-9]+$ && $live != "$ticks" ]]; then
+      printf 'orphaned\n'
+      return 0
+    fi
+  fi
+  printf 'pending\n'
+  return 0
+}
+
 controller_host_api_check() {
   # The provider control-panel identity check for ONE host, run through the OPTO-IN switch
   # (CONTROLLER_HOST_API_CHECK_REQUIRED, classified by controller_flag_state). Every caller
@@ -881,4 +1549,128 @@ controller_host_api_check() {
   local -a command=()
   controller_host_argv command "$host" api_check || return 2
   (cd -- "$CONTROLLER_HOME" && "${command[@]}")
+}
+
+# --- step 3 of the same design: adjudicate a review that MAY write -----------
+#
+# `h-pi-review.sh` can be its own wrapper because pi review holds no write tool:
+# the tree cannot move, so any change is a defect. `h-codex-review.sh` and
+# `h-claude-review.sh` wrap harnesses that DO hold write authority, and the
+# operator (2026-12-13) explicitly allows an easy fix under the reviewer's own
+# trailer. They were `exec` shims until 2026-12-14: an `exec` cannot run code
+# after its child settles, so neither could adjudicate anything at all and a
+# tree-modifying or unsettled review read GREEN to every consumer.
+#
+# This is the ONE implementation both now use. Steps 1-2 built its pieces:
+# `record_tree_state` (what moved), `read_run_outcome` (how it settled),
+# `reviewer_commits_added` / `reviewer_commits_foreign` (WHO moved it), and
+# `review_verdict_line` (where the verdict belongs).
+#
+# Usage: review_adjudicate <worktree> <marker> <before-head> <before-state-digest>
+#                          <route-trailer> <launch-rc>
+#   <marker>                the run's `<run>.done`; `marker_before` must be set
+#                           by the caller before its launch (the lib contract).
+#   <before-head>           HEAD recorded before the launch.
+#   <before-state-digest>   a digest of the WHOLE recorded state before the
+#                           launch (`review_tree_digest` produces one), so any
+#                           leg moving -- not just HEAD -- is seen.
+#   <route-trailer>         the reviewer's exact trailer line, from
+#                           job-check.sh's one mapping. An EMPTY value means the
+#                           caller could not name one: then no change can be
+#                           attributed to the reviewer and any change is foreign.
+#   <launch-rc>             the child's exit status.
+# Exit: 0 clean (settled success, no foreign change); 4 REVIEW-MODIFIED-TREE;
+#       2 REVIEW-NO-REPORT; 6 REVIEW-NOT-SETTLED; otherwise the launch status.
+# The verdict is ALSO written beside the marker's `EXIT=` line; a caller that
+# only reads the exit status still gets the class printed on stderr.
+review_tree_digest() {
+  # One value covering every leg `record_tree_state` records, so an adjudicator
+  # can compare a whole before/after state instead of re-listing the legs (the
+  # list is the recorder's, and a second copy of it is the duplication hazard
+  # this file exists to avoid).
+  local wt=$1
+  record_tree_state "$wt" || return 1
+  printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n' \
+    "$TREE_HEAD" "$TREE_SYMHEAD" "$TREE_STATUS" "$TREE_INDEX" \
+    "$TREE_EXCLUDE" "$TREE_UNTRACKED" "$TREE_DIFF" | git hash-object --stdin 2>/dev/null
+}
+
+review_adjudicate() {
+  local wt=$1 marker_file=$2 before_head=$3 before_digest=$4 trailer_line=$5 launch_rc=$6
+  local after_digest='' moved=0 foreign='' outcome=''
+  [[ -n $wt && -n $marker_file ]] || return 2
+  if ! after_digest=$(review_tree_digest "$wt"); then
+    # The after-state cannot be read: the guarantee can no longer be certified.
+    # That is a modification verdict, never a pass (the same rule h-pi-review.sh
+    # applies to its own unreadable after-state).
+    review_verdict_line "$marker_file" REVIEW-MODIFIED-TREE
+    echo 'REVIEW-MODIFIED-TREE: the reviewed worktree state can no longer be read' >&2
+    return 4
+  fi
+  [[ $after_digest == "$before_digest" ]] || moved=1
+
+  # WHO moved it. A commit under the reviewer's own trailer is an ALLOWED easy
+  # fix; anything else is foreign. An empty trailer names no reviewer, so every
+  # added commit is foreign -- doubt, never certify.
+  if (( moved )); then
+    foreign=$(reviewer_commits_added "$wt" "$before_head" 2>/dev/null |
+      reviewer_commits_foreign "$wt" "${trailer_line:-no-trailer-exists}" 2>/dev/null || true)
+    # A tree that moved with NO new commits and no trailer is a working-tree
+    # edit, which no trailer can authorise.
+    [[ -n $foreign ]] || foreign=''
+    # ONE place decides the tree verdict. An earlier draft had three branches
+    # that each wrote REVIEW-MODIFIED-TREE and returned 4 with a different
+    # message; a mutant of any one of them SURVIVED because the others caught
+    # the same case (an equivalence survivor, CTL-126). Collapsing them means a
+    # mutant of this single decision is a real failure.
+    added=$(git -C "$wt" --no-optional-locks rev-list "$before_head..HEAD" 2>/dev/null)
+    if [[ -z $foreign ]] && [[ -n $trailer_line ]] && [[ -n $added ]]; then
+      : # every added commit carries the reviewer's own trailer: an ALLOWED fix
+    else
+      local reason='the review changed the worktree without committing it under its own trailer'
+      if [[ -n $foreign ]]; then
+        reason="the review changed the tree with a commit that is not its own: $foreign"
+      elif [[ -z $trailer_line ]]; then
+        reason='the review changed the tree and no reviewer trailer was named, so no change can be its own'
+      fi
+      review_verdict_line "$marker_file" REVIEW-MODIFIED-TREE || true
+      printf 'REVIEW-MODIFIED-TREE: %s\n' "$reason" >&2
+      return 4
+    fi
+    review_verdict_line "$marker_file" REVIEW-FIXED-TREE || true
+    echo "REVIEW-FIXED-TREE: the review changed the tree only under its own trailer${trailer_line:+ ($trailer_line)}" >&2
+  fi
+
+  # HOW it settled. A settled success class with review text is the only clean
+  # path; everything else earns a verdict so no reader sees the run as green.
+  read_run_outcome || outcome=''
+  outcome=${run_outcome:-}
+  if (( launch_rc != 0 )); then
+    echo "the review ended with launch exit $launch_rc (class ${outcome:-unknown})" >&2
+    return "$launch_rc"
+  fi
+  # The SETTLED-SUCCESS classes are each harness's own vocabulary, and they
+  # differ: pi and Claude write SUCCESS / UNCOMMITTED, while codex-impl.sh writes
+  # CODE-EXIT for ANY exit-0 run that left no --report (a review is not given one,
+  # because the reviewer writes its own text). So the test is not a hardcoded
+  # whitelist -- it is "the child exited 0 AND settled in a class that is not a
+  # known failure" -- which is both harness-agnostic and strictly narrower than
+  # the launch status alone.
+  case $outcome in
+    CONTEXT-FULL | TOOL-CALL-NO-TEXT | NO-REPORT | INCOMPLETE | ERROR | \
+    USAGE-LIMIT | EMPTY-COMPLETION | EMPTY-COMPLETION-RETRIES-EXHAUSTED | \
+    USAGE-LIMIT-RETRIES-EXHAUSTED | CONTEXT-BLOCKED | HUNG-TOOL)
+      review_verdict_line "$marker_file" REVIEW-NOT-SETTLED || true
+      echo "REVIEW-NOT-SETTLED: the review settled in class $outcome, which is a failure class, not a success" >&2
+      return 6
+      ;;
+    *)
+      if [[ ! -s ${CONTROLLER_RUNS_DIR:-}/$(basename -- "$marker_file" .done).last.txt ]]; then
+        review_verdict_line "$marker_file" REVIEW-NO-REPORT || true
+        echo "REVIEW-NO-REPORT: the review settled in class ${outcome:-unknown} with no review text" >&2
+        return 2
+      fi
+      return 0
+      ;;
+  esac
 }

@@ -31,6 +31,21 @@ Fill both Telegram values only if notifications are wanted; supply neither or
 both. The minimal Debian v2 configuration does not accept the older
 `notify_backend` or Mattermost keys.
 
+The `/tmp` tmpfs is capped by `tmp_size_gib` (unset = half the effective swap
+total; 2 GiB when `swap_policy` is `off`), replacing Debian's inherited
+`size=50%`. The drop-in always carries the configured or resolved derived
+value. That is the value our drop-in writes; another loaded drop-in that
+assigns `Options=` can determine the final effective value after boot. The
+installer asks systemd for `DropInPaths`, `FragmentPath` and `LoadState`, reads
+every loaded drop-in except its own, and warns when the manager reports another
+`Options=` assignment or cannot establish the effective set. The live remount
+in this stage-two run is additionally capped at
+`min(resolved, MemTotal)`, explicit values included, because swap is not active
+yet at that point; if the two differ, the `tmp_size` step detail names both.
+See the
+[installer guide](../scripts/debian-install-v2/docs/CONSUMERS.md#size-the-tmp-tmpfs)
+for the value and the design rationale.
+
 ### Install and rehearse
 
 ```bash

@@ -104,6 +104,25 @@ contains "$ROOT/status-pi-verdicts.out" 'REVIEW-BUDGET EXIT=0 OUTCOME=SUCCESS' \
   'status prints a budget-stopped review as stopped'
 contains "$ROOT/status-pi-verdicts.out" 'REVIEW-NO-REPORT EXIT=0 OUTCOME=SUCCESS' \
   'status prints a text-less review beside its pi-impl line'
+# REVIEW-FIXED-TREE is a NOTE, not a red verdict: the reviewer made an easy fix
+# under its own trailer, which the operator allows (2026-12-13). The row must
+# show the fix (so it is not hidden) without reading as a failure (unit 4 step 5).
+printf 'EXIT=0 OUTCOME=SUCCESS\nREVIEW-FIXED-TREE\n' > "$HOME_ROOT/runs/pi-review-fixed.done"
+printf '{"type":"session","id":"pi-session-fixture"}\n' > "$HOME_ROOT/runs/pi-review-fixed.jsonl"
+printf 'deepseek-pi-github2\n' > "$HOME_ROOT/runs/pi-review-fixed.route"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO "$SRC" > "$ROOT/status-pi-fixed.out" 2>&1
+contains "$ROOT/status-pi-fixed.out" 'REVIEW-FIXED-TREE' \
+  'status shows the allowed fix rather than hiding it'
+if grep -qF 'REVIEW-FIXED-TREE EXIT=' "$ROOT/status-pi-fixed.out"; then
+  fail 'an allowed reviewer fix was printed as a RED verdict beside the marker line'
+fi
+# ADJUDICATION-SKIPPED must be visible: an unverified review must not look clear.
+printf 'EXIT=0 OUTCOME=SUCCESS\nADJUDICATION-SKIPPED\n' > "$HOME_ROOT/runs/pi-review-skip.done"
+printf '{"type":"session","id":"pi-session-fixture"}\n' > "$HOME_ROOT/runs/pi-review-skip.jsonl"
+printf 'deepseek-pi-github2\n' > "$HOME_ROOT/runs/pi-review-skip.route"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO "$SRC" > "$ROOT/status-pi-skip.out" 2>&1
+contains "$ROOT/status-pi-skip.out" 'ADJUDICATION-SKIPPED' \
+  'status shows that a review could not be adjudicated'
 
 # The fourth verdict, and the no-marker fallback shape: pi-review.sh writes
 # `EXIT=5 OUTCOME=REVIEW-BUDGET` as line 1 when the launch left no marker. The

@@ -88,9 +88,12 @@ does not rewrite). Before cleanup, the saved step detail must match the live
 PARTUUID, start, and size. Dry-run records both guarded table writes and does
 not change the disk.
 
-Every installer-written swap fstab row includes
-`nofail,x-systemd.device-timeout=5s`, so an interrupted later repartition
-does not make boot wait indefinitely for a missing swap device.
+Every installer-written swap fstab row includes `nofail,noauto`. `noauto`
+keeps systemd's fstab generator from enqueueing a swap unit whose generated
+`.device` dependency has a short coldplug timeout. The installer-owned
+`vbpub-swap-activate.service` reads those rows after boot, waits for the named
+PARTUUID paths, activates them with their configured priority and discard
+policy, and fails `swap.target` by name when a source does not become active.
 
 ## Rung and output
 

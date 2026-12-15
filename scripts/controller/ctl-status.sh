@@ -24,15 +24,26 @@ done_state() {
   for candidate in REVIEW-MODIFIED-TREE REVIEW-BUDGET REVIEW-NO-REPORT REVIEW-NOT-SETTLED; do
     grep -qF -- "$candidate" "$marker" && verdict=$candidate
   done
+  # REVIEW-FIXED-TREE is NOT a red word: it says the reviewer made an easy fix
+  # under its own trailer, which the operator allows (2026-12-13). It is read
+  # separately so a legitimate fix is visible rather than either hidden or
+  # counted as a defect (unit 4's step 5).
+  # The words that qualify the row without making it red. One variable for both,
+  # because the row has one slot for them and a second copy would drift.
+  local note_words=''
+  grep -qF -- 'REVIEW-FIXED-TREE' "$marker" && note_words='REVIEW-FIXED-TREE'
+  # ADJUDICATION-SKIPPED: no tree comparison was possible (the path is not a
+  # checkout). Shown as a note so an unverified review never reads as a clear one.
+  grep -qF -- 'ADJUDICATION-SKIPPED' "$marker" && note_words="${note_words:+$note_words }ADJUDICATION-SKIPPED"
   if [[ -n $verdict ]]; then
     # The no-marker fallback writes the verdict INTO line 1: printing it twice
     # in one row is noise, not evidence.
     case $first in
-      *"$verdict"*) printf '%s' "$first" ;;
-      *) printf '%s %s' "$verdict" "$first" ;;
+      *"$verdict"*) printf '%s' "$first${note_words:+ $note_words}" ;;
+      *) printf '%s %s%s' "$verdict" "$first" "${note_words:+ $note_words}" ;;
     esac
   else
-    printf '%s' "$first"
+    printf '%s%s' "$first" "${note_words:+ $note_words}"
   fi
 }
 
@@ -95,7 +106,14 @@ PY
     [[ -n $file ]] || continue
     name=${file##*/}; name=${name%.jsonl}; mtime=$(stat -c %Y "$file" 2>/dev/null || true)
     route=$(cat "$CONTROLLER_HOME/runs/$name.route" 2>/dev/null || echo unknown)
-    if [[ -f $CONTROLLER_HOME/runs/$name.done ]]; then
+    # The review owner's receipt outranks `.done`: the child writes `.done` the
+    # moment the reviewer settles, but the wrapper adjudicates after that, so a
+    # row read from `.done` alone shows a review about to be refused as finished
+    # (AGC-30 #4). Checked FIRST, for that same reason.
+    if [[ -f $CONTROLLER_HOME/runs/$name.review ]]; then
+      printf '  %s route=%s REVIEW-NOT-ADJUDICATED (%s) age=%s\n' "$name" "$route" \
+        "$(review_receipt_state "$CONTROLLER_HOME/runs/$name.review")" "$(age "$mtime")"
+    elif [[ -f $CONTROLLER_HOME/runs/$name.done ]]; then
       printf '  %s route=%s %s age=%s\n' "$name" "$route" \
         "$(done_state "$CONTROLLER_HOME/runs/$name.done")" "$(age "$mtime")"
     else

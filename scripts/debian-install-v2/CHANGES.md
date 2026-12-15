@@ -4,6 +4,133 @@ All notable changes to debian-install-v2 are recorded here.
 
 ## [Unreleased]
 
+### Fixed (installed swap activates after boot; the memory floor reaches /usr before local-fs)
+- The swap-activation unit and the `/usr/lib/vbpub/vbpub-min-free-floor`
+  relocation apply to a fresh install or an unfinished resume. A host whose
+  stage two has already completed must be reinstalled to receive them; the
+  completed-install refusal remains in place to stop a replayed cloud-init
+  seed from re-partitioning a live host.
+- A clean stage-two install rebooted with four correct 1 GiB `FSTYPE=swap`
+  PARTUUID partitions, all four `/dev/disk/by-partuuid/...` links present,
+  and all four rows in `/etc/fstab`, but `swapon --show` and `/proc/swaps`
+  empty. Starting one generated
+  `/dev/disk/by-partuuid/<id>.swap` also failed while its `.device` job was
+  the dependency; `swapon -a` immediately activated all four with
+  `PRIO=10`. The installed configuration was therefore proven good and only
+  the generated boot path was defective.
+- The reported 13 ms failure was measured originally at
+  `20:01:24.549835` ("Expecting device") to `20:01:24.562218` ("Job start
+  timed out"). A reconstructed boot did not reproduce a zero budget: the
+  generated device unit reported `JobTimeoutUSec=infinity
+  JobRunningTimeoutUSec=5s`; "Expecting device" was logged at monotonic
+  `18.960975`, the four job timeouts followed from `21.248972` through
+  `21.279443`, and `swap.target` was still reached at `21.287517`. This
+  refutes the narrower hypothesis that the whole budget was spent before
+  "Expecting device"; the measured defect is the generated swap/device job's
+  short running timeout and ordering, which allows zero-swap boots whether
+  the remaining budget is 13 ms or 2.3 s.
+- Installer fstab rows now use `nofail,noauto` and no longer carry
+  `x-systemd.device-timeout=5s`. `noauto` prevents systemd-fstab-generator
+  from enqueueing those generated swap jobs at all. The new
+  `/usr/lib/vbpub/vbpub-swap-activate` runs through
+  `vbpub-swap-activate.service` before `swap.target`, waits for every named
+  fstab source, activates it with the row's priority and discard policy,
+  verifies `/proc/swaps` through `swapon --show`, and exits non-zero naming
+  the absent or still-inactive source. The unit is `RequiredBy=swap.target`;
+  zero swap therefore makes `swap.target` dependency-failed rather than
+  looking healthy. On the reconstructed guest the fixed boot had all four
+  swaps active at monotonic `22.139702` and reached `swap.target` at
+  `22.178999`.
+- `vbpub-min-free-floor.service` failed `203/EXEC` at monotonic
+  `18.977072` because its script was under `/usr/local`, a separate btrfs
+  subvolume in this layout. `usr-local.mount` became active at `27.199456`
+  and `local-fs.target` at `28.251538`, after the unit needed the file.
+  Keeping `DefaultDependencies=no` and `Before=sysinit.target` is intentional
+  for the memory floor; adding `After=local-fs.target` would create an
+  impossible ordering. The executable now lives on the root subvolume at
+  `/usr/lib/vbpub/vbpub-min-free-floor`, and an old `/usr/local/sbin` copy is
+  removed when present. The fixed boot ran it successfully at monotonic
+  `19.689432`, before `/usr/local` mounted at `25.400530`.
+
+### Added (`tmp_size_gib`: an explicit /tmp tmpfs ceiling)
+- New optional config key `tmp_size_gib` (1–1024 GiB, or `null` for the
+  derived default). The installer writes a `tmp.mount` drop-in
+  (`/etc/systemd/system/tmp.mount.d/90-vbpub-tmp-size.conf`, step `tmp_size`)
+  that restates the stock options beside an explicit `size=`, and remounts the
+  live `/tmp` in the same stage-two run when a positive whole-GiB RAM cap
+  exists. This replaces Debian's inherited
+  `size=50%` (half of RAM) default: a real fill of that tmpfs once left 0 bytes
+  free and every `docker exec` failed with a misleading "container is not
+  running" error. Unset means half the effective swap total (reusing
+  `_effective_swap_total_gb()`), or the documented 2 GiB fallback when
+  `swap_policy` is `off`. `size=0` and omitting `size` were rejected (unbounded
+  thrash / the same 50 % default); rationale in
+  `docs/DESIGN-GUIDE.md` "The /tmp tmpfs ceiling". Before reporting success,
+  the step asks the manager for `tmp.mount`'s `DropInPaths`, `FragmentPath` and
+  `LoadState`, reads every loaded drop-in except its own, warns on another
+  `Options=` assignment or an indeterminate effective set, and reads findmnt's
+  `OPTIONS` stdout without merging diagnostic stderr.
+
+### Fixed
+- A plan that would require shrinking a btrfs root is refused before any ext-only probe. A fixed
+  root target is classified as plan-caused directly; other root kinds are classified by
+  re-planning the same pool without tail swap. A fixed-root raise is re-planned against the
+  actual installed pool; only success makes "raise partitioning.root" actionable. When the
+  installed geometry rejects it, the message reports that failure and names a proven swap
+  reduction, the applicable data/reserve allocation, or a larger disk. The swap-less plan remains
+  the diagnostic that shows the plan, not the disk, caused the shrink. A swap shrink names
+  `swap_policy: "off"` when the legal 1 GiB minimum still shrinks. Percentage-root remedies
+  now search a bounded joint space of same-change alternatives against the actual installed pool.
+  The proof predicate is `plan_pool(...).root_size >= current_sectors`; growing past the planned
+  size is not enough when that plan would shrink the installed root. The search tests every integer
+  root basis point above the configured percentage (at most 10,000 values), paired with the
+  competing dials: the first eight percentage data volumes individually and then a joint reduction
+  across all percentage volumes, or the LVM `pv_size`; for LVM it also tests `vg_free_gib = 0` and
+  every non-star LV lowered to the supported minimum, alone and together with the free-space
+  reduction. The joint partition distribution derives each volume's minimum from the actual pool
+  and that partition's filesystem minimum, then spreads the reduction in proportion to the volume's
+  remaining headroom. It does not spend the whole edit on the first volume or leave one volume at or
+  below its floor while another still has usable slack. The first-eight cap bounds repeated one-dial
+  probes; it is safe because the all-volume joint candidate considers every percentage volume and
+  covers a one-dial edit on any later volume as a special case. A fixed reserve is no longer
+  considered only as a separate fallback: when `reserve_gb` is nonzero, the search also tests its
+  zero-reserve candidates jointly with the root and data dials, and reuses the all-volume joint
+  candidate instead of repeating the capped one-dial probes under zero reserve. A root-unchanged
+  reserve-only witness remains the last fallback after those joint candidates fail. An LVM candidate
+  must pass `plan_pool` and also
+  `plan_lvs` with the PV's estimated VG extents. The `lvm-volume-sizes` candidate carries the same
+  reduced LV sizes that `plan_lvs` validates: fixed-GiB LVs are lowered to 1 GiB and percentage LVs
+  to the planner's 64 MiB extent minimum. Root-raise advice is rendered from the accepted candidate,
+  and every LVM sentence names every edit that candidate makes, including a percentage `pv_size`
+  reduction alongside the LV-size and/or `vg_free_gib` reduction. The whole search runs only on the
+  refusal path. The bound follows from the grid, not from one representative shape. The LVM branch
+  has at most eight candidate families per root basis point: `pv_size`, `vg_free_gib = 0`, LV-size
+  reduction, and LV-size plus free-space reduction, each also tried under zero reserve when the
+  configured reserve is nonzero. A percentage root leaves at most 9,999 basis points above its
+  configured value, and exhaustion adds one final reserve-only probe, so the executable upper bound
+  is `8 * 9,999 + 1 = 79,993` calls. The 79,993-call policy is attained by a 20,000 GiB disk with
+  `root_start=2048`, `preserve_root_size_gb=1`, `root="0.01%"`, `reserve_gb=1`, LVM
+  `pv_size="99.99%"`, `vg_free_gib=1`, and 12 volumes: one 1 GiB ext4 LV, ten `"8%"` `fs: none`
+  LVs, and one `"*"` ext4 LV, against planned `root_size=4,192,256`. At
+  `current_sectors=41,938,841,600`, the search reaches an accepted witness on call 79,991; at
+  `current_sectors=41,938,841,601`, all 79,992 generated candidates fail and the final probe raises
+  the total to 79,993 calls. With `preserve_root_size_gb=4`, the minimum legal root is `"0.03%"`,
+  leaving 9,997 basis points; the attaining shape changes `pv_size` to `"99.97%"`, reaches an
+  accepted witness at `current_sectors=41,938,841,600` on call 79,975, and exhausts all 79,976
+  candidates plus the final probe at `current_sectors=41,938,841,601`, for
+  `8 * 9,997 + 1 = 79,977` calls. The 4 GiB-floor shape plans `root_size=12,580,864`; the
+  1 GiB-floor shape plans `root_size=4,192,256`. The earlier 20,000 GiB disk with
+  `preserve_root_size_gb=4`, `root="1%"`, and `pv_size="99%"` is the non-maximal shape used in the
+  exact-count regression test: at `current_sectors=41,938,841,600` it accepts on call 79,199, and
+  at `current_sectors=41,938,841,601` its 79,200 candidates plus final probe exhaust at 79,201.
+  Elapsed time is environment-specific and is not the deterministic bound.
+  Partition-volume advice is tried before root-only. For LVM, `pv_size` is tried before
+  `vg_free_gib`, LV-size reduction, and their combination. A `"*"` PV tries the unchanged root-only
+  raise before the LV-size fallback. The final
+  "use a larger pool to grow the percentage root" fallback means no witness was found in this
+  explicitly bounded search, not that no same-change edit exists outside it. `"*"`-root and
+  size-bearing refusal messages remain in sync with the accepted planner contract.
+
 ### Changed (btrfs root owns the disk plan; ROOT_GIB geometry)
 - A btrfs root now takes the SAME disk plan as an ext4 root: the root partition
   and filesystem are grown to the planned size, the tail swap partitions are
@@ -67,7 +194,8 @@ All notable changes to debian-install-v2 are recorded here.
   contiguous tail swaps, then clears signatures and restores regular swaps.
   Added resume handling for the live table/step state and fail-closed handling
   for in-use, foreign-signed, or unreapable targets. Installer-written swap
-  fstab rows now include `nofail,x-systemd.device-timeout=5s`.
+  fstab rows at that milestone included `nofail,x-systemd.device-timeout=5s`;
+  the Unreleased boot-activation fix supersedes that generated-device path.
 - The legacy `partitioning.iobench_raw_gb` key is accepted only when absent or
   `false`; integer values fail with `iobench_raw_removed`. The install runner
   opts into iobench `raw_write` while retaining its exact size and PARTUUID
@@ -141,7 +269,7 @@ All notable changes to debian-install-v2 are recorded here.
   the verdict JSON has no such field). No campaign was run from this change:
   the documented plan is whole 194 / shards 58 + 72 + 64, and the host proof
   stays DIV2-BL-22's open half.
-- The `installer.py:4044` survivor test now also asserts that NO create-path
+- The `_ensure_btrfs_subvolume()` survivor test now also asserts that NO create-path
   `btrfs subvolume create` argv is planned (`actions.planned`), the same class of
   assertion the other survivors got.
 
@@ -204,14 +332,14 @@ All notable changes to debian-install-v2 are recorded here.
   (`jobs_max = 2`), and sizes the measured 179 x 137 / 2 x 1.5 = about
   306.5-minute campaign at 310 minutes in Assay and 330 minutes in Run-Gate.
 - Round two of the survivor work pins 43 of those 47: one test per mutant
-  (two for `installer.py:3803`, three for `installer.py:4068`, two for
-  `installer.py:4100`), and a near-miss per line for the six `Or->And`
+  (two for `_health_gate_swap_devices()`, three for `_root_btrfs_fstab()`, two for
+  `_configure_btrfs_subvolumes()`), and a near-miss per line for the six `Or->And`
   runner allow-list checks (`actions.py:189-200`), each breaking exactly one
   half of the condition so only the mutated `and` lets the argv through. The
   four remaining survivors are recorded as equivalent by proof, not waived:
-  `installer.py:807/811` (`return ""` whose sole caller tests truthiness),
-  `installer.py:4109` (`mounted` is reassigned on both paths before it is
-  read), and `layout_policy.py:236` (the only `DataVolume` construction whose
+  `_completion_skip_summary()` (`return ""` whose sole caller tests truthiness),
+  `_configure_btrfs_subvolumes()` (`mounted` is reassigned on both paths before it is
+  read), and `layout_policy.DataVolume` (the only construction whose
   `nocow` field is read always passes it explicitly). No installer behaviour
   changed.
 

@@ -396,7 +396,7 @@ def _stage_two_installer(tmp_path, actions, *, partitioning=None, config_overrid
     for name in (
         "_configure_control_plane_memory_min", "_packages", "_configure_zswap",
         "_configure_cgroup2_flags", "_configure_ksm", "_configure_oomd",
-        "_configure_fstrim", "_configure_auto_reboot", "_configure_iocost",
+        "_configure_fstrim", "_configure_tmp_size", "_configure_auto_reboot", "_configure_iocost",
         "_verify_control_plane_memory_min", "_run_cpu_benchmark",
         "_release_apt_timers", "_cleanup_cloud_init_cache",
         "_snapshot_host_setup_once", "_run_io_benchmark",
@@ -436,7 +436,7 @@ def _first_index(names: list[str], *wanted: str) -> int:
 _INERT_STAGE_TWO = (
     "_configure_control_plane_memory_min", "_packages", "_configure_zswap",
     "_configure_cgroup2_flags", "_configure_ksm", "_configure_oomd",
-    "_configure_fstrim", "_configure_auto_reboot", "_configure_iocost",
+    "_configure_fstrim", "_configure_tmp_size", "_configure_auto_reboot", "_configure_iocost",
     "_verify_control_plane_memory_min", "_run_cpu_benchmark",
     "_release_apt_timers", "_cleanup_cloud_init_cache",
     "_snapshot_host_setup_once",
@@ -697,7 +697,7 @@ def test_btrfs_install_benchmark_request_is_accepted_but_stage_two_skips_it(
     for name in (
         "_configure_control_plane_memory_min", "_packages", "_configure_zswap",
         "_configure_cgroup2_flags", "_configure_ksm", "_configure_oomd",
-        "_configure_fstrim", "_configure_auto_reboot", "_configure_iocost",
+        "_configure_fstrim", "_configure_tmp_size", "_configure_auto_reboot", "_configure_iocost",
         "_configure_data_area", "_health_gate_swap_devices",
         "_verify_control_plane_memory_min", "_run_cpu_benchmark",
         "_release_apt_timers", "_cleanup_cloud_init_cache",
@@ -1795,7 +1795,7 @@ def test_btrfs_benchmark_skip_is_still_named_and_swap_is_no_longer_pending(tmp_p
     for name in (
         "_configure_control_plane_memory_min", "_packages", "_configure_zswap",
         "_configure_cgroup2_flags", "_configure_ksm", "_configure_oomd",
-        "_configure_fstrim", "_configure_auto_reboot", "_configure_iocost",
+        "_configure_fstrim", "_configure_tmp_size", "_configure_auto_reboot", "_configure_iocost",
         "_configure_data_area", "_verify_control_plane_memory_min",
         "_run_cpu_benchmark", "_release_apt_timers", "_cleanup_cloud_init_cache",
         "_snapshot_host_setup_once",
@@ -1814,7 +1814,8 @@ def test_btrfs_benchmark_skip_is_still_named_and_swap_is_no_longer_pending(tmp_p
     _assert_btrfs_command_allowlist(
         actions,
         {"btrfs", "blkid", "blockdev", "findmnt", "mkdir", "mkswap", "partx",
-         "sfdisk", "swapon", "tee", "udevadm", "chattr", "find", "lsattr"},
+         "sfdisk", "swapon", "systemctl", "tee", "udevadm", "chattr", "find",
+         "lsattr"},
     )
 
 
@@ -1892,7 +1893,7 @@ def _resume_btrfs_installer(
     for name in (
         "_configure_control_plane_memory_min", "_packages", "_configure_zswap",
         "_configure_cgroup2_flags", "_configure_ksm", "_configure_oomd",
-        "_configure_fstrim", "_configure_auto_reboot", "_configure_iocost",
+        "_configure_fstrim", "_configure_tmp_size", "_configure_auto_reboot", "_configure_iocost",
         "_configure_data_area", "_health_gate_swap_devices",
         "_verify_control_plane_memory_min", "_run_cpu_benchmark",
         "_release_apt_timers", "_cleanup_cloud_init_cache",
@@ -1932,7 +1933,7 @@ def test_host_setup_snapshot_runs_once_and_is_the_last_successful_step(tmp_path)
     installer._packages = lambda *args, **kwargs: installer._mark_step("packages", "success")
     for name in (
         "_configure_zswap", "_configure_cgroup2_flags", "_configure_ksm",
-        "_configure_oomd", "_configure_fstrim", "_configure_auto_reboot",
+        "_configure_oomd", "_configure_fstrim", "_configure_tmp_size", "_configure_auto_reboot",
         "_run_io_benchmark", "_configure_iocost", "_configure_data_area",
         "_health_gate_swap_devices", "_verify_control_plane_memory_min",
         "_run_cpu_benchmark", "_release_apt_timers", "_cleanup_cloud_init_cache",
@@ -2429,7 +2430,7 @@ def test_stage2_completion_writes_installer_sentinel(tmp_path, monkeypatch):
     for name in (
         "_configure_control_plane_memory_min", "_packages", "_configure_zswap",
         "_configure_cgroup2_flags", "_configure_ksm", "_configure_oomd",
-        "_configure_fstrim", "_configure_auto_reboot", "_run_io_benchmark",
+        "_configure_fstrim", "_configure_tmp_size", "_configure_auto_reboot", "_run_io_benchmark",
         "_configure_iocost", "_configure_data_area", "_health_gate_swap_devices",
         "_verify_control_plane_memory_min", "_run_cpu_benchmark",
         "_release_apt_timers", "_cleanup_cloud_init_cache",

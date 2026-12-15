@@ -3240,7 +3240,66 @@ convenience, never the certificate. Cost: one file per run and one check in thre
 Close when a fake-runner test shows an unbound record refused by **both** readers, and one live probe shows a real
 run whose `binding.json` matches its `job.log` line and its copied verdict artifact's `commit`.
 
+**MEASURED LIVE 2026-12-14, and it is worse than "a second reader recomputes": the record cannot be bound at
+all.** The suite lane `rgw-20261214T164536-p439884-suite-v1001` (`scripts/controller`, requested
+`95ec7385b468`) finished and `collect` printed `lane suite verdict PASS; exit_code 0`. The collected
+`result.json` this leaves behind is **three keys**:
+
+```
+{"exit_code": 0, "lane": "suite", "verdict": "PASS"}
+```
+
+**There is no `commit`, no `sha`, no binding of any kind in the published record.** The requested sha exists only
+in `meta.json` (`sha: 95ec7385b468…`, the REQUEST), and the only evidence of what actually ran is the runner's own
+`job.log` line `checkout … at 95ec7385b468…`. So every consumer of `result.json` — `job-check.sh`,
+`agctl/sources.py`, any operator readout — is reading a PASS that does not say which tree it passed.
+
+**MEASURED FURTHER 2026-12-14 — the binding IS applied and its result is then DISCARDED.** `collect()` at
+`remote-gate.py:1449-1453` does refuse an unbound PASS: `if verdict == "PASS" and not job_binds_sha(job_log,
+meta["sha"]): unlink result.json; raise GateError(..., 3)`. So the certificate is CHECKED — and then line 1460
+writes `result = {"lane": …, "verdict": …, "exit_code": rc}` with no sha in it, because `result` was built
+without one. The check is real; **its outcome is not recorded**, so a reader of the record cannot tell a binding
+that passed from one that never ran. That is worse than "the reader forgets": the writer knows the answer at
+line 1449 and writes the complement. `job_binds_sha` itself is correct and narrow (`remote-gate.py:1339`: the
+job's own whole checkout line, `m.group(1) == sha`, so echoed argv cannot satisfy it). **The fix is exactly the
+`binding.json` this entry already proposes, plus `"sha": meta["sha"]` in the result object** — the value is
+already in scope at the write site.
+
+**And the fix has to survive the case that already works.** The same run's `lane.log` ends
+`SUMMARY: PASS checks=633 reported=633 killed=633 elapsed_seconds=2526` and `run-gate: lane 'suite' verdict PASS;
+exit_code 0; log /tmp/run-gate/lanes/suite/eec229d3502ff01d5086c183cde93196.log` — the strong form (633 of 633
+mutants killed, against the 100 % floor AGC-27 closed). So the verdict's CONTENT is trustworthy here; it is its
+BINDING that is missing, and a fix that refused every existing unbound record without first re-writing the writer
+would refuse this good run too.
+
 ## CTL-119 — the config parser's two pre-existing value widenings (trailing comment, quote concatenation)
+
+**State:** open for the two widenings below; the **READ-ONLY half is FIXED** (`4b1807e34`, completed in
+`77f5582f8`) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/lib.sh`,
+`tests/test-controller-config.sh`, `tests/mutate-sources.py`, `tests/test-hardening-tools.sh`, CTL-125
+
+**THE MUTATION HARNESS REFUSED THE FIRST SHAPE OF THE FIX — and that was the harness working.**
+`tests/mutate-sources.py` addresses a mutation target by its EXACT TEXT and aborts with
+`expected one mutation target, found N` if it appears more or fewer than once. The first fix wrote the
+caller-precedence condition at TWO sites (before the expansion and at the assignment point), so the
+registered lane FAILED on it rather than mutating the wrong one of the two. The condition is now the
+function `controller_config_precedence_wins()` (rc 0 = the line applies, rc 1 = the caller's value wins),
+called from both sites and reading its operands through bash's dynamic scoping, so there is one text and
+two callers. **Lesson for the next change here: a condition that must hold at two points becomes a
+function, or it breaks the mutation runner.**
+
+**FIXED 2026-12-14 — a read-only inspection no longer executes discarded configuration.** The loader `eval`ed
+every value and only THEN asked whether the caller's environment already wins, so a host line for a
+caller-overridden key still ran its command substitution while being thrown away; `ctl-doctor.sh` calls the same
+loader, which made a CHECK execute the host file's commands. The precedence test now runs before the expansion.
+Witnessed both ways: a caller-owned key whose host line is `$( : > marker ; echo v )` leaves no marker and keeps
+the caller's value, while the same shape for a key the caller does NOT own still expands and still writes the
+marker (so the fix stops expansion only for discarded keys). Reverting the order fails the first; disabling
+expansion fails the second. **Each mutant is judged by the test the suite names for it, not the nearest one:**
+`controller-run-dir-override` is judged by `test-hardening-tools.sh` (`test-mutations.sh:475`), and I first
+checked it against `test-controller-config.sh`, which reported a false "survives". Verified killed with its own
+witness: `FAIL: environment run directory did not override the local configuration file`.
+expansion fails the second. **The two widenings below remain open.**
 
 Filed from the B658 review (2026-12-13) as deliberately out of that fix's scope, because both pre-date the
 statement-refusal change and neither is the defaults-run hazard B658 was about:
@@ -3519,3 +3578,102 @@ receipt matches those, and `--steer` exits 4 when none is present (it never infe
 "the brief's text is still rendered under the composer" as unsent even when `capture-pane` also shows the same
 text in scrollback: the transcript and the composer render identical text, which is why the current 25-character
 probe cannot decide anything.
+
+## CTL-125 — a brief's own scout clause licensed probing a CHECKOUT, and the run's report does not say so
+
+**State:** open · **Severity:** low (process, not code) · **Owner:** the platform controller's brief template ·
+**Links:** `.controller-state/platform/briefs/plat-readbackfix1.prompt.md` (`## HARD RULE`, line 182), the same file's
+`## Where you work` section, `.controller-state/platform/logs/plat-readbackfix1.bash.txt` (lines 35-36, 39, 44-47, 84,
+87-88), `.controller-state/platform/reports/plat-readback-fix1.md`, CTL-96, REVIEW-2026-12-14-foldin.md B4
+
+**Filed 2026-12-14 from the fold-in review's B4, corrected against the delivered brief.** The review said the run
+"records hook imports and probe shells despite the brief's cockpit ban". The probe shells are NOT the breach: the brief
+itself licenses them, twice and in detail. The breach is narrower and the brief contradicts itself about it.
+
+- **Two sections, each claiming to beat the other, and neither dated where it matters.** Line 109 opens
+  `## Where you work and what you can use (binding; replaces older "git/grep/cat/sed only", "no tests, no gates" and
+  "no tool probes" wording elsewhere in this brief)` — no date, and its own text says this brief's earlier "no tool probes"
+  wording is replaced. Line 182 opens `## HARD RULE: no signals and no shell experiments in this devcontainer (added
+  2026-11-26; overrides anything above)`. So "binding … replaces older" is followed by "overrides anything above"; a
+  reader has to pick a winner from two identical claims of precedence, and the only date in either heading (11-26)
+  is the one attached to the section that claims to be OLDER than the undated text it descends from. The permissive
+  rule sits BETWEEN them, at lines 137-146, quoted below.
+
+- **The probe shells are licensed, explicitly.** Line 144: "**Tool probes are allowed.** Before you read long manuals
+  or guess, run the system tool: `--help`, `--version`, its man page, or a small experiment on scratch files that you
+  create under `<worktree>/.probe/`". Line 128: "**Helper Python.** … you may run `python3 -c '...'`, a script on
+  stdin, or your own script under `<worktree>/.probe/`". Lines 39/44-47/84-88 of the bash log are scratch-file probe
+  shells and a `bash -x` of a fake extract; all of it is inside that licence. No signal was sent and PID 1 was not
+  touched. **On this text the review's premise does not hold.**
+
+- **The import IS forbidden, and the next line says so.** Line 129 continues the helper-Python sentence: it "must not
+  import, execute or test project or application code (no `pytest`, no `unittest`, no script or module from a
+  checkout)", and line 146 repeats the bound for tool probes: "never a script or program from a checkout". The log
+  takes that bound apart in two ways:
+  - **lines 35-36 import the checkout directly** — the only two `spec_from_file_location` calls in the whole log both
+    target `"hooks/ctx-hooks.py"` and follow it with `exec_module`. That is a module from a checkout, executed.
+  - **lines 84, 102 and 104 read `tests/test-ctx-hooks.sh` from a script**, and 84 lifts the fake extract out of the
+    test's own heredoc into `.probe/fake-extract` so the probe can run it. (`104` *rewrites* the test file rather than
+    probing it — that is ordinary editing and is not the breach; `105`/`107` touch only their own `.probe/` scratch
+    files and are clean.) Executing a copy of a test body against a pre-gate head is the same prohibition by another
+    route.
+
+  Either way the probes exercised code from a HEAD TWO COMMITS BEFORE the one the gate judged, so what they observed
+  is not what the lane passes.
+
+**The contradiction inside ONE section is the real defect.** Line 113 tells the agent "helper and analysis Python is
+fine here"; line 129, sixteen lines later in the same section, forbids importing "a script or module from a checkout".
+A model complied with the first while breaking the second. `hooks/ctx-hooks.py` does not read as "application code" to
+someone whose worktree is the thing it is editing, and no line says importing it is the boundary.
+
+**And the precedence is unresolvable as shipped.** A reviewer, and the fold-in review itself, read the file and
+concluded line 182's ban was in force; the run read the same file and concluded line 109's licence was. Both readings
+are defensible, which is the finding: a brief whose governing section is decided by which heading's precedence claim
+you believe cannot be audited from the run's report afterwards.
+
+**Why it matters though nothing broke.** The gate is the only place tests run, and the run's own report
+(`plat-readback-fix1.md`, `## Lane runs`) says six intermediate runs failed on its own new tests — i.e. the probes did
+NOT substitute for the gate. But the report's `## Not claimed` closes with "Everything above is lane-tested against
+fakes", which silently reads the pipeline that produced those fakes as sanctioned. A reader auditing process from
+the report cannot see that a checkout-module import happened.
+
+**Wanted, in the template (not this repo's code).**
+1. One section only, and it should be the dated one. `## Where you work` currently declares "replaces older … 'no tool
+   probes' wording" while `## HARD RULE` declares "overrides anything above" — the brief must not ship two headings
+   that each claim the other gives way. Merge them, keep the 2026-11-26 date on the survivor, and drop the contested
+   sentence from the other.
+2. Say what "no script or module from a checkout" forbids in the `python3` line's own words: importing
+   `hooks/*.py` or a `tests/*.sh` body with `spec_from_file_location` is importing — today a model reads "helper
+   Python is fine here" and complies with the letter while breaking the rule.
+3. Require the report's `## Not claimed` section to name every checkout import the run performed, or state
+   "none"; the omission is the only thing that made this invisible.
+
+
+## CTL-126 — a mutant that survives by EQUIVALENCE stops the whole lane, and the message reads like a defect
+
+**State:** open (procedure lesson, not code) · **Severity:** medium · **Owner:** controller ·
+**Links:** `tests/mutate-sources.py`, `tests/test-mutations.sh`, `scripts/controller/remote-gate.sh` (A10),
+lane `rgw-20261214T200013-p1741466-suite-v1001`, CTL-118
+
+**Measured 2026-12-14.** The suite lane on `a507c661c` returned `SUMMARY: FAIL checks=638 reported=452
+killed=451` and its ONE real line was `remote-gate-budget-verdict: mutant survived`; the runner then
+STOPPED, leaving 186 registered checks unstarted. The mutant had not found a defect. My A10 rewrite made
+`lane_oom=1` require `$rg_verdict == ERROR`, so the `[[ $rg_verdict != BUDGET_EXCEEDED ]]` guard *inside*
+that branch could never be false; mutating it to `true` changed nothing observable. **A survivor can be
+EQUIVALENCE — dead code the mutation re-presents — not a hole.**
+
+Three things follow:
+1. **Read the FAIL's cause before believing the score.** `reported 452 of 638` is the SYMPTOM (the runner
+   halts on the first survivor by design); the one line naming the mutant is the fact. A 452/638 figure
+   looks like a mass failure and is not.
+2. **When a rewrite makes a condition unreachable, delete the condition AND its mutant in the same change.**
+   Leaving both is what made a green commit read red on mainline for a night: `a507c661c` had already been
+   pushed by another session when its lane came back.
+3. **A second survivor was a witness defect, not a mutant one.** `verdict-anchor` survived because its
+   `not_contains` asserted the absence of `verdict:  BUDGET_EXCEEDED`, while the mutant prints
+   `verdict:  note: run-gate: … verdict BUDGET_EXCEEDED` — which does not contain that substring. A witness
+   that pins a NEAR value can be vacuous; pin the exact rendered form.
+
+**Wanted.** No new machinery. The practice is: after any rewrite of a guarded branch, grep the mutant list
+for targets inside it; run that project's full mutant sweep LOCALLY before launching a lane (the sweep here
+takes ~20 min for 19 remote-gate mutants); and remove dead guards and their mutants together.

@@ -365,9 +365,16 @@ wait -n -p done_pid "$done_waiter" || true
 python3 "$READER" --hosts-file "$ROOT/controller/reader-hosts.json" --out-dir "$ROOT/controller/remote-gates" collect "$name" \
   > "$ROOT/collect.out" 2>&1 || { cat "$ROOT/collect.out" >&2; fail 'collect could not recover the interrupted run record'; }
 contains "$ROOT/collect.out" "lane small verdict PASS; exit_code 0" 'collect reads the interrupted run after completion'
-python3 - "$ROOT/controller/remote-gates/$name/result.json" <<'PY' || fail 'collect did not write the interrupted run result'
+python3 - "$ROOT/controller/remote-gates/$name/result.json" "$SHA" <<'PY' || fail 'collect did not write the interrupted run result'
 import json, sys
-assert json.load(open(sys.argv[1], encoding="utf-8"))["verdict"] == "PASS"
+result = json.load(open(sys.argv[1], encoding="utf-8"))
+assert result["verdict"] == "PASS", result
+# CTL-118: the record must carry WHAT IT WAS BOUND TO, not only the verdict. A PASS whose record
+# omits the sha cannot be told apart from one that was never checked -- which is how two live
+# 2026-12-14 runs shipped a PASS no reader could tie to a tree.
+assert result["sha"] == sys.argv[2], f"sha is {result.get('sha')!r}, expected {sys.argv[2]!r}"
+assert result["binding"] == "verified", f"a PASS must record binding=verified, got {result.get('binding')!r}"
+assert result["project_dir"], "the record must name the project the lane judged"
 PY
 [[ $(find "$ROOT/controller/logs" -name '*.verdict-*.json' | wc -l) == 0 ]] \
   || fail 'the interrupted wrapper published a final log or copied artifacts without running'
@@ -540,12 +547,25 @@ CONTROLLER_REMOTE_SLOT_WAIT_S=0 CONTROLLER_REMOTE_DRYRUN=1 rg gate-a proj small 
 contains "$ROOT/free4.out" 'slots [4] of 4' 'the free slot is the one acquired'
 for slot_fd in "${held_fds[@]}"; do eval "exec $slot_fd>&-"; done
 
-# --- an OOM kill inside the host slice is INCONCLUSIVE-OOM (76), never a lane FAIL; a plain failure keeps its code
+# --- A10/CTL-62: OOM attribution is LANE-LOCAL. The shared slice delta is a WARNING, never
+# proof that THIS lane was the victim: any neighbour in dev-gates.slice can bump it.
+LANE_OOM_LINE="run-gate: lane 'small' verdict ERROR; exit_code 137; reason lane 'small': cgroup resource event during execution (memory.events oom_kill +1; lane verdict forced to ERROR)"
 reset_logs
-OOM_STEP=2 FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/oom.out" 2>&1; rc=$?
-[[ $rc == 76 ]] || fail "an OOM-killed failed lane exited $rc, expected 76"
-contains "$ROOT/oom.out" 'INCONCLUSIVE-OOM' 'OOM verdict is printed'
-contains "$ROOT/oom.out" 'slice_oom_kill_delta=2' 'the measured delta is reported'
+FAKE_VERDICT_LINE=$LANE_OOM_LINE OOM_STEP=0 FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/laneoom.out" 2>&1; rc=$?
+[[ $rc == 76 ]] || fail "a lane-local cgroup OOM error exited $rc, expected 76"
+contains "$ROOT/laneoom.out" 'INCONCLUSIVE-OOM' 'lane-local OOM evidence is attributed to this lane'
+# A stream that simply ends with no terminal verdict is NOT an OOM: it could be a timeout,
+# a cancel or a crash, and neither run-gate nor the runner classifies container OOMKilled.
+reset_logs
+FAKE_VERDICT_LINE='' FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/noverdict.out" 2>&1; rc=$?
+[[ $rc == 1 ]] || fail "a failed lane with no terminal verdict exited $rc, expected its own 1"
+not_contains "$ROOT/noverdict.out" 'INCONCLUSIVE-OOM' 'a missing verdict is not OOM evidence'
+reset_logs
+OOM_STEP=2 FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/sliceonly.out" 2>&1; rc=$?
+[[ $rc == 1 ]] || fail "a slice delta alone must NOT be attributed to this lane (exit $rc, expected the lane's own 1)"
+not_contains "$ROOT/sliceonly.out" 'INCONCLUSIVE-OOM' 'the shared slice delta is not this lane'"'"'s OOM evidence'
+contains "$ROOT/sliceonly.out" 'slice_oom_kill_delta=2' 'the measured slice delta is still reported'
+contains "$ROOT/sliceonly.out" 'no lane-local OOM evidence' 'the slice delta is reported as an unattributed WARNING'
 reset_logs
 OOM_STEP=0 FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/plainfail.out" 2>&1; rc=$?
 [[ $rc == 1 ]] || fail "a plain failed lane exited $rc, expected 1"
@@ -568,19 +588,34 @@ FAKE_VERDICT_LINE=$FAIL_LINE FAKE_LANE_LOG=$NOISE OOM_STEP=0 FAKE_RG_RC=1 rg gat
 [[ $rc == 1 ]] || fail "lane output quoting kill and verdict words, no slice delta, verdict FAIL exited $rc, expected 1"
 not_contains "$ROOT/noise.out" 'INCONCLUSIVE-OOM' 'lane output alone is no OOM evidence'
 contains "$ROOT/noise.out" "verdict:  $FAIL_LINE" 'the anchored run-gate line is the reported verdict'
+# no terminal verdict for THIS lane plus a shared slice delta is still no attribution:
+# the lane keeps its own exit code and the delta is an unattributed WARNING.
 reset_logs
 FAKE_VERDICT_LINE=$FAIL_LINE FAKE_LANE_LOG=$NOISE OOM_STEP=2 FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/noiseoom.out" 2>&1; rc=$?
-[[ $rc == 76 ]] || fail "a quoted budget word in lane output must not hide a real slice delta (exit $rc, expected 76)"
-contains "$ROOT/noiseoom.out" 'INCONCLUSIVE-OOM' 'a real slice delta with a FAIL verdict stays INCONCLUSIVE-OOM'
+[[ $rc == 1 ]] || fail "a quoted budget word in lane output must not turn a slice delta into attribution (exit $rc, expected 1)"
+not_contains "$ROOT/noiseoom.out" 'INCONCLUSIVE-OOM' 'quoted lane words are not lane-local OOM evidence'
+contains "$ROOT/noiseoom.out" 'no lane-local OOM evidence' 'the slice delta with no lane-local cause is a WARNING'
 reset_logs
-FAKE_VERDICT_LINE="run-gate: lane 'other' verdict BUDGET_EXCEEDED; exit_code 4" OOM_STEP=2 FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/otherlane.out" 2>&1; rc=$?
-[[ $rc == 76 ]] || fail "a budget line for another lane must not count for this one (exit $rc, expected 76)"
+FAKE_VERDICT_LINE="run-gate: lane 'other' verdict BUDGET_EXCEEDED; exit_code 4" OOM_STEP=2 FAKE_RG_RC=0 rg gate-a proj small "$SHA" > "$ROOT/otherlane.out" 2>&1; rc=$?
+# another lane's line is not this lane's verdict and not an OOM: with a clean exit code
+# this lane passed; the foreign budget line must not touch it.
+[[ $rc == 0 ]] || fail "a budget line for another lane changed this lane's result (exit $rc, expected 0)"
+not_contains "$ROOT/otherlane.out" 'BUDGET_EXCEEDED' 'another lane'"'"'s budget verdict is not printed as this lane'"'"'s'
 reset_logs
 FAKE_VERDICT_LINE="run-gate: lane 'small' verdict FAIL; exit_code 1; reason a test expected BUDGET_EXCEEDED" OOM_STEP=2 FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/reasonword.out" 2>&1; rc=$?
-[[ $rc == 76 ]] || fail "a budget word inside a FAIL line's reason is not a budget verdict (exit $rc, expected 76)"
+[[ $rc == 1 ]] || fail "a budget word inside a FAIL line's reason is not a budget verdict (exit $rc, expected 1)"
 reset_logs
-FAKE_VERDICT_LINE="note: run-gate: lane 'small' verdict BUDGET_EXCEEDED; exit_code 4" OOM_STEP=2 FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/unanchored.out" 2>&1; rc=$?
-[[ $rc == 76 ]] || fail "a verdict line not at the line start is not run-gate's (exit $rc, expected 76)"
+FAKE_VERDICT_LINE="note: run-gate: lane 'small' verdict BUDGET_EXCEEDED; exit_code 4" OOM_STEP=0 FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/unanchored.out" 2>&1; rc=$?
+# not run-gate's line -> no terminal verdict for this lane. Without a slice delta this is
+# a plain failure, so the lane's own code stands and the tilted line is never promoted.
+[[ $rc == 1 ]] || fail "a verdict line not at the line start is not run-gate's (exit $rc, expected 1)"
+not_contains "$ROOT/unanchored.out" 'INCONCLUSIVE-OOM' 'an unanchored line is not a terminal verdict and not OOM attribution'
+# The anchored-line rule is the ONLY thing that keeps a mid-line quote out of the verdict:
+# a `/^[ \t]*run-gate:/`-style match (or an unanchored `index($0, prefix) >= 1`) would report
+# the tilted line itself as this lane's verdict. Pin the unanchored text out of the report.
+not_contains "$ROOT/unanchored.out" "verdict:  note: run-gate:" 'an unanchored line is never promoted to this lane'"'"'s verdict'
+contains "$ROOT/unanchored.out" 'NO VERDICT LINE' 'a run with no anchored verdict prints NO VERDICT LINE'
+
 # a run-gate budget kill (its exit 4) is a budget verdict, not an OOM: its anchored line wins over the delta
 reset_logs
 FAKE_VERDICT_LINE=$BUDGET_LINE FAKE_LANE_LOG=$NOISE OOM_STEP=0 FAKE_RG_RC=4 rg gate-a proj small "$SHA" > "$ROOT/budget.out" 2>&1; rc=$?
@@ -610,12 +645,24 @@ for wrong_lane in r2x r2.other r2.shardXof3 r2.shard0ofX r2.shard0of3.extra; do
   reset_logs
   FAKE_VERDICT_LINE="run-gate: lane '$wrong_lane' verdict BUDGET_EXCEEDED; exit_code 4" \
     OOM_STEP=2 FAKE_RG_RC=4 rg gate-a proj r2 "$SHA" > "$ROOT/wrong-shard.out" 2>&1; rc=$?
-  [[ $rc == 76 ]] || fail "a budget line for '$wrong_lane' counted as r2 (exit $rc, expected 76)"
+  # no terminal verdict for r2 and a slice delta: unattributed, so the lane's own code stands
+  [[ $rc == 4 ]] || fail "a budget line for '$wrong_lane' counted as r2 (exit $rc, expected 4)"
 done
 reset_logs
 FAKE_VERDICT_LINE=$FAIL_LINE OOM_STEP=2 FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/realoom.out" 2>&1; rc=$?
-[[ $rc == 76 ]] || fail "a real slice delta (2) with verdict FAIL exited $rc, expected 76"
-contains "$ROOT/realoom.out" 'INCONCLUSIVE-OOM' 'a real slice delta stays INCONCLUSIVE-OOM'
+[[ $rc == 1 ]] || fail "a shared slice delta with a FAIL verdict must keep the lane's 1 (got $rc)"
+not_contains "$ROOT/realoom.out" 'INCONCLUSIVE-OOM' 'the shared slice delta is never attributed to one lane'
+# the lane's OWN cgroup error line is attribution, and it beats a plain FAIL reason
+reset_logs
+FAKE_VERDICT_LINE=$LANE_OOM_LINE OOM_STEP=2 FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/laneoomdelta.out" 2>&1; rc=$?
+[[ $rc == 76 ]] || fail "a lane-local OOM line exited $rc, expected 76"
+contains "$ROOT/laneoomdelta.out" 'INCONCLUSIVE-OOM' 'a lane-local cgroup OOM line is attribution'
+# a lane-local pids-max trip is NOT an OOM (fork-bomb guard, not memory)
+reset_logs
+FAKE_VERDICT_LINE="run-gate: lane 'small' verdict ERROR; exit_code 1; reason lane 'small': cgroup resource event during execution (pids.events max +3; lane verdict forced to ERROR)" \
+  OOM_STEP=0 FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/pidsmax.out" 2>&1; rc=$?
+[[ $rc == 1 ]] || fail "a pids-max cgroup error must keep its code (exit $rc, expected 1)"
+not_contains "$ROOT/pidsmax.out" 'INCONCLUSIVE-OOM' 'a pids.max trip is not an OOM'
 reset_logs
 FAKE_RG_RC=75 rg gate-a proj small "$SHA" > /dev/null 2>&1; rc=$?
 [[ $rc == 75 ]] || fail "the runner's PSI refusal (75) must pass through, got $rc"

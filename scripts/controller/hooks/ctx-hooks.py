@@ -227,10 +227,13 @@ PRUNE_DAYS = 14        # pressure/force/readback-state files untouched this long
 STALE_FROM = _controller_value("inform_tokens")  # the fill where the ladder first says "plan a stop"
 STALE_MIN = 15         # minutes after which HANDOFF.md counts as stale
 HARD_TIMEOUT = 20.0    # a compaction must never wait longer than this
-# `ctx-hooks extract`'s own budgets, named ONCE here: they are CLI knobs, not host
-# configuration, so they have no .env.controller key and no second spelling.
-READBACK_BUDGET_TOKENS = 30_000
-READBACK_TAIL_PROSE_TOKENS = 10_000
+# `ctx-hooks extract`'s budgets are DERIVATIONS of context-policy.json's controller
+# block, like every other token threshold here: this hook is invoked by Claude Code
+# directly and never loads `.env.controller`, so a key there would be dead config.
+# They used to be Python literals while `docs/CONFIGURATION.md` called them host
+# settings -- the defect the policy block's own `_owner` note forbids.
+READBACK_BUDGET_TOKENS = _controller_value("readback_budget_tokens")
+READBACK_TAIL_PROSE_TOKENS = _controller_value("readback_tail_prose_tokens")
 READBACK_TIMEOUT_SECONDS = 15.0
 PROBE_TIMEOUT = 5.0    # the `extract --help` probe's share of the ONE build timeout
 # Options only a NEWER nyxloom-harness knows. The installed 0.13.0 lists none of
@@ -260,7 +263,32 @@ MANUAL = (
 RESUME_RE = re.compile(r"^## RESUME HERE #\d+", re.MULTILINE)
 # A line that starts a new labelled section of a handover block ("AFTER A RESTART ...:").
 SECTION_RE = re.compile(r"^(?:[A-Z][A-Z0-9 ()/,'-]{2,}:|\(#\d+|## )")
-MARKER_RE = re.compile(r"^\[readback marker: (?P<marker>[^\]]*)\]$", re.MULTILINE)
+# The readback marker the extract cuts the next build at. TWO shapes, because nyxloom writes
+# both and a hook that knows one silently records none:
+#   * `[readback marker: <m>]` -- the layout preset's footer line (session_extract/layout.py:452);
+#   * `<!-- nyxloom-extract: format=… marker=<m> … -->` -- the render/lossless footer
+#     (session_extract/render.py:315), which is what `--preset readback` emits TODAY.
+# Measured defect 2026-12-14: only the first shape was matched, so every readback recorded
+# `marker: None`, SessionStart printed "marker unknown", and no build was ever passed `--since`
+# -- each compaction re-extracted the whole session instead of the delta. The `<!-- -->` form
+# must be tried first: it is the live one.
+MARKER_RE = re.compile(
+    r"^(?:<!-- nyxloom-extract: format=\S+ marker=(?P<footer>[^\s>]+)|"
+    r"\[readback marker: (?P<bracket>[^\]]*)\])"
+    r"[^\n]*$",
+    re.MULTILINE,
+)
+
+
+def marker_from(text: str) -> str | None:
+    """The cut marker a readback document carries, or None. See MARKER_RE for the two shapes."""
+    for match in MARKER_RE.finditer(text):
+        value = (match.group("footer") or match.group("bracket") or "").strip()
+        if value and not value.startswith("none"):
+            return value
+    return None
+
+
 # nyxloom 0.13.0 writes `[redacted paragraph -- matched --redact-pattern '<the
 # pattern>']` (session_extract/mangle.py), and an invalid pattern is echoed in its
 # error text (cli.py). A pattern can itself be a secret, so with patterns
@@ -1002,12 +1030,7 @@ def build_readback(
     if not text.strip():
         result["reason"] = "extract printed nothing"
         return _failed(state, log_path, result, 0, session)
-    new_marker = marker
-    match = MARKER_RE.search(text)
-    if match:
-        value = match.group("marker").strip()
-        if value and not value.startswith("none"):
-            new_marker = value
+    new_marker = marker_from(text) or marker
     try:
         state.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(".md.tmp")
@@ -1039,12 +1062,24 @@ def _failed(state: Path, log_path: Path | None, result: dict, rc: int | None, se
     return result
 
 
+def tokens_k(tokens: int) -> str:
+    """A token count as the ONE unit the note prints: thousand-tokens with one decimal.
+
+    Measured defect 2026-12-14: `estimated_tokens` is a raw token COUNT (len(text) // 4), and the
+    note appended `k` to it, so a 29,770-token readback printed as `29770k estimated tokens`
+    -- off by 1000x, in the one line a controller uses to decide whether a full read is affordable.
+    The unit is applied HERE, once, so the count stays a count in the state and the log.
+    """
+    value = max(0, int(tokens)) / 1000
+    return f"{value:.1f}" if value < 100 else f"{value:.0f}"
+
+
 def summariser_note(result: dict, state: Path, handoff_note: str = "") -> str:
     """The short instruction PreCompact prints into the summariser prompt."""
     if result.get("ok"):
         anchor = (
             f"The readback for the continuation is {result['path']} "
-            f"({result.get('estimated_tokens', 0)}k estimated tokens); it is read AFTER the "
+            f"({tokens_k(result.get('estimated_tokens', 0))}k estimated tokens); it is read AFTER the "
             "state files, not instead of them."
         )
     else:

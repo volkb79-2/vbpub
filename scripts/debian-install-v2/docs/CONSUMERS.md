@@ -103,6 +103,53 @@ systemd-tmpfiles --create --boot /etc/tmpfiles.d/vbpub-ksm.conf
 
 The `--boot` option is required for the drop-in's `w!` entries.
 
+## Size the /tmp tmpfs
+
+`/tmp` is a tmpfs. Debian's `tmp.mount` sizes it at 50 % of RAM by default;
+this installer writes an explicit ceiling instead. Leave `tmp_size_gib` unset
+to size it at half the effective swap total (2 GiB when `swap_policy` is
+`off`), or set an integer GiB value (1–1024) to pin it:
+
+```json
+{
+  "schema_version": 1,
+  "tmp_size_gib": 8
+}
+```
+
+The installer always writes
+`/etc/systemd/system/tmp.mount.d/90-vbpub-tmp-size.conf`. When `/tmp` is a
+tmpfs, it also remounts the live `/tmp` now; the live ceiling takes effect only
+when that remount succeeds. Otherwise the `tmp_size` step records `skipped` or
+`warned` and names why, including a mount read that could not determine the
+filesystem type, a failed or mismatched live read-back, and a manager-reported
+drop-in that assigns `Options=`. After `daemon-reload`, the installer asks
+`systemctl show tmp.mount -p DropInPaths -p FragmentPath -p LoadState`. It reads
+every loaded drop-in except its own; the manager's list already includes
+control/attached locations, generators, type-wide `mount.d/`, aliases and
+basename shadowing. If that query fails, returns no usable path list, omits our
+file, or reports `masked`/`not-found`, the step is `warned` because the final
+effective value cannot be established.
+
+The drop-in always carries the configured `tmp_size_gib` or, when it is unset,
+its resolved derived value. That is the value our drop-in writes; the final
+effective value after boot is whichever loaded drop-in wins, and the installer
+warns when it cannot establish that set or finds another `Options=` assignment.
+The live remount in this stage-two run is additionally capped at
+`min(resolved, MemTotal)`, explicit values included, because swap is not active
+yet at that point; if the two differ, the `tmp_size` step detail names both. If
+`MemTotal` is below 1 GiB, the installer records `warned` and does not attempt
+the live remount: a zero-GiB cap would remove the tmpfs limit.
+After a completed install, confirm the ceiling systemd reports:
+
+```bash
+systemctl show -p Options tmp.mount
+findmnt -no SIZE,TARGET /tmp
+```
+
+The [design rationale](DESIGN-GUIDE.md#the-tmp-tmpfs-ceiling) explains the
+default rule and why `size=0` and omitting `size` were rejected.
+
 ## Control-plane service MemoryMin floors
 
 The default install writes systemd drop-ins for
@@ -231,7 +278,20 @@ path would replace; resume rows require planned swaps or the exact span. A
 plan with no tail swaps warns `no_tail_swap_span` and continues. The exact
 unreapable recovery is documented in the README and iobench design.
 Every installer-written swap fstab row carries
-`nofail,x-systemd.device-timeout=5s`.
+`nofail,noauto`. After any reboot, verify the activation path with the
+following commands; a healthy system lists every fstab swap row and reports
+`vbpub-swap-activate.service` as active (exited):
+
+```bash
+swapon --show=NAME,TYPE,SIZE,USED,PRIO
+systemctl status vbpub-swap-activate.service --no-pager
+systemctl show swap.target -p ActiveState -p Result
+```
+
+If a source is missing or did not activate, the service journal names it and
+`swap.target` reports a dependency failure. Do not replace the missing source
+with a swapfile in a subvolume; the supported backing is the installer-owned
+swap partition.
 
 | `io_benchmark_profile` | wall time | installer outer timeout |
 |---|---|---|

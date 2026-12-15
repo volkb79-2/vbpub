@@ -79,11 +79,11 @@ would need the catch.
 **The contract nobody wrote down.** Stage one does *not* complete the disk work. It installs the packages,
 writes `/etc/vbpub/bootstrap.env`, writes `vbpub-bootstrap-stage2.service`, touches
 `/var/lib/vbpub/bootstrap/stage1_done`, records `reboot: scheduled`, and reboots. The **real** stage two is
-that unit, which runs `resume --yes` on the *next* boot and is what calls `_stage2()` → `_stage2_btrfs()`
-(`installer.py:6176`): the root grow (`_grow_root_to_plan()`), the data area (`_configure_data_area()`, which
+that unit, which runs `resume --yes` on the *next* boot and is what calls `_stage2()` → `_stage2_btrfs()`:
+the root grow (`_grow_root_to_plan()`), the data area (`_configure_data_area()`, which
 creates `@cow`), the swap partitions, and finally the genuine completion marker.
 
-Before this fix, the unit carried:
+The unit is written by `_install_stage2()`; before the installer-only sentinel it carried, by design:
 
 ```
 ConditionPathExists=/var/lib/vbpub/bootstrap/stage1_done
@@ -127,7 +127,90 @@ by completed state or the fixed installer-only disk-work marker. The third-party
 because it observes only `stage2_done`; it can report success when stage two failed. Moving that poller to the
 installer-only evidence needs its own change and witness.
 
-## OPEN (DIV2-BL-30, 2026-12-14): the shrink-safety probe is ext-only and runs on a btrfs root
+## IMPLEMENTED, REMOTE GATE PASSED (DIV2-BL-30, 2026-12-14): the ext-only shrink-safety probe DID run on a btrfs root before the fix
+
+**Implemented in `45b41090d`, with the fixed/swap cause refusal in `05878af2e`,
+the measured counterfactual classification in `0b7e1e01f`, remedy re-planning in
+`42db54ec5`, and actual installed-pool verification in `6b0899007`.** The branch was cherry-picked onto
+`origin/main` because its original commit `9547de15d` was on a separate line based on an older
+integration head, not on the current `origin/main`. `_validate_root_shrink_target` now refuses a
+btrfs shrink plan at the decision point, and `_root_filesystem_facts` carries a generic refusal
+before either ext-only probe. The operator-facing cause is measured, not inferred from
+`swap_policy`: a fixed root target is classified directly, and every growable root kind is
+classified by re-planning with the pool end excluding tail swap. Plan-caused remedies depend on
+the root kind:
+
+```
+swap-caused:
+the btrfs root cannot be shrunk to fit swap; <a re-planned remedy: reduce swap only when 1 GiB (the legal minimum) preserves the current root; otherwise set swap_policy: "off", or use a larger disk>
+
+plan-caused, fixed root:
+the plan itself would shrink the btrfs root from the current fixed size to the configured smaller size; btrfs cannot shrink it; raise partitioning.root to at least the current size only when that re-plan fits the actual installed pool; otherwise the message reports the actual rejection and names a proven swap reduction, the applicable partitioning.data/partitioning.reserve_gb allocation, or a larger disk
+
+plan-caused, percentage root:
+the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; the remedy is chosen
+by a bounded joint search over same-change edits against the actual installed pool. Every candidate
+must pass the FULL plan, with the exact predicate `plan_pool(...).root_size >= current_sectors`
+(not merely growth past the planned size), and an LVM candidate must also pass `plan_lvs` with the
+PV's estimated VG extents. The search checks every integer root basis point by one from the first
+basis point above the configured percentage through 100%, paired with the first eight percentage data volumes
+individually, a joint reduction across all percentage volumes, or the LVM `pv_size`; it also tests
+`vg_free_gib = 0` and every non-star LV at its supported minimum, separately and combined. The
+joint partition candidate computes each volume's floor from the actual pool and its filesystem,
+then allocates the required reduction in proportion to each volume's remaining headroom. The
+first-eight cap bounds one-dial probes only; the all-volume joint candidate covers later volumes.
+When a fixed `partitioning.reserve_gb` is present, zero-reserve candidates are part of the same
+joint root/data search, not only a separate pass; the all-volume joint candidate substitutes for
+repeated one-dial reserve probes. A root-unchanged reserve-only witness remains the last fallback
+after the joint candidates fail. The bound follows from the grid, not from one representative
+shape. The LVM branch has at most eight candidate families per root basis point: `pv_size`,
+`vg_free_gib = 0`, LV-size reduction, and LV-size plus free-space reduction, each also tried
+under zero reserve when the configured reserve is nonzero. A percentage root leaves at most 9,999
+basis points above its configured value, and exhaustion adds one final reserve-only probe, so the
+executable upper bound is `8 * 9,999 + 1 = 79,993` calls. The 79,993-call policy is attained by
+a 20,000 GiB disk with `root_start=2048`, `preserve_root_size_gb=1`, `root="0.01%"`,
+`reserve_gb=1`, LVM `pv_size="99.99%"`, `vg_free_gib=1`, and 12 volumes: one 1 GiB ext4 LV,
+ten `"8%"` `fs: none` LVs, and one `"*"` ext4 LV, against planned `root_size=4,192,256`.
+At `current_sectors=41,938,841,600`, the search reaches an accepted witness on call 79,991;
+at `current_sectors=41,938,841,601`, all 79,992 generated candidates fail and the final probe
+raises the total to 79,993 calls. With `preserve_root_size_gb=4`, the minimum legal root is
+`"0.03%"`, leaving 9,997 basis points; the attaining shape changes `pv_size` to `"99.97%"`,
+reaches an accepted witness at `current_sectors=41,938,841,600` on call 79,975, and exhausts
+all 79,976 candidates plus the final probe at `current_sectors=41,938,841,601`, for
+`8 * 9,997 + 1 = 79,977` calls. The 4 GiB-floor shape plans `root_size=12,580,864`; the
+1 GiB-floor shape plans `root_size=4,192,256`. The earlier 20,000 GiB disk with
+`preserve_root_size_gb=4`, `root="1%"`, and `pv_size="99%"` is the non-maximal shape used in the
+exact-count regression test: at `current_sectors=41,938,841,600` it accepts on call 79,199,
+and at `current_sectors=41,938,841,601` its 79,200 candidates plus final probe exhaust at
+79,201. Elapsed time is environment-specific and is not the deterministic bound.
+The `lvm-volume-sizes` candidate itself lowers fixed-GiB LVs to 1 GiB and percentage LVs to the
+planner's 64 MiB extent minimum before `plan_lvs` validates it. Advice is rendered from the accepted
+candidate, so every LVM sentence names every edit it performs, including a percentage `pv_size`
+reduction alongside the LV-size and/or `vg_free_gib` reduction.
+Partition-volume advice precedes root-only. For LVM, `pv_size` precedes `vg_free_gib`, LV-size
+reduction, and their combination; a `"*"` PV tries the unchanged root-only raise before the
+LV-size fallback.
+Otherwise the message says use a larger pool to grow the percentage root, meaning the bounded
+search found no witness; it does not claim that no same-change edit exists outside the searched
+space.
+
+plan-caused, "*" root:
+the plan itself would shrink the btrfs root from ...; btrfs cannot shrink it; use a larger disk or smaller partitioning.data/partitioning.reserve_gb allocations
+```
+
+Fake-boundary tests cover both causes, a dry run, the pre-supplied-facts decision point, the action
+list, every root-kind remedy, actual-tail-swap re-plans that prove a fixed root and percentage
+rebalance fit, a counterfactual-only fixed-root raise that is rejected, the
+legal-minimum-swap/swap-off split, the swap-less-plan exception, size rendering, and the unchanged
+ext4 probe/error shape. **The remote gate witness PASSED on `fcb413dd8`: `rgw-20261214T233604-p3220643-r0-r1-v1001`,
+`verdict PASS`, `exit_code 0`, `run-gate.commit=fcb413dd8848cff0d4adf9c91a9d04025e25648c`, `2126 passed,
+16 deselected`, `slice_oom_kill_delta=0`, with `binding: verified` on the independent
+`rgw-20261214T233330-p3209150-r0-r1-v1001` as well.**
+
+**Known limitation (pre-existing, not fixed on this branch).** `_is_btrfs_root()` fails open before
+discovery because `root_fs` defaults to `"ext4"` and `_discover_root()`'s dry-run branch hardcodes
+ext4, so `install --dry-run` on a real btrfs host previews an ext4-shaped plan and never reaches the
+btrfs shrink refusal; every shipped live install path inspects the root filesystem first.
 
 **Found live** on the first swap-partition acceptance attempt (`swap_policy: on`,
 `swap_partition_count: 1`, on an ISO-installed btrfs root). Stage one ended `rc=1` with:
@@ -136,18 +219,19 @@ installer-only evidence needs its own change and witness.
 [ERROR] action failed (19): read root filesystem block size
 ```
 
-**Where it comes from.** `_validate_root_shrink_target` → `_root_shrink_safety_facts`
-(`installer.py:2906`) → `_root_filesystem_facts` (`installer.py:2920-2950`) runs **`dumpe2fs -h`** and
-**`resize2fs -P`** against `self.root_partition_path` to read `(block_size, minimum_blocks)`. Those are
-**ext2/3/4-only tools**; on a btrfs root `dumpe2fs` exits non-zero, the action fails, and the run stops there.
-The btrfs backend has no equivalent read-only pair.
+**Where it comes from.** `_validate_root_shrink_target` → `_root_shrink_safety_facts` →
+`_root_filesystem_facts` runs **`dumpe2fs -h`** and **`resize2fs -P`** against
+`self.root_partition_path` to read `(block_size, minimum_blocks)`. Those are **ext2/3/4-only
+tools**; on a btrfs root `dumpe2fs` exits non-zero, the action fails, and the run stops there. The
+btrfs backend has no equivalent read-only pair.
 
-**When it runs.** Only on the branch `if target_root_size < root_size` (`installer.py:2654-2658`, gated by
-`validate_shrink_safety`). So it needs a plan that implies a **shrink**. In the failing run that happened
-because the guest was booted from a disk whose stage two had ALREADY grown the root 13.50 → 19.50 GiB, and
-4 GiB of swap (`automatic_swap_size_gb` = min(2 × 4 GiB RAM, 20 % of 20 GiB) = 4 GiB) no longer fitted after
-it — so the planner proposed shrinking, on a filesystem that deliberately has **no** shrink hook
-(`root_shrink: skipped, no btrfs shrink hook: the root cannot be shrunk`).
+**When it runs.** Only on the branch `if target_root_size < root_size` in
+`_plan_swap_partitions`, gated by `validate_shrink_safety`. So it needs a plan that implies a
+**shrink**. In the failing run that happened because the guest was booted from a disk whose stage two
+had ALREADY grown the root 13.50 → 19.50 GiB, and 4 GiB of swap (`automatic_swap_size_gb` =
+min(2 × 4 GiB RAM, 20 % of 20 GiB) = 4 GiB) no longer fitted after it — so the planner proposed
+shrinking, on a filesystem that deliberately has **no** shrink hook (`root_shrink: skipped, no btrfs
+shrink hook: the root cannot be shrunk`).
 
 **Two defects, not one:**
 
@@ -159,11 +243,10 @@ it — so the planner proposed shrinking, on a filesystem that deliberately has 
 2. **The failure is late and opaque.** `action failed (19): read root filesystem block size` names an
    internal action, not the operator's decision (`swap_disk_total_gb` too large for the remaining space).
 
-**Fix direction:** compute `minimum_blocks` by backend — the btrfs branch should either skip shrink
-validation entirely (there is nothing to validate, the operation cannot happen) or answer from
-`btrfs filesystem usage` / the planned geometry rather than `resize2fs`. Add a test that drives
-`swap_policy: on` on a btrfs root with an insufficient tail and asserts a **named** refusal instead of an
-action failure.
+**Implemented fix:** the btrfs branch refuses shrink validation at its decision point because the
+operation cannot happen, before either ext tool. Tests drive both a swap-caused shrink and a
+fixed-`partitioning.root` shrink with swap off. The latter pre-supplies safety facts so removing the
+decision-point guard cannot be masked by the lower probe-boundary guard.
 
 **Not the same as IC-M1c:** this is independent of the mount-option item, and it is the first time
 `swap_policy: on` has ever been run on a btrfs root.
@@ -309,7 +392,8 @@ and in fstab", which is a VM run, not a code change.
   `/var/lib/mysql`, `/usr/local`, `/.top` — where the pre-IC-M1b checkpoint (`fdf0b186e`,
   sha256 `1c37179d…`) had it on **no** row. Same installer, same d-i, same filesystem, one commit apart.
   The read was taken **read-only and before stage two**, which is the only point where dr's row is still
-  dr's: stage two rewrites `/etc/fstab` and appends the option itself (`installer.py:4840-4842`), which is
+  dr's: stage two rewrites `/etc/fstab` and appends the option itself in
+  `_btrfs_subvolume_fstab_entry()`, which is
   exactly how the previous run mistook v2's row for dr's. **IC-M1c's half of this line is the part that
   cannot be run — see the IC-M1c entry above.**
 - B1: **closed** by `btrfs_plan_requires_real_geometry` (a dry-run btrfs
@@ -721,7 +805,7 @@ TNT-60 and TNT-61 (`truenas/tnt/BACKLOG.md`).
 
 **Priority:** minor. Source: [div2-reinstall-host-RESULT.md](docs/evidence/div2-reinstall-host-RESULT.md) (layout section).
 
-**Finding.** On the reinstalled <host> the swap partitions have an empty PARTLABEL; the names `vbpub-swap1..4` are swap filesystem labels set by `mkswap -L` (`debian_install_v2/installer.py:3405`, vda6..vda9). The plan preview prints the name under a `PARTLABEL` column (`plan_preview.py:204`, `installer.py:752`), and [div2-reinstall-RUNBOOK.md](docs/evidence/div2-reinstall-RUNBOOK.md) lists "swap `vbpub-swap6..9`" as PARTLABELs. The swap-benchmark wrapper (see DIV2-BL-04) checks `PARTLABEL ^vbpub-swap[0-9]+$` and would refuse on this host. Only the raw iobench window depends on it, but the preview and runbook mislead.
+**Finding.** On the reinstalled <host> the swap partitions have an empty PARTLABEL; the names `vbpub-swap1..4` are swap filesystem labels set by `mkswap -L` in `_activate_swap_partitions()` (vda6..vda9). The plan preview printed by `show_plan()` prints the name under a `PARTLABEL` column, and [div2-reinstall-RUNBOOK.md](docs/evidence/div2-reinstall-RUNBOOK.md) lists "swap `vbpub-swap6..9`" as PARTLABELs. The swap-benchmark wrapper (see DIV2-BL-04) checks `PARTLABEL ^vbpub-swap[0-9]+$` and would refuse on this host. Only the raw iobench window depends on it, but the preview and runbook mislead.
 
 **Fix.** Either write the PARTLABELs when partitioning (and keep the filesystem label), or key the wrapper and runbook on the fstab PARTUUID plus the filesystem label and rename the preview column. Decide one rule and state it in README "Disk layout".
 
@@ -733,7 +817,7 @@ TNT-60 and TNT-61 (`truenas/tnt/BACKLOG.md`).
 
 **Priority:** minor. Source: [div2-reinstall-host-RESULT.md](docs/evidence/div2-reinstall-host-RESULT.md) (post-install check 5.2), [host-reinstall-EXEC-LOG.md](docs/evidence/host-reinstall-EXEC-LOG.md) (17:25Z).
 
-**Finding.** An advisory step that fails is recorded as `warned` with a one-line detail: for iobench `str(exc).splitlines()[0][:400]` (`installer.py:3290`), for the CPU benchmark `_cpu_benchmark_failure_text` (`installer.py:3105`). On <host> the recorded state was only `iobench failed (advisory): action failed (1): run iobench veryquick on /dev/vda5`; the actual cause (`fio_option_unsupported`, DIV2-BL-03) was found only by re-running the runner by hand. The tool's stderr is not kept anywhere on the host.
+**Finding.** An advisory step that fails is recorded as `warned` with a one-line detail: for iobench `str(exc).splitlines()[0][:400]` in `_run_io_benchmark()`, for the CPU benchmark `_cpu_benchmark_failure_text()`. On <host> the recorded state was only `iobench failed (advisory): action failed (1): run iobench veryquick on /dev/vda5`; the actual cause (`fio_option_unsupported`, DIV2-BL-03) was found only by re-running the runner by hand. The tool's stderr is not kept anywhere on the host.
 
 **Fix.** Write the full (already redacted) stderr of a failed advisory action to a per-step log under `/var/lib/vbpub/bootstrap/` and put its path in the step detail and the notification.
 
@@ -869,7 +953,7 @@ input.
 
 **Source.** `mdt-cockpit/host-setup/docs/DESIGN-DEDICATED-DEV-MEMORY.md` section 10 ("Cross-tool interplay"), review r1 finding 12c; the note calls this the DI2 backlog item.
 
-**Finding.** DIV2-BL-08 applies control-plane `MemoryMin` only on hosts without host-setup. DI2's exact-equality `MemoryMin` readback (`installer.py:1167-1172`) fails after a host-setup raise.
+**Finding.** DIV2-BL-08 applies control-plane `MemoryMin` only on hosts without host-setup. DI2's exact-equality `MemoryMin` readback in `_verify_control_plane_memory_min()` fails after a host-setup raise.
 
 **Do.** Accept `>=` when a `95-mdt-memory-min.conf` is in `DropInPaths`. New floor rows go to DI2's table first; check them in `tools/hotset.py`.
 
@@ -889,7 +973,7 @@ input.
 
 **Source.** WP-10 P2 r1 review, out-of-contract finding 1 (filed, not fixed on the gated head `cdb47c934`).
 
-**Finding.** `installer.py:2043,2095,2145` read `io-benchmark.json` without binding it to this install's `io_benchmark` step or to `record['profile'] == config.io_benchmark_profile`, so a failed runner beside an older complete file still configures io.cost. The docs say the file is safe because it names its rung (`README.md:870-871`, `docs/CONSUMERS.md:231-232`; `docs/DESIGN-GUIDE.md:350-355` says a partial model is never carried over), but the installer never compares that name to the configured rung.
+**Finding.** `_read_io_benchmark_record()` and its `_configure_iocost()`/`_health_gate_iocost()` consumers read `io-benchmark.json` without binding it to this install's `io_benchmark` step or to `record['profile'] == config.io_benchmark_profile`, so a failed runner beside an older complete file still configures io.cost. The docs say the file is safe because it names its rung (`README.md:870-871`, `docs/CONSUMERS.md:231-232`; `docs/DESIGN-GUIDE.md:350-355` says a partial model is never carried over), but the installer never compares that name to the configured rung.
 
 **Do.** Bind the record to the run that produced it (step result plus `profile`) and record the named refusal when the file does not match.
 
@@ -899,7 +983,7 @@ input.
 
 **Source.** WP-10 P2 r1 review, out-of-contract finding 2 (filed, not fixed on the gated head `cdb47c934`).
 
-**Finding.** `README.md:880` and `IO-BENCHMARK-DESIGN.md:72-73` say the benchmark "is not used to write an io.cost model", while `README.md:646-658` (the `io.cost` section) and the `iocost` step (`installer.py:2076-2114`) do write it from the same result. Two sections of one README state opposite outcomes.
+**Finding.** `README.md:880` and `IO-BENCHMARK-DESIGN.md:72-73` say the benchmark "is not used to write an io.cost model", while `README.md:646-658` (the `io.cost` section) and the `iocost` step in `_configure_iocost()` do write it from the same result. Two sections of one README state opposite outcomes.
 
 **Do.** State one outcome in both places: the step is advisory, and when the result is complete and `iocost_enabled` is true the install writes the boot unit that applies it.
 
@@ -909,7 +993,7 @@ input.
 
 **Source.** WP-10 P2 r1 review, out-of-contract finding 3 (filed, not fixed on the gated head `cdb47c934`).
 
-**Finding.** `installer.py:3716` (`_packages(["fio"], "io_benchmark")`) runs before the runner and outside the iobench outer timeout, so the quoted "quick about 11 min" (`README.md:853`) is a floor, not a ceiling, whenever `fio` has to be installed.
+**Finding.** The `_packages(["fio"], "io_benchmark")` call in `_run_io_benchmark()` runs before the runner and outside the iobench outer timeout, so the quoted "quick about 11 min" (`README.md:853`) is a floor, not a ceiling, whenever `fio` has to be installed.
 
 **Do.** Give the package step its own named bound and state the measured total (rung plus package install) in README and the step detail.
 
@@ -947,9 +1031,9 @@ input.
 
 **Finding.** `budget_per_candidate` is `auto`, derived from the baseline measured at start. A quiet baseline (46.5 s, bound 139.6 s) followed by a loaded host ended eight slow `layout_policy.py` candidates as `budget_exceeded` with reason `LANE_TIMEOUT` although the lane bound was far off; under a loaded baseline (97.8 s, bound 293 s) the same head had none. Resume rejected earlier records in a new checkout: the 14-record rejection of 2026-11-24 is explained by the absolute `{worktree}` `PYTHONPATH` that `c2d7d6729`..`2ea1912ca` put in `env_passthrough` (assay B577's filed cause); the 186-record rejection of 2026-11-25 happened at a head where that value was ALREADY checkout-relative, and its cause (from code and recorded fingerprints, not reproduced) is the per-run `assay-liveness-*` directory that liveness, on by default in the old lane, prepends to the passed-through `PYTHONPATH` (`liveness.py:600-603`, `mutation.py:1601-1609`). A `kind = "command"` lane cannot shard either way.
 
-**Do.** Convert the lane to a native R2 assay lane (shards, resume across checkouts) and take the verdict off host load: assay's CPU-time bound when it lands, else an explicit `budget_per_candidate` from the measured slow candidates (it is part of the judge identity, so it rebinds records). Check whether one per-candidate timeout should stop the remaining candidates. Record the four equivalent survivors (`installer.py:807`, `:811`, `:4109`, `layout_policy.py:236`; proofs in CHANGES.md, not waivers). In the `installer.py:4044` survivor test, also assert that no create-path `btrfs subvolume create` is planned.
+**Do.** Convert the lane to a native R2 assay lane (shards, resume across checkouts) and take the verdict off host load: assay's CPU-time bound when it lands, else an explicit `budget_per_candidate` from the measured slow candidates (it is part of the judge identity, so it rebinds records). Check whether one per-candidate timeout should stop the remaining candidates. Record the four equivalent survivors (`_completion_skip_summary()`, `_configure_btrfs_subvolumes()`, `layout_policy.DataVolume`; proofs in CHANGES.md, not waivers). In the `_ensure_btrfs_subvolume()` survivor test, also assert that no create-path `btrfs subvolume create` is planned.
 
-**Done (2026-11-26, this worktree).** `run-gate.toml [lanes.r2]` is `kind = "assay"` / `assay_lane = "r2"` (tester-unified, cgprofile observer, `jobs = 2`, `budget = "450m"`, `resources` 2g/8192 pids/`io_sync = "durable"`, no `shared`), so `--shard`, `--merge-shards`, `--carry-over`, `--merge-state` and `--only-candidates` are legal on it. `assay.toml [lanes.r2]` keeps its judge policy and now DECLARES a checkout-relative env (`PYTHONPATH = ".:../../libraries/cowtree/src"`) with `PATH` as the only passthrough: PYTHONPATH is out of `env_passthrough` entirely, so no passthrough value can carry a checkout path into `judge_sha256`, which is stronger than the relative value `c17b2f5f9` had already put there before this change (`f57ae80e2`). `judge.mutation.budget_per_candidate = "10m"` replaces `auto` (twice the 293 s bound under which all 194 candidates completed). The `installer.py:4044` test asserts no create-path argv is planned. `docs/R2-RUNBOOK.md` carries the procedure. Verified locally: `assay.cli lanes` accepts the lane, and `assay.cli plan r2 --request-base fdf60ffdc` plans 194 (shards 0/3 58, 1/3 72, 2/3 64); `run-gate r2 --shard 0/3 --dry-run` builds the native argv with `--shard`, `--merge-state` and `--jobs 2`; `run-gate r2 --merge-shards 3 --dry-run` REFUSES with the three missing store paths, which is the strict-merge proof.
+**Done (2026-11-26, this worktree).** `run-gate.toml [lanes.r2]` is `kind = "assay"` / `assay_lane = "r2"` (tester-unified, cgprofile observer, `jobs = 2`, `budget = "450m"`, `resources` 2g/8192 pids/`io_sync = "durable"`, no `shared`), so `--shard`, `--merge-shards`, `--carry-over`, `--merge-state` and `--only-candidates` are legal on it. `assay.toml [lanes.r2]` keeps its judge policy and now DECLARES a checkout-relative env (`PYTHONPATH = ".:../../libraries/cowtree/src"`) with `PATH` as the only passthrough: PYTHONPATH is out of `env_passthrough` entirely, so no passthrough value can carry a checkout path into `judge_sha256`, which is stronger than the relative value `c17b2f5f9` had already put there before this change (`f57ae80e2`). `judge.mutation.budget_per_candidate = "10m"` replaces `auto` (twice the 293 s bound under which all 194 candidates completed). The `_ensure_btrfs_subvolume()` test asserts no create-path argv is planned. `docs/R2-RUNBOOK.md` carries the procedure. Verified locally: `assay.cli lanes` accepts the lane, and `assay.cli plan r2 --request-base fdf60ffdc` plans 194 (shards 0/3 58, 1/3 72, 2/3 64); `run-gate r2 --shard 0/3 --dry-run` builds the native argv with `--shard`, `--merge-state` and `--jobs 2`; `run-gate r2 --merge-shards 3 --dry-run` REFUSES with the three missing store paths, which is the strict-merge proof.
 
 **Still owed (not provable here: no host access, no mutation run).** The 3-shard campaign plus `--merge-shards 3` on two hosts, and a second run that resumes (`resumed_total > 0` in the progress stream). Each shard takes 2 of a host's 4 admission slots, so the campaign needs two hosts. Also unverified live: the image's `cli_extended-0.8.0` wheel import and Assay's editable install from the judged worktree (both fail loudly as an early lane ERROR, never a false pass). Both causes are removed (`liveness = false`, `PYTHONPATH` declared), so resume across checkouts is stable BY CONSTRUCTION, but no run has yet observed `resumed_total > 0` on this lane.
 
