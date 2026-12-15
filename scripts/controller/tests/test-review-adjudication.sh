@@ -243,7 +243,14 @@ for route in luna sol claude deepseek-volker deepseek-pi-github2; do
   got=$(review_trailer "$route") || fail "review_trailer refused route $route, which job-check knows"
   [[ $got == "$want" ]] || fail "review_trailer($route) is '$got' but job-check.sh says '$want'"
 done
-review_trailer any && fail 'review_trailer accepted route `any`, which has no single trailer'
-review_trailer made-up && fail 'review_trailer accepted an unknown route'
+# A refusal is asserted POSITIVELY: `review_trailer any && fail ...` only fires when the
+# caller SUCCEEDS, so a wrongly-refusing function would leave the line as a bare `&&` and
+# it passed by falling through. `if` reaches `fail` on both branches.
+if review_trailer any >/dev/null 2>&1; then
+  fail 'review_trailer accepted route any, which has no single trailer'
+fi
+if review_trailer made-up >/dev/null 2>&1; then
+  fail 'review_trailer accepted an unknown route'
+fi
 
 echo 'PASS review-adjudication: tree state and its index leg, marker ownership, outcome class, reviewer-trailer separation, verdict placement and refusal, and the seven verdicts review_adjudicate returns'
