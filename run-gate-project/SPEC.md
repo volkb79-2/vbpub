@@ -479,7 +479,8 @@ disagree, §8 amendments win, then README, then CONSUMERS.
   is forbidden in a central config and is never inherited (`R-50`).
   `[defaults]` accepts the boolean `ksm` and optional string `temp_root`.
   `temp_root` is a canonical absolute host/runner-visible directory path,
-  not a container path: no NUL or empty, `.` or `..` component is allowed.
+  not a container path: commas, colons, LF, CR, and NUL are refused for
+  Docker mount syntax, and empty, `.` or `..` path components are refused.
   Project `[defaults].temp_root` wins over central `[defaults].temp_root`;
   absent both, the built-in `tempfile.gettempdir()` candidate keeps the
   existing behavior (normally `/tmp`, or `TMPDIR` if set). There is no CLI
@@ -487,8 +488,10 @@ disagree, §8 amendments win, then README, then CONSUMERS.
   host-visible directory; a missing, non-directory, symlinked, unwritable,
   or unmapped root refuses at exit 2 before a lane starts, with no `/tmp`
   or in-repo fallback. It must be bind-mounted where Run-Gate itself runs
-  inside a container. Live and `--dry-run` output name the effective root
-  and its config-file source, or `built-in default`; `doctor` reports it.
+  inside a container. When this key is declared, live and `--dry-run` output
+  name the effective root and its config-file source. Default runs print no
+  temp-root line, preserving the existing default output; `doctor` reports
+  the selected root and names `built-in default` when the key is absent.
   `doctor --prune` keeps scanning the actual system temp as `system-temp`
   and also scans a distinct configured root as `configured-temp`. Project
   defaults also take precedence over central defaults for `ksm`.

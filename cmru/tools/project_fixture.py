@@ -10,9 +10,11 @@ from pathlib import Path
 
 
 ROOT_CMRU_ARTIFACTS = (
-    "cmru.orchestration.sample.toml",
-    "cmru.orchestration.toml",
-    "cmru.project.sample.toml",
+    Path("cmru.orchestration.sample.toml"),
+    Path("cmru.orchestration.toml"),
+    Path("cmru.project.sample.toml"),
+    Path("scripts/controller/hx.sh"),
+    Path("mdt-cockpit/scripts/rollout-cockpit-tools.sh"),
 )
 # cli-extended is deliberately absent: it is a real wheel dependency installed in
 # the gate environment, so a fixture must never carry (and tests never import) a
@@ -195,7 +197,7 @@ def fixture_pathspecs(project_prefix: str) -> list[str]:
     """Return the exact tracked pathspecs copied into each CMRU fixture."""
     return [
         project_prefix,
-        *ROOT_CMRU_ARTIFACTS,
+        *(path.as_posix() for path in ROOT_CMRU_ARTIFACTS),
         *(path.as_posix() for path in EXTERNAL_DOC_ARTIFACTS),
         *(path.as_posix() for path in SHARED_LIBRARIES),
         *(path.as_posix() for path in ESTATE_CONFIG_FIXTURES),
@@ -223,7 +225,7 @@ def copy_project_fixture(*, repo_root: Path, project_root: Path, workspace: Path
         raise ValueError(f"CMRU fixture has no tracked project files: {project_root}")
 
     required = {
-        *ROOT_CMRU_ARTIFACTS,
+        *(path.as_posix() for path in ROOT_CMRU_ARTIFACTS),
         *(path.as_posix() for path in EXTERNAL_DOC_ARTIFACTS),
         *(path.as_posix() for path in ESTATE_CONFIG_FIXTURES),
     }

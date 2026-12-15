@@ -1941,3 +1941,157 @@ makes a safety mechanism report success while doing nothing — the failure clas
    `review_receipt_pending`, and assert the wrapper refuses (or that the path is distinct and the receipt
    is written). The existing tests never had both artefacts at one run name, which is why "Is a directory"
    was never seen.
+
+## AGC-39 — compaction guidance is a redundant 12 KB typed into the prompt, while the hook and the readback already re-prime the session
+
+**State:** open, measured 2026-12-15 (operator-reported) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/h-claude-compact.sh:83-86`, `scripts/controller/ctl-compact.py` (`--guidance-text` required),
+`scripts/controller/hooks/ctx-hooks.py` (`session-start`), `.claude/skills/controller-handover/SKILL.md`, AGC-37, AGC-25's note
+
+**Operator, 2026-12-15, verbatim:** *"claude `vbpub-cmru` has just written lots of KB of compact guidance into
+the compact prompt and is now compacting. i think we changed that to just `/compact` and write anything needed
+to files? and potentially use `nyxloom-harness extract` to recover some youngest KB of user prose to keep most
+recent converation prose lossles. do we have isntructions in scripts/controller updated? inform the claude
+session as needed. file backlog for us if needed as well."*
+
+**Problem (measured on the live pane).** Session `1b51f133` (`vbpub-cmru`, pane `%49`) compacted at
+**21:11Z**. Its own artifacts:
+
+| file | size | mtime |
+|---|---|---|
+| `…/compact/guidance.md` | **12,402 B** | 2026-12-15T21:09:09Z (heading still says "written 2026-12-14") |
+| `…/compact/prompt.md` | 5,424 B | 2026-12-15T21:08:44Z |
+| `readback-1b51f133-…-21.md` (SessionStart hook) | **119,646 B** | 2026-12-15T21:10Z |
+
+`h-claude-compact.sh:83-86` types `/compact ` and then **the whole guidance file as literal chunks**; the resume
+prompt is sent only AFTER the compact settles. So 12 KB of prose was spent from the context the compaction
+exists to relieve, at the worst possible moment, on a file being **re-used** rather than regenerated.
+
+**Why it is redundant, in the code's own terms.** The `SessionStart(compact)` hook (`ctx-hooks.py`
+`session-start`) already prints: the role rule, the ONE first command (`scripts/controller/resume-read.sh
+<role>`), the main controller's handover list taken from the newest `RESUME HERE` block, and THIS session's
+readback path, size and marker. Everything durable is already in STATE.md / HANDOFF.md / DECISIONS on disk and
+is read by `resume-read.sh`. A guidance file is a hand-typed copy of facts the hook delivers mechanically — and
+it was being typed from a file whose own scope text the operator cannot keep current (the 2026-12-14 heading).
+
+**The mechanism already supports the fix; the PROCEDURE does not.** `h-claude-compact.sh:84` is
+`[[ -z $guidance ]] || send_chunks "$guidance"` — bare `/compact` is an established, supported path. What
+keeps the 12 KB alive is that `ctl-compact.py` makes `--guidance-text` **required** and the handover skill
+teaches writing one. The tool enforces the habit the operator is asking to end.
+
+**Wanted.**
+1. **`/compact` with NOTHING after it is the DEFAULT** in `ctl compact` and in the handover skill. Guidance
+   becomes an explicit opt-in (`--guidance-text` optional; absent or empty means bare `/compact`), and the
+   tool must say in its result which of the two it typed, so a reader can tell.
+2. **The resume prompt STAYS required.** It is a different mechanism: it is sent after the compact settles and
+   it is what makes a session continue instead of idling at an empty prompt. Do not conflate the two; a change
+   that drops the resume prompt is a regression, not a cleanup.
+3. **Prose that exists ONLY in the pre-compaction conversation is recovered by measurement, not by retyping.**
+   `nyxloom-harness extract` against the session's own transcript produces the readback the hook already
+   builds (measured: 119,646 B, marker `88d6badb` at 21:10Z). "The youngest KB of user prose" should be a
+   readback PRESET concern (a prose budget in `extract`, already filed via NL-97/NL-71 territory), never
+   something a controller pastes into the prompt field.
+4. **Fix the DOCUMENTED default in the same change** (the same rule as AGC-25's §3a note and AGC-37's
+   point 5): `controller-handover` SKILL.md and the compaction guidance must teach bare `/compact` as the
+   normal path, guidance as the exception with a stated reason.
+5. A witness: `ctl compact` with no guidance text launches and types a bare `/compact`, asserted through the
+   fake-tmux seam `test-ctl-compact.py` already uses; and one with guidance still types it, so the opt-in is
+   proven to work in BOTH directions.
+
+**Interim instruction given live:** the cmru session was steered a peer note (2026-12-15T21:17Z) with the
+measurement and the next-compaction rule; no reply was requested, because its current work is unrelated.
+
+**CORRECTION AND ADDITION, 2026-12-15T21:2xZ (measured on the same run):** the paragraph above
+"`Why job-check did not catch it`" is INCOMPLETE in a way that reached the wrong conclusion, and
+the earlier remediation ("correct the trailers to DeepSeek") was backwards. What was actually
+measured on `agc16-pressure-r2-20261215`:
+
+- `<run>.route` records **`openai-codex-github2`**. `job-check.sh` with that exact spelling
+  **REFUSES the invocation**: `unknown route: openai-codex-github2` (exit **2**). The pi
+  subscription spelling is not in `job-check`'s `case` at all — so the check cannot be run on the
+  route the wrapper actually wrote.
+- `job-check.sh … luna` reports `trailers OK`; `job-check.sh … deepseek-pi-github2` reports
+  `NO/WRONG TRAILER` on the same commits.
+- The commits carry `Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>`, and that is **CORRECT**
+  for this route: `~/.pi-codex-github2/settings.json` sets `defaultModel = gpt-6-luna`, so the
+  agent obeyed the right mapping (or the aside on `implementer-prompt-rules.md:10`), not line 7.
+
+So there are **two** vocabularies for one route and no join between them, which is stronger than
+the "fixed literal" claim above:
+
+1. **ROUTE ids are launcher-shaped** (`openai-codex-github2`, `deepseek-pi-volker`) and are what
+   `<run>.route` holds and what `ctl job`/`pi-review.sh` parse (`pi-review.sh:264-271` maps
+   `deepseek-pi-*` to an Open Design account and has NO arm for `openai-codex-*`).
+2. **TRAILER modes are model-shaped** (`luna`, `sol`, `deepseek…`) and are what `job-check.sh`
+   and `review_trailer` (`lib.sh:1047`) accept. `review_trailer openai-codex-github2` returns
+   **no mapping** (rc=1), so a review or job on that route has no trailer the estate can verify by
+   route name.
+
+**Their join is a DECLARED FACT, not a substring** (`~/.pi-codex-<account>/settings.json`
+`defaultModel`), which is exactly the shape `scripts/controller/route-resolve.sh` was built for
+(AGC-31: "a substring is a guess while a parsed field is a fact"). **The fix belongs there:** one
+resolver maps a launcher route id -> (model, trailer mode), and `job-check.sh` defaults its mode
+FROM `<run>.route` through it (want 3 above), refusing only when the resolver itself cannot decide.
+A witness launches on `openai-codex-github2` and asserts the prompt carries that route's trailer
+AND that `job-check` accepts the recorded spelling. `implementer-prompt-rules.md:7` stays a
+rendered value (want 1) rather than a literal — but the ROUTE->MODE join is the larger half, and
+it is what the `luna`/`deepseek-pi-github2` asymmetry above actually proves.
+
+## AGC-40 — `remote-gate.sh` exits 0 when run-gate REFUSED the lane outright, so a nonexistent lane reads as a passing gate
+
+**State:** open, measured 2026-12-15 live · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/remote-gate.sh:427-441` (the exit chain), `:347-357` (`rg_verdict` derivation),
+`:412` (the verdict echo), AGC-38 (the same failure class)
+
+**Problem (measured).** At 21:31Z this session launched a post-merge gate as
+`remote-gate.sh v1001 nyxloom suite a01b88bc1`. Its background task recorded **`exited with code
+0`**, and its own captured output said:
+
+```
+verdict:  run-gate: lane 'suite' verdict ERROR; reason unknown lane 'suite' — known lanes: session-extract, tester-unified
+```
+
+Both are true. `result.json` in the run dir reads
+`{"lane": "suite", "verdict": "ERROR", "exit_code": 2, "sha": "a01b88bc1…"}` — run-gate refused
+the lane before it ran anything — and the wrapper returned success to its caller.
+
+The exit chain at `remote-gate.sh:441` is `exit "$rc"`, and every guard above it is narrow:
+
+- `lane_oom` → `exit 76`, but only when the verdict is `ERROR` AND the reason matches
+  `cgroup resource event` (`:427-431`);
+- `pass_unbound` → `exit 3`, but only for a **PASS** whose log does not bind the commit (`:355`);
+- `rc == 0 && !run_created` → `exit 3`.
+
+**A run record that WAS created, carrying a non-empty run-gate verdict that is not `PASS`, is
+never classified.** Whatever `rc` the lane's own command happened to produce wins, and in this
+case the refusal happened before the lane command, so `rc=0`.
+
+This is the same failure class as AGC-38: **a safety mechanism that reports success while doing
+nothing.** A controller (this one) read `exited with code 0` and was one step from treating an
+ungated head as gated. The reason it was caught is that the verdict line was ALSO captured —
+not because anything failed loudly.
+
+**Wanted.**
+1. **A created run record with a run-gate verdict that is neither `PASS` nor a shard `PASS` must
+   never exit 0.** The existing classes keep their codes (`INCONCLUSIVE-OOM` 76, `pass_unbound` 3,
+   `BUDGET_EXCEEDED` keeps the lane's code per the `:420-426` comment); everything else — `ERROR`,
+   `FAIL`, `INCONCLUSIVE`, absent — exits non-zero, naming the verdict and the run record. Exit 2
+   (usage/refusal) is the natural class for a verdict run-gate REFUSED before the lane ran, and 1
+   for a real lane FAIL, but the decision must be made against the whole existing exit-code
+   vocabulary in the header comment (`:21-29`) rather than invented here.
+2. **Name the lane set when the reason is `unknown lane`.** run-gate already prints the known lanes
+   in its reason string; the wrapper's echo passes it through (`:412`), so this half may need
+   nothing — verify before adding anything. What DOES need adding is that the caller's tooling
+   (`job-check`/`ctl`) surfaces it, which is AGC-33's route vocabulary problem in another form.
+3. **A witness**, and it is cheap: run the wrapper against a project dir whose `run-gate.toml`
+   does not declare the requested lane, and assert the wrapper exits non-zero. Then run it against
+   a declared lane and a seeded failing test, and assert it still exits with the lane's code and
+   is distinguishable from the refusal. Both are local-shape gates; the refusal half needs no
+   host.
+4. **AUDIT THE CALLERS for this window while fixing it.** Any place that reads a gate's exit
+   status as the verdict — this session's own habit of `exited with code 0` being one — is
+   downstream of this. `resume-read.sh`, `ctl-status.sh` and the gate watchers are the places to
+   look. Do not fix them speculatively; list them with what each would now see.
+
+**Not in scope:** any change to how run-gate judges. The defect is entirely the wrapper's
+classification of a verdict it already has in hand.
