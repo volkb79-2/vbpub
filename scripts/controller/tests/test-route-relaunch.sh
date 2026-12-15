@@ -18,7 +18,10 @@ set -uo pipefail
 # reached. Nothing here touches a real pane, a harness or a credential.
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-TARGET=$SCRIPT_DIR/../route-relaunch.sh
+# The SUBJECT is a seam, defaulting to the real script: a mutation run points it at a
+# variant, and WITHOUT this a mutant would be judged on the real file (the
+# ctl-restart-check lesson, measured 2026-12-15).
+TARGET=${ROUTE_RELAUNCH_SCRIPT:-$SCRIPT_DIR/../route-relaunch.sh}
 [[ -r $TARGET ]] || { echo "cannot read $TARGET" >&2; exit 2; }
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-route-relaunch.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
@@ -84,6 +87,25 @@ quit_line=$(grep -n 'send-keys' "$CALLS" | head -1 | cut -d: -f1)
 launch_line=$(grep -n 'LAUNCH' "$CALLS" | head -1 | cut -d: -f1)
 [[ -n $quit_line && -n $launch_line ]] || fail 'could not locate both calls in the log'
 (( quit_line < launch_line )) || fail "the relaunch happened BEFORE the exit request (quit=$quit_line launch=$launch_line)"
+
+# --- 1b. the EXIT VERB is the harness's own: claude's `/exit`, not pi's `/quit` ---------------
+# A caller that launched a claude pane with pi's verb would type a literal string into the wrong
+# program. The verb is NAMED by the caller, never guessed from the pane's current process: once a
+# harness has exited, its command is no longer evidence of which harness it was.
+
+: > "$CALLS"
+printf '1\n' > "$ROOT/dead"
+if run_relaunch 1 '%42' --quit /exit --provider opendesign_volker assay; then :; else
+  cat "$ROOT/stderr" >&2; fail 'a named --quit verb did not relaunch'
+fi
+grep -qF '/exit' "$CALLS" || { cat "$CALLS" >&2; fail 'the named exit verb was not the one typed'; }
+grep -qF '/quit' "$CALLS" && fail 'the default /quit was typed although --quit /exit was named'
+
+# 1c. an exit verb that is not a slash command is refused before anything is typed.
+: > "$CALLS"
+rc=0; run_relaunch 1 '%42' --quit 'exit; rm -rf /' assay || rc=$?
+(( rc == 2 )) || { cat "$ROOT/stderr" >&2; fail "a non-slash exit verb must refuse with 2, got $rc"; }
+! grep -q 'send-keys' "$CALLS" || fail 'a refused exit verb was still typed'
 
 # --- 2. the pane is ALIVE and never dies: report, relaunch NOTHING, kill NOTHING -------------
 
