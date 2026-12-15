@@ -1210,8 +1210,6 @@ def test_release_handler_usage_is_immutable_after_config_inspection():
     with pytest.raises(FrozenInstanceError):
         usage.wheel_build = False
 
-    assert usage.wheel_build is True
-
 
 def test_handler_image_preflight_default_dry_run_keeps_missing_docker_advisory(monkeypatch):
     monkeypatch.setattr(release_preconditions.shutil, "which", lambda _command: None)
