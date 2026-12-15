@@ -378,11 +378,12 @@ def test_swap_activation_attempts_every_row_after_a_swapon_failure(tmp_path):
 
     assert result.returncode == 1
     assert result.stdout == ""
-    assert result.stderr == (
+    assert result.stderr.splitlines() == [
+        f"fake swapon: activation failed for {first}",
         "vbpub-swap-activate: activation incomplete; swapon failed for:"
         f" {first}({first}); inactive after activation:"
-        f" {first}({first}) {second}({second})\n"
-    )
+        f" {first}({first}) {second}({second})",
+    ]
     assert log.read_text(encoding="utf-8").splitlines() == [
         f"{first} -p 10 --discard=once",
         f"{second} -p 20 --discard=pages",
