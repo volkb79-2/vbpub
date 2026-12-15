@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time as _time
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -191,8 +192,6 @@ def _app_server_query(home: str, *messages: str, timeout_s: int = APP_SERVER_TIM
 
 def _pause(seconds: float) -> None:
     """The one clock the exchange waits on, named so a test can replace it."""
-
-    import time as _time
 
     _time.sleep(seconds)
 
