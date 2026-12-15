@@ -386,7 +386,9 @@ saying so, not drop it silently.
 
 ## AGC-12 — the deterministic selector: policy in, explanation out
 
-**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` sections 5-7, `scripts/controller/docs/ROUTE-SELECTION-FINDINGS-AND-PLAN-2026-12-13.md`
+**State:** CODE LANDED 2026-12-15 (`selection.py` + `agctl select` + `[[selection]]` policy in
+`agctl.toml`), 761 tests at 100.00% line and branch coverage on the dev host; the lane PASS is
+pending. · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` sections 5-7, `scripts/controller/docs/ROUTE-SELECTION-FINDINGS-AND-PLAN-2026-12-13.md`
 
 **Problem.** There is no machine suitability model and no explained selection. The controller
 chooses a route name by hand; availability, reset order and task class live in prose, in
@@ -401,7 +403,25 @@ reset, then readiness, then fairness), and a JSON/text **explanation** naming ex
 ages and revisions. Explicit route pins stay (they are audit identities and resume keys). Unknown
 allowance stays eligible but labelled; the selector never spends a probe.
 
-**Operator decision 2026-12-13 — resolution order (binding, record §11.6).** A controller is
+**Landed (2026-12-15).** `src/agctl/selection.py` is the deterministic selector and
+`agctl select --role <role>` its verb, both READ-ONLY and PROBE-FREE (the allowance classes
+come from a caller-supplied `--limits-json` document, or are `unknown`; the verb never starts
+a process). `[[selection]]` tables in `agctl.toml` carry the controller policy (`role`,
+`routes`, `min_effort`, `hint`), validated at load so a malformed floor refuses every verb
+that reads the file, and a duplicate role is refused because `select()` would otherwise have
+to guess. Eligibility is the four facts `Wanted` names — enabled `(harness, dialect)` pair,
+effort at or above the policy floor, a credential the SAME resolver `agctl providers` prints
+reports `ready`, and no measured account whose every window is exhausted. The credential
+check was moved to `accounts.credential_state` so `providers` and `select` cannot disagree
+about the same account. `capability.effort_rank` owns the seven-value order, so no second
+copy of the vocabulary exists. Ranking is `(soonest usable reset, readiness, route id)`;
+`hint`/`--hint` are honoured as given whatever the ranking says, with the exclusions
+reported as a warning rather than a substitution. Documented in `docs/CONSUMERS.md` §7a with
+a synthetic example at `examples/context/agctl-selection.toml`.
+
+**Operator decision 2026-12-13 — resolution order (binding; cited as §11.6 in the original
+filing, but the record has sections §1-§10 only, so the citation is corrected here to §7's
+"Open operator decisions" and §5's "selection program").** A controller is
 launched with a **hint** (e.g. "use openai github luna for impl") even when the config default
 would be something else (e.g. opendesign github2 deepseek-eco). The controller **honours the hint
 for its lifetime**. Therefore:
@@ -412,7 +432,11 @@ for its lifetime**. Therefore:
 
 A suggestion/availability report may state that the hint's route is unavailable or over cost,
 but **never overrides the hint**; the controller decides. Allowance must be presented as
-**measured / hint / unknown** (§11.7), never as one undifferentiated column.
+**measured / hint / unknown** (§12.2 of the record's binding allowance rule; the original
+filing cited §11.7, which does not exist), never as one undifferentiated column. `select`
+carries `measured`/`unknown` per candidate today; the `hint` class is a RESERVED label — an
+account under a hint is reported as `measured` or `unknown` honestly, and `hint` marks the
+SELECTION's source, not a fabricated third allowance class.
 
 ## AGC-13 — the agent skills are loose files, and the handover skill misdirects a successor
 

@@ -75,41 +75,17 @@ def _named_registry(args: argparse.Namespace, default: Path) -> Path:
 
 
 def _credential(account: Account, environment: Mapping[str, str]) -> dict[str, Any]:
-    """One account's credential readiness, labelled as such and never as availability.
+    """One account's credential readiness; the ONE implementation is the registry's.
 
-    A subscription account is ready when its agent directory holds the `auth.json` pi reads;
-    a key account is ready when its variable resolves (inherited environment first, the
-    configured file second). The reason is the refusal's own text, which names the variable
-    or the file and never a value.
+    This wrapper exists only so `providers_payload` keeps its old call shape. The body moved
+    to `accounts.credential_state` when the AGC-12 selector needed the same answer — two
+    copies would eventually disagree, and the disagreement would read as `providers`
+    calling an account ready while the selector excluded it.
     """
 
-    from . import creds as credentials
+    from . import accounts as account_registry
 
-    # A key account is judged on its KEY even when it also names an auth_home: the home is
-    # provider configuration, and checking it instead would report a credential the account
-    # cannot actually use (measured on `codex:opendesign-*`, which carry both).
-    if account.key_var is not None:
-        try:
-            credentials.resolve(account.key_var, account.env_file, env=environment)
-        except ConfigError as error:
-            return {"state": "not_ready", "reason": str(error)}
-        return {"state": "ready", "reason": None}
-    auth_home = account.auth_home
-    if auth_home is not None:
-        # `credential_file` is the account REGISTRY's field (AGC-11). A provider-registry
-        # account has no such field and its harness is pi, whose name is `auth.json`.
-        name = getattr(account, "credential_file", "auth.json")
-        auth_file = Path(auth_home) / name
-        if auth_file.is_file():
-            return {"state": "ready", "reason": None}
-        return {
-            "state": "not_ready",
-            "reason": f"{name} is absent from the agent directory {auth_file}",
-        }
-    return {  # pragma: no cover - the loader refuses an account with no credential source
-        "state": "not_ready",
-        "reason": "the account declares no credential source",
-    }
+    return account_registry.credential_state(account, environment)
 
 
 def providers_payload(path: Path, environment: Mapping[str, str]) -> dict[str, Any]:
@@ -500,6 +476,138 @@ def routes_view(
     return 0
 
 
+def select_view(
+    args: argparse.Namespace,
+    runtime: CliRuntime,
+    *,
+    config: ag_config.Config | None = None,
+    env: Mapping[str, str] | None = None,
+    now: float | None = None,
+) -> int:
+    """The `select` handler: rank a policy's candidates and explain every one (AGC-12).
+
+    Read-only and PROBE-FREE: the allowance classes come from the observations a caller
+    supplies (`--limits-json`), never from a query this verb would have to make. A selection
+    that probed would spend the window it is selecting against.
+    """
+
+    import time
+
+    from . import accounts as account_registry
+    from . import providers as provider_registry
+    from . import routes as route_registry
+    from . import selection as selector
+
+    resolved = ag_config.load(env) if config is None else config
+    environment = os.environ if env is None else env
+    roles = {policy.role: policy for policy in resolved.selection}
+    policy = roles.get(args.role)
+    if policy is None:
+        declared = ", ".join(sorted(roles)) or "(none)"
+        raise ConfigError(
+            f"{resolved.toml_path}: no [[selection]] policy declares role {args.role!r}; the "
+            f"declared roles are: {declared}"
+        )
+    providers_path = _named_registry(args, resolved.home / "providers.toml")
+    routes_path = args.routes_registry
+    routes_file = (
+        resolved.home / "routes.toml"
+        if routes_path is None
+        else Path(str(routes_path)).expanduser()
+    )
+    accounts_file = (
+        resolved.home / "accounts.toml"
+        if args.accounts_registry is None
+        else Path(str(args.accounts_registry)).expanduser()
+    )
+    declared = provider_registry.load(providers_path)
+    dialects = {pid: provider.api_dialect for pid, provider in declared.providers.items()}
+    route_regs = route_registry.load(routes_file, declared)
+    account_regs = account_registry.load(accounts_file)
+    observations = _observations_from(args.limits_json)
+    decision = selector.select(
+        route_regs,
+        account_regs,
+        policy,
+        dialects,
+        observations=observations,
+        environment=environment,
+        now=time.time() if now is None else now,
+        requested=args.hint,
+    )
+    runtime.output.primary(
+        selector.payload(decision) if runtime.json_mode else selector.render(decision)
+    )
+    return 0 if decision.selected is not None else 2
+
+
+def _observations_from(path: Path | None):
+    """The observations a caller already collected, or none — this verb never collects them.
+
+    `agctl limits --json` writes the document this reads; a selector that ran the probe
+    itself would spend the allowance window it is selecting against. Absent means UNKNOWN,
+    which is a labelled, eligible class — not an error and not a zero.
+    """
+
+    import json
+
+    from . import limits as limits_reader
+
+    if path is None:
+        return []
+    try:
+        document = json.loads(Path(str(path)).expanduser().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ConfigError(f"--limits-json {path}: cannot be read ({error})") from None
+    entries = document.get("observations") if isinstance(document, dict) else None
+    if not isinstance(entries, list):
+        raise ConfigError(
+            f"--limits-json {path}: the document has no 'observations' list; write it with "
+            "`agctl limits --json`"
+        )
+    observations = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("account"), str):
+            raise ConfigError(
+                f"--limits-json {path}: an observation must be an object with an 'account' name"
+            )
+        # An `unknown` observation (used_percent null) carries no window; it stays the
+        # labelled UNKNOWN class rather than becoming a 0% figure.
+        primary = (
+            None
+            if not isinstance(entry.get("primary"), dict)
+            else _window_from(entry["primary"])
+        )
+        secondary = (
+            None
+            if not isinstance(entry.get("secondary"), dict)
+            else _window_from(entry["secondary"])
+        )
+        observations.append(
+            limits_reader.Observation(
+                account=entry["account"],
+                source=str(entry.get("source") or "supplied"),
+                observed_at=float(entry.get("observed_at") or 0.0),
+                primary=primary,
+                secondary=secondary,
+                detail=entry.get("detail"),
+            )
+        )
+    return observations
+
+
+def _window_from(body: Mapping[str, Any]):
+    from . import limits as limits_reader
+
+    return limits_reader.Window(
+        used_percent=float(body["used_percent"]),
+        window_minutes=None
+        if body.get("window_minutes") is None
+        else float(body["window_minutes"]),
+        resets_at=None if body.get("resets_at") is None else float(body["resets_at"]),
+    )
+
+
 def build_cli(cli_identity: CliIdentity | None = None):
     """Build the registry (resolving its identity when omitted)."""
 
@@ -750,6 +858,62 @@ def build_cli(cli_identity: CliIdentity | None = None):
                 ),
             ),
             handler=providers_view,
+        ),
+    )
+    registry.register(
+        VerbSpec(
+            "select",
+            description="rank a [[selection]] policy's candidate routes deterministically and "
+            "explain every one — the chosen route, each exclusion, and each allowance class "
+            "(AGC-12; read-only and PROBE-FREE)",
+            group="EXPLORATION",
+            examples=(
+                "agctl select --role impl",
+                "agctl select --role impl --hint impl-github2-luna",
+                "agctl select --role impl --limits-json /tmp/limits.json --json",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--role",),
+                    "the [[selection]] policy role to resolve",
+                    group="INPUT",
+                    metavar="ROLE",
+                    parser_kwargs={"required": True},
+                ),
+                OptionSpec(
+                    ("--registry",),
+                    "the provider registry (default: $CONTROLLER_HOME/providers.toml)",
+                    group="INPUT",
+                    metavar="PATH",
+                ),
+                OptionSpec(
+                    ("--routes-registry",),
+                    "the route registry (default: $CONTROLLER_HOME/routes.toml)",
+                    group="INPUT",
+                    metavar="PATH",
+                ),
+                OptionSpec(
+                    ("--accounts-registry",),
+                    "the account registry (default: $CONTROLLER_HOME/accounts.toml)",
+                    group="INPUT",
+                    metavar="PATH",
+                ),
+                OptionSpec(
+                    ("--hint",),
+                    "the controller's route hint: honoured as given, never overridden",
+                    group="INPUT",
+                    metavar="ROUTE",
+                ),
+                OptionSpec(
+                    ("--limits-json",),
+                    "a document written by `agctl limits --json`; absent means UNKNOWN, and "
+                    "this verb never probes",
+                    group="INPUT",
+                    metavar="PATH",
+                ),
+            ),
+            handler=select_view,
         ),
     )
     registry.register(

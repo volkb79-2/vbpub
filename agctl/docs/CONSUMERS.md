@@ -185,6 +185,51 @@ This package ships the registries, the capability table and credential resolutio
 provider status, `agctl run`, `agctl limits` and cached/cold resume are later phases (backlog
 AGC-6); the design's Phase 1b adds the first supported provider usage reader.
 
+## 7a. Select a route deterministically (`agctl select`, AGC-12)
+
+`agctl select --role <role>` ranks the candidate routes a `[[selection]]` policy declares and
+prints the chosen route with an explanation of every candidate's fate — the route it chose, each
+one it excluded and why, and each one's allowance class. It is **read-only and probe-free**: the
+allowance classes come from a document a caller already collected with `agctl limits --json`,
+never from a query the verb makes itself. A selector that probed would spend the very window it
+is selecting against.
+
+Add a policy per role to the operator-owned `$CONTROLLER_HOME/agctl.toml`:
+
+```text
+[[selection]]
+role = "impl"
+routes = ["impl-github2-luna", "od-eco"]
+min_effort = "xhigh"
+hint = "impl-github2-luna"
+```
+
+`routes` are route ids declared in the route registry; `min_effort` is a quality floor (a route
+stating a lower effort is excluded by name, never downgraded); `hint` is the controller's route
+hint. Unknown keys, a policy with no routes or a role twice for one role refuse at load, exit 2.
+`examples/context/agctl-selection.toml` is a synthetic example; copy its tables into the live
+file, do not point `AGCTL_TOML` at it.
+
+The resolution order is the operator's, and it is binding: **hint > policy > availability**. A
+hint is honoured as given for the controller's lifetime even when the config default would say
+otherwise; the report may SAY the hint's route is over cost or excluded, but it never substitutes
+another route for it. Without a hint the selector ranks deterministically inside the accepted
+class — the **soonest usable reset** first (an exhausted account with a nearer reset is no
+candidate at all, not a winner), then known readiness, then the route id, so dict order never
+decides. An account whose allowance is `unknown` stays eligible and is LABELLED `unknown`, never
+rendered as a figure or as `0%`.
+
+```bash
+agctl select --role impl
+agctl select --role impl --hint impl-github2-luna
+agctl limits --json > /tmp/limits.json
+agctl select --role impl --limits-json /tmp/limits.json --json
+```
+
+Exit 0 selects a route; exit 2 selects none (every candidate excluded) or refuses an undeclared
+role. JSON emits `agctl-selection/1` with a class, a usable-reset figure and its exclusions for
+every candidate.
+
 ## 8. Configure and run context economics
 
 `agctl context` accepts caller-named JSON or normalized event inputs. It does not find a live

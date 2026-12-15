@@ -125,6 +125,48 @@ class AccountRegistry:
         return account
 
 
+def credential_state(account: "Account | object", environment: Mapping[str, str]) -> dict[str, Any]:
+    """One account's credential readiness, labelled as such and never as availability.
+
+    This lives here, beside the registry that owns "where a credential lives", because two
+    consumers need the SAME answer: `agctl providers` reports it and the AGC-12 selector
+    refuses an account it reports not-ready. Two copies would eventually disagree, and the
+    disagreement would read as one verb saying ready while another excludes the same account.
+
+    A key account is judged on its KEY even when it also names an `auth_home`: the home is
+    provider configuration, and checking it instead would report a credential the account
+    cannot actually use (measured on `codex:opendesign-*`, which carry both). A subscription
+    account is ready when its own `credential_file` is present in its agent directory — the
+    declared name, because pi writes `auth.json` and Claude Code writes `.credentials.json`.
+
+    The account is typed loosely because `providers.py` has its own older `Account` without a
+    `credential_file`; for that one the pi name is the correct default.
+    """
+
+    from . import creds as credentials
+
+    if account.key_var is not None:
+        try:
+            credentials.resolve(account.key_var, account.env_file, env=environment)
+        except ConfigError as error:
+            return {"state": "not_ready", "reason": str(error)}
+        return {"state": "ready", "reason": None}
+    auth_home = account.auth_home
+    if auth_home is not None:
+        name = getattr(account, "credential_file", "auth.json")
+        auth_file = Path(auth_home) / name
+        if auth_file.is_file():
+            return {"state": "ready", "reason": None}
+        return {
+            "state": "not_ready",
+            "reason": f"{name} is absent from the agent directory {auth_file}",
+        }
+    return {  # pragma: no cover - both loaders refuse an account with no credential source
+        "state": "not_ready",
+        "reason": "the account declares no credential source",
+    }
+
+
 def _refuse(path: Path, message: str) -> "ConfigError":
     return ConfigError(f"{path}: {message}")
 
