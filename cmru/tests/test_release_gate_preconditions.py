@@ -1202,6 +1202,103 @@ def test_release_build_image_precondition_handles_unavailable_docker(
     assert [row.status for row in rows] == [expected, expected]
 
 
+def test_release_handler_usage_is_immutable_after_config_inspection():
+    usage = release_preconditions.release_config_handler_usage(
+        '[steps.build]\ncommands = [{ argv = ["cmru", "handler", "wheel-build"] }]\n',
+    )
+
+    with pytest.raises(FrozenInstanceError):
+        usage.wheel_build = False
+
+    assert usage.wheel_build is True
+
+
+def test_handler_image_preflight_default_dry_run_keeps_missing_docker_advisory(monkeypatch):
+    monkeypatch.setattr(release_preconditions.shutil, "which", lambda _command: None)
+    usage = release_preconditions.ReleaseHandlerUsage(True, False, False, ())
+
+    rows = release_preconditions.check_release_handler_images_precondition(
+        usage,
+        {
+            "CMRU_WHEEL_BUILDER_IMAGE": "wheel-builder:local",
+            "CMRU_TESTER_CGROUP_PROBE_IMAGE": "probe:local",
+        },
+        project="ciu", process_env={},
+    )
+
+    assert [row.status for row in rows] == ["SKIPPED", "SKIPPED"]
+    assert "Docker CLI is unavailable" in release_preconditions.format_gate_precondition_report(rows)
+
+
+def test_handler_image_preflight_default_labels_are_unqualified(monkeypatch):
+    monkeypatch.setattr(release_preconditions.shutil, "which", lambda _command: None)
+    usage = release_preconditions.ReleaseHandlerUsage(True, False, False, ())
+
+    rows = release_preconditions.check_release_handler_images_precondition(
+        usage,
+        {
+            "CMRU_WHEEL_BUILDER_IMAGE": "wheel-builder:local",
+            "CMRU_TESTER_CGROUP_PROBE_IMAGE": "probe:local",
+        },
+        project="ciu", process_env={},
+    )
+
+    report = release_preconditions.format_gate_precondition_report(rows)
+    assert "Wheel-builder image (ciu)" not in report
+    assert "Wheel-builder image" in report
+
+
+def test_handler_image_preflight_pulls_a_missing_builder_for_live_release(monkeypatch):
+    image = "wheel-builder:local"
+    calls = []
+    monkeypatch.setattr(release_preconditions.shutil, "which", lambda _command: "/usr/bin/docker")
+
+    def docker(argv, **_kwargs):
+        calls.append(argv)
+        if argv == ["docker", "image", "inspect", image]:
+            return SimpleNamespace(returncode=1, stdout="", stderr=f"No such image: {image}")
+        return SimpleNamespace(returncode=0, stdout="[]", stderr="")
+
+    monkeypatch.setattr(release_preconditions.subprocess, "run", docker)
+    usage = release_preconditions.ReleaseHandlerUsage(True, False, False, ())
+
+    rows = release_preconditions.check_release_handler_images_precondition(
+        usage,
+        {
+            "CMRU_WHEEL_BUILDER_IMAGE": image,
+            "CMRU_TESTER_CGROUP_PROBE_IMAGE": "probe:local",
+        },
+        project="ciu", process_env={}, require_docker=True,
+    )
+
+    assert rows[0].status == "PASS"
+    assert "`docker pull` succeeded" in rows[0].detail
+    assert ["docker", "pull", image] in calls
+
+
+def test_image_precondition_default_never_pulls_a_missing_image(monkeypatch):
+    image = "probe:local"
+    calls = []
+    monkeypatch.setattr(release_preconditions.shutil, "which", lambda _command: "/usr/bin/docker")
+
+    def docker(argv, **_kwargs):
+        calls.append(argv)
+        if argv[:3] == ["docker", "image", "inspect"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr=f"No such image: {image}")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(release_preconditions.subprocess, "run", docker)
+
+    row = release_preconditions._check_local_image_precondition(
+        "CMRU_TESTER_CGROUP_PROBE_IMAGE", image, "Cgroup probe image",
+        require_docker=True,
+    )
+
+    assert row.status == "FAIL"
+    assert "not present on this Docker host" in row.detail
+    assert calls == [["docker", "image", "inspect", image]]
+
+
 def test_release_build_image_precondition_refuses_missing_declared_values():
     rows = _REAL_CHECK_RELEASE_BUILD_IMAGES({}, process_env={})
 
