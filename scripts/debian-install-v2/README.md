@@ -200,8 +200,17 @@ pool boundary. When swap is managed, the installer deactivates active swap
 before its partition-table transaction.
 Root-shrink safety is checked before swapfile cleanup.
 Every swap row written to `/etc/fstab` includes `nofail` and
-`x-systemd.device-timeout=5s`, so a reboot during recovery does not wait
-indefinitely for a partition whose table is being restored.
+`noauto`. `noauto` prevents systemd-fstab-generator from creating a swap
+unit whose generated `.device` dependency can expire during coldplug. The
+installer-owned `vbpub-swap-activate.service` waits for every configured
+PARTUUID path, applies the row's priority and discard policy, and fails
+`swap.target` loudly if any source does not become active. See
+[the boot-activation rationale](docs/DESIGN-GUIDE.md#root-and-swap-policies)
+and [the post-reboot check](docs/CONSUMERS.md#disk-plan-and-offline-preview).
+The swap-activation unit and the
+`/usr/lib/vbpub/vbpub-min-free-floor` relocation apply to a fresh install or
+an unfinished resume. A host whose stage two has already completed must be
+reinstalled to receive them.
 
 `swap_disk_total_gb: null` (default) derives the total from actual disk
 capacity and guest RAM: `min(ceil(2 × RAM in GiB), round-half-up(20% of disk
@@ -249,12 +258,17 @@ The default swap settings are:
   "swap_policy": "on",
   "swap_disk_total_gb": null,
   "swap_partition_count": 4,
-  "preserve_root_size_gb": 10
+  "preserve_root_size_gb": 10,
+  "tmp_size_gib": null
 }
 ```
 
 The defaults are listed from the loader, not copied into an alternate layout
-policy. To pin root at 40 GiB and keep all remaining pool space unallocated,
+policy. `tmp_size_gib: null` (default) sizes the `/tmp` tmpfs at half the
+effective swap total (2 GiB when `swap_policy` is `off`); the rationale and the
+rejected alternatives (`size=0`, omitting `size`) are in
+[DESIGN-GUIDE "The /tmp tmpfs ceiling"](docs/DESIGN-GUIDE.md#the-tmp-tmpfs-ceiling).
+To pin root at 40 GiB and keep all remaining pool space unallocated,
 set `"partitioning": {"root": 40, "reserve_gb": "*"}`. Root behaviour comes
 from that entry: `"keep"` preserves its current geometry; a size, percentage,
 or `"*"` sets the target. Shrinks use the offline ext4 hook and are refused
@@ -893,7 +907,11 @@ KSM (host-wide `ksmd`, tmpfiles.d, opt-in per process via `madvise`), systemd-oo
 whole-disk), a scheduled auto-reboot window (`reboot_window_time`), a
 a persistent journald (1G cap, 60-day retention — sized generously since
 Docker's `journald` log-driver, below, routes every container's logs
-through the same journal).
+through the same journal), and an explicit `/tmp` tmpfs ceiling
+(`tmp_size_gib`, a `tmp.mount` drop-in defaulting to half the effective swap
+total — see [DESIGN-GUIDE "The /tmp tmpfs ceiling"](docs/DESIGN-GUIDE.md#the-tmp-tmpfs-ceiling),
+which replaced Debian's inherited `size=50%` after a real fill broke every
+`docker exec`).
 
 ### Orchestration / observability
 
@@ -977,7 +995,8 @@ restoration. The read-only extent probe, pre-run signature wipe, marker
 behavior, resume rules and exact unreapable recovery are described above and
 in [IO-BENCHMARK-DESIGN.md](IO-BENCHMARK-DESIGN.md). A no-tail plan warns
 `no_tail_swap_span`; dry-run records both table writes. Every installer-written
-swap fstab row includes `nofail,x-systemd.device-timeout=5s`.
+swap fstab row includes `nofail,noauto` and is activated after boot by
+`vbpub-swap-activate.service`.
 
 Results (`rbps`/`rseqiops`/`rrandiops`/`wbps`/`wseqiops`/`wrandiops`) go to
 `state_dir/io-benchmark.json` (mode `0600`, and it names the rung that produced

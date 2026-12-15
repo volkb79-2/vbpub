@@ -463,7 +463,7 @@ def test_activate_swap_partitions_real(tmp_path):
         installer.actions.outputs[("/usr/sbin/swapon", "-p", "10", p)] = ""
     installer._activate_swap_partitions()
     fstab = installer.actions.files["/etc/fstab"].decode()
-    assert fstab.count(" none swap sw,pri=10,discard=once,nofail,x-systemd.device-timeout=5s 0 0") == 4
+    assert fstab.count(" none swap sw,pri=10,discard=once,nofail,noauto 0 0") == 4
     # Regression, 2026-09-08: confirmed live against real Debian 13 trixie
     # (`which partx` / `which blkid` / `which swapon` on v1001.vxxu.de) --
     # partx lives at /usr/bin/partx (not /usr/sbin), while blkid and swapon

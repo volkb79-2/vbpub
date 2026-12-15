@@ -106,6 +106,49 @@ RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=pri
     || { echo "FAIL: the committed default was lost when the host file set one key ($PI_CTL_MODEL)" >&2; exit 1; }
 ) || fail 'the caller did not beat the host file, or the default was lost'
 
+# 4b. A KEY THE CALLER ALREADY OWNS IS NEVER EXPANDED (CTL-119 / A9). The
+#     loader used to `eval` every value and only THEN ask whether the caller's
+#     environment already wins, so a host line for a caller-overridden key still
+#     executed its command substitution while being discarded. `ctl-doctor.sh`
+#     calls the same loader, so a read-only INSPECTION executed the host file's
+#     commands. The marker file is the witness: it exists only if `$(...)` ran.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h4b
+  mkdir -p "$CONTROLLER_HOME"
+  marker=$ROOT/h4b-expanded
+  rm -f -- "$marker"
+  printf 'PI_CTL_THINKING=$( : > %s ; echo host-value )\n' "$marker" \
+    > "$CONTROLLER_HOME/.env.controller.local"
+  export PI_CTL_THINKING=caller-max
+  controller_load_config
+  [[ $PI_CTL_THINKING == caller-max ]] \
+    || { echo "FAIL: the host file beat the caller's exported value ($PI_CTL_THINKING)" >&2; exit 1; }
+  [[ ! -e $marker ]] \
+    || { echo "FAIL: a discarded host line for a caller-owned key still had its command substitution executed ($marker)" >&2; exit 1; }
+) || fail 'a caller-overridden host line was evaluated before its precedence was decided'
+
+# 4c. The same line MUST still execute when the key is one the caller does not
+#     own -- the fix must not disable expansion, only stop it for discarded keys.
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h4c
+  mkdir -p "$CONTROLLER_HOME"
+  marker=$ROOT/h4c-expanded
+  rm -f -- "$marker"
+  printf 'PI_CTL_MODEL=$( : > %s ; echo host-model )\n' "$marker" \
+    > "$CONTROLLER_HOME/.env.controller.local"
+  controller_load_config
+  [[ $PI_CTL_MODEL == host-model ]] \
+    || { echo "FAIL: a live host line's command substitution no longer expands ($PI_CTL_MODEL)" >&2; exit 1; }
+  [[ -e $marker ]] \
+    || { echo "FAIL: a live host line was not expanded at all ($marker)" >&2; exit 1; }
+) || fail 'a host line for a key the caller does not own stopped being expanded'
+
 # 5. An explicitly EMPTY caller value must NOT beat the host file (L8):
 #    `PI_TRANSPORT=` has to still take controller.local.env's value, or a caller
 #    could not clear-and-fall-back and an empty value would silently mean the
@@ -359,4 +402,92 @@ done
 grep -qxF 'PI_CTL_PIDNS=off' "$DEFAULTS" \
   || fail 'the committed default set does not set PI_CTL_PIDNS=off (bwrap must default off)'
 
-echo 'PASS controller-config: committed defaults, caller>host>default precedence, uninterpretable lines and values refused, no inline config in the entrypoints, bwrap off by default'
+# 9. AGC-30 finding 9 — the three shapes the loader got wrong, each measured on
+#    the pre-fix code. `ctl-doctor.sh` calls this same loader, so every one of
+#    these is a property a READ-ONLY command depends on.
+#
+# 9a. A single-quoted value is LITERAL. Pre-fix, `A='x-$HOME'` yielded
+#     `x-/home/...`: the quotes were stripped here and the shell then re-decided
+#     them under `eval`, so the file's author's quoting was discarded.
+mkdir -p "$ROOT/h9a"
+printf "%s\n" "CONTROLLER_CONFIG_TEST_LITERAL='kept-\$HOME-as-text'" > "$ROOT/h9a/.env.controller.local"
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h9a
+  controller_load_config
+  [[ $CONTROLLER_CONFIG_TEST_LITERAL == 'kept-$HOME-as-text' ]] \
+    || { echo "FAIL: a single-quoted value was expanded instead of kept literal ($CONTROLLER_CONFIG_TEST_LITERAL)" >&2; exit 1; }
+) || fail 'a single-quoted value did not keep its literal text'
+
+# 9b. A FAILING substitution is refused, not carried. Pre-fix the value was
+#     passed as an ARGUMENT to `printf`, so the status tested was the `printf`'s:
+#     `A=$(echo x; exit 7)` set A=x and returned 0.
+mkdir -p "$ROOT/h9b"
+printf '%s\n' 'CONTROLLER_CONFIG_TEST_FAILING=$(echo carried; exit 7)' > "$ROOT/h9b/.env.controller.local"
+expect_config_refusal \
+  'failed assignment expansion' \
+  "$ROOT/h9b" \
+  "cannot interpret the value of CONTROLLER_CONFIG_TEST_FAILING on configuration line 1 of $ROOT/h9b/.env.controller.local" \
+  || fail 'a failing command substitution inside a value was retained instead of refused'
+
+# 9c. A substitution that FAILS SILENTLY must be refused, and the refusal must not
+#     repeat whatever it printed. Pre-fix this shape was carried rather than
+#     refused: the key was assigned EMPTY and the load returned 0 (measured
+#     2026-15), so a host file could quietly configure a key to nothing.
+#     Correction to the review's text: the loader did NOT print the diagnostic
+#     twice -- it swallowed the failure entirely. The assertion is therefore
+#     "refused, and the substituted command's own output appears once at most".
+mkdir -p "$ROOT/h9c"
+printf '%s\n' 'CONTROLLER_CONFIG_TEST_LEAK=$(echo LEAK-MARKER-9C >&2; false)' > "$ROOT/h9c/.env.controller.local"
+(
+  set -u
+  exec 2>&1
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h9c
+  controller_load_config
+) > "$ROOT/h9c-out" 2>&1 || true
+# The substitution ITSELF writes the marker once (unavoidable: it is a command the
+# file asked to run). The LOADER must add no second copy.
+occurrences=$(grep -c 'LEAK-MARKER-9C' "$ROOT/h9c-out" || true)
+(( occurrences <= 1 )) \
+  || fail "the loader repeated a failing expansion's diagnostic ($occurrences copies in $ROOT/h9c-out)"
+grep -q 'cannot interpret the value of CONTROLLER_CONFIG_TEST_LEAK' "$ROOT/h9c-out" \
+  || fail 'a silently-failing substitution was carried instead of refused'
+
+# 9d. The grammar is DEFINED: a shell construct outside a substitution is
+#     refused by name rather than executed. `A=x; rm -rf y` under the old loader
+#     was `eval`'d as a two-command list.
+mkdir -p "$ROOT/h9d"
+printf '%s\n' 'CONTROLLER_CONFIG_TEST_LIST=one; touch /tmp/agc30-9d-should-not-exist' > "$ROOT/h9d/.env.controller.local"
+expect_config_refusal \
+  'uses a command list' \
+  "$ROOT/h9d" \
+  "the value of CONTROLLER_CONFIG_TEST_LIST on configuration line 1 of $ROOT/h9d/.env.controller.local uses a command list" \
+  || fail 'a value carrying a `;` command list was evaluated instead of refused'
+[[ ! -e /tmp/agc30-9d-should-not-exist ]] || fail 'a refused value still ran its second command'
+
+# 9e. The grammar must NOT be so narrow that real host files stop loading. Both
+#     real shapes this estate uses pass: a parameter reference to an earlier key,
+#     and command substitution.
+mkdir -p "$ROOT/h9e"
+printf '%s\n' \
+  'CONTROLLER_PROGRAM_DIR=/tmp/program' \
+  'CONTROLLER_LOGS_DIR=$CONTROLLER_PROGRAM_DIR/logs' \
+  'CONTROLLER_CONFIG_TEST_SUB=$(echo from-substitution)' \
+  > "$ROOT/h9e/.env.controller.local"
+(
+  set -u
+  # shellcheck source=/dev/null
+  . "$LIB"
+  CONTROLLER_HOME=$ROOT/h9e
+  controller_load_config
+  [[ $CONTROLLER_LOGS_DIR == /tmp/program/logs ]] \
+    || { echo "FAIL: a parameter reference to an earlier key stopped expanding ($CONTROLLER_LOGS_DIR)" >&2; exit 1; }
+  [[ $CONTROLLER_CONFIG_TEST_SUB == from-substitution ]] \
+    || { echo "FAIL: a supported command substitution stopped expanding ($CONTROLLER_CONFIG_TEST_SUB)" >&2; exit 1; }
+) || fail 'the defined grammar refused a shape real host files use'
+
+echo 'PASS controller-config: committed defaults, caller>host>default precedence, uninterpretable lines and values refused, no inline config in the entrypoints, bwrap off by default, literal single quotes, failing substitutions refused and not repeated, a defined expansion grammar'

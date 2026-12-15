@@ -750,6 +750,10 @@ while naming both paths. Worktrees retained under the
 older nested `cmru/release/…` naming are still recognised. The selected source is recorded in the
 transaction so resume cannot switch modes. This matters because setuptools-scm sees the
 whole Git worktree: a harmless edit in another project can otherwise make a wheel dirty.
+
+For a many-project scope too long for a filesystem name, the `<scope>` field becomes
+`<N>-projects-<short-hash>` (KI-240); the full selected project list stays in the transaction
+scope record used by resume and cleanup. Ordinary short scopes keep their readable names.
 The release child reads registered project configs from this isolated snapshot; when the central
 orchestration file is external, CMRU maps its project paths from the source Git root into the
 snapshot.

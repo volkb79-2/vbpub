@@ -89,16 +89,26 @@ if [[ -n $unknown ]]; then
   printf 'usage: fake-extract extract SESSION [options]\n' >&2
   exit 2
 fi
-payload=$(cat <<'TX'
-<!-- nyxloom-extract: format=claude-code marker=fake-marker-7 placement=both -->
+# The marker shape the REAL extract emits. Measured 2026-12-14 against nyxloom's
+# `--preset readback`: the document carries the render footer
+# `<!-- nyxloom-extract: format=… marker=<m> … -->` and NO `[readback marker: …]` line, so a
+# fixture is honest only if it omits the bracket form too. FAKE_EXTRACT_BRACKET_MARKER=1 emits
+# the layout-preset bracket line as well, to keep the second supported shape covered.
+body=$(cat <<'TX'
 ## Goal of the session (anchor -- included once per read-back, never truncated)
 OPERATOR: Controller goal fixture.
 ## Delta since the previous read-back
 fake light+darkness: secret-token-fixture must never appear
-[readback marker: fake-marker-7]
-<!-- nyxloom-extract: format=claude-code marker=fake-marker-7 placement=both -->
 TX
 )
+# EXACTLY ONE marker shape per run, so each shape is witnessed by a document that carries only it:
+# a fixture with both would let the footer satisfy the bracket assertion and vice versa (measured
+# 2026-12-14: a bracket-only mutation passed the bracket witness until the fixture was split).
+if [[ -n ${FAKE_EXTRACT_BRACKET_MARKER:-} ]]; then
+  payload="$body"$'\n[readback marker: fake-marker-7]'
+else
+  payload="$body"$'\n<!-- nyxloom-extract: format=claude-code marker=fake-marker-7 placement=both -->'
+fi
 payload=${payload//fake-marker-7/${FAKE_MARKER:-fake-marker-7}}
 # FAKE_EXTRACT_ECHO_PATTERNS: echo every --redact-pattern value the tool was given,
 # the way nyxloom 0.13.0 does it -- as a placeholder line on success
@@ -222,6 +232,22 @@ contains "$STATE/readback-sess-1-1.md" 'Goal of the session' 'the readback docum
 contains "$ROOT/pc1.out" "session's ORIGINAL goal" 'summariser note asks for the goal'
 contains "$ROOT/pc1.out" 'IN-FLIGHT list' 'summariser note asks for the in-flight list'
 contains "$ROOT/pc1.out" 'readback-sess-1-1.md' 'summariser note names the readback'
+# The FIGURE, not just the phrase. Measured defect 2026-12-14: `estimated_tokens` is a raw token
+# COUNT (len(text)//4) and the note appended `k`, so a 29,770-token readback printed
+# "29770k estimated tokens" -- off by 1000x, in the one line a controller uses to judge whether
+# reading the readback is affordable. Every earlier witness checked only that the phrase
+# 'estimated tokens' appeared, so the unit was never held to its meaning.
+python3 - "$ROOT/pc1.out" "$STATE/readback-sess-1-1.md" <<'PY' || fail 'the printed token figure is not in thousands'
+import re, sys
+out = open(sys.argv[1], encoding="utf-8").read()
+size = len(open(sys.argv[2], encoding="utf-8").read())
+tokens = max(1, size // 4)               # the recorded estimate: a RAW count
+shown = re.search(r"\(([0-9.]+)k estimated tokens\)", out)
+assert shown, "no '<n>k estimated tokens' figure in the summariser note"
+value = float(shown.group(1))
+assert abs(value - tokens / 1000) < 0.1, (value, tokens, size)   # thousands, not the raw count
+assert value < tokens, (shown.group(0), tokens)                 # the 1000x form cannot pass
+PY
 [[ ! -e $STATE/readback-state-sess-1.json ]] || fail 'the readback state landed in the state directory root'
 python3 - "$STATE/hooks/readback-state-sess-1.json" <<'PY' || fail 'readback state did not record the marker (expected under hooks/)'
 import json, sys
@@ -238,6 +264,23 @@ run "$ROOT/pc2.out" pre-compact '{"session_id":"sess-1","transcript_path":"'"$TR
   --state-dir "$STATE" --extract "$BIN/fake-extract"
 [[ -f $STATE/readback-sess-1-2.md ]] || fail 'second pre-compact did not write readback-sess-1-2.md'
 contains "$FAKE_EXTRACT_LOG" '--since fake-marker-7' 'the previous readback marker is used as the cut'
+
+# 2a. BOTH marker shapes are understood, in a session of their own so neither can be satisfied
+# by the other's record. Measured defect 2026-12-14: only `[readback marker: …]` was matched,
+# while the live `--preset readback` document carries the `<!-- nyxloom-extract: … marker=… -->`
+# footer and no bracket line at all. Consequence: every real readback recorded marker: None,
+# SessionStart printed "marker unknown", and the next build was never given `--since` -- each
+# compaction re-extracted the whole session. The fixture above now emits ONLY the footer shape,
+# so case 1 is the footer witness; this case pins the bracket shape so a future cleanup cannot
+# delete support for the layout preset's document.
+FAKE_EXTRACT_BRACKET_MARKER=1 run "$ROOT/pc-bracket.out" pre-compact \
+  '{"session_id":"sess-2","transcript_path":"'"$TRANSCRIPT"'","cwd":"'"$ROOT"'","trigger":"auto"}' \
+  --state-dir "$ROOT/state-bracket" --extract "$BIN/fake-extract"
+python3 - "$ROOT/state-bracket/hooks/readback-state-sess-2.json" <<'PY' || fail 'the bracket marker shape is no longer understood'
+import json, sys
+state = json.load(open(sys.argv[1], encoding="utf-8"))
+assert state["marker"] == "fake-marker-7", state
+PY
 
 # 3. a lost state file cannot re-use a number (highest on disk wins).
 rm -f -- "$STATE/hooks/readback-state-sess-1.json"
@@ -323,6 +366,11 @@ contains "$ROOT/ss.out" 'operator-decisions.md' 'the read order names the decisi
 contains "$ROOT/ss.out" 'HANDOFF.md' 'the read order names the handoff file'
 contains "$ROOT/ss.out" "$STATE/readback-sess-1-4.md" 'session-start names the newest readback'
 contains "$ROOT/ss.out" 'estimated tokens' 'session-start reports the readback size'
+python3 - "$ROOT/ss.out" <<'PY' || fail 'session-start output exceeds the hook cap'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+assert len(text) <= 10000, len(text)
+PY
 python3 - "$ROOT/ss.out" <<'PY' || fail 'session-start output exceeds the hook cap'
 import sys
 text = open(sys.argv[1], encoding="utf-8").read()
@@ -1020,6 +1068,29 @@ mkdir -p "$SOLO/.controller-state"
 printf '%s' "$SOLO_JSON" | CTX_STATE_DIR='' python3 "$SOLO/scripts/controller/hooks/ctx-hooks.py" post-tool-use > "$ROOT/solo2.out" 2>&1 \
   || fail 'the script-repo fallback failed'
 [[ -f $SOLO/.controller-state/hooks/hook-log.jsonl ]] || fail 'the script repo state directory was not used'
+
+# 17b. The readback budgets are DERIVATIONS of the policy beside the hook, not
+# literals in it: an edit to the policy must move what the extract is asked for.
+# The solo tree is a real copy with its own policy file, so editing THAT one
+# cannot affect the real checkout this test runs from.
+python3 - "$SOLO/scripts/controller/context-policy.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+with open(path, encoding="utf-8") as source:
+    document = json.load(source)
+document["controller"]["readback_budget_tokens"] = 41000
+document["controller"]["readback_tail_prose_tokens"] = 7000
+with open(path, "w", encoding="utf-8") as target:
+    json.dump(document, target, indent=2)
+PY
+: > "$FAKE_EXTRACT_LOG"
+printf '%s' "$SOLO_JSON" | CTX_STATE_DIR='' python3 "$SOLO/scripts/controller/hooks/ctx-hooks.py" pre-compact \
+  --state-dir "$ROOT/state-solo3" --extract "$BIN/fake-extract" > "$ROOT/solo3.out" 2>&1 \
+  || fail 'a pre-compact build from the solo tree failed'
+contains "$FAKE_EXTRACT_LOG" '--budget-tokens 41000' \
+  'the readback budget follows the policy file, not a literal in the hook'
+contains "$FAKE_EXTRACT_LOG" '--tail-prose-tokens 7000' \
+  'the prose tail follows the policy file, not a literal in the hook'
 [[ ! -e $ROOT/elsewhere/.controller-state ]] || fail 'the hook wrote under the cwd'
 
 # 18. pre-tool-use, the forced yield: 5 grace calls from 300k, then every call is denied except the

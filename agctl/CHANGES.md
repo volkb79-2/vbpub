@@ -4,6 +4,47 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+### One account registry and an allowance reader that cannot invent a figure (2026-12-15)
+- AGC-11. Account identity lived three ways (`model-defaults.json`, `account-home.py`, each
+  wrapper's own route case). `agctl accounts` now reads ONE `accounts.toml` (nine labels,
+  including the missing `pi:openai-codex-*`), reports each label's harness, provider and
+  credential location, and says whether that credential resolves — never an allowance figure
+  (records §12.2 keep readiness and allowance apart).
+- `agctl limits` reports every account with a CLASS. Codex is `live`: measured on
+  codex-cli 0.177.4, `account/rateLimits/read` answers over the app-server and costs no
+  inference (`account/rateLimits` without `/read` is REFUSED, so the name is pinned to the
+  one that answered). Everything else is `unknown` — `used_percent` is None, never 0 — and
+  Open Design's local `blocked_until_epoch` is a HINT, ordering only, with the provider's
+  402 as authority.
+- Three defects were measured while writing it, each fixed: reporting only `primary`
+  rendered a nearly-exhausted account as untouched (live response: primary 0 % beside
+  secondary 72 %); the readiness check assumed `auth.json` for every harness, so a
+  WORKING Anthropic subscription read as not-ready (pi writes `auth.json`, Claude Code
+  writes `.credentials.json`); and a key account that also names an `auth_home`
+  (`codex:opendesign-*`) was judged on the home and read as ready with no usable key.
+- `blocked_until_epoch: 0` is upstream's "nothing recorded" sentinel, so a zero is not a
+  hint. The app-server handshake writes its lines one at a time: a single write of all
+  three lets the server close the pipe before it answers.
+
+### The estate's R0/R1/R3 gate is declared and wired (2026-12-15)
+- AGC-5. agctl declared only an ad-hoc pytest lane, so a release could not claim the estate's
+  R levels and nothing proved the gate REJECTS a seeded defect. `assay.toml` now declares the
+  `agctl` lane at rigor R0/R1/R3 with the 100% line+branch floor, judged over the PARSER
+  surface (`sources.py`, `runs.py`, `estate.py`, `gitstate.py`, `routes.py`, `providers.py`,
+  `state.py`, `creds.py`, `jobs.py`, `capability.py`, `bounded.py`, `config.py`, `context/`).
+  The three `*cli.py` shims, `__init__.py` and `__main__.py` are deliberately not targets --
+  they bind argparse to functions the suite covers, and mutating an argument string proves
+  nothing about a reader's decision. R3 canary = import-break in `sources.py`, which every
+  CLI path imports, so the suite fails at collection.
+- `run-gate.toml` adds the `assay` lane (outer 30m against the inner 20m) and KEEPS the `tests`
+  command lane: it is the ~2-minute cockpit feedback path a controller runs interactively and
+  carries no rigor claim. `run-gate lanes --check --all --strict`: 50 projects, 170 lanes,
+  0 failures, 0 warnings.
+- **NOT yet run:** the lane itself needs a linked worktree (`run-gate assay` refuses the main
+  checkout because git-ignored secrets would be visible in the container). AGC-5 stays OPEN
+  until that lane passes and its canary rejects.
+
+
 ### Operator redirection: trust first, framework before rigor (2026-12-13)
 - The ephemeral/atomic Codex-review rewrite was **deleted unmerged** (474 lines; worktree
   invariance by hashing HEAD/index/modes/diff, atomic report publication, NOT-SETTLED). Operator:

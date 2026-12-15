@@ -6,6 +6,118 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### A review's completion is its OWNER's receipt, not the child's `.done` (2026-12-15, AGC-30 #4)
+- `h-pi-job.sh` writes `EXIT=<rc> OUTCOME=<class>` as `<run>.done` the instant the reviewer's
+  process settles, but `h-pi-review.sh` launches that child **in the background** and adjudicates
+  only afterwards: it compares the reviewed tree and only then saves the report and can append
+  `REVIEW-MODIFIED-TREE` / `REVIEW-NO-REPORT` / `REVIEW-BUDGET` / `REVIEW-NOT-SETTLED`. A poll
+  inside that window read `FINISHED EXIT=0 OUTCOME=SUCCESS` for a review about to be refused.
+- **The review owner now claims `<run>.review` BEFORE the launch**, and clears it on every way
+  out — an `EXIT` trap rather than a list of exits, because this wrapper has twenty of them and
+  one missed exit would leave a name pending forever. (Bash runs an `EXIT` trap on `TERM`, so a
+  killed wrapper still clears its claim; a `KILL` leaves the receipt, and the readers call that
+  `orphaned` rather than inventing a verdict from a dead owner.)
+- **All four readers consult it FIRST**, before `.done` — that ordering is the fix, since the
+  child writes `.done` inside exactly the window the receipt covers: `job-status.sh` prints
+  `REVIEW-NOT-ADJUDICATED (pending|orphaned|stale …)` instead of `FINISHED`; `ctl-status.sh`
+  prints the same word in its row; `runs.py state()` returns `active`; `job-check.sh` calls it
+  **RED**, because a verdict nobody published is not a review it may pass.
+- Liveness is the recorded pid's **kernel start ticks**, never a bare `kill -0`: a recycled pid
+  answers for a stranger and would report a dead review as merely slow.
+- `EXTENSIONS` gains `review` so the receipt is seen at all; it rides with its own run name and
+  never collapses `last.txt` into `txt`.
+- Witnesses: `check_review_receipt_window` asserts the **same** `.done` reads `FINISHED` with no
+  receipt and `REVIEW-NOT-ADJUDICATED` with one, plus `orphaned` for a dead owner and a red
+  `job-check`; two `test_runs.py` cases, whose counterfactual against `HEAD`'s `runs.py` shows
+  `ended` where the fix says `active`. Four mutants, one per reader plus the unclaimed launch.
+
+### `ctl compact`'s write targets are contained and distinct (2026-12-15, AGC-30 #8)
+- Six caller-named write targets (`--handoff`, `--state`, `--archive`, `--guidance`, `--prompt`,
+  `--log`) are resolved and checked **before the pane preflight and before any write**. Before
+  this the help said "within the state dir" and nothing enforced it: `Path(state_dir) / "/etc/x"`
+  IS `/etc/x`, `../x` is a spelling the next `open` writes through, and a symlink in the state
+  dir points anywhere. Containment is measured on the RESOLVED path, the same rule
+  `ctl-session-dir.sh` applies.
+- **Two names resolving to ONE file now refuse.** `--guidance HANDOFF.md` used to write the
+  guidance over the handover and then report the handover's earlier write as landed; measured
+  end-to-end on the pre-fix tree, `HANDOFF.md` ended up holding 13 bytes of guidance text and no
+  block at all.
+- Resolution is **non-strict**: every target may legitimately not exist yet, and non-strict
+  resolution still follows a symlink whose target is missing — the case `realpath -e` cannot
+  resolve and which changed `ctl-session-dir.sh`'s design.
+- The two failures are caller mistakes (exit 2), not pane states (exit 3), so they are decided
+  without a live tmux server. 13 witnesses, including one per target (a check wired to a single
+  field would pass six refusals) and an end-to-end byte-identical assertion.
+
+### One `AGENT_ROLE` for every harness; a reviewer may run and fix (2026-12-15, AGC-10)
+- `lib.sh` gains `agent_role <harness> <default>`, the ONE resolver. It reads `AGENT_ROLE`
+  (`implementer | reviewer | series-reviewer`, with `review` as the older spelling) and treats
+  `PI_RUN_MODE`, `CODEX_RUN_MODE` and `CLAUDE_JOB_ROLE` as one-release aliases. Precedence is by
+  **origin**: a caller's export beats any default, a host-file value is a default for a launch
+  that names none (pi's L8 rule), and a shipped default is the migration itself. Only a
+  CALLER-versus-CALLER disagreement is refused. The loader now records the origin of EVERY key in
+  both layers (`CONTROLLER_CONFIG_DEFAULT_KEYS`, new `CONTROLLER_CONFIG_HOST_KEYS`); before this
+  the default-set record only existed for keys a host file overwrote.
+- `h-codex-review.sh` unsets `AGENT_ROLE CODEX_RUN_MODE` before exporting review: a review shim
+  IS the review entry point (the AGC-9 fix), so it overrides a caller by name rather than
+  letting two selectors read as a conflict.
+- pi and codex write `<run>.role` beside the mode/route records (claude already carried
+  `role=` in `.route`), so one file answers "what role did this run hold" on every harness.
+- **The "execute nothing" ban is REMOVED** from `review-prompt-rules.md` (operator 2026-12-13,
+  record §11.5). A reviewer may run tests, builds and probes and may commit an easy fix under
+  its own trailer; it must also report bad choices, code quality, performance and duplication,
+  not only correctness.
+- **`pi-review-argv` no longer narrows pi's tools** (operator 2026-12-13, record §12.1: a role is
+  a PROMPT, never a sandbox). `--tools read,grep,find,ls` is gone; `--no-extensions --no-mcp`
+  remain because they select which extensions load. pi review's read-only rule is measured
+  instead: `h-pi-review.sh`'s before/after tree comparison (`REVIEW-FIXED-TREE` /
+  `REVIEW-MODIFIED-TREE`) is the control.
+- **`series-review-prompt-rules.md`** is new: the whole-diff scope paragraph for the
+  `series-reviewer` role (a scope, not a tier — the controller declares the series at the merge
+  point). Selected BY ROLE on all three harnesses, and on pi's continuation path too.
+
+### Review adjudication: an unadjudicated review never reads as a clean one (2026-12-14)
+- Unit 4/A4. `h-codex-review.sh` and `h-claude-review.sh` no longer `exec` their job
+  wrapper: they snapshot the tree, run the child in their own lifetime, and adjudicate
+  what it did (`review_adjudicate`, shared in lib.sh). Verdicts, written beside the
+  child's own `EXIT=` line so a reader sampling line 1 alone still sees them:
+  `REVIEW-FIXED-TREE` (every added commit carries the reviewer's own trailer -- the
+  operator allows an easy fix, 2026-12-13), `REVIEW-MODIFIED-TREE`, `REVIEW-NO-REPORT`,
+  `REVIEW-NOT-SETTLED`. `--detach` is refused, because a detached run cannot be
+  adjudicated.
+- A review that CANNOT be adjudicated (the path is not a git checkout) is marked
+  `ADJUDICATION-SKIPPED` and every one of the three readers SHOWS it: `job-check`
+  prints the skip line and stays green, `ctl-status` appends it to the row's note slot
+  beside `REVIEW-FIXED-TREE` (one variable, `note_words`, because the row has one slot
+  and a second copy drifts), `job-status` appends `(not adjudicated: ...)` to its line.
+  An unverified review must never read exactly like a clean one.
+- `mutate-sources.py` gained `wrapper_mutant()`: a review wrapper launches
+  `$SCRIPT_DIR/codex-impl.sh` BY PATH, so a variant staged alone died with "No such
+  file or directory" -- a kill that proved nothing. The variant now carries the
+  sibling set its launch reads, `ctl-limits.sh` included.
+
+### The readback budgets are policy, not literals in the hook (2026-12-14)
+- `hooks/ctx-hooks.py` carried `READBACK_BUDGET_TOKENS = 30_000` and
+  `READBACK_TAIL_PROSE_TOKENS = 10_000` as Python literals while
+  `docs/CONFIGURATION.md` and `README.md` called both host settings -- and
+  `test-config-centralized.sh` could not see it, because its `env_int("CTX_X", <number>)`
+  rule never matched a bare named constant. Both are now DERIVATIONS of
+  `context-policy.json`'s `controller` block (`readback_budget_tokens`,
+  `readback_tail_prose_tokens`), like every other threshold the hook reads, and the
+  policy refuses a missing or invalid value instead of choosing one.
+- `.env.controller` would have been DEAD CONFIG: Claude Code invokes the hook directly
+  (`settings.json` names the script path) and the hook never calls
+  `controller_load_config`, so no key there reaches it.
+- Witness: the solo-copy fixture (a hook copy with its OWN policy file) is edited to
+  41000/7000 and the fake extract must be asked for those numbers; the mutant
+  `ctx-hooks-readback-budget-literal` puts the constant back and is killed by it.
+- **Measured (unit 7/B3, `docs/UNIT7-B3-COUNTERFACTUAL-2026-12-14.md`):** on
+  `b0e61dd5`'s transcript the 30000 budget yields ZERO prose blocks, 40000 yields 52 and
+  the installed tool's own preset default 50000 yields 107. The loss is the BUDGET
+  NUMBER, not the selector: at 30000 the protected class IS the whole document
+  (29,705 tokens of 29,705, overrunning by 217). The selector is unchanged and no `nyxloom` code moved.
+
+
 ### Decisions outlive state: DECISIONS.md, the D rules, and the decision warning (2026-12-14)
 - Operator: "state sounds more like things that happened and get stale. decisions should persist until
   revoked or changed. so trimming state is fine, trimming decisions only when they already resulted in

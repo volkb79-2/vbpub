@@ -145,6 +145,15 @@ def test_pane_state_separates_own_turn_from_a_draft_or_dialog():
     draft = "Doing work\n\n> /compact please\n  ⏵⏵ bypass permissions on · esc to interrupt"
     state = load_module().pane_state_from_text(draft)
     assert state["ready"] is False, state
+    # THE LIVE MARKER IS `❯` (U+276F), not `>`. Measured 2026-12-15: DRAFT_RE's character class
+    # held only `│` and `>`, so a draft typed at a REAL prompt read as an EMPTY input line --
+    # `pane_state_from_text("❯ half-written message")` returned draft=False, idle=True. The
+    # witness above passed because it used the older spelling. ctl-relaunch.py refuses on this
+    # same verdict, so the miss would have exited a session over someone's half-typed message.
+    live_draft = "Doing work\n\n──────────────────────────────\n❯ half-written message\n──────────────────────────────\n  ⏵⏵ bypass permissions on"
+    state = load_module().pane_state_from_text(live_draft)
+    assert state["draft"] is True, state
+    assert state["idle"] is False, f"a draft at the LIVE prompt marker read as an empty input line: {state}"
     dialog = "Do you want to proceed?\n  ⏵⏵ bypass permissions on · waiting for"
     state = load_module().pane_state_from_text(dialog)
     assert state["ready"] is False, state
@@ -220,6 +229,118 @@ def test_a_newest_section_that_alone_exceeds_the_cap_is_refused(compact, state_d
         compact.append_state_section(state_dir / "STATE.md", oversized, archive)
 
 
+def test_a_plan_only_call_writes_nothing(compact, state_dir):
+    """`write=False` must be a real plan: same numbers, same bytes, no byte changed (A5).
+
+    `compact()` trusts the plan's cap verdicts and only then applies, so a planner that wrote
+    anything would make the "refusal before the first write" guarantee false by construction.
+    """
+    handoff = state_dir / "HANDOFF.md"
+    state = state_dir / "STATE.md"
+    archive = state_dir / "STATE-archive.md"
+    before = (handoff.read_bytes(), state.read_bytes(), archive.exists())
+    block = "## RESUME HERE #4 (2026-12-14T18:00Z, x) SUPERSEDES #3\n\nnew body.\n"
+    planned = compact.prepend_handover_block(handoff, block, write=False)
+    section_planned = compact.append_state_section(state, "## newest\n\nB\n", archive, write=False)
+    assert (handoff.read_bytes(), state.read_bytes(), archive.exists()) == before, \
+        'a plan-only call changed the tree'
+    # The plan must still answer the same facts the apply would report.
+    assert planned['written'] == 4 and planned['superseded'] == 3, planned
+    # The plan must not have moved: it is computed from the CURRENT file plus the section,
+    # so the file's own byte count proves the plan did not read its own output back.
+    assert section_planned['bytes'] > len(state.read_bytes()), \
+        'the planned size does not account for the section it was given'
+
+
+def test_a_state_refusal_leaves_the_handoff_untouched(compact, state_dir, monkeypatch):
+    """A5's measured defect: the handover block was written, THEN STATE refused, so the caller was
+    told nothing happened while a new block number had already landed -- and the retry then failed
+    the "next block must be #N+1" check. Planned first means a STATE refusal leaves HANDOFF
+    byte-identical.
+    """
+    handoff = state_dir / "HANDOFF.md"
+    before = handoff.read_bytes()
+    state = state_dir / "STATE.md"
+    archive = state_dir / "STATE-archive.md"
+    oversized = "## too big\n\n" + ("C" * 200000) + "\n"
+    block_file = state_dir / "block.md"
+    block_file.write_text("## RESUME HERE #4 (2026-12-14T18:00Z, x) SUPERSEDES #3\n\nnew body.\n",
+                          encoding="utf-8")
+    section_file = state_dir / "section.md"
+    section_file.write_text(oversized, encoding="utf-8")
+    guidance_file = state_dir / "guidance.txt"
+    guidance_file.write_text("do the compaction\n", encoding="utf-8")
+    prompt_file = state_dir / "prompt.txt"
+    prompt_file.write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    # The pane is preflighted before any planning, so it is stubbed: this test is about the
+    # write order, not about tmux. A real pane id would make the lane depend on a live session.
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "guidance.txt", "--prompt", "prompt.txt", "--log", "log.txt",
+        "--handover-block", str(block_file), "--guidance-text", str(guidance_file),
+        "--prompt-text", str(prompt_file), "--state-text", str(section_file),
+        "--defaults", str(DEFAULTS),
+    ])
+    with pytest.raises(compact.Refusal, match="NEWEST section alone"):
+        compact.compact(args)
+    assert handoff.read_bytes() == before, 'the handoff gained a block before STATE refused'
+    assert not archive.exists(), 'the archive was written before STATE refused'
+
+
+def test_the_report_separates_launch_restart_and_prompt(compact, state_dir, monkeypatch, tmp_path):
+    """A7/A8: the returned object is a LAUNCH report, and it must say so per receipt.
+
+    One `completed_at` beside a `next` sentence asked a reader to reconstruct which of the three
+    things had happened. Worse, a reader could take "completed" to mean the compaction was done when
+    only the helper had started. Each fact now has its own field, and the two the verb cannot know
+    are `None` with a reason rather than omitted (an omitted field reads as "nothing to report").
+    """
+    block_file = state_dir / "block.md"
+    block_file.write_text("## RESUME HERE #4 (2026-12-14T18:00Z, x) SUPERSEDES #3\n\nnew body.\n",
+                          encoding="utf-8")
+    section_file = state_dir / "section.md"
+    section_file.write_text("## newest\n\nB\n", encoding="utf-8")
+    guidance_file = state_dir / "guidance.txt"
+    guidance_file.write_text("do the compaction\n", encoding="utf-8")
+    prompt_file = state_dir / "prompt.txt"
+    prompt_file.write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    log_file = state_dir / "helper.log"
+    log_file.write_text("", encoding="utf-8")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    # The helper is a real script on disk only for its existence check; the launch is stubbed so the
+    # lane never starts a detached process that would wait on a pane.
+    launched = {}
+
+    class FakeProcess:
+        pid = 424242
+
+    def fake_popen(command, **kwargs):
+        launched["command"] = command
+        launched["start_new_session"] = kwargs.get("start_new_session")
+        return FakeProcess()
+
+    monkeypatch.setattr(compact.subprocess, "Popen", fake_popen)
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "guidance.txt", "--prompt", "prompt.txt", "--log", "helper.log",
+        "--handover-block", str(block_file), "--guidance-text", str(guidance_file),
+        "--prompt-text", str(prompt_file), "--state-text", str(section_file),
+        "--defaults", str(DEFAULTS),
+    ])
+    report = compact.compact(args)
+    receipts = report["receipts"]
+    # launched, and the launch is the detached one (closing this harness cannot take it down).
+    assert launched["start_new_session"] is True
+    assert receipts["launch"]["pid"] == 424242 and receipts["launch"]["at"]
+    assert receipts["launch"]["at"] == report["launched_at"] == report["completed_at"]
+    # NOT known here, and said so rather than omitted.
+    assert receipts["restart"]["confirmed"] is None and receipts["restart"]["reason"]
+    assert receipts["prompt"]["submitted"] is None and receipts["prompt"]["reason"]
+    # The old shape must not survive as a claim the verb cannot make.
+    assert "completed" not in receipts
+
+
 def test_identical_guidance_and_prompt_are_refused(compact, state_dir):
     same = f"FIRST ACTION: read {COMPACT}\n"
     with pytest.raises(compact.Refusal, match="must not be the same text"):
@@ -230,6 +351,26 @@ def test_a_prompt_naming_a_missing_file_is_refused(compact, state_dir):
     prompt = "FIRST ACTION: read /nonexistent/nowhere.md\n"
     with pytest.raises(compact.Refusal, match="do not exist"):
         compact.check_texts({"guidance": "something else", "resume prompt": prompt}, prompt)
+
+
+def test_a_relative_path_in_the_prompt_is_tested_whole_not_as_its_tail(compact, state_dir, tmp_path):
+    # Measured 2026-12-14: the pattern was `/`-anchored, so `agctl/docs/x.md` was checked
+    # as `/docs/x.md` from `/` and refused. Every relative path in a resume prompt failed,
+    # which is how q25's own prompt was rejected with every path correct.
+    prompt = "FIRST ACTION: read agctl/docs/x.md and scripts/controller/resume-read.sh\n"
+    target = tmp_path / "tree" / "agctl" / "docs"
+    target.mkdir(parents=True)
+    (target / "x.md").write_text("x", encoding="utf-8")
+    runner = tmp_path / "tree" / "scripts" / "controller"
+    runner.mkdir(parents=True)
+    (runner / "resume-read.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+
+    monkeypatched = os.getcwd(), tmp_path / "tree"
+    os.chdir(monkeypatched[1])
+    try:
+        compact.check_texts({"guidance": "something else", "resume prompt": prompt}, prompt)
+    finally:
+        os.chdir(monkeypatched[0])
 
 
 def test_a_prompt_with_no_first_action_is_refused(compact, state_dir):
@@ -358,3 +499,159 @@ def test_content_refusals_happen_before_any_write(tmp_path):
     assert not (directory / "g.txt").exists() and not (directory / "p.txt").exists()
     assert "#4" not in (directory / "HANDOFF.md").read_text(encoding="utf-8")
     assert (directory / "STATE.md").read_text(encoding="utf-8") == "## old\n\ntext\n"
+
+
+# ── AGC-30 finding 8, the ctl-compact.py half ────────────────────────────────
+# Each of these names a write target the help calls "within the state dir". Measured 2026-12-15:
+# none of it was checked, so `--handoff /etc/passwd` was `Path(..) / "/etc/passwd"` and an
+# absolute name won the join outright.
+def _names(**overrides: str) -> dict[str, str]:
+    names = {"handoff": "HANDOFF.md", "state": "STATE.md", "archive": "STATE-archive.md",
+             "guidance": "g.txt", "prompt": "p.txt", "log": "compact-launch.log"}
+    names.update(overrides)
+    return names
+
+
+def test_an_absolute_write_target_is_refused(compact, state_dir):
+    outside = "/etc/passwd"
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory") as caught:
+        compact.resolve_write_targets(state_dir, _names(log=outside))
+    # The refusal must name BOTH halves: the name given and where it actually landed.
+    assert outside in str(caught.value) and str(state_dir.resolve()) in str(caught.value)
+
+
+def test_a_parent_relative_write_target_is_refused(compact, state_dir):
+    # `../HANDOFF.md` is not a spelling of anything under the state dir; the next open writes
+    # through it wherever it lands.
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(handoff="../HANDOFF.md"))
+
+
+def test_a_deeper_parent_relative_target_is_refused(compact, state_dir):
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(guidance="sub/../../g.txt"))
+
+
+def test_a_symlink_in_the_state_dir_cannot_redirect_a_write(compact, state_dir, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (state_dir / "linked").symlink_to(elsewhere)
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(prompt="linked/p.txt"))
+
+
+def test_a_dangling_symlink_is_measured_where_the_write_would_land(compact, state_dir, tmp_path):
+    """The shape `realpath -e` CANNOT resolve, and the reason resolution is non-strict.
+
+    A link whose target does not exist is still a link: the write follows it. Strict
+    resolution would either fail (as `realpath -e` does) or settle for the link's own name,
+    and either answer measures a path the write never touches.
+    """
+    gone = tmp_path / "gone"
+    (state_dir / "vanishing").symlink_to(gone)
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(archive="vanishing/STATE-archive.md"))
+
+
+def test_the_state_dir_itself_is_not_a_write_target(compact, state_dir):
+    # `.` resolves to the root, and replacing a directory with a file is not what "within"
+    # means. The parent test above would accept it as a prefix, so it is its own refusal.
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(handoff="."))
+
+
+def test_two_names_that_resolve_to_one_file_are_refused(compact, state_dir):
+    """The defect the review names by example: the guidance REPLACES the handover.
+
+    Nothing refused it before, and the run reported the handover's earlier write as landed
+    while the file held the guidance.
+    """
+    with pytest.raises(compact.Refusal, match="both resolve to") as caught:
+        compact.resolve_write_targets(state_dir, _names(guidance="HANDOFF.md"))
+    assert "--handoff" in str(caught.value) and "--guidance" in str(caught.value)
+
+
+def test_collision_through_a_symlink_is_refused_too(compact, state_dir):
+    # Distinctness is on the RESOLVED path, so two different spellings of one file collide.
+    (state_dir / "alias.md").symlink_to(state_dir / "HANDOFF.md")
+    with pytest.raises(compact.Refusal, match="both resolve to"):
+        compact.resolve_write_targets(state_dir, _names(prompt="alias.md"))
+
+
+def test_a_collision_not_involving_the_handoff_is_refused_too(compact, state_dir):
+    # The check must cover every PAIR, not only pairs with the handoff. `--prompt` and `--log`
+    # both landing on one file is the same defect one step later: the helper's log would
+    # overwrite the resume prompt a successor is re-primed from.
+    with pytest.raises(compact.Refusal, match="both resolve to") as caught:
+        compact.resolve_write_targets(state_dir, _names(prompt="shared.txt", log="shared.txt"))
+    message = str(caught.value)
+    assert "--prompt" in message and "--log" in message
+    assert "--handoff" not in message
+
+
+def test_a_nested_target_inside_the_state_dir_is_allowed(compact, state_dir):
+    # The rule is containment, not flatness: this verb writes only these six names today, but a
+    # subdirectory is still inside, and refusing it would be a new limit the finding never asked
+    # for. `write_atomic` creates the parent, so the nested case works.
+    resolved = compact.resolve_write_targets(state_dir, _names(log="sub/helper.log"))
+    assert resolved["log"] == (state_dir / "sub" / "helper.log").resolve()
+    assert resolved["handoff"] == (state_dir / "HANDOFF.md").resolve()
+
+
+def test_every_write_target_is_covered_not_just_the_first(compact, state_dir):
+    # One target at a time, or a check wired to a single field passes six refusals.
+    for field_name in compact.WRITE_TARGETS:
+        with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+            compact.resolve_write_targets(state_dir, _names(**{field_name: "../escaped"}))
+
+
+def test_a_redirected_target_refuses_before_the_pane_is_consulted(tmp_path):
+    """Exit 2, not exit 3: a caller's path mistake must not depend on a live tmux server.
+
+    Driven in an environment with NO server, so a preflight-first order would answer
+    "can't find pane" (exit 2 on a bad pane, but by a different code path) and write nothing.
+    The assertion is on WHICH refusal: the containment one, naming the escaping argument.
+    """
+    directory = tmp_path / "state"
+    directory.mkdir()
+    (directory / "HANDOFF.md").write_text("## RESUME HERE #1\n\nx\n", encoding="utf-8")
+    argv = [
+        sys.executable, str(COMPACT), "--pane", "%999999",
+        "--state-dir", str(directory), "--handoff", "../HANDOFF.md",
+        "--guidance", "g.txt", "--prompt", "p.txt",
+        "--handover-block", str(directory / "HANDOFF.md"),
+        "--guidance-text", str(directory / "HANDOFF.md"),
+        "--prompt-text", str(directory / "HANDOFF.md"),
+        "--state-text", str(directory / "HANDOFF.md"),
+        "--defaults", str(DEFAULTS),
+    ]
+    completed = subprocess.run(argv, capture_output=True, text=True, timeout=60,
+                               env=_no_server_env(tmp_path))
+    assert completed.returncode == 2, completed.stderr
+    assert "NOT inside the state directory" in completed.stderr, completed.stderr
+    assert "can't find pane" not in completed.stderr, completed.stderr
+    _assert_nothing_written(directory)
+
+
+def test_a_collided_target_refuses_before_the_pane_is_consulted(tmp_path):
+    directory = tmp_path / "state"
+    directory.mkdir()
+    (directory / "HANDOFF.md").write_text("## RESUME HERE #1\n\nx\n", encoding="utf-8")
+    argv = [
+        sys.executable, str(COMPACT), "--pane", "%999999",
+        "--state-dir", str(directory), "--guidance", "HANDOFF.md",
+        "--prompt", "p.txt",
+        "--handover-block", str(directory / "HANDOFF.md"),
+        "--guidance-text", str(directory / "HANDOFF.md"),
+        "--prompt-text", str(directory / "HANDOFF.md"),
+        "--state-text", str(directory / "HANDOFF.md"),
+        "--defaults", str(DEFAULTS),
+    ]
+    completed = subprocess.run(argv, capture_output=True, text=True, timeout=60,
+                               env=_no_server_env(tmp_path))
+    assert completed.returncode == 2, completed.stderr
+    assert "both resolve to" in completed.stderr, completed.stderr
+    # Byte-identical: the handover is not replaced by the guidance, which is the whole point.
+    assert (directory / "HANDOFF.md").read_text(encoding="utf-8") == "## RESUME HERE #1\n\nx\n"
+    _assert_nothing_written(directory)
+

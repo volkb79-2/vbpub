@@ -169,7 +169,17 @@ if (( ! ready )); then
     printf 'ERROR: the claude pane %s exited before showing its prompt box; the pane is left open and readable (tmux attach, then inspect it)\n' "$pane" >&2
     exit 3
   fi
-  printf 'ERROR: the claude pane %s did not show its prompt box within %s s; the pane is left open and readable\n' "$pane" "$ready_timeout" >&2
+  # A TIMEOUT MUST QUOTE WHAT THE PANE ACTUALLY SAYS. Measured 2026-12-15: the account was
+  # `anthropic:subscription`, which this host has no login for, so the pane came up
+  # "Not logged in · run /login" -- a CLEAR symptom that the timeout hid behind "did not
+  # show its prompt box". The operator then tried again with the same account. The frame
+  # is already captured above, so naming the cause costs one grep.
+  if grep -q 'Not logged in' <<<"$frame"; then
+    printf 'ERROR: the claude pane %s is NOT LOGGED IN for account %s (it shows "Not logged in · run /login"); the pane is left open and readable\n' "$pane" "$account" >&2
+    printf 'ERROR: pass a logged-in account instead, e.g. --account opendesign:github2 (account-home.py --list names the labels)\n' >&2
+    exit 3
+  fi
+  printf 'ERROR: the claude pane %s did not show its prompt box within %s s; the pane is left open and readable (capture it before closing: tmux capture-pane -p -t %s)\n' "$pane" "$ready_timeout" "$pane" >&2
   exit 3
 fi
 printf 'launched: account=%s mode=%s session=%s window=%s\n' "$account" "$mode" "$current_session" "$name" >&2

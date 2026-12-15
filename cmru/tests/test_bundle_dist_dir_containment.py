@@ -220,6 +220,31 @@ def test_ki181_broken_git_metadata_fails_closed(tmp_path):
         bundle.parse_config(scratch.config)
 
 
+def test_broken_git_metadata_reports_a_decoded_diagnostic(tmp_path):
+    scratch = Scratch(tmp_path, "dist")
+    (scratch.project / ".git").write_text("not a gitdir\n", encoding="utf-8")
+
+    with pytest.raises(ValueError) as caught:
+        bundle.parse_config(scratch.config)
+
+    message = str(caught.value)
+    assert "cannot inspect Git ownership" in message
+    assert "fatal:" in message
+    assert "b'" not in message
+
+
+def test_broken_git_metadata_without_diagnostic_uses_a_clear_fallback(tmp_path, monkeypatch):
+    scratch = Scratch(tmp_path, "dist")
+    (scratch.project / ".git").write_text("not a gitdir\n", encoding="utf-8")
+    monkeypatch.setattr(
+        bundle.subprocess, "run",
+        lambda *_a, **_k: _git_result(1, stderr=""),
+    )
+
+    with pytest.raises(ValueError, match="git rev-parse failed"):
+        bundle.parse_config(scratch.config)
+
+
 def _git_result(returncode: int, stdout: str = "", stderr: str = "") -> SimpleNamespace:
     return SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
 
@@ -250,6 +275,39 @@ def test_ki181_git_layout_query_failure_fails_closed(
     monkeypatch.setattr(bundle.subprocess, "run", fake_run)
     with pytest.raises(ValueError, match=label):
         bundle._git_staging_path_conflict(path, project)
+
+
+@pytest.mark.parametrize(
+    ("failed_option", "returncode", "stdout", "stderr", "expected"),
+    [
+        ("--absolute-git-dir", 0, "", "", "git rev-parse failed"),
+        ("--git-common-dir", 1, "/not-an-admin-dir\n", "layout denied", "layout denied"),
+        ("--git-common-dir", 1, "", "", "git rev-parse failed"),
+    ],
+)
+def test_git_layout_query_reports_empty_output_or_failure(
+    tmp_path, monkeypatch, failed_option, returncode, stdout, stderr, expected,
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    admin = project / ".git"
+    admin.mkdir()
+
+    def fake_run(argv, **_kwargs):
+        if "--show-toplevel" in argv:
+            return _git_result(0, f"{project}\n")
+        if failed_option in argv:
+            return _git_result(returncode, stdout, stderr)
+        if "--absolute-git-dir" in argv:
+            return _git_result(0, f"{admin}\n")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(bundle.subprocess, "run", fake_run)
+    with pytest.raises(ValueError, match=expected):
+        bundle._validate_staging_paths(
+            project / "dist", project / "dist" / "bundle", project / "dist" / "client",
+            project_root=project,
+        )
 
 
 def test_ki181_relative_common_git_dir_is_resolved_against_project(tmp_path, monkeypatch):
@@ -293,6 +351,32 @@ def test_ki181_tracked_path_query_failure_fails_closed(tmp_path, monkeypatch):
     monkeypatch.setattr(bundle.subprocess, "run", fake_run)
     with pytest.raises(ValueError, match="cannot inspect tracked paths"):
         bundle._git_staging_path_conflict(project / "dist", project)
+
+
+@pytest.mark.parametrize("stderr, expected", [("tracked query denied", "tracked query denied"), ("", "git ls-files failed")])
+def test_git_tracked_query_reports_diagnostic_or_fallback(
+    tmp_path, monkeypatch, stderr, expected,
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    admin = project / ".git"
+    admin.mkdir()
+
+    def fake_run(argv, **_kwargs):
+        if "--show-toplevel" in argv:
+            return _git_result(0, f"{project}\n")
+        if "--absolute-git-dir" in argv or "--git-common-dir" in argv:
+            return _git_result(0, f"{admin}\n")
+        if "ls-files" in argv:
+            return _git_result(1, stderr=stderr)
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(bundle.subprocess, "run", fake_run)
+    with pytest.raises(ValueError, match=expected):
+        bundle._validate_staging_paths(
+            project / "dist", project / "dist" / "bundle", project / "dist" / "client",
+            project_root=project,
+        )
 
 
 def test_cleanup_recheck_refuses_dist_dir_that_escapes_after_parse(tmp_path, monkeypatch):

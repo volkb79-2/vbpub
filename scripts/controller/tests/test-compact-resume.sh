@@ -26,6 +26,11 @@ mkdir -p "$ROOT/bin"
 cat > "$ROOT/bin/tmux" <<'SH'
 #!/usr/bin/env bash
 s=$STUB_DIR
+# A6: resume-lib.sh passes an explicit `-S <socket>` when CONTROLLER_TMUX_SOCKET is set, and the real
+# tmux accepts it BEFORE the verb. Every assertion below reads $1/$3/$4 positionally, so the stub strips
+# the option here (recording it) instead of shifting every case: the positions stay the tmux ones.
+socket=''
+if [[ $1 == -S ]]; then socket=$2; echo "socket $2" >>"$s/socket.log"; shift 2; fi
 case $1 in
   display) printf '%s\n' "$4" ;;   # display -p -t <target> '#{pane_id}': the targets here are pane ids already
   has-session) echo "has-session $3" >>"$s/calls.log"; [[ ! -e $s/nosession ]]; exit ;;
@@ -106,6 +111,20 @@ run() {
     COMPACT_RESUME_FINAL_WAIT=0.01 COMPACT_RESUME_SETTLE=0.01 bash "$SCRIPT" "$@" </dev/null 2>"$D/stderr"; RC=$?
 }
 calls() { cat -- "$D/calls.log" 2>/dev/null; }
+
+# A6: a socket named by CONTROLLER_TMUX_SOCKET must reach tmux as `-S <path>`, and an unset seam must pass
+# NOTHING extra. Both directions are needed: without the second, a wrapper that always added an empty
+# `-S ''` would also pass, and that is a different bug (tmux would refuse every call).
+scenario socket-set "I" "K K I I I"
+CONTROLLER_TMUX_SOCKET=/tmp/a6-absent.sock run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
+[[ $RC -eq 0 ]] || fail "socket-set exit $RC"
+[[ $(cat -- "$D/socket.log" 2>/dev/null | sort -u) == "socket /tmp/a6-absent.sock" ]] \
+  || fail "the helper did not pass -S through to tmux: $(sort -u "$D/socket.log" 2>/dev/null | tr '\n' '|')"
+scenario socket-unset "I" "K K I I I"
+rm -f -- "$D/socket.log"
+run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
+[[ $RC -eq 0 ]] || fail "socket-unset exit $RC"
+[[ ! -e $D/socket.log ]] || fail "an UNSET seam still passed -S to tmux (an empty -S refuses every call)" 
 rep() { local n=$1; shift; local i; for ((i = 0; i < n; i++)); do printf '%s\n' "$@"; done; }
 
 # 1. Busy then idle (3 idle checks in a row), /compact <guidance> typed exactly (newlines to spaces)

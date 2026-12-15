@@ -36,6 +36,14 @@ def copy_config(destination: Path) -> None:
 
 copy_config(controller)
 
+# ctl-relaunch-run.py LOADS its siblings by path (ctl-relaunch.py for the marker vocabulary,
+# ctl-compact.py for the ONE tmux wrapper and the pane classifier). A mutant staged without
+# them cannot even import, so it would be "killed" by every test for the wrong reason -- the
+# staged-mutant lesson from the AGC-20 wiring mutants. They are copied once, beside every
+# mutant that lives in this directory.
+for _sibling in ("ctl-relaunch.py", "ctl-compact.py", "pi-resume-lib.sh", "resume-lib.sh", "lib.sh"):
+    shutil.copy2(repo / "scripts/controller" / _sibling, controller / _sibling)
+
 # A mutant wrapper must be judged on the change it carries, not on a missing
 # sibling file: the continuation prompt and the run-mode rule files are read from
 # SCRIPT_DIR, and review mode reads the one read-only argv definition.
@@ -65,6 +73,34 @@ def account_helper_mutant(name: str, before: str, after: str) -> Path:
     target.write_text(original.replace(before, after, 1), encoding="utf-8")
     target.chmod(0o755)
     return variant
+
+
+def wrapper_mutant(source: str, name: str, before: str, after: str) -> Path:
+    """A review-wrapper mutant staged in its own directory WITH its siblings.
+
+    The wrappers launch `$SCRIPT_DIR/codex-impl.sh` (a path, not a command), so a
+    variant sitting alone in `controller/` dies at launch with "No such file or
+    directory" -- a kill that proves nothing about the change it carries. Stage
+    the whole sibling set the launch reads, exactly as the account mutants do.
+    """
+    original = (repo / source).read_text(encoding="utf-8")
+    count = original.count(before)
+    if count != 1:
+        raise SystemExit(f"{source}: expected one mutation target, found {count}: {before!r}")
+    variant = controller / name.removesuffix(".sh")
+    variant.mkdir(parents=True, exist_ok=True)
+    # ctl-limits.sh is resolved as $SCRIPT_DIR/ctl-limits.sh by codex-impl.sh, so
+    # a variant without it loses the weekly information line and the limits check
+    # fails for a missing file rather than for the change under test.
+    for filename in ("lib.sh", "codex-impl.sh", "pi-impl.sh", "resume-usage-limited.sh",
+                     "ctl-limits.sh", "continue-empty-completion.md", "implementer-prompt-rules.md",
+                     "implementer-yield-block.md", "review-prompt-rules.md", "pi-review-argv"):
+        shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
+    copy_config(variant)
+    target = variant / name
+    target.write_text(original.replace(before, after, 1), encoding="utf-8")
+    target.chmod(0o755)
+    return target
 
 
 def mutant(source: str, name: str, before: str, after: str, destination: Path = controller) -> Path:
@@ -232,9 +268,9 @@ pi_review_mutant("pi-review-untracked-content-only",
 pi_review_mutant("pi-review-diff-only",
        '  [[ $TREE_DIFF == "$before_diff" ]] || changed="${changed:+$changed, }diff"',
        '  :')
-# One definition of the review's read-only set, in its own file: the mutant
-# widens it, and a review launched through pi-impl.sh's review mode must then
-# carry a shell -- so the check that asserts the tool list kills it.
+# One definition of the review argv, in its own file: the mutant RE-INTRODUCES
+# the tool narrowing that the operator reversed on 2026-12-13, and the suite
+# must kill it -- a role is a prompt, never a sandbox (AGC-10).
 def pi_review_argv_mutant(name: str, before: str, after: str) -> Path:
     variant = controller / name
     variant.mkdir(parents=True)
@@ -252,10 +288,35 @@ def pi_review_argv_mutant(name: str, before: str, after: str) -> Path:
     return variant / "pi-review.sh"
 
 
-pi_review_argv_mutant("pi-review-tools-wide",
-                     "read,grep,find,ls",
-                     "read,grep,find,ls,bash")
-pi_review_mutant("pi-review-status-no-uall",
+pi_review_argv_mutant("pi-review-tools-narrowed-again",
+                     "--no-extensions\n",
+                     "--tools\nread,grep,find,ls\n--no-extensions\n")
+def pi_review_lib_mutant(name: str, before: str, after: str) -> Path:
+    """A mutant of a helper that now lives in `lib.sh` (moved there by unit 4's
+    A4 so every review entry point shares ONE tree recorder).
+
+    The variant directory still needs `pi-review.sh` and its siblings, so the
+    same copy list is made; the mutation then applies to the variant's OWN
+    `lib.sh`, because the launcher sources the lib from its script directory.
+    Addressing `lib.sh` in the repo root would mutate every lane's shared
+    helper, which is the opposite of a per-mutant directory."""
+    variant = controller / name
+    variant.mkdir(parents=True)
+    for filename in ("pi-review.sh", "pi-impl.sh", "pi-live.py", "opendesign-accounts.py",
+                     "continue-empty-completion.md", "review-prompt-rules.md",
+                     "implementer-prompt-rules.md", "implementer-yield-block.md", "pi-review-argv"):
+        shutil.copy2(repo / "scripts/controller" / filename, variant / filename)
+    copy_config(variant)
+    shutil.copytree(repo / "scripts/controller" / "pi-shims", variant / "pi-shims")
+    source = repo / "scripts/controller/lib.sh"
+    original = source.read_text(encoding="utf-8")
+    if original.count(before) != 1:
+        raise SystemExit(f"{source}: expected one mutation target, found {original.count(before)}: {before!r}")
+    (variant / "lib.sh").write_text(original.replace(before, after, 1), encoding="utf-8")
+    return variant / "pi-review.sh"
+
+
+pi_review_lib_mutant("pi-review-status-no-uall",
        '  status=$(git -C "$wt" --no-optional-locks status --porcelain=v1 -uall 2>/dev/null) || return 1',
        '  status=$(git -C "$wt" --no-optional-locks status --porcelain=v1 2>/dev/null) || return 1')
 pi_review_mutant("pi-review-budget-off",
@@ -314,6 +375,114 @@ mutant("scripts/controller/ctl-status.sh", "ctl-status-infra.sh",
        "if (( streak >= 3 || flag_newer == 1 )); then")
 mutant("scripts/controller/ctl-status.sh", "ctl-status-flag.sh",
        "${flag_mtime:-0} -gt $pass_epoch", "${flag_mtime:-0} -lt $pass_epoch")
+# AGC-31: the two defects the wiring shipped with. Each is judged by
+# tests/test-ctl-restart-check.sh through its CTL_RESTART_CHECK_SCRIPT seam.
+#   (a) a `while read` without a trailing newline drops the LAST line, so the only
+#       eligible route vanished from restart-due's argv;
+#   (b) applying a restart relaunched onto the env DEFAULT instead of the decided
+#       route, which can return the session to the exhausted account.
+mutant("scripts/controller/ctl-restart-check.sh", "ctl-restart-check-drops-agent-dir.sh",
+       # AGC-32: a SUBSCRIPTION route is selected by its agent DIRECTORY, so a join that resolves
+       # one and does not FORWARD it relaunches onto a different account with no error.
+       '[[ -z $launcher_agent_dir ]] || route_exec_args+=(--agent-dir "$launcher_agent_dir")',
+       ': # the agent dir was resolved and dropped')
+mutant("scripts/controller/route-relaunch.sh", "route-relaunch-drops-agent-dir.sh",
+       # The same defect one layer down: the executor is handed the route but not its selector.
+       # The anchor is the SPACE form, because that is what production sends -- every caller in
+       # this kit passes `--agent-dir PATH` as two words, and a mutant of only the `=` form
+       # SURVIVED (measured 2026-12-15): the test kept passing through the arm that was never
+       # mutated, which is a kill that proves nothing in the other direction.
+       '    --provider|--model|--thinking|--agent-dir)\n'
+       '      (($# >= 2)) || fail "$1 needs a value"\n'
+       '      route_args+=("$1" "$2"); shift ;;',
+       '    --provider|--model|--thinking)\n'
+       '      (($# >= 2)) || fail "$1 needs a value"\n'
+       '      route_args+=("$1" "$2"); shift ;;')
+mutant("scripts/controller/route-resolve.sh", "route-resolve-relative-agent-home.sh",
+       # A relative auth_home resolves against the pane's cwd, which selects a DIFFERENT ACCOUNT
+       # -- not a broken path. The GUARD is what stops a silent wrong account, so the mutation
+       # removes it: any path is accepted.
+       r"    /*|'~/'*) ;;",
+       r"    *) ;;")
+mutant("scripts/controller/route-relaunch.sh", "route-relaunch-hardcoded-quit.sh",
+       # AGC-26: the exit verb must be the HARNESS's own. Hard-coding pi's /quit means a
+       # claude pane gets a literal string typed at it, and the session never exits.
+       'send-keys -t "$pane" "$quit_verb" Enter',
+       'send-keys -t "$pane" \'/quit\' Enter')
+# AGC-31: the resolver's two load-bearing properties. Each is judged by its own test,
+# through the test's own subject seam, so the mutant is the SUBJECT rather than the
+# real file.
+mutant("scripts/controller/ctl-restart-check.sh", "ctl-restart-check-drop-resolved-tuple.sh",
+       # The APPLY branch must hand the executor the tuple the RESOLVER returned. Dropping it
+       # (or letting the env default stand in) relaunches onto the account the decision exists
+       # to escape -- the very defect AGC-31 corrects.
+       '--quit "$launcher_quit" "$role"',
+       '"$role"')
+mutant("scripts/controller/route-resolve.sh", "route-resolve-guess-provider.sh",
+       # The provider token must be the SERVICE plus the account half of the account's declared
+       # key_var, never a lowercased variable name: pi does not know every variable name as a
+       # provider (measured 2026-12-15: `OPENDESIGN_API_KEY_VOLKER` is `opendesign_volker`,
+       # while its lowercased spelling is a provider pi refuses).
+       'provider_token=${provider}_$(',
+       'provider_token=$(')
+# AGC-26 want 2: the helper's two load-bearing properties, each judged by its own test
+# through the test's own subject seam.
+mutant("scripts/controller/ctl-relaunch-run.py", "ctl-relaunch-run-compact-idle-bar.py",
+       # The helper must NOT type into an OWN TURN. `ready` accepts own_turn (harness
+       # generating, empty prompt) because that is a session compacting ITSELF; a relaunch
+       # EXITS the session, so an own turn is ending work mid-flight.
+       'if state_facts["idle"] and not state_facts["draft"] and not state_facts["dialog"]:',
+       'if state_facts["ready"]:')
+mutant("scripts/controller/ctl-relaunch-run.py", "ctl-relaunch-run-hardcoded-quit.py",
+       # The exit verb is the HARNESS's own, read from the marker: /exit for claude, /quit
+       # for pi. Hard-coding one types a literal string at the wrong program.
+       'tmux("send-keys", "-t", pane, verb, "Enter")',
+       'tmux("send-keys", "-t", pane, "/quit", "Enter")')
+mutant("scripts/controller/ctl-relaunch-run.py", "ctl-relaunch-run-any-harness-in-any-pane.py",
+       # The pane must RUN the harness the marker names. Accepting claude/node/pi
+       # indiscriminately is what lets pi's /quit land in a running Claude session
+       # (measured 2026-12-15: a pi marker in a claude pane passed the old check).
+       'allowed = {"claude": ("claude", "node"), "pi": ("pi",)}.get(harness, ())',
+       'allowed = ("claude", "node", "pi")')
+# AGC-32: a SUBSCRIPTION account is selected by PI_CODING_AGENT_DIR and by nothing else. A
+# launcher that accepts --agent-dir but does not PUT IT IN THE PANE ENVIRONMENT launches the
+# API-key dialect with no error anywhere -- the wrong account, silently. Staged through
+# wrapper_mutant because pi-ctl-launch.sh derives REPO_ROOT from its OWN PATH and runs
+# `git -C "$REPO_ROOT" rev-parse`: a copy sitting flat in `controller/` dies at git discovery
+# (measured 2026-12-15, rc=128 "not a git repository"), a kill that proves nothing.
+wrapper_mutant("scripts/controller/pi-ctl-launch.sh", "pi-ctl-launch-drops-agent-dir.sh",
+       'if [[ -n $route_agent_dir ]]; then controller_env+=("PI_CODING_AGENT_DIR=$route_agent_dir"); fi',
+       ': # the selector is accepted and dropped')
+# The staged variant is told the REAL repo root through the launcher's path seam
+# (PI_CTL_REPO_ROOT). Without it every variant dies at `git -C ... rev-parse` and the kill
+# says nothing about the change it carries; see the seam's comment in pi-ctl-launch.sh.
+_STAGED_REPO_ROOT = str(repo)
+mutant("scripts/controller/ctl-relaunch.py", "ctl-relaunch-arm-not-detached.py",
+       # The armed helper must NOT share this caller's session: `ctl relaunch` is normally run
+       # from the pane it is about, so a helper in that session dies with the /exit it carries
+       # out -- leaving a marker no consumer will ever finish.
+       'stdin=subprocess.DEVNULL, start_new_session=True, close_fds=True,',
+       'stdin=subprocess.DEVNULL, start_new_session=False, close_fds=True,')
+mutant("scripts/controller/ctl-relaunch.py", "ctl-relaunch-claude-preflight-for-pi.py",
+       # A pi pane has NO `❯` (Claude's marker), so ctl-compact.py's Claude preflight can
+       # never pass it: the mutant sends every harness down that branch, which is exactly
+       # how `--harness pi` was un-writable before (measured 2026-12-15).
+       'if args.harness == "claude":\n        facts = ctl_compact_markers.preflight(pane)',
+       'if True:\n        facts = ctl_compact_markers.preflight(pane)')
+
+mutant("scripts/controller/ctl-restart-check.sh", "ctl-restart-check-drop-last-candidate.sh",
+       "while IFS= read -r candidate || [[ -n $candidate ]]; do",
+       "while IFS= read -r candidate; do")
+mutant("scripts/controller/ctl-restart-check.sh", "ctl-restart-check-apply-any-route.sh",
+       # The RESOLVER REFUSAL IS the guard now: the mutant applies the restart anyway, and a
+       # relaunch with no route argument lands on the env DEFAULT -- exactly the defect the
+       # resolver corrected (measured 2026-12-15: `DUE onto routeB` -> `RELAUNCH %9 assay`).
+       '    say "a restart is due for \'$account\' onto route \'$chosen_route\', but this route cannot be resolved to launcher arguments: $resolved"\n'
+       '    say "nothing was applied"\n'
+       '    exit 4 ;;',
+       '    "$relaunch_bin" "$(seam PANE \'%9\')" "$role" || fail "the relaunch failed"\n'
+       '    exit 3 ;;')
+
 mutant("scripts/controller/job-check.sh", "job-check-empty-final.sh",
        '    elif not text:', '    elif False:')
 mutant("scripts/controller/job-check.sh", "job-check-tool-call-case.sh",
@@ -324,6 +493,13 @@ mutant("scripts/controller/job-check.sh", "job-check-gate-binding.sh",
        "sys.exit(0 if bound and passed else 1)", "sys.exit(0)")
 mutant("scripts/controller/job-check.sh", "job-check-gate-final-verdict.sh",
        'passed = final_verdict == "PASS"', 'passed = final_verdict in ("PASS", "FAIL")')
+# A1: `--lane` restricts the verdict to that lane; without it any lane's line decides.
+mutant("scripts/controller/job-check.sh", "job-check-gate-lane-binding.sh",
+       "    verdicts = [(n, v) for (n, v) in verdicts if same_lane(n)]",
+       "    pass  # lane filter removed: any lane's verdict line decides")
+# A1: a header naming ANOTHER project dir is not this project's evidence.
+mutant("scripts/controller/job-check.sh", "job-check-gate-project-binding.sh",
+       'passed = passed and project_state != "other"', 'passed = passed  # project mismatch tolerated')
 mutant("scripts/controller/job-check.sh", "job-check-report-head.sh",
        'if (( worktree_exists )) && [[ -n $head_full ]] && ! grep -Fq -- "$head_full" "$report" && ! grep -Fq -- "$head_short" "$report"; then',
        'if False; then')
@@ -607,6 +783,10 @@ mutant("scripts/controller/codex-impl.sh", "codex-pinned-route-effort.sh",
        '    default_effort=max')
 mutant("scripts/controller/.env.controller", "opencode-default-provider.sh",
        'OPENCODE_PROVIDER=opendesign_github2', 'OPENCODE_PROVIDER=opendesign')
+# A3/CTL-37: without the claim, a second launch truncates a live run's records under the
+# same name. The witness holds the lock and requires the refusal to leave the stream intact.
+mutant("scripts/controller/h-opencode-job.sh", "opencode-name-unclaimed.sh",
+       'controller_run_claim "$name" || exit 2', ': # name never claimed')
 mutant("scripts/controller/README.md", "README-home-override-route.md",
        '`CODEX_HOME_OVERRIDE` wins on Luna and an explicit `CODEX_ROUTE=sol`',
        '`CODEX_HOME_OVERRIDE` is honoured on every route.')
@@ -644,6 +824,100 @@ mutant("scripts/controller/job-check.sh", "job-check-usage-limit-message-flags.s
        'if not usage_limited:', 'if True:')
 mutant("scripts/controller/job-check.sh", "job-check-reattach-evidence.sh",
        'if reattach_ok:', 'if False:')
+# Unit 4's A4 (step 2): the review adjudication helpers, judged by
+# tests/test-review-adjudication.sh through LIB_SCRIPT. Each mutant must be
+# killed by a NAMED assertion in that test, not by a crash.
+# (1) Every commit reads as FOREIGN, so a reviewer's own easy fix is branded a
+# defect -- the exact false RED this split exists to prevent.
+mutant("scripts/controller/lib.sh", "review-adjudication-foreign-any-trailer.sh",
+       '    [[ $body == *"$trailer"* ]] || printf \'%s\\n\' "$sha"',
+       '    printf \'%s\\n\' "$sha"')
+# (2) The verdict OVERWRITES the marker instead of being appended beside the
+# wrapper's own line, so the run's outcome class is destroyed.
+mutant("scripts/controller/lib.sh", "review-adjudication-verdict-overwrites.sh",
+       '  if marker_is_ours; then\n    printf \'%s\\n\' "$word" >> "$marker_path" || return 2',
+       '  if marker_is_ours; then\n    printf \'%s\\n\' "$word" > "$marker_path" || return 2')
+# Step 3: `review_adjudicate` is the one adjudicator the Codex and Claude review
+# wrappers call instead of `exec`ing their child. A mutant that lets an unsettled
+# or report-less review read CLEAN is the defect this whole unit exists to close.
+mutant("scripts/controller/lib.sh", "review-adjudicate-any-outcome-clean.sh",
+       "    CONTEXT-FULL | TOOL-CALL-NO-TEXT | NO-REPORT | INCOMPLETE | ERROR | \\",
+       "    CONTEXT-FULL | NO-REPORT | INCOMPLETE) \\")
+# The route -> trailer mapping must stay in ONE place. A wrapper's private copy
+# (which both wrappers had, while claiming to read job-check.sh's) drifts silently
+# because only job-check's was exercised; this mutant drifts the shared helper.
+mutant("scripts/controller/lib.sh", "review-trailer-drift.sh",
+       "    sol) printf 'Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>' ;;",
+       "    sol) printf 'Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>' ;;\n    claude) printf 'Co-Authored-By: Claude <noreply@anthropic.com>' ;;")
+# The foreign-commit branch must actually RED the run; a mutant that drops it
+# lets an untrailered commit be reported as an allowed fix.
+mutant("scripts/controller/lib.sh", "review-adjudicate-no-foreign.sh",
+       "    if [[ -z $foreign ]] && [[ -n $trailer_line ]] && [[ -n $added ]]; then",
+       "    if [[ -n $trailer_line ]] && [[ -n $added ]]; then")
+# Step 5: REVIEW-FIXED-TREE must NOT be a red word. A mutant that adds it to the
+# red list brands every legitimate easy-fix review as a failure.
+# A review that CANNOT be adjudicated must say so, never pass by silence.
+# The three CONSUMERS must each report the skip. A reader that hides it leaves an
+# unverified review reading as a clean run -- the same silence, one layer down.
+mutant("scripts/controller/job-check.sh", "job-check-adjudication-skip-silent.sh",
+       """  if grep -qF -- 'ADJUDICATION-SKIPPED' "$done_file"; then
+    echo "ADJUDICATION-SKIPPED: the review could not be adjudicated (the reviewed path is not a git checkout); its tree is unverified (see $done_file)"
+  fi""",
+       "  :")
+mutant("scripts/controller/ctl-status.sh", "ctl-status-adjudication-skip-silent.sh",
+       '  grep -qF -- \'ADJUDICATION-SKIPPED\' "$marker" && note_words="${note_words:+$note_words }ADJUDICATION-SKIPPED"',
+       '  :')
+mutant("scripts/controller/job-status.sh", "job-status-adjudication-skip-silent.sh",
+       '    if any("ADJUDICATION-SKIPPED" in line for line in marker):\n        status = f"{status} (not adjudicated: the reviewed path is not a git checkout)"',
+       '    if False:\n        status = f"{status} (not adjudicated: the reviewed path is not a git checkout)"')
+wrapper_mutant("scripts/controller/h-codex-review.sh", "review-adjudication-skip-silent.sh",
+       '''  echo "h-codex-review: $worktree is not a git checkout, so the review cannot be adjudicated; the launch proceeds and the run is marked ADJUDICATION-SKIPPED" >&2
+fi''',
+       '''  :
+fi''')
+# AGC-30 #4: the review OWNER's receipt, not the child's `.done`, says when a
+# review is over. The child writes `.done` the moment the reviewer settles, but
+# the wrapper adjudicates after that, so each READER must consult the receipt
+# FIRST -- a reader that checks `.done` first reports FINISHED for exactly the
+# window the receipt exists to cover. And the writer must CLAIM the receipt
+# before the launch, or the window has no marker in it at all.
+mutant("scripts/controller/job-status.sh", "job-status-receipt-after-done.sh",
+       """    receipt = runs_dir / f"{name}.review"
+    if receipt.is_file():
+        state, what = receipt_state(receipt)
+        print(receipt_line(name, state, what))
+        continue
+    if (runs_dir / f"{name}.done").is_file():
+        print(finished_line(name))
+        continue""",
+       """    if (runs_dir / f"{name}.done").is_file():
+        print(finished_line(name))
+        continue
+    receipt = runs_dir / f"{name}.review"
+    if receipt.is_file():
+        state, what = receipt_state(receipt)
+        print(receipt_line(name, state, what))
+        continue""")
+mutant("scripts/controller/ctl-status.sh", "ctl-status-receipt-after-done.sh",
+       """    if [[ -f $CONTROLLER_HOME/runs/$name.review ]]; then""",
+       """    if [[ -f $CONTROLLER_HOME/runs/$name.done ]]; then""")
+mutant("scripts/controller/job-check.sh", "job-check-receipt-silent.sh",
+       """if [[ -e $receipt_file ]]; then
+  echo "REVIEW-NOT-ADJUDICATED: the review owner has not published a verdict ($receipt_file: $(review_receipt_state "$receipt_file")); $(head -n 1 "$done_file" 2>/dev/null || echo 'no .done yet') is the CHILD's record, not the review's"
+  red=1
+fi""",
+       """if false; then
+  red=1
+fi""")
+wrapper_mutant("scripts/controller/h-pi-review.sh", "review-receipt-never-claimed.sh",
+       'receipt=$(review_receipt_path "$CONTROLLER_RUNS_DIR" "$name")',
+       'receipt=')
+mutant("scripts/controller/job-check.sh", "job-check-fixed-tree-red.sh",
+       "  for verdict in REVIEW-MODIFIED-TREE REVIEW-BUDGET REVIEW-NO-REPORT REVIEW-NOT-SETTLED; do\n    grep -qF -- \"$verdict\" \"$done_file\" && review_verdict=$verdict",
+       "  for verdict in REVIEW-MODIFIED-TREE REVIEW-BUDGET REVIEW-NO-REPORT REVIEW-NOT-SETTLED REVIEW-FIXED-TREE; do\n    grep -qF -- \"$verdict\" \"$done_file\" && review_verdict=$verdict")
+mutant("scripts/controller/ctl-status.sh", "ctl-status-fixed-tree-red.sh",
+       "  for candidate in REVIEW-MODIFIED-TREE REVIEW-BUDGET REVIEW-NO-REPORT REVIEW-NOT-SETTLED; do",
+       "  for candidate in REVIEW-MODIFIED-TREE REVIEW-BUDGET REVIEW-NO-REPORT REVIEW-NOT-SETTLED REVIEW-FIXED-TREE; do")
 mutant("scripts/controller/lib.sh", "usage-retry-time-only-lib.sh",
        'r"[A-Za-z]{3,9}\\s+\\d{1,2}(?:st|nd|rd|th)?,\\s+\\d{4}\\s+\\d{1,2}:\\d{2}(?:\\s*[AP]M)?"',
        'r"NEVER_MATCH_A_DATED_RETRY"')
@@ -656,8 +930,8 @@ mutant("scripts/controller/lib.sh", "usage-retry-insufficient-balance.sh",
 # the loader took over, and mutating unreachable code is a SURVIVOR that proves
 # nothing: it was found surviving in the registered lane and the target was removed.
 mutant("scripts/controller/lib.sh", "controller-run-dir-override.sh",
-       '    if [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then',
-       '    if false && [[ -v $key && -n ${!key-} ]] && [[ $seen_keys != *" $key "* ]]; then')
+       '  [[ -v $key && -n ${!key-} && $seen_keys != *" $key "* ]] || return 0   # not caller-owned',
+       '  return 0   # dead: never caller-owned, so the caller value is overwritten')
 mutant("scripts/controller/lib.sh", "controller-config-skip-statement-lines.sh",
        '    if [[ $REPLY == unsupported ]]; then',
        '    if false; then')
@@ -670,6 +944,18 @@ mutant("scripts/controller/lib.sh", "controller-config-literal-ansi-c.sh",
 mutant("scripts/controller/lib.sh", "controller-config-swallow-host-refusal.sh",
        '    controller_apply_config_file "$host_file" 1 || return 2',
        '    controller_apply_config_file "$host_file" 1 || true')
+# AGC-30 finding 9. Each of these restores one measured defect, so a surviving
+# mutant means the witnesses beside test-controller-config.sh do not bind that
+# half of the fix.
+mutant("scripts/controller/lib.sh", "controller-config-expand-single-quoted.sh",
+       '    if [[ -n $value ]] && (( ! single_quoted )); then',
+       '    if [[ -n $value ]]; then')
+mutant("scripts/controller/lib.sh", "controller-config-eval-no-subshell.sh",
+       '        expanded=$(eval "inner=\\"$value\\"" && printf \'%s\' "$inner") 2>"$error_file" \\\n          || expansion_rc=$?',
+       '        expanded=$(eval "printf \'%s\' \\"$value\\"") 2>"$error_file" || expansion_rc=$?')
+mutant("scripts/controller/lib.sh", "controller-config-expand-without-grammar.sh",
+       '    (( single_quoted )) || controller_config_value_is_expandable "$value" "$file" "$line_no" "$key" \\\n      || return 1',
+       '    (( 1 )) || controller_config_value_is_expandable "$value" "$file" "$line_no" "$key" \\\n      || return 1')
 mutant("scripts/controller/resume-usage-limited.sh", "resume-usage-detection.sh",
        'if ! reset_time=$(usage_retry_text "$run_file" "$runs_dir/$run.err"); then continue; fi',
        'reset_time=unknown')
@@ -778,6 +1064,11 @@ mutant("scripts/controller/build-readback.py", "build-readback-budget-minimum.py
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-since-marker.py",
        '    if marker:\n        command += ["--since", marker]',
        '    if False:\n        command += ["--since", marker]')
+# The readback budgets must be DERIVATIONS of context-policy.json, not literals:
+# a hook that went back to its own numbers would silently ignore the policy edit.
+mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-readback-budget-literal.py",
+       'READBACK_BUDGET_TOKENS = _controller_value("readback_budget_tokens")',
+       'READBACK_BUDGET_TOKENS = 30_000')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-unknown-tail-option.py",
        '    if tail is not None:', '    if True:')
 mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-error-uses-help-tail.py",
@@ -1081,9 +1372,18 @@ mutant("scripts/controller/pi-impl.sh", "pi-force-retire-before-credentials.sh",
 # paragraph. Each mutant turns one refusal or one record into its nearest
 # neighbour; the mode checks in test-pi-impl.sh are the only ones that can see
 # them, so each is judged by the focused name that covers the guard it weakened.
-mutant("scripts/controller/pi-impl.sh", "pi-mode-value-guard.sh",
-       "      echo \"PI_RUN_MODE must be 'implementer' or 'review' (got '$requested_mode')\" >&2\n      exit 2\n",
-       "      : # unknown mode accepted\n")
+# AGC-10 moved the closed vocabulary into `agent_role` (lib.sh), so the mutant
+# follows it there. The nearest neighbour is the same defect it always was: an
+# unknown role silently accepted, which is a launch under the wrong paragraph.
+mutant("scripts/controller/lib.sh", "pi-mode-value-guard.sh",
+       "    *)\n"
+       "      printf 'AGENT_ROLE must be implementer, reviewer or series-reviewer (controller is not a job role), got %s\\n' \\\n"
+       "        \"$1\" >&2\n"
+       "      return 2\n"
+       "      ;;\n",
+       "    *)\n"
+       "      printf '%s' \"$1\" # unknown role accepted\n"
+       "      ;;\n")
 mutant("scripts/controller/pi-impl.sh", "pi-mode-jsonl-session-id-allowed.sh",
        " && $1 != *.jsonl ]]", " ]]")
 mutant("scripts/controller/pi-impl.sh", "pi-mode-unknown-session-allowed.sh",
@@ -1949,10 +2249,42 @@ mutant("scripts/controller/remote-gate.sh", "remote-gate-slot-roundup.sh",
        'need=$(( (weight + unit - 1) / unit ));', 'need=$(( weight / unit ));')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-weight-min.sh",
        '    w = min(cands)', '    w = max(cands)')
+# A10/CTL-62: the lane-local cgroup oom_kill line is the ONLY OOM attribution; a shared
+# slice delta is a warning. n = the mutant restores the slice-delta attribution o = the
+# lane-local signal is ignored p = any cgroup event (pids.max too) counts as an OOM.
 mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-delta.sh",
        '(( oomd > 0 ))', '(( oomd > 5 ))')
-mutant("scripts/controller/remote-gate.sh", "remote-gate-budget-verdict.sh",
-       '[[ $rg_verdict != BUDGET_EXCEEDED ]]', 'true')
+mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-slice-attribution.sh",
+       'if (( run_created && rc != 0 )) && (( lane_oom )); then',
+       'if (( run_created && rc != 0 )); then')
+mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-lane-local-ignored.sh",
+       "  lane_oom=1", "  lane_oom=0  # lane-local OOM line ignored")
+mutant("scripts/controller/remote-gate.sh", "remote-gate-oom-any-cgroup-event.sh",
+       "   && grep -q 'memory.events oom_kill +' <<< \"$rg_line\"; then",
+       "   && grep -q 'cgroup resource event during execution' <<< \"$rg_line\"; then")
+# A6: without the seam, the helper reaches WHATEVER tmux server the caller's environment
+# selected, so ctl-compact.py's preflight covers a different pane than the one that gets keys.
+# compact-resume.sh sources resume-lib.sh from ITS OWN directory, so the mutant is a
+# variant directory carrying both (the queue_with_lib_variant pattern), not a lone file.
+def resume_socket_variant() -> Path:
+    variant = root / "mutants-resume-socket-ignored" / "scripts/controller"
+    variant.mkdir(parents=True)
+    shutil.copy2(repo / "scripts/controller/compact-resume.sh", variant / "compact-resume.sh")
+    shutil.copy2(repo / "scripts/controller/lib.sh", variant / "lib.sh")
+    copy_config(variant)
+    mutant("scripts/controller/resume-lib.sh", "resume-lib.sh",
+           '    command tmux -S "$socket" "$@"',
+           '    command tmux "$@"; : ignored -S seam', variant)
+    return variant / "compact-resume.sh"
+
+
+resume_socket_variant()
+# A10 (2026-12-14): the old `remote-gate-budget-verdict` mutant guarded the OOM branch with
+# `[[ $rg_verdict != BUDGET_EXCEEDED ]]`, which became UNREACHABLE once lane_oom required
+# `$rg_verdict == ERROR`. It survived by equivalence, not by a surviving defect, so the guard
+# was removed and the mutant with it. A budget verdict now keeps its code through the
+# `rg_verdict == ERROR` condition itself; `test-remote-gate.sh` still witnesses that
+# (`budget`, `budgetoom`, `shard-budget` cases).
 mutant("scripts/controller/remote-gate.sh", "remote-gate-verdict-anchor.sh",
        'if (accepted && index($0, prefix) == 1) line = $0',
        'if (accepted && index($0, prefix) >= 1) line = $0')

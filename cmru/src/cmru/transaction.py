@@ -661,6 +661,8 @@ _FLAT_RELEASE_PREFIX = "cmru-release-"
 _FLAT_BUILD_PREFIX = "cmru-build-"
 _NESTED_RELEASE_PREFIX = "cmru/release/"
 _NESTED_BUILD_PREFIX = "cmru/build/"
+_MAX_FS_COMPONENT_BYTES = 255
+_LONGEST_SCOPE_SIDECAR_SUFFIX = ".promotion-failure.json"
 
 
 def _is_release_branch(branch: str) -> bool:
@@ -708,14 +710,34 @@ def _new_transaction_branch(
     worktree directory basename (see :func:`_worktree_dirname`). The ``_``
     between date and time matches ciu's ``<prefix>-<YYYYMMDD_HHMMSS>-<feature>``
     scheme and keeps the date/time boundary visually distinct from the ``-``
-    field separators. UTC timestamp for chronological sort and a numeric suffix
-    for the rare same-second/same-scope allocation collision. The shared
+    field separators. An oversized project list is replaced by a count and
+    digest, while the full list remains in the release scope sidecar (KI-240).
+    UTC timestamp for chronological sort and a numeric suffix for the rare
+    same-second/same-scope allocation collision. The shared
     allocator's six-character path identity is the ownership identity and is
     persisted in its record; CMRU does not invent a second UUID namespace.
     """
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     suffix_text = "" if suffix == 1 else f"-{suffix}"
-    return f"cmru-{purpose}-{timestamp}-{_sanitize_scope(scope)}-{identity}{suffix_text}"
+    head = f"cmru-{purpose}-{timestamp}-"
+    tail = f"-{identity}{suffix_text}"
+    # The branch is also a worktree basename. Its prefix-free token names
+    # sidecar files; that filename can be longer than the branch itself.
+    sidecar_overhead = f"{timestamp}--{identity}{suffix_text}{_LONGEST_SCOPE_SIDECAR_SUFFIX}"
+    scope_limit = min(
+        _MAX_FS_COMPONENT_BYTES - len((head + tail).encode("ascii")),
+        _MAX_FS_COMPONENT_BYTES - len(sidecar_overhead.encode("ascii")),
+    )
+    scope_token = _sanitize_scope(scope)
+    if len(scope_token.encode("ascii")) > scope_limit:
+        raw_scope = scope or ""
+        scope_token = (
+            f"{len(raw_scope.split(','))}-projects-"
+            f"{hashlib.sha256(raw_scope.encode('utf-8')).hexdigest()[:12]}"
+        )
+    if len(scope_token.encode("ascii")) > scope_limit:
+        raise ValueError("transaction identity leaves no room for a safe scope token")
+    return f"{head}{scope_token}{tail}"
 
 
 def _worktree_dirname(branch: str) -> str:

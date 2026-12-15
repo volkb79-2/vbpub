@@ -23,9 +23,11 @@
     "compact_at_tokens": 150000,
     "note_every_calls": 15,
     "compact_hint_percent": 60,
-    "_owner": "This block is the BASE owner of the controller pressure ladder, compact trigger and note cadence; consumers DERIVE from it. Consumers: hooks/ctx-hooks.py, pi-ctl/core.mjs, pi-ctx-note-extension.js and ctl-keepalive.sh (force_tokens cap). EXPLICIT per-session overrides must be reported by source: CTX_INFORM_AT/CTX_URGE_AT/CTX_FORCE_AT/CTX_FORCE_GRACE/CTX_SOFT_AGENT, PI_CTX_COMPACT_HINT and a role-profile AGCTL_CTX_COMPACT_HINT. No script may carry a second literal default.",
+    "_owner": "This block is the BASE owner of the controller pressure ladder, compact trigger and note cadence; consumers DERIVE from it. Consumers: hooks/ctx-hooks.py, pi-ctl/core.mjs, pi-ctx-note-extension.js and ctl-keepalive.sh (force_tokens cap). EXPLICIT per-session overrides must be reported by source: CTX_INFORM_AT/CTX_URGE_AT/CTX_FORCE_AT/CTX_FORCE_GRACE/CTX_SOFT_AGENT, PI_CTX_COMPACT_HINT and a role-profile AGCTL_CTX_COMPACT_HINT. No script may carry a second literal default. The readback budgets (readback_budget_tokens, readback_tail_prose_tokens) are controller-owned for the same reason: `ctx-hooks.py` carried them as Python literals while the docs called them host settings.",
     "arm_tokens": 100000,
     "agent_soft_tokens": 200000,
+    "readback_budget_tokens": 30000,
+    "readback_tail_prose_tokens": 10000,
     "pressure_step_tokens": 50000,
     "note_step_tokens": 10000
   }

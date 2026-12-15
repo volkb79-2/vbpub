@@ -351,7 +351,69 @@ def finished_line(name):
     for verdict in ("REVIEW-MODIFIED-TREE", "REVIEW-BUDGET", "REVIEW-NO-REPORT", "REVIEW-NOT-SETTLED"):
         if any(verdict in line for line in marker):
             status = f"{verdict} {status}"
+    # REVIEW-FIXED-TREE is a NOTE, never a red word: the reviewer made an easy
+    # fix under its own trailer, which the operator allows (2026-12-13).
+    # Reporting it keeps a legitimate fix visible without turning it into a
+    # defect (unit 4's step 5).
+    if any("REVIEW-FIXED-TREE" in line for line in marker):
+        status = f"{status} (reviewer fixed the tree under its own trailer)"
+    # No tree comparison was possible, so the review is UNVERIFIED -- a note, not
+    # a pass and not a failure of the reviewer.
+    if any("ADJUDICATION-SKIPPED" in line for line in marker):
+        status = f"{status} (not adjudicated: the reviewed path is not a git checkout)"
     return f"{name}: FINISHED {status}"
+
+
+def receipt_state(path):
+    """`(state, what)` of a review's owner receipt: pending, orphaned, or stale.
+
+    The receipt is the review OWNER's claim that a review is in progress and not
+    yet adjudicated (AGC-30 #4): the child writes `<run>.done` the moment the
+    reviewer settles, but the wrapper still has to compare the tree and save the
+    report before it can record a verdict. While this file exists the run is
+    NOT finished, and the only question is whether its owner is still alive to
+    finish it.
+
+    Liveness is the recorded pid's kernel start ticks, never a bare `kill -0`:
+    a recycled pid answers "yes" for a stranger and would report a dead review
+    as merely slow. A receipt naming no owner at all is `stale` -- it was written
+    by something that did not follow the contract, so nothing can adjudicate it.
+    """
+
+    pid = None
+    ticks = None
+    what = ""
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("OWNER_PID="):
+                text = line[len("OWNER_PID="):].strip()
+                pid = int(text) if text.isdigit() else None
+            elif line.startswith("OWNER_START_TICKS="):
+                text = line[len("OWNER_START_TICKS="):].strip()
+                ticks = text if text.isdigit() else None
+            elif line.startswith("WHAT="):
+                what = line[len("WHAT="):].strip()
+    except OSError:
+        return "stale", ""
+    if pid is None or pid <= 0:
+        return "stale", what
+    live = pid_start_ticks(pid)
+    if live is None:
+        return "orphaned", what
+    if ticks is not None and live != ticks:
+        return "orphaned", what
+    return "pending", what
+
+
+def receipt_line(name, state, what=""):
+    """The row a reader prints for a review whose owner has not adjudicated yet."""
+
+    detail = {
+        "pending": "the review is still running; its verdict is the owner's to publish, not the child's .done",
+        "orphaned": "the review owner is gone; the reviewer may have settled, but nothing adjudicated it",
+        "stale": "the receipt names no live owner; nothing will adjudicate this review",
+    }.get(state, "the receipt is unreadable")
+    return f"{name}: REVIEW-NOT-ADJUDICATED ({detail}){f' [{what}]' if what else ''}"
 
 
 def suffix_age_source(source):
@@ -500,6 +562,17 @@ def active_line(name, payload, owner):
 
 
 for name in names:
+    # The receipt is read FIRST, before `.done`. That order IS the fix: the child
+    # job wrapper writes `.done` the moment the reviewer settles, and the review
+    # wrapper adjudicates only after that -- so a reader that looked at `.done`
+    # first would report FINISHED for exactly the window this receipt exists to
+    # cover. While the receipt is present the review is NOT finished, whatever
+    # `.done` says (AGC-30 #4).
+    receipt = runs_dir / f"{name}.review"
+    if receipt.is_file():
+        state, what = receipt_state(receipt)
+        print(receipt_line(name, state, what))
+        continue
     if (runs_dir / f"{name}.done").is_file():
         print(finished_line(name))
         continue

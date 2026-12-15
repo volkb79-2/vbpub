@@ -2,8 +2,8 @@
 
 The survivors come from the R2 run on c17b2f5f9 (`--base fdf60ffdc`, mode
 `changed_lines`): a mutated changed line that every test then in the tree
-still passed. Every test here pins ONE such line and names it in its docstring
-by the c17b2f5f9 line number.
+still passed. Every test here pins ONE such line and names its stable symbol
+or historical site and the behaviour the mutant breaks.
 
 Section 1 -- `actions.py` 189/191/193/195/197/200, the
 `iobench-install-runner` allow-list. The mutation is `Or->And`, so the refusal
@@ -56,7 +56,7 @@ PARTUUID = "12345678-1234-1234-1234-123456789012"
 def _argv(state_dir: str, output: str, *, profile: str = "quick",
           target: str = "/dev/vda4", size: str = "8388608",
           partuuid: str = PARTUUID, executable: str = RUNNER) -> list[str]:
-    """The exact 13-argument argv the installer plans (installer.py:3727-3747)."""
+    """The exact 13-argument argv planned by ``Installer._run_io_benchmark``."""
     return [
         executable,
         "--profile", profile,
@@ -251,8 +251,8 @@ def test_config_line_509_a_btrfs_swap_on_plan_keeps_its_positive_count() -> None
 # --------------------------------------------------------- layout_policy.py
 
 
-def test_layout_policy_line_476_an_absent_nocow_key_means_copy_on_write() -> None:
-    """layout_policy.py:476 `nocow = item.get("nocow", False)`.
+def test_parse_subvolume_an_absent_nocow_key_means_copy_on_write() -> None:
+    """`layout_policy._parse_subvolume` resolves an omitted `nocow` key to False.
 
     False->True makes an OMITTED `nocow` key mean NOCOW. The key is optional
     (only `name` and `mount` are required), so a subvolume that leaves it out
@@ -346,22 +346,21 @@ def test_actions_line_200_refuses_a_relative_state_directory(
     )
 
 
-# ------------------------------------------------------- installer.py 343..856
+# -------------------------------------------- installer discovery/report/resume
 #
-# Those survivors all live in the report / resume / btrfs-subvolume machinery.
-# The tests drive the public method that contains the line, through the same
-# fake boundary the neighbouring tests use (`BoundaryActions` validates every
-# argv and runs nothing on the host), and assert the observable result the one
-# mutated token changes.
+# The tests name the owning method, drive it through the same fake boundary the
+# neighbouring tests use (`BoundaryActions` validates every argv and runs
+# nothing on the host), and assert the observable result the mutated token
+# changes.
 
 BTRFS_TOP = ("/usr/bin/findmnt", "-n", "-o", "SOURCE,FSTYPE,FSROOT", "/.top")
 ROOT_ENTRY = "UUID=root / btrfs noatime,compress=zstd:3 0 0"
 
 
-def test_installer_line_343_one_bracket_in_the_root_source_is_a_subvolume_suffix(
+def test_discover_root_one_bracket_in_the_root_source_is_a_subvolume_suffix(
     tmp_path: Path,
 ) -> None:
-    """installer.py:343 `if "[" in source or "]" in source`.
+    """``Installer._discover_root``: a lone bracket is a malformed subvolume suffix.
 
     Or->And only reports the btrfs-subvolume suffix when BOTH bracket kinds
     appear. A source carrying just one bracket is still a mangled findmnt
@@ -442,10 +441,10 @@ def _report_message(tmp_path: Path, monkeypatch, plan: dict) -> str:
 SORTED_PARTITIONING = '{"reserve_gb": 0, "root": "*"}'
 
 
-def test_installer_line_426_a_btrfs_root_reports_its_planned_root_size(
+def test_initial_report_message_a_btrfs_root_reports_its_planned_root_size(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:426 `f"-> {plan['new_root_size_sectors']} sectors"`.
+    """``Installer._initial_report_message`` prints the planned btrfs root size.
 
     A btrfs root takes the same resolved plan as an ext4 root now, so the
     report prints the planned root size for both; a plan whose numbers are
@@ -456,10 +455,10 @@ def test_installer_line_426_a_btrfs_root_reports_its_planned_root_size(
     assert "-> 0 sectors" not in message
 
 
-def test_installer_line_438_a_btrfs_root_reports_its_data_subvolumes(
+def test_initial_report_message_a_btrfs_root_reports_its_data_subvolumes(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:438 `if plan.get("data_subvolumes")` (subvolume line).
+    """``Installer._initial_report_message`` reports btrfs data subvolumes.
 
     A btrfs plan's data area is named by its subvolumes, not by a partition
     count, so the report must name them; a btrfs plan that loses that line
@@ -471,10 +470,10 @@ def test_installer_line_438_a_btrfs_root_reports_its_data_subvolumes(
     assert "0 planned data-area partition(s)" in message
 
 
-def test_installer_line_440_btrfs_data_json_is_key_sorted(
+def test_initial_report_message_btrfs_data_json_is_key_sorted(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:440 `json.dumps(plan["partitioning"], sort_keys=True)` (btrfs).
+    """``Installer._initial_report_message`` sorts the btrfs partitioning JSON.
 
     True->False renders the operator's dict in its insertion order
     (root, reserve_gb), so two equivalent configs would print differently.
@@ -484,10 +483,10 @@ def test_installer_line_440_btrfs_data_json_is_key_sorted(
     assert SORTED_PARTITIONING in message
 
 
-def test_installer_line_445_partitioning_json_is_key_sorted(
+def test_initial_report_message_partitioning_json_is_key_sorted(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:445 `json.dumps(plan["partitioning"], sort_keys=True)` (ext4).
+    """``Installer._initial_report_message`` sorts the ext4 partitioning JSON.
 
     True->False prints the ext4 plan's partitioning object in insertion order
     instead of the canonical sorted rendering.
@@ -497,10 +496,10 @@ def test_installer_line_445_partitioning_json_is_key_sorted(
     assert SORTED_PARTITIONING in message
 
 
-def test_installer_line_449_a_btrfs_root_reports_its_resolved_disk_table(
+def test_initial_report_message_a_btrfs_root_reports_its_resolved_disk_table(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:449 `plan_lines.append("Resolved disk table (GiB):")`.
+    """``Installer._initial_report_message`` includes the resolved disk table.
 
     A btrfs root owns a partition plan now, so its report carries the same
     resolved disk table as an ext4 root (and the sfdisk plan that comes with
@@ -512,10 +511,10 @@ def test_installer_line_449_a_btrfs_root_reports_its_resolved_disk_table(
     assert "sfdisk plan:" in message
 
 
-def test_installer_line_457_swap_off_plans_report_no_swap_allocation(
+def test_initial_report_message_swap_off_plans_report_no_swap_allocation(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:457 `if plan["swap_policy"] == "on"`.
+    """``Installer._initial_report_message`` omits swap allocation for swap off.
 
     Eq->NotEq adds a "Swap allocation:" line to a swap-off ext4 plan (the
     retained/after figures are then formatted from zeros, so the mutant prints
@@ -691,10 +690,10 @@ def test_failed_stage2_is_not_complete(
     assert installer.stage2_complete is False
 
 
-def test_installer_line_820_a_skip_step_without_detail_is_not_summarised(
+def test_completion_skip_summary_requires_step_detail(
     tmp_path: Path,
 ) -> None:
-    """installer.py:820 `... and step.get("detail")`.
+    """``Installer._completion_skip_summary`` requires a step's ``detail`` field.
 
     And->Or accepts a skipped step that carries no `detail` (its `get` returns
     None), then formats `step["detail"]` and raises KeyError instead of
@@ -706,10 +705,10 @@ def test_installer_line_820_a_skip_step_without_detail_is_not_summarised(
     assert installer._completion_skip_summary() == ""
 
 
-def test_installer_line_856_show_plan_carries_the_configured_partitioning(
+def test_show_plan_carries_the_configured_partitioning(
     tmp_path: Path,
 ) -> None:
-    """installer.py:856 `"partitioning": self.config.partitioning or {}`.
+    """``Installer.show_plan`` carries the configured partitioning object.
 
     Or->And turns any non-empty partitioning dict into `{}` (a truthy dict
     `and {}` is `{}`), so the btrfs plan preview loses the layout the operator
@@ -730,11 +729,11 @@ def test_installer_line_856_show_plan_carries_the_configured_partitioning(
     assert installer.show_plan()["partitioning"] == VALID_PARTITIONING
 
 
-# -------------------------------------------------- installer.py 3803..4135..5397
+# ------------------------------------- installer health/subvolume/stage-two guards
 #
 # The same fake boundary: `BoundaryActions` validates every argv and runs
-# nothing on the host, and the private method that contains the line is called
-# directly so the observable effect of exactly that token is asserted.
+# nothing on the host, and the owning private method is called directly so the
+# observable effect of the mutated token is asserted.
 
 FINDMNT_COW = ("/usr/bin/findmnt", "-rn", "-o", "SOURCE,FSTYPE,TARGET,FSROOT", "/srv/cow")
 
@@ -753,10 +752,10 @@ def _btrfs_health_gate(tmp_path: Path, monkeypatch, *, existing: bool, size: int
     return installer
 
 
-def test_installer_line_3803_a_missing_stage2_log_is_a_named_refusal(
+def test_health_gate_swap_devices_a_missing_stage2_log_is_a_named_refusal(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:3803 `not (output_file.is_file() and output_file.stat().st_size >= 0)`.
+    """``Installer._health_gate_swap_devices`` names a missing stage-two log.
 
     And->Or makes the guard evaluate `output_file.stat()` for a file that does
     not exist, so the health gate dies with FileNotFoundError instead of its
@@ -769,10 +768,10 @@ def test_installer_line_3803_a_missing_stage2_log_is_a_named_refusal(
         installer._health_gate_swap_devices()
 
 
-def test_installer_line_3803_an_existing_empty_stage2_log_passes_the_health_gate(
+def test_health_gate_swap_devices_accepts_an_existing_empty_stage2_log(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:3803 the `>= 0` comparison (GtE->Gt).
+    """``Installer._health_gate_swap_devices`` accepts a zero-byte stage-two log.
 
     A stage-two log that exists and is empty (size 0) satisfies the original
     bound; `> 0` refuses it, so the health gate fails on a perfectly ordinary
@@ -786,10 +785,10 @@ def test_installer_line_3803_an_existing_empty_stage2_log_passes_the_health_gate
     assert step["status"] == "success"
 
 
-def test_installer_line_4044_recovering_nocow_is_a_dangerous_action(
+def test_ensure_btrfs_subvolume_recovering_nocow_is_a_dangerous_action(
     tmp_path: Path,
 ) -> None:
-    """installer.py:4044 the `dangerous=True` of the NOCOW-recovery chattr call.
+    """``Installer._ensure_btrfs_subvolume`` marks NOCOW recovery as dangerous.
 
     True->False records `chattr +C` on an existing subvolume as a harmless
     action, so an operator confirming a plan would not see it as one of the
@@ -823,10 +822,10 @@ def test_installer_line_4044_recovering_nocow_is_a_dangerous_action(
     assert not [action for action in actions.planned if action.argv == create]
 
 
-def test_installer_line_4065_a_commented_root_line_is_not_a_fstab_entry(
+def test_root_btrfs_fstab_ignores_a_commented_root_line(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:4065 `if not stripped or stripped.startswith("#")`.
+    """``Installer._root_btrfs_fstab`` skips both empty and commented lines.
 
     Or->And only skips a line that is BOTH empty and comment-marked, so a
     commented-out root entry is parsed as a real one: `#UUID=1234 / btrfs ...`
@@ -842,10 +841,10 @@ def test_installer_line_4065_a_commented_root_line_is_not_a_fstab_entry(
         installer._root_btrfs_fstab()
 
 
-def test_installer_line_4068_a_four_field_root_line_is_a_root_entry(
+def test_root_btrfs_fstab_accepts_a_four_field_root_line(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:4068 the `len(fields) >= 4` comparison (GtE->Gt).
+    """``Installer._root_btrfs_fstab`` accepts the four fields it reads.
 
     An fstab root line carrying exactly the four fields the parser needs
     (source, mount, type, options) is an ordinary entry; `> 4` insists on a
@@ -857,10 +856,10 @@ def test_installer_line_4068_a_four_field_root_line_is_a_root_entry(
     assert installer._root_btrfs_fstab() == ("UUID=x", "defaults")
 
 
-def test_installer_line_4068_a_short_line_is_not_parsed_as_a_root_entry(
+def test_root_btrfs_fstab_rejects_a_short_line(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:4068 the first `and` (And->Or): `>= 4 and fields[1] == "/"`.
+    """``Installer._root_btrfs_fstab`` requires at least four fields.
 
     Or lets a three-field line through on its mount column alone, and the
     parser then indexes fields[3] and dies with IndexError instead of the
@@ -873,10 +872,10 @@ def test_installer_line_4068_a_short_line_is_not_parsed_as_a_root_entry(
         installer._root_btrfs_fstab()
 
 
-def test_installer_line_4068_a_non_root_mount_is_not_a_root_entry(
+def test_root_btrfs_fstab_rejects_a_non_root_mount(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:4068 the second `and` (And->Or): `fields[1] == "/" and fields[2] == "btrfs"`.
+    """``Installer._root_btrfs_fstab`` requires mount ``/`` and filesystem btrfs.
 
     Or accepts a btrfs line whose mount is some other directory (`/srv`),
     reporting that data mount as the root source and option set.
@@ -890,8 +889,8 @@ def test_installer_line_4068_a_non_root_mount_is_not_a_root_entry(
         installer._root_btrfs_fstab()
 
 
-def test_installer_line_4076_empty_option_parts_are_dropped_from_the_subvolume_entry() -> None:
-    """installer.py:4076 `if part and not part.startswith("subvol=")`.
+def test_btrfs_subvolume_fstab_entry_drops_empty_option_parts() -> None:
+    """``Installer._btrfs_subvolume_fstab_entry`` drops empty and stale subvol options.
 
     And->Or keeps an empty comma component (an empty string is falsy, so the
     second half alone is true) and would also keep a stale `subvol=` option
@@ -925,10 +924,10 @@ def _subvolume_rewrite(tmp_path: Path, monkeypatch, fstab_lines: list[str], acti
     return installer
 
 
-def test_installer_line_4099_a_commented_fstab_entry_survives_the_rewrite(
+def test_configure_btrfs_subvolumes_keeps_a_commented_fstab_entry(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:4099 the first `and` (And->Or): `line.strip() and not line.lstrip().startswith("#")`.
+    """``Installer._configure_btrfs_subvolumes`` never rewrites comment lines.
 
     Or treats a comment line as rewritable because `line.strip()` is truthy
     alone, so a commented-out entry for a configured mount is deleted from
@@ -943,10 +942,10 @@ def test_installer_line_4099_a_commented_fstab_entry_survives_the_rewrite(
     assert "# /srv/cow btrfs defaults 0 0" in actions.files["/etc/fstab"].splitlines()
 
 
-def test_installer_line_4100_a_single_token_fstab_line_is_kept(
+def test_configure_btrfs_subvolumes_keeps_a_single_token_fstab_line(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:4100 the `and` before `len(line.split()) >= 2` (And->Or).
+    """``Installer._configure_btrfs_subvolumes`` requires two fstab fields before rewriting.
 
     Or drops any non-comment line as soon as either the non-comment half or
     the two-field half holds; a stray single-token line is then silently
@@ -960,10 +959,10 @@ def test_installer_line_4100_a_single_token_fstab_line_is_kept(
     assert "UUID=x" in actions.files["/etc/fstab"].splitlines()
 
 
-def test_installer_line_4100_a_two_field_entry_for_a_wanted_mount_is_replaced(
+def test_configure_btrfs_subvolumes_replaces_a_two_field_entry_for_a_wanted_mount(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:4100 the `>= 2` comparison (GtE->Gt).
+    """``Installer._configure_btrfs_subvolumes`` treats two fields as enough to match.
 
     A two-field line naming a configured mount is the stale entry this rewrite
     exists to replace; `> 2` keeps it next to the fresh entry, leaving two
@@ -977,10 +976,10 @@ def test_installer_line_4100_a_two_field_entry_for_a_wanted_mount_is_replaced(
     assert "UUID=x /srv/cow" not in actions.files["/etc/fstab"].splitlines()
 
 
-def test_installer_line_4101_an_entry_for_another_mount_is_kept(
+def test_configure_btrfs_subvolumes_keeps_an_entry_for_another_mount(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:4101 the `and` before `line.split()[1] in wanted` (And->Or).
+    """``Installer._configure_btrfs_subvolumes`` rewrites only wanted mounts.
 
     Or drops every line that merely has two fields, so unrelated entries
     (`/var/lib/data`) are deleted from /etc/fstab by a subvolume rewrite that
@@ -994,10 +993,10 @@ def test_installer_line_4101_an_entry_for_another_mount_is_kept(
     assert "UUID=x /var/lib/data ext4 defaults 0 0" in actions.files["/etc/fstab"].splitlines()
 
 
-def test_installer_line_4121_a_mismatched_mount_target_is_refused(
+def test_configure_btrfs_subvolumes_refuses_a_mismatched_mount_target(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:4121 the `or` before `row[2] != mount`.
+    """``Installer._configure_btrfs_subvolumes`` refuses a mismatched findmnt target.
 
     Or->And pairs the target check with the FSROOT check, so a findmnt row
     for a DIFFERENT target (`/srv/cowX`) with the right FSROOT (`/@cow`) is
@@ -1019,10 +1018,10 @@ def test_installer_line_4121_a_mismatched_mount_target_is_refused(
     assert ("/usr/bin/mount", "/srv/cow") not in [a.argv for a in actions.planned]
 
 
-def test_installer_line_4124_the_refusal_quotes_the_findmnt_row(
+def test_configure_btrfs_subvolumes_refusal_quotes_the_findmnt_row(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:4124 `found = " ".join(row) or "<empty>"`.
+    """``Installer._configure_btrfs_subvolumes`` quotes the observed findmnt row.
 
     Or->And replaces any non-empty row with the literal "<empty>", so the
     refusal an operator reads no longer says which mount was actually found.
@@ -1043,10 +1042,10 @@ def test_installer_line_4124_the_refusal_quotes_the_findmnt_row(
     assert "<empty>" not in str(exc_info.value)
 
 
-def test_installer_line_4135_mounting_a_data_subvolume_is_dangerous(
+def test_configure_btrfs_subvolumes_marks_the_mount_dangerous(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:4135 the `dangerous=True` of the `mount` planned action.
+    """``Installer._configure_btrfs_subvolumes`` marks the data-subvolume mount dangerous.
 
     True->False records the mount of a top-level data subvolume as a harmless
     action, hiding a real mount mutation from the plan a caller inspects.
@@ -1058,10 +1057,10 @@ def test_installer_line_4135_mounting_a_data_subvolume_is_dangerous(
     assert planned and planned[0].dangerous is True
 
 
-def test_installer_line_5397_a_data_kind_none_plan_does_not_configure_a_data_area(
+def test_stage2_btrfs_data_kind_none_does_not_configure_a_data_area(
     tmp_path: Path, monkeypatch,
 ) -> None:
-    """installer.py:5397 `if self._data_area_cfg().kind != "none"`.
+    """``Installer._stage2_btrfs`` skips data-area configuration for ``kind=none``.
 
     NotEq->Eq inverts the guard so the btrfs stage two runs the whole data-area
     configuration (packages, partitioning, fstab) exactly for the plan that
@@ -1077,7 +1076,7 @@ def test_installer_line_5397_a_data_kind_none_plan_does_not_configure_a_data_are
     for name in (
         "_configure_control_plane_memory_min", "_packages", "_configure_zswap",
         "_configure_cgroup2_flags", "_configure_ksm", "_configure_oomd",
-        "_configure_fstrim", "_configure_auto_reboot", "_configure_iocost",
+        "_configure_fstrim", "_configure_tmp_size", "_configure_auto_reboot", "_configure_iocost",
         "_health_gate_swap_devices", "_verify_control_plane_memory_min",
         "_run_cpu_benchmark", "_release_apt_timers", "_cleanup_cloud_init_cache",
     ):
