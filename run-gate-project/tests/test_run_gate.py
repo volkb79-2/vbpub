@@ -39861,6 +39861,36 @@ class TestTempRootConfig:
         assert stale.is_dir() and old_default.is_dir()
         assert f"system temp {default}; configured temp {configured}" in output
 
+    def test_doctor_prune_refuses_symlink_and_file_in_configured_root(
+            self, tmp_path, monkeypatch, capsys):
+        repo = make_repo(tmp_path)
+        configured = tmp_path / "configured"
+        configured.mkdir()
+        default = tmp_path / "system-temp"
+        default.mkdir()
+        project = make_project(
+            repo, self._HOST_LANE.replace(
+                "[environments.local]",
+                f"[defaults]\ntemp_root = {json.dumps(str(configured))}\n"
+                "[environments.local]"))
+        symlink_target = tmp_path / "target"
+        symlink_target.mkdir()
+        symlink = configured / "run-gate-test-symlink"
+        symlink.symlink_to(symlink_target, target_is_directory=True)
+        regular_file = configured / "run-gate-test-file"
+        regular_file.write_text("keep me")
+        monkeypatch.setattr(run_gate.tempfile, "gettempdir",
+                            lambda: str(default))
+        monkeypatch.chdir(project)
+
+        assert run_gate.main(["doctor", "--prune", "--older-than", "1h"]) == 0
+        captured = capsys.readouterr()
+        assert f"WARNING: refusing symlink {symlink}" in captured.err
+        assert (f"WARNING: refusing non-directory scratch entry "
+                f"{regular_file}") in captured.err
+        assert symlink.is_symlink()
+        assert regular_file.is_file()
+
     def test_doctor_records_the_configured_temp_root(
             self, tmp_path, monkeypatch, capsys):
         """`doctor` must report an OK root and FAIL a broken one, and neither
