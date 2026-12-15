@@ -18,6 +18,11 @@ mkdir -p "$ROOT/bin"
 cat >"$ROOT/bin/tmux" <<'SH'
 #!/usr/bin/env bash
 s=$STUB_DIR
+# A6: resume-lib.sh's wrapper passes an explicit `-S <socket>` when CONTROLLER_TMUX_SOCKET is set,
+# and real tmux takes it BEFORE the verb. Record it, then strip it, so every case below keeps
+# reading the verb positionally — and so a case can prove the socket REACHED tmux rather than
+# assuming the wrapper ran.
+if [[ $1 == -S ]]; then echo "socket $2" >>"$s/socket.log"; shift 2; fi
 case $1 in
   display) printf '%s\n' "$4" ;;   # display -p -t <target> '#{pane_id}': the targets here are pane ids already
   has-session) echo "has-session $3" >>"$s/calls.log"; [[ ! -e $s/nosession ]]; exit $? ;;
@@ -220,5 +225,23 @@ reset new
 for i in 1 2 3 4 5; do frame start "$i" D; done
 expect "$(run pi-new-resume.sh %9 "$ROOT/prompt" "$ROOT/log")" 5 new-draft
 not_contains "$ROOT/calls.log" 'TEXT 1' 'new-draft: nothing was typed'
+
+# A6 (pi half): the pi helpers reach tmux THROUGH resume-lib.sh's wrapper, so an explicit socket
+# must arrive as `-S <path>`. Without this case the wrapper could be bypassed by pi_capture's
+# bare `tmux` and nothing would notice — the pi path had no socket coverage at all until now.
+reset new
+rm -f -- "$ROOT/socket.log"
+for i in 1 2 3; do frame start "$i" I; done
+for i in 1 2 3 4 5 6 7 8 9 10; do frame new "$i" I; done
+expect "$(CONTROLLER_TMUX_SOCKET=/tmp/a6-pi.sock run pi-new-resume.sh %9 "$ROOT/prompt" "$ROOT/log")" 0 socket-set
+[[ $(cat -- "$ROOT/socket.log" 2>/dev/null | sort -u) == "socket /tmp/a6-pi.sock" ]] \
+  || fail "the pi helper did not pass -S through to tmux: $(sort -u "$ROOT/socket.log" 2>/dev/null | tr '\n' '|')"
+
+reset new
+rm -f -- "$ROOT/socket.log"
+for i in 1 2 3; do frame start "$i" I; done
+for i in 1 2 3 4 5 6 7 8 9 10; do frame new "$i" I; done
+expect "$(run pi-new-resume.sh %9 "$ROOT/prompt" "$ROOT/log")" 0 socket-unset
+[[ ! -e $ROOT/socket.log ]] || fail 'an UNSET socket still passed -S to tmux (an empty -S refuses every call)'
 
 echo 'PASS pi resume helpers (compact and new): frames, exit codes, and what is typed'
