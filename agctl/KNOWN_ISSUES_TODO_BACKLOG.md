@@ -1075,7 +1075,7 @@ half of AGC-23's skill item lands.
 
 ## AGC-26 — a session cannot relaunch itself onto newly installed infra
 
-**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/claude-window.sh`,
+**State:** PARTLY LANDED — want 1 (the request marker + `--status`) is `20a5a2d32`; wants 2 (the detached helper that exits the pane and respawns it) and 3's consumed-by-a-helper side remain · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/claude-window.sh`,
 `ctl` (`start -H claude`), AGC-17, AGC-20, AGC-22, AGC-14
 
 **Provenance (read this before acting).** This number existed for a round as a *phantom*: four HANDOFF blocks
@@ -1114,6 +1114,27 @@ behind the review's BLOCKING set.
 **Not this item.** A hook cannot do it (a `Stop` hook fires every turn and cannot tell an idle boundary from a
 waited-on human — the DEC-007 reasoning); a signal to the harness PID is refused (the devcontainer's PID-1
 lesson); and "just tell the operator to restart" is the status quo this item exists to remove.
+
+**LANDED 2026-15 (`20a5a2d32`) — WANT 1, the request and its receipt.** `ctl relaunch --session S --pane %N
+[--provider/--model/--thinking] [--resume-session-id ID]` writes ONE marker under
+`$CONTROLLER_HOME/relaunch/<session>.request` and exits; `--status` reads it back as
+`none|pending|taken|orphaned|refused` — **from the FILE, never a process name**. Two decisions worth
+keeping: the WRITE path records **no owner** (the verb is a one-shot CLI that exits immediately, so
+an owner there would read `orphaned` seconds later — ownership belongs to whoever TAKES the marker,
+which is what `TAKEN` is for), and **any** existing marker needs `--force` (a taken one names a
+helper holding the request, a pending one is work not yet done, a refused one is a decision a human
+must read first). The bar is **stricter than `ctl compact`'s on purpose**: `ctl compact` accepts an
+`own_turn` pane because a session compacting ITSELF is that state, but a relaunch EXITS the session,
+so an own turn is ending work mid-flight and a draft is someone typing — both are exit 3, nothing
+written.
+
+**TWO PRE-EXISTING DEFECTS in `ctl-compact.py`, found because this verb reuses its classifier rather
+than keeping a second opinion about "idle":** `DRAFT_RE`'s class was `[│>]`, omitting `❯` (U+276F),
+the LIVE prompt marker measured on 2.1.346 — a draft at a real prompt read as an EMPTY input line;
+and `ready` never consulted `draft`/`dialog`, so even with the marker corrected a draft read
+`ready=True` and `preflight` would have let the compaction helper **type over a half-written
+message**. Both fixed with the reasoning at the site and a witness that uses the LIVE marker; the
+36 compact tests pass and the `ready` mutation restores the old verdict.
 
 ## AGC-27 — agctl's declared gate is RED at origin/main: 33 lines of jobs.py/jobs_cli.py have no witness
 
