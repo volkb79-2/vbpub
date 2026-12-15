@@ -89,7 +89,11 @@ every WARN and FAIL. It checks: `$CONTROLLER_HOME` and the host override file
 (the env file is PARSED as NAME=value assignments by `lib.sh` like for every
 controller tool: the doctor flags any other line, and the loader now refuses it
 with the file and line instead of skipping it; a value whose expansion fails is
-refused too, while a valid `A=$(cmd)` substitution still runs); every
+refused too -- including a substitution that fails SILENTLY, which used to be
+carried as an empty value -- while a valid `A=$(cmd)` substitution still runs
+and a SINGLE-QUOTED value stays literal; the supported grammar is variable
+references and `$(...)`/backtick substitution, and any other shell construct in
+a value is refused by name rather than executed); every
 host-table alias (`ssh`, `api_check`, `guard`, `queue_lanes`, the SSH key file with
 mode 600, the pinned `known_hosts` file, `StrictHostKeyChecking=yes`, and -- when the
 `api_check` column is filled in, which the table validator requires -- that the identity
@@ -107,8 +111,13 @@ is running (read from `/proc/<pid>/cmdline`, never probed with a lock or signal;
 the detached start command); and where `$CONTROLLER_HOME` and `CONTROLLER_RUNS_DIR` really live (a
 symlink target inside a git work tree is a warning: `git clean -fdx` would delete it,
 see [`docs/STATE-VS-WORK.md`](docs/STATE-VS-WORK.md)). It prints names and paths only,
-never a value from the env file, the host table or a key. Limit: the env file is
-scanned line by line, so a multi-line assignment reads as a stray line.
+never a value from the env file, the host table or a key: a failed expansion is
+reported by file, line and key, and the loader no longer re-emits the captured
+diagnostic (it may BE the value). Limit: the env file is scanned line by line,
+so a multi-line assignment reads as a stray line. **What it still does: a
+`$(...)` substitution in a host file is a COMMAND THE FILE ASKS TO RUN, so a
+read-only load executes it — that is the price of supporting command
+substitution at all, and it is why the file is host-owned and never committed.**
 
 ## Hygiene notifier (`ctl-hygiene.sh`)
 
