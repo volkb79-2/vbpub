@@ -1157,36 +1157,34 @@ was not answerable by reading anything. Verified finding by finding on 2026-12-1
 10. Remote-gate admission / OOM scope — `a507c661c` (A10/CTL-62) attributes OOM to the lane's
    own cgroup; `2ca453882` re-witnesses the anchor rule after dropping a dead guard.
 
-**NOT FIXED, measured still present on 2026-12-15 (this is the open work):**
-- **#8, directory containment — HALF FIXED 2026-12-15 (`d98eb513a`).** `ctl-session-dir.sh`
-  now measures containment on the RESOLVED path (`realpath -e`, refusing when it cannot
-  resolve), and prints/creates the resolved path. Three shapes are witnessed: a `..` parent,
-  a symlink to an existing outside directory, and a DANGLING symlink — that third one
-  changed the design, because `realpath -e` fails on it and the original fallback treated
-  the link name as a plain leaf, leaving `mkdir` to fail with "File exists" on a path whose
-  containment was never measured.
-  **STILL OPEN — the other half:** `ctl-compact.py` joins caller-supplied
-  `--handoff/--state/--archive/--guidance/--prompt/--log` with `state_dir` and checks neither
-  containment nor that two names do not resolve to one file (so the handover can be
-  replaced by guidance while the command reports the earlier handover write). **Right:**
-  resolve each target, require it under the bound session directory, and refuse a collision
-  before writing anything. That is the next unit.
-- **#9, a read-only path that still executes shell.** The precedence predicate now runs
-  BEFORE the expansion (`lib.sh:152` before the `eval` at `173-175`), so the review's
-  "overridden values still get evaluated" half IS fixed. What remains is that the `eval` is
-  still on the path `ctl-doctor` (a read-only command) takes: the code's own comment says
-  "a command substitution or backtick is still expanded, exactly like sourcing". A
-  `*.local.env` line is host-owned by contract, so this is a stated trust boundary rather
-  than an unbounded defect — but README's "without changing it / never a value from the env
-  file" promise is wider than what the code does. **Right:** make the read-only path inert
-  (keep the literal text) and report only file, line and field on failure; or narrow the
-  README promise to the trust boundary the code actually keeps.
-- **#4, review completion before adjudication (ordering half).** `h-pi-review.sh` and the
-  Codex/Claude review shims were given the shared `read_run_outcome` marker (that is the
-  A4/AGC-10 work), but the child's `<run>.done` is still written by the job wrapper BEFORE
-  the outer review wrapper compares the tree, so a poll can still observe success before a
-  refusal is added. **Right:** let the review OWNER publish one final receipt after a fresh
-  report is saved, and keep the child marker out of the readers' success test until then.
+**RESOLVED 2026-15, with the measurement that closed each one (was: NOT FIXED):**
+- **#8, directory containment — FIXED BOTH HALVES 2026-15.** `ctl-session-dir.sh`
+  (`d98eb513a`) measures containment on the RESOLVED path (`realpath -e`, refusing when it cannot
+  resolve), and prints/creates the resolved path; three shapes witnessed — a `..` parent, a symlink
+  to an existing outside directory, and a DANGLING symlink, which changed the design because
+  `realpath -e` fails on it. `ctl-compact.py` (`43b686ab6`) resolves all six caller-named write
+  targets, requires each under the state dir, and refuses two names that resolve to ONE file.
+  Measured on the pre-fix tree, `--guidance ../x.txt` wrote 13 bytes OUTSIDE the state dir, and
+  `--guidance HANDOFF.md` REPLACED the handover while the run reported the handover's earlier
+  write as landed. Resolution is non-strict deliberately (every target may not exist yet, and
+  non-strict still follows a dangling symlink). 13 witnesses, one per target.
+- **#9, the `eval` on a read-only path — FIXED 2026-15 (`acef1ab51`).** Measured before the fix:
+  `A='lit-$HOME'` expanded (quotes re-decided by `eval`); `A=$(echo x; exit 7)` set A=x and
+  returned 0; `A=$(echo LEAK >&2; false)` returned 0 and assigned EMPTY (the review said the text
+  was echoed twice — it was SWALLOWED instead, which is worse). The loader now: evals ONCE in a
+  SUBSHELL with the substitution's status carried by `&&` (a subshell because `${VAR:?}` EXITS
+  rather than returning non-zero — the main-shell form killed the loader outright, caught by
+  test 5h); keeps a single-quoted value LITERAL; DEFINES the grammar (parameter references and
+  `$(...)`/backticks only, everything else refused by name); and reports failures by FILE, LINE
+  and KEY only, never repeating the captured diagnostic (it may BE the value). Measured on both
+  real host files: 12 parameter references, 0 substitutions, 0 single-quoted values — the
+  narrowing costs nothing. 5 new witnesses (9a-9e); 4 flip on HEAD, 9e passes on both by design.
+- **#4, the child's `.done` precedes adjudication — OPEN, next.** `h-pi-job.sh:1921` writes
+  `EXIT=0 OUTCOME=SUCCESS`; `h-pi-review.sh` launches it in the background (`:514`) and only
+  adjudicates after `wait`. A poller in that window reads "FINISHED EXIT=0 OUTCOME=SUCCESS"
+  (`job-status.sh:340` `finished_line`, `runs.py:76` `state()`), before the wrapper can append
+  `REVIEW-NO-REPORT` / `REVIEW-MODIFIED-TREE`. The wrapper's own `marker_is_ours` guard makes it
+  correct AFTER the fact; the gap is the WINDOW, not the final record.
 
 **A FOURTH FINDING FROM THE SAME ROUND, worse than the three above.** `tests/test-ctl-pane.sh`,
 written for AGC-19 in `96d9cd1e2`, was **never registered in `run-suite.sh`** — it ran in
@@ -1197,6 +1195,6 @@ explicit dispatch list, so a new test needs an entry there or the lane's green s
 about it. This is exactly how `ctl-pane.sh`'s inline config defaults reached a lane that
 failed on them.
 
-**Order.** #8 is first: it is the only one where a caller-supplied value can redirect a WRITE
-outside the directory the command promised. #9 second (the promise-vs-code mismatch), #4 third
-(it needs the same receipt ownership AGC-20/AGC-26 will want).
+**Order, after 2026-15:** #8 and #9 are CLOSED. **#4 is the one remaining BLOCKING finding**, and
+it needs the receipt ownership AGC-20/AGC-26 will want -- so it is the next unit. Beyond it,
+AGC-30 has no open BLOCKING item.
