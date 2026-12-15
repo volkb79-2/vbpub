@@ -984,7 +984,19 @@ nothing).
 
 ## AGC-29 — `ctl job -H opencode` still dispatches, but the operator REMOVED opencode support
 
-**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl:105,160`, `scripts/controller/opencode-impl.sh` → `h-opencode-job.sh`, `scripts/controller/tests/test-ctl.sh`, AGC-21 record §16.2, AGC-14 (closed-as-rejected)
+**State:** FIXED 2026-12-15 in `ee8c29933`, lane `rgw-20261215T065939-p313440-suite-v1001`
+pending. · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl:105,160`, `scripts/controller/opencode-impl.sh` → `h-opencode-job.sh`, `scripts/controller/tests/test-ctl.sh`, AGC-21 record §16.2, AGC-14 (closed-as-rejected)
+
+**Fixed 2026-12-15 (`ee8c29933`).** Three changes, each useless without the others: the `job` arm
+now `refuse`s naming `pi|codex|claude`, the `harness` row reads `opencode  no  -  -  -  -`, and
+**the derivation in `tests/test-ctl.sh` counts only a `run` arm as a dispatch** — a `refuse` arm
+is the opposite of one. That third change is the important one: without it the first two would
+still agree with each other while contradicting the decision, which is precisely how this
+survived. Pinned at both levels (exit 2, the word REMOVED, and an alternative named, so an
+unrelated refusal cannot pass on the exit code alone) and counterfactually checked: restoring
+`run opencode-impl.sh` with the new row produces
+`CAUGHT: opencode job table=- dispatched=yes`. The launcher files stay on disk — the removal is
+dated and reversible, and deleting them would erase the record of the decision.
 
 **Problem.** AGC-21 records a binding operator decision: harness tiers are **claude + pi** first
 grade, **codex** second grade, and **"opencode support REMOVED for now — `ctl` must refuse it with
