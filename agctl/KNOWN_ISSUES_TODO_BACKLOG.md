@@ -357,7 +357,7 @@ default change with a migration question. Decide once, and make `ctl` able to sa
 
 ## AGC-20 — self-restart onto another account/harness disappears with the session
 
-**State:** PARTLY LANDED — wants 2 and 3's mechanism are in (`ee0a43d85` route naming, `ad4699ca4` the relaunch orchestration); want 1 (informing the agent) and the scheduling half remain · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.1, `h-claude-compact.sh`, `pi-compact-resume.sh`, `ctl` (`restart`), AGC-17, AGC-11
+**State:** PARTLY LANDED — the DECISION half is complete end to end (`ee0a43d85` route naming, `ad4699ca4` the orchestration, `3434818d3` the trigger); what remains is the WIRING that runs it unattended (a detached helper polling `agctl limits` → `restart-due` → `route-relaunch.sh`) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.1, `h-claude-compact.sh`, `pi-compact-resume.sh`, `ctl` (`restart`), AGC-17, AGC-11
 
 **Problem.** When an account's session limit gets near zero, the only remedies today are "wait for
 the reset" or "start a different harness by hand". There is no way for an agent to be **informed**
@@ -404,6 +404,25 @@ AGC-11's live reader exists, nothing wires it to a running session), want 3's *s
 (the detached helper and persistent pane exist; nothing schedules a restart for a future condition),
 and the route-aware `ctl restart` itself (this commits the launcher's capability, and `ctl restart`
 still does not pass the flags through). Those are the next slices.
+
+**LANDED 2026-15 (`3434818d3`) — the TRIGGER: when a self-restart is due, and when it must NOT fire.**
+`agctl/src/agctl/restart.py` closes want 1's decision half: `agctl limits` reads the live window
+and `route-relaunch.sh` performs the restart, and this decides *whether* — `runmode.py`'s shape
+again (decide and report, launch nothing). **A decision rather than a watcher, deliberately:** a
+background poller that fires a relaunch is the shape that costs a working session, so the trigger
+is an explicit judgement with a reason and the CALLER applies it. Two rules carry the safety: an
+**`unknown` window NEVER fires** (no measurement is not evidence of exhaustion — the same collapse
+`resume.py`/`launch.py` refuse, here it would restart a healthy session) and a **figure older than
+the policy bound NEVER fires** (it describes a past window). **Hysteresis is required, not
+optional:** `at_or_above` acts and `clear_at_or_below` clears, because without the second number a
+restart landing in the same window fires again immediately; the policy REFUSES a clear threshold at
+or above the act threshold instead of trusting a caller to notice. **A due restart with no
+eligible route REFUSES** (exit 4) and names every candidate and its reason — relaunching onto an
+exhausted account spends the operation and the context for nothing. `restart-due` exposes it with
+exit codes a detached helper can branch on (0 due / 1 not-yet / 4 refused), and a malformed
+`--candidate` is refused by name because `eligible` is the value that FIRES. 14 witnesses; two
+counterfactuals discriminate (promoting `unknown` to exhausted fails one, collapsing staleness
+fails another). Full suite 868 passed.
 
 **LANDED 2026-15 (`ad4699ca4`) — the orchestration: ASK EXIT → WAIT DEAD → RELAUNCH.**
 `scripts/controller/route-relaunch.sh` composes AGC-22's pane reuse with the route naming in
