@@ -12473,8 +12473,10 @@ def prune_run_gate_scratch(repo: Path, project_dir: Path, lanes: dict,
                 key = (str(base), label)
                 counts.setdefault(key, [0, 0, 0, 0, 0])
                 path = base / name
-                if area != "configured-temp" and path == configured_temp_root:
-                    continue  # the configured base is never its own orphan
+                if area != "configured-temp" and (
+                        path == configured_temp_root
+                        or configured_temp_root.is_relative_to(path)):
+                    continue  # preserve the configured base and its ancestors
                 try:
                     info = os.stat(name, dir_fd=fd, follow_symlinks=False)
                 except OSError as exc:
