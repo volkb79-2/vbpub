@@ -1085,8 +1085,8 @@ half of AGC-23's skill item lands.
 
 ## AGC-26 — a session cannot relaunch itself onto newly installed infra
 
-**State:** PARTLY LANDED — want 1 (the request marker + `--status`) is `20a5a2d32`; wants 2 (the detached helper that exits the pane and respawns it) and 3's consumed-by-a-helper side remain · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/claude-window.sh`,
-`ctl` (`start -H claude`), AGC-17, AGC-20, AGC-22, AGC-14
+**State:** PARTLY LANDED — wants 1 (the request marker + `--status`, `20a5a2d32`) and 2 (the DETACHED helper, `25d61c926`) are IN; **what remains is 3's CONSUMER: nothing arms the helper** · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/claude-window.sh`,
+`ctl` (`start -H claude`, `relaunch`, `relaunch-run`), AGC-17, AGC-20, AGC-22, AGC-14
 
 **Provenance (read this before acting).** This number existed for a round as a *phantom*: four HANDOFF blocks
 and five compaction prompts listed "AGC-26" as an open unit while NO backlog entry defined it. It was first
@@ -1145,6 +1145,34 @@ and `ready` never consulted `draft`/`dialog`, so even with the marker corrected 
 `ready=True` and `preflight` would have let the compaction helper **type over a half-written
 message**. Both fixed with the reasoning at the site and a witness that uses the LIVE marker; the
 36 compact tests pass and the `ready` mutation restores the old verdict.
+
+**LANDED 2026-15 (`25d61c926`) — WANT 2, the detached helper.** `ctl relaunch-run <marker>` waits
+for the pane to reach an idle boundary, types **the harness's OWN exit verb** (`/exit` claude,
+`/quit` pi), waits for `pane_dead`, and respawns the pane with the marker's route. The respawn is
+DELEGATED to `route-relaunch.sh` rather than reimplemented — a second "ask, wait, relaunch" would
+be a second place for the order to be wrong. It is launched `setsid nohup`, never from the session
+it is about (that session is the one that exits), and it never sends a signal.
+
+**THE DEFECT ITS OWN TEST CAUGHT, recorded because it would be re-made otherwise.** The helper
+first reused `ctl-compact.py`'s `ready`, which ACCEPTS `own_turn` (harness generating, empty
+prompt) because a session compacting ITSELF is exactly that state. Measured 2026-12-15: a pane
+showing `esc to interrupt` above an empty prompt read `ready=True`, so the helper would have typed
+`/exit` **into a running turn**. The relaunch bar is the one `ctl-relaunch.py` already states —
+**idle AND not draft AND not dialog** — and the general rule is that a reused predicate carries
+the CALLER it was designed for.
+
+**TWO VOCABULARY CORRECTIONS the test forced** (both in `ctl-relaunch.py`):
+* `--harness` is REQUIRED to write a request and is RECORDED: the exit verb and the launcher both
+  come from it, so a marker without one makes the helper guess which program it is about to end;
+* **`DONE` is a terminal state.** Before it a SUCCESSFUL relaunch left a marker reading `orphaned`
+  the moment its helper exited — the same word a CRASHED helper leaves, so "it worked" and "it
+  died" were indistinguishable from the file. `REFUSED` now covers every refusal after the read,
+  with its reason as a field.
+
+**WHAT REMAINS — want 3's CONSUMER.** Nothing arms the helper. `ctl relaunch` writes a marker and
+exits BY DESIGN (it must be safe to call from inside the session it is about), so whatever calls
+`ctl relaunch-run` is a separate decision — the same shape AGC-20's join faces, and it must not be
+a naive `while true` poller for the same reason.
 
 ## AGC-27 — agctl's declared gate is RED at origin/main: 33 lines of jobs.py/jobs_cli.py have no witness
 
