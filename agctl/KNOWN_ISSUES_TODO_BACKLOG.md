@@ -1085,7 +1085,7 @@ half of AGC-23's skill item lands.
 
 ## AGC-26 — a session cannot relaunch itself onto newly installed infra
 
-**State:** PARTLY LANDED — wants 1 (the request marker + `--status`, `20a5a2d32`) and 2 (the DETACHED helper, `25d61c926`) are IN; **what remains is 3's CONSUMER: nothing arms the helper** · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/claude-window.sh`,
+**State:** PARTLY LANDED — wants 1 (the request marker + `--status`, `20a5a2d32`) and 2 (the DETACHED helper, `25d61c926`, corrected in `808efeec1`) are IN; **what remains is 3's CONSUMER: nothing arms the helper** · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/claude-window.sh`,
 `ctl` (`start -H claude`, `relaunch`, `relaunch-run`), AGC-17, AGC-20, AGC-22, AGC-14
 
 **Provenance (read this before acting).** This number existed for a round as a *phantom*: four HANDOFF blocks
@@ -1168,6 +1168,43 @@ the CALLER it was designed for.
   the moment its helper exited — the same word a CRASHED helper leaves, so "it worked" and "it
   died" were indistinguishable from the file. `REFUSED` now covers every refusal after the read,
   with its reason as a field.
+
+**LANDED 2026-15 (`808efeec1`) — THE LANE CAUGHT WHAT THE TESTS COULD NOT, twice over.**
+
+The lane on `25d61c926` failed exit 1 with **one** finding and **every other step passing**: the
+helper carried four INLINE timing defaults (`CTL_RELAUNCH_RUN_IDLE_TRIES=600`, `_POLL=2`,
+`_DEAD_TRIES=120`, `_EXIT_TRIES=30`). That is the config-centralization rule, and the estate had
+already paid for it once — `ctl-pane.sh` shipped its two cadences inline and the same suite step
+caught it (AGC-19). The waits are estate policy ("how long before concluding a pane will never
+settle"), not properties of the file, so they now live in `.env.controller` as
+`CTL_RELAUNCH_{IDLE_TRIES,POLL_SECONDS,DEAD_TRIES,EXIT_TRIES}` and are read through
+ctl-compact.py's `read_caps`, which REFUSES a missing key rather than guessing. The helper gained
+`--defaults` so a test can supply its own four numbers: without that seam the helper's own test
+**hung for twenty minutes** in its "never idle" scenario, which is how the change announced itself.
+
+**`--harness pi` COULD NEVER BE WRITTEN, and no test noticed.** `ctl-relaunch.py` judged the pane
+with ctl-compact.py's `preflight`, and that function refuses any pane that is not a Claude Code
+session — correctly, because every one of ITS callers types `/compact`. Measured 2026-12-15 with a
+fake tmux: **every** pi request died on "not a Claude Code session" before the harness was even
+consulted, so the verb existed for a pi relaunch it could not record. A pi pane has no `❯` (that
+is Claude's marker), so only pi-resume-lib.sh's rule/editor rule can read it. The Claude branch
+keeps the full preflight; the pi branch runs pi-resume-lib.sh's `pane_state` and holds the SAME
+three-term bar (idle AND not draft AND not dialog). **This is the "a reused predicate carries its
+CALLER" lesson a tenth time, in a new shape: the predicate was right, the caller was wrong.**
+
+**A THIRD DEFECT, found while fixing the second.** The helper's own pane check accepted
+`claude`/`node`/`pi` INDISCRIMINATELY, so a pi marker found in a claude pane passed — and the
+helper would have typed pi's `/quit` **into a running Claude session**, the exact mistake
+`route-relaunch.sh --quit` exists to prevent. It now requires the pane to run the harness the
+MARKER names (`claude` accepts `node`, because Claude Code runs under node; `pi` accepts `pi`) and
+refuses in both directions with nothing typed.
+
+Witnesses added: the pi READY path is proven against pi's **real measured layout** (two U+2500
+rules with the editor between them and the `NN.N%/NNNk (auto)` footer, no `❯`); a busy status on
+the top rule and a half-typed editor are both refusals; a defaults file missing a cadence refuses
+rather than inventing a wait; each harness/pane mismatch refuses. Two mutants registered and both
+KILLED on their named property (`ctl-relaunch-run-any-harness-in-any-pane`,
+`ctl-relaunch-claude-preflight-for-pi`).
 
 **WHAT REMAINS — want 3's CONSUMER.** Nothing arms the helper. `ctl relaunch` writes a marker and
 exits BY DESIGN (it must be safe to call from inside the session it is about), so whatever calls
