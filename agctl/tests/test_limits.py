@@ -21,8 +21,20 @@ def element(label: str, *, id: str, harness: str, provider: str, extra: str = ""
 
 
 def registry_of(tmp_path: Path, *elements: str) -> accounts.AccountRegistry:
+    """Build a registry, with every LIVE account's home CREATED under `tmp_path`.
+
+    The homes must exist on the machine that runs this, not on the machine that wrote it:
+    `~/.codex2` exists on a developer's host and not in the gate container, and the reader
+    skips the injected query for a missing home — so a tilde fixture silently stopped
+    exercising the code it exists to prove (the agctl lane caught exactly that).
+    """
+
+    home = tmp_path / "codex-home"
+    home.mkdir(exist_ok=True)
     path = tmp_path / "accounts.toml"
-    path.write_text(HEADER + "".join(elements), encoding="utf-8")
+    path.write_text(
+        HEADER + "".join(elements).replace("~/.codex2", str(home)), encoding="utf-8"
+    )
     return accounts.load(path)
 
 
