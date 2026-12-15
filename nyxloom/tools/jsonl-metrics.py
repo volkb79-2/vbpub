@@ -1165,6 +1165,320 @@ PI_KNOWN_RECORD_TYPES = frozenset({
 })
 
 
+# --------------------------------------------------------------------------
+# pressure (AGC-16) — how full is the window, and is this a good place to compact
+# --------------------------------------------------------------------------
+
+# A compaction trigger is set in ABSOLUTE tokens (`context-policy.json`: soft
+# 220000, hard 252000, controller force 300000) while the ceiling it is measured
+# AGAINST lives in the harness's own settings. Two files carry one, and they
+# disagreed on 2026-12-15: `~/.claude/settings.json` top-level 800000 with
+# `modelSettings.deepseek-v4.1-flash-eco.autoCompactWindow` 300000, and
+# `~/.config/claude-od/settings.json` top-level 300000 with no modelSettings. A
+# fill number reported without the ceiling in force, and without WHICH file
+# supplied it, is the estate's recurring defect -- a number measured against a
+# denominator nobody checked. Hence every pressure row carries `window` plus
+# `window_source` naming the file and the key.
+#
+# `autoCompactWindow` may hold the STRING "auto" (10 of 11 modelSettings entries
+# here do): Claude Code reads that as "use the model's real window", which is NOT
+# a figure this tool can establish. Reporting it as a default would be the same
+# error in a new costume, so it is refused and the row says `unknown`.
+WINDOW_SETTINGS_PATHS = ("~/.claude/settings.json", "~/.config/claude-od/settings.json")
+
+# How much of the transcript to consider "filling now" for the rate estimate. Too
+# few calls makes the slope noise; too many hides a recent step change.
+PRESSURE_RATE_CALLS = 20
+
+
+def _window_value(raw) -> int | None:
+    """A usable autoCompactWindow figure, or None. A bool and a string -- including
+    the literal "auto" -- are NOT figures."""
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+        return raw
+    return None
+
+
+def _has_usage(call: Call) -> bool:
+    """True unless all four usage buckets are zero (an absent request row)."""
+    return any((call.input_tokens, call.cache_read, call.cache_creation, call.output_tokens))
+
+
+def _positive_window_arg(value: str) -> int:
+    """argparse type for a real, positive caller-established token ceiling."""
+    try:
+        parsed = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("window must be a positive integer") from error
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("window must be a positive integer")
+    return parsed
+
+
+def window_for_model(model: str | None, settings_paths=None,
+                     home: str | Path | None = None) -> tuple[int | None, str]:
+    """(window, source) for a transcript's model, or (None, "unknown").
+
+    Tries each settings file's ``modelSettings.<model>.autoCompactWindow`` -- by
+    the written name first, then without its ``[context]`` suffix and without a
+    trailing ``-YYYYMMDD`` stamp -- then the file's top-level ``autoCompactWindow``.
+    ``source`` names the FILE and KEY that supplied the figure, because "300000"
+    from the operator's global settings and "300000" from a launcher override
+    are not the same claim, and a later disagreement is only diagnosable if the
+    provenance was recorded when it was read.
+
+    An absent, unreadable or malformed file is skipped. A matching model-specific
+    or top-level "auto" explicitly delegates the window to the harness, so the
+    result is ``(None, "unknown")`` rather than a top-level/lower-priority fallback.
+    A miss everywhere is also ``(None, "unknown")``. Never a default.
+    """
+    # Resolved HERE rather than as a default argument, which binds once at import:
+    # a witness that wants a fixture tree instead of this host's real settings has
+    # to be able to redirect the search, and a call-time read is what makes that
+    # seam real rather than decorative.
+    if settings_paths is None:
+        settings_paths = WINDOW_SETTINGS_PATHS
+    base = Path(home) if home is not None else Path.home()
+    names = []
+    if model:
+        bare = re.sub(r"\[[^\]]*\]$", "", model)
+        names = [model, bare, re.sub(r"-\d{8}$", "", bare)]
+    for settings in settings_paths:
+        # A leading `~/` resolves under `base`, which IS `Path.home()` in
+        # production and a fixture tree in a witness. An absolute path means what
+        # it says either way.
+        text = str(settings)
+        path = base / text[2:] if text.startswith("~/") else Path(text).expanduser()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        per_model = data.get("modelSettings")
+        if isinstance(per_model, dict):
+            for name in names:
+                entry = per_model.get(name)
+                if not isinstance(entry, dict):
+                    continue
+                raw = entry.get("autoCompactWindow")
+                value = _window_value(raw)
+                if value is not None:
+                    return value, f"{path}:modelSettings.{name}.autoCompactWindow"
+                if raw == "auto":
+                    # This model-specific setting explicitly delegates the window
+                    # to the harness. A top-level figure (or another settings file)
+                    # is not the ceiling in force for this model.
+                    return None, "unknown"
+        raw = data.get("autoCompactWindow")
+        value = _window_value(raw)
+        if value is not None:
+            return value, f"{path}:autoCompactWindow"
+        if raw == "auto":
+            return None, "unknown"
+    return None, "unknown"
+
+
+def _transcript_model(path: Path) -> str | None:
+    """The model named by the transcript's own usage records, newest seen.
+
+    ``iter_jsonl_records`` yields ``(line_index, record)`` PAIRS; unpacking it as
+    records alone silently finds no model, and the lookup then falls through to
+    the top-level ``autoCompactWindow`` -- the wrong denominator rather than an
+    unknown one, which is why this is pinned by a witness on a real shape.
+    """
+    from nyxloom.session_extract.usage_records import claude_usage_record
+
+    model = None
+    marker = str(path)
+    for _index, record in iter_jsonl_records(path):
+        usage = claude_usage_record(record, marker=marker)
+        if (usage is not None and usage.usage_payload_observed
+                and usage.model):
+            model = usage.model
+    return model
+
+
+def growth_rate(calls: list[Call]) -> dict:
+    """(tokens per call, call index, basis) for the run's RECENT growth.
+
+    Two choices matter and both are forced by the data rather than by taste:
+
+    1. Calls whose ENTIRE usage is zero are excluded. Measured on this session's
+       own transcript 2026-12-15: 527 of 4500 calls carry ``context == 0``, and
+       every one of them is also zero in ``output_tokens`` -- they are not empty
+       requests, they are usage blocks absent from the record. Including them
+       makes the growth series DIVE to zero at a percentile point and turns a
+       fill rate into nonsense (the 25 %-of-calls row of that very run reads 0
+       tokens while the 10 % row reads 237,035).
+    2. The slope is measured over the LAST ``PRESSURE_RATE_CALLS`` kept calls,
+       not over the whole run, because a long session's average growth says
+       nothing about what the next few calls will cost.
+
+    ``basis`` names how many calls the slope used, so a caller can tell a
+    measured rate from a two-point guess.
+
+    3. A fill that DROPS is a compaction (or a context edit), not a negative
+       growth rate. Measured on the same transcript: idx 4491 reads 203,429 and
+       idx 4494 reads 49,342 -- the session's own `/compact`, minutes before this
+       tool was run. Left in, it drags the slope to -5,408 tok/call, and a
+       controller told "you are shrinking" never compacts. The rate is therefore
+       measured over the current FILLING SEGMENT only: the calls from the newest
+       reset onward, where a reset is any step that drops the fill by more than
+       half. When that segment is too short to slope, tokens_per_call is None and
+       ``since_reset`` says why rather than reporting a post-compaction ramp as
+       the session's growth.
+    """
+    all_calls = calls
+    kept = [c for c in calls if _has_usage(c)]
+    reset_idx = None
+    for i in range(1, len(kept)):
+        if kept[i].context < kept[i - 1].context / 2:
+            reset_idx = i
+    segment = kept[reset_idx:] if reset_idx is not None else kept
+    basis = {"kept": len(kept), "skipped": len(all_calls) - len(kept),
+             "segment": len(segment), "since_reset": reset_idx is not None}
+    if len(segment) < 2:
+        return {"tokens_per_call": None, "from_idx": None, "to_idx": None,
+                "basis": basis}
+    tail = segment[-PRESSURE_RATE_CALLS:]
+    first, last = tail[0], tail[-1]
+    span = last.idx - first.idx
+    rate = (last.context - first.context) / span
+    return {
+        "tokens_per_call": None if rate is None else round(rate, 1),
+        "from_idx": first.idx,
+        "to_idx": last.idx,
+        "basis": basis,
+    }
+
+
+def pressure_row(path: Path, window: int | None = None, source: str = "",
+                 all_boundaries: bool = False, settings_paths=None) -> dict:
+    """One transcript's compaction pressure: fill, ceiling, headroom, rate, boundaries.
+
+    ``fill`` is the numerator -- ``Call.context``, i.e. input plus cache read plus
+    cache creation, the tokens actually re-sent -- and ``window`` is the
+    denominator actually in force. When the denominator cannot be established
+    ``window`` is None and every derived ratio is None too: an unknown fill
+    PERCENTAGE is the honest answer, and 0 % or some default would read as
+    "room to spare" in exactly the case where a session may be about to compact.
+    """
+    if window is not None:
+        if _window_value(window) is None:
+            raise ValueError("window must be a positive integer")
+        if not source.strip():
+            raise ValueError("window-source is required with window")
+    calls = load_calls(path)
+    shape = _pi_stream_header(path)["shape"]
+    kept = [c for c in calls if _has_usage(c)]
+    fill = kept[-1].context if kept else None
+
+    if window is None:
+        detected, detected_source = window_for_model(_transcript_model(path),
+                                                     settings_paths=settings_paths)
+        window, source = detected, detected_source
+
+    headroom = None
+    percent = None
+    if window is not None and fill is not None:
+        headroom = window - fill
+        percent = round(100 * fill / window, 1)
+
+    rate = growth_rate(calls)
+
+    bounds = []
+    boundary_error = ""
+    try:
+        bounds = detect_boundaries(path)
+    except Exception as error:
+        # A scanner that could not run has NOT found "no boundary ahead" -- the
+        # two look identical to a caller and mean opposite things. The row says
+        # which happened.
+        bounds, boundary_error = [], str(error) or type(error).__name__
+    near = "UNKNOWN" if boundary_error else None
+    if kept and bounds:
+        rows = [b for b in sorted(bounds, key=lambda b: b.call_idx)
+                if b.call_idx >= kept[-1].idx]
+        if all_boundaries:
+            near = [{"call_idx": b.call_idx, "kind": b.kind, "detail": b.detail}
+                    for b in rows[:10]]
+        elif rows:
+            near = {"call_idx": rows[0].call_idx, "kind": rows[0].kind,
+                    "detail": rows[0].detail, "calls_ahead": rows[0].call_idx - kept[-1].idx}
+
+    return {
+        "calls": len(calls),
+        "kept_calls": len(kept),
+        "shape": shape,
+        "fill": fill,
+        "window": window,
+        "window_source": source or "unknown",
+        "headroom": headroom,
+        "percent": percent,
+        "growth": rate,
+        "next_boundary": near,
+        "boundary_error": boundary_error,
+    }
+
+
+def cmd_pressure(args) -> None:
+    out = {}
+    settings_paths = (WINDOW_SETTINGS_PATHS if getattr(args, "settings", None) is None
+                      else args.settings)
+    for path_str in args.files:
+        path = Path(path_str)
+        row = pressure_row(path, args.window, getattr(args, "window_source", "") or "",
+                           args.boundaries, settings_paths=settings_paths)
+        if args.json:
+            out[path.name] = row
+            continue
+        print(f"=== {path.name} ===")
+        if row["fill"] is None:
+            print("  (no assistant/usage lines found)")
+            continue
+        window = row["window"]
+        if window is None:
+            print(f"  fill={row['fill']:,} tok  window=UNKNOWN  headroom=UNKNOWN  fill%=UNKNOWN")
+            print(f"  window source: {row['window_source']}")
+            print("  (no settings file names a usable autoCompactWindow for this model; "
+                  "a percentage would be a number measured against a denominator nobody checked)")
+        else:
+            print(f"  fill={row['fill']:,} tok of {window:,} "
+                  f"({row['percent']}%, headroom {row['headroom']:,})")
+            print(f"  window source: {row['window_source']}")
+        g = row["growth"]
+        note = (f"kept {g['basis']['kept']}, skipped {g['basis']['skipped']} with no usage"
+                + (", measured since the last compaction" if g["basis"]["since_reset"] else ""))
+        if g.get("tokens_per_call") is None:
+            reason = ("too few calls since the last compaction" if g["basis"]["since_reset"]
+                      else "too few usable calls to measure a slope")
+            print(f"  growth: UNKNOWN ({reason}; {note})")
+        else:
+            print(f"  growth: {g['tokens_per_call']:+,} tok/call over calls "
+                  f"{g['from_idx']}..{g['to_idx']} ({note})")
+            if (window is not None and row["headroom"] > 0
+                    and g["tokens_per_call"] > 0):
+                left = row["headroom"] / g["tokens_per_call"]
+                print(f"  calls-to-ceiling at that rate: {left:.0f}")
+        b = row["next_boundary"]
+        if row["boundary_error"]:
+            print(f"  next boundary: UNKNOWN — the scanner could not run "
+                  f"({row['boundary_error']}); this is not the same as 'none'")
+        elif isinstance(b, list):
+            print(f"  boundaries ahead: {len(b)}")
+            for r in b:
+                print(f"    call {r['call_idx']:>6}  {r['kind']:<17} {r['detail'][:50]}")
+        elif b:
+            print(f"  next boundary: call {b['call_idx']} ({b['calls_ahead']} ahead) "
+                  f"{b['kind']} — {str(b['detail'])[:50]}")
+        else:
+            print("  next boundary: none detected ahead")
+        print()
+    if args.json:
+        print(json.dumps(out, indent=2))
+
+
 def _pi_stream_header(path: Path) -> dict:
     """Inspect only the head needed to distinguish a pi run from stored data."""
     session = None
@@ -3074,7 +3388,47 @@ def main():
     p_th.add_argument("--json", action="store_true")
     p_th.set_defaults(func=cmd_threshold)
 
+    p_pr = sub.add_parser("pressure",
+                           help="how full the window is: fill, the ceiling IN FORCE and "
+                                "where it came from, growth rate, and the next coherent "
+                                "boundary ahead",
+                           description="Report compaction pressure for each transcript. "
+                           "`fill` is the tokens actually re-sent (input + cache read + "
+                           "cache creation); `window` is the autoCompactWindow the "
+                           "harness's own settings files name for this transcript's "
+                           "MODEL, searched in ~/.claude/settings.json then "
+                           "~/.config/claude-od/settings.json (modelSettings.<model> "
+                           "first, then top-level). A matching \"auto\" explicitly asks "
+                           "the harness for that model's real window and blocks fallback. "
+                           "When no usable figure can be established -- absent, unreadable, "
+                           "or \"auto\" -- the percentage is UNKNOWN rather than measured "
+                           "against a guessed denominator. --window states a figure the "
+                           "caller HAS established and must be paired with "
+                           "--window-source, so a reported percentage always names where "
+                           "its denominator came from. `next boundary` is the first "
+                           "detected coherent checkpoint at or after the newest usable "
+                           "call.")
+    p_pr.add_argument("files", nargs="+")
+    p_pr.add_argument("--window", type=_positive_window_arg, default=None,
+                       help="a ceiling the caller has established, in tokens")
+    p_pr.add_argument("--window-source", default="",
+                       help="where --window came from; required with --window")
+    p_pr.add_argument("--boundaries", action="store_true",
+                       help="list the first boundaries ahead instead of only the next")
+    p_pr.add_argument("--settings", action="append", default=None,
+                       metavar="PATH",
+                       help="a settings file to search for autoCompactWindow, in order; "
+                            "repeatable. Default: ~/.claude/settings.json then "
+                            "~/.config/claude-od/settings.json")
+    p_pr.add_argument("--json", action="store_true")
+    p_pr.set_defaults(func=cmd_pressure)
+
     args = ap.parse_args()
+    if args.cmd == "pressure":
+        if args.window is not None and not args.window_source.strip():
+            ap.error("pressure --window requires --window-source")
+        if args.window is None and args.window_source:
+            ap.error("pressure --window-source requires --window")
     args.func(args)
 
 
