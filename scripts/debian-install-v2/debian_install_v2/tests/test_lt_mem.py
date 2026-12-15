@@ -380,12 +380,12 @@ def test_min_free_floor_refuses_garbage(tmp_path):
     assert proc.read_text() == "abc\n"
 
 
-def test_min_free_unit_runs_after_sysctl_and_is_installed(tmp_path):
+def test_min_free_unit_runs_from_the_root_subvolume_after_sysctl(tmp_path):
     installer = make(tmp_path)
     installer._configure_zswap()
     writes = installer.actions.dry_run_writes
     assert "After=systemd-sysctl.service" in writes["/etc/systemd/system/vbpub-min-free-floor.service"]
-    assert "FLOOR_KB=65536" in writes["/usr/local/sbin/vbpub-min-free-floor"]
+    assert "FLOOR_KB=65536" in writes["/usr/lib/vbpub/vbpub-min-free-floor"]
 
 
 def test_oomd_config_matches_gstammtisch():
