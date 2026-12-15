@@ -497,7 +497,39 @@ outside P01's file list, which is why this is filed rather than fixed here.
 
 ## AGC-8 — pi route readiness and run mode are bash flags a caller can get wrong
 
-**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** scripts/controller/README.md "OpenAI subscription routes", scripts/controller/pi-impl.sh (:1360-1376 subscription readiness, :1471 run mode), scripts/controller/pi-review.sh, scripts/controller/pi-auth-reseed.py, CTL-111
+**State:** CLOSED 2026-12-15 — (a) readiness `a5d502b4f` (lane PASS); (b) run mode
+`d987599d2` (lane PASS). `auth reseed` is NOT in these commits and is filed separately
+below as the remainder. · **Severity:** high · **Owner:** vbpub-agctl · **Links:** scripts/controller/README.md "OpenAI subscription routes", scripts/controller/pi-impl.sh (:1360-1376 subscription readiness, :1471 run mode), scripts/controller/pi-review.sh, scripts/controller/pi-auth-reseed.py, CTL-111
+
+**AGC-8(b) CLOSED (`d987599d2`, PASS by `rgw-20261215T021625-p3732209-assay-v1001`:
+R0/R1/R3 all PASS, canary detected).** `agctl run` / `agctl review` decide and REPORT the
+mode before a launch and WRITE NOTHING — the record stays the launcher's
+(`<runs-dir>/<name>.mode`) — so the decision moved to a verb without creating a second
+writer of pi-impl.sh's contract. The rules are pi-impl.sh's own recorded contract
+(:115-135), restated so a test holds the two to each other: review is sticky per run name
+and session, review in ANY source forces review, implementer over a recorded review is
+REFUSED rather than downgraded, and `review` cannot select implementer argv. Reading
+fails CLOSED to review: the two mistakes are not equally expensive.
+
+**REMAINDER, filed not done:** `agctl auth reseed` (wrapping `pi-auth-reseed.py`, dry-run
+first, no token on stdout) is the third bullet of this item's "Wanted" and is NOT in either
+commit above. It needs a design decision about where a reseed's own record lives, so it is
+left explicit rather than claimed.
+
+
+
+**AGC-8(a) CLOSED (`a5d502b4f`, judged PASS by `rgw-20261215T020811-p3707956-assay-v1001`:
+R0/R1/R3 all PASS, canary detected, `binding = verified`).** `agctl pi check` owns the
+readiness decision: the probe passes `PI_CODING_AGENT_DIR` and passes `HOME` through
+UNCHANGED (both halves asserted in `tests/test_pi.py`), and the closed vocabulary is
+`ready` / `invalid` / `not-configured` / `not-ready-other` / `unreachable` with
+`not-configured` and `invalid` deliberately separate. Measured on pi 1.10.0: the JSON is
+the authority and the exit code is not (0/1/2 alone cannot tell `invalid` from a crash,
+and it discards `authType`/`reason`). Four refusals: a non-pi account named explicitly,
+a pi account with no `auth_home`, a missing agent directory (reported without starting
+pi), and an unparseable answer (`unreachable`, quoting pi's exit code).
+
+
 
 **Problem.** Two decisions that a caller must get exactly right today live in shell arguments and
 environment variables, and both were measured wrong on 2026-12-09:
