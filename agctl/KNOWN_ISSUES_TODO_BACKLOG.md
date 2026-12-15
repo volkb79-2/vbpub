@@ -326,9 +326,10 @@ persistent pane, both of which already exist.
 
 ## AGC-21 — routine operations need agent-written mini scripts; the tool is missing verbs
 
-**State:** open — A5 FIXED 2026-12-14 (`2c60d1171`, plan-then-apply); A6 FIXED in TWO parts:
-the CLAUDE half in `a05ed786d` (the `tmux()` wrapper) and the PI half in `2f5f9e3ae` (the
-proof, below). ·
+**State:** open — A5 FIXED 2026-12-14 (`2c60d1171`, plan-then-apply); **A6 CLOSED 2026-12-15**, in
+TWO parts: the CLAUDE half in `a05ed786d` (the `tmux()` wrapper) and the PI half in `2f5f9e3ae`
+(the proof), judged by `rgw-20261215T033730-p3973595-suite-v1001`:
+**`SUMMARY: PASS checks=651 reported=651 killed=651`**, zero survivors, `binding = verified`. ·
 **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.2, `.controller-state` archiving convention, `resume-read.sh`, compaction guidance/prompt files
 
 **A5 FIXED (`2c60d1171`).** `ctl compact` used to persist the HANDOVER block and only then run the
