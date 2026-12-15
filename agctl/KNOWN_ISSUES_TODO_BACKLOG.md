@@ -498,8 +498,10 @@ outside P01's file list, which is why this is filed rather than fixed here.
 ## AGC-8 — pi route readiness and run mode are bash flags a caller can get wrong
 
 **State:** CLOSED 2026-12-15 — (a) readiness `a5d502b4f` (lane PASS); (b) run mode
-`d987599d2` (lane PASS). `auth reseed` is NOT in these commits and is filed separately
-below as the remainder. · **Severity:** high · **Owner:** vbpub-agctl · **Links:** scripts/controller/README.md "OpenAI subscription routes", scripts/controller/pi-impl.sh (:1360-1376 subscription readiness, :1471 run mode), scripts/controller/pi-review.sh, scripts/controller/pi-auth-reseed.py, CTL-111
+`d987599d2` (lane PASS); (c) `auth reseed` `5ade8b25b` (lane PASS by
+`rgw-20261215T022852-p3768676-assay-v1001`: R0/R1/R3 all PASS, 2912/2912 statements and
+1056/1056 branches, canary `control_outcome: PASS`, `binding = verified`). All three bullets
+of "Wanted" are implemented. · **Severity:** high · **Owner:** vbpub-agctl · **Links:** scripts/controller/README.md "OpenAI subscription routes", scripts/controller/pi-impl.sh (:1360-1376 subscription readiness, :1471 run mode), scripts/controller/pi-review.sh, scripts/controller/pi-auth-reseed.py, CTL-111
 
 **AGC-8(b) CLOSED (`d987599d2`, PASS by `rgw-20261215T021625-p3732209-assay-v1001`:
 R0/R1/R3 all PASS, canary detected).** `agctl run` / `agctl review` decide and REPORT the
@@ -511,10 +513,23 @@ and session, review in ANY source forces review, implementer over a recorded rev
 REFUSED rather than downgraded, and `review` cannot select implementer argv. Reading
 fails CLOSED to review: the two mistakes are not equally expensive.
 
-**REMAINDER, filed not done:** `agctl auth reseed` (wrapping `pi-auth-reseed.py`, dry-run
-first, no token on stdout) is the third bullet of this item's "Wanted" and is NOT in either
-commit above. It needs a design decision about where a reseed's own record lives, so it is
-left explicit rather than claimed.
+**(c) CLOSED (`5ade8b25b`).** The remainder above is now done, and the design decision it
+was waiting on is recorded here rather than in a file nobody reads: **a reseed has no
+record of its own.** It writes the target's `auth.json` in place, and the file's own
+`expires` claim IS the record — a second bookkeeping file would be a copy that can disagree
+with the credential it describes, which is the same class of drift AGC-11 removed. The
+`Plan` therefore carries presence booleans and both expiries (new from the source token's
+`exp`, old from the target file), `--apply` is required to write, and no token value can
+reach either report.
+
+`agctl auth reseed` ports `pi-auth-reseed.py` as a module, not a subprocess (AGC-6's split:
+agctl decides, the bash kit executes, and that script is still rollback-owned). Both ends
+come from the account registry by LABEL, replacing the script's `~/.pi-codex-<account>`
+string concatenation. The refusals are the script's, verbatim in meaning: absent source,
+`auth_mode != chatgpt` (an API key cannot refresh), missing access/refresh, a token that is
+not a JWT or has no `exp`, and a token already expired (the fix is `codex login`). The
+write shape is likewise its own — 0700 dir, 0600 file, temp + `os.replace`, other providers
+preserved — so a partial write cannot leave a half-written credential.
 
 
 
