@@ -44,8 +44,8 @@ no separate version number, so entries are grouped by the work that landed.
 - **Measured (unit 7/B3, `docs/UNIT7-B3-COUNTERFACTUAL-2026-12-14.md`):** on
   `b0e61dd5`'s transcript the 30000 budget yields ZERO prose blocks, 40000 yields 52 and
   the installed tool's own preset default 50000 yields 107. The loss is the BUDGET
-  NUMBER, not the selector: the protected class (105 operator turns + 49 interview
-  answers) alone exceeds 30000. The selector is unchanged and no `nyxloom` code moved.
+  NUMBER, not the selector: at 30000 the protected class IS the whole document
+  (29,705 tokens of 29,705, overrunning by 217). The selector is unchanged and no `nyxloom` code moved.
 
 
 ### Decisions outlive state: DECISIONS.md, the D rules, and the decision warning (2026-12-14)
