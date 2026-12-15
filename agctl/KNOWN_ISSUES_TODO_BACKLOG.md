@@ -1209,8 +1209,9 @@ The seven in the "FIXED" list above were fixed earlier. **Every one of the ten i
 fixed with the commit that fixed it or fixed here with its measurement** -- the tracking entry
 exists precisely so that question is answerable by reading one file.
 
-**Not verified by a lane yet:** `43b686ab6` (#8's `ctl-compact.py` half), `acef1ab51` (#9) and
-`8c377f201` (#4) all landed AFTER the only lane that has passed, `rgw-20261215T095620-…` on
-`cf913923d` (`PASS checks=651 reported=651 killed=651`, 2165 s). Each is witnessed by its own
-suite and its own counterfactual, but a green lane is independent evidence (see the round's own
-lesson: gate PASS and review-clean are independent). A lane on `8c377f201` is in flight.
+**LANE-VERIFIED 2026-15.** Two suite lanes on v1001, both strong form:
+`rgw-20261215T095620-…` on `cf913923d` (`PASS checks=651 reported=651 killed=651`, 2165 s)
+and **`rgw-20261215T104600-p1702002-suite-v1001` on `8c377f201` (`PASS checks=651
+reported=651 killed=651`, 2228 s)**, both collected. `8c377f201` contains #8's `ctl-compact.py`
+half (`43b686ab6`), #9 (`acef1ab51`) and #4, so all three are now certified by a lane — the
+first lane passed on a head that predated them, which is exactly why the second was run.
