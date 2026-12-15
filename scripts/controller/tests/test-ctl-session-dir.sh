@@ -106,6 +106,27 @@ else
   bad "print-export emitted the caller's spelling: $out"
 fi
 
+# --- the STATE root is configurable, and it is not the script's location ------------
+# The deployed flat bin/ (PLAN-2026-12-PRODUCT.md §4b) puts this script somewhere under
+# /opt/mdt/controller/<version>/bin/, where `$SCRIPT_DIR/../..` is an install path and NOT
+# the operator's checkout. Without an override a deployed copy creates session dirs under
+# the install tree and reports nothing wrong, so the override is the whole reason this
+# script can be deployed. Measured against the REAL script (not a copy) only for the
+# resolution CONTRACT; the directory it would create is in a throwaway root either way.
+OTHER=$ROOT/state-root
+mkdir -p -- "$OTHER/.controller-state/sessions"
+out=$(CTL_SESSION_REPO=$OTHER "$sd" core --id ovr 2>&1)
+if [[ $out == "$OTHER/.controller-state/sessions/ovr" ]]; then
+  ok 'CTL_SESSION_REPO moves the session root off the script location'
+else
+  bad "CTL_SESSION_REPO was not honoured (got: $out)"
+fi
+if [[ -d $OTHER/.controller-state/sessions/ovr && ! -d $FAKE/.controller-state/sessions/ovr ]]; then
+  ok 'the override creates the directory under the named root, not beside the script'
+else
+  bad 'the override did not move where the session directory is created'
+fi
+
 # --- the real checkout is never touched ---------------------------------------------
 # An `A && ok || bad` chain is not if-then-else (SC2015): use a real branch, because
 # here the two outcomes are the two VERDICTS and running both would be nonsense.
