@@ -457,9 +457,9 @@ if (( run_created && rc != 0 )) && (( oomd > 0 )); then
 fi
 if (( pass_unbound )); then exit 3; fi
 if (( rc == 0 && !run_created )); then exit 3; fi
-# rg_is_shard is set only for a shard PASS; since that also has rg_verdict=PASS, this catches
-# every created non-PASS (including shard FAILs) without changing the shard-PASS path.
-if (( run_created )) && [[ $rg_verdict != PASS ]]; then
+# rg_is_shard is set only for a shard PASS; that also has rg_verdict=PASS. Require a pinned verdict:
+# a missing line or another lane's line is not this invocation's verdict.
+if (( run_created )) && [[ -n $rg_verdict && $rg_verdict != PASS ]]; then
   if [[ $rg_verdict == ERROR && $result_exit_code == 2 && $rg_line == *"unknown lane '$lane'"* ]]; then
     echo "remote-gate.sh: run-gate refused lane '$lane' (ERROR; result.json exit_code 2); run record: $run_dir (result: $run_dir/result.json); choose one of the known lanes shown below"
     known_lanes_line=$(awk -v lane="$lane" '
