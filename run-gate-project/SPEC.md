@@ -487,8 +487,10 @@ disagree, §8 amendments win, then README, then CONSUMERS.
   host-visible directory; a missing, non-directory, symlinked, unwritable,
   or unmapped root refuses at exit 2 before a lane starts, with no `/tmp`
   or in-repo fallback. It must be bind-mounted where Run-Gate itself runs
-  inside a container. Live and `--dry-run` output name the effective root
-  and its config-file source, or `built-in default`; `doctor` reports it.
+  inside a container. When this key is declared, live and `--dry-run` output
+  name the effective root and its config-file source. Default runs print no
+  temp-root line, preserving the existing default output; `doctor` reports
+  the selected root and names `built-in default` when the key is absent.
   `doctor --prune` keeps scanning the actual system temp as `system-temp`
   and also scans a distinct configured root as `configured-temp`. Project
   defaults also take precedence over central defaults for `ksm`.

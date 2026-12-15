@@ -39877,6 +39877,17 @@ class TestTempRootConfig:
         assert str(configured) in output
         assert "[defaults].temp_root in" in output
 
+    def test_doctor_names_the_builtin_temp_root_when_key_is_absent(
+            self, tmp_path, monkeypatch, capsys):
+        repo = make_repo(tmp_path)
+        project = make_project(repo, self._HOST_LANE)
+        monkeypatch.chdir(project)
+        cfg, cfg_path, central, central_path = run_gate.load_config(project)
+        run_gate.cmd_doctor({}, project, cfg, central, cfg_path, central_path)
+        output = capsys.readouterr().out
+        assert "[INFO] temp root" in output
+        assert f"{tempfile.gettempdir()} (source: built-in default" in output
+
     def test_doctor_fails_a_broken_configured_temp_root(
             self, tmp_path, monkeypatch, capsys):
         repo = make_repo(tmp_path)
@@ -40070,6 +40081,14 @@ class TestTempRootConfig:
         assert f"temp root {configured}" in output
         assert f"[defaults].temp_root in {project / 'run-gate.toml'}" in output
         assert allocated and all(root.parent == configured for root in allocated)
+
+    def test_default_dry_run_keeps_temp_root_output_absent(
+            self, tmp_path, monkeypatch, capsys):
+        repo = make_repo(tmp_path)
+        project = make_project(repo, self._HOST_LANE)
+        monkeypatch.chdir(project)
+        assert run_gate.main(["suite", "--dry-run"]) == 0
+        assert "temp root" not in capsys.readouterr().out
 
 
 class TestKsmOptin:
