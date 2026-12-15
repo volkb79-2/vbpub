@@ -367,6 +367,25 @@ mutant("scripts/controller/ctl-status.sh", "ctl-status-infra.sh",
        "if (( streak >= 3 || flag_newer == 1 )); then")
 mutant("scripts/controller/ctl-status.sh", "ctl-status-flag.sh",
        "${flag_mtime:-0} -gt $pass_epoch", "${flag_mtime:-0} -lt $pass_epoch")
+# AGC-31: the two defects the wiring shipped with. Each is judged by
+# tests/test-ctl-restart-check.sh through its CTL_RESTART_CHECK_SCRIPT seam.
+#   (a) a `while read` without a trailing newline drops the LAST line, so the only
+#       eligible route vanished from restart-due's argv;
+#   (b) applying a restart relaunched onto the env DEFAULT instead of the decided
+#       route, which can return the session to the exhausted account.
+mutant("scripts/controller/ctl-restart-check.sh", "ctl-restart-check-drop-last-candidate.sh",
+       "while IFS= read -r candidate || [[ -n $candidate ]]; do",
+       "while IFS= read -r candidate; do")
+mutant("scripts/controller/ctl-restart-check.sh", "ctl-restart-check-apply-any-route.sh",
+       # The refusal IS the guard: the mutant applies the restart instead, which relaunches
+       # onto the env default -- exactly the defect this fix removed.
+       'say "a restart is due for \'$account\' onto route \'$chosen_route\', but this join cannot map that route id to launcher arguments yet; nothing was applied"\n'
+       'exit 4',
+       'if ! "$relaunch_bin" "$(seam PANE \'\')" "$role"; then\n'
+       '  fail "the relaunch failed"\n'
+       'fi\n'
+       'exit 3')
+
 mutant("scripts/controller/job-check.sh", "job-check-empty-final.sh",
        '    elif not text:', '    elif False:')
 mutant("scripts/controller/job-check.sh", "job-check-tool-call-case.sh",
