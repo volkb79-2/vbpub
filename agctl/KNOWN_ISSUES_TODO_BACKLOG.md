@@ -776,6 +776,27 @@ harness launch/resume or the provider availability view. The existing controller
 
 **Contracts fixed by the round-1 design review (2026-12-05).** Every `[route.<id>]` states `effort` explicitly and no launch ever reads a provider default; agent directories are the literal `~/.pi-codex-volker` and `~/.pi-codex-github2`; the supported-effort set comes from the harness's own introspection (`get_available_thinking_levels` over pi's RPC), which wins over a `thinkingLevelMap` in configuration. A Phase-1 review that lets a route omit `effort`, or reads effort legality out of config, is a defect against DESIGN §5.1/§5.4.
 
+**Measured 2026-12-15 — what `status providers` can and cannot deliver today.** The design gate
+is satisfied (DESIGN.md:3 records the operator's approval of rev 5 at `689e043d6`, 2026-12-05),
+so Phase-1 implementation is unblocked. The remaining surface splits cleanly and must NOT be
+built as one piece:
+
+- **Deliverable now, with no new adapter:** the *configured* view — each route's model and stated
+  effort, each account's readiness (already `credential: ready|not_ready` in `providers_payload`),
+  and model availability reported as **`unknown` with its reason**, because no source has
+  answered. DESIGN §5.3 is explicit that this is the honest milestone-1 answer, not a shortfall.
+- **NOT deliverable yet:** `get_available_thinking_levels` has **no entry point in this tree**
+  (`grep` finds it only in DESIGN.md and this backlog). Per-model effort support therefore
+  cannot be reported as anything but `unknown` until a Pi RPC adapter exists — and §5.3's
+  contract forbids reading it out of a `thinkingLevelMap`, so there is no shortcut that would be
+  honest.
+- **Also still open:** the Pi harness launch/resume with strict cached-resume semantics and the
+  explicit cold-fallback opt-in (a separate, larger unit).
+
+A `status` verb registered with only an `unknown`-for-effort subcommand would be a surface that
+promises more than it can answer, so it waits for the RPC adapter rather than shipping a
+furniture verb. The configured view is already reachable through `providers`/`routes`/`select`.
+
 ## AGC-24 — claude-od shows an Anthropic alias name in `/model` and the footer, so the real model is invisible
 
 **State:** CLOSED 2026-12-14 — implemented as CTL-122 / DEC-002 in `4657ee26f`: the three aliases are deleted and `ANTHROPIC_MODEL` is pinned to the real id, so `--model sonnet` is REFUSED by name · **Severity:** medium · **Owner:** vbpub-agctl (with mdt-cockpit for the shipped settings copy) ·
