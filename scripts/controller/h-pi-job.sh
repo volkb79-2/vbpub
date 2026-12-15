@@ -147,7 +147,7 @@
 #    stricter mode) and the record is rewritten to 'review'.
 #  * a record that exists but is neither word is REFUSED: no correct writer
 #    produces it, and guessing would be a fallback that cannot fail loudly.
-#  * a record with review EVIDENCE beside it (<runs-dir>/<name>.review/
+#  * a record with review EVIDENCE beside it (<runs-dir>/<name>.review-d/
 #    before-state.txt, written by pi-review.sh) is read as review even when the
 #    record is missing: the session is then known to be a review, and the safe
 #    direction is failing closed.
@@ -589,9 +589,13 @@ write_session_mode() {
 # deadlock. Refusing the forced reuse leaves the old records intact.
 persist_retired_run_session_mode() {
   local run_name=$1 thread_path thread_id='' stream_id='' old_id='' old_mode=''
-  local stream_name stream_session_id streams rc old_review_material
+  local stream_name stream_session_id streams rc old_review_material material_dir
   thread_path=$out/$run_name.thread
-  inspect_review_material "$out/$run_name.review" || return 2
+  # Only the .review-d directory is review material. A stale .review file is
+  # an orphaned receipt, not mode evidence; forcereuse archives that receipt
+  # with the rest of the retired name records below.
+  material_dir=$(review_material_path "$out" "$run_name") || return 2
+  inspect_review_material "$material_dir" || return 2
   old_review_material=$review_material_present
   if [[ -e $thread_path || -L $thread_path ]]; then
     if [[ -L $thread_path || ! -f $thread_path || ! -r $thread_path ]]; then
@@ -684,7 +688,8 @@ if [[ $mode == resume ]]; then
     echo "cannot establish the run mode of pi session $session_id: $session_mode_path is not 'review' or 'implementer'" >&2
     exit 2
   }
-  inspect_review_material "$CONTROLLER_RUNS_DIR/$name.review" || exit 2
+  review_material_dir=$(review_material_path "$CONTROLLER_RUNS_DIR" "$name") || exit 2
+  inspect_review_material "$review_material_dir" || exit 2
   current_review_material_present=$review_material_present
   if (( current_review_material_present == 1 )); then
     session_review_found=1
@@ -714,7 +719,8 @@ if [[ $mode == resume ]]; then
       exit 2
     }
     thread_mode_path=$CONTROLLER_RUNS_DIR/$thread_name.mode
-    inspect_review_material "$CONTROLLER_RUNS_DIR/$thread_name.review" || exit 2
+    review_material_dir=$(review_material_path "$CONTROLLER_RUNS_DIR" "$thread_name") || exit 2
+    inspect_review_material "$review_material_dir" || exit 2
     thread_has_review_material=$review_material_present
     if read_mode_record_if_present "$thread_mode_path"; then
       if [[ $mode_record_value == review ]]; then
@@ -737,7 +743,8 @@ if [[ $mode == resume ]]; then
   while IFS=$'\t' read -r stream_name stream_session_id; do
     [[ -n $stream_name && $stream_session_id == "$session_id" ]] || continue
     [[ $stream_name != "$name" ]] || continue
-    inspect_review_material "$CONTROLLER_RUNS_DIR/$stream_name.review" || exit 2
+    review_material_dir=$(review_material_path "$CONTROLLER_RUNS_DIR" "$stream_name") || exit 2
+    inspect_review_material "$review_material_dir" || exit 2
     stream_has_review_material=$review_material_present
     stream_mode_path=$CONTROLLER_RUNS_DIR/$stream_name.mode
     if read_mode_record_if_present "$stream_mode_path"; then
@@ -803,7 +810,7 @@ if [[ $mode == resume ]]; then
       ;;
     absent)
       # No record: review EVIDENCE beside the name decides. pi-review.sh renders
-      # <run>.review/before-state.txt before it launches, so a resume of a name
+      # <run>.review-d/before-state.txt before it launches, so a resume of a name
       # that carries that material is a resume of a review even when the mode
       # record was lost; with no such evidence the mode the launch named (or the
       # default) stands, which is what keeps a pre-existing implementer session
@@ -1121,7 +1128,7 @@ fi
 # narrow this launch, never leave it with implementer tools.
 recheck_claimed_resume_mode() {
   [[ $mode == resume ]] || return 0
-  local claimed_name_mode=''
+  local claimed_name_mode='' review_material_dir=''
   if read_mode_record_if_present "$mode_record"; then
     claimed_name_mode=$mode_record_value
   else
@@ -1138,7 +1145,8 @@ recheck_claimed_resume_mode() {
     session_review_found=1
     session_review_source='name-record'
   fi
-  inspect_review_material "$CONTROLLER_RUNS_DIR/$name.review" || return 2
+  review_material_dir=$(review_material_path "$CONTROLLER_RUNS_DIR" "$name") || return 2
+  inspect_review_material "$review_material_dir" || return 2
   current_review_material_present=$review_material_present
   if (( current_review_material_present == 1 )); then
     if [[ $request_origin == caller && $requested_mode == implementer ]]; then

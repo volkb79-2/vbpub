@@ -263,7 +263,7 @@ session record is locked and monotonic, so it cannot be changed back to
 `implementer`. The reverse direction is allowed: an implementer name or session
 may be resumed as a review, and its records then become `review`. An unreadable
 or invalid record is refused rather than guessed, and a name that carries
-`<run>.review/before-state.txt` but no mode record is resumed as a review. A
+`<run>.review-d/before-state.txt` but no mode record is resumed as a review. A
 pre-existing implementer session without review evidence resumes unchanged.
 
 In `review` mode a caller's `PI_EXTRA_ARGS` is refused (exit 2) instead of

@@ -334,6 +334,36 @@ def test_a_review_receipt_outranks_the_childs_done_file(tmp_path):
     assert record.outcome == "SUCCESS"
 
 
+def test_a_review_material_directory_is_not_a_receipt(tmp_path):
+    """The scanner skips .review-d material; only the .review receipt activates a run."""
+    material = tmp_path / "runs" / "p.review-d"
+    material.mkdir(parents=True)
+    (material / "before-state.txt").write_text("head=abc\n", encoding="utf-8")
+    _write(tmp_path, "runs", "p.done", "EXIT=0 OUTCOME=SUCCESS\n")
+
+    record = ag_runs.read(_config(tmp_path)).by_id("p")
+
+    assert record.state() == ag_runs.ENDED
+    _write(tmp_path, "runs", "p.review", "STATE=PENDING\nOWNER_PID=1\n")
+
+    record = ag_runs.read(_config(tmp_path)).by_id("p")
+
+    assert record.state() == ag_runs.ACTIVE
+
+
+def test_a_directory_at_the_receipt_spelling_carries_no_receipt(tmp_path):
+    """The scanner skips directories; shell readers must not mistake the legacy collision for a receipt."""
+    legacy_material = tmp_path / "runs" / "p.review"
+    legacy_material.mkdir(parents=True)
+    (legacy_material / "before-state.txt").write_text("head=abc\n", encoding="utf-8")
+    _write(tmp_path, "runs", "p.done", "EXIT=0 OUTCOME=SUCCESS\n")
+
+    record = ag_runs.read(_config(tmp_path)).by_id("p")
+
+    assert "review" not in record.files
+    assert record.state() == ag_runs.ENDED
+
+
 def test_an_unlistable_runs_directory_costs_its_records_but_not_the_others(tmp_path, monkeypatch):
     import agctl.bounded as bounded_module
 
