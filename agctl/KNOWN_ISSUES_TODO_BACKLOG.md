@@ -1040,11 +1040,15 @@ identity and budget, and every catalogue, status readout and compaction decision
 
 ## AGC-25 — sessions have no state vocabulary, so a mechanical analyser cannot say where one is
 
-**State:** VOCABULARY CLOSED and the EMITTER SHIPPED (`agctl state emit|show`, DEC-007); the CONSOLE half
-is the remaining unit — the emitted word has ONE consumer today and it is not the console ·
+**State:** the VOCABULARY IS CLOSED and its CONSOLE surface now exists — `agctl state emit|show|list`
+(DEC-007, DEC-008). `list` is the primitive both named consumers were blocked on: until it landed
+nothing could enumerate claims, so a reader had to be told every session id in advance. `ctlstat`'s
+Progress column and NL-97's compaction-point reader consume it when they are built; both are other
+projects' units, and this item no longer holds them. **Not yet lane-verified** (the agctl `tests` lane
+is green locally at 885/100 % but has not been run at this commit). ·
 **Severity:** high · **Owner:** vbpub-agctl (vocabulary) + vbpub-nyxloom (the consumer) ·
 **Implemented:** `agctl/src/agctl/state.py` (closed set + two reader questions) and
-`agctl/src/agctl/state_cli.py` (the writer); the skill half moved to
+`agctl/src/agctl/state_cli.py` (the writer AND the enumerator); the skill half moved to
 `agctl/src/agctl/skills/controller-handover/SKILL.md` (`1dae61f43`). **Verified 2026-12-14 by reading
 `cli.py:395-402`:** `emit`/`show` are registered as real verbs, not a documented intent. ·
 **Links:** `scripts/controller/implementer-successor-block.md` (`READY run=…`), `scripts/controller/implementer-yield-block.md`
@@ -1270,9 +1274,44 @@ in `state.py`: `read_transcript` parsed a truncated final line instead of skippi
 arriving mid-append crashed), and `next` could carry a newline and split the one-line claim.
 Decision doc: `docs/design/agctl/DECISION-state-emitter-20261214.md`.
 
-**Remaining (the CONSOLE half):** the two consumers — `ctlstat`'s Progress column and NL-97's
-compaction-point reader — still guess from git and files; they switch to the verb next. That is
-the only open part of this item.
+**THE CONSOLE HALF — the primitive landed 2026-12-15: `agctl state list`.** Both named consumers
+were blocked on the SAME missing thing, and it was not a console: `emit` writes one file per session
+and `show` reads exactly the ONE session a caller names, so **nothing could enumerate claims**. A
+reader that must already know every session id cannot discover one it was never told about — the
+identical "the session existed and was invisible" failure AGC-23 measured in the pi stores. `state
+list` prints every session's LAST claim, newest first, with `compacts_cheaply`/`awaits_human` per
+session, and the two absences kept apart: an **absent** state directory is `no session has claimed a
+state`, while a **present but unreadable** one is `UNKNOWN cannot read <dir>: <reason>`.
+
+**Why the verb lives in agctl and not in `ctl-status.sh` (measured 2026-12-15):** `ctl-status.sh` is
+the read-only controller snapshot, and **`agctl` is not installed in the cockpit** (`command -v agctl`
+exits 1; absent from `/opt/mdt/venv/bin`). Making the console depend on an uninstalled binary would
+break the surface it was meant to improve — the trap `route-resolve.sh` avoids with its `AGCTL` seam.
+And the item's two named consumers cannot host it today: `ctlstat`'s Progress column is a
+REQUIREMENTS document with no executable (`docs/design/ctlstat/REQUIREMENTS.md` §15.1, and the foldin
+review's AGC-25 line says so), while NL-97 is nyxloom's transcript verb. So `ctlstat` and NL-97
+become CONSUMERS of `state list`/`state show --json` when either is built; the vocabulary's console
+surface exists now.
+
+**TWO REAL DEFECTS the new witnesses caught, both absence-for-emptiness in a new place:**
+`Path.glob` **SWALLOWS `OSError` and yields nothing** (measured: a `chmod 000` directory and a
+plain file both return `[]` without raising), so the first draft rendered an unreadable directory as
+"no session has spoken"; and `iterdir` alone cannot tell an **absent** directory (a real `none`) from
+a **present-and-unreadable** one (an `unknown`), so the existence check is its own branch. Every
+`state.py`/`state_cli.py` line is at the gate's 100 % floor.
+
+**AGCTL'S GATE WAS RED BEFORE THIS UNIT, and the same run found it.** `scripts/controller`'s suite
+lane was green while `agctl`'s own lane (`remote-gate.sh v1001 agctl tests`) failed on
+`cli.py:435-478, 492-519, 523-528` at **89 %** against the declared 100 % floor: `restart-due`
+(AGC-20) and `preflight` (AGC-6) were added as CLI verbs, but only their MODULES had tests, so no
+test ran the view bodies and a caller following the documented examples would have been the first
+to execute them. `tests/test_cli_restart_preflight.py` now exercises both at the CLI boundary —
+including that a malformed `--candidate` REFUSES (2) rather than defaulting to eligible (the value
+that fires a restart), and that an unreachable probe is `undecided` (1), never `illegal` (2). The
+agctl gate is **885 passed at 100 % line+branch** locally.
+
+**Remaining for this item:** nothing in the vocabulary. `ctlstat`'s Progress column and NL-97's
+compaction-point reader consume `state list` when they are built; both are other projects' units.
 
 **Design notes worth keeping:** `READY-FOR-COMPACT` is distinct from `AT-BOUNDARY` (the latter
 asserts a clean tree only; compacting on it would compact with no handover), and `parse` returns
