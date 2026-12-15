@@ -80,6 +80,8 @@ from .templates import (
     ROOT_SHRINK_LOCAL_PREMOUNT_HOOK,
     STAGE2_INSTALLER_COMPLETE_SENTINEL,
     STAGE2_SERVICE,
+    SWAP_ACTIVATE_SCRIPT,
+    SWAP_ACTIVATE_SERVICE,
     SWAP_HEALTH_SCRIPT,
     SWAP_SYSCTL,
     THP_TMPFILES,
@@ -2496,8 +2498,10 @@ MaxFileSec=1month
         )
         self.actions.write_file("/etc/tmpfiles.d/vbpub-thp.conf", THP_TMPFILES)
         self.actions.write_file(
-            "/usr/local/sbin/vbpub-min-free-floor", render_min_free_floor_script(), 0o755
+            "/usr/lib/vbpub/vbpub-min-free-floor", render_min_free_floor_script(), 0o755
         )
+        if self.actions.exists("/usr/local/sbin/vbpub-min-free-floor"):
+            self.actions.remove_file("/usr/local/sbin/vbpub-min-free-floor")
         self.actions.write_file("/etc/systemd/system/vbpub-min-free-floor.service", MIN_FREE_FLOOR_SERVICE)
         self.actions.write_file("/usr/local/sbin/vbpub-swap-health", SWAP_HEALTH_SCRIPT, 0o755)
         # THP/KSM used to be oneshot units; they are tmpfiles.d entries now.
@@ -5744,6 +5748,7 @@ MaxFileSec=1month
             raise InstallerError("swapoff returned successfully but active swap remains")
         if self.config.swap_policy == "off":
             self._persist_fstab([])
+            self._remove_swap_activation()
             self._mark_step("swap_partitions", "success" if not self.actions.dry_run else "planned", "swap disabled; existing backing files/LVs are not deleted")
 
     def _activate_swap_partitions(self) -> None:
@@ -5782,6 +5787,7 @@ MaxFileSec=1month
                 partuuid=refreshed, priority=self.config.swap_priority, discard=self.config.swap_discard
             ))
         self._persist_fstab(fstab_entries)
+        self._configure_swap_activation()
         # The achieved total is the SAME figure show_plan() publishes, from the
         # SAME partition list, in the planner's own MiB unit. The clause is
         # appended only when it is non-empty (it is empty when either figure is
@@ -6541,16 +6547,53 @@ MaxFileSec=1month
 
     @staticmethod
     def _swap_fstab_entry(entry: str) -> str:
-        """Make installer-written swap rows non-fatal while a later table write is recovered."""
+        """Make installer swap rows opt out of systemd's fragile generated boot path."""
         fields = entry.split()
         if len(fields) < 4 or fields[2].lower() != "swap":
             return entry
-        options = fields[3].split(",")
-        for required in ("nofail", "x-systemd.device-timeout=5s"):
+        options = [
+            option for option in fields[3].split(",")
+            if option and not option.startswith("x-systemd.device-timeout=")
+        ]
+        for required in ("nofail", "noauto"):
             if required not in options:
                 options.append(required)
         fields[3] = ",".join(options)
         return " ".join(fields)
+
+    def _configure_swap_activation(self) -> None:
+        """Install the one boot-time activation and verification path for fstab swaps."""
+        self.actions.write_file(
+            "/usr/lib/vbpub/vbpub-swap-activate", SWAP_ACTIVATE_SCRIPT, 0o755
+        )
+        self.actions.write_file(
+            "/etc/systemd/system/vbpub-swap-activate.service", SWAP_ACTIVATE_SERVICE
+        )
+        self._run(
+            ["/usr/bin/systemctl", "daemon-reload"],
+            "reload the swap activation unit",
+        )
+        self._run(
+            ["/usr/bin/systemctl", "enable", "--now", "vbpub-swap-activate.service"],
+            "enable and start swap activation",
+            dangerous=True,
+        )
+
+    def _remove_swap_activation(self) -> None:
+        """Remove the activation path when the configured policy is swap=off."""
+        unit = "/etc/systemd/system/vbpub-swap-activate.service"
+        if self.actions.exists(unit):
+            self._run(
+                ["/usr/bin/systemctl", "disable", "vbpub-swap-activate.service"],
+                "disable swap activation",
+                dangerous=True,
+            )
+        for path in (unit, "/usr/lib/vbpub/vbpub-swap-activate"):
+            self.actions.remove_file(path)
+        self._run(
+            ["/usr/bin/systemctl", "daemon-reload"],
+            "reload after removing swap activation",
+        )
 
     def _install_stage2(self) -> None:
         python = shutil.which("python3") or "/usr/bin/python3"
