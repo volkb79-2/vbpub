@@ -920,6 +920,27 @@ PY
 
 # --- review adjudication, shared by every review entry point (A4/AGC-10) ------
 #
+# `review_trailer` is the ONE route -> commit-trailer mapping. It lived as a
+# private `case` in BOTH `h-codex-review.sh` and `h-claude-review.sh` (whose
+# comments claimed they read `job-check.sh`'s mapping -- they did not), which is
+# the CTL-126 duplication hazard exactly: three spellings of one fact, and only
+# `job-check.sh`'s was exercised by a test. `job-check.sh` keeps its OWN
+# `trailer_mode`/`trailer`/`trailer_pattern` case because it needs the mode for
+# routes `any` and `none`, which no review route has; the SINGLE-trailer routes
+# here must agree with it, and `tests/test-review-adjudication.sh` pins that
+# agreement rather than trusting two copies to stay in step.
+review_trailer() {
+  case $1 in
+    sol) printf 'Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>' ;;
+    luna) printf 'Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>' ;;
+    claude) printf 'Co-Authored-By: Claude Code <noreply@anthropic.com>' ;;
+    deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode)
+      printf 'Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>' ;;
+    *) return 1 ;;
+  esac
+}
+#
+#
 # These three helpers lived inside `h-pi-review.sh` until 2026-12-14. They are
 # moved here UNCHANGED (same names, same contract) so every review wrapper can
 # adjudicate with the same code instead of growing a second copy: the design is

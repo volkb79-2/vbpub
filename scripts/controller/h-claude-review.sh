@@ -40,16 +40,6 @@ for arg in "$@"; do
   }
 done
 
-# The route's ONE trailer line, read from job-check.sh's mapping -- not restated.
-review_trailer_for_route() {
-  local route=$1
-  case $route in
-    sol) printf 'Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>' ;;
-    luna) printf 'Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>' ;;
-    claude) printf 'Co-Authored-By: Claude Code <noreply@anthropic.com>' ;;
-    *) printf 'Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>' ;;
-  esac
-}
 
 export CLAUDE_JOB_ROUTE=claude
 export CLAUDE_JOB_EFFORT=${CLAUDE_REVIEW_EFFORT:?CLAUDE_REVIEW_EFFORT is not set: it comes from scripts/controller/.env.controller}
@@ -70,7 +60,11 @@ before_digest=''
 if [[ -z $before_digest ]]; then
   echo "h-claude-review: $worktree is not a git checkout, so the review cannot be adjudicated; the launch proceeds and the run is marked ADJUDICATION-SKIPPED" >&2
 fi
-reviewer_trailer=$(review_trailer_for_route "$CLAUDE_JOB_ROUTE")
+reviewer_trailer=$(review_trailer "$CLAUDE_JOB_ROUTE") || {
+  echo "claude: the route $CLAUDE_JOB_ROUTE has no known trailer, so a change it makes cannot be
+recognised as its own; refusing rather than guessing" >&2
+  exit 2
+}
 
 rc=0
 "$SCRIPT_DIR/h-claude-job.sh" "$@" || rc=$?
