@@ -1202,6 +1202,101 @@ def test_release_build_image_precondition_handles_unavailable_docker(
     assert [row.status for row in rows] == [expected, expected]
 
 
+def test_release_handler_usage_is_immutable_after_config_inspection():
+    usage = release_preconditions.release_config_handler_usage(
+        '[steps.build]\ncommands = [{ argv = ["cmru", "handler", "wheel-build"] }]\n',
+    )
+
+    with pytest.raises(FrozenInstanceError):
+        usage.wheel_build = False
+
+
+def test_handler_image_preflight_default_dry_run_keeps_missing_docker_advisory(monkeypatch):
+    monkeypatch.setattr(release_preconditions.shutil, "which", lambda _command: None)
+    usage = release_preconditions.ReleaseHandlerUsage(True, False, False, ())
+
+    rows = release_preconditions.check_release_handler_images_precondition(
+        usage,
+        {
+            "CMRU_WHEEL_BUILDER_IMAGE": "wheel-builder:local",
+            "CMRU_TESTER_CGROUP_PROBE_IMAGE": "probe:local",
+        },
+        project="ciu", process_env={},
+    )
+
+    assert [row.status for row in rows] == ["SKIPPED", "SKIPPED"]
+    assert "Docker CLI is unavailable" in release_preconditions.format_gate_precondition_report(rows)
+
+
+def test_handler_image_preflight_default_labels_are_unqualified(monkeypatch):
+    monkeypatch.setattr(release_preconditions.shutil, "which", lambda _command: None)
+    usage = release_preconditions.ReleaseHandlerUsage(True, False, False, ())
+
+    rows = release_preconditions.check_release_handler_images_precondition(
+        usage,
+        {
+            "CMRU_WHEEL_BUILDER_IMAGE": "wheel-builder:local",
+            "CMRU_TESTER_CGROUP_PROBE_IMAGE": "probe:local",
+        },
+        project="ciu", process_env={},
+    )
+
+    report = release_preconditions.format_gate_precondition_report(rows)
+    assert "Wheel-builder image (ciu)" not in report
+    assert "Wheel-builder image" in report
+
+
+def test_handler_image_preflight_pulls_a_missing_builder_for_live_release(monkeypatch):
+    image = "wheel-builder:local"
+    calls = []
+    monkeypatch.setattr(release_preconditions.shutil, "which", lambda _command: "/usr/bin/docker")
+
+    def docker(argv, **_kwargs):
+        calls.append(argv)
+        if argv == ["docker", "image", "inspect", image]:
+            return SimpleNamespace(returncode=1, stdout="", stderr=f"No such image: {image}")
+        return SimpleNamespace(returncode=0, stdout="[]", stderr="")
+
+    monkeypatch.setattr(release_preconditions.subprocess, "run", docker)
+    usage = release_preconditions.ReleaseHandlerUsage(True, False, False, ())
+
+    rows = release_preconditions.check_release_handler_images_precondition(
+        usage,
+        {
+            "CMRU_WHEEL_BUILDER_IMAGE": image,
+            "CMRU_TESTER_CGROUP_PROBE_IMAGE": "probe:local",
+        },
+        project="ciu", process_env={}, require_docker=True,
+    )
+
+    assert rows[0].status == "PASS"
+    assert "`docker pull` succeeded" in rows[0].detail
+    assert ["docker", "pull", image] in calls
+
+
+def test_image_precondition_default_never_pulls_a_missing_image(monkeypatch):
+    image = "probe:local"
+    calls = []
+    monkeypatch.setattr(release_preconditions.shutil, "which", lambda _command: "/usr/bin/docker")
+
+    def docker(argv, **_kwargs):
+        calls.append(argv)
+        if argv[:3] == ["docker", "image", "inspect"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr=f"No such image: {image}")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(release_preconditions.subprocess, "run", docker)
+
+    row = release_preconditions._check_local_image_precondition(
+        "CMRU_TESTER_CGROUP_PROBE_IMAGE", image, "Cgroup probe image",
+        require_docker=True,
+    )
+
+    assert row.status == "FAIL"
+    assert "not present on this Docker host" in row.detail
+    assert calls == [["docker", "image", "inspect", image]]
+
+
 def test_release_build_image_precondition_refuses_missing_declared_values():
     rows = _REAL_CHECK_RELEASE_BUILD_IMAGES({}, process_env={})
 
@@ -1683,6 +1778,44 @@ def test_wrong_wheel_glob_refuses_a_dry_run_before_dispatch(
     assert "estate_test_policy-*.whl" in error
 
 
+@pytest.mark.parametrize(
+    ("prefix", "record", "expected"),
+    [
+        (None, {"changed": True, "next_version": "demo-v1.2.3"}, "'1.2.3'"),
+        ("demo-v", {"changed": False, "next_version": "demo-v1.2.3"}, "None"),
+        ("demo-v", {"changed": True, "next_version": "other-v1.2.3"}, "None"),
+    ],
+    ids=["default-prefix", "unchanged", "unrelated-prefix"],
+)
+def test_handler_preflight_reports_only_the_planned_version_for_its_project(
+    tmp_path, monkeypatch, capsys, prefix, record, expected,
+):
+    config_text = (
+        '[project]\nid = "demo"\nscm_dist = "demo"\n'
+        '[steps.push]\ncommands = [{ argv = ["cmru", "handler", "wheel-publish", '
+        '"--prefix", "demo", "--cwd", ".", "--glob", "demo-*.whl"] }]\n'
+    )
+    configs, _ = _mock_dind_scope(monkeypatch, tmp_path, {"demo": config_text})
+    configs["demo"].prefix = prefix
+    monkeypatch.setattr("cmru.version.status_records", lambda *_a, **_k: [record])
+    monkeypatch.setattr(
+        release_preconditions, "wheel_publish_selector_precondition",
+        lambda _usage, **kwargs: release_preconditions.GatePrecondition(
+            "demo", "Wheel-publish selector", "FAIL",
+            f"planned={kwargs['version']!r}",
+        ),
+    )
+
+    with pytest.raises(SystemExit) as caught:
+        cli._release_handler_preconditions(
+            tmp_path, tmp_path / "cmru.orchestration.toml", configs, ["demo"],
+            _release_precondition_args(), git_auth=None, report=True,
+        )
+
+    assert caught.value.code == 4
+    assert f"planned={expected}" in capsys.readouterr().err
+
+
 def test_dind_preflight_adds_a_ciu_row_next_to_unchanged_cmru_rows(
     tmp_path, monkeypatch, capsys,
 ):
@@ -2048,6 +2181,107 @@ def test_dind_preflight_reads_origin_main_for_args_without_from_worktree(
 
     assert fetched == [tmp_path]
     assert revisions_read == ["b" * 40]
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["explicit-false", "absent"])
+def test_handler_preflight_uses_origin_snapshot_when_worktree_flag_is_false_or_absent(
+    tmp_path, monkeypatch, capsys, missing,
+):
+    configs, _ = _mock_dind_scope(monkeypatch, tmp_path, {"ciu": _CIU_TOML})
+    monkeypatch.setattr(
+        cli, "_preflight_feature_worktree_source",
+        lambda *_a, **_k: pytest.fail("feature source was not selected"),
+    )
+
+    def source_config(_root, _revision, _config, _configs, name, *, source_mode):
+        assert source_mode == "origin-main"
+        return Path(name) / "cmru.toml", _CIU_TOML
+
+    def source_env(*_args, source_mode):
+        assert source_mode == "origin-main"
+        return {
+            "CMRU_TESTER_DIND_IMAGE": _DIND_IMAGE,
+            "CMRU_TESTER_CGROUP_PROBE_IMAGE": "probe@sha256:" + "a" * 64,
+        }
+
+    monkeypatch.setattr(cli, "_project_snapshot_config_text", source_config)
+    monkeypatch.setattr(cli, "_orchestration_env_for_release_snapshot", source_env)
+    monkeypatch.setattr(release_preconditions.shutil, "which", lambda _command: None)
+    args = _release_precondition_args_without("from_worktree") if missing else _release_precondition_args(from_worktree=False)
+
+    cli._release_handler_preconditions(
+        tmp_path, tmp_path / "cmru.orchestration.toml", configs, ["ciu"],
+        args, git_auth=None, report=True,
+    )
+
+    output = capsys.readouterr().out
+    assert "DinD sidecar image (ciu)" in output and "SKIPPED" in output
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["explicit-false", "absent"])
+def test_gate_preflight_uses_origin_snapshot_when_worktree_flag_is_false_or_absent(
+    tmp_path, monkeypatch, capsys, missing,
+):
+    configs = _mock_cli_release_preconditions(monkeypatch, tmp_path)
+    project = configs["cmru"]
+    monkeypatch.setattr(
+        cli, "_project_config_for_release_snapshot",
+        lambda *_a, source_mode, **_k: (
+            project if source_mode == "origin-main" else pytest.fail("wrong gate snapshot")
+        ),
+    )
+    monkeypatch.setattr(
+        release_preconditions, "evaluate_release_gate_preconditions",
+        lambda *_a, **_k: [release_preconditions.GatePrecondition("cmru", "gate", "PASS", "ready")],
+    )
+    args = _release_precondition_args_without("from_worktree") if missing else _release_precondition_args(from_worktree=False)
+
+    revision = cli._release_gate_preconditions_before_dispatch(
+        tmp_path, tmp_path / "cmru.orchestration.toml", configs, ["cmru"],
+        args, git_auth=None, report=True,
+    )
+
+    assert revision == "b" * 40
+    assert "Release gate preconditions: PASS (cmru 7.1.4)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flag", ["minor", "major"])
+@pytest.mark.parametrize("missing", [False, True], ids=["explicit-false", "absent"])
+def test_handler_preflight_missing_version_flags_mean_no_override(
+    tmp_path, monkeypatch, capsys, flag, missing,
+):
+    config_text = (
+        '[project]\nid = "demo"\nscm_dist = "demo"\n'
+        '[steps.push]\ncommands = [{ argv = ["cmru", "handler", "wheel-publish", '
+        '"--prefix", "demo", "--cwd", ".", "--glob", "demo-*.whl"] }]\n'
+    )
+    configs, _ = _mock_dind_scope(monkeypatch, tmp_path, {"demo": config_text})
+    monkeypatch.setattr(
+        "cmru.version.status_records",
+        lambda *_a, **kwargs: [{
+            "changed": True,
+            "next_version": "demo-v9.9.9" if kwargs[flag] else "demo-v1.2.3",
+        }],
+    )
+    monkeypatch.setattr(
+        release_preconditions, "wheel_publish_selector_precondition",
+        lambda _usage, **kwargs: release_preconditions.GatePrecondition(
+            "demo", "Wheel-publish selector", "FAIL",
+            f"planned={kwargs['version']!r}",
+        ),
+    )
+    args = _release_precondition_args(minor=False, major=False)
+    if missing:
+        delattr(args, flag)
+
+    with pytest.raises(SystemExit) as caught:
+        cli._release_handler_preconditions(
+            tmp_path, tmp_path / "cmru.orchestration.toml", configs, ["demo"],
+            args, git_auth=None, report=True,
+        )
+
+    assert caught.value.code == 4
+    assert "planned='1.2.3'" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

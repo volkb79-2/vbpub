@@ -275,6 +275,31 @@ def test_ki167_extra_secret_names_validate_as_additive_basenames(
         bundle.parse_config(config)
 
 
+@pytest.mark.parametrize("name", [r"team\secret", ".."])
+def test_extra_secret_name_rejects_backslash_and_parent_component(tmp_path, name):
+    config = _write_bundle(tmp_path, extra_secret_names=(name,))
+
+    with pytest.raises(ValueError, match="one exact filename"):
+        bundle.parse_config(config)
+
+
+def test_extra_secret_name_allows_an_embedded_space(tmp_path):
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "app.py").write_text("print('ok')\n", encoding="utf-8")
+    (source / "team secret").write_text("private\n", encoding="utf-8")
+    config = _write_bundle(tmp_path, extra_secret_names=("team secret",))
+
+    archive = bundle.run_bundle(
+        config, manifest_project="demo", manifest_tag="demo-v1.2.3",
+    )
+
+    manifest, names = _archive_contents(archive)
+    assert "app/src/app.py" in names
+    assert "app/src/team secret" not in names
+    assert "src/team secret" not in manifest["files"]
+
+
 def test_ki167_configured_secret_names_cannot_be_kept(tmp_path):
     config = _write_bundle(
         tmp_path, keep=("team-secret",), extra_secret_names=("team-secret",),
