@@ -249,6 +249,35 @@ def render_routes(payload: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def pi_check_view(
+    args: argparse.Namespace,
+    runtime: CliRuntime,
+    *,
+    config: ag_config.Config | None = None,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """The `pi check` handler: one closed readiness status per Pi account (AGC-8).
+
+    Read-only in the sense that matters: `pi auth check` resolves (and may refresh) a
+    credential, launches nothing, and spends no inference. The probe is the correct one —
+    `PI_CODING_AGENT_DIR`, never `HOME`.
+    """
+
+    from . import accounts as accounts_registry
+    from . import pi as pi_reader
+
+    resolved = ag_config.load(env) if config is None else config
+    environment = os.environ if env is None else env
+    path = _named_registry(args, resolved.home / "accounts.toml")
+    registry = accounts_registry.load(path)
+    if args.account is None:
+        rows = pi_reader.all_accounts(registry, env=environment)
+    else:
+        rows = [pi_reader.check(registry.by_label(args.account), env=environment)]
+    runtime.output.primary(pi_reader.payload(rows) if runtime.json_mode else pi_reader.render(rows))
+    return 0
+
+
 def accounts_view(
     args: argparse.Namespace,
     runtime: CliRuntime,
@@ -431,6 +460,37 @@ def build_cli(cli_identity: CliIdentity | None = None):
                 ),
             ),
             handler=_estate,
+        ),
+    )
+    registry.register(
+        VerbSpec(
+            "pi",
+            description="Pi readiness (AGC-8): one closed status per account, probed with "
+            "PI_CODING_AGENT_DIR (never HOME) so a healthy account cannot read as dead: "
+            "ready / invalid / not-configured / not-ready-other / unreachable (read-only)",
+            group="EXPLORATION",
+            examples=(
+                "agctl pi check",
+                "agctl pi check --json",
+                "agctl pi check --account pi:openai-codex-github2",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--registry",),
+                    "the account registry file to load (default: $CONTROLLER_HOME/accounts.toml)",
+                    group="INPUT",
+                    metavar="PATH",
+                ),
+                OptionSpec(
+                    ("--account",),
+                    "probe only this label; a non-pi label is refused (exit 2), because pi "
+                    "would answer not-configured for an account another harness holds ready",
+                    group="OUTPUT CONTROL",
+                    metavar="LABEL",
+                ),
+            ),
+            handler=pi_check_view,
         ),
     )
     registry.register(

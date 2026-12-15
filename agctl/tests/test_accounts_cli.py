@@ -230,3 +230,86 @@ def test_render_accounts_with_no_rows_says_so():
     """An empty payload renders a sentence, never an empty string that reads as success."""
 
     assert agcli.render_accounts({"accounts": []}) == "no account is declared"
+
+
+def _pi_args(**overrides) -> argparse.Namespace:
+    values: dict[str, object] = {"registry": None, "account": None}
+    values.update(overrides)
+    return argparse.Namespace(**values)
+
+
+def test_the_pi_check_view_reports_the_whole_fleet(tmp_path: pathlib.Path):
+    """No `--account` reports every pi account and SKIPS the others."""
+
+    _home(tmp_path)
+    import agctl.pi as pi_reader
+
+    calls: list[list[str]] = []
+
+    def fake_run(argv, env):
+        calls.append(list(argv))
+        return 0, '{"status":"ready","provider":"openai-codex","authType":"oauth"}'
+
+    original = pi_reader._run
+    pi_reader._run = fake_run
+    try:
+        runtime = FakeRuntime()
+        assert agcli.pi_check_view(_pi_args(), runtime, config=_config(tmp_path), env={}) == 0
+        text = runtime.output.last
+        assert "codex:github2 ready" in text
+        assert "anthropic:subscription" not in text, "a non-pi account is skipped, not reported"
+        assert len(calls) == 1, "only `codex:github2` is both pi and has an auth_home; one probe, no retry"
+    finally:
+        pi_reader._run = original
+
+
+def test_the_pi_check_view_naming_a_non_pi_account_is_refused(tmp_path: pathlib.Path):
+    """Naming it explicitly REFUSES rather than answering not-configured about it."""
+
+    from agctl.config import ConfigError
+
+    _home(tmp_path)
+    runtime = FakeRuntime()
+    with pytest.raises(ConfigError, match="harness"):
+        agcli.pi_check_view(
+            _pi_args(account="anthropic:subscription"), runtime, config=_config(tmp_path), env={}
+        )
+
+
+def test_the_pi_check_view_json_carries_the_closed_status(tmp_path: pathlib.Path):
+    """`--account` with `--json`: one account, its closed status, and pi's own reason."""
+
+    _home(tmp_path)
+    import agctl.pi as pi_reader
+
+    original = pi_reader._run
+    pi_reader._run = lambda argv, env: (2, '{"status":"invalid","reason":"invalid_state"}')
+    try:
+        runtime = FakeRuntime(json_mode=True)
+        # `codex:github2` carries an auth_home, so it is one pi CAN probe; a key-only pi
+        # account (no auth_home) is refused by name instead of answered about wrongly.
+        assert (
+            agcli.pi_check_view(
+                _pi_args(account="codex:github2"), runtime, config=_config(tmp_path), env={}
+            )
+            == 0
+        )
+        document = runtime.output.last
+        assert document["schema"] == "agctl-pi-check/1"
+        assert [row["account"] for row in document["accounts"]] == ["codex:github2"]
+        assert document["accounts"][0]["status"] == pi_reader.INVALID
+        assert document["accounts"][0]["detail"] == "invalid_state"
+    finally:
+        pi_reader._run = original
+
+
+def test_a_key_only_pi_account_is_refused_by_name_not_probed(tmp_path: pathlib.Path):
+    """A pi account with a key_var and no auth_home has no directory to probe."""
+
+    from agctl.config import ConfigError
+
+    _home(tmp_path)
+    with pytest.raises(ConfigError, match="auth_home"):
+        agcli.pi_check_view(
+            _pi_args(account="opendesign:volker"), FakeRuntime(), config=_config(tmp_path), env={}
+        )
