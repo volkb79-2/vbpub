@@ -40241,6 +40241,45 @@ class TestTempRootConfig:
         assert run_gate.main(["suite", "--dry-run"]) == 0
         assert "temp root" not in capsys.readouterr().out
 
+    def test_bad_sequence_temp_root_refuses_before_admission_ticket(
+            self, tmp_path, monkeypatch, capsys):
+        repo = make_repo(tmp_path)
+        missing_root = tmp_path / "not-created"
+        config = self._HOST_LANE + (
+            '\n[admission]\nenabled = true\nticket_image = "ticket:v1"\n'
+            '\n[lanes.batch]\nkind = "sequence"\nlanes = ["suite"]\n'
+            '\n[defaults]\ntemp_root = '
+            f'{json.dumps(str(missing_root))}\n')
+        project = make_project(repo, config)
+        ticket = SimpleNamespace(
+            name="sequence-temp-root-ticket", waited_s=0.0,
+            override=False, admitted_at=time.time(),
+            admitted_monotonic=time.monotonic(), run_deadline=120,
+            result=lambda: {"ticket": "sequence-temp-root-ticket"})
+        acquired = []
+
+        class Manager:
+            def acquire(self, **_kwargs):
+                acquired.append(ticket)
+                return ticket
+
+            def release(self, active_ticket):
+                assert active_ticket is ticket
+
+        monkeypatch.setattr(run_gate, "_require_local_admission_endpoint",
+                            lambda _operation: None)
+        monkeypatch.setattr(run_gate, "_admission_manager",
+                            lambda _policy: (Manager(), "ticket:v1"))
+        monkeypatch.chdir(project)
+
+        assert run_gate.main(["batch"]) == 2
+        captured = capsys.readouterr()
+        assert "temp_root" in captured.err
+        assert str(missing_root) in captured.err
+        assert acquired == [], "sequence admission allocated a ticket"
+        assert "run-gate: admitted ticket sequence-temp-root-ticket" \
+            not in captured.out
+
 
 class TestKsmOptin:
     def test_ksm_resolution_matches_cli_env_lane_project_central_default_order(
