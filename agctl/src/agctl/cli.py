@@ -85,20 +85,31 @@ def _credential(account: Account, environment: Mapping[str, str]) -> dict[str, A
 
     from . import creds as credentials
 
+    # A key account is judged on its KEY even when it also names an auth_home: the home is
+    # provider configuration, and checking it instead would report a credential the account
+    # cannot actually use (measured on `codex:opendesign-*`, which carry both).
+    if account.key_var is not None:
+        try:
+            credentials.resolve(account.key_var, account.env_file, env=environment)
+        except ConfigError as error:
+            return {"state": "not_ready", "reason": str(error)}
+        return {"state": "ready", "reason": None}
     auth_home = account.auth_home
     if auth_home is not None:
-        auth_file = Path(auth_home) / "auth.json"
+        # `credential_file` is the account REGISTRY's field (AGC-11). A provider-registry
+        # account has no such field and its harness is pi, whose name is `auth.json`.
+        name = getattr(account, "credential_file", "auth.json")
+        auth_file = Path(auth_home) / name
         if auth_file.is_file():
             return {"state": "ready", "reason": None}
         return {
             "state": "not_ready",
-            "reason": f"auth.json is absent from the agent directory {auth_file}",
+            "reason": f"{name} is absent from the agent directory {auth_file}",
         }
-    try:
-        credentials.resolve(account.key_var, account.env_file, env=environment)
-    except ConfigError as error:
-        return {"state": "not_ready", "reason": str(error)}
-    return {"state": "ready", "reason": None}
+    return {  # pragma: no cover - the loader refuses an account with no credential source
+        "state": "not_ready",
+        "reason": "the account declares no credential source",
+    }
 
 
 def providers_payload(path: Path, environment: Mapping[str, str]) -> dict[str, Any]:
@@ -238,6 +249,120 @@ def render_routes(payload: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def accounts_view(
+    args: argparse.Namespace,
+    runtime: CliRuntime,
+    *,
+    config: ag_config.Config | None = None,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """The `accounts` handler: AGC-11's ONE registry, with each credential's readiness.
+
+    Credential readiness is reported HERE and not in `limits`, because it is a fact about
+    this host's files rather than about the provider's remaining allowance (records §12.2
+    keeps the two apart deliberately).
+    """
+
+    resolved = ag_config.load(env) if config is None else config
+    environment = os.environ if env is None else env
+    path = _named_registry(args, resolved.home / "accounts.toml")
+    payload = _select(accounts_payload(path, environment), "accounts", "account", args.account)
+    runtime.output.primary(payload if runtime.json_mode else render_accounts(payload))
+    return 0
+
+
+def limits_view(
+    args: argparse.Namespace,
+    runtime: CliRuntime,
+    *,
+    config: ag_config.Config | None = None,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """The `limits` handler: live windows where a channel exists, UNKNOWN where it does not.
+
+    No generation and no retry: each Codex home is asked once, and an account with no live
+    reader is reported `unknown` rather than probed (records §13.1/§12.2).
+    """
+
+    from . import accounts as accounts_registry
+    from . import limits as limits_reader
+
+    resolved = ag_config.load(env) if config is None else config
+    environment = os.environ if env is None else env
+    path = _named_registry(args, resolved.home / "accounts.toml")
+    registry = accounts_registry.load(path)
+    viewed = limits_reader.view(registry, env=environment)
+    rendered = limits_reader.payload(viewed) if runtime.json_mode else limits_reader.render(viewed)
+    runtime.output.primary(rendered)
+    return 0
+
+
+def accounts_payload(path: Path, environment: Mapping[str, str]) -> dict[str, Any]:
+    """The account view: identity, location, and readiness — never an allowance figure.
+
+    Readiness checks EVERY credential source the account declares, and the two are named
+    separately: an `auth_home` holding `auth.json` is a subscription's credential, while a
+    `key_var` is a service key. A key account that also has an `auth_home` (Codex reaching
+    Open Design, where the home is provider configuration and the key is the credential)
+    must therefore be judged on the KEY — checking the home alone would report "ready" for
+    an account with no usable key at all.
+    """
+
+    from . import accounts as account_registry
+
+    registry = account_registry.load(path)
+    return {
+        "schema": "agctl-accounts/1",
+        "registry": str(registry.path),
+        "accounts": [
+            {
+                # The SELECTOR matches `id`, so the label must be the id too or the two
+                # spellings of one account disagree — the drift AGC-11 exists to remove.
+                "id": account.label,
+                "label": account.label,
+                "account": account.id,
+                "harness": account.harness,
+                "provider": account.provider,
+                "auth_home": account.auth_home,
+                "key_var": account.key_var,
+                "env_file": None if account.env_file is None else str(account.env_file),
+                "credential": _credential(account, environment),
+            }
+            for account in registry.accounts.values()
+        ],
+    }
+
+
+def render_accounts(payload: Mapping[str, Any]) -> str:
+    """Human rows: one line per account, its sources, and readiness said plainly."""
+
+    if not payload["accounts"]:
+        return "no account is declared"
+    lines: list[str] = []
+    for account in payload["accounts"]:
+        sources: list[str] = []
+        if account["auth_home"] is not None:
+            sources.append(f"auth_home={account['auth_home']}")
+        if account["key_var"] is not None:
+            key = account["key_var"]
+            sources.append(
+                f"key_var={key}"
+                if account["env_file"] is None
+                else f"key_var={key} env_file={account['env_file']}"
+            )
+        credential = account["credential"]
+        readiness = (
+            "credential=ready"
+            if credential["state"] == "ready"
+            else f"credential=not_ready:{credential['reason']}"
+        )
+        lines.append(
+            f"{account['label']} harness={account['harness']} provider={account['provider']} "
+            f"{' '.join(sources)} {readiness} allowance=see `agctl limits`"
+        )
+    return "\n".join(lines)
+
+
 def providers_view(
     args: argparse.Namespace,
     runtime: CliRuntime,
@@ -306,6 +431,63 @@ def build_cli(cli_identity: CliIdentity | None = None):
                 ),
             ),
             handler=_estate,
+        ),
+    )
+    registry.register(
+        VerbSpec(
+            "accounts",
+            description="print the ONE account registry (AGC-11): each `prefix:account` label, its "
+            "harness and provider, where its credential lives, and whether that credential "
+            "resolves here — never an allowance figure (read-only)",
+            group="EXPLORATION",
+            examples=(
+                "agctl accounts",
+                "agctl accounts --json",
+                "agctl accounts --account codex:github2",
+                "agctl accounts --registry ~/controller/accounts.toml",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--registry",),
+                    "the account registry file to load (default: $CONTROLLER_HOME/accounts.toml)",
+                    group="INPUT",
+                    metavar="PATH",
+                ),
+                OptionSpec(
+                    ("--account",),
+                    "print only this label; an undeclared label is refused (exit 2) naming it "
+                    "and the declared labels",
+                    group="OUTPUT CONTROL",
+                    metavar="LABEL",
+                ),
+            ),
+            handler=accounts_view,
+        ),
+    )
+    registry.register(
+        VerbSpec(
+            "limits",
+            description="print allowance observations, each labelled `live` (queried now over the "
+            "provider's own non-generating channel) or `unknown` (no reader: never rendered as a "
+            "figure); Open Design local blocks are shown separately as ordering hints. No "
+            "generation, no probe, no retry (read-only)",
+            group="EXPLORATION",
+            examples=(
+                "agctl limits",
+                "agctl limits --json",
+                "agctl limits --registry ~/controller/accounts.toml",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--registry",),
+                    "the account registry file to read (default: $CONTROLLER_HOME/accounts.toml)",
+                    group="INPUT",
+                    metavar="PATH",
+                ),
+            ),
+            handler=limits_view,
         ),
     )
     registry.register(
