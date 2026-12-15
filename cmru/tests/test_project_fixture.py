@@ -231,6 +231,12 @@ def test_fixture_carries_the_suite_collection_inputs_and_keeps_skip_keys_and_unt
 
 def test_copied_suite_rollout_hook_test_succeeds_without_source_override(tmp_path):
     repo_root = Path(__file__).resolve().parents[2]
+    # The mutation campaign copies its fixture with `git ls-files`, so the copied tree carries no
+    # `.git` and this guard cannot rebuild a nested fixture from it. Skip in a non-checkout and
+    # FAIL otherwise (KI-89's idiom, tests/test_installer_asset_names.py:50): a green here must
+    # never be produced by an absent repository.
+    if not (repo_root / ".git").exists():
+        pytest.skip("KI-243 guard needs a real git checkout; the mutation fixture carries no .git")
     workspace = tmp_path / "fixture"
     copied_project = copy_project_fixture(
         repo_root=repo_root,
@@ -253,6 +259,8 @@ def test_copied_suite_rollout_test_fails_when_fixture_omits_a_hook_source(tmp_pa
         tuple(path for path in project_fixture.ROOT_CMRU_ARTIFACTS if path != missing_source),
     )
     repo_root = Path(__file__).resolve().parents[2]
+    if not (repo_root / ".git").exists():
+        pytest.skip("KI-243 negative control needs a real git checkout; the mutation fixture carries no .git")
     workspace = tmp_path / "fixture"
     copied_project = copy_project_fixture(
         repo_root=repo_root,
