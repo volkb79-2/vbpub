@@ -39771,7 +39771,8 @@ class TestTempRootConfig:
             target = tmp_path / "target"
             target.mkdir()
             configured.symlink_to(target, target_is_directory=True)
-        elif condition in ("unwritable", "unmapped", "mkdir-denied"):
+        elif condition in ("unwritable", "unmapped", "tmpfs-root",
+                           "invalid-host-source", "mkdir-denied"):
             configured.mkdir()
         marker = tmp_path / "lane-ran"
         project = make_project(
