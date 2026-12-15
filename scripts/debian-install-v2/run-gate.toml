@@ -136,7 +136,7 @@ clean_tree = false
 budget = "5m"
 # RG-320/H1: SILENT BY CONSTRUCTION. This lane is the canary runner, whose
 # per-canary step CAPTURES the pytest it cares about and prints only the
-# verdict AFTER it returns (scripts/debian-install-v2/tools/canary-run.sh:60-63 (`out="$(... pytest ... 2>&1)"`)),
+# verdict AFTER it returns (scripts/debian-install-v2/tools/canary-run.sh:72-75 (`out="$(... pytest ... 2>&1)"`)),
 # so not one byte of the selector's own progress reaches this lane's stdout
 # while it runs: a single slow selector is a silent window of unknown length
 # (R-40i / RG-326). Declared EQUAL to this lane's budget, so P1 cannot fail a
@@ -204,7 +204,7 @@ stall_timeout = "1h"
 # RG-320/H1: SILENT BY CONSTRUCTION. This wrapper relays its nested lanes'
 # stdout, and the nested `r3` member runs tools/canary-run.sh, which captures
 # each canary's pytest output into a shell variable (`out="$(...)"`,
-# canary-run.sh:88-89) and prints nothing while that selector runs. It declares
+# canary-run.sh:72-75) and prints nothing while that selector runs. It declares
 # no bound of its own here only because the per-canary window is one test; the
 # WHOLE-lane bound would fail it mid-canary otherwise. Declared EQUAL to the
 # lane budget, so P1 cannot fail this wrapper where main would finish it. No

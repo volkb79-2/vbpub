@@ -1814,7 +1814,8 @@ def test_btrfs_benchmark_skip_is_still_named_and_swap_is_no_longer_pending(tmp_p
     _assert_btrfs_command_allowlist(
         actions,
         {"btrfs", "blkid", "blockdev", "findmnt", "mkdir", "mkswap", "partx",
-         "sfdisk", "swapon", "tee", "udevadm", "chattr", "find", "lsattr"},
+         "sfdisk", "swapon", "systemctl", "tee", "udevadm", "chattr", "find",
+         "lsattr"},
     )
 
 

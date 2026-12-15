@@ -278,7 +278,20 @@ path would replace; resume rows require planned swaps or the exact span. A
 plan with no tail swaps warns `no_tail_swap_span` and continues. The exact
 unreapable recovery is documented in the README and iobench design.
 Every installer-written swap fstab row carries
-`nofail,x-systemd.device-timeout=5s`.
+`nofail,noauto`. After any reboot, verify the activation path with the
+following commands; a healthy system lists every fstab swap row and reports
+`vbpub-swap-activate.service` as active (exited):
+
+```bash
+swapon --show=NAME,TYPE,SIZE,USED,PRIO
+systemctl status vbpub-swap-activate.service --no-pager
+systemctl show swap.target -p ActiveState -p Result
+```
+
+If a source is missing or did not activate, the service journal names it and
+`swap.target` reports a dependency failure. Do not replace the missing source
+with a swapfile in a subvolume; the supported backing is the installer-owned
+swap partition.
 
 | `io_benchmark_profile` | wall time | installer outer timeout |
 |---|---|---|
