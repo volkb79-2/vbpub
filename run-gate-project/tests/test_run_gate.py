@@ -40084,6 +40084,30 @@ class TestTempRootConfig:
         assert builtin == Path(tempfile.gettempdir())
         assert (source, explicit) == ("built-in default", False)
 
+    def test_central_temp_root_is_loaded_and_used_end_to_end(
+            self, tmp_path, monkeypatch, capsys):
+        repo = make_repo(tmp_path)
+        configured = tmp_path / "central-temp"
+        configured.mkdir()
+        central_file = repo / run_gate.ROOT_CONFIG_NAME
+        central_file.write_text(
+            "schema_version = 1\n\n[defaults]\n"
+            f"temp_root = {json.dumps(str(configured))}\n")
+        project = make_project(repo, self._HOST_LANE)
+        allocated = []
+        original_scratch_root = run_gate._scratch_root
+        def scratch_root(repo_path, state):
+            result = original_scratch_root(repo_path, state)
+            allocated.append(result[0])
+            return result
+        monkeypatch.setattr(run_gate, "_scratch_root", scratch_root)
+        monkeypatch.chdir(project)
+        assert run_gate.main(["suite", "--dry-run"]) == 0
+        output = capsys.readouterr().out
+        assert f"temp root {configured}" in output
+        assert f"[defaults].temp_root in {central_file}" in output
+        assert allocated and all(root.parent == configured for root in allocated)
+
     def test_lane_dry_run_discloses_effective_root_and_file(
             self, tmp_path, monkeypatch, capsys):
         repo = make_repo(tmp_path)
