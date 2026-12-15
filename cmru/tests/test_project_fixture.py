@@ -1,4 +1,5 @@
 import json
+import os
 import re
 from pathlib import Path
 import subprocess
@@ -226,6 +227,32 @@ def test_fixture_carries_the_suite_collection_inputs_and_keeps_skip_keys_and_unt
     # A tracked symlink keeps its link text rather than becoming a copy.
     assert (copied_project / "config-link.py").is_symlink()
     assert (copied_project / "config-link.py").readlink() == Path("src/cmru/config.py")
+
+
+def test_copied_suite_rollout_hook_test_succeeds_without_source_override(tmp_path):
+    repo_root = Path(__file__).resolve().parents[2]
+    workspace = tmp_path / "fixture"
+    copied_project = copy_project_fixture(
+        repo_root=repo_root,
+        project_root=repo_root / "cmru",
+        workspace=workspace,
+    )
+    env = os.environ.copy()
+    env.pop("HOOK_ROLLOUT_SOURCE_ROOT", None)
+
+    result = subprocess.run(
+        [
+            sys.executable, "-m", "pytest", "--cli-case-partial", "-q",
+            "tests/test_rollout.py::test_reference_hook_dry_run_never_contacts_host",
+        ],
+        cwd=copied_project,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert "1 passed" in result.stdout, result.stdout
 
 
 @pytest.mark.parametrize("relative", [path.as_posix() for path in project_fixture.SUITE_COLLECTION_INPUTS])
