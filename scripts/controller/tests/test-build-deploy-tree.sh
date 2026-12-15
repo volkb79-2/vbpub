@@ -41,7 +41,7 @@ verdict() {   # <condition-result 0|1> <name>
 BUILD() { bash "$REAL_SCRIPT" "$@"; }
 # A staged COPY of the builder, so a witness can remove a required SOURCE and judge
 # the refusal without touching the checkout: the real script reads files beside
-# ITSELF, so removing the checkout's lib.sh would judge a different tree than the one
+# ITSELF, so removing the checkout's copy would judge a different tree than the one
 # the test staged (and would break every later witness).
 BUILD_STAGED() { bash "$ROOT/src/scripts/controller/build-deploy-tree.sh" "$@"; }
 
@@ -160,9 +160,9 @@ if [[ ! -e $REFUSED_TARGET ]]; then
 else
   bad "a refused build left a tree at $REFUSED_TARGET"
 fi
-# Restore the source BEFORE the next refusal, or that one refuses for the missing
-# lib.sh instead of for the target it is meant to judge, and its message assertion
-# passes only because the two refusals share a word.
+# Restore the source BEFORE the next refusal, or that one refuses for the file
+# removed above instead of for the target it is meant to judge, and its message
+# assertion would pass only because the two refusals happen to share a word.
 cp -a -- "$SCRIPT_DIR/../resume-lib.sh" "$SRC_COPY/resume-lib.sh"
 # A target that already holds something is refused too: a rollout must not merge a
 # new tree into a half-built one.
@@ -187,7 +187,6 @@ while IFS= read -r rel; do
   mkdir -p -- "$LATE_SRC/$(dirname -- "$rel")"
   cp -a -- "$SCRIPT_DIR/../$rel" "$LATE_SRC/$rel"
 done < <(BUILD --list)
-cp -a -- "$SCRIPT_DIR/../resume-lib.sh" "$LATE_SRC/resume-lib.sh"
 # Break the manifest step so the build fails AFTER the copy loop has run.
 python3 - "$LATE_SRC/build-deploy-tree.sh" <<'PY'
 import sys
