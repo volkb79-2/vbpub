@@ -56,7 +56,7 @@ run() { # rest = verb argv; RL_PANE_STATE / RL_PANE_EXISTS choose the scenario
 marker=$ROOT/home/controller/relaunch/s1.request
 
 # 1. a READY pane writes the marker, naming the route, the pane and the resume id.
-rc=0; out=$(run --session s1 --pane '%9' --provider opendesign_volker --model m1 --thinking high \
+rc=0; out=$(run --session s1 --pane '%9' --harness claude --provider opendesign_volker --model m1 --thinking high \
   --resume-session-id 1b51f133 --now 2026-12-15T15:00:00Z 2>"$ROOT/err1") || rc=$?
 (( rc == 0 )) || { cat "$ROOT/err1" >&2; fail "a ready pane did not write a request (exit $rc)"; }
 [[ -f $marker ]] || fail "no marker was written at $marker"
@@ -70,45 +70,45 @@ grep -q 'OWNER_START_TICKS=' "$marker" && fail 'a PENDING marker recorded an own
 
 # 2. a BUSY pane is REFUSED with 3 and NOTHING is written.
 rm -f "$marker"
-rc=0; RL_PANE_STATE=busy run --session s1 --pane '%9' >/dev/null 2>"$ROOT/err2" || rc=$?
+rc=0; RL_PANE_STATE=busy run --session s1 --pane '%9' --harness claude >/dev/null 2>"$ROOT/err2" || rc=$?
 (( rc == 3 )) || { cat "$ROOT/err2" >&2; fail "a busy pane must refuse with 3, got $rc"; }
 [[ -f $marker ]] && fail 'a request was written although the pane was busy'
 
 # 3. an UNREADABLE pane is refused too — never assumed idle.
 rm -f "$marker"
-rc=0; RL_PANE_STATE=unreadable run --session s1 --pane '%9' >/dev/null 2>"$ROOT/err3" || rc=$?
+rc=0; RL_PANE_STATE=unreadable run --session s1 --pane '%9' --harness claude >/dev/null 2>"$ROOT/err3" || rc=$?
 (( rc == 3 )) || { cat "$ROOT/err3" >&2; fail "an unreadable pane must refuse with 3, got $rc"; }
 [[ -f $marker ]] && fail 'a request was written although the pane could not be read'
 
 # 3b. a DRAFT in the input line is refused: the helper would type over someone's message.
 rm -f "$marker"
-rc=0; RL_PANE_STATE=draft run --session s1 --pane '%9' >/dev/null 2>"$ROOT/err3b" || rc=$?
+rc=0; RL_PANE_STATE=draft run --session s1 --pane '%9' --harness claude >/dev/null 2>"$ROOT/err3b" || rc=$?
 (( rc == 3 )) || { cat "$ROOT/err3b" >&2; fail "a draft must refuse with 3, got $rc"; }
 
 # 4. a name that is not a plain token never reaches a path.
-rc=0; run --session '../escape' --pane '%9' >/dev/null 2>"$ROOT/err4" || rc=$?
+rc=0; run --session '../escape' --pane '%9' --harness claude >/dev/null 2>"$ROOT/err4" || rc=$?
 (( rc == 2 )) || fail "a '..' session name must refuse with 2, got $rc"
 grep -q 'not a plain token' "$ROOT/err4" || fail 'the bad name was not explained'
-rc=0; run --session '/etc/passwd' --pane '%9' >/dev/null 2>&1 || rc=$?
+rc=0; run --session '/etc/passwd' --pane '%9' --harness claude >/dev/null 2>&1 || rc=$?
 (( rc == 2 )) || fail "an absolute session name must refuse with 2, got $rc"
 [[ -e /etc/passwd.request ]] && fail 'an absolute name created a file outside the state dir'
 
 # 5. a PENDING marker is not overwritten without --force.
-run --session s1 --pane '%9' --provider p2 >/dev/null 2>&1
-rc=0; run --session s1 --pane '%9' --provider p3 >/dev/null 2>"$ROOT/err5" || rc=$?
+run --session s1 --pane '%9' --harness claude --provider p2 >/dev/null 2>&1
+rc=0; run --session s1 --pane '%9' --harness claude --provider p3 >/dev/null 2>"$ROOT/err5" || rc=$?
 (( rc == 4 )) || { cat "$ROOT/err5" >&2; fail "a pending marker must refuse without --force, got $rc"; }
 grep -qx 'ROUTE_PROVIDER=p2' "$marker" || fail 'the existing pending marker was overwritten'
-rc=0; run --session s1 --pane '%9' --provider p3 --force >/dev/null 2>&1 || rc=$?
+rc=0; run --session s1 --pane '%9' --harness claude --provider p3 --force >/dev/null 2>&1 || rc=$?
 (( rc == 0 )) || fail "--force did not replace the pending marker (exit $rc)"
 grep -qx 'ROUTE_PROVIDER=p3' "$marker" || fail '--force did not take effect'
 # a REFUSED marker is likewise not overwritten without --force
 printf 'STATE=REFUSED\nSESSION=s1\n' > "$marker"
-rc=0; run --session s1 --pane '%9' --provider p4 >/dev/null 2>&1 || rc=$?
+rc=0; run --session s1 --pane '%9' --harness claude --provider p4 >/dev/null 2>&1 || rc=$?
 (( rc == 4 )) || fail "a REFUSED marker must refuse without --force, got $rc"
 
 # 6. --status reports from the FILE. A freshly written marker is PENDING (it records no
 #    owner: the writer exits at once, so an owner there would be a lie); none when absent.
-run --session s1 --pane '%9' --provider p6 --force >/dev/null 2>&1
+run --session s1 --pane '%9' --harness claude --provider p6 --force >/dev/null 2>&1
 rc=0; out=$(run --status --session s1 2>/dev/null) || rc=$?
 (( rc == 0 )) || fail "--status exited $rc"
 grep -q '"state": "pending"' <<<"$out" || { echo "$out" >&2; fail 'the live marker did not read pending'; }
@@ -126,4 +126,49 @@ rc=0; out=$(run --status --session s1 2>/dev/null) || rc=$?
 (( rc == 5 )) || fail "an orphaned marker must exit 5, got $rc"
 grep -q '"state": "orphaned"' <<<"$out" || { echo "$out" >&2; fail 'a dead owner did not read orphaned'; }
 
-echo 'PASS ctl relaunch: a ready pane writes a marker with route/pane/resume identity; busy, draft and unreadable panes refuse with 3 writing nothing; a non-token name never reaches a path; a pending marker needs --force; --status reads none/pending/orphaned from the file'
+# 6c. DONE is TERMINAL and reads `done` with exit 0. Without this state a SUCCESSFUL relaunch
+#     left a marker reading `orphaned` the moment its helper exited -- the same word a CRASHED
+#     helper leaves, so "it worked" and "it died" were indistinguishable from the file.
+python3 -I - "$marker" <<'PY'
+import sys, pathlib
+pathlib.Path(sys.argv[1]).write_text(
+    "STATE=DONE\nSESSION=s1\nHARNESS=claude\nPANE=%9\n", encoding="utf-8")
+PY
+rc=0; out=$(run --status --session s1 2>/dev/null) || rc=$?
+(( rc == 0 )) || fail "a DONE marker must read ok (exit 0), got $rc"
+grep -q '"state": "done"' <<<"$out" || { echo "$out" >&2; fail 'a finished marker did not read done'; }
+# ... and a DONE marker is not silently replaced: the request it records already happened.
+rc=0; run --session s1 --pane '%9' --harness claude --provider p7 >/dev/null 2>"$ROOT/err6" || rc=$?
+(( rc == 4 )) || fail "a DONE marker must refuse without --force, got $rc"
+
+# 7. --harness is REQUIRED to write, and it must name a program this kit can exit. The exit
+#    verb (pi's /quit, claude's /exit) and the launcher both come from it, so a marker without
+#    one would make the helper guess which program it is about to end.
+rm -f "$marker"
+rc=0; run --session s1 --pane '%9' >/dev/null 2>"$ROOT/err7" || rc=$?
+(( rc == 2 )) || fail "a request with no --harness must refuse with 2, got $rc"
+grep -qi 'harness is required' "$ROOT/err7" || { cat "$ROOT/err7" >&2; fail 'the missing harness was not named'; }
+[[ ! -f $marker ]] || fail 'a request with no harness was written anyway'
+rc=0; run --session s1 --pane '%9' --harness opencode >/dev/null 2>"$ROOT/err7b" || rc=$?
+(( rc == 2 )) || fail "an unknown --harness must refuse with 2, got $rc"
+grep -qR 'opencode' "$ROOT/err7b" || { cat "$ROOT/err7b" >&2; fail 'the unknown harness was not named'; }
+# The harness the request names is RECORDED, because the helper reads it, not the caller.
+run --session s1 --pane '%9' --harness pi 2>/dev/null
+grep -qx 'HARNESS=pi' "$marker" || { cat "$marker" >&2; fail 'the marker did not record the harness'; }
+
+echo 'PASS ctl relaunch: a ready pane writes a marker with route/pane/harness/resume identity; busy, draft and unreadable panes refuse with 3 writing nothing; a non-token name never reaches a path; a missing or unknown --harness refuses and nothing is written; a pending, refused or DONE marker needs --force; --status reads none/pending/orphaned/done from the file'
+#    verb (pi's /quit, claude's /exit) and the launcher both come from it, so a marker without
+#    one would make the helper guess which program it is about to end.
+rm -f "$marker"
+rc=0; run --session s1 --pane '%9' >/dev/null 2>"$ROOT/err7" || rc=$?
+(( rc == 2 )) || fail "a request with no --harness must refuse with 2, got $rc"
+grep -qi 'harness is required' "$ROOT/err7" || { cat "$ROOT/err7" >&2; fail 'the missing harness was not named'; }
+[[ ! -f $marker ]] || fail 'a request with no harness was written anyway'
+rc=0; run --session s1 --pane '%9' --harness opencode >/dev/null 2>"$ROOT/err7b" || rc=$?
+(( rc == 2 )) || fail "an unknown --harness must refuse with 2, got $rc"
+grep -qR 'opencode' "$ROOT/err7b" || { cat "$ROOT/err7b" >&2; fail 'the unknown harness was not named'; }
+# The harness the request names is RECORDED, because the helper reads it, not the caller.
+run --session s1 --pane '%9' --harness pi 2>/dev/null
+grep -qx 'HARNESS=pi' "$marker" || { cat "$marker" >&2; fail 'the marker did not record the harness'; }
+
+echo 'PASS ctl relaunch: a ready pane writes a marker with route/pane/harness/resume identity; busy, draft and unreadable panes refuse with 3 writing nothing; a non-token name never reaches a path; a missing or unknown --harness refuses and nothing is written; a pending, refused or DONE marker needs --force; --status reads none/pending/orphaned/done from the file'

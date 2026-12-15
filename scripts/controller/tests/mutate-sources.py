@@ -36,6 +36,14 @@ def copy_config(destination: Path) -> None:
 
 copy_config(controller)
 
+# ctl-relaunch-run.py LOADS its siblings by path (ctl-relaunch.py for the marker vocabulary,
+# ctl-compact.py for the ONE tmux wrapper and the pane classifier). A mutant staged without
+# them cannot even import, so it would be "killed" by every test for the wrong reason -- the
+# staged-mutant lesson from the AGC-20 wiring mutants. They are copied once, beside every
+# mutant that lives in this directory.
+for _sibling in ("ctl-relaunch.py", "ctl-compact.py"):
+    shutil.copy2(repo / "scripts/controller" / _sibling, controller / _sibling)
+
 # A mutant wrapper must be judged on the change it carries, not on a missing
 # sibling file: the continuation prompt and the run-mode rule files are read from
 # SCRIPT_DIR, and review mode reads the one read-only argv definition.
@@ -394,18 +402,32 @@ mutant("scripts/controller/route-resolve.sh", "route-resolve-guess-provider.sh",
        # while its lowercased spelling is a provider pi refuses).
        'provider_token=${provider}_$(',
        'provider_token=$(')
+# AGC-26 want 2: the helper's two load-bearing properties, each judged by its own test
+# through the test's own subject seam.
+mutant("scripts/controller/ctl-relaunch-run.py", "ctl-relaunch-run-compact-idle-bar.py",
+       # The helper must NOT type into an OWN TURN. `ready` accepts own_turn (harness
+       # generating, empty prompt) because that is a session compacting ITSELF; a relaunch
+       # EXITS the session, so an own turn is ending work mid-flight.
+       'if state_facts["idle"] and not state_facts["draft"] and not state_facts["dialog"]:',
+       'if state_facts["ready"]:')
+mutant("scripts/controller/ctl-relaunch-run.py", "ctl-relaunch-run-hardcoded-quit.py",
+       # The exit verb is the HARNESS's own, read from the marker: /exit for claude, /quit
+       # for pi. Hard-coding one types a literal string at the wrong program.
+       'tmux("send-keys", "-t", pane, verb, "Enter")',
+       'tmux("send-keys", "-t", pane, "/quit", "Enter")')
+
 mutant("scripts/controller/ctl-restart-check.sh", "ctl-restart-check-drop-last-candidate.sh",
        "while IFS= read -r candidate || [[ -n $candidate ]]; do",
        "while IFS= read -r candidate; do")
 mutant("scripts/controller/ctl-restart-check.sh", "ctl-restart-check-apply-any-route.sh",
-       # The refusal IS the guard: the mutant applies the restart instead, which relaunches
-       # onto the env default -- exactly the defect this fix removed.
-       'say "a restart is due for \'$account\' onto route \'$chosen_route\', but this join cannot map that route id to launcher arguments yet; nothing was applied"\n'
-       'exit 4',
-       'if ! "$relaunch_bin" "$(seam PANE \'\')" "$role"; then\n'
-       '  fail "the relaunch failed"\n'
-       'fi\n'
-       'exit 3')
+       # The RESOLVER REFUSAL IS the guard now: the mutant applies the restart anyway, and a
+       # relaunch with no route argument lands on the env DEFAULT -- exactly the defect the
+       # resolver corrected (measured 2026-12-15: `DUE onto routeB` -> `RELAUNCH %9 assay`).
+       '    say "a restart is due for \'$account\' onto route \'$chosen_route\', but this route cannot be resolved to launcher arguments: $resolved"\n'
+       '    say "nothing was applied"\n'
+       '    exit 4 ;;',
+       '    "$relaunch_bin" "$(seam PANE \'%9\')" "$role" || fail "the relaunch failed"\n'
+       '    exit 3 ;;')
 
 mutant("scripts/controller/job-check.sh", "job-check-empty-final.sh",
        '    elif not text:', '    elif False:')

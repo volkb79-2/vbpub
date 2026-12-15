@@ -143,6 +143,11 @@ expect_killed route-resolve-guess-provider \
   env ROUTE_RESOLVE_SCRIPT="$ROOT/mutants/scripts/controller/route-resolve-guess-provider.sh" bash "$SCRIPT_DIR/test-route-resolve.sh"
 expect_killed ctl-restart-check-drop-resolved-tuple \
   env CTL_RESTART_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/ctl-restart-check-drop-resolved-tuple.sh" bash "$SCRIPT_DIR/test-ctl-restart-check.sh"
+# AGC-26 want 2: the helper that CARRIES the request out. Judged through its own subject seam.
+expect_killed ctl-relaunch-run-compact-idle-bar \
+  env CTL_RELAUNCH_RUN_SCRIPT="$ROOT/mutants/scripts/controller/ctl-relaunch-run-compact-idle-bar.py" bash "$SCRIPT_DIR/test-ctl-relaunch-run.sh"
+expect_killed ctl-relaunch-run-hardcoded-quit \
+  env CTL_RELAUNCH_RUN_SCRIPT="$ROOT/mutants/scripts/controller/ctl-relaunch-run-hardcoded-quit.py" bash "$SCRIPT_DIR/test-ctl-relaunch-run.sh"
 expect_killed job-empty-final-message-detector \
   env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-empty-final.sh" bash "$SCRIPT_DIR/test-job-check.sh"
 expect_killed job-tool-call-case-detection \

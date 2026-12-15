@@ -37,11 +37,11 @@ PID-1 lesson).
 
 Exit codes:
     0  the request was written (or ``--status`` succeeded and the marker says so)
-    2  bad arguments, an unwritable state directory, or a session name this tool
-       will not put in a path
+    2  bad arguments, an unwritable state directory, a session name this tool will
+       not put in a path, or a missing/unknown ``--harness``
     3  the pane is not IDLE (busy, a draft, a dialog, or unreadable) — NOTHING written
-    4  the marker already exists (pending/refused) and --force was not given; with
-       ``--status``, the marker records ``refused``
+    4  the marker already exists (pending/refused/done) and --force was not given;
+       with ``--status``, the marker records ``refused``
     5  ``--status``: the marker records a TAKEN owner that is gone (``orphaned``)
 """
 
@@ -86,6 +86,11 @@ ctl_compact_markers = _load_compact_markers()
 
 SESSION_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 ROUTE_FIELDS = ("provider", "model", "thinking")
+# The harness is what decides the EXIT VERB the helper types (`/exit` for claude, `/quit`
+# for pi) and which launcher respawns the pane. A request that does not name one would make
+# the helper guess the program it is about to end, which is exactly the mistake AGC-26's
+# exit-verb prerequisite was filed for.
+HARNESSES = {"pi", "claude"}
 
 
 # Refusal IS ctl-compact.py's class, not a second one: its preflight raises that type, and
@@ -174,9 +179,11 @@ def marker_state(path: Path) -> tuple[str, dict[str, str]]:
         none      no marker: nothing was ever requested (or it was cleared)
         pending   a request exists and NOBODY has taken it yet
         taken     a helper claimed it; whether the claim is still live is a second question
-        orphaned  the marker records a refused OR a taken owner that has since gone —
-                  both mean "a human must look", and the fields say which
-        refused   the helper declined to act (its reason is a field)
+        orphaned  a helper CLAIMED it and its owner has since gone without finishing —
+                  the helper died, and a human must look
+        done      the helper finished: the harness exited and the pane was respawned
+        refused   the helper declined to act (its reason is a field); the session was
+                  NOT touched
         unreadable the first line is not a state this tool writes
     """
 
@@ -196,6 +203,12 @@ def marker_state(path: Path) -> tuple[str, dict[str, str]]:
     if word == "TAKEN":
         liveness = owner_liveness(fields.get("OWNER_PID", ""), fields.get("OWNER_START_TICKS", ""))
         return ("taken" if liveness == "live" else "orphaned"), fields
+    # DONE is TERMINAL and only a helper writes it: the session exited and the pane was
+    # respawned. Without it a successful relaunch left a marker reading `orphaned` the
+    # moment the helper exited — the same word a FAILED helper leaves, so "it worked"
+    # and "it died" were indistinguishable from the file. Now they are not.
+    if word == "DONE":
+        return "done", fields
     return "unreadable", fields
 
 
@@ -246,6 +259,14 @@ def request(args: argparse.Namespace) -> dict[str, Any]:
             f"is only requested from an idle prompt (footer tail: {facts.get('frame_tail')})",
             exit_code=3,
         )
+    if not args.harness:
+        raise Refusal("--harness is required to write a relaunch request: it decides the exit verb the "
+                      "helper types (pi's /quit, claude's /exit) and which launcher respawns the pane")
+    if args.harness not in HARNESSES:
+        raise Refusal(
+            f"--harness must name the program the helper will EXIT ({sorted(HARNESSES)}), not "
+            f"{args.harness!r}: the exit verb and the launcher both depend on it"
+        )
     route = {field: getattr(args, field) or "" for field in ROUTE_FIELDS}
     # NO OWNER FIELDS: the writer exits immediately, so its pid would describe nothing.
     # `TAKEN` is where an owner is recorded (see marker_state's docstring).
@@ -253,6 +274,7 @@ def request(args: argparse.Namespace) -> dict[str, Any]:
         "STATE=PENDING",
         f"SESSION={args.session}",
         f"PANE={pane}",
+        f"HARNESS={args.harness}",
         f"RESUME_SESSION_ID={args.resume_session_id or ''}",
         f"REQUESTED_AT={args.now}",
     ]
@@ -292,6 +314,9 @@ def build_parser() -> argparse.ArgumentParser:
     # where it applies instead of making `--status` demand an irrelevant argument.
     parser.add_argument("--pane", default="", metavar="%N",
                         help="the tmux pane this session runs in (TMUX_PANE); required to write a request")
+    parser.add_argument("--harness", default="", metavar="NAME",
+                        help="the program the helper will exit (pi or claude): it decides the exit verb "
+                             "and the launcher; required to write a request")
     parser.add_argument("--status", action="store_true",
                         help="report the marker's state instead of writing one")
     parser.add_argument("--force", action="store_true",
