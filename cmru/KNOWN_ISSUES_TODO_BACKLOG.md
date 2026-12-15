@@ -5240,7 +5240,7 @@ about together.
 
 ## KI-240 - an unscoped `cmru release`/`cmru build` cannot create its worktree — the scope token is the whole project list
 
-**Status:** measured, OPEN (found 2026-12-14 while releasing `cmru-v8.1.1`).
+**Status:** FIXED in the 8.2.0 candidate (found 2026-12-14 while releasing `cmru-v8.1.1`).
 
 **What happened.** An unscoped `cmru release` (no project argument) builds the
 worktree scope token from the WHOLE project list. The measured scope token was
@@ -5273,6 +5273,13 @@ or cleanup.
 within the filesystem component limit while short scopes remain readable. (2)
 Resume and cleanup recover the FULL project scope from the sidecar, not from the
 bounded directory name.
+
+**Fix and verification.** The branch constructor bounds the sanitized scope against both the
+255-byte worktree component and the longest current release sidecar filename. Oversized scopes
+use `<N>-projects-<12-hex SHA-256 prefix>`; short scopes keep the literal token. A real Git
+transaction test covers both `release` and `build`, and a retained release round-trips the full
+40-project scope through resume, cleanup-side scope readers, and sidecar removal
+(`tests/test_ki240_scope_token.py`).
 
 
 ## KI-241 - a project can auto-install its own artifact after a successful build and/or release (opt-in, per project)
