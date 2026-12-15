@@ -170,17 +170,29 @@ sources), which is a legitimate runtime input and not a packaging dependency.
 
 ```
 /opt/mdt/controller/<version>/
-    bin/           ONE FLAT directory: every script, every prompt-rule .md, every .js
-                   extension, .env.controller AND ctx-hooks.py. Nothing here is resolved
-                   by anything but "beside me", so nothing may be separated.
+    bin/           scripts, prompt-rule .md, .js extensions, lib.sh + .env.controller,
+                   context-policy.json -- ALL flat at this level, addressed as "beside me"
+      pi-ctl/      extension.mjs, core.mjs, bridge.mjs   ($SCRIPT_DIR/pi-ctl/)
+      pi-shims/    pkill, killall, pgrep                 ($SCRIPT_DIR/pi-shims/)
+      hooks/       ctx-hooks.py                          (../hooks/ from pi-ctl/, and
+                                                          parent.parent/ for context-policy.json)
     VERSION        the same version string the wheel carries
     MANIFEST.sha256  every deployed file, so a partial copy is detectable and the flip is verified
 /opt/mdt/controller/current -> <version>/
 ```
 
-The hook is **not** its own subdirectory: it is one python file, wired by an ABSOLUTE PATH from
-`.claude/settings.local.json`, so it needs no directory of its own and must not get one (a
-`hooks/` subdir would move it away from `context-policy.json`, which it reads beside itself).
+**CORRECTED 2026-12-15 (this paragraph previously said the hook must NOT get a `hooks/` subdir —
+that was WRONG, and the resolver measurement is why).** `hooks/ctx-hooks.py:204` reads
+`Path(__file__).resolve().parent.parent / "context-policy.json"`, so its policy is TWO levels
+up; a flat `bin/ctx-hooks.py` would look for it one level too high and refuse every hook call.
+`pi-ctl/core.mjs:318` also hard-codes `new URL("../hooks/ctx-hooks.py", …)` relative to its own
+location, so `core.mjs` reaches BACK into `hooks/`. Both are satisfied, and ONLY satisfied, by
+shipping the hook at `bin/hooks/ctx-hooks.py` with the policy at `bin/context-policy.json`
+(which is also what `core.mjs:14`'s `dirname()/../context-policy.json` requires). Flat `bin/`
+holds everything a script addresses as `$SCRIPT_DIR/<name>`; `pi-ctl/` and `pi-shims/` stay
+subdirectories because `pi-ctl-launch.sh:253` and `h-pi-job.sh:1187` name those paths. Every one
+of these five references is asserted against the staged tree by `build-deploy-tree.sh`, which
+refuses to publish a tree where any of them misses — see `tests/test-build-deploy-tree.sh`.
 
 **State root ≠ install root, and this is the axis the plan did not name.** On the cockpit the
 STATE dir (`.controller-state`, `~/controller` runs, the memory dir) stays a checkout/home
@@ -192,8 +204,10 @@ read the repo tree, run by path, and are the gate's input. They stay in the repo
 tree carries no tests. That is correct and must be said, or a later session will "helpfully"
 copy them and then wonder whose they are.
 
-**Net effect on §5's procedure:** step 3 stages a **flat bin/** plus `VERSION` and
-`MANIFEST.sha256`, sets the state-root environment for the controller's shell, and verifies the
+**Net effect on §5's procedure:** step 3 runs `scripts/controller/build-deploy-tree.sh
+/opt/mdt/controller/<version>/`, which stages `bin/` (flat for everything "beside me", the
+three subdirectories named above for everything a resolver addresses by path) plus `VERSION`
+and `MANIFEST.sha256`, asserts the five resolvers against the staged tree, and verifies the
 manifest before the flip. Two steps are added there: (3a) set `RESUME_READ_REPO`,
 `HYGIENE_REPO`, `PI_CTL_REPO_ROOT` to the STATE root, and (3b) make `ctl-session-dir.sh` and
 `skills-sync.sh` accept the same variables (a small change in the repo, before any deploy).
