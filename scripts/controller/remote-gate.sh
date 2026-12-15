@@ -19,14 +19,15 @@
 #      uploads and checks it out on the host, runs run-gate there, streams the log back and collects the artifacts.
 #   5. Reads this invocation's public run directory only after the runner returns and it has meta.json; writes the log and
 #      copies verdict JSON files only from that record. The record stays visible to status/logs/collect/cancel throughout the run.
-# Exit codes: the lane's exit code; 2 usage/refusal; 3 identity or transport failure, a run-record refusal that
-#    does not bind this run's checkout (an unread PASS or a refused record), or the unreadable record that leaves
-#    `run record: NOT CREATED`; 75 PSI refused or slots busy;
-# 76 INCONCLUSIVE-OOM (an OOM kill in the host's gate slice during the run, measured by the slice oom_kill delta: not a lane
-#    FAIL). A run-gate verdict BUDGET_EXCEEDED (run-gate exits 4) is never 76: it keeps the lane's code. Both are decided
-#    from runner- or run-gate-written evidence only: the slice delta, and run-gate's own verdict line for this lane anchored
-#    at the line start. The lane's free output (test stderr in lane.log) never decides: it may print OOMKilled, Killed,
-#    exit 137 or BUDGET_EXCEEDED anywhere.
+# Exit codes: normally the lane's exit code; a created run record with a non-PASS verdict is non-zero (the lane's code,
+#    or 1 if that code is zero), except an unknown-lane ERROR with result.json exit_code 2 is usage/refusal 2;
+#    2 is also usage/refusal; 3 identity or transport failure, an unbound PASS, or no run record despite rc 0;
+#    75 PSI refused or slots busy; 76 INCONCLUSIVE-OOM (an OOM kill in the host's gate slice during the run, measured by
+#    the slice oom_kill delta: not a lane FAIL). A run-gate verdict BUDGET_EXCEEDED (run-gate exits 4) is never 76:
+#    its non-zero lane code is preserved. A bound PASS or shard PASS keeps the runner's status (normally 0).
+#    Classification uses runner- or run-gate-written evidence only: the slice delta, run-gate's own anchored verdict line
+#    for this lane, and result.json's exit_code for unknown-lane refusal. The lane's free output (test stderr in lane.log)
+#    never decides a verdict: it may print OOMKilled, Killed, exit 137 or BUDGET_EXCEEDED anywhere.
 # Never prints secrets. Host, SSH key, pin and identity command come only from the private host table (README, docs/CONFIGURATION.md).
 # shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
@@ -346,6 +347,20 @@ if (( run_created )); then
 fi
 rg_verdict=''
 if [[ -n $rg_line ]]; then rg_verdict=${rg_line#* verdict }; rg_verdict=${rg_verdict%%[;[:space:]]*}; fi
+result_exit_code=''
+if (( run_created )) && [[ -f $run_dir/result.json ]]; then
+  result_exit_code=$(python3 - "$run_dir/result.json" 2>/dev/null <<'PY' || true
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        value = json.load(f).get("exit_code")
+    if type(value) is int:
+        print(value)
+except (OSError, ValueError, AttributeError):
+    pass
+PY
+  )
+fi
 vline=$rg_line
 rg_is_shard=0
 case $rg_line in
@@ -442,4 +457,21 @@ if (( run_created && rc != 0 )) && (( oomd > 0 )); then
 fi
 if (( pass_unbound )); then exit 3; fi
 if (( rc == 0 && !run_created )); then exit 3; fi
+# rg_is_shard is set only for a shard PASS; since that also has rg_verdict=PASS, this catches
+# every created non-PASS (including shard FAILs) without changing the shard-PASS path.
+if (( run_created )) && [[ $rg_verdict != PASS ]]; then
+  if [[ $rg_verdict == ERROR && $result_exit_code == 2 && $rg_line == *"unknown lane '$lane'"* ]]; then
+    echo "remote-gate.sh: run-gate refused lane '$lane' (ERROR; result.json exit_code 2); run record: $run_dir (result: $run_dir/result.json); choose one of the known lanes shown below"
+    known_lanes_line=$(awk -v lane="$lane" '
+      index($0, "run-gate: unknown lane \047" lane "\047") == 1 && index($0, "known lanes:") { print; exit }
+    ' "$run_dir/lane.log" 2>/dev/null)
+    [[ -z $known_lanes_line ]] || printf '%s\n' "$known_lanes_line"
+    exit 2
+  fi
+  failure_rc=$rc
+  (( failure_rc != 0 )) || failure_rc=1
+  echo "remote-gate.sh: lane '$lane' has non-PASS verdict ${rg_verdict:-NO VERDICT LINE}; run record: $run_dir (result: $run_dir/result.json)"
+  [[ -z $rg_line ]] || printf 'remote-gate.sh: pinned verdict line: %s\n' "$rg_line"
+  exit "$failure_rc"
+fi
 exit "$rc"
