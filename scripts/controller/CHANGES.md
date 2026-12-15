@@ -6,6 +6,33 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### One `AGENT_ROLE` for every harness; a reviewer may run and fix (2026-12-15, AGC-10)
+- `lib.sh` gains `agent_role <harness> <default>`, the ONE resolver. It reads `AGENT_ROLE`
+  (`implementer | reviewer | series-reviewer`, with `review` as the older spelling) and treats
+  `PI_RUN_MODE`, `CODEX_RUN_MODE` and `CLAUDE_JOB_ROLE` as one-release aliases. Precedence is by
+  **origin**: a caller's export beats any default, a host-file value is a default for a launch
+  that names none (pi's L8 rule), and a shipped default is the migration itself. Only a
+  CALLER-versus-CALLER disagreement is refused. The loader now records the origin of EVERY key in
+  both layers (`CONTROLLER_CONFIG_DEFAULT_KEYS`, new `CONTROLLER_CONFIG_HOST_KEYS`); before this
+  the default-set record only existed for keys a host file overwrote.
+- `h-codex-review.sh` unsets `AGENT_ROLE CODEX_RUN_MODE` before exporting review: a review shim
+  IS the review entry point (the AGC-9 fix), so it overrides a caller by name rather than
+  letting two selectors read as a conflict.
+- pi and codex write `<run>.role` beside the mode/route records (claude already carried
+  `role=` in `.route`), so one file answers "what role did this run hold" on every harness.
+- **The "execute nothing" ban is REMOVED** from `review-prompt-rules.md` (operator 2026-12-13,
+  record §11.5). A reviewer may run tests, builds and probes and may commit an easy fix under
+  its own trailer; it must also report bad choices, code quality, performance and duplication,
+  not only correctness.
+- **`pi-review-argv` no longer narrows pi's tools** (operator 2026-12-13, record §12.1: a role is
+  a PROMPT, never a sandbox). `--tools read,grep,find,ls` is gone; `--no-extensions --no-mcp`
+  remain because they select which extensions load. pi review's read-only rule is measured
+  instead: `h-pi-review.sh`'s before/after tree comparison (`REVIEW-FIXED-TREE` /
+  `REVIEW-MODIFIED-TREE`) is the control.
+- **`series-review-prompt-rules.md`** is new: the whole-diff scope paragraph for the
+  `series-reviewer` role (a scope, not a tier — the controller declares the series at the merge
+  point). Selected BY ROLE on all three harnesses, and on pi's continuation path too.
+
 ### Review adjudication: an unadjudicated review never reads as a clean one (2026-12-14)
 - Unit 4/A4. `h-codex-review.sh` and `h-claude-review.sh` no longer `exec` their job
   wrapper: they snapshot the tree, run the child in their own lifetime, and adjudicate
