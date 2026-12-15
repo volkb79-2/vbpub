@@ -832,11 +832,29 @@ with exit codes a shell caller can act on (0 proceed / 2 refused / 3 error) rath
 discriminate (collapsing INDETERMINATE into UNAVAILABLE fails one, reusing the cached prompt for
 a cold start fails another); full suite 843 passed.
 
-**Still open in Phase 1.** The Pi harness launch integration that CONSUMES this decision (the
-adapter deliberately does NOT claim to serve as a launch preflight: `set_model` succeeding is not
-evidence the subscription will generate — it can accept the switch and refuse at the first token
-— so a launch integration must treat a successful introspection as a LEGALITY answer and never as
-an availability one), and `agctl limits` (blocked on the Phase-1b usage reader).
+**LANDED 2026-15 (`4757b1514`) — the preflight, with legality and availability kept APART.**
+`agctl/src/agctl/launch.py` + the `preflight` verb implement the warning above as behaviour
+rather than as a comment, because the failure it prevents is SILENT: a launcher asks pi "is this
+model supported at this effort?", gets a yes, reports the run as preflighted, and it dies at the
+first token while every record says it was legal. So `legality` (`legal | illegal | undecided`)
+is a field the harness IS authoritative about, and `availability` is a SEPARATE field that is
+**always `unverified`** — a field rather than an absent fact, so a reader sees it. There is
+deliberately **no `verify_availability` helper**: the only way to establish availability is to
+generate a token, which is the launch itself. An `unreachable`/`unreadable` probe is `undecided`
+with the effort `unknown`, NEVER `illegal` with it `unsupported` — "we could not ask" is not "the
+answer was no", the same distinction `resume.py` refuses for a cached session. A `model-refused`
+probe is authoritative about the MODEL (so `illegal`) but says nothing about the effort. Exit
+codes name the three LEGALITY outcomes only (0 legal / 2 illegal / 1 undecided); there is no code
+for availability because it is not an outcome this verb can report. **Measured live against the
+github2 agent dir:** `gpt-6-luna` at `high` → legal, with the harness's real set (`off, minimal,
+low, medium, high, xhigh, max`), availability still `unverified` — the probe said yes and the
+module refuses to call that availability. 11 witnesses; two counterfactuals confirm they
+discriminate (promoting legality to `available` fails four, collapsing `undecided` into `illegal`
+fails two). Full suite 854 passed.
+
+**Still open in Phase 1.** The Pi harness launch EXECUTION integration — the run registry
+writes, stream parsing and event appending that consume `resume.py`'s decision and `launch.py`'s
+preflight — and `agctl limits` (blocked on the Phase-1b usage reader).
 
 
 **Landed (P01 and P02, 2026-12-05).** The Phase-1 configuration half: `agctl/src/agctl/providers.py`,
