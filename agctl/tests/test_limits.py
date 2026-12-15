@@ -319,15 +319,19 @@ def test_the_transport_parses_only_json_objects_and_names_its_two_failures(monke
         return _FakeProc(stdout='{"id": 2}\nnot json\n[1, 2]\n\n')
 
     monkeypatch.setattr(limits.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(limits, "_pause", lambda seconds: None)
-    objects = limits._app_server_query("/tmp", '{"a": 1}\n')
+    pauses: list[float] = []
+    monkeypatch.setattr(limits, "_pause", lambda seconds: pauses.append(seconds))
+    # TWO messages, so the between-messages pause is taken: a single pre-joined payload
+    # never reaches that branch, and the gate environment measured the gap as a MISSED line.
+    objects = limits._app_server_query("/tmp", '{"a": 1}\n', '{"b": 2}\n')
     assert objects == [{"id": 2}], "a non-JSON line and a JSON array are both skipped"
+    assert pauses == [1.0, 3.0], "one pause between messages, one after the last"
 
     def broken_popen(*args, **kwargs):
         return _FakeProc(write_error=BrokenPipeError("closed"))
 
     monkeypatch.setattr(limits.subprocess, "Popen", broken_popen)
-    objects = limits._app_server_query("/tmp", '{"a": 1}\n')
+    objects = limits._app_server_query("/tmp", '{"a": 1}\n', '{"b": 2}\n')
     assert "closed its stdin" in objects[0]["__error"]
 
     def refusing_popen(*args, **kwargs):
@@ -359,3 +363,16 @@ def test_a_window_with_an_unparseable_reset_keeps_its_percentage(tmp_path: Path)
     assert observation.primary is not None
     assert observation.primary.used_percent == 4
     assert observation.primary.resets_at is None
+
+
+def test_the_real_pause_reaches_the_clock(monkeypatch):
+    """`_pause` is the one real wait, and it is asserted here rather than by a timed test.
+
+    Its body is a single `sleep`; replacing the clock proves the call is routed to it
+    without making the suite spend a second per invocation.
+    """
+
+    calls: list[float] = []
+    monkeypatch.setattr(limits, "_time", type("T", (), {"sleep": staticmethod(calls.append)}))
+    limits._pause(0.25)
+    assert calls == [0.25]
