@@ -326,7 +326,9 @@ persistent pane, both of which already exist.
 
 ## AGC-21 — routine operations need agent-written mini scripts; the tool is missing verbs
 
-**State:** open — A5 FIXED 2026-12-14 (`2c60d1171`, plan-then-apply); A6 DIAGNOSED, NOT YET FIXED (below) ·
+**State:** open — A5 FIXED 2026-12-14 (`2c60d1171`, plan-then-apply); A6 FIXED in TWO parts:
+the CLAUDE half in `a05ed786d` (the `tmux()` wrapper) and the PI half in `2f5f9e3ae` (the
+proof, below). ·
 **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.2, `.controller-state` archiving convention, `resume-read.sh`, compaction guidance/prompt files
 
 **A5 FIXED (`2c60d1171`).** `ctl compact` used to persist the HANDOVER block and only then run the
@@ -335,7 +337,22 @@ while telling the caller nothing happened, and the retry failed on the block num
 written. Every element now plans (`write=False`) then applies; the post-write cap check is gone because
 the plan decides it. Witnessed: a STATE refusal leaves HANDOFF byte-identical.
 
-**A6 DIAGNOSED, NOT FIXED (measured 2026-12-14 by reading).** `ctl-compact.py` preflights the pane
+**A6 FIXED 2026-12-15 — the entry said "diagnosed, not fixed"; the CLAUDE half had already landed
+and the PI half was unproven.** `a05ed786d` added a `tmux()` wrapper in `resume-lib.sh` that
+prepends `-S "$CONTROLLER_TMUX_SOCKET"` when the seam is set, so every call in that library and
+its callers resolves on the server `ctl-compact.py` preflighted. That closed the Claude path,
+and `tests/test-compact-resume.sh` pins both directions (set → `-S` reaches tmux; unset → nothing
+extra, because an empty `-S ''` would refuse every call).
+
+`2f5f9e3ae` closes the PI path. `pi-resume-lib.sh`'s `pi_capture` calls a bare `tmux` and reached
+the wrapper only by sourcing `resume-lib.sh` first — correct by accident, and NOTHING asserted
+it: `tests/test-pi-resume-helpers.sh` had no socket case, so an edit that reordered the source
+or bypassed the wrapper would send keystrokes to a different server while the suite stayed
+green. The fix names the dependency in the code and adds the same two-direction cases to the pi
+suite, counterfactually checked (dropping the wrapper's socket makes the new case fail with
+"did not pass -S through to tmux"; restoring it passes).
+
+**A6 as originally diagnosed (kept for the reasoning, now fixed):** `ctl-compact.py` preflights the pane
 through `tmux_socket_argv()` (an explicit `-S <socket>`, because `TMUX_TMPDIR` does not isolate a
 client — see that function's docstring) and then launches `h-claude-compact.sh`, which sources
 `resume-lib.sh`. **Every tmux call in that library is bare** — `check_pane` (`has-session`),
