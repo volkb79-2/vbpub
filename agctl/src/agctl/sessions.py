@@ -226,8 +226,12 @@ def discover(root: Path | None = None, *, home: str | None = None) -> tuple[Stor
 
 def _human_size(size: int) -> str:
     value = float(size)
-    for unit in ("B", "KiB", "MiB", "GiB"):
-        if value < 1024 or unit == "GiB":
+    # B keeps its integer spelling; the scaled units carry one decimal. The loop
+    # stops at MiB so the GiB tail is a plain statement rather than a branch no
+    # size can reach -- a defensive return after a loop that always returns is a
+    # line no test can cover and no reader can trust.
+    for unit in ("B", "KiB", "MiB"):
+        if value < 1024:
             return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
         value /= 1024
     return f"{value:.1f} GiB"
@@ -253,7 +257,9 @@ def render(stores: Iterable[Store], *, limit: int | None = None) -> str:
             lines.append(
                 f"  {ident}  {_human_size(session.size):>9}  {session.detail}"
             )
-        if limit is not None and len(ordered) > len(shown):
+        # Only when something was actually hidden: printing "0 older not shown"
+        # would make a limit that fit everything read as a truncation.
+        if limit is not None and ordered and len(ordered) > len(shown):
             lines.append(f"  … {len(ordered) - len(shown)} older session(s) not shown (--limit)")
     return "\n".join(lines)
 
