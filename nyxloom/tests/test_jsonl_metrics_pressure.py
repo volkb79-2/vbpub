@@ -162,16 +162,41 @@ def test_written_model_name_beats_its_stripped_aliases(metrics, tmp_path):
     assert metrics.window_for_model("model-20261101[1m]", settings_paths=[settings])[0] == 111000
 
 
-def test_first_settings_file_precedes_a_later_model_specific_entry(metrics, tmp_path):
+def test_two_settings_files_that_disagree_report_unknown_not_the_first(metrics, tmp_path):
+    """Two files, two ceilings: NEITHER can be shown to be the one in force.
+
+    This REPLACES an earlier witness that asserted the FIRST file's figure wins,
+    which pinned exactly the defect the AGC-16 series review rejected: the live
+    process on this estate ran `claude --settings ~/.config/claude-od/settings.json`
+    (top-level 300000) while `~/.claude/settings.json` (800000) is searched first,
+    so first-file-wins reported 80,000 fill as 10% of 800,000 when its real ceiling
+    was 300,000 -- 26.7%. The transcript does not record which file the session ran
+    under, so the only honest answer is UNKNOWN plus the two sources, which lets a
+    caller pass --settings and get a real one.
+    """
     first = tmp_path / "claude.json"
     second = tmp_path / "claude-od.json"
     first.write_text(json.dumps({"autoCompactWindow": 800000}), encoding="utf-8")
     second.write_text(json.dumps({
         "modelSettings": {"deepseek-v4.1-flash-eco": {"autoCompactWindow": 300000}},
     }), encoding="utf-8")
-    assert metrics.window_for_model("deepseek-v4.1-flash-eco",
-                                    settings_paths=[first, second]) == (
-        800000, f"{first}:autoCompactWindow")
+    window, source = metrics.window_for_model("deepseek-v4.1-flash-eco",
+                                              settings_paths=[first, second])
+    assert window is None
+    assert "settings disagree" in source
+    assert str(first) in source and str(second) in source
+
+
+def test_two_settings_files_that_agree_do_report_the_figure(metrics, tmp_path):
+    """Agreement is a result: the disagreement rule must not swallow the ordinary
+    case where a second file confirms the first. Without this witness the rule
+    could be "more than one file -> unknown" and every test above would pass."""
+    first = tmp_path / "a.json"
+    second = tmp_path / "b.json"
+    first.write_text(json.dumps({"autoCompactWindow": 300000}), encoding="utf-8")
+    second.write_text(json.dumps({"autoCompactWindow": 300000}), encoding="utf-8")
+    assert metrics.window_for_model("x", settings_paths=[first, second]) == (
+        300000, f"{first}:autoCompactWindow")
 
 
 def test_a_model_suffix_is_stripped_before_the_lookup(metrics, tmp_path):
@@ -201,9 +226,15 @@ def test_an_auto_on_a_variant_stops_the_search_for_that_model(metrics, tmp_path)
     # ADVANCE to the second spelling -- which says "auto" -- rather than stop at the
     # first match. (An earlier version of this witness put "auto" on the first
     # spelling, so the loop exited immediately and the edge stayed uncovered.)
+    # "auto" goes on the FIRST candidate and a FIGURE on the later one, so the two
+    # behaviours give different answers: with the early return, the result is
+    # UNKNOWN; without it, the loop reaches the base spelling and returns 400000.
+    # The earlier version of this witness put "auto" on the LAST candidate, where
+    # removing the early return still ended in UNKNOWN -- it passed with the fix
+    # reverted (verified by deleting the branch; series review finding 3).
     _settings(home, ".claude/settings.json",
-              {"modelSettings": {"claude-opus-5-5-20261101": {"effortLevel": "high"},
-                                 "claude-opus-5-5": {"autoCompactWindow": "auto"}}})
+              {"modelSettings": {"claude-opus-5-5-20261101": {"autoCompactWindow": "auto"},
+                                 "claude-opus-5-5": {"autoCompactWindow": 400000}}})
     assert metrics.window_for_model("claude-opus-5-5-20261101", home=home) == (None, "unknown")
 
 
@@ -229,8 +260,12 @@ def test_non_object_settings_and_non_object_model_entry_are_skipped(metrics, tmp
     assert metrics.window_for_model("deepseek-v4.1-flash-eco",
                                     settings_paths=[non_object, malformed_entry]) == (
         240000, f"{malformed_entry}:autoCompactWindow")
+    # A MISSING MODEL is not grounds for a top-level figure (series review finding
+    # 2): a per-model setting anywhere would then be silently overridden by a
+    # global default the session may never have had. The earlier expectation here
+    # asserted 240000, which is the rule that was rejected.
     assert metrics.window_for_model(None, settings_paths=[malformed_entry]) == (
-        240000, f"{malformed_entry}:autoCompactWindow")
+        None, "unknown (transcript names no model)")
 
 
 def test_a_top_level_auto_is_unknown_and_blocks_a_lower_priority_value(metrics, tmp_path):
@@ -238,7 +273,9 @@ def test_a_top_level_auto_is_unknown_and_blocks_a_lower_priority_value(metrics, 
     second = tmp_path / "second.json"
     first.write_text(json.dumps({"autoCompactWindow": "auto"}), encoding="utf-8")
     second.write_text(json.dumps({"autoCompactWindow": 300000}), encoding="utf-8")
-    assert metrics.window_for_model(None, settings_paths=[first, second]) == (None, "unknown")
+    # A MODEL is named, so the disagreement rule cannot be what answers here: this
+    # pins that a top-level "auto" in one file stops the search on its own.
+    assert metrics.window_for_model("x", settings_paths=[first, second]) == (None, "unknown")
 
 
 def test_an_absent_or_malformed_file_is_searched_past_not_raised(metrics, tmp_path):
@@ -618,3 +655,29 @@ def test_help_names_the_denominator_rule(metrics, monkeypatch, capsys):
     assert "UNKNOWN" in out
     assert "autoCompactWindow" in out
     assert "window-source" in out
+
+
+def test_an_unreadable_transcript_does_not_lose_the_other_files(metrics, monkeypatch,
+                                                                capsys, tmp_path):
+    """`pressure` takes several files. One unreadable path must answer for ITSELF.
+
+    This is the series review's non-blocking finding made a witness: before the
+    fix `load_calls` raised straight through `cmd_pressure`, so the first bad path
+    ended the run with a traceback, the files after it were never reported, and
+    the process exited 0 on an exception path -- a caller reading only the exit
+    status was told the whole run succeeded.
+
+    The witness names BOTH halves: the good file still prints, and the status is
+    NON-ZERO so a scripted caller learns that something was not answered for.
+    """
+    good = _write_jsonl(tmp_path / "good.jsonl", [_call(20_000, uid="a")])
+    missing = tmp_path / "missing.jsonl"       # never created
+    out = capsys.readouterr()
+    with pytest.raises(SystemExit) as raised:
+        _run_cli(metrics, monkeypatch, capsys, "pressure", str(good), str(missing))
+    assert raised.value.code == 2
+    text = capsys.readouterr()
+    assert "=== good.jsonl ===" in text.out          # the readable file still answered
+    assert "UNREADABLE" in text.out                  # the bad one said so, by name
+    assert "missing.jsonl" in text.out
+    assert "1 of 2 transcript(s) unreadable" in text.err
