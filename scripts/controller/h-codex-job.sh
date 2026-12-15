@@ -103,7 +103,10 @@ case $run_mode in
 esac
 rule_file=$SCRIPT_DIR/implementer-prompt-rules.md
 case $run_mode in
-  reviewer|series-reviewer) rule_file=$SCRIPT_DIR/review-prompt-rules.md ;;
+  reviewer) rule_file=$SCRIPT_DIR/review-prompt-rules.md ;;
+  # The role decides the PARAGRAPH (AGC-10): a series review states a whole-diff
+  # scope, which is a different text and not a different mode.
+  series-reviewer) rule_file=$SCRIPT_DIR/series-review-prompt-rules.md ;;
 esac
 if [[ ! -r $rule_file ]]; then
   echo "codex $run_mode prompt rule file is missing or unreadable: $rule_file" >&2

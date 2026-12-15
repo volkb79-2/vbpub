@@ -108,7 +108,10 @@ role=$(agent_role claude implementer) || { echo 'h-claude-job: the launch role i
 # wiring points below cannot drift from `AGENT_ROLE`'s sense of these names.
 rule_file=$SCRIPT_DIR/implementer-prompt-rules.md
 case $role in
-  reviewer|series-reviewer) rule_file=$SCRIPT_DIR/review-prompt-rules.md ;;
+  reviewer) rule_file=$SCRIPT_DIR/review-prompt-rules.md ;;
+  # The role decides the PARAGRAPH (AGC-10): a series review states a whole-diff
+  # scope, which is a different text and not a different mode.
+  series-reviewer) rule_file=$SCRIPT_DIR/series-review-prompt-rules.md ;;
 esac
 if [[ ! -r $rule_file ]]; then
   echo "h-claude-job: $role prompt rule file is missing or unreadable: $rule_file" >&2

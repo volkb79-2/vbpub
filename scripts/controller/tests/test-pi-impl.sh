@@ -57,7 +57,7 @@ PI_IMPL_SOURCE_DIR=$(cd -- "$(dirname -- "$PI_IMPL_SOURCE")" && pwd -P)
 mkdir -p "$TEST_CONTROLLER"
 for sibling in lib.sh .env.controller pi-live.py opendesign-accounts.py pi-review-argv \
   continue-empty-completion.md implementer-prompt-rules.md implementer-yield-block.md \
-  review-prompt-rules.md pi-pidns-extension.js pi-ctx-extension.js context-policy.json; do
+  review-prompt-rules.md series-review-prompt-rules.md pi-pidns-extension.js pi-ctx-extension.js context-policy.json; do
   if [[ -e $PI_IMPL_SOURCE_DIR/$sibling ]]; then
     cp -a -- "$PI_IMPL_SOURCE_DIR/$sibling" "$TEST_CONTROLLER/$sibling"
   else
@@ -442,6 +442,7 @@ prompt_ends_with() {
 REVIEW_ARGV_FILE=$SCRIPT_DIR/../pi-review-argv
 IMPLEMENTER_RULES=$SCRIPT_DIR/../implementer-prompt-rules.md
 REVIEW_RULES=$SCRIPT_DIR/../review-prompt-rules.md
+SERIES_REVIEW_RULES=$SCRIPT_DIR/../series-review-prompt-rules.md
 YIELD_BLOCK=$SCRIPT_DIR/../implementer-yield-block.md
 argv_reset() { : > "$PI_ARGV0_LOG"; }
 argv_has() {
@@ -601,6 +602,10 @@ assert_mode_prompt() {
   local mode=$1 prefix=$2 rules=$IMPLEMENTER_RULES
   local run=${3:-}
   [[ $mode != review ]] || rules=$REVIEW_RULES
+  # A FOURTH vocabulary entry (AGC-10): `series` is the whole-diff review role.
+  # It runs under pi's review MODE, so the mode-based branch below is unchanged;
+  # only the paragraph it must end with differs.
+  [[ $mode != series ]] || rules=$SERIES_REVIEW_RULES
   prompt_starts_with "$PROMPT" "$prefix: the brief is launched unchanged at the front"
   if [[ $mode == implementer ]]; then
     [[ -n $run ]] || fail "$prefix: the implementer check must name the run it launched"
@@ -2388,6 +2393,35 @@ check_review_argv_single_definition() {
   contains "$review_source" 'PI_RUN_MODE=review' 'pi-review.sh launches in review mode'
 }
 
+# The ROLE decides the paragraph, and `series-reviewer` is a DIFFERENT role from
+# `reviewer` (AGC-10): it states a whole-diff scope. Before this, the two were
+# one mode and the series paragraph did not exist at all, so a series review
+# silently got the per-package text -- the one scope it must not have.
+check_series_role_paragraph() {
+  [[ -r $SERIES_REVIEW_RULES ]] || fail 'the series-review rule paragraph file is missing'
+  contains "$SERIES_REVIEW_RULES" 'SCOPE is the WHOLE diff' \
+    'the series paragraph states the whole-diff scope'
+  contains "$SERIES_REVIEW_RULES" 'controller DECLARED it to be' \
+    'the series paragraph says the controller declares the series'
+  not_contains 'This run is a REVIEW.' 'the series paragraph is not the per-package review text' "$SERIES_REVIEW_RULES"
+  local rc=0
+  clean_worktree
+  argv_reset
+  : > "$PI_PIDNS_PROBE_LOG"
+  PI_LIVE=0 AGENT_ROLE=series-reviewer PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=series-role-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" series-role > "$ROOT/series-role.launch.log" 2>&1 < /dev/null || rc=$?
+  (( rc == 0 )) || { cat "$ROOT/series-role.launch.log" >&2; fail "a series-reviewer launch exited $rc"; }
+  # The TOOL contract is the review role's, unchanged: same argv, same mode.
+  assert_review_argv 'series role'
+  assert_mode_prompt series 'series role'
+  [[ $(cat "$CONTROLLER_ROOT/runs/series-role.mode") == review ]] \
+    || fail 'a series reviewer does not run under pi review mode'
+  [[ $(cat "$CONTROLLER_ROOT/runs/series-role.role") == series-reviewer ]] \
+    || fail 'the canonical role is not recorded, so a resume would collapse it to reviewer'
+}
+
 # The mode value is a closed vocabulary: a typo must be refused, not read as
 # "implementer" (a default that substitutes for a fact).
 check_mode_value_refused() {
@@ -2612,7 +2646,7 @@ check_mode_claimed_name_reread() {
   mkdir -p "$race_dir" "$runs/session-modes"
   src_dir=$(dirname -- "$SRC")
   for sibling in lib.sh .env.controller opendesign-accounts.py continue-empty-completion.md \
-    implementer-prompt-rules.md implementer-yield-block.md review-prompt-rules.md pi-review-argv \
+    implementer-prompt-rules.md implementer-yield-block.md review-prompt-rules.md series-review-prompt-rules.md pi-review-argv \
     pi-pidns-bash pi-pidns-extension.js pi-ctx-extension.js context-policy.json; do
     cp -- "$src_dir/$sibling" "$race_dir/$sibling"
   done
@@ -3456,6 +3490,7 @@ check_mode_local_env_not_weaker() {
 # case that covers the guard it weakened.
 check_run_mode() {
   check_review_argv_single_definition
+  check_series_role_paragraph
   check_mode_value_refused
   check_mode_extra_args_refused
   check_rule_file_missing_refused
@@ -4455,6 +4490,7 @@ PY
     review-argv) clean_worktree; check_review_mode_argv ;;
     implementer-mode) check_implementer_mode_unchanged ;;
     review-argv-definition) check_review_argv_single_definition ;;
+    series-role-paragraph) check_series_role_paragraph ;;
     mode-value) check_mode_value_refused ;;
     mode-extra-args) check_mode_extra_args_refused ;;
     mode-sticky) clean_worktree; check_mode_sticky_resume ;;
