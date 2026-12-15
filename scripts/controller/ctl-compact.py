@@ -135,7 +135,13 @@ BUSY_PROMPT_MARKERS = ("esc to interrupt",)
 # A draft in the input line: the prompt marker followed by real text. It is a refusal because the
 # helper would type over someone's half-written message. Not anchored to the last line: a draft can
 # sit above the footer line when the footer wraps.
-DRAFT_RE = re.compile(r"^[│>]\s+[^\s?│].*$")
+# `❯` (U+276F) IS the live prompt marker on Claude Code 2.1.346; `>` and `│` are the older
+# and the box-side spellings. The character class omitted `❯` until 2026-12-15, so a draft typed
+# at a REAL prompt read as an EMPTY input line: measured
+# `pane_state_from_text("❯ half-written message")` → idle=True, draft=False. A relaunch
+# (ctl-relaunch.py) refuses on that same verdict, so the miss would have ended a session
+# over someone's half-typed message.
+DRAFT_RE = re.compile(r"^[│>❯]\s+[^\s?│❯].*$")
 DIALOG_MARKERS = ("waiting for", "Do you want", "❯ 1.", "❯ 2.")
 
 
@@ -158,13 +164,21 @@ def pane_state_from_text(captured: str, pane: str = "%test") -> dict[str, Any]:
     draft = any(DRAFT_RE.match(line) for line in lines[-8:])
     dialog = any(marker in footer for marker in DIALOG_MARKERS)
     own_turn = busy in BUSY_PROMPT_MARKERS and not dialog and not draft
+    # A DRAFT IS NOT IDLE, and a DIALOG IS NOT IDLE. `ready` used to be
+    # `(idle and busy is None) or own_turn`, which did not consult `draft` or `dialog` at all:
+    # measured 2026-12-15, `"❯ half-written message"` (a real prompt with a draft) returned
+    # idle=True and ready=True, so `preflight` would have let the helper TYPE OVER a half-written
+    # message. The draft marker was in the dict and every caller reasoned about it separately;
+    # the one verdict that gates typing did not. `own_turn` already excludes both, so the idle
+    # half is where the correction belongs.
+    idle_clean = idle and busy is None and not draft and not dialog
     return {
         "pane": pane,
-        "idle": idle and busy is None,
+        "idle": idle_clean,
         "own_turn": own_turn,
         # ready = the helper may start, because it WAITS for idle itself (h-claude-compact.sh
         # idle_or_exit) before typing. Idle, or our own empty-prompt running turn.
-        "ready": (idle and busy is None) or own_turn,
+        "ready": idle_clean or own_turn,
         "busy_marker": busy,
         "draft": draft,
         "dialog": dialog,

@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+set -uo pipefail
+# AGC-26: `ctl relaunch` records the REQUEST only — it exits nothing, launches nothing.
+#
+# The properties that matter, in the order they matter:
+#   1. a READY pane writes a marker naming the route, the pane and the resume id;
+#   2. a BUSY pane is REFUSED (exit 3) and NOTHING is written — a wrong idle read
+#      kills a mid-work session, which is the data-loss class this exists to avoid;
+#   3. an UNREADABLE pane is refused too, never treated as idle;
+#   4. a session name that is not a plain token is refused BEFORE it reaches a path
+#      (an absolute name or `..` would escape the state directory);
+#   5. a PENDING marker is not overwritten without --force;
+#   6. --status reports from the FILE (never a process name): none/pending/orphaned/taken.
+#
+# The pane classifier is ctl-compact.py's own; a fake tmux is the seam, so no server is needed.
+unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+TARGET=${CTL_RELAUNCH_SCRIPT:-$SCRIPT_DIR/../ctl-relaunch.py}
+[[ -f $TARGET ]] || { echo "FAIL: $TARGET is missing" >&2; exit 1; }
+ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-relaunch.XXXXXX")
+cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
+trap cleanup EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+BIN=$ROOT/bin
+mkdir -p "$BIN" "$ROOT/home"
+
+# A fake tmux whose pane shape is chosen per scenario. `ready` is the settled idle
+# shape measured on 2.1.346 (input row + rule below it + the mode line).
+cat > "$BIN/tmux" <<'TMUX'
+#!/usr/bin/env bash
+set -uo pipefail
+case ${1-} in
+  list-panes)
+    [[ ${RL_PANE_EXISTS:-1} == 1 ]] || { echo "can't find pane: %9" >&2; exit 1; }
+    printf 'claude\n'; exit 0 ;;
+  capture-pane)
+    case ${RL_PANE_STATE:-ready} in
+      ready) printf 'output\n\n──────────────────────────────\n❯ \n──────────────────────────────\n  ⏵⏵ bypass permissions on\n' ;;
+      busy)  printf 'working...\n\n──────────────────────────────\n❯ \n──────────────────────────────\n  esc to interrupt\n' ;;
+      draft) printf 'output\n\n──────────────────────────────\n❯ half-written message\n──────────────────────────────\n  ⏵⏵ bypass permissions on\n' ;;
+      unreadable) printf 'garbage with no prompt box\n' ;;
+    esac
+    exit 0 ;;
+  *) exit 0 ;;
+esac
+TMUX
+chmod 0700 "$BIN/tmux"
+
+run() { # rest = verb argv; RL_PANE_STATE / RL_PANE_EXISTS choose the scenario
+  env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" \
+    CONTROLLER_HOME="$ROOT/home/controller" \
+    RL_PANE_EXISTS="${RL_PANE_EXISTS:-1}" RL_PANE_STATE="${RL_PANE_STATE:-ready}" \
+    python3 -I "$TARGET" --controller-home "$ROOT/home/controller" "$@"
+}
+marker=$ROOT/home/controller/relaunch/s1.request
+
+# 1. a READY pane writes the marker, naming the route, the pane and the resume id.
+rc=0; out=$(run --session s1 --pane '%9' --provider opendesign_volker --model m1 --thinking high \
+  --resume-session-id 1b51f133 --now 2026-12-15T15:00:00Z 2>"$ROOT/err1") || rc=$?
+(( rc == 0 )) || { cat "$ROOT/err1" >&2; fail "a ready pane did not write a request (exit $rc)"; }
+[[ -f $marker ]] || fail "no marker was written at $marker"
+grep -qx 'STATE=PENDING' "$marker" || fail 'the marker does not record PENDING'
+grep -qx 'ROUTE_PROVIDER=opendesign_volker' "$marker" || fail 'the route provider was not recorded'
+grep -qx 'ROUTE_MODEL=m1' "$marker" || fail 'the route model was not recorded'
+grep -qx 'ROUTE_THINKING=high' "$marker" || fail 'the route effort was not recorded'
+grep -qx 'PANE=%9' "$marker" || fail 'the pane was not recorded'
+grep -qx 'RESUME_SESSION_ID=1b51f133' "$marker" || fail 'the resume session id was not recorded'
+grep -q 'OWNER_START_TICKS=' "$marker" && fail 'a PENDING marker recorded an owner: the writer exits at once, so that owner is always a lie'
+
+# 2. a BUSY pane is REFUSED with 3 and NOTHING is written.
+rm -f "$marker"
+rc=0; RL_PANE_STATE=busy run --session s1 --pane '%9' >/dev/null 2>"$ROOT/err2" || rc=$?
+(( rc == 3 )) || { cat "$ROOT/err2" >&2; fail "a busy pane must refuse with 3, got $rc"; }
+[[ -f $marker ]] && fail 'a request was written although the pane was busy'
+
+# 3. an UNREADABLE pane is refused too — never assumed idle.
+rm -f "$marker"
+rc=0; RL_PANE_STATE=unreadable run --session s1 --pane '%9' >/dev/null 2>"$ROOT/err3" || rc=$?
+(( rc == 3 )) || { cat "$ROOT/err3" >&2; fail "an unreadable pane must refuse with 3, got $rc"; }
+[[ -f $marker ]] && fail 'a request was written although the pane could not be read'
+
+# 3b. a DRAFT in the input line is refused: the helper would type over someone's message.
+rm -f "$marker"
+rc=0; RL_PANE_STATE=draft run --session s1 --pane '%9' >/dev/null 2>"$ROOT/err3b" || rc=$?
+(( rc == 3 )) || { cat "$ROOT/err3b" >&2; fail "a draft must refuse with 3, got $rc"; }
+
+# 4. a name that is not a plain token never reaches a path.
+rc=0; run --session '../escape' --pane '%9' >/dev/null 2>"$ROOT/err4" || rc=$?
+(( rc == 2 )) || fail "a '..' session name must refuse with 2, got $rc"
+grep -q 'not a plain token' "$ROOT/err4" || fail 'the bad name was not explained'
+rc=0; run --session '/etc/passwd' --pane '%9' >/dev/null 2>&1 || rc=$?
+(( rc == 2 )) || fail "an absolute session name must refuse with 2, got $rc"
+[[ -e /etc/passwd.request ]] && fail 'an absolute name created a file outside the state dir'
+
+# 5. a PENDING marker is not overwritten without --force.
+run --session s1 --pane '%9' --provider p2 >/dev/null 2>&1
+rc=0; run --session s1 --pane '%9' --provider p3 >/dev/null 2>"$ROOT/err5" || rc=$?
+(( rc == 4 )) || { cat "$ROOT/err5" >&2; fail "a pending marker must refuse without --force, got $rc"; }
+grep -qx 'ROUTE_PROVIDER=p2' "$marker" || fail 'the existing pending marker was overwritten'
+rc=0; run --session s1 --pane '%9' --provider p3 --force >/dev/null 2>&1 || rc=$?
+(( rc == 0 )) || fail "--force did not replace the pending marker (exit $rc)"
+grep -qx 'ROUTE_PROVIDER=p3' "$marker" || fail '--force did not take effect'
+# a REFUSED marker is likewise not overwritten without --force
+printf 'STATE=REFUSED\nSESSION=s1\n' > "$marker"
+rc=0; run --session s1 --pane '%9' --provider p4 >/dev/null 2>&1 || rc=$?
+(( rc == 4 )) || fail "a REFUSED marker must refuse without --force, got $rc"
+
+# 6. --status reports from the FILE. A freshly written marker is PENDING (it records no
+#    owner: the writer exits at once, so an owner there would be a lie); none when absent.
+run --session s1 --pane '%9' --provider p6 --force >/dev/null 2>&1
+rc=0; out=$(run --status --session s1 2>/dev/null) || rc=$?
+(( rc == 0 )) || fail "--status exited $rc"
+grep -q '"state": "pending"' <<<"$out" || { echo "$out" >&2; fail 'the live marker did not read pending'; }
+rm -f "$marker"
+out=$(run --status --session s1 2>/dev/null)
+grep -q '"state": "none"' <<<"$out" || { echo "$out" >&2; fail 'a missing marker did not read none'; }
+
+# 6b. an OWNER that is gone reads ORPHANED (exit 5), decided by /proc + start ticks.
+python3 -I - "$marker" <<'PY'
+import sys, pathlib
+pathlib.Path(sys.argv[1]).write_text(
+    "STATE=TAKEN\nOWNER_PID=999999\nOWNER_START_TICKS=12345\nSESSION=s1\n", encoding="utf-8")
+PY
+rc=0; out=$(run --status --session s1 2>/dev/null) || rc=$?
+(( rc == 5 )) || fail "an orphaned marker must exit 5, got $rc"
+grep -q '"state": "orphaned"' <<<"$out" || { echo "$out" >&2; fail 'a dead owner did not read orphaned'; }
+
+echo 'PASS ctl relaunch: a ready pane writes a marker with route/pane/resume identity; busy, draft and unreadable panes refuse with 3 writing nothing; a non-token name never reaches a path; a pending marker needs --force; --status reads none/pending/orphaned from the file'

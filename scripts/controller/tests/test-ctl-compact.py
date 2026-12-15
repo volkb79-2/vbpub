@@ -145,6 +145,15 @@ def test_pane_state_separates_own_turn_from_a_draft_or_dialog():
     draft = "Doing work\n\n> /compact please\n  ⏵⏵ bypass permissions on · esc to interrupt"
     state = load_module().pane_state_from_text(draft)
     assert state["ready"] is False, state
+    # THE LIVE MARKER IS `❯` (U+276F), not `>`. Measured 2026-12-15: DRAFT_RE's character class
+    # held only `│` and `>`, so a draft typed at a REAL prompt read as an EMPTY input line --
+    # `pane_state_from_text("❯ half-written message")` returned draft=False, idle=True. The
+    # witness above passed because it used the older spelling. ctl-relaunch.py refuses on this
+    # same verdict, so the miss would have exited a session over someone's half-typed message.
+    live_draft = "Doing work\n\n──────────────────────────────\n❯ half-written message\n──────────────────────────────\n  ⏵⏵ bypass permissions on"
+    state = load_module().pane_state_from_text(live_draft)
+    assert state["draft"] is True, state
+    assert state["idle"] is False, f"a draft at the LIVE prompt marker read as an empty input line: {state}"
     dialog = "Do you want to proceed?\n  ⏵⏵ bypass permissions on · waiting for"
     state = load_module().pane_state_from_text(dialog)
     assert state["ready"] is False, state
