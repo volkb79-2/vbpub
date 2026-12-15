@@ -154,6 +154,8 @@ expect_killed ctl-relaunch-run-any-harness-in-any-pane \
   env CTL_RELAUNCH_RUN_SCRIPT="$ROOT/mutants/scripts/controller/ctl-relaunch-run-any-harness-in-any-pane.py" bash "$SCRIPT_DIR/test-ctl-relaunch-run.sh"
 expect_killed ctl-relaunch-claude-preflight-for-pi \
   env CTL_RELAUNCH_SCRIPT="$ROOT/mutants/scripts/controller/ctl-relaunch-claude-preflight-for-pi.py" bash "$SCRIPT_DIR/test-ctl-relaunch.sh"
+expect_killed ctl-relaunch-arm-not-detached \
+  env CTL_RELAUNCH_SCRIPT="$ROOT/mutants/scripts/controller/ctl-relaunch-arm-not-detached.py" bash "$SCRIPT_DIR/test-ctl-relaunch.sh"
 expect_killed job-empty-final-message-detector \
   env JOB_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/job-check-empty-final.sh" bash "$SCRIPT_DIR/test-job-check.sh"
 expect_killed job-tool-call-case-detection \

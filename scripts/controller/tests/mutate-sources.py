@@ -41,7 +41,7 @@ copy_config(controller)
 # them cannot even import, so it would be "killed" by every test for the wrong reason -- the
 # staged-mutant lesson from the AGC-20 wiring mutants. They are copied once, beside every
 # mutant that lives in this directory.
-for _sibling in ("ctl-relaunch.py", "ctl-compact.py"):
+for _sibling in ("ctl-relaunch.py", "ctl-compact.py", "pi-resume-lib.sh", "resume-lib.sh", "lib.sh"):
     shutil.copy2(repo / "scripts/controller" / _sibling, controller / _sibling)
 
 # A mutant wrapper must be judged on the change it carries, not on a missing
@@ -421,6 +421,12 @@ mutant("scripts/controller/ctl-relaunch-run.py", "ctl-relaunch-run-any-harness-i
        # (measured 2026-12-15: a pi marker in a claude pane passed the old check).
        'allowed = {"claude": ("claude", "node"), "pi": ("pi",)}.get(harness, ())',
        'allowed = ("claude", "node", "pi")')
+mutant("scripts/controller/ctl-relaunch.py", "ctl-relaunch-arm-not-detached.py",
+       # The armed helper must NOT share this caller's session: `ctl relaunch` is normally run
+       # from the pane it is about, so a helper in that session dies with the /exit it carries
+       # out -- leaving a marker no consumer will ever finish.
+       'stdin=subprocess.DEVNULL, start_new_session=True, close_fds=True,',
+       'stdin=subprocess.DEVNULL, start_new_session=False, close_fds=True,')
 mutant("scripts/controller/ctl-relaunch.py", "ctl-relaunch-claude-preflight-for-pi.py",
        # A pi pane has NO `❯` (Claude's marker), so ctl-compact.py's Claude preflight can
        # never pass it: the mutant sends every harness down that branch, which is exactly

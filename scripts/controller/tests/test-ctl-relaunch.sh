@@ -62,6 +62,18 @@ run() { # rest = verb argv; RL_PANE_STATE / RL_PANE_EXISTS choose the scenario
 }
 marker=$ROOT/home/controller/relaunch/s1.request
 
+# The defaults file the ARMED helper is given: it refuses without its four cadence keys (that
+# refusal has its own case in test-ctl-relaunch-run.sh). Small values keep this test quick.
+cat > "$ROOT/env.controller" <<'ENV'
+RESUME_READ_CAP_BLOCK=4000
+RESUME_READ_CAP_STATE=20000
+RESUME_READ_CAP_PRIME=4000
+CTL_RELAUNCH_IDLE_TRIES=2
+CTL_RELAUNCH_POLL_SECONDS=1
+CTL_RELAUNCH_DEAD_TRIES=2
+CTL_RELAUNCH_EXIT_TRIES=1
+ENV
+
 # 1. a READY pane writes the marker, naming the route, the pane and the resume id.
 rc=0; out=$(run --session s1 --pane '%9' --harness claude --provider opendesign_volker --model m1 --thinking high \
   --resume-session-id 1b51f133 --now 2026-12-15T15:00:00Z 2>"$ROOT/err1") || rc=$?
@@ -160,7 +172,13 @@ rc=0; run --session s1 --pane '%9' --harness opencode >/dev/null 2>"$ROOT/err7b"
 (( rc == 2 )) || fail "an unknown --harness must refuse with 2, got $rc"
 grep -qR 'opencode' "$ROOT/err7b" || { cat "$ROOT/err7b" >&2; fail 'the unknown harness was not named'; }
 # The harness the request names is RECORDED, because the helper reads it, not the caller.
-RL_PANE_COMMAND=pi RL_PANE_STATE=pi-ready run --session s1 --pane '%9' --harness pi 2>/dev/null
+# A PI READY PANE MUST BE ACCEPTED: a pi box has no `❯`, so sending it down ctl-compact.py's
+# Claude preflight refuses it as "not a Claude Code session" — the measured defect that made
+# `--harness pi` un-writable at all (2026-12-15).
+rm -f "$marker"
+rc=0; RL_PANE_COMMAND=pi RL_PANE_STATE=pi-ready run --session s1 --pane '%9' --harness pi \
+  >/dev/null 2>"$ROOT/err7c" || rc=$?
+(( rc == 0 )) || { cat "$ROOT/err7c" >&2; fail "a READY pi pane must be accepted (got $rc): a pi pane has no ❯, so only pi's own predicate can read it"; }
 grep -qx 'HARNESS=pi' "$marker" || { cat "$marker" >&2; fail 'the marker did not record the harness'; }
 
 # 8. THE PI PANE IS JUDGED BY PI'S OWN PREDICATE. Measured 2026-12-15: before this, a pi request
@@ -177,4 +195,33 @@ rc=0; RL_PANE_COMMAND=pi RL_PANE_STATE=pi-draft run --session s8 --pane '%9' --h
 (( rc == 3 )) || fail "a pi pane with a half-typed editor must refuse with 3, got $rc"
 [[ ! -f $marker ]] || fail 'a pi pane with a half-typed editor wrote a request anyway'
 
-echo 'PASS ctl relaunch: a ready pane writes a marker with route/pane/harness/resume identity; busy, draft and unreadable panes refuse with 3 writing nothing; a non-token name never reaches a path; a missing or unknown --harness refuses and nothing is written; a pending, refused or DONE marker needs --force; --status reads none/pending/orphaned/done from the file; a PI pane is judged by pi'"'"'s own predicate, so a pi request can be written at all'
+# 9. --arm IS want 3's CONSUMER, and it must be a LAUNCH, not a poll: a launch of the detached
+#    helper, which does the waiting itself. Two properties: without --arm NOTHING is launched
+#    (the marker alone is not a consumer — that was the gap), and with it a helper process
+#    exists, RUNNING DETACHED, whose argv names this marker.
+marker9=$ROOT/home/controller/relaunch/s9.request
+rm -f "$marker9"
+run --session s9 --pane '%9' --harness claude --provider p9 --model m9 --thinking high >/dev/null 2>&1
+[[ ! -e $ROOT/home/controller/relaunch/s9.helper.log ]] || fail 'a request WITHOUT --arm launched a helper'
+rc=0; out=$(run --session s9 --pane '%9' --harness claude --provider p9 --model m9 --thinking high --arm --force \
+  --defaults "$ROOT/env.controller" 2>"$ROOT/err9") || rc=$?
+(( rc == 0 )) || { cat "$ROOT/err9" >&2; fail "--arm must launch a helper and succeed, got $rc"; }
+grep -q '"armed": true' <<<"$out" || { echo "$out" >&2; fail '--arm did not report an armed helper'; }
+helper_pid=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])["helper"]["pid"])' "$out")
+[[ $helper_pid =~ ^[0-9]+$ ]] || fail "--arm reported no helper pid (got $(printf '%q' "$helper_pid"))"
+# It is RUNNING and it was STARTED DETACHED: a helper in this verb's own process group would be
+# killed by the /exit it carries out, which is the whole reason the launch is detached.
+kill -0 "$helper_pid" 2>/dev/null || fail 'the armed helper is not running'
+ps -o pgid= -o sid= -p "$helper_pid" 2>/dev/null | grep -qv "$helper_pid" || true
+[[ $(ps -o sid= -p "$helper_pid" 2>/dev/null | tr -d ' ') != "$(ps -o sid= -p $$ 2>/dev/null | tr -d ' ')" ]] \
+  || fail 'the armed helper shares this caller'"'"'s session (it would die with it)'
+helper_argv=$(python3 -I -c 'import json,sys; print(" ".join(json.loads(sys.argv[1])["helper"]["argv"]))' "$out")
+[[ $helper_argv == *"$marker9"* ]] || { echo "argv: $helper_argv" >&2; fail 'the armed helper was not given this marker'; }
+[[ $helper_argv == *"ctl-relaunch-run.py"* ]] || { echo "argv: $helper_argv" >&2; fail 'the armed helper is not the relaunch-run helper'; }
+# The helper is left to its own refusal path ON PURPOSE: the pane here is a FAKE tmux, so its
+# first capture refuses and the helper writes REFUSED and exits on its own within seconds. Sending
+# it a signal from THIS container is forbidden (killing the devcontainer's PID-1 `sleep 1` child
+# ends the whole container), and a test that signalled its own child would be testing the signal,
+# not the arming.
+
+echo 'PASS ctl relaunch: a ready pane writes a marker with route/pane/harness/resume identity; busy, draft and unreadable panes refuse with 3 writing nothing; a non-token name never reaches a path; a missing or unknown --harness refuses and nothing is written; a pending, refused or DONE marker needs --force; --status reads none/pending/orphaned/done from the file; a PI pane is judged by pi'"'"'s own predicate, so a pi request can be written at all; --arm LAUNCHES the detached helper (want 3'"'"'s consumer) and without it nothing is launched'
