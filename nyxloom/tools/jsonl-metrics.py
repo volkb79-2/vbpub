@@ -1231,6 +1231,24 @@ def window_for_model(model: str | None, settings_paths=None,
     or top-level "auto" explicitly delegates the window to the harness, so the
     result is ``(None, "unknown")`` rather than a top-level/lower-priority fallback.
     A miss everywhere is also ``(None, "unknown")``. Never a default.
+
+    TWO DENOMINATORS MUST AGREE, NOT MERELY BE FOUND. ``WINDOW_SETTINGS_PATHS``
+    lists two files whose top-level figures disagree on this estate (800000 in
+    ``~/.claude/settings.json``, 300000 in ``~/.config/claude-od/settings.json``),
+    and the transcript does NOT record which one the session ran under (measured
+    2026-12-15: the live process ran ``claude --settings ~/.config/claude-od/…``
+    while ``CLAUDE_CONFIG_DIR`` was unset and no record carries the path). So a
+    search that stops at the FIRST file with a figure reports a ceiling that may
+    simply not be the one in force -- 80,000 fill reads as 10% of 800,000 when its
+    real ceiling was 300,000, i.e. 26.7%. Such a number is exactly the
+    "denominator nobody checked" this tool exists to refuse. (Review finding 1,
+    AGC-16 series review 2026-12-15.)
+
+    The rule that follows: figures from MORE THAN ONE file that DISAGREE are not
+    a result. ``(None, "unknown")`` is returned and the source says which files
+    disagreed, because a caller can then supply ``--settings`` and get a real
+    answer. Agreement (or a single file carrying a figure) is a result, and the
+    source names it.
     """
     # Resolved HERE rather than as a default argument, which binds once at import:
     # a witness that wants a fixture tree instead of this host's real settings has
@@ -1243,6 +1261,15 @@ def window_for_model(model: str | None, settings_paths=None,
     if model:
         bare = re.sub(r"\[[^\]]*\]$", "", model)
         names = [model, bare, re.sub(r"-\d{8}$", "", bare)]
+    # A MISSING MODEL is not grounds to use a top-level figure: a per-model setting
+    # anywhere would then be silently overridden by a global default that the
+    # session may never have had in force (review finding 2). The model is recorded
+    # in every usage record this tool reads, so its absence means the transcript is
+    # not one this verb can answer for.
+    if not names:
+        return None, "unknown (transcript names no model)"
+    agreed: tuple[int, str] | None = None
+    disagreed: list[str] = []
     for settings in settings_paths:
         # A leading `~/` resolves under `base`, which IS `Path.home()` in
         # production and a fixture tree in a witness. An absolute path means what
@@ -1255,6 +1282,14 @@ def window_for_model(model: str | None, settings_paths=None,
             continue
         if not isinstance(data, dict):
             continue
+        # THE MOST SPECIFIC ENTRY IN THIS FILE DECIDES THIS FILE. "auto" wins over
+        # a figure on a later spelling, because `auto` delegates to the harness and
+        # a different spelling's number is not the ceiling in force for this model
+        # -- but a FIGURE-LESS entry says nothing, so the search continues to the
+        # next spelling (this is the branch the coverage lane named: an entry that
+        # names the model without an autoCompactWindow key must not stop the loop).
+        figure: tuple[int, str] | None = None
+        auto_seen = False
         per_model = data.get("modelSettings")
         if isinstance(per_model, dict):
             for name in names:
@@ -1264,18 +1299,33 @@ def window_for_model(model: str | None, settings_paths=None,
                 raw = entry.get("autoCompactWindow")
                 value = _window_value(raw)
                 if value is not None:
-                    return value, f"{path}:modelSettings.{name}.autoCompactWindow"
+                    figure = (value, f"{path}:modelSettings.{name}.autoCompactWindow")
+                    break
                 if raw == "auto":
-                    # This model-specific setting explicitly delegates the window
-                    # to the harness. A top-level figure (or another settings file)
-                    # is not the ceiling in force for this model.
-                    return None, "unknown"
-        raw = data.get("autoCompactWindow")
-        value = _window_value(raw)
-        if value is not None:
-            return value, f"{path}:autoCompactWindow"
-        if raw == "auto":
+                    auto_seen = True
+                    break
+        if auto_seen:
             return None, "unknown"
+        if figure is None:
+            raw = data.get("autoCompactWindow")
+            value = _window_value(raw)
+            if value is not None:
+                figure = (value, f"{path}:autoCompactWindow")
+            elif raw == "auto":
+                return None, "unknown"
+        if figure is None:
+            continue
+        value, source = figure
+        if agreed is None:
+            agreed = figure
+        elif agreed[0] != value:
+            # Two files, two ceilings. Neither can be shown to be the one in force.
+            disagreed = [agreed[1], source]
+            break
+    if disagreed:
+        return None, "unknown (settings disagree: " + ", ".join(disagreed) + ")"
+    if agreed is not None:
+        return agreed
     return None, "unknown"
 
 
@@ -1424,16 +1474,36 @@ def pressure_row(path: Path, window: int | None = None, source: str = "",
 
 def cmd_pressure(args) -> None:
     out = {}
+    # One entry per file that could not be read, so the run can REPORT them and
+    # set an exit status without losing the files that did read.
+    failures: list[str] = []
     settings_paths = (WINDOW_SETTINGS_PATHS if getattr(args, "settings", None) is None
                       else args.settings)
     for path_str in args.files:
         path = Path(path_str)
-        row = pressure_row(path, args.window, getattr(args, "window_source", "") or "",
-                           args.boundaries, settings_paths=settings_paths)
+        # An UNREADABLE transcript is a fact about THAT FILE, not the end of the
+        # report (series review, non-blocking finding): `pressure` takes several
+        # files, and one bad path used to end the run with a traceback, losing
+        # every file after it AND reporting success (exit 0 on an exception path
+        # is the shape this estate treats as worst). Each file answers for
+        # itself; the exit status says whether any failed.
+        try:
+            row = pressure_row(path, args.window, getattr(args, "window_source", "") or "",
+                               args.boundaries, settings_paths=settings_paths)
+        except (OSError, ValueError, UnicodeError) as error:
+            failures.append(f"{path.name}: {error}")
+            row = None
         if args.json:
-            out[path.name] = row
+            out[path.name] = row if row is not None else {"error": failures[-1]}
             continue
         print(f"=== {path.name} ===")
+        if row is None:
+            print(f"  UNREADABLE: {failures[-1]}")
+            continue
+        # A transcript with NO usage-bearing call has no fill to format, so this
+        # guard must stay ABOVE the window branch: with `fill=None` the UNKNOWN
+        # branch below formats None with `:,` and raises TypeError. (It is also
+        # the branch an empty fixture takes, which is why the tests caught it.)
         if row["fill"] is None:
             print("  (no assistant/usage lines found)")
             continue
@@ -1477,6 +1547,13 @@ def cmd_pressure(args) -> None:
         print()
     if args.json:
         print(json.dumps(out, indent=2))
+    if failures:
+        # A non-zero exit is the ONLY way a scripted caller learns that a file it
+        # named was not answered for; printing each failure and exiting 0 is the
+        # defect. stdout already carries the per-file rows, so this goes to stderr.
+        print(f"pressure: {len(failures)} of {len(args.files)} transcript(s) unreadable",
+              file=sys.stderr)
+        raise SystemExit(2)
 
 
 def _pi_stream_header(path: Path) -> dict:
