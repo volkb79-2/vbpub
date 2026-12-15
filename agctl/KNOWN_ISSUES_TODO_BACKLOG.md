@@ -357,7 +357,7 @@ default change with a migration question. Decide once, and make `ctl` able to sa
 
 ## AGC-20 — self-restart onto another account/harness disappears with the session
 
-**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.1, `h-claude-compact.sh`, `pi-compact-resume.sh`, `ctl` (`restart`), AGC-17, AGC-11
+**State:** PARTLY LANDED — want 2's mechanism is in (`ee0a43d85`, a launch can name its route); wants 1, 3-scheduling and the route-aware `ctl restart` remain · **Severity:** high · **Owner:** vbpub-agctl · **Links:** record §15.1, `h-claude-compact.sh`, `pi-compact-resume.sh`, `ctl` (`restart`), AGC-17, AGC-11
 
 **Problem.** When an account's session limit gets near zero, the only remedies today are "wait for
 the reset" or "start a different harness by hand". There is no way for an agent to be **informed**
@@ -380,6 +380,30 @@ persistent pane, both of which already exist.
 4. It is **almost lossless**: STATE, HANDOFF, compaction guidance and the resume prompt are already
    persisted, and the fresh session primes from them. This is self-compaction one level up — instead
    of compacting in place, start fresh elsewhere.
+
+**LANDED 2026-15 (`ee0a43d85`) — want 2's mechanism: a launch can name its ROUTE.**
+Measured first, and the measurement narrowed the unit a long way: `ctl restart` (`ctl:127-140`)
+re-runs the SAME harness and **carries no route**, and `grep route resume-lib.sh
+pi-resume-lib.sh` returned **zero hits** — so a restarted session inherited whatever the ambient
+environment happened to say, and nothing could move an agent onto another account/model/effort.
+But the pieces existed: `pi-ctl-launch.sh` already takes `--pane %N` (AGC-22's half) and resolves
+provider/model/thinking from configuration, and `selection.py`/`runmode.py`/`resume.py` supply the
+decisions. So this was **not** a second launcher — it was letting a caller NAME that route.
+`--provider/--model/--thinking` now do, under the kit's established precedence (a caller's value
+beats a configured file value, which is a default and never an override). **Counterfactual: on
+HEAD these flags hit `--*) usage; exit 2`** — the self-restart was refused outright. Two choices
+made rather than assumed: the route is validated AFTER the override so the values that actually
+reach a launch are the ones checked (`thinking` against pi's own set, AGC-6's grammar), and an
+overridden configured value is **announced, never silently discarded** — refusing it would break
+the precedence rule, hiding it would keep a broken env entry invisible for as long as somebody
+names the field. Six witnesses in `test-pi-route-override.sh` (registered in BOTH `run-suite.sh`
+lists), driven through `--print-command`, which starts nothing.
+
+**What is NOT done in AGC-20:** want 1 (the agent being *informed* of approaching exhaustion —
+AGC-11's live reader exists, nothing wires it to a running session), want 3's *scheduling* half
+(the detached helper and persistent pane exist; nothing schedules a restart for a future condition),
+and the route-aware `ctl restart` itself (this commits the launcher's capability, and `ctl restart`
+still does not pass the flags through). Those are the next slices.
 
 **Priority:** above monitors (operator: monitors are medium priority).
 
