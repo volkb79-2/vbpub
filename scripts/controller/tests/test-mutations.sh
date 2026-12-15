@@ -131,6 +131,8 @@ expect_killed ctl-pause-newer-than-pass \
   env CTL_STATUS_SCRIPT="$ROOT/mutants/scripts/controller/ctl-status-flag.sh" bash "$SCRIPT_DIR/test-ctl-status.sh"
 # AGC-31: the two defects the AGC-20 wiring shipped with. Judged through the test's
 # CTL_RESTART_CHECK_SCRIPT seam, so the mutant is the SUBJECT rather than the real file.
+expect_killed route-relaunch-hardcoded-quit \
+  env ROUTE_RELAUNCH_SCRIPT="$ROOT/mutants/scripts/controller/route-relaunch-hardcoded-quit.sh" bash "$SCRIPT_DIR/test-route-relaunch.sh"
 expect_killed ctl-restart-check-drop-last-candidate \
   env CTL_RESTART_CHECK_SCRIPT="$ROOT/mutants/scripts/controller/ctl-restart-check-drop-last-candidate.sh" bash "$SCRIPT_DIR/test-ctl-restart-check.sh"
 expect_killed ctl-restart-check-apply-any-route \

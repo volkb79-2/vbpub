@@ -3,7 +3,7 @@
 # shellcheck disable=SC1091 # the shared config loader is sourced by path, not followed
 # Relaunch a harness in an EXISTING pane under a DIFFERENT route (AGC-20, want 2 + want 3).
 #
-# Usage: route-relaunch.sh <pane> [--provider P] [--model M] [--thinking T] <role>
+# Usage: route-relaunch.sh <pane> [--provider P] [--model M] [--thinking T] [--quit /exit] <role>
 #
 # Why this exists, and why it is not a flag on `ctl restart`. AGC-20's remaining want reads like
 # "make `ctl restart` pass the route through", and that CANNOT work: `ctl restart` dispatches to
@@ -49,12 +49,25 @@ fail() { printf 'route-relaunch: %s\n' "$*" >&2; exit "${2:-2}"; }
 pane=''
 route_args=()
 role=''
+# The harness's OWN exit verb. Default `/quit` keeps the pi path byte-identical; a claude
+# relaunch passes `--quit /exit`. Validated as a slash-command so a caller cannot pass a shell
+# line that a later `send-keys` would run as text at a prompt.
+quit_verb='/quit'
 while (($#)); do
   case $1 in
     --provider|--model|--thinking)
       (($# >= 2)) || fail "$1 needs a value"
       route_args+=("$1" "$2"); shift ;;
     --provider=*|--model=*|--thinking=*) route_args+=("$1") ;;
+    --quit)
+      # The EXIT VERB is the harness's own: pi's `/quit` and claude's `/exit` are different
+      # commands, and a caller that launched a claude pane with pi's verb would type a literal
+      # string into the wrong program. Named by the caller (or by ctl-relaunch.py's helper)
+      # rather than guessed from the pane's current process, because an EXITED harness's
+      # command is no longer evidence of which harness it was.
+      (($# >= 2)) || fail '--quit needs the exit verb to type (e.g. /quit or /exit)'
+      quit_verb=$2; shift ;;
+    --quit=*) quit_verb=${1#--quit=} ;;
     --*) fail "unknown option: $1" ;;
     *) if [[ -z $pane ]]; then pane=$1; elif [[ -z $role ]]; then role=$1; else fail "unexpected argument: $1"; fi ;;
   esac
@@ -85,16 +98,17 @@ say() { printf '%s %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&2; }
 # `/quit` is pi's own exit verb. It is typed into an idle prompt; a pane that is mid-turn is
 # given time to settle first, because typing over a running turn is how a steer becomes an
 # accidental command (the measured hazard behind ctl-send's guard).
-say "asking the session in $pane to exit"
+[[ $quit_verb =~ ^/[a-z][a-z0-9-]{0,15}$ ]] || fail "the exit verb must be a slash command like /quit, not '$quit_verb'"
+say "asking the session in $pane to exit with $quit_verb"
 quit_sent=0
 for (( attempt = 0; attempt < ask_exit_tries; attempt++ )); do
-  if route_relaunch_tmux send-keys -t "$pane" '/quit' Enter 2>/dev/null; then
+  if route_relaunch_tmux send-keys -t "$pane" "$quit_verb" Enter 2>/dev/null; then
     quit_sent=1
     break
   fi
   sleep "$poll"
 done
-(( quit_sent )) || fail "could not type /quit into $pane (the pane may not exist)" 2
+(( quit_sent )) || fail "could not type $quit_verb into $pane (the pane may not exist)" 2
 
 # --- step 2: WAIT for the pane to go DEAD, bounded. -------------------------------------
 # `pane_dead` is the tmux server's own answer, not this script's opinion: with remain-on-exit the

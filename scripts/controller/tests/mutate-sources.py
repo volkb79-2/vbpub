@@ -373,6 +373,11 @@ mutant("scripts/controller/ctl-status.sh", "ctl-status-flag.sh",
 #       eligible route vanished from restart-due's argv;
 #   (b) applying a restart relaunched onto the env DEFAULT instead of the decided
 #       route, which can return the session to the exhausted account.
+mutant("scripts/controller/route-relaunch.sh", "route-relaunch-hardcoded-quit.sh",
+       # AGC-26: the exit verb must be the HARNESS's own. Hard-coding pi's /quit means a
+       # claude pane gets a literal string typed at it, and the session never exits.
+       'send-keys -t "$pane" "$quit_verb" Enter',
+       'send-keys -t "$pane" \'/quit\' Enter')
 mutant("scripts/controller/ctl-restart-check.sh", "ctl-restart-check-drop-last-candidate.sh",
        "while IFS= read -r candidate || [[ -n $candidate ]]; do",
        "while IFS= read -r candidate; do")
