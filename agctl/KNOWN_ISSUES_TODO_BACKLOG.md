@@ -289,7 +289,23 @@ the same or claude panes keep dying with their harness.
 
 ## AGC-23 — one session store per purpose, so the operator cannot find the session to resume
 
-**State:** open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `h-pi-job.sh:1301`, `pi-ctl-launch.sh`, record §14.1, AGC-19
+**State:** the READ half is DONE (`22ba0b05b`, `agctl sessions`); the store POLICY half is open · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `h-pi-job.sh:1341`, `pi-ctl-launch.sh`, `src/agctl/sessions.py`, record §14.1, AGC-19
+
+**Read half landed 2026-12-15.** `agctl sessions` (`src/agctl/sessions.py`, 10 witnesses in
+`tests/test_sessions.py`) lists BOTH stores and names the resume mechanism each row needs —
+`pi /resume` for a project session, `ctl job -H pi … resume <id>` for a flat one, with the flat
+label saying in as many words that `/resume` will not list it. It reads only; nothing moved.
+Re-measured on the cockpit the same day: **790** flat session files, **26** across **10**
+project directories — the premise holds.
+
+**Still open — the POLICY half, and it needs a decision, not a patch:** whether
+`h-pi-job.sh:1341` should write where `/resume` looks. That is a one-line default change with a
+migration question (790 existing sessions an operator may still want), so it is the next unit
+and it starts by asking which of the two the operator wants — a changed default, or the lookup
+staying the answer. `agctl sessions` makes either choice measurable; it does not make the choice.
+
+**Also open:** `pi-ctl-launch.sh` writes to its own directory too, so the policy has to name
+every writer, not just `h-pi-job.sh`.
 
 **Operator, 2026-12-13:** *"we also need to reconsider why we use a special session directory, i just
 couldn't find a session i wanted to continue."*
