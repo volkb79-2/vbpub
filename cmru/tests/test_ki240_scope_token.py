@@ -67,6 +67,31 @@ def test_long_but_fitting_scope_keeps_its_literal_token():
     assert len((token + ".promotion-failure.json").encode("utf-8")) <= 255
 
 
+def test_identity_that_leaves_no_room_refuses_with_a_value_error(monkeypatch):
+    """The bound is only reachable if the identity itself consumes the budget.
+
+    With the shipped constants the bounded hash token (``<N>-projects-<12 hex>``, 23 bytes) always
+    fits the residual scope budget, so the guard is a real invariant rather than dead code. Shrinking
+    the component limit models the case it exists for -- an identity long enough that no scope token
+    can be safe -- and the constructor must refuse instead of emitting an oversized branch or
+    worktree basename.
+    """
+    # 40 bytes is less than the fixed head+tail (33) and the sidecar overhead (46) alone, so EVERY
+    # scope is refused -- long and short alike. That is the honest shape of the guard.
+    monkeypatch.setattr(transaction, "_MAX_FS_COMPONENT_BYTES", 40)
+    for scope in ("a" * 200, "dddd"):
+        with pytest.raises(ValueError, match="leaves no room for a safe scope token"):
+            transaction._new_transaction_branch("release", scope, identity="a")
+
+    # 60 bytes leaves a positive residual budget, so an ordinary short scope still fits and only an
+    # overlong one is hashed. This separates "the identity consumed the budget" from "the scope was
+    # long", which is what the guard is about.
+    monkeypatch.setattr(transaction, "_MAX_FS_COMPONENT_BYTES", 60)
+    assert "-dddd-" in transaction._new_transaction_branch(
+        "release", "dddd", identity="a",
+    )
+
+
 def test_resume_and_cleanup_read_full_scope_from_sidecar(tmp_path):
     root, base = _repo(tmp_path)
     names = _long_scope()
