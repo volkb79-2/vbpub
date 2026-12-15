@@ -49,6 +49,17 @@ budget. The three cases above are the SAME code deciding three different allocat
   `CTX_READBACK_TAIL_PROSE_TOKENS`), read by `env_int`, with the literals deleted — a config
   fix with no selector change, and the MINIMAL safe half.
 
+> **OUTCOME (2026-12-15).** (b) LANDED in `80c76ff4d`, but NOT as this note proposed: the two
+> budgets went to **`context-policy.json`'s `controller` block**, not `.env.controller`.
+> Claude Code invokes `ctx-hooks.py` directly (`settings.json` names the script path) and the
+> hook never calls `controller_load_config`, so an `.env.controller` key would never reach it --
+> dead config, and the centralisation test would have failed it as such.
+> **(a) IS UNAVAILABLE, not deferred:** the installed nyxloom 0.13.0 lists no
+> `--tail-prose-tokens`, so there is no tail to reserve and the counterfactual in the form
+> this note proposes cannot be run. The counterfactual that WAS run is
+> `UNIT7-B3-COUNTERFACTUAL-2026-12-14.md`; it moves the finding from the selector to the
+> budget NUMBER (30000 -> 0 prose blocks; 50000, the tool's own default -> 107).
+
 **(b) is safe alone and should land first**: it removes two literals the centralisation test
 should have caught, and gives the operator the knob the docs already promise. **(a) is the
 behaviour change and needs the counterfactual above, on `b0e61dd5`'s own transcript, before a
