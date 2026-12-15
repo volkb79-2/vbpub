@@ -405,6 +405,27 @@ AGC-11's live reader exists, nothing wires it to a running session), want 3's *s
 and the route-aware `ctl restart` itself (this commits the launcher's capability, and `ctl restart`
 still does not pass the flags through). Those are the next slices.
 
+**MEASURED 2026-15 — why the remaining want is NOT flag plumbing, and what it really needs.**
+The obvious next step looked like "make `ctl restart` pass `--provider/--model/--thinking` down to
+the resume helpers". **That cannot work, and the reason is structural:** `ctl restart` dispatches to
+`pi-compact-resume.sh` / `pi-new-resume.sh` / `compact-resume.sh` / `clear-resume.sh`, and each of
+those **types a slash-command into an ALREADY-RUNNING harness** (`/compact`, `/new`, `/clear`). A
+`/new` starts a fresh session *inside the same pi process*, so the account, model and effort stay
+whatever that process was launched with — a slash-command has no way to change them. (Console
+parity: Claude Code behaves the same, and `/compact` does not even reload settings —
+`settings-read-at-process-start`.)
+
+So a self-restart onto another route needs a **full harness RELAUNCH into the same pane**, which is
+`pi-ctl-launch.sh --pane %N` — the capability AGC-22 landed and `ee0a43d85` gave a route. But that
+launcher **requires the pane to be DEAD** (`pane_dead=1`, `pi-ctl-launch.sh:328-335`, refusing a live
+pane rather than replacing it). During a limit-driven self-restart the harness is by definition
+still ALIVE. Therefore the real unit is a THREE-STEP ORCHESTRATION that does not exist yet:
+ask the running session to exit → wait for the pane to go dead (bounded, with a timeout that FAILS
+rather than relaunching over a live process) → relaunch with `--pane %N` and the new route. Ordering
+matters: reversing steps 2 and 3 is the defect of killing a working session or of racing the new
+launch into a pane that is still occupied. **This is why the commit above is "want 2's mechanism"
+and not "want 2 done".**
+
 **Priority:** above monitors (operator: monitors are medium priority).
 
 ## AGC-21 — routine operations need agent-written mini scripts; the tool is missing verbs
