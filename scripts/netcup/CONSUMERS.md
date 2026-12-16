@@ -488,14 +488,17 @@ cockpit. The argv regression is in `tests/test_runner_scripts.py`.
   skipped by `git cat-file`); release tags of the repository (`*-v<digits>`, e.g. `dstdns-v0.1.0`, `run-gate-v25.0.2`) ride along as before.
 - **Run.** A detached host job (`run-job rg-<id>`, `~/rg/<id>/` and `~/jobs/rg-<id>/{job.log,EXIT}`) waits until memory PSI some and io PSI full are <= 25 (CPU PSI is ignored)
   (`--wait-psi`, default 900 s, else exit 75, verdict `PSI_REFUSED`), then admits the lane against LIVE memory (see below), then runs
-  `nice -n 19 <run-gate> <lane> [--base SHA] [extra]` in the
+  `nice -n 19 <run-gate> <lane> [--base SHA] [-- extra...]` in the
   `mdt-cockpit-runner` container from the project dir (default: the worktree path's own subdirectory; pass `--project-dir .` for a repo
   whose `run-gate.toml` is at its root) with `RUN_GATE_ALLOW_MAIN_CHECKOUT=1` and `ASSAY_GATE_HOST_REPO_ROOT=~/checkouts/<repo>` (the host
   path behind the cockpit's `/workspaces/<repo>`, which assay's tester-unified lane cannot derive from `docker inspect` here) (the checkout is
   a throwaway clone) and `RUN_GATE_TESTER_UNIFIED_IMAGE` (the host's `image`, default `tester-unified:local`, or the repo profile's `tester_image`).
   `<run-gate>` is the first in-cockpit run-gate that meets the repo's version floor (see "Per-repo prerequisites"); its directory is put first on `PATH`.
   The caller follows it, or `--detach` returns at once; the job survives the caller (`status`, `logs -f`, `collect` later).
-  `--base SHA` is placed before any pass-through `--` separator; extra run-gate arguments remain after that separator in caller order.
+  `--base SHA` is placed before run-gate's end-of-options marker; the `extra` words follow that separator in caller order, so
+  they address the LANE (its own flags such as `--shard K/N`) and not run-gate's option parser. One `--` in the caller's
+  pass-through is enough: every leading `--` is stripped (`lane_extra`), so the older `... -- --base X -- --shard K/N`
+  spelling means the same thing and NOT a doubled separator (AGC-54).
 - **Memory admission (live, no static ceiling).** After the PSI wait the job reads this host's own `/proc/meminfo` and starts the
   lane only when `MemAvailable - expected peak >= --mem-floor-mb` (default 1024 MiB of headroom for the control plane).
   `--mem-need-mb` is the lane's expected peak in MiB (the controller's admission weight). **Its default `0` declares no
