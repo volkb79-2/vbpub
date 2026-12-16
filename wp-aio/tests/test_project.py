@@ -161,6 +161,8 @@ def test_root_marker_is_an_independent_no_certificate_root() -> None:
     assert config["ciu"]["require_fqdn"] is False
     assert config["ciu"]["auto_connect_network"] is False
     assert config["governance"]["enabled"] is True
+    service = config["deploy"]["phases"]["phase_1"]["services"][0]
+    assert service == {"path": ".", "name": "wp-aio", "enabled": True}
 
 
 def test_generated_ciu_artifacts_remain_ignored() -> None:

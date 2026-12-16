@@ -9,10 +9,9 @@ From the `wp-aio/` directory, provide the host's public DNS suffix through `PUBL
 ```bash
 python3 -m ciu env generate
 python3 -m ciu check
-python3 -m ciu up --dir . --dry-run
 ```
 
-The root check validates repository-level configuration; `--dir .` selects this stack for the render-only deployment pipeline. Neither command starts containers. CIU refuses an empty suffix or a `wp_aio.public_host` value containing a URL scheme, port, or path. The default hostname is derived from `PUBLIC_FQDN`; tracked site overrides belong in `ciu.toml.j2`, not the generated `ciu.toml`.
+The root has one registered stack, so `ciu check` includes its Compose-template render and validates it without Docker or container startup. CIU refuses an empty suffix or a `wp_aio.public_host` value containing a URL scheme, port, or path. The default hostname is derived from `PUBLIC_FQDN`; tracked site overrides belong in `ciu.toml.j2`, not the generated `ciu.toml`.
 
 ## Supported content paths
 

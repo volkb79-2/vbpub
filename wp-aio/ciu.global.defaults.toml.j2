@@ -8,6 +8,12 @@ environment_tag = "$INSTANCE_ID"
 network_name = "$DOCKER_NETWORK_INTERNAL"
 log_level = "INFO"
 
+[deploy.phases.phase_1]
+name = "WordPress"
+services = [
+  { path = ".", name = "wp-aio", enabled = true },
+]
+
 [governance]
 enabled = true
 cgroup_parent = "$CGROUP_PARENT_DEV_BACKGROUND"
