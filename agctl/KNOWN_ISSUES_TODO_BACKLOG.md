@@ -2336,3 +2336,546 @@ carried out):** `~/.claude/projects/<project>/<sessionId>.jsonl`, one JSON objec
 
 **Not in scope:** moving the legacy files. The migration reads legacy second; a host moves its
 own files when it is ready.
+
+## AGC-46 — the atomic self-compaction verb EXISTS and nothing uses it: the pressure hook still names the old helper, the skill still teaches the four-file ritual, and the forced-yield grace EATS the verb
+
+**State:** open, measured 2026-12-16 by the operator's own observation and re-verified here · **Severity:** high (the atomicity the programme paid for is bypassed by the path the agent is actually told to take) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py` (`--spec`, landed `8cdd9af1b`), `scripts/controller/hooks/ctx-hooks.py:670-690` (the pressure note's `launch` text), `ctx-hooks.py:1241,1269-1328,1471-1505` (`launch_ok`, `force_decision`), `agctl/src/agctl/skills/controller-handover/SKILL.md:59`, AGC-37, AGC-39, AGC-21 §16.1
+
+**Operator, 2026-12-16, verbatim:** *"i see you updated at least in 3 tool calls HANDOFF.md, STATE.md,
+resume-prompt-… separately, so self-compaction is not yet atomic as intended. check. could a single call to
+agctl provide updating all files as needed atomically (incl additional mechanical support from agctl) and
+performing the self-compaction `/compact` directly afterwards?"*
+
+**The answer is: the single call EXISTS and is not wired up.** Measured, four separate facts:
+
+1. **`ctl compact --spec PATH|-` is on `origin/main`** (`8cdd9af1b`, verified by
+   `git merge-base --is-ancestor`). ONE section-delimited payload
+   (`=== HANDOVER ===` / `=== GUIDANCE ===` / `=== PROMPT ===` / `=== STATE ===`, `-` reads STDIN)
+   drives preflight → plan → apply → check → launch. AGC-37 is therefore CLOSED as a TOOL defect.
+2. **The pressure note still tells the agent to launch the OLD helper.** `ctx-hooks.py:674-675` builds
+   `launch = "launch scripts/controller/compact-resume.sh DETACHED on your own pane … with a guidance
+   file and a resume prompt, then end the turn"`. It does not mention `ctl compact` at all, so the
+   instruction the agent reads at 200k+ points it away from the atomic verb. **MEASURED today: this
+   session followed exactly that text — three separate writes plus a fourth — which is the operator's
+   observation.**
+3. **The forced-yield deny EATS the verb.** `is_handover_call` → `launch_ok` accepts only commands
+   whose executable word resolves to one of `RESUME_SCRIPT_NAMES` = `compact-resume.sh`,
+   `clear-resume.sh`, `h-claude-compact.sh`, `h-claude-new.sh`. Measured fixture
+   (`force_decision(..., fill=320000, limits=(200000,250000,300000,5))`): call 6 — the FIRST
+   `ctl compact` — is **DENIED**, and so is every call after it. So at the exact band the verb exists
+   for, the atomic path is refused and the FIVE-CALL path (five Writes + one old-helper launch, all
+   on the allow-list) is permitted. That is a strict inversion of intent.
+4. **The skill does not teach it either.** `SKILL.md:59` writes `scripts/controller/ctl compact --pane`
+   as a verb name without `--spec`, while the one-call form is what AGC-37's point 5 demanded. The
+   installed copy under `~/.agents/skills/` is a separate, older text (AGC-42).
+
+**Wanted — ONE change, four parts (they are one defect: "the atomic path is unreachable").**
+
+1. **The pressure note names the verb.** Replace the `launch` sentence with the ONE-call form
+   (`scripts/controller/ctl compact --pane %N --state-dir DIR --spec - < document`) and say plainly
+   that the four separate writes are the DEFECT AGC-37 closed. Keep the old helper named as the
+   IMPLEMENTATION the verb launches, not as the instruction.
+2. **The forced-yield deny lets the verb through.** Add `ctl` / `ctl-compact.py` to the accepted
+   executable set in `launch_ok`, with the same strict shape it already enforces: no chain, no
+   `;`/`&&`/pipe/backtick, one trailing `&` at most, redirects only under the state dir. A heredoc is
+   NOT a chain, so `ctl compact --pane %N --state-dir D --spec - < file` must pass; `--spec - <<'SPEC'`
+   must pass too (verify how `CHAIN_RE` treats `<<` — measured today it has no `<<` arm, so it passes
+   TODAY by accident of the allow-list, not by a decision).
+3. **The skill teaches the ONE-call form** and says the four-file form exists only for a caller that
+   cannot pipe.
+4. **The deny text is fixed in the same change** (`ctx-hooks.py:1494-1505`): it currently instructs
+   exactly the sequence the verb replaces (two Writes then a bare-helper launch). A deny message that
+   teaches the superseded procedure re-creates the defect one level up, which is AGC-37's point 5 in
+   its purest form.
+
+**Witnesses** (each must FAIL if reverted):
+- `force_decision` at `fill = force` passes a `ctl compact --spec - < file` command on call 6+ (today
+  it denies it), and still DENIES a chained `ctl compact … ; rm -rf x`.
+- A `--spec` payload with a heredoc-shaped body drives the full `compact()` path in the existing
+  `test-ctl-compact.py` fixture (that test exists; the deny-side witness is what is missing).
+- A string assertion that the pressure note's text contains `ctl compact` and does NOT contain
+  `launch scripts/controller/compact-resume.sh` as the instruction.
+
+**Not in scope:** re-implementing the payload format (it exists and is reviewed), and the auto-
+compaction ceiling work (AGC-44). **Related, separately measured the same day:** after this session's
+own auto-compaction at 267,506 preTokens (the 10th auto event, post 12,698, 69 s) the handover I had
+written by hand did NOT need to be re-authored — which is the argument FOR the verb, not against it.
+
+**CORRECTION, measured 2026-12-16T08:20Z with a fixture — the "grace eats the verb" story above was
+WRONG in two ways, and fact 2 was wrong in one. The fixture is
+`force_decision(hook, state, repo, session, who, fill=320000, limits=(200000,250000,300000,5))`
+driven directly, with `base` set to the REPO ROOT (an earlier run of this fixture used `/tmp` as
+`base`, which makes every `scripts/controller/...` word fail the identity check and reports false
+denials — that mistake is worth recording because it nearly produced a wrong entry):**
+
+1. **Grace is NOT exhausted by the ritual.** Ordinary calls pass and count; the ritual's Writes and
+   the helper launch pass and are NOT counted ("These pass and are NOT counted" is true, measured).
+   So the correct reproduction exhausts the 5 grace calls FIRST with ordinary calls, then asks. Do
+   not describe the deny as "call 6 denies the verb" without first burning the grace — my own first
+   run did exactly that and got an all-PASS result that looked like a refutation.
+2. **`ctl compact` IS denied, in BOTH spellings** (`--spec -` and `--spec <file>`), once the grace is
+   exhausted. That part of the entry stands and is now measured correctly.
+3. **NEW FACT, and a separate defect: THE PRESSURE NOTE TEACHES A COMMAND `launch_ok` REFUSES.** The
+   note's recipe is ``setsid nohup ... >log 2>&1 &`` (`ctx-hooks.py:674`). With `>log` RELATIVE, the
+   target resolves to `<repo>/log`, which is neither `SAFE_REDIRECT_TARGETS` nor under the state dir,
+   so `launch_ok` returns **False** — the very instruction printed at 200k+ is the very call the
+   forced-yield deny then refuses. The SAME command with the log inside the state dir
+   (`>$STATE/compact-launch.log 2>&1 &`) returns **True**. `2>&1` itself is handled correctly
+   (`FD_DUP_ANY_RE` strips it before the `&` check and `FD_DUP_RE` skips it as a token); the refusal
+   is the relative log path, nothing else. Measured four-way:
+
+   | form | `launch_ok` |
+   |---|---|
+   | `setsid nohup scripts/controller/compact-resume.sh x y z >log 2>&1 &` (the note, verbatim) | **False** |
+   | `… >/tmp/l 2>&1 &` | False |
+   | `… >$STATE/compact-launch.log 2>&1 &` | **True** |
+   | `$ABS/scripts/controller/compact-resume.sh x y z` (bare, no redirect) | True |
+
+   **Wanted for (3):** either the note's recipe writes its log under the STATE dir (which is where
+   this controller's real launches already log), or `launch_ok` accepts a log path resolved against
+   the hook's scratchpad/cwd as a documented exception. The note and the gate must agree; today they
+   disagree, and the disagreement is silent.
+
+
+## AGC-47 — `pi-review --implementer-run` cannot resolve the account of a CODEX-SUBSCRIPTION implementer, and a dead subscription route reads as "not ready" only at launch time
+
+**State:** open, measured 2026-12-16 here · **Severity:** medium (a review refused to start; the workaround is a pin the caller must know) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/pi-review.sh:283-337` (the `--implementer-run` account resolution), `h-pi-review.sh:300-337` (same block, duplicated), `pi-impl.sh:1325-1335` (`openai-codex-volker|openai-codex-github2` route → `pi_subscription_subaccount`), `pi-auth-reseed.py`, AGC-33
+
+**Problem (measured).** `pi-review.sh <wt> <brief> <run> --implementer-run <impl-run>` resolves the
+implementer's Open Design account by a `case` over the implementer's `.route`, whose arms are ONLY
+`deepseek-pi-volker|deepseek-volker` and `deepseek-pi-github2|deepseek-github2`. Every other route
+falls to `*)`, which then reads the implementer's `.thread` and asks
+`opendesign-accounts.py find-thread-account` for its account. For a **codex subscription**
+implementer (`PI_ROUTE=openai-codex-github2`) that lookup answers exit 1:
+
+```
+no Open Design account is recorded for implementer thread 01a27daf-6455-71a8-9107-56c8f03d7696
+```
+
+and then `exit 2`. Two distinct defects behind one message:
+
+1. **The route's own record already names the account.** `pi-impl.sh:1325-1335` sets
+   `od_account=${route#openai-codex-}` for `openai-codex-volker|openai-codex-github2`, and
+   `pi-subscription_subaccount` is recorded. The reviewer's resolver does not mirror that mapping,
+   although the subscription convention is identical (`<route> -> <subscription>`), so it falls
+   through to a lookup that CANNOT succeed for such a run.
+2. **The refusal message is misleading**: it says no account "is recorded", when the truth is "this
+   route's account is not in the map this lookup consults". A caller reads it as a missing record.
+
+**Wanted.** The resolver names the subscription routes (`openai-codex-volker` → volker,
+`openai-codex-github2` → github2) BEFORE the thread fallback, and the fallback's message distinguishes
+"the thread carries no account" from "this route is not a subscription/OD route at all". One witness
+per arm: `--implementer-run` on an `openai-codex-github2` run must resolve to volker's subscription
+**and start**; the same for the reverse. Today the second one starts and the first refuses.
+
+**Blocked-on-operator, recorded here so it is not re-diagnosed:** the opposite-subscription pin
+(`--account openai-volker`) then failed too, with
+`openai-codex is not ready` — the volker pi agent dir's `auth.json` had expired **2026-12-06**, ten
+days earlier, while `~/.codex/auth.json` (the codex CLI's own copy) was logged in and fresh. A codex
+login refreshes only the codex copy; the pi copy needs
+`pi-auth-reseed.py --from-codex-home ~/.codex --pi-account volker`. After the reseed
+(`expires 2026-12-21T18:10:33Z`) `pi auth check --provider openai-codex` answered `ready` and the
+review started. **This is the second measured instance of the class already in memory as
+"reviewer routes all expired": a route reading `invalid` is repaired by a RESEED, not by a re-login,
+when the codex copy is still valid.**
+
+
+**ADDENDUM, measured 2026-12-16T07:56Z — `--spec -` CRASHES AFTER WRITING, before launching.** The
+verb above was exercised exactly as this entry recommends and it hit an unhandled exception:
+
+```
+File "scripts/controller/ctl-compact.py", line 777, in compact
+    checks = file_report(reported, prompt_path)
+FileNotFoundError: [Errno 2] No such file or directory: '<stdin>'
+```
+
+**All four elements landed correctly** (HANDOFF gained block #84, STATE gained its section, the
+prompt was written), and then step 3's `file_report` tried to READ `handover_block`, which
+`parse_spec` had set to the PLACEHOLDER `Path("<stdin>")` (`:700`). So the one call that the whole
+entry is about **cannot complete in its documented stdin form** — it exits 1 with a traceback and
+never launches the helper. The caller is left in the recovery case the tool's own docstring describes
+(files written, nothing launched), which means the atomic path requires a FOURTH manual step and a
+second call — the exact exposure AGC-37 exists to remove.
+
+**Why the existing tests missed it:** the witnesses at `test-ctl-compact.py:688,732` pass `--spec
+<file>`, never `-`. The `-` arm is the one every agent will use, and it is the only arm with a
+placeholder path.
+
+**Wanted (fold into AGC-46, do not file separately):** for `--spec -`, `file_report` must either skip
+the spec-sourced element (its content was already validated in step 1b/2 from memory) or report it
+under a name that is not a filesystem path; and a witness must run the full `compact()` path with
+`--spec -` on STDIN and assert the helper launch is reached. A traceback is not a refusal: every other
+failure in this tool is a named exit-2/3/4 refusal, and this one is neither.
+
+
+## AGC-48 — `controller_init` CREATES a runs directory nothing writes, so a watcher armed on the obvious path watches three-day-old files
+
+**State:** open, MEASURED 2026-12-16 (reported by the `wp-aio` project controller, reproduced and
+CORRECTED here) · **Severity:** high (silent; a monitor armed on the wrong directory looks armed) ·
+**Owner:** vbpub-agctl · **Links:** `scripts/controller/lib.sh:508,513,524-525`, `ctl-doctor.sh:449-455`,
+`agctl/README.md:207`, AGC-43 (same class: a derived path with no single source)
+
+**Problem (reproduced).** `controller_init` resolves `CONTROLLER_RUNS_DIR` and then creates BOTH that
+path and `$CONTROLLER_HOME/runs`, unconditionally — `lib.sh:513`:
+
+```bash
+[[ -n ${CONTROLLER_INIT_READONLY:-} ]] || mkdir -p -- "$CONTROLLER_LOGS_DIR" "$CONTROLLER_HOME/runs" "$CONTROLLER_RUNS_DIR"
+```
+
+Reproduced in a throwaway home, no repo state touched:
+
+```
+$ CONTROLLER_HOME=/tmp/x CONTROLLER_RUNS_DIR=/tmp/x/elsewhere/runs bash -c '... controller_init ...'
+RUNS=/tmp/x/elsewhere/runs
+$ ls /tmp/x          →  elsewhere  logs  runs        # `runs` is written by NOTHING
+```
+
+**Measured consequence in this estate.** `.env.controller.local:8` sets
+`CONTROLLER_RUNS_DIR=$CONTROLLER_PROGRAM_DIR/codex/runs` → `artifacts/release-program-20261027/codex/runs/`
+(15,210 files). The decoy `/home/vscode/controller/runs/` holds **189 files whose newest is
+`2026-12-13 13:03`** — three days stale, and it CONTAINS `.done` markers, so a watcher armed there
+either never fires or fires on another run's marker. A peer controller armed exactly that and carried
+the wrong path into its handover.
+
+**Two claims in the peer report that do NOT survive verification** (recorded so the next reader does
+not re-derive them):
+1. *"nothing prints the resolved value"* — **false.** `ctl-doctor.sh` prints it whenever the runs dir
+   is outside the home, which is this estate's case:
+   `WARN residency:runs: real location /workspaces/vbpub/artifacts/release-program-20261027/codex/runs
+   (configured as /home/vscode/vbpub-release-program-20261027/codex/runs, a symlink) ...`
+   It prints as a git-work-tree warning, not as "this is the directory to watch" — so the *need* for a
+   path verb stands, the *premise* does not.
+2. *"`_CONFIGURED` vars are used by nothing"* — **false.** `ctl-doctor.sh:449,452` read
+   `CONTROLLER_HOME_CONFIGURED` / `CONTROLLER_RUNS_DIR_CONFIGURED`, and `CONFIGURATION.md:179`
+   documents them. (The peer's cited line numbers are also off: the default is `:508`, not `:510`; the
+   `mkdir` at `:513` is exact; the env file is `~/controller/.env.controller.local`, not
+   `~/.controller/...`.)
+
+**Wanted (minimum).**
+1. **Do not create the decoy.** `:513` creates only the RESOLVED `$CONTROLLER_RUNS_DIR`, plus
+   `$CONTROLLER_HOME/runs` only when it IS the resolved value. Creating a directory that is never
+   written is how a wrong guess gets confirmed.
+2. **One place to read it.** A controller-facing verb (`ctl paths`, or extend `job-check`) printing the
+   resolved `CONTROLLER_HOME`, `RUNS_DIR`, `LOGS_DIR`, `REPO`, each flagged `configured` vs `default`.
+   Distinct from the existing WARN, whose trigger is a git-residency hazard and says nothing about
+   where a `.done` will land.
+3. **The handover skill states the path, not the pattern**: the successor needs the ABSOLUTE resolved
+   directory in the block, so a restart cannot inherit a guess.
+4. **Witnesses** (each must fail if its fix is reverted): init with `CONTROLLER_RUNS_DIR` overridden to
+   a temp dir and assert `$CONTROLLER_HOME/runs` is NOT created; and the new verb's output asserted
+   against a temp home for both the configured and the default case.
+
+## AGC-49 — `remote-gate.sh` tells the caller to "fetch it first" for a ref that is already visible, and cannot resolve a WORKTREE head by branch
+
+**State:** open, MEASURED 2026-12-16 by a pi implementer during its own self-check (run
+`wpa1-scaffold-20261216T074713`, project `wp-aio`) · **Severity:** medium (a false diagnosis the
+implementer spent turns on; the gate itself is correct) · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/remote-gate.sh:136-138`, `scripts/controller/job-check.sh` usage, `AGENTS.md`
+(worktree protocol)
+
+**Problem (measured).** Two separate halves, both hit in one self-check:
+
+1. **The advice is wrong.** `remote-gate.sh:137-138`:
+   `sha=$(git -C "$repo" rev-parse --verify --quiet "$ref^{commit}" || ... "origin/$ref^{commit}") || die
+   "cannot resolve '$ref' to a commit in $repo (fetch it first)"`. When the object DOES exist in the
+   repository and the caller simply passed a fat-fingered or abbreviated id, the message tells them
+   to `fetch`. Measured: `git -C /workspaces/vbpub cat-file -e
+   e3ba072b232f17697f3ddd09cba4f4d7ad76775c^{commit}` **succeeds** from the main checkout (objects
+   are shared with worktrees), so `fetch` would have been a no-op and the implementer went on a
+   wrong diagnostic detour before finding that the real fault was its own sha typo. `fetch it first`
+   should be reserved for the case where the ref genuinely exists in neither the local repo nor
+   `origin`.
+
+2. **A worktree head is not resolvable by the word a controller naturally has.** `repo` here is
+   `CONTROLLER_REPO` = the MAIN checkout (`/workspaces/vbpub`). The ref it resolves must be a
+   branch name visible there. A run's branch name ("footprint `/workspaces/vbpub/.worktrees/...`,
+   branch `wp-aio-scaffold-20261216`") is what a controller holds, but the call form the whole
+   estate uses is `<run> <lane> <sha>` — a SHA. So a controller who has only the branch name has to
+   `git -C <worktree> rev-parse HEAD` first, which is exactly the shared-`.git/config` area the
+   worktree rules forbid agents from poking at. Passing the sha always works and is what the tool
+   demands; the tool's usage line does not say "sha or a ref the MAIN checkout can resolve".
+
+**Wanted (minimum).**
+1. Split the die message: **"resolves to no such object"** (typo / truncation — say so, and suggest
+   `git -C <worktree> rev-parse HEAD`) vs **"not in the main checkout and not on origin"** (then,
+   and only then, `fetch`).
+2. State the contract in the usage line: the third positional is a **sha or a ref the MAIN checkout
+   resolves**; a worktree's branch name is NOT resolvable there unless it is checked out or the
+   tool resolves `--worktree <path>` itself.
+3. Better: accept `--worktree <path>` and resolve `HEAD` there, since every controller dispatch
+   already has the path and the branch, and this removes the reason an agent would run
+   `git -C <worktree> rev-parse` in the first place (a shared-`.git/config` write hazard).
+
+## AGC-50 — `PI_TRANSPORT=print` is the estate default, so NO run is steerable, the receipt does not record the transport, and the refusal misdiagnoses a healthy run as broken
+
+**State:** open, MEASURED 2026-12-16 by the `wp-aio` project controller on a live run and re-verified
+here · **Severity:** high (silent; a controller cannot tell a healthy run from a dead one, and the
+only verb that could fix it reads as a failure) · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/.env.controller:88` (`PI_TRANSPORT=print`), `pi-impl.sh:1067-1080` (the
+transport contract), `pi-impl.sh:1586-1600` (the receipt writes), `pi-rpc-driver.py:1110-1145` (the
+four refusal states), `pi-run-ctl.sh`, AGC-47
+
+**Problem (all four claims verified here, not taken on trust).**
+
+1. **The default makes steering unreachable for the whole estate.** `.env.controller:88` sets
+   `PI_TRANSPORT=print`; `pi-impl.sh:1067-1069` maps unset/empty AND `print` to the print transport,
+   and only `rpc` (`.1078-1080`) requires and starts `pi-rpc-driver.py`, which owns
+   `<runs-dir>/<run>.ctl/`. So under the shipped default **no run is steerable** — steer, abort and
+   compact are all unavailable — and `pi-impl.sh` prints the `pi-run-ctl.sh` hint only in the rpc arm.
+2. **The receipt does not record the transport.** The launch writes `.wt`, `.route`, `.mode`, `.role`,
+   plus `.err/.events/.jsonl/.live/.lock`; there is **no `.transport`**, so steerability is a fact of
+   the LAUNCH that no reader can recover from the run. A controller can only infer it from global
+   config — wrong for any run another controller launched under a different env.
+3. **The refusal collapses three distinct states into one message.** `pi-rpc-driver.py` already
+   distinguishes finished (`.done`, :1115), a symlinked control path (:1117), a missing control
+   directory (:1122), a missing lock (:1126) and a lock nobody holds (:1141) — but a **print-transport
+   run** lands on the missing-control-directory arm, whose text is
+   `run X has no live control directory (…); nothing was queued`.
+4. **That text blames the run.** It reads as "this run is dead or broken". The measured run was alive
+   throughout (86 assistant turns, 221k tokens, 7 commits, and it later finished with a gate PASS).
+   A controller who believed the message would have concluded the run had died — which is the same
+   class as AGC-47's "a missing record" message for an unmapped route.
+
+**Wanted.**
+
+1. **Record the transport in the receipt**: `printf '%s\n' "$pi_transport" > "$out/$name.transport"`
+   beside `.route`/`.mode`/`.role`. Steerability then belongs to the run, readable by any controller,
+   successor or console, with no dependence on the reader's own env.
+2. **Three messages, not one.** `pi-run-ctl.sh` (or the driver before it reaches the dir check) must
+   read the `.transport` record and answer:
+   - `print` run → **"this run was launched with PI_TRANSPORT=print and is not steerable BY DESIGN;
+     relaunch the work with PI_TRANSPORT=rpc to steer it"** (exit 2, a different sentence);
+   - `rpc` run with no live control dir/lock → the genuine broken case, and say the driver is gone;
+   - finished/unknown name → the existing `.done`/unknown-name arms, unchanged.
+   An ABSENT `.transport` (older run) must say it could not be determined, never guess.
+3. **Witnesses:** (a) a launch writes `.transport` with the value it actually ran; (b) a
+   print run's `state` refusal contains `not steerable by design` and NOT `no live control directory`;
+   (c) an rpc run with its driver removed still says the driver is gone; (d) a run with no
+   `.transport` says it is unknown.
+
+**The operator's alternative — steer interactively in a tmux pane — is NOT a substitute, and must
+not be implied by the refusal text.** Measured here:
+- `pi-ctl-launch.sh` (what `ctl start -H pi` runs) starts a pi controller in a pane and keeps a
+  ROLE lock/session (`pi-ctl-launch.sh:236,323,358`); it writes **no run records at all**
+  (`grep -c '\.done\|\.jsonl\|\.live'` = **0**). A run's `.done`/`.lock`/`.live`/`.jsonl` identity
+  simply does not exist for a pane session.
+- A **resume** reuses the run's identity but is still non-interactive: `pi-impl.sh <wt> <prompt> <name>
+  resume <session-id>` writes the same `.jsonl`/`.done`/`.mode` records, and it honours
+  `PI_TRANSPORT=rpc` on the resume path (`pi-impl.sh:1627-1641`, both `first_run` arms).
+
+So the supported answers are exactly two: **relaunch (or resume) the run with `PI_TRANSPORT=rpc`**,
+or accept that a print run cannot be steered. "Stop it and steer it in a pane" loses the run
+identity; it is an OPERATOR escape hatch at best, never the documented remedy for a controller.
+
+**Also wanted (cheap, and it is the actual ergonomics fix):** the transport hint currently appears
+only in the rpc arm. Print a ONE-LINE note at launch in the print arm — `this run is NOT steerable
+(PI_TRANSPORT=print); use PI_TRANSPORT=rpc to steer` — so the limitation is learned at launch, not
+three gate rounds later.
+
+**ADDENDUM, measured 2026-12-16T08:50Z — IS THERE A COST TO `rpc` THAT JUSTIFIES THE `print` DEFAULT?**
+
+The `wp-aio` controller asked whether the print default is justified or accidental, offering to flip
+it. Checked rather than guessed, and **the answer is: no cost is visible, so the default is a
+conservative-rollout residue rather than a trade.**
+
+- `pi-impl.sh:104-120` states the argv contract: rpc runs
+  `python3 -I pi-rpc-driver.py run … -- pi --mode rpc …` and "**only the start of the argv changes;
+  the model, thinking, session dir, the extensions, the review argv, PI_EXTRA_ARGS and the `--session`
+  resume suffix are the same in both**".
+- **The rpc path is NOT untested**: `scripts/controller/tests/test-pi-rpc.sh` is **1,457 lines** with
+  a fake-driver harness covering steer, compact-hold, `steer-then-abort`, clear_queue and the
+  delivery scenarios, and it is in the registered `suite` roster (2 refs in `run-suite.sh`). So the
+  usual argument against flipping a default — "the non-default path is the unexercised one" — does
+  not hold here.
+- **Steering itself is documented as the intended capability**, not a fringe mode:
+  `docs/AGENT-INFRA-FACTS.md:172-179` says plainly "if a run may need a mid-flight correction, launch
+  it with `PI_TRANSPORT=rpc`", with the print fallback ("write the brief so it does not need
+  steering … prime a successor"). The knowledge was present; the DEFAULT contradicted it.
+- The only structural cost is one extra process (the driver owns the pi child instead of the wrapper
+  exec'ing pi), and the driver is a local file checked at launch (`pi-impl.sh:1076`).
+
+**Recommendation (NOT applied here — it is a product default, and the operator owns defaults):**
+flip `.env.controller` to `PI_TRANSPORT=rpc` and make `print` the explicit opt-out, landing it
+TOGETHER with the `.transport` record and the two-arm launch note in this entry. A flip without
+those two is a silent default change; with them it is self-describing at launch and auditable
+afterwards. **Do not flip it alone.**
+
+**Why that is a recommendation and not a change:** AGC-45 records the operator's standing decision
+that product defaults ship in the wheel and live overrides live in `~/.config/agctl/`; a default
+that decides whether every dispatch in the estate is steerable is exactly that class of file. The
+peer cannot authorise it, and a controller flipping it unilaterally would make every other
+controller's runs depend on a decision none of them was told about.
+
+## AGC-51 — the registered `suite` lane's 90m budget is now too small for a branch that ADDS tests, and the verdict "BUDGET_EXCEEDED" hides a healthy lane
+
+**State:** open, MEASURED 2026-12-16 on two live gates · **Severity:** medium (a green lane is
+reported as a failure, which either blocks a good branch or trains controllers to re-run until it
+squeaks under the cap) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/run-gate.toml:5-20`
+(the budget and its rationale), `scripts/controller/tests/mutate-sources.py`,
+`scripts/controller/tests/run-suite.sh`
+
+**Problem (measured).** Two `suite` gates ran on 2026-12-16, both on `scripts/controller`:
+
+| run | sha | wall | verdict |
+|---|---|---|---|
+| `rgw-20261216T061644` | `8c70223cd` (AGC-33) | 06:17:10 → 07:39:09 = **81m59s** | **PASS** |
+| `rgw-20261216T072917` | `65a75c463` (AGC-39) | 07:29:41 → 08:59:52 = **90m11s** | **BUDGET_EXCEEDED** |
+
+The AGC-39 lane was **still killing mutants when SIGKILL arrived**: `lane.log` ends with an unbroken
+run of `KILLED:` lines (577 KILLED, **0 SURVIVED, 0 FAIL**), and the run-gate message itself says
+`lane budget exceeded; assay state is resumable`. So nothing was wrong with the branch;
+**the budget ran out while the work was progressing**.
+
+**Why it is not flakiness, and not "load":** the 81m59s PASS was ALREADY 91% of the 90m budget, so
+there was under 8 minutes of headroom before this run. AGC-39's branch adds **135 lines across 4 test
+files** (`test-ctl-compact.py` +104, `mutate-sources.py` ±56, `test-compact-resume.sh` ±16,
+`test-pi-review.sh` +2) — i.e. it adds mutants to a mutation stage that was already near the cap. The
+budget comment at `run-gate.toml:5-20` states the rule is "slowest measured time x 1.6"; that
+measurement predates this suite's growth, and the SAME comment says "a run that needs more than this
+would be a real regression in the suite's cost and should be investigated, not absorbed here" —
+which is exactly what this is: the suite got more expensive, so the OLD number no longer fits.
+
+**Wanted.**
+1. **Re-measure and re-derive the budget** from the current suite: record the wall time of a PASSing
+   run on current main (`8c70223cd` at 81m59s is the newest PASS — use it as the floor) and set the
+   budget by the SAME x1.6 rule applied to a branch that adds tests, i.e. ~130-140m, with the
+   derivation written into the comment as the existing one is. **Do not silently absorb it** — either
+   the budget moves with its reason, or the suite's cost is cut.
+2. **`BUDGET_EXCEEDED` must not read as a verdict about the CODE.** It already carries
+   `lane budget exceeded; assay state is resumable`; `result.json` should say so too, for example
+   `verdict: BUDGET_EXCEEDED, progress: {killed: 577, survived: 0, failed: 0}` — a controller reading
+   `result.json` alone (the documented way, AGC-40) currently cannot tell a hung lane from a
+   healthy-but-slow one.
+3. **A resumable re-run must reuse the assay state** rather than restart from zero. The runner says
+   "assay state is resumable"; if the gate wrapper does not exploit that, every over-budget branch
+   pays the whole cost twice, which is how a 90m cap becomes a 3h turn.
+
+**Not in scope:** shrinking the suite by deleting mutants (a mutation that survives is evidence),
+and AGC-39's own code (its lane had 0 SURVIVED when killed).
+
+**Interim rule for this controller, until (1)-(3) land:** a `BUDGET_EXCEEDED` with 0 SURVIVED and 0
+FAIL in the tail is treated as **UNPROVEN, not failed** — it is neither a PASS (no complete lane ran)
+nor a rejection of the branch. Say so in the handover; do not merge on it and do not re-dispatch a
+fix for it.
+
+## AGC-52 — the estate header is BUILT and INJECTABLE and nothing injects it; monitors live only in prose
+
+**State:** open, operator-directed 2026-12-16 (*"session should always be started steerable ... `agctl`
+would notice via its event / monitor system inform you as controller at some time ... injects/supplies
+them batched to the agent for more efficiency"*) · **Severity:** high (a controller must poll for what
+the estate already computes, and its watches die with its context window) · **Owner:** vbpub-agctl ·
+**Links:** `agctl/src/agctl/estate.py::render_header` (:673, built to `DESIGN.md` §8 1d), `DESIGN.md:170`
+(the spec: "the same hook appends it to `additionalContext` on change only, digest in its state dir,
+cap 4 KB"), `DESIGN.md:24` ("monitors are not readable by agctl, so the header prints `monitors: see
+prose`"), `scripts/controller/hooks/ctx-hooks.py` (the delivery path, **zero** references to the header),
+`agctl/src/agctl/jobs.py` (`job register`/`subscribe --follow --wait`, the persistent registry), the
+decision doc `docs/design/agctl/DECISION-2026-12-16-monitor-subscriptions.md`, AGC-50, AGC-51, AGC-43
+
+**Problem.** THREE pieces exist and are unused together:
+1. **`render_header` is implemented and explicitly designed for this** — deterministic, bucketed, 4 KB
+   cap, "an unchanged estate prints byte-identical text, which is what lets the hook emit it only when
+   the digest changes".
+2. **The hook is a PROVEN delivery path** — context-pressure notes already reach the model through it
+   with no polling.
+3. **`agctl job register`/`subscribe` is a persistent monitored registry** that "survives the session"
+   (`jobs.py:126`).
+The join is missing: `ctx-hooks.py` never calls the header, and a controller's monitors are prose, so
+they do not survive a compaction and no successor can read them (`DESIGN.md:24`).
+
+**Wanted** — the five steps and their witnesses are in the decision doc §6. In one sentence: a session
+SUBSCRIBES (registry), agctl COLLECTS (one derivation, cached), the hook DELIVERS a time-batched bounded
+digest on change only, covering four triggers: a gate verdict that is not PASS (including
+`BUDGET_EXCEEDED` marked UNPROVEN when 0 SURVIVED/0 FAIL, AGC-51), a run that ended and nobody acted on
+(SUCCESS/UNCOMMITTED/YIELD/NO-REPORT/BLOCKED), a run stalled or a tool hung, and a launch that is
+unsteerable (`.transport`, AGC-50) or a tool call blocked by a permission/safety check.
+
+**HARD CONSTRAINTS (binding, in the decision doc §5).**
+- **Silence must be EARNED**: an unchanged estate emits nothing, so a COLLECTOR FAILURE must emit a
+  FAILED line — otherwise "nothing changed" and "the watcher is dead" are the same message.
+- **The hook runs on EVERY tool call.** Its per-call cost is MEASURED before shipping, never asserted;
+  the digest path uses a cached collector result with a time-sliced refresh.
+- **Never an interrupt and never an auto-accept.** The digest accumulates and is reported at a batch
+  boundary (`CTX_ESTATE_BATCH_SECONDS`, configurable, "start bucket time from first event, wait x
+  minutes, then report all"). A blocked tool call is RECORDED (content-free) and reported; nothing may
+  auto-approve it.
+- **This REPLACES the harness's per-event monitor chatter for this class** rather than adding a second
+  one — one gate finished, a branch merged and a lease freed in the same minute are ONE digest.
+
+**Sequencing:** after AGC-43 (a readable plan gives the collector its plan source; same "one derivation,
+many readers" shape). Steps 1-5 each carry their own witness in the decision doc.
+
+**Observed cost of NOT having it (this session, 2026-12-16):** a gate that hit `BUDGET_EXCEEDED` while
+healthy, a run that ended UNCOMMITTED with 13 staged files, and a healthy-but-slow gate misread as
+flaky — each was discovered by polling, and the last two would have been noticed by a digest before a
+successor started over.
+
+## AGC-53 — `job-check.sh` cannot audit the trailer of an `openai-codex-*` run, so the trailer audited is the one the BRIEF asserted
+
+**State:** open, MEASURED 2026-12-16 by the `wp-aio` controller on its own runs and verified here ·
+**Severity:** high (the trailer is the commit's provenance marker, and the audit checks a value the
+brief chose rather than the model that actually ran) · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/job-check.sh:95-121` (the route→trailer `case`), `lib.sh:1065` (the `luna`
+trailer), `scripts/controller/tests/test-job-check.sh`, BRIEF-TEMPLATE §6 (the trailer table),
+AGC-33 (the same two-vocabulary defect one level UP), AGC-47
+
+**Problem (peer evidence, re-checked against the route table).** Route, model and trailer are three
+vocabularies with no join, and the audit uses the wrong one:
+
+- `job-check.sh:95-121`'s `case` arms are `luna|sol|deepseek|deepseek-volker|deepseek-github2|
+  deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode|claude|any|none`. There is **no
+  `openai-codex-*` arm**, so `job-check.sh <run> <wt> openai-codex-github2` exits 2 `unknown route`.
+- The measured runs' own streams carry model **`gpt-6-luna` only** on routes
+  `openai-codex-github2` and `openai-codex-volker`.
+- Their briefs instructed `Co-Authored-By: Codex deepseek-v4.1-flash`, and all 7 commits carry it.
+  The peer had to pass `deepseek-pi-github2` — the trailer the BRIEF asserted — to get
+  `trailers OK`. So the audit CONFIRMED a false statement.
+- `lib.sh:1065` already resolves a `luna` trailer, so the model→trailer half EXISTS; the missing
+  half is exactly the route→model join.
+
+**Wanted.**
+1. `job-check.sh` gains `openai-codex-github2 | openai-codex-volker` arms resolving to the
+   gpt-6-luna trailer (`lib.sh`'s existing one — do not add a second `luna` spelling).
+2. **BRIEF-TEMPLATE §6's trailer table becomes keyed on the ROUTE the launcher accepts**, and states
+   that a subscription route runs `gpt-6-luna` regardless of the `openai-codex-*` name, so a brief
+   cannot instruct a trailer the model cannot justify.
+3. **The durable join is the run, not the route:** AGC-50's `.transport` record establishes the
+   pattern; a `.model` record written at launch (the model the argv actually selected) would let
+   `job-check` compare RECORDED MODEL vs COMMIT TRAILER, which is the audit that should exist. If a
+   model is unknown at launch, say `unknown` and REFUSE the trailer audit rather than guessing.
+4. **Witnesses:** a synthetic run on `openai-codex-github2` passes the trailer audit when its commits
+   carry the `luna` trailer, and FAILS when they carry the deepseek one (today's behaviour inverted).
+   Plus an `unknown` model must be a named refusal, never a silent pass.
+
+**Do NOT rewrite the 7 existing commits.** The trailer is a provenance marker; a wrong one is
+corrected by recording the mismatch in the run's report and fixing the NEXT dispatch. History
+rewriting would replace evidence with a claim.
+
+**Related, same day:** AGC-47 is the SAME class in the review path — a codex-subscription
+implementer cannot be resolved by `--implementer-run` because the resolver's arms are deepseek-only.
+Both want one route→(model, trailer, subscription) join, so fix them together if the join lands once.
+
+**ADDENDUM, measured 2026-12-16T09:25Z by the `wp-aio` controller — THE JOIN IS THE ENV DIR, and both subscription routes run the SAME model.**
+
+The reader needed to resolve a route to its model is the route's own suffix → `$HOME/.pi-codex-<account>/settings.json`, because `pi-impl.sh:125` derives `PI_CODING_AGENT_DIR` from that suffix. Measured:
+
+| path | size | `defaultModel` |
+|---|---|---|
+| `~/.pi-codex-github2/auth.json` | 2038 B (live) | `gpt-6-luna`, `defaultThinkingLevel: xhigh` |
+| `~/.pi-codex-volker/auth.json` | 2037 B (live) | `gpt-6-luna`, `defaultThinkingLevel: xhigh` |
+| `~/.codex-opendesign-*` homes | auth.json **2 bytes** (logged out) | — not the join |
+
+So (a) the model is READ from the pi agent dir's `settings.json`, not hard-coded per route, and (b)
+**both subscription routes currently resolve to `gpt-6-luna`**, so a `luna` trailer arm for both is
+correct TODAY but must not be hard-coded as a fact about the route -- it is a fact about the account's
+settings, and a later model change in that file would silently invalidate a hard-coded trailer.
+
+**Revised wanted (supersedes item 1's hard-coded pair):** `job-check.sh` resolves the route suffix →
+`~/.pi-codex-<account>/settings.json` → `defaultModel`, then maps that model to `lib.sh`'s trailer
+(`luna` already exists). Two arms as a literal pair still ships a false fact; reading the settings is
+the join. The peer also confirmed `job-check <run> <wt> luna` already works, so only the ROUTE arm and
+this resolver are missing.
+
+**The trap to write down (it cost the peer several probes):** the `~/.codex-opendesign-*` homes are
+LOGGED OUT (2-byte auth.json) and are NOT this join; the live ones are `~/.pi-codex-<account>`. And
+the falsity was in the BRIEF the controller wrote, not in the agent -- the agent signed exactly what it
+was told, so the failure is a controller-side contract defect, not an implementer error.
