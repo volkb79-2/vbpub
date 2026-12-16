@@ -4,9 +4,10 @@
 
 ## Validate the stack offline
 
-From the `wp-aio/` directory, provide the host's public DNS suffix through `PUBLIC_FQDN`, then run:
+From the `wp-aio/` directory, provide the host's public DNS suffix through `PUBLIC_FQDN`. On a fresh root, generate its local CIU identity before checking it:
 
 ```bash
+python3 -m ciu env generate
 python3 -m ciu check
 python3 -m ciu up --dry-run
 ```
