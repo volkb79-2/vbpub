@@ -2671,3 +2671,37 @@ identity; it is an OPERATOR escape hatch at best, never the documented remedy fo
 only in the rpc arm. Print a ONE-LINE note at launch in the print arm — `this run is NOT steerable
 (PI_TRANSPORT=print); use PI_TRANSPORT=rpc to steer` — so the limitation is learned at launch, not
 three gate rounds later.
+
+**ADDENDUM, measured 2026-12-16T08:50Z — IS THERE A COST TO `rpc` THAT JUSTIFIES THE `print` DEFAULT?**
+
+The `wp-aio` controller asked whether the print default is justified or accidental, offering to flip
+it. Checked rather than guessed, and **the answer is: no cost is visible, so the default is a
+conservative-rollout residue rather than a trade.**
+
+- `pi-impl.sh:104-120` states the argv contract: rpc runs
+  `python3 -I pi-rpc-driver.py run … -- pi --mode rpc …` and "**only the start of the argv changes;
+  the model, thinking, session dir, the extensions, the review argv, PI_EXTRA_ARGS and the `--session`
+  resume suffix are the same in both**".
+- **The rpc path is NOT untested**: `scripts/controller/tests/test-pi-rpc.sh` is **1,457 lines** with
+  a fake-driver harness covering steer, compact-hold, `steer-then-abort`, clear_queue and the
+  delivery scenarios, and it is in the registered `suite` roster (2 refs in `run-suite.sh`). So the
+  usual argument against flipping a default — "the non-default path is the unexercised one" — does
+  not hold here.
+- **Steering itself is documented as the intended capability**, not a fringe mode:
+  `docs/AGENT-INFRA-FACTS.md:172-179` says plainly "if a run may need a mid-flight correction, launch
+  it with `PI_TRANSPORT=rpc`", with the print fallback ("write the brief so it does not need
+  steering … prime a successor"). The knowledge was present; the DEFAULT contradicted it.
+- The only structural cost is one extra process (the driver owns the pi child instead of the wrapper
+  exec'ing pi), and the driver is a local file checked at launch (`pi-impl.sh:1076`).
+
+**Recommendation (NOT applied here — it is a product default, and the operator owns defaults):**
+flip `.env.controller` to `PI_TRANSPORT=rpc` and make `print` the explicit opt-out, landing it
+TOGETHER with the `.transport` record and the two-arm launch note in this entry. A flip without
+those two is a silent default change; with them it is self-describing at launch and auditable
+afterwards. **Do not flip it alone.**
+
+**Why that is a recommendation and not a change:** AGC-45 records the operator's standing decision
+that product defaults ship in the wheel and live overrides live in `~/.config/agctl/`; a default
+that decides whether every dispatch in the estate is steerable is exactly that class of file. The
+peer cannot authorise it, and a controller flipping it unilaterally would make every other
+controller's runs depend on a decision none of them was told about.
