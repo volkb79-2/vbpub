@@ -1,0 +1,114 @@
+# One generic WordPress site. The database is private; only wordpress joins
+# the external ingress network where the host-side edge discovers its labels.
+services:
+  db:
+    image: {{ wp_aio.db.image }}
+    container_name: {{ wp_aio.container_prefix }}-db
+    hostname: {{ wp_aio.container_prefix }}-db
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /run/mysqld:size=16M,mode=0755
+      - /tmp:size=64M,mode=1777,noexec
+    environment:
+      MARIADB_DATABASE: {{ wp_aio.db_name }}
+      MARIADB_USER: {{ wp_aio.db_user }}
+      MARIADB_PASSWORD: "${WP_AIO_DB_PASSWORD:?CIU database secret is required}"
+      MARIADB_ROOT_PASSWORD: "${WP_AIO_DB_ROOT_PASSWORD:?CIU root database secret is required}"
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: {{ wp_aio.health.interval }}
+      timeout: {{ wp_aio.health.timeout }}
+      retries: {{ wp_aio.health.retries }}
+      start_period: {{ wp_aio.health.start_period }}
+    networks:
+      - private
+    mem_limit: {{ wp_aio.db.mem_limit }}
+    memswap_limit: {{ wp_aio.db.mem_swap_limit }}
+    cpus: {{ wp_aio.db.cpus }}
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{ wp_aio.logging.max_size }}"
+        max-file: "{{ wp_aio.logging.max_file }}"
+    ports: []
+
+  wordpress:
+    image: {{ wp_aio.wordpress.image }}
+    container_name: {{ wp_aio.container_prefix }}-wordpress
+    hostname: {{ wp_aio.container_prefix }}-wordpress
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - NET_BIND_SERVICE
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /run/apache2:size=16M,mode=0755
+      - /tmp:size=64M,mode=1777,noexec
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_NAME: {{ wp_aio.db_name }}
+      WORDPRESS_DB_USER: {{ wp_aio.db_user }}
+      WORDPRESS_DB_PASSWORD: "${WP_AIO_DB_PASSWORD:?CIU database secret is required}"
+    volumes:
+      - wordpress_data:/var/www/html
+    healthcheck:
+      test:
+        - CMD
+        - php
+        - -r
+        - >-
+          exit(is_readable('/var/www/html/wp-config.php') &&
+          @file_get_contents('http://127.0.0.1/wp-includes/css/dashicons.min.css') !== false ? 0 : 1);
+      interval: {{ wp_aio.health.interval }}
+      timeout: {{ wp_aio.health.timeout }}
+      retries: {{ wp_aio.health.retries }}
+      start_period: {{ wp_aio.health.start_period }}
+    networks:
+      - private
+      - ingress_public
+    mem_limit: {{ wp_aio.wordpress.mem_limit }}
+    memswap_limit: {{ wp_aio.wordpress.mem_swap_limit }}
+    cpus: {{ wp_aio.wordpress.cpus }}
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: "{{ wp_aio.ingress_network }}"
+      traefik.http.routers.wp-aio-web.rule: "Host(`{{ wp_aio.public_host }}`)"
+      traefik.http.routers.wp-aio-web.entrypoints: "websecure"
+      traefik.http.services.wp-aio-web.loadbalancer.server.port: "80"
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{ wp_aio.logging.max_size }}"
+        max-file: "{{ wp_aio.logging.max_file }}"
+
+volumes:
+  db_data:
+  wordpress_data:
+
+networks:
+  private:
+    driver: bridge
+    internal: true
+  ingress_public:
+    external: true
+    name: {{ wp_aio.ingress_network }}
