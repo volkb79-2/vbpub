@@ -147,7 +147,7 @@ naming them: the real state lives in the main checkout. What is state and what i
 
 ## Restart read (`resume-read.sh`)
 
-`resume-read.sh <role>`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). `main` selects the distinguished coordinator slices; a project role is derived from a readable regular `<state-root>/<role>/STATE.md` (symlinks are refused). The output has a budget (`RESUME_READ_TOTAL`, default 26500 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
+`resume-read.sh <role>`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). `main` selects the distinguished coordinator slices; a project role is derived from a readable regular `<state-root>/<role>/STATE.md` (symlinks are refused). The output has a budget (`RESUME_READ_TOTAL`, default 28000 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
 
 Every project-role slice includes its `HANDOFF.md` — the newest `## RESUME HERE #N` block or a
 `MISSING` header — because the file decides, not a list of role names; a hard-coded handoff list
@@ -1769,8 +1769,9 @@ printf '%s' '<hook JSON>' | scripts/controller/hooks/ctx-hooks.py pre-compact \
 Subcommands: `statusline`, `post-tool-use`, `pre-compact`, `session-start`,
 `stop` (the same five words as the retired untracked `.controller-state/hooks/ctx.py`) and
 `pre-tool-use` (the forced yield at 300k: 5 grace calls, then a deny that still allows the
-handover writes (under the state directory, `plan.yaml`, the hook's `scratchpad_dir`), the
-reads those edits need (the state directory, `plan.yaml`, `scripts/controller/` -- the harness
+handover writes (under the state directory, this role's OWN derived plan file, chosen by
+`ctx-hooks.py plan-path <role>` -- AGC-43; the hook's `scratchpad_dir`), the
+reads those edits need (the state directory, that role's plan file, `scripts/controller/` -- the harness
 refuses an Edit of a file this conversation did not Read), `Skill controller-handover`, and ONE
 bare launch of this checkout's own `compact-resume.sh`/`clear-resume.sh`; the deny reason
 carries the launch template). Wiring this script is a path change in

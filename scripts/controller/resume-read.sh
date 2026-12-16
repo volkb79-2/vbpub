@@ -11,17 +11,28 @@ set -u
 # ONE call after a restart or compaction: prints exactly the slices of the state files a restarted
 # controller session needs (not whole files), each under a header
 #   == <path> [<slice>] (<bytes> B, cap <cap> B) ==
-# and truncated at its cap with a visible marker. Read-only: no network (git log reads the local
+# and truncated at its cap with a visible marker. A slice that cannot be printed keeps the same
+# header and says why in the slice word instead of the size: MISSING (no such file),
+# SKIPPED ... (a rule suppressed it), none (the file is absent by design, as a role's plan),
+# unreadable (the file exists and cannot be read), unavailable (a derivation that had to run
+# could not). Read-only: no network (git log reads the local
 # origin/main ref, there is no fetch), nothing is written. Exit 0 whenever a role was read (a
 # missing file prints a MISSING header and the read goes on), 2 for a
 # configuration-load refusal or an unknown or missing role.
 #   main                 the distinguished coordinator read: PRIME-main-controller.md; its own
-#                        newest RESUME block; programme section 8, operator decisions and git/worktrees.
+#                        plan file (`<state>/../plan.yaml`); its newest RESUME block; programme
+#                        section 8, operator decisions and git/worktrees.
 #   <role>               every on-disk .controller-state/<role>/STATE.md role, plus the managed
 #                        PI_CTL_NAME alias when it names such a directory. All use the topic slice:
-#                        STATE, newest HANDOFF block, newer successor, PRIME and programme headings.
+#                        STATE, the role's own plan file (`<state>/<role>/plan.yaml`), [DECISIONS],
+#                        newest HANDOFF block, newer successor, PRIME and programme 1-3 headings + 8.
 #                        PRIME-<role>.md is preferred; <role>/PRIME.md is the existing fallback.
 #                        A role exists only while its STATE.md is readable; unknown names are refused.
+# THE PLAN SLICE: the plan path is DERIVED, never spelled here: this script asks
+# `hooks/ctx-hooks.py plan-path <role>`, the same function the forced-yield hook uses to decide
+# which plan file a session may WRITE. A project controller's plan therefore sits beside its own
+# STATE.md and main's stays at the state root's parent: one derivation, two languages, no drift
+# (AGC-43; a project controller following the old bare `plan.yaml` wrote MAIN's plan).
 # Settings: RESUME_READ_STATE and RESUME_READ_REPO are DERIVED here (nearest
 # .controller-state above the current directory, else the one of the checkout holding
 # this script; and that checkout, where git runs). Everything else is configuration and
@@ -29,7 +40,7 @@ set -u
 # `controller_load_config` (lib.sh) like every other controller entrypoint: a host may
 # override it in controller.local.env and the caller's environment always wins. The
 # keys there are RESUME_READ_PROGRAM, RESUME_READ_TOTAL and RESUME_READ_CAP_<SLICE>
-# (PRIME, BLOCK, UPDATES, SECTION8, DECISIONS, GIT, STATE, SUCCESSOR, HEADINGS).
+# (PRIME, PLAN, BLOCK, UPDATES, SECTION8, DECISIONS, GIT, STATE, SUCCESSOR, HEADINGS).
 # OUTPUT BUDGET: the Bash tool turns output above about 30,000 characters into a persisted file with
 # a 2 KB preview, so ONE call must stay under it. RESUME_READ_TOTAL is that budget: each cap below is
 # scaled down, proportionally and in whole bytes, when the number of slices a role prints times their
@@ -54,14 +65,21 @@ PROGRAM=${RESUME_READ_PROGRAM:?RESUME_READ_PROGRAM is not set: it comes from scr
 # so the file itself is the authority.
 TAIL_LINES=40
 # The output budget: the Bash tool inlines output up to about 30,000 characters and persists anything
-# larger (2 KB preview), which turns the "ONE call" orientation into a second Read. 26.5 kB leaves room
-# for the headers and the truncation markers under that limit (measured 2026-12-05: the worst-case role,
-# platform, now sums to 26,500 B with the 15,000 B STATE cap the operator asked for).
-TOTAL=${RESUME_READ_TOTAL:?RESUME_READ_TOTAL is not set: it comes from scripts/controller/.env.controller (bytes, 26500 in the shipped default)}
+# larger (2 KB preview), which turns the "ONE call" orientation into a second Read. The budget covers
+# the widest shape that prints WITHOUT scaling (the plain topic: 28,000 B, including the 15,000 B STATE
+# cap the operator asked for) and leaves about 1,700 B for the headers and truncation markers a fully
+# truncated read carries (one is ~150 B; measured 1,235 B over 8 slices, 2026-12-16), so ONE call stays
+# under the inline limit. A shape that adds still more (a topic's DECISIONS.md, its HANDOFF block and
+# update lines) is scaled down by fit_caps instead, proportionally.
+TOTAL=${RESUME_READ_TOTAL:?RESUME_READ_TOTAL is not set: it comes from scripts/controller/.env.controller (bytes, 28000 in the shipped default)}
 # Caps in bytes per slice (about 4 bytes per token: the whole main read stays near 15k tokens).
-# STATE.md is the living state of a topic, so it keeps the largest share; the worst-case role
-# (platform, which also prints a HANDOFF block and update lines) sums to 26500 B, under the budget.
+# STATE.md is the living state of a topic, so it keeps the largest share: MAIN sums to 16,700 B and
+# the plain topic to 28,000 B, which IS the budget (so neither is scaled and every cap arrives as
+# written). A topic that also prints DECISIONS.md or a HANDOFF block and update lines is scaled down.
 CAP_PRIME=${RESUME_READ_CAP_PRIME:?RESUME_READ_CAP_PRIME is not set: it comes from scripts/controller/.env.controller}
+# The role's OWN plan file. It is the anchor AGENTS.md names, so it is printed for every role; the
+# derivation lives in the hook (see the header) and this script only asks it for the path.
+CAP_PLAN=${RESUME_READ_CAP_PLAN:?RESUME_READ_CAP_PLAN is not set: it comes from scripts/controller/.env.controller}
 CAP_BLOCK=${RESUME_READ_CAP_BLOCK:?RESUME_READ_CAP_BLOCK is not set: it comes from scripts/controller/.env.controller}
 CAP_UPDATES=${RESUME_READ_CAP_UPDATES:?RESUME_READ_CAP_UPDATES is not set: it comes from scripts/controller/.env.controller}
 CAP_SECTION8=${RESUME_READ_CAP_SECTION8:?RESUME_READ_CAP_SECTION8 is not set: it comes from scripts/controller/.env.controller}
@@ -76,8 +94,11 @@ CAP_HEADINGS=${RESUME_READ_CAP_HEADINGS:?RESUME_READ_CAP_HEADINGS is not set: it
 CAP_DECISION_FILE=${RESUME_READ_CAP_DECISION_FILE:?RESUME_READ_CAP_DECISION_FILE is not set: it comes from scripts/controller/.env.controller}
 
 # The caps a role's slices are printed under, scaled to fit the output budget: main prints PRIME,
-# block, update lines, section 8, the last decision sections and the git log; a topic prints STATE,
-# [its HANDOFF block and update lines], the successor, PRIME, the section 1-3 headings and section 8.
+# its plan, block, update lines, section 8, the last decision sections and the git log; a topic prints
+# STATE, its plan, [DECISIONS], [its HANDOFF block and update lines], the successor, PRIME, the
+# section 1-3 headings and section 8. Every cap listed here is a slice that IS printed, so each is
+# counted; a slice that may not be printed (a topic's DECISIONS.md) is counted by the caller only
+# when the file exists (see read_topic, and the trap at state_oversize's neighbours).
 fit_caps() {
   local total=0 cap scale=0
   for cap in "$@"; do total=$((total + cap)); done
@@ -159,6 +180,27 @@ whole_file() {
   if [[ -r $1 ]]; then cat -- "$1" > "$TMP"; emit "$1" "$2" "$3"; else missing "$1" "$2"; fi
 }
 
+# plan_slice <role> <state>: the role's OWN plan file, at the path ONE derivation returns
+# (`hooks/ctx-hooks.py plan-path <role>`, the same function the forced-yield hook uses to decide
+# which plan file this role may WRITE). The plan is git-ignored state, so an absent file is a
+# NAMED line and the read goes on -- never a failure, never silence, and never another role's plan.
+# Three outcomes, and they are distinct on purpose (absence is not emptiness, and neither is a
+# derivation that could not run): the text (size form), `none` (no such file), `unreadable`
+# (the file exists and cannot be read), `unavailable` (the derivation itself failed).
+plan_slice() {
+  local role=$1 state=$2 file
+  file=$(python3 "$SCRIPT_DIR/hooks/ctx-hooks.py" plan-path "$role" --state-dir "$state" </dev/null 2>/dev/null)
+  if [[ -z $file ]]; then
+    printf '== plan [PLAN] unavailable ==\nplan: unavailable for role %s (hooks/ctx-hooks.py plan-path failed)\n' "$role"
+  elif [[ -r $file ]]; then
+    whole_file "$file" "PLAN (the plan this role owns)" "$CAP_PLAN"
+  elif [[ -e $file ]]; then
+    printf '== %s [PLAN] unreadable ==\nplan: unreadable at %s\n' "$file" "$file"
+  else
+    printf '== %s [PLAN] none ==\nplan: none at %s\n' "$file" "$file"
+  fi
+}
+
 # resume_block <handoff> <label>: the newest `## RESUME HERE #N` block, then the `(#N ...)` update lines.
 resume_block() {
   local file=$1 start end number
@@ -218,10 +260,11 @@ state_oversize() {
 read_main() {
   local state=$1
   # Every slice main prints, scaled to the output budget in one step.
-  mapfile -t caps < <(fit_caps "$CAP_PRIME" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SECTION8" "$CAP_DECISIONS" "$CAP_GIT")
-  CAP_PRIME=${caps[0]} CAP_BLOCK=${caps[1]} CAP_UPDATES=${caps[2]} CAP_SECTION8=${caps[3]}
-  CAP_DECISIONS=${caps[4]} CAP_GIT=${caps[5]}
+  mapfile -t caps < <(fit_caps "$CAP_PRIME" "$CAP_PLAN" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SECTION8" "$CAP_DECISIONS" "$CAP_GIT")
+  CAP_PRIME=${caps[0]} CAP_PLAN=${caps[1]} CAP_BLOCK=${caps[2]} CAP_UPDATES=${caps[3]} CAP_SECTION8=${caps[4]}
+  CAP_DECISIONS=${caps[5]} CAP_GIT=${caps[6]}
   whole_file "$state/$PROGRAM/PRIME-main-controller.md" "PRIME" "$CAP_PRIME"
+  plan_slice main "$state"
   # main reads its OWN handoff when a session directory is registered; the
   # central HANDOFF.md is frozen lineage from before the migration.
   local main_dir
@@ -264,11 +307,15 @@ read_topic() {
   # against the scaled cap so it stayed quiet too.
   local decision_cap=0
   [[ -e $base/DECISIONS.md ]] && decision_cap=$CAP_DECISION_FILE
-  mapfile -t caps < <(fit_caps "$CAP_STATE" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SUCCESSOR" "$CAP_PRIME" "$CAP_HEADINGS" "$CAP_SECTION8" "$decision_cap")
-  CAP_STATE=${caps[0]} CAP_BLOCK=${caps[1]} CAP_UPDATES=${caps[2]} CAP_SUCCESSOR=${caps[3]}
-  CAP_PRIME=${caps[4]} CAP_HEADINGS=${caps[5]} CAP_SECTION8=${caps[6]} CAP_DECISION_FILE=${caps[7]}
+  mapfile -t caps < <(fit_caps "$CAP_STATE" "$CAP_PLAN" "$CAP_BLOCK" "$CAP_UPDATES" "$CAP_SUCCESSOR" "$CAP_PRIME" "$CAP_HEADINGS" "$CAP_SECTION8" "$decision_cap")
+  CAP_STATE=${caps[0]} CAP_PLAN=${caps[1]} CAP_BLOCK=${caps[2]} CAP_UPDATES=${caps[3]} CAP_SUCCESSOR=${caps[4]}
+  CAP_PRIME=${caps[5]} CAP_HEADINGS=${caps[6]} CAP_SECTION8=${caps[7]} CAP_DECISION_FILE=${caps[8]}
   state_oversize "$base/STATE.md" "$CAP_STATE"
   whole_file "$base/STATE.md" "STATE" "$CAP_STATE"
+  # The plan is the anchor AGENTS.md names for a controller, so it is printed for a project
+  # role as well as for main -- at the path DERIVED for this role, which is beside its own
+  # STATE.md and never main's `<state>/../plan.yaml` (AGC-43).
+  plan_slice "$topic" "$state"
   # Decisions survive STATE rotation, so a successor reads them from their own file. Absent is
   # normal (a topic with no DECISIONS.md keeps its decisions in its handoff + STATE for now).
   if [[ -e $base/DECISIONS.md ]]; then
