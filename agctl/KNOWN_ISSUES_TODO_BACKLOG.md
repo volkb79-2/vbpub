@@ -3239,3 +3239,12 @@ checked that the code did what I intended and never checked what else depended o
 
 **Not in scope:** reverting the flip. `rpc` as the estate default is the operator's decision
 (AGC-50); the defect is the test's coupling to it, not the default itself.
+
+**SECOND OCCURRENCE, found by reading rather than by the suite (which stops at the first failure).**
+`tests/test-controller-config.sh:52` hard-codes `RESULT_LINE='… TRANSPORT=print …'` and asserts it
+against `controller_load_config`'s output in case 1 ("the committed default set alone decides every
+unset key"). The shipped default is now `rpc`, so **this case fails too** — it is simply queued behind
+`test-pi-rpc` in the suite's order. So the tally is TWO test files broken by one default change, and
+only one was visible. **`test-controller-config.sh:153-167` is the GOOD half and must be kept:** it
+asserts L8 directly (host file gives `rpc`, caller exports `PI_TRANSPORT=` empty, and `rpc` wins),
+which is exactly the invariant a fixture should own.
