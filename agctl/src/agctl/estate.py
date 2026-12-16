@@ -35,6 +35,7 @@ Contract:
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import time
 from dataclasses import dataclass, field
@@ -48,6 +49,7 @@ from . import config as ag_config
 from . import gitstate
 from . import runs as ag_runs
 from . import sources as ag_sources
+from . import watch as ag_watch
 
 PRESENT = "present"
 UNKNOWN = "unknown"
@@ -97,6 +99,36 @@ HEADER_LIMIT = 4096
 HEADER_MARKER = "[truncated]"
 MERGE_QUEUE_PREFIX = "MERGE QUEUE"
 MERGE_QUEUE_LIMIT = 240
+# The digest section: the four triggers as rows, each naming the evidence file to open. It
+# shares the hook's 9,000-character output cap with the header, so it has its OWN 4 KB cap
+# and its own marker; `_truncate` is called with both (one owner for the whole-line rule).
+DIGEST_LIMIT = 4096
+DIGEST_MARKER = "[digest truncated]"
+DIGEST_BODY_LIMIT = 220
+DIGEST_NOTE_LIMIT = 200
+DIGEST_EMPTY = "empty -- no gate, run, stall, launch or blocked-call evidence needs a look"
+# A run that ENDED and nobody acted on it (the operator's trigger 2, AGC-44c).
+RUN_NEEDS_LOOK = ("SUCCESS", "UNCOMMITTED", "YIELD", "NO-REPORT", "BLOCKED")
+# A gate verdict that is not PASS (trigger 1). A lane with NO verdict is not a verdict, so it
+# is not this trigger: `estate`'s rows already print it as `unknown` beside the run it judged.
+GATE_PASS = "PASS"
+BUDGET_EXCEEDED = "BUDGET_EXCEEDED"
+# The mutation progress AGC-51 reads from a lane log, and the rule that makes an
+# over-budget lane UNPROVEN rather than failed: 0 SURVIVED and 0 FAIL means no mutant
+# finished, so the lane never judged the code.
+MUTATION_PREFIXES = ("KILLED:", "SURVIVED:", "FAIL:")
+# The stall/hung thresholds belong to the host (`.env.controller`) and the hook already
+# refuses to invent a default; the digest DERIVES them through the same precedence (caller
+# environment > host file > committed default) and SAYS when it could not.
+STALL_SETTING = "JOB_STATUS_STALL_SECONDS"
+HUNG_SETTING = "JOB_STATUS_HUNG_TOOL_SECONDS"
+CONTROLLER_ENV_DIR = "scripts/controller"
+HOST_ENV_FILE = ".env.controller.local"
+SHIPPED_ENV_FILE = ".env.controller"
+HOOK_LOG = "hooks/hook-log.jsonl"
+HOOK_STATE_ENV = "CTX_STATE_DIR"
+BLOCKED_EVENT = "blocked-call"
+EVIDENCE_PATH_LIMIT = 260
 # A gate result's commit id must be this long to name a head: a shorter prefix would match
 # unrelated commits and turn "no result for this head" into somebody else's verdict.
 SHORT_SHA = 7
@@ -230,6 +262,10 @@ class View:
     phase: str = ""
     phase_next: str = ""
     phase_detail: str = ""
+    # The session MONITORS: the watch registry's subscriptions, so a successor reads its
+    # predecessor's watches instead of inheriting an empty slate (AGC-52, decision section 5).
+    monitors: tuple[str, ...] = ()
+    monitors_detail: str = ""
 
 
 def _run_status(record: ag_runs.RunRecord, locks: ag_sources.LockTable) -> str:
@@ -670,6 +706,32 @@ def _peers_line(view: View) -> str:
     return _bounded_line("PEERS", items, len(items), note=note)
 
 
+def _monitors_items(records: list[dict[str, Any]]) -> tuple[tuple[str, ...], str]:
+    """The watch registry's subscriptions as header items, plus why one was unreadable.
+
+    One item per subscription, naming the session: the registry is shared, so a successor
+    reads its predecessor's watches here (AGC-52, decision section 5). A corrupt record is a
+    decimal, not a silent omission -- `watch.list_watches` already keeps the others.
+    """
+
+    items: list[str] = []
+    details: list[str] = []
+    for record in records:
+        if record.get("state") == "unreadable":
+            details.append(f"{record.get('session', '?')} at {record.get('path', '?')}")
+            continue
+        for entry in record.get("subscriptions", ()):
+            items.append(f"{record.get('session', '?')} {entry.get('id', '?')}")
+    return tuple(items), "; ".join(details)
+
+
+def _monitors_line(view: View) -> str:
+    """`MONITORS n: <session> <kind:selector> …` -- DESIGN.md:24's "monitors: see prose" as a row."""
+
+    note = f"unreadable: {_cut(view.monitors_detail, HEADER_NOTE_LIMIT)}" if view.monitors_detail else ""
+    return _bounded_line("MONITORS", list(view.monitors), len(view.monitors), note=note)
+
+
 def render_header(rows: list[Row], view: View) -> str:
     """The compact, hook-injectable block of DESIGN section 8 item 1d.
 
@@ -683,6 +745,7 @@ def render_header(rows: list[Row], view: View) -> str:
 
     lines = [
         _phase_line(view),
+        _monitors_line(view),
         _merge_line(rows, view),
         _bounded_line(
             "LEASES",
@@ -739,8 +802,8 @@ def _phase_line(view: View) -> str:
     return f"PHASE {view.phase}{tail}"
 
 
-def _truncate(lines: list[str]) -> str:
-    """The longest run of whole lines that fits the cap IN BYTES, marker included.
+def _truncate(lines: list[str], limit: int = HEADER_LIMIT, marker: str = HEADER_MARKER) -> str:
+    """The longest run of whole lines that fits `limit` IN BYTES, marker included.
 
     Whole lines only, because half a line can be read as a different fact. A block that already
     fits is returned unchanged (no marker), so the function is total and the cap has exactly
@@ -750,7 +813,7 @@ def _truncate(lines: list[str]) -> str:
     breaks would leave an unreachable "ran to the end" branch.
     """
 
-    room = HEADER_LIMIT - len(HEADER_MARKER) - 2
+    room = limit - len(marker) - 2
     cumulative = 0
     fit = 0
     for index, line in enumerate(lines):
@@ -760,8 +823,259 @@ def _truncate(lines: list[str]) -> str:
     if fit == len(lines):
         return "\n".join(lines)
     if fit == 0:
-        return _cut(lines[0], room) + "\n" + HEADER_MARKER
-    return "\n".join([*lines[:fit], HEADER_MARKER])
+        return _cut(lines[0], room) + "\n" + marker
+    return "\n".join([*lines[:fit], marker])
+
+
+ENV_FILE_LIMIT = 1_000_000
+HOOK_LOG_TAIL_BYTES = 65_536
+
+
+def _mutation_counts(path: Path) -> tuple[int, int, int] | None:
+    """`(killed, survived, failed)` counted from a lane log's own lines, or None unreadable.
+
+    Streamed, not slurped: an R2 lane log is hundreds of kilobytes of progress lines. The
+    counts are the fact AGC-51 turns into a verdict, so they are read from the file the
+    verdict points at rather than re-stated from memory.
+    """
+
+    counts = {prefix: 0 for prefix in MUTATION_PREFIXES}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as source:
+            for line in source:
+                for prefix in MUTATION_PREFIXES:
+                    if line.startswith(prefix):
+                        counts[prefix] += 1
+                        break
+    except OSError:
+        return None
+    return counts["KILLED:"], counts["SURVIVED:"], counts["FAIL:"]
+
+
+def _age(now: float, epoch: Any) -> float | None:
+    """Seconds since `epoch`, or None when it is not a number or is in the future (unknown)."""
+
+    if isinstance(epoch, bool) or not isinstance(epoch, (int, float)):
+        return None
+    age = now - float(epoch)
+    return age if age >= 0 else None
+
+
+def _live_payload(path: Path | None) -> dict[str, Any] | None:
+    """A live sidecar's JSON object, or None when it is absent, unreadable or not an object."""
+
+    if path is None:
+        return None
+    text = bounded.whole(path, bounded.SMALL_LIMIT)
+    if text is None:
+        return None
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _run_health(payload: dict[str, Any], now: float, stall: int | None, hung: int | None) -> tuple[str, float] | None:
+    """`(STALLED|HUNG-TOOL, age)` for a live run past its threshold, else None.
+
+    HUNG-TOOL is decided exactly as `job-status.sh` does: a tool older than its threshold
+    whose run ALSO stopped showing progress evidence. An unmeasured progress fact cannot
+    license the stronger word, so it stays LONG-TOOL -- which is not a trigger.
+    """
+
+    tool = payload.get("tool_in_flight")
+    tool_age = _age(now, payload.get("tool_in_flight_started_epoch"))
+    if hung is not None and isinstance(tool, str) and tool and tool_age is not None and tool_age > hung:
+        measured = payload.get("progress_measured") is True
+        progress_age = _age(now, payload.get("progress_epoch"))
+        if not measured or progress_age is None or progress_age > hung:
+            return "HUNG-TOOL", tool_age
+    if stall is not None:
+        event_age = _age(now, payload.get("last_event_epoch"))
+        if event_age is not None and event_age > stall:
+            return "STALLED", event_age
+    return None
+
+
+def _setting(name: str, config: ag_config.Config, root: str) -> tuple[int | None, str]:
+    """`(seconds, detail)` of a controller setting, with NO literal default.
+
+    Precedence is the estate's rule: the caller's environment, then the host's
+    `.env.controller.local`, then the shipped `.env.controller` beside the resolved repo.
+    A value that is absent or not a positive integer yields (None, why): the digest then
+    SAYS it could not decide a stall rather than inventing a threshold.
+    """
+
+    raw = os.environ.get(name)
+    if raw:
+        return _positive(raw, name, "")
+    candidates = [config.home / HOST_ENV_FILE]
+    if root:
+        candidates.append(Path(root) / CONTROLLER_ENV_DIR / SHIPPED_ENV_FILE)
+    tried = []
+    for path in candidates:
+        tried.append(str(path))
+        text = bounded.whole(path, ENV_FILE_LIMIT)
+        if text is None:
+            continue
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#") or "=" not in stripped:
+                continue
+            key, _, value = stripped.partition("=")
+            if key.strip() != name:
+                continue
+            return _positive(value.strip(), name, f" in {path}")
+    return None, f"{name} is not set (tried {'; '.join(tried)})"
+
+
+def _positive(raw: str, name: str, where: str) -> tuple[int | None, str]:
+    try:
+        value = int(raw)
+    except ValueError:
+        return None, f"{name}={raw!r}{where} is not integer seconds"
+    if value <= 0:
+        return None, f"{name}={raw!r}{where} is not a positive integer"
+    return value, ""
+
+
+def _transport(path: Path) -> str:
+    """A run's recorded launch transport (first line), or "" when the record is absent."""
+
+    text = bounded.head(path)
+    if text is None:
+        return ""
+    for line in text.splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def _hook_log_path(config: ag_config.Config, root: str) -> tuple[Path | None, str]:
+    """Where the hook records blocked calls, or why no path can be resolved."""
+
+    explicit = os.environ.get(HOOK_STATE_ENV)
+    if explicit:
+        return Path(explicit).expanduser() / HOOK_LOG, ""
+    if config.repo_state_dir is not None:
+        return Path(config.repo_state_dir) / HOOK_LOG, ""
+    if root:
+        candidate = Path(root) / ag_config.REPO_STATE_DIR
+        if candidate.is_dir():
+            return candidate / HOOK_LOG, ""
+    return None, f"no hook state directory: set {HOOK_STATE_ENV} or keep a {ag_config.REPO_STATE_DIR} beside the repo"
+
+
+def _blocked_calls(path: Path) -> list[dict[str, Any]]:
+    """The newest blocked-call records of a hook log, oldest first.
+
+    The log is appended by every tool call, so only its tail is read; a malformed line is
+    skipped (it is one record, not the whole file). The record is content-free by the hook's
+    own contract: tool and a bounded reason, never arguments.
+    """
+
+    try:
+        with open(path, "r+b") as source:
+            source.seek(max(0, source.seek(0, os.SEEK_END) - HOOK_LOG_TAIL_BYTES))
+            text = source.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    calls: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(entry, dict) and entry.get("ev") == BLOCKED_EVENT:
+            calls.append(entry)
+    return calls
+
+
+def digest_items(config: ag_config.Config, view: View, now: float | None = None) -> list[tuple[str, str, str, str]]:
+    """The four triggers as `(label, body, evidence path, note)` rows.
+
+    Every row NAMES the file to open; none restates a verdict as its own authority. The
+    function reads only (lane logs, run sidecars, `.transport` records, the hook log) and is
+    deterministic for an unchanged estate, which is what the hook's on-change rule rests on.
+    """
+
+    moment = view.now if now is None else now
+    items: list[tuple[str, str, str, str]] = []
+    for result in view.results:
+        if result.verdict in (GATE_PASS, UNKNOWN):
+            continue
+        evidence = config.remote_gate_out / result.name / "lane.log"
+        note = ""
+        if result.verdict == BUDGET_EXCEEDED:
+            counts = _mutation_counts(evidence)
+            if counts is None:
+                note = "progress unknown: no readable lane.log counts"
+            else:
+                killed, survived, failed = counts
+                note = f"{killed} KILLED {survived} SURVIVED {failed} FAIL"
+                if survived == 0 and failed == 0:
+                    note += " -- UNPROVEN (AGC-51)"
+        items.append(
+            ("GATE", f"{result.lane} {result.verdict} {result.host} {result.sha[:SHORT_HEAD] if result.sha else 'sha-unknown'}", str(evidence), note)
+        )
+    root = view.git.root
+    stall, stall_detail = _setting(STALL_SETTING, config, root)
+    hung, hung_detail = _setting(HUNG_SETTING, config, root)
+    unresolved = [detail for detail in (stall_detail, hung_detail) if detail]
+    if unresolved:
+        items.append(("STALL-CONFIG", "; ".join(unresolved), str(config.home / HOST_ENV_FILE), ""))
+    for record in view.run_set.records:
+        transport = Path(record.source) / f"{record.id}.transport"
+        if _transport(transport) == "print":
+            items.append(
+                ("LAUNCH", f"{record.id} transport=print -- not steerable by design (AGC-50)", str(transport), "")
+            )
+        status = _run_status(record, view.locks)
+        if status == ag_runs.ENDED and (record.outcome in RUN_NEEDS_LOOK or record.last_state == "YIELD"):
+            evidence = record.path("done") or record.path("last.txt")
+            body = f"{record.id} {record.outcome or record.last_state or UNKNOWN}"
+            items.append(("RUN-ENDED", body, str(evidence) if evidence is not None else record.source, ""))
+        if status != ACTIVE:
+            continue
+        live = record.path("live")
+        if live is None:
+            continue
+        payload = _live_payload(live)
+        if payload is None:
+            items.append(("RUN-UNKNOWN", f"{record.id} live sidecar is not readable JSON", str(live), ""))
+            continue
+        health = _run_health(payload, moment, stall, hung)
+        if health is not None:
+            label, age = health
+            items.append((label, f"{record.id} {age_bucket(age)}", str(live), ""))
+    log_path, log_detail = _hook_log_path(config, root)
+    if log_path is None:
+        items.append(("BLOCKED-UNKNOWN", log_detail, "", ""))
+    else:
+        for entry in _blocked_calls(log_path):
+            items.append(
+                ("BLOCKED-CALL", f"{entry.get('tool', '?')} {entry.get('reason', '')}", str(log_path), "")
+            )
+    return items
+
+
+def render_digest(items: list[tuple[str, str, str, str]]) -> str:
+    """The digest section's text: one line per trigger row, bounded by whole lines.
+
+    An empty estate still prints the heading that says it is empty -- never silence, which
+    would be indistinguishable from a collector that did not run (decision section 5).
+    """
+
+    lines = [f"DIGEST {len(items)}: {DIGEST_EMPTY if not items else 'need a look'}"]
+    for label, body, evidence, note in items:
+        row = f"{label} {_cut(body, DIGEST_BODY_LIMIT)}"
+        if evidence:
+            row += f" [{evidence}]"
+        if note:
+            row += f" ({_cut(note, DIGEST_NOTE_LIMIT)})"
+        lines.append(row)
+    return _truncate(lines, DIGEST_LIMIT, DIGEST_MARKER) + "\n"
 
 
 def _merge_queue(path: str) -> tuple[str, str]:
@@ -791,6 +1105,7 @@ def read_view(config: ag_config.Config, *, now: float | None = None, cwd: Path |
     handover_path, handover_mtime, handover_detail = ag_sources.read_own_handover(config)
     merge_queue, merge_queue_detail = _merge_queue(handover_path if handover_mtime is not None else "")
     phase, phase_next, phase_detail = _own_phase()
+    monitors, monitors_detail = _monitors_items(ag_watch.list_watches(config.home))
     return View(
         git=git,
         run_set=ag_runs.read(config),
@@ -810,6 +1125,8 @@ def read_view(config: ag_config.Config, *, now: float | None = None, cwd: Path |
         phase=phase,
         phase_next=phase_next,
         phase_detail=phase_detail,
+        monitors=monitors,
+        monitors_detail=monitors_detail,
     )
 
 
@@ -817,18 +1134,24 @@ def run(args: argparse.Namespace, runtime: CliRuntime, *, config: ag_config.Conf
     """The ``estate`` handler: read every input, print rows (or the header). Read-only."""
 
     header = bool(getattr(args, "header", False))
-    if header and runtime.json_mode:
-        # The header is text by contract (a hook injects it); `--json --header` would be two
-        # answers to one question. It is a usage error (exit 2), not a runtime failure (1),
-        # and it is refused BEFORE any source is read.
+    digest = bool(getattr(args, "digest", False))
+    if (header or digest) and runtime.json_mode:
+        # The header and the digest are text by contract (a hook injects them); a JSON answer
+        # beside them would be two answers to one question. It is a usage error (exit 2), not
+        # a runtime failure (1), and it is refused BEFORE any source is read.
         raise CliFailure(
-            "--header prints the injected text block; it cannot be combined with --json",
+            "--header/--digest print the injected text block; it cannot be combined with --json",
             exit_code=2,
-            hint="drop one of --header / --json",
+            hint="drop one of --header / --digest / --json",
         )
     resolved = config if config is not None else ag_config.load()
     view = read_view(resolved)
     rows = rows_from_inputs(view)
+    if digest:
+        # The SAME header text, unchanged, then the digest section (decision section 6 step 2:
+        # no second format). An unchanged estate therefore prints byte-identical text.
+        runtime.output.primary(render_header(rows, view) + render_digest(digest_items(resolved, view)))
+        return 0
     if header:
         runtime.output.primary(render_header(rows, view))
         return 0

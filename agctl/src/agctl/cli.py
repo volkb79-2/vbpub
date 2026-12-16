@@ -971,6 +971,15 @@ def build_cli(cli_identity: CliIdentity | None = None):
                     group="OUTPUT CONTROL",
                     parser_kwargs={"action": "store_true"},
                 ),
+                OptionSpec(
+                    ("--digest",),
+                    "print the header UNCHANGED plus the batched digest section: the four triggers "
+                    "(not-PASS gates, ended runs, stalled/hung runs, unsteerable launches and blocked calls) "
+                    "as rows, each naming its evidence file; two calls on an unchanged estate print "
+                    "byte-identical text (AGC-52)",
+                    group="OUTPUT CONTROL",
+                    parser_kwargs={"action": "store_true"},
+                ),
             ),
             handler=_estate,
         ),
