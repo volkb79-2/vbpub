@@ -3419,3 +3419,89 @@ packaged template `agctl/src/agctl/templates/controller-state.md` and `resume-re
 correctly, so the role exists — but that bypasses `ctl new`, which also prints the launch line and
 performs the live Claude login check. A successor creating a role must use this workaround until
 this entry is fixed.
+
+## AGC-60 — controller persistence has ONE mechanical cap and no lifecycle: no disposition, no decay rate, and an archive nothing reads
+
+**State:** open, operator-directed 2026-12-16 · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/resume-read.sh:322` (`whole_file` on a role's DECISIONS), `:238` + `:278`
+(`last_sections`/`tail`, main's operator-decisions only), `scripts/controller/.env.controller:402`
+(`RESUME_READ_CAP_DECISION_FILE=4000`), `scripts/controller/ctl-hygiene.sh` D1 (`:232-240`),
+`docs/design/agctl/CONTEXT-ECONOMY.md:322`, `docs/design/agctl/DECISION-decisions-vs-state-20261214.md` §3.4, §4, §5
+
+**Operator, verbatim (relayed by `vbpub-ciu` 2026-12-16; durable copy
+`.controller-state/ciu/FOR-agctl-persistence-lifecycle-20261216.md`):**
+
+> "controller persistence files need to be archived or pruned, but in smart way through the controller
+> itself, i don't think mechanically this cannot work. deciding on its content needs to be done by
+> controller: e.g for state things probably get stale/superseded/irelevant, decisions may seldomly get
+> stale/superseded/irelevant, but some things might need to be folded in to product docs. let agctl make
+> suggestions and review the process instructions and the corresponding mechanical support."
+
+**Problem.** Today there is exactly one mechanism, and it is a byte number. A role that runs out of
+read budget is told "move entries with implemented-in/revoked to `DECISIONS-archive.md`" — and **nothing
+in the tree reads `DECISIONS-archive.md`.** Measured: the string appears exactly twice in the whole
+checkout, both inside `ctl-hygiene.sh`, both as the D1 message text. So the only offered remedy converts
+"not yet triaged" into "invisible", which is strictly worse than the nag it replaces.
+
+**The measured damage (not hypothetical — it happened the day this was filed).** A role's DECISIONS
+is printed by `whole_file` → `emit` in **head** mode (resume-read.sh:322). Since the file convention is
+append-newest-first, a head cut drops the **oldest** entry's tail. Verified on
+`.controller-state/ciu/DECISIONS.md` at 6,073 B against a 3,500 B role cap: DEC-003 and DEC-002
+printed complete and DEC-001 was cut to its first 129 B of 2,664. The controller's answer was to
+compress prose and relocate verbatim quotes to `DECISIONS-verbatim.md`, cited from each entry — the
+shape DEC-001 §4 itself prescribes.
+
+**Three corrections this entry makes to the relayed analysis (each verified, because the relay had
+two mechanism errors that would have become doctrine):**
+1. **The slice is head-mode, NOT `tail`.** The `tail` at resume-read.sh:238 belongs to
+   `last_sections`, whose only caller is `operator-decisions.md` at :278 — **main only**. So a role
+   never loses its NEWEST decisions; it loses the OLDEST first. Anyone designing a fix against
+   "roles lose the newest" would build the wrong remedy.
+2. **D1 already measures against the READ cap, not 9,000.** `ctl-hygiene.sh:32` reads
+   `RESUME_READ_CAP_DECISION_FILE` from `.env.controller` (4,000); `9,000` is a *fallback literal* used
+   only when that read fails. Live output confirms `threshold 4000 B`. So "fine cannot mean already
+   truncated" is **already true in the code** — the defect is that
+   `docs/design/agctl/CONTEXT-ECONOMY.md:322` still DOCUMENTS 9,000 and still calls D1 "NOT a read cap".
+   The doc contradicts the code, in the direction that teaches the wrong instinct. Fix = the doc.
+3. **ciu is not inside this change.** `.controller-state/` is git-ignored (`.gitignore:390`), so the
+   operator's fourth disposition cannot be verified by a tracked or git-visible artefact without
+   breaking that trust boundary. The fold-in witness must read the *content* (the pointer line naming
+   a tracked path that exists), and must refuse to claim a fold happened merely because a mention
+   exists.
+
+**Wanted — the three dispositions, each owned by the controller, each with a mechanical trigger only:**
+- **KEEP** — still binding/live. Nothing moves.
+- **CLOSE/ARCHIVE** — the entry retires itself by `implemented-in:`/`revoked:`/`superseded-by:`. Note
+  the *class* is already right: DECISIONS decays slowly (age is never a reason), STATE decays fast.
+  **That asymmetry already exists in the design and was never turned into different mechanics** —
+  STATE rotations are whole-section and lossless (`ctl compact`), DECISIONS has no rotation at all.
+- **FOLD-INTO-PRODUCT-DOC** — durable knowledge in the wrong place. The live entry shrinks to the rule
+  plus a POINTER at a tracked path; the justification lives in a product/design doc. This is the
+  operator's own "some things might need to be folded in to product docs", and it needs no new file.
+
+**And the missing PRIMITIVE, which is the actual gap.** The other deep memory files already have
+lossless whole-record rotation — `ctl compact` rotates STATE by whole sections into
+`STATE-archive.md`. DECISIONS has **no equivalent**: `ctl compact` refuses to rotate a section that
+declares a decision (`ctl-compact.py:523`) and directs it to the decision file, and then nothing
+bounds or rotates *that* file. So the one file the tool deliberately makes non-rotatable is the one
+file with no lifecycle. The fix is the same shape already proved for STATE: rotate by WHOLE ENTRY
+(never mid-entry), append with a pointer line, and make the rotation trigger name the disposition
+it is asking for. `ctl-hygiene` D1-D3 is the report half and must stay report-only (§4: "it never
+edits, never moves, never creates").
+
+**Questions agctl must answer (as the operator asked it to "make suggestions"):**
+1. **Does the resume path need to READ an archive at all?** Position taken: **no** — for FOLD-INTO-DOC
+   the live entry keeps the rule and a pointer (cheap; readers follow it). An archive reader is the
+   wrong default because it makes every successor pay for closed decisions forever. If an archive IS
+   read, it must print an INDEX, never the text.
+2. **D1's message must name the disposition, not just the file.** Today it says "move to
+   DECISIONS-archive.md" regardless of why the entry is over. It should distinguish an entry that has
+   `implemented-in:` (archive it) from one that is merely old (age is never a reason — it may
+   need folding, or nothing).
+3. **Process instructions to restate** (the operator's "review the process instructions"): any doctrine
+   that teaches "keep <file> under N B" should say "decay rate + disposition", with the cap as the
+   SYMPTOM rather than the rule. `CONTEXT-ECONOMY.md:322` is the first instance and is factually
+   wrong today.
+
+**Not to be done:** do not add a reader for an archive that only restates live content; do not make
+`ctl-hygiene` edit anything; do not trim a still-binding decision to fit a byte count (DEC-001).
