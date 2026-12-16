@@ -179,13 +179,13 @@ def test_advise_pi_session_role_and_source_options_are_validated(
     status, _, error = _run(
         _app(), [*common, "--events", str(context_examples / "events.jsonl"), "--role", "reviewer"]
     )
-    assert status == 2 and "--role requires --pi-session" in error
+    assert status == 2 and "--role requires --pi-session or --claude-session" in error
 
     status, _, error = _run(_app(), [*common, "--events", str(context_examples / "events.jsonl")])
     assert status == 2 and "--session is required with --events" in error
 
     status, _, error = _run(_app(), common)
-    assert status == 2 and "one of the arguments --events --pi-session is required" in error
+    assert status == 2 and "one of the arguments --events --pi-session --claude-session is required" in error
 
     pi_session = Path(__file__).parent / "fixtures" / "pi-session-v3.jsonl"
     status, _, error = _run(
