@@ -929,4 +929,35 @@ contains "$README_SOURCE" 'a missing,' 'README documents fail-closed missing ver
 contains "$CONSUMERS_SOURCE" 'Missing or unrecognized verdict evidence is non-zero' \
   'consumer guidance documents fail-closed verdict handling'
 
+# --- the EXIT MAP must agree with the code, and it did not twice -------------------
+# Two consecutive review rounds found the map describing behaviour the code does not
+# have: first exit 76 as a shared-slice OOM (the code needs LANE-LOCAL evidence), then
+# 76 without the nonzero-runner-status condition the code also requires. A reader
+# following that map attributes a neighbour's OOM to this lane, or expects 76 where
+# the fallback returns 1. A comment that disagrees with the code is a defect with a
+# longer life than the code bug, so it gets a guard rather than another review round.
+# Each condition below is quoted from the CODE site, not restated as prose: the test
+# reads the same lines a reader would.
+LANG_NOTES=$SCRIPT_DIR/../remote-gate.sh
+# 76's two evidence strings must appear in the same block that guards the exit.
+oom_branch=$(awk '/if \(\( run_created && rc != 0 \)\) && \(\( lane_oom \)\)/{f=1} f{print} f&&/exit 76/{exit}' "$LANG_NOTES")
+[[ -n $oom_branch ]] || fail 'the exit-76 branch is not the one the map documents (run_created && rc != 0 && lane_oom)'
+# The MAP must not claim 76 without a nonzero runner status, and must say the shared
+# delta is a warning. Both halves were wrong in a row, so both are asserted.
+map_text=$(sed -n '20,36p' "$LANG_NOTES")
+grep -qiE 'nonzero (runner )?status|rc != 0|rc zero|at rc 0' <<< "$map_text" \
+  || fail 'the exit map does not state that 76 requires a nonzero runner status'
+grep -qi 'WARNING' <<< "$map_text" && grep -qi 'never causes 76\|shared' <<< "$map_text" \
+  || fail 'the exit map does not state the shared slice delta is a warning that never causes 76'
+readme_text=$(sed -n '1545,1575p' "$README_SOURCE")
+grep -qiE 'nonzero (runner )?status|at rc 0' <<< "$readme_text" \
+  || fail 'the README does not state that 76 requires a nonzero runner status'
+# The three exceptions must be listed in the order the code applies them, because a
+# reader tracing one record applies them in the order the map shows.
+awk '/if \(\( run_created && rc != 0 \)\) && \(\( lane_oom \)\)/{o=NR}
+     /if \(\( pass_unbound \)\); then exit 3/{p=NR}
+     /if \(\( run_created && unknown_lane_refusal \)\)/{u=NR}
+     END { exit !(o && p && u && o < p && p < u) }' "$LANG_NOTES" \
+  || fail 'the code does not apply the exceptions in the order the map lists (76, then 3, then 2)'
+
 echo 'PASS remote-gate wrapper'

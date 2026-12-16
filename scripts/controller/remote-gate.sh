@@ -23,11 +23,14 @@
 #    verified at the requested commit. Every other created record is non-zero (the runner's code, or 1 if that is 0),
 #    with THREE exceptions, applied in this order BEFORE that rule: lane-local OOM is 76, an unbound PASS is 3,
 #    and a verified unknown-lane ERROR refusal is 2. (Read the exceptions first: the blanket "runner's code"
-#    does not describe a created record that never got as far as a verdict.) A bound PASS or shard PASS keeps the runner's status
+#    does not describe a created record that never got as far as a verdict.) 76 additionally requires a NONZERO
+#    runner status: with rc 0 an OOM-evidence lane line falls to the ordinary fallback and exits 1, never 76.
+#    A bound PASS or shard PASS keeps the runner's status
 #    (normally 0); a run-gate BUDGET_EXCEEDED (exit 4) keeps its non-zero lane code. 2 is also usage/refusal; 3 is
 #    identity or transport failure, an unbound PASS, or no run record despite rc 0; 75 PSI refused or slots busy;
-#   76 INCONCLUSIVE-OOM only with LANE-LOCAL anchored evidence: an ERROR verdict whose own line carries
-#    `cgroup resource event during execution` AND `memory.events oom_kill +`. The SHARED slice's oom_kill
+#   76 INCONCLUSIVE-OOM only with LANE-LOCAL anchored evidence AND a nonzero runner status: an ERROR verdict
+#    whose own line carries `cgroup resource event during execution` AND `memory.events oom_kill +`. With
+#    rc 0 that line is NOT 76 (the ordinary fallback returns 1). The SHARED slice's oom_kill
 #    delta is a WARNING beside a failing lane and never causes 76 (any neighbour can bump it), so a
 #    shared delta keeps the runner's own status. Not a lane FAIL.
 #    Classification uses owned evidence only: the runner's checkout line, the exact anchored run-gate verdict, the
