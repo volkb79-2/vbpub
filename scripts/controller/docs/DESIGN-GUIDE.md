@@ -17,6 +17,22 @@ and machine-specific details out of Git and lets one checkout serve more than
 one controller machine. The committed `*.example` files describe the schema;
 the local copies carry real paths and provider identity commands.
 
+## Deployment-only state-root overrides
+
+`CTL_SESSION_REPO` and `SKILLS_SYNC_REPO_ROOT` let the deployed flat `bin/`
+find the checkout that owns session state or hand-written skill sources. They
+are not general checkout configuration: a nonempty value is accepted only when
+the script's parent release directory has both `VERSION` and `MANIFEST.sha256`.
+A checkout run with an inherited value refuses and names both the requested and
+derived roots.
+
+This is a fail-closed scope check, not a tamper boundary: warning and continuing
+would let a shell environment silently redirect state or choose a different
+skill source. A release marker distinguishes the deployed layout without adding
+a caller-controlled `AGCTL_DEPLOYED=1` switch that a checkout could inherit too.
+Rejected: warning-only, because it still performs the unintended write or
+installation after warning.
+
 ## Record the child process result
 
 Agent launchers save the event stream and a separate `EXIT=` completion
@@ -240,12 +256,32 @@ The mode is therefore `pi-impl.sh`'s own switch:
 - **Missing or unreadable: the safe direction only where the fact exists.** An
   unreadable or invalid name, session, or matching-name mode record is refused —
   no correct writer produces it, and guessing which word was meant is a fallback
-  that cannot fail loudly. A missing name record is not the same fact: a name
-  carrying `<run>.review/before-state.txt` (written by `pi-review.sh` before its
-  launch) is known to be a review and is resumed as one. A pre-existing
-  implementer session without review evidence or any matching review record
-  resumes unchanged rather than being turned into a review by a refusal it
-  never asked for.
+  that cannot fail loudly. A missing name record is not the same fact: either a
+  legacy `<run>.review/` material directory or current `<run>.review-d/` directory
+  is review evidence and resumes as review. A regular `<run>.review` receipt alone
+  is not material evidence. A pre-existing implementer session without review
+  evidence or any matching review record resumes unchanged rather than being
+  turned into a review by a refusal it never asked for.
+
+#### Why the review receipt and material have distinct paths
+
+Readers and `agctl` already name `.review` as the receipt extension, and the
+`agctl` scanner consumes file-backed records rather than directory-shaped
+material. The current material directory is therefore `<run>.review-d/`, so the
+regular-file receipt and material can coexist without changing the scanner's
+public vocabulary. Existing `<run>.review/` directories are not migrated: the
+shared `lib.sh` classifier treats them as legacy review material for mode
+recovery and retirement, while the three shell receipt readers report them as
+anomalies instead of trusting `.done`. That difference is intentional because
+the scanner never treats directories as receipt records.
+
+A `.review` symlink is always an anomaly, even when dangling: the classifier
+checks the link before checking target existence, resolves it for diagnostics,
+and never trusts the target. The review child also ignores its current material
+and receipt during name preflight only when the pending receipt's owner PID and
+start ticks match the child's live parent; an ambient environment flag cannot
+turn off the evidence refusal. Moving the receipt instead would make every reader
+and the scanner learn another suffix.
 - **A host file is a default, not a request.** `.env.controller.local` is parsed
   by `controller_load_config`, never sourced, so a `PI_RUN_MODE=implementer` line
   in it can decide a launch only through the caller-first precedence. The
@@ -931,6 +967,25 @@ PID marker to disappear before atomically replacing same-filesystem staged
 files. A TERM during an in-flight lane exits the loop without clearing
 `.current`; a stale marker needs evidence-based diagnosis. Fixed sleeps or
 deleting the marker do not prove the remote run ended.
+
+## Why remote-gate requires a pinned, bound PASS
+
+A remote run is successful only when the wrapper can prove both parts of the
+claim: this invocation's record contains a pinned Run-Gate PASS for the
+requested lane (or exact shard), and the runner's whole checkout line binds the
+host checkout to the requested commit. The run record is created before the
+wrapper classifies the outcome, so a missing or unparseable verdict cannot
+inherit the runner's zero status. It returns the runner's non-zero status, or 1
+when the runner returned zero without the required evidence.
+
+The unknown-lane usage/refusal code is based on the structured result record
+and the committed lane declaration, not on parsing human-readable `lane.log`
+text. That keeps the refusal identifiable when its diagnostic file is absent
+or its wording changes. The known-lane suggestion is printed only if the
+expected diagnostic was actually extracted; otherwise the message directs the
+operator to the run record without claiming the list is shown. These checks do
+not replace the narrow outcomes: an unbound PASS is exit 3, lane-local OOM is
+76, and `BUDGET_EXCEEDED` retains Run-Gate's own non-zero code.
 
 ## Keep validation in the registered gate
 

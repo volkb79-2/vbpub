@@ -29,6 +29,32 @@ with its file and line rather than continuing on defaults. See
 [configuration details](CONFIGURATION.md) and the
 [queue validation design](DESIGN-GUIDE.md#queue-lane-validation).
 
+## Run one lane on a remote gate worker
+
+From the repository root, replace the host alias, project directory and lane
+with values from your local host table and the project's `run-gate.toml`; the
+commit below pins the current checkout:
+
+```bash
+host_alias='configured-host-alias'
+project_dir='project-directory'
+lane='declared-lane'
+commit=$(git rev-parse HEAD)
+if scripts/controller/remote-gate.sh "$host_alias" "$project_dir" "$lane" "$commit"; then
+  echo 'remote gate passed'
+else
+  rc=$?
+  printf 'remote gate failed (exit %s)\n' "$rc" >&2
+fi
+```
+
+A created run record is successful only when the wrapper pinned a PASS for this
+lane (or exact shard) and verified the host checkout at the requested commit.
+Missing or unrecognized verdict evidence is non-zero; an unbound PASS is exit
+3, and an unknown-lane refusal is exit 2. See the [remote-gate feature and
+exit-code map](../README.md#run-one-lane-on-a-remote-gate-worker) and its
+[design rationale](DESIGN-GUIDE.md#why-remote-gate-requires-a-pinned-bound-pass).
+
 ## Run and check an implementation job
 
 Use an absolute prompt and report path, then check the completed run against
@@ -262,9 +288,18 @@ refused. The
 session record is locked and monotonic, so it cannot be changed back to
 `implementer`. The reverse direction is allowed: an implementer name or session
 may be resumed as a review, and its records then become `review`. An unreadable
-or invalid record is refused rather than guessed, and a name that carries
-`<run>.review/before-state.txt` but no mode record is resumed as a review. A
-pre-existing implementer session without review evidence resumes unchanged.
+or invalid record is refused rather than guessed, and a name that carries a
+legacy `<run>.review/` directory or current `<run>.review-d/` material directory
+but no mode record is resumed as a review. A regular `<run>.review` file is the
+receipt, not material evidence; a symlink at either spelling is an anomaly and
+is never trusted. For a run's receipt state, use the shell reader rather than
+inferring from `.done`:
+
+```bash
+scripts/controller/job-status.sh pi-review-run
+```
+
+A pre-existing implementer session without review evidence resumes unchanged.
 
 In `review` mode a caller's `PI_EXTRA_ARGS` is refused (exit 2) instead of
 merged: any element at all, and every spelling pi accepts for tools
@@ -587,6 +622,23 @@ default 2, changes the slot count; see the README). Once all slots are busy the
 wrapper polls all of them every 5 seconds and prints progress every 300 seconds, so a
 gate uses the first freed slot instead of waiting only for the first path. The
 suite is a validation lane, not a release lane.
+
+## Use a deployed controller against a checkout
+
+The deployed flat `bin/` is separate from the checkout whose state or skill
+sources it needs. From the checkout root, pass that root only to the deployed
+commands:
+
+```bash
+CHECKOUT=$PWD
+CTL_SESSION_REPO=$CHECKOUT /opt/mdt/controller/current/bin/ctl-session-dir.sh core --id main
+SKILLS_SYNC_REPO_ROOT=$CHECKOUT /opt/mdt/controller/current/bin/skills-sync.sh check
+```
+
+These overrides are accepted only when the script is in a release `bin/` whose
+parent contains `VERSION` and `MANIFEST.sha256`. Running either checkout copy
+with an inherited `CTL_SESSION_REPO` or `SKILLS_SYNC_REPO_ROOT` is refused and
+prints both roots; unset the variable to use the checkout containing the script.
 
 ## Install the tool skills an agent will read
 

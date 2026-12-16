@@ -169,16 +169,21 @@ run that is already going. The tool lives in `mdt-cockpit/scripts/` (it is not a
 `scripts/controller/pi-run-ctl.sh <run> state|steer|abort|compact [text|-]` writes into
 `<runs-dir>/<run>.ctl/inbox/` and reads the answer from `.../results/`.
 
-**It only works if the run was launched with `PI_TRANSPORT=rpc`.** With the default
-`print` transport `pi-impl.sh` runs `pi -p --mode json`, nothing owns a control directory,
+**It only works if the run was launched with `PI_TRANSPORT=rpc`, which is this estate's
+default since 2026-12-16** (`.env.controller`; AGC-50). `print` remains as an explicit
+opt-out and is DEPRECATED for dispatches. On a `print` run nothing owns a control directory,
 and every action is refused with:
 
 > `run <name> has no live control directory (<runs-dir>/<name>.ctl); nothing was queued`
 
-So: if a run may need a mid-flight correction, launch it with `PI_TRANSPORT=rpc`. In
-`print` mode the only levers are the prompt you wrote and the worktree you can inspect —
-write the brief so it does not need steering, and if it does, let it settle and prime a
-successor.
+**Read that message as "this run was launched print-transport", NOT as "this run is dead"**:
+a `print` run is alive and working while it answers this (measured: 86 assistant turns,
+221k tokens, 7 commits, still refused). In `print` mode the only levers are the prompt you
+wrote and the worktree you can inspect — write the brief so it does not need steering, and
+if it does, let it settle and prime a successor, or resume the same run name with rpc
+(`pi-impl.sh <wt> <prompt> <name> resume <session-id>`, which keeps the run's records).
+Steering a print run INTERACTIVELY in a tmux pane is NOT a substitute: `pi-ctl-launch.sh`
+writes no run records at all, so the run identity does not exist there (AGC-50).
 
 Exit status: 0 ran and ok; 2 refused before queueing (nothing queued); 3 driver answered
 rejected/failed or disappeared; 4 no answer within `--wait` — the command **stays queued**

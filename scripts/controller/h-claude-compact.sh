@@ -46,7 +46,19 @@ start_tries=$(seam START_TRIES 60) done_tries=$(seam DONE_TRIES 1800) settle=$(s
 [[ $# -eq 4 ]] || { echo "usage: ${0##*/} <tmux-pane-id> <compact-guidance-file> <resume-prompt-file> <log-file>" >&2; exit 2; }
 pane=$1; guidance_file=$2; prompt_file=$3; log=$4
 check_log
-[[ -r $guidance_file ]] || { say "ERROR guidance file unreadable: $guidance_file"; exit 2; }
+# GUIDANCE IS OPTIONAL (AGC-39). An empty path, or one naming a file that does not exist, means
+# a BARE `/compact`: the SessionStart(compact) hook already re-primes the session with its role,
+# its one first command and this session's readback, so a typed guidance is normally a hand-made
+# copy of facts the hook delivers mechanistically -- typed at the worst possible moment, from
+# the context the compaction exists to relieve. Absence is honoured ONLY as "no guidance"; a path
+# that EXISTS but cannot be read is still an error, because that is a failure, not an omission.
+if [[ -n $guidance_file && -e $guidance_file ]]; then
+  [[ -r $guidance_file ]] || { say "ERROR guidance file unreadable: $guidance_file"; exit 2; }
+else
+  guidance_file=''   # BARE /compact: the send below types the command with nothing after it
+fi
+# THE RESUME PROMPT IS NOT OPTIONAL, deliberately: it is a DIFFERENT mechanism, sent after the
+# compact settles, and it is what makes a session continue instead of idling at an empty prompt.
 [[ -r $prompt_file ]] || { say "ERROR prompt file unreadable: $prompt_file"; exit 2; }
 check_pane
 resolve_pane   # the target may be a session name: lock and send on the canonical %pane id
@@ -66,8 +78,14 @@ fi
 lock_pane      # the keep-alive watcher pings under the same per-pane lock; a held lock is waited for (max 2 min)
 say "start pane=$pane guidance=$guidance_file prompt=$prompt_file"
 idle_or_exit "$idle_tries" 3 "pane never idle within 30 min"
-guidance=$(cat -- "$guidance_file"); guidance=${guidance//$'\n'/ }
+# The send types one literal line, so newlines become spaces. An EMPTY guidance_file means the
+# bare `/compact` (AGC-39): `guidance` stays empty and `send_chunks` is skipped below.
+guidance=''
+[[ -z $guidance_file ]] || { guidance=$(cat -- "$guidance_file") || { say "ERROR cannot read guidance: $guidance_file"; exit 2; }; guidance=${guidance//$'\n'/ }; }
 say "pane idle, input empty; footer before: $(foot | grep -o 'ctx [0-9?]*k\?' | tail -1)"
+# Say WHICH form is being typed, so the log answers it without the reader inferring from an empty
+# `guidance=` on the start line (AGC-39).
+[[ -n $guidance ]] || say "guidance: bare /compact (nothing follows the command; the hook re-primes the session)"
 receipt_dir=$(seam RECEIPT_DIR "${CONTROLLER_HOME:-$HOME/controller}/compact-receipts")
 receipt_path=$receipt_dir/$pane.json
 receipt_before=$(cat -- "$receipt_path" 2>/dev/null || :)

@@ -368,6 +368,17 @@ RUNTIME_GUARDED = {
 # (module, scanned path) -> (concrete paths it expands to, why). A read whose tail is a
 # variable cannot be resolved by the scan, so each is named with what it can reach.
 NONLITERAL_READS = {
+    ("hook-install-artifact.py", "<non-literal>"): (
+        (), "the candidate tuple and returned root are control values, not file reads",
+    ),
+    ("hook-install-artifact.py", "<non-literal>/scripts/controller/hx.sh"): (
+        ("scripts/controller/hx.sh",),
+        "the reference hook searches cwd and its ancestors for both required source files",
+    ),
+    ("hook-install-artifact.py", "<non-literal>/mdt-cockpit/scripts/rollout-cockpit-tools.sh"): (
+        ("mdt-cockpit/scripts/rollout-cockpit-tools.sh",),
+        "the reference hook searches cwd and its ancestors for both required source files",
+    ),
     ("conftest.py", "<non-literal>/libraries/test-policy/src"): (
         ("libraries/test-policy/src",),
         "`_policy_source()` walks the project's ancestors for the estate test-policy "
@@ -403,8 +414,9 @@ def _scanned_modules() -> dict[str, tuple[str, str]]:
     ``tests/conftest.py`` (``_policy_source`` walks the project's ancestors for
     ``libraries/test-policy/src``), which the scan never parsed, so a missing
     fixture pathspec could only surface in a real R2 campaign. The conftest and
-    the ``tests/_*.py`` helpers the test modules import are scanned too; a
-    helper that reads the repository root must be declared like any other.
+    the ``tests/_*.py`` helpers the test modules import are scanned too. The
+    copied suite also executes the reference rollout hook, so its dynamic source
+    root and adjacent config reads are scanned here as well.
     """
     modules: dict[str, tuple[str, str]] = {}
     for folder in ("tests", "tools"):
@@ -413,6 +425,11 @@ def _scanned_modules() -> dict[str, tuple[str, str]]:
     tests_dir = Path(__file__).resolve().parent
     for module in [tests_dir / "conftest.py", *sorted(tests_dir.glob("_*.py"))]:
         modules[module.name] = (module.read_text(encoding="utf-8"), f"cmru/tests/{module.name}")
+    repo_root = Path(__file__).resolve().parents[2]
+    hook = repo_root / "scripts/hooks/hook-install-artifact.py"
+    modules[hook.name] = (
+        hook.read_text(encoding="utf-8"), "scripts/hooks/hook-install-artifact.py",
+    )
     return modules
 
 
@@ -421,8 +438,14 @@ def _in_scope_reads(modules):
     for name, (source, file_below_root) in modules.items():
         has_marker = name in MODULE_SKIP_MARKERS
         for read in repo_root_scan.scan_module(source, file_below_root):
-            if read.predicate or not read.parts or read.parts[0] == "cmru":
-                continue  # an existence check reads nothing; cmru/ is the carried project
+            # The hook's two is_file() predicates select the source root, so those
+            # files must be carried even though ordinary existence probes read no bytes.
+            if (
+                (read.predicate and name != "hook-install-artifact.py")
+                or not read.parts
+                or read.parts[0] == "cmru"
+            ):
+                continue  # cmru/ is the carried project
             if read.function is not None and (read.guarded or has_marker):
                 continue
             yield name, read
@@ -505,6 +528,27 @@ def test_scan_resolves_every_repo_root_spelling_inside_functions(spelling):
     reads = _scan(f"def test_it():\n    return ({spelling}).read_text()\n")
     assert [read.path for read in reads] == ["a/b.txt"], reads
     assert reads[0].function == "test_it" and not reads[0].guarded
+
+
+def test_scan_carries_reference_hook_source_discovery_and_adjacent_config():
+    reads = _scan(
+        'origin = Path.cwd()\n'
+        'configured = None\n'
+        'candidates = (origin,) if configured else (origin, *origin.parents)\n'
+        'for candidate in candidates:\n'
+        '    if (candidate / "scripts/controller/hx.sh").is_file() and '
+        '(candidate / "mdt-cockpit/scripts/rollout-cockpit-tools.sh").is_file():\n'
+        '        return candidate\n'
+        'CONFIG = Path(__file__).with_suffix(".toml")\n'
+        'CONFIG.read_text()\n',
+        "scripts/hooks/hook-install-artifact.py",
+    )
+    assert set((read.path, read.predicate) for read in reads) == {
+        ("<non-literal>", False),
+        ("<non-literal>/scripts/controller/hx.sh", True),
+        ("<non-literal>/mdt-cockpit/scripts/rollout-cockpit-tools.sh", True),
+        ("scripts/hooks/hook-install-artifact.toml", False),
+    }, reads
 
 
 def test_scan_follows_aliases_and_reports_reads_where_the_name_is_used():
