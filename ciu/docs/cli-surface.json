@@ -7452,6 +7452,19 @@
       "signature": "sha256:695b2268a73ee5972274bd2fcdf79ff53e385f4996f204733ab13a474f0faee0"
     },
     {
+      "id": "case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--mode/--mode",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:ciu/up/--mode"
+      ],
+      "route_id": "route:entrypoint:ciu/up",
+      "shape": {
+        "option_id": "option:route:entrypoint:ciu/up/--mode",
+        "spelling": "--mode"
+      },
+      "signature": "sha256:c8b8bacc944a197f4edbe895efcf1d7613bb4c59c902468a7003c579b46ce122"
+    },
+    {
       "id": "case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--no-ksm/--no-ksm",
       "kind": "option-spelling",
       "members": [
@@ -23744,6 +23757,45 @@
           "parser_kwargs": {
             "action": "store_true",
             "default": false
+          },
+          "parser_path": [
+            "up"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreAction",
+          "before_nested_subcommand": false,
+          "canonical": "--mode",
+          "choices": null,
+          "const": null,
+          "default": null,
+          "default_present": true,
+          "description": "render the named mode this root declares in [deploy.modes.<name>] (CIU-249): its override template(s) merge over each stack's base render as real Compose overlays; without it the declared [deploy] default_mode applies",
+          "dest": "mode",
+          "effective_default": null,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--mode"
+          ],
+          "help_group": "MODE",
+          "hidden": false,
+          "id": "option:route:entrypoint:ciu/up/--mode",
+          "kind": "option",
+          "metavar": "NAME",
+          "minimum_values": 1,
+          "nargs": null,
+          "parser_kwargs": {
+            "default": null,
+            "dest": "mode"
           },
           "parser_path": [
             "up"
