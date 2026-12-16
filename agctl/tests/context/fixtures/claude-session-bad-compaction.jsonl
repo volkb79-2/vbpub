@@ -1,0 +1,2 @@
+{"type":"assistant","sessionId":"synthetic-bad-compaction","message":{"role":"assistant","model":"synthetic-claude-model","content":"redacted","usage":{"input_tokens":1,"output_tokens":1}}}
+{"type":"system","sessionId":"synthetic-bad-compaction","compactMetadata":{"trigger":"auto","preTokens":267000,"postTokens":12000}}

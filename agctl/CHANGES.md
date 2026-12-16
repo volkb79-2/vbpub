@@ -4,6 +4,22 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+
+### Claude Code transcript input for context advice
+- AGC-44. `agctl context advise --claude-session PATH --role ROLE` now maps Claude's four
+  usage counts into the same canonical events as Pi. It refuses mixed session ids, model
+  changes and misplaced state markers; `compactMetadata` stays additive through
+  `read_claude_compactions` while the event stream uses `in_place_compaction`.
+- AGC-44 fix. One request is now emitted per `message.id`, not per JSONL line: Claude writes
+  one line per content block of one response with the whole usage repeated (2.04x measured on a
+  real transcript), so the row sits at the group's first line and uses the first member with
+  non-zero input tokens; an all-zero group becomes no request. `<synthetic>`/API-error placeholders
+  are skipped before the one-model rule. `--start-point LINE|UUID` observes only the segment from
+  that entry, because a real transcript begins warm and a whole one is refused with that remedy.
+  The reader streams twice (validate, then emit): 291 MB measured at 42 MiB peak RSS instead of
+  materialising the file. The parse refusal wording and the marker vocabulary moved to
+  `context/transcript.py` so the Pi and Claude readers share a contract.
+
 ### controller-handover: the plan path is the role's own, and resume-read prints it (2026-12-16, AGC-43)
 - Step 3 no longer says "Update `plan.yaml`": it names the derived path (`.controller-state/../plan.yaml` for
   the main controller, `.controller-state/<role>/plan.yaml` for a project role), says `resume-read.sh <role>`

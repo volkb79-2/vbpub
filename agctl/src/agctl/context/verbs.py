@@ -135,6 +135,14 @@ def _advice_inputs(
     return values, resolved, profile
 
 
+def _start_point(value: str | None) -> int | str | None:
+    """Read ``--start-point`` as a 1-based line number when it is all digits."""
+
+    if value is None:
+        return None
+    return int(value) if value.isdigit() else value
+
+
 def advise_view(
     args: argparse.Namespace,
     runtime: CliRuntime,
@@ -142,14 +150,41 @@ def advise_view(
     config: Config | None = None,
     env: Mapping[str, str] | None = None,
 ) -> int:
-    """Advise from named normalized events or one Pi session transcript."""
+    """Advise from normalized events or one named Pi or Claude transcript."""
 
     from .live import Observer, advise, read_events
+    from .claude_session import read_claude_session_events
     from .pi_session import read_pi_session_events
 
     try:
+        if args.start_point is not None and args.claude_session is None:
+            raise ValueError("--start-point requires --claude-session")
         advice_config, resolved, profile = _advice_inputs(args, config=config, env=env)
-        if args.pi_session is not None:
+        if args.claude_session is not None:
+            if args.role is None:
+                raise ValueError(f"{args.claude_session}: --role is required with --claude-session")
+            events = read_claude_session_events(
+                args.claude_session,
+                args.role,
+                args.session,
+                start_point=_start_point(args.start_point),
+            )
+            observer = Observer()
+            try:
+                for event in events:
+                    observer.ingest(event)
+            except ValueError as error:
+                # A real transcript begins mid-life with a warm cached prefix;
+                # the cold-successor invariant is about a segment, not the file.
+                if args.start_point is not None or "cold-successor invariant" not in str(error):
+                    raise
+                raise ValueError(
+                    f"{args.claude_session}: {error}: pass --start-point LINE|UUID to observe "
+                    "only a post-orientation segment (boundary semantics are the caller's)"
+                ) from error
+            session_id = events[0]["session_id"]
+            input_path = args.claude_session
+        elif args.pi_session is not None:
             if args.role is None:
                 raise ValueError(f"{args.pi_session}: --role is required with --pi-session")
             events = read_pi_session_events(args.pi_session, args.role)
@@ -164,7 +199,7 @@ def advise_view(
                 )
         else:
             if args.role is not None:
-                raise ValueError("--role requires --pi-session")
+                raise ValueError("--role requires --pi-session or --claude-session")
             if args.session is None:
                 raise ValueError("--session is required with --events")
             observer = read_events(args.events)
@@ -318,13 +353,16 @@ def build_context_cli(parent_identity: CliIdentity):
     registry.register(
         VerbSpec(
             "advise",
-            description="report advisory successor economics from named events or a Pi session (read-only)",
+            description="report advisory successor economics from named events or Pi/Claude sessions (read-only)",
             group="EXPLORATION",
             examples=(
                 "agctl context advise --config examples/context/advice.json "
                 "--events examples/context/events.jsonl --session impl-live --json",
                 "agctl context advise --config examples/context/advice.json "
                 "--pi-session /path/to/session.jsonl --role implementer --json",
+                "agctl context advise --config examples/context/advice.json "
+                "--claude-session /path/to/session.jsonl --role controller "
+                "--start-point LINE|UUID --json",
             ),
             include_progress=False,
             options=(
@@ -352,14 +390,30 @@ def build_context_cli(parent_identity: CliIdentity):
                     mutually_exclusive_required=True,
                 ),
                 OptionSpec(
+                    ("--claude-session",),
+                    "Claude Code JSONL transcript (supply --role)",
+                    group="INPUT",
+                    metavar="FILE",
+                    mutually_exclusive_group="session_input",
+                    mutually_exclusive_required=True,
+                ),
+                OptionSpec(
                     ("--role",),
-                    "required role for --pi-session; never inferred from prompts",
+                    "required role for --pi-session or --claude-session; never inferred from prompts",
                     group="INPUT",
                     metavar="ROLE",
                 ),
                 OptionSpec(
+                    ("--start-point",),
+                    "Claude session start point: a 1-based transcript line number or an entry "
+                    "uuid; observes only the segment from there (boundary semantics stay the "
+                    "caller's, and a whole transcript is warm and is refused)",
+                    group="INPUT",
+                    metavar="LINE|UUID",
+                ),
+                OptionSpec(
                     ("--session",),
-                    "session id in events; optional with --pi-session (must match its header)",
+                    "session id in events; optional with transcript input (must match its session id)",
                     group="INPUT",
                     metavar="ID",
                 ),

@@ -193,6 +193,52 @@ A locally computed `cost.total` (`totalFromProvider: false`) and a zero total ar
 not observed zero-cost requests. The adapter stays offline and leaves the observer's report
 schemas unchanged.
 
+### Claude session adapter
+
+Claude Code's JSONL records contain the same four priced usage classes, so its reader maps
+those fields into the canonical request shape rather than widening `Observer`. Its role comes
+from the caller, while `sessionId` and the first assistant model come from the transcript;
+mixed session ids or a later model switch inside the observed segment are refused. Marker
+extraction remains limited to exact `AGCTL_STATE v1` lines in user text.
+
+**One request per response, not per line.** Claude writes one assistant line per content
+block of one API response and repeats that response's whole usage on every line. The reader
+therefore keys a request on `message.id` and emits that row at the group's first line; a line
+number is the fallback only for an entry that carries no id, where the group is that one line.
+The group's usage is its first member with non-zero `input_tokens`: Anthropic repeats identical
+usage on every block line, while the estate's deepseek route writes the counts on the first line
+and zero on the later ones. A single-member group is used as it stands, because its counts can be
+zero in the input class while still carrying cache or output work. A group whose every member is
+zero usage did no work and becomes no request, and a later zero-usage line must never become a
+phantom prompt-0 row. Measured on a real
+controller transcript: 18,074 assistant lines against 8,860 distinct ids, 2.04x inflation if
+counted per line. The committed fixture used to carry no `message.id` at all, so no branch
+existed for coverage to flag this.
+
+**Placeholders are not model switches.** Claude writes API-error and empty entries with
+`message.model: "<synthetic>"` and zero usage, and about half are not flagged
+`isApiErrorMessage`; 6 of 64 real session files begin with one. Such an entry carries no model
+identity, so it is skipped before the one-model assertion and never prices the session. A real
+model change is still refused: a normalized observer session has one model.
+
+**A transcript begins warm, so the caller names the segment.** Claude reuses a cached system
+prompt across sessions, so a real transcript's first request is warm (measured `input 2 /
+cache_read 26,577 / cache_creation 27,094`). `Observer` models a cold successor after a boundary;
+a transcript begins mid-life, and these are different objects. Two tempting repairs were rejected:
+a warm-start allowance inside `Observer` would weaken an invariant that guards every
+live-observer caller for one reader's convenience, and folding the cached prefix into
+`orientation` would hide warm tokens inside a number meaning "context before work began".
+Instead `--claude-session` takes a START POINT, `--start-point LINE|UUID`, and observes only the
+segment from that entry onward; the boundary belongs to the caller, and without a start point the
+refusal names the option rather than silently guessing a segment. A start point does not excuse a
+warm segment: the observer still refuses a segment whose own first request is cached.
+
+`compactMetadata` is deliberately split: the event stream emits the existing `in_place_compaction` marker, whose Observer behavior invalidates the
+session for cross-session matching, while `read_claude_compactions` exposes trigger, pre/post
+tokens and duration separately. A new `compaction` tag would duplicate one meaning and bypass
+the established invalidation behavior; `session_end` would claim the session finished, which a
+compaction does not establish.
+
 The earlier context sketch treated compaction as one fixed handoff charge and used one
 break-even count for both long-running and nearly complete work. That hides two different
 facts: each productive request rereads a retained prefix at the cache-read or miss price, and
