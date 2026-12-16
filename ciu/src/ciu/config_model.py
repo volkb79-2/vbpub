@@ -323,16 +323,15 @@ _WORKSPACE_SEEDED_ENV_KEYS: frozenset[str] = frozenset(
 def _ciu_env_for_template(source: str) -> Path | None:
     """The CIU root's ``ciu.env`` governing *source*, or ``None`` when there is none.
 
-    Structural, and bounded by the CIU root marker itself: walk up from the
-    template's directory and stop at the first directory that IS a CIU root
+    Lexical, never a filesystem resolution: `os.path.abspath` cannot raise on an
+    unreadable or looping component, and the marker probes below are the only
+    filesystem reads. Structural, and bounded by the CIU root marker itself: walk
+    up from the template's directory and stop at the first directory that IS a CIU root
     (``ciu.global.defaults.toml.j2``) — a template deeper than the root finds the
     root's file on the way, and a template outside any root finds nothing rather
     than borrowing an unrelated ancestor's file.
     """
-    try:
-        current = Path(source).resolve().parent
-    except OSError:
-        return None
+    current = Path(os.path.abspath(source)).parent
     while True:
         candidate = current / WORKSPACE_ENV
         if candidate.is_file():
