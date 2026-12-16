@@ -5391,9 +5391,9 @@ fixture/tooling change.
 
 ## KI-245 - twenty `rollout.py`/`transaction.py` acceptance predicates are unpinned: R2 swapped each operator and the 6857-test suite noticed nothing
 
-**Status:** FIXED IN BRANCH `cmru-r2-survivors-20261216` (pins at `fcfa409e8`, `4757911ec`,
-`97e596d6b`, `eaa74add9`, `359770140`); still to be MERGED, and the campaign re-run to prove the
-survivors are dead. **FINAL COUNT IS 20 survivors, not the four first reported** — that first
+**Status:** FIXED — pins MERGED to main at `27ade5f9c` (`fcfa409e8`, `4757911ec`, `97e596d6b`,
+`eaa74add9`, `359770140`); the pins are no longer pending merge, only the clean campaign re-run
+that proves the survivors are dead. **FINAL COUNT IS 20 survivors, not the four first reported** — that first
 number covered only the two LOCAL shards; the six remote shards added 14 more, and the last one
 (shard 5) only returned at 03:56Z. 15 of the 20 are in `cmru/src/cmru/rollout.py`, 2 in
 `cmru/src/cmru/transaction.py`, and the rest are the same sites reached from different shards.
