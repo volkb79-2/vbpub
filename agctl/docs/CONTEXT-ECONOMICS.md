@@ -153,7 +153,7 @@ remain authoritative; the model cannot change a threshold or authorize an over-w
 ## Normalized event phases and costs
 
 The observer consumes explicit normalized JSONL events or, for `advise`, the read-only Pi
-session adapter. A `session_start` names the role, model and optional parent. Each finalized
+and Claude Code session adapters. A `session_start` names the role, model and optional parent. Each finalized
 `request` has exclusive
 `fresh_input`, `cache_read`, `cache_write`, and `output` counts, `prompt_tokens`, and an optional
 reported `cost_usd`. All four token counts are required, and `cache_write` is explicitly `0`
@@ -192,14 +192,47 @@ is refused with its transcript line number; assistant text is not scanned for ma
 adapter supports session version 3, refuses other versions and requires the role as caller
 input. It refuses a missing model change before the first finalized assistant message and uses
 the active model. It refuses a later switch because an observer session stores one model.
-`session_end` and `in_place_compaction` remain available
-to normalized event consumers, but are not inferred from Pi transcript entries.
+Claude Code transcripts use `--claude-session PATH --role ROLE`; the adapter maps
+`input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, and `output_tokens`
+to the same four canonical classes. Omitted cache counters map to zero, while a missing input
+or output count is refused. Claude writes **one assistant line per content block of one API
+response** and repeats that response's whole usage on each line, so the adapter emits one
+request per `message.id` group and places that row at the group's first line. The group's usage
+is its first member with non-zero `input_tokens` (identical usage on the Anthropic route; on the
+deepseek route the first line carries the counts and later lines are zero); a group whose every
+member is zero usage did no work and is not a request. Measured on a real transcript: 18,074
+assistant lines against 8,860 distinct ids, a 2.04x per-line inflation. `isApiErrorMessage` and
+`<synthetic>` API-error/empty placeholders are skipped before the one-model rule and never become
+requests. The adapter uses the first assistant message's model, refuses mixed `sessionId` values
+or later model changes inside the observed segment, and emits the same user-text markers. A
+`system` entry's `compactMetadata` produces the existing `in_place_compaction` marker; its
+trigger, pre/post token counts, and duration are available through `read_claude_compactions`,
+not added to the canonical event schema.
 
-Use the synthetic fixture from the agctl project directory:
+A real Claude session begins **mid-life with a warm cached prefix** (measured first request
+`input 2 / cache_read 26,577 / cache_creation 27,094`), which is not the `Observer`'s cold
+successor after a boundary. `--start-point LINE|UUID` observes only the segment from that
+entry onward (a 1-based transcript line number, or the `uuid` of one entry), and the segment
+boundary is the caller's fact rather than something the adapter guesses; a whole transcript
+is refused and the refusal names `--start-point`. A start point does not excuse a warm segment:
+if the segment's own first request carries a cached prefix, the observer still refuses it.
+
+Compaction measurements come from `read_claude_compactions`. One controller session measured
+on 2026-12-16 gave 266,691–267,656 pre-tokens, 9,543–15,414 post-tokens and 55–130 seconds.
+That is ONE session's range, not the automatic-compaction ceiling: other real transcripts on
+the same host record `auto` events at 166,745 pre-tokens and at 369,399–575,168, with
+`postTokens` up to 54,872 and several `precomputed: true` entries whose `durationMs` is not
+the compaction's own time. Treat any single range as a sample measured per session and date;
+the ceiling is a safety input to the compaction programme (AGC-44).
+
+Use the synthetic fixtures from the agctl project directory (neither is an operator transcript):
 
 ```bash
 agctl context advise --config examples/context/advice-pi.json \
   --pi-session tests/context/fixtures/pi-session-v3.jsonl --role implementer --json
+agctl context advise --config examples/context/advice-pi.json \
+  --claude-session tests/context/fixtures/claude-session-clean.jsonl --role implementer \
+  --start-point 4 --json
 ```
 
 Pi's `usage.output` maps directly to normalized output; the documented reasoning count is
@@ -210,6 +243,9 @@ absent from observed cost, never interpreted as free. A zero total is also absen
 positive provider-confirmed total becomes `cost_usd`; absent cost remains
 `observed_cost_usd: null` with the observer's unavailable reason, while the report's
 `cost_usd` is repriced from configured assumptions.
+
+The Claude fixture's first response is warm like a real one, so the example above names the
+start point of its cold segment (line 4) instead of asserting that a whole transcript is usable.
 
 ## JSON contracts and limits
 
