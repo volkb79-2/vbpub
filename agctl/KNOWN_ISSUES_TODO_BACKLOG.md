@@ -3110,8 +3110,20 @@ collapsed into the existing run; and (iii) **it needs liveness during a run, whi
 does not give the caller at all** (reported by the `vbpub-54` peer, which tried and failed to obtain
 proof of life out of band). Until return, a run directory holds only `job.sh` and `meta.json`, and
 the client log stops after printing the lane argv — so a caller cannot distinguish "working" from
-"wedged" without out-of-band access, which is exactly the distinction a scheduler must make. Filing
-this now so none of the three is rediscovered later by whoever builds the scheduler.
+"wedged" without out-of-band access, which is exactly the distinction a scheduler must make.
+
+> **LIVENESS IS THE OBSERVABILITY PRECONDITION, not a third peer item** (the `vbpub-54` peer's
+> argument, which is the sharper form and I take it). The other two defects are currently
+> UNDETECTABLE FROM THE CALLER'S SIDE precisely because there is no per-run progress channel: a
+> controller cannot see that it over-admitted, because it has nothing to compare its own declaration
+> against, and a wedged run and a working run present identically. So fix (iii) first and (i)/(ii)
+> become measurable in the field; fix (i)/(ii) without (iii) and they will keep being discovered by
+> accident, as these two were. This also explains the peer's own reading, which is worth recording as
+> the confirmation that the lock scope is not academic: when it launched six remote shards it read
+> `admitted, PSI ok (waited 0s)` as proof the host was safe to take them, and it was not that — it had
+> serialized against its OWN home's locks and its OWN declared budget. Two controllers with different
+> homes would each have been told they were fine. Its campaign survived only because PSI stayed 0.1-3.3
+> throughout, i.e. by luck of the real load, not by any guarantee the admission gave it.
 
 **Wanted.**
 1. The in-flight record must REFUSE a second same-key launch by default (exit non-zero, naming the
