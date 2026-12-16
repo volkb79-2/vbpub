@@ -7655,6 +7655,33 @@ both together.
 **Close when.** A test with no candidate socket and no `docker` group shows the
 chosen behaviour for `create`.
 
+**Second context, measured 2026-12-16 (wp-aio controller) — SAME defect, wider
+surface, and the remedy text is wrong for it.** An **offline** render lane
+(`run-gate` `suite` in `tester-unified`) runs `ciu env generate && ciu check &&
+ciu up --dry-run && pytest` and dies at the FIRST step:
+`[ERROR] DOCKER_GID not found: no Docker socket exists at
+/var/run/docker-host.sock, /var/run/docker.sock and there is no \`docker\` group`
+(gate `rgw-20261216T081010-p3683555-suite-v1001` at sha `1a9e47ed2`, lane FAIL).
+The root cause is identical (`workspace_env.py:550-566` `_detect_docker_gid()`),
+but the trigger is `ciu env generate`, not `ciu worktree create`, on a root whose
+whole purpose is to *render offline and never start a container*.
+
+This entry can therefore stay Minor-as-a-crash but the underlying question is
+broader: **is a machine-identity artifact (`ciu.env`) allowed to REQUIRE a Docker
+socket?** A root that "does not use Docker" (the remedy text's own words) cannot
+satisfy `env generate` at all, so an offline consumer can never create its
+identity with the documented command. Two viable escapes, both measured:
+- `DOCKER_GID=v` in the lane environment — works, but hard-codes a host-specific
+  gid into a tracked `run-gate.toml` (the value differs per host; v1001 vs the
+  cockpit). Not acceptable as the shipped answer for a consumer project.
+- a lane that only needs RENDERING can `ciu env print`/render from a fixture instead.
+Also note the dependency inversion: `.gitignore:216` ignores `ciu.env`, so the artifact
+is explicitly not tracked, yet `ciu check` REFUSES a fresh own-root without it
+(`deploy.py` S3.1c: "Read-only bootstrap will not invent workspace facts"). So the
+first-check experience of any new ciu root is: you must generate a gitignored artifact,
+and generation needs Docker even when the stack never uses it.
+Settle together with CIU-160.
+
 ## CIU-240 — `ciu worktree rm` refuses an instance created from inside a linked worktree that is gone
 
 **Status:** OPEN (filed 2026-11-29). Related: CIU-151. Severity: Minor.
