@@ -15,6 +15,20 @@ set -uo pipefail
 #      fallbacks, which is what this check reads from the files themselves;
 #   4. the committed default set is itself valid and complete enough to launch.
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
+# The AMBIENT session configuration is likewise not this check's business. A pi
+# implementer/reviewer session exports PI_CTL_*, PI_ROUTE, PI_THINKING and
+# PI_TRANSPORT, so every committed default would read as CALLER-supplied and case
+# 1 below would fail for a reason that has nothing to do with the loader
+# (measured 2026-12-16 running this file by hand from such a session). Every case
+# exports exactly what it means to test.
+unset PI_CTL_PROVIDER PI_CTL_MODEL PI_CTL_THINKING PI_CTL_PIDNS PI_TRANSPORT
+unset PI_ROUTE PI_MODEL PI_THINKING PI_SESSION_DIR PI_EXTRA_ARGS PI_RUN_MODE
+unset RUN_GATE_PROFILE CONTROLLER_CONFIG_HOST_FILE
+# Case 9e's earlier-line reference expands the KEY AS LOADED, so a controller
+# session's ambient CONTROLLER_PROGRAM_DIR silently replaces the fixture's first
+# line and fails a grammar case for the wrong reason. CONTROLLER_LIB_SCRIPT is
+# deliberately NOT touched: it is the mutation seam this file is judged through.
+unset CONTROLLER_PROGRAM_DIR
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 CONTROLLER_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
 LIB=${CONTROLLER_LIB_SCRIPT:-$CONTROLLER_DIR/lib.sh}
@@ -23,6 +37,12 @@ ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-config-test.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# The committed value of a key, read from the file the loader reads. This is not
+# the round trip it looks like: the EXPECTATION comes from the file, while the
+# case reads the LOADED variable, so a default the loader drops or overwrites is
+# still caught -- but a value estate policy legitimately changes does not turn a
+# precedence case red (AGC-57).
+committed() { awk -F= -v k="$1" '$1 == k { print substr($0, length(k) + 2); exit }' "$DEFAULTS"; }
 
 [[ -r $LIB ]] || fail 'lib.sh is missing'
 [[ -r $DEFAULTS ]] || fail '.env.controller (the committed default set) is missing'
@@ -48,8 +68,16 @@ expect_config_refusal() {
   }
 }
 
-# 1. The committed default set alone decides every unset key.
-RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=print ROUTE=deepseek-pi-volker GATE_PROFILE=<unset>'
+# 1. The committed default set alone decides every unset key -- and the assertion
+#    is about WHICH LAYER SUPPLIED the value, never its literal. A literal here IS
+#    a shipped default, and a shipped default legitimately moves: AGC-50 flipped
+#    PI_TRANSPORT print -> rpc and this case went red asserting `print` while the
+#    loader was correct. `agent_role_origin` prints the loader's own provenance
+#    record (`CONTROLLER_CONFIG_DEFAULT_KEYS`): `default` means the committed file
+#    applied that key, `unset` means no layer names it. A test that READS the
+#    committed value and compares it proves nothing about precedence; this one
+#    proves the layer that decided.
+RESULT_LINE='THINKING=default MODEL=default PIDNS=default TRANSPORT=default ROUTE=default GATE_PROFILE=unset'
 (
   set -u
   # shellcheck source=/dev/null
@@ -57,8 +85,13 @@ RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=pri
   CONTROLLER_HOME=$ROOT/h1
   mkdir -p "$CONTROLLER_HOME"
   controller_load_config
-  got="THINKING=$PI_CTL_THINKING MODEL=$PI_CTL_MODEL PIDNS=$PI_CTL_PIDNS TRANSPORT=$PI_TRANSPORT ROUTE=$PI_ROUTE GATE_PROFILE=${RUN_GATE_PROFILE-<unset>}"
-  [[ $got == "$RESULT_LINE" ]] || { echo "FAIL: committed defaults gave '$got', expected '$RESULT_LINE'" >&2; exit 1; }
+  got="THINKING=$(agent_role_origin PI_CTL_THINKING) MODEL=$(agent_role_origin PI_CTL_MODEL) PIDNS=$(agent_role_origin PI_CTL_PIDNS) TRANSPORT=$(agent_role_origin PI_TRANSPORT) ROUTE=$(agent_role_origin PI_ROUTE) GATE_PROFILE=$(agent_role_origin RUN_GATE_PROFILE)"
+  [[ $got == "$RESULT_LINE" ]] || { echo "FAIL: the committed default set did not supply every unset key (origin per key, wanted '$RESULT_LINE', got '$got')" >&2; exit 1; }
+  # Provenance alone would accept an assigned-but-empty default, which is a key
+  # with no value: every key the set names must really be SET.
+  for key in PI_CTL_THINKING PI_CTL_MODEL PI_CTL_PIDNS PI_TRANSPORT PI_ROUTE; do
+    [[ -n ${!key-} ]] || { echo "FAIL: the committed default set supplied $key as an EMPTY value" >&2; exit 1; }
+  done
 ) || fail 'the committed default set did not produce the expected values'
 
 # 2. A caller's exported value beats the committed default -- the direction that
@@ -102,7 +135,7 @@ RESULT_LINE='THINKING=high MODEL=deepseek-v4.1-flash-eco PIDNS=off TRANSPORT=pri
   controller_load_config
   [[ $PI_CTL_THINKING == caller-max ]] \
     || { echo "FAIL: the host file beat the caller's exported value ($PI_CTL_THINKING)" >&2; exit 1; }
-  [[ $PI_CTL_MODEL == deepseek-v4.1-flash-eco ]] \
+  [[ $PI_CTL_MODEL == "$(committed PI_CTL_MODEL)" ]] \
     || { echo "FAIL: the committed default was lost when the host file set one key ($PI_CTL_MODEL)" >&2; exit 1; }
 ) || fail 'the caller did not beat the host file, or the default was lost'
 
