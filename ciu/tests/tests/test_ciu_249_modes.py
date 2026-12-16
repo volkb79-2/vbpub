@@ -217,10 +217,10 @@ def test_an_unknown_mode_names_every_mode_the_consumer_declared(repo):
          "list"),
         ('default_mode = "normal"',
          "\n[deploy.modes.normal]\ncompose_templates = ['/etc/passwd.yml']\n",
-         "relative"),
+         "RELATIVE"),
         ('default_mode = "normal"',
          "\n[deploy.modes.normal]\ncompose_templates = ['../escape.yml']\n",
-         "relative"),
+         "RELATIVE"),
         ('default_mode = "normal"',
          "\n[deploy.modes.normal]\ncompose_templates = [5]\n", "list"),
         ('default_mode = "normal"',
@@ -458,7 +458,7 @@ def test_write_rendered_mode_overlay_publishes_one_artifact(tmp_path):
     assert not list((tmp_path / ".ciu" / "rendered").glob("*.tmp"))
 
 
-def test_compose_file_args_without_a_mode_is_unchanged():
+def test_compose_file_args_without_a_mode_is_unchanged(tmp_path):
     """Every existing root: the `-f` chain it had before CIU-249, byte-identical."""
     args = composefile.compose_file_args(tmp_path, "overlay.yml")
     assert args == ["-f", "ciu.compose.yml", "-f", ".ciu/ciu.compose.overlay.yml"]
