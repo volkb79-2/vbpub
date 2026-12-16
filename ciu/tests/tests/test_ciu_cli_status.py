@@ -319,6 +319,12 @@ class TestDockerUnreachableVsEmpty:
 class TestCliStatusDispatch:
     def _patch_repo_root(self, monkeypatch, tmp_path):
         monkeypatch.setattr(dev, "resolve_repo_root", lambda *_a, **_kw: tmp_path)
+        # CIU-250: `ciu status` now also seeds from the selected root's own
+        # instance record (the same seam resolve/exec use). These tests exercise
+        # parsing, chain reuse and error mapping against a directory that is
+        # deliberately NOT a CIU root, so the seed is stubbed here; the seeding
+        # itself is witnessed by test_ciu_250_status_seeds_root_env.py.
+        monkeypatch.setattr(cli, "_seed_selected_root_env", lambda _root: None)
 
     def test_no_profile_flag_resolves_with_names_none(self, monkeypatch, tmp_path):
         self._patch_repo_root(monkeypatch, tmp_path)

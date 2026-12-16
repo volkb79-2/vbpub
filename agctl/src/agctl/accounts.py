@@ -36,8 +36,10 @@ Rules this module keeps, each a measured consequence rather than a preference:
 * **Absence is a refusal, never "no accounts".** A named-but-missing file, or an unreadable
   one, is a configuration error naming the path. "Empty" would render identically to a
   correct empty registry, which is the masked-default hazard AGENTS.md names.
-* **A sample beside this module is never a default.** The live file is
-  `$CONTROLLER_HOME/accounts.toml`; nothing here falls back to `accounts.sample.toml`.
+* **`accounts.defaults.toml` beside this module IS the shipped default**, not a sample to
+  copy: `config.resolve` reads it as the LAST layer with a WARNING naming it, and the operator
+  overrides it at `~/.config/agctl/accounts.toml`, which wins. A path this loader is GIVEN is
+  loaded as declared — the choice of layer belongs to the resolver, never to this module.
 
 A refusal is a `ConfigError` (`.config`), never a second error type.
 """
@@ -296,7 +298,7 @@ def load(path: Path) -> AccountRegistry:
         raise _refuse(
             path,
             f"declares no [[{ACCOUNT_TABLE}]] table; an account registry with no accounts is "
-            "almost certainly an unedited sample, so it is refused rather than reported empty",
+            "almost certainly an unedited template, so it is refused rather than reported empty",
         )
     if not isinstance(entries, list):
         raise _refuse(

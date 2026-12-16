@@ -35,6 +35,30 @@ git_tag = true
 build_step = "build"
 artifact_dirs = ["dist"]
 
+# KI-241/248 — the cockpit venv is where consumers actually RUN ciu, so a released
+# ciu must reach it without a human remembering a pip line. Opt-in PER PROJECT
+# (operator: "never globally"), which is why this lives here and not in a default.
+#
+# `after_build` is DELIBERATELY EMPTY: a local `cmru handler wheel-build` in a
+# worktree must never drift the SHARED venv while another worktree's gate is
+# reading it. Only a completed RELEASE transaction may touch /opt/mdt/venv.
+#
+# Both destinations DEGRADE rather than fail when their tooling is absent
+# (`rollout.py` records status=DEGRADED and never converts the transaction into a
+# retryable failure), so this table is safe before the one-time host install below
+# has happened — it reports itself as not-yet-armed instead of breaking a release:
+#   install -m 0755 mdt-cockpit/scripts/rollout-cockpit-tools.sh /home/vscode/controller/bin/
+#   export CMRU_ROLLOUT_INSTALLER=/home/vscode/controller/bin/rollout-cockpit-tools.sh
+# The dc-rollout hook (r1002/v1001 cockpits) likewise needs its three files at
+# /home/vscode/controller/bin/ before it stops reporting DEGRADED.
+[project.auto_install]
+after_build = []
+after_release = ["venv:/opt/mdt/venv"]
+
+[project.remote_rollout]
+after_build = []
+after_release = ["dc-rollout:/home/vscode/controller/bin/hook-install-artifact.sh"]
+
 # S14.7a / CIU-93 — inputs for `cmru installer render ciu`, whose rendered
 # output is committed at `ciu/get.py` and published as a release asset (see
 # [steps.push]'s --extra-asset below). `ciu host enroll` prints

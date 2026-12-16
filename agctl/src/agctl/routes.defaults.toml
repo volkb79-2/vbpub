@@ -1,0 +1,44 @@
+# agctl route registry — SHIPPED DEFAULTS.
+#
+# This file ships WITH the wheel and is replaced on every release, so an edit here is
+# lost. agctl reads it as the LAST layer, under this precedence (one resolver, config.py
+# `resolve`):
+#
+#   1. --registry / AGCTL_TOML (an explicit caller value)
+#   2. ~/.config/agctl/routes.toml  <-- the operator's live-config home
+#   3. $CONTROLLER_HOME/routes.toml   (LEGACY: read with a WARNING naming it)
+#   4. this file          (WARN: a shipped default was used, naming it)
+#
+# To OVERRIDE a value, write ~/.config/agctl/routes.toml — not a copy under
+# $CONTROLLER_HOME, which is the legacy location this file is replacing.
+#
+schema_version = 2
+
+# The default route: the full catalog at xhigh (`max` by difficulty is chosen per run).
+[[route]]
+id = "impl-github2-luna"
+provider = "openai-codex"
+account = "github2"
+model = "gpt-6-luna"
+effort = "xhigh"
+harnesses = ["pi"]
+
+# The rare second-opinion / escalation route. It deliberately does not scale with higher
+# effort, so it states `medium` while its provider documents `xhigh`.
+[[route]]
+id = "review-sol"
+provider = "openai-codex"
+account = "github2"
+model = "gpt-6.2-sol"
+effort = "medium"
+harnesses = ["pi"]
+
+# A compatible API-key service: the key resolves from the inherited environment first, then
+# from the account's `env_file`.
+[[route]]
+id = "od-eco"
+provider = "opendesign"
+account = "volker"
+model = "deepseek-v4.1-flash-eco"
+effort = "high"
+harnesses = ["pi"]
