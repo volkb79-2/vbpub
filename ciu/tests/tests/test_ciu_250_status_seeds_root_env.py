@@ -149,7 +149,9 @@ def test_a_populated_ciu_env_never_recommends_env_generate(
     root = tmp_path / "root"
     root.mkdir()
     (root / "ciu.env").write_text('export CONTAINER_UID="1003"\n', encoding="utf-8")
-    source = str(root / "ciu.global.defaults.toml.j2")
+    template = root / "ciu.global.defaults.toml.j2"
+    template.write_text("[deploy]\n", encoding="utf-8")
+    source = str(template)
 
     with pytest.raises(ValueError) as caught:
         config_model.expand_env_vars_or_fail('uid = "$CONTAINER_UID"\n', source)
@@ -165,6 +167,7 @@ def test_without_a_ciu_env_the_remedy_is_env_generate(tmp_path: Path) -> None:
     """Case (ii): nothing on disk, so generating it is the correct advice."""
     root = tmp_path / "root"
     root.mkdir()
+    (root / "ciu.global.defaults.toml.j2").write_text("[deploy]\n", encoding="utf-8")
     source = str(root / "ciu.global.defaults.toml.j2")
 
     with pytest.raises(ValueError) as caught:
@@ -189,7 +192,9 @@ def test_a_value_ciu_env_does_not_carry_keeps_the_existing_advice(
     root = tmp_path / "root"
     root.mkdir()
     (root / "ciu.env").write_text('export CONTAINER_UID="1003"\n', encoding="utf-8")
-    source = str(root / "ciu.global.defaults.toml.j2")
+    template = root / "ciu.global.defaults.toml.j2"
+    template.write_text("[deploy]\n", encoding="utf-8")
+    source = str(template)
 
     with pytest.raises(ValueError) as caught:
         config_model.expand_env_vars_or_fail('guard = "$NAF_GUARD_USER"\n', source)

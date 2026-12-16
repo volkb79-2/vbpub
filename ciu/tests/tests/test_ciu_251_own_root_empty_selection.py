@@ -35,6 +35,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from ciu import deploy  # noqa: E402
+from ciu.deploy_pkg.profiles import Profile  # noqa: E402
 from ciu.config_constants import (  # noqa: E402
     GLOBAL_CONFIG_DEFAULTS,
     SHIPPED_COMPOSE,
@@ -237,4 +238,30 @@ def test_a_multi_stack_root_keeps_the_ciu231_refusal_and_its_own_token(
     assert rc == 2, text
     assert "[S10.3]" in text
     assert "--dir ." in text
+    assert _token() not in text
+
+
+def test_a_profile_with_no_resolved_config_is_inert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The arm is keyed on the RESOLVED root's facts, never on a directory listing.
+
+    A `Profile` carrying no resolved config cannot answer `standalone_root` or
+    the two declarations, so it must not refuse: the markers at the root alone
+    are not evidence of anything.
+    """
+    root = _root(tmp_path, STANDALONE, {STACK_CONFIG_DEFAULTS: "[own]\nport = 8443\n"})
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(
+        deploy, "profile_env",
+        lambda _profile: pytest.fail("an empty selection must not build a stack env"),
+    )
+    rc = deploy.action_deploy(
+        root, Profile(config=None), [],
+        dry_run=False, ignore_errors=False, health_after_phase=False,
+        update_cert_permission=False,
+    )
+    text = capsys.readouterr().out
+
+    assert rc == 0, text
     assert _token() not in text
