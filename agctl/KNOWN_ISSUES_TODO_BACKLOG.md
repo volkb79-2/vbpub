@@ -2401,6 +2401,41 @@ compaction ceiling work (AGC-44). **Related, separately measured the same day:**
 own auto-compaction at 267,506 preTokens (the 10th auto event, post 12,698, 69 s) the handover I had
 written by hand did NOT need to be re-authored — which is the argument FOR the verb, not against it.
 
+**CORRECTION, measured 2026-12-16T08:20Z with a fixture — the "grace eats the verb" story above was
+WRONG in two ways, and fact 2 was wrong in one. The fixture is
+`force_decision(hook, state, repo, session, who, fill=320000, limits=(200000,250000,300000,5))`
+driven directly, with `base` set to the REPO ROOT (an earlier run of this fixture used `/tmp` as
+`base`, which makes every `scripts/controller/...` word fail the identity check and reports false
+denials — that mistake is worth recording because it nearly produced a wrong entry):**
+
+1. **Grace is NOT exhausted by the ritual.** Ordinary calls pass and count; the ritual's Writes and
+   the helper launch pass and are NOT counted ("These pass and are NOT counted" is true, measured).
+   So the correct reproduction exhausts the 5 grace calls FIRST with ordinary calls, then asks. Do
+   not describe the deny as "call 6 denies the verb" without first burning the grace — my own first
+   run did exactly that and got an all-PASS result that looked like a refutation.
+2. **`ctl compact` IS denied, in BOTH spellings** (`--spec -` and `--spec <file>`), once the grace is
+   exhausted. That part of the entry stands and is now measured correctly.
+3. **NEW FACT, and a separate defect: THE PRESSURE NOTE TEACHES A COMMAND `launch_ok` REFUSES.** The
+   note's recipe is ``setsid nohup ... >log 2>&1 &`` (`ctx-hooks.py:674`). With `>log` RELATIVE, the
+   target resolves to `<repo>/log`, which is neither `SAFE_REDIRECT_TARGETS` nor under the state dir,
+   so `launch_ok` returns **False** — the very instruction printed at 200k+ is the very call the
+   forced-yield deny then refuses. The SAME command with the log inside the state dir
+   (`>$STATE/compact-launch.log 2>&1 &`) returns **True**. `2>&1` itself is handled correctly
+   (`FD_DUP_ANY_RE` strips it before the `&` check and `FD_DUP_RE` skips it as a token); the refusal
+   is the relative log path, nothing else. Measured four-way:
+
+   | form | `launch_ok` |
+   |---|---|
+   | `setsid nohup scripts/controller/compact-resume.sh x y z >log 2>&1 &` (the note, verbatim) | **False** |
+   | `… >/tmp/l 2>&1 &` | False |
+   | `… >$STATE/compact-launch.log 2>&1 &` | **True** |
+   | `$ABS/scripts/controller/compact-resume.sh x y z` (bare, no redirect) | True |
+
+   **Wanted for (3):** either the note's recipe writes its log under the STATE dir (which is where
+   this controller's real launches already log), or `launch_ok` accepts a log path resolved against
+   the hook's scratchpad/cwd as a documented exception. The note and the gate must agree; today they
+   disagree, and the disagreement is silent.
+
 
 ## AGC-47 — `pi-review --implementer-run` cannot resolve the account of a CODEX-SUBSCRIPTION implementer, and a dead subscription route reads as "not ready" only at launch time
 
