@@ -4,6 +4,7 @@ set -uo pipefail
 unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CONTROLLER_HOSTS_FILE
 unset CONTROLLER_REMOTE_GATE_HOSTS CONTROLLER_REMOTE_HOSTS_FILE CONTROLLER_REMOTE_API_CHECK CONTROLLER_REMOTE_PYTHON CONTROLLER_REMOTE_GATE_PY
 unset CONTROLLER_REMOTE_GATE_WORKROOT CONTROLLER_REMOTE_GATE_PY_REF CONTROLLER_REMOTE_REPO_NAME CONTROLLER_REMOTE_SLOTS CONTROLLER_REMOTE_BUDGET_MB CONTROLLER_REMOTE_WEIGHTS_FILE
+unset CONTROLLER_REMOTE_CPUS CONTROLLER_REMOTE_HEARTBEAT_S CONTROLLER_REMOTE_HEARTBEAT_STALL_READS CONTROLLER_REMOTE_HEARTBEAT_MAX_READS
 unset CONTROLLER_REMOTE_WEIGHT_MB CONTROLLER_REMOTE_SLOT_WAIT_S CONTROLLER_REMOTE_DRYRUN CONTROLLER_REMOTE_DRY_HOLD CONTROLLER_REMOTE_OUT CONTROLLER_REMOTE_WAIT_PSI
 unset REMOTE_GATE_V1001_SLOTS REMOTE_GATE_V1001_BUDGET_MB REMOTE_GATE_WEIGHT_MB REMOTE_GATE_SLOT_WAIT_S REMOTE_GATE_WAIT_PSI REMOTE_GATE_DRYRUN REMOTE_GATE_DRY_HOLD REMOTE_GATE_PY
 unset FAKE_RESULT_JSON FAKE_LANE_LOG_ABSENT
@@ -13,8 +14,9 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 RG_SCRIPT=${REMOTE_GATE_SCRIPT:-$SCRIPT_DIR/../remote-gate.sh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-remote-gate-test.XXXXXX")
 ROOT=$(cd -- "$ROOT" && pwd -P)  # the wrapper reports physical paths; compare against the same spelling
-cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
+cleanup() { : > "$ROOT/release1" 2>/dev/null; [[ -z ${first_pid:-} ]] || kill "$first_pid" 2>/dev/null; [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
 trap cleanup EXIT
+first_pid=
 fail() { echo "FAIL: $*" >&2; exit 1; }
 contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
 not_contains() { ! grep -qF -- "$2" "$1" || fail "$3 (unexpected: $2)"; }
@@ -35,6 +37,18 @@ cat > "$ROOT/bin/fake-ssh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "${*: -1}" >> "$SSH_LOG"
 [[ ${FAKE_SSH_RC:-0} == 0 ]] || exit "$FAKE_SSH_RC"
+script=${*: -1}
+case $script in
+  # The worker heartbeat. ADVANCE returns a NEW stamp each read (a working job); FREEZE returns the SAME stamp
+  # (a wedged one) from a file, so neither case measures time.
+  *"/heartbeat"*)
+    if [[ ${HB_MODE:-advance} == freeze ]]; then
+      [[ -f $HB_STATE ]] || printf 'stamp-1 phase=lane pid=42\n' > "$HB_STATE"
+      cat "$HB_STATE"; exit 0
+    fi
+    n=$(cat "$HB_STATE" 2>/dev/null || echo 0); n=$((n + 1)); printf '%s\n' "$n" > "$HB_STATE"
+    printf 'stamp-%s phase=lane pid=42\n' "$n"; exit 0 ;;
+esac
 n=$(cat "$OOM_STATE" 2>/dev/null || echo 0); n=$((n + 1)); printf '%s\n' "$n" > "$OOM_STATE"
 echo $(( ${OOM_BASE:-0} + ${OOM_STEP:-0} * (n - 1) ))
 SH
@@ -54,7 +68,7 @@ case $script in
 esac
 SH
 cat > "$ROOT/fake-remote-gate.py" <<'PY'
-import json, os, subprocess, sys
+import json, os, subprocess, sys, time
 a = sys.argv[1:]
 open(os.environ["RG_LOG"], "a").write(json.dumps(a) + "\n")
 sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
@@ -67,6 +81,21 @@ def target(fd):
         return ""
 leaked = [p for p in os.listdir("/proc/self/fd") if "/remote-gate-locks/" in target(p)]
 open(os.environ["RG_LOG"] + ".leak", "w").write("\n".join(leaked))
+wait_reads = os.environ.get("RG_WAIT_READS")
+liveness_dir = os.environ.get("RG_LIVENESS_DIR")
+if wait_reads and liveness_dir:
+    # Determinism, not speed: the caller's liveness record must reach `reads=N` before this run may finish, so the
+    # assertions read a record the monitor really wrote. Bounded iterations, never a wall-clock claim.
+    import glob
+    for _ in range(6000):
+        found = any("reads=" + wait_reads in open(path, encoding="utf-8").read()
+                    for path in glob.glob(os.path.join(liveness_dir, "*.heartbeat")))
+        if found:
+            break
+        time.sleep(0.01)
+    else:
+        print("fake runner: the liveness record never reached reads=" + wait_reads)
+        sys.exit(97)
 barrier = os.environ.get("RG_BARRIER")
 if barrier:
     # concurrency check: this runner finishes only once a second runner is up too (a sync file, not a time bound)
@@ -155,20 +184,42 @@ kind = "command"
 kind = "command"
 [lanes.measured]
 kind = "command"
+[lanes.cpuheavy]
+kind = "command"
+[lanes.cpu-tab]
+resources = { memory = "500m" }
+[lanes.capped]
+resources = { memory = "500m", cpus = "3" }
+[lanes.cpu-avg]
+kind = "command"
 TOML
+# A commit-pinned footprint manifest: MEASURED demand, not the declared cap. cpuheavy has no memory declaration and a
+# measured 6 cores of 8 (slots 4 -> 2 cores per slot), so it takes three slots; capped DECLARES cpus = "3" but measured
+# only 0.5 core, which must weigh ONE slot (weighing the declared cap is the ~3x overstatement AGC-55 forbids);
+# cpu-avg has only `max` set, so avg_median is null and the peak is the fallback.
+cat > "$ROOT/repo/proj/run-gate.footprint.json" <<'JSON'
+{"schema": 1, "generated_by": "run-gate", "lanes": {
+ "cpuheavy": {"cpu_cores": {"avg_median": 6.0, "max": 6.5}},
+ "capped": {"cpu_cores": {"avg_median": 0.5, "max": 0.6}},
+ "cpu-avg": {"cpu_cores": {"avg_median": null, "max": 1.7}},
+ "big": {"cpu_cores": {"avg_median": 0.4, "max": 0.5}}}}
+JSON
 cp "$ROOT/fake-remote-gate.py" "$ROOT/repo/scripts/netcup/runner/remote-gate.py"
 git -C "$ROOT/repo" add -A
 git -C "$ROOT/repo" commit -q -m first
 SHA=$(git -C "$ROOT/repo" rev-parse HEAD)
 git -C "$ROOT/repo" branch topic
 printf 'x\n' > "$ROOT/repo/second"; git -C "$ROOT/repo" add second; git -C "$ROOT/repo" commit -q -m second
-printf '# comment\nproj:measured\t800\nproj:bounded\t100\n' > "$ROOT/controller/remote-gate-weights.tsv"
+printf '# comment\nproj:measured\t800\t1.5\nproj:bounded\t100\nproj:cpu-tab\t400\t3.5\nproj:capped\t1000\t0.5\nproj:big\t4000\n' > "$ROOT/controller/remote-gate-weights.tsv"
 
-export API_LOG=$ROOT/api.log API_ALT_LOG=$ROOT/api-alt.log SSH_LOG=$ROOT/ssh.log RG_LOG=$ROOT/rg.log OOM_STATE=$ROOT/oom.state
+export API_LOG=$ROOT/api.log API_ALT_LOG=$ROOT/api-alt.log SSH_LOG=$ROOT/ssh.log RG_LOG=$ROOT/rg.log OOM_STATE=$ROOT/oom.state HB_STATE=$ROOT/heartbeat.state
 export PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo"
 export CONTROLLER_REMOTE_GATE_HOSTS=gate-a CONTROLLER_REMOTE_GATE_PY="$ROOT/fake-remote-gate.py"
-export CONTROLLER_REMOTE_SLOTS=4 CONTROLLER_REMOTE_BUDGET_MB=4096
-reset_logs() { rm -f -- "$API_LOG" "$API_ALT_LOG" "$SSH_LOG" "$RG_LOG" "$RG_LOG.cwd" "$OOM_STATE"; rm -rf -- "$ROOT/controller/remote-gates" "$ROOT/controller/logs"; mkdir -p "$ROOT/controller/logs"; }
+export CONTROLLER_REMOTE_SLOTS=4 CONTROLLER_REMOTE_BUDGET_MB=4096 CONTROLLER_REMOTE_CPUS=8
+# Liveness cadence: an interval of 0 removes the clock from these cases, and MAX_READS bounds the monitor so no
+# assertion depends on how fast the host is (the fake ssh below controls WORKING vs WEDGED with a counter FILE).
+export CONTROLLER_REMOTE_HEARTBEAT_S=0 CONTROLLER_REMOTE_HEARTBEAT_STALL_READS=2 CONTROLLER_REMOTE_HEARTBEAT_MAX_READS=4
+reset_logs() { rm -f -- "$API_LOG" "$API_ALT_LOG" "$SSH_LOG" "$RG_LOG" "$RG_LOG.cwd" "$OOM_STATE"; rm -rf -- "$ROOT/controller/remote-gates" "$ROOT/controller/logs" "$ROOT/controller/remote-gate-liveness"; mkdir -p "$ROOT/controller/logs"; }
 rg() { "$RG_SCRIPT" "$@"; }
 
 # --- happy path: identity first, commit-pinned throwaway worktree, binding line, verdict copies, worktree removed
@@ -177,7 +228,8 @@ rg gate-a proj small topic > "$ROOT/ok.out" 2> "$ROOT/ok.err" || { cat "$ROOT/ok
 # Operator decision 2026-12-10: normal operation does NOT call the provider API (an outage must not
 # block a host that SSH reaches and whose on-host guard passes). The opt-in path is tested below.
 [[ ! -e $API_LOG ]] || fail 'the provider identity API was called with the switch off'
-contains "$ROOT/ok.err" "slots [1] of 4 (weight 500 MiB, unit 1024), commit $SHA, proj:small" 'admission line names slots, weight and the resolved commit'
+contains "$ROOT/ok.err" "slots [1] of 4 (weight 500 MiB" 'admission line names slots and the memory weight'
+contains "$ROOT/ok.err" "unit 1024 MiB/2 cores), commit $SHA, proj:small" 'admission line names both units and the resolved commit'
 [[ $(sed -n 2p "$RG_LOG.cwd") == "$SHA" ]] || fail 'remote-gate.py ran in a worktree that is not the requested commit'
 [[ $(sed -n 1p "$RG_LOG.cwd") == "$ROOT/controller/remote-gate-work/"* ]] || fail 'throwaway worktree must live under the controller home, not in the repo'
 [[ $(git -C "$ROOT/repo" worktree list | wc -l) == 1 ]] || fail 'throwaway worktree was not removed'
@@ -608,7 +660,7 @@ if CONTROLLER_REMOTE_BUDGET_MB=2 rg gate-a proj small "$SHA" > /dev/null 2>&1; t
 
 # --- identity, OPT-IN: the switch turns the provider control-panel call on
 reset_logs
-CONTROLLER_HOST_API_CHECK_REQUIRED=on rg gate-a proj small "$SHA" > /dev/null 2>&1 || fail 'run with the identity check enabled failed'
+CONTROLLER_HOST_API_CHECK_REQUIRED=on rg gate-a proj small "$SHA" > "$ROOT/idfail.out" 2>&1 || { cat "$ROOT/idfail.out" >&2; fail 'run with the identity check enabled failed'; }
 contains "$API_LOG" 'called gate-a' 'CONTROLLER_HOST_API_CHECK_REQUIRED=on runs the host-table identity command with the alias'
 # an operator's boolean vocabulary: every accepted spelling turns it on, `0`/`false`/`no`/`off` off
 for spelling in 1 true yes on TRUE; do
@@ -712,11 +764,23 @@ contains "$RG_LOG" '"--repo", "named-repo"' 'a configured repo name is forwarded
 
 # --- admission weight: declared memory, measured peak, class default; dry run sends nothing
 dry() { rm -f -- "$SSH_LOG" "$RG_LOG"; CONTROLLER_REMOTE_DRYRUN=1 rg gate-a proj "$1" "$SHA" 2>&1 >/dev/null | grep '^remote-gate.sh: gate-a slots'; }
-[[ $(dry big) == *'slots [1 2 3] of 4 (weight 3072 MiB, unit 1024)'* ]] || fail 'declared 3g must take three 1 GiB slots'
-[[ $(dry plain) == *'slots [1] of 4 (weight 1024 MiB, unit 1024)'* ]] || fail 'an unknown ordinary lane takes one slot'
-[[ $(dry r2-camp) == *'slots [1 2] of 4 (weight 2048 MiB, unit 1024)'* ]] || fail 'an unknown R2-class lane takes two slots'
-[[ $(dry measured) == *'(weight 920 MiB, unit 1024)'* ]] || fail 'a measured peak carries 15 percent headroom'
-[[ $(dry bounded) == *'(weight 115 MiB, unit 1024)'* ]] || fail 'the smaller of declared and measured weight wins'
+# A dry run's admission line must carry the right number of slots; on failure the ACTUAL line is printed, so a weight
+# arithmetic mistake is never hidden behind a bare "fail".
+check_dry() { local got; got=$(dry "$1"); [[ $got == *"$2"* ]] || { printf 'GOT (%s): %s\n' "$1" "$got" >&2; fail "$3"; }; }
+check_dry big 'slots [1 2 3] of 4 (weight 3072 MiB, cpu 0.4 cores (footprint-avg)' 'declared 3g must take three 1 GiB slots (its measured CPU 0.4 adds nothing)'
+check_dry plain 'slots [1] of 4 (weight 1024 MiB, cpu unmeasured' 'an unknown ordinary lane takes one slot and SAYS its CPU is unmeasured'
+check_dry r2-camp 'slots [1 2] of 4 (weight 2048 MiB' 'an unknown R2-class lane takes two slots'
+check_dry measured '(weight 920 MiB, cpu 1.5 cores (weights-table)' 'a measured peak carries 15 percent headroom and the weights table carries its measured CPU'
+check_dry bounded '(weight 115 MiB, cpu unmeasured' 'the smaller of declared and measured weight wins'
+# AGC-55 (i): the CPU term is MEASURED demand. A lane measured at 6.0 cores of 8 (slots 4 -> 2 cores each) needs three
+# slots even though it declares no memory; a lane declaring cpus = "3" but measured at 0.5 core needs ONE.
+check_dry cpuheavy 'slots [1 2 3] of 4 (weight 1024 MiB, cpu 6.0 cores (footprint-avg)' 'a measured 6-core lane must take three slots (the old memory-only weight took one)'
+check_dry capped 'slots [1] of 4 (weight 500 MiB, cpu 0.5 cores (weights-table)' 'a declared cpus = "3" cap must NOT be weighed: the measured 0.5 core takes one slot'
+check_dry cpu-tab 'slots [1 2] of 4 (weight 460 MiB, cpu 3.5 cores (weights-table)' 'the optional third weights column must weigh CPU'
+check_dry cpu-avg 'cpu 1.7 cores (footprint-peak)' 'a manifest with only a measured peak falls back to it, named as such'
+# The CPU capacity is the host's own core count and is refused, not defaulted, when it cannot hold one core per slot.
+if CONTROLLER_REMOTE_CPUS=2 CONTROLLER_REMOTE_DRYRUN=1 rg gate-a proj small "$SHA" > "$ROOT/cpulow.out" 2>&1; then fail 'CONTROLLER_REMOTE_CPUS below the slot count was accepted'; fi
+contains "$ROOT/cpulow.out" 'CONTROLLER_REMOTE_CPUS (2) must be at least one core per slot (4)' 'a CPU capacity below one core per slot refuses by name'
 [[ ! -e $SSH_LOG && ! -e $RG_LOG ]] || fail 'a dry run contacted the host or the runner'
 # a weights file that exists but cannot be read warns; a missing one is the documented silent fallback
 mkdir -p "$ROOT/weights-dir"
@@ -1025,5 +1089,85 @@ code_order=$(awk '/if \(\( run_created && rc != 0 \)\) && \(\( lane_oom \)\)/{o=
                   /if \(\( run_created && unknown_lane_refusal \)\)/{u=NR}
                   END { printf "%s", (o && p && u && o < p && p < u) ? "76,3,2" : "wrong" }' "$LANG_NOTES")
 [[ $code_order == 76,3,2 ]] || fail "the code does not apply the exceptions 76 -> 3 -> 2 (got $code_order)"
+
+# --- AGC-55 (iii) LIVENESS. A run that STOPS heartbeating must be distinguishable from one that is working using
+# only what the CALLER can read: the record in the run directory, the caller's log line, and the states' names.
+# The worker stamp comes from the fake ssh: ADVANCE returns a new stamp each read, FREEZE the same one (file-driven,
+# so no assertion measures time). RG_WAIT_READS holds the fake runner until the record reached the expected count.
+liveness_record() { find "$ROOT/controller/remote-gates" -name heartbeat 2>/dev/null | head -1; }
+reset_logs; rm -f "$HB_STATE"
+OOM_STEP=0 FAKE_RG_RC=0 HB_MODE=advance RG_WAIT_READS=4 RG_LIVENESS_DIR="$CONTROLLER_HOME/remote-gate-liveness" \
+  rg gate-a proj plain "$SHA" > "$ROOT/live-working.out" 2>&1 || { tail -20 "$ROOT/live-working.out" >&2; fail 'a working run failed'; }
+hb=$(liveness_record)
+[[ -n $hb ]] || fail 'the run directory carries no heartbeat: a caller cannot see the run is alive'
+contains "$hb" 'state=working' 'a working run records state=working'
+contains "$hb" 'worker=present' 'a working run records the worker heartbeat as present'
+contains "$hb" 'phase=lane' 'the record names the worker phase'
+not_contains "$ROOT/live-working.out" 'liveness: STALLED' 'a working run is not reported as stalled'
+contains "$ROOT/live-working.out" 'liveness:  worker heartbeat present (phase lane, working)' 'the caller log carries the liveness summary'
+contains "$ROOT/live-working.out" 'liveness record: ' 'the caller is told where the record lives'
+# WEDGED: the same stamp over and over. The record says `state=stalled` after STALL_READS unchanged reads and the log
+# says it once -- the two states differ in a field a caller reads, never in "silence".
+reset_logs; rm -f "$HB_STATE"
+OOM_STEP=0 FAKE_RG_RC=0 HB_MODE=freeze RG_WAIT_READS=4 RG_LIVENESS_DIR="$CONTROLLER_HOME/remote-gate-liveness" \
+  rg gate-a proj plain "$SHA" > "$ROOT/live-wedged.out" 2>&1 || fail 'a wedged-fixture run failed'
+hb=$(liveness_record)
+[[ -n $hb ]] || fail 'a wedged run directory carries no heartbeat'
+contains "$hb" 'state=stalled' 'a wedged run is distinguishable from a working one: state=stalled'
+contains "$hb" 'unchanged=3' 'the record counts the consecutive unchanged reads'
+contains "$ROOT/live-wedged.out" 'liveness: STALLED — the worker heartbeat has not advanced for 2 reads' 'the caller log says the worker stopped advancing'
+contains "$ROOT/live-wedged.out" 'liveness:  worker heartbeat present (phase lane, stalled)' 'the summary names the stalled state'
+[[ "$(grep -c 'liveness: STALLED' "$ROOT/live-wedged.out")" == 1 ]] || fail 'a stall must be announced once, not on every read'
+# UNREACHABLE is a different fact from stalled: a failed read is not an observation of a dead worker.
+reset_logs; rm -f "$HB_STATE"
+FAKE_SSH_RC=1 OOM_STEP=0 FAKE_RG_RC=0 RG_WAIT_READS=4 RG_LIVENESS_DIR="$CONTROLLER_HOME/remote-gate-liveness" \
+  rg gate-a proj plain "$SHA" > "$ROOT/live-unreachable.out" 2>&1 || fail 'a run whose host reads fail also failed'
+hb=$(liveness_record)
+contains "$hb" 'state=unreachable' 'an unreadable heartbeat is recorded as unreachable'
+contains "$hb" 'worker=unreachable' 'the worker is named unreachable, not absent and not stalled'
+not_contains "$hb" 'state=stalled' 'a failed read is NOT reported as a stalled worker'
+
+# --- AGC-55 (ii) DUPLICATE REFUSAL. A second launch of the same (project_dir, lane) while the first is LIVE is REFUSED
+# with exit 79 naming the first run. On the pre-fix code it launched, and the two clients then streamed the same live
+# log -- the duplicate looked like success.
+rm -f -- "$ROOT/controller/remote-gate-claims"/*.json
+reset_logs; rm -f "$ROOT/release1"
+mkfifo "$ROOT/ready1"
+OOM_STEP=0 FAKE_RG_RC=0 RG_READY_FIFO=$ROOT/ready1 RG_RELEASE_FILE=$ROOT/release1 RG_DONE_FIFO=$ROOT/done1 \
+  rg gate-a proj plain "$SHA" > "$ROOT/dup-first.out" 2>&1 &
+first_pid=$!
+IFS= read -r first_runner < "$ROOT/ready1" || fail 'the first run never announced itself'
+[[ -n $first_runner ]] || fail 'the first run announced no pid'
+first_claim=$(ls "$ROOT/controller/remote-gate-claims")
+first_name=${first_claim%.json}
+[[ -n $first_name ]] || fail 'the first run wrote no claim'
+# The claim names the wrapper PROCESS (`rg ... &` puts the background subshell one pid below it), so the owner is read
+# from the claim itself, never from the test's own $!.
+first_owner=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$ROOT/controller/remote-gate-claims/$first_claim")
+second_rc=0
+OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj plain "$SHA" > "$ROOT/dup-second.out" 2>&1 || second_rc=$?
+[[ $second_rc == 79 ]] || fail "a duplicate launch exited $second_rc, expected 79 (refused, naming the live run)"
+contains "$ROOT/dup-second.out" 'remote-gate.sh: REFUSED: a LIVE run already holds this (project_dir, lane)' 'a duplicate is refused by a line that says what it is'
+contains "$ROOT/dup-second.out" "existing run: $first_name" 'the refusal names the existing run'
+contains "$ROOT/dup-second.out" "project:lane: proj:plain" 'the refusal names the key it refused on'
+contains "$ROOT/dup-second.out" "owner:        pid $first_owner (alive)" 'the refusal names the live owner, proven by its process start time'
+contains "$ROOT/dup-second.out" 'pass --adopt to launch anyway' 'the refusal names the escape'
+[[ ! -e $RG_LOG.$first_name ]] || fail 'the refused duplicate reached the runner'
+# --adopt is the explicit opt-in: it launches anyway and says which live run this launch shares. The first run is
+# STILL LIVE here, so the record it names is a live one.
+adopt_rc=0
+OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj plain "$SHA" --adopt > "$ROOT/dup-adopt.out" 2>&1 || adopt_rc=$?
+[[ $adopt_rc == 0 ]] || fail "--adopt exited $adopt_rc, expected 0 (the duplicate is launched)"
+contains "$ROOT/dup-adopt.out" "remote-gate.sh: --adopt: a run for proj:plain is already LIVE ($first_name" '--adopt says which live run it shares'
+[[ $(grep -c 'REFUSED' "$ROOT/dup-adopt.out") == 0 ]] || fail '--adopt must not refuse'
+# the first run finishes normally once the test releases it
+: > "$ROOT/release1"
+wait "$first_pid" || fail 'the first run failed after its release'
+first_pid=
+contains "$ROOT/dup-first.out" 'verdict:  run-gate: lane' 'the first run still reports its own verdict'
+# A FINISHED run blocks nobody: re-running the same lane in the same worktree is routine.
+reset_logs
+OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj plain "$SHA" > "$ROOT/dup-after.out" 2>&1 || fail 'a re-run after a finished run was refused'
+not_contains "$ROOT/dup-after.out" 'REFUSED' 'a finished run is not a live duplicate'
 
 echo 'PASS remote-gate wrapper'
