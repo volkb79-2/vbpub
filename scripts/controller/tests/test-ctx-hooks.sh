@@ -901,7 +901,7 @@ text = json.load(open(sys.argv[1], encoding="utf-8"))["hookSpecificOutput"]["add
 assert len(text) <= 9000, len(text)
 PY
 # the DEFAULT collector argv is derived from PATH, never a second literal default.
-python3 - "$HOOKS" <<'PY' || fail 'the default collector argv is not `agctl estate --digest`'
+python3 - "$HOOKS" <<'PY' || fail 'the default collector argv is not agctl estate --digest'
 import importlib.util, os, sys
 spec = importlib.util.spec_from_file_location("ctx_hooks", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
