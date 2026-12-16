@@ -968,6 +968,25 @@ files. A TERM during an in-flight lane exits the loop without clearing
 `.current`; a stale marker needs evidence-based diagnosis. Fixed sleeps or
 deleting the marker do not prove the remote run ended.
 
+## Why remote-gate requires a pinned, bound PASS
+
+A remote run is successful only when the wrapper can prove both parts of the
+claim: this invocation's record contains a pinned Run-Gate PASS for the
+requested lane (or exact shard), and the runner's whole checkout line binds the
+host checkout to the requested commit. The run record is created before the
+wrapper classifies the outcome, so a missing or unparseable verdict cannot
+inherit the runner's zero status. It returns the runner's non-zero status, or 1
+when the runner returned zero without the required evidence.
+
+The unknown-lane usage/refusal code is based on the structured result record
+and the committed lane declaration, not on parsing human-readable `lane.log`
+text. That keeps the refusal identifiable when its diagnostic file is absent
+or its wording changes. The known-lane suggestion is printed only if the
+expected diagnostic was actually extracted; otherwise the message directs the
+operator to the run record without claiming the list is shown. These checks do
+not replace the narrow outcomes: an unbound PASS is exit 3, lane-local OOM is
+76, and `BUDGET_EXCEEDED` retains Run-Gate's own non-zero code.
+
 ## Keep validation in the registered gate
 
 The `suite` lane runs in `tester-unified` and covers fake-root behavior,

@@ -29,6 +29,32 @@ with its file and line rather than continuing on defaults. See
 [configuration details](CONFIGURATION.md) and the
 [queue validation design](DESIGN-GUIDE.md#queue-lane-validation).
 
+## Run one lane on a remote gate worker
+
+From the repository root, replace the host alias, project directory and lane
+with values from your local host table and the project's `run-gate.toml`; the
+commit below pins the current checkout:
+
+```bash
+host_alias='configured-host-alias'
+project_dir='project-directory'
+lane='declared-lane'
+commit=$(git rev-parse HEAD)
+if scripts/controller/remote-gate.sh "$host_alias" "$project_dir" "$lane" "$commit"; then
+  echo 'remote gate passed'
+else
+  rc=$?
+  printf 'remote gate failed (exit %s)\n' "$rc" >&2
+fi
+```
+
+A created run record is successful only when the wrapper pinned a PASS for this
+lane (or exact shard) and verified the host checkout at the requested commit.
+Missing or unrecognized verdict evidence is non-zero; an unbound PASS is exit
+3, and an unknown-lane refusal is exit 2. See the [remote-gate feature and
+exit-code map](../README.md#run-one-lane-on-a-remote-gate-worker) and its
+[design rationale](DESIGN-GUIDE.md#why-remote-gate-requires-a-pinned-bound-pass).
+
 ## Run and check an implementation job
 
 Use an absolute prompt and report path, then check the completed run against
