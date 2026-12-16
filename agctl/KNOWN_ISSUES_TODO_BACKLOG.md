@@ -3489,6 +3489,33 @@ file with no lifecycle. The fix is the same shape already proved for STATE: rota
 it is asking for. `ctl-hygiene` D1-D3 is the report half and must stay report-only (§4: "it never
 edits, never moves, never creates").
 
+**AMENDMENT 2026-12-16T17:47Z — the operator supplied the missing dimension: WHEN, not just WHAT.**
+Verbatim, the operator's own message this stretch:
+
+> "... and the right time to do controller-based archiving/pruning/moving things from persistence
+> files is pre-compaction, the most information is present to decide how to treat/handle what is in
+> the files. limits are advisory of course, a controller might really need to keep more. only
+> mechanical smart support, e.g. via linting, maybe agctl would provide verbs/options to modify the
+> files on behalf of the agent."
+
+Three things this settles, and one of them overturns the natural first design:
+
+1. **The DECISION POINT is the pre-compaction boundary, not a byte threshold or a schedule.** That is
+   where the information actually is: the session knows what it just finished, what went obsolete
+   today, and what a successor will need. A cap fires at an arbitrary moment long after that memory
+   has decayed, which is why a cap alone produces the "invent a shorter wording to fit" behaviour
+   §3.4 exists to forbid. **So do NOT build a size-triggered pruner.** `ctl compact` already fires
+   exactly at this boundary, so it is the natural host: the verb that rotates STATE should, in the
+   same pass, SURFACE the decision-file entries needing a disposition and offer the edit.
+2. **Limits are ADVISORY, by explicit operator instruction** ("a controller might really need to
+   keep more"). This RATIFIES D1/D2 as report-only and forbids any auto-drop on a threshold. The
+   caps in `.env.controller` are advisory, not enforcement.
+3. **The mechanical half is LINTING plus a VERB THAT EDITS ON THE AGENT'S BEHALF** — sharper than
+   "mechanical support". agctl should be able to PERFORM the disposition (rotate this entry, archive
+   that one, fold this into a cited doc) rather than only nag. The controller still DECIDES; the verb
+   EXECUTES a decision it did not make. That is the same split DEC-007 already uses for the state
+   word (a verb the session calls, never a hook that guesses), and it should be reused verbatim here.
+
 **Questions agctl must answer (as the operator asked it to "make suggestions"):**
 1. **Does the resume path need to READ an archive at all?** Position taken: **no** — for FOLD-INTO-DOC
    the live entry keeps the rule and a pointer (cheap; readers follow it). An archive reader is the
