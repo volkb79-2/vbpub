@@ -26,9 +26,15 @@ agctl context advise --config examples/context/advice.json \
 agctl context advise --config examples/context/advice-pi.json \
   --pi-session tests/context/fixtures/pi-session-v3.jsonl --role implementer --json
 agctl context advise --config examples/context/advice-pi.json \
-  --claude-session tests/context/fixtures/claude-session-clean.jsonl --role implementer --json
+  --claude-session tests/context/fixtures/claude-session-clean.jsonl --role implementer \
+  --start-point 4 --json
 agctl context replay --config examples/context/replay.json --json
 ```
+
+Claude Code writes one line per content block of one response and repeats that response's
+usage on each line, so the adapter emits one request per `message.id`; a Claude transcript also
+begins warm, so `--start-point LINE|UUID` selects the observed segment and a whole transcript is
+refused with that remedy. Placeholder `<synthetic>` entries are not model switches.
 
 `analyze` accepts one scenario or a `{"scenarios": [...]}` batch and emits
 `compaction-batch/1` with nested `compaction-simulation/1` results. `advise` reads normalized
@@ -59,9 +65,10 @@ Harness adapters may emit the documented `AGCTL_STATE v1` markers `orientation_r
 `AGCTL_STATE` are refused with their transcript line number. It requires `--role`, refuses
 versions other than 3, sessions without a model change before the first assistant request, and
 later model switches. Claude also requires `--role`, maps its four usage classes to the same
-canonical events, checks one `sessionId` and one model, and reports `compactMetadata` measurements
-separately while emitting the existing `in_place_compaction` marker. A Pi `cost.total` with
-`totalFromProvider: false` is absent, never free. The example commands above use only synthetic
+canonical events, emits one request per `message.id` group, skips `<synthetic>` placeholders,
+checks one `sessionId` and one model within the segment selected by `--start-point`, and reports
+`compactMetadata` measurements separately while emitting the existing `in_place_compaction`
+marker. A Pi `cost.total` with `totalFromProvider: false` is absent, never free. The example commands above use only synthetic
 fixtures.
 
 ## Install

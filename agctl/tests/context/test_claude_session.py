@@ -22,11 +22,23 @@ def _session_file(tmp_path: Path, *entries: object) -> Path:
     return path
 
 
-def _assistant(*, usage: object = None, model: object = "synthetic-model", content: object = "redacted") -> dict:
+def _assistant(
+    *,
+    usage: object = None,
+    model: object = "synthetic-model",
+    content: object = "redacted",
+    message_id: object = None,
+    api_error: bool = False,
+) -> dict:
     message = {"role": "assistant", "model": model, "content": content}
+    if message_id is not None:
+        message["id"] = message_id
     if usage is not None:
         message["usage"] = usage
-    return {"type": "assistant", "sessionId": "synthetic-session", "message": message}
+    entry = {"type": "assistant", "sessionId": "synthetic-session", "message": message}
+    if api_error:
+        entry["isApiErrorMessage"] = True
+    return entry
 
 
 def _usage(**overrides: object) -> dict:
@@ -42,30 +54,198 @@ def _run(argv: list[str]) -> tuple[int, str, str]:
 
 def test_clean_claude_session_emits_exact_canonical_events_and_compaction_measurement():
     path = FIXTURES / "claude-session-clean.jsonl"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assistant_lines = sum(1 for line in lines if '"type":"assistant"' in line)
 
-    assert read_claude_session_events(path, " implementer ") == [
+    # The fixture's first response is written as TWO content-block lines sharing
+    # `synthetic-msg-1` and repeating the same usage, which is the real stream's
+    # shape. One request per `message.id` is the invariant: 4 assistant lines,
+    # 3 responses, so the per-line reading would have counted 4 rows here (2.04x
+    # on a real 18,074-line transcript).
+    assert assistant_lines == 4
+    events = read_claude_session_events(path, " implementer ")
+    assert events == [
         {"session_id": "synthetic-claude-session", "seq": 0, "type": "session_start", "role": "implementer", "model": "synthetic-claude-model"},
         {"session_id": "synthetic-claude-session", "seq": 1, "type": "marker", "tag": "orientation_read"},
-        {"session_id": "synthetic-claude-session", "seq": 2, "type": "request", "fresh_input": 100, "cache_read": 0, "cache_write": 5, "output": 7, "prompt_tokens": 105},
-        {"session_id": "synthetic-claude-session", "seq": 3, "type": "marker", "tag": "ready"},
+        {"session_id": "synthetic-claude-session", "seq": 2, "type": "request", "fresh_input": 2, "cache_read": 26577, "cache_write": 27094, "output": 5, "prompt_tokens": 53673},
+        {"session_id": "synthetic-claude-session", "seq": 3, "type": "marker", "tag": "orientation_read"},
         {"session_id": "synthetic-claude-session", "seq": 4, "type": "request", "fresh_input": 30, "cache_read": 0, "cache_write": 0, "output": 3, "prompt_tokens": 30},
-        {"session_id": "synthetic-claude-session", "seq": 5, "type": "request", "fresh_input": 200, "cache_read": 10, "cache_write": 2, "output": 11, "prompt_tokens": 212},
-        {"session_id": "synthetic-claude-session", "seq": 6, "type": "marker", "tag": "in_place_compaction"},
+        {"session_id": "synthetic-claude-session", "seq": 5, "type": "marker", "tag": "ready"},
+        {"session_id": "synthetic-claude-session", "seq": 6, "type": "request", "fresh_input": 200, "cache_read": 10, "cache_write": 2, "output": 11, "prompt_tokens": 212},
+        {"session_id": "synthetic-claude-session", "seq": 7, "type": "marker", "tag": "in_place_compaction"},
     ]
+    assert sum(event["type"] == "request" for event in events) == 3
     assert read_claude_compactions(path) == [
         {"trigger": "auto", "pre_tokens": 267000, "post_tokens": 12000, "duration_ms": 76000}
     ]
 
 
 def test_claude_events_keep_observer_contract_and_compaction_invalidates_generation():
-    events = read_claude_session_events(FIXTURES / "claude-session-clean.jsonl", "implementer")
+    # The whole file's first request is warm (cache_read 26,577), so the observer
+    # starts at line 4 and sees only the post-orientation segment.
+    events = read_claude_session_events(FIXTURES / "claude-session-clean.jsonl", "implementer", start_point=4)
     observer = Observer()
     for event in events:
         observer.ingest(event)
     session = observer.sessions["synthetic-claude-session"]
-    assert len(session.rows) == 3
+    assert len(session.rows) == 2
+    assert session.ready_context == 30
     assert session.invalidated is True
     assert session.markers[-1]["tag"] == "in_place_compaction"
+
+
+def test_one_response_written_as_two_content_blocks_emits_exactly_one_request(tmp_path):
+    # Claude repeats the whole response usage on every content-block line, so two
+    # lines sharing one `message.id` are ONE request. Counting per line is the
+    # 2.04x error measured on a real 18,074-line transcript.
+    usage = _usage(cache_read_input_tokens=7, cache_creation_input_tokens=3, output_tokens=9)
+    first = _assistant(usage=usage, content=[{"type": "thinking", "thinking": "redacted"}], message_id="msg-1")
+    second = _assistant(usage=usage, content=[{"type": "text", "text": "redacted"}], message_id="msg-1")
+    events = read_claude_session_events(_session_file(tmp_path, first, second), "reviewer")
+
+    assert [event["type"] for event in events] == ["session_start", "request"]
+    assert events[1]["prompt_tokens"] == 20
+    assert events[1]["output"] == 9
+
+
+def test_later_zero_usage_block_lines_use_the_first_members_usage(tmp_path):
+    # The deepseek route writes the usage on the group's FIRST line and zero on
+    # later block lines, so "first non-zero input_tokens" is the rule that keeps
+    # one real row instead of inventing a phantom prompt-0 row.
+    full = _usage(cache_read_input_tokens=5, cache_creation_input_tokens=1, output_tokens=9)
+    zero = {"input_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 0}
+    first = _assistant(usage=full, message_id="msg-1")
+    later = _assistant(usage=zero, message_id="msg-1")
+    events = read_claude_session_events(_session_file(tmp_path, first, later), "reviewer")
+
+    assert [event["type"] for event in events] == ["session_start", "request"]
+    assert events[1] == {
+        "session_id": "synthetic-session", "seq": 1, "type": "request", "fresh_input": 10,
+        "cache_read": 5, "cache_write": 1, "output": 9, "prompt_tokens": 16,
+    }
+
+
+def test_a_group_with_zero_usage_throughout_is_not_a_request(tmp_path):
+    zero = {"input_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 0}
+    silent = [_assistant(usage=zero, message_id="msg-zero"), _assistant(usage=zero, message_id="msg-zero")]
+    path = _session_file(tmp_path, *silent, _assistant(usage=_usage(), message_id="msg-real"))
+    events = read_claude_session_events(path, "reviewer")
+
+    assert [event["type"] for event in events] == ["session_start", "request"]
+    assert events[1]["fresh_input"] == 10
+
+
+def test_a_single_zero_input_member_still_reports_its_cache_and_output_work(tmp_path):
+    lone = _assistant(usage={"input_tokens": 0, "cache_read_input_tokens": 20, "output_tokens": 4})
+    events = read_claude_session_events(_session_file(tmp_path, lone), "reviewer")
+
+    assert events[1]["fresh_input"] == 0
+    assert events[1]["prompt_tokens"] == 20 and events[1]["output"] == 4
+
+
+def test_the_group_request_row_sits_at_the_groups_first_line(tmp_path):
+    # The usage-bearing member is the SECOND block line here, so a row emitted
+    # at the selected member would land after the interleaved marker. The row
+    # belongs to the response and stays at the group's first line.
+    zero = {"input_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 0}
+    first = _assistant(usage=zero, content=[{"type": "thinking", "thinking": "redacted"}], message_id="msg-1")
+    marker = {"type": "user", "sessionId": "synthetic-session",
+              "message": {"role": "user", "content": "AGCTL_STATE v1 subtask_start id=unit-1"}}
+    second = _assistant(usage=_usage(), content=[{"type": "text", "text": "redacted"}], message_id="msg-1")
+    events = read_claude_session_events(_session_file(tmp_path, first, marker, second), "reviewer")
+
+    assert [event["type"] for event in events] == ["session_start", "request", "marker"]
+    assert events[1]["prompt_tokens"] == 10 and events[2]["tag"] == "subtask_start"
+
+
+@pytest.mark.parametrize("placeholder_first", [True, False])
+def test_synthetic_placeholders_never_select_a_model_or_become_requests(tmp_path, placeholder_first):
+    zero = {"input_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 0}
+    unflagged = _assistant(usage=zero, model="<synthetic>")
+    flagged = _assistant(usage=zero, model="<synthetic>", api_error=True)
+    real = _assistant(usage=_usage())
+    entries = [real, unflagged, flagged] if placeholder_first else [unflagged, flagged, real]
+    events = read_claude_session_events(_session_file(tmp_path, *entries), "reviewer")
+
+    assert [event["type"] for event in events] == ["session_start", "request"]
+    assert events[0]["model"] == "synthetic-model"
+
+
+def test_a_placeholder_without_usage_is_skipped_before_the_usage_requirement(tmp_path):
+    placeholder = {"type": "assistant", "sessionId": "synthetic-session", "isApiErrorMessage": True}
+    events = read_claude_session_events(_session_file(tmp_path, placeholder, _assistant(usage=_usage())), "reviewer")
+
+    assert [event["type"] for event in events] == ["session_start", "request"]
+
+
+def test_a_real_model_switch_inside_the_segment_is_still_refused(tmp_path):
+    first = _assistant(usage=_usage(), model="synthetic-models")
+    changed = _assistant(usage=_usage(), model="other-model")
+    with pytest.raises(ValueError, match="message.model differs from the session model"):
+        read_claude_session_events(_session_file(tmp_path, first, changed), "reviewer")
+
+
+def test_a_line_start_point_observes_only_the_segment(tmp_path):
+    warm = _assistant(usage={"input_tokens": 2, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 200, "output_tokens": 5})
+    cold = _assistant(usage=_usage())
+    events = read_claude_session_events(_session_file(tmp_path, warm, cold), "reviewer", start_point=2)
+
+    assert [event["type"] for event in events] == ["session_start", "request"]
+    assert events[1]["cache_read"] == 0 and events[1]["prompt_tokens"] == 10
+
+
+def test_a_uuid_start_point_observes_the_matching_entry_onward(tmp_path):
+    warm = _assistant(usage={"input_tokens": 2, "cache_read_input_tokens": 100, "output_tokens": 5})
+    start = {"type": "user", "sessionId": "synthetic-session", "uuid": "synthetic-start",
+             "message": {"role": "user", "content": "AGCTL_STATE v1 ready"}}
+    cold = _assistant(usage=_usage())
+    events = read_claude_session_events(_session_file(tmp_path, warm, start, cold), "reviewer",
+                                        start_point="synthetic-start")
+
+    assert [event["type"] for event in events] == ["session_start", "marker", "request"]
+    assert events[1]["tag"] == "ready" and events[2]["cache_read"] == 0
+
+
+@pytest.mark.parametrize(
+    ("bad", "match"),
+    [
+        (0, "start point line must be at least 1"),
+        (-1, "start point line must be at least 1"),
+        (True, "start point must be a 1-based line number or a non-empty entry uuid"),
+        (1.5, "start point must be a 1-based line number or a non-empty entry uuid"),
+        ("", "start point must be a 1-based line number or a non-empty entry uuid"),
+        ("  ", "start point must be a 1-based line number or a non-empty entry uuid"),
+    ],
+)
+def test_an_invalid_start_point_is_refused(tmp_path, bad, match):
+    with pytest.raises(ValueError, match=match):
+        read_claude_session_events(_session_file(tmp_path, _assistant(usage=_usage())), "reviewer",
+                                   start_point=bad)
+
+
+@pytest.mark.parametrize("missing", [99, "synthetic-absent"])
+def test_a_start_point_that_matches_no_entry_is_refused(tmp_path, missing):
+    with pytest.raises(ValueError, match="matches no entry in the transcript"):
+        read_claude_session_events(_session_file(tmp_path, _assistant(usage=_usage())), "reviewer",
+                                   start_point=missing)
+
+
+def test_a_segment_with_no_assistant_entry_cannot_select_a_model(tmp_path):
+    warm = _assistant(usage=_usage())
+    user = {"type": "user", "sessionId": "synthetic-session", "message": {"role": "user", "content": "redacted"}}
+    with pytest.raises(ValueError, match="no assistant request to select the session model"):
+        read_claude_session_events(_session_file(tmp_path, warm, user, user), "reviewer", start_point=2)
+
+
+def test_marker_in_a_user_tool_result_block_is_refused(tmp_path):
+    # Witness for `_user_text`'s own refusal: user content blocks are text and
+    # tool_result only, so this is the real shape the assistant scan cannot cover.
+    user = {"type": "user", "sessionId": "synthetic-session",
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "content": [{"type": "text", "text": "AGCTL_STATE v1 ready"}]}]}}
+    path = _session_file(tmp_path, _assistant(usage=_usage()), user)
+    with pytest.raises(ValueError, match="AGCTL_STATE marker appears outside user text"):
+        read_claude_session_events(path, "reviewer")
 
 
 def test_stripped_fixture_uses_redacted_content_and_normalizes_four_usage_classes():
@@ -225,15 +405,20 @@ def test_marker_in_thinking_or_tool_result_is_refused(fixture):
         read_claude_session_events(path, "reviewer")
 
 
-@pytest.mark.parametrize(
-    ("entry_type", "content"),
-    [("attachment", ["AGCTL_STATE v1 ready"]), ("system", "AGCTL_STATE v1 ready")],
-)
-def test_marker_in_attachment_or_system_entry_is_refused(tmp_path, entry_type, content):
-    entry = {"type": entry_type, "sessionId": "synthetic-session", "content": content}
-    path = _session_file(tmp_path, _assistant(usage=_usage()), entry)
-    with pytest.raises(ValueError, match="AGCTL_STATE marker appears outside user text"):
-        read_claude_session_events(path, "reviewer")
+def test_marker_in_attachment_or_system_entry_is_refused(tmp_path):
+    # Real attachment entries carry their content under `attachment`/`rendered`,
+    # never as a top-level `content` field.
+    attachment = {
+        "type": "attachment",
+        "sessionId": "synthetic-session",
+        "attachment": {"content": [{"type": "text", "text": "AGCTL_STATE v1 ready"}]},
+        "rendered": "redacted",
+    }
+    system = {"type": "system", "sessionId": "synthetic-session", "content": "AGCTL_STATE v1 ready"}
+    for entry in (attachment, system):
+        path = _session_file(tmp_path, _assistant(usage=_usage()), entry)
+        with pytest.raises(ValueError, match="AGCTL_STATE marker appears outside user text"):
+            read_claude_session_events(path, "reviewer")
 
 
 def test_unknown_entry_types_and_assistant_plain_text_markers_are_not_scanned(tmp_path):
@@ -291,8 +476,13 @@ def test_bad_compaction_fixture_refuses_with_source_line():
 
 
 def test_transcript_reader_refuses_malformed_json_nonobject_and_invalid_utf8(tmp_path):
+    # Streaming validation reaches each line in order, so the first line is a
+    # valid assistant entry and the malformed second line is what is refused.
     malformed = tmp_path / "malformed.jsonl"
-    malformed.write_text('{"type":"assistant"}\n{bad json\n', encoding="utf-8")
+    malformed.write_text(
+        json.dumps(_assistant(usage=_usage())) + "\n{bad json\n",
+        encoding="utf-8",
+    )
     with pytest.raises(ValueError, match=r"malformed\.jsonl:line 2: malformed JSON"):
         read_claude_session_events(malformed, "reviewer")
 
@@ -312,7 +502,15 @@ def test_advise_claude_session_wiring_and_existing_input_mode_errors_remain_exac
     fixture = FIXTURES / "claude-session-clean.jsonl"
     status, _, error = _run(["context", "advise", "--config", str(config)])
     assert status == 2
-    assert error.splitlines()[0] == "[ERROR] one of the arguments --events --pi-session is required"
+    assert error.splitlines()[0] == (
+        "[ERROR] agctl context advise: one of the arguments --events --pi-session "
+        "--claude-session is required"
+    )
+    status, _, error = _run(
+        ["context", "advise", "--config", str(config), "--events", str(examples / "events.jsonl"),
+         "--start-point", "4"]
+    )
+    assert status == 2 and error.splitlines()[0] == "[ERROR] --start-point requires --claude-session"
 
     status, _, error = _run(
         ["context", "advise", "--config", str(config), "--claude-session", str(fixture)]
@@ -320,9 +518,22 @@ def test_advise_claude_session_wiring_and_existing_input_mode_errors_remain_exac
     assert status == 2
     assert error.splitlines()[0] == f"[ERROR] {fixture}: --role is required with --claude-session"
 
-    status, stdout, stderr = _run(
+    # A whole transcript begins warm, so it is refused with the start-point remedy.
+    status, _, error = _run(
         ["context", "advise", "--config", str(config), "--claude-session", str(fixture),
          "--role", "implementer", "--session", "synthetic-claude-session", "--json"]
+    )
+    assert status == 2
+    assert error.splitlines()[0] == (
+        f"[ERROR] {fixture}: first request violates cold-successor invariant: pass "
+        "--start-point LINE|UUID to observe only a post-orientation segment "
+        "(boundary semantics are the caller's)"
+    )
+
+    status, stdout, stderr = _run(
+        ["context", "advise", "--config", str(config), "--claude-session", str(fixture),
+         "--role", "implementer", "--session", "synthetic-claude-session",
+         "--start-point", "4", "--json"]
     )
     assert status == 0 and stderr == ""
     report = json.loads(stdout)
@@ -330,10 +541,19 @@ def test_advise_claude_session_wiring_and_existing_input_mode_errors_remain_exac
     assert report["session"]["invalidated"] is True
     assert report["reason"] == "not an active, un-compacted productive generation"
 
+    # A start point does not excuse a warm segment: starting at the third
+    # response (cache_read 10) is refused by the observer itself, unchanged.
+    status, _, error = _run(
+        ["context", "advise", "--config", str(config), "--claude-session", str(fixture),
+         "--role", "implementer", "--start-point", "8", "--json"]
+    )
+    assert status == 2
+    assert error.splitlines()[0] == "[ERROR] first request violates cold-successor invariant"
+
     status, _, error = _run(
         ["context", "advise", "--config", str(config), "--events", str(examples / "events.jsonl"), "--role", "reviewer"]
     )
-    assert status == 2 and error.splitlines()[0] == "[ERROR] --role requires --pi-session"
+    assert status == 2 and error.splitlines()[0] == "[ERROR] --role requires --pi-session or --claude-session"
     status, _, error = _run(
         ["context", "advise", "--config", str(config), "--events", str(examples / "events.jsonl")]
     )

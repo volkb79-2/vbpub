@@ -291,7 +291,8 @@ agctl context advise --config examples/context/advice.json \
 agctl context advise --config examples/context/advice-pi.json \
   --pi-session tests/context/fixtures/pi-session-v3.jsonl --role implementer --json
 agctl context advise --config examples/context/advice-pi.json \
-  --claude-session tests/context/fixtures/claude-session-clean.jsonl --role implementer --json
+  --claude-session tests/context/fixtures/claude-session-clean.jsonl --role implementer \
+  --start-point 4 --json
 AGCTL_TOML=examples/context/agctl-context.toml agctl context advise \
   --config examples/context/advice-profile.json \
   --events examples/context/events.jsonl --session impl-live --profile impl-example --json
@@ -313,9 +314,15 @@ uses an operator transcript. `--events`, `--pi-session`, and `--claude-session` 
 exclusive. Both transcript inputs require `--role` because neither file declares agctl's role;
 `--session` is optional and, when supplied, must match the transcript's session id. Pi accepts
 version 3 and refuses missing model changes or later model switches. Claude maps its four usage
-classes directly, refuses mixed session ids and model switches, and treats omitted cache
-counters as zero. Claude `compactMetadata` numbers are read separately with
-`read_claude_compactions`; its canonical marker is `in_place_compaction`, which invalidates
+classes directly, emits one request per `message.id` (one line per content block is one
+response), skips `<synthetic>`/API-error placeholders, refuses mixed session ids and model
+switches inside the observed segment, and treats omitted cache counters as zero. A real
+transcript begins warm (a cached system prompt reused across sessions), so the observer needs
+a segment: `--start-point LINE|UUID` takes a 1-based line number or the `uuid` of one entry,
+and the segment boundary is the caller's; without it the cold-successor refusal names that
+option. The fixture command above starts the observed segment at line 4.
+
+Claude `compactMetadata` numbers are read separately with `read_claude_compactions`; its canonical marker is `in_place_compaction`, which invalidates
 cross-session matching. Marker strings in thinking/tool-result blocks or attachment/system
 entries are refused; only exact `AGCTL_STATE v1 ...` lines in user text become markers. These
 failures and malformed JSON or marker lines exit 2 with the transcript file and line.
