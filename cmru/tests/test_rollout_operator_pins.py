@@ -310,3 +310,75 @@ def test_hook_argv_carries_the_project_name(tmp_path, monkeypatch):
     recorded = args_file.read_text().splitlines()
     assert "--name" in recorded and recorded[recorded.index("--name") + 1] == "demo"
 
+
+# ---------------------------------------------------------------------------
+# rollout.py:338  python:compare-swap  Eq->NotEq   (shard 6)
+#
+# `"tag": wheel.tag if channel == "released" else None` -> `!=`, so a RELEASED run
+# records `None` as its tag and an INTERNAL run records a tag it does not have.
+# Assert the recorded evidence, both channels.
+# ---------------------------------------------------------------------------
+
+def _project_with_hook(tmp_path, channel, hook):
+    boundary = "after_release" if channel == "released" else "after_build"
+    return SimpleNamespace(
+        name="demo", scm_dist="demo", project_root=tmp_path / "demo",
+        auto_install={}, remote_rollout={boundary: (f"dc-rollout:{hook}",)},
+        artifacts=("wheel",),
+    )
+
+
+def _run_post(tmp_path, channel, targets_line=True):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    wheel = _wheel(tmp_path, channel)
+    hook = tmp_path / "hook.sh"
+    # A hook that exits 0 but prints no ROLLOUT-TARGETS line is DEGRADED by contract, so the
+    # evidence-recording pins need a hook that reports its targets.
+    hook.write_text(
+        "#!/bin/sh\n"
+        + (f'echo "ROLLOUT-TARGETS: v1001=ok:{channel}"\n' if targets_line else "")
+        + "exit 0\n"
+    )
+    hook.chmod(0o755)
+    coordinate = "demo-v1.2.3" if channel == "released" else "build-1"
+    return rollout.run_post_transaction(
+        {"demo": _project_with_hook(tmp_path, channel, hook)}, ["demo"], [wheel.parent.parent],
+        {"demo": coordinate}, channel=channel, commit="a" * 40,
+    )
+
+
+def test_evidence_records_the_tag_only_for_the_released_channel(tmp_path):
+    released = _run_post(tmp_path / "r", "released")
+    assert released[0]["status"] == "ok", released[0]
+    written = json.loads(Path(released[0]["evidence"]).read_text())
+    assert written["tag"] == "demo-v1.2.3", f"a released run must record its tag, got {written['tag']!r}"
+
+
+def test_evidence_records_no_tag_for_the_internal_channel(tmp_path):
+    internal = _run_post(tmp_path / "i", "internal")
+    assert internal[0]["status"] == "ok", internal[0]
+    written = json.loads(Path(internal[0]["evidence"]).read_text())
+    assert written["tag"] is None, f"an internal run has no tag, got {written['tag']!r}"
+
+
+# ---------------------------------------------------------------------------
+# rollout.py:373  python:boolop-swap  Or->And   (shard 2)
+#
+# `{evidence['remote']['targets'] or '<missing>'}` -> `and`. A DEGRADED hook reports
+# targets None, so the original prints `<missing>`; the mutant would print "None".
+# Nothing asserted the placeholder before.
+# ---------------------------------------------------------------------------
+
+def test_degraded_hook_error_reports_missing_targets(tmp_path):
+    wheel = _wheel(tmp_path, "internal")
+    hook = tmp_path / "hook.sh"
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    hook.chmod(0o755)
+    outcomes = rollout.run_post_transaction(
+        {"demo": _project_with_hook(tmp_path, "internal", hook)}, ["demo"], [wheel.parent.parent],
+        {"demo": "build-1"}, channel="internal", commit="a" * 40,
+    )
+    error = outcomes[0].get("error") or ""
+    assert "<missing>" in error, f"a hook with no targets must report <missing>; got {error!r}"
+    assert "None" not in error
+
