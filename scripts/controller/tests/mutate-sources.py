@@ -1178,8 +1178,8 @@ mutant("scripts/controller/resume-read.sh", "resume-read-no-budget.sh",
 # empty read (the fail-open this estate treats as a hazard), and dropping the
 # PI_CTL_NAME suffix would make a managed pane unable to name its own role.
 mutant("scripts/controller/resume-read.sh", "resume-read-project-role-unguarded.sh",
-       '  if [[ $suffix != "$name" && -d $state/$suffix && -r $state/$suffix/STATE.md ]]; then',
-       '  if [[ $suffix != "$name" ]]; then')
+       '      state_file_is_readable "$state/$suffix/STATE.md"; then',
+       '      [[ -d $state/$suffix ]]; then')
 mutant("scripts/controller/resume-read.sh", "resume-read-project-role-nopidns.sh",
        'if [[ -n $name && $role == "$name" ]]; then',
        'if false; then')
