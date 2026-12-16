@@ -11,6 +11,9 @@ unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CO
 # The hook reads CTX_* tuning and ~/.claude/settings.json: neither the caller's
 # environment nor its real HOME may decide what is judged here.
 while IFS= read -r name; do unset "$name"; done < <(compgen -v | grep -E '^CTX_|^CLAUDE_PROJECT_DIR$' | grep -vx CTX_HOOKS_SCRIPT)
+# PI_CTL_NAME is a managed pane's ROLE carrier and the hook derives the plan path from it
+# (AGC-43). An ambient value would decide which plan file this test judges, so it is cleared too.
+unset PI_CTL_NAME
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 HOOKS=${CTX_HOOKS_SCRIPT:-$SCRIPT_DIR/../hooks/ctx-hooks.py}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-ctx-hooks-test.XXXXXX")
@@ -1165,6 +1168,50 @@ pt "$ROOT/pt-hi.jsonl" s1 Edit '{"file_path":"'"$PT"'/handovers/vbpub-x-successo
 is_allowed || fail 'an Edit of a handover file was denied'
 pt "$ROOT/pt-hi.jsonl" s1 Write '{"file_path":"'"$ROOT"'/plan.yaml","content":"x"}'
 is_allowed || fail 'a plan.yaml sync was denied'
+# 18a. the ONE plan file a NON-main role may write (AGC-43). Witness of the incident: the allow-list
+#      permitted `<repo>/plan.yaml` for EVERY role, so a project controller following the handover
+#      skill's bare `plan.yaml` wrote MAIN's plan. The role comes from CTX_ROLE (or a managed pane's
+#      PI_CTL_NAME): the hook JSON carries no role, and the derivation itself lives in plan_path(),
+#      the same function resume-read.sh asks through `plan-path`.
+pt_as() { # pt_as <role|PI:alias> <tool> <file_path>: pt() in a named role
+  local carrier=$1 tool=$2 path=$3
+  local payload='{"session_id":"s1","transcript_path":"'"$ROOT"'/pt-hi.jsonl","cwd":"'"$ROOT"'","tool_name":"'"$tool"'","tool_input":{"file_path":"'"$path"'","content":"x"}}'
+  if [[ $carrier == PI:* ]]; then
+    printf '%s' "$payload" | PI_CTL_NAME=${carrier#PI:} python3 "$HOOKS" pre-tool-use --state-dir "$PT" > "$ROOT/pt.out" 2>&1
+  else
+    printf '%s' "$payload" | CTX_ROLE=$carrier python3 "$HOOKS" pre-tool-use --state-dir "$PT" > "$ROOT/pt.out" 2>&1
+  fi
+}
+mkdir -p "$PT/proj"
+pt_as proj Write "$PT/proj/plan.yaml"
+is_allowed || fail 'a project role was denied its OWN plan file'
+pt_as PI:vbpub-proj Write "$PT/proj/plan.yaml"
+is_allowed || fail 'a managed pane PI_CTL_NAME alias was denied its own plan file'
+# The MAIN controller is addressed by two names (`main` and the long MAIN_CONTROLLER_DEFAULT), and
+# the long one must resolve to main too: a pane carrying it would otherwise be denied main's own
+# plan at exactly the forced yield the allow-list exists for.
+pt_as PI:vbpub-main-controller Write "$ROOT/plan.yaml"
+is_allowed || fail 'the main controller long name (vbpub-main-controller) was denied MAIN plan'
+pt_as proj Write "$ROOT/plan.yaml"
+is_denied || fail 'a project role was allowed to write MAIN plan'
+contains "$ROOT/pt.out" "$ROOT/plan.yaml" 'the refusal names the plan file it refused'
+contains "$ROOT/pt.out" "$PT/proj/plan.yaml" 'the refusal names the role OWN plan path'
+# The EXACT sentence, not a substring the generic allow-list phrase also carries ("... and of <own>"):
+# a witness another clause can satisfy cannot tell which clause produced it (CTL-126 #3).
+contains "$ROOT/pt.out" "Your own plan file is $PT/proj/plan.yaml (role proj, from CTX_ROLE)" \
+  'the refusal says WHICH file is the role own, and where the role came from'
+# Reading main's plan is NOT writing it: a project controller may check what main is doing.
+pt_as proj Read "$ROOT/plan.yaml"
+is_allowed || fail 'a project role was denied a READ of main plan'
+pt_as proj Write "$PT/other-role/plan.yaml"
+# KNOWN AND ACCEPTED (the state directory is a writable root, per the brief): a role that names
+# another role's `<state>/<other>/plan.yaml` is inside the state directory the handover writes
+# need. The defect this fixes is the DEFAULT path: the skill's bare `plan.yaml` resolved to
+# main's, outside the state directory. Recorded here so the residual is a decision, not a hole.
+is_allowed || fail 'another role plan UNDER the state dir was denied (the state root is a root by design)'
+pt_as proj Write "$ROOT/plan.yml"
+is_denied || fail 'a .yml spelling of main plan was allowed'
+contains "$ROOT/pt.out" 'NOT your plan file' 'the refusal says the named plan is not the role own'
 pt "$ROOT/pt-hi.jsonl" s1 Write '{"file_path":"'"$ROOT"'/src/code.py","content":"x"}'
 is_denied || fail 'a write outside the state directory was allowed'
 pt "$ROOT/pt-hi.jsonl" s1 Write '{"file_path":"'"$PT"'/../src/escape.md","content":"x"}'

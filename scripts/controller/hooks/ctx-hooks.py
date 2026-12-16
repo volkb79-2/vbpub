@@ -39,9 +39,12 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                  compact-resume.sh detached on the session's own pane and end
                  the turn. ALLOW-LIST (always passes, not counted):
                    Write/Edit/MultiEdit of a file under the state directory, of
-                   `plan.yaml` at the repo root, or under the hook input's
-                   `scratchpad_dir`;
-                   Read of a path under the state directory, of plan.yaml, or of
+                   the role's OWN plan file (plan_path: `<state>/<role>/plan.yaml`,
+                   main's `<state>/../plan.yaml` -- main's plan is NOT writable by a
+                   project role, which is the AGC-43 single-writer rule), or under
+                   the hook input's `scratchpad_dir`;
+                   Read of a path under the state directory, of ANY plan file
+                   (reading another controller's plan is not writing it), or of
                    the hook's own `scripts/controller/` -- the harness refuses an
                    Edit of a file this conversation did not Read, and
                    resume-read.sh prints HANDOFF.md through a Bash call, which
@@ -381,6 +384,8 @@ def write_compact_receipt(args: argparse.Namespace, hook: dict, log_path: Path |
 def options(argv: list[str]) -> tuple[str, argparse.Namespace]:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("mode", nargs="?", default="")
+    # `plan-path <role>`: the ONE consumer-visible derivation, asked by the bash reader.
+    parser.add_argument("role", nargs="?")
     parser.add_argument("--state-dir")
     parser.add_argument("--extract")
     parser.add_argument("--budget-tokens", type=int)
@@ -425,6 +430,56 @@ def load_readback_state(state: Path, session: str) -> dict:
     state directory root) is still read when the new location has none."""
     stored = read_state(readback_state_path(state, session))
     return stored or read_state(state / f"readback-state-{session}.json")
+
+
+ROLE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*$")
+# The names a MAIN session is addressed by: `main` (resume-read's distinguished role) and the
+# controller name the hook prints for it (MAIN_CONTROLLER_DEFAULT). Both must resolve to main, or a
+# pane carrying the long name would be denied main's own plan file at the forced yield.
+PLAN_MAIN_NAMES = ("main", MAIN_CONTROLLER_DEFAULT)
+
+
+def plan_path(state: Path, role: str) -> Path:
+    """THE derived plan path, stated ONCE for both consumers.
+
+    `resume-read.sh` (bash) asks this same function through the `plan-path` mode, so
+    the reader that PRINTS a controller's plan and the forced-yield allow-list that
+    decides which plan file it may WRITE cannot disagree about which file is the
+    role's own -- that disagreement is the defect AGC-43 records (a project
+    controller following the handover skill wrote main's plan).
+
+    `main` is the distinguished coordinator: it has no `<role>/` directory and the
+    plan predates them, so its plan is the repository's `<state>/../plan.yaml`. A
+    project role's plan sits beside its own STATE.md, `<state>/<role>/plan.yaml`, so
+    one project controller's plan is never another's.
+    """
+    return state.parent / "plan.yaml" if role == "main" else state / role / "plan.yaml"
+
+
+def resolve_plan_role() -> tuple[str, str]:
+    """(<role>, <source>) for the plan derivation: `CTX_ROLE`, then a managed pane's
+    `PI_CTL_NAME` (`vbpub-<role>` alias), else main.
+
+    The role is what a session IS, and the hook input carries no role (the session
+    name a model reads is not in the hook JSON), so a configured carrier is the only
+    source for it. A carrier is honoured as given: a value that is not a plain role
+    name (a path, `..`) is skipped rather than repaired, so a malformed one cannot
+    name a plan outside the state tree, and the MAIN names (plan_path's own caller,
+    `main`, and the name the hook prints for it) always resolve to main. Absent
+    information is main's case: main is the only role whose plan lives outside a
+    `<role>/` directory, and every unconfigured session today is the main controller.
+    """
+    for source in ("CTX_ROLE", "PI_CTL_NAME"):
+        name = (os.environ.get(source) or "").strip()
+        if not name:
+            continue
+        if name in PLAN_MAIN_NAMES:
+            return "main", source
+        if source == "PI_CTL_NAME" and name.startswith("vbpub-"):
+            name = name[len("vbpub-"):]
+        if name and ROLE_NAME_RE.fullmatch(name):
+            return name, source
+    return "main", "default"
 
 
 def resolve_state_dir(args: argparse.Namespace, hook: dict) -> Path | None:
@@ -691,8 +746,9 @@ def controller_wording(
         )
     return (
         f"{marker} [controller] FORCED YIELD: past {force // 1000}k. {remaining} more tool calls pass, then every tool "
-        "call is DENIED except the handover writes (Write/Edit under the state directory, plan.yaml, your "
-        f"scratchpad dir) and the compact-resume launch. Finish your unit of work now, write the handover, then {launch}. {WEIGH}"
+        "call is DENIED except the handover writes (Write/Edit under the state directory, the role's OWN plan "
+        f"file, your scratchpad dir) and the compact-resume launch. Finish your unit of work now, write the "
+        f"handover, then {launch}. {WEIGH}"
     )
 
 
@@ -1184,7 +1240,7 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None) -> s
     else:
         out.append(
             f"FALLBACK (no READ FIRST list found in {handoff}): read the newest 'RESUME HERE #N' block "
-            f"of {state / 'HANDOFF.md'} (the last one) first, then plan.yaml and "
+            f"of {state / 'HANDOFF.md'} (the last one) first, then {plan_path(state, resolve_plan_role()[0])} and "
             f"{state / 'operator-decisions.md'}."
         )
     return "\n".join(out + [REALITY_CHECK])
@@ -1356,13 +1412,18 @@ def launch_ok(command: str, state: Path, base: Path, scratch: Path | None = None
     return True
 
 
-def is_handover_call(hook: dict, state: Path, repo: Path | None) -> bool:
+def is_handover_call(hook: dict, state: Path, role: str) -> bool:
     """True for the calls the forced-yield deny must let through (documented in
     the module docstring): the handover writes, the reads they need (the harness
     refuses an Edit of a file this conversation did not Read, and resume-read.sh
     prints HANDOFF.md through a Bash call that registers no Read), the
     controller-handover skill, and the detached launch of compact-resume.sh /
-    clear-resume.sh."""
+    clear-resume.sh.
+
+    `role` decides WHICH plan file is a handover write (plan_path): a project role
+    may write only its own `<state>/<role>/plan.yaml`, and main's `<state>/../plan.yaml`
+    is not one of its writable roots -- the AGC-43 single-writer rule. A Read is
+    wider on purpose: reading another controller's plan is not writing it."""
     tool = hook.get("tool_name")
     data = hook.get("tool_input")
     if not isinstance(data, dict):
@@ -1384,15 +1445,17 @@ def is_handover_call(hook: dict, state: Path, repo: Path | None) -> bool:
         target = target_of(data.get("file_path"))
         if target is None:
             return False
-        roots = [Path(os.path.realpath(state))]
-        if repo is not None:
-            roots.append(Path(os.path.realpath(repo / "plan.yaml")))
-        if under(target, roots):
-            return True
+        roots = [Path(os.path.realpath(state)), Path(os.path.realpath(plan_path(state, role)))]
         if tool == "Read":
             # Read is read-only; it is what the harness needs before an Edit or an
             # overwriting Write of HANDOFF.md/STATE.md/plan.yaml, and the resume flow
             # prints those through resume-read.sh (a Bash call), not a Read (H1).
+            # main's plan stays readable for every role: checking what the main
+            # controller is doing is not editing it.
+            roots.append(Path(os.path.realpath(plan_path(state, "main"))))
+        if under(target, roots):
+            return True
+        if tool == "Read":
             return under(target, [controller_dir()])
         scratch = target_of(hook.get("scratchpad_dir"))
         return scratch is not None and (target == scratch or scratch in target.parents)
@@ -1498,8 +1561,30 @@ def tmux_guard_reason(hook: dict) -> str | None:
     return None
 
 
+PLAN_FILE_NAMES = ("plan.yaml", "plan.yml")
+
+
+def plan_refusal_note(hook: dict, state: Path, role: str, source: str) -> str:
+    """The refusal's plan sentence: the plan file this call NAMED when it named one
+    that is not the role's own, then the role's OWN derived path and where the role
+    came from. A project controller writing main's `<state>/../plan.yaml` is the
+    AGC-43 incident, so the refusal says which file it refused and where that
+    session's own plan is (never a bare `plan.yaml` that both roles could read as
+    "mine")."""
+    own = plan_path(state, role)
+    data = hook.get("tool_input")
+    target = data.get("file_path") if isinstance(data, dict) else None
+    named = ""
+    if isinstance(target, str) and target and os.path.basename(target) in PLAN_FILE_NAMES:
+        base = hook.get("cwd") if isinstance(hook.get("cwd"), str) else os.getcwd()
+        resolved = os.path.realpath(os.path.join(base, target))
+        if resolved != os.path.realpath(str(own)):
+            named = f" This call named {resolved}, which is NOT your plan file. "
+    return f"{named}Your own plan file is {own} (role {role}, from {source})."
+
+
 def force_decision(
-    hook: dict, state: Path | None, repo: Path | None, session: str, who: str, fill: int | None,
+    hook: dict, state: Path | None, session: str, who: str, fill: int | None,
     limits: tuple[int, int, int, int],
 ) -> str | None:
     """pre-tool-use of a controller: the deny message, or None to let the call pass.
@@ -1515,17 +1600,23 @@ def force_decision(
         except Exception:
             pass
         return None
-    if state is None or is_handover_call(hook, state, repo):
+    if state is None:
+        return None
+    role, role_source = resolve_plan_role()
+    if is_handover_call(hook, state, role):
         return None
     used = bump_force_count(state, session, who, fill)
     if used <= grace:
         return None
+    own = plan_path(state, role)
     return (
         f"FORCED YIELD: the context is {fill // 1000}k (limit {force // 1000}k) and the {grace}-call grace is used, so "
         "this tool call is denied. Do this now, nothing else: (1) write the handover with the controller-handover "
-        f"skill or by hand: a HANDOFF.md block and plan.yaml. These pass and are NOT counted: Write/Edit under {state} "
-        "and of plan.yaml, Write/Edit under your scratchpad dir, Read under the state dir, plan.yaml and "
-        "scripts/controller/, and the Skill tool for controller-handover. (2) with the Write tool, write the "
+        "skill or by hand: a HANDOFF.md block and your role's OWN plan file. "
+        f"{plan_refusal_note(hook, state, role, role_source)} "
+        f"These pass and are NOT counted: Write/Edit under {state} and of {own}, Write/Edit under your scratchpad "
+        "dir, Read under the state dir, any plan file and scripts/controller/, and the Skill tool for "
+        "controller-handover. (2) with the Write tool, write the "
         f"compaction guidance and the resume prompt UNDER the state dir (for example {state}/compact-guidance.txt "
         f"and {state}/compact-prompt.txt). (3) launch the restart DETACHED as ONE bare command with exactly one "
         "trailing '&' (no cd, no ';', '&&', pipe or heredoc; the guidance and prompt files must be under the "
@@ -1565,6 +1656,21 @@ def run(mode: str, args: argparse.Namespace) -> int:
         print(json.dumps({"block": reason is not None, "reason": reason or ""}))
         return 0
     state = resolve_state_dir(args, hook)
+    if mode == "plan-path":
+        # The derived plan path, printed for the bash reader (resume-read.sh): ONE
+        # function answers both, so the plan a controller is SHOWN and the plan it
+        # may WRITE cannot become two different files (AGC-43). Refuse rather than
+        # guess when the state directory or the role name is unusable: the caller
+        # prints what it could not learn instead of a plan path that may be wrong.
+        if state is None:
+            print("plan-path: no state directory (pass --state-dir or set CTX_STATE_DIR)", file=sys.stderr)
+            return 2
+        name = (args.role or "").strip()
+        if name and not ROLE_NAME_RE.fullmatch(name):
+            print(f"plan-path: not a plain role name: {name!r}", file=sys.stderr)
+            return 2
+        print(plan_path(state, name or resolve_plan_role()[0]))
+        return 0
     log_path = resolve_log(args, state)
     global ACTIVE_LOG
     ACTIVE_LOG = log_path
@@ -1647,7 +1753,7 @@ def run(mode: str, args: argparse.Namespace) -> int:
         # The forced yield. Fail open: any trouble reading the fill or the state denies nothing.
         if session_kind(args, hook) == "spawned":
             return 0
-        reason = force_decision(hook, state, repo, str(hook.get("session_id") or "x"),
+        reason = force_decision(hook, state, str(hook.get("session_id") or "x"),
                                 str(hook.get("agent_id") or "main"), fill, controller_limits())
         if reason is None:
             return 0
