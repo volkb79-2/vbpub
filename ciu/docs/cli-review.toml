@@ -6562,6 +6562,19 @@ effects = ["Parse-level case: the sandbox records the implementation call and ex
 test_ids = ["tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[up-option-spelling-79f53b33]"]
 
 [[cases]]
+id = "case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--mode/--mode"
+state = "active"
+decision = "accept"
+reviewed_signature = "sha256:c8b8bacc944a197f4edbe895efcf1d7613bb4c59c902468a7003c579b46ce122"
+rationale = "CIU-249: the named mode is accepted in exactly this spelling (no prefix abbreviation). It selects WHICH compose file set a stack renders (SPEC S7.12); behaviour behind it is pinned in tests/tests/test_ciu_249_modes.py."
+invocation = ["up", "--mode", "init"]
+expected_exit_status = 0
+expected_stdout_contains = ""
+expected_stderr_contains = ""
+effects = ["Parse-level case: the sandbox records the implementation call and executes nothing."]
+test_ids = ["tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[up-option-spelling-a042f69d]"]
+
+[[cases]]
 id = "case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--log-prefix-time-short/--log-prefix-time-short"
 state = "active"
 decision = "accept"

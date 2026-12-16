@@ -180,7 +180,10 @@ def _stub_native_pipeline(monkeypatch: pytest.MonkeyPatch, merged: dict) -> None
     monkeypatch.setattr(engine.composefile, "redact_config", lambda config, _specs: config)
     monkeypatch.setattr(engine.composefile, "generate_overlay", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(engine.composefile, "compose_process_env", lambda *_args, **_kwargs: {})
-    monkeypatch.setattr(engine.composefile, "compose_file_args", lambda *_args: ["-f", "compose.yml"])
+    monkeypatch.setattr(
+        engine.composefile, "compose_file_args",
+        lambda *_args, **_kwargs: ["-f", "compose.yml"],
+    )
     monkeypatch.setattr(engine, "compose_project_name", lambda *_args: "project-prod-stack")
     monkeypatch.setattr(engine, "guard_legacy_compose_project", lambda *_args: None)
 

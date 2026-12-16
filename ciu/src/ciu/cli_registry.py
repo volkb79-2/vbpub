@@ -926,6 +926,10 @@ def build_cli() -> Any:
                               "declares a healthy/completed requirement)", group="ACTION"),
         flag("--no-preflight", "skip host/provisioning preflight checks (break-glass)",
              group="BEHAVIOUR"),
+        value("--mode", "render the named mode this root declares in [deploy.modes.<name>] "
+                        "(CIU-249): its override template(s) merge over each stack's base render "
+                        "as real Compose overlays; without it the declared [deploy] default_mode "
+                        "applies", "NAME", group="MODE", dest="mode"),
         flag("--skip-check", "skip the `ciu check` static preflight that `ciu up` runs by default "
                              "(break-glass)", group="BEHAVIOUR", dest="skip_check"),
         flag("--render-toml", "(--dir) stop after rendering TOML", group="SINGLE STACK"),

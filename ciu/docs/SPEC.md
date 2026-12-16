@@ -1627,12 +1627,72 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
   deliberately keep the declared tags for existing consumers that require
   shared tags.
 
+- **S7.12** *Named operational modes — a mode is WHICH FILES GET RENDERED
+  (CIU-249 carve (a)).* A consumer root MAY declare named modes in its OWN
+  human-owned global config, under `[deploy]` — the table that already owns
+  named deployment parameter sets (S7.4 profiles = which stacks run here, S7.5c
+  layouts = which hosts get which bundles):
+  `[deploy] default_mode = "<name>"` and `[deploy.modes.<name>]` with
+  `compose_templates = ["<stack-relative template>", ...]`,
+  `env_overrides = { K = "V" }` and `repeat = "allow" | "refuse"` (default
+  `"allow"`). The mode name must match `^[A-Za-z0-9_-]+$` (it becomes part of a
+  rendered artifact's file name); `compose_templates` entries must be non-empty
+  paths RELATIVE to each stack's own directory (absolute paths and `..`
+  refuse); tables are strict — an unknown key under `[deploy.modes.<name>]`
+  refuses rather than being silently ignored.
+  `ciu up --mode <name>` selects one on **BOTH** paths (the profile path of
+  `deploy.build_argument_parser` and the single-stack `--dir` path of
+  `engine.main`); `--mode` is refused on an action that renders no compose (it
+  would be silently ignored) and with `--shipped` (a shipped stack renders no
+  CIU template). With no flag the root's declared `default_mode` applies; a
+  root that declares neither renders no mode at all and is byte-identical to
+  pre-CIU-249 behaviour. An unknown name refuses (exit 2) naming every mode
+  the consumer declared.
+  **Resolution is root-wide and happens in the engine, immediately after the
+  global render** — before the selection record, `ensure_workspace_network`
+  and every Docker mutation — so a root-wide `--mode` means one thing for
+  every selected stack, and an unknown name can never start a stack and fail
+  later. `[deploy.profiles]` keeps its own axis unchanged: modes select a file
+  set, profiles select a deployment scope (S7.4's "distinct concepts" rule).
+  A mode's `env_overrides` are applied to the process environment for the
+  duration of the invocation and restored (no permanent mutation, S8.4). A
+  mode's `repeat` is a DECLARED precondition axis: carve (a) validates and
+  exposes it to templates as `ciu.mode.repeat`, and enforcing it needs the
+  mode memory of CIU-249 carve (b), which is a separate package. Residue a
+  mode transition leaves is CIU-249 carve (c)'s job: the `up` path still
+  passes no `--remove-orphans`.
+  **Known limit carried into carve (c):** CIU's generated fragments (secrets,
+  configfiles, governance, ownership labels, the gitdir mount and the
+  container-name ownership guard) are computed from the BASE render only.
+  A container that exists solely in a mode's overlay therefore carries no
+  CIU ownership labels and is not name-guarded; the mode overlay is the
+  consumer's own file, and the transition that would have to reconcile it
+  is carve (c)'s job (the residue note above).
+  **In-template gate:** from the STACK render onward (stack TOML, compose,
+  configfiles and hooks) a resolved mode puts `ciu.mode = { name, repeat }`
+  in the render context, so a base template may branch
+  (`{% if ciu.mode.name == 'init' %}`) without any `{% include %}` — which
+  still has no Jinja loader today (CIU-249 fact 1, out of this package's
+  scope). The GLOBAL config render necessarily happens before resolution
+  (the declaration lives in it), so global templates cannot see a mode; a
+  template that must work with and without one tests
+  `{% if ciu.mode is defined %}`. The mode's `env_overrides` are likewise
+  visible only from the stack render onward.
+
 ## S8 — Compose execution
 
 - **S8.1** Per stack, the compose invocation is
   `docker compose -f ciu.compose.yml -f .ciu/ciu.compose.overlay.yml up -d`
   (the overlay is omitted only when the stack declares no secrets and no
-  configfiles).
+  configfiles). With a resolved mode (S7.12) the chain is
+  `-f ciu.compose.yml -f .ciu/rendered/<mode overlay> ... -f
+  .ciu/ciu.compose.overlay.yml`: the consumer's mode overlays merge AFTER the
+  base render and BEFORE every CIU-generated fragment, so CIU's materialized
+  secrets, configfiles, governance, ownership labels and gitdir mount are
+  never silently overridden by a mode template. A mode's templates are
+  resolved in each stack's own directory and are opt-in per stack: a stack
+  that does not carry one keeps its base render and says so (never a silent
+  no-op).
 
   *Why a separate overlay instead of injecting into the rendered
   `ciu.compose.yml` (informative):* both files are generated, but by
@@ -2646,6 +2706,7 @@ The manifest records registered syntax. The review catalog owns expected behavio
 | option:route:entrypoint:ciu/up/--deploy | option | --deploy | run each phase in order (the default action) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["up"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "ACTION", "hidden": false} |
 | option:route:entrypoint:ciu/up/--healthcheck | option | --healthcheck | run the S7.7 health gate (turns itself on when a selected stack declares a healthy/completed requirement) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["up"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "ACTION", "hidden": false} |
 | option:route:entrypoint:ciu/up/--no-preflight | option | --no-preflight | skip host/provisioning preflight checks (break-glass) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["up"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "BEHAVIOUR", "hidden": false} |
+| option:route:entrypoint:ciu/up/--mode | option | --mode | render the named mode this root declares in [deploy.modes.<name>] (CIU-249): its override template(s) merge over each stack's base render as real Compose overlays; without it the declared [deploy] default_mode applies | {"metavar": "NAME", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["up"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "MODE", "hidden": false} |
 | option:route:entrypoint:ciu/up/--skip-check | option | --skip-check | skip the `ciu check` static preflight that `ciu up` runs by default (break-glass) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["up"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "BEHAVIOUR", "hidden": false} |
 | option:route:entrypoint:ciu/up/--render-toml | option | --render-toml | (--dir) stop after rendering TOML | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["up"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "SINGLE STACK", "hidden": false} |
 | option:route:entrypoint:ciu/up/--print-context | option | --print-context | (--dir) print the template context | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["up"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "SINGLE STACK", "hidden": false} |
@@ -3386,6 +3447,7 @@ The invocation is an argv token list passed to the registered CLI, excluding the
 | case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--ksm/--ksm | option-spelling | {"members": ["option:route:entrypoint:ciu/up/--ksm"], "shape": {"option_id": "option:route:entrypoint:ciu/up/--ksm", "spelling": "--ksm"}} | ACCEPT | up --ksm | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[up-option-spelling-f9c9f4cb] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--layout/--layout | option-spelling | {"members": ["option:route:entrypoint:ciu/up/--layout"], "shape": {"option_id": "option:route:entrypoint:ciu/up/--layout", "spelling": "--layout"}} | ACCEPT | up --layout x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[up-option-spelling-79f53b33] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--log-prefix-time-short/--log-prefix-time-short | option-spelling | {"members": ["option:route:entrypoint:ciu/up/--log-prefix-time-short"], "shape": {"option_id": "option:route:entrypoint:ciu/up/--log-prefix-time-short", "spelling": "--log-prefix-time-short"}} | ACCEPT | up --log-prefix-time-short | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[up-option-spelling-48a88656] | The option is accepted in exactly this spelling (no prefix abbreviation). |
+| case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--mode/--mode | option-spelling | {"members": ["option:route:entrypoint:ciu/up/--mode"], "shape": {"option_id": "option:route:entrypoint:ciu/up/--mode", "spelling": "--mode"}} | ACCEPT | up --mode init | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[up-option-spelling-a042f69d] | CIU-249: the named mode is accepted in exactly this spelling (no prefix abbreviation). It selects WHICH compose file set a stack renders (SPEC S7.12); behaviour behind it is pinned in tests/tests/test_ciu_249_modes.py. |
 | case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--no-ksm/--no-ksm | option-spelling | {"members": ["option:route:entrypoint:ciu/up/--no-ksm"], "shape": {"option_id": "option:route:entrypoint:ciu/up/--no-ksm", "spelling": "--no-ksm"}} | ACCEPT | up --no-ksm | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[up-option-spelling-22993d22] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--no-preflight/--no-preflight | option-spelling | {"members": ["option:route:entrypoint:ciu/up/--no-preflight"], "shape": {"option_id": "option:route:entrypoint:ciu/up/--no-preflight", "spelling": "--no-preflight"}} | ACCEPT | up --no-preflight | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[up-option-spelling-6dc70b94] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--phases/--phases | option-spelling | {"members": ["option:route:entrypoint:ciu/up/--phases"], "shape": {"option_id": "option:route:entrypoint:ciu/up/--phases", "spelling": "--phases"}} | ACCEPT | up --phases x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[up-option-spelling-aa11bc70] | The option is accepted in exactly this spelling (no prefix abbreviation). |

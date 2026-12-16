@@ -85,6 +85,13 @@ CLOSED_PUBLIC_VALUES = {
     "recovery-required",
     # terminal removal status
     "removed",
+    # named operational modes (CIU-249)
+    "modes",
+    "default_mode",
+    "compose_templates",
+    "repeat",
+    "refuse",
+    "--mode",
     # recovery statuses
     "checkout-incomplete",
     "env-generation-failed",
@@ -217,6 +224,19 @@ def test_every_closed_public_value_appears_in_the_documents():
     corpus = "\n".join(doc.read_text(encoding="utf-8") for doc in DOCS)
     missing = sorted(v for v in CLOSED_PUBLIC_VALUES if v not in corpus)
     assert missing == []
+
+
+def test_the_documented_mode_example_is_a_valid_declaration():
+    """A-270 corollary (CIU-249): the paste-able mode example must not only
+    parse — it must pass the SHIPPED mode validator, so the documents cannot
+    describe a declaration ciu refuses."""
+    consumers = REPO_ROOT / "docs" / "CONSUMERS.md"
+    examples = [b for b in _toml_blocks(consumers) if "deploy.modes" in b]
+    assert examples, "CONSUMERS.md must carry a paste-able [deploy.modes] example"
+    for block in examples:
+        parsed = config_model.parse_toml_string(block, "CONSUMERS.md CIU-249")
+        config_model.validate_declared_features(parsed, {})
+        assert config_model.resolve_mode(parsed) is not None
 
 
 def test_new_v7_workflows_are_explained_in_all_three_user_documents():

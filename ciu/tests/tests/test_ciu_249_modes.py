@@ -21,6 +21,7 @@ template name was passed.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -47,7 +48,14 @@ MODES_TABLES = (
     'repeat = "refuse"\n'
     "\n[deploy.modes.configure]\n"
     'compose_templates = ["ciu.compose.configure.yml.j2"]\n'
+    "\n[deploy.modes.plain]\n"
+    'compose_templates = ["fragments/extra-services.yml"]\n'
 )
+
+# A mode may name a STATIC compose fragment (no Jinja) — it is published into
+# .ciu/rendered/ verbatim so ONE teardown (reset_service) still covers it.
+PLAIN_FRAGMENT = "services:\n  plainonly:\n    image: busybox:1.36\n"
+
 
 # The mode's override templates live in the STACK's own directory, next to the
 # base template. They are Jinja templates rendered with the guarded config, so
@@ -80,18 +88,24 @@ def repo(tmp_path, monkeypatch, shared_test_repo_read_lock):
     return root
 
 
-def _declare_modes(repo_root: Path) -> Path:
-    """Declare the modes in the CONSUMER's committed global config."""
+def _declare_modes(
+    repo_root: Path,
+    *,
+    deploy_lines: tuple[str, ...] = ('default_mode = "normal"',),
+    tables: str = MODES_TABLES,
+) -> Path:
+    """Declare the modes in the CONSUMER's committed global config.
+
+    ``[deploy]`` is already declared in that file, so a default or a bad
+    ``modes`` value is inserted INSIDE that table rather than reopening it
+    (TOML forbids defining a table twice).
+    """
     path = repo_root / "ciu.global.defaults.toml.j2"
     text = path.read_text(encoding="utf-8")
     assert 'log_level = "INFO"' in text, "fixture global config shape changed"
-    text = text.replace(
-        'log_level = "INFO"',
-        'log_level = "INFO"\n# CIU-249: the consumer declares its modes and its default.\n'
-        'default_mode = "normal"',
-        1,
-    )
-    path.write_text(text + MODES_TABLES, encoding="utf-8")
+    insertion = "".join(f"\n{line}" for line in deploy_lines)
+    text = text.replace('log_level = "INFO"', 'log_level = "INFO"' + insertion, 1)
+    path.write_text(text + tables, encoding="utf-8")
     return path
 
 
@@ -101,6 +115,9 @@ def _stack_with_mode_templates(repo_root: Path) -> Path:
     (stack / "ciu.compose.configure.yml.j2").write_text(
         CONFIGURE_TEMPLATE, encoding="utf-8"
     )
+    fragments = stack / "fragments"
+    fragments.mkdir()
+    (fragments / "extra-services.yml").write_text(PLAIN_FRAGMENT, encoding="utf-8")
     return stack
 
 
@@ -136,7 +153,7 @@ def _deploy(monkeypatch, repo_root: Path, names, *, mode=_UNSET) -> int:
 def test_resolve_mode_returns_the_declared_default(repo):
     """A bare `ciu up` renders the CONSUMER's declared default mode."""
     _declare_modes(repo)
-    global_cfg = config_model.render_global_chain(repo, repo, write_rendered=False)
+    global_cfg = deploy.load_global_config(repo, write_rendered=False)
     mode = config_model.resolve_mode(global_cfg)
     assert mode is not None
     assert mode.name == "normal"
@@ -146,14 +163,14 @@ def test_resolve_mode_returns_the_declared_default(repo):
 
 def test_resolve_mode_without_any_declaration_is_no_mode_at_all(repo):
     """A root that declares no modes keeps today's render byte-identical."""
-    global_cfg = config_model.render_global_chain(repo, repo, write_rendered=False)
+    global_cfg = deploy.load_global_config(repo, write_rendered=False)
     assert config_model.resolve_mode(global_cfg) is None
 
 
 def test_resolve_mode_exposes_the_precondition_axis_to_templates(repo):
     """carve (b) ENFORCES it; carve (a) must not make it impossible to DECLARE."""
     _declare_modes(repo)
-    global_cfg = config_model.render_global_chain(repo, repo, write_rendered=False)
+    global_cfg = deploy.load_global_config(repo, write_rendered=False)
     init = config_model.resolve_mode(global_cfg, "init")
     assert init is not None
     assert init.compose_templates == ("ciu.compose.init.yml.j2",)
@@ -164,7 +181,7 @@ def test_resolve_mode_exposes_the_precondition_axis_to_templates(repo):
 
 def test_an_unknown_mode_names_every_mode_the_consumer_declared(repo):
     _declare_modes(repo)
-    global_cfg = config_model.render_global_chain(repo, repo, write_rendered=False)
+    global_cfg = deploy.load_global_config(repo, write_rendered=False)
     with pytest.raises(ValueError) as excinfo:
         config_model.resolve_mode(global_cfg, "reinstall")
     message = str(excinfo.value)
@@ -174,46 +191,50 @@ def test_an_unknown_mode_names_every_mode_the_consumer_declared(repo):
 
 
 @pytest.mark.parametrize(
-    "tables,promise",
+    "deploy_lines,tables,promise",
     [
         # a mode table that is not a table at all
-        ("\n[deploy]\ndefault_mode = 'normal'\n[deploy.modes]\nnormal = 3\n",
+        ('default_mode = "normal"', "\n[deploy.modes]\nnormal = 3\n",
          "must be a table"),
         # an unknown key would otherwise be silently ignored
-        ("\n[deploy]\ndefault_mode = 'normal'\n[deploy.modes.normal]\nrepeats = 'allow'\n",
-         "unknown key"),
+        ('default_mode = "normal"',
+         "\n[deploy.modes.normal]\nrepeats = 'allow'\n", "unknown key"),
         # a closed vocabulary is refused rather than reinterpreted
-        ("\n[deploy]\ndefault_mode = 'normal'\n[deploy.modes.normal]\nrepeat = 'never'\n",
+        ('default_mode = "normal"', "\n[deploy.modes.normal]\nrepeat = 'never'\n",
          "repeat"),
         # compose_templates must be a list of relative file names
-        ("\n[deploy]\ndefault_mode = 'normal'\n"
-         "[deploy.modes.normal]\ncompose_templates = 'ciu.compose.x.yml.j2'\n",
+        ('default_mode = "normal"',
+         "\n[deploy.modes.normal]\ncompose_templates = 'ciu.compose.x.yml.j2'\n",
          "list"),
-        ("\n[deploy]\ndefault_mode = 'normal'\n"
-         "[deploy.modes.normal]\ncompose_templates = ['/etc/passwd.yml']\n",
+        ('default_mode = "normal"',
+         "\n[deploy.modes.normal]\ncompose_templates = ['/etc/passwd.yml']\n",
          "relative"),
-        ("\n[deploy]\ndefault_mode = 'normal'\n"
-         "[deploy.modes.normal]\ncompose_templates = ['../escape.yml']\n",
+        ('default_mode = "normal"',
+         "\n[deploy.modes.normal]\ncompose_templates = ['../escape.yml']\n",
          "relative"),
+        ('default_mode = "normal"',
+         "\n[deploy.modes.normal]\ncompose_templates = [5]\n", "list"),
+        ('default_mode = "normal"',
+         "\n[deploy.modes.normal]\ncompose_templates = ['']\n", "non-empty"),
         # env_overrides mirrors S7.4's shape
-        ("\n[deploy]\ndefault_mode = 'normal'\n[deploy.modes.normal]\nenv_overrides = 5\n",
-         "env_overrides"),
-        ("\n[deploy]\ndefault_mode = 'normal'\n"
-         "[deploy.modes.normal.env_overrides]\nK = 5\n", "env_overrides"),
+        ('default_mode = "normal"',
+         "\n[deploy.modes.normal]\nenv_overrides = 5\n", "env_overrides"),
+        ('default_mode = "normal"',
+         "\n[deploy.modes.normal.env_overrides]\nK = 5\n", "env_overrides"),
         # a mode name is used in a rendered artifact's file name
-        ("\n[deploy]\ndefault_mode = 'normal'\n[deploy.modes.'bad name']\n", "mode name"),
+        ('default_mode = "normal"', "\n[deploy.modes.'bad name']\n", "mode name"),
         # a declared default that names no declared mode is a dangling reference
-        ("\n[deploy]\ndefault_mode = 'missing'\n[deploy.modes.normal]\n", "default_mode"),
-        # a default with NO modes table at all is the same dangling reference
-        ("\n[deploy]\ndefault_mode = 'missing'\n", "default_mode"),
+        ('default_mode = "missing"', "\n[deploy.modes.normal]\n", "default_mode"),
+        ('default_mode = "missing"', "", "default_mode"),
+        # a default that is not even a string is the same dangling reference
+        ("default_mode = 5", "", "default_mode"),
         # modes that are not a table cannot be indexed by name
-        ("\n[deploy]\nmodes = 4\n", "[deploy.modes]"),
+        ("modes = 4", "", "[deploy.modes]"),
     ],
 )
-def test_a_malformed_mode_declaration_refuses(repo, tables, promise):
-    path = repo / "ciu.global.defaults.toml.j2"
-    path.write_text(path.read_text(encoding="utf-8") + tables, encoding="utf-8")
-    global_cfg = config_model.render_global_chain(repo, repo, write_rendered=False)
+def test_a_malformed_mode_declaration_refuses(repo, deploy_lines, tables, promise):
+    _declare_modes(repo, deploy_lines=deploy_lines, tables=tables)
+    global_cfg = deploy.load_global_config(repo, write_rendered=False)
     with pytest.raises(ValueError) as excinfo:
         config_model.validate_declared_features(global_cfg, {})
     assert promise in str(excinfo.value), str(excinfo.value)
@@ -355,6 +376,103 @@ def test_compose_file_args_inserts_mode_overlays_between_base_and_ciu_overlays()
         "-f", ".ciu/rendered/ciu.compose.configure.yml",
         "-f", ".ciu/ciu.compose.overlay.yml",
     ]
+
+
+def test_a_plain_compose_fragment_mode_is_published_verbatim(repo, monkeypatch):
+    """A static (non-Jinja) fragment needs no render, only one artifact home."""
+    _declare_modes(repo)
+    stack = _stack_with_mode_templates(repo)
+    assert _deploy(monkeypatch, repo, None, mode="plain") == 0
+    overlay = _rendered(stack, "extra-services.yml").read_text(encoding="utf-8")
+    assert overlay == PLAIN_FRAGMENT
+    assert "plainonly" in overlay
+
+
+def test_a_root_that_declares_no_modes_refuses_one_and_names_none(repo):
+    """`(none)` is a real answer, not an empty string in a refusal."""
+    with pytest.raises(ValueError) as excinfo:
+        config_model.resolve_mode({}, "init")
+    assert "(none)" in str(excinfo.value)
+
+
+def test_resolve_mode_without_a_deploy_table_is_no_mode():
+    assert config_model.resolve_mode({}) is None
+    assert config_model.resolve_mode({"deploy": "not-a-table"}) is None
+
+
+def test_validate_modes_is_a_noop_without_a_deploy_table():
+    """A root whose [deploy] is absent (or malformed elsewhere) must not trip here."""
+    config_model.validate_modes({})
+    config_model.validate_modes({"deploy": "not-a-table"})
+
+
+def test_a_non_table_modes_value_is_treated_as_no_declaration():
+    """`validate_modes` refuses it eagerly; a bare resolve never invents one."""
+    with pytest.raises(ValueError):
+        config_model.resolve_mode({"deploy": {"modes": 4}}, "init")
+
+
+def test_mode_env_overrides_are_reversible(monkeypatch):
+    """Carve (a) never leaves a mode's environment behind for the next call."""
+    monkeypatch.setenv("CIU_MODE_EXISTING", "before")
+    monkeypatch.delenv("CIU_MODE_FRESH", raising=False)
+    saved = engine._apply_mode_env(
+        {"CIU_MODE_EXISTING": "during", "CIU_MODE_FRESH": "value"}
+    )
+    assert os.environ["CIU_MODE_EXISTING"] == "during"
+    assert os.environ["CIU_MODE_FRESH"] == "value"
+    engine._restore_mode_env(saved)
+    assert os.environ["CIU_MODE_EXISTING"] == "before"
+    assert "CIU_MODE_FRESH" not in os.environ
+
+
+def test_write_rendered_mode_overlay_publishes_one_artifact(tmp_path):
+    relative = composefile.write_rendered_mode_overlay(
+        tmp_path, "ciu.compose.init.yml.j2", "services: {}\n"
+    )
+    assert relative == ".ciu/rendered/ciu.compose.init.yml"
+    assert (tmp_path / relative).read_text(encoding="utf-8") == "services: {}\n"
+    assert not list((tmp_path / ".ciu" / "rendered").glob("*.tmp"))
+
+
+def test_compose_file_args_without_a_mode_is_unchanged():
+    """Every existing root: the `-f` chain it had before CIU-249, byte-identical."""
+    args = composefile.compose_file_args(tmp_path, "overlay.yml")
+    assert args == ["-f", "ciu.compose.yml", "-f", ".ciu/ciu.compose.overlay.yml"]
+    assert composefile.compose_file_args(tmp_path, None) == ["-f", "ciu.compose.yml"]
+
+
+def test_mode_overlay_target_refuses_a_name_with_no_file_part():
+    with pytest.raises(ValueError):
+        composefile.mode_overlay_target(".j2")
+
+
+def test_mode_overlay_target_keeps_a_static_fragments_extension():
+    assert composefile.mode_overlay_target("fragments/extra-services.yml") == (
+        ".ciu/rendered/extra-services.yml"
+    )
+
+
+def test_mode_applied_to_a_non_deploy_action_refuses(repo, monkeypatch, capsys):
+    """`--mode` selects a RENDER; an action that renders no compose must refuse it."""
+    _declare_modes(repo)
+    monkeypatch.chdir(repo)
+    rc = deploy.main(["--check", "--mode", "init"])
+    assert rc == 2
+    captured = capsys.readouterr()
+    assert "CIU-249" in (captured.out + captured.err)
+
+
+def test_a_shipped_stack_states_that_the_mode_does_not_apply(repo, monkeypatch, capsys):
+    """A shipped stack renders no CIU template; the skip is announced per stack."""
+    stack = _add_stack(repo)
+    monkeypatch.setattr(engine, "run_shipped", lambda *a, **k: {"status": "success"})
+    assert deploy._run_stack(
+        stack, env={}, compose_profiles=[], mode_name="init",
+        dry_run=True, update_cert_permission=False, shipped=True,
+    ) is True
+    out = capsys.readouterr().out
+    assert "[CIU-249]" in out and "shipped stack" in out
 
 
 def test_mode_overlay_target_names_a_rendered_artifact_beside_the_base():

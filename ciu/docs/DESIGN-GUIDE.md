@@ -1111,6 +1111,64 @@ bootstrap material, never delivered to stacks; (3) a host store under
 SPEC-V8 S10.6.1 keeps one store per instance and has the same gap; the v8
 spelling of this source is open, only the directive name would be lost.
 
+## Why a mode is WHICH FILES GET RENDERED, and not a compose profile (CIU-249)
+
+**The decision (operator, 2026-12-16).** A *mode* is which files get rendered,
+and `--mode` **absorbs** the `--extend` mechanism's shape (one extra compose
+file merged onto the stack) rather than sitting beside it as a second mechanism.
+
+Four alternatives were available and all four were rejected:
+
+| alternative | why not |
+|---|---|
+| Docker Compose `profiles:` | the entry forbids it: compose's service-level profiles are unrelated to ciu's `[deploy.profiles]`, and they carry **no ordering and no postcondition** — which is exactly what a one-time install step needs. |
+| `{% include %}` in one base template | `render_compose` builds its Jinja `Environment` **with no loader**, so `{% include %}` raises `TypeError: no loader for this environment specified`. Requiring it would have forced a Jinja-loader package into a mode package; ciu's own sanctioned in-template gate is `{% if %}` + a documented context value, and S7.12 gives templates `ciu.mode` for exactly that. |
+| a second `--extend`-style flag for `ciu up` | two mechanisms that both merge a compose file is the defect, not the fix: `--extend` remains a `ciu run` one-shot concept (a file merged onto a fresh container), and a stack render is a different axis. Modes reuse `compose_file_args`'s one merge mechanism. |
+| a per-stack `[<root>.modes]` table | one `--mode` flag must mean one thing for every selected stack, so the declaration has to be root-wide. A per-stack table would let two stacks disagree about what `init` names. |
+
+**Why the spelling is `[deploy.modes.<name>]`.** `[deploy]` is already the
+table of *named sets of deployment parameters*: `[deploy.profiles.<name>]`
+(which stacks run on this host, S7.4) and `[deploy.layouts.<name>]` (which
+hosts get which bundles, S7.5c). A mode is the third such set — which file set
+a stack renders — so it belongs in the same place, is validated by the same
+`validate_declared_features` pass, and reads naturally beside `--profile` on
+the command line. `[deploy.profiles]` itself is untouched: a profile selects a
+deployment scope, a mode selects a file set. They are different axes and S7.4's
+"distinct concepts, documented side-by-side" rule is what keeps them apart.
+
+**Why the mode's overlays merge BEFORE CIU's generated fragments.** A Compose
+overlay's own keys win over the files before it. The mode is the consumer's
+file set; `.ciu/ciu.compose.overlay.yml` is CIU's machine-derived wiring
+(secret-store and configfile paths that embed `PHYSICAL_REPO_ROOT`,
+governance injection, ownership labels, the gitdir mount). Putting the
+consumer's overlay last would let a mode template silently override a
+materialized secret mount — the exact class of "the render says one thing, the
+container does another" defect `compose_file_args` exists to prevent. The
+order is stated as a contract in S8.1 because it is load-bearing, not cosmetic.
+
+**Why resolution is root-wide and happens in the engine, early.** It sits
+immediately after the global render and before the selection record,
+`ensure_workspace_network` and every Docker mutation: an unknown mode name is a
+config refusal (exit 2) naming every declared mode, never a stack that starts
+and then fails. `--mode` on an action that renders no compose, or together with
+`--shipped`, is refused rather than accepted and ignored — a flag that
+silently does nothing is a masked default, not a safety net.
+
+**Why a mode template is opt-in PER STACK.** A root-wide mode names a file that
+some selected stacks may legitimately not have (a database stack has no
+installer). Silently skipping those would make `--mode init` do nothing on some
+stacks with no trace; refusing outright would make the mode unusable in a
+mixed root. The middle is the honest one: the stack keeps its base render and
+CIU prints one `[CIU-249]` line naming the stack and the missing file.
+
+**What this package deliberately does NOT build.** `repeat = "refuse"` is
+declared and validated and readable (`ciu.mode.repeat`) but not enforced: that
+needs mode memory in `.ciu`, which is CIU-249 carve (b) — with it, `--mode init`
+on an already-installed volume refuses and never re-runs the install. Residue a
+transition leaves is carve (c): the `up` path passes no `--remove-orphans`, so
+an init-only container survives a switch back to `normal` until (c) owns the
+removal. Both are separate packages by the entry's own carve note.
+
 ## Rejected alternatives
 
 - **SemVer-based feature inference** — rejected: a version bump carries no
