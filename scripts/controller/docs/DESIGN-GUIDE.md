@@ -901,6 +901,56 @@ seconds makes a long wait visible. It does not invent a lock path or launch
 outside the configured locks. The command runs from the caller's project
 directory so Run-Gate reads that project's lane declaration.
 
+## Admission occupancy is a record, not an inference from an mtime
+
+Remote-gate admission state exists ONLY as `flock`s on
+`$CONTROLLER_HOME/remote-gate-locks/<host>.<admit|slotN>`. Until AGC-56 nothing
+exposed that state, so every "who holds this host" answer was derived from a
+file mtime or from `/proc/locks` -- and both are actively wrong rather than
+merely uninformed:
+
+- an mtime answers "when did this file last change". `v1001.slot5` carried
+  `08:08:48` and was FREE while `slot1..3` carried `11:17:31` and were HELD,
+  and `slot4` carried the same `11:17:31` and was FREE: one mtime value covered
+  both a held and a free slot. A peer's "all eight v1001 slots FREE" came from
+  this reading while its own clients held four.
+- `/proc/locks` is not a usable signal: `grep -c <inode> /proc/locks` returned 0
+  for inodes that were provably held.
+
+The sound read is `flock -n "<slot file>" true` (exit 0 free, non-zero held).
+It agreed exactly with a `/proc/<pid>/fd` link count (slots 1-3 HELD, 4-8 FREE)
+on both hosts at 11:32, 11:39 and 11:42. `remote-gate.sh status --occupancy`
+(and its pass-through `ctl gate-slots`) IS that read, and it is the only
+supported one: it takes each flock and drops it immediately, so a monitoring
+command can never hold a slot and make the next lane wait.
+
+The flock is the source of truth but cannot say WHO holds it, so the acquisition
+path writes `<host>.slot<N>.holder` beside each slot it takes (`pid`, `run`,
+`weight`, `started_utc`, `host`, `slot`, `controller_home`; one `KEY=value` per
+line, written through a temporary and renamed) and removes it on release -- only
+in the process that owns the slots, because closing a subshell's inherited
+descriptor does not release the owner's lock and removing the record there would
+erase a held slot's identity for the rest of the run. The record is deliberately
+ADVISORY, and the reader combines the two facts instead of trusting either: with
+the flock held it prints the record's identity, and with the flock free it prints
+`STALE-RECORD` plus the recorded pid's presence, because a killed writer that
+never reached its release leaves a record that would otherwise read as an
+occupied slot. A held slot whose recorded pid is absent is still HELD (the lock
+is the admission), and a slot file the reader cannot open is `UNREADABLE`, never
+`HELD`: a failed read is not occupancy.
+
+`controller_home` is in the record because the lock directory is
+per-`CONTROLLER_HOME` (the open AGC-30 clause: two controller homes can
+over-admit the same host and see only their own locks). That reconciliation is
+out of scope here; the field exists so a later fix can attribute a record to the
+home that wrote it instead of guessing from a pid.
+
+Rejected alternatives: reading mtimes (wrong in both directions, and the failure
+reads as a confident answer); parsing `/proc/locks` (wrong for held inodes);
+lets-`status`-take-a-slot (it would turn a read into an admission and starve the
+next lane); and letting the record be authoritative (it cannot be, because a
+killed writer's record outlives its lock).
+
 ## Bounded session read-back
 
 The compaction recipe for Claude Code controllers is the `readback` preset of

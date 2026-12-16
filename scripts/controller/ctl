@@ -40,6 +40,10 @@
 #                                  SUBMITTED a paste -- a busy composer can hold one.
 #   wait-pane <pane> [SECS]        shorthand for `pane wait-idle`
 #   status                         read-only controller snapshot
+#   gate-slots [host]              READ-ONLY remote-gate admission occupancy: per slot HELD (with the
+#                                  holder's pid, run, weight and start) or FREE, `STALE-RECORD` when a
+#                                  record survives a free flock. Pass-through to
+#                                  `remote-gate.sh status --occupancy`; it takes no lock.
 #   config                         which configuration layers are read
 #   accounts                       account label -> provider -> home
 #   models                         the provider's model catalog
@@ -190,6 +194,9 @@ case $verb in
   pane) run ctl-pane.sh "$@" ;;
   wait-pane) shift; run ctl-pane.sh wait-idle "$@" ;;
   status) run ctl-status.sh "$@" ;;
+  # Pure pass-through, like every verb here: the READ lives in remote-gate.sh (it needs the slot geometry and
+  # the record format, which ctl does not know), and this arm only forwards the arguments unchanged.
+  gate-slots) run remote-gate.sh status --occupancy "$@" ;;
   models) run codex-models.sh "$@" ;;
   doctor) run ctl-doctor.sh "$@" ;;
   accounts)
