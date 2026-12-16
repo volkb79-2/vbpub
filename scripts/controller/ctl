@@ -5,15 +5,18 @@
 # to the script that already implements it (nothing changes behaviour here).
 #
 # usage: ctl [-H|--harness pi|codex|claude|opencode] <verb> [args...]
+# `-H` is a ctl-level flag and MUST precede the verb, e.g. `ctl -H claude start ...`.
 #
 # verbs:
-#   start    -H pi|codex|claude    start (or resume) a controller/window (opencode is REFUSED; see `ctl harness`)
-#   resume   -H pi|claude        resume the role's recorded session (claude takes the id)
-#   restart  -H pi|claude --compact|--new
+#   new      <project> --account LABEL
+#                                  create STATE.md from the shipped skeleton and print the exact launch line
+#   start    (with -H pi|codex|claude) start (or resume) a controller/window (opencode is REFUSED; see `ctl harness`)
+#   resume   (with -H pi|claude) resume the role's recorded session (claude takes the id)
+#   restart  (with -H pi|claude) --compact|--new
 #                                  replace a pane's context (compact retains jobs,
 #                                  new is a clean slate)
-#   job      -H pi|codex|opencode|claude  run an implementation job to completion
-#   review   -H pi|codex|claude    run a review to completion
+#   job      (with -H pi|codex|opencode|claude) run an implementation job to completion
+#   review   (with -H pi|codex|claude) run a review to completion
 #
 # EVERY VERB also takes `-r|--role implementer|reviewer|series-reviewer`, the
 # cross-harness role (AGC-10). It is exported as AGENT_ROLE and the harness
@@ -112,6 +115,7 @@ run() { # $1 = script name in this directory; remaining = its argv
 }
 
 case $verb in
+  new) run ctl-new.py "$@" ;;
   start)
     case $harness in
       pi) run pi-ctl-launch.sh "$@" ;;
