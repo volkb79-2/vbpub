@@ -88,6 +88,7 @@ from .workspace_env import (  # P8 contract — relied on exactly, never edited 
     bootstrap_workspace_env,
     enforce_standalone_root,
     ensure_workspace_network,
+    refuse_offline_gid,
     generated_facts_path,
     read_generated_facts,
     resolve_env_root,
@@ -389,6 +390,9 @@ Examples:
 
     parser.add_argument("--generate-env", action="store_true",
                         help="Generate ciu.env with autodetected values (S2.8 bootstrap)")
+    parser.add_argument("--online", action="store_true",
+                        help="Derive a real Docker identity even though this root "
+                             "declares `[ciu] offline = true` (CIU-248 host lane)")
     parser.add_argument("--version", action="version", version=f"ciu {get_cli_version()}")
     parser.add_argument("--update-cert-permission", action="store_true",
                         help="Update Let's Encrypt cert permissions (requires root)")
@@ -2604,9 +2608,17 @@ def main_execution(
                 allow_identity_repair=(
                     not dry_run and not print_context and not render_toml
                 ),
+                offline=dry_run,
             )
         except WorkspaceEnvError:
             raise  # exit 3 via main()
+
+        # CIU-248: an offline root's identity carries the placeholder Docker
+        # group id. Renders, print-context and dry runs never consume it; every
+        # verb that would create hostdirs, materialize secrets or start a
+        # container refuses here, BEFORE any of that work begins.
+        if not (dry_run or render_toml or print_context):
+            refuse_offline_gid()
 
         # S1.2 — enforce from working_dir (the invocation / --dir target), the same
         # source deploy.py's render path now uses via the shared helper.
@@ -3347,7 +3359,10 @@ def run_shipped(
             update_cert_permission=update_cert_permission,
             required_keys=REQUIRED_KEYS_CORE,
             allow_identity_repair=not dry_run,
+            offline=dry_run,
         )
+        if not dry_run:
+            refuse_offline_gid()
 
         repo_root = resolve_env_root(working_dir, define_root, GLOBAL_CONFIG_DEFAULTS)
         os.environ["REPO_ROOT"] = str(repo_root)
@@ -3748,7 +3763,12 @@ def main(argv: Optional[list] = None) -> int:
             env_root = resolve_env_root(
                 start_dir=args.dir, define_root=args.define_root, defaults_filename=GLOBAL_CONFIG_DEFAULTS,
             )
-            env_path = bootstrap_env_init(env_root)  # S2.8 single bootstrap
+            # CIU-248: `--dry-run` must create nothing (the network create and
+            # TLS probe are Docker effects), and `--online` is the explicit
+            # host-lane escape for a root that declares `[ciu] offline = true`.
+            env_path = bootstrap_env_init(  # S2.8 single bootstrap
+                env_root, offline=args.dry_run, online=args.online,
+            )
             print(f"[SUCCESS] Generated {env_path}", flush=True)
             return 0
         except SystemExit:

@@ -38,6 +38,28 @@ STANDALONE_ROOT_PATTERN = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
+# --- CIU-248: a consumer root's OFFLINE lane -------------------------------
+# A property of the ROOT, declared in the root's own committed
+# ``ciu.global.defaults.toml.j2``, exactly like ``standalone_root`` above — and
+# read as TEXT for the same reason: ``ciu env generate`` and ``up --dry-run``
+# must decide this BEFORE any config has been rendered.
+#
+# Deliberately NOT an ambient environment variable a lane exports (an ambient
+# switch is how this estate got the ``DOCKER_GID=0`` footgun), and deliberately
+# NOT ``CIU_TEST_SUITE``: SPEC S2.8a reserves that name as "a test-suite signal
+# and nothing else", and setting it in a consumer project would disable the
+# network join of any real provisioning run in that environment.
+OFFLINE_SECTION = "ciu"
+OFFLINE_KEY_PATTERN = re.compile(
+    r"^\s*offline\s*=\s*true\s*(?:#.*)?$", re.IGNORECASE
+)
+# The DOCKER_GID an offline root writes: it keeps the S2.2 key present and
+# non-empty while being recognisably NOT a gid. A value copied out of an
+# offline checkout into a real one is REFUSED by the runtime verbs
+# (``refuse_offline_gid``) instead of silently mounting a socket as some
+# unrelated group (CIU-248's measured footgun).
+OFFLINE_GID_PLACEHOLDER = "offline"
+
 
 ENV_FILE_NAME = WORKSPACE_ENV
 
@@ -319,6 +341,31 @@ def load_workspace_env(start_dir: Path, override: bool = False) -> Dict[str, str
     return values
 
 
+def refuse_offline_gid(verb: str = "ciu up") -> None:
+    """Refuse to consume an offline root's placeholder Docker group id (CIU-248).
+
+    ``[ciu] offline = true`` deliberately derives no gid, so the generated
+    record carries ``OFFLINE_GID_PLACEHOLDER``. Rendering and validation consume
+    it harmlessly; a verb that starts containers must not, because
+    ``--user uid:<placeholder>`` would fail inside Docker with an unrelated
+    error, and a record copied into a real workspace would mount a socket under
+    the wrong group. The refusal names the supported escape: regenerate with
+    ``--online`` where a socket is reachable.
+    """
+    if os.environ.get("DOCKER_GID", "") != OFFLINE_GID_PLACEHOLDER:
+        return
+    raise WorkspaceEnvError(
+        f"{verb} starts containers and needs a real Docker group id, but this "
+        f"checkout's identity carries the offline placeholder "
+        f"(DOCKER_GID={OFFLINE_GID_PLACEHOLDER}). It was written because the "
+        "root declares `[ciu] offline = true` in its "
+        "ciu.global.defaults.toml.j2 (CIU-248): offline identity is for "
+        "rendering and validating, never for starting containers. "
+        "Remedy: on a host that reaches a Docker socket, run "
+        "`ciu env generate --online` (or export DOCKER_GID=<gid>) and re-run."
+    )
+
+
 def ensure_workspace_env(required_keys: Iterable[str]) -> None:
     """Ensure required environment variables are present.
 
@@ -366,6 +413,43 @@ def detect_standalone_root(start_dir: Path) -> Optional[Path]:
             break
         current = current.parent
     return None
+
+
+def offline_declared(start_dir: Path) -> bool:
+    """True when the nearest root config declares ``[ciu] offline = true``.
+
+    Walks up from *start_dir* exactly as :func:`detect_standalone_root` does, so
+    a stack directory inside an offline root answers for its root. The key is
+    matched only while inside the ``[ciu]`` table, so an ``offline`` key of some
+    other table cannot turn the mode on by accident.
+
+    The file is read as TEXT, not TOML: this runs before the config chain is
+    rendered (the template still carries ``@@...@@`` scaffold tokens and
+    ``$VAR`` expansions), which is also why ``standalone_root`` is read this
+    way.
+    """
+    current = start_dir.resolve()
+    while True:
+        candidate = current / GLOBAL_CONFIG_DEFAULTS
+        if candidate.exists():
+            try:
+                content = candidate.read_text(encoding="utf-8")
+            except OSError:
+                content = ""
+            section = ""
+            for line in content.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("["):
+                    section = stripped.lstrip("[").split("]")[0].strip()
+                    continue
+                if (
+                    section == OFFLINE_SECTION
+                    and OFFLINE_KEY_PATTERN.match(line)
+                ):
+                    return True
+        if current == current.parent:
+            return False
+        current = current.parent
 
 
 def enforce_standalone_root(start_dir: Path) -> None:
@@ -569,8 +653,11 @@ def _detect_docker_gid() -> str:
             f"{', '.join(candidates)} and there is no `docker` group. "
             "Remedy: set DOCKER_HOST=unix:///path/to/docker.sock to the socket "
             "this environment uses (its group is read from it), or export "
-            "DOCKER_GID=<gid>; a root that does not use Docker needs neither "
-            "(`ciu worktree create` prepares it without)."
+            "DOCKER_GID=<gid>. A root whose lane only renders and validates "
+            "needs neither: declare `offline = true` in the `[ciu]` table of its "
+            "own ciu.global.defaults.toml.j2 (CIU-248). A root that STARTS "
+            "containers needs a socket, and on a host that has one "
+            "`ciu env generate --online` derives the gid for such a root."
         )
 
 
@@ -692,7 +779,20 @@ def _physical_root_from_mountinfo(repo_root: Path) -> Optional[Path]:
     return best_root / resolved.relative_to(best_dest)
 
 
-def _detect_physical_repo_root(repo_root: Path) -> Path:
+def _physical_root_for(repo_root: Path, offline: bool) -> Path:
+    """`_detect_physical_repo_root`, told about offline mode only when it is on.
+
+    The keyword reaches the ONE place it changes anything (the Docker daemon
+    fallback probe). Passing it unconditionally would break every existing
+    single-argument stub of this seam for no behavioural gain, so it is passed
+    only for an offline root.
+    """
+    if offline:
+        return _detect_physical_repo_root(repo_root, offline=True)
+    return _detect_physical_repo_root(repo_root)
+
+
+def _detect_physical_repo_root(repo_root: Path, *, offline: bool = False) -> Path:
     """Contract precedence (SPEC.md S2.7): pre-set env (when consistent) ->
     mountinfo -> docker-ps devcontainer-origin label -> identity.
 
@@ -736,6 +836,13 @@ def _detect_physical_repo_root(repo_root: Path) -> Path:
 
     if via_mountinfo is not None:
         return via_mountinfo
+
+    if offline:
+        # CIU-248: the probe below is a DOCKER DAEMON metadata question ("what
+        # folder was this container created from"), and an offline root derives
+        # nothing from a daemon. The documented final fallback below (native
+        # PHYSICAL_REPO_ROOT == REPO_ROOT) is the whole answer for it.
+        return repo_root.resolve()
 
     # Contract 2 fallback (mountinfo yielded nothing): existing
     # devcontainer-origin behavior. NOTE: this label reflects the CONTAINER's
@@ -2066,6 +2173,7 @@ def generate_ciu_env(
     *,
     notice_stream=None,
     docker_gid_optional: bool = False,
+    offline: Optional[bool] = None,
 ) -> Path:
     """Generate ciu.env with autodetected values.
 
@@ -2073,6 +2181,14 @@ def generate_ciu_env(
     checkout (worktree create/ensure) and never touch Docker: when no Docker
     group id can be derived the key is written empty and one INFO line says
     so, instead of failing. Docker-using verbs keep the hard refusal.
+
+    ``offline`` (CIU-248) is the root's ``[ciu] offline = true`` declaration.
+    ``None`` detects it from *repo_root*; a caller that already knows passes the
+    decision it made, so one invocation cannot consult two answers. Under it
+    NOTHING is derived from Docker: the gid is written as
+    ``OFFLINE_GID_PLACEHOLDER`` because the render must be identical whether or
+    not a socket is reachable, and ``refuse_offline_gid`` keeps a runtime verb
+    from consuming it.
 
     ``notice_stream`` routes the one-release deprecation notice (S3.1c clause
     3). It defaults to stdout, which is right for the verb an operator typed;
@@ -2100,18 +2216,25 @@ def generate_ciu_env(
     output_path = output_path or repo_root / ENV_FILE_NAME
 
     env_flags = _detect_env_type()
-    try:
-        docker_gid = _detect_docker_gid()
-    except DockerGidUnavailableError:
-        if not (docker_gid_optional or os.environ.get(DOCKER_GID_OPTIONAL_ENV) == "1"):
-            raise
-        docker_gid = ""
-        _log_info(
-            "No Docker group id derivable (no Docker socket here); DOCKER_GID is "
-            "left empty. Set DOCKER_HOST=unix:///path/to/docker.sock before a "
-            "Docker-using command such as `ciu up`."
-        )
-    physical_root = _detect_physical_repo_root(repo_root)
+    if offline is None:
+        offline = offline_declared(repo_root)
+    if offline:
+        # CIU-248: derive nothing, so nothing has to be resolvable. The render
+        # stays byte-identical with or without a socket (that is the witness).
+        docker_gid = OFFLINE_GID_PLACEHOLDER
+    else:
+        try:
+            docker_gid = _detect_docker_gid()
+        except DockerGidUnavailableError:
+            if not (docker_gid_optional or os.environ.get(DOCKER_GID_OPTIONAL_ENV) == "1"):
+                raise
+            docker_gid = ""
+            _log_info(
+                "No Docker group id derivable (no Docker socket here); DOCKER_GID is "
+                "left empty. Set DOCKER_HOST=unix:///path/to/docker.sock before a "
+                "Docker-using command such as `ciu up`."
+            )
+    physical_root = _physical_root_for(repo_root, offline)
     host_mdt_tmp = _detect_host_mdt_tmp()
     workspace_id: str | None = None
     root_instance_id: str | None = None
@@ -2122,7 +2245,7 @@ def generate_ciu_env(
         from . import workspace as workspace_adapter
         shared = workspace_adapter._shared()
         git_root, _common, _branch, _head = shared.discover_git_context(repo_root)
-        physical_git_root = _detect_physical_repo_root(git_root)
+        physical_git_root = _physical_root_for(git_root, offline)
         workspace_id = shared.workspace_id_for_path(physical_git_root)
         root_instance_id = shared.workspace_id_for_path(physical_root)
     except Exception as exc:
@@ -2318,6 +2441,8 @@ def bootstrap_env_init(
     repo_root: Path,
     *,
     allocation_lock_held: bool = False,
+    offline: bool = False,
+    online: bool = False,
 ) -> Path:
     """Single bootstrap entry point for --generate-env (S2.8).
 
@@ -2327,12 +2452,32 @@ def bootstrap_env_init(
       3. devcontainer self-attach  — no-op when ENV_TYPE != devcontainer (S1.9)
       4. TLS probe (_check_tls_access) — only when PUBLIC_TLS_* set (S1.9)
 
+    ``offline`` (CIU-248) suppresses every Docker DAEMON SIDE EFFECT of steps
+    2-4 for this invocation — ``up --dry-run`` passes it, because a validation
+    that mutates host state is not a dry run. The root's own
+    ``[ciu] offline = true`` declaration has the same effect on every
+    invocation, and is detected here so the identity write and the effect
+    suppression can never disagree.
+
+    ``online`` (CIU-248) is the explicit host-lane escape: a root that declares
+    offline derives a real Docker identity anyway, because the operator typed
+    that this invocation runs against a socket. It is a per-invocation flag,
+    never an ambient variable and never a default.
+
     generate_ciu_env is kept side-effect-light (write file only) so tests
     remain simple; this function composes the duties.
 
     Returns the path to the generated ciu.env file.
     """
-    env_path = generate_ciu_env(repo_root)
+    # `--online` is the ONE per-invocation override of the root's declaration;
+    # every other invocation lets generate_ciu_env detect it, so the call shape
+    # stays the one every existing caller and stub already uses.
+    offline = False if online else (offline or offline_declared(repo_root))
+    env_path = (
+        generate_ciu_env(repo_root, offline=False)
+        if online
+        else generate_ciu_env(repo_root)
+    )
 
     # Seed every fact from the generated document. `ciu.env` is an export
     # produced for humans and child shells, never an internal input.
@@ -2341,7 +2486,7 @@ def bootstrap_env_init(
     # Step 2+3: network + devcontainer attach (devcontainer attach is a no-op
     # on native/CI per _connect_devcontainer_to_network's ENV_TYPE guard)
     network_name = os.environ.get("DOCKER_NETWORK_INTERNAL", "")
-    if network_name:
+    if network_name and not offline:
         try:
             ensure_workspace_network(
                 network_name,
@@ -2360,7 +2505,8 @@ def bootstrap_env_init(
             _log_warn(f"Network setup skipped: {exc}")
 
     # Step 4: TLS probe (no-op when paths not set; degrades to warn on native)
-    _check_tls_access()
+    if not offline:
+        _check_tls_access()
 
     return env_path
 
@@ -2373,6 +2519,7 @@ def bootstrap_workspace_env(
     update_cert_permission: bool,
     required_keys: Iterable[str],
     allow_identity_repair: bool = False,
+    offline: bool = False,
 ) -> Path:
     """Prepare this process's environment for a verb, and validate it.
 
@@ -2389,18 +2536,29 @@ def bootstrap_workspace_env(
     or a caller that opts into runtime-start repair. Read-only callers refuse
     rather than turning absence into a new identity.
 
+    `offline` (CIU-248) suppresses the Docker daemon side effects of the
+    regenerate branch (network create + TLS probe) for THIS invocation; the
+    root's own `[ciu] offline = true` declaration does the same on every
+    invocation. Every validation still runs: the S2.2 required-key check below
+    is untouched, so an empty `DOCKER_NETWORK_INTERNAL` is still a hard failure.
+    Suppress the side effect, never the check.
+
     Returns the resolved env root directory.
     """
     env_root = resolve_env_root(start_dir, define_root, defaults_filename)
     env_path = env_root / ENV_FILE_NAME
+    offline = offline or offline_declared(env_root)
 
     generated = False
     if generate_env or not env_path.exists():
         if not generate_env and not allow_identity_repair:
             raise WorkspaceEnvError(
                 f"[S3.1c] {env_path} is missing. Read-only bootstrap will not "
-                "invent workspace facts; run `ciu env generate` explicitly or "
-                "use a runtime-start command that can derive them."
+                "invent workspace facts; run `ciu env generate` explicitly, or "
+                "use a runtime-start command that can derive them. A root that "
+                "only renders and validates can generate without Docker: "
+                "declare `offline = true` in the `[ciu]` table of its "
+                "ciu.global.defaults.toml.j2 (CIU-248)."
             )
         # The notice goes to stderr here: this regeneration is a side effect of
         # a verb the operator ran for another reason, and `ciu check --json`
@@ -2429,7 +2587,7 @@ def bootstrap_workspace_env(
         # Run post-generate bootstrap steps (network + TLS probe).
         # These degrade to warn/no-op on native host per S1.9.
         network_name = os.environ.get("DOCKER_NETWORK_INTERNAL", "")
-        if network_name:
+        if network_name and not offline:
             try:
                 ensure_workspace_network(
                     network_name,
@@ -2438,7 +2596,8 @@ def bootstrap_workspace_env(
                 )
             except WorkspaceEnvError as exc:
                 _log_warn(f"Network setup skipped: {exc}")
-        _check_tls_access()
+        if not offline:
+            _check_tls_access()
 
     if update_cert_permission:
         public_fqdn = os.environ.get("PUBLIC_FQDN")

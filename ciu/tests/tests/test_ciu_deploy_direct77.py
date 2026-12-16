@@ -37,15 +37,28 @@ def test_generate_env_resolves_root_then_announces_created_path(monkeypatch, tmp
     root = tmp_path / "workspace"
     env_path = root / "ciu.env"
     calls: list[tuple[Path, Path | None]] = []
+    forwarded: list[dict] = []
 
     def resolve(*, start_dir, define_root, defaults_filename):
         calls.append((start_dir, define_root))
         assert defaults_filename == deploy.GLOBAL_CONFIG_DEFAULTS
         return root
 
+    def init(value, **kwargs):
+        # CIU-248 gave the seam keyword parameters (`allocation_lock_held`,
+        # `offline`, `online`) and this action forwards its own to the
+        # initializer. Recording them keeps the stub from absorbing a DROPPED
+        # keyword: the wiring is what this test is about, so it asserts which
+        # names reach the initializer.
+        forwarded.append(kwargs)
+        return env_path if value == root else None
+
     monkeypatch.setattr(deploy, "resolve_env_root", resolve)
-    monkeypatch.setattr(deploy, "bootstrap_env_init", lambda value: (env_path if value == root else None))
+    monkeypatch.setattr(deploy, "bootstrap_env_init", init)
 
     assert deploy.action_generate_env(tmp_path / "defined", tmp_path / "hint") == 0
     assert calls == [(tmp_path / "hint", tmp_path / "defined")]
+    assert forwarded == [
+        {"allocation_lock_held": False, "offline": False, "online": False}
+    ]
     assert f"Generated {env_path}" in capsys.readouterr().out

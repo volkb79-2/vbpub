@@ -365,15 +365,18 @@ class TestLocalCliDispatch:
 
         seen = {}
 
-        def fake_generate(define_root, cwd):
-            seen["args"] = (define_root, cwd)
+        def fake_generate(define_root, cwd, **kwargs):
+            # CIU-248 added the per-invocation `online` keyword to this seam; a
+            # two-argument stub rejected it, so the stub follows the seam and
+            # records the keyword it has to forward.
+            seen["args"] = (define_root, cwd, kwargs)
             return 7
 
         monkeypatch.setattr(deploy, "action_generate_env", fake_generate)
         monkeypatch.chdir(tmp_path)
 
         assert self._run(monkeypatch, ["env", "generate", "--root-folder", "/repo"]) == 7
-        assert seen["args"] == (Path("/repo"), tmp_path)
+        assert seen["args"] == (Path("/repo"), tmp_path, {"online": False})
 
     def test_iops_runtime_rejects_negative_values(self, monkeypatch, capsys):
         assert self._run(monkeypatch, ["governance", "iops-baseline", "--runtime", "-1"]) == 2

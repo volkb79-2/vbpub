@@ -70,6 +70,7 @@ from .config_constants import (
     GLOBAL_CONFIG_INSTANCE_OVERRIDES,
     GLOBAL_CONFIG_RENDERED,
     INSTANCE_GENERATED_FACTS,
+    CIU_COMPOSE_OUTPUT,
     SHIPPED_COMPOSE,
     STACK_CONFIG_DEFAULTS,
     STACK_CONFIG_RENDERED,
@@ -90,6 +91,7 @@ from .workspace_env import (
     WorkspaceEnvError,
     bootstrap_env_init,
     bootstrap_workspace_env,
+    refuse_offline_gid,
     enforce_standalone_root,
     ensure_workspace_network,
     generated_facts_path,
@@ -394,6 +396,31 @@ def render_selected_stacks(
         if phases_pkg.service_shipped(entry["service"]):
             continue
         stack_dir = (repo_root / rel).resolve()
+        # CIU-244: a stack directory that carries only the GENERATED files has
+        # nothing to re-render, and `render_stack` would fail with a bare
+        # `FileNotFoundError` naming one filename. Name the situation instead:
+        # this is what a converted compose stack looks like when only the
+        # renders were kept, and it goes stale silently because every later
+        # verb reads those renders as if they were source.
+        if not (stack_dir / STACK_CONFIG_DEFAULTS).is_file():
+            generated = sorted(
+                name
+                for name in (STACK_CONFIG_RENDERED, CIU_COMPOSE_OUTPUT)
+                if (stack_dir / name).is_file()
+            )
+            if generated:
+                raise ValueError(
+                    f"[CIU-244] selected stack {rel!r} is a RENDERED-ONLY stack "
+                    f"directory: it holds {', '.join(generated)} (GENERATED "
+                    "outputs) and no "
+                    f"{STACK_CONFIG_DEFAULTS} (the committed SOURCE template "
+                    "that every render reads). Renders are gitignored and are "
+                    "rewritten from source on every run, so this stack cannot "
+                    "be re-rendered and would go stale. Add the source files: "
+                    f"{STACK_CONFIG_DEFAULTS} (required) and, if you want a "
+                    "compose render at all, the compose template beside it; "
+                    "then delete the stale renders and run `ciu check --dir .`."
+                )
         rendered[rel] = config_model.render_stack(
             stack_dir,
             global_config=profile.config,
@@ -6631,18 +6658,28 @@ def action_generate_env(
     dir_hint: Path,
     *,
     allocation_lock_held: bool = False,
+    offline: bool = False,
+    online: bool = False,
 ) -> int:
-    """--generate-env: the single bootstrap entry point (S2.8). Returns exit code."""
+    """--generate-env: the single bootstrap entry point (S2.8). Returns exit code.
+
+    ``offline``/``online`` (CIU-248) are per-invocation overrides of the root's
+    own ``[ciu] offline = true`` declaration: ``offline`` forces the offline
+    identity (``up --dry-run`` passes it), ``online`` forces a real Docker
+    identity for this host lane. Neither is an ambient variable and neither has
+    a default.
+    """
     info("Generating ciu.env (S2.8 bootstrap)...")
     env_root = resolve_env_root(
         start_dir=dir_hint,
         define_root=define_root,
         defaults_filename=GLOBAL_CONFIG_DEFAULTS,
     )
-    env_path = (
-        bootstrap_env_init(env_root, allocation_lock_held=True)
-        if allocation_lock_held
-        else bootstrap_env_init(env_root)
+    env_path = bootstrap_env_init(
+        env_root,
+        allocation_lock_held=allocation_lock_held,
+        offline=offline,
+        online=online,
     )
     success(f"Generated {env_path}")
     return 0
@@ -6881,6 +6918,7 @@ def _run(args: argparse.Namespace, raw: list[str]) -> int:
         generate_env=False,
         update_cert_permission=args.update_cert_permission,
         required_keys=REQUIRED_KEYS_CORE,
+        offline=args.dry_run,
     )
 
     # S1.2 — enforce from the INVOCATION dir (cwd), NOT the resolved repo_root.
@@ -6930,6 +6968,12 @@ def _run(args: argparse.Namespace, raw: list[str]) -> int:
         _run_info("No action specified; defaulting to --deploy")
     rc = 0
     deploy_needs_preflight = any(a in ("deploy",) for a in actions)
+    if deploy_needs_preflight and not args.dry_run:
+        # CIU-248: an offline root's identity carries the placeholder Docker
+        # group id. Refuse BEFORE the workspace network create below, so a
+        # deploy attempt neither mutates the host nor fails later with an
+        # unrelated Docker error; renders, graph and check stay unaffected.
+        refuse_offline_gid()
     if deploy_needs_preflight:
         # CIU-205: refuse a selection that conflicts with this checkout's
         # opt-in selection record before any render or Docker mutation; the
