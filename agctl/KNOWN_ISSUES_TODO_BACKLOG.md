@@ -2605,3 +2605,69 @@ implementer spent turns on; the gate itself is correct) · **Owner:** vbpub-agct
 3. Better: accept `--worktree <path>` and resolve `HEAD` there, since every controller dispatch
    already has the path and the branch, and this removes the reason an agent would run
    `git -C <worktree> rev-parse` in the first place (a shared-`.git/config` write hazard).
+
+## AGC-50 — `PI_TRANSPORT=print` is the estate default, so NO run is steerable, the receipt does not record the transport, and the refusal misdiagnoses a healthy run as broken
+
+**State:** open, MEASURED 2026-12-16 by the `wp-aio` project controller on a live run and re-verified
+here · **Severity:** high (silent; a controller cannot tell a healthy run from a dead one, and the
+only verb that could fix it reads as a failure) · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/.env.controller:88` (`PI_TRANSPORT=print`), `pi-impl.sh:1067-1080` (the
+transport contract), `pi-impl.sh:1586-1600` (the receipt writes), `pi-rpc-driver.py:1110-1145` (the
+four refusal states), `pi-run-ctl.sh`, AGC-47
+
+**Problem (all four claims verified here, not taken on trust).**
+
+1. **The default makes steering unreachable for the whole estate.** `.env.controller:88` sets
+   `PI_TRANSPORT=print`; `pi-impl.sh:1067-1069` maps unset/empty AND `print` to the print transport,
+   and only `rpc` (`.1078-1080`) requires and starts `pi-rpc-driver.py`, which owns
+   `<runs-dir>/<run>.ctl/`. So under the shipped default **no run is steerable** — steer, abort and
+   compact are all unavailable — and `pi-impl.sh` prints the `pi-run-ctl.sh` hint only in the rpc arm.
+2. **The receipt does not record the transport.** The launch writes `.wt`, `.route`, `.mode`, `.role`,
+   plus `.err/.events/.jsonl/.live/.lock`; there is **no `.transport`**, so steerability is a fact of
+   the LAUNCH that no reader can recover from the run. A controller can only infer it from global
+   config — wrong for any run another controller launched under a different env.
+3. **The refusal collapses three distinct states into one message.** `pi-rpc-driver.py` already
+   distinguishes finished (`.done`, :1115), a symlinked control path (:1117), a missing control
+   directory (:1122), a missing lock (:1126) and a lock nobody holds (:1141) — but a **print-transport
+   run** lands on the missing-control-directory arm, whose text is
+   `run X has no live control directory (…); nothing was queued`.
+4. **That text blames the run.** It reads as "this run is dead or broken". The measured run was alive
+   throughout (86 assistant turns, 221k tokens, 7 commits, and it later finished with a gate PASS).
+   A controller who believed the message would have concluded the run had died — which is the same
+   class as AGC-47's "a missing record" message for an unmapped route.
+
+**Wanted.**
+
+1. **Record the transport in the receipt**: `printf '%s\n' "$pi_transport" > "$out/$name.transport"`
+   beside `.route`/`.mode`/`.role`. Steerability then belongs to the run, readable by any controller,
+   successor or console, with no dependence on the reader's own env.
+2. **Three messages, not one.** `pi-run-ctl.sh` (or the driver before it reaches the dir check) must
+   read the `.transport` record and answer:
+   - `print` run → **"this run was launched with PI_TRANSPORT=print and is not steerable BY DESIGN;
+     relaunch the work with PI_TRANSPORT=rpc to steer it"** (exit 2, a different sentence);
+   - `rpc` run with no live control dir/lock → the genuine broken case, and say the driver is gone;
+   - finished/unknown name → the existing `.done`/unknown-name arms, unchanged.
+   An ABSENT `.transport` (older run) must say it could not be determined, never guess.
+3. **Witnesses:** (a) a launch writes `.transport` with the value it actually ran; (b) a
+   print run's `state` refusal contains `not steerable by design` and NOT `no live control directory`;
+   (c) an rpc run with its driver removed still says the driver is gone; (d) a run with no
+   `.transport` says it is unknown.
+
+**The operator's alternative — steer interactively in a tmux pane — is NOT a substitute, and must
+not be implied by the refusal text.** Measured here:
+- `pi-ctl-launch.sh` (what `ctl start -H pi` runs) starts a pi controller in a pane and keeps a
+  ROLE lock/session (`pi-ctl-launch.sh:236,323,358`); it writes **no run records at all**
+  (`grep -c '\.done\|\.jsonl\|\.live'` = **0**). A run's `.done`/`.lock`/`.live`/`.jsonl` identity
+  simply does not exist for a pane session.
+- A **resume** reuses the run's identity but is still non-interactive: `pi-impl.sh <wt> <prompt> <name>
+  resume <session-id>` writes the same `.jsonl`/`.done`/`.mode` records, and it honours
+  `PI_TRANSPORT=rpc` on the resume path (`pi-impl.sh:1627-1641`, both `first_run` arms).
+
+So the supported answers are exactly two: **relaunch (or resume) the run with `PI_TRANSPORT=rpc`**,
+or accept that a print run cannot be steered. "Stop it and steer it in a pane" loses the run
+identity; it is an OPERATOR escape hatch at best, never the documented remedy for a controller.
+
+**Also wanted (cheap, and it is the actual ergonomics fix):** the transport hint currently appears
+only in the rpc arm. Print a ONE-LINE note at launch in the print arm — `this run is NOT steerable
+(PI_TRANSPORT=print); use PI_TRANSPORT=rpc to steer` — so the limitation is learned at launch, not
+three gate rounds later.
