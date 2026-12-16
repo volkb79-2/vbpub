@@ -182,3 +182,26 @@ def test_installed_version_message_renders_absent_for_an_empty_version(tmp_path,
     with pytest.raises(rollout.LocalInstallError) as exc:
         rollout._install_local("venv:/opt/mdt/venv", _project(tmp_path, "released"), retained)
     assert "installed version <absent>" in str(exc.value)
+
+
+# ---------------------------------------------------------------------------
+# rollout.py:140  python:bool-const-flip  True->False
+#
+# `json.dump(data, stream, indent=2, sort_keys=True)` -> `sort_keys=False`. Evidence is then
+# written in INSERTION order, so the on-disk bytes depend on how the caller happened to build the
+# dict. Nothing in the suite reads the raw text back, so the flip is invisible: a diff of two
+# evidence files for the same event can differ byte-for-byte without any behaviour changing.
+# The pin asserts the WRITTEN TEXT, not the parsed value (parsing erases key order).
+# ---------------------------------------------------------------------------
+
+def test_write_evidence_serializes_keys_in_sorted_order(tmp_path):
+    destination = tmp_path / "evidence/event.json"
+    # Deliberately inserted in an order that is NOT sorted: "z" first, "a" last.
+    rollout._write_evidence(destination, {"zulu": 1, "mike": 2, "alpha": 3, "yankee": 4})
+    text = destination.read_text(encoding="utf-8")
+    keys_in_file = [line.split('"')[1] for line in text.splitlines() if line.lstrip().startswith('"')]
+    assert keys_in_file == sorted(keys_in_file), (
+        f"evidence keys must be written sorted (sort_keys=True); got {keys_in_file}"
+    )
+    assert keys_in_file == ["alpha", "mike", "yankee", "zulu"]
+
