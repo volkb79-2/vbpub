@@ -958,13 +958,21 @@ grep -qiE 'nonzero (runner )?status|at rc 0|rc 0' <<< "$map_text" \
 if grep -qi '76' <<< "$map_text" && ! grep -qi 'oom_kill' <<< "$map_text"; then
   fail 'the exit map names 76 but not its lane-local oom_kill evidence'
 fi
-grep -qi 'WARNING' <<< "$map_text" && grep -qi 'never causes 76' <<< "$map_text" \
-  || fail 'the exit map does not state the shared slice delta is a warning that never causes 76'
+if ! grep -qi 'WARNING' <<< "$map_text" || ! grep -qi 'never causes 76' <<< "$map_text"; then
+  fail 'the exit map does not state the shared slice delta is a warning that never causes 76'
+fi
 # A CONTRADICTION check: no statement may describe 76 as a SHARED-delta OOM (the first
 # rejected wording). "shared ... measured by" near 76 is that claim in its old shape.
-if grep -qiE '76.*(shared|slice)[^.]*(measured by|delta)[^.]*OOM' <<< "$map_text"; then
-  fail 'the exit map still describes 76 as a shared-slice-delta OOM'
-fi
+# Applied to BOTH the map AND the README (the confirmation review caught the README
+# half missing: it changed the README's 76 clause to a shared-delta claim, left the
+# later "never causes 76" warning intact, and this guard still passed -- because it
+# only scanned `map_text`. A contradiction in ONE of the two documents is a defect
+# even when the other is correct: a reader follows whichever they open.)
+for document in "$map_text" "$readme_text"; do
+  if grep -qiE '76.*(shared|slice)[^.]*(measured by|delta)[^.]*OOM' <<< "$document"; then
+    fail 'a document still describes 76 as a shared-slice-delta OOM (the map or the README)'
+  fi
+done
 grep -qiE 'nonzero (runner )?status|at rc 0' <<< "$readme_text" \
   || fail 'the README does not state that 76 requires a nonzero runner status'
 grep -qi 'never causes 76' <<< "$readme_text" \
@@ -984,6 +992,7 @@ code_order=$(awk '/if \(\( run_created && rc != 0 \)\) && \(\( lane_oom \)\)/{o=
 # from the CODE and could never fail when the MAP reordered; the R4 re-review caught it.)
 # The sentence WRAPS across comment lines, so it is joined into one line before matching:
 # grepping a single physical line found "76 ... 3" and never saw the "unknown-lane ... 2".
+# shellcheck disable=SC2001 # a LINE-ANCHORED, repeated strip is not a plain substring replace
 map_joined=$(sed 's/^#\s*//' <<< "$map_text" | tr '\n' ' ' | tr -s ' ')
 # UP TO THE PERIOD, not to end-of-block: the rest of the map mentions "unknown-lane" in
 # unrelated prose, so a greedy match made the order check pass no matter the order.
