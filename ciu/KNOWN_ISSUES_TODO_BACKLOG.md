@@ -8015,3 +8015,134 @@ stack up with `ciu up --dir <stack>` unchanged; a worktree whose branch has no s
 refusing with the remedy text; and a root whose offset is absent from the primary checkout is either
 supported (deploy with that worktree's own identity) or refused UP FRONT with the reason and the
 remedy ("land the root at the same offset on the primary checkout"), not at STEP 16 after a pull.
+
+## CIU-248 — A consumer project's OFFLINE lane cannot exist: `env generate` demands a Docker
+socket for effects a render-only root never wants, and `--dry-run` is not dry
+
+**Status:** OPEN (measured 2026-12-16 by the `wp-aio` project controller) · **Severity:** high for
+adoption — it blocks the first *honest* gate of every new ciu root · **Related:** CIU-239 (the same
+`DockerGidUnavailableError` in a hidden-socket sandbox), CIU-160 (derive `docker_gid` from the socket
+and remove the input), CIU-75/S3.1c (identity-source precedence), SPEC S2.8a, S1.9
+
+### Why this matters (the adoption shape)
+
+Every consumer project needs two kinds of gate, and today ciu supports only one:
+
+- an **offline lane** that runs on every commit — render the stack, validate the contract, run unit
+  tests, start nothing;
+- a **host lane** before merge/acceptance — real `ciu up`, healthchecks, edge reachability.
+
+The host lane is fine. The offline lane **cannot exist** without host-specific knobs, because the
+only supported way to give a fresh own-root its identity (`ciu env generate`) reaches for Docker. A
+project therefore cannot validate its own configuration in CI, or in any container without a
+mounted socket, without lying to ciu.
+
+### Measured evidence (wp-aio, root `/workspaces/vbpub/wp-aio`)
+
+`wp-aio` is a textbook own-root: `standalone_root = true`, `require_certs = false`, `require_fqdn =
+false`, `auto_connect_network = false`, two services, one published hostname. Its `suite` lane ran
+the obvious command set and failed **six consecutive gate rounds**, of which the first three were
+this defect (the remaining three were the project's own bugs — recorded here so nobody reads the
+sequence as "the project was broken six times"):
+
+| gate | sha | verdict | first error |
+|------|-----|---------|-------------|
+| `rgw-20261216T080430…` | `e3ba072b2` | FAIL exit 3 | `ciu is not installed as a distribution` (lane `PYTHONPATH` shadow) |
+| `rgw-20261216T080752…` | `b650aa4c1` | FAIL exit 3 | **`[S3.1c] wp-aio/ciu.env is missing`** |
+| `rgw-20261216T081010…` | `1a9e47ed2` | FAIL exit 3 | **`DOCKER_GID not found: no Docker socket exists …`** |
+| `rgw-20261216T081225…` | `8c9f28141` | FAIL exit 1 | project bug (db `ports`) |
+| `rgw-20261216T081619…` | `8aa269dba` | FAIL exit 3 | **`Docker not available; cannot create network`** |
+| `rgw-20261216T082534…` | `7083f6b9c` | **PASS** | (with the workarounds below) |
+
+The passing lane has to do **three** things that are not true of the project:
+
+```
+pip install --no-deps -e {worktree}/ciu      # assumes a sibling checkout layout
+export PYTHONPATH={worktree}/ciu/src
+export DOCKER_GID=0                          # a HOST-SPECIFIC fact, hard-coded
+ciu env generate && ciu check && pytest
+```
+
+None of those is a property of `wp-aio`. The gate passes on v1001 and would need different values on
+another host, which is precisely what a gate must not depend on.
+
+### Source-read: the three Docker touchpoints, all in `workspace_env.py`
+
+1. **`_detect_docker_gid()` (`:551`, called from `_build_env_content` at `:2104`).** Raises
+   `DockerGidUnavailableError` when no candidate socket exists and there is no `docker` group.
+   This is a **metadata** question — the gid written so containers can mount sockets. It has no
+   bearing on rendering, and it is the *first* thing a consumer hits.
+2. **`ensure_workspace_network()` (`:995`).** Called by `bootstrap_workspace_env` in the
+   `generated` branch. Raises `"Docker not available; cannot create network."` This is a **create**
+   side effect, not a derive — there is nothing to resolve offline.
+   Note the skip that already exists at `:991`: `if _test_suite_gate_active(): return`, i.e.
+   **CIU-87 already suppresses this effect** — but only for the signal reserved for ciu's own suite.
+3. **The TLS accessibility probe (`:1132`).** A one-shot container; meaningful only where TLS will
+   actually be served.
+
+`ciu up --dry-run` is **not** offline: it reaches the same `:995` create. A validation that mutates
+host state is not a dry run, and the flag name currently promises otherwise.
+
+`ciu render` itself is fine — it routes to `deploy.py --render-toml` (`action_render_toml`, `:2761`),
+which is a pure TOML emitters path. **The problem is phase 1 (identity), not phase 2 (rendering).**
+
+### The dependency inversion (the part that makes this a design question, not a bug)
+
+`ciu.env` is **gitignored** (`.gitignore:216`), so it is explicitly not tracked. Yet
+`bootstrap_workspace_env` **refuses a fresh own-root without it** (`S3.1c`: *"Read-only bootstrap
+will not invent workspace facts; run `ciu env generate` explicitly or use a runtime-start command
+that can derive them"*). And `env generate` needs Docker. So the documented first-check experience
+of any new ciu root is:
+
+> generate an artifact you are told never to commit, using a command that requires a daemon your
+> stack will never use.
+
+### Why `DOCKER_GID=0` is a footgun, measured
+
+`docker_gid` is a **`MACHINE_FACT_ENV_KEYS` entry** (`workspace_env.py:112`), so the dummy value is
+persisted into `[ciu.instance.machine]` of the throwaway checkout's generated-facts table. Harmless
+in a throwaway — but a `ciu.env`/facts file copied from a gate checkout into a real workspace
+carries a **wrong gid** into a real container mount. An offline mode that never writes it removes
+the hazard; tuning the dummy value only hides it.
+
+### Why NOT `CIU_TEST_SUITE=1`
+
+It is the tempting one-flag answer and it is **reserved**. SPEC **S2.8a** says it is *"a test-suite
+signal and nothing else … no CIU code path sets this variable and no consumer is expected to"*, and
+that it "MUST be matched exactly, so an accidental ambient value cannot disable a real workspace's
+network join". Setting it in a consumer project's lane is misuse of the variable **and** it disarms
+the network join for any real provisioning run in that environment. `wp-aio` deliberately did not
+use it.
+
+### Wanted (a minimum, in dependency order)
+
+1. **A consumer-facing offline signal, distinct from `CIU_TEST_SUITE`.** Something a a root can
+   declare in its own config (preferred — e.g. a `[ciu] offline = true` / `render_only = true`
+   stated in `ciu.global.defaults.toml` so it is a property of the ROOT and travels with it) rather
+   than an ambient env var a lane must export. An ambient var is how this estate already got the
+   `DOCKER_GID=0` footgun.
+2. **Split the three effects from the checks they gate.** Under that signal: (1) do not require a
+   gid — derive nothing and write nothing, or write a value explicitly marked as a placeholder that
+   `ciu up` refuses to consume; (2) skip the network create; (3) skip the TLS probe. **Every
+   validation still runs** (S2.8a's own principle: suppress the side effect, never the check; an
+   empty `DOCKER_NETWORK_INTERNAL` is still the S2.2 hard failure).
+3. **Make `env generate` itself work offline** for such a root. This is the entry's core ask: a
+   root that does not use Docker should be able to create its identity without one. If that cannot
+   be supported, then say so in the `S3.1c` remedy text and name the supported alternative — today
+   the remedy text says *"or use a runtime-start command that can derive them"*, which is exactly
+   what an offline lane cannot do.
+4. **`up --dry-run` must not create anything.** Either it goes fully offline (same signal), or the
+   flag is renamed to what it does. `--render-toml` already exists for the pure case; the
+   relationship between the two should be stated.
+5. **A witness.** A test with no candidate socket and no `docker` group, driving a real own-root
+   through `env generate` + `check` + a render, asserting: zero daemon calls, the contract validated,
+   and the rendered output identical to the same render with a socket present. The converse (the
+   host lane still REQUIRES a socket) belongs in the same witness so the two modes cannot collapse.
+
+### Close when
+
+A new own-root can run `env generate` + `check` + `render` to completion in a container with **no
+Docker socket, no `DOCKER_GID`, no `CIU_TEST_SUITE`**, and a gate lane for such a project needs no
+host-specific value. CIU-239 and CIU-160 should be settled in the same change: 239's `create` arm
+and this entry's `generate`/`dry-run` arms are one behaviour question ("what may ciu do without
+Docker?"), and 160 removes the input this entry is currently forced to fabricate.
