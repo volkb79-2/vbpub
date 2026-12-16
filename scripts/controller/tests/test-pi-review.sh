@@ -1149,6 +1149,32 @@ check_review_receipt_window() {
   return 0
 }
 
+check_review_material_symlink_refused_before_write() {
+  local name=review-material-symlink target=$ROOT/review-material-target rc=0 before
+  clean_worktree
+  mkdir -p -- "$target"
+  ln -s -- "$target" "$RUNS/$name.review-d" || fail 'could not create the review material symlink fixture'
+  before=$(pi_invocations)
+  launch "$name" none --account volker || rc=$?
+  [[ -z $(find "$target" -mindepth 1 -maxdepth 1 -print -quit) ]] \
+    || fail 'review material was written through the symlink into its target'
+  (( rc == 2 )) || fail "a review material symlink exited $rc, expected refusal 2"
+  contains "$ROOT/$name.launch.log" 'review material path is a symlink' \
+    'the shared classifier refuses the material symlink before rendering'
+  [[ -L $RUNS/$name.review-d ]] || fail 'the refused material symlink was replaced'
+  [[ $(pi_invocations) == "$before" ]] || fail 'pi launched before the material symlink refusal'
+
+  local linked_before=review-before-state-symlink
+  mkdir -p -- "$RUNS/$linked_before.review-d"
+  ln -s -- "$ROOT/no-before-state-target" "$RUNS/$linked_before.review-d/before-state.txt" \
+    || fail 'could not create the dangling before-state fixture'
+  rc=0
+  launch "$linked_before" none --account volker || rc=$?
+  (( rc == 2 )) || fail "a dangling before-state link exited $rc, expected refusal 2"
+  [[ -L $RUNS/$linked_before.review-d/before-state.txt && ! -e $ROOT/no-before-state-target ]] \
+    || fail 'review rendering followed a dangling before-state link'
+}
+
 check_review_material_and_receipt_are_distinct() {
   local name=review-paths-distinct material=$RUNS/review-paths-distinct.review-d
   clean_worktree
@@ -1446,14 +1472,18 @@ check_docs() {
     'CONSUMERS gives a copyable command for checking review receipt state'
   contains "$consumers" 'legacy `<run>.review/` directory' \
     'CONSUMERS documents legacy material compatibility'
-  contains "$runs_source" 'This scanner consumes file-backed run records only' \
-    'runs.py explains why its directory behavior differs from shell readers'
-  contains "$SCRIPT_DIR/../job-check.sh" "agctl's file-backed scanner does not" \
-    'job-check documents the intentional directory-scanner difference'
+  contains "$runs_source" 'def _review_path_kind(path: Path)' \
+    'runs.py classifies review path shapes before scanning records'
+  contains "$runs_source" 'mode = path.lstat().st_mode' \
+    'runs.py detects dangling review links without following them'
+  contains "$runs_source" 'review_receipt_kind' \
+    'runs.py exposes its review receipt and legacy-material classes'
+  contains "$SCRIPT_DIR/../job-check.sh" 'agctl also classifies review path shapes' \
+    'job-check documents the shared review path classification'
   contains "$SCRIPT_DIR/../job-status.sh" 'This shell reader flags a legacy .review/ directory' \
     'job-status documents the intentional directory-scanner difference'
-  contains "$SCRIPT_DIR/../ctl-status.sh" 'file-backed agctl scanner skips directory-shaped records' \
-    'ctl-status documents the intentional directory-scanner difference'
+  contains "$SCRIPT_DIR/../ctl-status.sh" 'agctl classifies both review path spellings' \
+    'ctl-status documents the shared review path classification'
   contains "$changes" 'Review material and receipt have distinct paths' 'CHANGES records AGC-38'
   contains "$readme" 'ls-files -s -v' 'README lists the index-flag comparison'
   contains "$readme" 'info/exclude' 'README lists the exclude comparison'
@@ -1484,6 +1514,19 @@ check_docs() {
   contains "$changes" 'RG-315' 'CHANGES.md names the remote-gate progress glob fix'
   contains "$agents" 'pi-review.sh' 'AGENTS.md names the pi review launcher'
 }
+
+case ${PI_REVIEW_TEST_FOCUS:-} in
+  material-path-symlink)
+    check_review_material_symlink_refused_before_write
+    echo 'PASS pi-review focused material-path symlink refusal'
+    exit 0
+    ;;
+  material-receipt)
+    check_review_material_and_receipt_are_distinct
+    echo 'PASS pi-review focused receipt/material coexistence'
+    exit 0
+    ;;
+esac
 
 check_other_account_for_volker
 check_other_account_for_github2
@@ -1537,6 +1580,7 @@ check_report_appeared_before_write
 check_report_write_failure_flagged
 check_adjudication_skip_visible
 check_review_receipt_window
+check_review_material_symlink_refused_before_write
 check_review_material_and_receipt_are_distinct
 check_a_failed_claim_refuses_the_launch
 check_a_legacy_material_dir_is_a_loud_anomaly

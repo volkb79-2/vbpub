@@ -226,11 +226,35 @@ REVIEW_MATERIAL_DIR=$(review_material_path "$CONTROLLER_RUNS_DIR" "$name") || {
   printf 'cannot derive the review material path for run %s\n' "$name" >&2
   exit 2
 }
-if [[ -e $REVIEW_MATERIAL_DIR/before-state.txt ]]; then
-  echo "an earlier review of this name already recorded its before-state: $REVIEW_MATERIAL_DIR/before-state.txt" >&2
-  echo '  a retried review must use a fresh run name; reusing this one would record a launch that never started' >&2
+review_path_kind "$REVIEW_MATERIAL_DIR" || {
+  printf 'cannot classify the review material path for run %s\n' "$name" >&2
   exit 2
-fi
+}
+case $review_path_class in
+  absent) ;;
+  material)
+    if [[ -e $REVIEW_MATERIAL_DIR/before-state.txt || -L $REVIEW_MATERIAL_DIR/before-state.txt ]]; then
+      echo "an earlier review of this name already recorded its before-state: $REVIEW_MATERIAL_DIR/before-state.txt" >&2
+      echo '  a retried review must use a fresh run name; reusing this one would record a launch that never started' >&2
+      exit 2
+    fi
+    ;;
+  anomaly)
+    if [[ -L $REVIEW_MATERIAL_DIR ]]; then
+      printf 'review material path is a symlink: %s (resolves to %s); refusing before writing\n' \
+        "$REVIEW_MATERIAL_DIR" "${review_path_resolved:-unresolved}" >&2
+    else
+      printf 'review material path is not a supported directory: %s; refusing before writing\n' \
+        "$REVIEW_MATERIAL_DIR" >&2
+    fi
+    exit 2
+    ;;
+  *)
+    printf 'review material path has unexpected classification %s: %s\n' \
+      "$review_path_class" "$REVIEW_MATERIAL_DIR" >&2
+    exit 2
+    ;;
+esac
 
 review_account=''
 if [[ -n $account && $account == openai-* ]]; then

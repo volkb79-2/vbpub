@@ -138,6 +138,12 @@ runs_source=$SCRIPT_DIR/../../../agctl/src/agctl/runs.py
 extensions_line=$(grep '^EXTENSIONS = ' "$runs_source") || fail 'agctl runs.py has no EXTENSIONS declaration'
 [[ $extensions_line == *'"review"'* ]] || fail 'agctl no longer recognizes the review receipt extension'
 [[ $extensions_line != *'"review-d"'* ]] || fail 'agctl must not recognize the .review-d material directory as an extension'
+grep -qF 'def _review_path_kind(path: Path)' "$runs_source" \
+  || fail 'agctl does not classify review path entries before the generic scan'
+grep -qF 'mode = path.lstat().st_mode' "$runs_source" \
+  || fail 'agctl review classification follows symlinks or misses dangling entries'
+grep -qF 'review_receipt_kind' "$runs_source" \
+  || fail 'agctl does not surface receipt and legacy-material classifications'
 
 # 7. `ctl harness` is a COPY of the dispatcher's `case $verb` arms, and it printed
 #    `claude  job -  review -` while `ctl:106`/`ctl:113` dispatch both. A copy that

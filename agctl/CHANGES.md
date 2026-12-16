@@ -4,6 +4,12 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+### Classify review receipts and material in the estate reader (2026-12-16)
+- AGC-38 r3. The run scanner now classifies `.review` receipts, legacy `.review/` material,
+  `.review-d/` material, and anomalous paths (including dangling symlinks) before its generic
+  file/directory scan. Legacy material and anomalies cannot make a successful `.done` appear
+  ended; the estate run detail includes each present review-path class.
+
 ### One account registry and an allowance reader that cannot invent a figure (2026-12-15)
 - AGC-11. Account identity lived three ways (`model-defaults.json`, `account-home.py`, each
   wrapper's own route case). `agctl accounts` now reads ONE `accounts.toml` (nine labels,

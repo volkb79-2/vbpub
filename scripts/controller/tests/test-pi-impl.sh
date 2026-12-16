@@ -3001,13 +3001,21 @@ check_mode_record_missing_reads_review_evidence() {
   assert_mode_prompt implementer 'pre-existing resume' mode-pre-existing
 }
 
-check_forged_review_wrapper_flag_does_not_skip_evidence() {
+check_exact_parent_receipt_forgery_does_not_skip_evidence() {
   local runs=$CONTROLLER_ROOT/runs name=forged-review-wrapper before
+  local owner_pid=${BASHPID:-$$} stat_line rest field index=0 owner_ticks=''
   clean_worktree
   mkdir -p "$runs/$name.review-d"
   printf 'head=prior-review\n' > "$runs/$name.review-d/before-state.txt"
-  printf 'STATE=PENDING\nOWNER_PID=999999\nOWNER_START_TICKS=1\nWHAT=old review\n' \
-    > "$runs/$name.review"
+  IFS= read -r stat_line < "/proc/$owner_pid/stat" || fail 'could not read the direct caller start ticks'
+  rest=${stat_line##*) }
+  for field in $rest; do
+    (( index += 1 ))
+    if (( index == 20 )); then owner_ticks=$field; break; fi
+  done
+  [[ $owner_ticks =~ ^[0-9]+$ ]] || fail 'could not parse the direct caller start ticks'
+  printf 'STATE=PENDING\nOWNER_PID=%s\nOWNER_START_TICKS=%s\nWHAT=worktree=fixture\n' \
+    "$owner_pid" "$owner_ticks" > "$runs/$name.review"
   before=$(pi_invocations)
   expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
     PI_REVIEW_WRAPPER=1 CONTROLLER_OD_STATE="$ROOT/forged-review-wrapper-state.json" PI_LIVE=0 \
@@ -3015,8 +3023,8 @@ check_forged_review_wrapper_flag_does_not_skip_evidence() {
     FAKE_PI_SESSION_ID=forged-review-wrapper-session FAKE_PI_RC=0 \
     "$SRC" "$WORKTREE" "$PROMPT" "$name"
   contains "$ROOT/focused-command.out" "controller run name already has evidence: $name" \
-    'a direct caller cannot forge review-wrapper ownership with PI_REVIEW_WRAPPER=1'
-  [[ $(pi_invocations) == "$before" ]] || fail 'a forged review-wrapper flag launched pi'
+    'exact live caller PID and start ticks cannot forge review-wrapper ownership'
+  [[ $(pi_invocations) == "$before" ]] || fail 'a forged review receipt launched pi'
   [[ -f $runs/$name.review && -f $runs/$name.review-d/before-state.txt ]] \
     || fail 'the evidence refusal changed existing review artifacts'
 }
@@ -3597,7 +3605,7 @@ check_run_mode() {
   check_mode_record_missing_reads_review_evidence
   check_legacy_review_material_resume_is_review
   check_legacy_review_material_retirement_preserves_review_mode
-  check_forged_review_wrapper_flag_does_not_skip_evidence
+  check_exact_parent_receipt_forgery_does_not_skip_evidence
   check_mode_review_material_unreadable
   check_implementer_mode_unchanged
 }
@@ -4346,6 +4354,7 @@ if [[ -n ${PI_TEST_FOCUS:-} ]]; then
     git-unreadable) clean_worktree; check_outcome_git_unreadable ;;
     retry-stream) clean_worktree; check_retry_streams_into_run ;;
     status-defaults) check_job_status_defaults ;;
+    receipt-parent-forgery) clean_worktree; check_exact_parent_receipt_forgery_does_not_skip_evidence ;;
     # One overwatch case per focused name, so a hand mutant is judged against
     # the single check that covers the guard it weakened.
     outcome-success|outcome-empty|outcome-recovered|outcome-uncommitted|outcome-no-report|report-unset|retry-bound)

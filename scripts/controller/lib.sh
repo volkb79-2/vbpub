@@ -1608,12 +1608,15 @@ review_receipt_pending() {
 # review across two names. AGC-38 keeps that short receipt spelling by moving the
 # bulky material directory to `<run>.review-d/`; the scanner skips directories.
 # A pi-impl child may ignore the receipt and material that its review wrapper
-# created for THIS launch only when the pending receipt names its exact parent
-# process and that parent's current /proc start ticks still match. No environment
-# flag is consulted: a direct caller can export any value, but cannot make its
-# parent match a receipt already claimed by a different live process.
+# created for THIS launch only when the receipt names its exact live parent, the
+# parent's /proc command line identifies this controller's review wrapper, and
+# that wrapper's third positional argument matches this receipt's run name. The
+# wrapper identity and run name are derived from kernel argv plus the path; no
+# caller-writable receipt field or environment flag can establish ownership.
 review_receipt_owned_by_parent() {
   local path=$1 parent_pid=${PPID:-} owner_pid='' owner_ticks='' state='' token live_ticks
+  local wrapper_script='' expected_wrapper='' run_name='' arg index=2
+  local -a parent_argv=() positional=()
   [[ -n $path && $parent_pid =~ ^[0-9]+$ && -f $path && ! -L $path && -r $path ]] || return 1
   while IFS= read -r token; do
     case $token in
@@ -1624,7 +1627,39 @@ review_receipt_owned_by_parent() {
   done < "$path" || return 1
   [[ $state == PENDING && $owner_pid == "$parent_pid" && $owner_ticks =~ ^[0-9]+$ ]] || return 1
   live_ticks=$(controller_pid_start_ticks "$parent_pid" 2>/dev/null) || return 1
-  [[ $live_ticks == "$owner_ticks" ]]
+  [[ $live_ticks == "$owner_ticks" ]] || return 1
+
+  # Receipt fields are caller-writable, so PID/ticks alone prove only that the
+  # caller named its own live parent. The trusted fact is the parent's kernel
+  # command line: it must be this controller's review wrapper, and that wrapper
+  # must have received this receipt's run name as its third positional argument.
+  # The second check prevents another concurrent review wrapper from lending
+  # its live identity to a receipt for a different run.
+  mapfile -d '' -t parent_argv < "/proc/$parent_pid/cmdline" 2>/dev/null || :
+  (( ${#parent_argv[@]} >= 5 )) || return 1
+  wrapper_script=${parent_argv[1]}
+  case ${wrapper_script##*/} in h-pi-review.sh | pi-review.sh) ;; *) return 1 ;; esac
+  expected_wrapper=$(readlink -f -- "$(dirname -- "${BASH_SOURCE[0]}")/h-pi-review.sh" 2>/dev/null) || return 1
+  wrapper_script=$(readlink -f -- "$wrapper_script" 2>/dev/null) || return 1
+  [[ $wrapper_script == "$expected_wrapper" ]] || return 1
+
+  while (( index < ${#parent_argv[@]} )); do
+    arg=${parent_argv[index]}
+    case $arg in
+      --report | --base | --implementer-run | --account)
+        (( index += 2 ))
+        ;;
+      --report=* | --base=* | --implementer-run=* | --account=*)
+        (( index += 1 ))
+        ;;
+      *) positional+=("$arg"); (( index += 1 )) ;;
+    esac
+  done
+  (( ${#positional[@]} == 3 )) || return 1
+  run_name=${path##*/}
+  [[ $run_name == *.review ]] || return 1
+  run_name=${run_name%.review}
+  [[ ${positional[2]} == "$run_name" ]]
 }
 
 review_receipt_clear() {

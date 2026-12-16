@@ -1265,8 +1265,9 @@ if [[ $mode == new ]]; then
   done < <(controller_run_record_extensions)
   # The review wrapper creates current material and a pending receipt before
   # this child claims the name. Only a receipt owned by this child's exact live
-  # parent proves that relationship; direct callers cannot suppress evidence by
-  # setting an environment variable, so stale review artifacts count as evidence.
+  # review-wrapper parent for this run proves that relationship; direct callers
+  # cannot suppress evidence by setting an environment variable, so stale review
+  # artifacts count as evidence.
   if (( review_wrapper_owned == 0 )); then
     for extension in review review-d; do
       if [[ -e $out/$name.$extension ]]; then existing+=("$out/$name.$extension"); fi
