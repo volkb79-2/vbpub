@@ -1599,7 +1599,11 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
   `{schema_version: 1, profile, stacks: [{path, name, phase_key,
   compose_project, containers: [{name, status, image}]}]}`. `ciu status`
   never invokes `docker compose up/down/build/exec` — it is read-only by
-  contract, not merely by default.
+  contract, not merely by default. Like `ciu resolve`/`ciu exec`, it FIRST
+  seeds the process from the selected root's own instance record (CIU-250),
+  through the same read-only bootstrap seam (`generate_env=False`), so a clean
+  shell works in any root that already has a `ciu.env`; a root with no record
+  refuses naming the missing FILE, never a list of variable names.
 
 - **S7.11** `ciu bake [targets ...] [--no-cache] [--allow-shared-tag]` /
   `ciu bake --profile NAME [--no-cache] [--allow-shared-tag]` (CIU-QOL-7)
@@ -2275,6 +2279,20 @@ v1 contract.
   The static validation pipeline is the `ciu check` verb (`up --check` was
   removed). Per-service `shipped = true`
   (S8.6) routes a stack through its pre-shipped `docker-compose.yml`.
+
+  An EMPTY selection is normally a benign no-op (exit 0). It is a REFUSAL
+  (exit 2, naming the working form `ciu up --dir .`) in exactly two shapes: the
+  invocation directory is one stack directory of this root (CIU-231a, token
+  `[S10.3]`), or the root declares `[ciu] standalone_root = true` and carries
+  its stack AT THE ROOT ITSELF (`ciu.defaults.toml.j2`, or a shipped
+  `docker-compose.yml`) while declaring neither `[deploy.phases]` nor
+  `[deploy.profiles]` (CIU-251, token `[CIU-251]`). Both are DECLARATION tests
+  over the resolved root, not prose. Everything else keeps the exit-0 no-op: a
+  root with no stack at all, a root that declares phases with every service
+  disabled, and a root that declares a profile selecting nothing (including an
+  empty `stacks = []` default profile) — the last one goes inert rather than
+  wrong, which is the deliberate known limit of CIU-251.
+
 - **S10.2a** `ciu down --dir PATH [--profile NAME ...] [--phases N,M]
   [--i-understand-this-is-protected] [--yes] [--root-folder PATH]`
   stops only the running containers of the one selected stack, preserving

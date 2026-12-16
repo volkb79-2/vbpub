@@ -57,22 +57,34 @@ def _estate(args: argparse.Namespace, runtime: CliRuntime) -> int:
     return estate_reader.run(args, runtime)
 
 
-def _named_registry(args: argparse.Namespace, default: Path) -> Path:
-    """The registry file the caller named, or the controller-home default.
+def _registry(
+    name: str,
+    declared: str | Path | None,
+    config: ag_config.Config,
+    env: Mapping[str, str] | None = None,
+    *,
+    option: str = "--registry",
+    partner: ag_config.Source | None = None,
+) -> ag_config.Source:
+    """Choose one registry file through the ONE resolver (`config.resolve`).
 
-    A named but empty value is refused: `Path('')` would become the current directory and
-    silently load whatever registry happens to be its neighbour. The documented spelling is
-    `--registry ~/controller/routes.toml`, and a quoted argument reaches this handler with the
-    tilde intact, so `~` is expanded here — the one place a caller-supplied path enters.
+    Precedence, implemented once for every reader: the caller's `--registry` >
+    `~/.config/agctl/<name>` > `$CONTROLLER_HOME/<name>` (WARN: legacy, naming the file) > the
+    shipped `<name>.defaults.toml` (WARN: shipped default, naming it). A named but EMPTY value is
+    refused: `Path('')` would become the current directory and silently load whatever registry
+    happens to be its neighbour. The path is expanded by `config.expand` inside the resolver —
+    the one place a caller-supplied path enters.
     """
 
-    declared = args.registry
-    if declared is None:
-        return default
-    text = str(declared).strip()
-    if not text:
-        raise ConfigError("--registry: names no file (the value is empty)")
-    return Path(text).expanduser()
+    return ag_config.resolve(
+        name,
+        env=os.environ if env is None else env,
+        home=config.home,
+        live=config.live_config_dir,
+        explicit=declared,
+        option=option,
+        partner=partner,
+    )
 
 
 def _credential(account: Account, environment: Mapping[str, str]) -> dict[str, Any]:
@@ -128,17 +140,19 @@ def providers_payload(path: Path, environment: Mapping[str, str]) -> dict[str, A
     }
 
 
-def routes_payload(routes_path: Path) -> dict[str, Any]:
+def routes_payload(routes_path: Path, *, providers_path: Path) -> dict[str, Any]:
     """The route view: every route's resolved effort, marked as the route's own choice.
 
-    The route registry is resolved against the provider registry beside it — the two live
-    files are named together under `$CONTROLLER_HOME`, so no pairing is guessed.
+    Both files arrive RESOLVED. A route is only meaningful against a provider registry, and
+    the pairing decision belongs to `config.resolve` (an explicitly named routes file takes
+    `providers.toml` from its own directory); joining `routes_path.parent` here would be a
+    second, silently different rule — and it reads the wrong name once a path is the SHIPPED
+    `routes.defaults.toml`.
     """
 
     from . import providers as provider_registry
     from . import routes as route_registry
 
-    providers_path = routes_path.parent / "providers.toml"
     providers = provider_registry.load(providers_path)
     registry = route_registry.load(routes_path, providers)
     return {
@@ -161,6 +175,7 @@ def routes_payload(routes_path: Path) -> dict[str, Any]:
 
 def status_providers_payload(
     routes_path: Path,
+    providers_path: Path,
     environment: Mapping[str, str],
     *,
     run: Any = None,
@@ -187,7 +202,6 @@ def status_providers_payload(
     from . import providers as provider_registry
     from . import routes as route_registry
 
-    providers_path = routes_path.parent / "providers.toml"
     providers = provider_registry.load(providers_path)
     registry = route_registry.load(routes_path, providers)
     rows: list[dict[str, Any]] = []
@@ -272,8 +286,9 @@ def status_providers_view(
 
     resolved = ag_config.load(env) if config is None else config
     environment = os.environ if env is None else env
-    path = _named_registry(args, resolved.home / "routes.toml")
-    payload = status_providers_payload(path, environment)
+    routes = _registry("routes.toml", args.registry, resolved, environment)
+    providers = _registry("providers.toml", None, resolved, environment, partner=routes)
+    payload = status_providers_payload(routes.path, providers.path, environment)
     runtime.output.primary(
         payload if runtime.json_mode else render_status_providers(payload)
     )
@@ -360,8 +375,8 @@ def auth_reseed_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
     from . import reseed as reseed_reader
 
     resolved = ag_config.load()
-    path = _named_registry(args, resolved.home / "accounts.toml")
-    registry = accounts_registry.load(path)
+    source = _registry("accounts.toml", args.registry, resolved)
+    registry = accounts_registry.load(source.path)
     planned = reseed_reader.plan(
         registry, from_label=args.from_account, to_label=args.to_account
     )
@@ -597,8 +612,8 @@ def pi_check_view(
 
     resolved = ag_config.load(env) if config is None else config
     environment = os.environ if env is None else env
-    path = _named_registry(args, resolved.home / "accounts.toml")
-    registry = accounts_registry.load(path)
+    source = _registry("accounts.toml", args.registry, resolved, environment)
+    registry = accounts_registry.load(source.path)
     if args.account is None:
         rows = pi_reader.all_accounts(registry, env=environment)
     else:
@@ -623,8 +638,10 @@ def accounts_view(
 
     resolved = ag_config.load(env) if config is None else config
     environment = os.environ if env is None else env
-    path = _named_registry(args, resolved.home / "accounts.toml")
-    payload = _select(accounts_payload(path, environment), "accounts", "account", args.account)
+    source = _registry("accounts.toml", args.registry, resolved, environment)
+    payload = _select(
+        accounts_payload(source.path, environment), "accounts", "account", args.account
+    )
     runtime.output.primary(payload if runtime.json_mode else render_accounts(payload))
     return 0
 
@@ -647,8 +664,8 @@ def limits_view(
 
     resolved = ag_config.load(env) if config is None else config
     environment = os.environ if env is None else env
-    path = _named_registry(args, resolved.home / "accounts.toml")
-    registry = accounts_registry.load(path)
+    source = _registry("accounts.toml", args.registry, resolved, environment)
+    registry = accounts_registry.load(source.path)
     viewed = limits_reader.view(registry, env=environment)
     rendered = limits_reader.payload(viewed) if runtime.json_mode else limits_reader.render(viewed)
     runtime.output.primary(rendered)
@@ -732,9 +749,9 @@ def providers_view(
 
     resolved = ag_config.load(env) if config is None else config
     environment = os.environ if env is None else env
-    path = _named_registry(args, resolved.home / "providers.toml")
+    source = _registry("providers.toml", args.registry, resolved, environment)
     payload = _select(
-        providers_payload(path, environment), "providers", "provider", args.provider
+        providers_payload(source.path, environment), "providers", "provider", args.provider
     )
     runtime.output.primary(payload if runtime.json_mode else render_providers(payload))
     return 0
@@ -749,8 +766,11 @@ def routes_view(
     """The `routes` handler: load both registries, print the routes. Read-only."""
 
     resolved = ag_config.load() if config is None else config
-    path = _named_registry(args, resolved.home / "routes.toml")
-    payload = _select(routes_payload(path), "routes", "route", args.route)
+    routes = _registry("routes.toml", args.registry, resolved)
+    providers = _registry("providers.toml", None, resolved, partner=routes)
+    payload = _select(
+        routes_payload(routes.path, providers_path=providers.path), "routes", "route", args.route
+    )
     runtime.output.primary(payload if runtime.json_mode else render_routes(payload))
     return 0
 
@@ -817,22 +837,23 @@ def select_view(
             f"{resolved.toml_path}: no [[selection]] policy declares role {args.role!r}; the "
             f"declared roles are: {declared}"
         )
-    providers_path = _named_registry(args, resolved.home / "providers.toml")
-    routes_path = args.routes_registry
-    routes_file = (
-        resolved.home / "routes.toml"
-        if routes_path is None
-        else Path(str(routes_path)).expanduser()
+    routes_source = _registry(
+        "routes.toml", args.routes_registry, resolved, environment, option="--routes-registry"
     )
-    accounts_file = (
-        resolved.home / "accounts.toml"
-        if args.accounts_registry is None
-        else Path(str(args.accounts_registry)).expanduser()
+    providers_source = _registry(
+        "providers.toml", args.registry, resolved, environment, partner=routes_source
     )
-    declared = provider_registry.load(providers_path)
+    accounts_source = _registry(
+        "accounts.toml",
+        args.accounts_registry,
+        resolved,
+        environment,
+        option="--accounts-registry",
+    )
+    declared = provider_registry.load(providers_source.path)
     dialects = {pid: provider.api_dialect for pid, provider in declared.providers.items()}
-    route_regs = route_registry.load(routes_file, declared)
-    account_regs = account_registry.load(accounts_file)
+    route_regs = route_registry.load(routes_source.path, declared)
+    account_regs = account_registry.load(accounts_source.path)
     observations = _observations_from(args.limits_json)
     decision = selector.select(
         route_regs,
@@ -1177,7 +1198,9 @@ def build_cli(cli_identity: CliIdentity | None = None):
             options=(
                 OptionSpec(
                     ("--registry",),
-                    "the account registry file to load (default: $CONTROLLER_HOME/accounts.toml)",
+                    "the account registry file to load; unnamed, it resolves "
+                    "~/.config/agctl/accounts.toml, then $CONTROLLER_HOME/accounts.toml "
+                    "(legacy, WARN), then the shipped accounts.defaults.toml (WARN)",
                     group="INPUT",
                     metavar="PATH",
                 ),
@@ -1221,7 +1244,9 @@ def build_cli(cli_identity: CliIdentity | None = None):
             options=(
                 OptionSpec(
                     ("--registry",),
-                    "the account registry file to load (default: $CONTROLLER_HOME/accounts.toml)",
+                    "the account registry file to load; unnamed, it resolves "
+                    "~/.config/agctl/accounts.toml, then $CONTROLLER_HOME/accounts.toml "
+                    "(legacy, WARN), then the shipped accounts.defaults.toml (WARN)",
                     group="INPUT",
                     metavar="PATH",
                 ),
@@ -1253,7 +1278,9 @@ def build_cli(cli_identity: CliIdentity | None = None):
             options=(
                 OptionSpec(
                     ("--registry",),
-                    "the account registry file to load (default: $CONTROLLER_HOME/accounts.toml)",
+                    "the account registry file to load; unnamed, it resolves "
+                    "~/.config/agctl/accounts.toml, then $CONTROLLER_HOME/accounts.toml "
+                    "(legacy, WARN), then the shipped accounts.defaults.toml (WARN)",
                     group="INPUT",
                     metavar="PATH",
                 ),
@@ -1285,7 +1312,9 @@ def build_cli(cli_identity: CliIdentity | None = None):
             options=(
                 OptionSpec(
                     ("--registry",),
-                    "the account registry file to read (default: $CONTROLLER_HOME/accounts.toml)",
+                    "the account registry file to read; unnamed, it resolves "
+                    "~/.config/agctl/accounts.toml, then $CONTROLLER_HOME/accounts.toml "
+                    "(legacy, WARN), then the shipped accounts.defaults.toml (WARN)",
                     group="INPUT",
                     metavar="PATH",
                 ),
@@ -1310,7 +1339,9 @@ def build_cli(cli_identity: CliIdentity | None = None):
             options=(
                 OptionSpec(
                     ("--registry",),
-                    "the provider registry file to load (default: $CONTROLLER_HOME/providers.toml)",
+                    "the provider registry file to load; unnamed, it resolves "
+                    "~/.config/agctl/providers.toml, then $CONTROLLER_HOME/providers.toml "
+                    "(legacy, WARN), then the shipped providers.defaults.toml (WARN)",
                     group="INPUT",
                     metavar="PATH",
                 ),
@@ -1347,19 +1378,25 @@ def build_cli(cli_identity: CliIdentity | None = None):
                 ),
                 OptionSpec(
                     ("--registry",),
-                    "the provider registry (default: $CONTROLLER_HOME/providers.toml)",
+                    "the provider registry; unnamed, it resolves "
+                    "~/.config/agctl/providers.toml, then $CONTROLLER_HOME/providers.toml "
+                    "(legacy, WARN), then the shipped providers.defaults.toml (WARN)",
                     group="INPUT",
                     metavar="PATH",
                 ),
                 OptionSpec(
                     ("--routes-registry",),
-                    "the route registry (default: $CONTROLLER_HOME/routes.toml)",
+                    "the route registry; unnamed, it resolves "
+                    "~/.config/agctl/routes.toml, then $CONTROLLER_HOME/routes.toml "
+                    "(legacy, WARN), then the shipped routes.defaults.toml (WARN)",
                     group="INPUT",
                     metavar="PATH",
                 ),
                 OptionSpec(
                     ("--accounts-registry",),
-                    "the account registry (default: $CONTROLLER_HOME/accounts.toml)",
+                    "the account registry; unnamed, it resolves "
+                    "~/.config/agctl/accounts.toml, then $CONTROLLER_HOME/accounts.toml "
+                    "(legacy, WARN), then the shipped accounts.defaults.toml (WARN)",
                     group="INPUT",
                     metavar="PATH",
                 ),
@@ -1396,8 +1433,11 @@ def build_cli(cli_identity: CliIdentity | None = None):
             options=(
                 OptionSpec(
                     ("--registry",),
-                    "the route registry file to load (default: $CONTROLLER_HOME/routes.toml); its "
-                    "providers.toml neighbour supplies the provider registry",
+                    "the route registry file to load; unnamed, it resolves "
+                    "~/.config/agctl/routes.toml, then $CONTROLLER_HOME/routes.toml "
+                    "(legacy, WARN), then the shipped routes.defaults.toml "
+                    "routes.defaults.toml (WARN). An EXPLICIT path takes its providers.toml from "
+                    "that file's own directory.",
                     group="INPUT",
                     metavar="PATH",
                 ),

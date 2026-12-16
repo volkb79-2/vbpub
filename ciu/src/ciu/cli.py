@@ -742,6 +742,15 @@ def _status(rest: list[str]) -> int:
     failure (e.g. a project-less workspace with no ciu.env identity to name a
     stack's compose project with) is reported the same way: a determination
     failure must be visible, never presented as "nothing running".
+
+    CIU-250: this verb SEEDS from the selected root's own instance record before
+    rendering, exactly as `resolve`/`exec`/`run` do through the same
+    `_seed_selected_root_env` seam. It was the one read-only verb that did not,
+    so it rendered the global chain from AMBIENT environment alone and refused
+    with values that were already in the root's `ciu.env` — while `ciu check` and
+    `ciu show` worked in the same root. The seed is read-only — it never asks the
+    bootstrap to generate — so a root with no record is a refusal naming the
+    missing file.
     """
     import argparse as _ap
 
@@ -768,6 +777,7 @@ def _status(rest: list[str]) -> int:
 
     repo_root = _resolve_repo_root_cli(opts.define_root, Path.cwd())
     try:
+        _seed_selected_root_env(opts.define_root)
         global_cfg = load_global_config(repo_root)
         profile = resolve_profiles(global_cfg, cli_profiles)
         selection = build_selection(profile)

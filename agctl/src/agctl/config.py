@@ -8,6 +8,9 @@ Rules this module keeps:
 
 * Every path comes from the environment or from ``agctl.toml``; nothing in this package
   hard-codes a checkout, a runs directory or a state directory.
+* **ONE resolver, one precedence, for every named file.** `resolve()` is the single place a
+  live file is chosen from; no reader joins a path of its own. A value in `~/.config/agctl/`
+  can therefore never be silently ignored while `$CONTROLLER_HOME/` quietly decides.
 * An UNSET variable resolves to the documented default of section 3/4 — a policy choice that
   is correct in the absence of information. A variable that is SET and names a nonexistent
   directory is not a fallback case: the reader reports that source as missing instead.
@@ -19,12 +22,33 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Mapping
+from typing import Callable, Mapping
 
 HOME_VAR = "CONTROLLER_HOME"
+# The operator's LIVE-CONFIG home (the operator's decision of 2026-12-16): every named file is
+# looked up here FIRST, so a value placed in it is never silently ignored.
+XDG_CONFIG_VAR = "XDG_CONFIG_HOME"
+USER_HOME_VAR = "HOME"
+CONFIG_DIR_NAME = "agctl"
+# A shipped default states its role in its NAME: `*.defaults.toml`, never `*.sample` —
+# "sample" reads as "copy this", while these files ARE the defaults the wheel carries.
+DEFAULTS_SUFFIX = ".defaults.toml"
+# The package directory carrying the shipped defaults. A module constant so a witness can point
+# it at a directory holding none (the "nothing resolves" arm must stay reachable).
+PACKAGE_DIR = Path(__file__).resolve().parent
+
+# The layers a named file may resolve from. `explicit` is the caller's own value; `config` is
+# `~/.config/agctl/`; `legacy` is `$CONTROLLER_HOME/`; `default` is the shipped file; `none`
+# means no layer holds it (the caller decides whether that is an absence or a refusal).
+LAYER_EXPLICIT = "explicit"
+LAYER_CONFIG = "config"
+LAYER_LEGACY = "legacy"
+LAYER_DEFAULT = "default"
+LAYER_NONE = "none"
 RUNS_VAR = "CONTROLLER_RUNS_DIR"
 REPO_VAR = "CONTROLLER_REPO"
 TOML_VAR = "AGCTL_TOML"
@@ -161,6 +185,12 @@ class Config:
     # loosely here and narrowed by `selection.build_policy`, because importing `selection`
     # at module scope would close a cycle through this module's own `ConfigError`.
     selection: tuple[object, ...] = ()
+    # The live-config home this process resolves (`~/.config/agctl/`). Carried on the Config so
+    # every reader resolves through the SAME directory, derived once from the same environment.
+    live_config_dir: Path | None = None
+    # The layer `toml_path` came from (`config` | `legacy` | `default` | `explicit` | `none`).
+    # Reported so a caller can tell a shipped default from an operator's own file.
+    toml_layer: str = LAYER_NONE
 
 
 def expand(value: str, base: Path) -> Path:
@@ -181,6 +211,162 @@ def _dedupe(paths: list[Path]) -> tuple[Path, ...]:
     for path in paths:
         seen.setdefault(str(path), None)
     return tuple(Path(text) for text in seen)
+
+
+# --- the live-config resolver: ONE function every reader chooses a file through --------
+
+
+@dataclass(frozen=True)
+class Source:
+    """One named file's resolved location, the LAYER it came from, and that layer's warning.
+
+    `warning` is not merely descriptive: `resolve()` has already EMITTED it when the layer is
+    `legacy` or `default`, because a legacy or shipped-default read is a fact the operator must
+    be able to see. It is carried here too, so a caller that reports sources can say which
+    layer decided without re-deriving the vocabulary.
+    """
+
+    path: Path
+    layer: str
+    warning: str | None = None
+
+
+def warn_to_stderr(message: str) -> None:
+    """The default warning sink: one `[WARN]` line on stderr, never on the data stream.
+
+    stderr keeps `--json` output parseable while a legacy or shipped-default read stays visible;
+    a caller with its own sink (a test collecting warnings, a caller rendering them) passes it to
+    `resolve`.
+    """
+
+    print(f"[WARN] agctl: {message}", file=sys.stderr)
+
+
+def live_config_dir(env: Mapping[str, str] | None = None, base: Path | None = None) -> Path:
+    """The operator's live-config home: `$XDG_CONFIG_HOME/agctl/`, else `~/.config/agctl/`.
+
+    `$XDG_CONFIG_HOME` is read when it is set and non-empty; an unset value is the documented
+    default of the XDG Base Directory specification, not a fallback standing in for a fact.
+    """
+
+    environment = os.environ if env is None else env
+    root = Path.cwd() if base is None else base
+    declared = (environment.get(XDG_CONFIG_VAR) or "").strip()
+    if declared:
+        return expand(declared, root) / CONFIG_DIR_NAME
+    user_home = (environment.get(USER_HOME_VAR) or "").strip()
+    user_root = expand(user_home, root) if user_home else Path("~").expanduser()
+    return Path(os.path.normpath(user_root / ".config" / CONFIG_DIR_NAME))
+
+
+def shipped_default(name: str) -> Path:
+    """The shipped defaults file beside this module.
+
+    `providers.toml` resolves to `providers.defaults.toml`.
+    """
+
+    return PACKAGE_DIR / f"{Path(name).stem}{DEFAULTS_SUFFIX}"
+
+
+def resolve(
+    name: str,
+    *,
+    env: Mapping[str, str] | None = None,
+    base: Path | None = None,
+    home: Path | None = None,
+    live: Path | None = None,
+    explicit: str | Path | None = None,
+    option: str = "--registry",
+    partner: Source | None = None,
+    required: bool = True,
+    warn: Callable[[str], None] | None = None,
+) -> Source:
+    """Resolve one named file (`providers.toml`, `routes.toml`, `accounts.toml`, `agctl.toml`).
+
+    This is the ONE place a live file is chosen, used by every reader, so the precedence cannot
+    drift into a second copy:
+
+    1. the caller's explicit value (`--registry`, `AGCTL_TOML`) — beats everything, as L8 says;
+    2. `~/.config/agctl/<name>` — the operator's live-config home, and it WINS;
+    3. `$CONTROLLER_HOME/<name>` — the LEGACY location: read, with a WARNING naming the file;
+    4. the SHIPPED `<name>.defaults.toml` — read, with a WARNING naming the default used.
+
+    `home` and `live` are the already-derived `$CONTROLLER_HOME` and `~/.config/agctl`; a caller
+    that has a `Config` passes them, so nothing is derived twice. A caller that has neither gets
+    them derived from `env` and `base`.
+
+    `partner` makes an explicitly named registry take its companion from THAT file's own
+    directory: `--registry /x/routes.toml` reads `/x/providers.toml` and refuses by name when it
+    is absent. That rule is the explicit arm, never a guess about the live directories.
+
+    `required=True` refuses when no layer holds the file, listing every path tried. With
+    `required=False` the absent source is returned with `layer == none` and the legacy candidate
+    as its path, so a caller whose absence is meaningful (`agctl.toml`) reports it as absent.
+    """
+
+    environment = os.environ if env is None else env
+    root = Path.cwd() if base is None else base
+    emit = warn_to_stderr if warn is None else warn
+    live_dir = live_config_dir(environment, root) if live is None else Path(live)
+    legacy_home = (
+        expand(environment.get(HOME_VAR) or "~/controller", root) if home is None else Path(home)
+    )
+
+    if explicit is not None:
+        text = str(explicit).strip()
+        if not text:
+            raise ConfigError(f"{option}: names no file (the value is empty)")
+        return Source(expand(text, root), LAYER_EXPLICIT)
+
+    if partner is not None and partner.layer == LAYER_EXPLICIT:
+        anchored = Path(partner.path).parent / name
+        if not anchored.is_file():
+            raise ConfigError(
+                f"{anchored}: file does not exist; {option} named {partner.path} explicitly, so "
+                f"its companion {name} is taken from that file's own directory and is never "
+                "guessed"
+            )
+        return Source(anchored, LAYER_EXPLICIT)
+
+    live_file = live_dir / name
+    legacy_file = legacy_home / name
+    default_file = shipped_default(name)
+    # A legacy file that the live-config home SHADOWS is a value nothing reads any more, and
+    # silence about it is the same defect as a silently ignored `~/.config/agctl/` value: the
+    # operator cannot tell a live override from a dead copy of it.
+    shadow = (
+        f"{legacy_file} is now SHADOWED by {live_file}: the live-config home wins, so the legacy "
+        "copy is read only on a host that has no file there — move it, or delete it, to keep "
+        "one value"
+    )
+    candidates = (
+        (live_file, LAYER_CONFIG, shadow if legacy_file.is_file() else None),
+        (
+            legacy_file,
+            LAYER_LEGACY,
+            f"{legacy_file} is the LEGACY controller-home location for {name}; the "
+            f"live-config home is {live_dir}, and a file there wins — move this one to "
+            f"{live_file} when ready",
+        ),
+        (
+            default_file,
+            LAYER_DEFAULT,
+            f"{default_file} is the SHIPPED DEFAULT for {name}: it ships with the wheel and is "
+            "replaced with every release, so an edit to it is lost — write "
+            f"{live_file} to override it",
+        ),
+    )
+    for candidate, layer, warning in candidates:
+        if candidate.is_file():
+            if warning is not None:
+                emit(warning)
+            return Source(candidate, layer, warning)
+    if required:
+        tried = "\n".join(f"  {candidate}" for candidate, _, _ in candidates)
+        raise ConfigError(
+            f"{name}: no live, legacy or shipped-default file exists; looked for:\n{tried}"
+        )
+    return Source(legacy_file, LAYER_NONE)
 
 
 def _positive_integer(value: object, path: Path, label: str, key: str) -> int:
@@ -371,6 +557,8 @@ def load(env: Mapping[str, str] | None = None, *, cwd: Path | None = None) -> Co
     base = Path.cwd() if cwd is None else Path(cwd)
 
     home = expand(environment.get(HOME_VAR) or "~/controller", base)
+    # Derived ONCE: the resolver and the reported field must not be two spellings of one path.
+    config_home = live_config_dir(environment, base)
 
     runs: list[Path] = []
     configured = environment.get(RUNS_VAR)
@@ -379,14 +567,21 @@ def load(env: Mapping[str, str] | None = None, *, cwd: Path | None = None) -> Co
     runs.append(home / "runs")
     runs.extend(Path("~").expanduser() / name for name in LEGACY_RUNS_DIRS)
 
-    toml_path = home / TOML_NAME
-    explicit = environment.get(TOML_VAR)
-    if explicit:
-        toml_path = expand(explicit, base)
-        if not toml_path.is_file():
-            # The caller named a file that has no other source: absence is a configuration
-            # error, never silently "no settings".
-            raise ConfigError(f"{TOML_VAR}={explicit}: file does not exist")
+    toml_source = resolve(
+        TOML_NAME,
+        env=environment,
+        base=base,
+        home=home,
+        live=config_home,
+        explicit=environment.get(TOML_VAR) or None,
+        option=TOML_VAR,
+        required=False,
+    )
+    toml_path = toml_source.path
+    if toml_source.layer == LAYER_EXPLICIT and not toml_path.is_file():
+        # The caller named a file that has no other source: absence is a configuration
+        # error, never silently "no settings".
+        raise ConfigError(f"{TOML_VAR}={environment.get(TOML_VAR)}: file does not exist")
     legacy, context, profiles, selections = _read_toml(toml_path)
     toml_state = "loaded" if toml_path.is_file() else "absent"
 
@@ -413,4 +608,6 @@ def load(env: Mapping[str, str] | None = None, *, cwd: Path | None = None) -> Co
         context=context,
         role_profiles=profiles,
         selection=selections,
+        live_config_dir=config_home,
+        toml_layer=toml_source.layer,
     )

@@ -5,6 +5,34 @@
 #
 # usage: remote-gate.sh <host-alias> <project-dir-relative-to-repo> <lane> <commit-or-branch> [--base <ref>]
 #                       [--collect-store <rel>]... [--seed-store <local dir>=<rel>]... [--store-max-mib <n>] [--adopt] [-- extra run-gate args...]
+#        remote-gate.sh status --occupancy [host-alias]
+#
+# `status --occupancy` is READ-ONLY and is the ONLY supported way to ask who holds a host's admission slots
+# (`ctl gate-slots` forwards to it). With no host alias it reads every alias in CONTROLLER_REMOTE_GATE_HOSTS.
+# Per host it prints one line per slot -- HELD, with the holder's pid, run name, weight, started_utc and
+# controller home when the holder left a record, or FREE -- plus the transient acquisition-ticket line and a
+# count. It takes each slot's flock with `-n` and DROPS it at once, so it never holds a slot and can never
+# make the next lane wait; it never creates, truncates or removes a lock or holder file. (`status` is a
+# reserved first argument: no host alias may be named `status`.)
+#
+# NEVER read that state from an mtime or from /proc/locks. Both were measured wrong on 2026-12-16, in both
+# directions, and each failure reads as a confident answer:
+#   * `ls -la <host>.slot<N>` answers "when did this file last change", not "is it held". v1001.slot5
+#     carried 08:08:48 and was FREE while slot1..3 carried 11:17:31 and were HELD -- and slot4 carried the
+#     SAME 11:17:31 and was FREE, so one mtime value covered a held and a free slot. A peer reported "all
+#     eight v1001 slots FREE" off mtimes while its own clients were alive and holding four of them.
+#   * `/proc/locks` reports held inodes as free: `grep -c <inode> /proc/locks` returned 0 for slot inodes that
+#     were provably held, so it is not a signal for this question at all.
+# The flock IS the source of truth: `flock -n "<slot file>" true` exits 0 when free and 1 when held. That read
+# agreed exactly with a /proc/<pid>/fd link count (slots 1-3 HELD, 4-8 FREE) on both hosts at 11:32, 11:39
+# and 11:42. Beside each slot the writer leaves <host>.slot<N>.holder (one KEY=value per line: pid, run,
+# weight, started_utc, host, slot, controller_home) and removes it on release. The record is ADVISORY: the
+# reader compares the recorded pid's presence with the flock result and prints STALE-RECORD when the flock is
+# free although a record survives (a killed writer that never reached its release), instead of believing
+# either the record or the lock alone. `controller_home` is in the record because the lock directory is
+# per-HOME (the open AGC-30 clause): two controller homes can over-admit the same host and cannot see each
+# other's locks, so a later reconciliation needs the writing home's identity, not just a pid.
+#
 #
 # In order:
 #   1. Resolve <commit-or-branch> to a full commit in the controller repo (a branch may be given as `x` or `origin/x`).
@@ -66,6 +94,138 @@ for renamed in REMOTE_GATE_V1001_SLOTS:CONTROLLER_REMOTE_SLOTS REMOTE_GATE_V1001
   [[ -z ${!old_name:-} ]] || echo "remote-gate.sh: WARNING: $old_name is set but not read here (not mapped); use ${renamed#*:}" >&2
 done
 
+# --- status --occupancy: the ONLY supported read of remote-gate admission state ---------------------
+# Defined before argument parsing, because `status` is a READ: it needs no lane, no commit, no project, no
+# host table and no ssh contact, and it takes no admission lock. An mtime and /proc/locks are NOT readings of
+# this state (the header records both measured failures).
+slot_lock_state() {
+  # slot_lock_state <lock file>: print FREE, HELD, or UNREADABLE <why> for one lock file.
+  # The flock is taken with -n and DROPPED at once: this asks the kernel one question and keeps nothing, so a
+  # monitoring read can never become the slot holder that the next real lane waits on. A file this user
+  # cannot open is UNREADABLE, never HELD: a failed read is not occupancy.
+  local file=$1 err rc=0
+  if [[ ! -e $file ]]; then printf 'FREE\n'; return 0; fi   # a held slot necessarily HAS its file
+  err=$(flock -n "$file" true 2>&1) || rc=$?
+  if (( rc == 0 )); then
+    if [[ -n $err ]]; then printf 'UNREADABLE %s\n' "$err"; else printf 'FREE\n'; fi
+  elif (( rc == 1 )) && [[ -z $err ]]; then printf 'HELD\n'
+  elif [[ -n $err ]]; then printf 'UNREADABLE %s\n' "$err"
+  else printf 'UNREADABLE flock exited %s\n' "$rc"; fi
+}
+
+record_summary() {
+  # record_summary <holder record>: print the identity the acquisition path wrote and whether the recorded
+  # pid is present. Liveness is asked of /proc only: no signal is sent to a pid this reader did not start,
+  # and the answer is advisory anyway (a zombie keeps a /proc entry).
+  local file=$1 line pid='' run='' weight='' started='' home='' state=''
+  # A record that disappeared between the caller's test and this read is GONE, not unreadable: the two
+  # answers are different facts and this reader does not collapse them.
+  if [[ ! -r $file ]]; then
+    if [[ -e $file ]]; then printf 'holder=unknown record=UNREADABLE'; else printf 'holder=unknown record=gone'; fi
+    return 0
+  fi
+  while IFS= read -r line; do
+    case $line in
+      pid=*) pid=${line#*=} ;;
+      run=*) run=${line#*=} ;;
+      weight=*) weight=${line#*=} ;;
+      started_utc=*) started=${line#*=} ;;
+      controller_home=*) home=${line#*=} ;;
+      *) ;;   # host=/slot= say which slot the record is about; the file NAME already answers that
+    esac
+  done < "$file"
+  if [[ $pid =~ ^[0-9]+$ ]]; then
+    if [[ -d /proc/$pid ]]; then state=present; else state=absent; fi
+  else state=invalid; fi
+  printf 'pid=%s run=%s weight=%s started_utc=%s controller_home=%s pid-state=%s' \
+    "${pid:-unknown}" "${run:-unknown}" "${weight:-unknown}" "${started:-unknown}" "${home:-unknown}" "$state"
+}
+
+occupancy_line() {
+  # occupancy_line <host> <slot> <slot_lock_state output>: one line, from the FLOCK first and the record second.
+  local host=$1 slot=$2 out=$3
+  local state tail=''
+  local record=$lockdir/$host.slot$slot.holder
+  state=${out%% *}
+  [[ $out == "$state" ]] || tail=${out#* }
+  case $state in
+    HELD)
+      if [[ -e $record ]]; then
+        printf '%s slot%s: HELD %s\n' "$host" "$slot" "$(record_summary "$record")"
+      else
+        printf '%s slot%s: HELD holder=unknown (no holder record: another controller home took it, or the writer predates the record)\n' "$host" "$slot"
+      fi ;;
+    FREE)
+      if [[ -e $record ]]; then
+        printf '%s slot%s: FREE STALE-RECORD %s (the flock is free, so this record is stale)\n' \
+          "$host" "$slot" "$(record_summary "$record")"
+      else
+        printf '%s slot%s: FREE\n' "$host" "$slot"
+      fi ;;
+    *)
+      printf '%s slot%s: %s %s (the flock could not be read; this is not an occupied slot)\n' \
+        "$host" "$slot" "$state" "$tail" ;;
+  esac
+}
+
+handle_status() {
+  # handle_status [--occupancy] [host-alias]: the READ-ONLY occupancy report (see the header). It reads, prints
+  # and exits; it never takes, holds or releases an admission lock and never writes admission state.
+  local -a hosts=() indices=()
+  local arg host f base idx n state out held
+  local slots
+  [[ ${1-} == --occupancy ]] || die "status: only --occupancy is supported (usage: remote-gate.sh status --occupancy [host-alias])"
+  shift
+  if (($#)); then hosts=("$1"); shift; fi
+  (($# == 0)) || die "status --occupancy takes at most one host alias (unexpected '$1')"
+  if ((${#hosts[@]} == 0)); then
+    [[ -n ${CONTROLLER_REMOTE_GATE_HOSTS:-} ]] || die 'status --occupancy: no host given and CONTROLLER_REMOTE_GATE_HOSTS is empty; name a host alias, or set the allow-list of hosts that may receive a gate'
+    read -r -a hosts <<< "${CONTROLLER_REMOTE_GATE_HOSTS}"
+  fi
+  for arg in "${hosts[@]}"; do controller_validate_host_alias "$arg" || exit 2; done
+  # An empty home would turn $lockdir into a root-level path and report FREE from a directory that is not
+  # this controller's: refuse rather than answer from the wrong place.
+  [[ -n $CONTROLLER_HOME ]] || die 'status --occupancy: CONTROLLER_HOME is empty (controller_init could not resolve it; the home directory does not exist)'
+  slots=${CONTROLLER_REMOTE_SLOTS:?CONTROLLER_REMOTE_SLOTS is not set: it comes from scripts/controller/.env.controller (1..8, 4 in the shipped default)}
+  [[ $slots =~ ^[1-8]$ ]] || die 'CONTROLLER_REMOTE_SLOTS must be 1..8'
+  lockdir=$CONTROLLER_HOME/remote-gate-locks
+  if [[ -d $lockdir ]]; then
+    printf 'remote-gate.sh: occupancy read from %s (read-only: each slot flock is taken and dropped at once)\n' "$lockdir"
+  else
+    printf 'remote-gate.sh: occupancy: no lock directory at %s yet (no admission has taken a slot in this controller home), so every slot below is FREE\n' "$lockdir"
+  fi
+  for host in "${hosts[@]}"; do
+    # The configured geometry (every writer uses CONTROLLER_REMOTE_SLOTS), plus any slot file this lock
+    # directory still holds: a lowered CONTROLLER_REMOTE_SLOTS must not hide a slot somebody still holds.
+    indices=()
+    for ((n = 1; n <= slots; n++)); do indices+=("$n"); done
+    for f in "$lockdir/$host".slot*; do
+      [[ -e $f ]] || continue
+      base=${f#"$lockdir/$host.slot"}
+      case $base in *.holder) continue ;; esac
+      [[ $base =~ ^[0-9]+$ ]] || continue
+      idx=$((10#$base))
+      (( idx > slots )) && indices+=("$idx")
+    done
+    mapfile -t indices < <(printf '%s\n' "${indices[@]}" | sort -n -u)
+    held=0
+    for n in "${indices[@]}"; do
+      out=$(slot_lock_state "$lockdir/$host.slot$n")
+      state=${out%% *}
+      [[ $state != HELD ]] || held=$((held + 1))
+      occupancy_line "$host" "$n" "$out"
+    done
+    printf '%s admit: %s (transient acquisition ticket, held only while a caller is choosing slots)\n' \
+      "$host" "$(slot_lock_state "$lockdir/$host.admit")"
+    printf '%s: %s of %s listed slot(s) held\n' "$host" "$held" "${#indices[@]}"
+  done
+  return 0
+}
+
+case ${1-} in
+  status) shift; handle_status "$@"; exit $? ;;
+esac
+
 [[ $# -ge 4 ]] || die 'usage: remote-gate.sh <host-alias> <project-dir> <lane> <commit-or-branch> [--base <ref>] [--collect-store <rel>]... [--seed-store <dir>=<rel>]... [--store-max-mib <n>] [-- extra run-gate args...]'
 host=$1 pdir=$2 lane=$3 ref=$4; shift 4
 base=''
@@ -123,6 +283,13 @@ extra=(${kept[@]+"${kept[@]}"})
 controller_validate_host_alias "$host" || exit 2
 [[ $pdir != /* && $pdir != *..* ]] || die 'project dir must be relative to the repo root and stay inside it'
 [[ $lane =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die 'invalid lane name'
+# The run name is ALSO an admission fact: the holder record written on acquire names this run, and the same
+# name identifies this invocation's log and record. It depends on nothing that admission produces, so it is
+# built once, here, instead of after the slots are taken.
+ts=$(date -u +%Y%m%dT%H%M%S)
+safe=$(printf '%s' "$lane" | tr -c 'A-Za-z0-9\n' -)
+# Put the PID before variable-length fields so it survives the runner's 60-character name limit.
+name="rgw-${ts}-p$$-${safe}-${host}"; name=${name:0:60}
 
 # Which aliases may receive a gate is local policy: the host table also names acceptance hosts that must never get one.
 case " ${CONTROLLER_REMOTE_GATE_HOSTS:-} " in
@@ -188,10 +355,8 @@ api_check >/dev/null 2>&1 || die "provider identity check for $host FAILED; refu
 #     evidence a caller reads while the run is live is named here.
 out=${CONTROLLER_REMOTE_OUT:-$CONTROLLER_HOME/remote-gates}
 logs=$CONTROLLER_LOGS_DIR
-ts=$(date -u +%Y%m%dT%H%M%S)
-safe=$(printf '%s' "$lane" | tr -c 'A-Za-z0-9\n' -)
-# Put the PID before variable-length fields so it survives the runner's 60-character name limit.
-name="rgw-${ts}-p$$-${safe}-${host}"; name=${name:0:60}
+# `ts`, `safe` and `name` were built above, before the allow-list check: AGC-56's holder record names this run,
+# and this run's own claim/log/record are keyed on the same name here.
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P) || die "cannot enter the run output directory $out" 3
 run_dir=$out/$name
@@ -321,6 +486,11 @@ if [[ -n $duplicate ]]; then
 fi
 claim_write - -
 wt=''
+# AGC-56's holder records and this run's claim are released by the ONE exit trap below, so the two rules meet
+# here: the slot arrays exist BEFORE that trap is installed, so it can never run `close_slots` with an unset
+# variable (a `die` between here and the acquisition loop still exits through it); `close_slots` itself is
+# defined further down, beside the lock directory it reads, and a trap resolves a function at CALL time.
+held=(); lockfds=(); waited=0
 # shellcheck disable=SC2329 # installed as the EXIT trap below
 cleanup() { [[ -z $wt ]] || git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || echo "remote-gate.sh: could not remove $wt" >&2; }
 # shellcheck disable=SC2329 # installed as the EXIT trap below
@@ -328,6 +498,7 @@ finish() {
   local rc=$?
   stop_monitor
   claim_write "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rc" >/dev/null 2>&1 || true
+  close_slots --release
   cleanup
 }
 trap finish EXIT
@@ -459,15 +630,66 @@ lockdir=$CONTROLLER_HOME/remote-gate-locks
 mkdir -p -- "$lockdir"
 admit_deadline=${CONTROLLER_REMOTE_SLOT_WAIT_S:?CONTROLLER_REMOTE_SLOT_WAIT_S is not set: it comes from scripts/controller/.env.controller (seconds, 7200 in the shipped default)}
 [[ $admit_deadline =~ ^[0-9]+$ ]] || die 'CONTROLLER_REMOTE_SLOT_WAIT_S must be a non-negative integer'
+# The holder RECORD. Admission state exists only as flocks, so without a record "who holds this host" has no
+# answer at all -- and the estate answered it from mtimes, which is wrong in both directions (header).
+# Beside every slot this shell takes it writes <host>.slot<N>.holder, one KEY=value per line: the identity
+# a reader can print. It is ADVISORY, never authoritative: the flock stays the source of truth, so the
+# reader compares this pid's presence with the flock and reports STALE-RECORD rather than believing either
+# alone. `controller_home` is carried because the lock directory is per-HOME (the open AGC-30 clause): two
+# controller homes can over-admit the same host and see only their own locks, so a later reconciliation
+# needs the writing home's identity, not just a pid.
+write_holder_record() {
+  # write_holder_record <slot>: written through a private temporary and renamed, so a reader never sees a
+  # half-written record. A failure to write does not fail the run (the flock is what admits): the caller
+  # warns, and occupancy then reports holder=unknown for that slot.
+  local slot=$1 file tmp
+  file=$lockdir/$host.slot$slot.holder
+  tmp=$file.tmp.$$
+  if printf 'pid=%s\nrun=%s\nweight=%s\nstarted_utc=%s\nhost=%s\nslot=%s\ncontroller_home=%s\n' \
+       "$$" "$name" "$weight" "$acq_utc" "$host" "$slot" "$CONTROLLER_HOME" > "$tmp" 2>/dev/null \
+     && mv -f -- "$tmp" "$file" 2>/dev/null; then
+    return 0
+  fi
+  rm -f -- "$tmp" 2>/dev/null
+  return 1
+}
+
+close_slots() {
+  # The slot descriptors must not be inherited by children: a runner that outlived this process would keep
+  # the slots held. The FLAG is what separates the two callers, and only these two exist:
+  #   * a SUBSHELL calls it WITHOUT `--release` (the runner pipeline and the dry-run hold), and closes only
+  #     its inherited copy of the descriptors;
+  #   * the EXIT trap runs in the process that OWNS the slots and passes `--release`, which also removes the
+  #     holder records.
+  # A subshell that closed its copy has NOT released the lock -- the owner's open file description still
+  # holds it -- so removing a record there would erase a held slot's identity for the rest of the run. That
+  # is why the removal is behind the flag and never a side effect of closing descriptors.
+  local fd slot
+  for fd in "${lockfds[@]}"; do eval "exec $fd>&-"; done
+  [[ ${1:-} == --release ]] || return 0
+  for slot in "${held[@]}"; do rm -f -- "$lockdir/$host.slot$slot.holder" 2>/dev/null; done
+  return 0
+}
+# The exit trap is installed in 2c, BEFORE admission, so both the claim and these slots are always released:
+# every exit after that point runs `finish`, and a signal that kills this shell without running traps leaves
+# the flock to the kernel but the record behind -- exactly the stale case the occupancy reader reports
+# instead of believing it.
+
 exec {mfd}>"$lockdir/$host.admit"
 flock -w "$admit_deadline" "$mfd" || die "admission ticket not obtained within ${admit_deadline}s" 75
-held=(); lockfds=(); waited=0
+# THIS is when the slots are about to be taken, so it is what a holder record's started_utc names.
+acq_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 while (( ${#held[@]} < need )); do
   for i in $(seq 1 "$slots"); do
     (( ${#held[@]} >= need )) && break
     [[ " ${held[*]:-} " == *" $i " ]] && continue
     exec {sfd}>"$lockdir/$host.slot$i"
-    if flock -n "$sfd"; then held+=("$i"); lockfds+=("$sfd"); else exec {sfd}>&-; fi
+    if flock -n "$sfd"; then
+      held+=("$i"); lockfds+=("$sfd")
+      write_holder_record "$i" || echo "remote-gate.sh: WARNING: slot $i is held but its holder record could not be written; occupancy reports holder=unknown for it" >&2
+    else
+      exec {sfd}>&-
+    fi
   done
   (( ${#held[@]} >= need )) && break
   (( waited % 300 == 0 )) && echo "remote-gate.sh: need $need of $slots $host slots (weight ${weight} MiB, $cpu_text), holding ${#held[@]}; waiting (${waited}s)" >&2
@@ -476,12 +698,6 @@ while (( ${#held[@]} < need )); do
 done
 exec {mfd}>&-
 echo "remote-gate.sh: $host slots [${held[*]}] of $slots (weight ${weight} MiB, $cpu_text, unit ${unit} MiB/${unit_cpu} cores), commit $sha, $pdir:$lane" >&2
-
-close_slots() {
-  # Children must not inherit the slot descriptors: a runner that outlived this process would keep the slots held.
-  local fd
-  for fd in "${lockfds[@]}"; do eval "exec $fd>&-"; done
-}
 
 monitor_pid=''
 stop_monitor() {
@@ -541,6 +757,7 @@ liveness_monitor() {
     (( reads < max_reads )) && sleep "$heartbeat_s"
   done
 }
+
 if [[ -n ${CONTROLLER_REMOTE_DRYRUN:-} ]]; then
   ( close_slots; exec sleep "${CONTROLLER_REMOTE_DRY_HOLD:?CONTROLLER_REMOTE_DRY_HOLD is not set: it comes from scripts/controller/.env.controller (seconds, 0 in the shipped default)}" )
   echo "remote-gate.sh: dry run, nothing sent to the host" >&2
@@ -555,6 +772,9 @@ oom_kill() {
 oom0=$(oom_kill)
 
 # 4. run
+# `ts`, `safe`, `name`, `out`, `logs`, `run_dir` and the record refusal were decided in 2c, BEFORE admission:
+# the duplicate claim is keyed on them, and AGC-56's holder record names this run. Nothing here recomputes them.
+
 # The scratch worktree is created and removed per run. Keep it OUTSIDE every editor workspace folder (the default sits under
 # $CONTROLLER_HOME, which an IDE may have open): extensions that scan folders adopt it as a repository or index it.
 workroot=${CONTROLLER_REMOTE_GATE_WORKROOT:-$CONTROLLER_HOME/remote-gate-work}
@@ -563,6 +783,7 @@ mkdir -p -- "$workroot" "$CONTROLLER_HOME/tools"
 workroot=$(cd -- "$workroot" && pwd -P) || die "cannot enter the workroot $workroot" 3
 wt=$workroot/rgw-$ts-$$
 git -C "$repo" worktree add -q --detach "$wt" "$sha" || die 'worktree add failed' 3
+
 
 rg=${CONTROLLER_REMOTE_GATE_PY:-}
 if [[ -z $rg ]]; then
