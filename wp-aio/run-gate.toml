@@ -7,7 +7,7 @@ kind = "command"
 environment = "tester-unified"
 argv = [
     "bash", "-c",
-    "cd {worktree}/wp-aio && \"$TESTER_VENV/bin/python\" -m pip install --no-deps -e {worktree}/ciu && export PYTHONPATH={worktree}/ciu/src && export PUBLIC_FQDN=example.test && export INSTANCE_ID=gate && export DOCKER_NETWORK_INTERNAL=wp-aio-gate && export DOCKER_GID=0 && unset REPO_ROOT PHYSICAL_REPO_ROOT && \"$TESTER_VENV/bin/python\" -m ciu env generate && \"$TESTER_VENV/bin/python\" -m ciu check && \"$TESTER_VENV/bin/python\" -m ciu up --dry-run && \"$TESTER_VENV/bin/python\" -m pytest tests -q -p no:cacheprovider",
+    "cd {worktree}/wp-aio && \"$TESTER_VENV/bin/python\" -m pip install --no-deps -e {worktree}/ciu && export PYTHONPATH={worktree}/ciu/src && export PUBLIC_FQDN=example.test && export INSTANCE_ID=gate && export DOCKER_NETWORK_INTERNAL=wp-aio-gate && export DOCKER_GID=0 && unset REPO_ROOT PHYSICAL_REPO_ROOT && \"$TESTER_VENV/bin/python\" -m ciu env generate && \"$TESTER_VENV/bin/python\" -m ciu check && \"$TESTER_VENV/bin/python\" -m ciu up --dir . --dry-run && \"$TESTER_VENV/bin/python\" -m pytest tests -q -p no:cacheprovider",
 ]
 clean_tree = false
 budget = "5m"
