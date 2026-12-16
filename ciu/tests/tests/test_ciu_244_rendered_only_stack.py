@@ -66,3 +66,13 @@ def test_the_same_directory_with_its_source_renders(tmp_path):
     rendered = _render(root)
 
     assert rendered["applications/web"]["web"]["name"] == "web"
+
+
+def test_a_directory_with_neither_source_nor_render_keeps_the_plain_missing_template_error(tmp_path):
+    """The refusal is specific to a rendered-only directory, not to any empty one."""
+    root = tmp_path / "shop"
+    stack = root / "applications" / "web"
+    stack.mkdir(parents=True)
+
+    with pytest.raises(FileNotFoundError, match=deploy.STACK_CONFIG_DEFAULTS):
+        _render(root)

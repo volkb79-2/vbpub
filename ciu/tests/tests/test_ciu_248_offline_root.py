@@ -297,3 +297,25 @@ def test_a_dry_run_generation_suppresses_the_daemon_effects(tmp_path, no_docker_
 
     assert os.environ["DOCKER_GID"] == we.OFFLINE_GID_PLACEHOLDER
     assert _daemon_calls(no_docker_socket) == [], "--dry-run must reach no daemon"
+
+
+def test_an_unreadable_root_config_is_not_offline(tmp_path, monkeypatch):
+    """An unreadable marker is not a declaration: the walk continues, nothing turns on."""
+    root = _write_root(tmp_path, offline=True)
+
+    def unreadable(*_args, **_kwargs):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(Path, "read_text", unreadable)
+
+    assert we.offline_declared(root) is False
+
+
+def test_generate_ciu_env_detects_the_declaration_when_the_caller_does_not(tmp_path, no_docker_socket):
+    """`offline=None` is the detection path a direct caller (a worktree) uses."""
+    root = _write_root(tmp_path, offline=True)
+
+    we.generate_ciu_env(root)
+
+    assert os.environ["DOCKER_GID"] == we.OFFLINE_GID_PLACEHOLDER
+    assert _daemon_calls(no_docker_socket) == []

@@ -2614,9 +2614,10 @@ def main_execution(
             raise  # exit 3 via main()
 
         # CIU-248: an offline root's identity carries the placeholder Docker
-        # group id. Renders, print-context, dry runs and prepare-only never
-        # consume it; every verb that would start a container refuses here.
-        if not (dry_run or render_toml or print_context or _prepare_only):
+        # group id. Renders, print-context and dry runs never consume it; every
+        # verb that would create hostdirs, materialize secrets or start a
+        # container refuses here, BEFORE any of that work begins.
+        if not (dry_run or render_toml or print_context):
             refuse_offline_gid()
 
         # S1.2 — enforce from working_dir (the invocation / --dir target), the same
