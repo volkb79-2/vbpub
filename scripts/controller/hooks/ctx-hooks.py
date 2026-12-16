@@ -34,6 +34,18 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                      report; below it, the marker only.
                  A controller past 200k whose HANDOFF.md is older than 15
                  minutes also gets a stale-state warning.
+                 AGC-52: on the SAME event, a batched ESTATE DIGEST (the
+                 `agctl estate --digest` collector: the header plus the four
+                 "needs a look" trigger rows, each naming its evidence file).
+                 The collector's result is cached in
+                 `<state>/hooks/estate-<session>-<who>.json` and refreshed at
+                 most once per `estate_batch_seconds` bucket (the slice IS the
+                 batch); the FIRST successful collection is a silent baseline and
+                 only a CHANGED digest is emitted, so silence means "nothing
+                 changed since the baseline". A collector that cannot deliver
+                 prints `ESTATE FAILED: ...` once per distinct failure. The
+                 pressure note and the digest may both fire, bounded to this
+                 hook's one cap.
   pre-tool-use   the forced yield (controller kind only; never in a subagent):
                  from FORCE_AT (300k) the first FORCE_GRACE (5) tool calls pass;
                  after that every call is DENIED (PreToolUse permissionDecision
@@ -195,6 +207,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -248,6 +261,15 @@ PROBE_TIMEOUT = 5.0    # the `extract --help` probe's share of the ONE build tim
 # order of the `dropped` list.
 NEWER_OPTIONS = ("--tail-prose-tokens", "--goal-file", "--goal-prompt")
 READ_ORDER_LIMIT = 9_000  # hook stdout/additionalContext cap is 10,000 chars
+# AGC-52: the estate digest delivered on the SAME PostToolUse path. The collector argv is the
+# caller's (or a derived `agctl estate --digest`), and the batch bucket is a controller-block
+# integer -- the one owner -- whose caller override is CTX_ESTATE_BATCH_SECONDS, so no script
+# carries a second literal for it.
+ESTATE_CMD_ENV = "CTX_ESTATE_CMD"
+ESTATE_BATCH_ENV = "CTX_ESTATE_BATCH_SECONDS"
+ESTATE_BATCH_SECONDS = _controller_value("estate_batch_seconds")
+ESTATE_TIMEOUT = 20.0  # the collector's whole wall clock: a hook call must never hang on it
+NOTE_TRUNCATED = "\n~ [truncated at the hook cap]"
 HANDOFF_TAIL_BYTES = 400_000  # the newest handover block is read from the file's tail
 TAIL_BYTES = 400_000   # the transcript tail the fill and the compact_boundary are read from
 ACTIVE_LOG: Path | None = None  # the resolved log, so main() can log an unexpected crash
@@ -397,6 +419,8 @@ def options(argv: list[str]) -> tuple[str, argparse.Namespace]:
     parser.add_argument("--goal-prompt", action="store_true")
     parser.add_argument("--redact-pattern", action="append", default=[])
     parser.add_argument("--timeout", type=float)
+    parser.add_argument("--estate-cmd")
+    parser.add_argument("--estate-now", type=float)
     parser.add_argument("--log")
     parser.add_argument("--repo-root")
     parser.add_argument("--handoff-file")
@@ -646,6 +670,120 @@ def write_state(path: Path, payload: dict) -> None:
         os.replace(tmp, path)
     except Exception:
         pass
+
+
+def bounded_line(value: object, limit: int) -> str:
+    """One whitespace-collapsed line, cut to `limit` characters with a tail marker."""
+    text = " ".join(str(value or "").split())
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 1)].rstrip() + "~"
+
+
+def bounded_note(text: str, limit: int = READ_ORDER_LIMIT) -> str:
+    """Injected text cut to `limit` characters with a marked tail (never mid-line silence)."""
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - len(NOTE_TRUNCATED))].rstrip() + NOTE_TRUNCATED
+
+
+def estate_command(args: argparse.Namespace) -> tuple[list[str] | None, str]:
+    """`(collector argv, why it is unusable)`.
+
+    No inline default: an explicit `--estate-cmd`/`CTX_ESTATE_CMD` is the caller's choice, and
+    otherwise the argv DERIVES from PATH (`agctl estate --digest`, the collector AGC-52 built).
+    An absent collector is a FAILURE the note reports -- silence must be earned -- never
+    a silently skipped collection.
+    """
+    explicit = (args.estate_cmd or os.environ.get(ESTATE_CMD_ENV) or "").strip()
+    if explicit:
+        try:
+            argv = shlex.split(explicit)
+        except ValueError as error:
+            return None, f"{ESTATE_CMD_ENV} is not a runnable command: {error}"
+        return (argv, "") if argv else (None, f"{ESTATE_CMD_ENV} is empty")
+    found = shutil.which("agctl")
+    if not found:
+        return None, f"no collector: set {ESTATE_CMD_ENV} or put agctl on PATH"
+    return [found, "estate", "--digest"], ""
+
+
+def collect_estate(command: list[str], state: Path | None) -> tuple[str | None, str]:
+    """`(digest text, failure reason)`. The digest text is the collector's whole stdout."""
+    env = dict(os.environ)
+    if state is not None:
+        # The digest resolves the caller's hook log (blocked calls) through this variable.
+        env["CTX_STATE_DIR"] = str(state)
+    try:
+        done = subprocess.run(
+            command, capture_output=True, text=True, timeout=ESTATE_TIMEOUT, check=False, env=env,
+        )
+    except subprocess.TimeoutExpired:
+        return None, f"the collector did not finish within {int(ESTATE_TIMEOUT)}s"
+    except Exception as error:
+        return None, f"could not run the collector: {error}"
+    if done.returncode != 0:
+        detail = bounded_line(done.stderr, 200)
+        return None, f"the collector exited {done.returncode}" + (f": {detail}" if detail else "")
+    text = done.stdout.strip("\n")
+    if not text.strip():
+        return None, "the collector printed nothing"
+    return text, ""
+
+
+def _epoch(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def estate_note(args: argparse.Namespace, state: Path | None, session: str, who: str,
+                now: float | None = None) -> str | None:
+    """The batched estate digest note, or None when it must stay silent.
+
+    The hook runs on EVERY tool call, so the collector's result is CACHED in
+    `<state>/hooks/estate-<session>-<who>.json` and refreshed at most once per
+    `estate_batch_seconds` bucket: the slice IS the batch, so detection latency is at most one
+    bucket and no second timer is kept. The FIRST successful collection records a silent
+    BASELINE (the session has seen nothing yet, so nothing changed), and thereafter a digest is
+    emitted only when its text differs from what was last emitted. A collector that cannot
+    deliver is SPOKEN (`ESTATE FAILED: ...`), once per distinct failure, because an unchanged
+    estate and a dead collector must never look the same. Never raises: a hook must not
+    disturb the session.
+    """
+    if state is None:
+        return None  # nothing persists, so there is no baseline to compare against
+    key = state_key(state, "estate", session, who)
+    if key is None:
+        return None
+    stored = read_state(key)
+    moment = time.time() if now is None else float(now)
+    batch = env_int(ESTATE_BATCH_ENV, ESTATE_BATCH_SECONDS)
+    digest = stored.get("digest") if isinstance(stored.get("digest"), str) else None
+    emitted = stored.get("emitted") if isinstance(stored.get("emitted"), str) else None
+    collected = _epoch(stored.get("collected_at"))
+    reported = _epoch(stored.get("failed_at"))
+    failure = stored.get("failure") if isinstance(stored.get("failure"), str) else ""
+    cached = digest is not None and collected is not None and moment - collected < batch
+    if not cached:
+        if failure and reported is not None and moment - reported < batch:
+            return None  # this failure was already spoken in its bucket; retry at the next slice
+        command, why = estate_command(args)
+        text, reason = (None, why) if command is None else collect_estate(command, state)
+        if text is None:
+            write_state(key, {**stored, "failed_at": moment, "failure": reason})
+            if reason == failure:
+                return None
+            return "ESTATE FAILED: " + bounded_line(reason, BLOCKED_REASON_LIMIT)
+        digest = text
+        stored = {"collected_at": moment, "digest": text, "failure": "",
+                  "emitted": emitted if emitted is not None else text}
+    if digest is None or digest == emitted:
+        if not cached:
+            write_state(key, stored)
+        return None
+    write_state(key, {**stored, "emitted": digest})
+    return bounded_note(digest)
 
 
 # ---------------------------------------------------------------- modes
@@ -1732,6 +1870,12 @@ def run(mode: str, args: argparse.Namespace) -> int:
             note = (f"[ctx {fill // 1000}k] FORCED YIELD: {left} grace tool calls left, then every call except the "
                     "handover writes and the compact-resume launch is denied. Write the handover and launch "
                     "compact-resume.sh now.")
+        # The estate digest rides the SAME delivery (AGC-52): a different class of information
+        # from the pressure ladder, so both may fire; the pair is bounded to the one cap.
+        digest = estate_note(args, state, session, who, now=args.estate_now)
+        if digest is not None:
+            note = digest if note is None else note + "\n\n" + digest
+            note = bounded_note(note)
         if note is None:
             return 0
         print(json.dumps({
