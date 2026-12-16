@@ -2336,3 +2336,68 @@ carried out):** `~/.claude/projects/<project>/<sessionId>.jsonl`, one JSON objec
 
 **Not in scope:** moving the legacy files. The migration reads legacy second; a host moves its
 own files when it is ready.
+
+## AGC-46 — the atomic self-compaction verb EXISTS and nothing uses it: the pressure hook still names the old helper, the skill still teaches the four-file ritual, and the forced-yield grace EATS the verb
+
+**State:** open, measured 2026-12-16 by the operator's own observation and re-verified here · **Severity:** high (the atomicity the programme paid for is bypassed by the path the agent is actually told to take) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py` (`--spec`, landed `8cdd9af1b`), `scripts/controller/hooks/ctx-hooks.py:670-690` (the pressure note's `launch` text), `ctx-hooks.py:1241,1269-1328,1471-1505` (`launch_ok`, `force_decision`), `agctl/src/agctl/skills/controller-handover/SKILL.md:59`, AGC-37, AGC-39, AGC-21 §16.1
+
+**Operator, 2026-12-16, verbatim:** *"i see you updated at least in 3 tool calls HANDOFF.md, STATE.md,
+resume-prompt-… separately, so self-compaction is not yet atomic as intended. check. could a single call to
+agctl provide updating all files as needed atomically (incl additional mechanical support from agctl) and
+performing the self-compaction `/compact` directly afterwards?"*
+
+**The answer is: the single call EXISTS and is not wired up.** Measured, four separate facts:
+
+1. **`ctl compact --spec PATH|-` is on `origin/main`** (`8cdd9af1b`, verified by
+   `git merge-base --is-ancestor`). ONE section-delimited payload
+   (`=== HANDOVER ===` / `=== GUIDANCE ===` / `=== PROMPT ===` / `=== STATE ===`, `-` reads STDIN)
+   drives preflight → plan → apply → check → launch. AGC-37 is therefore CLOSED as a TOOL defect.
+2. **The pressure note still tells the agent to launch the OLD helper.** `ctx-hooks.py:674-675` builds
+   `launch = "launch scripts/controller/compact-resume.sh DETACHED on your own pane … with a guidance
+   file and a resume prompt, then end the turn"`. It does not mention `ctl compact` at all, so the
+   instruction the agent reads at 200k+ points it away from the atomic verb. **MEASURED today: this
+   session followed exactly that text — three separate writes plus a fourth — which is the operator's
+   observation.**
+3. **The forced-yield deny EATS the verb.** `is_handover_call` → `launch_ok` accepts only commands
+   whose executable word resolves to one of `RESUME_SCRIPT_NAMES` = `compact-resume.sh`,
+   `clear-resume.sh`, `h-claude-compact.sh`, `h-claude-new.sh`. Measured fixture
+   (`force_decision(..., fill=320000, limits=(200000,250000,300000,5))`): call 6 — the FIRST
+   `ctl compact` — is **DENIED**, and so is every call after it. So at the exact band the verb exists
+   for, the atomic path is refused and the FIVE-CALL path (five Writes + one old-helper launch, all
+   on the allow-list) is permitted. That is a strict inversion of intent.
+4. **The skill does not teach it either.** `SKILL.md:59` writes `scripts/controller/ctl compact --pane`
+   as a verb name without `--spec`, while the one-call form is what AGC-37's point 5 demanded. The
+   installed copy under `~/.agents/skills/` is a separate, older text (AGC-42).
+
+**Wanted — ONE change, four parts (they are one defect: "the atomic path is unreachable").**
+
+1. **The pressure note names the verb.** Replace the `launch` sentence with the ONE-call form
+   (`scripts/controller/ctl compact --pane %N --state-dir DIR --spec - < document`) and say plainly
+   that the four separate writes are the DEFECT AGC-37 closed. Keep the old helper named as the
+   IMPLEMENTATION the verb launches, not as the instruction.
+2. **The forced-yield deny lets the verb through.** Add `ctl` / `ctl-compact.py` to the accepted
+   executable set in `launch_ok`, with the same strict shape it already enforces: no chain, no
+   `;`/`&&`/pipe/backtick, one trailing `&` at most, redirects only under the state dir. A heredoc is
+   NOT a chain, so `ctl compact --pane %N --state-dir D --spec - < file` must pass; `--spec - <<'SPEC'`
+   must pass too (verify how `CHAIN_RE` treats `<<` — measured today it has no `<<` arm, so it passes
+   TODAY by accident of the allow-list, not by a decision).
+3. **The skill teaches the ONE-call form** and says the four-file form exists only for a caller that
+   cannot pipe.
+4. **The deny text is fixed in the same change** (`ctx-hooks.py:1494-1505`): it currently instructs
+   exactly the sequence the verb replaces (two Writes then a bare-helper launch). A deny message that
+   teaches the superseded procedure re-creates the defect one level up, which is AGC-37's point 5 in
+   its purest form.
+
+**Witnesses** (each must FAIL if reverted):
+- `force_decision` at `fill = force` passes a `ctl compact --spec - < file` command on call 6+ (today
+  it denies it), and still DENIES a chained `ctl compact … ; rm -rf x`.
+- A `--spec` payload with a heredoc-shaped body drives the full `compact()` path in the existing
+  `test-ctl-compact.py` fixture (that test exists; the deny-side witness is what is missing).
+- A string assertion that the pressure note's text contains `ctl compact` and does NOT contain
+  `launch scripts/controller/compact-resume.sh` as the instruction.
+
+**Not in scope:** re-implementing the payload format (it exists and is reviewed), and the auto-
+compaction ceiling work (AGC-44). **Related, separately measured the same day:** after this session's
+own auto-compaction at 267,506 preTokens (the 10th auto event, post 12,698, 69 s) the handover I had
+written by hand did NOT need to be re-authored — which is the argument FOR the verb, not against it.
+
