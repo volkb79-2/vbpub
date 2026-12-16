@@ -60,8 +60,14 @@ from .config_constants import (
     STACK_CONFIG_DEFAULTS,
     STACK_CONFIG_OVERRIDES,
     STACK_CONFIG_RENDERED,
+    WORKSPACE_ENV,
 )
-from .workspace_env import generated_facts_document
+from .workspace_env import (
+    GENERATED_FACT_ENV_KEYS,
+    MACHINE_FACT_ENV_KEYS,
+    REQUIRED_KEYS_CORE,
+    generated_facts_document,
+)
 
 # ---------------------------------------------------------------------------
 # S3.7 – reserved global-namespace names
@@ -288,12 +294,94 @@ def expand_env_vars_or_fail(
         missing_list = ", ".join(sorted(missing))
         raise ValueError(
             f"[ERROR] Missing required environment values in {source}: {missing_list}.\n"
-            "[ERROR] Run 'ciu env generate', then export the values with "
-            "'eval \"$(ciu env print)\"' before running CIU."
+            f"{_missing_env_remedy(source, missing)}"
             + _gitignored_env_hint(source)
         )
 
     return expanded
+
+
+# CIU-250: the stable token for "a `ciu.env` EXISTS and this process did not read
+# it". That is a CIU defect (a verb failed to seed from the root's own instance
+# record), and it must never be reported with the advice that fits a root with
+# no record at all.
+MISSING_ENV_SEEDING_DEFECT_TOKEN = "[CIU-250]"
+
+# The names a workspace's own generated records supply: identity facts, machine
+# facts, and the required core keys. Derived from the authoritative tables, never
+# listed again here — a fact added to one and not the other is exactly the drift
+# those tables exist to prevent.
+_WORKSPACE_SEEDED_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        *GENERATED_FACT_ENV_KEYS.values(),
+        *MACHINE_FACT_ENV_KEYS.values(),
+        *REQUIRED_KEYS_CORE,
+    }
+)
+
+
+def _ciu_env_for_template(source: str) -> Path | None:
+    """The CIU root's ``ciu.env`` governing *source*, or ``None`` when there is none.
+
+    Lexical, never a filesystem resolution: `os.path.abspath` cannot raise on an
+    unreadable or looping component, and the marker probes below are the only
+    filesystem reads. Structural, and bounded by the CIU root marker itself: walk
+    up from the template's directory and stop at the first directory that IS a CIU root
+    (``ciu.global.defaults.toml.j2``) — a template deeper than the root finds the
+    root's file on the way, and a template outside any root finds nothing rather
+    than borrowing an unrelated ancestor's file.
+    """
+    current = Path(os.path.abspath(source)).parent
+    while True:
+        candidate = current / WORKSPACE_ENV
+        if candidate.is_file():
+            return candidate
+        if (current / GLOBAL_CONFIG_DEFAULTS).is_file():
+            return None                  # this directory IS the root, and it has none
+        if current == current.parent:
+            return None
+        current = current.parent
+
+
+def _missing_env_remedy(source: str, missing: set[str]) -> str:
+    """The advice a missing-value refusal deserves (CIU-250).
+
+    Three different situations produce the same list of names, and only one of
+    them is answered by ``ciu env generate``:
+
+    (i) a ``ciu.env`` for this root EXISTS and the missing name is one a
+        workspace's own generated records supply — this process simply never
+        seeded it from the root's instance record. That is a CIU defect to
+        report, and advising `env generate` there would REWRITE a working root's
+        identity.
+    (ii) no ``ciu.env`` exists — `ciu env generate` is then exactly the remedy.
+    (iii) a name CIU's own records do not carry at all (an app secret from the
+        checkout's ``.env*`` files, CIU-176): keep the pre-existing advice, whose
+        gitignored-worktree hint (``_gitignored_env_hint``) is what actually
+        answers it. Treated as (i) would report a false CIU defect.
+    """
+    ciu_env = _ciu_env_for_template(source)
+    if ciu_env is not None:
+        seeded = sorted(missing & _WORKSPACE_SEEDED_ENV_KEYS)
+        if seeded:
+            return (
+                f"[ERROR] {MISSING_ENV_SEEDING_DEFECT_TOKEN} {ciu_env} exists, but "
+                f"{source} was rendered WITHOUT it: this process did not seed from the "
+                "root's own instance record, so a workspace fact it supplies "
+                f"({', '.join(seeded)}) was missing from the environment. That is a CIU "
+                "defect (the verb failed to read the root's record), not a "
+                "configuration gap — report it, and do NOT regenerate this root's "
+                "environment: that would rewrite a working root's identity."
+            )
+        return (
+            "[ERROR] Run 'ciu env generate', then export the values with "
+            "'eval \"$(ciu env print)\"' before running CIU."
+        )
+    return (
+        f"[ERROR] No {WORKSPACE_ENV} exists for this root (looked upward from "
+        f"{source} to its CIU-root marker). Run 'ciu env generate', then export the "
+        "values with 'eval \"$(ciu env print)\"' before running CIU."
+    )
 
 
 def _gitignored_env_hint(source: str) -> str:
