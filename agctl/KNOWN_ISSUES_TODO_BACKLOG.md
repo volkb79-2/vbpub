@@ -2708,6 +2708,75 @@ controller's runs depend on a decision none of them was told about.
 
 ## AGC-51 — the registered `suite` lane's 90m budget is now too small for a branch that ADDS tests, and the verdict "BUDGET_EXCEEDED" hides a healthy lane
 
+> **CORRECTION 2026-12-16T11:15Z — the diagnosis below is FALSIFIED. The roster did not grow; the
+> lane was CO-ADMITTED with another suite lane.** Read this block first; the original text is kept
+> only because (2) and (3) of "Wanted" survive it intact.
+>
+> **The claim "the suite got more expensive because the branch adds tests" is wrong.** Every run
+> registered the SAME roster: `registered=665` in `rgw-…061644` (PASS), `rgw-…072917` (BUDGET_
+> EXCEEDED) and `rgw-…080754` (BUDGET_EXCEEDED). AGC-39's 135 added test lines did not enlarge the
+> mutant roster at all; the two runs that ran out of budget were killing the identical 665.
+>
+> **What actually differed is WALL TIME, and it is contention, not cost.** Splitting each lane at
+> the moment mutation registration starts:
+>
+> | run | baseline phase | mutation phase | total | verdict |
+> |---|---|---|---|---|
+> | `rgw-…061644` | 21m24s | 60m30s | 81m54s | PASS |
+> | `rgw-…072917` | 22m48s | 67m18s | **90m03s** | BUDGET_EXCEEDED |
+> | `rgw-…080754` | **48m30s** | 41m30s | **90m01s** | BUDGET_EXCEEDED |
+>
+> `…080754` spent MORE THAN TWICE the baseline time of the other two on the same 665-mutant roster,
+> and was then killed in the mutation phase with only 490 of 665 killed. The overlap geometry is
+> exact: `rgw-…072917` ran 07:29:49→08:59:52, `rgw-…080754` 08:08:25→09:38:26, `rgw-…080849`
+> 08:09:20→08:47:22 — **072917×080754 overlapped 51 min, and both over-budget runs overlapped
+> `…080849` for 38 min each**. A gate that runs alone is not the same gate.
+>
+> **Measured, not inferred, on the same tests.** 63 TAP subtests are shared between `…061644` (near-
+> solo baseline) and `…080754` (overlapped baseline). Under overlap the IDENTICAL subtest ran a
+> **median 1.79× slower** (worst cases 3.9-5.7× on the short ones). The suite is not slower; the
+> host was busier.
+>
+> **Why admission let two 665-mutant suites run at once.** The live override
+> `/home/vscode/controller/.env.controller.local:28-29` sets `CONTROLLER_REMOTE_SLOTS=8` over
+> `CONTROLLER_REMOTE_BUDGET_MB=32768` (the operator's 2026-11-24 decision, comment at `:25-27`:
+> *"8 slots over 32 GiB keeps the weight ordering but lets lanes run side by side; remote-gate.py's
+> --wait-psi stays the brake"*), so one slot is 32768/8 = **4096 MiB**. The suite declares
+> `resources.memory = "4g"` (`scripts/controller/run-gate.toml:26`) = **exactly 1 slot**. Two suite
+> gates therefore fit side by side by the admission model's own arithmetic.
+>
+> **And the suite IS R2-class work wearing an ordinary name.** `tests/run-suite.sh` runs
+> `mutation-runner.sh` and `test-mutations.sh` (`:59, :85, :182, :185`) — a 665-mutant campaign. The
+> R2 weight class is chosen by LANE NAME (`remote-gate.sh:215`,
+> `r2|mutation|self-qualification|campaign`), and the name here is `suite`, so it never matches and
+> takes the unknown-ordinary-lane weight of one slot. `remote-gate-weights.tsv.example` states the
+> rule the other way round: *"R2-class lanes … are deliberately NOT listed: their weight is the
+> declared cap (workers grow over a long run)"* — the suite is an R2-class lane whose declared cap is
+> an ordinary lane's number.
+>
+> **No measured peak exists to fix it with.** `run-gate footprint suite` reads
+> `scripts/controller/.run-gate/history.json` and reports *"(no lane has a completed, profiled run in
+> its history yet)"*; `lanes: {}`. There is no committed `run-gate.footprint.json`, and the live
+> weights table (`$CONTROLLER_PROGRAM_DIR/codex/remote-gate-weights.tsv`) has no
+> `scripts/controller:suite` row. So the correct weight for this lane is currently **unknown**, not
+> "small" — and the fix is to measure it (`run-gate footprint suite --write`) rather than to guess a
+> bigger `memory =` in the toml.
+>
+> **OPERATOR DECISION 2026-12-16, superseding "Wanted" (1):** R2-class runs are **deferred for
+> now** — run them sparingly, only on worthy release candidates; focus on development. Do **not**
+> raise the 90m budget and do **not** widen admission as the fix. The relevant rule while developing
+> is therefore: a `suite` lane is R2-class, it is expensive, and at most ONE may be in flight.
+>
+> **What survives from the original entry:** (2) `result.json` should carry the mutation progress so
+> `BUDGET_EXCEEDED` cannot be read as a verdict on the code, and (3) a resumable re-run should reuse
+> the assay state. Both stand, and (3) is now MORE important, not less: the deferral above means the
+> cheap development gates are the normal path, so a suite lane that restarts from zero on its rare
+> releases pays the whole cost twice.
+>
+> **The "Interim rule" at the end of this entry also survives unchanged** (BUDGET_EXCEEDED with 0
+> SURVIVED / 0 FAIL = UNPROVEN, not failed), and `rgw-…080754` on `4d684f3f4` was confirmed
+> UNPROVEN by this measurement: 490 KILLED, **0 SURVIVED, 0 FAIL**.
+
 **State:** open, MEASURED 2026-12-16 on two live gates · **Severity:** medium (a green lane is
 reported as a failure, which either blocks a good branch or trains controllers to re-run until it
 squeaks under the cap) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/run-gate.toml:5-20`
