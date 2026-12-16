@@ -2773,3 +2773,105 @@ ciu env generate --online         # per-invocation flag: never ambient, never a 
 For the reasoning (why not an ambient variable, why not `CIU_TEST_SUITE`, why
 the gid is never derived), see
 [DESIGN-GUIDE — Why the offline declaration is a root property](DESIGN-GUIDE.md#why-the-offline-declaration-is-a-root-property-ciu-248).
+
+## 29. Render a named operational mode — `ciu up --mode <name>` (CIU-249)
+
+A **mode** is *which files get rendered* for a stack: a name for one operational
+state of the same stack (a one-time `init`, a repeatable `configure`, a reduced
+`normal`), declared by the CONSUMER and rendered by ciu. ciu interprets no
+domain meaning — the mode's name, its templates and its environment are yours.
+
+**Declare the modes in your root's own committed global config.** They live
+under `[deploy]` — the table that already owns named deployment parameter sets
+(`[deploy.profiles]` is which stacks run here, `[deploy.layouts]` is which hosts
+get which bundles; a mode is which file set a stack renders):
+
+```toml
+[deploy]
+project_name = "myapp"
+environment_tag = "dev"
+network_name = "$DOCKER_NETWORK_INTERNAL"
+log_level = "INFO"
+default_mode = "normal"          # what a bare `ciu up` renders
+
+[deploy.modes.normal]
+compose_templates = []           # base template only
+
+[deploy.modes.init]
+compose_templates = ["ciu.compose.init.yml.j2"]
+env_overrides = { MYAPP_INSTALL_GATE = "1" }
+repeat = "refuse"                # declared precondition (enforcement: carve (b))
+
+[deploy.modes.configure]
+compose_templates = ["ciu.compose.configure.yml.j2"]
+```
+
+Then, in the STACK's own directory, put the templates the mode names next to
+the base `ciu.compose.yml.j2`. They are ordinary Jinja compose templates
+rendered with the same guarded context as the base one, and they merge over it
+as **real Compose overlays** (`-f` files, the same mechanism CIU already uses
+for `.ciu/ciu.compose.overlay.yml`). A mode can also name a plain (non-Jinja)
+compose fragment:
+
+```jinja
+{# applications/app/ciu.compose.init.yml.j2 — the init-only file set #}
+services:
+  installer:
+    image: {{ app.image_name }}:{{ app.image_tag }}
+    environment:
+      - MYAPP_URL={{ env.PUBLIC_URL }}
+      # the mode's own declared fact is visible to the template:
+      - MYAPP_GATE={{ env.MYAPP_INSTALL_GATE }}
+    labels:
+      - ciu.mode={{ ciu.mode.name }}
+```
+
+Run it — the same flag on **both** `ciu up` paths:
+
+```bash
+ciu up                              # renders [deploy] default_mode (here: normal)
+ciu up --mode init                  # renders the init file set
+ciu up --dir applications/app --mode init   # the single-stack path, same mode
+ciu up --mode reinstall             # refuses, naming normal / init / configure
+```
+
+What each mode changes in the compose invocation:
+
+```bash
+# mode "init":   -f ciu.compose.yml -f .ciu/rendered/ciu.compose.init.yml -f .ciu/ciu.compose.overlay.yml
+# mode "normal": -f ciu.compose.yml                                     -f .ciu/ciu.compose.overlay.yml
+```
+
+The mode's overlays merge **after** the base render and **before** every
+CIU-generated fragment, so CIU's secrets, configfile mounts, governance,
+ownership labels and gitdir mount always win.
+
+**Three facts to rely on:**
+
+- A mode template is **opt-in per stack**: a selected stack that does not carry
+  the named file keeps its base render, and CIU prints one `[CIU-249]` INFO
+  line about it. Nothing is silently skipped.
+- `env_overrides` are applied to the process environment for that invocation
+  only and restored afterwards (`{{ env.MYAPP_INSTALL_GATE }}` above).
+- A base template can branch on the mode **today** without `{% include %}`:
+  `{% if ciu.mode.name == 'init' %}` (with `ciu.mode.repeat` available too).
+  Use `{% if ciu.mode is defined %}` in a template that must also work in a
+  root that declares no modes — and note that `ciu.mode` and the mode's
+  `env_overrides` reach the stack TOML, compose, configfile and hook renders,
+  not the global config render (which necessarily runs before the declaration
+  it is reading).
+
+**Not in this package (CIU-249 carve (b) and (c)).** `repeat = "refuse"` is
+declared, validated and readable, but nothing yet *remembers* that a mode
+already succeeded; `--mode init` on an already-installed volume does not refuse
+by itself today. And a mode transition does not remove the containers the new
+render no longer selects (`ciu up` passes no `--remove-orphans`). If a mode
+must refuse a repeat *now*, have its `init` overlay template gate on a fact you
+control (a sentinel file on the volume, read through `{{ env.* }}`) until carve
+(b) lands.
+
+**Reading the declaration is not optional.** A malformed mode table — an
+unknown key, a non-`allow`/`refuse` `repeat`, a template name that is absolute
+or contains `..`, an `env_overrides` value that is not a string, or a
+`default_mode` naming no declared mode — refuses on every render path with an
+`[CIU-249]` message, before any Docker work.

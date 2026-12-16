@@ -8180,9 +8180,12 @@ Docker?"), and 160 removes the input this entry is currently forced to fabricate
 
 ## CIU-249 — `--mode`: a named operational mode is not expressible; the pieces exist but never compose
 
-**Status:** OPEN (measured 2026-12-16 by the `wp-aio` project controller) · **Severity:** medium
-for ciu, high for any stack with a one-time install step · Related: CIU-141 (`ciu run --extend`),
-CIU-205 (`selection_record`), CIU-243 (hook lookup), CIU-242 (per-stack reset).
+**Status:** OPEN — carve (a) SHIPPED 2026-12-16 (declarative modes, conditional render,
+`--mode` on both paths; SPEC S7.12/S8.1, `ciu/docs/CONSUMERS.md` §24). Carve (b) (mode
+memory + refuse-a-repeat) and carve (c) (transition owns residue) remain. · **Severity:**
+medium for ciu, high for any stack with a one-time install step · Related: CIU-141
+(`ciu run --extend`), CIU-205 (`selection_record`), CIU-243 (hook lookup), CIU-242
+(per-stack reset).
 
 **Why this is being filed.** `wp-aio` (a WordPress stack with its own ciu root) needs exactly
 three operational states of ONE stack: normal (plain `ciu up`), a **one-time** `init` (start
@@ -8220,6 +8223,27 @@ exists, and **none of them compose**:
    `up` path; `clean` has `down -v --remove-orphans`, `engine.py:1330`). So an `init` container
    that existed only in the init render is still running after the normal render, unless the mode
    transition itself owns removal.
+
+**Carve (a) as shipped (2026-12-16).** The declaration is
+`[deploy] default_mode` + `[deploy.modes.<name>]` (`compose_templates`,
+`env_overrides`, `repeat`), resolved root-wide in `engine.main_execution` right
+after the global render — before the selection record, the workspace network and
+any Docker mutation. `--mode` is on the profile parser
+(`deploy.build_argument_parser`) AND the single-stack `engine.main` parser;
+`--mode` with no deploy action, or with `--shipped`, refuses rather than being
+silently ignored. A mode template is resolved in each stack's own directory,
+rendered with the guarded context, and merged as a real Compose `-f` overlay
+BETWEEN the base render and every CIU-generated fragment
+(`composefile.compose_file_args`'s one merge mechanism — the same shape
+`--extend` uses, so modes do not become a second mechanism). A mode whose
+template a stack lacks is announced per stack (`[CIU-249]` INFO) and keeps its
+base render. `{% include %}` was NOT needed and the Jinja loader is still
+missing (piece 1's limitation stands and is untouched). `repeat = "refuse"` is
+declared, validated (`allow`/`refuse` closed vocabulary) and exposed as
+`ciu.mode.repeat`; **enforcing** it (piece 4) and the transition's residue
+ownership (piece 5) are carve (b)/(c). A mode's hooks and postcondition are
+likewise (b)'s surface, deliberately not declarable here rather than
+half-implemented.
 
 **Wanted** (the ordering matters; 1-3 are separable and 4 depends on them):
 

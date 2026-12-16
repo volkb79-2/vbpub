@@ -132,7 +132,8 @@ def test_stack_start_message_is_visible_before_compose_waits(
         lambda _specs, _materialized, *, compose_profiles: {},
     )
     monkeypatch.setattr(
-        engine.composefile, "compose_file_args", lambda _working_dir, _overlay_path: [],
+        engine.composefile, "compose_file_args",
+        lambda _working_dir, _overlay_path, **_kwargs: [],
     )
     monkeypatch.setattr(
         engine, "compose_project_name", lambda _global_config, _working_dir: "demo-test",

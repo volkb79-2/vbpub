@@ -2903,6 +2903,7 @@ def action_deploy(
     profile: profiles_pkg.Profile,
     selection: list[dict],
     *,
+    mode_name: Optional[str] = None,
     dry_run: bool,
     ignore_errors: bool,
     health_after_phase: bool,
@@ -2929,6 +2930,12 @@ def action_deploy(
     a REFUSAL too (rc 2, ``OWN_ROOT_EMPTY_SELECTION_TOKEN``, the ``--dir .``
     remedy). It used to be the rc-0 no-op, which reported success for a deploy
     that did nothing. Every other empty selection keeps the no-op.
+
+    *mode_name* (CIU-249 carve (a)) is the ``--mode`` the invocation named,
+    threaded to every stack's render (``_run_stack`` -> ``main_execution``).
+    ``None`` means "no flag": each stack's render applies the root's declared
+    ``[deploy] default_mode``. Resolution and the unknown-mode refusal happen
+    in ``main_execution``, before any Docker mutation.
     """
     info("=" * 60)
     info(f"DEPLOY: profile={profile.name or '(default/all)'}  dry_run={dry_run}")
@@ -3056,6 +3063,7 @@ def action_deploy(
                 stack_dir,
                 env=svc_env,
                 compose_profiles=compose_profiles,
+                mode_name=mode_name,
                 dry_run=dry_run,
                 update_cert_permission=update_cert_permission,
                 shipped=shipped,
@@ -3123,6 +3131,7 @@ def _run_stack(
     *,
     env: dict,
     compose_profiles: list[str],
+    mode_name: Optional[str] = None,
     dry_run: bool,
     update_cert_permission: bool,
     shipped: bool = False,
@@ -3136,6 +3145,12 @@ def _run_stack(
     ``topology_overrides``, handed to the engine so the stack render applies
     the same ``topology.*`` values preflight and ``ciu resolve`` report. A
     shipped stack renders nothing and receives none.
+
+    *mode_name* (CIU-249 carve (a)): the ``--mode`` the invocation named,
+    resolved by the engine against this root's ``[deploy.modes.<name>]``
+    declaration on every NON-shipped render. A shipped stack renders no CIU
+    template, so a mode has nothing to select there — it says so instead of
+    silently ignoring the flag.
 
     The engine restores cwd and never mutates env (S8.4). Profile env_overrides
     reach the compose process via *env*: we apply them to os.environ-derived
@@ -3156,6 +3171,14 @@ def _run_stack(
             os.environ[k] = v
     try:
         if shipped:
+            if mode_name is not None:
+                # CIU-249: a shipped stack renders no ciu template, so the mode
+                # has no file set to select. Announce it per stack rather than
+                # let a root-wide `--mode` silently skip this one.
+                warn(
+                    f"[CIU-249] mode '{mode_name}' does not apply to shipped "
+                    f"stack {stack_dir}: it renders no CIU template"
+                )
             result = engine.run_shipped(
                 working_dir=stack_dir,
                 dry_run=dry_run,
@@ -3169,6 +3192,7 @@ def _run_stack(
             )
             result = engine.main_execution(
                 working_dir=stack_dir,
+                mode_name=mode_name,
                 dry_run=dry_run,
                 yes=True,
                 update_cert_permission=update_cert_permission,
@@ -6763,6 +6787,12 @@ Examples:
                              "accepted: --profile core,db). "
                              "Default: env CIU_SERVICES_PROFILE (Seam 4 / S7.5)."
                          ))
+    control.add_argument("--mode", default=None, metavar="NAME",
+                         help="Render the named mode this root declares in "
+                              "[deploy.modes.<name>] (CIU-249): its override "
+                              "template(s) merge over each stack's base render as "
+                              "real Compose overlays. Without this flag the root's "
+                              "declared [deploy] default_mode applies")
     control.add_argument("--phases", default=None, metavar="N,M",
                          help="Comma-separated phase numbers to restrict to (e.g. 1,2)")
     control.add_argument("-y", "--yes", action="store_true",
@@ -6966,6 +6996,18 @@ def _run(args: argparse.Namespace, raw: list[str]) -> int:
     if not actions:
         actions = ["deploy"]
         _run_info("No action specified; defaulting to --deploy")
+
+    # CIU-249: --mode selects WHICH FILES a stack RENDERS, so it is meaningful
+    # only where a stack actually renders. Any other action combination would
+    # accept the flag and silently ignore it, which is a masked default rather
+    # than a safety net — refuse instead, before any work runs.
+    mode_name = getattr(args, "mode", None)
+    if mode_name is not None and "deploy" not in actions:
+        error(
+            "[CIU-249] --mode selects the compose file set a stack renders, so "
+            f"it applies to a deploy; this invocation runs {', '.join(actions)}"
+        )
+        return 2
     rc = 0
     deploy_needs_preflight = any(a in ("deploy",) for a in actions)
     if deploy_needs_preflight and not args.dry_run:
@@ -7140,6 +7182,7 @@ def _run(args: argparse.Namespace, raw: list[str]) -> int:
                 repo_root,
                 profile,
                 selection,
+                mode_name=mode_name,
                 dry_run=args.dry_run,
                 ignore_errors=args.ignore_errors,
                 health_after_phase=health_after_phase,
