@@ -2246,3 +2246,52 @@ nothing on the resume path either.
 `plan.yaml` / `HANDOFF.md` / `DECISIONS.md` / `PRIME.md` is REQUIRED at creation and which accretes
 — is answered today only by reverse-engineering `resume-read.sh`'s slice list. A priming verb must
 STATE it. AGC-41 (4) is the place.
+
+## AGC-44 — context telemetry has NO Claude adapter: `advise` reads Pi only, and the controller's own session is the biggest sample we have
+
+**State:** open, operator-directed 2026-12-16 (*"we need parity for claude as well!"*) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `src/agctl/context/pi_session.py` (`read_pi_session_events`, Pi v3 only), `src/agctl/context/verbs.py:148-160` (`--pi-session`), `docs/CONTEXT-ECONOMICS.md`, `scripts/controller/hooks/ctx-hooks.py` (the controller's own `[context]` notes)
+
+**Problem.** `agctl context advise` accepts normalized events OR a real Pi transcript, and nothing
+else. Every CONTROLLER session — the longest-lived, highest-context, most valuable thing to
+measure — is a Claude Code session, so the advisor cannot see the estate's largest context
+consumer at all. Parity means a Claude adapter beside `pi_session.py` with the same canonical
+event output, so `advise`/`lifetime` analysis works on both.
+
+**MEASURED SCHEMA (2026-12-16, keys/shapes only from this controller's own transcript, no content
+carried out):** `~/.claude/projects/<project>/<sessionId>.jsonl`, one JSON object per line:
+- entry `type` ∈ {`user`, `assistant`, `system`, `attachment`, `api-request`, `api-request-shape`,
+  `mode`, `permission-mode`, `file-history-snapshot`, `queue-operation`, `custom-title`,
+  `agent-name`, …}; messages carry `message.role`.
+- `message.usage` (assistant): `input_tokens`, `cache_creation_input_tokens`,
+  `cache_read_input_tokens`, `output_tokens`, plus `cache_creation.{ephemeral_1h_input_tokens,
+  ephemeral_5m_input_tokens}` — i.e. **the same four priced classes `Pricing` already models, and
+  the 5m/1h split is available**, which the Pi path does not give.
+- `message.content` is a string OR blocks of `type` ∈ {`text`, `thinking`, `tool_use`,
+  `tool_result`}; `message.model` names the model; `requestedModel`/`effort`/`perTurnEffort`
+  sit beside it.
+- `isSidechain` marks SUBAGENT traffic and `parentUuid`/`uuid` the tree — so a Claude adapter can
+  separate a subagent's lifetime from its parent's, which the Pi adapter cannot.
+- **COMPACTION IS RECORDED, with numbers:** `system` entries carrying `compactMetadata` =
+  `{trigger: manual|auto, preTokens, postTokens, durationMs, cumulativeDroppedTokens,
+  preservedMessages}`.
+- **MEASURED AUTO-COMPACTION THRESHOLD (9 `auto` events in this session): 266,691–267,656 tokens**
+  (a ~1k spread), post-compaction **9,543–15,414**, duration **55–130 s**. Manual ones land anywhere
+  from 151k to 260k. **This is the Claude adapter's `ceiling.harness-auto` number the decision doc
+  §4d requires, measured rather than assumed** — and it is the fact that makes "choose 2.8x the
+  optimum, then self-compact before auto fires" safe: the auto trigger is 267k, not 95%.
+
+**Wanted.**
+1. `src/agctl/context/claude_session.py` emitting the SAME canonical event dicts as
+   `pi_session.py` (session_start, request with the four token classes, marker, compaction), with
+   `is_sidechain` on every event so a lifetime can be scoped.
+2. Markers: keep the "user-role text only" rule — it is what both harnesses can carry — and refuse
+   a marker found in `thinking`, `tool_result` or a quoted file (the REVIEW.md phase-contract
+   section, now at `docs/reviews/REVIEW-2026-12-06-compaction-simulator-v2.md`, is the spec).
+3. Emit a `compaction` canonical event from `compactMetadata`, so the economics can price a REAL
+   reset (preTokens/postTokens/durationMs) instead of estimating one.
+4. A `lifetime` verb (or `analyze --profiles`): group events into resume→yield intervals and
+   compare them per `(role, model, effort, blocks, task class)` (decision §4g).
+5. Fixtures from THIS session's shape, with the content stripped: a small .jsonl with usage,
+   two markers, one `compactMetadata`. Never commit a real transcript.
+6. Tests on the registered agctl lane; the reader must refuse an unknown entry shape by
+   file:line, as the Pi reader does.
