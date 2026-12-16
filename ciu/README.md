@@ -282,6 +282,29 @@ ciu secrets host <host> --materialize            # pre-Vault local secrets per h
 
 `ciu --help` and `ciu <verb> --help` list the public commands and their options.
 
+## Render a named operational mode (`ciu up --mode`, CIU-249)
+
+A stack often has more than one operational state: a **one-time install**, a
+**repeatable reconfigure**, and ordinary steady state. A *mode* names which
+files a stack renders for one of those states. You declare the modes in your
+root's own global config under `[deploy]` (`default_mode` and
+`[deploy.modes.<name>]` with `compose_templates`, `env_overrides` and a
+`repeat` precondition), put the named compose templates in the stack's
+directory, and select one on either `ciu up` path:
+
+```bash
+ciu up                              # the declared default_mode
+ciu up --mode init                  # the init file set, via the profile path
+ciu up --dir applications/app --mode init   # same mode, single-stack path
+```
+
+The mode's templates merge over the base render as real Compose overlays; a
+bare `ciu up` in a root that declares no modes is byte-identical to before.
+Mode memory and repeat-refusal are CIU-249 carve (b); residue removal on a
+transition is carve (c). Paste-able declaration, worked example and the exact
+`-f` chain: [docs/CONSUMERS.md §24](docs/CONSUMERS.md#24-render-a-named-operational-mode--ciu-up---mode-name-ciu-249);
+why it is spelled this way: [docs/DESIGN-GUIDE.md](docs/DESIGN-GUIDE.md#why-a-mode-is-which-files-get-rendered-and-not-a-compose-profile-ciu-249).
+
 ## Optional extras
 
 The base install above covers everything `ciu` does out of the box. Three

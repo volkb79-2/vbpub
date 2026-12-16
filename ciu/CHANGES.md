@@ -37,7 +37,31 @@ the technical detail below it.
   recorded or not. Step 1 prints a target-side command that removes only a
   state-recorded restricted entry.
 
+### Added
+- CIU-249 carve (a): a **named operational mode** is now expressible and
+  invocable, on BOTH `ciu up` paths. A consumer root declares
+  `[deploy] default_mode = "<name>"` and `[deploy.modes.<name>]` with
+  `compose_templates` (stack-relative override templates),
+  `env_overrides` and a `repeat = "allow"|"refuse"` precondition;
+  `ciu up --mode <name>` renders the base template plus that mode's templates,
+  merged as REAL Compose overlays between the base render and CIU's own
+  generated fragments, with the mode's `env_overrides` applied and restored.
+  A bare `ciu up` renders the declared `default_mode`; a root that declares no
+  modes is byte-identical to before. An unknown mode refuses (exit 2) naming
+  every declared mode; `--mode` is refused on an action that renders no compose
+  and with `--shipped`. Templates see `ciu.mode = {name, repeat}` so a base
+  template can branch without `{% include %}` (whose missing Jinja loader is
+  untouched). NOT in this package: mode memory and repeat-refusal (carve (b))
+  and residue removal on a transition (carve (c)) — `repeat = "refuse"` is
+  declared, validated and readable but not yet enforced, and `ciu up` still
+  passes no `--remove-orphans`.
+
 ### Adoption / Migration Notes
+- No action is needed for existing roots: with no `[deploy.modes]` table
+  nothing changes. A consumer adopting modes adds the tables to its own
+  committed global config and its override templates to the stack directories
+  that need them; a per-stack template is opt-in and CIU prints one
+  `[CIU-249]` line when a selected stack lacks it.
 - No action is needed for existing enrollments. Consumers that need a
   fleetd-only key can opt in during enrollment and supply the installed agent
   path and group explicitly. The installing host needs a root-owned, protected

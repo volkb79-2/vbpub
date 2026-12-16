@@ -35,6 +35,9 @@ def _tokens(*argv: str) -> list[str]:
          ["up", "--profile", "a", "--profile", "b", "--phases", "1,2"]),
         # library controls become the implementation's flags
         (["up", "--yes", "--dry-run"], ["up", "--yes", "--dry-run"]),
+        # CIU-249: the named mode survives the registry and reaches `ciu up`
+        (["up", "--dir", "applications/web", "--mode", "init"],
+         ["up", "--dir", "applications/web", "--mode", "init"]),
         # CIU-201: --dry-run reaches the implementation of the two removal verbs
         (["clean", "--dry-run"], ["clean", "--dry-run"]),
         (["worktree", "rm", "one", "--dry-run"], ["worktree", "rm", "one", "--dry-run"]),

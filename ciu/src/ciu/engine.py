@@ -50,7 +50,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from cli_extended import procio
 
@@ -364,6 +364,12 @@ Examples:
                         help="Working directory containing service files (default: current directory)")
     parser.add_argument("-f", "--file", type=str, default=CIU_COMPOSE_TEMPLATE, metavar="NAME",
                         help=f"Compose template name (default: {CIU_COMPOSE_TEMPLATE})")
+    parser.add_argument("--mode", type=str, default=None, metavar="NAME",
+                        help="Render the named mode this root declares in "
+                             "[deploy.modes.<name>] (CIU-249): its override "
+                             "template(s) merge over the base render as real "
+                             "Compose overlays. No flag renders the root's "
+                             "declared [deploy] default_mode")
     parser.add_argument("--dry-run", action="store_true",
                         help="Run everything except docker compose up (S8.3)")
     parser.add_argument("--print-context", action="store_true",
@@ -2528,6 +2534,7 @@ def acquire_instance_lease(repo_root: Path) -> Any:
 def main_execution(
     working_dir: Path,
     compose_file: str = CIU_COMPOSE_TEMPLATE,
+    mode_name: Optional[str] = None,
     dry_run: bool = False,
     reset: bool = False,
     yes: bool = False,
@@ -2556,6 +2563,18 @@ def main_execution(
     record check and the stack render. Only the overridden keys change, so
     layers below the repo root keep every other value. ``None`` (every caller
     that is not profile-mode ``ciu up``) leaves the chain untouched.
+
+    *mode_name* (CIU-249 carve (a)): the ``--mode`` the invocation named. ``None``
+    means "no flag": the root's declared ``[deploy] default_mode`` applies, and
+    a root that declares neither renders no mode at all (byte-identical to
+    before CIU-249). Resolution happens right after the global render — before
+    the selection record, the workspace network and every Docker mutation — so
+    an unknown mode is a config refusal (exit 2) that names the modes the
+    consumer declared. The resolved mode's ``env_overrides`` are applied to the
+    process environment for this call and restored in the ``finally`` below;
+    its override templates are rendered into ``.ciu/rendered/`` and merged
+    after the base render as real Compose overlays; its ``name``/``repeat``
+    reach templates as ``ciu.mode``.
 
     *compose_profiles* (P10 / S7.4): compose profile names joined into the
     compose process env's ``COMPOSE_PROFILES`` (step 16, via
@@ -2588,6 +2607,9 @@ def main_execution(
     check_runtime_dependencies()
 
     original_cwd = Path.cwd()
+    # CIU-249: what a resolved mode's env_overrides displaced, restored in the
+    # `finally` above. Declared before the try so the finally can always read it.
+    mode_env_saved: dict[str, Optional[str]] = {}
     try:
         os.chdir(working_dir)
 
@@ -2637,6 +2659,26 @@ def main_execution(
 
         log_level = global_config.get("deploy", {}).get("log_level", "INFO")
         configure_logging(log_level)
+
+        # ---- CIU-249 carve (a): resolve the named operational mode (S7.4-sibling) ----
+        # A mode is WHICH FILES GET RENDERED. Resolution is here, BEFORE the
+        # selection record, `ensure_workspace_network` and every Docker
+        # mutation: an unknown mode must refuse (exit 2) naming the declared
+        # modes, never start a stack and fail later.
+        mode = config_model.resolve_mode(global_config, mode_name)
+        if mode is not None:
+            print(
+                f"[INFO] [CIU-249] mode '{mode.name}' "
+                f"({len(mode.compose_templates)} override template(s), "
+                f"repeat={mode.repeat})",
+                flush=True,
+            )
+            mode_env_saved.update(_apply_mode_env(mode.env_overrides))
+            # `ciu.mode` is a defined fact for the rest of this invocation, so
+            # the stack render and every compose/configfile render can branch
+            # on it (StrictUndefined still catches a typo'd key).
+            ciu_context = dict(ciu_context or {})
+            ciu_context["mode"] = mode.render_context()
 
         # CIU-205: the opt-in selection record, before any Docker mutation.
         if ciu_context is not None and not render_toml and not print_context:
@@ -3013,6 +3055,48 @@ def main_execution(
             tmp_path.write_text(rendered_compose, encoding="utf-8")
             os.replace(tmp_path, output_path)
 
+        # ---- Step 13b: render the resolved mode's override templates (CIU-249) ----
+        # Each declared template is resolved in THIS stack's own directory, so a
+        # mode is per-stack opt-in: a stack that does not carry one keeps its
+        # base render and says so (never a silent no-op). The rendered artifact
+        # lives in .ciu/rendered/, which `reset_service` already tears down.
+        mode_file_args: list[str] = []
+        for template_name in (mode.compose_templates if mode is not None else ()):
+            mode_source = working_dir / template_name
+            if not mode_source.is_file():
+                print(
+                    f"[INFO] [CIU-249] mode '{mode.name}': {template_name} is not "
+                    "present in this stack; its base render is used unchanged",
+                    flush=True,
+                )
+                continue
+            if mode_source.suffix == ".j2":
+                # A resolved mode ALWAYS carries ciu facts (its own resolution
+                # built the `mode` entry above), so the render context is
+                # never None here — unlike the base render, which may run
+                # outside a deployment render.
+                mode_text = composefile.render_compose(
+                    mode_source, guarded, ciu_context=ciu_context
+                )
+            else:
+                # A plain (non-Jinja) compose fragment is already static; it is
+                # still published under .ciu/rendered so ONE teardown covers it.
+                mode_text = mode_source.read_text(encoding="utf-8")
+            # S4.22: the mode overlay is compose text this stack will run, so
+            # it gets the same secret leak scan the base render gets.
+            composefile.leak_scan(mode_text, materialized)
+            mode_file_args.append(
+                composefile.write_rendered_mode_overlay(
+                    working_dir, template_name, mode_text
+                )
+            )
+            print(
+                f"[INFO] [CIU-249] mode '{mode.name}': merged {template_name}",
+                flush=True,
+            )
+        result["mode"] = mode.name if mode is not None else None
+        result["mode_file_args"] = list(mode_file_args)
+
         # ---- Step 14: leak scan (S4.22) + consumption (S4.20) ----
         print("[STEP 14/17] Scanning rendered compose for leaks...", flush=True)
         composefile.leak_scan(rendered_compose, materialized)
@@ -3104,7 +3188,9 @@ def main_execution(
             compose_env = composefile.compose_process_env(
                 specs, materialized, compose_profiles=compose_profiles
             )
-            file_args = composefile.compose_file_args(working_dir, overlay_path)
+            file_args = composefile.compose_file_args(
+                working_dir, overlay_path, mode_overlays=mode_file_args
+            )
             if ownership_path is not None:
                 file_args += ["-f", f"{MACHINE_DIR}/{OWNERSHIP_OVERLAY_NAME}"]
             if gitdir_path is not None:
@@ -3216,8 +3302,10 @@ def main_execution(
         result["config"] = composefile.redact_config(merged, specs)
         return result
     finally:
-        # S8.4 / B10: always restore cwd on every path.
+        # S8.4 / B10: always restore cwd on every path, and (CIU-249) the
+        # process environment a mode's declared env_overrides temporarily set.
         os.chdir(original_cwd)
+        _restore_mode_env(mode_env_saved)
 
 
 def single_stack_ciu_context(repo_root: Path, stack_dir: Path) -> dict:
@@ -3247,6 +3335,7 @@ def prepare_stack(
     working_dir: Path,
     *,
     compose_file: str = CIU_COMPOSE_TEMPLATE,
+    mode_name: Optional[str] = None,
     define_root: Optional[Path] = None,
     skip_hostdir_check: bool = False,
     skip_hooks: bool = False,
@@ -3263,6 +3352,7 @@ def prepare_stack(
     result = main_execution(
         working_dir=working_dir,
         compose_file=compose_file,
+        mode_name=mode_name,
         define_root=define_root,
         skip_hostdir_check=skip_hostdir_check,
         skip_hooks=skip_hooks,
@@ -3712,6 +3802,29 @@ def _exit_code_for(exc: BaseException) -> int:
     return 1
 
 
+def _apply_mode_env(env_overrides: Mapping[str, str]) -> dict[str, Optional[str]]:
+    """CIU-249 — set a mode's ``env_overrides`` for this call; return undos.
+
+    The same save/restore discipline S7.4 profile overrides use (the engine
+    reads ``os.environ`` for the compose process env and for ``$VAR`` expansion
+    in every template), with no permanent mutation (S8.4).
+    """
+    saved: dict[str, Optional[str]] = {}
+    for key, value in env_overrides.items():
+        saved[key] = os.environ.get(key)
+        os.environ[key] = value
+    return saved
+
+
+def _restore_mode_env(saved: Mapping[str, Optional[str]]) -> None:
+    """CIU-249 — undo :func:`_apply_mode_env` exactly (absent stays absent)."""
+    for key, previous in saved.items():
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
+
+
 def main(argv: Optional[list] = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
 
@@ -3727,6 +3840,17 @@ def main(argv: Optional[list] = None) -> int:
             return _exit_code_for(exc)
 
     args = parse_arguments(raw)
+
+    # CIU-249: a shipped stack renders NO ciu template, so there is no file
+    # set for a mode to select. Refuse the combination rather than accept a
+    # flag that would do nothing (a masked default, not a safety net).
+    if args.shipped and args.mode:
+        print(
+            "[ERROR] [CIU-249] --mode has no meaning with --shipped: a shipped "
+            "stack renders no CIU template, so there is no file set to select",
+            file=sys.stderr, flush=True,
+        )
+        return 2
 
     # --generate-env fast path (S2.8 single bootstrap entry point).
     generate_env_only = (
@@ -3798,6 +3922,7 @@ def main(argv: Optional[list] = None) -> int:
         result = main_execution(
             working_dir=args.dir,
             compose_file=args.file,
+            mode_name=args.mode,
             dry_run=args.dry_run,
             reset=args.reset,
             yes=args.yes,
