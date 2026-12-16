@@ -169,14 +169,37 @@ short list today (deepseek-flash, luna, sol on exceptions). So:
   and the model's default EFFORT. Both are measured facts — `scripts/controller/model-defaults.json`
   already holds them (measured 2026-11 and re-measured 2026-12-11 from the provider catalog and
   the account identity) — and neither is a price.
-- **Which file the CURRENT code reads:** `$CONTROLLER_HOME/agctl.toml`, i.e. `~/controller/agctl.toml`
-  today, and `AGCTL_TOML` overrides it; `$CONTROLLER_HOME` defaults to `~/controller`.
-- **Which path it must MOVE to:** the deploy plan's end state is `~/.config/agctl/`
-  (`PLAN-2026-12-PRODUCT.md` §4). The reader does not look there today — it must gain
-  `~/.config/agctl/` first, legacy second WITH A WARNING on every legacy hit, so a rollout that
-  forgot to copy a value is visible rather than quietly right on one cockpit only. That is the
-  one code change this decision needs; the hand-editing workflow above is the same before and
-  after.
+- **THE THREE LAYERS, restated because `~/controller/agctl.toml` is NOT the design (operator,
+  2026-12-16: "we agreed on `~/.config/agctl/` as home for all live config while defaults live
+  with the deployed wheel part of the product"):**
+
+  | layer | where | owner | shipped by |
+  |---|---|---|---|
+  | **product defaults** | inside the wheel, e.g. `agctl/src/agctl/models.defaults.toml` (prices), `providers.defaults.toml`, `routes.defaults.toml`, `accounts.defaults.toml` | product maintainer | deployed WITH the wheel, replaced per release |
+  | **live overrides** | `~/.config/agctl/` — `agctl.toml` (prices/roles/selection), `providers.toml`, `routes.toml`, `accounts.toml` | operator | never shipped, never in git |
+  | legacy (transitional) | `$CONTROLLER_HOME/…` i.e. `~/controller/` | — | retired once migrated |
+
+  - **Prices are STABLE and therefore a REPO DEFAULT, not operator-owned live config.** The
+    per-model price table ships as product data and is edited by the MAINTAINER in the repo; an
+    operator with a different price (or a model we do not ship) OVERRIDES it in `~/.config/agctl/`.
+    This replaces the earlier "the operator hand-edits `~/controller/agctl.toml`" wording: that
+    path was the CODE's behaviour, not the design.
+  - **Naming: `.sample` is WRONG for these and `.defaults` is the fitting name** (operator, same
+    2026-12-16). `providers.sample.toml`/`routes.sample.toml`/`accounts.sample.toml` are not
+    examples to copy — the loader does not fall back to them, so calling them "sample" invites
+    exactly that misreading. Rename to `*.defaults.toml`, which states their role: shipped
+    defaults, overridden per file in `~/.config/agctl/`. The rename touches `pyproject.toml`
+    package-data, three `src/agctl/*.toml` files, `README.md`, `CHANGES.md`, `docs/CONSUMERS.md`,
+    `docs/DESIGN-GUIDE.md`, `docs/design/agctl/DESIGN.md`, and five test files — mechanical, but it
+    must land as ONE change (a half-renamed set cannot be followed from a wheel).
+  - **Which file the CODE reads today:** `$CONTROLLER_HOME/agctl.toml` (`~/controller/agctl.toml`,
+    `AGCTL_TOML` override) for agctl.toml, and `$CONTROLLER_HOME/{providers,routes,accounts}.toml`
+    (`cli.py:275,735,752,363` via `_named_registry`, `--registry` override) for the registries.
+    **`~/.config/agctl/` is not read at all** — measured 2026-12-16: no `XDG_CONFIG_HOME` reference
+    in `src/agctl/`. So the migration requirement is concrete: read `~/.config/agctl/` FIRST, the
+    legacy `$CONTROLLER_HOME` path SECOND with a WARNING naming the file, and load a shipped
+    `*.defaults.toml` only as the LAST resort with its own WARNING saying which default was used.
+    A rollout that forgot a value is then visible rather than quietly right on one cockpit.
 - **Missing or unknown:** a price is never defaulted to zero. An unpriced model refuses (`fresh`/
   `cache_read`/`output` are required profile keys), and an unknown model id is reported
   `unavailable` with a reason rather than priced by a neighbouring row.
