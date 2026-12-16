@@ -358,7 +358,7 @@ def refuse_offline_gid(verb: str = "ciu up") -> None:
         f"{verb} starts containers and needs a real Docker group id, but this "
         f"checkout's identity carries the offline placeholder "
         f"(DOCKER_GID={OFFLINE_GID_PLACEHOLDER}). It was written because the "
-        "root declares `offline = true` in the `[ciu]` table of its "
+        "root declares `[ciu] offline = true` in its "
         "ciu.global.defaults.toml.j2 (CIU-248): offline identity is for "
         "rendering and validating, never for starting containers. "
         "Remedy: on a host that reaches a Docker socket, run "
