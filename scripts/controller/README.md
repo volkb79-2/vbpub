@@ -1552,12 +1552,16 @@ succeeds only when this invocation pinned a PASS for its lane (or exact shard)
 and `job.log` contains the runner's whole timestamped line
 `^<UTC timestamp> checkout <path> at <sha>$` for the requested commit; a missing,
 unreadable, or unrecognized verdict is a failure, not success. Other created
-records return the runner's non-zero code, or 1 if it returned zero; a verified
-unknown-lane refusal returns 2. Exit codes also include 2 for usage/refusal, 3
+records return the runner's non-zero code, or 1 if it returned zero, with three
+exceptions applied BEFORE that rule: lane-local OOM is 76, an unbound PASS is 3,
+and a verified unknown-lane refusal is 2. Exit codes also include 2 for usage/refusal, 3
 for identity or transport failure, an unbound PASS, or no run record despite rc
-0, 75 for slots or PSI busy, and 76 `INCONCLUSIVE-OOM` (an OOM kill in the
-host's gate slice during the run, measured by the slice oom_kill delta; not a
-lane FAIL). A run-gate `BUDGET_EXCEEDED` verdict, read only from a line in this
+0, 75 for slots or PSI busy, and 76 `INCONCLUSIVE-OOM` **only** with lane-local
+anchored evidence — an ERROR verdict whose own line carries both `cgroup
+resource event during execution` and `memory.events oom_kill +` (not a lane
+FAIL). The SHARED slice's oom_kill delta is a warning beside a failing lane and
+never causes 76: any neighbouring lane can bump it, so on its own it keeps the
+runner's own status. A run-gate `BUDGET_EXCEEDED` verdict, read only from a line in this
 run's `lane.log` that starts with the requested lane's verdict prefix (or its
 exact `.shard<K>of<N>` form), is never 76 and keeps run-gate's exit 4; similar
 lane names, quoted output, and words in the lane's own output never decide
