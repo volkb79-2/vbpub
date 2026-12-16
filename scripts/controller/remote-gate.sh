@@ -6,6 +6,12 @@
 # usage: remote-gate.sh <host-alias> <project-dir-relative-to-repo> <lane> <commit-or-branch> [--base <ref>]
 #                       [--collect-store <rel>]... [--seed-store <local dir>=<rel>]... [--store-max-mib <n>] [-- extra run-gate args...]
 #
+# The `-- extra run-gate args...` pass-through addresses BOTH run-gate and the LANE: the rendered host job puts run-gate's
+# end-of-options marker in front of it (scripts/netcup/runner/remote-gate.py, JOB_TEMPLATE `args=`), so `... -- --shard 2/8`
+# delivers `--shard` to the lane's own command flags. ONE marker is enough, and the older two-marker spelling
+# (`... -- --base X -- --shard 2/8`) means exactly the same thing: every leading `--` in the pass-through is stripped
+# (here and in the runner), so both spellings resolve to the same EXTRA array and the same run-gate argv (AGC-54).
+#
 # In order:
 #   1. Resolve <commit-or-branch> to a full commit in the controller repo (a branch may be given as `x` or `origin/x`).
 #   2. Provider identity check -- OPT-IN (CONTROLLER_HOST_API_CHECK_REQUIRED, on/off, default off).
@@ -110,6 +116,13 @@ while (( ${#extra[@]} > 0 )); do
   esac
 done
 extra=(${kept[@]+"${kept[@]}"})
+# The `--` a caller types is THIS wrapper's own separator: the arg loop above consumes the first one, so a caller who used
+# the documented one marker arrives with `extra=(--shard 2/8)` and a caller who used the old two-marker workaround
+# arrives with a leading `--` still in place. run-gate's marker is inserted exactly once, by the rendered job, so strip
+# the caller's: both spellings then reach the host as the same EXTRA array (AGC-54). Idempotent (a loop, like
+# lane_extra() on the runner side), and needed there as well because the runner snapshot comes from origin/main while
+# this file is read from the checkout it lives in.
+while [[ ${extra[0]:-} == -- ]]; do extra=("${extra[@]:1}"); done
 controller_validate_host_alias "$host" || exit 2
 [[ $pdir != /* && $pdir != *..* ]] || die 'project dir must be relative to the repo root and stay inside it'
 [[ $lane =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die 'invalid lane name'
@@ -248,8 +261,31 @@ close_slots() {
   local fd
   for fd in "${lockfds[@]}"; do eval "exec $fd>&-"; done
 }
+# The run-gate argv the host job will execute, stated ONCE here so the dry run can print it: the lane word, the
+# comparison base, then run-gate's own end-of-options marker in front of the pass-through. remote-gate.py's
+# JOB_TEMPLATE `args=` composes exactly this, and the two statements are pinned against each other by
+# tests/test-remote-gate.sh (this line) and scripts/netcup/tests/test_remote_gate_repos.py (the argv the rendered job
+# really hands run-gate).
+# The base is shown as the commit the runner hands the job, not the ref the caller typed; a `main`/`origin/main` name
+# means the FETCHED origin/main, so a dry run can be one fetch behind that.
+dry_argv() {
+  local -a argv=("$lane")
+  local baseref=$base shown='' word
+  [[ $baseref != main && $baseref != origin/main ]] || baseref=origin/main
+  [[ -z $base ]] || argv+=(--base "$(git -C "$repo" rev-parse --verify --quiet "$baseref^{commit}" || printf '%s' "$base")")
+  (( ! ${#extra[@]} )) || argv+=(-- "${extra[@]}")
+  for word in "${argv[@]}"; do shown+=" <$word>"; done
+  printf '%s' "${shown# }"
+}
 if [[ -n ${CONTROLLER_REMOTE_DRYRUN:-} ]]; then
   ( close_slots; exec sleep "${CONTROLLER_REMOTE_DRY_HOLD:?CONTROLLER_REMOTE_DRY_HOLD is not set: it comes from scripts/controller/.env.controller (seconds, 0 in the shipped default)}" )
+  # A dry run exists to answer the ONE question a failed launch raises afterwards: what argv will actually reach the
+  # lane? Before AGC-54 it printed the slots and the commit only, so a wrong pass-through stayed invisible until every
+  # shard of a multi-shard run returned verdict=ERROR. Print the resolved pass-through array and the argv it produces.
+  printf 'remote-gate.sh: EXTRA' >&2
+  printf ' [%s]' ${extra[@]+"${extra[@]}"} >&2
+  printf '\n' >&2
+  printf 'remote-gate.sh: run-gate argv: %s\n' "$(dry_argv)" >&2
   echo "remote-gate.sh: dry run, nothing sent to the host" >&2
   exit 0
 fi
