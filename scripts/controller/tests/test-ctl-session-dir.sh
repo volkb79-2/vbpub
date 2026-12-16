@@ -106,25 +106,38 @@ else
   bad "print-export emitted the caller's spelling: $out"
 fi
 
-# --- the STATE root is configurable, and it is not the script's location ------------
-# The deployed flat bin/ (PLAN-2026-12-PRODUCT.md §4b) puts this script somewhere under
-# /opt/mdt/controller/<version>/bin/, where `$SCRIPT_DIR/../..` is an install path and NOT
-# the operator's checkout. Without an override a deployed copy creates session dirs under
-# the install tree and reports nothing wrong, so the override is the whole reason this
-# script can be deployed. Measured against the REAL script (not a copy) only for the
-# resolution CONTRACT; the directory it would create is in a throwaway root either way.
+# --- the STATE root override is deployed-only ---------------------------------------
+# Regression witness: before the guard, an ambient override redirected a checkout run
+# silently. The refusal names both the requested and checkout-derived roots.
 OTHER=$ROOT/state-root
 mkdir -p -- "$OTHER/.controller-state/sessions"
-out=$(CTL_SESSION_REPO=$OTHER "$sd" core --id ovr 2>&1)
-if [[ $out == "$OTHER/.controller-state/sessions/ovr" ]]; then
-  ok 'CTL_SESSION_REPO moves the session root off the script location'
+rc=0
+out=$(CTL_SESSION_REPO=$OTHER "$sd" core --id ovr 2>&1) || rc=$?
+if (( rc == 2 )) && [[ $out == *'REFUSED'* && $out == *"$OTHER"* && $out == *"$FAKE"* ]]; then
+  ok 'a checkout run refuses CTL_SESSION_REPO and names both roots'
 else
-  bad "CTL_SESSION_REPO was not honoured (got: $out)"
+  bad "a checkout run did not refuse and identify both CTL_SESSION_REPO roots (rc=$rc, got: $out)"
+fi
+[[ ! -d $OTHER/.controller-state/sessions/ovr ]] || bad 'the refused checkout override created state under the ambient root'
+
+# A deployed copy has sibling release markers and may intentionally point state back
+# to the checkout; this is the supported consumer path, not a bypass used by tests.
+DEPLOYED_VERSION=$ROOT/deployed/version
+mkdir -p -- "$DEPLOYED_VERSION/bin"
+printf 'test-version\n' > "$DEPLOYED_VERSION/VERSION"
+printf 'test-manifest\n' > "$DEPLOYED_VERSION/MANIFEST.sha256"
+cp -- "$UNDER_TEST" "$DEPLOYED_VERSION/bin/ctl-session-dir.sh"
+deployed_sd=$DEPLOYED_VERSION/bin/ctl-session-dir.sh
+out=$(CTL_SESSION_REPO=$OTHER "$deployed_sd" core --id ovr 2>&1)
+if [[ $out == "$OTHER/.controller-state/sessions/ovr" ]]; then
+  ok 'a deployed bin honors CTL_SESSION_REPO for checkout state'
+else
+  bad "the deployed CTL_SESSION_REPO was not honoured (got: $out)"
 fi
 if [[ -d $OTHER/.controller-state/sessions/ovr && ! -d $FAKE/.controller-state/sessions/ovr ]]; then
-  ok 'the override creates the directory under the named root, not beside the script'
+  ok 'the deployed override creates state under the named root'
 else
-  bad 'the override did not move where the session directory is created'
+  bad 'the deployed override did not move where the session directory is created'
 fi
 
 # --- the real checkout is never touched ---------------------------------------------

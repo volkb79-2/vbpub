@@ -12,16 +12,15 @@
 #
 #   TARGET   where to build. Omitted (or empty): a fresh mktemp directory. That
 #            directory, or TARGET as given, is printed as the LAST line on stdout.
-#            A TARGET that exists and is not empty is REFUSED: a rollout must not
-#            merge into a half-built tree.
+#            A TARGET that exists and is not empty is REFUSED. The build stages
+#            privately and atomically renames the complete tree over an empty target.
 #   VERSION  the string written to <target>/VERSION. Omitted: the DEPLOY_VERSION
 #            environment variable; omitted: `git describe --always --dirty` of
 #            this script's checkout.
 #
-#   --verify DIR   check DIR against DIR/MANIFEST.sha256 and exit non-zero, naming
-#                  every file that is missing or modified, and every file present
-#                  in DIR that the manifest does not cover.
-#   --list         print the exact set this script deploys, one path per line,
+#   --verify DIR   check hashes and compare DIR/MANIFEST.sha256 to the independent
+#                  tracked deploy inventory; missing, modified, and unexpected paths fail.
+#   --list         print the tracked set this script deploys, one path per line,
 #                  RELATIVE to this script's directory (i.e. to bin/ in the tree).
 #   --excluded     print what is deliberately NOT deployed, and why.
 #
@@ -52,8 +51,8 @@
 # per deployed script rather than a refusal. So .env.controller ships beside lib.sh.
 #
 # EXIT CODES: 0 built (or verified); 1 verification failed; 2 usage error or refusal
-# (a required source file is missing, the target is not empty, the staged tree
-# does not resolve its own references, or no version string could be produced).
+# (no git inventory, an untracked payload candidate, a required source is missing,
+# the target is not empty, layout resolution fails, or no version can be produced).
 #
 # THE TESTS ARE NOT DEPLOYED. `scripts/controller/tests/**` read the repo tree, run
 # by path, and are the gate's input (PLAN §4b); they stay in the repo, as do docs/
@@ -68,47 +67,11 @@ case ${1-} in -h|--help)
   sed -n '2,/^set -euo/{s/^# //;p}' "${BASH_SOURCE[0]}" | sed '$d'; exit 0 ;;
 esac
 
-# REQUIRED: files a deployed script opens BY PATH, plus the runtime files that are
-# mode 100644 and would otherwise be indistinguishable from "the builder chose not
-# to ship it". Every entry is measured, not guessed, and each names its consumer.
-# Their presence is ASSERTED in the source, because the deploy set is otherwise
-# derived from what exists: a runtime file deleted by accident would silently
-# shrink the tree instead of refusing it (measured: that is exactly what happened
-# to `pi-review-argv` before this list existed).
-REQUIRED_FILES=(
-  .env.controller                      # lib.sh:394 reads $lib_dir/.env.controller
-  BRIEF-TEMPLATE.md                    # the brief template a controller pastes
-  context-policy.json                  # ctx-hooks.py:204, pi-ctl/core.mjs:14, ctl-keepalive.sh:62
-  continue-empty-completion.md         # h-pi-job.sh:878
-  dev-profiles.toml                    # dev_profile.py:17
-  finisher-generic.md                  # resume-usage-limited.sh:155
-  implementer-prompt-rules.md          # h-pi-job.sh:890, h-claude-job.sh:109, h-codex-job.sh:104
-  implementer-run-and-selfcheck-block.md  # linked by BRIEF-TEMPLATE.md:311-323
-  implementer-successor-block.md       # linked by BRIEF-TEMPLATE.md:252
-  implementer-yield-block.md           # h-pi-job.sh:903, h-codex-job.sh:120
-  model-defaults.json                  # account-home.py:26, claude-window.sh:90
-  opendesign-accounts.py               # h-pi-review.sh:268, h-pi-job.sh:1306 (mode 100644)
-  pi-ctx-extension.js                  # h-pi-job.sh:908, pi-ctx.sh
-  pi-ctx-note-extension.js             # h-pi-job.sh:850
-  pi-pidns-bash                        # pi-ctl-launch.sh:254, h-pi-job.sh:1244
-  pi-pidns-bash-worker.sh              # run by pi-pidns-bash (mode 100644)
-  pi-pidns-extension.js                # pi-ctl-launch.sh:252, h-pi-job.sh:1245
-  pi-resume-lib.sh                     # sourced by pi-new-resume.sh:29 (mode 100644)
-  pi-review-argv                       # pi-review.sh, h-pi-review.sh, h-pi-job.sh:842
-  pi-rpc-driver.py                     # h-pi-job.sh:1091, pi-run-ctl.sh:117 (mode 100644)
-  resume-lib.sh                        # sourced by compact-resume.sh:42 (mode 100644)
-  review-prompt-rules.md               # h-pi-job.sh:891, h-claude-job.sh:111, h-codex-job.sh:106
-  rules.md                             # linked by BRIEF-TEMPLATE.md (house rules)
-  series-review-prompt-rules.md        # h-pi-job.sh:892, h-claude-job.sh:114, h-codex-job.sh:109
-)
-# NOT DEPLOYED, by name. Everything else at the top level ships AS-IS, which is the
-# safe direction: a tree carrying one file too many is harmless, and a tree MISSING
-# one that a script opens by path is broken in a way the scripts report as a missing
-# file rather than a bad deployment. That is the measured hazard REQUIRED_FILES
-# exists for -- several runtime files are mode 100644 and are NOT executable
-# (`resume-lib.sh`, `opendesign-accounts.py`, `pi-rpc-driver.py`,
-# `pi-pidns-bash-worker.sh`, `pi-resume-lib.sh` are sourced or run through an
-# interpreter), so "deploy what is optional" would silently omit them.
+# NOT DEPLOYED, by name. The deploy inventory comes from git ls-files, not the
+# working directory: an untracked credential or scratch file is never payload.
+# New top-level entries are refused until tracked, rather than silently filtered;
+# that puts the review step before deployment and prevents a local secret from
+# being copied merely because it sits beside the scripts.
 # One row per excluded file: `<name>\t<reason>`, so --excluded and the filter below
 # read the SAME list. A second hand-maintained copy of this would drift.
 EXCLUDED_ROWS=(
@@ -128,9 +91,8 @@ EXCLUDED_ROWS=(
   $'finisher-audit.md\t                named by nothing at all (measured: 0 references)'
 )
 
-# Deployed files that live in a SUBDIRECTORY, because a resolver names that path.
-# Explicit rather than "the whole subdirectory": pi-ctl/ also holds `test-core.mjs`,
-# which is a test and must not ship, and a blanket copy would carry it.
+# Layout files that must ship even if accidentally removed from the Git index.
+# Tracked files under payload subdirectories also deploy, except the test below.
 SUBDIR_FILES=(
   hooks/ctx-hooks.py                   # pi-ctl/core.mjs:318; policy at bin/context-policy.json
   pi-ctl/bridge.mjs                    # `node bridge.mjs watch|ack` (core.mjs:6 import chain)
@@ -140,6 +102,10 @@ SUBDIR_FILES=(
   pi-shims/pgrep                       # h-pi-job.sh:1187
   pi-shims/pkill                       # h-pi-job.sh:1187
 )
+# The only tracked file under a deployable subdirectory that is deliberately not
+# deployed. New untracked payload files elsewhere are refused, not silently dropped.
+SUBDIR_EXCLUDED_FILES=(pi-ctl/test-core.mjs)
+NON_DEPLOYED_DIRS=(docs reports tests .run-gate __pycache__)
 
 # The exact file a flattened `bin/` would break, asserted against the staged tree.
 # Each row is <label> <path relative to bin/ that must exist>; the path is what the
@@ -157,13 +123,12 @@ LAYOUT_REFS=(
 # interface (h-pi-job.sh:1188 iterates them and refuses the launch if one is absent).
 LAYOUT_SHIMS=(pkill killall pgrep)
 
-# --excluded prints the names above with their reasons, the three directories it
-# never descends into, and the builder. The reasons live in the array comments and
-# are NOT restated here: a second copy is a copy that drifts.
+# --excluded prints the names above, the non-deployable directories, and the
+# builder. File reasons live in EXCLUDED_ROWS and are not restated here.
 print_excluded() {
   local row
-  printf 'Deliberately NOT deployed. Everything else at the top level ships as-is,\n'
-  printf 'so a new entry point needs no edit here; --list shows the resulting set.\n\n'
+  printf 'Deliberately NOT deployed. The deploy set is the tracked inventory, less these entries.\n'
+  printf 'Untracked payload candidates are refused; --list shows the tracked set.\n\n'
   for row in "${EXCLUDED_ROWS[@]}"; do
     printf '  %s\n' "${row/$'\t'/ }"
   done
@@ -171,54 +136,168 @@ print_excluded() {
   printf '  docs/     the design record (272 KB); nothing deployed opens it\n'
   printf '  reports/  investigation notes (32 KB)\n'
   printf '  tests/    the gate'"'"'s input; they read the repo tree (PLAN §4b)\n'
+  printf '  .run-gate/    regenerable tool state\n'
+  printf '  __pycache__/   generated Python cache\n'
   printf '\nA subdirectory is never copied whole: pi-ctl/ also holds test-core.mjs, and\n'
   printf 'that is a test. --list shows every deployed path.\n'
 }
 
 die() { echo "build-deploy-tree.sh: $*" >&2; exit 2; }
 
-# The exact deploy set: sorted, relative to $SRC. Every top-level file and symlink
-# is deployed unless EXCLUDED_ROWS names it or it is this builder, so a new script
-# needs no edit here. A DELETION cannot be caught this way (the set is derived from
-# what exists), which is why REQUIRED_FILES is asserted in refuse_missing.
-# SUBDIR_FILES is listed first because a subdirectory is never copied whole.
+assert_git_checkout() {
+  git --no-optional-locks -C "$REPO_ROOT" rev-parse --show-toplevel >/dev/null 2>&1 \
+    || die "a git checkout is required to derive the reviewed deploy inventory at $REPO_ROOT"
+}
+
+is_excluded_top_level() {
+  local candidate=$1 row excluded
+  [[ $candidate == "$SELF_NAME" ]] && return 0
+  for row in "${EXCLUDED_ROWS[@]}"; do
+    excluded=${row%%$'\t'*}
+    [[ $candidate == "$excluded" ]] && return 0
+  done
+  return 1
+}
+
+is_excluded_subdir_path() {
+  local candidate=$1 root=${1%%/*} item
+  for item in "${NON_DEPLOYED_DIRS[@]}"; do
+    [[ $root == "$item" ]] && return 0
+  done
+  for item in "${SUBDIR_EXCLUDED_FILES[@]}"; do
+    [[ $candidate == "$item" ]] && return 0
+  done
+  return 1
+}
+
+# REGENERABLE state, recognised by SHAPE rather than by a fixed directory list.
+# A NON_DEPLOYED_DIRS entry is anchored at the payload root, so it cannot catch
+# `hooks/__pycache__/`, and hooks/ctx-hooks.py is RUN by the hooks it installs:
+# importing it writes a .pyc there. Measured: that bytecode cache failed the
+# untracked-candidate refusal on a clean build, which is the one case where an
+# outright refusal is wrong -- the file is neither reviewed payload nor a fresh
+# credential. A tracked file always deploys whatever its name looks like, so a
+# genuine new script can never be filtered away here.
+is_generated_path() {
+  local candidate=$1 component
+  case ${candidate##*/} in *.pyc|*.pyo) return 0 ;; esac
+  local IFS=/
+  read -r -a components <<< "$candidate"
+  unset IFS
+  for component in "${components[@]}"; do
+    [[ $component == __pycache__ ]] && return 0
+  done
+  return 1
+}
+
+# Refuse additions that the reviewed git inventory would otherwise hide. This
+# intentionally does not filter-and-continue: a file that might be payload gets
+# an actionable failure before --list or a build can claim a smaller tree.
+refuse_untracked_candidates() {
+  local candidate rel name
+  assert_git_checkout
+  while IFS= read -r candidate; do
+    name=${candidate##*/}
+    is_excluded_top_level "$name" && continue
+    if ! git --no-optional-locks -C "$REPO_ROOT" ls-files --error-unmatch -- \
+         ":(literal)scripts/controller/$name" >/dev/null 2>&1; then
+      die "untracked deploy candidate $SRC/$name; review and git add it, or add an explicit exclusion"
+    fi
+  done < <(find "$SRC" -maxdepth 1 \( -type f -o -type l \) -print)
+
+  # Any untracked nested file outside declared non-deployable state/docs/test
+  # directories is a candidate too. Tracked nested payload is discovered by Git;
+  # only explicitly excluded test files are omitted.
+  while IFS= read -r candidate; do
+    rel=${candidate#"$SRC"/}
+    is_excluded_subdir_path "$rel" && continue
+    if ! git --no-optional-locks -C "$REPO_ROOT" ls-files --error-unmatch -- \
+         ":(literal)scripts/controller/$rel" >/dev/null 2>&1; then
+      # An untracked file with the SHAPE of regenerable state is not a payload
+      # candidate; the generator writes it beside the sources it imports.
+      if is_generated_path "$rel"; then continue; fi
+      die "untracked deploy candidate $SRC/$rel; review and git add it, or add an explicit exclusion"
+    fi
+  done < <(find "$SRC" -mindepth 2 \( -type f -o -type l \) -print)
+}
+
+# The exact deploy set is the tracked inventory less named exclusions and
+# non-deployable state/docs/test directories, plus layout-critical files. Git's
+# index retains a deleted path, so source deletion cannot silently shrink it.
 deploy_set() {
-  local name row skip
+  local path name
   for name in "${SUBDIR_FILES[@]}"; do printf '%s\n' "$name"; done
-  while IFS= read -r name; do
-    [[ $name == "$SELF_NAME" ]] && continue   # the builder is a build tool, not runtime input
-    for row in "${EXCLUDED_ROWS[@]}"; do
-      skip=${row%%$'\t'*}
-      [[ $name == "$skip" ]] && continue 2
-    done
+  while IFS= read -r path; do
+    name=${path#scripts/controller/}
+    if [[ $name == */* ]]; then
+      is_excluded_subdir_path "$name" && continue
+    else
+      is_excluded_top_level "$name" && continue
+    fi
     printf '%s\n' "$name"
-  done < <(cd -- "$SRC" && find . -maxdepth 1 \( -type f -o -type l \) -print | sed 's#^\./##')
+  done < <(git --no-optional-locks -C "$REPO_ROOT" ls-files -- scripts/controller)
 }
 
 sorted_set() { deploy_set | LC_ALL=C sort -u; }
 
-# A missing source is a REFUSAL before anything is created, so a failed build never
-# leaves a partial tree for `current` to point at.
+# Derive file dependencies from deployable source text, rather than maintain a
+# second hand-written REQUIRED_FILES list. Literal SCRIPT_DIR/SELF_DIR paths cover
+# shell and interpreter-launched helpers; directory references are left to the
+# explicit layout rules, and parent traversals are checkout/state roots.
+runtime_required_files() {
+  sorted_set | python3 -c '
+import pathlib, posixpath, re, sys
+src = pathlib.Path(sys.argv[1])
+pattern = re.compile(r"(?:\$\{?(?:SCRIPT_DIR|SELF_DIR)\}?|(?:SCRIPT_DIR|SELF_DIR))/([A-Za-z0-9_./-]+)")
+required = set()
+for line in sys.stdin:
+    rel = line.rstrip("\n")
+    path = src / rel
+    if not path.is_file():
+        continue
+    text = path.read_bytes().decode("utf-8", errors="ignore")
+    for match in pattern.finditer(text):
+        target = posixpath.normpath(match.group(1))
+        if target in (".", "..") or target.startswith("../"):
+            continue
+        if (src / target).is_dir():
+            continue
+        required.add(target)
+for target in sorted(required):
+    print(target)
+' "$SRC"
+}
+
+# REQUIRED_FILES is refreshed from runtime references and checked alongside every
+# tracked deploy path. Thus removing a referenced file from both the worktree and
+# the Git index still refuses while its caller remains in the deploy set.
 refuse_missing() {
-  local name missing=()
-  # The explicit required set FIRST, because the deploy set is derived from what
-  # exists and cannot report a deletion.
-  for name in "${REQUIRED_FILES[@]}" "${SUBDIR_FILES[@]}"; do
-    [[ -e $SRC/$name || -L $SRC/$name ]] || missing+=("$name")
+  local name required missing_runtime=() missing_tracked=()
+  local -a REQUIRED_FILES=()
+  assert_git_checkout
+  required=$(runtime_required_files) || die 'cannot derive runtime file dependencies from the tracked deploy set'
+  while IFS= read -r name; do
+    [[ -n $name ]] && REQUIRED_FILES+=("$name")
+  done <<< "$required"
+  for name in "${REQUIRED_FILES[@]}"; do
+    [[ -e $SRC/$name || -L $SRC/$name ]] || missing_runtime+=("$name")
   done
-  if (( ${#missing[@]} )); then
-    printf 'REFUSED: required source file(s) missing from %s:\n' "$SRC" >&2
-    printf '  %s\n' "${missing[@]}" >&2
+  while IFS= read -r name; do
+    [[ -e $SRC/$name || -L $SRC/$name ]] || missing_tracked+=("$name")
+  done < <(sorted_set)
+  if (( ${#missing_runtime[@]} )); then
+    printf 'REFUSED: runtime-referenced source file(s) missing from %s:\n' "$SRC" >&2
+    printf '  %s\n' "${missing_runtime[@]}" >&2
     exit 2
   fi
-  # A listing that produced nothing reads as a pass, because the loop above then
-  # checks no row at all. The entry points every deployed controller needs are
-  # named, so an empty or mis-rooted listing cannot be taken for a full deployment.
+  if (( ${#missing_tracked[@]} )); then
+    printf 'REFUSED: tracked deploy source file(s) missing from %s:\n' "$SRC" >&2
+    printf '  %s\n' "${missing_tracked[@]}" >&2
+    exit 2
+  fi
   for name in lib.sh ctl .env.controller context-policy.json hooks/ctx-hooks.py; do
     [[ -e $SRC/$name ]] || die "required entry point $SRC/$name is missing"
   done
-  # The two files §4b's forbidden layout would separate must be siblings at the
-  # source too, or the deployed tree inherits the break.
   [[ -f $SRC/.env.controller ]] || die "required defaults file $SRC/.env.controller is missing"
 }
 
@@ -256,12 +335,14 @@ version_string() {   # $1 = the second positional argument, may be empty
     || die "cannot derive a version: not a git checkout; pass VERSION or set DEPLOY_VERSION"
 }
 
-# verify_dir DIR — `sha256sum -c` inside DIR, then the other half: a file PRESENT
-# but not listed. A truncated copy fails the first check; a stray or substituted
-# file fails the second. Every failure is named.
+# verify_dir DIR — check hashes and compare the manifest to the independent
+# tracked deploy inventory. The manifest cannot define its own expected contents:
+# pruning both a payload and its row must still fail. A present-but-unlisted file
+# also fails, and each missing, modified, or unexpected path is named.
 verify_dir() {
-  local dir=$1 rc=0 rel listed out
+  local dir=$1 rc=0 rel listed expected out
   local manifest=$1/MANIFEST.sha256
+  assert_git_checkout
   if [[ ! -f $manifest ]]; then
     echo "FAIL verify: $dir/MANIFEST.sha256 is missing" >&2
     return 1
@@ -272,73 +353,107 @@ verify_dir() {
     printf '%s\n' "$out" >&2
     rc=1
   fi
+  expected=$({ sorted_set; runtime_required_files; } | LC_ALL=C sort -u | sed 's#^#bin/#') \
+    || { echo 'FAIL verify: cannot derive the tracked runtime inventory' >&2; return 1; }
   listed=$(awk '{ print $2 }' "$manifest" | LC_ALL=C sort)
+  while IFS= read -r rel; do
+    [[ -n $rel ]] || continue
+    grep -qxF -- "$rel" <<<"$listed" || {
+      echo "MISSING FROM MANIFEST: $rel is required by the tracked deploy inventory" >&2
+      rc=1
+    }
+  done <<< "$expected"
+  while IFS= read -r rel; do
+    [[ -n $rel ]] || continue
+    grep -qxF -- "$rel" <<<"$expected" || {
+      echo "UNEXPECTED MANIFEST ENTRY: $rel is not in the tracked deploy inventory" >&2
+      rc=1
+    }
+  done <<< "$listed"
   while IFS= read -r rel; do
     [[ $rel == MANIFEST.sha256 || $rel == VERSION ]] && continue
     grep -qxF -- "$rel" <<<"$listed" || { echo "EXTRA: $rel is in $dir but not in MANIFEST.sha256" >&2; rc=1; }
   done < <(cd -- "$dir" && find . \( -type f -o -type l \) -print | sed 's#^\./##' | LC_ALL=C sort)
   [[ -f $dir/VERSION ]] || { echo "FAIL verify: $dir/VERSION is missing" >&2; rc=1; }
   if (( rc == 0 )); then
-    echo "PASS verify: $dir matches MANIFEST.sha256 ($(wc -l < "$manifest") files)"
+    echo "PASS verify: $dir matches the tracked deploy inventory and MANIFEST.sha256 ($(wc -l < "$manifest") files)"
   else
-    echo "FAIL verify: $dir does not match MANIFEST.sha256" >&2
+    echo "FAIL verify: $dir does not match the tracked deploy inventory and MANIFEST.sha256" >&2
   fi
   return "$rc"
 }
 
-# Failure cleanup: a tree built at a path this run CREATED is removed, so a refused
-# build leaves nothing for `current` to point at. A pre-existing directory is never
-# removed: main() only merges into one that is empty, and never claims to have
-# created it.
+# All bytes go into a private sibling stage. The target is only changed by the
+# final same-filesystem rename, so failures leave an absent or empty target rather
+# than a partially published tree. A pre-existing empty target is never populated
+# in place and is preserved if staging fails.
 BUILD_TARGET=
+BUILD_STAGE=
 BUILD_TARGET_CREATED=0
-remove_failed_target() {
+cleanup_failed_build() {
   local rc=$?
-  if (( rc != 0 )) && [[ $BUILD_TARGET_CREATED == 1 && -n $BUILD_TARGET ]]; then
-    rm -rf -- "$BUILD_TARGET"
+  if (( rc != 0 )); then
+    [[ -n $BUILD_STAGE && -d $BUILD_STAGE ]] && rm -rf -- "$BUILD_STAGE"
+    if [[ $BUILD_TARGET_CREATED == 1 && -n $BUILD_TARGET && -d $BUILD_TARGET ]]; then
+      rmdir -- "$BUILD_TARGET" 2>/dev/null || :
+    fi
   fi
   return "$rc"
 }
 
 main() {
-  local target=${1:-} version_arg=${2:-} rel ver
+  local target=${1:-} version_arg=${2:-} rel ver target_parent target_name
+  refuse_untracked_candidates
   refuse_missing
   ver=$(version_string "$version_arg")
   if [[ -z $target ]]; then
     target=$(mktemp -d "${TMPDIR:-/tmp}/agctl-deploy.XXXXXX")
     BUILD_TARGET_CREATED=1
-  elif [[ -e $target ]]; then
+  elif [[ -e $target || -L $target ]]; then
+    [[ -d $target && ! -L $target ]] || die "target $target is not a real directory; refusing to replace it"
     [[ -z $(ls -A -- "$target") ]] || die "target $target is not empty; refusing to merge a deployment into it"
   else
     BUILD_TARGET_CREATED=1
   fi
   BUILD_TARGET=$target
-  trap remove_failed_target EXIT
-  mkdir -p -- "$target/bin"
+  trap cleanup_failed_build EXIT
+  target_parent=$(dirname -- "$target")
+  target_name=$(basename -- "$target")
+  mkdir -p -- "$target_parent"
+  if [[ ! -e $target && ! -L $target ]]; then
+    mkdir -- "$target" || die "cannot reserve empty target $target"
+  fi
+  BUILD_STAGE=$(mktemp -d -- "$target_parent/.${target_name}.stage.XXXXXX")
+  mkdir -p -- "$BUILD_STAGE/bin"
   while IFS= read -r rel; do
-    mkdir -p -- "$target/bin/$(dirname -- "$rel")"
+    mkdir -p -- "$BUILD_STAGE/bin/$(dirname -- "$rel")"
     # -a: a SAFE-ALIAS name is a symlink to its script (pi-impl.sh -> h-pi-job.sh),
     # so the deployed tree keeps that shape instead of becoming two copies.
     # `|| exit 2` is NOT decoration: under `set -e` a failing command inside the
     # loop body of a process substitution loop does not abort the enclosing
     # function (measured), so a swallowed `cp` failure would leave a partial tree.
-    cp -a -- "$SRC/$rel" "$target/bin/$rel" \
-      || die "cannot copy $SRC/$rel into $target/bin/$rel"
+    cp -a -- "$SRC/$rel" "$BUILD_STAGE/bin/$rel" \
+      || die "cannot copy $SRC/$rel into $BUILD_STAGE/bin/$rel"
   done < <(sorted_set)
-  printf '%s\n' "$ver" > "$target/VERSION"
-  # The layout check runs BEFORE the manifest, so a tree the scripts cannot use is
-  # never described as complete, and never published.
-  resolve_layout "$target" || die "the tree staged at $target does not resolve its own references; nothing was published"
-  # Manifest last, so it can only describe a tree that is already complete.
-  # Limit, stated: sha256sum follows a symlink, so a link and a plain copy of the
-  # same script carry the SAME digest; the manifest proves content, not link shape.
+  printf '%s\n' "$ver" > "$BUILD_STAGE/VERSION"
+  # The layout check runs BEFORE the manifest, so an unusable staged tree is never
+  # described as complete and never published.
+  resolve_layout "$BUILD_STAGE" || die "the tree staged at $BUILD_STAGE does not resolve its own references; nothing was published"
+  # Manifest last. sha256sum follows symlinks, so it proves content, not link shape.
   (
-    cd -- "$target" || exit 1
+    cd -- "$BUILD_STAGE" || exit 1
     while IFS= read -r rel; do sha256sum -- "bin/$rel"; done < <(sorted_set) | LC_ALL=C sort
-  ) > "$target/MANIFEST.sha256"
-  # Verify what was just built before declaring it good: a copy that lost a byte is
-  # caught here, while the tree is still not the one `current` points at.
-  verify_dir "$target" >/dev/null || die "the tree built at $target does not verify; nothing was published"
+  ) > "$BUILD_STAGE/MANIFEST.sha256"
+  verify_dir "$BUILD_STAGE" >/dev/null \
+    || die "the tree staged at $BUILD_STAGE does not verify; nothing was published"
+  chmod --reference="$target" "$BUILD_STAGE" \
+    || die "cannot preserve target directory mode while publishing to $target"
+  # Stage and target share a parent, so rename is atomic. Replacing an existing
+  # empty directory is one rename too; no payload byte is ever written there early.
+  mv -T -- "$BUILD_STAGE" "$target" \
+    || die "cannot atomically publish the completed tree at $target"
+  BUILD_STAGE=
+  BUILD_TARGET_CREATED=0
   echo "$target"
 }
 
@@ -348,7 +463,12 @@ case ${1-} in
     verify_dir "$2"
     exit $?
     ;;
-  --list) sorted_set; exit 0 ;;
+  --list)
+    refuse_untracked_candidates
+    refuse_missing
+    sorted_set
+    exit 0
+    ;;
   --excluded) print_excluded; exit 0 ;;
   '') main ;;
   *) main "$@" ;;

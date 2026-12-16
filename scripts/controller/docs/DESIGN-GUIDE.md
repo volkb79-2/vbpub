@@ -17,6 +17,22 @@ and machine-specific details out of Git and lets one checkout serve more than
 one controller machine. The committed `*.example` files describe the schema;
 the local copies carry real paths and provider identity commands.
 
+## Deployment-only state-root overrides
+
+`CTL_SESSION_REPO` and `SKILLS_SYNC_REPO_ROOT` let the deployed flat `bin/`
+find the checkout that owns session state or hand-written skill sources. They
+are not general checkout configuration: a nonempty value is accepted only when
+the script's parent release directory has both `VERSION` and `MANIFEST.sha256`.
+A checkout run with an inherited value refuses and names both the requested and
+derived roots.
+
+This is a fail-closed scope check, not a tamper boundary: warning and continuing
+would let a shell environment silently redirect state or choose a different
+skill source. A release marker distinguishes the deployed layout without adding
+a caller-controlled `AGCTL_DEPLOYED=1` switch that a checkout could inherit too.
+Rejected: warning-only, because it still performs the unintended write or
+installation after warning.
+
 ## Record the child process result
 
 Agent launchers save the event stream and a separate `EXIT=` completion
