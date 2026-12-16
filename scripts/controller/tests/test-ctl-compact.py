@@ -9,6 +9,7 @@ where a mistake costs a successor its history.
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -750,6 +751,37 @@ def test_a_spec_missing_a_section_is_refused_before_anything_is_written(compact,
         "# handoff\n\norientation prose.\n\n"
         "## RESUME HERE #3 (old) SUPERSEDED\n\nold body.\n"
     ), 'a refused spec changed the handover'
+
+
+def test_a_spec_on_stdin_drives_the_whole_path_to_the_helper_launch(compact, state_dir,
+                                                                    monkeypatch):
+    """AGC-46, the fused addendum: `--spec -` is the arm EVERY agent uses, and it was the only arm
+    with a placeholder path. Step 3 read `<stdin>` as a file, so the traceback fired AFTER all four
+    elements had landed and the "atomic" verb needed a fourth manual step -- a traceback is not a
+    refusal. The witness: the payload arrives on STDIN, compact() reaches the helper LAUNCH, and the
+    report names the payload's SOURCE while never naming a path that does not exist.
+    """
+    recorded = _launching(compact, monkeypatch)
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    monkeypatch.setattr(compact.sys, "stdin",
+                        io.StringIO(_PAYLOAD.format(compact=COMPACT)))
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "guidance.txt", "--prompt", "prompt.txt", "--log", "helper.log",
+        "--spec", "-", "--defaults", str(DEFAULTS),
+    ])
+    report = compact.compact(args)
+    # Reaching here at all is the witness: every element landed AND the launch was attempted.
+    assert recorded["command"][0].endswith("h-claude-compact.sh"), recorded["command"]
+    assert "## RESUME HERE #4" in (state_dir / "HANDOFF.md").read_text(encoding="utf-8")
+    assert (state_dir / "prompt.txt").read_text(encoding="utf-8").strip() == \
+        f"FIRST ACTION: read {COMPACT}"
+    handover_report = report["elements"]["handover_block"]
+    assert handover_report["source"] == "<stdin>", handover_report
+    assert "path" not in handover_report, handover_report
+    assert handover_report["bytes"] > 0, handover_report
+    # The element files are still reported by PATH: only the payload-sourced one is different.
+    assert report["elements"]["resume_prompt"]["path"] == str(state_dir / "prompt.txt")
 
 
 @pytest.mark.parametrize(

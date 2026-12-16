@@ -786,8 +786,10 @@ verdict tables, and do not restate any behaviour they do not record.
 ### Interactive controller session (a person sits in it)
 
 Nobody outside compacts or restarts this session, so it never waits for an outside
-compaction: it **restarts itself** through `compact-resume.sh` on its own tmux pane
-(operator 2026-11-24), from the ladder below. Auto-compaction by the harness remains the
+compaction: it **restarts itself** through the ONE call `ctl compact --spec` on its own tmux
+pane (operator 2026-11-24), from the ladder below; the verb writes the handover, the STATE
+section, the guidance and the resume prompt and launches `compact-resume.sh` DETACHED itself
+(AGC-46: the four separate writes were the defect). Auto-compaction by the harness remains the
 other route, and the recovery setup is what both rely on: `plan.yaml`, `.controller-state/`,
 its readbacks in the repo, plus the hooks that print the read order after a compaction (and
 drop the forced-yield grace count: `PreCompact` and `SessionStart` both do, and the fill
@@ -796,11 +798,12 @@ scan stops at the `compact_boundary`).
 It does not stand still in anticipation of a compaction — neither an automatic one nor the
 operator's `/compact`. Below 200k a pressure note is a "persist at the next semantic boundary
 and CONTINUE" note. From 200k the ladder below asks it to reach a voluntary stop for
-compaction at a good compaction point and to launch `compact-resume.sh` itself: 200k INFORM,
-250k URGE. From 300k the yield is FORCED: 5 more tool calls pass, then `pre-tool-use` DENIES
-every call except the handover (writes under the state directory, `plan.yaml`, the hook's
+compaction at a good compaction point and to hand it to `ctl compact --spec` as ONE call: 200k
+INFORM, 250k URGE. From 300k the yield is FORCED: 5 more tool calls pass, then `pre-tool-use`
+DENIES every call except the handover (writes under the state directory, `plan.yaml`, the hook's
 `scratchpad_dir`; reads of the state dir, `plan.yaml` and `scripts/controller/`; the
-`controller-handover` skill) and one bare launch of the checkout's own `compact-resume.sh`.
+`controller-handover` skill), that ONE `ctl compact` call, and one bare launch of the checkout's
+own `compact-resume.sh` (the FALLBACK, where the verb cannot run).
 The deny reason carries a copy-paste template; the guidance and prompt files go under the
 state directory. (This rule exists because a controller read "stop at a semantic boundary" as
 an instruction to stand still until the operator compacted, and lost hours in which work was
@@ -862,8 +865,12 @@ pane can confirm it. Before EVERY typed send both
 helpers wait until the pane is idle AND the input row (the last line starting
 with `❯`) is empty, so nothing is typed over text someone has in the input line.
 
-- **Default: `/compact` via `scripts/controller/compact-resume.sh <pane-id> <guidance-file>
-  <prompt-file> <log>`.** Guidance is OPTIONAL and a BARE `/compact` is the normal path (AGC-39):
+- **Default is the ONE-call verb** `scripts/controller/ctl compact --pane <pane> --state-dir <dir>
+  --guidance <name> --prompt <name> --spec -` (skill §3a): it preflights the pane, writes every
+  element, checks it and launches this helper DETACHED, so an auto-compaction between two tool
+  calls cannot leave it half-written. **The helper's own contract, for the FALLBACK where the verb
+  cannot run:** `/compact` via `scripts/controller/compact-resume.sh <pane-id> <guidance-file>
+  <prompt-file> <log>`. Guidance is OPTIONAL and a BARE `/compact` is the normal path (AGC-39):
   pass an empty guidance argument and the helper sends `/compact` with nothing after it. Only
   pass a guidance file when you genuinely need to compress context INTO the compaction, keep it
   to pointers (the handover path and the in-flight list), and remember it is a SECOND payload —
@@ -957,14 +964,15 @@ detection for a spawned top-level session). The thresholds are named values, no 
 agent `CTX_SOFT_AGENT` 200k:
 
 - **Controller / interactive session**: at 200k INFORM: reach a voluntary stop for compaction at
-  the next semantic boundary (a good compaction point): write the handover (controller-handover
-  skill), sync the plan, launch `scripts/controller/compact-resume.sh` DETACHED on your own pane
-  (see "Successor restart" above) and end the turn. At 250k the same reminder, with a stronger
+  the next semantic boundary (a good compaction point): draft the handover (controller-handover
+  skill), sync the plan, hand all four elements to `ctl compact --spec` in ONE call (see
+  "Successor restart" above) and end the turn. At 250k the same reminder, with a stronger
   urge. At 300k the yield is FORCED: after a grace of `CTX_FORCE_GRACE` (5) more tool calls a
   PreToolUse hook DENIES every tool call except the handover itself (Write/Edit of a file under
-  `.controller-state/`, `plan.yaml`, and a Bash call that is only the launch of
-  `compact-resume.sh`/`clear-resume.sh`), until the context is below 300k again. The deny
-  message tells the session to write the handover, launch compact-resume and end the turn. The
+  `.controller-state/`, `plan.yaml`, Read under the state dir and `scripts/controller/`, the
+  `controller-handover` skill, ONE `ctl compact` call, and a Bash call that is only the launch of
+  `compact-resume.sh`/`clear-resume.sh` as the FALLBACK), until the context is below 300k again.
+  The deny message prints that ONE-call template. The
   controller decides how its agents are guided.
 - **Agent session**: marker only below its soft threshold. From it, follow the dispatch brief's
   context rule if it has one; otherwise decide at the next semantic boundary: a small remainder is
