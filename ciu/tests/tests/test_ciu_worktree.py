@@ -4178,13 +4178,13 @@ class TestStructuredControlDocuments:
         }]
         latest = [{**initial[0], "bytes": 1080}]
 
-        assert worktree._ignored_state_changed(
+        assert worktree._ignored_state_changes(
             initial, latest, checkout=record.git_worktree_path, record=leased
-        ) is False
-        assert worktree._ignored_state_changed(
+        ) == []
+        assert worktree._ignored_state_changes(
             initial, latest, checkout=record.git_worktree_path,
             record=worktree.release_lease(leased),
-        ) is True
+        )
 
     @pytest.mark.parametrize(
         ("initial", "latest", "changed"),
@@ -4223,9 +4223,9 @@ class TestStructuredControlDocuments:
     def test_ignored_inventory_refuses_only_appearance_growth_or_class_change(
         self, tmp_repo, initial, latest, changed
     ):
-        assert worktree._ignored_state_changed(
+        assert bool(worktree._ignored_state_changes(
             initial, latest, checkout=tmp_repo, record=None
-        ) is changed
+        )) is changed
 
     def test_physical_cleanup_owner_uses_resolver_when_facts_are_absent(
         self, tmp_repo, monkeypatch
@@ -7317,7 +7317,7 @@ class TestRemovalHelpers:
             tmp_repo, checkout, None, keep_branch=False, delete_branch=False
         )
         assert plan["outcome"] == "kept-unmerged"
-        assert plan["reason"] == "no local base branch proves this tip merged"
+        assert plan["reason"] == "no base branch proves this tip merged"
 
         monkeypatch.setattr(worktree, "_default_branch", lambda *_args: "deleted-base")
         plan = worktree._branch_removal_plan(
