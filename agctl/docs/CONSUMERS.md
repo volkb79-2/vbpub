@@ -179,6 +179,21 @@ Each is exit 2, synchronous, and names the file and field:
 | `[[provider.account]]` before any `[[provider]]` | the orphaned account id, never an array index |
 | `schema_version = 1` | the file, the version found (`1`), and the arrays to write instead |
 
+## 6a. Read review paths in the estate view
+
+From the repository checkout, read the run summary with:
+
+```bash
+agctl estate
+```
+
+Run details append a class for each present review path. A normal in-flight review can show both
+`[.review=receipt]` and `[.review-d=material]`; `.review` directories show
+`[.review=legacy-material]`; dangling symlinks and unsupported path types show `anomaly`. Legacy
+material and anomalies are never reported as an ordinary ended run, even beside a successful
+`.done`. A `.review-d` material directory by itself is informational and does not override `.done`.
+The distinctions and rationale are in [`DESIGN-GUIDE.md`](DESIGN-GUIDE.md#review-paths-are-classified-before-they-can-hide-a-run).
+
 ## 7. What is intentionally not here yet
 
 This package ships the registries, the capability table and credential resolution. Live

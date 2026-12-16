@@ -289,6 +289,13 @@ def _runs_field(
             # The live context is a fact about the run whatever the lock says; it is reported
             # as the raw figure here (the HEADER buckets it, because the header must not move).
             shown += f" {record.tokens // 1000}k"
+        review_paths = []
+        if record.review_receipt_kind != "absent":
+            review_paths.append(f".review={record.review_receipt_kind}")
+        if record.review_material_kind != "absent":
+            review_paths.append(f".review-d={record.review_material_kind}")
+        if review_paths:
+            shown += f" [{' '.join(review_paths)}]"
         chain = next((members for members in chains.values() if record.id in members and len(members) > 1), ())
         suffix = f" chain {'>'.join(chain)}" if chain else ""
         parts.append(f"{record.id} {shown}{suffix}")
