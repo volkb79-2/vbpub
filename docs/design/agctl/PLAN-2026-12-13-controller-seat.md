@@ -90,7 +90,8 @@ call agctl where that is cheaper than porting it.
 ## Known facts a successor must not re-learn
 
 - `~/controller/routes.toml`, `~/controller/providers.toml`, `~/controller/agctl.toml` are **absent**;
-  no `agctl` on `PATH`. The registries exist in-tree only (`agctl/src/agctl/*.sample.toml`).
+  no `agctl` on `PATH`. The registries exist in-tree only (`agctl/src/agctl/*.defaults.toml`,
+  renamed from `*.sample` by AGC-45).
 - `agctl skills`, `agctl backlog`, `agctl handover` **do not exist**. `docs/BACKLOG-FORMAT.md`
   documents them as the intended interface; only `scripts/controller/tests/test-ctl-hygiene.sh`
   scans backlogs today.
