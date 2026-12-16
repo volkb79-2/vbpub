@@ -41,7 +41,7 @@ from tests.test_ciu_render_selection_context import (  # noqa: E402
 
 MODES_TABLES = (
     "\n[deploy.modes.normal]\n"
-    "compose_templates = []\n"
+    'compose_templates = ["ciu.compose.normal.yml.j2"]\n' 
     "\n[deploy.modes.init]\n"
     'compose_templates = ["ciu.compose.init.yml.j2"]\n'
     'env_overrides = { CIU_MODE_INSTALL = "1" }\n'
@@ -56,6 +56,13 @@ MODES_TABLES = (
 # .ciu/rendered/ verbatim so ONE teardown (reset_service) still covers it.
 PLAIN_FRAGMENT = "services:\n  plainonly:\n    image: busybox:1.36\n"
 
+
+NORMAL_TEMPLATE = (
+    "services:\n"
+    "  normalmarker:\n"
+    "    image: busybox:1.36\n"
+    '    command: ["sh", "-c", "echo normal"]\n'
+)
 
 # The mode's override templates live in the STACK's own directory, next to the
 # base template. They are Jinja templates rendered with the guarded config, so
@@ -111,6 +118,7 @@ def _declare_modes(
 
 def _stack_with_mode_templates(repo_root: Path) -> Path:
     stack = _add_stack(repo_root)
+    (stack / "ciu.compose.normal.yml.j2").write_text(NORMAL_TEMPLATE, encoding="utf-8")
     (stack / "ciu.compose.init.yml.j2").write_text(INIT_TEMPLATE, encoding="utf-8")
     (stack / "ciu.compose.configure.yml.j2").write_text(
         CONFIGURE_TEMPLATE, encoding="utf-8"
@@ -157,7 +165,7 @@ def test_resolve_mode_returns_the_declared_default(repo):
     mode = config_model.resolve_mode(global_cfg)
     assert mode is not None
     assert mode.name == "normal"
-    assert mode.compose_templates == ()
+    assert mode.compose_templates == ("ciu.compose.normal.yml.j2",)
     assert mode.repeat == "allow"
 
 
@@ -228,6 +236,7 @@ def test_an_unknown_mode_names_every_mode_the_consumer_declared(repo):
         ('default_mode = "missing"', "", "default_mode"),
         # a default that is not even a string is the same dangling reference
         ("default_mode = 5", "", "default_mode"),
+        ("default_mode = 5", "\n[deploy.modes.normal]\n", "default_mode"),
         # modes that are not a table cannot be indexed by name
         ("modes = 4", "", "[deploy.modes]"),
     ],
@@ -252,6 +261,12 @@ def test_profile_mode_up_renders_the_declared_default_mode(repo, monkeypatch):
     assert _deploy(monkeypatch, repo, None) == 0
     base = (stack / "ciu.compose.yml").read_text(encoding="utf-8")
     assert "app:" in base
+    # THE ORACLE: the declared DEFAULT mode's file set is what a bare `ciu up`
+    # renders — a content assertion, not a template name.
+    default_overlay = _rendered(stack, "ciu.compose.normal.yml").read_text(
+        encoding="utf-8"
+    )
+    assert "normalmarker:" in default_overlay
     assert not _rendered(stack, "ciu.compose.init.yml").exists()
     assert not _rendered(stack, "ciu.compose.configure.yml").exists()
 
@@ -268,6 +283,7 @@ def test_profile_mode_up_init_renders_the_init_file_set(repo, monkeypatch):
     assert _deploy(monkeypatch, repo, None, mode="init") == 0
     base = (stack / "ciu.compose.yml").read_text(encoding="utf-8")
     assert "installer" not in base
+    assert not _rendered(stack, "ciu.compose.normal.yml").exists()
     overlay = _rendered(stack, "ciu.compose.init.yml").read_text(encoding="utf-8")
     assert "installer:" in overlay
     assert "echo 1 init" in overlay          # env_overrides reached the render
@@ -283,7 +299,9 @@ def test_profile_mode_up_configure_renders_a_different_set_again(repo, monkeypat
     overlay = _rendered(stack, "ciu.compose.configure.yml").read_text(encoding="utf-8")
     assert "configurator:" in overlay
     assert "installer" not in overlay
+    assert "normalmarker" not in overlay
     assert not _rendered(stack, "ciu.compose.init.yml").exists()
+    assert not _rendered(stack, "ciu.compose.normal.yml").exists()
 
 
 def test_profile_mode_up_refuses_an_unknown_mode_naming_the_declared_ones(repo, monkeypatch):
@@ -305,6 +323,8 @@ def test_a_mode_overlay_is_opt_in_per_stack_and_its_absence_is_announced(
     stack = _add_stack(repo)                       # no mode templates at all
     assert _deploy(monkeypatch, repo, None, mode="init") == 0
     assert not _rendered(stack, "ciu.compose.init.yml").exists()
+    # its base render still happened; only the mode's file set is absent
+    assert (stack / "ciu.compose.yml").is_file()
     out = capsys.readouterr().out
     assert "[CIU-249]" in out and "ciu.compose.init.yml.j2" in out
 
@@ -323,6 +343,7 @@ def test_dir_path_up_renders_the_init_file_set(repo, monkeypatch):
     overlay = _rendered(stack, "ciu.compose.init.yml").read_text(encoding="utf-8")
     assert "installer:" in overlay
     assert "echo 1 init" in overlay
+    assert not _rendered(stack, "ciu.compose.normal.yml").exists()
 
 
 def test_dir_path_up_refuses_an_unknown_mode(repo, monkeypatch, capsys):
@@ -342,6 +363,7 @@ def test_dir_path_without_mode_flag_renders_the_declared_default(repo, monkeypat
     stack = _stack_with_mode_templates(repo)
     monkeypatch.chdir(stack)
     assert engine.main(["-d", str(stack), "--dry-run"]) == 0
+    assert _rendered(stack, "ciu.compose.normal.yml").exists()
     assert not _rendered(stack, "ciu.compose.init.yml").exists()
 
 
