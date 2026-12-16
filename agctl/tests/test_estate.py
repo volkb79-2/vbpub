@@ -722,7 +722,7 @@ def test_the_merge_queue_line_is_read_from_the_handover_when_it_exists(tmp_path)
 
     text = agg.render_header(agg.rows_from_inputs(view), view)
 
-    assert text.splitlines()[1] == "MERGE QUEUE 1: q293 plat-19m, q294 core-ciu [the current handover's MERGE QUEUE line (prose), unverified]"
+    assert text.splitlines()[2] == "MERGE QUEUE 1: q293 plat-19m, q294 core-ciu [the current handover's MERGE QUEUE line (prose), unverified]"
 
 
 def test_the_merge_line_falls_back_to_unmerged_branches_only_when_the_queue_is_absent(tmp_path):
@@ -732,7 +732,7 @@ def test_the_merge_line_falls_back_to_unmerged_branches_only_when_the_queue_is_a
 
     # The label itself says which source this is: `MERGE` is the DESIGN 8 item 1d fallback,
     # `MERGE QUEUE` is the handover line.
-    assert text.splitlines()[1] == "MERGE 1: plat-19m-acceptkit " + "2" * 9
+    assert text.splitlines()[2] == "MERGE 1: plat-19m-acceptkit " + "2" * 9
     assert "MERGE QUEUE" not in text
     assert view.merge_queue_detail == "no MERGE QUEUE line in the handover"
 
@@ -1162,7 +1162,11 @@ def test_the_digest_prints_render_header_unchanged_then_one_row_per_trigger(tmp_
 
     text = _digest(config, view, monkeypatch)
 
-    header = agg.render_header(agg.rows_from_inputs(view), view)
+    # The header is read by the SAME handler, so its own PHASE reads the caller's claim; comparing
+    # against a hand-built view would compare two different environments.
+    runtime = FakeRuntime()
+    assert agg.run(Args(header=True), runtime, config=config) == 0
+    header = str(runtime.output.last)
     assert text.startswith(header)
     assert "DIGEST 1: need a look" in text
     assert f"GATE tests FAIL v1001 {'2' * 9} [{tmp_path / 'gates' / 'rgw-fail-1' / 'lane.log'}]" in text
@@ -1259,14 +1263,15 @@ def test_a_mutation_lane_with_evidence_is_not_unproven_and_a_missing_log_says_so
     assert agg._mutation_counts(tmp_path / "nope" / "lane.log") is None
 
 
-def test_a_passing_or_unknown_gate_is_not_a_trigger(tmp_path, monkeypatch):
+def test_a_passing_gate_is_not_a_trigger_and_an_unknown_verdict_still_is(tmp_path, monkeypatch):
     _thresholds(monkeypatch, tmp_path)
     passed = _result(tmp_path, name="rgw-pass", verdict="PASS")
     unknown = _result(tmp_path, name="rgw-unknown", verdict="UNKNOWN")
+    view = _view(_git(tmp_path, ()), _run_set(tmp_path, ()), results=(passed, unknown), now=4000.0)
 
-    rows = _rows(_config(tmp_path), _view(_git(tmp_path, ()), _run_set(tmp_path, ()), results=(passed, unknown), now=4000.0))
+    rows = _rows(_config(tmp_path), view, now=4000.0)
 
-    assert [row for row in rows if row[0] == "GATE"] == []
+    assert [(row[0], row[1]) for row in rows] == [("GATE", "tests UNKNOWN v1001 " + "2" * 9)]
 
 
 def test_an_ended_run_that_nobody_acted_on_names_its_evidence_file(tmp_path, monkeypatch):
@@ -1302,6 +1307,7 @@ def test_an_ended_run_with_no_record_path_names_the_runs_directory_as_evidence(t
 
 
 def _active_with_live(tmp_path, run_id, payload_text):
+    (tmp_path / "runs").mkdir(parents=True, exist_ok=True)
     live = tmp_path / "runs" / f"{run_id}.live"
     lock = tmp_path / "runs" / f"{run_id}.lock"
     live.write_text(payload_text, encoding="utf-8")
@@ -1398,6 +1404,7 @@ def test_a_print_transport_is_an_unsteerable_launch_and_rpc_or_absent_is_not(tmp
     print_run = _record("r-print", source=str(tmp_path / "runs"), outcome="", paths={})
     rpc_run = _record("r-rpc", source=str(tmp_path / "runs"), outcome="", paths={})
     absent_run = _record("r-absent", source=str(tmp_path / "runs"), outcome="", paths={})
+    (tmp_path / "runs").mkdir(parents=True, exist_ok=True)
     (tmp_path / "runs" / "r-print.transport").write_text("print\n", encoding="utf-8")
     (tmp_path / "runs" / "r-rpc.transport").write_text("rpc\n", encoding="utf-8")
     (tmp_path / "runs" / "r-absent.transport").write_text("\n", encoding="utf-8")
@@ -1557,7 +1564,8 @@ def test_the_digest_row_body_is_bounded_where_it_is_composed():
 
     line = text.splitlines()[1]
     assert "~" in line
-    assert len(line.split(" [")[0].encode("utf-8")) <= agg.DIGEST_BODY_LIMIT
+    body = line[len("BLOCKED-CALL "):].split(" [")[0]
+    assert len(body.encode("utf-8")) <= agg.DIGEST_BODY_LIMIT
 
 
 def test_the_digest_section_is_capped_by_whole_lines_with_its_own_marker():
