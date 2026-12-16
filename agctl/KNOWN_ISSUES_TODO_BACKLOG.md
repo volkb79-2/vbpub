@@ -2853,3 +2853,29 @@ rewriting would replace evidence with a claim.
 **Related, same day:** AGC-47 is the SAME class in the review path — a codex-subscription
 implementer cannot be resolved by `--implementer-run` because the resolver's arms are deepseek-only.
 Both want one route→(model, trailer, subscription) join, so fix them together if the join lands once.
+
+**ADDENDUM, measured 2026-12-16T09:25Z by the `wp-aio` controller — THE JOIN IS THE ENV DIR, and both subscription routes run the SAME model.**
+
+The reader needed to resolve a route to its model is the route's own suffix → `$HOME/.pi-codex-<account>/settings.json`, because `pi-impl.sh:125` derives `PI_CODING_AGENT_DIR` from that suffix. Measured:
+
+| path | size | `defaultModel` |
+|---|---|---|
+| `~/.pi-codex-github2/auth.json` | 2038 B (live) | `gpt-6-luna`, `defaultThinkingLevel: xhigh` |
+| `~/.pi-codex-volker/auth.json` | 2037 B (live) | `gpt-6-luna`, `defaultThinkingLevel: xhigh` |
+| `~/.codex-opendesign-*` homes | auth.json **2 bytes** (logged out) | — not the join |
+
+So (a) the model is READ from the pi agent dir's `settings.json`, not hard-coded per route, and (b)
+**both subscription routes currently resolve to `gpt-6-luna`**, so a `luna` trailer arm for both is
+correct TODAY but must not be hard-coded as a fact about the route -- it is a fact about the account's
+settings, and a later model change in that file would silently invalidate a hard-coded trailer.
+
+**Revised wanted (supersedes item 1's hard-coded pair):** `job-check.sh` resolves the route suffix →
+`~/.pi-codex-<account>/settings.json` → `defaultModel`, then maps that model to `lib.sh`'s trailer
+(`luna` already exists). Two arms as a literal pair still ships a false fact; reading the settings is
+the join. The peer also confirmed `job-check <run> <wt> luna` already works, so only the ROUTE arm and
+this resolver are missing.
+
+**The trap to write down (it cost the peer several probes):** the `~/.codex-opendesign-*` homes are
+LOGGED OUT (2-byte auth.json) and are NOT this join; the live ones are `~/.pi-codex-<account>`. And
+the falsity was in the BRIEF the controller wrote, not in the agent -- the agent signed exactly what it
+was told, so the failure is a controller-side contract defect, not an implementer error.
