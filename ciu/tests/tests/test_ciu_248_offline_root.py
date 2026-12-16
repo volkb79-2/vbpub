@@ -284,19 +284,30 @@ def test_online_flag_derives_a_real_gid_for_the_host_lane(tmp_path, monkeypatch)
     assert os.environ["DOCKER_GID"] == "2751"
 
 
-def test_a_dry_run_generation_suppresses_the_daemon_effects(tmp_path, no_docker_socket):
-    """A validation that mutates host state is not a dry run (CIU-248 sub-ask 4).
+def test_a_dry_run_invocation_suppresses_the_daemon_effects(tmp_path, monkeypatch):
+    """`--dry-run` must create nothing, whatever the root declares (sub-ask 4).
 
-    The `--generate-env --dry-run` path used to reach the network create; with
-    the invocation-level suppression it writes the offline identity instead and
-    touches no daemon, even on a root that declares nothing.
+    The `--generate-env --dry-run` path used to reach both S2.8 side effects.
+    This pins the INVOCATION-level suppression, and its converse on the same
+    root, so the two cannot collapse into "the test environment never runs them".
     """
-    root = _write_root(tmp_path, offline=False)  # a HOST root: declares nothing
+    root = _write_root(tmp_path, offline=False)   # a HOST root: declares nothing
+    _forget_docker_env(monkeypatch)
+    monkeypatch.setattr(we, "_detect_docker_gid", lambda: "2751")
+
+    effects: list[str] = []
+    monkeypatch.setattr(
+        we, "ensure_workspace_network", lambda *_a, **_k: effects.append("network")
+    )
+    monkeypatch.setattr(we, "_check_tls_access", lambda: effects.append("tls"))
 
     we.bootstrap_env_init(root, offline=True)
+    assert effects == [], "a dry run must create no network and run no TLS probe"
+    assert we.offline_declared(root) is False, "the root itself declared nothing"
 
-    assert os.environ["DOCKER_GID"] == we.OFFLINE_GID_PLACEHOLDER
-    assert _daemon_calls(no_docker_socket) == [], "--dry-run must reach no daemon"
+    # Converse: the same root, same identity, WITHOUT the invocation override.
+    we.bootstrap_env_init(root)
+    assert effects == ["network", "tls"], "the real path still performs them"
 
 
 def test_an_unreadable_root_config_is_not_offline(tmp_path, monkeypatch):

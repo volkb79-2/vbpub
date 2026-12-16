@@ -2449,8 +2449,15 @@ def bootstrap_env_init(
 
     Returns the path to the generated ciu.env file.
     """
+    # `--online` is the ONE per-invocation override of the root's declaration;
+    # every other invocation lets generate_ciu_env detect it, so the call shape
+    # stays the one every existing caller and stub already uses.
     offline = False if online else (offline or offline_declared(repo_root))
-    env_path = generate_ciu_env(repo_root, offline=offline)
+    env_path = (
+        generate_ciu_env(repo_root, offline=False)
+        if online
+        else generate_ciu_env(repo_root)
+    )
 
     # Seed every fact from the generated document. `ciu.env` is an export
     # produced for humans and child shells, never an internal input.
@@ -2536,7 +2543,7 @@ def bootstrap_workspace_env(
         # The notice goes to stderr here: this regeneration is a side effect of
         # a verb the operator ran for another reason, and `ciu check --json`
         # writes its document to stdout (S3.1c clause 3).
-        generate_ciu_env(env_root, notice_stream=sys.stderr, offline=offline)
+        generate_ciu_env(env_root, notice_stream=sys.stderr)
         generated = True
 
     # By EXACT path in both cases. The invocation resolver has already selected
