@@ -582,8 +582,7 @@ controller_run_record_extensions() {
   # channel (P-plat-3B(a)): the inbox and results a running pi accepts commands
   # from, and its audit journal. A name reused for a NEW run must not inherit the
   # previous run's queued commands or their answers, so both are retired like the
-  # other records; `mv` moves the directory whole, which is why the two readers
-  # below test existence (`-e`) rather than `-f`.
+  # other records. Existence checks use `-e` so directories move whole as well.
   printf '%s\n' 'done' 'jsonl' 'err' 'events' 'live' 'last.txt' 'wt' 'route' 'thread' 'mode' 'autoresume.log' 'prime.md' 'control.journal' 'ctl'
 }
 
@@ -755,12 +754,15 @@ controller_run_owner_pid() {
 controller_run_retire_records() {
   # Move one run name's whole record set into retired/<name>/<utc-stamp>/ so the
   # name can be reused deliberately. Nothing is deleted: a retired record stays
-  # readable, and the caller prints the identity it retired. One record extension
-  # is a DIRECTORY (`ctl`, the pi RPC control channel), so every test here is an
-  # existence test and the move is `mv` without `-f`: a directory moves whole and
-  # a second `mv` into the same archive would nest instead of fail.
-  local name=${1:-} runs=${CONTROLLER_RUNS_DIR:-} stamp archive extension found=0
-  [[ -n $name && -n $runs ]] || return 2
+  # readable, and the caller prints the identity it retired. Some record
+  # extensions are directories (`ctl` and, for legacy names, `.review`), so
+  # every test here is an existence test and the move is `mv` without `-f`: a
+  # directory moves whole and a second `mv` into the same archive would nest.
+  local name=${1:-} keep_review=${2:-0} runs=${CONTROLLER_RUNS_DIR:-} stamp archive extension found=0
+  [[ -n $name && -n $runs && ( $keep_review == 0 || $keep_review == 1 ) ]] || return 2
+  # Use the same shape check as resume: legacy material is preserved as review
+  # evidence, a regular .review is the receipt, and symlinks are anomalies.
+  inspect_review_material "$runs" "$name" || return 2
   stamp=$(date -u +%Y%m%dT%H%M%S)
   archive=$runs/retired/$name/$stamp
   while IFS= read -r extension; do
@@ -769,6 +771,18 @@ controller_run_retire_records() {
     found=1
     mv -- "$runs/$name.$extension" "$archive/" || return 2
   done < <(controller_run_record_extensions)
+  # Review material and receipts are lifecycle records but cannot be part of the
+  # preflight extension list: h-pi-review creates them before its pi-impl child
+  # claims the run name. The wrapper passes keep_review=1 for those CURRENT
+  # artifacts; direct forced reuse archives stale review evidence here.
+  if (( keep_review == 0 )); then
+    for extension in review review-d; do
+      [[ -e $runs/$name.$extension ]] || continue
+      if (( found == 0 )); then mkdir -p -- "$archive" || return 2; fi
+      found=1
+      mv -- "$runs/$name.$extension" "$archive/" || return 2
+    done
+  fi
   (( found == 1 )) || return 1
   # Name the identity that was retired; nothing about the old owner is lost.
   if [[ -n ${CONTROLLER_RUN_PREVIOUS_OWNER:-} ]]; then
@@ -1456,14 +1470,102 @@ review_verdict_line() {
 # presence-based readers (`job-status.sh finish`, `runs.py state()`,
 # `ctl-status.sh`).
 
-# The receipt `<run>.review`, in the runs dir beside `<run>.done`. BOTH readers
-# and writers derive it HERE, because a name derived twice drifts and the drift
-# is silent: a writer using one form and a reader another makes every review
-# read "pending" forever, or never.
+# The receipt `<run>.review`, in the runs dir beside `<run>.done`. Writers use
+# this single derivation; readers spell the same short suffix because it is the
+# path a controller checks. A writer using another form would silently strand
+# every review from its readers.
 review_receipt_path() {
   local runs_dir=$1 name=$2
   [[ -n $runs_dir && -n $name ]] || return 2
   printf '%s/%s.review\n' "$runs_dir" "$name"
+}
+
+# The review MATERIAL directory, `<run>.review-d/`, beside the receipt
+# `<run>.review`. The two shared a name until AGC-38: a directory and a file
+# cannot, and the collision failed silently in three places at once. The receipt
+# keeps the short name -- the path a reader spells -- and the material takes the
+# longer one. `-d` is invisible to runs.py's extension scan, which skips directories.
+review_material_path() {
+  local runs_dir=$1 name=$2
+  [[ -n $runs_dir && -n $name ]] || return 2
+  printf '%s/%s.review-d\n' "$runs_dir" "$name"
+}
+
+# Classify either spelling of review state in one place. A .review regular file
+# is the receipt; a .review directory is legacy material; .review-d must be a
+# directory. Symlinks are always anomalies: test -L before -e, resolve for
+# diagnostics even when dangling, and never trust the target.
+review_path_kind() {
+  local path=${1:-} base resolved=''
+  review_path_class=''
+  review_path_resolved=''
+  [[ -n $path ]] || return 2
+  base=${path##*/}
+  if [[ -L $path ]]; then
+    resolved=$(readlink -m -- "$path" 2>/dev/null || :)
+    review_path_class=anomaly
+    review_path_resolved=$resolved
+    return 0
+  fi
+  if [[ ! -e $path ]]; then
+    review_path_class=absent
+    return 0
+  fi
+  case $base in
+    *.review)
+      if [[ -f $path ]]; then review_path_class=receipt
+      elif [[ -d $path ]]; then review_path_class=legacy-material
+      else review_path_class=anomaly
+      fi
+      ;;
+    *.review-d)
+      if [[ -d $path ]]; then review_path_class=material
+      else review_path_class=anomaly
+      fi
+      ;;
+    *) return 2 ;;
+  esac
+}
+
+# Resume and retirement share this validation: a receipt is not material, both
+# directory spellings are review evidence, and every unexpected shape refuses
+# rather than letting a review resume with implementer tools.
+inspect_review_material() {
+  local runs_dir=$1 name=$2 path before_state
+  [[ -n $runs_dir && -n $name ]] || return 2
+  review_material_present=0
+  for path in "$runs_dir/$name.review" "$runs_dir/$name.review-d"; do
+    review_path_kind "$path" || return 2
+    case $review_path_class in
+      absent | receipt) continue ;;
+      legacy-material | material) ;;
+      anomaly)
+        if [[ -L $path ]]; then
+          printf 'cannot establish review mode: review path is a symlink: %s (resolves to %s)\n' \
+            "$path" "${review_path_resolved:-unresolved}" >&2
+        else
+          printf 'cannot establish review mode: review path is not a supported receipt or material directory: %s\n' \
+            "$path" >&2
+        fi
+        return 2
+        ;;
+    esac
+    if [[ ! -r $path || ! -x $path ]]; then
+      printf 'cannot establish review mode: review material directory is unreadable or not searchable: %s\n' \
+        "$path" >&2
+      return 2
+    fi
+    before_state=$path/before-state.txt
+    if [[ -e $before_state || -L $before_state ]]; then
+      if [[ -L $before_state || ! -f $before_state || ! -r $before_state ]]; then
+        printf 'cannot establish review mode: review before-state is unreadable or not a regular file: %s\n' \
+          "$before_state" >&2
+        return 2
+      fi
+    fi
+    # shellcheck disable=SC2034 # exported result read by h-pi-job and retirement logic
+    review_material_present=1
+  done
 }
 
 # The owner side, BEFORE the child is launched: claim the name's receipt with a
@@ -1474,6 +1576,12 @@ review_receipt_path() {
 review_receipt_pending() {
   local path=$1 what=${2:-} pid='' ticks=''
   [[ -n $path ]] || return 2
+  review_path_kind "$path" || return 2
+  [[ $review_path_class == absent ]] || {
+    printf 'cannot claim review receipt path that is not absent: %s (%s)\n' \
+      "$path" "$review_path_class" >&2
+    return 2
+  }
   # The wrapper's OWN pid, not `$$`: every helper is called from a function, so
   # `$$` would be the shell that started the wrapper and a subshell's pid would
   # answer for a process that has already gone. BASHPID is the process the
@@ -1481,7 +1589,15 @@ review_receipt_pending() {
   # shellcheck disable=SC3028 # BASHPID is bash's own, and this file is bash
   pid=${BASHPID:-$$}
   ticks=$(controller_pid_start_ticks "$pid" 2>/dev/null || printf '%s' '-')
-  printf 'STATE=PENDING\nOWNER_PID=%s\nOWNER_START_TICKS=%s\nWHAT=%s\n' "$pid" "$ticks" "$what" > "$path"
+  if printf 'STATE=PENDING\nOWNER_PID=%s\nOWNER_START_TICKS=%s\nWHAT=%s\n' "$pid" "$ticks" "$what" > "$path"; then
+    return 0
+  else
+    local rc=$?
+    # Bash reports the concrete redirection error (including its OS reason) on
+    # stderr; add the receipt path here as a stable caller-facing diagnostic.
+    printf 'cannot write review receipt %s (status %s)\n' "$path" "$rc" >&2
+    return "$rc"
+  fi
 }
 
 # The owner side, AFTER the receipt is written: clear pending. Called on EVERY
@@ -1489,7 +1605,68 @@ review_receipt_pending() {
 # exactly "a receipt exists and no pending receipt exists". The receipt is ONE
 # file (`<run>.review`) under a single suffix, because `runs.py`'s record scanner
 # keys each run name on a set EXTENSIONS and a second suffix would split a
-# review across two names.
+# review across two names. AGC-38 keeps that short receipt spelling by moving the
+# bulky material directory to `<run>.review-d/`; the scanner skips directories.
+# A pi-impl child may ignore the receipt and material that its review wrapper
+# created for THIS launch only when the receipt names its exact live parent, the
+# parent's /proc command line identifies this controller's review wrapper, and
+# that wrapper's third positional argument matches this receipt's run name. The
+# wrapper identity and run name are derived from kernel argv plus the path; no
+# caller-writable receipt field or environment flag can establish ownership.
+review_receipt_owned_by_parent() {
+  local path=$1 parent_pid=${PPID:-} owner_pid='' owner_ticks='' state='' token live_ticks
+  local wrapper_script='' expected_wrapper='' run_name='' arg index=2
+  # NOT 'positional': that name is a global SCALAR in pi-run-ctl.sh and
+  # pi-ctl-send.sh, which source this file. A same-named local ARRAY here made
+  # the linter report the positional counter increment in those scripts as an
+  # array/scalar type conflict (SC2178/SC2128), failing the registered 'suite'
+  # lane shellcheck stage on a run where neither script had changed at all.
+  local -a parent_argv=() positional_args=()
+  [[ -n $path && $parent_pid =~ ^[0-9]+$ && -f $path && ! -L $path && -r $path ]] || return 1
+  while IFS= read -r token; do
+    case $token in
+      STATE=*) state=${token#STATE=} ;;
+      OWNER_PID=*) owner_pid=${token#OWNER_PID=} ;;
+      OWNER_START_TICKS=*) owner_ticks=${token#OWNER_START_TICKS=} ;;
+    esac
+  done < "$path" || return 1
+  [[ $state == PENDING && $owner_pid == "$parent_pid" && $owner_ticks =~ ^[0-9]+$ ]] || return 1
+  live_ticks=$(controller_pid_start_ticks "$parent_pid" 2>/dev/null) || return 1
+  [[ $live_ticks == "$owner_ticks" ]] || return 1
+
+  # Receipt fields are caller-writable, so PID/ticks alone prove only that the
+  # caller named its own live parent. The trusted fact is the parent's kernel
+  # command line: it must be this controller's review wrapper, and that wrapper
+  # must have received this receipt's run name as its third positional argument.
+  # The second check prevents another concurrent review wrapper from lending
+  # its live identity to a receipt for a different run.
+  mapfile -d '' -t parent_argv < "/proc/$parent_pid/cmdline" 2>/dev/null || :
+  (( ${#parent_argv[@]} >= 5 )) || return 1
+  wrapper_script=${parent_argv[1]}
+  case ${wrapper_script##*/} in h-pi-review.sh | pi-review.sh) ;; *) return 1 ;; esac
+  expected_wrapper=$(readlink -f -- "$(dirname -- "${BASH_SOURCE[0]}")/h-pi-review.sh" 2>/dev/null) || return 1
+  wrapper_script=$(readlink -f -- "$wrapper_script" 2>/dev/null) || return 1
+  [[ $wrapper_script == "$expected_wrapper" ]] || return 1
+
+  while (( index < ${#parent_argv[@]} )); do
+    arg=${parent_argv[index]}
+    case $arg in
+      --report | --base | --implementer-run | --account)
+        (( index += 2 ))
+        ;;
+      --report=* | --base=* | --implementer-run=* | --account=*)
+        (( index += 1 ))
+        ;;
+      *) positional_args+=("$arg"); (( index += 1 )) ;;
+    esac
+  done
+  (( ${#positional_args[@]} == 3 )) || return 1
+  run_name=${path##*/}
+  [[ $run_name == *.review ]] || return 1
+  run_name=${run_name%.review}
+  [[ ${positional_args[2]} == "$run_name" ]]
+}
+
 review_receipt_clear() {
   local path=$1
   [[ -n $path ]] || return 2

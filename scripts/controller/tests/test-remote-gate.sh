@@ -6,6 +6,9 @@ unset CONTROLLER_REMOTE_GATE_HOSTS CONTROLLER_REMOTE_HOSTS_FILE CONTROLLER_REMOT
 unset CONTROLLER_REMOTE_GATE_WORKROOT CONTROLLER_REMOTE_GATE_PY_REF CONTROLLER_REMOTE_REPO_NAME CONTROLLER_REMOTE_SLOTS CONTROLLER_REMOTE_BUDGET_MB CONTROLLER_REMOTE_WEIGHTS_FILE
 unset CONTROLLER_REMOTE_WEIGHT_MB CONTROLLER_REMOTE_SLOT_WAIT_S CONTROLLER_REMOTE_DRYRUN CONTROLLER_REMOTE_DRY_HOLD CONTROLLER_REMOTE_OUT CONTROLLER_REMOTE_WAIT_PSI
 unset REMOTE_GATE_V1001_SLOTS REMOTE_GATE_V1001_BUDGET_MB REMOTE_GATE_WEIGHT_MB REMOTE_GATE_SLOT_WAIT_S REMOTE_GATE_WAIT_PSI REMOTE_GATE_DRYRUN REMOTE_GATE_DRY_HOLD REMOTE_GATE_PY
+unset FAKE_RESULT_JSON FAKE_LANE_LOG_ABSENT
+CHECK_ONLY=${REMOTE_GATE_CHECK_ONLY:-}
+unset REMOTE_GATE_CHECK_ONLY
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 RG_SCRIPT=${REMOTE_GATE_SCRIPT:-$SCRIPT_DIR/../remote-gate.sh}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-remote-gate-test.XXXXXX")
@@ -96,7 +99,10 @@ open(os.path.join(d, "job.log"), "w").write(os.environ.get(
     "FAKE_JOB_LOG", f"2026-12-13T00:00:00Z checkout /x at {sha}\n"))
 # like the real lane.log: the lane's own output, then run-gate's verdict line for this lane last
 vline = os.environ.get("FAKE_VERDICT_LINE", f"run-gate: lane '{lane}' verdict PASS; exit_code 0")
-open(os.path.join(d, "lane.log"), "w").write(os.environ.get("FAKE_LANE_LOG", "lane ok\n") + vline + "\n")
+if os.environ.get("FAKE_LANE_LOG_ABSENT") != "1":
+    open(os.path.join(d, "lane.log"), "w").write(os.environ.get("FAKE_LANE_LOG", "lane ok\n") + vline + "\n")
+if "FAKE_RESULT_JSON" in os.environ:
+    open(os.path.join(d, "result.json"), "w").write(os.environ["FAKE_RESULT_JSON"] + "\n")
 meta = {"name": name, "host": "r1002", "repo": "vbpub", "run_gate": "/fake/run-gate", "lane": lane,
         "project_dir": project_dir, "sha": sha, "base": None, "seed_checkout": "", "bundle": False,
         "started_utc": "2026-12-13T00:00:00Z", "remote_dir": f"/home/runner/rg/{name}",
@@ -203,23 +209,217 @@ contains "$SSH_LOG" 'GUARD-FAIL' 'host probes carry the remote guard'
 contains "$SSH_LOG" 'gate-a-marker' 'host probes carry the guard text from the host table'
 contains "$SSH_LOG" 'dev-gates.slice/memory.events' 'host probe reads the gate slice OOM counter'
 
-# A green runner result is not a readable PASS unless its job log names this commit:
-# otherwise the PASS line could describe a checkout some other run placed there.
-reset_logs
-FAKE_JOB_LOG='' OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj small "$SHA" > "$ROOT/unbound-pass.out" 2>&1; rc=$?
-[[ $rc == 3 ]] || fail "an unbound PASS exited $rc, expected 3"
-not_contains "$ROOT/unbound-pass.out" "verdict:  run-gate: lane 'small' verdict PASS" 'an unbound PASS is not reported as this run verdict'
-contains "$ROOT/unbound-pass.out" 'verdict:  PASS NOT READ (its job log does not bind checkout to run-gate.commit' \
-  'an unbound PASS says why it was refused'
-contains "$ROOT/unbound-pass.out" 'verdicts: 0 JSON file(s) copied' 'an unbound PASS copies no verdict artifact'
-[[ $(find "$ROOT/controller/logs" -name '*.verdict-*.json' | wc -l) == 0 ]] || fail 'an unbound PASS copied a verdict artifact'
-# The job log's echoed run-gate argv can contain the same words. Only the runner's
-# timestamped checkout line is a binding.
-reset_logs
-FAKE_JOB_LOG="2026-12-13T00:00:00Z run-gate small (cwd /x) checkout /other at $SHA"$'\n' \
-  OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj small "$SHA" > "$ROOT/argv-binding.out" 2>&1; rc=$?
-[[ $rc == 3 ]] || fail "an echoed argv binding exited $rc, expected 3"
-contains "$ROOT/argv-binding.out" 'verdict:  PASS NOT READ' 'an echoed argv substring is not a checkout binding'
+# This refusal witness drives remote-gate.sh through its local fake runner, not a host:
+# proj/run-gate.toml omits suite, and the runner supplies run-gate's anchored ERROR,
+# result.json exit_code 2, and original known-lanes diagnostic to the real classifier.
+UNKNOWN_LANE_VERDICT="run-gate: lane 'suite' verdict ERROR; exit_code 2; reason unknown lane 'suite'"
+UNKNOWN_LANE_DIAGNOSTIC="run-gate: unknown lane 'suite' — known lanes: big, bounded, measured, plain, r2-camp, small (config: $ROOT/repo/proj/run-gate.toml)"
+run_unknown_lane() {
+  local output=$1
+  FAKE_VERDICT_LINE=$UNKNOWN_LANE_VERDICT \
+    FAKE_RESULT_JSON="{\"lane\":\"suite\",\"verdict\":\"ERROR\",\"exit_code\":2,\"sha\":\"$SHA\",\"binding\":\"requested\"}" \
+    FAKE_LANE_LOG="$UNKNOWN_LANE_DIAGNOSTIC"$'\n' OOM_STEP=0 FAKE_RG_RC=0 \
+    rg gate-a proj suite "$SHA" > "$output" 2>&1
+}
+run_unknown_lane_without_lane_log() {
+  local output=$1
+  FAKE_LANE_LOG_ABSENT=1 FAKE_JOB_LOG="2026-12-13T00:00:00Z checkout /x at $SHA" FAKE_VERDICT_LINE=$UNKNOWN_LANE_VERDICT \
+    FAKE_RESULT_JSON="{\"lane\":\"suite\",\"verdict\":\"ERROR\",\"exit_code\":2,\"sha\":\"$SHA\",\"binding\":\"requested\"}" \
+    OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj suite "$SHA" > "$output" 2>&1
+}
+check_an_unknown_lane_is_not_success() {
+  local rc=0
+  reset_logs
+  grep -Fq '[lanes.suite]' "$ROOT/repo/proj/run-gate.toml" && fail 'the refusal fixture unexpectedly declares suite'
+  run_unknown_lane "$ROOT/unknown-lane.out" || rc=$?
+  [[ $rc != 0 ]] || fail 'a created unknown-lane ERROR record exited zero'
+  [[ $rc == 2 ]] || fail "an unknown-lane ERROR with result.json exit_code 2 exited $rc, expected 2"
+  contains "$ROOT/unknown-lane.out" "$UNKNOWN_LANE_DIAGNOSTIC" 'the run-gate known-lanes diagnostic is passed through unchanged'
+  contains "$ROOT/unknown-lane.out" "$UNKNOWN_LANE_VERDICT" 'the pinned unknown-lane verdict is printed'
+  contains "$ROOT/unknown-lane.out" "run record: $ROOT/controller/remote-gates/" 'the refusal names its created run record'
+}
+check_a_created_record_with_no_verdict_line_is_not_success() {
+  local rc=0
+  reset_logs
+  FAKE_LANE_LOG='' FAKE_JOB_LOG="2026-12-13T00:00:00Z checkout /x at $SHA" FAKE_VERDICT_LINE='' \
+    FAKE_RESULT_JSON="{\"lane\":\"small\",\"verdict\":\"UNKNOWN\",\"exit_code\":0,\"sha\":\"$SHA\",\"binding\":\"requested\"}" \
+    OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj small "$SHA" > "$ROOT/no-verdict.out" 2>&1 || rc=$?
+  [[ $rc == 1 ]] || fail "a created run record without a pinnable verdict exited $rc, expected 1"
+  contains "$ROOT/no-verdict.out" 'verdict:  NO VERDICT LINE' 'a created record without a verdict is reported explicitly'
+  contains "$ROOT/no-verdict.out" "lane 'small' has non-PASS verdict NO VERDICT LINE" 'a missing verdict is rejected as a non-PASS result'
+}
+check_a_created_record_with_no_verdict_and_binding_still_fails() {
+  local rc=0
+  reset_logs
+  grep -Fq '[lanes.suite]' "$ROOT/repo/proj/run-gate.toml" && fail 'the refusal fixture unexpectedly declares suite'
+  run_unknown_lane_without_lane_log "$ROOT/unknown-lane-no-log.out" || rc=$?
+  [[ $rc == 2 ]] || fail "an unknown lane with absent lane.log exited $rc, expected 2"
+  contains "$ROOT/unknown-lane-no-log.out" 'known lanes were not captured; inspect run record:' \
+    'an absent lane.log fails closed and points to the run record instead of claiming known lanes are shown'
+  [[ $(find "$ROOT/controller/remote-gates" -name lane.log | wc -l) == 0 ]] || fail 'the absent-lane.log fixture unexpectedly created a lane.log'
+}
+check_a_different_lane_verdict_is_not_success() {
+  local rc=0
+  reset_logs
+  FAKE_VERDICT_LINE="run-gate: lane 'other' verdict BUDGET_EXCEEDED; exit_code 4" \
+    OOM_STEP=2 FAKE_RG_RC=0 rg gate-a proj small "$SHA" > "$ROOT/otherlane.out" 2>&1 || rc=$?
+  [[ $rc == 1 ]] || fail "a created record with only another lane's verdict exited $rc, expected 1"
+  contains "$ROOT/otherlane.out" 'verdict:  NO VERDICT LINE' 'another lane line does not become this lane verdict'
+  not_contains "$ROOT/otherlane.out" 'BUDGET_EXCEEDED' 'another lane budget verdict is not reported as this lane verdict'
+}
+check_a_pass_still_exits_zero() {
+  reset_logs
+  OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj small "$SHA" > "$ROOT/class-pass.out" 2>&1 || fail 'a bound PASS exited non-zero'
+  contains "$ROOT/class-pass.out" "verdict:  run-gate: lane 'small' verdict PASS" 'a bound PASS remains the reported verdict'
+  contains "$ROOT/class-pass.out" "run-gate.commit=$SHA" 'the PASS remains bound to the requested commit'
+}
+check_an_unbound_pass_still_exits_three() {
+  local rc=0
+  reset_logs
+  FAKE_JOB_LOG='' OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj small "$SHA" > "$ROOT/unbound-pass.out" 2>&1 || rc=$?
+  [[ $rc == 3 ]] || fail "an unbound PASS exited $rc, expected 3"
+  not_contains "$ROOT/unbound-pass.out" "verdict:  run-gate: lane 'small' verdict PASS" 'an unbound PASS is not reported as this run verdict'
+  contains "$ROOT/unbound-pass.out" 'verdict:  PASS NOT READ (its job log does not bind checkout to run-gate.commit' \
+    'an unbound PASS says why it was refused'
+  contains "$ROOT/unbound-pass.out" 'verdicts: 0 JSON file(s) copied' 'an unbound PASS copies no verdict artifact'
+  [[ $(find "$ROOT/controller/logs" -name '*.verdict-*.json' | wc -l) == 0 ]] || fail 'an unbound PASS copied a verdict artifact'
+  # The job log's echoed run-gate argv can contain the same words. Only the runner's
+  # timestamped checkout line is a binding.
+  reset_logs
+  rc=0
+  FAKE_JOB_LOG="2026-12-13T00:00:00Z run-gate small (cwd /x) checkout /other at $SHA"$'\n' \
+    OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj small "$SHA" > "$ROOT/argv-binding.out" 2>&1 || rc=$?
+  [[ $rc == 3 ]] || fail "an echoed argv binding exited $rc, expected 3"
+  contains "$ROOT/argv-binding.out" 'verdict:  PASS NOT READ' 'an echoed argv substring is not a checkout binding'
+}
+check_a_lane_fail_is_distinguishable_from_a_refusal() {
+  local refusal_rc=0 fail_rc=0 fail_zero_rc=0
+  reset_logs
+  run_unknown_lane "$ROOT/refusal-distinct.out" || refusal_rc=$?
+  reset_logs
+  FAKE_VERDICT_LINE="run-gate: lane 'small' verdict FAIL; exit_code 1" \
+    FAKE_RESULT_JSON="{\"lane\":\"small\",\"verdict\":\"FAIL\",\"exit_code\":1,\"sha\":\"$SHA\",\"binding\":\"requested\"}" \
+    OOM_STEP=0 FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/lane-fail.out" 2>&1 || fail_rc=$?
+  [[ $refusal_rc == 2 ]] || fail "unknown-lane refusal exited $refusal_rc, expected 2"
+  [[ $fail_rc == 1 ]] || fail "a real lane FAIL exited $fail_rc, expected its own 1"
+  ! cmp -s "$ROOT/refusal-distinct.out" "$ROOT/lane-fail.out" || fail 'a lane FAIL and unknown-lane refusal produced identical output'
+  contains "$ROOT/lane-fail.out" "verdict:  run-gate: lane 'small' verdict FAIL" 'the real FAIL names its own verdict'
+  reset_logs
+  FAKE_VERDICT_LINE="run-gate: lane 'small' verdict FAIL; exit_code 0" \
+    FAKE_RESULT_JSON="{\"lane\":\"small\",\"verdict\":\"FAIL\",\"exit_code\":0,\"sha\":\"$SHA\",\"binding\":\"requested\"}" \
+    OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj small "$SHA" > "$ROOT/lane-fail-zero.out" 2>&1 || fail_zero_rc=$?
+  [[ $fail_zero_rc == 1 ]] || fail "a FAIL verdict with runner rc 0 exited $fail_zero_rc, expected fallback 1"
+}
+check_classifier_reversion_is_detected() {
+  local reverted_dir=$ROOT/reverted-wrapper reverted check rc
+  mkdir -p -- "$reverted_dir" || fail 'could not create the wrapper scratch directory'
+  reverted=$reverted_dir/remote-gate.sh
+  cp -- "$SCRIPT_DIR/../remote-gate.sh" "$reverted" || fail 'could not copy the wrapper for the revert witness'
+  cp -- "$SCRIPT_DIR/../lib.sh" "$reverted_dir/lib.sh" || fail 'could not copy the wrapper library for the revert witness'
+  cp -- "$SCRIPT_DIR/../.env.controller" "$reverted_dir/.env.controller" || fail 'could not copy the wrapper defaults for the revert witness'
+  python3 - "$reverted" <<'PY' || fail 'the classifier hunk to revert was not found exactly once'
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+source = path.read_text()
+hunk = '''# A shard reaches this classifier with rg_verdict=PASS only when its pinned line says PASS.
+# Success requires both that verdict and the checked host checkout; every other created record fails closed.
+gate_passed=0
+if (( run_created && checked >= 1 )) && [[ $rg_verdict == PASS ]]; then gate_passed=1; fi
+if (( run_created && unknown_lane_refusal )); then
+  known_lanes_line=$(awk -v lane="$lane" '
+    index($0, "run-gate: unknown lane \\047" lane "\\047") == 1 && index($0, "known lanes:") { print; exit }
+  ' "$run_dir/lane.log" 2>/dev/null)
+  if [[ -n $known_lanes_line ]]; then
+    echo "remote-gate.sh: run-gate refused lane '$lane' (ERROR; result.json exit_code 2); run record: $run_dir; choose one of the known lanes shown below"
+    printf '%s\\n' "$known_lanes_line"
+  else
+    echo "remote-gate.sh: run-gate refused lane '$lane' (ERROR; result.json exit_code 2); known lanes were not captured; inspect run record: $run_dir"
+  fi
+  exit 2
+fi
+if (( gate_passed )); then
+  if (( rc == 0 )); then exit 0; fi
+  echo "remote-gate.sh: lane '$lane' has a pinned PASS but the runner exited $rc; run record: $run_dir (result: $run_dir/result.json)"
+  exit "$rc"
+fi
+failure_rc=$rc
+(( failure_rc != 0 )) || failure_rc=1
+if (( run_created )); then
+  echo "remote-gate.sh: lane '$lane' has non-PASS verdict ${rg_verdict:-NO VERDICT LINE}; run record: $run_dir (result: $run_dir/result.json)"
+  [[ -z $rg_line ]] || printf 'remote-gate.sh: pinned verdict line: %s\\n' "$rg_line"
+else
+  echo "remote-gate.sh: runner exited $rc without creating a run record"
+fi
+exit "$failure_rc"
+'''
+if source.count(hunk) != 1:
+    raise SystemExit(1)
+path.write_text(source.replace(hunk, "", 1))
+PY
+  # Removing exactly the final classifier must break every false-success witness, while the
+  # established bound-PASS and unbound-PASS controls remain valid against the scratch copy.
+  for check in \
+    check_an_unknown_lane_is_not_success \
+    check_a_created_record_with_no_verdict_line_is_not_success \
+    check_a_created_record_with_no_verdict_and_binding_still_fails \
+    check_a_different_lane_verdict_is_not_success \
+    check_a_lane_fail_is_distinguishable_from_a_refusal; do
+    rc=0
+    if REMOTE_GATE_SCRIPT=$reverted REMOTE_GATE_CHECK_ONLY=$check bash "$SCRIPT_DIR/test-remote-gate.sh" > "$ROOT/reverted-$check.out" 2>&1; then
+      fail "$check unexpectedly passed with the classifier hunk reverted"
+    else
+      rc=$?
+    fi
+    [[ $rc == 1 ]] || fail "$check against reverted wrapper exited $rc, expected assertion failure 1"
+    case $check in
+      check_an_unknown_lane_is_not_success)
+        contains "$ROOT/reverted-$check.out" 'FAIL: a created unknown-lane ERROR record exited zero' \
+          'the unknown-lane witness fails on its non-zero assertion after reverting the classifier'
+        ;;
+      check_a_created_record_with_no_verdict_line_is_not_success)
+        contains "$ROOT/reverted-$check.out" 'FAIL: a created run record without a pinnable verdict exited 0, expected 1' \
+          'the no-verdict witness fails on its non-zero assertion after reverting the classifier'
+        ;;
+      check_a_created_record_with_no_verdict_and_binding_still_fails)
+        contains "$ROOT/reverted-$check.out" 'FAIL: an unknown lane with absent lane.log exited 0, expected 2' \
+          'the absent-lane.log witness fails on its refusal-code assertion after reverting the classifier'
+        ;;
+      check_a_different_lane_verdict_is_not_success)
+        contains "$ROOT/reverted-$check.out" "FAIL: a created record with only another lane's verdict exited 0, expected 1" \
+          'the foreign-lane witness fails on its non-zero assertion after reverting the classifier'
+        ;;
+      check_a_lane_fail_is_distinguishable_from_a_refusal)
+        contains "$ROOT/reverted-$check.out" 'FAIL: unknown-lane refusal exited 0, expected 2' \
+          'the FAIL/refusal witness fails on its refusal-code assertion after reverting the classifier'
+        ;;
+    esac
+  done
+  for check in check_a_pass_still_exits_zero check_an_unbound_pass_still_exits_three; do
+    REMOTE_GATE_SCRIPT=$reverted REMOTE_GATE_CHECK_ONLY=$check bash "$SCRIPT_DIR/test-remote-gate.sh" \
+      > "$ROOT/reverted-control-$check.out" 2>&1 || fail "$check did not remain a valid control with the classifier removed"
+  done
+}
+if [[ -n $CHECK_ONLY ]]; then
+  case $CHECK_ONLY in
+    check_an_unknown_lane_is_not_success|check_a_created_record_with_no_verdict_line_is_not_success|check_a_created_record_with_no_verdict_and_binding_still_fails|check_a_different_lane_verdict_is_not_success|check_a_pass_still_exits_zero|check_an_unbound_pass_still_exits_three|check_a_lane_fail_is_distinguishable_from_a_refusal)
+      "$CHECK_ONLY"
+      echo "PASS $CHECK_ONLY"
+      exit 0
+      ;;
+    *) fail "unknown REMOTE_GATE_CHECK_ONLY value: $CHECK_ONLY" ;;
+  esac
+fi
+for check in \
+  check_an_unknown_lane_is_not_success \
+  check_a_created_record_with_no_verdict_line_is_not_success \
+  check_a_created_record_with_no_verdict_and_binding_still_fails \
+  check_a_different_lane_verdict_is_not_success \
+  check_a_pass_still_exits_zero \
+  check_an_unbound_pass_still_exits_three \
+  check_a_lane_fail_is_distinguishable_from_a_refusal \
+  check_classifier_reversion_is_detected; do
+  "$check"
+done
 
 # --- the origin of the runner: snapshot from a reference, never from the working tree
 reset_logs
@@ -595,11 +795,7 @@ FAKE_VERDICT_LINE=$FAIL_LINE FAKE_LANE_LOG=$NOISE OOM_STEP=2 FAKE_RG_RC=1 rg gat
 [[ $rc == 1 ]] || fail "a quoted budget word in lane output must not turn a slice delta into attribution (exit $rc, expected 1)"
 not_contains "$ROOT/noiseoom.out" 'INCONCLUSIVE-OOM' 'quoted lane words are not lane-local OOM evidence'
 contains "$ROOT/noiseoom.out" 'no lane-local OOM evidence' 'the slice delta with no lane-local cause is a WARNING'
-reset_logs
-FAKE_VERDICT_LINE="run-gate: lane 'other' verdict BUDGET_EXCEEDED; exit_code 4" OOM_STEP=2 FAKE_RG_RC=0 rg gate-a proj small "$SHA" > "$ROOT/otherlane.out" 2>&1; rc=$?
-# another lane's line is not this lane's verdict and not an OOM: with a clean exit code
-# this lane passed; the foreign budget line must not touch it.
-[[ $rc == 0 ]] || fail "a budget line for another lane changed this lane's result (exit $rc, expected 0)"
+check_a_different_lane_verdict_is_not_success
 not_contains "$ROOT/otherlane.out" 'BUDGET_EXCEEDED' 'another lane'"'"'s budget verdict is not printed as this lane'"'"'s'
 reset_logs
 FAKE_VERDICT_LINE="run-gate: lane 'small' verdict FAIL; exit_code 1; reason a test expected BUDGET_EXCEEDED" OOM_STEP=2 FAKE_RG_RC=1 rg gate-a proj small "$SHA" > "$ROOT/reasonword.out" 2>&1; rc=$?
@@ -702,5 +898,132 @@ reset_logs
 ( cd "$ROOT" && CONTROLLER_REMOTE_GATE_WORKROOT="rel-root" rg gate-a proj small topic > /dev/null 2> "$ROOT/wr2.err" ) || { cat "$ROOT/wr2.err" >&2; fail 'workroot override (relative) failed'; }
 [[ $(sed -n 1p "$RG_LOG.cwd") == "$ROOT/rel-root/"* ]] || fail 'a relative workroot must resolve against the invocation directory'
 [[ $(git -C "$ROOT/repo" worktree list | wc -l) == 1 ]] || fail 'relative-override worktree was not removed'
+
+# The exit contract is a human-facing compatibility fact: keep the feature, rationale and adoption links live.
+README_SOURCE=$SCRIPT_DIR/../README.md
+DESIGN_SOURCE=$SCRIPT_DIR/../docs/DESIGN-GUIDE.md
+CONSUMERS_SOURCE=$SCRIPT_DIR/../docs/CONSUMERS.md
+contains "$README_SOURCE" 'docs/DESIGN-GUIDE.md#why-remote-gate-requires-a-pinned-bound-pass' \
+  'README links the remote-gate PASS rationale'
+contains "$README_SOURCE" 'docs/CONSUMERS.md#run-one-lane-on-a-remote-gate-worker' \
+  'README links the worked remote-gate invocation'
+contains "$CONSUMERS_SOURCE" '../README.md#run-one-lane-on-a-remote-gate-worker' \
+  'consumer guide links the remote-gate feature surface'
+contains "$CONSUMERS_SOURCE" 'DESIGN-GUIDE.md#why-remote-gate-requires-a-pinned-bound-pass' \
+  'consumer guide links the remote-gate rationale'
+anchor_of() {
+  awk -v target="$2" '
+    /^## / {
+      title = tolower(substr($0, 4))
+      gsub(/[^a-z0-9]+/, "-", title)
+      sub(/^-/, "", title); sub(/-$/, "", title)
+      if (title == target) found = 1
+    }
+    END { exit !found }
+  ' "$1"
+}
+anchor_of "$DESIGN_SOURCE" 'why-remote-gate-requires-a-pinned-bound-pass' || fail 'the remote-gate design anchor has no matching heading'
+anchor_of "$CONSUMERS_SOURCE" 'run-one-lane-on-a-remote-gate-worker' || fail 'the remote-gate consumer anchor has no matching heading'
+anchor_of "$README_SOURCE" 'run-one-lane-on-a-remote-gate-worker' || fail 'the remote-gate README anchor has no matching heading'
+contains "$README_SOURCE" 'a missing,' 'README documents fail-closed missing verdicts'
+contains "$CONSUMERS_SOURCE" 'Missing or unrecognized verdict evidence is non-zero' \
+  'consumer guidance documents fail-closed verdict handling'
+
+# --- the EXIT MAP must agree with the code, and it did not twice -------------------
+# Two consecutive review rounds found the map describing behaviour the code does not
+# have: first exit 76 as a shared-slice OOM (the code needs LANE-LOCAL evidence), then
+# 76 without the nonzero-runner-status condition the code also requires. A reader
+# following that map attributes a neighbour's OOM to this lane, or expects 76 where
+# the fallback returns 1. A comment that disagrees with the code is a defect with a
+# longer life than the code bug, so it gets a guard rather than another review round.
+# Each condition below is quoted from the CODE site, not restated as prose: the test
+# reads the same lines a reader would.
+LANG_NOTES=$SCRIPT_DIR/../remote-gate.sh
+# ANCHORED, not a fixed line range (the R4 re-review: `sed -n '20,36p'` covers the text
+# TODAY but an ordinary insertion drifts it onto the wrong text or fails for a
+# layout change that is not a defect). The map is the run of leading `#` lines that ends
+# at the first non-comment line -- that IS its boundary in this file.
+map_text=$(awk 'NR==1{next} /^#/{print; next} {exit}' "$LANG_NOTES")
+[[ -n $map_text ]] || fail 'the exit-map comment block could not be located in remote-gate.sh'
+# The README paragraph is located by the phrase that introduces the exit codes, up to
+# the blank line that ends the paragraph -- so the guard reads the SECTION, not offsets.
+readme_text=$(awk '/^`run-gate.commit=<sha>` plus the copied|Exit codes also include/{f=1}
+                  f{print} f&&/^$/{exit}' "$README_SOURCE")
+[[ -n $readme_text ]] || fail 'the README exit-code paragraph could not be located'
+# EVERY meaningful clause is asserted SEPARATELY, because a positive match in one
+# statement must not mask a CONTRADICTION in another: the condition is stated twice in
+# the header, and a guard satisfied by either would stay green while one went wrong.
+grep -qiE 'nonzero (runner )?status|at rc 0|rc 0' <<< "$map_text" \
+  || fail 'the exit map does not state that 76 requires a nonzero runner status'
+if grep -qi '76' <<< "$map_text" && ! grep -qi 'oom_kill' <<< "$map_text"; then
+  fail 'the exit map names 76 but not its lane-local oom_kill evidence'
+fi
+if ! grep -qi 'WARNING' <<< "$map_text" || ! grep -qi 'never causes 76' <<< "$map_text"; then
+  fail 'the exit map does not state the shared slice delta is a warning that never causes 76'
+fi
+# A CONTRADICTION check: no statement may describe 76 as a SHARED-delta OOM (the first
+# rejected wording). "shared ... measured by" near 76 is that claim in its old shape.
+# Applied to BOTH the map AND the README (the confirmation review caught the README
+# half missing: it changed the README's 76 clause to a shared-delta claim, left the
+# later "never causes 76" warning intact, and this guard still passed -- because it
+# only scanned `map_text`. A contradiction in ONE of the two documents is a defect
+# even when the other is correct: a reader follows whichever they open.)
+# LIMIT, stated rather than guessed at: the pattern reads 76 BEFORE the shared/slice
+# words, which is the shape the first rejected wording had ("76 ... a shared slice ...
+# measured by"). A sentence that names the OOM clause FIRST and puts 76 after it
+# escapes this check; a second regex for the reversed order was tried and rejected,
+# because matching prose in both directions invents false positives on correct text.
+# The clause-level greps above are the positive half; this one catches the known
+# regression shape, not every conceivable phrasing.
+for document in "$map_text" "$readme_text"; do
+  if grep -qiE '76.*(shared|slice)[^.]*(measured by|delta)[^.]*OOM' <<< "$document"; then
+    fail 'a document still describes 76 as a shared-slice-delta OOM (the map or the README)'
+  fi
+done
+grep -qiE 'nonzero (runner )?status|at rc 0' <<< "$readme_text" \
+  || fail 'the README does not state that 76 requires a nonzero runner status'
+grep -qi 'never causes 76' <<< "$readme_text" \
+  || fail 'the README does not state the shared slice delta never causes 76'
+# BOTH maps must list the exceptions in the order the CODE applies them. The earlier
+# guard checked only the code's order (it would stay green if the MAP reordered), so
+# this now reads the map's own order and compares it to the code's.
+code_order=$(awk '/if \(\( run_created && rc != 0 \)\) && \(\( lane_oom \)\)/{o=NR}
+                  /if \(\( pass_unbound \)\); then exit 3/{p=NR}
+                  /if \(\( run_created && unknown_lane_refusal \)\)/{u=NR}
+                  END { print (o && p && u && o < p && p < u) ? "76,3,2" : "wrong" }' "$LANG_NOTES")
+[[ $code_order == 76,3,2 ]] || fail "the code does not apply the exceptions 76 -> 3 -> 2 (got $code_order)"
+# The MAP states the order in ONE sentence ("...applied in this order BEFORE that rule:
+# lane-local OOM is 76, an unbound PASS is 3, and a verified unknown-lane ... is 2"),
+# so the guard asserts THAT sentence, by character offset -- line numbers cannot tell
+# two exceptions named on the SAME line apart. (An earlier version built its "order"
+# from the CODE and could never fail when the MAP reordered; the R4 re-review caught it.)
+# The sentence WRAPS across comment lines, so it is joined into one line before matching:
+# grepping a single physical line found "76 ... 3" and never saw the "unknown-lane ... 2".
+# shellcheck disable=SC2001 # a LINE-ANCHORED, repeated strip is not a plain substring replace
+map_joined=$(sed 's/^#\s*//' <<< "$map_text" | tr '\n' ' ' | tr -s ' ')
+# UP TO THE PERIOD, not to end-of-block: the rest of the map mentions "unknown-lane" in
+# unrelated prose, so a greedy match made the order check pass no matter the order.
+order_sentence=$(grep -oE 'applied in this order[^.]*' <<< "$map_joined" || true)
+[[ -n $order_sentence ]] || fail 'the exit map does not state the order the exceptions are applied in'
+[[ $order_sentence == *76* && $order_sentence == *'unbound PASS'* && $order_sentence == *unknown-lane* ]] \
+  || fail 'the order sentence does not name all three exceptions'
+# THE ORDER, read as three strictly increasing byte offsets in the sentence itself.
+# Written this way deliberately: my first version built an "order" out of the residual
+# substrings and stayed green when the sentence was reordered, because an unmatched
+# pattern leaves the string unchanged -- a check that cannot fail is not a witness.
+offset_of() { local hay=$1 needle=$2; [[ $hay == *"$needle"* ]] || return 1
+  local head=${hay%%"$needle"*}; printf '%s' "${#head}"; }
+o76=$(offset_of "$order_sentence" 76) || fail 'the order sentence does not name 76'
+o3=$(offset_of "$order_sentence" 'unbound PASS') || fail 'the order sentence does not name unbound PASS'
+o2=$(offset_of "$order_sentence" unknown-lane) || fail 'the order sentence does not name unknown-lane'
+(( o76 < o3 && o3 < o2 )) \
+  || fail "the exit map lists the exceptions out of the code's order (76@$o76, 3@$o3, 2@$o2)"
+# The code's real order must match: 76's branch precedes pass_unbound's, which precedes
+# the unknown-lane branch. Read from the code, compared to the sentence asserted above.
+code_order=$(awk '/if \(\( run_created && rc != 0 \)\) && \(\( lane_oom \)\)/{o=NR}
+                  /if \(\( pass_unbound \)\); then exit 3/{p=NR}
+                  /if \(\( run_created && unknown_lane_refusal \)\)/{u=NR}
+                  END { printf "%s", (o && p && u && o < p && p < u) ? "76,3,2" : "wrong" }' "$LANG_NOTES")
+[[ $code_order == 76,3,2 ]] || fail "the code does not apply the exceptions 76 -> 3 -> 2 (got $code_order)"
 
 echo 'PASS remote-gate wrapper'

@@ -19,13 +19,23 @@
 #      uploads and checks it out on the host, runs run-gate there, streams the log back and collects the artifacts.
 #   5. Reads this invocation's public run directory only after the runner returns and it has meta.json; writes the log and
 #      copies verdict JSON files only from that record. The record stays visible to status/logs/collect/cancel throughout the run.
-# Exit codes: the lane's exit code; 2 usage/refusal; 3 identity or transport failure, a run-record refusal that
-#    does not bind this run's checkout (an unread PASS or a refused record), or the unreadable record that leaves
-#    `run record: NOT CREATED`; 75 PSI refused or slots busy;
-# 76 INCONCLUSIVE-OOM (an OOM kill in the host's gate slice during the run, measured by the slice oom_kill delta: not a lane
-#    FAIL). A run-gate verdict BUDGET_EXCEEDED (run-gate exits 4) is never 76: it keeps the lane's code. Both are decided
-#    from runner- or run-gate-written evidence only: the slice delta, and run-gate's own verdict line for this lane anchored
-#    at the line start. The lane's free output (test stderr in lane.log) never decides: it may print OOMKilled, Killed,
+# Exit codes: a created run record is successful only when this invocation pinned a PASS and the host checkout was
+#    verified at the requested commit. Every other created record is non-zero (the runner's code, or 1 if that is 0),
+#    with THREE exceptions, applied in this order BEFORE that rule: lane-local OOM is 76, an unbound PASS is 3,
+#    and a verified unknown-lane ERROR refusal is 2. (Read the exceptions first: the blanket "runner's code"
+#    does not describe a created record that never got as far as a verdict.) 76 additionally requires a NONZERO
+#    runner status: with rc 0 an OOM-evidence lane line falls to the ordinary fallback and exits 1, never 76.
+#    A bound PASS or shard PASS keeps the runner's status
+#    (normally 0); a run-gate BUDGET_EXCEEDED (exit 4) keeps its non-zero lane code. 2 is also usage/refusal; 3 is
+#    identity or transport failure, an unbound PASS, or no run record despite rc 0; 75 PSI refused or slots busy;
+#   76 INCONCLUSIVE-OOM only with LANE-LOCAL anchored evidence AND a nonzero runner status: an ERROR verdict
+#    whose own line carries `cgroup resource event during execution` AND `memory.events oom_kill +`. With
+#    rc 0 that line is NOT 76 (the ordinary fallback returns 1). The SHARED slice's oom_kill
+#    delta is a WARNING beside a failing lane and never causes 76 (any neighbour can bump it), so a
+#    shared delta keeps the runner's own status. Not a lane FAIL.
+#    Classification uses owned evidence only: the runner's checkout line, the exact anchored run-gate verdict, the
+#    result.json lane/verdict/code checked against this commit's lane declaration for unknown-lane refusal, and the
+#    OOM counters. Free lane output (test stderr in lane.log) never decides a verdict; it may print OOMKilled, Killed,
 #    exit 137 or BUDGET_EXCEEDED anywhere.
 # Never prints secrets. Host, SSH key, pin and identity command come only from the private host table (README, docs/CONFIGURATION.md).
 # shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
@@ -346,8 +356,62 @@ if (( run_created )); then
 fi
 rg_verdict=''
 if [[ -n $rg_line ]]; then rg_verdict=${rg_line#* verdict }; rg_verdict=${rg_verdict%%[;[:space:]]*}; fi
+result_exit_code=''
+if (( run_created )) && [[ -f $run_dir/result.json ]]; then
+  result_exit_code=$(python3 - "$run_dir/result.json" 2>/dev/null <<'PY' || true
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        value = json.load(f).get("exit_code")
+    if type(value) is int:
+        print(value)
+except (OSError, ValueError, AttributeError):
+    pass
+PY
+  )
+fi
+# The structured record plus this commit's lane declaration classify an unknown-lane refusal even
+# when lane.log is absent or its diagnostic wording cannot be parsed. Indeterminate evidence is
+# not promoted to a refusal; the ordinary fail-closed classifier still rejects the created run.
+unknown_lane_refusal=0
+if (( run_created )) && [[ $result_exit_code == 2 && -f $run_dir/result.json ]]; then
+  unknown_lane_refusal=$("$py" - "$run_dir/result.json" "$wt/$pdir/run-gate.toml" "$wt" "$pdir" "$lane" 2>/dev/null <<'PY' || true
+import json, pathlib, sys, tomllib
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        result = json.load(f)
+    with open(sys.argv[2], "rb") as f:
+        project = tomllib.load(f)
+    repo_root = pathlib.Path(sys.argv[3]).resolve()
+    project_dir = (repo_root / sys.argv[4]).resolve()
+    lane = sys.argv[5]
+    central = {}
+    for parent in project_dir.parents:  # nearest strict ancestor, never above this checkout
+        try:
+            parent.relative_to(repo_root)
+        except ValueError:
+            break
+        candidate = parent / "run-gate.root.toml"
+        if candidate.is_file():
+            with candidate.open("rb") as f:
+                central = tomllib.load(f)
+            break
+        if parent == repo_root:
+            break
+    lanes = dict(central.get("lanes") or {})
+    lanes.update(project.get("lanes") or {})
+    if (result.get("lane") == lane and result.get("verdict") == "ERROR"
+            and result.get("exit_code") == 2 and lane not in lanes):
+        print("1")
+except (OSError, ValueError, TypeError, AttributeError):
+    pass
+PY
+  )
+  [[ $unknown_lane_refusal == 1 ]] || unknown_lane_refusal=0
+fi
 vline=$rg_line
 rg_is_shard=0
+# A shard is marked only when its pinned run-gate verdict is PASS; the output below then says SHARD PASS.
 case $rg_line in
   "run-gate: lane '$lane.shard"*) [[ $rg_verdict != PASS ]] || rg_is_shard=1 ;;
 esac
@@ -442,4 +506,33 @@ if (( run_created && rc != 0 )) && (( oomd > 0 )); then
 fi
 if (( pass_unbound )); then exit 3; fi
 if (( rc == 0 && !run_created )); then exit 3; fi
-exit "$rc"
+# A shard reaches this classifier with rg_verdict=PASS only when its pinned line says PASS.
+# Success requires both that verdict and the checked host checkout; every other created record fails closed.
+gate_passed=0
+if (( run_created && checked >= 1 )) && [[ $rg_verdict == PASS ]]; then gate_passed=1; fi
+if (( run_created && unknown_lane_refusal )); then
+  known_lanes_line=$(awk -v lane="$lane" '
+    index($0, "run-gate: unknown lane \047" lane "\047") == 1 && index($0, "known lanes:") { print; exit }
+  ' "$run_dir/lane.log" 2>/dev/null)
+  if [[ -n $known_lanes_line ]]; then
+    echo "remote-gate.sh: run-gate refused lane '$lane' (ERROR; result.json exit_code 2); run record: $run_dir; choose one of the known lanes shown below"
+    printf '%s\n' "$known_lanes_line"
+  else
+    echo "remote-gate.sh: run-gate refused lane '$lane' (ERROR; result.json exit_code 2); known lanes were not captured; inspect run record: $run_dir"
+  fi
+  exit 2
+fi
+if (( gate_passed )); then
+  if (( rc == 0 )); then exit 0; fi
+  echo "remote-gate.sh: lane '$lane' has a pinned PASS but the runner exited $rc; run record: $run_dir (result: $run_dir/result.json)"
+  exit "$rc"
+fi
+failure_rc=$rc
+(( failure_rc != 0 )) || failure_rc=1
+if (( run_created )); then
+  echo "remote-gate.sh: lane '$lane' has non-PASS verdict ${rg_verdict:-NO VERDICT LINE}; run record: $run_dir (result: $run_dir/result.json)"
+  [[ -z $rg_line ]] || printf 'remote-gate.sh: pinned verdict line: %s\n' "$rg_line"
+else
+  echo "remote-gate.sh: runner exited $rc without creating a run record"
+fi
+exit "$failure_rc"

@@ -122,6 +122,96 @@ flip instead of a rebuild.
   are a SEPARATE deploy target with its own lifecycle. Do not fold them into the cockpit tree
   and then wonder why a lane cannot find its runner.
 
+### 4b. THE PATH INVENTORY (measured 2026-12-15), and why the §4 layout is WRONG as written
+
+**The §4 layout splits `lib.sh` from `.env.controller`, and that is a hard break.** Measured:
+`lib.sh:393` derives the defaults file from **its own location**:
+`lib_dir=$(dirname "${BASH_SOURCE[0]}"); defaults_file=$lib_dir/.env.controller`, and a missing
+defaults file is not tolerated silently — it is a WARNING and the caller continues on inline
+fallbacks. So §4's `lib/lib.sh` + a root-level `.env.controller` would make **every deployed
+script quietly run on steam** while printing one warning. The defaults file must sit
+**beside `lib.sh`**, wherever that is.
+
+Second break in the same place: **52 scripts do `. "$SCRIPT_DIR/lib.sh"`**, and ~20 more
+resolve siblings by `$SCRIPT_DIR` (measured counts below). The deploy tree may not separate
+files that are looked up by "beside me" unless that `$SCRIPT_DIR` expression is changed in all
+52 — which is the rewrite §1's non-goal forbids. **The layout must preserve one flat directory
+of scripts, because that is the assumption the scripts actually make.**
+
+Sibling references by `$SCRIPT_DIR` (count of files naming each): `lib.sh` **41**,
+`opendesign-accounts.py` **35**, `review-prompt-rules.md` **7**, `series-review-prompt-rules.md`
+**7**, `codex-impl.sh` **6**, `implementer-prompt-rules.md` **5**, `pi-rpc-driver.py` **4**,
+`pi-pidns-extension.js` **4**, `pi-ctx-note-extension.js` **4**, `implementer-yield-block.md`
+**4**, `context-policy.json` **4**, `account-home.py` **3**, `pi-impl.sh` **3**, `pi-live.py`
+**2**, `pi-ctx-extension.js` **2**, `pi-ctl-pane.sh` **2**, `ctl-limits.sh` **2**,
+`continue-empty-completion.md` **2**, plus singletons (`route-resolve.sh`, `route-relaunch.sh`,
+`resume-lib.sh`, `pi-resume-lib.sh`, `remote-gate.sh`, `pi-ctl-launch.sh`, `hx.sh`,
+`opencode-impl.sh`). Prompt rule files and `.js` extensions are **data and executables alike**,
+in one directory, addressed only by "beside this script".
+
+**Repo-root assumptions: 6 files, and 4 of them already honour an override.** Measured:
+
+| file | derivation | override |
+|---|---|---|
+| `resume-read.sh:58` | `REPO=${RESUME_READ_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd -P)}` | **YES** |
+| `ctl-hygiene.sh:21` | `repo=${HYGIENE_REPO:-$(cd "$SCRIPT_DIR/../.." && pwd -P)}` | **YES** |
+| `pi-ctl-launch.sh:165` | `REPO_ROOT=${PI_CTL_REPO_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd -P)}` | **YES** |
+| `h-pi-controller.sh:165` | `REPO_ROOT=${PI_CTL_REPO_ROOT:-…}` (same shape) | **YES** |
+| `ctl-session-dir.sh:17` | `REPO=$(cd "$SCRIPT_DIR/../.." && pwd -P)` | **NO** |
+| `skills-sync.sh:22` | `REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd -P)` | **NO** |
+
+So the deploy work on this axis is small and already half-designed: the four that can be
+redirected are pointed at the STATE ROOT at deploy time, and the two that cannot gain the same
+`${VAR:-…}` shape as their four siblings. **None of these is a repo path for the scripts' own
+files** — they are the *state* location (`.controller-state`, the memory/decisions dir, skill
+sources), which is a legitimate runtime input and not a packaging dependency.
+
+**The corrected layout (this REPLACES §4's tree):**
+
+```
+/opt/mdt/controller/<version>/
+    bin/           scripts, prompt-rule .md, .js extensions, lib.sh + .env.controller,
+                   context-policy.json -- ALL flat at this level, addressed as "beside me"
+      pi-ctl/      extension.mjs, core.mjs, bridge.mjs   ($SCRIPT_DIR/pi-ctl/)
+      pi-shims/    pkill, killall, pgrep                 ($SCRIPT_DIR/pi-shims/)
+      hooks/       ctx-hooks.py                          (../hooks/ from pi-ctl/, and
+                                                          parent.parent/ for context-policy.json)
+    VERSION        the same version string the wheel carries
+    MANIFEST.sha256  every deployed file, so a partial copy is detectable and the flip is verified
+/opt/mdt/controller/current -> <version>/
+```
+
+**CORRECTED 2026-12-15 (this paragraph previously said the hook must NOT get a `hooks/` subdir —
+that was WRONG, and the resolver measurement is why).** `hooks/ctx-hooks.py:204` reads
+`Path(__file__).resolve().parent.parent / "context-policy.json"`, so its policy is TWO levels
+up; a flat `bin/ctx-hooks.py` would look for it one level too high and refuse every hook call.
+`pi-ctl/core.mjs:318` also hard-codes `new URL("../hooks/ctx-hooks.py", …)` relative to its own
+location, so `core.mjs` reaches BACK into `hooks/`. Both are satisfied, and ONLY satisfied, by
+shipping the hook at `bin/hooks/ctx-hooks.py` with the policy at `bin/context-policy.json`
+(which is also what `core.mjs:14`'s `dirname()/../context-policy.json` requires). Flat `bin/`
+holds everything a script addresses as `$SCRIPT_DIR/<name>`; `pi-ctl/` and `pi-shims/` stay
+subdirectories because `pi-ctl-launch.sh:253` and `h-pi-job.sh:1187` name those paths. Every one
+of these five references is asserted against the staged tree by `build-deploy-tree.sh`, which
+refuses to publish a tree where any of them misses — see `tests/test-build-deploy-tree.sh`.
+
+**State root ≠ install root, and this is the axis the plan did not name.** On the cockpit the
+STATE dir (`.controller-state`, `~/controller` runs, the memory dir) stays a checkout/home
+path — it is not deployed, because it IS the operator's live data. So `REPO_ROOT`, `REPO` and
+`CONTROLLER_HOME` are configured, never inferred, in the deployed world.
+
+**The tests are the other half, and they are NOT deployable.** `scripts/controller/tests/**`
+read the repo tree, run by path, and are the gate's input. They stay in the repo; the deploy
+tree carries no tests. That is correct and must be said, or a later session will "helpfully"
+copy them and then wonder whose they are.
+
+**Net effect on §5's procedure:** step 3 runs `scripts/controller/build-deploy-tree.sh
+/opt/mdt/controller/<version>/`, which stages `bin/` (flat for everything "beside me", the
+three subdirectories named above for everything a resolver addresses by path) plus `VERSION`
+and `MANIFEST.sha256`, asserts the five resolvers against the staged tree, and verifies the
+manifest before the flip. Two steps are added there: (3a) set `RESUME_READ_REPO`,
+`HYGIENE_REPO`, `PI_CTL_REPO_ROOT` to the STATE root, and (3b) make `ctl-session-dir.sh` and
+`skills-sync.sh` accept the same variables (a small change in the repo, before any deploy).
+
 ## 4a. CONFIG: defaults DEPLOY with the wheel, values live in `~/.config/agctl/` — DECIDED
 
 **Operator, verbatim (2026-12-15), second round — this is the decision:**

@@ -122,6 +122,29 @@ for pair in "${alias_pairs[@]}"; do
   bash "$SCRIPT_DIR/../$link" --help >/dev/null 2>&1 || fail "$link --help failed"
 done
 
+# AGC-38: material paths use `.review-d`; `.review` is reserved for the receipt.
+material_scripts=(lib.sh h-pi-review.sh h-pi-job.sh job-check.sh job-status.sh ctl-status.sh)
+for script in "${material_scripts[@]}"; do
+  path=$SCRIPT_DIR/../$script
+  if grep -nE 'REVIEW_MATERIAL_DIR=.*\.review($|["/])|inspect_review_material.*\.review(["/]|$)|<run>\.review/' "$path"; then
+    fail "$script still spells review material at the receipt suffix"
+  fi
+done
+for script in lib.sh h-pi-review.sh h-pi-job.sh; do
+  grep -qF '.review-d' "$SCRIPT_DIR/../$script" \
+    || fail "$script does not name the review material suffix .review-d"
+done
+runs_source=$SCRIPT_DIR/../../../agctl/src/agctl/runs.py
+extensions_line=$(grep '^EXTENSIONS = ' "$runs_source") || fail 'agctl runs.py has no EXTENSIONS declaration'
+[[ $extensions_line == *'"review"'* ]] || fail 'agctl no longer recognizes the review receipt extension'
+[[ $extensions_line != *'"review-d"'* ]] || fail 'agctl must not recognize the .review-d material directory as an extension'
+grep -qF 'def _review_path_kind(path: Path)' "$runs_source" \
+  || fail 'agctl does not classify review path entries before the generic scan'
+grep -qF 'mode = path.lstat().st_mode' "$runs_source" \
+  || fail 'agctl review classification follows symlinks or misses dangling entries'
+grep -qF 'review_receipt_kind' "$runs_source" \
+  || fail 'agctl does not surface receipt and legacy-material classifications'
+
 # 7. `ctl harness` is a COPY of the dispatcher's `case $verb` arms, and it printed
 #    `claude  job -  review -` while `ctl:106`/`ctl:113` dispatch both. A copy that
 #    is only asserted once ("it names pi") cannot catch that. Derive every row from

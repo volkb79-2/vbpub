@@ -46,7 +46,11 @@ storage factory: it resolves `CTL_SESSION_DIR` (launcher export), an explicit `-
 `<role>-<stamp>-<pid>` id, creates `compact/briefs/reviews/runs` beneath
 `.controller-state/sessions/<id>/`, and prints the path (or an export line). Harness launchers
 must export `CTL_SESSION_DIR`/`CTL_SESSION_ID` into the pane; the pi launcher does, and
-`resume-read.sh` uses that export before any role table.
+`resume-read.sh` uses that export before any role table. The deployed state-root selectors
+`CTL_SESSION_REPO` and `SKILLS_SYNC_REPO_ROOT` are honored only from a release `bin/` beside
+`VERSION` and `MANIFEST.sha256`; a checkout invocation refuses an inherited override and
+names both roots. See the [design rationale](docs/DESIGN-GUIDE.md#deployment-only-state-root-overrides)
+and [deployed use](docs/CONSUMERS.md#use-a-deployed-controller-against-a-checkout).
 
 ## Set up once
 
@@ -653,11 +657,17 @@ The read-only rule is now **measured, not enforced**: the launcher records the
 reviewed worktree's state before the run and compares it after, so a change every
 commit of which carries the reviewer's own trailer is `REVIEW-FIXED-TREE`
 (allowed and reported) and any other change is `REVIEW-MODIFIED-TREE`. The
-rendered material is still written before the launch into
-`<runs-dir>/<run>.review/`, OUTSIDE the reviewed worktree:
-`commits.txt`, `diff.txt`, `files.txt` (`--name-status`), `uncommitted.diff`,
-`status.txt` and `before-state.txt`; the reviewer's copy of the prompt names
-those files. The reviewer does not write the report either — its FINAL
+After claiming the pending `<run>.review` receipt, the wrapper renders material
+before launching the child into `<runs-dir>/<run>.review-d/`, OUTSIDE the
+reviewed worktree: `commits.txt`, `diff.txt`, `files.txt` (`--name-status`),
+`uncommitted.diff`, `status.txt` and `before-state.txt`; the reviewer's copy of
+the prompt names those files. A regular `.review` file is the receipt; a legacy
+`.review/` directory remains review material for mode recovery, while shell
+receipt readers flag that directory as an anomaly. Symlinks at either spelling
+are anomalies, including dangling links. `agctl` scans file-backed records and
+intentionally does not treat directories as receipts. See the [path design](docs/DESIGN-GUIDE.md#why-the-review-receipt-and-material-have-distinct-paths)
+and the [review-mode consumer guide](docs/CONSUMERS.md#run-mode-implementer-or-review).
+The reviewer does not write the report either — its FINAL
 assistant message is the report, and the launcher saves it at `--report`,
 **but only for a settled success class**: `SUCCESS` or `UNCOMMITTED`. A run that
 pi-impl.sh recorded as anything else writes no report, because having text in the
@@ -668,9 +678,9 @@ final message is not the same as having a review (`stopReason=length` text, the
 `REVIEW-NO-REPORT` (exit 2).
 A report path that already exists is refused (exit 2, and a dangling symlink
 counts as existing): a retried review that says nothing must not leave the
-previous file certified as this run's. So is a `<run>.review/before-state.txt`
-from an earlier review of the same NAME — the material is rendered before
-`pi-impl.sh` refuses the reused name, so a retry must use a fresh run name.
+previous file certified as this run's. So is material in either the legacy
+`<run>.review/` or current `<run>.review-d/` directory from an earlier review
+of the same NAME — a retry must use a fresh run name.
 Text in the final message is not the only thing checked; the outcome class is.
 
 **What this does NOT prevent, and cannot:** the `read` tool is not confined to
@@ -731,8 +741,9 @@ or write the true mode of that session (the one word `review` or `implementer`;
 `review` if unsure) to `<runs-dir>/<run>.mode` and force the reuse again.
 
 A record that exists but is unreadable or neither word is refused rather than
-guessed. A name that carries review material (`<run>.review/before-state.txt`)
-but no mode record is resumed as a review. A pre-existing implementer session
+guessed. A name that carries a legacy `<run>.review/` or current
+`<run>.review-d/` material directory but no mode record is resumed as a review;
+a regular `<run>.review` receipt alone is not material evidence. A pre-existing implementer session
 with no review evidence or matching review record resumes unchanged. A
 `PI_RUN_MODE` value that only the host's `controller.local.env` supplied is a
 default for launches that name none; it cannot flip a review, and a request
@@ -797,7 +808,7 @@ This is a comparison, so it does NOT cover: ignored paths (except `info/exclude`
 itself), `.git` metadata beyond the values above (hooks, the common config,
 other refs), the shared main checkout, other worktrees, and anything outside
 the worktree. A review that is killed loses its comparison; the before-state is
-persisted in `<run>.review/before-state.txt` so a later reader can still see
+persisted in `<run>.review-d/before-state.txt` so a later reader can still see
 what the tree looked like. Stop a review through the owner pid in `<run>.lock`
 (pi-impl), never through the `pi-review.sh` pid: the wrapper waits on its child
 and, if killed, orphans the guarded launch.
@@ -1547,18 +1558,29 @@ admits the lane by weight into k of N flock slots (declared
 `resources.memory`, measured peak from `remote-gate-weights.tsv`, else one
 slot), builds a throwaway detached worktree under `CONTROLLER_HOME`, runs the
 lane and writes `$CONTROLLER_LOGS_DIR/<run>.log` with a binding line
-`run-gate.commit=<sha>` plus the copied verdict JSON files. Exit codes: the
-lane's own, 2 refusal, 3 identity or transport failure, 75 slots or PSI busy,
-76 `INCONCLUSIVE-OOM` (an OOM kill in the host's gate slice during the run,
-measured by the slice oom_kill delta; not a lane FAIL; a run-gate
-`BUDGET_EXCEEDED` verdict, read only from a line in this run's `lane.log` that
-starts with the requested lane's verdict prefix (or its exact `.shard<K>of<N>`
-form), is never 76 and keeps run-gate's exit 4; similar lane names, quoted
-output, and words in the lane's own output never decide either. A shard PASS is
-reported as `SHARD PASS (not a full-run PASS; ...)`, never as the run's full-run
-verdict. A PASS is read only when `job.log` contains the runner's whole timestamped line
-`^<UTC timestamp> checkout <path> at <sha>$`; the job's echoed run-gate argv
-is not a binding. Every setting
+`run-gate.commit=<sha>` plus the copied verdict JSON files. A created run record
+succeeds only when this invocation pinned a PASS for its lane (or exact shard)
+and `job.log` contains the runner's whole timestamped line
+`^<UTC timestamp> checkout <path> at <sha>$` for the requested commit; a missing,
+unreadable, or unrecognized verdict is a failure, not success. Other created
+records return the runner's non-zero code, or 1 if it returned zero, with three
+exceptions applied BEFORE that rule: lane-local OOM is 76, an unbound PASS is 3,
+and a verified unknown-lane refusal is 2. Exit codes also include 2 for usage/refusal, 3
+for identity or transport failure, an unbound PASS, or no run record despite rc
+0, 75 for slots or PSI busy, and 76 `INCONCLUSIVE-OOM` **only** with lane-local
+anchored evidence **and a nonzero runner status** — an ERROR verdict whose own
+line carries both `cgroup resource event during execution` and
+`memory.events oom_kill +`, with the runner having exited nonzero (at rc 0 that
+line falls to the ordinary fallback and exits 1; not a lane FAIL). The SHARED slice's oom_kill delta is a warning beside a failing lane and
+never causes 76: any neighbouring lane can bump it, so on its own it keeps the
+runner's own status. A run-gate `BUDGET_EXCEEDED` verdict, read only from a line in this
+run's `lane.log` that starts with the requested lane's verdict prefix (or its
+exact `.shard<K>of<N>` form), is never 76 and keeps run-gate's exit 4; similar
+lane names, quoted output, and words in the lane's own output never decide
+either. A shard PASS is reported as `SHARD PASS (not a full-run PASS; ...)`,
+never as the run's full-run verdict. See the [design rationale](docs/DESIGN-GUIDE.md#why-remote-gate-requires-a-pinned-bound-pass)
+and the [worked consumer invocation](docs/CONSUMERS.md#run-one-lane-on-a-remote-gate-worker).
+Every setting
 is a `CONTROLLER_REMOTE_*` variable in
 [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md); `CONTROLLER_REMOTE_GATE_HOSTS`
 is required. The weights sample is `remote-gate-weights.tsv.example`.

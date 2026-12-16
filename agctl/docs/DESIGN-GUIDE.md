@@ -13,6 +13,18 @@ with that source and its observation time. A default is legitimate only when it 
 choice correct in the absence of information — never when it stands in for a fact that exists
 somewhere else (root `AGENTS.md`, "Defaults and fallbacks are hazards").
 
+## Review paths are classified before they can hide a run
+
+The shell readers distinguish a regular `<run>.review` receipt from the legacy `<run>.review/`
+material directory, and classify `<run>.review-d/` as current material. `agctl` must make the
+same distinction before its generic directory/file scan: `Path.is_file()` and `Path.is_dir()`
+follow links, while both return false for a dangling link, so skipping entries first would turn a
+`.done` plus legacy directory or dangling receipt into an ordinary `ended` run. The scanner uses
+`lstat` classification, exposes each spelling's class, annotates estate run details, and fails
+closed for legacy material or anomalies. Current material alone is informational and does not
+replace the child's `.done` result. The rejected alternative was treating every directory as
+absence: it disagreed with the shell readers and certified the wrong ended state.
+
 ## Provider, account, route — three words, three jobs (DESIGN §5.1)
 
 An account word alone (`volker`) was the old unit of routing, and it was the wrong unit: it

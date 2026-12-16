@@ -100,7 +100,9 @@ files=(
   "$SCRIPT_DIR/test-ctl-session-dir.sh"
   "$SCRIPT_DIR/../ctl"
   "$SCRIPT_DIR/../claude-window.sh"
+  "$SCRIPT_DIR/../build-deploy-tree.sh"
   "$SCRIPT_DIR/test-config-centralized.sh"
+  "$SCRIPT_DIR/test-build-deploy-tree.sh"
   "$SCRIPT_DIR/run-suite.sh"
   "$queue_test"
 )
@@ -149,6 +151,11 @@ bash "$SCRIPT_DIR/test-hardening-tools.sh" || exit $?
 bash "$SCRIPT_DIR/test-gate-slots.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctx-hooks.sh" || exit $?
 bash "$SCRIPT_DIR/test-skills-sync.sh" || exit $?
+# The DEPLOY half (PLAN-2026-12-PRODUCT.md §4b/§5): it builds a tree and holds it to
+# the five path resolvers a flattened or split layout would break. Registered here for
+# the same reason test-ctl-pane.sh is -- a deployment script with no lane is a script
+# whose next edit can stage an unusable tree and nothing says so.
+bash "$SCRIPT_DIR/test-build-deploy-tree.sh" || exit $?
 bash "$SCRIPT_DIR/test-remote-gate.sh" || exit $?
 bash "$SCRIPT_DIR/test-chain-run.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-doctor.sh" || exit $?
