@@ -5468,6 +5468,86 @@ store-derived, per-shard, and says which count is authoritative.**
 is reported at ANY site — not merely at the four first filed. Merging the pins alone does not
 discharge R2.
 
+**MEASURED 2026-12-16 08:45Z, ATTEMPT 4: the re-run was NOT clean.** Shard 4 returned FAIL with
+one survivor at `cmru/src/cmru/rollout.py:39` (`bool-const-flip True->False`, `@dataclass
+(frozen=True)` -> `frozen=False` on `RetainedArtifact`). It is now pinned and killed, but note
+what it disproves: **19 of the 20 attempt-3 sites were killed by this run, and the surviving
+site was one attempt 3 never generated.** A shard mutates only what its inventory produces, so a
+clean shard says nothing about a site it did not reach, and "20 survivors" was never a closed
+list. Treat the survivor count as open-ended until a re-run is clean at EVERY site it generates.
+
+## KI-246 - the commit-scope bump rule is unexercised: no test on main ever passes `project_names`, so a commit scoped to one project cannot be shown NOT to bump another
+
+**Status:** PINNED AND MEASURED 2026-12-16; pin file held in the controller session state
+(`work/ki-bump-scope/`, **22 tests, 8/8 bump-scope mutants KILLED**), awaiting merge. It carries
+one extra site outside this finding: `rollout.py:39`'s `@dataclass(frozen=True)` (see KI-245's
+attempt-4 note), which is killed by the same file (`frozen=False` -> 2 tests fail).
+
+**Finding.** `version._bump_from_commits` (`cmru/src/cmru/version.py:349-384`) takes a
+keyword-only `project_names` / `known_project_names` pair that filters out commits whose scope
+names a KNOWN project other than the one being bumped, so CIU's breaking change is not CMRU's.
+The rule is load-bearing and has a deliberate fail-safe — an UNKNOWN scope is retained, so a
+typo'd or local scope cannot silently downgrade a breaking change. **No test on main exercises
+that branch:** every call site on main passes messages only. The ~190 test names on main
+containing "scope" are RELEASE scope — a different sense of the word — which is exactly how the
+gap hides from a grep.
+
+**Not an R2 finding, and R2 correctly does not cover it.** The `r2` lane's `--base` is the
+published tag, so it mutates only CHANGED source. For candidate `27ade5f9c` that set is exactly
+`cli.py`, `config.py`, `rollout.py` and `transaction.py`; `version.py` is unchanged since
+`cmru-v8.1.1`, so it is correctly out of the campaign inventory rather than missed by it.
+
+**Measured behaviour (8/8, after correcting two of MY OWN wrong expectations):** a break scoped
+to another known project yields `patch`; to this project or its alias, `major`; a multi-scope
+commit is retained on ANY overlap; an unknown scope is retained; matching is lowercased and
+parts are trimmed. Two traps worth keeping: a subject needs the COLON (`feat!` matches nothing),
+and both regexes require a NON-EMPTY scope, so `feat()!:` is `patch` by design.
+
+**Why this surfaced.** Branch `cmru-bugs62` (tip `70dff0adf`, 2026-10-07) had aimed at exactly
+this rule and was judged, not deleted: it is 10743 commits behind, its calls
+`_bump_from_commits(msgs, <positional>)` against a now keyword-only signature (TypeError on
+every call), and its witnesses encode the OPPOSITE rule — it expects `feat(bogus)!:` to yield
+`patch`, where main deliberately retains an unknown scope. Its instinct was right; its
+expectations were overtaken by `c75e4bd8b`'s fail-safe.
+
+**A pin of my own passed for the wrong reason, and the measurement caught it.** The first
+`_project_scope_names` cwd test asserted only `"demo" in names`; the project id already supplies
+`"demo"`, so the mutant replacing the cwd BASENAME with the whole path **SURVIVED**. An exact
+assertion was not enough either — with `cwd="tools/demo"` the basename IS `"demo"`. Only a cwd
+whose leaf differs from the id (`tools/otherdir` -> `otherdir`) witnesses that clause at all.
+Two lessons: a containment assertion cannot pin a set builder, and the measurement must be
+re-run after ADDING assertions, not only after changing code.
+
+**Close when:** the pin is merged, and `grep '_bump_from_commits' cmru/tests/*.py | grep
+project_names` is non-empty.
+
+## KI-247 - two R2 shards sharing one worktree clobber each other's evidence file, so a per-shard store does not survive the local half
+
+**Status:** OPEN (filed 2026-12-16, from attempt-4's local half); documented limit, not fixed —
+the workaround below is sufficient, so this is a record rather than a scheduled fix.
+
+**Finding.** `cmru/run-gate.toml:303` and `:369` pass a FIXED
+`--evidence .assay/mutation-cmru.json` and `--progress .assay/progress-mutation-cmru.jsonl`,
+**with no shard component**. Two shards launched in the SAME worktree therefore write the SAME
+two paths: last writer wins the store. In attempt 4 the surviving store says `shard.index=1`,
+and shard 0's store is gone.
+
+**Why it is not a data loss.** The progress journal records EVERY candidate with its index and
+outcome, and each shard's log carries its own `shard_outcome=`. Attempt 4's local half is
+therefore fully proven from the journal: 26 distinct candidate indices, exactly the declared
+even set `[0,8,…,96]` and odd set `[1,9,…,97]`, 13 each, all `killed`. The remote shards are
+unaffected — each gets its own worktree, so each `assay-store.tgz` is intact and per-shard.
+
+**Trap this creates for a reader.** That shared journal accumulates ACROSS attempts: attempt 4's
+file held 4 `start` and 4 `complete` events, and 4 `survived` records that belong to ATTEMPT 3
+and not to attempt 4. Separate attempts by the `start` events before counting anything.
+
+**Workaround in use.** Count from the journal per attempt; read remote survivors only from each
+shard's own `assay-store.tgz`; never treat an absent store as a clean sweep.
+
+**Close when** (or not): this is a documented limit. Close it only if a real per-shard store
+becomes a requirement; adding a shard-qualified evidence filename to the lane would fix it.
+
 ## KI-243 - the mutation fixture omits the rollout hook's TWO source files, so the R2 known-good control fails before any mutant is judged
 
 **Status:** FIXED IN THIS BRANCH (filed and fixed 2026-12-15). Severity: high (it blocked the whole R2 lane, exactly as KI-209 did).
