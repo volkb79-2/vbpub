@@ -88,17 +88,17 @@ blocks() { local i; for (( i = 1; i <= $1; i++ )); do printf '## RESUME HERE #%s
 blocks 2 > "$S/HANDOFF.md"; hyg; lacks 'H1' 'two blocks are at the threshold'
 blocks 3 > "$S/HANDOFF.md"; hyg
 has "H1 state/HANDOFF.md: 3 blocks \\(threshold 2; archive the older ones to state/archive/main-$TODAY/\\)" 'three blocks in the root handoff'
-mkdir -p "$S/platform" "$S/edge" "$S/assay" "$S/core" "$S/hostobs" "$S/rollback"
+mkdir -p "$S/platform" "$S/edge" "$S/assay" "$S/core" "$S/hostobs" "$S/rollback" "$S/freshrole"
 blocks 2 > "$S/platform/HANDOFF.md"; printf '## UPDATE 2026-11-24 a\n(#1 x)\n## UPDATE 2026-11-24 b\n(#2 x)\n## UPDATE 2026-11-24 c\n' > "$S/edge/HANDOVER.md"
 blocks 5 > "$S/assay/HANDOFF.md"
 printf '## RESUME HERE\nno number\n## RESUME HERE #1\n## UPDATE x\n' > "$S/core/STATE.md"
-blocks 3 > "$S/hostobs/STATE.md"; blocks 4 > "$S/platform/STATE.md"; blocks 3 > "$S/rollback/STATE.md"; blocks 3 > "$S/edge/STATE.md"; blocks 3 > "$S/assay/STATE.md"
+blocks 3 > "$S/hostobs/STATE.md"; blocks 4 > "$S/platform/STATE.md"; blocks 3 > "$S/rollback/STATE.md"; blocks 3 > "$S/edge/STATE.md"; blocks 3 > "$S/assay/STATE.md"; blocks 3 > "$S/freshrole/STATE.md"
 hyg
 lacks 'H1 state/platform/HANDOFF.md' 'platform handoff with two blocks'
 has 'H1 state/edge/HANDOVER.md: 3 blocks \(threshold 2; archive the older ones to state/archive/edge-' 'three UPDATE blocks in edge/HANDOVER.md'
 has 'H1 state/assay/HANDOFF.md: 5 blocks' 'assay handoff'
 lacks 'H1 state/core/STATE.md' 'a RESUME HERE line with no #N does not start a block'
-for f in hostobs/STATE.md platform/STATE.md rollback/STATE.md edge/STATE.md assay/STATE.md; do has "H1 state/$f: " "STATE file $f"; done
+for f in hostobs/STATE.md platform/STATE.md rollback/STATE.md edge/STATE.md assay/STATE.md freshrole/STATE.md; do has "H1 state/$f: " "STATE file $f"; done
 
 # --- H2 size
 new_tree h2
@@ -116,12 +116,25 @@ touch -d @$((1700000000 + 86401)) "$S/platform/STATE.md"
 hyg; has 'S1 state/handovers/vbpub-platform-successor.md: 24.0 h older than state/platform/STATE.md \(threshold 24 h\)' '24 h plus 1 s is stale'
 touch -d @$((1700000000 + 3 * 86400)) "$S/platform/STATE.md"; touch -d @$((1700000000 + 3 * 86400)) "$S/handovers/vbpub-platform-successor.md"
 hyg; lacks 'S1' 'a refreshed successor is quiet'
-: > "$S/handovers/vbpub-assay-successor.md"; hyg; lacks 'S1' 'a successor with no STATE.md is skipped'
+: > "$S/handovers/vbpub-assay-successor.md"; hyg
+has 'S1 state/handovers/vbpub-assay-successor.md: not-a-programme-controller' \
+  'a successor with no STATE.md is not a registered project role'
+mkdir -p "$S/freshrole"; : > "$S/freshrole/STATE.md"
+: > "$S/handovers/vbpub-freshrole-successor.md"
+touch -d @1700000000 "$S/handovers/vbpub-freshrole-successor.md"; touch -d @$((1700000000 + 86401)) "$S/freshrole/STATE.md"
+mkdir -p "$ROOT/outside-role"; : > "$ROOT/outside-role/STATE.md"
+ln -s "$ROOT/outside-role" "$S/linked-role"
+: > "$S/handovers/vbpub-linked-role-successor.md"
 : > "$S/handovers/vbpub-03-successor.md"; : > "$S/handovers/notes.md"; mkdir "$S/handovers/sub"
 hyg
+has 'S1 state/handovers/vbpub-freshrole-successor.md: 24.0 h older than state/freshrole/STATE.md' \
+  'a new STATE.md-derived role is accepted by the successor scan'
+has 'S1 state/handovers/vbpub-linked-role-successor.md: not-a-programme-controller' \
+  'a symlinked role directory does not register an outside STATE.md for hygiene'
+lacks 'S1 .*24.0 h older than state/linked-role/STATE.md' 'the symlinked STATE.md is not used as a successor baseline'
 has 'S1 state/handovers/vbpub-03-successor.md: not-a-programme-controller' 'a numbered successor is not a programme controller'
 has 'S1 state/handovers/notes.md: not-a-programme-controller' 'any other file is reported'
-[[ $(grep -c '^HYGIENE S1' "$ROOT/out") == 2 ]] || { cat "$ROOT/out" >&2; fail 'a directory and the programme names are not reported'; }
+[[ $(grep -c '^HYGIENE S1' "$ROOT/out") == 5 ]] || { cat "$ROOT/out" >&2; fail 'the findings should include the unregistered symlink successor'; }
 
 # --- B1 closed backlog. entry <heading> <status line or ''> <total bytes>: an entry of exactly that size.
 entry() {
@@ -204,7 +217,7 @@ has "M1 $T/home/.claude/projects/-workspaces-vbpub/memory/MEMORY.md: 71 lines" '
 # --- D1, D2, D3: decisions outlive state (DECISION-decisions-vs-state-20261214.md)
 # An entry is `## <ID> <title>` (an id like DEC-001: letters, a hyphen, digits), a `status:` line
 # and an `implemented-in:` line. The D rules report over-share and staleness; they never move anything.
-new_tree decisions; mkdir -p "$S/agctl"
+new_tree decisions; mkdir -p "$S/agctl"; : > "$S/agctl/STATE.md"
 # D1's threshold is the READER's cap, not a literal in the checker: a file that every successor read
 # already truncates must not be reported as fine, and 9000 B was 2.25x the 4000 B read cap.
 read_cap=$(awk -F= '$1 == "RESUME_READ_CAP_DECISION_FILE" { print $2; exit }' "$SCRIPT_DIR/../.env.controller")

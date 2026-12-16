@@ -693,6 +693,28 @@ contains "$ROOT/ro.out" 'write your state file at the next boundary' 'the live c
 not_contains 'OLD-LIST-MARKER' 'an older block is never used' "$ROOT/ro.out"
 not_contains 'RESTART-SECTION-MARKER' 'the list ends where the next section starts' "$ROOT/ro.out"
 not_contains 'PROGRESS-last' 'no plan item id is hard-coded in the hook' "$ROOT/ro.out"
+# A new project role is added to the hook guidance from the same on-disk STATE.md predicate
+# resume-read uses; no edit to ROLE_RULE's static sub-controller list is needed.
+DERIVED_STATE=$ROOT/state-derived
+mkdir -p "$DERIVED_STATE/brand-new"
+printf 'STATE-BRAND-NEW\n' > "$DERIVED_STATE/brand-new/STATE.md"
+run "$ROOT/derived-role.out" session-start "$MAIN_JSON" --state-dir "$DERIVED_STATE" --extract "$BIN/fake-extract"
+contains "$ROOT/derived-role.out" 'DERIVED PROJECT CONTROLLER roles (from on-disk state)' \
+  'the hook emits its derived project-controller guidance'
+contains "$ROOT/derived-role.out" 'brand-new (vbpub-brand-new)' 'a fresh STATE.md role appears in the derived guidance'
+contains "$ROOT/derived-role.out" 'resume-read.sh <role>' 'the derived controller is told its first read command'
+mkdir -p "$ROOT/outside-role"
+printf 'STATE-OUTSIDE-ROLE\n' > "$ROOT/outside-role/STATE.md"
+ln -s "$ROOT/outside-role" "$DERIVED_STATE/linked-role"
+run "$ROOT/linked-role.out" session-start "$MAIN_JSON" --state-dir "$DERIVED_STATE" --extract "$BIN/fake-extract"
+not_contains 'linked-role (vbpub-linked-role)' 'a symlinked role directory is not advertised by the hook' "$ROOT/linked-role.out"
+contains "$ROOT/linked-role.out" 'brand-new (vbpub-brand-new)' 'a real directory remains in derived guidance beside a symlink'
+NO_DERIVED_STATE=$ROOT/state-no-derived
+mkdir -p "$NO_DERIVED_STATE/brand-new"
+run "$ROOT/no-derived-role.out" session-start "$MAIN_JSON" --state-dir "$NO_DERIVED_STATE" --extract "$BIN/fake-extract"
+not_contains 'brand-new (vbpub-brand-new)' 'a role without STATE.md is not called a controller' "$ROOT/no-derived-role.out"
+not_contains 'DERIVED PROJECT CONTROLLER roles' 'no derived controller line is emitted without a qualifying STATE.md' \
+  "$ROOT/no-derived-role.out"
 mkdir -p "$ROOT/state-ro2"
 printf '## RESUME HERE #3 (no list here)\nFIRST ACTION: none\n' > "$ROOT/state-ro2/HANDOFF.md"
 run "$ROOT/ro2.out" session-start "$MAIN_JSON" --state-dir "$ROOT/state-ro2" --extract "$BIN/fake-extract"

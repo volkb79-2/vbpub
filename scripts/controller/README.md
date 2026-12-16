@@ -35,7 +35,7 @@ about 530 lines including the moved host-side scripts; `dev_profile.py` is alrea
 Python) is ported with the fleetd host agent — the reason is its design target, not a
 line budget.
 
-`ctl` is the operator entry point (verbs only: `start resume restart job review
+`ctl` is the operator entry point (verbs only: `new start resume restart job review
 send status config accounts models doctor harness`), `ctl-<noun>.sh` are tools and
 `h-<harness>-<role>.sh` are the harness-bound launchers; for the A3 SAFE-ALIAS set
 they are symlinks to the existing scripts, and for the MIGRATION set (impl/review
@@ -147,24 +147,33 @@ naming them: the real state lives in the main checkout. What is state and what i
 
 ## Restart read (`resume-read.sh`)
 
-`resume-read.sh <main|platform|core|assay|hostobs|edge|rollback|vbpub-<project>>`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). The output has a budget (`RESUME_READ_TOTAL`, default 26500 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
+`resume-read.sh <role>`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). `main` selects the distinguished coordinator slices; a project role is derived from a readable regular `<state-root>/<role>/STATE.md` (symlinks are refused). The output has a budget (`RESUME_READ_TOTAL`, default 26500 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
 
-Every topic slice now includes its `HANDOFF.md` — the newest `## RESUME HERE #N` block or a
-`MISSING` header — because the file decides, not a list of topic names; the old hard-coded
-`TOPICS_WITH_HANDOFF` silently dropped a project trove's handoff. "Newest" means the
-**highest-numbered** block, so a handover that lists newest-first reads correctly too
-(`platform` appends, a project trove may prepend).
+Every project-role slice includes its `HANDOFF.md` — the newest `## RESUME HERE #N` block or a
+`MISSING` header — because the file decides, not a list of role names; a hard-coded handoff list
+silently dropped a project trove's file. "Newest" means the **highest-numbered** block, so a
+handover that lists newest-first reads correctly too (`platform` appends, a project trove may
+prepend).
 
-The registered topics are fixed (`resume-read.sh:35`, `TOPICS`). A **project
-sub-controller** such as `vbpub-agctl` is *derived* instead, at run time (CTL-105):
-the role names a state directory that holds a `STATE.md`, and a managed pane's
-`PI_CTL_NAME` supplies the suffix (`vbpub-<project>` -> `<project>`). So
-`resume-read.sh vbpub-agctl` and `resume-read.sh agctl` both print the topic
+Project roles are derived from disk, not a maintained name list: a role exists
+while `<state-root>/<role>/STATE.md` is a readable regular file (symbolic links
+are refused). A managed pane's `PI_CTL_NAME` may supply the alias
+`vbpub-<project>` -> `<project>`, and the directory name also works directly.
+Thus `resume-read.sh vbpub-agctl` and `resume-read.sh agctl` both print the role
 slices, and a project keeps its `PRIME.md` beside its own `STATE.md` rather than
-copying it into the shared programme directory. The derivation requires the
-`STATE.md` to exist: a role naming a directory without one is still refused with
-exit 2, so a typo cannot become a silent empty read. A role whose `PI_CTL_NAME`
-does not match it is not consulted.
+copying it into the shared programme directory. A directory without a valid
+`STATE.md` is refused with exit 2, so a typo cannot become a silent empty read.
+`main` remains a distinguished coordinator function with its own slices, not a
+project role.
+
+`ctl new <project> --account <registered-label>` creates the shipped STATE
+skeleton and prints a copy-pasteable Claude launch only when live login is
+confirmed. Anthropic labels are checked with `claude auth status --json` in the
+registered config home. Open Design gateway labels report `login: unknown` and
+are refused because no live identity probe exists; registration and local key
+readiness are not authentication. See the
+[role-creation rationale](docs/DESIGN-GUIDE.md#derive-project-controller-roles-from-state)
+and the [consumer example](docs/CONSUMERS.md#start-a-project-controller).
 
 ## Successor restart (`compact-resume.sh`, `clear-resume.sh`, `pi-compact-resume.sh`, `pi-new-resume.sh`)
 
