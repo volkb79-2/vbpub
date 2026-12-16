@@ -2471,3 +2471,61 @@ the spec-sourced element (its content was already validated in step 1b/2 from me
 under a name that is not a filesystem path; and a witness must run the full `compact()` path with
 `--spec -` on STDIN and assert the helper launch is reached. A traceback is not a refusal: every other
 failure in this tool is a named exit-2/3/4 refusal, and this one is neither.
+
+
+## AGC-48 — `controller_init` CREATES a runs directory nothing writes, so a watcher armed on the obvious path watches three-day-old files
+
+**State:** open, MEASURED 2026-12-16 (reported by the `wp-aio` project controller, reproduced and
+CORRECTED here) · **Severity:** high (silent; a monitor armed on the wrong directory looks armed) ·
+**Owner:** vbpub-agctl · **Links:** `scripts/controller/lib.sh:508,513,524-525`, `ctl-doctor.sh:449-455`,
+`agctl/README.md:207`, AGC-43 (same class: a derived path with no single source)
+
+**Problem (reproduced).** `controller_init` resolves `CONTROLLER_RUNS_DIR` and then creates BOTH that
+path and `$CONTROLLER_HOME/runs`, unconditionally — `lib.sh:513`:
+
+```bash
+[[ -n ${CONTROLLER_INIT_READONLY:-} ]] || mkdir -p -- "$CONTROLLER_LOGS_DIR" "$CONTROLLER_HOME/runs" "$CONTROLLER_RUNS_DIR"
+```
+
+Reproduced in a throwaway home, no repo state touched:
+
+```
+$ CONTROLLER_HOME=/tmp/x CONTROLLER_RUNS_DIR=/tmp/x/elsewhere/runs bash -c '... controller_init ...'
+RUNS=/tmp/x/elsewhere/runs
+$ ls /tmp/x          →  elsewhere  logs  runs        # `runs` is written by NOTHING
+```
+
+**Measured consequence in this estate.** `.env.controller.local:8` sets
+`CONTROLLER_RUNS_DIR=$CONTROLLER_PROGRAM_DIR/codex/runs` → `artifacts/release-program-20261027/codex/runs/`
+(15,210 files). The decoy `/home/vscode/controller/runs/` holds **189 files whose newest is
+`2026-12-13 13:03`** — three days stale, and it CONTAINS `.done` markers, so a watcher armed there
+either never fires or fires on another run's marker. A peer controller armed exactly that and carried
+the wrong path into its handover.
+
+**Two claims in the peer report that do NOT survive verification** (recorded so the next reader does
+not re-derive them):
+1. *"nothing prints the resolved value"* — **false.** `ctl-doctor.sh` prints it whenever the runs dir
+   is outside the home, which is this estate's case:
+   `WARN residency:runs: real location /workspaces/vbpub/artifacts/release-program-20261027/codex/runs
+   (configured as /home/vscode/vbpub-release-program-20261027/codex/runs, a symlink) ...`
+   It prints as a git-work-tree warning, not as "this is the directory to watch" — so the *need* for a
+   path verb stands, the *premise* does not.
+2. *"`_CONFIGURED` vars are used by nothing"* — **false.** `ctl-doctor.sh:449,452` read
+   `CONTROLLER_HOME_CONFIGURED` / `CONTROLLER_RUNS_DIR_CONFIGURED`, and `CONFIGURATION.md:179`
+   documents them. (The peer's cited line numbers are also off: the default is `:508`, not `:510`; the
+   `mkdir` at `:513` is exact; the env file is `~/controller/.env.controller.local`, not
+   `~/.controller/...`.)
+
+**Wanted (minimum).**
+1. **Do not create the decoy.** `:513` creates only the RESOLVED `$CONTROLLER_RUNS_DIR`, plus
+   `$CONTROLLER_HOME/runs` only when it IS the resolved value. Creating a directory that is never
+   written is how a wrong guess gets confirmed.
+2. **One place to read it.** A controller-facing verb (`ctl paths`, or extend `job-check`) printing the
+   resolved `CONTROLLER_HOME`, `RUNS_DIR`, `LOGS_DIR`, `REPO`, each flagged `configured` vs `default`.
+   Distinct from the existing WARN, whose trigger is a git-residency hazard and says nothing about
+   where a `.done` will land.
+3. **The handover skill states the path, not the pattern**: the successor needs the ABSOLUTE resolved
+   directory in the block, so a restart cannot inherit a guess.
+4. **Witnesses** (each must fail if its fix is reverted): init with `CONTROLLER_RUNS_DIR` overridden to
+   a temp dir and assert `$CONTROLLER_HOME/runs` is NOT created; and the new verb's output asserted
+   against a temp home for both the configured and the default case.
