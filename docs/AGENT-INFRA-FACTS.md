@@ -33,12 +33,18 @@ restart. A pane's "N% until auto-compact" and a post-compact "ctx 49k" both desc
 value the process started with.
 
 **Never compact yourself from inside a turn.** An interactive session cannot `/compact` or
-`/clear` itself; the supported route is `scripts/controller/compact-resume.sh <your-pane>
-<guidance-file> <prompt-file> <log>`, launched DETACHED (`setsid nohup … &`, never a
-`run_in_background` Bash call, which dies with the session), after writing the handover and
-ending the turn. `/compact` keeps background work (pi runs, Monitors, subagents) alive;
-`/clear` kills it. Procedure and exit codes: `AGENTS.md` "Successor restart of an
-interactive session". A pi implementer never compacts: it yields (section 3).
+`/clear` itself; the supported route is the ONE call `scripts/controller/ctl compact --pane
+<your-pane> --state-dir <dir> --guidance <name> --prompt <name> --spec -` with the handover, the
+STATE section, the guidance (usually empty) and the resume prompt as `=== ... ===` sections on
+STDIN: it preflights the pane, writes every file, checks them and launches the helper
+(`h-claude-compact.sh`) DETACHED itself. ONE call, because auto-compaction can fire between two
+tool calls and then nothing is written at all (AGC-46). `scripts/controller/compact-resume.sh
+<your-pane> <guidance-file> <prompt-file> <log>`, launched DETACHED (`setsid nohup … &`, never a
+`run_in_background` Bash call, which dies with the session), is the FALLBACK for a harness or a
+pane where the verb cannot run. `/compact` keeps background work (pi runs, Monitors, subagents)
+alive; `/clear` kills it. Procedure and exit codes: `AGENTS.md` "Successor restart of an
+interactive session" and the `controller-handover` skill §3a. A pi implementer never compacts:
+it yields (section 3).
 
 ## 1. Running a gate from the cockpit
 
