@@ -3141,7 +3141,9 @@ business; and AGC-51's suite budget, which the operator has deferred.
 
 ## AGC-56 — the only way to read admission occupancy is an mtime, and it LIES in both directions
 
-**State:** open, MEASURED 2026-12-16 by two sessions independently, twice-wrong before it was right ·
+**State:** DONE 2026-12-16 in `d72ca0dbf` (verb + holder record + the trap in the header, witnessed by
+`tests/test-gate-occupancy.sh`); the per-HOME reconciliation stays open as AGC-30 · MEASURED 2026-12-16 by
+two sessions independently, twice-wrong before it was right ·
 **Severity:** high (it is the same observability hole as AGC-55's third precondition, and it produced
 two contradictory reports of the SAME host within one hour) · **Owner:** vbpub-agctl ·
 **Links:** `scripts/controller/remote-gate.sh:224-247` (the lock files and `close_slots`),
@@ -3209,6 +3211,20 @@ broken guarantee. Its three shards legitimately took slots 1-3 and the `wp-aio` 
 to genuinely FREE slots 4-8. That is admission WORKING, and it matches the operator's stated
 overcommit-by-design rule with PSI as the only stop signal. The defects above stand; "admission let
 things run together" was never one of them.
+
+**Implemented 2026-12-16 (`d72ca0dbf`, `scripts/controller`).** `remote-gate.sh status --occupancy [host]`
+(`ctl gate-slots` forwards it unchanged) answers want 1: per slot `HELD` with the holder's `pid`, `run`,
+`weight`, `started_utc` and `controller_home`, or `FREE`; `STALE-RECORD` when a holder record survives a
+FREE flock; `UNREADABLE` (never `HELD`) for a slot file it cannot open. The read takes each slot's flock
+with `-n` and drops it at once, so a monitoring command can never hold a slot. Want 2: the acquisition
+loop writes `<host>.slot<N>.holder` beside each slot it takes and `close_slots --release` removes it on
+release, only in the process that owns the slots. Want 3: the header (`--help`), README, CONSUMERS and
+DESIGN-GUIDE state that `ls -la` answers a different question and that `/proc/locks` reports held inodes
+as free. The record carries `controller_home` so AGC-30's two-home reconciliation can attribute it later;
+that reconciliation is NOT done here. `tests/test-gate-occupancy.sh` (registered in `tests/run-suite.sh`,
+distinct from the local-slot `test-gate-slots.sh`) holds a slot through a REAL dry-run acquisition
+synchronised on FIFOs — no clock — and asserts HELD with the holder's pid, FREE after release, the record's
+removal, STALE-RECORD with a live and a reaped pid, UNREADABLE, the allow-list read and the `ctl` pass-through.
 
 **Not in scope:** the peer's campaign (unaffected in correctness — capped lanes, low PSI stayed ~2),
 and AGC-55's fix list, which this entry supplies the measurement tooling for.
