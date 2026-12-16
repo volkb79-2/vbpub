@@ -14,6 +14,7 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
+| KI-244 | OPEN (filed 2026-12-16: a fixture-shape defect is INVISIBLE to the full-tests gate, because the gate judges a real git checkout while the mutation campaign judges a `git ls-files` copy with no `.git`. The `cmru-v8.2.0` R2 burned two attempts this way: attempt 1 failed in 30 s on KI-243's missing hook sources, attempt 2 spent 390.95 s to reach a test that needs `.git` and died there, and the gate was green on BOTH heads — `6857 passed` on `06c55cd32` while that same commit's control failed `1 failed, 3683 passed`. Remedy in the detail section: a campaign-shaped pre-flight and a canary for every guard that resolves `Path(__file__).resolve().parents[2]`) | — |
 | KI-243 | FIXED IN THIS BRANCH (filed 2026-12-15 after the cmru-v8.2.0 R2 campaign produced 8 shards / 8 FAIL / 0 outcomes: the mutation fixture carried neither `scripts/controller/hx.sh` nor `mdt-cockpit/scripts/rollout-cockpit-tools.sh`, so the copied suite's `test_reference_hook_dry_run_never_contacts_host` exited 2 and the known-good control failed before any mutant was judged. Both tracked files are now part of `ROOT_CMRU_ARTIFACTS` as exact file pathspecs, and `test_project_fixture.py` carries a positive guard (copied test passes with `HOOK_ROLLOUT_SOURCE_ROOT` unset) plus a negative control that omits one source and requires the hook's verbatim setup error. Fixture/tooling only: `cmru/src`, `pyproject.toml` and `libraries` are byte-identical to the `cmru-v8.2.0` tag, so no new release is needed) | `f4b2203c2`, `34dee1b2b`, `177361a29` |
 | KI-239 | CLOSED/FIXED at `da1bbca49` (operator decision: option (b)). Current-main cleanup now fast-forwards only when local `main` is strictly behind; ahead or diverged local `main` is refused before any Git mutation with exact counts and remedies, and the unreachable rebase conflict cleanup is removed. Remote `assay-r0-r1` PASS is bound to `da1bbca49d8637caf31561de47c3e312e704564a` with R1 100.0% and empty missing line/branch lists. | `3dc5f5d5c`, `da1bbca49` |
 | KI-238 | FIXED IN THIS BRANCH (filed and fixed 2026-12-10 after the 8.1.0 release refused for a SHARED-checkout reason: `assert_local_main_not_ahead` refused whenever `refs/heads/main` was ahead of `origin/main`, but that ref is one object-store-wide ref any concurrent session advances, and the release never reads it — its worktree is reset to a fetched `origin/main` and `--ahead-check-ref` was the only escape. Ahead is now an advisory `MainDivergence` report that names the ahead files when they touch a released project's paths, and the check is fail-open; `--ahead-check-ref` is kept unchanged) | — |
@@ -5337,6 +5338,55 @@ sections 2, 3, 4 and 8.
 **Close when.** The six tests in sections 8.1-8.6 of the design document exist,
 and one release with the option enabled installs a verified, recorded artifact.
 
+
+## KI-244 - a fixture-shape defect is invisible to the full-tests gate, so two R2 attempts died at a green head
+
+**Status:** OPEN (filed 2026-12-16). Severity: high for R2 scheduling cost (not for the shipped product).
+Found while running the `cmru-v8.2.0` distribution campaign, after three attempts and ~40 minutes of
+mutation time that produced **zero outcomes**.
+
+**The asymmetry.** The mutation campaign copies its fixture with `git ls-files`, so the carried tree
+has **no `.git`**. `full-tests` runs in a real checkout. Any test that resolves
+`Path(__file__).resolve().parents[2]` and then needs Git passes under the gate and fails under the
+control.
+
+**Measured, both sides of the same commit `06c55cd32`:**
+- Gate (real checkout): `6857 passed, 6 skipped, 39 warnings in 687.83s`, verdict PASS.
+- Campaign control (fixture, no `.git`): `1 failed, 3683 passed, 47 skipped in 390.95s`,
+  `RuntimeError: could not resolve the fixture Git worktree: fatal: not a git repository`,
+  `FAILED tests/test_project_fixture.py::test_copied_suite_rollout_hook_test_succeeds_without_source_override`.
+
+**Attempt ledger (candidate, what killed it, time lost):**
+1. `42378c047` (the published tag): KI-243's missing hook sources, `exit 2` in ~30 s, no mutant judged.
+2. `3d9cb9ce9`: **KI-243 fixed** (the control got past it and ran a full suite), then the `.git`
+   requirement above, at 390.95 s. The gate had passed this head.
+3. `7eb486d03`: guards skip in a non-checkout. First attempt to judge mutants.
+
+**Why the close condition of KI-243 was not enough.** KI-243 asked for "a fixture copy carries both
+files and the copied suite's rollout test passes without `HOOK_ROLLOUT_SOURCE_ROOT`". That test was
+true at `06c55cd32` and the campaign still failed, because the *guard added to prove it* had its own
+`.git` dependency. A guard that cannot run under the control is not a guard for the control.
+
+**Fix (this entry is documentation; the remedy is a rule).** Before every R2 launch, run the
+campaign-shaped pre-flight — it costs about 60 s and would have prevented both losses:
+```
+python3 -I -c "import sys; sys.path.insert(0,'cmru/tools'); from pathlib import Path; import \
+  project_fixture as pf; pf.copy_project_fixture(repo_root=Path('.').resolve(), \
+  project_root=Path('.').resolve()/'cmru', workspace=Path('/tmp/preflight/ws'))"
+cd /tmp/preflight/ws/cmru && env -u HOOK_ROLLOUT_SOURCE_ROOT \
+  PYTHONPATH="src:../libraries/worktree/src" PYTHONDONTWRITEBYTECODE=1 \
+  /opt/mdt/venv/bin/python -m pytest tests/ -q -x -p no:estate_test_policy --cli-case-partial
+```
+The control runs with `-x`, so one failure is fatal: the pre-flight must use `-x` too.
+Every existing real-root test in `tests/test_project_fixture.py` already handled this
+(`tracked = ... if (repo_root / ".git").exists() else None`); only the two new guards did not.
+The durable form of the rule is a canary asserting that every test which resolves
+`parents[2]` either guards on `.git` or skips, so a future guard cannot reintroduce the gap silently.
+
+**Close when:** the campaign-shaped pre-flight is a documented, scripted step of the R2 launch
+procedure (not a paragraph in a backlog), and the canary above fails when a real-root test needing
+Git is added without its `.git` guard. A gate green alone must never be accepted as evidence for a
+fixture/tooling change.
 
 ## KI-243 - the mutation fixture omits the rollout hook's TWO source files, so the R2 known-good control fails before any mutant is judged
 
