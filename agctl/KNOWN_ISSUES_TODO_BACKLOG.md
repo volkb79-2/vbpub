@@ -2444,3 +2444,30 @@ review started. **This is the second measured instance of the class already in m
 "reviewer routes all expired": a route reading `invalid` is repaired by a RESEED, not by a re-login,
 when the codex copy is still valid.**
 
+
+**ADDENDUM, measured 2026-12-16T07:56Z — `--spec -` CRASHES AFTER WRITING, before launching.** The
+verb above was exercised exactly as this entry recommends and it hit an unhandled exception:
+
+```
+File "scripts/controller/ctl-compact.py", line 777, in compact
+    checks = file_report(reported, prompt_path)
+FileNotFoundError: [Errno 2] No such file or directory: '<stdin>'
+```
+
+**All four elements landed correctly** (HANDOFF gained block #84, STATE gained its section, the
+prompt was written), and then step 3's `file_report` tried to READ `handover_block`, which
+`parse_spec` had set to the PLACEHOLDER `Path("<stdin>")` (`:700`). So the one call that the whole
+entry is about **cannot complete in its documented stdin form** — it exits 1 with a traceback and
+never launches the helper. The caller is left in the recovery case the tool's own docstring describes
+(files written, nothing launched), which means the atomic path requires a FOURTH manual step and a
+second call — the exact exposure AGC-37 exists to remove.
+
+**Why the existing tests missed it:** the witnesses at `test-ctl-compact.py:688,732` pass `--spec
+<file>`, never `-`. The `-` arm is the one every agent will use, and it is the only arm with a
+placeholder path.
+
+**Wanted (fold into AGC-46, do not file separately):** for `--spec -`, `file_report` must either skip
+the spec-sourced element (its content was already validated in step 1b/2 from memory) or report it
+under a name that is not a filesystem path; and a witness must run the full `compact()` path with
+`--spec -` on STDIN and assert the helper launch is reached. A traceback is not a refusal: every other
+failure in this tool is a named exit-2/3/4 refusal, and this one is neither.
