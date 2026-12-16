@@ -947,9 +947,9 @@ home that wrote it instead of guessing from a pid.
 
 Rejected alternatives: reading mtimes (wrong in both directions, and the failure
 reads as a confident answer); parsing `/proc/locks` (wrong for held inodes);
-lets-`status`-take-a-slot (it would turn a read into an admission and starve the
-next lane); and letting the record be authoritative (it cannot be, because a
-killed writer's record outlives its lock).
+making `status` take the slot while it prints (it would turn a read into an
+admission and starve the next lane); and letting the record be authoritative (it
+cannot be, because a killed writer's record outlives its lock).
 
 ## Bounded session read-back
 
