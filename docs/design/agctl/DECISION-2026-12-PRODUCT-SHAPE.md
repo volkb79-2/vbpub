@@ -57,19 +57,40 @@ dependency for conditionals a block list already expresses.
 or data plus a tiny declarative grammar. Start pure-data; revisit only if a real template needs
 a construct a block list cannot express.
 
-## 3. Workflows live in config, versioned with the product
+**One research finding constrains the BLOCKS themselves:** a meaning-preserving change of prompt
+FORMAT swung accuracy by up to **76 points** on one model, and older prompting techniques were
+found to *hurt* newer models. Two consequences we should build in rather than discover:
+blocks must be versioned and a template must be able to pin the block versions it was validated
+with; and a block change is a conformance-suite trigger (§5), not a cosmetic edit.
 
-Workflow definitions (`impl+self-review`, `impl then separate review`, `complex package ->
-impl, holistic review`, ...) are **TOML**, shipped as defaults beside the product and overridable
-in `~/.config/agctl/` — the same two-layer rule already decided for `.env.controller`. A
-pre-shipped profile is selected by name; a site may define its own.
+## 3. Workflows: a generic EXECUTOR, with steps as config (research revised this)
 
-**Deliberately not decided yet: WHICH workflows to ship.** The shapes and their evidence are
-being researched (agent-orchestration practice: single-agent-with-self-review vs
-separate-context review vs multi-stage, and how frameworks represent workflow definitions as
-code/YAML/markdown). That research lands before any workflow names are fixed, so the shipped
-set is chosen from practice rather than from our habits. **No workflow shape is to be hard-coded
-in Python before that.**
+The research (`RESEARCH-2026-12-WORKFLOW-MODELS.md` §3) found that **every practitioner-grade
+framework defines control flow in CODE** — LangGraph (graph/state/edges), Temporal, CrewAI's
+`Flow` (`@start/@listen/@router`) — while **YAML survives only for declarative rosters**
+(`agents.yaml`/`tasks.yaml`), and knowledge/instruction lives in **markdown**. A bespoke YAML
+workflow DSL would be the one thing nobody in the field does at the control-flow level.
+
+So this section is **revised**, and the revision is the point of having done the research:
+
+- The framework ships a **generic workflow EXECUTOR**: a small, tested Python engine that
+  understands a fixed vocabulary of step kinds and their sequencing. **That executor is the code.**
+- A workflow is a **declarative INSTANCE** of that vocabulary — a list of ordered steps with
+  parameters — in **TOML**, shipped as defaults beside the product, overridable in
+  `~/.config/agctl/`. This is "code for control flow, config for the roster", the split the
+  evidence actually supports: the engine is never hard-coded to one workflow, and an operator
+  cannot invent semantics the engine does not already implement.
+- A site may define its own instance; it **cannot** define new step kinds without a release. That
+  boundary is the deliberate answer to "prevent hardcoding a workflow": hardcoding is eliminated,
+  and workflow *invention* is made a product decision rather than a config accident.
+
+**Deliberately not decided yet: WHICH workflows to ship.** The research gives the shapes worth
+shipping, but two of them are **thin on evidence** (§7 there: fresh-context reviewer vs
+self-review has no head-to-head study; "verify the fix" as its own round is unmeasured). So ship
+the two our practice actually uses and can defend — implement-with-self-review, and
+implement-then-separate-review — and treat the holistic/multi-stage profile as a NAME RESERVED
+FOR LATER, not an implemented workflow. **No workflow shape is to be hard-coded in Python before
+the executor exists.**
 
 ## 4. Live context advice — the monitor, the model, the contract
 
@@ -147,7 +168,23 @@ we rely on it. Shape:
 This exists because a template framework is only as good as the model's willingness to follow
 it. It is the answer to "how do we know our instructions still work after a model or prompt
 change", and it is explicitly **not** a per-run check. Design accepted now; delivery is a
-separate, larger unit. The workforce research below informs what the tasks should assert.
+separate, larger unit.
+
+**Three requirements the research added** (`RESEARCH-2026-12-WORKFLOW-MODELS.md` §5), each of
+which changes what a green result MEANS:
+
+1. **Score reliability, not one-shot capability: pass^k.** tau-bench measured GPT-4o at **pass^1
+   61.2% but pass^8 < 25%**. A single successful run of the conformance suite proves almost
+   nothing, so the suite must repeat a task k times and report consistency. This is the difference
+   between "the model can obey our template" and "the model reliably obeys it".
+2. **Held-out tasks.** SpecBench measured the visible-vs-held-out gap growing **28 points per
+   tenfold** task size. Held-out tasks are what distinguish conformance from memorisation.
+3. **Assert against a failure taxonomy.** MAST's 14 failure modes (system design, inter-agent
+   misalignment, task verification) give the suite a checklist rather than an ad-hoc set; each
+   role's task set should name which modes it exercises.
+
+Mechanical scoring follows IFEval's model: constraints that a program can verify, so the suite
+does not depend on an LLM judge for its core claims.
 
 ## 6. Overarching, role-independent features
 
