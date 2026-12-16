@@ -269,6 +269,7 @@ ESTATE_CMD_ENV = "CTX_ESTATE_CMD"
 ESTATE_BATCH_ENV = "CTX_ESTATE_BATCH_SECONDS"
 ESTATE_BATCH_SECONDS = _controller_value("estate_batch_seconds")
 ESTATE_TIMEOUT = 20.0  # the collector's whole wall clock: a hook call must never hang on it
+REASON_LIMIT = 160      # one bounded reason line: a path or a message, never the call's arguments
 NOTE_TRUNCATED = "\n~ [truncated at the hook cap]"
 HANDOFF_TAIL_BYTES = 400_000  # the newest handover block is read from the file's tail
 TAIL_BYTES = 400_000   # the transcript tail the fill and the compact_boundary are read from
@@ -774,10 +775,11 @@ def estate_note(args: argparse.Namespace, state: Path | None, session: str, who:
             write_state(key, {**stored, "failed_at": moment, "failure": reason})
             if reason == failure:
                 return None
-            return "ESTATE FAILED: " + bounded_line(reason, BLOCKED_REASON_LIMIT)
+            return "ESTATE FAILED: " + bounded_line(reason, REASON_LIMIT)
         digest = text
         stored = {"collected_at": moment, "digest": text, "failure": "",
                   "emitted": emitted if emitted is not None else text}
+        emitted = stored["emitted"]  # the first collection IS the baseline: it must stay silent
     if digest is None or digest == emitted:
         if not cached:
             write_state(key, stored)
