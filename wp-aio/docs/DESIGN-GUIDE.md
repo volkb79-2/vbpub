@@ -13,3 +13,9 @@ The public edge is already a separate host service. Keeping TLS termination ther
 The runtime should accept an empty site and content from either official WXR or salvage tooling. Site-specific domains, page slugs, and import rules belong to data and later migration workflows, not the shared Compose template. The persistent database and WordPress volumes preserve content without prescribing how it arrived.
 
 A later original-domain cutover is an explicit routing and DNS decision. Silently embedding an export's former domain in the stack would make the project non-generic and could misroute an unrelated site.
+
+## Image-managed salts and forwarded scheme
+
+When the pinned WordPress image initializes a site without `wp-config.php` and receives WordPress environment settings, its entrypoint copies `wp-config-docker.php` and replaces each `put your unique phrase here` salt placeholder with a digest derived from random bytes. The scaffold therefore does not supply shared salts. The generated keys persist in `wp-config.php` inside the persisted WordPress data volume; rotating them is an operation on that file within the volume, not an image or Compose update.
+
+The image's `wp-config-docker.php` sets `$_SERVER['HTTPS']` when `HTTP_X_FORWARDED_PROTO` contains `https`. This documents the image-side behavior only: it does not prove that the deployed edge forwards the header or that HTTPS works end to end. Host-side verification remains pending in WPA-9.
