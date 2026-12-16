@@ -2295,3 +2295,44 @@ carried out):** `~/.claude/projects/<project>/<sessionId>.jsonl`, one JSON objec
    two markers, one `compactMetadata`. Never commit a real transcript.
 6. Tests on the registered agctl lane; the reader must refuse an unknown entry shape by
    file:line, as the Pi reader does.
+
+## AGC-45 — `*.sample.toml` is the wrong NAME for shipped product defaults, and `~/.config/agctl/` is read by nothing
+
+**State:** open, operator-directed 2026-12-16 (*"currently we use all `.sample` in `agctl/src/agctl` but `.defaults` seems more fitting. the user overrides as desired in its `~/.config/agctl/`"*) · **Severity:** medium (naming + a migration, but the migration is a correctness gap) · **Owner:** vbpub-agctl · **Links:** `src/agctl/{providers,routes,accounts}.sample.toml`, `src/agctl/cli.py:275,363,735,752` (`_named_registry` defaults to `resolved.home`), `src/agctl/config.py:382`, `pyproject.toml` package-data, `docs/design/agctl/DECISION-2026-12-PRODUCT-SHAPE.md` §4b, AGC-44
+
+**Problem (two facts, measured).**
+1. **The names say "example" for files that are product DEFAULTS.** `providers.sample.toml`,
+   `routes.sample.toml`, `accounts.sample.toml` are committed so an adopter has a working
+   starting point, but "sample" reads as "copy this", while the loader deliberately REFUSES to
+   fall back to them (`providers.py:36`, `accounts.py:40` say so in their own docstrings).
+   `.defaults.toml` states the real contract: shipped defaults, replaced per release, overridden
+   per file in `~/.config/agctl/`.
+2. **`~/.config/agctl/` is read by NOTHING.** Measured: `grep -rn XDG_CONFIG_HOME src/agctl/`
+   finds no reference; `cli.py`'s `_named_registry` defaults to `resolved.home`
+   (`$CONTROLLER_HOME`, i.e. `~/controller`), and `config.py:382` does the same for `agctl.toml`.
+   The operator's agreed live-config home is therefore ignored, and a value placed there does
+   nothing — silently.
+
+**Wanted.**
+1. **Rename the three files to `*.defaults.toml`** and update all references — `pyproject.toml`
+   package-data, `README.md:163`, `CHANGES.md:201,246`, `docs/CONSUMERS.md:12-18`,
+   `docs/DESIGN-GUIDE.md:143`, `docs/design/agctl/DESIGN.md:26,75,155`,
+   `docs/design/agctl/PLAN-2026-12-13-controller-seat.md:93`, and the five test files
+   (`test_accounts`, `test_providers`, `test_routes`, `test_status_providers`,
+   `test_cli_entry:181-199`, `test_provider_route_cli:701`). **One change, not a half-rename** —
+   `test_cli_entry:181` already proves a wheel missing the files fails CONSUMERS.md, so a partial
+   rename is detectable but only if the test set is updated atomically.
+2. **Gain the `~/.config/agctl/` layer in ONE resolver used by every reader**, precedence:
+   `~/.config/agctl/<name>` → `$CONTROLLER_HOME/<name>` (WARN: legacy path, names the file) →
+   shipped `<name>.defaults.toml` (WARN: using a shipped default, names it). `--registry`/`AGCTL_TOML`
+   keep overriding everything. A value in `~/.config/agctl/` must never be silently ignored again.
+3. **A shipped per-model price default** (`models.defaults.toml`) matching the new
+   `[[model_price]]` shape (decision §4b), so a fresh install can price the listed models with no
+   operator action, and an override in `~/.config/agctl/agctl.toml` wins.
+4. **Witnesses**: a fixture HOME with `~/.config/agctl/` and a legacy file that DISAGREE, asserting
+   the config one wins and the legacy hit WARNS; and the same with only a shipped default,
+   asserting the default loads and warns. Plus a rename test: every documented path in
+   CONSUMERS.md exists in the built wheel.
+
+**Not in scope:** moving the legacy files. The migration reads legacy second; a host moves its
+own files when it is ready.
