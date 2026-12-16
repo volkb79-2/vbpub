@@ -163,7 +163,11 @@ services:
       - "8080:8080"
 
     environment:
-      - DATABASE_HOST={{ db.postgres.name }}
+      # The other stack's SERVICE name: both stacks join the shared workspace
+      # network, so its compose service name resolves as a hostname. A stack
+      # template cannot read another stack's config table (`db.postgres` is not
+      # in this stack's render context).
+      - DATABASE_HOST=postgres
     networks:
       - workspace
 
@@ -290,7 +294,7 @@ has `[deploy]`.
 | a secret in `environment:` | a `[<stack>.secrets]` directive plus `secrets:` in compose and a `*_FILE` env var in the image |
 | a service that runs once | a `post_compose` hook (§2f) |
 | `depends_on` | `requires = ["stack:<path>:healthy"]` in the dependent stack's source |
-| `deploy:` key | unchanged if you use Swarm/`replicas`; absent in ordinary stacks, hence §4 |
+| compose `deploy:` key (Swarm `replicas`) | carry it as your compose runtime needs; CIU never interprets it. The `deploy` that §4 guards is CIU's own `[deploy]` table |
 | several compose files (`-f a -f b`) | one template per STACK; profiles (`--profile`) select stacks, not file merges |
 
 Ordering matters: `requires`/`provides` (S4.2) are linted as a graph by

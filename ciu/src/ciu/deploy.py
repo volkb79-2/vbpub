@@ -91,6 +91,7 @@ from .workspace_env import (
     WorkspaceEnvError,
     bootstrap_env_init,
     bootstrap_workspace_env,
+    refuse_offline_gid,
     enforce_standalone_root,
     ensure_workspace_network,
     generated_facts_path,
@@ -6894,6 +6895,12 @@ def _run(args: argparse.Namespace, raw: list[str]) -> int:
         _run_info("No action specified; defaulting to --deploy")
     rc = 0
     deploy_needs_preflight = any(a in ("deploy",) for a in actions)
+    if deploy_needs_preflight and not args.dry_run:
+        # CIU-248: an offline root's identity carries the placeholder Docker
+        # group id. Refuse BEFORE the workspace network create below, so a
+        # deploy attempt neither mutates the host nor fails later with an
+        # unrelated Docker error; renders, graph and check stay unaffected.
+        refuse_offline_gid()
     if deploy_needs_preflight:
         # CIU-205: refuse a selection that conflicts with this checkout's
         # opt-in selection record before any render or Docker mutation; the

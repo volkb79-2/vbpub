@@ -656,8 +656,8 @@ def _detect_docker_gid() -> str:
             "DOCKER_GID=<gid>. A root whose lane only renders and validates "
             "needs neither: declare `offline = true` in the `[ciu]` table of its "
             "own ciu.global.defaults.toml.j2 (CIU-248). A root that STARTS "
-            "containers needs a socket (`ciu env generate --online` re-derives "
-            "one on such a root)."
+            "containers needs a socket, and on a host that has one "
+            "`ciu env generate --online` derives the gid for such a root."
         )
 
 
