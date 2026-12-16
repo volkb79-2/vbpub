@@ -243,7 +243,7 @@ read_topic() {
   # The file decides; there is no list of which topics "have a handoff".
   # A HANDOFF slice is printed when the topic HAS a HANDOFF.md (the file decides, not a
   # list of topic names: a project trove's handoff was silently dropped by the old
-  # hard-coded `TOPICS_WITH_HANDOFF`). A registered topic without the file keeps its
+  # hard-coded handoff list). A registered topic without the file keeps its
   # historical silent behaviour; a derived PROJECT role always reports its slice, so a
   # restarting session is told "no HANDOFF.md here" instead of silently getting nothing.
   # Every topic slice includes the HANDOFF, printed as the newest RESUME block or as a
@@ -313,13 +313,13 @@ project_role() {
   # PI_CTL_NAME is the authority inside a managed pane: vbpub-<project> -> <project>.
   if [[ -n $name && $role == "$name" ]]; then
     suffix=${name#vbpub-}
-    if [[ -n $suffix && $suffix != . && $suffix != .. && $suffix != */* && -d $state/$suffix ]] &&
+    if [[ -n $suffix && $suffix != . && $suffix != .. && $suffix != */* && ! -L $state/$suffix && -d $state/$suffix ]] &&
       state_file_is_readable "$state/$suffix/STATE.md"; then
       printf '%s\n' "$suffix"; return 0
     fi
   fi
   # Otherwise the role IS the directory name, when its STATE.md is a readable regular file.
-  if [[ -d $state/$role ]] && state_file_is_readable "$state/$role/STATE.md"; then
+  if [[ ! -L $state/$role && -d $state/$role ]] && state_file_is_readable "$state/$role/STATE.md"; then
     printf '%s\n' "$role"; return 0
   fi
   return 1

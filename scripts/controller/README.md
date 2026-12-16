@@ -167,8 +167,11 @@ copying it into the shared programme directory. A directory without a valid
 project role.
 
 `ctl new <project> --account <registered-label>` creates the shipped STATE
-skeleton and prints a copy-pasteable Claude launch. The output lists registered
-account labels, but registration is not proof of live authentication; see the
+skeleton and prints a copy-pasteable Claude launch only when live login is
+confirmed. Anthropic labels are checked with `claude auth status --json` in the
+registered config home. Open Design gateway labels report `login: unknown` and
+are refused because no live identity probe exists; registration and local key
+readiness are not authentication. See the
 [role-creation rationale](docs/DESIGN-GUIDE.md#derive-project-controller-roles-from-state)
 and the [consumer example](docs/CONSUMERS.md#start-a-project-controller).
 

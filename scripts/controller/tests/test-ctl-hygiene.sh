@@ -122,13 +122,19 @@ has 'S1 state/handovers/vbpub-assay-successor.md: not-a-programme-controller' \
 mkdir -p "$S/freshrole"; : > "$S/freshrole/STATE.md"
 : > "$S/handovers/vbpub-freshrole-successor.md"
 touch -d @1700000000 "$S/handovers/vbpub-freshrole-successor.md"; touch -d @$((1700000000 + 86401)) "$S/freshrole/STATE.md"
+mkdir -p "$ROOT/outside-role"; : > "$ROOT/outside-role/STATE.md"
+ln -s "$ROOT/outside-role" "$S/linked-role"
+: > "$S/handovers/vbpub-linked-role-successor.md"
 : > "$S/handovers/vbpub-03-successor.md"; : > "$S/handovers/notes.md"; mkdir "$S/handovers/sub"
 hyg
 has 'S1 state/handovers/vbpub-freshrole-successor.md: 24.0 h older than state/freshrole/STATE.md' \
   'a new STATE.md-derived role is accepted by the successor scan'
+has 'S1 state/handovers/vbpub-linked-role-successor.md: not-a-programme-controller' \
+  'a symlinked role directory does not register an outside STATE.md for hygiene'
+lacks 'S1 .*24.0 h older than state/linked-role/STATE.md' 'the symlinked STATE.md is not used as a successor baseline'
 has 'S1 state/handovers/vbpub-03-successor.md: not-a-programme-controller' 'a numbered successor is not a programme controller'
 has 'S1 state/handovers/notes.md: not-a-programme-controller' 'any other file is reported'
-[[ $(grep -c '^HYGIENE S1' "$ROOT/out") == 4 ]] || { cat "$ROOT/out" >&2; fail 'the findings should be stale platform/freshrole plus two non-role files'; }
+[[ $(grep -c '^HYGIENE S1' "$ROOT/out") == 5 ]] || { cat "$ROOT/out" >&2; fail 'the findings should include the unregistered symlink successor'; }
 
 # --- B1 closed backlog. entry <heading> <status line or ''> <total bytes>: an entry of exactly that size.
 entry() {

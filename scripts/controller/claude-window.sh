@@ -131,7 +131,13 @@ done
 # env -u them, so the new window is a genuinely separate session (a leaked id is how a "new" window
 # resumes the old one). The account route (CLAUDE_OD_ACCOUNT) is set, never inherited.
 env_unset='-u CLAUDE_CODE_SESSION_ID -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT'
-pane_command="env $env_unset $pane_command"
+launch_command=$pane_command
+pane_env=()
+[[ -v RESUME_READ_STATE ]] && pane_env+=("RESUME_READ_STATE=$RESUME_READ_STATE")
+[[ -v CTX_STATE_DIR ]] && pane_env+=("CTX_STATE_DIR=$CTX_STATE_DIR")
+pane_command="env $env_unset"
+for assignment in "${pane_env[@]}"; do pane_command+=" $(shell_quote "$assignment")"; done
+pane_command+=" $launch_command"
 
 pane=$(tmux new-window -d -P -F '#{pane_id}' -t "$current_session" -n "$name" -c "$cwd" "$pane_command") || {
   echo 'ERROR: tmux new-window failed' >&2; exit 2; }
