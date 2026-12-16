@@ -8,10 +8,22 @@ unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CO
 unset PI_ROUTE PI_MODEL PI_THINKING PI_SESSION_DIR PI_LIVE
 unset OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2 CONTROLLER_OD_STATE
 unset PI_EXTRA_ARGS PI_REVIEW_MAX_SECONDS PI_REVIEW_MAX_STREAM_BYTES PI_REVIEW_POLL_SECONDS PI_REVIEW_KILL_WAIT_SECONDS
+# THE FIXTURE OWNS THE TRANSPORT. The launcher resolves `.env.controller` beside
+# itself (the repo's, or a mutation variant's), which ships `PI_TRANSPORT=rpc`
+# (AGC-50), while this fake `pi` speaks only the print stream: an un-named launch
+# would deadlock in the rpc driver. A caller export is the highest layer, so this
+# suite decides the transport itself instead of inheriting a shipped default
+# (AGC-57). rpc argv/record cases live in test-pi-rpc.sh, whose fake answers
+# JSON-RPC.
+export PI_TRANSPORT=print
 # The run mode is the wrapper's own switch (review vs implementer) and the
 # launcher always exports it for its own child: an ambient value must not decide
 # what the DIRECT pi-impl.sh launches below run under.
 unset PI_RUN_MODE PI_REVIEW_WRAPPER
+# A harness that exports AGENT_ROLE (a pi run does, as AGENT_ROLE=implementer)
+# makes every PI_RUN_MODE=review launch refuse with "two different roles", so
+# this check unsets it like the other ambient selectors (AGC-57).
+unset AGENT_ROLE
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 SRC=${PI_REVIEW_SCRIPT:-$SCRIPT_DIR/../pi-review.sh}
 # The three .done readers are judged here on the marker the launcher itself
@@ -289,9 +301,19 @@ check_other_account_for_github2() {
 
 # M2: pi-review.sh sets only PI_ROUTE and PI_REPORT -- it names NO thinking
 # level -- so a review whose controller.local.env names none runs at the
-# pi-impl.sh default `high`, the same as an implementer (rule of 2026-11-29,
-# P-plat-CTX item 2). The shared fixture pins PI_THINKING="max", which would
-# hide this, so this case swaps the file out and restores it afterwards.
+# committed default thinking level (`high` today, the same as an implementer;
+# rule of 2026-11-29, P-plat-CTX item 2). The shared fixture pins
+# PI_THINKING="max", which would hide this, so this case swaps the file out and
+# restores it afterwards.
+#
+# The expectation is READ from the launcher's own `.env.controller` rather than
+# pinned as a literal: `high` is a shipped default, and a case about precedence
+# must not turn red when estate policy moves a default that has nothing to do
+# with the mechanism it tests (AGC-57: the AGC-50 transport flip did exactly
+# that to two other files).
+REVIEW_DIR=$(cd -- "$(dirname -- "$SRC")" && pwd -P)
+COMMITTED_THINKING=$(awk -F= '$1 == "PI_THINKING" { print substr($0, length("PI_THINKING") + 2); exit }' "$REVIEW_DIR/.env.controller")
+[[ -n $COMMITTED_THINKING ]] || fail "$REVIEW_DIR/.env.controller does not name PI_THINKING"
 check_default_thinking_without_local_env() {
   local env_file=$CONTROLLER_ROOT/controller.local.env saved=$ROOT/controller.local.env.saved rc=0
   cp -- "$env_file" "$saved"
@@ -306,11 +328,11 @@ ENV
     cat "$ROOT/rev-default-thinking.launch.log" >&2
     fail "a review without a local PI_THINKING exited $rc"
   fi
-  argv_has '--thinking high' 'a review with no local PI_THINKING runs at the high default'
+  argv_has "--thinking $COMMITTED_THINKING" 'a review with no local PI_THINKING runs at the committed default thinking level'
   # argv_has() reports failure by calling fail, which exits the run, so it can
   # never be negated with `!`: a matching argv must be checked directly here.
-  [[ $(last_argv) != *'--thinking max'* ]] \
-    || fail "a review with no local PI_THINKING does not run at max (argv: $(last_argv))"
+  [[ $COMMITTED_THINKING == max || $(last_argv) != *'--thinking max'* ]] \
+    || fail "a review with no local PI_THINKING still runs at max (argv: $(last_argv))"
 }
 
 # An automatic implementer route records the account only on its session

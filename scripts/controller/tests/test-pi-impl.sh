@@ -22,6 +22,14 @@ unset PI_CODING_AGENT_DIR FAKE_PIDNS_WRAPPER_RC FAKE_PI_AUTH_CHECK_RC
 # The committed default is PI_CTL_PIDNS=off; the checks below pin the sandbox contract, so they run
 # with the switch explicitly on. check_pidns_switch is the one that measures the off path.
 export PI_CTL_PIDNS=on
+# THE FIXTURE OWNS THE TRANSPORT. The copied `.env.controller` ships
+# `PI_TRANSPORT=rpc` (AGC-50), but this fake `pi` speaks only the print stream, so
+# every un-named launch would either refuse for a missing rpc driver or deadlock
+# in the rpc driver. A caller export is the highest layer, so it decides the
+# transport no matter what the copied (or symlinked, mutilated) file says, and a
+# shipped default that moves again cannot change what this suite asserts. Cases
+# that need rpc are test-pi-rpc.sh's, whose fake answers JSON-RPC.
+export PI_TRANSPORT=print
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 PI_IMPL_SOURCE=${PI_IMPL_SCRIPT:-$SCRIPT_DIR/../h-pi-job.sh}
 JOB_STATUS=${JOB_STATUS_SCRIPT:-$SCRIPT_DIR/../job-status.sh}

@@ -17,6 +17,11 @@ unset CONTROLLER_OD_STATE CONTROLLER_RUN_FORCE CONTROLLER_RUN_TOKEN
 unset CONTROLLER_GATE_LOCK CONTROLLER_GATE2_LOCK CONTROLLER_GATE_LOCK_DIR
 unset PI_ROUTE PI_MODEL PI_THINKING PI_SESSION_DIR PI_RUN_MODE PI_EXTRA_ARGS
 unset PI_TRANSPORT PI_RUN_CTL_FROM PI_LIVE PI_EMPTY_RETRY_LIMIT PI_REPORT
+# A harness that exports AGENT_ROLE (a pi run does, as AGENT_ROLE=implementer)
+# makes every PI_RUN_MODE=review case refuse with "two different roles", so this
+# check unsets it like the other ambient selectors. Measured 2026-12-16 running
+# this file by hand from a pi session; the gate's clean environment hides it.
+unset AGENT_ROLE
 unset OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2 BASH_ENV ENV PI_CODING_AGENT_DIR
 unset FAKE_PIDNS_WRAPPER_RC
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -72,6 +77,21 @@ if [[ -d $PI_IMPL_SOURCE_DIR/pi-shims ]]; then
   cp -a -- "$PI_IMPL_SOURCE_DIR/pi-shims" "$TEST_CONTROLLER/pi-shims"
 else
   cp -a -- "$SCRIPT_DIR/../pi-shims" "$TEST_CONTROLLER/pi-shims"
+fi
+# THE FIXTURE OWNS THE TRANSPORT, not the product's shipped value. The copied
+# `.env.controller` above is the committed default set, so a transport case that
+# names nothing would silently assert whatever the estate happens to ship:
+# AGC-50 flipped `PI_TRANSPORT` print -> rpc and the case below that launches with
+# an explicitly empty caller went red while the wrapper was correct (empty falls
+# back to the file's value, L8). Remove the line from the COPY, so a transport
+# case can only pass on the value IT names -- a caller export, a host file this
+# suite writes, or the wrapper's own empty/unset fallback (`print`) -- and a
+# shipped default that moves again cannot decide what this suite asserts.
+# The same applies to a mutation variant's directory: it carries a copy too.
+[[ -r $TEST_CONTROLLER/.env.controller ]] || fail 'the fixture has no copied .env.controller'
+sed -i '/^PI_TRANSPORT=/d' "$TEST_CONTROLLER/.env.controller"
+if grep -qE '^PI_TRANSPORT=' "$TEST_CONTROLLER/.env.controller"; then
+  fail 'the fixture still carries a PI_TRANSPORT line: a shipped default would decide the transport cases'
 fi
 # -L: pi-impl.sh is a migration SYMLINK to h-pi-job.sh; copy the script, not a
 # link that would resolve inside $TEST_CONTROLLER where h-pi-job.sh is absent.
@@ -1190,7 +1210,10 @@ contains "$ROOT/$run.launch.log" 'rpc' 'transport: the refusal does not name the
 [[ ! -e $RUNS/$run.done ]] || fail 'transport: the refused launch wrote a completion marker'
 [[ ! -e $RUNS/$run.jsonl ]] || fail 'transport: the refused launch wrote a stream'
 
-# An empty (or unset) value keeps the print argv byte for byte.
+# An empty (or unset) value keeps the print argv byte for byte. The fixture's
+# `.env.controller` carries NO PI_TRANSPORT line (deleted at its copy above), so
+# with no caller value and no host file value the wrapper's own fallback decides:
+# that is the mechanism under test, not a value the estate ships.
 TRANSPORT_ENV=()
 run=print-rpc
 rc=0
@@ -1218,8 +1241,8 @@ wait_bg "$run" 0
 argv_elements
 argv_has_pair --mode rpc 'precedence: the caller PI_TRANSPORT=rpc lost to controller.local.env'
 # The file says rpc here: an unset caller AND an explicitly empty caller both
-# take it. With `print` in the file this case could not fail (print is the
-# default), which is what the review objected to.
+# take it. With `print` in the file this case could not fail (`print` is the
+# wrapper's empty/unset fallback), which is what the review objected to.
 sed -i '$d' "$CONTROLLER_ROOT/controller.local.env"
 printf 'PI_TRANSPORT="rpc"\n' >> "$CONTROLLER_ROOT/controller.local.env"
 TRANSPORT_ENV=()
