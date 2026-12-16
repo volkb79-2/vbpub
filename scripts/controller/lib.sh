@@ -1616,7 +1616,12 @@ review_receipt_pending() {
 review_receipt_owned_by_parent() {
   local path=$1 parent_pid=${PPID:-} owner_pid='' owner_ticks='' state='' token live_ticks
   local wrapper_script='' expected_wrapper='' run_name='' arg index=2
-  local -a parent_argv=() positional=()
+  # NOT 'positional': that name is a global SCALAR in pi-run-ctl.sh and
+  # pi-ctl-send.sh, which source this file. A same-named local ARRAY here made
+  # the linter report the positional counter increment in those scripts as an
+  # array/scalar type conflict (SC2178/SC2128), failing the registered 'suite'
+  # lane shellcheck stage on a run where neither script had changed at all.
+  local -a parent_argv=() positional_args=()
   [[ -n $path && $parent_pid =~ ^[0-9]+$ && -f $path && ! -L $path && -r $path ]] || return 1
   while IFS= read -r token; do
     case $token in
@@ -1652,14 +1657,14 @@ review_receipt_owned_by_parent() {
       --report=* | --base=* | --implementer-run=* | --account=*)
         (( index += 1 ))
         ;;
-      *) positional+=("$arg"); (( index += 1 )) ;;
+      *) positional_args+=("$arg"); (( index += 1 )) ;;
     esac
   done
-  (( ${#positional[@]} == 3 )) || return 1
+  (( ${#positional_args[@]} == 3 )) || return 1
   run_name=${path##*/}
   [[ $run_name == *.review ]] || return 1
   run_name=${run_name%.review}
-  [[ ${positional[2]} == "$run_name" ]]
+  [[ ${positional_args[2]} == "$run_name" ]]
 }
 
 review_receipt_clear() {
