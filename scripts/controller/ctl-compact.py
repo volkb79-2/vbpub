@@ -315,8 +315,9 @@ def parse_spec(text: str) -> dict[str, str]:
     missing = [name for name in SPEC_SECTIONS if name not in sections]
     if missing:
         raise Refusal(
-            f"--spec is missing {', '.join(missing)}; all four sections are required "
-            "(an absent section would leave a successor with nothing)"
+            f"--spec is missing {', '.join(missing)}; all four MARKERS are required "
+            "(an absent marker is ambiguous; an EMPTY GUIDANCE body is the bare `/compact` and "
+            "is the normal case)"
         )
     return sections
 
