@@ -44,7 +44,14 @@ def test_generate_env_resolves_root_then_announces_created_path(monkeypatch, tmp
         return root
 
     monkeypatch.setattr(deploy, "resolve_env_root", resolve)
-    monkeypatch.setattr(deploy, "bootstrap_env_init", lambda value: (env_path if value == root else None))
+    # CIU-248 gave the seam keyword parameters (`allocation_lock_held`,
+    # `offline`, `online`); the stub follows the seam and absorbs them, because
+    # this test's subject is the resolver->initializer wiring, not the flags.
+    monkeypatch.setattr(
+        deploy,
+        "bootstrap_env_init",
+        lambda value, **_kwargs: (env_path if value == root else None),
+    )
 
     assert deploy.action_generate_env(tmp_path / "defined", tmp_path / "hint") == 0
     assert calls == [(tmp_path / "hint", tmp_path / "defined")]
