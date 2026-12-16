@@ -2948,3 +2948,67 @@ this resolver are missing.
 LOGGED OUT (2-byte auth.json) and are NOT this join; the live ones are `~/.pi-codex-<account>`. And
 the falsity was in the BRIEF the controller wrote, not in the agent -- the agent signed exactly what it
 was told, so the failure is a controller-side contract defect, not an implementer error.
+
+## AGC-54 — `remote-gate.sh`'s documented `[-- extra run-gate args...]` cannot deliver a LANE-level flag; the second `--` it needs is undocumented
+
+**State:** open, MEASURED 2026-12-16 by the `vbpub-54` peer session on a real six-shard launch, mechanism
+re-verified HERE against the source · **Severity:** medium (every caller that needs a lane-level flag —
+`--shard K/N` above all — loses a whole multi-shard gate to a 2-second ERROR and cannot tell why from
+the usage line) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/remote-gate.sh:98-110` (the
+`extra` strip loop), `:315` (the single `--` insertion), `:310-314` (`run_args`),
+`scripts/netcup/runner/remote-gate.py:683` (`EXTRA=(@@EXTRA@@)`), `:903`
+(`args+=("${EXTRA[@]}")`), `:1567` (`r.add_argument("extra", nargs="*")`), AGC-49 (same file, same
+"the wrapper's argv contract is not what it looks like" family)
+
+**Problem (measured).** The documented pass-through form is
+
+```text
+remote-gate.sh <host> <pdir> <lane> <sha> [-- extra run-gate args...]
+```
+
+and it works for flags run-gate itself understands. It FAILS for a flag the LANE must receive. The peer's
+case is the cmru `r2` shard launch:
+
+```text
+remote-gate.sh r1002 cmru r2 <sha> --base X --collect-store cmru/.assay -- --shard 2/8
+```
+
+All six shards returned `verdict=ERROR exit_code=2`, reason
+`"--shard, --merge-shards, … are assay-only; lane 'r2' has kind 'command'"`.
+
+**Mechanism, re-verified here.** `remote-gate.sh:315` renders
+`${extra[@]+-- "${extra[@]}"}` — that inserts the `--` separator exactly ONCE, and it separates
+remote-gate.py's own arguments. The caller's `--` is *already consumed* by the arg loop, so the python
+side records `EXTRA=['--shard','2/8']`; then `remote-gate.py:903` does `args+=("${EXTRA[@]}")`, putting
+`--shard` immediately after the LANE word in run-gate's argv, which is exactly run-gate's own option
+position. run-gate therefore rejects it.
+
+The form that works needs a SECOND marker from the caller:
+
+```text
+remote-gate.sh r1002 cmru r2 <sha> --collect-store cmru/.assay -- --base X -- --shard 2/8
+```
+
+The second `--` survives the strip loop (`remote-gate.sh:98-110` keeps unrecognised elements in `kept`
+verbatim), so EXTRA becomes `['--','--shard','2/8']` and run-gate sees its end-of-options marker before
+the lane flag. The peer confirmed it by reading `extra` in each run's own `meta.json`: working run
+`['--','--shard','2/8']`, failing run `['--shard','2/8']`.
+
+**Second defect — the dry run cannot catch this.** `CONTROLLER_REMOTE_DRYRUN=1` printed
+`slots [1] of 8 … dry run, nothing sent` for the BAD argv and the real launch then failed seconds later.
+Dry-run validates slots and the commit; it does not echo the resolved EXTRA array, so the one thing a
+dry run is most needed for — "what argv will actually reach the lane" — is the one thing it does not
+show.
+
+**Wanted.**
+1. Make the ONE-marker form work by construction: insert the separator before EXTRA in the rendered job
+   (`remote-gate.py:903` → `args+=(-- "${EXTRA[@]}")`, or strip a caller-supplied leading `--` so both
+   spellings converge on the same argv). Callers should not have to know a second `--` exists.
+2. Failing (1), the usage line must state the two-marker form explicitly, with the cmru `r2 --shard`
+   example, and the reason (the first `--` belongs to remote-gate.py).
+3. `CONTROLLER_REMOTE_DRYRUN` should print the resolved `EXTRA` array (and the rendered run-gate argv)
+   so a wrong pass-through is caught in 2 seconds instead of after six shards fail.
+
+**Not in scope:** the cmru `r2` lane declaration (the peer worked around it and recorded it in its own
+state), and `--collect-store` / `--store-max-mib`, which are validated by the wrapper itself
+(`remote-gate.sh:64-72`) and behaved correctly.
