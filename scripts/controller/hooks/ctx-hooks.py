@@ -23,9 +23,11 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                      and CONTINUE;
                    controller 200k (INFORM) and 250k (URGE): reach a voluntary
                      stop for compaction at the next semantic boundary: write
-                     the handover (controller-handover skill) and launch
-                     scripts/controller/compact-resume.sh DETACHED on its own
-                     pane; 250k says it more urgently;
+                     the handover (controller-handover skill) and hand it to
+                     `ctl compact --spec -` as ONE call (its payload carries
+                     the handover, the STATE section, the guidance and the
+                     resume prompt), because auto-compaction can fire between
+                     two tool calls; 250k says it more urgently;
                    controller from 300k (FORCE): see pre-tool-use; every tool
                      call prints how many grace calls are left;
                    agent (an Agent-tool subagent or a spawned session) from its
@@ -37,8 +39,9 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
   pre-tool-use   the forced yield (controller kind only; never in a subagent):
                  from FORCE_AT (300k) the first FORCE_GRACE (5) tool calls pass;
                  after that every call is DENIED (PreToolUse permissionDecision
-                 deny) with the instruction to write the handover, launch
-                 compact-resume.sh detached on the session's own pane and end
+                 deny) with the instruction to write the handover, hand it to
+                 `ctl compact --spec` (or launch compact-resume.sh detached on
+                 the session's own pane where the verb cannot run) and end
                  the turn. ALLOW-LIST (always passes, not counted):
                    Write/Edit/MultiEdit of a file under the state directory, of
                    the role's OWN plan file (plan_path: `<state>/<role>/plan.yaml`,
@@ -52,7 +55,10 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                    resume-read.sh prints HANDOFF.md through a Bash call, which
                    registers no Read (review H1);
                    the `Skill` tool for `controller-handover`;
-                   a Bash call that is ONLY the launch of compact-resume.sh or
+                   a Bash call that is ONLY this checkout's `ctl compact` (the
+                   atomic verb: its `--spec -` payload arrives as a QUOTED
+                   heredoc, whose body is data and is NOT scanned for chain
+                   operators) or ONE launch of compact-resume.sh or
                    clear-resume.sh (optional `setsid`/`nohup`/`bash` prefix,
                    redirects and one trailing `&`; any `;` `|` `&&` backtick `$(`
                    or newline, any other `&`, and any script path other than the
@@ -330,6 +336,17 @@ WEIGH = (
     "Weigh the REMAINING EFFORT (how many units are left, and whether they fit), what already lives in tools and files "
     "(commits, state files, logs, gate output) versus only in this conversation's prose, and how well the work would "
     "resume from a prose readback alone."
+)
+
+
+COMPACT_ONE_CALL = (
+    "compact in ONE call: `scripts/controller/ctl compact --pane $TMUX_PANE --state-dir <state> "
+    "--guidance compact-guidance.txt --prompt compact-prompt.txt --spec -`, with ONE payload on "
+    "STDIN (`=== HANDOVER ===`, `=== GUIDANCE ===` (EMPTY is normal), `=== PROMPT ===`, "
+    "`=== STATE ===`) -- the verb writes and checks all four files and launches the helper itself. "
+    "ONE call, because auto-compaction CAN fire between two tool calls and then NOTHING is written: "
+    "the separate writes are the defect AGC-37 closed. `scripts/controller/compact-resume.sh` is "
+    "only the FALLBACK, for a harness or a pane where `ctl compact` cannot run"
 )
 
 
@@ -728,8 +745,10 @@ def controller_wording(
     call was already counted by pre-tool-use before this note is printed (review L4)."""
     inform, urge, force, grace = limits
     remaining = grace if left is None else left
-    launch = ("launch scripts/controller/compact-resume.sh DETACHED on your own pane (`setsid nohup ... >log 2>&1 &`, "
-              "never Bash run_in_background) with a guidance file and a resume prompt, then end the turn")
+    # The ATOMIC verb is the instruction (AGC-46), and the old helper is named only as the
+    # fallback: the path an agent follows is the path the note prints, and a note that printed
+    # `launch compact-resume.sh` produced four separate writes (measured twice).
+    launch = COMPACT_ONE_CALL + ", then end the turn"
     if fill < inform:
         return (
             f"{marker} [controller] Context pressure is rising: prefer to finish the current unit of work and record "
@@ -744,12 +763,12 @@ def controller_wording(
                f"At {force // 1000}k a yield is FORCED. " if urgent else
                ": reach a voluntary stop for compaction at the next semantic boundary, a good compaction point "
                "(a unit of work finished, its outcome durably recorded, nothing half-edited). ")
-            + f"There write the handover (controller-handover skill) and sync the plan, then {launch}. {WEIGH}"
+            + f"There draft the handover (controller-handover skill) and sync the plan, then {launch}. {WEIGH}"
         )
     return (
         f"{marker} [controller] FORCED YIELD: past {force // 1000}k. {remaining} more tool calls pass, then every tool "
         "call is DENIED except the handover writes (Write/Edit under the state directory, the role's OWN plan "
-        f"file, your scratchpad dir) and the compact-resume launch. Finish your unit of work now, write the "
+        f"file, your scratchpad dir) and the `ctl compact` call. Finish your unit of work now, write the "
         f"handover, then {launch}. {WEIGH}"
     )
 
@@ -1328,6 +1347,19 @@ def prune(state: Path, session: str) -> None:
 CHAIN_RE = re.compile(r"[;|`\n\r]|&&|\$\(|<\(|>\(")
 RESUME_SCRIPT_NAMES = ("compact-resume.sh", "clear-resume.sh",
                                  "h-claude-compact.sh", "h-claude-new.sh")
+# The atomic self-compaction verb (AGC-46), on the same allow-list for the same reason the helpers
+# are: at the forced yield the ONE call that persists every element must pass. This list is the
+# VERB, not the helper it launches; RESUME_SCRIPT_NAMES above stays exactly as it was, because
+# widening a launch allow-list to make a launch look permitted is how a deny stops denying.
+COMPACT_VERB_NAMES = ("ctl", "ctl-compact.py")
+COMPACT_VERB_SUBCOMMAND = "compact"
+COMPACT_VERB_SCRIPT = "ctl-compact.py"
+# `ctl` takes these GLOBAL flags BEFORE the verb (`ctl -H claude compact ...` is the documented
+# spelling, `ctl compact ...` the bare one), and `--` ends them. Not skipping them is a superset
+# refusal: a deny that also refuses an ordinary, legitimate spelling of the very command it exists
+# to permit is how a gate gets switched off.
+CTL_GLOBAL_FLAGS = ("-H", "--harness", "-r", "--role")
+HEREDOC_RE = re.compile(r"<<(-?)([\'\"\\]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 LAUNCH_PREFIXES = ("setsid", "nohup", "bash")
 FD_DUP_RE = re.compile(r"^[0-9]*>&[0-9]+$")
 FD_DUP_ANY_RE = re.compile(r"[0-9]*>&[0-9]+")
@@ -1354,16 +1386,88 @@ def strip_safe_amps(text: str) -> str:
     return AMP_RE.sub("", FD_DUP_ANY_RE.sub("", text))
 
 
+def command_before_heredoc_body(text: str) -> str | None:
+    """`text` with the BODY of its heredoc removed, or None when the body could run.
+
+    The `ctl compact --spec -` payload IS a heredoc (`--spec - <<'SPEC' ... SPEC`), and its body is
+    a HANDOVER: markdown that quotes shell commands and their output, so it routinely contains
+    `;`, `|`, `$(...)` and backticks. Scanning that body for shell control operators would deny the
+    ONE call this allow-list exists to let through (AGC-46) -- and scanning it would not even be
+    right, because the body is DATA, not command text.
+
+    A QUOTED delimiter (`<<'SPEC'`, `<<"SPEC"`, `<<\\SPEC`) makes the body literal. An unquoted
+    one expands it, so its body runs when it carries `$` or a backtick; a body with neither is
+    literal too and is accepted. Everything else returns None (refused): an unterminated heredoc
+    (bash would swallow the rest of the script as its body), and a heredoc operator AFTER the
+    terminator (a second body bash would read, which this does not model). A terminator line that is
+    not alone never matches the delimiter, so such a heredoc reads as unterminated and is refused.
+    """
+    match = HEREDOC_RE.search(text)
+    if match is None or "\n" not in text:
+        # No heredoc, or a `<<` inside a single-line command (`--guidance "a<<b"`): the operator
+        # can only begin a body at a newline, so a one-line `<<` is a word, not a heredoc.
+        return text
+    start = text.find("\n", match.end())
+    if start < 0:
+        return None
+    dash = match.group(1) == "-"
+    quoted = bool(match.group(2))
+    lines = text[start + 1:].split("\n")
+    for number, line in enumerate(lines):
+        if (line.lstrip("\t") if dash else line) != match.group(3):
+            continue
+        body = "\n".join(lines[:number])
+        if not quoted and ("$" in body or "`" in body):
+            return None
+        rest = "\n".join(lines[number + 1:])
+        if HEREDOC_RE.search(rest):
+            return None
+        return text[:start + 1] + rest
+    return None
+
+
+def compact_verb_ok(words: list[str], index: int, base: Path) -> bool:
+    """True for this checkout's OWN `ctl compact`, or its `ctl-compact.py` backend called directly.
+
+    Narrow on purpose: `ctl` also carries start/restart/job/review/send, whose effects the forced
+    yield has no business permitting, so only the `compact` verb word (after ctl's own GLOBAL flags)
+    is accepted. The path identity is the same check the launch helpers get (M1): a copy under the
+    state directory or in another checkout is refused.
+    """
+    allowed_verbs = {os.path.realpath(str(controller_dir() / name)) for name in COMPACT_VERB_NAMES}
+    resolved = os.path.realpath(os.path.join(base, words[index]))
+    if resolved not in allowed_verbs:
+        return False
+    if os.path.basename(resolved) == COMPACT_VERB_SCRIPT:
+        # The Python backend IS the verb: there is no subcommand word to require of it.
+        return True
+    position = index + 1
+    while position < len(words):
+        if words[position] == "--":
+            position += 1
+            break
+        if words[position] not in CTL_GLOBAL_FLAGS:
+            break
+        position += 2
+    return position < len(words) and words[position] == COMPACT_VERB_SUBCOMMAND
+
+
 def launch_ok(command: str, state: Path, base: Path, scratch: Path | None = None) -> bool:
-    """True only for the one bare launch of this checkout's restart helper: no
-    chain, no second command after an `&`, no copy of the script under the state
-    directory, no redirection outside the state directory (review M1).
+    """True only for the one bare launch of this checkout's restart helper, or the atomic
+    `ctl compact` verb: no chain, no second command after an `&`, no copy of the script under the
+    state directory, no redirection outside the state directory (review M1).
 
     The script of the live idiom is often written relative to the cwd
     (`scripts/controller/compact-resume.sh`) or below the repo root: both are
     accepted when they resolve to this checkout's own file, so the template works
     from a worktree as well."""
     text = command.strip()
+    # BEFORE the chain scan, and that order is the point: a `--spec -` heredoc's body is the
+    # handover, and a control operator inside it is data (see command_before_heredoc_body).
+    stripped = command_before_heredoc_body(text)
+    if stripped is None:
+        return False
+    text = stripped.strip()
     if text.endswith("&"):
         text = text[:-1].rstrip()
     if "&" in strip_safe_amps(text):
@@ -1389,7 +1493,8 @@ def launch_ok(command: str, state: Path, base: Path, scratch: Path | None = None
         os.path.realpath(str(controller_dir() / name)) for name in RESUME_SCRIPT_NAMES
     }
     if os.path.realpath(os.path.join(base, words[index])) not in allowed_scripts:
-        return False
+        if not compact_verb_ok(words, index, base):
+            return False
     allowed = [Path(os.path.realpath(state))]
     if scratch is not None:
         # Resolve the scratch path too: an unresolved symlink there would widen
@@ -1419,8 +1524,9 @@ def is_handover_call(hook: dict, state: Path, role: str) -> bool:
     the module docstring): the handover writes, the reads they need (the harness
     refuses an Edit of a file this conversation did not Read, and resume-read.sh
     prints HANDOFF.md through a Bash call that registers no Read), the
-    controller-handover skill, and the detached launch of compact-resume.sh /
-    clear-resume.sh.
+    controller-handover skill, and the ONE atomic `ctl compact` call (or the
+    detached launch of compact-resume.sh / clear-resume.sh where the verb cannot
+    run).
 
     `role` decides WHICH plan file is a handover write (plan_path): a project role
     may write only its own `<state>/<role>/plan.yaml`, and main's `<state>/../plan.yaml`
@@ -1617,15 +1723,20 @@ def force_decision(
         "skill or by hand: a HANDOFF.md block and your role's OWN plan file. "
         f"{plan_refusal_note(hook, state, role, role_source)} "
         f"These pass and are NOT counted: Write/Edit under {state} and of {own}, Write/Edit under your scratchpad "
-        "dir, Read under the state dir, any plan file and scripts/controller/, and the Skill tool for "
-        "controller-handover. (2) with the Write tool, write the "
-        f"compaction guidance and the resume prompt UNDER the state dir (for example {state}/compact-guidance.txt "
-        f"and {state}/compact-prompt.txt). (3) launch the restart DETACHED as ONE bare command with exactly one "
-        "trailing '&' (no cd, no ';', '&&', pipe or heredoc; the guidance and prompt files must be under the "
-        "state dir), never Bash run_in_background:\n"
+        "dir, Read under the state dir, any plan file and scripts/controller/, the Skill tool for "
+        "controller-handover, `ctl compact` (the atomic verb), and the FALLBACK launch below. "
+        "(2) THEN hand all four elements to that verb in ONE call, with the payload on STDIN: it writes "
+        "every file under the state dir, checks them and launches the helper detached itself, so neither "
+        "a deny nor an auto-compaction can leave the handover half-written. Its payload is one "
+        "'=== HANDOVER ===' block, one '=== GUIDANCE ===' section (EMPTY is the normal case), one "
+        "'=== PROMPT ===' and one '=== STATE ==='. Start from this line, append your payload, then a "
+        "line that is only SPEC:\n"
+        f"{controller_dir()}/ctl compact --pane \"$TMUX_PANE\" --state-dir {state} "
+        "--guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'\n"
+        "(3) end the turn. Every other tool call is denied until the context is below the limit again. "
+        "FALLBACK only where the verb cannot run (another harness, or no `ctl` there), launched DETACHED:\n"
         f"setsid nohup {controller_dir()}/compact-resume.sh \"$TMUX_PANE\" {state}/compact-guidance.txt "
-        f"{state}/compact-prompt.txt {state}/compact-launch.log >/dev/null 2>&1 &\n"
-        "(4) end the turn. Every other tool call is denied until the context is below the limit again."
+        f"{state}/compact-prompt.txt {state}/compact-launch.log >/dev/null 2>&1 &"
     )
 
 
@@ -1730,8 +1841,8 @@ def run(mode: str, args: argparse.Namespace) -> int:
             # Between the 50k notes: how many grace calls are left before the denies start.
             left = max(0, limits[3] - force_count(state, session, who))
             note = (f"[ctx {fill // 1000}k] FORCED YIELD: {left} grace tool calls left, then every call except the "
-                    "handover writes and the compact-resume launch is denied. Write the handover and launch "
-                    "compact-resume.sh now.")
+                    "handover writes and the `ctl compact --spec` call is denied. Write the handover and hand "
+                    "it to `ctl compact --spec -` in ONE call now.")
         if note is None:
             return 0
         print(json.dumps({
