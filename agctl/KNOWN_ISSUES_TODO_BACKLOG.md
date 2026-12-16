@@ -2114,3 +2114,81 @@ not because anything failed loudly.
 
 **Not in scope:** any change to how run-gate judges. The defect is entirely the wrapper's
 classification of a verdict it already has in hand.
+
+## AGC-41 — a session that has a role, a state dir and NO handover is told to run the MAIN controller's first action
+
+**State:** open, measured 2026-12-16 by a fresh Claude session started as controller of a new project (`wp-aio`), and independently confirmed here · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/hooks/ctx-hooks.py` `ROLE_RULE` (:307) and `resolve_handoff()` (:458), `resume-read.sh`, AGC-35, AGC-34, worktree `agc3435-roles-20261216` (`1dbb1a8ad`)
+
+**Problem (measured, two layers, neither covered by AGC-35).** AGC-35 asks for the `new` VERB. That verb
+creates the state dir; it does not address what a session READS once it exists.
+
+1. **The SessionStart hook's role rule is a literal list** — `ROLE_RULE` (:307) enumerates
+   `(platform, core, assay, hostobs, edge, rollback)` and nothing else. A new project controller
+   compacts, the hook prints the rule, and its role is not in it.
+2. **`resolve_handoff()` (:458) defaults to `<state>/HANDOFF.md` — the MAIN controller's** — for
+   EVERY session, because the hook runs once for the whole checkout and `CTX_HANDOFF_FILE` is the
+   only override. So `read_order()` prints the FIRST ACTION / READ FIRST taken from MAIN's handover
+   and hands it to the new controller. Measured today: the main handover's first action was
+   "isolate the AGC-33 gate failure; merge nothing" — a fresh `wp-aio` controller was told to do
+   another project's gate work. **That is active misdirection, not a documentation gap**, and it is
+   the strongest reason this entry exists separately from AGC-35.
+   The branch `agc3435-roles-20261216` fixes HALF: it adds `derived_project_roles()` (:1115) and appends
+   a "DERIVED PROJECT CONTROLLER roles (from on-disk state)" line to the rule. It does NOT touch
+   `resolve_handoff`, so layer 2 survives that branch.
+
+**Also missing (the "prime" half):** nothing supplies the DOCTRINE SET — the authoritative prompt
+files, the compaction/handover protocol, the workflow loop, the directory contract — as one call.
+`controller-handover` is the WRITE side (it produces a handover); a session that never had one has
+nothing to read and no documented way to get the doctrine. **Distinct from DESIGN §7's `agctl prime
+<id>`**, which primes a RUN from a finisher's finalization brief — a different verb for a different
+input; do not conflate them when reading this entry.
+
+**Wanted.**
+1. **Derive the role list AND the handover path from the session's own role.** When a session is
+   `vbpub-<project>` (or any name that resolves to `.controller-state/<role>/STATE.md`), the hook
+   must resolve `<state>/<role>/HANDOFF.md` and report its absence as "no handover yet — this
+   session has never been handed over", never fall back to main's. The main fallback must be
+   reachable only when the role IS main (or is unresolvable, and then it must SAY it is guessing).
+2. **A first-time prime path**, `agctl controller prime <project>` (or `resume-read.sh --prime`):
+   emits exactly the slices a NEW controller needs (the role's STATE skeleton, the doctrine
+   pointers, the workflow loop, the directory contract) and names what is still MISSING rather
+   than substituting another project's material.
+3. **A witness in the shape of the failure**: a fixture `.controller-state/<newrole>/STATE.md` and
+   NO handover, with a MAIN `.controller-state/main/HANDOFF.md` carrying a hostile FIRST ACTION;
+   assert the hook's output for the new role does NOT contain main's first action, and does say
+   there is no handover yet. Second witness: the same fixture WITH that role's own HANDOFF.md, and
+   assert its first action IS the one printed. The AGC-34/35 suites do not cover the hook's
+   handover resolution at all.
+
+**Why filed rather than fixed here:** `scripts/controller/**` is the shared checkout's single-writer
+area and AGC-34/35 is mid-fix on exactly this file; and the fix is a product decision (what a
+never-handed-over session is primed with) rather than a repair.
+
+## AGC-42 — the doctrine set has no manifest, so "which prompt file is authoritative" is answered by prose
+
+**State:** open, measured 2026-12-16 (a fresh controller asked which of `BRIEF-TEMPLATE.md`,
+`impl-run-and-selfcheck-block.md` and `finisher-generic.md` is current) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/README.md` (:150, stale `TOPICS` prose — fixed on `agc3435-roles-20261216`), `scripts/controller/*.md`, `h-pi-job.sh` (which files the wrapper APPENDS), `agctl/src/agctl/skills/controller-handover/SKILL.md`, AGC-41
+
+**Problem (measured).** The prompt instruction files are real and current, but the only index is
+`scripts/controller/README.md`, which (a) is prose a session must read in full to find the list,
+(b) says nothing about which files the WRAPPER appends and which the CONTROLLER pastes — the
+distinction that decides whether a rule is given twice, and (c) until `fb9a34be6` still cited the
+retired `TOPICS` contract. `BRIEF-TEMPLATE.md`, `implementer-run-and-selfcheck-block.md`,
+`implementer-yield-block.md`, `finisher-generic.md`, `review-prompt-rules.md`,
+`series-review-prompt-rules.md`, `rules.md`, `backlog-burn-generic.md` and `finisher-audit.md`
+have no machine-readable relation to the role/workflow that selects them.
+
+**Wanted.**
+1. **A manifest beside the files** — the list of doctrine artifacts with, per entry: role(s), the
+   workflow step that uses it, and **`appended-by: wrapper` vs `written-by: controller`**. Machine-
+   readable (the same file the wrapper and AGC-41's prime verb both read), so the answer to
+   "which is authoritative" is a lookup, not a reading.
+2. **One test** asserting every `*.md` in `scripts/controller/` that a wrapper names appears in the
+   manifest, and every manifest entry exists — the same "two spellings cannot drift" discipline
+   `review_trailer` uses.
+3. **The skill-install gap, recorded here because it is the sibling defect:** `agctl skills install`
+   cannot run in this devcontainer (`cli_extended` is not installed), so the installed
+   `~/.agents/skills/controller-handover/SKILL.md` cannot be refreshed by a controller. Measured
+   2026-12-16: the installed copy IS currently in sync with the tracked source; the hazard is that
+   nothing can prove it stays so. Not filed as a separate id yet — decide whether it belongs here
+   or in its own entry before closing this one.
