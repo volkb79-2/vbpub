@@ -1558,18 +1558,29 @@ admits the lane by weight into k of N flock slots (declared
 `resources.memory`, measured peak from `remote-gate-weights.tsv`, else one
 slot), builds a throwaway detached worktree under `CONTROLLER_HOME`, runs the
 lane and writes `$CONTROLLER_LOGS_DIR/<run>.log` with a binding line
-`run-gate.commit=<sha>` plus the copied verdict JSON files. Exit codes: the
-lane's own, 2 refusal, 3 identity or transport failure, 75 slots or PSI busy,
-76 `INCONCLUSIVE-OOM` (an OOM kill in the host's gate slice during the run,
-measured by the slice oom_kill delta; not a lane FAIL; a run-gate
-`BUDGET_EXCEEDED` verdict, read only from a line in this run's `lane.log` that
-starts with the requested lane's verdict prefix (or its exact `.shard<K>of<N>`
-form), is never 76 and keeps run-gate's exit 4; similar lane names, quoted
-output, and words in the lane's own output never decide either. A shard PASS is
-reported as `SHARD PASS (not a full-run PASS; ...)`, never as the run's full-run
-verdict. A PASS is read only when `job.log` contains the runner's whole timestamped line
-`^<UTC timestamp> checkout <path> at <sha>$`; the job's echoed run-gate argv
-is not a binding. Every setting
+`run-gate.commit=<sha>` plus the copied verdict JSON files. A created run record
+succeeds only when this invocation pinned a PASS for its lane (or exact shard)
+and `job.log` contains the runner's whole timestamped line
+`^<UTC timestamp> checkout <path> at <sha>$` for the requested commit; a missing,
+unreadable, or unrecognized verdict is a failure, not success. Other created
+records return the runner's non-zero code, or 1 if it returned zero, with three
+exceptions applied BEFORE that rule: lane-local OOM is 76, an unbound PASS is 3,
+and a verified unknown-lane refusal is 2. Exit codes also include 2 for usage/refusal, 3
+for identity or transport failure, an unbound PASS, or no run record despite rc
+0, 75 for slots or PSI busy, and 76 `INCONCLUSIVE-OOM` **only** with lane-local
+anchored evidence **and a nonzero runner status** — an ERROR verdict whose own
+line carries both `cgroup resource event during execution` and
+`memory.events oom_kill +`, with the runner having exited nonzero (at rc 0 that
+line falls to the ordinary fallback and exits 1; not a lane FAIL). The SHARED slice's oom_kill delta is a warning beside a failing lane and
+never causes 76: any neighbouring lane can bump it, so on its own it keeps the
+runner's own status. A run-gate `BUDGET_EXCEEDED` verdict, read only from a line in this
+run's `lane.log` that starts with the requested lane's verdict prefix (or its
+exact `.shard<K>of<N>` form), is never 76 and keeps run-gate's exit 4; similar
+lane names, quoted output, and words in the lane's own output never decide
+either. A shard PASS is reported as `SHARD PASS (not a full-run PASS; ...)`,
+never as the run's full-run verdict. See the [design rationale](docs/DESIGN-GUIDE.md#why-remote-gate-requires-a-pinned-bound-pass)
+and the [worked consumer invocation](docs/CONSUMERS.md#run-one-lane-on-a-remote-gate-worker).
+Every setting
 is a `CONTROLLER_REMOTE_*` variable in
 [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md); `CONTROLLER_REMOTE_GATE_HOSTS`
 is required. The weights sample is `remote-gate-weights.tsv.example`.
