@@ -4,12 +4,13 @@
 usage:
   remote-gate run <host|auto> <worktree-of-any-git-repo> <lane> [--project-dir DIR] [--repo NAME] [--base REF] [--name N] [--detach]
               [--wait-psi SECONDS] [--mem-need-mb MIB] [--mem-floor-mb MIB] [--wait-mem SECONDS] [--out-dir DIR]
-              [--collect-store REL]... [--seed-store LOCALDIR=REL]... [--store-max-mib MIB] [-- extra run-gate args...]
+              [--collect-store REL]... [--seed-store LOCALDIR=REL]... [--store-max-mib MIB] [-- extra lane args...]
   remote-gate status|logs|collect|cancel <id> [--out-dir DIR]
 
-The `-- extra run-gate args...` words reach run-gate AFTER its own end-of-options marker, so they address the LANE
+The `-- extra lane args...` words reach run-gate AFTER its own end-of-options marker, so they address the LANE
 (`--shard K/N`, `--merge-shards`, a command lane's own flags) and not run-gate's option parser. ONE marker is enough:
 a leading `--` in the pass-through is stripped (`lane_extra`), so the older two-marker spelling means the same thing.
+run-gate's own options are this command's named options, never the pass-through.
 
 The host table (ssh argv, provider identity check, guard, cockpit name) lives in a gitignored JSON file
 (`--hosts-file`, $REMOTE_GATE_HOSTS or ~/.config/remote-gate/hosts.json); see remote-gate-hosts.example.json.
@@ -902,14 +903,14 @@ until mem_admit_ok; do
 done
 log "memory admission ok (waited ${waited}s): ${MEM_LAST}"
 fi
-# The LANE's own flags must NOT sit in run-gate's option position: `--shard K/N` there is read by run-gate itself and
-# refused ("--shard ... are assay-only; lane 'r2' has kind 'command'"). run-gate splits its argv at the FIRST `--` and
-# hands the rest to the lane, so the marker below -- inserted HERE, exactly once -- is what makes a single caller `--`
-# deliver a lane-level flag (AGC-54). Any separator the caller supplied was already removed by lane_extra().
-# (The three lines are kept contiguous: tests/mutate-sources.py replaces them as ONE block.)
 args=("$LANE")
 [[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")
 if (( ${#EXTRA[@]} )); then args+=(-- "${EXTRA[@]}"); fi
+# The marker above is run-gate's end-of-options separator, and it belongs to the LANE's flags: `--shard K/N` written in
+# run-gate's own option position is consumed by run-gate and refused ("--shard ... are assay-only; lane 'r2' has kind
+# 'command'"). run-gate splits its argv at the FIRST `--` and hands the rest to the lane, so this ONE insertion is what
+# makes a single caller `--` deliver a lane-level flag (AGC-54). A separator the caller supplied was already removed by
+# lane_extra(). (The three lines above stay contiguous: tests/mutate-sources.py replaces them as ONE block.)
 log "run-gate ${args[*]} (cwd $CKIN/$PROJ, run-gate $RG_VER)"
 LANE_STARTED=1
 docker exec -u vscode -w "$CKIN/$PROJ" -e RUN_GATE_TESTER_UNIFIED_IMAGE="$IMAGE" -e RUN_GATE_ALLOW_MAIN_CHECKOUT=1 -e ASSAY_GATE_HOST_REPO_ROOT="$HOME/checkouts/$REPO" -e RUN_GATE_PROFILE=off "${ENVX[@]}" \
@@ -1590,7 +1591,7 @@ def parser() -> argparse.ArgumentParser:
                    help="repeatable: upload this local directory (regular files and directories only; tar + sha256) and unpack it at REL of the run's own host checkout after the checkout is prepared and before the lane starts, replacing what is there (never tracked files). Any failure ends the run as exit 78 (STORE_SEED_FAILED), never a lane FAIL; the bound is --store-max-mib")
     r.add_argument("--store-max-mib", type=int, default=STORE_MAX_MIB, help=f"bound on the uncompressed tar bytes of each --collect-store directory (default {STORE_MAX_MIB})")
     r.add_argument("--poll", type=float, default=20)
-    r.add_argument("extra", nargs="*", help="after `--`: extra run-gate arguments")
+    r.add_argument("extra", nargs="*", help="after `--`: the LANE's own argv -- to run-gate these arrive after its end-of-options marker, so they are not run-gate options")
     for n in ("status", "logs", "collect", "cancel"):
         s = sub.add_parser(n, help="stop a run, keeping its --collect-store store" if n == "cancel" else None)
         s.add_argument("id")

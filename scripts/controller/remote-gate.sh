@@ -4,13 +4,15 @@
 # Run ONE registered run-gate lane on a remote gate worker through the host table.
 #
 # usage: remote-gate.sh <host-alias> <project-dir-relative-to-repo> <lane> <commit-or-branch> [--base <ref>]
-#                       [--collect-store <rel>]... [--seed-store <local dir>=<rel>]... [--store-max-mib <n>] [-- extra run-gate args...]
+#                       [--collect-store <rel>]... [--seed-store <local dir>=<rel>]... [--store-max-mib <n>] [-- extra lane args...]
 #
-# The `-- extra run-gate args...` pass-through addresses BOTH run-gate and the LANE: the rendered host job puts run-gate's
-# end-of-options marker in front of it (scripts/netcup/runner/remote-gate.py, JOB_TEMPLATE `args=`), so `... -- --shard 2/8`
-# delivers `--shard` to the lane's own command flags. ONE marker is enough, and the older two-marker spelling
-# (`... -- --base X -- --shard 2/8`) means exactly the same thing: every leading `--` in the pass-through is stripped
-# (here and in the runner), so both spellings resolve to the same EXTRA array and the same run-gate argv (AGC-54).
+# The `-- extra lane args...` pass-through is the LANE's own argv: the rendered host job puts run-gate's end-of-options
+# marker in front of it (scripts/netcup/runner/remote-gate.py, JOB_TEMPLATE `args=`), so `... -- --shard 2/8` delivers
+# `--shard` to the lane's command flags (a lane must declare `accepts_args = true`). ONE marker is enough, and the older
+# two-marker spelling (`... -- --base X -- --shard 2/8`) means exactly the same thing: every leading `--` in the
+# pass-through is stripped (here and in the runner), so both spellings resolve to the same EXTRA array and the same
+# run-gate argv (AGC-54). run-gate's OWN options are NOT passable this way -- the ones a caller needs are named options
+# here (`--base`), and anything after `--` is a lane word.
 #
 # In order:
 #   1. Resolve <commit-or-branch> to a full commit in the controller repo (a branch may be given as `x` or `origin/x`).
@@ -64,7 +66,7 @@ for renamed in REMOTE_GATE_V1001_SLOTS:CONTROLLER_REMOTE_SLOTS REMOTE_GATE_V1001
   [[ -z ${!old_name:-} ]] || echo "remote-gate.sh: WARNING: $old_name is set but not read here (not mapped); use ${renamed#*:}" >&2
 done
 
-[[ $# -ge 4 ]] || die 'usage: remote-gate.sh <host-alias> <project-dir> <lane> <commit-or-branch> [--base <ref>] [--collect-store <rel>]... [--seed-store <dir>=<rel>]... [--store-max-mib <n>] [-- extra run-gate args...]'
+[[ $# -ge 4 ]] || die 'usage: remote-gate.sh <host-alias> <project-dir> <lane> <commit-or-branch> [--base <ref>] [--collect-store <rel>]... [--seed-store <dir>=<rel>]... [--store-max-mib <n>] [-- extra lane args...]  (run-gate ends its own options BEFORE these: they are LANE flags/the lane argv, not run-gate flags)'
 host=$1 pdir=$2 lane=$3 ref=$4; shift 4
 base=''
 store_args=()   # --collect-store REL / --store-max-mib N, forwarded to remote-gate.py as separate argv words (RG-298)
@@ -97,7 +99,7 @@ while [[ ${1:-} == --base || ${1:-} == --collect-store || ${1:-} == --store-max-
   shift 2
 done
 extra=()
-if [[ ${1:-} == -- ]]; then shift; extra=("$@"); elif [[ $# -gt 0 ]]; then die "unexpected argument '$1' (extra run-gate arguments go after --)"; fi
+if [[ ${1:-} == -- ]]; then shift; extra=("$@"); elif [[ $# -gt 0 ]]; then die "unexpected argument '$1' (extra lane arguments go after --)"; fi
 # The old pass-through spelling `-- --base <ref>` (or `--base=<ref>`) reaches the same effect as the --base option: only
 # remote-gate.py's own --base also bundles the base commit, so the host has it; run-gate alone would not find it there.
 kept=()

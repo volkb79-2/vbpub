@@ -648,11 +648,11 @@ reset_logs
 CONTROLLER_REMOTE_API_CHECK="$ROOT/bin/api-check-alt" rg gate-a proj small "$SHA" > /dev/null 2>&1 || fail 'run with an override but the switch off failed'
 [[ ! -e $API_ALT_LOG ]] || fail 'the override ran although the switch is off (it selects the command, it does not enable the check)'
 
-# --- pass-through of --base and extra run-gate arguments
+# --- pass-through of --base and the LANE's extra arguments
 reset_logs
 rg gate-a proj small "$SHA" --base "$SHA" -- --jobs 3 > /dev/null 2>&1 || fail 'run with --base and extras failed'
 contains "$RG_LOG" '"--base", "'"$SHA"'"' '--base reaches remote-gate.py'
-contains "$RG_LOG" '"--", "--jobs", "3"' 'extra run-gate arguments are forwarded after --'
+contains "$RG_LOG" '"--", "--jobs", "3"' 'extra lane arguments are forwarded after --'
 # the old spelling `-- --base <ref>` reaches the same effect: the base is bundled (remote-gate.py --base) and not sent twice
 for spelling in '--base' '--base='; do
   reset_logs
@@ -688,7 +688,7 @@ reset_logs
 rg gate-a proj small "$SHA" --collect-store proj/.run-gate/s1 --base "$SHA" --collect-store proj/.run-gate/s2 --store-max-mib 64 -- --jobs 3 > /dev/null 2>&1 || fail 'run with store options failed'
 contains "$RG_LOG" '"--collect-store", "proj/.run-gate/s1", "--collect-store", "proj/.run-gate/s2", "--store-max-mib", "64"' 'store options are forwarded as one argv word each'
 contains "$RG_LOG" '"--base", "'"$SHA"'"' '--base still reaches remote-gate.py beside the store options'
-contains "$RG_LOG" '"--", "--jobs", "3"' 'extra run-gate arguments stay after --'
+contains "$RG_LOG" '"--", "--jobs", "3"' 'extra lane arguments stay after --'
 python3 - "$RG_LOG" <<'PY' || fail 'the store options were not placed before the run-gate pass-through'
 import json, sys
 a = json.loads(open(sys.argv[1]).read().splitlines()[-1])

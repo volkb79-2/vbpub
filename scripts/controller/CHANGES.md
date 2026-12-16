@@ -15,7 +15,10 @@ no separate version number, so entries are grouped by the work that landed.
   (`args+=(-- "${EXTRA[@]}")`, `scripts/netcup/runner/remote-gate.py`), and a caller-supplied leading `--` is stripped
   in BOTH layers (`remote-gate.sh` after its arg loop, `lane_extra()` in the runner) so the one-marker and the older
   two-marker spellings resolve to the same `EXTRA` array and the same argv. Both layers are needed: this file is run
-  from its checkout, the runner is snapshotted from `origin/main`.
+  from its checkout, the runner is snapshotted from `origin/main`. The usage line therefore names the pass-through
+  `[-- extra lane args]`: every word after `--` is a LANE word, and run-gate's own options are the named options
+  (`--base`) -- a run-gate option can no longer ride the pass-through, because the wrapper will not duplicate
+  run-gate's option vocabulary to tell the two apart.
 - `CONTROLLER_REMOTE_DRYRUN=1` now prints the resolved pass-through (`remote-gate.sh: EXTRA [<word>]...`) and the argv
   it produces (`remote-gate.sh: run-gate argv: <lane> [<--base> <sha>] [<--> <extra...>]`), which is the question a dry
   run is needed for. The comparison base is printed as the commit the runner hands the job.

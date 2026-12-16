@@ -453,7 +453,7 @@ process execution behind an injectable `Runner` (tests: `tests/test_remote_gate.
 ```bash
 remote-gate run <<host>|<host>|auto> <worktree-path-of-any-git-repo> <lane> [--project-dir DIR] [--repo NAME] [--base REF]
             [--name ID] [--detach] [--wait-psi SECONDS] [--mem-need-mb MIB] [--mem-floor-mb MIB] [--wait-mem SECONDS]
-            [--out-dir DIR] [-- extra run-gate args]
+            [--out-dir DIR] [-- extra lane args]
 remote-gate status|logs [-f] [--lane-log]|collect|cancel <id>
 ```
 

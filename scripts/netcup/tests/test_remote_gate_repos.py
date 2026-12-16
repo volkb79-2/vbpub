@@ -503,7 +503,9 @@ def test_job_runs_a_dstdns_lane_from_the_repo_layout_with_the_selected_run_gate(
     assert "ASSAY_GATE_HOST_REPO_ROOT=" + str(sandbox.home / "checkouts" / "dstdns") in lane
     assert "RUN_GATE_TESTER_UNIFIED_IMAGE=tester-unified:r25-x" in lane and "FOO=bar baz" in lane
     rglog = (sandbox.tmp / "rg.log").read_text()
-    assert "argv: <docs> <--x>" in rglog and f"PATH0={sandbox.rgbin.parent}" in rglog and "FOO=bar baz" in rglog and "IMG=tester-unified:r25-x" in rglog
+    # AGC-54: the pass-through is a LANE pass-through -- run-gate's own end-of-options marker precedes it, so the
+    # arguments stay where the lane receives them instead of in run-gate's option position
+    assert "argv: <docs> <--> <--x>" in rglog and f"PATH0={sandbox.rgbin.parent}" in rglog and "FOO=bar baz" in rglog and "IMG=tester-unified:r25-x" in rglog
     assert f"REPOROOT={sandbox.home}/checkouts/dstdns\n" in rglog
     assert not (sandbox.home / "checkouts" / "dstdns" / ".worktrees" / f"rg-j1-{sha[:12]}").exists()  # throwaway checkout removed on exit
     assert (sandbox.home / "rg" / "j1" / "rc").read_text().strip() == "0"

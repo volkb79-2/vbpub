@@ -3010,8 +3010,9 @@ caller-supplied leading `--` (`remote-gate.sh`, after its arg loop; `lane_extra(
 `cmd_run` so `meta.json` records the normalised array), so the ONE-marker form and the old two-marker workaround
 produce the same `EXTRA` and the same argv — a caller who typed the workaround does NOT get a doubled separator.
 Both layers are needed because `remote-gate.sh` is read from its checkout while the runner is snapshotted from
-`CONTROLLER_REMOTE_GATE_PY_REF` (`origin/main`). The `[-- extra run-gate args]` usage line is now true as written
-and the two-marker spelling is documented only as an equivalent, not as a requirement.
+`CONTROLLER_REMOTE_GATE_PY_REF` (`origin/main`). The usage line now reads `[-- extra lane args]` -- exactly what the
+argv does, every word after `--` being a LANE word -- and the two-marker spelling is documented only as an
+equivalent, not as a requirement.
 `CONTROLLER_REMOTE_DRYRUN=1` prints `remote-gate.sh: EXTRA [<word>]...` and `remote-gate.sh: run-gate argv:
 <lane> [<--base> <sha>] [<--> <extra...>]`, so a wrong pass-through shows before anything is sent. Tests:
 `scripts/controller/tests/test-remote-gate.sh` (both spellings through the wrapper + the three dry-run shapes),
