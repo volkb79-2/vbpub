@@ -3138,3 +3138,53 @@ the client log stops after printing the lane argv — so a caller cannot disting
 
 **Not in scope:** the peer's campaign shape, which is a deliberate window trade and not this entry's
 business; and AGC-51's suite budget, which the operator has deferred.
+
+## AGC-56 — the only way to read admission occupancy is an mtime, and it LIES in both directions
+
+**State:** open, MEASURED 2026-12-16 by two sessions independently, twice-wrong before it was right ·
+**Severity:** high (it is the same observability hole as AGC-55's third precondition, and it produced
+two contradictory reports of the SAME host within one hour) · **Owner:** vbpub-agctl ·
+**Links:** `scripts/controller/remote-gate.sh:224-247` (the lock files and `close_slots`),
+`:315-316` (`PIPESTATUS` wait), AGC-55 (the memory-only/liveness family), AGC-54
+
+**Problem.** Admission state exists only as `flock`s on
+`$CONTROLLER_HOME/remote-gate-locks/<host>.{admit,slotN}`, and there is no verb to read it. Every
+attempt to answer "who holds this host" therefore falls back to **file mtimes**, which measure when
+a lock file was last OPENED, not whether it is HELD. Both directions are wrong:
+
+- **False "held".** After a run finishes, the slot file keeps the mtime of its last open, so a
+  reviewer reading `ls -la --time-style` sees an old mtime and concludes a lane is still holding it.
+  The `vbpub-54` peer reported *"slot5-7 untouched since 08:08"* — they were not held by its lanes at
+  all; its own launch lines said `slots [1]`, `[2]`, `[3]`.
+- **False "free".** Mtimes cannot show a *currently held* lock either: the same files were then
+  reported as *"all eight v1001 slots read FREE while my clients are alive"*, which was also wrong.
+
+**The measurement that settles it (neither mtime nor `/proc/locks`).** `flock` on a file is released
+when its last fd closes; `/proc/locks` lists inode locks but not in a form this grep reaches
+(`grep -c <inode> /proc/locks` returned 0 for inodes that were provably held). The reliable read is
+the holding PROCESS's open file descriptor: count `/proc/<pid>/fd/*` links whose target is the slot
+path. Measured on v1001 at 12:25Z — `slot1 open_fds=1`, `slot2 open_fds=1`, `slot3 open_fds=1`,
+`slot4 open_fds=0`, `slot5 open_fds=0`, i.e. exactly three held, matching the peer's three live
+shards. The same method is what disproved the release-at-launch theory below.
+
+**A wrong mechanism that was believed for an hour, and why it matters.** The peer proposed that
+`remote-gate.sh` RELEASES slots at launch because `:315` runs `close_slots` inside BOTH halves of a
+pipeline `( … ) | ( … )`, making `:247`'s explicit "children must not inherit" guard moot. It is
+tempting and it is **FALSE**: closing fds in a SUBSHELL does not release the PARENT's lock (the parent
+still holds its descriptor, so the kernel lock persists), and `:316` `rc=${PIPESTATUS[0]}` WAITS for
+the runner, so the wrapper is alive for the run's duration and holds its slots throughout. Verified
+by the `open_fds` counts above, which show slots still held mid-run. **Recording the wrong
+explanation because it is the one a careful reader will independently re-derive from `:315`+`:247`.**
+
+**Wanted.**
+1. A read-only verb (`ctl gate-slots` / `remote-gate.sh status --occupancy`) that answers per host:
+   which slot indexes are held, by which PID/run name, since when, and what weight each declared. It
+   must read `open_fds`-style truth (or the holder's own record), never an mtime.
+2. `remote-gate.sh` should write the holder's identity (`pid`, `run name`, `weight`, `started_utc`)
+   beside the slot file when it acquires it, and remove it on release — so occupancy is a RECORD,
+   not an inference from filesystem metadata.
+3. The trap must be stated where a caller will meet it: **`ls -la` on a slot file answers a different
+   question than "is it held"**, and `grep` on `/proc/locks` will tell you it is free when it is not.
+
+**Not in scope:** the peer's campaign (unaffected in correctness — capped lanes, low PSI), and
+AGC-55's fix list, which this entry supplies the measurement tooling for.
