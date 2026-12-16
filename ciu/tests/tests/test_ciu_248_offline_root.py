@@ -104,8 +104,9 @@ def _no_host_tmp_probe(monkeypatch) -> None:
 
     `_detect_host_mdt_tmp` shells out to `docker inspect <devcontainer name>`
     whenever `DEVCONTAINER_NAME`/`HOSTNAME` is set and `HOST_MDT_TMP` is not —
-    a cockpit and a lane container differ on exactly that, so the daemon-call
-    assertion below would otherwise hold or fail by which machine ran the test.
+    a cockpit and a lane container differ on exactly that, so
+    `no_docker_socket`'s daemon-call assertion would otherwise hold or fail by
+    which machine ran the test.
     The probe is a devcontainer convenience for sibling containers' /tmp bind
     mount, not part of the offline identity or of any network/TLS duty, so this
     file pins its no-devcontainer outcome the way three other suites already do.
