@@ -939,25 +939,75 @@ contains "$CONSUMERS_SOURCE" 'Missing or unrecognized verdict evidence is non-ze
 # Each condition below is quoted from the CODE site, not restated as prose: the test
 # reads the same lines a reader would.
 LANG_NOTES=$SCRIPT_DIR/../remote-gate.sh
-# 76's two evidence strings must appear in the same block that guards the exit.
-oom_branch=$(awk '/if \(\( run_created && rc != 0 \)\) && \(\( lane_oom \)\)/{f=1} f{print} f&&/exit 76/{exit}' "$LANG_NOTES")
-[[ -n $oom_branch ]] || fail 'the exit-76 branch is not the one the map documents (run_created && rc != 0 && lane_oom)'
-# The MAP must not claim 76 without a nonzero runner status, and must say the shared
-# delta is a warning. Both halves were wrong in a row, so both are asserted.
-map_text=$(sed -n '20,36p' "$LANG_NOTES")
-grep -qiE 'nonzero (runner )?status|rc != 0|rc zero|at rc 0' <<< "$map_text" \
+# ANCHORED, not a fixed line range (the R4 re-review: `sed -n '20,36p'` covers the text
+# TODAY but an ordinary insertion drifts it onto the wrong text or fails for a
+# layout change that is not a defect). The map is the run of leading `#` lines that ends
+# at the first non-comment line -- that IS its boundary in this file.
+map_text=$(awk 'NR==1{next} /^#/{print; next} {exit}' "$LANG_NOTES")
+[[ -n $map_text ]] || fail 'the exit-map comment block could not be located in remote-gate.sh'
+# The README paragraph is located by the phrase that introduces the exit codes, up to
+# the blank line that ends the paragraph -- so the guard reads the SECTION, not offsets.
+readme_text=$(awk '/^`run-gate.commit=<sha>` plus the copied|Exit codes also include/{f=1}
+                  f{print} f&&/^$/{exit}' "$README_SOURCE")
+[[ -n $readme_text ]] || fail 'the README exit-code paragraph could not be located'
+# EVERY meaningful clause is asserted SEPARATELY, because a positive match in one
+# statement must not mask a CONTRADICTION in another: the condition is stated twice in
+# the header, and a guard satisfied by either would stay green while one went wrong.
+grep -qiE 'nonzero (runner )?status|at rc 0|rc 0' <<< "$map_text" \
   || fail 'the exit map does not state that 76 requires a nonzero runner status'
-grep -qi 'WARNING' <<< "$map_text" && grep -qi 'never causes 76\|shared' <<< "$map_text" \
+if grep -qi '76' <<< "$map_text" && ! grep -qi 'oom_kill' <<< "$map_text"; then
+  fail 'the exit map names 76 but not its lane-local oom_kill evidence'
+fi
+grep -qi 'WARNING' <<< "$map_text" && grep -qi 'never causes 76' <<< "$map_text" \
   || fail 'the exit map does not state the shared slice delta is a warning that never causes 76'
-readme_text=$(sed -n '1545,1575p' "$README_SOURCE")
+# A CONTRADICTION check: no statement may describe 76 as a SHARED-delta OOM (the first
+# rejected wording). "shared ... measured by" near 76 is that claim in its old shape.
+if grep -qiE '76.*(shared|slice)[^.]*(measured by|delta)[^.]*OOM' <<< "$map_text"; then
+  fail 'the exit map still describes 76 as a shared-slice-delta OOM'
+fi
 grep -qiE 'nonzero (runner )?status|at rc 0' <<< "$readme_text" \
   || fail 'the README does not state that 76 requires a nonzero runner status'
-# The three exceptions must be listed in the order the code applies them, because a
-# reader tracing one record applies them in the order the map shows.
-awk '/if \(\( run_created && rc != 0 \)\) && \(\( lane_oom \)\)/{o=NR}
-     /if \(\( pass_unbound \)\); then exit 3/{p=NR}
-     /if \(\( run_created && unknown_lane_refusal \)\)/{u=NR}
-     END { exit !(o && p && u && o < p && p < u) }' "$LANG_NOTES" \
-  || fail 'the code does not apply the exceptions in the order the map lists (76, then 3, then 2)'
+grep -qi 'never causes 76' <<< "$readme_text" \
+  || fail 'the README does not state the shared slice delta never causes 76'
+# BOTH maps must list the exceptions in the order the CODE applies them. The earlier
+# guard checked only the code's order (it would stay green if the MAP reordered), so
+# this now reads the map's own order and compares it to the code's.
+code_order=$(awk '/if \(\( run_created && rc != 0 \)\) && \(\( lane_oom \)\)/{o=NR}
+                  /if \(\( pass_unbound \)\); then exit 3/{p=NR}
+                  /if \(\( run_created && unknown_lane_refusal \)\)/{u=NR}
+                  END { print (o && p && u && o < p && p < u) ? "76,3,2" : "wrong" }' "$LANG_NOTES")
+[[ $code_order == 76,3,2 ]] || fail "the code does not apply the exceptions 76 -> 3 -> 2 (got $code_order)"
+# The MAP states the order in ONE sentence ("...applied in this order BEFORE that rule:
+# lane-local OOM is 76, an unbound PASS is 3, and a verified unknown-lane ... is 2"),
+# so the guard asserts THAT sentence, by character offset -- line numbers cannot tell
+# two exceptions named on the SAME line apart. (An earlier version built its "order"
+# from the CODE and could never fail when the MAP reordered; the R4 re-review caught it.)
+# The sentence WRAPS across comment lines, so it is joined into one line before matching:
+# grepping a single physical line found "76 ... 3" and never saw the "unknown-lane ... 2".
+map_joined=$(sed 's/^#\s*//' <<< "$map_text" | tr '\n' ' ' | tr -s ' ')
+# UP TO THE PERIOD, not to end-of-block: the rest of the map mentions "unknown-lane" in
+# unrelated prose, so a greedy match made the order check pass no matter the order.
+order_sentence=$(grep -oE 'applied in this order[^.]*' <<< "$map_joined" || true)
+[[ -n $order_sentence ]] || fail 'the exit map does not state the order the exceptions are applied in'
+[[ $order_sentence == *76* && $order_sentence == *'unbound PASS'* && $order_sentence == *unknown-lane* ]] \
+  || fail 'the order sentence does not name all three exceptions'
+# THE ORDER, read as three strictly increasing byte offsets in the sentence itself.
+# Written this way deliberately: my first version built an "order" out of the residual
+# substrings and stayed green when the sentence was reordered, because an unmatched
+# pattern leaves the string unchanged -- a check that cannot fail is not a witness.
+offset_of() { local hay=$1 needle=$2; [[ $hay == *"$needle"* ]] || return 1
+  local head=${hay%%"$needle"*}; printf '%s' "${#head}"; }
+o76=$(offset_of "$order_sentence" 76) || fail 'the order sentence does not name 76'
+o3=$(offset_of "$order_sentence" 'unbound PASS') || fail 'the order sentence does not name unbound PASS'
+o2=$(offset_of "$order_sentence" unknown-lane) || fail 'the order sentence does not name unknown-lane'
+(( o76 < o3 && o3 < o2 )) \
+  || fail "the exit map lists the exceptions out of the code's order (76@$o76, 3@$o3, 2@$o2)"
+# The code's real order must match: 76's branch precedes pass_unbound's, which precedes
+# the unknown-lane branch. Read from the code, compared to the sentence asserted above.
+code_order=$(awk '/if \(\( run_created && rc != 0 \)\) && \(\( lane_oom \)\)/{o=NR}
+                  /if \(\( pass_unbound \)\); then exit 3/{p=NR}
+                  /if \(\( run_created && unknown_lane_refusal \)\)/{u=NR}
+                  END { printf "%s", (o && p && u && o < p && p < u) ? "76,3,2" : "wrong" }' "$LANG_NOTES")
+[[ $code_order == 76,3,2 ]] || fail "the code does not apply the exceptions 76 -> 3 -> 2 (got $code_order)"
 
 echo 'PASS remote-gate wrapper'
