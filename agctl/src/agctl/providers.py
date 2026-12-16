@@ -32,8 +32,10 @@ Rules this module keeps:
 * **`default_effort` is documentation.** It is loaded for display only (DESIGN §5.4: every
   route states its effort explicitly). No route and no launch reads it; `routes.py` never
   consults a provider for an effort.
-* **The samples beside this module are never a default.** The live files are
-  `$CONTROLLER_HOME/providers.toml`; nothing here falls back to `providers.sample.toml`.
+* **`providers.defaults.toml` beside this module IS the shipped default**, not a sample to
+  copy: `config.resolve` reads it as the LAST layer with a WARNING naming it, and the operator
+  overrides it at `~/.config/agctl/providers.toml`, which wins. A path this loader is GIVEN is
+  loaded as declared — the choice of layer belongs to the resolver, never to this module.
 
 A refusal is a `ConfigError` (`.config`), never a second error type.
 """

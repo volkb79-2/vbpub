@@ -172,9 +172,20 @@ effort = "xhigh"
 harnesses = ["pi"]
 ```
 
-The two committed `providers.sample.toml` and `routes.sample.toml` beside the modules are a
-**starting point, never a default**: nothing falls back to them, and a missing live file is a
-refusal naming its path. Adoption steps and pasteable examples:
+The three `providers.defaults.toml`, `routes.defaults.toml` and `accounts.defaults.toml` files
+beside the modules are the **shipped product defaults**, not examples to copy: they travel with
+the wheel, are replaced on every release, and are what a fresh install runs on. Override any of
+them per file in **`~/.config/agctl/`** (`providers.toml`, `routes.toml`, `accounts.toml`, and
+`agctl.toml` for prices, roles and selection). One resolver reads every named file, in this order:
+
+1. the caller's own `--registry` / `AGCTL_TOML` value — it beats everything;
+2. `~/.config/agctl/<name>` — the live-config home, and it **wins**;
+3. `$CONTROLLER_HOME/<name>` (`~/controller`) — the **legacy** location: read, and a `[WARN]`
+   line on stderr names the file, so a host that has not migrated can see it;
+4. the shipped `<name>.defaults.toml` — read, and the `[WARN]` line names the default used.
+
+A value in `~/.config/agctl/` is therefore never silently ignored, and a shipped default is never
+silently believed either. Adoption steps and pasteable examples:
 [`docs/CONSUMERS.md`](docs/CONSUMERS.md); why it works this way: [`docs/DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md).
 
 ### Rows: what the key is, and what a row is not
