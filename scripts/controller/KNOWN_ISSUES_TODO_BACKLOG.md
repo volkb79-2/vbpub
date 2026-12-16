@@ -3736,9 +3736,21 @@ one-shot bash sweep sitting on `test-hardening-tools.sh` for 13+ minutes with ze
 implementer then cannot finish its report, and a controller reading `EXIT=0 OUTCOME=UNCOMMITTED`
 cannot tell "wedged" from "still working" (the same ambiguity AGC-55 exists to remove).
 
+**THE PART THAT MAKES IT A HANG AND NOT MERELY A LEAK (measured 17:10Z, 33 minutes in).** The
+orphaned holders inherited the SCRIPT's stdout/stderr, which is the tool call's own output pipe
+(`pipe:[675829314]`). The script has long since exited, so the tool call's reader (`tail -3`, pid
+1566530, the only child left) waits for EOF on a pipe that TWO UNRELATED ORPHANS still hold open
+by their fd 1/2. **A tool call whose child finished can therefore never return**, and nothing in
+the harness bounds it — pi's bash tool has no timeout. That is the general shape: any backgrounded
+job leak in a test file inherits the harness's pipe and turns a finished command into an
+unbounded call.
+
 **Wanted.**
-1. Bound both helpers: `read -t` with a hearbeat, or read with `timeout`, so a vanished FIFO ends
-   the holder instead of parking it; and/or `exec 8>&-` past the read.
+1. Bound both helpers: `read -t` with a heartbeat, or read with `timeout`, so a vanished FIFO
+   ends the holder instead of parking it; and/or `exec 8>&-` past the read.
+1a. **The holders must not inherit the caller's pipe**: launch them with the fixture's own
+   log/`</dev/null` and `exec 1>&- 2>&-` (or `&>/dev/null`), so even a leaked holder cannot make
+   a finished tool call unreturnable. This is the part that turns a leak into an outage.
 2. `cleanup` must reap what the script itself spawned: record the holder pids in a file under
    `$ROOT` and `kill` those EXACT pids (a pid the script started and recorded is permitted; a
    pattern kill is not).
