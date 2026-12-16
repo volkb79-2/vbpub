@@ -863,7 +863,13 @@ helpers wait until the pane is idle AND the input row (the last line starting
 with `❯`) is empty, so nothing is typed over text someone has in the input line.
 
 - **Default: `/compact` via `scripts/controller/compact-resume.sh <pane-id> <guidance-file>
-  <prompt-file> <log>`.** Sends `/compact <guidance>`, waits for the compaction to finish, then
+  <prompt-file> <log>`.** Guidance is OPTIONAL and a BARE `/compact` is the normal path (AGC-39):
+  pass an empty guidance argument and the helper sends `/compact` with nothing after it. Only
+  pass a guidance file when you genuinely need to compress context INTO the compaction, keep it
+  to pointers (the handover path and the in-flight list), and remember it is a SECOND payload —
+  the handover file is what carries the content. A nonempty guidance path that does not exist is
+  refused (exit 2); an empty one is honoured. The resume prompt is still REQUIRED. The helper
+  waits for the compaction to finish, then
   types the resume prompt after a changed receipt from the session's `SessionStart(compact)` hook.
   The pane's session must run this checkout's hook; if it is missing or points at another
   checkout, the compaction may complete but no receipt arrives and the helper exits 8 without
@@ -881,13 +887,16 @@ with `❯`) is empty, so nothing is typed over text someone has in the input lin
   "ready for compact" and ends its turn; (d) the controller launches `compact-resume.sh` for its
   pane DETACHED (`setsid nohup ... >log 2>&1 &`, never a foreground or `run_in_background` Bash
   call: the tool timeout is 2-10 min, the helper may wait up to 90 min, possibly between
-  `/compact` and the resume prompt) with a guidance file (keep only the handover pointer and the in-flight list: subagents
+  `/compact` and the resume prompt) with an EMPTY guidance argument by default (bare `/compact`;
+  add a guidance file only if you need to compress pointers into the summary, and then keep only
+  the handover pointer and the in-flight list: subagents
   and runs with their report paths, open hand-overs) and a resume prompt (read the handover's
   newest block, check each in-flight run's report, continue, report back). A sub-controller
   reporting "at boundary, ready for successor" for a `/clear` restart is handled the same way.
 - **Self-compaction:** the same, except the session launches the helper itself on its own pane,
-  DETACHED (`setsid nohup scripts/controller/compact-resume.sh "$TMUX_PANE" <guidance>
-  <prompt-file> <log> >/dev/null 2>&1 &`, never Bash `run_in_background`, which dies with the
+  DETACHED (`setsid nohup scripts/controller/compact-resume.sh "$TMUX_PANE" ""
+  <prompt-file> <log> >/dev/null 2>&1 &` for the normal bare compaction -- the second argument
+  empty, never Bash `run_in_background`, which dies with the
   session), then ends its turn; the helper acts once it has ended.
 - **Limits:** the footer markers (`esc to interrupt`, `Compacting`, `ctx ?`, the input-row `❯`; one copy in
   `scripts/controller/resume-lib.sh`) are tied to Claude Code 2.1.331 and must be re-measured
