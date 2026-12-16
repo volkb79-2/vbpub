@@ -6,6 +6,12 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Admission occupancy is readable, and the record says who holds it (2026-12-16, AGC-56)
+- New read-only verb `remote-gate.sh status --occupancy [host-alias]`, forwarded unchanged by `ctl gate-slots`. Per host it prints `HELD` (with the holder's pid, run, weight, started_utc and controller home when a record exists) or `FREE` per slot, the transient `admit:` ticket line, and a count; with no alias it reads every host in `CONTROLLER_REMOTE_GATE_HOSTS`. It takes each slot's flock with `-n` and drops it at once, so the read is never an admission and never blocks the next lane.
+- The acquisition loop now writes `<host>.slot<N>.holder` beside each slot it takes (one `KEY=value` per line: pid, run, weight, started_utc, host, slot, controller_home) and `close_slots --release` removes it on release, only in the process that owns the slots. The record is advisory; the flock stays the source of truth, and the reader reports `STALE-RECORD` when a record survives a free flock instead of believing it. A slot file it cannot open is `UNREADABLE`, never `HELD`. The run name is now built before admission so the record can name the run.
+- The header (`remote-gate.sh --help`) states the trap: `ls -la` on a slot file answers a different question than "is it held" (measured 2026-12-16: one mtime value covered a held and a free `v1001` slot), and `/proc/locks` reports provably held inodes as free. `controller_home` is carried for a later two-home reconciliation (AGC-30 stays open and is not changed here).
+- Witness: `tests/test-gate-occupancy.sh`, registered in `tests/run-suite.sh` (a real dry-run acquisition holds a slot, announces itself on a FIFO, and the checks synchronise on that write, never on a clock).
+
 ### The plan is read, and the one plan path the hook permits is the role's own (2026-12-16, AGC-43)
 - `resume-read.sh` prints a new PLAN slice for `main` and for every derived project role: header with the path,
   the file's bytes and its cap, the head-truncated text, and `plan: none at <path>` when the file is absent
