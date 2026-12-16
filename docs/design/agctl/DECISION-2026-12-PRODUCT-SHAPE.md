@@ -149,14 +149,22 @@ advisor cannot answer the question it exists to answer.
 2026-12-16).** Model prices do not change on the timescale of a session, and the estate runs a
 short list today (deepseek-flash, luna, sol on exceptions). So:
 
-- **Where it lives and how it is shaped: `[[role_profile]]` tables in `agctl.toml`**
-  (`agctl/src/agctl/config.py` `ROLE_PROFILE_KEYS`), which ALREADY carry `fresh`, `cache_read`,
-  `output`, optional `cache_write`/`write_fraction`, plus `context_window`/`output_reserve` and
-  optional `compact_hint_percent`. That is the file to hand-edit; a new price store would be a
-  second home for one fact.
-- **When and how to edit:** a profile `id` is required and unique. The operator edits or adds a
-  `[[role_profile]]` per *(role, model)* they run and does NOT need to touch code. Hand-editing is
-  a sanctioned operator activity, not a stopgap.
+- **SHAPE decided 2026-12-16 (operator): a per-MODEL price table, and roles REFERENCE it.**
+  `[[role_profile]]` today requires role + model + effort + `history_miss_fraction` and repeats
+  the three prices, so one price for one model had to be edited once per role — N homes for one
+  fact, the drift class AGC-42 was filed about. The shape to implement:
+  - **`[[model_price]]`** — keyed by model id alone: `fresh`, `cache_read`, `output`, optional
+    `cache_write` + `write_fraction`. **This is the file the operator hand-edits, once per model.**
+  - **`[[role_profile]]`** keeps what is genuinely per-role: `id`, `role`, `model` (a foreign key
+    into `[[model_price]]`), `effort`, `context_window`, `output_reserve`,
+    `history_miss_fraction`, optional `compact_hint_percent`. Its three price keys become a
+    REFUSED-DUPLICATE: a profile that repeats a price already in the model table refuses (or is
+    dropped, decided at implementation against the existing strict loader).
+  This is a code change in `agctl/src/agctl/config.py` plus a tests-lane witness (a profile whose
+  price disagrees with the model row must refuse rather than win silently).
+- **When and how to edit:** add or edit one `[[model_price]]` per model; add one
+  `[[role_profile]]` per *(role, model)* you run. Neither needs a code touch; hand-editing is a
+  sanctioned operator activity, not a stopgap.
 - **Two dynamic facts stay OUT of hand-edited TOML:** whether an account is ENTITLED to a model,
   and the model's default EFFORT. Both are measured facts — `scripts/controller/model-defaults.json`
   already holds them (measured 2026-11 and re-measured 2026-12-11 from the provider catalog and
@@ -213,17 +221,39 @@ config-visible, default on. Urgency escalates as the session passes the optimum:
 motivates a **longer handoff brief**, so that a later compaction loses nothing the successor
 could have used.
 
+**THE AGENT MUST ALSO KNOW ITS HARD LIMIT — two numbers, not one (operator 2026-12-16).** Calibrating
+`1.0` to the dynamic optimal extrapolated point is right, but it is NOT sufficient: an agent that
+only knows "the optimum is 187k" cannot decide to spend beyond it safely. The second number is the
+**maximum it may reach before something outside its control cuts it**: the provider/model context
+limit AND the harness's own auto-compaction threshold (measured to fire around 95% in some
+harnesses — **which harnesses, at what trigger, must be RESEARCHED per adapter, not assumed**; the
+research file §3 already has the fixed-threshold table as a starting point). With both numbers the
+agent can legitimately choose `2.8x` the optimum when a long derivation is worth it, PROVIDED it
+forces its own self-compaction BEFORE the auto-compact fires — i.e. the operator's `2.8` case is a
+permitted CHOICE, not a violation, and it is safe exactly because the ceiling is known.
+
+So the steer carries at least: current context, growth per call, the computed optimum
+(`1.0 = optimum`), AND the effective ceiling with its source (`provider-model` vs `harness-auto`).
+Urgency = `(ctx - floor) / (optimal - floor)` clamped to `[0, 1]`, emitted on
+`context-policy.json`'s `note_every_calls` (15) cadence and every call once urgency >= 0.75.
+A `continue` declination is a MARKER, not prose:
+`AGCTL_STATE v1 continue calls=<n> why=<id>` (one new vocabulary id, validated like the rest),
+so the conformance suite can score advice-following and the reasons aggregate across lifetimes.
+
 ### 4e. The message is compressed data, not prose judgement
 
 The operator rejected "boundary in ~2 subtasks, compact here": that is not actionable and
 invites a guess. The steer carries the numbers the agent can act on, e.g.
 
 ```
-[ctx 155k | growth 1360/call | optimal compact 187k | urgency 0.4]
+[ctx 155k | floor 85k (harness 38k + resume 47k) | growth 1360/call | optimal compact 187k (1.0) |
+ ceiling 300k provider-model (harness auto-compact unknown) | urgency 0.4]
 ```
 
 Format is free to change; the requirement is that it carries **measured** values (context size,
-growth per call, computed optimum, urgency) and not a verdict with no evidence behind it.
+growth per call, computed optimum, urgency) and not a verdict with no evidence behind it. The
+`floor` carries the total plus its two components (§4g); the `ceiling` names its SOURCE, and says
+`unknown` rather than guessing when the harness threshold has not been measured for that adapter.
 
 ### 4f. Required markers (the measurement surface)
 
@@ -355,7 +385,12 @@ these are enabled and with what thresholds; it never re-implements them.
 - The exact composition data format (§2, Open question).
 - Whether the conformance suite is one harness-agnostic task set or per-harness (§5).
 - The config key names for the confidence floor, urgency curve and continue-with-reason.
-- How urgency maps to a number (0-1? budget multiples?) — needs the cost model first.
+- **SOLVED 2026-12-16:** urgency is a ratio `(ctx-floor)/(optimal-floor)` clamped `[0,1]`, and the
+  steer also carries the effective ceiling with its source; the declination is the
+  `AGCTL_STATE v1 continue` marker. The OPEN part is the per-harness auto-compaction threshold
+  table (research per adapter; report `unknown` rather than a guess).
+- **Conformance pilot model (2026-12-16): `deepseek-v4.1-flash-eco`** — the current implementer
+  default, so its result governs what ships; luna/sol follow once the task set is proven.
 
 ## 9. Where the prior simulator research already answered this
 
