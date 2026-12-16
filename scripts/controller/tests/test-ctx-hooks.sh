@@ -35,6 +35,19 @@ STATE=$ROOT/state
 TRANSCRIPT=$ROOT/session.jsonl
 BIN=$ROOT/bin
 mkdir -p "$STATE" "$BIN"
+# The estate collector the PostToolUse hook spawns (AGC-52 step 3). It is CONFIGURED here, once,
+# so every pre-existing post-tool-use witness stays byte-compatible: the first successful
+# collection records a silent BASELINE, and an unchanged estate never speaks. The witnesses that
+# need a CHANGED estate or a FAILING collector override CTX_ESTATE_CMD for that one call.
+export FAKE_ESTATE_LOG=$ROOT/estate-argv.log
+: > "$FAKE_ESTATE_LOG"
+cat > "$BIN/fake-estate" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_ESTATE_LOG"
+printf 'PHASE fixture control\nDIGEST 0: nothing needs a look\n'
+SH
+chmod +x "$BIN/fake-estate"
+export CTX_ESTATE_CMD=$BIN/fake-estate
 # A call that names no --state-dir would resolve to the `.controller-state` of the checkout that holds the
 # script, and a run from the main checkout would append to the LIVE hook log. Every call here gets this
 # throwaway directory instead; the checks that test the walk-up and the script-repo fallback clear it.
@@ -819,6 +832,88 @@ payload = json.load(open(sys.argv[1], encoding="utf-8"))
 assert "ctx" in payload["systemMessage"], payload
 PY
 
+# 12b. the estate digest (AGC-52 step 3): a SESSION subscription delivered batched on the
+#      existing PostToolUse path. The collector runs at most once per bucket; the FIRST
+#      successful collection is a silent baseline (the hook's other witnesses stay silent);
+#      an unchanged estate then says nothing; a changed one says ONE bounded block; and a
+#      collector that cannot deliver says ESTATE FAILED -- silence must be EARNED.
+ESTATE=$ROOT/state-estate
+mkdir -p "$ESTATE"
+python3 "$ROOT/mk.py" "$ROOT/estate.jsonl" 50000
+ESTATE_JSON='{"session_id":"est","transcript_path":"'"$ROOT"'/estate.jsonl","cwd":"'"$ROOT"'","tool_name":"Bash"}'
+estate_call() { # estate_call <out> <now> [more hook args...]; the caller's CTX_ESTATE_CMD applies
+  local out=$1 now=$2
+  shift 2
+  hook post-tool-use "$ESTATE_JSON" --state-dir "$ESTATE" --estate-now "$now" "$@" > "$out"
+}
+cat > "$BIN/fake-estate-change" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_ESTATE_LOG"
+printf 'GATE tests BUDGET_EXCEEDED v1001 6af1201 [x/lane.log] -- UNPROVEN (AGC-51)\n'
+SH
+chmod +x "$BIN/fake-estate-change"
+cat > "$BIN/fake-estate-fail" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_ESTATE_LOG"
+printf 'cannot read the estate root\n' >&2
+exit 7
+SH
+chmod +x "$BIN/fake-estate-fail"
+cat > "$BIN/fake-estate-big" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_ESTATE_LOG"
+for i in $(seq 1 400); do printf 'GATE row %s needs a look [evidence/%s/lane.log]\n' "$i" "$i"; done
+SH
+chmod +x "$BIN/fake-estate-big"
+: > "$FAKE_ESTATE_LOG"
+estate_call "$ROOT/est1.out" 100
+[[ ! -s $ROOT/est1.out ]] || fail 'the first successful collection was not a silent baseline'
+[[ -f $ESTATE/hooks/estate-est-main.json ]] || fail 'the digest state is not <state>/hooks/estate-<session>-<who>.json'
+estate_call "$ROOT/est2.out" 150
+[[ ! -s $ROOT/est2.out ]] || fail 'an unchanged estate inside its bucket spoke'
+[[ $(wc -l < "$FAKE_ESTATE_LOG") -eq 1 ]] || fail 'the digest collector was re-run inside its batch bucket'
+CTX_ESTATE_CMD=$BIN/fake-estate-change estate_call "$ROOT/est3.out" 400
+contains "$ROOT/est3.out" 'GATE tests BUDGET_EXCEEDED' 'a changed estate emits the digest row'
+python3 - "$ROOT/est3.out" <<'PY' || fail 'the digest block is not ONE bounded PostToolUse additionalContext'
+import json, sys
+payload = json.load(open(sys.argv[1], encoding="utf-8"))
+output = payload["hookSpecificOutput"]
+assert output["hookEventName"] == "PostToolUse", payload
+text = output["additionalContext"]
+assert len(text) <= 9000, len(text)
+assert "BUDGET_EXCEEDED" in text, text
+PY
+estate_call "$ROOT/est4.out" 401
+[[ ! -s $ROOT/est4.out ]] || fail 'the changed digest spoke again inside its bucket'
+CTX_ESTATE_CMD=$BIN/fake-estate-fail estate_call "$ROOT/est5.out" 700
+contains "$ROOT/est5.out" 'ESTATE FAILED' 'a collector failure is spoken, never silent'
+contains "$ROOT/est5.out" 'exited 7' 'the FAILED line names the failure it saw'
+CTX_ESTATE_CMD=$BIN/fake-estate-fail estate_call "$ROOT/est6.out" 701
+[[ ! -s $ROOT/est6.out ]] || fail 'the same collector failure was repeated inside its bucket'
+CTX_ESTATE_CMD=$ROOT/no-such-collector estate_call "$ROOT/est7.out" 1200
+contains "$ROOT/est7.out" 'ESTATE FAILED' 'an unrunnable collector is a distinct failure, spoken'
+CTX_ESTATE_CMD=$BIN/fake-estate-big estate_call "$ROOT/est8.out" 1400
+contains "$ROOT/est8.out" 'GATE row 1 needs a look' 'the bounded digest still carries its first rows'
+contains "$ROOT/est8.out" 'truncated at the hook cap' 'an oversized digest is bounded, not passed whole'
+python3 - "$ROOT/est8.out" <<'PY' || fail 'the oversized digest was not bounded to the hook cap'
+import json, sys
+text = json.load(open(sys.argv[1], encoding="utf-8"))["hookSpecificOutput"]["additionalContext"]
+assert len(text) <= 9000, len(text)
+PY
+# the DEFAULT collector argv is derived from PATH, never a second literal default.
+python3 - "$HOOKS" <<'PY' || fail 'the default collector argv is not `agctl estate --digest`'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("ctx_hooks", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+os.environ.pop("CTX_ESTATE_CMD", None)
+_, args = module.options(["post-tool-use"])
+args.estate_cmd = None
+module.shutil.which = lambda name: f"/fake/bin/{name}" if name == "agctl" else None
+argv, why = module.estate_command(args)
+assert argv == ["/fake/bin/agctl", "estate", "--digest"], (argv, why)
+PY
+
 # 13. no raise: garbage stdin, an unknown mode and a bad flag all exit 0.
 printf 'not json at all' | python3 "$HOOKS" pre-compact > "$ROOT/garbage.out" 2>&1 \
   || fail 'garbage stdin failed the hook'
@@ -1430,6 +1525,49 @@ is_allowed || fail 'an explicit private socket was denied'
 guard_call 'tmux -L probe kill-server'
 is_allowed || fail 'an explicit -L socket was denied'
 contains "$PT/hooks/hook-log.jsonl" '"ev": "tmux-deny"' 'a tmux deny is logged'
+
+# 18d. a denied call is RECORDED by the hook itself as ONE content-free blocked-call line
+#      (which the digest reports), it is never auto-approved, and the command's own text
+#      never reaches the record or the output (decision 2.5, AGC-52 step 5).
+BLOCKED=$ROOT/state-blocked
+mkdir -p "$BLOCKED"
+printf '%s' '{"session_id":"sb","transcript_path":"'"$ROOT"'/pt-lo.jsonl","cwd":"'"$ROOT"'","tool_name":"Bash","tool_input":{"command":"tmux kill-server # CANARY-7f3a"}}' \
+  | python3 "$HOOKS" pre-tool-use --state-dir "$BLOCKED" > "$ROOT/blocked.out" 2>&1 \
+  || fail 'a denied call failed the hook'
+contains "$ROOT/blocked.out" '"permissionDecision": "deny"' 'the blocked call must stay denied'
+not_contains '"permissionDecision": "allow"' 'a blocked call is never auto-approved' "$ROOT/blocked.out"
+not_contains 'CANARY-7f3a' 'the denied command text never reaches the hook output' "$ROOT/blocked.out"
+python3 - "$BLOCKED/hooks/hook-log.jsonl" <<'PY' || fail 'a denied call did not record exactly one content-free blocked-call line'
+import json, sys
+records = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+blocked = [record for record in records if record.get("ev") == "blocked-call"]
+assert len(blocked) == 1, blocked
+record = blocked[0]
+assert record.get("tool") == "Bash", record
+assert set(record) <= {"ev", "tool", "reason", "t"}, record
+assert "CANARY-7f3a" not in json.dumps(record), record
+assert len(record.get("reason", "")) <= 160, record
+PY
+# the forced-yield deny records too, and its record carries no tool input either.
+FORCEB=$ROOT/state-forceb
+mkdir -p "$FORCEB"
+python3 "$ROOT/mk.py" "$ROOT/forceb.jsonl" 300000
+forceb_call() { # forceb_call <command>: one pre-tool-use in its own state dir
+  python3 -c 'import json, sys; print(json.dumps({"session_id": "fb", "transcript_path": sys.argv[1], "cwd": sys.argv[2], "tool_name": "Bash", "tool_input": {"command": sys.argv[3]}}))' \
+    "$ROOT/forceb.jsonl" "$ROOT" "$1" \
+    | python3 "$HOOKS" pre-tool-use --state-dir "$FORCEB" > "$ROOT/forceb.out" 2>&1 \
+    || fail 'a pre-tool-use call failed the hook'
+}
+for i in 1 2 3 4 5 6; do forceb_call "ls # CANARY-fb-$i"; done
+contains "$ROOT/forceb.out" '"permissionDecision": "deny"' 'the forced-yield deny did not fire'
+python3 - "$FORCEB/hooks/hook-log.jsonl" <<'PY' || fail 'the forced-yield deny recorded no content-free blocked call'
+import json, sys
+records = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+blocked = [record for record in records if record.get("ev") == "blocked-call"]
+assert len(blocked) == 1, blocked
+assert blocked[0].get("tool") == "Bash", blocked[0]
+assert "CANARY-fb" not in json.dumps(blocked[0]), blocked[0]
+PY
 
 # 18a. M2/L1: the fill is never read from the pre-compaction tail, and the grace count of the
 #      fill band that ended is dropped by pre-compact and by session-start.
