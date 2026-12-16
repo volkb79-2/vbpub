@@ -5293,7 +5293,10 @@ transaction test covers both `release` and `build`, and a retained release round
 
 ## KI-241 - a project can auto-install its own artifact after a successful build and/or release (opt-in, per project)
 
-**Status:** PROPOSAL (2026-12-14), from operator direction. Not implemented.
+**Status:** IMPLEMENTED (`0819b8c62`); tracked to completion as **KI-248**. The status line below
+was written 2026-12-14 and is retained only as the design record — as of 2026-12-16 the feature
+exists in `rollout.py`, is wired into `cli.py:6666`/`:8173`, is documented at
+`docs/CONSUMERS.md:2580`, and is simply not yet DECLARED by any project.
 
 **Requirement.** Do not make installation automatic for every project. Add an
 opt-in, per-project configuration option, separate for build and for release;
@@ -5623,7 +5626,13 @@ Found by the `cmru-v8.2.0` distribution campaign: **8 shards, 8 FAIL, 0 recorded
 
 ## KI-242 - dev builds have no distribution channel, so a dev host cannot follow "internal" even though a release is the same bytes
 
-**Status:** PROPOSAL (2026-12-14), from operator direction. Not implemented.
+**Status:** PARTIALLY DELIVERED — see **KI-248**. The `--channel released|internal` selector and
+the `internal` install path (retained bytes through a private `file://` installer copy) ARE
+implemented: `rollout.py:207-260` installs unreleased retained wheels and the reference hook
+carries a `REMOTE_INTERNAL` script (`scripts/hooks/hook-install-artifact.py:40`). What remains
+NOT built is the publication of dev builds to a dist channel and a per-host pull timer, which
+is the "Proposed change" below. `rollout-cockpit-tools.sh` on its own still accepts only
+`<name>-v<semver>`, as stated.
 
 **Finding.** `mdt-cockpit/scripts/rollout-cockpit-tools.sh` accepts only
 `<name>-v<semver>` tags, and nothing publishes an unreleased build anywhere.
@@ -5649,3 +5658,96 @@ pull.
 
 **Close when.** A dev build published here is installable on `v1001` through
 the internal channel, and a released-only host cannot see it.
+
+## KI-248 - KI-241/242 are BUILT and every project leaves them off, so a release never reaches a cockpit
+
+**Status:** CONF-FILE (2026-12-16). The FEATURE is implemented and documented; what is
+missing is per-project CONFIGURATION and DEPLOYMENT. No code change is required to close the
+main gap. This closes the question the OPERATOR asked through `vbpub-ciu` (their words:
+"cmru should provide a setting/hook for auto-install into our venv and deploy to our dev
+containers on r1002/v1001"), and it CORRECTS the stale status lines of KI-241 and KI-242
+above: both still say "PROPOSAL. Not implemented", and both are false as of `0819b8c62`.
+
+**The feature exists — measured, not recalled.**
+- `cmru/src/cmru/rollout.py` (379 lines) implements `run_post_transaction`; `cli.py:6666`
+  invokes it after a successful `build`, `cli.py:8173` after a successful `release`.
+- `config.py:713` `_parse_rollout_destinations` parses `[project.<name>.auto_install]` and
+  `[project.<name>.remote_rollout]`, each with `after_build` / `after_release`, each accepting
+  at most ONE absolute destination, a scheme/artifact mismatch being a PARSE error (exit 2).
+- Local install (`rollout.py:207` `_install_local`) stages the retained wheel + `.sha256`
+  into a temp dir, points a private copy of `rollout-cockpit-tools.sh` at `file://` bytes,
+  runs it, then re-reads `importlib.metadata.version` and REFUSES unless the installed
+  version equals the requested one (`:254-259`). A dev build therefore works through the same
+  verified path as a released one — **hazard 1 is already answered in code.**
+- Remote rollout (`rollout.py:263` `_invoke_hook`) calls ONE executable with
+  `--artifact --sha256 --name --version --channel [--tag] --evidence`, and requires the hook's
+  last stdout line to be `ROLLOUT-TARGETS: name=ok:released…`, failing closed to DEGRADED
+  otherwise (`:281-290`).
+- The reference hook ships in-tree: `scripts/hooks/hook-install-artifact.sh` →
+  `hook-install-artifact.py`, which fans out **through `scripts/controller/hx.sh`** into
+  `mdt-cockpit-runner` and reads its fleet from `scripts/hooks/hook-install-artifact.toml`
+  (`hosts = ["v1001","r1002"]`, overridable with `HOOK_ROLLOUT_HOSTS`). That is the operator's
+  "hook into `hx.sh` or so", already built.
+- Documented for consumers at `docs/CONSUMERS.md:2580-2650` (pasteable `cmru.toml`) and
+  `docs/DESIGN-GUIDE.md:267-280`.
+
+**Two facts that prove the gap is live, measured 2026-12-16:**
+1. **No project anywhere declares either table.** `grep -rn
+   'auto_install\|remote_rollout' --include='*.toml'` over the whole estate returns ZERO hits;
+   `cmru.toml` declares only `[steps.run-tests|build|push]`. Every project is therefore
+   disabled, which per `rollout.py:312` means `run_post_transaction` skips it entirely.
+2. **The local venv does NOT hold the release I just published.** `/opt/mdt/venv/bin/cmru`
+   reports `8.1.1.dev1021+g6a772a8e1` — an UNRELEASED dev commit (`git describe
+   --exact-match 6a772a8e1` finds no tag) — while `cmru-v8.2.1` is tagged, published and
+   digest-verified. `/opt/mdt/venv/.cockpit-tool-rollouts.json` records only
+   `cmru-8.1.1-py3-none-any.whl`. R2's evidence therefore proves a release the machine the
+   release was cut from is not itself running.
+
+**Deployment is also missing, and is a separate gap.** `rollout-cockpit-tools.sh` is **NOT on
+PATH** here (`command -v` fails), and `CMRU_ROLLOUT_INSTALLER` is unset, so `auto_install`
+would DEGRADE on this host even once declared. The reference hook is likewise absent from
+`/home/vscode/controller/bin/` (which exists and holds only `inotify-by-dir.py`,
+`memwatch.py`, `psi-note.sh`). A dry-run of the installer for the released tag SUCCEEDS
+(`install -m 0755 …` then `rollout-cockpit-tools.sh --dry-run --tag cmru-v8.2.1` →
+`installed: 8.1.1 -> 8.2.1`, sha256 `6dfdd57a…`, rc=0), so both gaps are one-time setup, not
+unknowns.
+
+**Hazard 2 (PATH shadowing) — measured, and the operator's premise is currently FALSE here.**
+The brief warns that `mdt-cockpit`'s `~/.local/bin` shadows `/opt/mdt/venv/bin`. On THIS host
+it does not: PATH puts `/opt/mdt/venv/bin` at position 2 and `/home/vscode/.local/bin` at
+position 19, and `command -v cmru`/`ciu` both resolve to `/opt/mdt/venv/bin/`. **An install
+that "succeeds" is still not proof of deployment, because the shadowing risk is real in
+degree even though it is absent in fact on this host** — a step must assert WHICH binary
+resolves, not merely that pip exited 0. `_install_local` already asserts the installed
+METADATA version (`rollout.py:254`), which is stronger than a `command -v` string; the
+remaining assertion belongs to the operator-facing report, not to the installer.
+
+**DECISION.**
+- **A. MISSING — the per-project declaration.** A tool that shipped a setting, documented it,
+  tested it, wired it into both boundaries, and then left it off everywhere is a missing default,
+  not a design. A release must be able to reach a cockpit without an operator remembering a
+  separate script. **Action: add `[project.cmru.auto_install]` with
+  `after_release = ["venv:/opt/mdt/venv"]` to `cmru/cmru.toml`, and
+  `[project.cmru.remote_rollout] after_release = ["dc-rollout:<abs>/hook-install-artifact.sh"]`
+  once the hook is deployed.** Not done here: a sub-controller does not edit code or shipped
+  config; this is a job for the next implementer. Deliberately declare `after_build = []` —
+  a dev build landing in the shared cockpit venv would make a gate's own tooling drift under it.
+- **B. DELIBERATE — deployment is one-time operator setup, not a release step.** cmru must not
+  ssh into hosts to install things: that is a deployment system with rollback, health checks
+  and secrets (KI-242's "Deliberately not built", still correct). The DEPLOYMENT of the
+  installer and hook is a documented `install -m 0755` (`docs/CONSUMERS.md:2596`), and once
+  done it persists. What was missing was not a release step but the fact that nobody ran it.
+- **C. DELIBERATE — unreleased installs stay on the per-host internal path (KI-242), unchanged.**
+  Code already refuses a mismatched installed version, so a dev build cannot be confused with a
+  release. ciu's controller using-unreleased-wheels need is served by that, not by cmru.toml.
+
+**Close when.** (1) `cmru/cmru.toml` declares `after_release` and a release leaves
+`/opt/mdt/venv/bin/cmru` at the tagged version; (2) `command -v cmru` from a clean login shell
+resolves to `/opt/mdt/venv/bin/cmru` and that binary reports the tagged version; (3) the
+`evidence/cmru-rollout/<coordinate>.json` for that release records `local.status = "installed
+and verified"`; (4) KI-241 and KI-242's status lines are corrected to IMPLEMENTED.
+**Residual risk, stated plainly:** this is not a defect in the feature, and closing it needs no
+mutation run — R2's mutants over `rollout.py` were judged against the implemented predicates,
+which do not change. But the first declaration will exercise `_install_local` against the REAL
+`/opt/mdt/venv` for the first time on this host, and a DEGRADED outcome there is a setup error
+to read, never a reason to re-run the campaign.
