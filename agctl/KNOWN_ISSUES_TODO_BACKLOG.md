@@ -1906,6 +1906,22 @@ still exposed, so on a tight window, compact EARLY (the tool's whole purpose), n
 
 **State:** open, measured 2026-12-15 live · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `pi-review.sh:226` (`REVIEW_MATERIAL_DIR`), `h-pi-review.sh:226` (same), `lib.sh:1463-1467` (`review_receipt_path`), `pi-review.sh:515` / `h-pi-review.sh:515`, AGC-30 #4
 
+**2026-12-16 (r3 review, fixes `a42f78ba6`):** two further defects were found and FIXED, and one is
+DELIBERATELY LEFT as a documented limit.
+- BLOCKING, fixed: `prepare_review_material` wrote THROUGH a child symlink inside an accepted
+  `.review-d/`; a planted `commits.txt` link had the render truncate a file outside the runs
+  directory. A non-empty pre-existing material directory is now refused.
+- PARTIAL, fixed: `job-status.sh`, `ctl-status.sh` and `job-check.sh` classified `.review` alone, so
+  a dangling `.review-d` read `FINISHED EXIT=0 OUTCOME=SUCCESS` while agctl read
+  `material=anomaly`. All three now classify both spellings.
+- **Known limit, not fixed: `review_receipt_owned_by_parent` (below) derives the trusted wrapper
+  path from `dirname(BASH_SOURCE[0])`, so a caller who copies `lib.sh` beside a fake
+  `h-pi-review.sh` passes it.** This is not closed by a helper: the forger IS the child's own
+  parent, so no check running INSIDE the child can distinguish a genuine ancestor from a forged
+  one. Closing it needs the launcher to hand the child a private, non-relocatable assertion (a
+  signed token or an fd inherited from the launch), which is a different mechanism, not a stricter
+  test. Documented here so the next reader does not re-file it as new.
+
 **Problem (measured).** Two different things want the SAME path `$CONTROLLER_RUNS_DIR/<name>.review`:
 
 - `pi-review.sh:226` — `REVIEW_MATERIAL_DIR=$CONTROLLER_RUNS_DIR/$name.review`, which `prepare_review_material`
@@ -2039,7 +2055,10 @@ it is what the `luna`/`deepseek-pi-github2` asymmetry above actually proves.
 
 ## AGC-40 — `remote-gate.sh` exits 0 when run-gate REFUSED the lane outright, so a nonexistent lane reads as a passing gate
 
-**State:** open, measured 2026-12-15 live · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
+**State: MERGED** `4f5cdeff4` → merge `e9e2cb136`, gate `rgw-20261216T030310-p1892074-assay-v1001`
+PASS (four review rounds). The classifier now refuses every created non-PASS record; the exit map
+states its three exceptions before the blanket rule; the guard reads the map's OWN order and
+scans BOTH the header and the README. Measured 2026-12-15 live · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
 `scripts/controller/remote-gate.sh:427-441` (the exit chain), `:347-357` (`rg_verdict` derivation),
 `:412` (the verdict echo), AGC-38 (the same failure class)
 
