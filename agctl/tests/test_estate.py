@@ -367,6 +367,25 @@ def test_a_run_record_with_a_chain_and_a_live_token_renders_both(tmp_path):
     assert "plat-22c-pi-y2 active 90k" in row.fields["runs"].detail
 
 
+def test_estate_run_detail_labels_review_path_classifications(tmp_path):
+    runs = tmp_path / "runs"
+    legacy_material = runs / "p-pi.review"
+    legacy_material.mkdir(parents=True)
+    (legacy_material / "before-state.txt").write_text("head=abc\n", encoding="utf-8")
+    material = runs / "p-pi.review-d"
+    material.mkdir()
+    (material / "before-state.txt").write_text("head=abc\n", encoding="utf-8")
+    (runs / "p-pi.done").write_text("EXIT=0 OUTCOME=SUCCESS\n", encoding="utf-8")
+    record = ag_runs.read(_config(tmp_path)).by_id("p-pi")
+    assert record is not None
+    run_set = _run_set(tmp_path, (record,))
+
+    (row,) = agg.rows_from_inputs(_view(_git(tmp_path, ()), run_set))
+
+    assert "p-pi undecided (no readable lock file) [.review=legacy-material .review-d=material]" in row.fields["runs"].detail
+    assert "0 ended" in row.fields["runs"].value
+
+
 def test_no_readable_runs_directory_makes_the_runs_cell_unknown(tmp_path):
     git = _git(tmp_path, ("p-x",))
     run_set = ag_runs.RunSet(records=(), dirs=(str(tmp_path / "runs"),), readable=())

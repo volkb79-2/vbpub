@@ -110,9 +110,9 @@ PY
     # moment the reviewer settles, but the wrapper adjudicates after that, so a
     # row read from `.done` alone shows a review about to be refused as finished
     # (AGC-30 #4). Checked FIRST, for that same reason.
-    # The file-backed agctl scanner skips directory-shaped records; this shell
-    # reader instead makes a legacy .review/ directory an anomaly, so `.done`
-    # cannot certify that ambiguous name as finished.
+    # agctl classifies both review path spellings before its generic record
+    # scan; this shell reader also makes a legacy .review/ directory an anomaly,
+    # so `.done` cannot certify that ambiguous name as finished.
     receipt_path=$CONTROLLER_HOME/runs/$name.review
     review_path_kind "$receipt_path" || { echo "cannot classify review receipt path: $receipt_path" >&2; exit 2; }
     # shellcheck disable=SC2154 # review_path_kind sets the shared classification

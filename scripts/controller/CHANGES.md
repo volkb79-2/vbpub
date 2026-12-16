@@ -6,6 +6,11 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### AGC-38 receipt ownership, path safety and agctl classification (2026-12-16)
+- The receipt bypass now requires the exact live parent to have `/proc` argv for this controller's review wrapper and the same run name; caller-written PID/tick claims alone no longer establish ownership. `h-pi-review.sh` classifies `.review-d` before any write, refuses symlinks/unsupported shapes, and also refuses a dangling `before-state.txt` link.
+- `agctl` now exposes receipt, legacy-material, material and anomaly classes in estate run details. Legacy material and anomalous paths cannot be presented as ordinary ended runs; dangling symlinks are classified by `lstat`.
+- The removed `PI_REVIEW_WRAPPER` production switch intentionally remains as a test-only forgery in `tests/test-pi-impl.sh`; the fixture must set that exact obsolete name to prove it cannot bypass evidence checks. Thus grep matches in tests/changelog are expected, not a production reference.
+
 ### Review material and receipt have distinct paths (2026-12-15, AGC-38)
 - The bulky review material is now `<run>.review-d/`; `<run>.review` remains the receipt. This avoids the file/directory collision while preserving the name readers already spell. Existing `<run>.review/` directories are not migrated; resume treats them as legacy review-mode evidence, while shell receipt readers report them as anomalies.
 - `review_receipt_pending` fails closed when it cannot write, and `h-pi-review.sh` refuses before launching. `job-check.sh`, `job-status.sh`, and `ctl-status.sh` distinguish regular pending receipts from non-file anomalies and name the concrete path.

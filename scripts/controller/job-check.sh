@@ -129,9 +129,9 @@ receipt_file=$CONTROLLER_RUNS_DIR/$run.review
 # verdict, so `.done`'s line 1 is a false certificate and every check below that
 # trusts it would certify a review that is about to be refused (AGC-30 #4).
 # This is a RED row, not a note: a review whose verdict nobody has published is
-# not a review this checker can pass. agctl's file-backed scanner does not
-# treat directories as records, so this reader also flags a legacy .review/
-# directory as an anomaly instead of trusting `.done`.
+# not a review this checker can pass. agctl also classifies review path shapes
+# before its generic record scan; this reader flags a legacy .review/ directory
+# as an anomaly instead of trusting `.done`.
 review_path_kind "$receipt_file" || { echo "cannot classify review receipt path: $receipt_file" >&2; exit 2; }
 # shellcheck disable=SC2154 # review_path_kind sets the shared classification
 case $review_path_class in
