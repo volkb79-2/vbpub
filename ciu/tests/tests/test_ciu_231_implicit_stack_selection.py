@@ -19,6 +19,11 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from ciu import deploy  # noqa: E402
+from ciu.config_constants import (  # noqa: E402
+    GLOBAL_CONFIG_DEFAULTS,
+    SHIPPED_COMPOSE,
+    STACK_CONFIG_DEFAULTS,
+)
 from ciu.deploy_pkg.profiles import Profile  # noqa: E402
 
 
@@ -62,9 +67,40 @@ def test_empty_selection_inside_a_stack_dir_refuses_with_the_remedy(
 def test_empty_selection_at_the_root_keeps_the_rc_zero_no_op(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The original contract: a profile that selects nothing is not an error."""
-    monkeypatch.chdir(tmp_path)
-    assert _deploy(monkeypatch, tmp_path) == 0
+    """The original contract: a profile that selects nothing is not an error.
+
+    DELIBERATELY NARROWED for CIU-251, and the narrowing is structural rather
+    than cosmetic. This test used to chdir to a bare ``tmp_path`` and pass the
+    same directory as the root, so NOTHING was there — no root marker, no stack —
+    and it passed for that accident rather than for the state it claims to pin.
+    CIU-251 makes a standalone root with its stack AT THE ROOT a refusal, so the
+    rc-0 no-op this test owns has to be pinned to a root that genuinely has no
+    stack anywhere; the asserts below establish that, and the profile is
+    resolved from the root's own real config chain rather than from a hand-built
+    ``Profile()`` that carries no facts at all.
+    """
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / GLOBAL_CONFIG_DEFAULTS).write_text(
+        '[deploy]\nproject_name = "own"\n', encoding="utf-8"
+    )
+    # Genuinely stackless: nothing at the root, nothing in a subdirectory.
+    assert not (root / STACK_CONFIG_DEFAULTS).exists()
+    assert not (root / SHIPPED_COMPOSE).exists()
+    assert not list(root.glob("*/" + STACK_CONFIG_DEFAULTS))
+    monkeypatch.chdir(root)
+    config = deploy.load_global_config(root, write_rendered=False)
+    profile = deploy.resolve_profiles(config, None)
+
+    monkeypatch.setattr(
+        deploy, "profile_env",
+        lambda _profile: pytest.fail("an empty selection must not build a stack env"),
+    )
+    assert deploy.action_deploy(
+        root, profile, [],
+        dry_run=False, ignore_errors=False, health_after_phase=False,
+        update_cert_permission=False,
+    ) == 0
     assert "No phases/stacks selected to deploy" in capsys.readouterr().out
 
 

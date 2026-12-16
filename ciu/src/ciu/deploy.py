@@ -2808,6 +2808,69 @@ def _implicit_stack_remedy(repo_root: Path) -> Optional[str]:
     )
 
 
+# CIU-251: the stable reason token for the OWN-ROOT arm below. Two different
+# arms can both refuse, so a witness has to be able to say WHICH one fired
+# without matching prose; CIU-231(a)'s arm keeps its own `[S10.3]` token.
+OWN_ROOT_EMPTY_SELECTION_TOKEN = "[CIU-251]"
+
+
+_STACK_AT_GLOBAL_ROOT_MARKERS = (STACK_CONFIG_DEFAULTS, SHIPPED_COMPOSE)
+
+
+def _own_root_empty_selection_remedy(
+    repo_root: Path, profile: profiles_pkg.Profile
+) -> Optional[str]:
+    """Why an OWN-ROOT's empty selection deserves a refusal, or ``None`` (CIU-251).
+
+    The reported case: a root declaring ``[ciu] standalone_root = true`` whose
+    ONE stack sits AT THE ROOT ITSELF (``ciu.defaults.toml.j2``, or the shipped
+    ``docker-compose.yml`` — five live specimens measured 2026-12-16), declaring
+    NEITHER ``[deploy.phases]`` nor ``[deploy.profiles]``. Nothing in that root
+    can select anything, so a bare ``ciu up`` warned and exited 0: automation saw
+    a successful deploy that deployed nothing. ``ciu up --dir .`` deploys it.
+
+    CIU-231(a)'s arm cannot cover this shape — it opens with ``cwd == root ->
+    None``, and here the invocation directory IS the root — so this is a second,
+    narrower arm in the same ``if not grouped:`` branch rather than a widening of
+    that one (widening it would also refuse a genuinely stackless root, which has
+    nothing to name).
+
+    Every clause is read from the RESOLVED root, never from prose: the
+    standalone flag and the two declarations come from ``profile.config`` (this
+    invoke's merged chain), the markers from the root's own directory listing.
+
+    KNOWN LIMIT (deliberate, safe direction): "no ``[deploy.profiles]`` declared"
+    is a DECLARATION test inside an otherwise structural predicate. A root that
+    later declares an EMPTY default profile AND keeps a stack at the root goes
+    silently INERT here rather than wrong — it keeps today's rc-0 no-op. That is
+    also why an empty ``[deploy.phases]``/``[deploy.profiles]`` TABLE counts as
+    declared: the question is whether the operator expressed a selection model,
+    not whether it currently selects anything.
+    """
+    config = profile.config if isinstance(profile.config, dict) else {}
+    ciu_cfg = config.get("ciu") or {}
+    deploy_cfg = config.get("deploy") or {}
+    if ciu_cfg.get("standalone_root") is not True:
+        return None                      # not a standalone (own-stack) root
+    if "phases" in deploy_cfg:
+        return None                      # declared: the profile chain is the model
+    if "profiles" in deploy_cfg:
+        return None                      # declared, even if it selects nothing
+    marker = next(
+        (repo_root / name for name in _STACK_AT_GLOBAL_ROOT_MARKERS
+         if (repo_root / name).is_file()),
+        None,
+    )
+    if marker is None:
+        return None                      # no stack at the root: nothing to name
+    return (
+        f"this root is `standalone_root = true` and its stack is AT THE ROOT"
+        f" ({marker.name}), but it declares no [deploy.phases] and no"
+        " [deploy.profiles], so a profile-based `ciu up` selects nothing; run"
+        f" `ciu up --dir .` in {repo_root} to deploy that stack"
+    )
+
+
 def action_deploy(
     repo_root: Path,
     profile: profiles_pkg.Profile,
@@ -2833,6 +2896,12 @@ def action_deploy(
 
     CIU-231: an empty selection from inside a stack directory of this root is a
     REFUSAL (rc 2, with the remedy), not the rc-0 warning it used to print.
+
+    CIU-251: an empty selection in an OWN-ROOT — ``standalone_root = true``, its
+    stack AT the root, no ``[deploy.phases]``/``[deploy.profiles]`` declared — is
+    a REFUSAL too (rc 2, ``OWN_ROOT_EMPTY_SELECTION_TOKEN``, the ``--dir .``
+    remedy). It used to be the rc-0 no-op, which reported success for a deploy
+    that did nothing. Every other empty selection keeps the no-op.
     """
     info("=" * 60)
     info(f"DEPLOY: profile={profile.name or '(default/all)'}  dry_run={dry_run}")
@@ -2843,6 +2912,10 @@ def action_deploy(
         remedy = _implicit_stack_remedy(repo_root)
         if remedy is not None:
             error(f"[S10.3] nothing to deploy: {remedy}")
+            return 2
+        own_root_remedy = _own_root_empty_selection_remedy(repo_root, profile)
+        if own_root_remedy is not None:
+            error(f"{OWN_ROOT_EMPTY_SELECTION_TOKEN} nothing to deploy: {own_root_remedy}")
             return 2
         warn("No phases/stacks selected to deploy")
         return 0
