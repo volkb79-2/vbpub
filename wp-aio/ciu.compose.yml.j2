@@ -42,7 +42,6 @@ services:
       options:
         max-size: "{{ wp_aio.logging.max_size }}"
         max-file: "{{ wp_aio.logging.max_file }}"
-    ports: []
 
   wordpress:
     image: {{ wp_aio.wordpress.image }}

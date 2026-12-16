@@ -8,6 +8,11 @@ environment_tag = "$INSTANCE_ID"
 network_name = "$DOCKER_NETWORK_INTERNAL"
 log_level = "INFO"
 
+[deploy.env.shared]
+CONTAINER_UID = "$CONTAINER_UID"
+CONTAINER_GID = "$DOCKER_GID"
+DOCKER_GID = "$DOCKER_GID"
+
 [deploy.phases.phase_1]
 name = "WordPress"
 services = [
