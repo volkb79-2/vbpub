@@ -254,6 +254,10 @@ sorted_set() { deploy_set | LC_ALL=C sort -u; }
 # dirname(abspath(__file__)) idiom rather than on any string near it, so a call
 # that merely MENTIONS a filename in prose is still not a dependency.
 runtime_required_files() {
+  # SC2016: the SINGLE quotes are the point, not an accident. This is a Python program, so every
+  # `$` inside it is Python syntax or a literal regex anchor, and double quotes would let bash
+  # expand them -- and a shell expansion here silently rewrites the patterns being matched.
+  # shellcheck disable=SC2016
   sorted_set | python3 -c '
 import pathlib, posixpath, re, sys
 src = pathlib.Path(sys.argv[1])
