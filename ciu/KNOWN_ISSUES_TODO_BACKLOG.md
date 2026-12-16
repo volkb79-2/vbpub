@@ -11,7 +11,14 @@ WITHDRAWN issue means the claimed product behavior was removed or never
 adopted after its premise was disproved; it must not remain described as a
 shipped capability.
 
-Last updated: 2026-12-16 — **CIU-249 FILED** from the `wp-aio` bootstrap design (`--mode init` / `--mode configure`: a named operational mode is not expressible; overlay templates cannot compose, `-f` reaches only `--dir`, `--extend` is one-shot-only, and mode residue across a re-render is owned by nobody). Previous update 2026-12-11 — **CIU-242..245 FILED** from consumer friction adopting ciu for the `wordpress-salvage` test fixture (slow/absent per-stack reset, hook docs split, no adoption walkthrough, `expose_env` semantics); evidence in `docs/CIU-CONSUMER-FRICTION-WPSALVAGE-2026-12-11.md`. Previous update 2026-11-26 — CIU-231 part (b) amended with the `down --dir` refusals; CIU-162 still reproduces on 7.28.0. Previous update 2026-11-25 — **CIU-235 FIXED IN THIS BRANCH (P-core-11 r2fix)** (the R2 per-candidate bound is now derived from the lane's own baseline instead of a fixed 5m guess, so a survivor can be reported; liveness keeps ending idle stalls only; the `ciu-gate` canary bound rises to 45m, and the three unjudged candidates are killed). Previous update 2026-11-24 — **CIU-227, CIU-230 and CIU-231 FIXED IN THIS BRANCH (P-core-11)** (hostdirs only after the S6.5 preconditions and none under `--dry-run`, the helper's refusal remedy, an empty selection from inside a stack dir refusing with the `--dir .` remedy). Before that on 2026-11-24 — **CIU-230 and CIU-231 FILED; CIU-227 and CIU-229 AMENDED** (T2 core controller, P-core-10 branch: no default cgroup parent for the S6.5 root helper; plain `ciu up` in a stack dir is an rc-0 no-op; a second dry-run hostdir specimen; `worktree rm` on a git-created worktree refuses once per nested root). Previous update 2026-11-24 — **CIU-220 and CIU-224 FIXED IN THIS BRANCH (P-core-10)** (bounded process I/O and the shared renderer; CIU-224..229 had been filed together on P-core-10). Previous update 2026-11-24 — **CIU-224..229 FILED** (T2 core, P-core-10 branch): the renderer adoption, the tester-gate retirement, an override that drops required hooks, hostdirs created before S6.5 preconditions, relative `--dir` with `--root-folder`, and three `ciu worktree rm` defects; CIU-220 design amended (cli-extended 0.8 procio); CIU-162 amended (consumer-stack networks). Previous update 2026-11-18 — **CIU-223 FIXED** (the four CIU-215 test files disable git's automatic gc and maintenance, and an autouse guard reports leftover direct children without signalling them; tests only, no release or consumer action). Previous update 2026-11-18 — **CIU-221 FILED** (`ciu up --dir` applies no profile `topology_overrides`; split from CIU-208, whose profile-mode fix is merged to main as `66db19734`, unreleased). Previous update 2026-11-13 — **CIU-214, CIU-215 and CIU-216 FILED** from the netcup-api-filter migration (`ciu down --dir` parser rejects flags the help lists; CIU 7 linked-worktree exec runners lack the git common-dir mount; `ciu worktree create` renders no `ciu.global.toml` without `DOCKER_HOST`). Previous update 2026-11-11 — **CIU-193 FIXED** on `ciu-193-down-owner-20261111` (`ciu down` ownership-filtered like `clean`; unlabelled candidates fail closed in worktrees). **CIU-205 and CIU-206 FILED and FIXED** (on `ciu-205-dir-selection-20261111` and `ciu-206-host-secret-20261111`, unreleased) from an independent review of the naf deployment plan: `ciu up --dir` omits the S3.12 selection facts from its render context and does not record or guard the resolved selection across invocations, while no host-wide cross-checkout operator-secret scope exists; an uncached stack can prompt or fail in another checkout only when neither an environment value nor a cached value is available, and an environment value can silently replace a cached value. **CIU-208 and CIU-209 FILED** from side findings in the CIU-205 implementation report: profile-mode `ciu up` does not carry a profile's `topology_overrides` into the per-stack engine render even though preflight renders and `ciu resolve` apply them; `ciu dev` bypasses `[ciu.instance] service_profiles` and the CIU-205 selection-record check by calling the profile-package resolver directly. CIU-204 remains OPEN (Docker network-cleanup evidence is UNVERIFIED and must be reconciled without inventing names). CIU-203 is FIXED on `ciu-fix-20261109`; CIU-141 is implemented on `ciu-run-20261105` (unreleased); CIU-202/134/153/154/155/156/157/158 are FIXED; CIU-151 remains OPEN pending live physical-path verification. Historical 7.18 wave update, 2026-10-27: CIU-135 FIXED (its tests and coverage repaired, record schema 6 added for Run-Gate); CIU-107 stays FIXED; CIU-134's retry implementation was parked with unresolved review findings now closed below; CIU-154 (branch pruning discards ignored resumable state; was CIU-143 on an unmerged branch, CIU-152 on the wave branch before integration) and CIU-153 (`rm` deletes unmerged branches) were FILED; CIU-151 has a second reproduction. Previous update 2026-10-15 — **CIU-144 and CIU-143 FILED**: linked-worktree JSON output can be polluted by the CIU-117 image-tag notice, and a conflicting Compose-managed network escapes `ciu check` and fails late during deployment. **CIU-140 remains IN PROGRESS; CIU-142 and CIU-139 remain OPEN (CIU-141 was OPEN then; it is implemented on `ciu-run-20261105` as of 2026-11-06). CIU-135 remains OPEN** pending its registered gate and final review; its candidate also includes direct `ciu up` network verification, truthful collision vs indeterminate status, unreadable CIU-root sibling records, exact legacy-network claims, and explicit root selection (P53 review 04). **CIU-129 is FIXED by Assay B146** for the hidden-failure diagnostic (first failing test retained in the R0 summary/claim; fail-fast coverage warning emitted). **CIU-136** tracks the open CIU-118 service-discovery follow-up (attached networks, aliases, URLs, exit status; the shipped `ciu resolve`/`ciu exec` stay FIXED). **CIU-131 FIXED**: the exact registered CMRU sequence passed on `fcffeee8c`; a controlled break of `get.py` failed on the intended key-duplication assertions. **CIU-128 FIXED** with its registered gate pass. The release flow runs the registered `enroll` lane inside tester-unified through CMRU's isolated DinD path, checks the installed Run-Gate wheel against both checkout modules, and uses a digest-pinned fixture. Previous update 2026-10-05: **CIU-103, CIU-107, CIU-109, CIU-112, CIU-115, CIU-118, CIU-119, CIU-124, CIU-125, CIU-126, and CIU-127 FIXED** in the CIU v7 worktree/identity wave; dstdns caller migration ships with CIU-118, and RG-70's direct service command path is folded into `ciu exec`, while run-gate remains the owner of declared test invocations and their budgets.
+Last updated: 2026-12-16 — **CIU-250 and CIU-251 FILED** from operator reports against
+`voice-screen-share/jitsi-server`: `ciu status` never seeds from the root's own `ciu.env` (and its
+remedy text tells you to regenerate a file that already has every value), and a bare `ciu up` in a
+`standalone_root` single-stack root is a SILENT rc-0 no-op (CIU-231(a) only fixed the multi-stack
+shape). Earlier same day — **CIU-249 FILED** from the `wp-aio` bootstrap design (`--mode init` /
+`--mode configure`: a named operational mode is not expressible; overlay templates cannot compose,
+`-f` reaches only `--dir`, `--extend` is one-shot-only, and mode residue across a re-render is owned
+by nobody). Previous update 2026-12-11 — **CIU-242..245 FILED** from consumer friction adopting ciu for the `wordpress-salvage` test fixture (slow/absent per-stack reset, hook docs split, no adoption walkthrough, `expose_env` semantics); evidence in `docs/CIU-CONSUMER-FRICTION-WPSALVAGE-2026-12-11.md`. Previous update 2026-11-26 — CIU-231 part (b) amended with the `down --dir` refusals; CIU-162 still reproduces on 7.28.0. Previous update 2026-11-25 — **CIU-235 FIXED IN THIS BRANCH (P-core-11 r2fix)** (the R2 per-candidate bound is now derived from the lane's own baseline instead of a fixed 5m guess, so a survivor can be reported; liveness keeps ending idle stalls only; the `ciu-gate` canary bound rises to 45m, and the three unjudged candidates are killed). Previous update 2026-11-24 — **CIU-227, CIU-230 and CIU-231 FIXED IN THIS BRANCH (P-core-11)** (hostdirs only after the S6.5 preconditions and none under `--dry-run`, the helper's refusal remedy, an empty selection from inside a stack dir refusing with the `--dir .` remedy). Before that on 2026-11-24 — **CIU-230 and CIU-231 FILED; CIU-227 and CIU-229 AMENDED** (T2 core controller, P-core-10 branch: no default cgroup parent for the S6.5 root helper; plain `ciu up` in a stack dir is an rc-0 no-op; a second dry-run hostdir specimen; `worktree rm` on a git-created worktree refuses once per nested root). Previous update 2026-11-24 — **CIU-220 and CIU-224 FIXED IN THIS BRANCH (P-core-10)** (bounded process I/O and the shared renderer; CIU-224..229 had been filed together on P-core-10). Previous update 2026-11-24 — **CIU-224..229 FILED** (T2 core, P-core-10 branch): the renderer adoption, the tester-gate retirement, an override that drops required hooks, hostdirs created before S6.5 preconditions, relative `--dir` with `--root-folder`, and three `ciu worktree rm` defects; CIU-220 design amended (cli-extended 0.8 procio); CIU-162 amended (consumer-stack networks). Previous update 2026-11-18 — **CIU-223 FIXED** (the four CIU-215 test files disable git's automatic gc and maintenance, and an autouse guard reports leftover direct children without signalling them; tests only, no release or consumer action). Previous update 2026-11-18 — **CIU-221 FILED** (`ciu up --dir` applies no profile `topology_overrides`; split from CIU-208, whose profile-mode fix is merged to main as `66db19734`, unreleased). Previous update 2026-11-13 — **CIU-214, CIU-215 and CIU-216 FILED** from the netcup-api-filter migration (`ciu down --dir` parser rejects flags the help lists; CIU 7 linked-worktree exec runners lack the git common-dir mount; `ciu worktree create` renders no `ciu.global.toml` without `DOCKER_HOST`). Previous update 2026-11-11 — **CIU-193 FIXED** on `ciu-193-down-owner-20261111` (`ciu down` ownership-filtered like `clean`; unlabelled candidates fail closed in worktrees). **CIU-205 and CIU-206 FILED and FIXED** (on `ciu-205-dir-selection-20261111` and `ciu-206-host-secret-20261111`, unreleased) from an independent review of the naf deployment plan: `ciu up --dir` omits the S3.12 selection facts from its render context and does not record or guard the resolved selection across invocations, while no host-wide cross-checkout operator-secret scope exists; an uncached stack can prompt or fail in another checkout only when neither an environment value nor a cached value is available, and an environment value can silently replace a cached value. **CIU-208 and CIU-209 FILED** from side findings in the CIU-205 implementation report: profile-mode `ciu up` does not carry a profile's `topology_overrides` into the per-stack engine render even though preflight renders and `ciu resolve` apply them; `ciu dev` bypasses `[ciu.instance] service_profiles` and the CIU-205 selection-record check by calling the profile-package resolver directly. CIU-204 remains OPEN (Docker network-cleanup evidence is UNVERIFIED and must be reconciled without inventing names). CIU-203 is FIXED on `ciu-fix-20261109`; CIU-141 is implemented on `ciu-run-20261105` (unreleased); CIU-202/134/153/154/155/156/157/158 are FIXED; CIU-151 remains OPEN pending live physical-path verification. Historical 7.18 wave update, 2026-10-27: CIU-135 FIXED (its tests and coverage repaired, record schema 6 added for Run-Gate); CIU-107 stays FIXED; CIU-134's retry implementation was parked with unresolved review findings now closed below; CIU-154 (branch pruning discards ignored resumable state; was CIU-143 on an unmerged branch, CIU-152 on the wave branch before integration) and CIU-153 (`rm` deletes unmerged branches) were FILED; CIU-151 has a second reproduction. Previous update 2026-10-15 — **CIU-144 and CIU-143 FILED**: linked-worktree JSON output can be polluted by the CIU-117 image-tag notice, and a conflicting Compose-managed network escapes `ciu check` and fails late during deployment. **CIU-140 remains IN PROGRESS; CIU-142 and CIU-139 remain OPEN (CIU-141 was OPEN then; it is implemented on `ciu-run-20261105` as of 2026-11-06). CIU-135 remains OPEN** pending its registered gate and final review; its candidate also includes direct `ciu up` network verification, truthful collision vs indeterminate status, unreadable CIU-root sibling records, exact legacy-network claims, and explicit root selection (P53 review 04). **CIU-129 is FIXED by Assay B146** for the hidden-failure diagnostic (first failing test retained in the R0 summary/claim; fail-fast coverage warning emitted). **CIU-136** tracks the open CIU-118 service-discovery follow-up (attached networks, aliases, URLs, exit status; the shipped `ciu resolve`/`ciu exec` stay FIXED). **CIU-131 FIXED**: the exact registered CMRU sequence passed on `fcffeee8c`; a controlled break of `get.py` failed on the intended key-duplication assertions. **CIU-128 FIXED** with its registered gate pass. The release flow runs the registered `enroll` lane inside tester-unified through CMRU's isolated DinD path, checks the installed Run-Gate wheel against both checkout modules, and uses a digest-pinned fixture. Previous update 2026-10-05: **CIU-103, CIU-107, CIU-109, CIU-112, CIU-115, CIU-118, CIU-119, CIU-124, CIU-125, CIU-126, and CIU-127 FIXED** in the CIU v7 worktree/identity wave; dstdns caller migration ships with CIU-118, and RG-70's direct service command path is folded into `ciu exec`, while run-gate remains the owner of declared test invocations and their budgets.
 
 Later update, 2026-12-09 — **CIU-241 filed and CIU-240 amended** (`ciu
 worktree refork` refuses a branch that is BEHIND the trunk, not diverged, and
@@ -8225,3 +8232,101 @@ not just `--dir`; (f) an unknown mode name refuses and names the modes the consu
 **Do not** implement this as Docker Compose `profiles:`. Measured during the `wp-aio` design
 round: compose's service-level `profiles` is unrelated to ciu's `[deploy.profiles]`, and it does
 not give an ordering or a postcondition, which is what an install step actually needs.
+
+## CIU-250 — `ciu status` is the ONE verb that never seeds from the root's own `ciu.env`, and its remedy text is false
+
+**Status:** OPEN (measured 2026-12-16 by the `wp-aio` project controller, reported by the operator
+against `voice-screen-share/jitsi-server`) · **Severity:** medium (a documented read-only verb
+refuses in a healthy root) · Related: CIU-139 (`_seed_selected_root_env`), CIU-231.
+
+**Observed** (verbatim, from a root whose `ciu.env` is present and complete):
+
+```
+$ cd voice-screen-share/jitsi-server && ciu status
+[ERROR] ciu status: [ERROR] Missing required environment values in
+  .../jitsi-server/ciu.global.defaults.toml.j2: CONTAINER_UID, DOCKER_GID,
+  DOCKER_NETWORK_INTERNAL, INSTANCE_ID.
+[ERROR] Run 'ciu env generate', then export the values with 'eval "$(ciu env print)"'
+  before running CIU.
+```
+
+rc=2. **Every one of those four values IS in that root's `ciu.env`** (measured:
+`CONTAINER_UID=1003`, `DOCKER_GID=994`, `INSTANCE_ID=v3uio2`,
+`DOCKER_NETWORK_INTERNAL=jitsi-server-cmqemn-v3uio2-network`), and it is the file CIU itself
+generates.
+
+**Cause (source-read).** `config_model.expand_env_vars_or_fail` (`config_model.py:252`) reads
+`os.environ` only. The verbs that work seed it first from the selected root's instance record via
+`cli._seed_selected_root_env` (`cli.py:1057`) — **four call sites only: `resolve`, `exec`,
+`run` (both arms) — and `_status` (`cli.py:~2282`) is not one of them.** It goes
+`_resolve_repo_root_cli` -> `load_global_config` -> `resolve_profiles` -> `build_selection` with no
+seed, so the render fails on ambient env alone. Confirmed by contrast in the SAME root: `ciu check`
+and `ciu show` rc=0, `ciu status` rc=2.
+
+**Both halves of the remedy are wrong.**
+
+1. `ciu env generate` **is not needed** and must not be suggested: the values are already on
+   disk. (Running it would rewrite a working root's identity — see the second half.)
+2. `eval "$(ciu env print)"` **works**, measured (`rc=0` after the eval), but it requires the
+   operator to export a root's own generated facts into their shell before a *read-only* verb will
+   run. That is the CIU-139 problem this seeding exists to remove, applied to the one verb that
+   was missed.
+
+**Wanted.** `_status` seeds exactly like `resolve`/`exec` (`_seed_selected_root_env(opts.define_root)`
+before `load_global_config`), so `ciu status` works in any root that already has a `ciu.env`.
+And `expand_env_vars_or_fail`'s remedy should distinguish **"a `ciu.env` for this root exists but
+this process has not read it"** from **"no `ciu.env` exists"** — the first must say the verb failed
+to seed (a CIU defect to report), never "run `ciu env generate`".
+
+**Close when.** In a root with a complete `ciu.env` and a clean shell, `ciu status`, `ciu resolve`,
+`ciu exec`, `ciu check` and `ciu show` ALL succeed with no `eval`; with `ciu.env` deleted,
+`ciu status` refuses naming the missing FILE rather than four variables; and a test drives `_status`
+through the same seeding seam the other four verbs use.
+
+## CIU-251 — a bare `ciu up` in a `standalone_root` + single-stack root is a SILENT rc-0 no-op
+
+**Status:** OPEN (measured 2026-12-16 by the `wp-aio` project controller, reported by the operator
+against `voice-screen-share/jitsi-server`) · **Severity:** high · A deploy that did nothing reports
+success. Related: CIU-231(a) — this is the branch that fix deliberately left alone, CIU-242.
+
+**Observed** (verbatim, from that root):
+
+```
+$ cd voice-screen-share/jitsi-server && ciu up
+[INFO] Active service profile(s): (default — all phases)
+ ...
+[WARN] No phases/stacks selected to deploy
+$ echo $?          # 0
+```
+
+and it deploys correctly only with `ciu up --dir .`. The operator's words: *"ciu root is not
+auto-detected even if my cwd contains a root, i need `--dir .` for no reason, this should be
+default."*
+
+**Cause (source-read).** The root is auto-detected and resolving correctly; the **selection** is
+empty. `voice-screen-share/jitsi-server/ciu.global.defaults.toml.j2` declares
+`[deploy]` + `[ciu]` but **no `[deploy.phases]` and no `[deploy.profiles]`** (verified: 0 hits for
+either), so `load_global_config` -> `resolve_profiles` -> `build_selection` yields nothing. Its own
+header says it: *"CIU ROOT global (standalone, single stack)"*. `ciu up --dir .` bypasses the
+profile selection entirely and deploys the stack in the cwd.
+
+CIU-231(a) fixed the **multi-stack-root** version of this (rc 2 + the `--dir .` remedy), but
+`_implicit_stack_remedy` (`deploy.py:2780`) opens with `if cwd == root: return None`, so in an
+own-root — where cwd IS the root — the refusal cannot fire and the `[WARN] ... rc 0` path
+(`action_deploy`, the `if not grouped:` arm) is reached. That branch is only correct when the empty
+profile is a real operator choice; here it is a root shape ciu supports and never represented.
+
+**Effect.** The single most likely thing a user types after `ciu init` + `env generate` in a
+fresh own-root reports success and deploys nothing. Automation sees exit 0. This is the exact defect
+class CIU-231(a) was filed for, surviving in the shape most new roots take.
+
+**Wanted.** In a root that declares `[ciu] standalone_root = true` and has exactly ONE stack
+directory, a bare `ciu up` must either **deploy that stack** (the precedent CIU-231(a)'s own
+resolution text cites — "plain `ciu up` does deploy in a single-stack root (the tls-edge instance
+stack dir)") or **refuse rc 2 with the `ciu up --dir .` remedy**. Silently succeeding is not an
+option. Multi-stack roots keep CIU-231(a)'s refusal; a genuinely empty profile keeps its rc-0 no-op.
+
+**Close when.** Three roots — (a) `standalone_root` with one stack, no phase declared, (b)
+multi-stack with an empty active profile, (c) a deliberate all-disabled profile — each bring up
+or refuse with the documented code, and (a) never exits 0 with nothing deployed. The
+`cwd == root` short-circuit is narrowed rather than deleted, so (b) and (c) do not regress.
