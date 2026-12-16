@@ -1065,6 +1065,44 @@ operator to the run record without claiming the list is shown. These checks do
 not replace the narrow outcomes: an unbound PASS is exit 3, lane-local OOM is
 76, and `BUDGET_EXCEEDED` retains Run-Gate's own non-zero code.
 
+## Why admission weighs measured CPU, and why a duplicate is refused
+
+The old weight had no CPU term at all (`weight` MiB against a MiB budget), and
+the only pressure feedback, PSI, is a MEMORY signal, so CPU over-admission never
+fired: two co-admitted `suite` lanes ran one TAP subtest a median 1.79x slower
+(worst 3.9-5.7x) while being admitted perfectly happily. The obvious fix —
+weigh the lanes' declared `resources.cpus` against the host's cores — is
+knowingly wrong: every lane inherits ONE shared environment cap, and a peer
+measured its own `--cpus 3` R2 lanes at 0.3-0.9 vCPU each, because mutation is
+serial, so the cap sum overstates real demand about 3x and would
+over-serialise a campaign. Admission therefore weighs MEASURED demand (the
+project's committed `run-gate.footprint.json` at the judged commit, or the
+operator's own third weights-table column), and prefers `avg_median` over the
+peak for the same over-serialisation reason. A lane with no measurement is
+printed as `cpu unmeasured`, never zeroed: a silent zero would certify an
+unmeasured demand as measured, which is the invented-default hazard the kit
+refuses. Rejected alternatives: a per-environment CPU budget instead of a
+per-lane term (it says nothing about what the lanes in it cost), and a special
+case for R2-class lanes (the measurement covers them once they are recorded).
+
+A duplicate launch is refused in the WRAPPER, not in run-gate. run-gate's own
+in-flight record keyed by `(project_dir, lane)` deliberately FOLLOWS the first
+run (RW-14/R-39e), and run-gate is a separately released project with its own
+revision and gate; the wrapper's claim keys on the same pair, so the
+controller-visible behaviour is what changed. The owner test is a conjunction
+of pid, that process's start time, the pid namespace and the boot id, because
+`/proc` alone cannot tell "dead here" from "a pid that belongs to another
+namespace": the first cut (pid only) read a killed wrapper in the same
+namespace as UNKNOWN, i.e. a stale refusal. Unknown now means LIVE
+(fail-closed), and only provable death lets a claim be ignored.
+
+Liveness states are kept apart for the same reason a "could not determine" is
+never reported as an observation: `unreachable` (this client could not read the
+host) is not `stalled` (the worker's own stamp stopped advancing), and neither
+is inferred from lane output, which a silent lane does not produce. A stall is
+counted in consecutive unchanged READS rather than seconds so that no test or
+assertion depends on host speed.
+
 ## Keep validation in the registered gate
 
 The `suite` lane runs in `tester-unified` and covers fake-root behavior,
