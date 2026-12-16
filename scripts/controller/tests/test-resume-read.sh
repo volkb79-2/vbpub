@@ -437,7 +437,7 @@ done
 ! grep -qE '\b(curl|wget|ssh|nc|git +(fetch|pull|push))\b' "$SCRIPT" || fail 'resume-read.sh must stay offline'
 
 # --- 6. the output budget (M3): the Bash tool persists anything above about 30,000 characters, so the
-# default caps of every role must sum within RESUME_READ_TOTAL (26500 B) and a real read must stay
+# default caps of every role must sum within RESUME_READ_TOTAL (28000 B) and a real read must stay
 # under it. The numbers are read from the committed default set (`.env.controller`), which is the
 # one place a default may live since the config sweep; a copy here would drift silently.
 defaults() { # defaults <SLICE>...: the committed default of each cap
@@ -466,7 +466,7 @@ CAP_STATE_WANTED=$(defaults CAP_STATE)
 # The invariant is the one the runtime promises: what a role PRINTS fits the budget. A shape
 # whose written caps exceed it is legal and is scaled proportionally by fit_caps (the widest
 # topic shape does exactly that when a DECISIONS.md is present: the operator's 15000 B STATE
-# cap plus a 4000 B decision slice cannot both fit 26500). Asserting the raw sum instead made
+# cap plus a 4000 B decision slice cannot both fit 28000). Asserting the raw sum instead made
 # this guard assert something the tool never promised, and a cap that was scaled away on
 # every read went unnoticed. So: apply the same arithmetic, then bound the result.
 budget_check() { # budget_check <role> <caps>

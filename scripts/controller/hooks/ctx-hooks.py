@@ -2,6 +2,8 @@
 """Controller context hooks: pressure notes, readback building, recovery notes.
 
 Usage: ctx-hooks.py <statusline|post-tool-use|pre-tool-use|pre-compact|session-start|stop|tmux-guard> [options]
+       ctx-hooks.py plan-path <role> [--state-dir DIR]   (the ONE plan-path derivation; also
+       a subcommand because resume-read.sh and the forced-yield hook must agree on it, AGC-43)
 
 Reads the harness hook JSON from stdin and NEVER raises: a hook failure must
 not disturb the session (every error path logs one line, prints nothing that
