@@ -7978,8 +7978,11 @@ def _source_root_accepted(
     Accepted: the invoking checkout; any worktree Git still registers for this
     repository; and a path that no longer exists (a removed linked worktree —
     the common dir already proves the repository). Refused: a live path that
-    is neither, because CIU cannot tell one repository's checkout from another.
+    is neither, because CIU cannot tell one repository's checkout from another —
+    and a record or checkpoint that carries no path at all.
     """
+    if not isinstance(recorded, str) or not recorded.strip():
+        return False, "it records no creating checkout path at all"
     resolved = Path(str(recorded)).resolve(strict=False)
     invoking = Path(invoking_top).resolve(strict=False)
     if resolved == invoking:
@@ -9354,7 +9357,6 @@ def remove(
         ignored_changes = _ignored_state_changes(
             ignored_state, latest_ignored_state, checkout=wt.path, record=managed
         )
-        details["ignored_state_changes"] = ignored_changes
         if ignored_changes:
             raise fail(
                 "ignored state changed since the initial inventory: "

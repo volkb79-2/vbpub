@@ -725,7 +725,7 @@ entries.
 | CIU-226 | A site override can replace a hook list the defaults require, silently dropping a stack's validator hook | Medium | OPEN 2026-11-24 |
 | CIU-227 | `ciu up` (also `--dry-run`) creates hostdirs before the S6.5 precondition check refuses | Medium | FIXED IN THIS BRANCH (P-core-11) |
 | CIU-228 | `ciu up --dir <relative> --root-folder <root>` fails with `[no-ciu-root]`; how a relative `--dir` resolves with `--root-folder` is undefined | Minor | OPEN 2026-11-24 |
-| CIU-229 | `ciu worktree rm`: a spurious first-attempt refusal, sibling roots without a generated identity refused, `--dry-run` reporting merged branches as kept-unmerged | Minor | OPEN 2026-11-24 |
+| CIU-229 | `ciu worktree rm`: a spurious first-attempt refusal, sibling roots without a generated identity refused, `--dry-run` reporting merged branches as kept-unmerged | Minor | FIXED IN THIS BRANCH (PKG-2, 2026-12-16); `__pycache__`/cache allowance plus the changed path named, one record-less refusal, mergedness against the configured upstream |
 | CIU-230 | The S6.5 root helper has no default cgroup parent, and its refusal (`CGROUP_PARENT_DEV_INTERACTIVE` required) gives no remedy | Medium | FIXED IN THIS BRANCH (P-core-11) |
 | CIU-231 | (a) `ciu up` with no `--dir` inside a stack dir of a multi-stack root used to be a silent rc-0 no-op; (b) `ciu down --dir <stack>` from the root refuses `[no-ciu-root]`, and `down --dir .` from a stack dir selects no stack | Medium | FIXED IN THIS BRANCH (P-core-11) for (a); (b) remains open |
 | CIU-232 | procio's signal scope replaced the foreground one-shot's SIGTERM/SIGHUP forwarding handlers during `run_cmd` | Minor | FIXED IN THIS BRANCH (P-core-10 fix round 1) |
@@ -735,8 +735,8 @@ entries.
 | CIU-236 | Restricted-mode enrollment lacks a real-sshd acceptance test; `TestEnrollAgainstRealSystem` covers only ordinary enrollment | Minor | OPEN 2026-11-28 |
 | CIU-237 | CIU's authorized_keys lock cannot serialize changes made by target-side writers that do not take the lock | Medium | OPEN 2026-11-28 |
 | CIU-239 | `ciu worktree create` fails at env generation with `DOCKER_GID not found` where the Docker socket is hidden (pi controller sandbox) | Minor | OPEN 2026-11-28 |
-| CIU-240 | `ciu worktree rm` refuses an instance created from inside a linked worktree that is gone | Minor | OPEN 2026-11-29 |
-| CIU-241 | `ciu worktree refork` refuses a branch that is BEHIND the trunk (fully merged, trunk advanced) and reports it as diverged | Minor | OPEN 2026-12-09 |
+| CIU-240 | `ciu worktree rm` refuses an instance created from inside a linked worktree that is gone | Minor | FIXED IN THIS BRANCH (PKG-2, 2026-12-16); identity by checkout path + common dir + branch, a removed worktree of the same repository accepted |
+| CIU-241 | `ciu worktree refork` refuses a branch that is BEHIND the trunk (fully merged, trunk advanced) and reports it as diverged | Minor | FIXED IN THIS BRANCH (PKG-2, 2026-12-16); both containments accepted, only a genuine divergence refused |
 
 
 The approved milestone decisions and serial package order are in
@@ -7379,6 +7379,30 @@ precondition its foreign ownership now requires before the first directory exist
 
 **Amendment (2026-11-24, a second specimen for item 2, from vbpub-rollback via the main controller).** `ciu worktree rm --delete-branch --dry-run` on a worktree created with plain `git worktree add` (no `ciu.worktree-instance.json`) refuses with `[S16]` once for EACH nested CIU project folder whose `ciu.instance.generated.toml` carries no generated instance identity. Example: `cgprofile/ciu.instance.generated.toml carries no generated instance identity`; it fired for 12 folders. Specimen: `.worktrees/debian-rollback-20261124_103250-install-convergence-r2` at `39223d23b`, since removed with `git worktree remove` + `git branch -d`. Wanted for this case: `rm` either handles a git-created worktree (no record, so nothing of ciu's to clean beyond the git removal) or refuses ONCE with a clear "not ciu-managed: use `git worktree remove`" message. Close test: a record-less linked worktree with N identity-less nested roots gives one refusal (or a clean removal), not N.
 
+**Resolution (PKG-2, 2026-12-16).** All three items are fixed in
+`ciu/src/ciu/worktree.py`: (1) `_ignored_state_changes` (formerly
+`_ignored_state_changed`) excuses the interpreter caches CIU's OWN child
+`ciu clean` writes into the checkout it cleans (`__pycache__`, `.pytest_cache`,
+`.mypy_cache`, `.ruff_cache` — regenerable, CIU-owned, can hold no user data)
+and reports every other change BY PATH in the refusal, so a retry is no longer
+the only diagnosis; (2) `_record_less_identityless_refusal` refuses a checkout
+with no instance and no shared record ONCE — naming the count, the roots and
+`git worktree remove` — before any per-root clean preflight runs (the dry run
+and the real removal share the helper), while every root whose identity is
+provable still takes the ordinary path; (3) `_mergedness_refs` compares the base
+branch's configured upstream (then `origin/<base>`) as well as the local ref,
+every candidate is compared (the refs that contain the tip are reported), and
+the reason names the refs checked. Evidence:
+`tests/tests/test_ciu_229_rm_defects.py`
+(`test_rm_ignores_its_own_child_run_interpreter_cache`,
+`test_rm_names_the_ignored_path_that_changed_under_it`,
+`test_a_record_less_worktree_refuses_once_with_a_supported_remedy`,
+`test_dry_run_judges_mergedness_against_the_upstream_not_stale_main`).
+Consciously not changed: the sibling-root preflight of a MANAGED instance still
+checks one root at a time (its per-root detail is the point there), and
+`--force` still does not override a record-less refusal, because that refusal
+says CIU cannot prove what to clean rather than that a clean failed.
+
 ## CIU-230 — the S6.5 root helper has no default cgroup parent, and its refusal gives no remedy
 
 **Status:** FIXED IN THIS BRANCH (P-core-11) — the REMEDY, not a fallback (filed 2026-11-24, from vbpub-edge, tls-edge 3.2.0 + voice-screen-share acceptance on r1002, ciu 7.26.0); severity: Medium.
@@ -7691,7 +7715,7 @@ Settle together with CIU-160.
 
 ## CIU-240 — `ciu worktree rm` refuses an instance created from inside a linked worktree that is gone
 
-**Status:** OPEN (filed 2026-11-29). Related: CIU-151. Severity: Minor.
+**Status:** FIXED IN THIS BRANCH (PKG-2, `ciu-pkg2-worktree-eol-20261216`) (filed 2026-11-29). Related: CIU-151. Severity: Minor.
 
 **Observed** (reported by the assay controller 2026-11-29, ciu 7.28.0).
 `ciu worktree rm b571 --dry-run` failed with "shared worktree record does not
@@ -7742,9 +7766,27 @@ archive. That removes the lying state instead of forging a match; it is a
 workaround, not the wanted behaviour (which stays "never by hand-editing the
 record").
 
+**Resolution (PKG-2, 2026-12-16).** `_source_root_accepted` now decides what a
+recorded `source_git_root` has to prove. Repository identity is the Git COMMON
+dir (every call site compares it separately); the field only records WHICH
+checkout of that repository ran `create`, and that checkout may be a linked
+worktree that is later removed. Accepted: the invoking checkout, any worktree
+Git still registers for this repository, and a path that no longer exists (a
+removed linked worktree — the tombstone this amendment measured in 20 of 147
+records). Refused with a supported remedy (`git worktree add <path> <branch>`
+the recorded path, never a hand-edited record): a LIVE path that is neither.
+The same rule replaced the live-vs-record comparisons in the permission-retry
+and recovery paths (`_verify_permission_retry_identity`,
+`resume_permission_retry`); the two comparisons that compare only two STORED
+record values (`_store_removal_checkpoint` and the checkpoint-vs-record block)
+stay equality checks, because a tombstone there is not a mismatch. Evidence:
+`tests/tests/test_ciu_240_source_root_tombstone.py`
+(`test_rm_accepts_a_source_worktree_that_was_removed`,
+`test_rm_refuses_a_source_root_that_is_not_this_repository`).
+
 ## CIU-241 — `ciu worktree refork` refuses a branch that is BEHIND the trunk, not diverged
 
-**Status:** OPEN (filed 2026-12-09). Related: CIU-142 (the verb it breaks),
+**Status:** FIXED IN THIS BRANCH (PKG-2, `ciu-pkg2-worktree-eol-20261216`) (filed 2026-12-09). Related: CIU-142 (the verb it breaks),
 CIU-240 (the removal it cannot unblock). Severity: Minor.
 
 **Observed** (assay controller, ciu 7.28.0, instance `b571` /
@@ -7791,6 +7833,19 @@ facts are. Idempotence is unchanged: a current record stays byte-identical.
 trunk, advance trunk, `refork` re-records the tip and the second run is a no-op;
 (b) a branch with a commit the trunk does not contain is still refused, naming
 the divergence.
+
+**Resolution (PKG-2, 2026-12-16).** `refork_instance` now measures BOTH
+containments (`merge-base --is-ancestor <trunk> HEAD` and `<HEAD> <trunk>`) and
+refuses only when neither holds; the refusal names the two commits, which
+containment failed for each of them, and says the branch was neither rebased
+onto nor landed in the trunk. The recorded value is unchanged in kind — always
+`merge-base(trunk, HEAD)`, which is the branch tip for a landed branch and the
+trunk for a rebased one — so record schema 6, idempotence and the `--json`
+document are untouched. Evidence:
+`tests/tests/test_ciu_241_refork_containment.py`
+(`test_refork_records_the_tip_of_a_branch_that_landed_in_the_trunk` — merge,
+ADVANCE the trunk, refork, second run byte-identical;
+`test_refork_still_refuses_a_genuinely_diverged_branch`).
 
 ## CIU-242 — No per-stack reset, and the `--dir` verb surface is asymmetric
 

@@ -6098,9 +6098,28 @@ adopted checkout during resume.
   because multiple root cleanups are not atomic. Uncommitted changes that
   appeared since the initial inventory are refused BEFORE the first sibling
   clean; the final ignored-state and uncommitted-change recheck after the
-  selected root's clean remains the last guard. A discovered root that resolves
-  outside the checkout (for example a directory swapped for a symlink after the
-  commit) refuses. A checkout with no committed root invokes no guessed cleanup.
+  selected root's clean remains the last guard. That recheck allows
+  interpreter/tool cache entries (`__pycache__`, `.pytest_cache`,
+  `.mypy_cache`, `.ruff_cache`) to appear or grow, because CIU's OWN child
+  `ciu clean` process writes them into the checkout being removed; every other
+  change is refused WITH THE CHANGED PATH NAMED (CIU-229). A discovered root
+  that resolves outside the checkout (for example a directory swapped for a
+  symlink after the commit) refuses. A checkout with no committed root invokes
+  no guessed cleanup.
+  When the checkout carries NO CIU instance record and no shared record either
+  (a plain `git worktree add` checkout), `rm` refuses ONCE — naming the count
+  and the roots — if any committed CIU root it carries has no readable generated
+  instance identity, and names `git worktree remove` as the supported remedy;
+  the per-root clean preflight does not run, so one `rm` reports one refusal
+  rather than one per folder (CIU-229).
+  A recorded `source_git_root` identifies the CHECKOUT that created the
+  instance, never the repository: repository identity is the Git common dir
+  (`rm` compares it separately). `rm` and its retry/recovery comparisons accept
+  a recorded source root that is the invoking checkout, a worktree Git still
+  registers for this repository, or a path that no longer exists (a removed
+  linked worktree of this repository); a LIVE path that is neither is refused
+  with a remedy that re-registers a worktree (`git worktree add <path>
+  <branch>`), never by hand-editing the record (CIU-240).
   **The order is normative.** `ciu down` preserves
   volumes, so it strands `vol-*` dirs owned by image UIDs that an unprivileged
   `rm -rf` cannot delete; and removing the checkout first destroys the rendered
@@ -6531,7 +6550,10 @@ complete, skipped, offered, refused, failed, forced-clean continuation,
 branch deletion, and branch retention outcomes.
 On a failure before planned branch deletion, branch outcome is `not-deleted`;
 if Git attempted and refused deletion, it is `failed` and the reported tip is
-the pre-cleanup tip.
+the pre-cleanup tip. The merged check compares the base branch's CONFIGURED
+upstream (or `origin/<base>`) as well as the local ref, and its reason names the
+refs it compared, so a stale local `main` does not report a landed branch as
+retained (CIU-229).
 `privileged_retry` is `skipped` on ordinary removals. After a confirmed Git
 permission failure, it records `offered`, `refused-no-blocked-target`,
 `refused-inventory-capped`, `awaiting-consent`, `running`, `failed`, or
@@ -6933,10 +6955,15 @@ policy, not something one shell can quietly shorten.
   derives a worktree's base only while the recorded fork point equals
   `merge-base(trunk, HEAD)`; a rebase spends it and the gate refuses
   `NOT_RUN no-base`. `refork` refuses an unknown or not-`ready` instance, a
-  dirty tree, and a trunk (`--onto`, else the record's `base_branch_ref`, else
-  the repository default branch, else `main`) that is not an ancestor of HEAD
-  (a branch that diverged was not rebased). It then records
-  `merge-base(trunk, HEAD)`; the value is never HEAD. It is idempotent: an
+  dirty tree, and a GENUINELY diverged branch — one where NEITHER containment
+  holds: the trunk (`--onto`, else the record's `base_branch_ref`, else the
+  repository default branch, else `main`) is not contained in HEAD and HEAD is
+  not contained in it (CIU-241). Both legitimate containments are accepted: a
+  rebased branch CONTAINS the trunk, and a LANDED branch is CONTAINED in the
+  trunk, which is the ordinary end-of-life state of a merged instance. The
+  refusal states both containment facts and the two commits. It then records
+  `merge-base(trunk, HEAD)` — the trunk after a rebase, the branch tip after a
+  landing — never a value derived from HEAD alone. It is idempotent: an
   already-current record is not rewritten. Record schema 6 is unchanged, so
   the previous value and a UTC timestamp appear only in the `--json` document
   (operation `refork`, key `refork`), not in the record. `inspect` adds a
