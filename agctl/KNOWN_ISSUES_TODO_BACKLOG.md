@@ -3348,3 +3348,58 @@ message. One-character fix; kept as a finding because it is a user-facing behavi
 The three-way required message, the corrected `--role` message, the two streaming passes
 (**880 MiB → 16-30 MiB measured**, the report's "42 MiB" is the same claim in a subprocess) and
 `context/transcript.py` with no cross-module private imports are all verified in the tree.
+
+## AGC-59 — `ctl new` refuses EVERY project: its account parser rejects the registry's own legitimate rows
+
+**State:** open, found 2026-12-16T15:04Z while creating the `ciu` controller on operator request ·
+**Severity:** high (the documented way to create a controller role does not work at all) ·
+**Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-new.py:54-71` (`account_labels`),
+`scripts/controller/account-home.py --list`, `scripts/controller/model-defaults.json`,
+AGC-41 (the priming/`ctl new` gap), AGC-43, CTL-127
+
+**The defect, measured.** `ctl new ciu --account opendesign:github2` exits 2 with:
+
+    ctl new: /workspaces/vbpub/scripts/controller/account-home.py --list returned an invalid row at line 1
+
+`account_labels` (`ctl-new.py:66-69`) requires every `--list` row to split into exactly three
+tab-separated fields with **all three non-empty**:
+
+```python
+fields = line.split("\t")
+if len(fields) != 3 or any(not field for field in fields):
+    raise Refusal(f"{script} --list returned an invalid row at line {number}")
+```
+
+But `account-home.py --list` legitimately emits empty fields, and for the two accounts this estate
+actually launches with:
+
+```
+anthropic:subscription		<EMPTY home>          <- plain `claude` needs no account home
+opendesign:github2	opendesign_github2	<EMPTY home>  <- claude-od uses a gateway key
+```
+
+So **line 1** is `anthropic:subscription`, whose provider and home are both empty, and the parser
+refuses before it ever reaches the account the caller asked for. **Every project name is refused,
+for every `--account` value** — this is not specific to `ciu` or to `opendesign:github2`.
+
+**Why the `any(not field ...)` clause is wrong, not merely over-strict.** The row is a
+`label <TAB> provider <TAB> home` triple; "no provider" and "no home" are MEANINGFUL states for a
+Claude subscription and for a gateway-route account, not corrupt data. A reader that cannot express
+an absent value has to treat "absent" and "malformed" as the same thing, which is exactly the filter
+narrower than its condition this backlog keeps recording.
+
+**Wanted.**
+1. Accept a row with an EMPTY provider and/or home; refuse only a row whose FIRST field is empty
+   (a row with no label is not an account) or whose field COUNT is not 3.
+2. A witness in the shape of the failure: a fixture `--list` containing
+   `anthropic:subscription\t\t`, `opendesign:github2\topendesign_github2\t`, and one row that IS
+   malformed (label empty, or two fields), asserting the two legitimate rows are accepted and the
+   malformed one is still refused by name and line.
+3. Do not "fix" it by making `account-home.py` print a placeholder such as `none`: a sentinel that
+   reads as a real provider/home is the class of bug this estate rejects. Absent must stay absent.
+
+**Workaround used in the field (not a fix).** The `ciu` role state was created directly from the
+packaged template `agctl/src/agctl/templates/controller-state.md` and `resume-read.sh ciu` reads it
+correctly, so the role exists — but that bypasses `ctl new`, which also prints the launch line and
+performs the live Claude login check. A successor creating a role must use this workaround until
+this entry is fixed.
