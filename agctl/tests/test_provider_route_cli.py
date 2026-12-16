@@ -718,6 +718,14 @@ def test_every_relative_link_in_the_three_documents_resolves():
         assert broken == [], f"{document.name} links to absent path(s): {broken}"
 
 
+def test_claude_adapter_readme_anchor_resolves_to_its_design_section():
+    readme = (DOCS.parent / "README.md").read_text(encoding="utf-8")
+    design = (DOCS / "DESIGN-GUIDE.md").read_text(encoding="utf-8")
+
+    assert "docs/DESIGN-GUIDE.md#claude-session-adapter" in readme
+    assert "### Claude session adapter" in design.splitlines()
+
+
 def test_the_link_checker_reports_a_target_that_does_not_exist():
     # The witness that the check above compares the filesystem and is not vacuous: a synthetic
     # document whose only link names nothing must be reported.
