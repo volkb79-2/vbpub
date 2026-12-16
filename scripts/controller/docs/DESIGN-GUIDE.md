@@ -1067,7 +1067,7 @@ not replace the narrow outcomes: an unbound PASS is exit 3, lane-local OOM is
 
 ## Why the pass-through separator belongs to the rendered job, not to the caller
 
-`remote-gate.sh <host> <pdir> <lane> <sha> [-- extra run-gate args]` has two option parsers in the path, not
+`remote-gate.sh <host> <pdir> <lane> <sha> [-- extra lane args]` has two option parsers in the path, not
 one: the caller's `--` separates the wrapper's own argv (that is how the wrapper stops reading `--base`,
 `--collect-store`, …), `remote-gate.py`'s `--` separates its `run` subcommand's argv, and run-gate then has ITS
 OWN option position, which ends at the first `--` in *its* argv. A pass-through word written straight after the
@@ -1079,6 +1079,12 @@ the only place that composes run-gate's argv at all, so the rule lives where the
 `.sh` and the runner's `.py` are installed by different mechanisms and updated at different times (the wrapper is
 read from its checkout, the runner is snapshotted from `origin/main`), so a rule stated once in the job cannot
 disagree with itself across that gap; and the caller then only has to say *what* they want passed, never *where*.
+The price of that ownership is that EVERY pass-through word is a LANE word: a run-gate option cannot ride the
+pass-through any more (it would have to be a named wrapper option, or `--base`), because the wrapper cannot
+tell a lane flag from a run-gate flag without duplicating run-gate's own option vocabulary -- a list that lives
+in `run-gate-project/run_gate.py` and would silently drift. The measured evidence that this price is right: the
+callers who needed the pass-through needed it for `--shard K/N`, which is a lane flag, and no caller in this
+repository passes a run-gate option through it.
 The one thing the job cannot do is undo a separator a caller already typed, so both layers strip a leading `--`
 (`remote-gate.sh` after its arg loop, `lane_extra()` in the runner — idempotent, so a double strip is a no-op).
 That convergence is deliberate: the older two-marker spelling was a working workaround, and a caller who used it
