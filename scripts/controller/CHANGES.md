@@ -19,6 +19,8 @@ no separate version number, so entries are grouped by the work that landed.
 - Witnesses: `tests/test-ctl-new.sh` (a fixture `--list` in the real shape — both-empty first row, one
   empty-provider row, one empty-home row, plus an empty-label and a two-field malformed row — and the
   end-to-end launch on the both-empty row) and `tests/test-claude-window.sh` (the role reaches the pane).
+  `test-claude-window.sh` ran in no lane before this change, so `tests/run-suite.sh` now runs it: a
+  witness the lane never runs can regress silently.
 
 ### The plan is read, and the one plan path the hook permits is the role's own (2026-12-16, AGC-43)
 - `resume-read.sh` prints a new PLAN slice for `main` and for every derived project role: header with the path,

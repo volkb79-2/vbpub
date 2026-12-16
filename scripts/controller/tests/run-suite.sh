@@ -175,6 +175,10 @@ bash "$SCRIPT_DIR/test-ctl-keepalive.sh" || exit $?
 # config defaults reached a lane that failed on them months of edits later.
 bash "$SCRIPT_DIR/test-ctl-pane.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-session-dir.sh" || exit $?
+# For the same reason: `test-claude-window.sh` ran in NO lane until 2026-12-16 (its only PASS
+# lines came from running it by hand), and CTL-127's pane-forwarding witness lives there. A
+# witness the lane never runs is a witness that can regress silently.
+bash "$SCRIPT_DIR/test-claude-window.sh" || exit $?
 # last, because it scans every file above: a config default this change swept out
 # cannot be reported by a check that ran before the sweep.
 bash "$SCRIPT_DIR/test-ctl.sh" || exit $?

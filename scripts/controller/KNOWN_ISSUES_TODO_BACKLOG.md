@@ -3712,4 +3712,5 @@ ctl -H claude start …` and `claude-window.sh` forwards `CTX_ROLE` into the pan
 (the pane is handed NO `CTX_ROLE` when the caller set none, so an unconfigured session still resolves to
 main). The hook's permitted roots were NOT widened. Witnesses: `test-ctl-new.sh` asserts the exact printed
 order (state, state, role, argv) and that the constructed pane command carries the role;
-`test-claude-window.sh` asserts the role reaches the launched command and that a role-less launch passes none.
+`test-claude-window.sh` asserts the role reaches the launched command and that a role-less launch passes none
+(that file ran in NO lane before this change, so `tests/run-suite.sh` now runs it).
