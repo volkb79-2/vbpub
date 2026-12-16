@@ -136,11 +136,12 @@ def test_the_session_id_comes_from_the_same_environment_estate_reads_and_absence
     assert _run(["watch", "add", "--kind", "run", "--selector", "r-1"])[0] == 0
     assert watch.read(str(tmp_path), "claude-sess") is not None
 
-    # CTL_SESSION_ID wins, exactly as estate.py::_own_phase resolves the caller's own claim.
+    # CTL_SESSION_ID wins, exactly as estate.py::_own_phase resolves the caller's own claim:
+    # the new subscription lands in the CTL record, and the CLAUDE record keeps only its own.
     monkeypatch.setenv("CTL_SESSION_ID", "ctl-sess")
-    assert _run(["watch", "add", "--kind", "run", "--selector", "r-1"])[0] == 0
-    assert watch.read(str(tmp_path), "ctl-sess") is not None
-    assert watch.read(str(tmp_path), "claude-sess") is None
+    assert _run(["watch", "add", "--kind", "run", "--selector", "r-2"])[0] == 0
+    assert [e["id"] for e in watch.read(str(tmp_path), "ctl-sess")["subscriptions"]] == ["run:r-2"]
+    assert [e["id"] for e in watch.read(str(tmp_path), "claude-sess")["subscriptions"]] == ["run:r-1"]
 
     status, _, stderr = _run(["watch", "add", "--kind", "run", "--selector", "r-1",
                               "--session", "a/b"])
