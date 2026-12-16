@@ -779,6 +779,19 @@ def _physical_root_from_mountinfo(repo_root: Path) -> Optional[Path]:
     return best_root / resolved.relative_to(best_dest)
 
 
+def _physical_root_for(repo_root: Path, offline: bool) -> Path:
+    """`_detect_physical_repo_root`, told about offline mode only when it is on.
+
+    The keyword reaches the ONE place it changes anything (the Docker daemon
+    fallback probe). Passing it unconditionally would break every existing
+    single-argument stub of this seam for no behavioural gain, so it is passed
+    only for an offline root.
+    """
+    if offline:
+        return _detect_physical_repo_root(repo_root, offline=True)
+    return _detect_physical_repo_root(repo_root)
+
+
 def _detect_physical_repo_root(repo_root: Path, *, offline: bool = False) -> Path:
     """Contract precedence (SPEC.md S2.7): pre-set env (when consistent) ->
     mountinfo -> docker-ps devcontainer-origin label -> identity.
@@ -2221,7 +2234,7 @@ def generate_ciu_env(
                 "left empty. Set DOCKER_HOST=unix:///path/to/docker.sock before a "
                 "Docker-using command such as `ciu up`."
             )
-    physical_root = _detect_physical_repo_root(repo_root, offline=offline)
+    physical_root = _physical_root_for(repo_root, offline)
     host_mdt_tmp = _detect_host_mdt_tmp()
     workspace_id: str | None = None
     root_instance_id: str | None = None
@@ -2232,7 +2245,7 @@ def generate_ciu_env(
         from . import workspace as workspace_adapter
         shared = workspace_adapter._shared()
         git_root, _common, _branch, _head = shared.discover_git_context(repo_root)
-        physical_git_root = _detect_physical_repo_root(git_root, offline=offline)
+        physical_git_root = _physical_root_for(git_root, offline)
         workspace_id = shared.workspace_id_for_path(physical_git_root)
         root_instance_id = shared.workspace_id_for_path(physical_root)
     except Exception as exc:
