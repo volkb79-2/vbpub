@@ -103,10 +103,13 @@
 #
 # PI_TRANSPORT selects how pi is spoken to:
 #
-#   print (the default; also when the variable is empty or unset)
-#                            `pi -p --mode json ... -- <prompt>`: pi runs the
-#                            prompt and exits, and nothing can reach it while it
-#                            runs. This argv is unchanged byte for byte.
+#   print (the CODE fallback when the variable is empty or unset; DEPRECATED
+#                            for a dispatch, and this estate does NOT use it:
+#                            `.env.controller` sets rpc). pi runs the prompt and
+#                            exits, and nothing can reach it while it runs, so a
+#                            dispatch that needs one mid-flight correction has to
+#                            be abandoned and re-run (AGC-50). This argv is
+#                            unchanged byte for byte.
 #   rpc                      `python3 -I <this dir>/pi-rpc-driver.py run ... --
 #                            pi --mode rpc ...`: the driver owns the pi child,
 #                            writes the same event stream, and takes every
@@ -1063,12 +1066,14 @@ parse_extra_pi_args() {
 parse_extra_pi_args || exit 2
 # The transport is a launch contract like the mode: an unusable value is refused
 # HERE, before the run name is claimed, so a bad value retires and overwrites
-# nothing. An empty or unset value is the default, print.
+# nothing. An empty or unset value falls back to print, which is the CODE
+# fallback only -- this estate ships rpc in `.env.controller` (AGC-50), so an
+# unset variable here means no config was loaded, never "the normal case".
 case ${PI_TRANSPORT:-} in
   '' | print) pi_transport=print ;;
   rpc) pi_transport=rpc ;;
   *)
-    printf 'unknown PI_TRANSPORT=%s: use print (the default) or rpc\n' "${PI_TRANSPORT:-}" >&2
+    printf 'unknown PI_TRANSPORT=%s: use rpc (the estate default) or print (deprecated)\n' "${PI_TRANSPORT:-}" >&2
     exit 2
     ;;
 esac
