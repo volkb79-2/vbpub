@@ -230,6 +230,7 @@ review_path_kind "$REVIEW_MATERIAL_DIR" || {
   printf 'cannot classify the review material path for run %s\n' "$name" >&2
   exit 2
 }
+# shellcheck disable=SC2154 # review_path_kind sets the shared classification
 case $review_path_class in
   absent) ;;
   material)

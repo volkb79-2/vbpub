@@ -2114,3 +2114,418 @@ not because anything failed loudly.
 
 **Not in scope:** any change to how run-gate judges. The defect is entirely the wrapper's
 classification of a verdict it already has in hand.
+
+## AGC-41 — a session that has a role, a state dir and NO handover is told to run the MAIN controller's first action
+
+**State:** open, measured 2026-12-16 by a fresh Claude session started as controller of a new project (`wp-aio`), and independently confirmed here · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/hooks/ctx-hooks.py` `ROLE_RULE` (:307) and `resolve_handoff()` (:458), `resume-read.sh`, AGC-35, AGC-34, worktree `agc3435-roles-20261216` (`1dbb1a8ad`)
+
+**Problem (measured, two layers, neither covered by AGC-35).** AGC-35 asks for the `new` VERB. That verb
+creates the state dir; it does not address what a session READS once it exists.
+
+1. **The SessionStart hook's role rule is a literal list** — `ROLE_RULE` (:307) enumerates
+   `(platform, core, assay, hostobs, edge, rollback)` and nothing else. A new project controller
+   compacts, the hook prints the rule, and its role is not in it.
+2. **`resolve_handoff()` (:458) defaults to `<state>/HANDOFF.md` — the MAIN controller's** — for
+   EVERY session, because the hook runs once for the whole checkout and `CTX_HANDOFF_FILE` is the
+   only override. So `read_order()` prints the FIRST ACTION / READ FIRST taken from MAIN's handover
+   and hands it to the new controller. Measured today: the main handover's first action was
+   "isolate the AGC-33 gate failure; merge nothing" — a fresh `wp-aio` controller was told to do
+   another project's gate work. **That is active misdirection, not a documentation gap**, and it is
+   the strongest reason this entry exists separately from AGC-35.
+   The branch `agc3435-roles-20261216` fixes HALF: it adds `derived_project_roles()` (:1115) and appends
+   a "DERIVED PROJECT CONTROLLER roles (from on-disk state)" line to the rule. It does NOT touch
+   `resolve_handoff`, so layer 2 survives that branch.
+
+**Also missing (the "prime" half):** nothing supplies the DOCTRINE SET — the authoritative prompt
+files, the compaction/handover protocol, the workflow loop, the directory contract — as one call.
+`controller-handover` is the WRITE side (it produces a handover); a session that never had one has
+nothing to read and no documented way to get the doctrine. **Distinct from DESIGN §7's `agctl prime
+<id>`**, which primes a RUN from a finisher's finalization brief — a different verb for a different
+input; do not conflate them when reading this entry.
+
+**Wanted.**
+1. **Derive the role list AND the handover path from the session's own role.** When a session is
+   `vbpub-<project>` (or any name that resolves to `.controller-state/<role>/STATE.md`), the hook
+   must resolve `<state>/<role>/HANDOFF.md` and report its absence as "no handover yet — this
+   session has never been handed over", never fall back to main's. The main fallback must be
+   reachable only when the role IS main (or is unresolvable, and then it must SAY it is guessing).
+2. **A first-time prime path**, `agctl controller prime <project>` (or `resume-read.sh --prime`):
+   emits exactly the slices a NEW controller needs (the role's STATE skeleton, the doctrine
+   pointers, the workflow loop, the directory contract) and names what is still MISSING rather
+   than substituting another project's material.
+3. **A witness in the shape of the failure**: a fixture `.controller-state/<newrole>/STATE.md` and
+   NO handover, with a MAIN `.controller-state/main/HANDOFF.md` carrying a hostile FIRST ACTION;
+   assert the hook's output for the new role does NOT contain main's first action, and does say
+   there is no handover yet. Second witness: the same fixture WITH that role's own HANDOFF.md, and
+   assert its first action IS the one printed. The AGC-34/35 suites do not cover the hook's
+   handover resolution at all.
+
+**Why filed rather than fixed here:** `scripts/controller/**` is the shared checkout's single-writer
+area and AGC-34/35 is mid-fix on exactly this file; and the fix is a product decision (what a
+never-handed-over session is primed with) rather than a repair.
+
+## AGC-42 — the doctrine set has no manifest, so "which prompt file is authoritative" is answered by prose
+
+**State:** open, measured 2026-12-16 (a fresh controller asked which of `BRIEF-TEMPLATE.md`,
+`impl-run-and-selfcheck-block.md` and `finisher-generic.md` is current) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/README.md` (:150, stale `TOPICS` prose — fixed on `agc3435-roles-20261216`), `scripts/controller/*.md`, `h-pi-job.sh` (which files the wrapper APPENDS), `agctl/src/agctl/skills/controller-handover/SKILL.md`, AGC-41
+
+**Problem (measured).** The prompt instruction files are real and current, but the only index is
+`scripts/controller/README.md`, which (a) is prose a session must read in full to find the list,
+(b) says nothing about which files the WRAPPER appends and which the CONTROLLER pastes — the
+distinction that decides whether a rule is given twice, and (c) until `fb9a34be6` still cited the
+retired `TOPICS` contract. `BRIEF-TEMPLATE.md`, `implementer-run-and-selfcheck-block.md`,
+`implementer-yield-block.md`, `finisher-generic.md`, `review-prompt-rules.md`,
+`series-review-prompt-rules.md`, `rules.md`, `backlog-burn-generic.md` and `finisher-audit.md`
+have no machine-readable relation to the role/workflow that selects them.
+
+**Wanted.**
+1. **A manifest beside the files** — the list of doctrine artifacts with, per entry: role(s), the
+   workflow step that uses it, and **`appended-by: wrapper` vs `written-by: controller`**. Machine-
+   readable (the same file the wrapper and AGC-41's prime verb both read), so the answer to
+   "which is authoritative" is a lookup, not a reading.
+2. **One test** asserting every `*.md` in `scripts/controller/` that a wrapper names appears in the
+   manifest, and every manifest entry exists — the same "two spellings cannot drift" discipline
+   `review_trailer` uses.
+3. **The skill-install gap, recorded here because it is the sibling defect:** `agctl skills install`
+   cannot run in this devcontainer (`cli_extended` is not installed), so the installed
+   `~/.agents/skills/controller-handover/SKILL.md` cannot be refreshed by a controller. Measured
+   2026-12-16: the installed copy IS currently in sync with the tracked source; the hazard is that
+   nothing can prove it stays so. Not filed as a separate id yet — decide whether it belongs here
+   or in its own entry before closing this one.
+
+## AGC-43 — `plan.yaml` is WRITE-ONLY on the resume path, and the one path the hook permits is MAIN's
+
+**State:** open, REPORTED BY THE OPERATOR 2026-12-16 (*"if you work as controller and should be
+long-running with efficient self-compaction you need to persist a plan.yml! what is the logic not
+having a persisted plan? sounds like a design bug, report it."*), measurements by a peer controller
+(`wp-aio`) and each one re-checked here · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/resume-read.sh`, `scripts/controller/hooks/ctx-hooks.py:1352-1362,1552`,
+`agctl/src/agctl/skills/controller-handover/SKILL.md:53`, `docs/design/agctl/DESIGN.md:56`,
+`AGENTS.md` ("a controller's anchor is its plan file"), `agctl/src/agctl/estate.py:433`, AGC-41, AGC-42
+
+**Problem (the COMPOSITE is the defect; each fact alone looks harmless).** A long-running controller
+is *told* to maintain `plan.yaml`, is *permitted* to write exactly one `plan.yaml` — the main
+controller's — and is *never given it back* on resume:
+
+1. **`resume-read.sh` contains ZERO occurrences of `plan.yaml`** (measured: `grep -c` = 0). The one
+   command the SessionStart hook names as a controller's first action never prints a plan, for ANY
+   role, `main` included. So after every compaction the plan exists on disk and is not read.
+2. **`controller-handover/SKILL.md:53` step 3** orders *"Update `plan.yaml` item statuses (items,
+   not stories)"* — a write the reader never reads.
+3. **`ctx-hooks.py:1355-1359`** permits Write/Edit at `repo / "plan.yaml"`, and `repo` is
+   `resolve_repo_root()` = `state.parent`, i.e. **the MAIN checkout's `plan.yaml` for every role** —
+   the shared-checkout single-writer area. A project controller that follows the skill writes into
+   another controller's plan.
+4. **`docs/design/agctl/DESIGN.md:56`** states the intended per-controller location:
+   `~/controller-state/<name>/plan.yaml`, "the machine source". The hook contradicts the design.
+5. **No machine reader exists at all:** `agctl/src/agctl/estate.py:433` still emits
+   *"no machine plan state yet (DESIGN 4a: STATE.md until plan.yaml lands)"*. So nothing reads
+   plan.yaml AS DATA anywhere.
+
+**Wanted (minimum).**
+1. **One derived plan location per role:** `<state-root>/<role>/plan.yaml` (project roles) and
+   `<state-root>/plan.yaml` (main), from ONE function that `resume-read.sh`, the hook and the skill
+   all consult — the single-writer fix and the read fix are the same change.
+2. **`resume-read.sh` prints the plan on the resume path**, under its own cap (a fourth slice beside
+   STATE / DECISIONS / HANDOFF), for `main` AND derived project roles.
+3. **The hook's forced-yield roots come from that function**, so a project role may write ONLY its
+   own plan and the WARNING/hard-stop names the file it refused.
+4. **The skill's step 3 names the derived path**, not a relative `plan.yaml`.
+5. **A witness** in the shape of the failure: a fixture with `.controller-state/<role>/plan.yaml`
+   and a MAIN `plan.yaml` holding a hostile item; assert `resume-read.sh <role>` prints the ROLE's
+   plan (not main's), and that the hook's permitted roots exclude main's for that role.
+
+**Recorded as the interim truth, so a successor does not re-derive it:** until (1)-(2) land,
+**`plan.yaml` is prose-in-a-file and `STATE.md` is the controller's anchor.** The controller
+guidance that says "a single-thread project needs only STATE.md" is therefore a STOPGAP under that
+condition, NOT the design — the design is a persisted, per-role, machine-read plan, and the operator
+has now stated that plainly. `main`'s existing `plan.yaml` remains the only real one and is read by
+nothing on the resume path either.
+
+**Also folded in from the peer (AGC-41's scope):** the first-day directory contract — which of
+`plan.yaml` / `HANDOFF.md` / `DECISIONS.md` / `PRIME.md` is REQUIRED at creation and which accretes
+— is answered today only by reverse-engineering `resume-read.sh`'s slice list. A priming verb must
+STATE it. AGC-41 (4) is the place.
+
+## AGC-44 — context telemetry has NO Claude adapter: `advise` reads Pi only, and the controller's own session is the biggest sample we have
+
+**State:** open, operator-directed 2026-12-16 (*"we need parity for claude as well!"*) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `src/agctl/context/pi_session.py` (`read_pi_session_events`, Pi v3 only), `src/agctl/context/verbs.py:148-160` (`--pi-session`), `docs/CONTEXT-ECONOMICS.md`, `scripts/controller/hooks/ctx-hooks.py` (the controller's own `[context]` notes)
+
+**Problem.** `agctl context advise` accepts normalized events OR a real Pi transcript, and nothing
+else. Every CONTROLLER session — the longest-lived, highest-context, most valuable thing to
+measure — is a Claude Code session, so the advisor cannot see the estate's largest context
+consumer at all. Parity means a Claude adapter beside `pi_session.py` with the same canonical
+event output, so `advise`/`lifetime` analysis works on both.
+
+**MEASURED SCHEMA (2026-12-16, keys/shapes only from this controller's own transcript, no content
+carried out):** `~/.claude/projects/<project>/<sessionId>.jsonl`, one JSON object per line:
+- entry `type` ∈ {`user`, `assistant`, `system`, `attachment`, `api-request`, `api-request-shape`,
+  `mode`, `permission-mode`, `file-history-snapshot`, `queue-operation`, `custom-title`,
+  `agent-name`, …}; messages carry `message.role`.
+- `message.usage` (assistant): `input_tokens`, `cache_creation_input_tokens`,
+  `cache_read_input_tokens`, `output_tokens`, plus `cache_creation.{ephemeral_1h_input_tokens,
+  ephemeral_5m_input_tokens}` — i.e. **the same four priced classes `Pricing` already models, and
+  the 5m/1h split is available**, which the Pi path does not give.
+- `message.content` is a string OR blocks of `type` ∈ {`text`, `thinking`, `tool_use`,
+  `tool_result`}; `message.model` names the model; `requestedModel`/`effort`/`perTurnEffort`
+  sit beside it.
+- `isSidechain` marks SUBAGENT traffic and `parentUuid`/`uuid` the tree — so a Claude adapter can
+  separate a subagent's lifetime from its parent's, which the Pi adapter cannot.
+- **COMPACTION IS RECORDED, with numbers:** `system` entries carrying `compactMetadata` =
+  `{trigger: manual|auto, preTokens, postTokens, durationMs, cumulativeDroppedTokens,
+  preservedMessages}`.
+- **MEASURED AUTO-COMPACTION THRESHOLD (9 `auto` events in this session): 266,691–267,656 tokens**
+  (a ~1k spread), post-compaction **9,543–15,414**, duration **55–130 s**. Manual ones land anywhere
+  from 151k to 260k. **This is the Claude adapter's `ceiling.harness-auto` number the decision doc
+  §4d requires, measured rather than assumed** — and it is the fact that makes "choose 2.8x the
+  optimum, then self-compact before auto fires" safe: the auto trigger is 267k, not 95%.
+
+**Wanted.**
+1. `src/agctl/context/claude_session.py` emitting the SAME canonical event dicts as
+   `pi_session.py` (session_start, request with the four token classes, marker, compaction), with
+   `is_sidechain` on every event so a lifetime can be scoped.
+2. Markers: keep the "user-role text only" rule — it is what both harnesses can carry — and refuse
+   a marker found in `thinking`, `tool_result` or a quoted file (the REVIEW.md phase-contract
+   section, now at `docs/reviews/REVIEW-2026-12-06-compaction-simulator-v2.md`, is the spec).
+3. Emit a `compaction` canonical event from `compactMetadata`, so the economics can price a REAL
+   reset (preTokens/postTokens/durationMs) instead of estimating one.
+4. A `lifetime` verb (or `analyze --profiles`): group events into resume→yield intervals and
+   compare them per `(role, model, effort, blocks, task class)` (decision §4g).
+5. Fixtures from THIS session's shape, with the content stripped: a small .jsonl with usage,
+   two markers, one `compactMetadata`. Never commit a real transcript.
+6. Tests on the registered agctl lane; the reader must refuse an unknown entry shape by
+   file:line, as the Pi reader does.
+
+## AGC-45 — `*.sample.toml` is the wrong NAME for shipped product defaults, and `~/.config/agctl/` is read by nothing
+
+**State:** open, operator-directed 2026-12-16 (*"currently we use all `.sample` in `agctl/src/agctl` but `.defaults` seems more fitting. the user overrides as desired in its `~/.config/agctl/`"*) · **Severity:** medium (naming + a migration, but the migration is a correctness gap) · **Owner:** vbpub-agctl · **Links:** `src/agctl/{providers,routes,accounts}.sample.toml`, `src/agctl/cli.py:275,363,735,752` (`_named_registry` defaults to `resolved.home`), `src/agctl/config.py:382`, `pyproject.toml` package-data, `docs/design/agctl/DECISION-2026-12-PRODUCT-SHAPE.md` §4b, AGC-44
+
+**Problem (two facts, measured).**
+1. **The names say "example" for files that are product DEFAULTS.** `providers.sample.toml`,
+   `routes.sample.toml`, `accounts.sample.toml` are committed so an adopter has a working
+   starting point, but "sample" reads as "copy this", while the loader deliberately REFUSES to
+   fall back to them (`providers.py:36`, `accounts.py:40` say so in their own docstrings).
+   `.defaults.toml` states the real contract: shipped defaults, replaced per release, overridden
+   per file in `~/.config/agctl/`.
+2. **`~/.config/agctl/` is read by NOTHING.** Measured: `grep -rn XDG_CONFIG_HOME src/agctl/`
+   finds no reference; `cli.py`'s `_named_registry` defaults to `resolved.home`
+   (`$CONTROLLER_HOME`, i.e. `~/controller`), and `config.py:382` does the same for `agctl.toml`.
+   The operator's agreed live-config home is therefore ignored, and a value placed there does
+   nothing — silently.
+
+**Wanted.**
+1. **Rename the three files to `*.defaults.toml`** and update all references — `pyproject.toml`
+   package-data, `README.md:163`, `CHANGES.md:201,246`, `docs/CONSUMERS.md:12-18`,
+   `docs/DESIGN-GUIDE.md:143`, `docs/design/agctl/DESIGN.md:26,75,155`,
+   `docs/design/agctl/PLAN-2026-12-13-controller-seat.md:93`, and the five test files
+   (`test_accounts`, `test_providers`, `test_routes`, `test_status_providers`,
+   `test_cli_entry:181-199`, `test_provider_route_cli:701`). **One change, not a half-rename** —
+   `test_cli_entry:181` already proves a wheel missing the files fails CONSUMERS.md, so a partial
+   rename is detectable but only if the test set is updated atomically.
+2. **Gain the `~/.config/agctl/` layer in ONE resolver used by every reader**, precedence:
+   `~/.config/agctl/<name>` → `$CONTROLLER_HOME/<name>` (WARN: legacy path, names the file) →
+   shipped `<name>.defaults.toml` (WARN: using a shipped default, names it). `--registry`/`AGCTL_TOML`
+   keep overriding everything. A value in `~/.config/agctl/` must never be silently ignored again.
+3. **A shipped per-model price default** (`models.defaults.toml`) matching the new
+   `[[model_price]]` shape (decision §4b), so a fresh install can price the listed models with no
+   operator action, and an override in `~/.config/agctl/agctl.toml` wins.
+4. **Witnesses**: a fixture HOME with `~/.config/agctl/` and a legacy file that DISAGREE, asserting
+   the config one wins and the legacy hit WARNS; and the same with only a shipped default,
+   asserting the default loads and warns. Plus a rename test: every documented path in
+   CONSUMERS.md exists in the built wheel.
+
+**Not in scope:** moving the legacy files. The migration reads legacy second; a host moves its
+own files when it is ready.
+
+## AGC-46 — the atomic self-compaction verb EXISTS and nothing uses it: the pressure hook still names the old helper, the skill still teaches the four-file ritual, and the forced-yield grace EATS the verb
+
+**State:** open, measured 2026-12-16 by the operator's own observation and re-verified here · **Severity:** high (the atomicity the programme paid for is bypassed by the path the agent is actually told to take) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py` (`--spec`, landed `8cdd9af1b`), `scripts/controller/hooks/ctx-hooks.py:670-690` (the pressure note's `launch` text), `ctx-hooks.py:1241,1269-1328,1471-1505` (`launch_ok`, `force_decision`), `agctl/src/agctl/skills/controller-handover/SKILL.md:59`, AGC-37, AGC-39, AGC-21 §16.1
+
+**Operator, 2026-12-16, verbatim:** *"i see you updated at least in 3 tool calls HANDOFF.md, STATE.md,
+resume-prompt-… separately, so self-compaction is not yet atomic as intended. check. could a single call to
+agctl provide updating all files as needed atomically (incl additional mechanical support from agctl) and
+performing the self-compaction `/compact` directly afterwards?"*
+
+**The answer is: the single call EXISTS and is not wired up.** Measured, four separate facts:
+
+1. **`ctl compact --spec PATH|-` is on `origin/main`** (`8cdd9af1b`, verified by
+   `git merge-base --is-ancestor`). ONE section-delimited payload
+   (`=== HANDOVER ===` / `=== GUIDANCE ===` / `=== PROMPT ===` / `=== STATE ===`, `-` reads STDIN)
+   drives preflight → plan → apply → check → launch. AGC-37 is therefore CLOSED as a TOOL defect.
+2. **The pressure note still tells the agent to launch the OLD helper.** `ctx-hooks.py:674-675` builds
+   `launch = "launch scripts/controller/compact-resume.sh DETACHED on your own pane … with a guidance
+   file and a resume prompt, then end the turn"`. It does not mention `ctl compact` at all, so the
+   instruction the agent reads at 200k+ points it away from the atomic verb. **MEASURED today: this
+   session followed exactly that text — three separate writes plus a fourth — which is the operator's
+   observation.**
+3. **The forced-yield deny EATS the verb.** `is_handover_call` → `launch_ok` accepts only commands
+   whose executable word resolves to one of `RESUME_SCRIPT_NAMES` = `compact-resume.sh`,
+   `clear-resume.sh`, `h-claude-compact.sh`, `h-claude-new.sh`. Measured fixture
+   (`force_decision(..., fill=320000, limits=(200000,250000,300000,5))`): call 6 — the FIRST
+   `ctl compact` — is **DENIED**, and so is every call after it. So at the exact band the verb exists
+   for, the atomic path is refused and the FIVE-CALL path (five Writes + one old-helper launch, all
+   on the allow-list) is permitted. That is a strict inversion of intent.
+4. **The skill does not teach it either.** `SKILL.md:59` writes `scripts/controller/ctl compact --pane`
+   as a verb name without `--spec`, while the one-call form is what AGC-37's point 5 demanded. The
+   installed copy under `~/.agents/skills/` is a separate, older text (AGC-42).
+
+**Wanted — ONE change, four parts (they are one defect: "the atomic path is unreachable").**
+
+1. **The pressure note names the verb.** Replace the `launch` sentence with the ONE-call form
+   (`scripts/controller/ctl compact --pane %N --state-dir DIR --spec - < document`) and say plainly
+   that the four separate writes are the DEFECT AGC-37 closed. Keep the old helper named as the
+   IMPLEMENTATION the verb launches, not as the instruction.
+2. **The forced-yield deny lets the verb through.** Add `ctl` / `ctl-compact.py` to the accepted
+   executable set in `launch_ok`, with the same strict shape it already enforces: no chain, no
+   `;`/`&&`/pipe/backtick, one trailing `&` at most, redirects only under the state dir. A heredoc is
+   NOT a chain, so `ctl compact --pane %N --state-dir D --spec - < file` must pass; `--spec - <<'SPEC'`
+   must pass too (verify how `CHAIN_RE` treats `<<` — measured today it has no `<<` arm, so it passes
+   TODAY by accident of the allow-list, not by a decision).
+3. **The skill teaches the ONE-call form** and says the four-file form exists only for a caller that
+   cannot pipe.
+4. **The deny text is fixed in the same change** (`ctx-hooks.py:1494-1505`): it currently instructs
+   exactly the sequence the verb replaces (two Writes then a bare-helper launch). A deny message that
+   teaches the superseded procedure re-creates the defect one level up, which is AGC-37's point 5 in
+   its purest form.
+
+**Witnesses** (each must FAIL if reverted):
+- `force_decision` at `fill = force` passes a `ctl compact --spec - < file` command on call 6+ (today
+  it denies it), and still DENIES a chained `ctl compact … ; rm -rf x`.
+- A `--spec` payload with a heredoc-shaped body drives the full `compact()` path in the existing
+  `test-ctl-compact.py` fixture (that test exists; the deny-side witness is what is missing).
+- A string assertion that the pressure note's text contains `ctl compact` and does NOT contain
+  `launch scripts/controller/compact-resume.sh` as the instruction.
+
+**Not in scope:** re-implementing the payload format (it exists and is reviewed), and the auto-
+compaction ceiling work (AGC-44). **Related, separately measured the same day:** after this session's
+own auto-compaction at 267,506 preTokens (the 10th auto event, post 12,698, 69 s) the handover I had
+written by hand did NOT need to be re-authored — which is the argument FOR the verb, not against it.
+
+
+## AGC-47 — `pi-review --implementer-run` cannot resolve the account of a CODEX-SUBSCRIPTION implementer, and a dead subscription route reads as "not ready" only at launch time
+
+**State:** open, measured 2026-12-16 here · **Severity:** medium (a review refused to start; the workaround is a pin the caller must know) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/pi-review.sh:283-337` (the `--implementer-run` account resolution), `h-pi-review.sh:300-337` (same block, duplicated), `pi-impl.sh:1325-1335` (`openai-codex-volker|openai-codex-github2` route → `pi_subscription_subaccount`), `pi-auth-reseed.py`, AGC-33
+
+**Problem (measured).** `pi-review.sh <wt> <brief> <run> --implementer-run <impl-run>` resolves the
+implementer's Open Design account by a `case` over the implementer's `.route`, whose arms are ONLY
+`deepseek-pi-volker|deepseek-volker` and `deepseek-pi-github2|deepseek-github2`. Every other route
+falls to `*)`, which then reads the implementer's `.thread` and asks
+`opendesign-accounts.py find-thread-account` for its account. For a **codex subscription**
+implementer (`PI_ROUTE=openai-codex-github2`) that lookup answers exit 1:
+
+```
+no Open Design account is recorded for implementer thread 01a27daf-6455-71a8-9107-56c8f03d7696
+```
+
+and then `exit 2`. Two distinct defects behind one message:
+
+1. **The route's own record already names the account.** `pi-impl.sh:1325-1335` sets
+   `od_account=${route#openai-codex-}` for `openai-codex-volker|openai-codex-github2`, and
+   `pi-subscription_subaccount` is recorded. The reviewer's resolver does not mirror that mapping,
+   although the subscription convention is identical (`<route> -> <subscription>`), so it falls
+   through to a lookup that CANNOT succeed for such a run.
+2. **The refusal message is misleading**: it says no account "is recorded", when the truth is "this
+   route's account is not in the map this lookup consults". A caller reads it as a missing record.
+
+**Wanted.** The resolver names the subscription routes (`openai-codex-volker` → volker,
+`openai-codex-github2` → github2) BEFORE the thread fallback, and the fallback's message distinguishes
+"the thread carries no account" from "this route is not a subscription/OD route at all". One witness
+per arm: `--implementer-run` on an `openai-codex-github2` run must resolve to volker's subscription
+**and start**; the same for the reverse. Today the second one starts and the first refuses.
+
+**Blocked-on-operator, recorded here so it is not re-diagnosed:** the opposite-subscription pin
+(`--account openai-volker`) then failed too, with
+`openai-codex is not ready` — the volker pi agent dir's `auth.json` had expired **2026-12-06**, ten
+days earlier, while `~/.codex/auth.json` (the codex CLI's own copy) was logged in and fresh. A codex
+login refreshes only the codex copy; the pi copy needs
+`pi-auth-reseed.py --from-codex-home ~/.codex --pi-account volker`. After the reseed
+(`expires 2026-12-21T18:10:33Z`) `pi auth check --provider openai-codex` answered `ready` and the
+review started. **This is the second measured instance of the class already in memory as
+"reviewer routes all expired": a route reading `invalid` is repaired by a RESEED, not by a re-login,
+when the codex copy is still valid.**
+
+
+**ADDENDUM, measured 2026-12-16T07:56Z — `--spec -` CRASHES AFTER WRITING, before launching.** The
+verb above was exercised exactly as this entry recommends and it hit an unhandled exception:
+
+```
+File "scripts/controller/ctl-compact.py", line 777, in compact
+    checks = file_report(reported, prompt_path)
+FileNotFoundError: [Errno 2] No such file or directory: '<stdin>'
+```
+
+**All four elements landed correctly** (HANDOFF gained block #84, STATE gained its section, the
+prompt was written), and then step 3's `file_report` tried to READ `handover_block`, which
+`parse_spec` had set to the PLACEHOLDER `Path("<stdin>")` (`:700`). So the one call that the whole
+entry is about **cannot complete in its documented stdin form** — it exits 1 with a traceback and
+never launches the helper. The caller is left in the recovery case the tool's own docstring describes
+(files written, nothing launched), which means the atomic path requires a FOURTH manual step and a
+second call — the exact exposure AGC-37 exists to remove.
+
+**Why the existing tests missed it:** the witnesses at `test-ctl-compact.py:688,732` pass `--spec
+<file>`, never `-`. The `-` arm is the one every agent will use, and it is the only arm with a
+placeholder path.
+
+**Wanted (fold into AGC-46, do not file separately):** for `--spec -`, `file_report` must either skip
+the spec-sourced element (its content was already validated in step 1b/2 from memory) or report it
+under a name that is not a filesystem path; and a witness must run the full `compact()` path with
+`--spec -` on STDIN and assert the helper launch is reached. A traceback is not a refusal: every other
+failure in this tool is a named exit-2/3/4 refusal, and this one is neither.
+
+
+## AGC-48 — `controller_init` CREATES a runs directory nothing writes, so a watcher armed on the obvious path watches three-day-old files
+
+**State:** open, MEASURED 2026-12-16 (reported by the `wp-aio` project controller, reproduced and
+CORRECTED here) · **Severity:** high (silent; a monitor armed on the wrong directory looks armed) ·
+**Owner:** vbpub-agctl · **Links:** `scripts/controller/lib.sh:508,513,524-525`, `ctl-doctor.sh:449-455`,
+`agctl/README.md:207`, AGC-43 (same class: a derived path with no single source)
+
+**Problem (reproduced).** `controller_init` resolves `CONTROLLER_RUNS_DIR` and then creates BOTH that
+path and `$CONTROLLER_HOME/runs`, unconditionally — `lib.sh:513`:
+
+```bash
+[[ -n ${CONTROLLER_INIT_READONLY:-} ]] || mkdir -p -- "$CONTROLLER_LOGS_DIR" "$CONTROLLER_HOME/runs" "$CONTROLLER_RUNS_DIR"
+```
+
+Reproduced in a throwaway home, no repo state touched:
+
+```
+$ CONTROLLER_HOME=/tmp/x CONTROLLER_RUNS_DIR=/tmp/x/elsewhere/runs bash -c '... controller_init ...'
+RUNS=/tmp/x/elsewhere/runs
+$ ls /tmp/x          →  elsewhere  logs  runs        # `runs` is written by NOTHING
+```
+
+**Measured consequence in this estate.** `.env.controller.local:8` sets
+`CONTROLLER_RUNS_DIR=$CONTROLLER_PROGRAM_DIR/codex/runs` → `artifacts/release-program-20261027/codex/runs/`
+(15,210 files). The decoy `/home/vscode/controller/runs/` holds **189 files whose newest is
+`2026-12-13 13:03`** — three days stale, and it CONTAINS `.done` markers, so a watcher armed there
+either never fires or fires on another run's marker. A peer controller armed exactly that and carried
+the wrong path into its handover.
+
+**Two claims in the peer report that do NOT survive verification** (recorded so the next reader does
+not re-derive them):
+1. *"nothing prints the resolved value"* — **false.** `ctl-doctor.sh` prints it whenever the runs dir
+   is outside the home, which is this estate's case:
+   `WARN residency:runs: real location /workspaces/vbpub/artifacts/release-program-20261027/codex/runs
+   (configured as /home/vscode/vbpub-release-program-20261027/codex/runs, a symlink) ...`
+   It prints as a git-work-tree warning, not as "this is the directory to watch" — so the *need* for a
+   path verb stands, the *premise* does not.
+2. *"`_CONFIGURED` vars are used by nothing"* — **false.** `ctl-doctor.sh:449,452` read
+   `CONTROLLER_HOME_CONFIGURED` / `CONTROLLER_RUNS_DIR_CONFIGURED`, and `CONFIGURATION.md:179`
+   documents them. (The peer's cited line numbers are also off: the default is `:508`, not `:510`; the
+   `mkdir` at `:513` is exact; the env file is `~/controller/.env.controller.local`, not
+   `~/.controller/...`.)
+
+**Wanted (minimum).**
+1. **Do not create the decoy.** `:513` creates only the RESOLVED `$CONTROLLER_RUNS_DIR`, plus
+   `$CONTROLLER_HOME/runs` only when it IS the resolved value. Creating a directory that is never
+   written is how a wrong guess gets confirmed.
+2. **One place to read it.** A controller-facing verb (`ctl paths`, or extend `job-check`) printing the
+   resolved `CONTROLLER_HOME`, `RUNS_DIR`, `LOGS_DIR`, `REPO`, each flagged `configured` vs `default`.
+   Distinct from the existing WARN, whose trigger is a git-residency hazard and says nothing about
+   where a `.done` will land.
+3. **The handover skill states the path, not the pattern**: the successor needs the ABSOLUTE resolved
+   directory in the block, so a restart cannot inherit a guess.
+4. **Witnesses** (each must fail if its fix is reverted): init with `CONTROLLER_RUNS_DIR` overridden to
+   a temp dir and assert `$CONTROLLER_HOME/runs` is NOT created; and the new verb's output asserted
+   against a temp home for both the configured and the default case.

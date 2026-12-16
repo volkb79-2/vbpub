@@ -1525,12 +1525,14 @@ check_docs() {
     'README links the receipt/material design rationale'
   contains "$design" '#### Why the review receipt and material have distinct paths' \
     'DESIGN-GUIDE documents the receipt/material decision'
+  # shellcheck disable=SC2016 # the backticked path in the quoted text is the DOCUMENT's literal
   contains "$design" 'legacy `<run>.review/` material directory' \
     'DESIGN-GUIDE documents legacy material as review-mode evidence'
   contains "$design" 'ambient environment flag cannot' \
     'DESIGN-GUIDE explains why callers cannot forge wrapper ownership'
   contains "$consumers" 'scripts/controller/job-status.sh pi-review-run' \
     'CONSUMERS gives a copyable command for checking review receipt state'
+  # shellcheck disable=SC2016 # the backticked path in the quoted text is the DOCUMENT's literal
   contains "$consumers" 'legacy `<run>.review/` directory' \
     'CONSUMERS documents legacy material compatibility'
   contains "$runs_source" 'def _review_path_kind(path: Path)' \
