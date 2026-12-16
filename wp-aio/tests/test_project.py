@@ -20,6 +20,44 @@ from hooks.validate_public_host import validate_config  # noqa: E402
 DEFAULTS = PROJECT / "ciu.defaults.toml.j2"
 COMPOSE = PROJECT / "ciu.compose.yml.j2"
 GLOBAL = PROJECT / "ciu.global.defaults.toml.j2"
+TRACKED_TEMPLATES = (COMPOSE, DEFAULTS, GLOBAL)
+
+_WP_SALT_NAMES = {
+    f"{prefix}_{suffix}"
+    for prefix in ("AUTH", "SECURE_AUTH", "LOGGED_IN", "NONCE")
+    for suffix in ("KEY", "SALT")
+}
+_ASSIGNMENT = re.compile(r"""(?im)^\s*(?P<name>[A-Za-z0-9_.-]+)\s*[:=]\s*[\"'](?P<value>[^\"']*)[\"']""")
+_DEFINE_SALT = re.compile(
+    r"""define\s*\(\s*['\"](?:AUTH|SECURE_AUTH|LOGGED_IN|NONCE)_(?:KEY|SALT)['\"]\s*,\s*['\"]([^'\"]+)['\"]""",
+    re.IGNORECASE,
+)
+_DYNAMIC_VALUE = re.compile(r"\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|{{.*?}}")
+
+
+def _literal_secret_findings() -> list[str]:
+    findings: list[str] = []
+    for path in TRACKED_TEMPLATES:
+        text = path.read_text(encoding="utf-8")
+        for match in _ASSIGNMENT.finditer(text):
+            name = match.group("name").upper().removeprefix("WORDPRESS_")
+            is_salt = name in _WP_SALT_NAMES
+            is_admin_credential = "ADMIN" in name and any(
+                word in name for word in ("PASSWORD", "PASS", "USERNAME", "USER")
+            )
+            if (is_salt or is_admin_credential) and not _DYNAMIC_VALUE.search(match.group("value")):
+                findings.append(f"{path.name}:{text.count(chr(10), 0, match.start()) + 1}")
+        for match in _DEFINE_SALT.finditer(text):
+            if not _DYNAMIC_VALUE.search(match.group(1)):
+                findings.append(f"{path.name}:{text.count(chr(10), 0, match.start()) + 1}")
+    return findings
+
+
+_LITERAL_SECRET_FINDINGS = _literal_secret_findings()
+assert not _LITERAL_SECRET_FINDINGS, (
+    "tracked templates must not contain literal WordPress salts or admin credentials: "
+    + ", ".join(_LITERAL_SECRET_FINDINGS)
+)
 
 
 def _render(path: Path, context: dict[str, Any]) -> str:
@@ -39,37 +77,81 @@ def _compose() -> dict[str, Any]:
 
 def _assert_contract(compose: dict[str, Any]) -> None:
     services = compose["services"]
+    wordpress = services["wordpress"]
     assert "ports" not in services["db"], "db must not declare ports"
+    assert "ports" not in wordpress, "wordpress must not declare ports"
     edge_services = [n for n, s in services.items() if "ingress_public" in set(s.get("networks", []))]
     assert edge_services == ["wordpress"], "only wordpress may join ingress_public"
-    labels = services["wordpress"].get("labels", {})
-    assert "Host(" in labels.get("traefik.http.routers.wp-aio-web.rule", "")
-    for key, value in labels.items():
-        pair = f"{key}={value}".lower()
-        assert "tls=" not in pair, "TLS is configured by the edge entrypoint"
-        assert "certresolver=" not in pair, "certresolver label is forbidden"
+
+    labels = wordpress.get("labels", {})
+    assert labels.get("traefik.http.routers.wp-aio-web.entrypoints") == "websecure", (
+        "wordpress router entrypoint must be websecure"
+    )
+    assert labels.get("traefik.http.routers.wp-aio-web.rule") == "Host(`wp-aio.example.test`)", (
+        "wordpress router rule must match Host(`wp-aio.example.test`)"
+    )
+    assert labels.get("traefik.http.services.wp-aio-web.loadbalancer.server.port") == "80", (
+        "wordpress router service port must be 80"
+    )
+    for service in services.values():
+        for key, value in service.get("labels", {}).items():
+            pair = f"{key}={value}".lower()
+            assert "tls=" not in pair, "TLS is configured by the edge entrypoint"
+            assert "certresolver=" not in pair, "certresolver label is forbidden"
+
+    environment = wordpress.get("environment", {})
+    config_extra = str(environment.get("WORDPRESS_CONFIG_EXTRA", ""))
+    assert re.search(
+        r"define\s*\(\s*['\"]DISALLOW_FILE_EDIT['\"]\s*,\s*true\s*\)", config_extra
+    ), "wordpress config must define DISALLOW_FILE_EDIT as true"
+    assert "DISALLOW_FILE_MODS" not in config_extra, "DISALLOW_FILE_MODS is forbidden"
+    assert not any(
+        key in {"WP_HOME", "WP_SITEURL"} and isinstance(value, str) and value.lower().startswith("http://")
+        for key, value in environment.items()
+    ), "wordpress WP_HOME/WP_SITEURL must not use http"
+
+    health_test = wordpress.get("healthcheck", {}).get("test", [])
+    health_script = " ".join(str(part) for part in health_test)
+    assert "mysqli_connect(" in health_script and all(
+        f"getenv('WORDPRESS_DB_{name}')" in health_script
+        for name in ("HOST", "NAME", "USER", "PASSWORD")
+    ), "wordpress healthcheck must verify database connectivity"
+
     for name, service in services.items():
         assert re.search(r"@sha256:[0-9a-f]{64}$", service.get("image", "")), name
-        for entry in service.get("ports", []):
-            if isinstance(entry, dict):
-                published = str(entry.get("published", ""))
-            else:
-                parts = str(entry).partition("/")[0].rsplit(":", 2)
-                published = parts[-2] if len(parts) > 1 else ""
-            assert published not in {"80", "443"}, f"{name} publishes an edge port"
 
 
 def test_rendered_compose_contract() -> None:
     _assert_contract(_compose())
 
 
+def test_tracked_templates_have_no_literal_wordpress_secrets() -> None:
+    assert not _literal_secret_findings(), "tracked templates must not contain literal WordPress salts or admin credentials"
+
+
 def test_contract_oracle_rejects_each_forbidden_mutation() -> None:
     baseline = _compose()
     baseline["services"]["db"].pop("ports", None)
+    wordpress = baseline["services"]["wordpress"]
+    wordpress["environment"]["WORDPRESS_CONFIG_EXTRA"] = "define('DISALLOW_FILE_EDIT', true);"
+    wordpress["healthcheck"]["test"] = [
+        "CMD", "php", "-r",
+        "mysqli_connect(explode(':', getenv('WORDPRESS_DB_HOST'), 2)[0], getenv('WORDPRESS_DB_USER'), getenv('WORDPRESS_DB_PASSWORD'), getenv('WORDPRESS_DB_NAME'))",
+    ]
     cases = (
         ("db must not declare ports", lambda c: c["services"]["db"].update(ports=[])),
+        ("wordpress must not declare ports", lambda c: c["services"]["wordpress"].update(ports=[])),
         ("only wordpress may join ingress_public", lambda c: c["services"]["db"]["networks"].append("ingress_public")),
+        ("wordpress router entrypoint must be websecure", lambda c: c["services"]["wordpress"]["labels"].update({"traefik.http.routers.wp-aio-web.entrypoints": "web,websecure"})),
+        ("wordpress router entrypoint must be websecure", lambda c: c["services"]["wordpress"]["labels"].update({"traefik.http.routers.wp-aio-web.entrypoints": "web"})),
+        ("wordpress router rule must match Host(`wp-aio.example.test`)", lambda c: c["services"]["wordpress"]["labels"].update({"traefik.http.routers.wp-aio-web.rule": "PathPrefix(`/`)"})),
+        ("wordpress router service port must be 80", lambda c: c["services"]["wordpress"]["labels"].update({"traefik.http.services.wp-aio-web.loadbalancer.server.port": "8080"})),
+        ("TLS is configured by the edge entrypoint", lambda c: c["services"]["db"].update(labels={"traefik.http.routers.db.tls": "true"})),
         ("certresolver label is forbidden", lambda c: c["services"]["wordpress"]["labels"].update({"traefik.http.routers.wp-aio-web.certresolver": "le"})),
+        ("DISALLOW_FILE_MODS is forbidden", lambda c: c["services"]["wordpress"]["environment"].update({"WORDPRESS_CONFIG_EXTRA": "define('DISALLOW_FILE_EDIT', true); define('DISALLOW_FILE_MODS', true);"})),
+        ("wordpress config must define DISALLOW_FILE_EDIT as true", lambda c: c["services"]["wordpress"]["environment"].pop("WORDPRESS_CONFIG_EXTRA")),
+        ("wordpress WP_HOME/WP_SITEURL must not use http", lambda c: c["services"]["wordpress"]["environment"].update({"WP_HOME": "http://example.test"})),
+        ("wordpress healthcheck must verify database connectivity", lambda c: c["services"]["wordpress"]["healthcheck"].update(test=["CMD", "php", "-r", "exit(0);"])),
     )
     for message, mutate in cases:
         candidate = copy.deepcopy(baseline)
