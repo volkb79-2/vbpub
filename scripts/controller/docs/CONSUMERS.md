@@ -29,6 +29,29 @@ with its file and line rather than continuing on defaults. See
 [configuration details](CONFIGURATION.md) and the
 [queue validation design](DESIGN-GUIDE.md#queue-lane-validation).
 
+## Start a project controller
+
+From the repository root, create a project role from the packaged STATE
+skeleton, then read the slices the new role will receive after a restart:
+
+```bash
+scripts/controller/ctl new wp-aio --account opendesign:github2
+scripts/controller/resume-read.sh wp-aio
+```
+
+`ctl new` refuses an existing role and the distinguished `main` name. It prints
+the registered account labels and a launch line; copy that final line when you
+are ready to start the Claude pane. `account-home.py` does not expose live login
+state, so a listed label is not a login guarantee. The separate `agctl accounts`
+view reports local credential readiness, not a live login. The printed launch
+carries the state root into both the reader and SessionStart hook. If you pass
+`--state-dir`, use the printed launch environment when reading from another
+working directory.
+
+See the [design rationale](DESIGN-GUIDE.md#derive-project-controller-roles-from-state)
+for why a readable on-disk `STATE.md`, rather than a maintained name list,
+registers a role.
+
 ## Run one lane on a remote gate worker
 
 From the repository root, replace the host alias, project directory and lane

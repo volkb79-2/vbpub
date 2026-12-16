@@ -11,7 +11,7 @@
 #   M3 dead link            a ](<name>.md) target that is missing from the memory directory
 #   H1 handoff blocks       more than 2 `## RESUME HERE #N` / `## UPDATE ` blocks in a handoff/state file
 #   H2 handoff size         such a file larger than 24576 B
-#   S1 stale successor      handovers/vbpub-<topic>-successor.md > 24 h older than <topic>/STATE.md; any other file there
+#   S1 stale successor      handovers/vbpub-<role>-successor.md > 24 h older than a derived role STATE.md; any other file there
 #   B1 closed backlog       closed entries are > 30% of a tracked backlog's bytes (or the file's entries cannot be parsed)
 # Test seams (all optional): HYGIENE_MEMORY_DIR (default ~/.claude/projects/-workspaces-vbpub/memory),
 # HYGIENE_REPO (default: the repository of this script; B1 reads its tracked backlogs), HYGIENE_STATE_DIR (default: the
@@ -45,11 +45,23 @@ try:
 except ValueError:
     print("HYGIENE error HYGIENE_TODAY: ValueError (threshold a YYYY-MM-DD date)")
 state_name = os.path.basename(state_dir.rstrip("/")) or ".controller-state"
-# Every registered topic, in the same order resume-read.sh's TOPICS uses. A topic missing here
-# is invisible to D1/D2/D3 even though a successor READs it: `cmru` (shell + state under this
-# directory) and `truenas` (its own) were both absent while holding declaring STATE sections.
-TOPICS = ("platform", "core", "assay", "hostobs", "edge", "rollback", "agctl", "cmru", "truenas")
-# The live decision file each topic MAY keep (DECISION-decisions-vs-state-20261214.md). Absent is
+def controller_roles():
+    """Roles derived by the same on-disk STATE.md contract as resume-read.sh."""
+    try:
+        with os.scandir(state_dir) as entries:
+            roles = []
+            for entry in entries:
+                state_file = os.path.join(entry.path, "STATE.md")
+                if (entry.name != "main" and entry.is_dir()
+                        and not os.path.islink(state_file)
+                        and os.path.isfile(state_file) and os.access(state_file, os.R_OK)):
+                    roles.append(entry.name)
+            return sorted(roles)
+    except OSError:
+        return []
+
+
+# The live decision file each derived role MAY keep (DECISION-decisions-vs-state-20261214.md). Absent is
 # normal: a topic with no DECISIONS.md has its decisions in its handoff, which rule D3 reports.
 DECISION_FILE = "DECISIONS.md"
 DECISION_ARCHIVE = "DECISIONS-archive.md"
@@ -133,10 +145,10 @@ def memory_rules():
 # ---- H1, H2: handoff and state files -----------------------------------------------------------------------------------
 @section("H1-H2")
 def handoff_rules():
+    roles = controller_roles()
     files = [os.path.join(state_dir, "HANDOFF.md")]
-    files += [os.path.join(state_dir, topic, "HANDOFF.md") for topic in ("platform", "assay")]
-    files.append(os.path.join(state_dir, "edge", "HANDOVER.md"))
-    files += [os.path.join(state_dir, topic, "STATE.md") for topic in TOPICS]
+    files += [os.path.join(state_dir, role, filename)
+              for role in roles for filename in ("HANDOFF.md", "HANDOVER.md", "STATE.md")]
     block = re.compile(r"^## (RESUME HERE #[0-9]+|UPDATE )")
     for path in files:
         data = read(path)
@@ -156,7 +168,7 @@ def handoff_rules():
 def successor_rules():
     handovers = os.path.join(state_dir, "handovers")
     if os.path.isdir(handovers):
-        programme = {f"vbpub-{topic}-successor.md": topic for topic in TOPICS}
+        programme = {f"vbpub-{role}-successor.md": role for role in controller_roles()}
         for name in sorted(os.listdir(handovers)):
             path = os.path.join(handovers, name)
             if not os.path.isfile(path):
@@ -177,10 +189,10 @@ ENTRY_DATE = re.compile(r"\b(20[0-9]{2}-[01][0-9]-[0-3][0-9])\b")
 
 
 def decision_roots():
-    """(topic, state dir) for the main controller and every topic that keeps one."""
+    """(role, state dir) for the main controller and every derived project role."""
     roots = [("main", state_dir)]
-    roots += [(topic, os.path.join(state_dir, topic)) for topic in TOPICS]
-    return [(topic, path) for topic, path in roots if os.path.isdir(path)]
+    roots += [(role, os.path.join(state_dir, role)) for role in controller_roles()]
+    return [(role, path) for role, path in roots if os.path.isdir(path)]
 
 
 def decision_entries(data):

@@ -1112,6 +1112,26 @@ def handoff_note(handoff: Path | None, repo: Path | None) -> str:
     )
 
 
+def derived_project_roles(state: Path) -> list[str]:
+    """The project roles resume-read can resolve: readable regular, non-symlink STATE.md files."""
+    roles: list[str] = []
+    try:
+        candidates = sorted(state.iterdir(), key=lambda path: path.name)
+    except OSError:
+        return roles
+    for candidate in candidates:
+        if candidate.name == "main" or not candidate.is_dir():
+            continue
+        state_file = candidate / "STATE.md"
+        try:
+            if state_file.is_symlink() or not state_file.is_file() or not os.access(state_file, os.R_OK):
+                continue
+        except OSError:
+            continue
+        roles.append(candidate.name)
+    return roles
+
+
 def read_order(handoff: Path | None, state: Path, repo: Path | None = None) -> str:
     """The role rule with the one first command (resume-read.sh <role>), then
     the read order taken from the newest `## RESUME HERE #N` block of the
@@ -1139,9 +1159,19 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None) -> s
             first.append(line)
     main = os.environ.get("CTX_MAIN_CONTROLLER") or MAIN_CONTROLLER_DEFAULT
     resume_read = (repo or state.parent) / "scripts" / "controller" / "resume-read.sh"
+    role_rule = ROLE_RULE.format(main=main, state=state, rr=resume_read)
+    project_roles = derived_project_roles(state)
+    if project_roles:
+        names = ", ".join(f"{role} (vbpub-{role})" for role in project_roles)
+        role_rule += (
+            "\n DERIVED PROJECT CONTROLLER roles (from on-disk state): " + names + ". If your session name "
+            "matches one of these role names or its `vbpub-<role>` alias, you are a project controller: "
+            f"run `{resume_read} <role>` as your first command. A role is present only while "
+            f"{state}/<role>/STATE.md is a readable regular file (symlinks are refused)."
+        )
     out = [
         "CONTROLLER RESUME (printed by the SessionStart hook).",
-        ROLE_RULE.format(main=main, state=state, rr=resume_read),
+        role_rule,
         f"HANDOVER LIST OF THE MAIN CONTROLLER ({main}) ONLY:",
     ]
     action = next((line for line in lines[1:] if line.startswith("FIRST ACTION")), "")

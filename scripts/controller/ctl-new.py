@@ -190,6 +190,13 @@ def run(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    if args.project == "main":
+        print(
+            "ctl new: 'main' is reserved for the distinguished coordinator function; "
+            "it is not a project role and resume-read.sh main selects its own special slices",
+            file=sys.stderr,
+        )
+        return 2
     try:
         repository = repo_root(args.repo_root)
         root = state_root(args.state_dir, repository)
@@ -217,20 +224,23 @@ def run(argv: list[str] | None = None) -> int:
             )
         content = controller_template(args.project)
         state_file = publish_state(root, args.project, content)
-        launch = shlex.join(
-            [
-                "ctl",
-                "-H",
-                "claude",
-                "start",
-                "--new",
-                "--name",
-                f"vbpub-{args.project}",
-                "--account",
-                args.account,
-                "--cwd",
-                str(repository),
-            ]
+        launch_argv = [
+            "ctl",
+            "-H",
+            "claude",
+            "start",
+            "--new",
+            "--name",
+            f"vbpub-{args.project}",
+            "--account",
+            args.account,
+            "--cwd",
+            str(repository),
+        ]
+        state_value = shlex.quote(str(root))
+        launch = (
+            f"RESUME_READ_STATE={state_value} CTX_STATE_DIR={state_value} "
+            + shlex.join(launch_argv)
         )
     except Refusal as error:
         print(f"ctl new: {error}", file=sys.stderr)
@@ -239,9 +249,14 @@ def run(argv: list[str] | None = None) -> int:
     print(f"created: {state_file}")
     print(
         "PRIME: if PROGRAM-*/PRIME-" + args.project + ".md is absent, resume-read.sh reads "
-        f".controller-state/{args.project}/PRIME.md when present; you can add that file later."
+        f"{root}/{args.project}/PRIME.md when present; you can add that file later."
     )
-    print("account login status is not exposed by account-home.py; authenticate the selected label before launch.")
+    print(f"registered account labels (from account-home.py): {', '.join(labels) or 'none'}")
+    print(
+        "live login state is unknown: account-home.py reports registry labels and homes only; "
+        "the separate agctl accounts view reports local credential readiness, not a live login. "
+        "Authenticate the selected label before launch."
+    )
     print(launch)
     return 0
 

@@ -11,7 +11,7 @@ contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
 not_contains() { ! grep -qF -- "$2" "$1" || fail "$3 (unexpected: $2)"; }
 
 FIXTURE_REPO=$ROOT/repo
-STATE=$ROOT/state
+STATE="$ROOT/state root"
 REGISTRY=$ROOT/model-defaults.json
 mkdir -p "$FIXTURE_REPO/scripts/controller" "$STATE"
 cp -- "$CONTROLLER_DIR/account-home.py" "$FIXTURE_REPO/scripts/controller/account-home.py"
@@ -35,6 +35,13 @@ run_new no-account >"$ROOT/no-account.out" 2>"$ROOT/no-account.err" || rc=$?
 contains "$ROOT/no-account.err" 'opendesign:github2' 'the refusal names account-home.py registered Claude labels'
 contains "$ROOT/no-account.err" 'not live login status' 'the refusal does not overstate what account-home.py knows'
 [[ ! -e $STATE/no-account/STATE.md ]] || fail 'missing account selection left a STATE.md behind'
+
+# `main` is a distinguished reader function, not a project role that ctl new can register.
+rc=0
+run_new main --account opendesign:github2 >"$ROOT/main.out" 2>"$ROOT/main.err" || rc=$?
+[[ $rc == 2 ]] || fail "ctl new main exited $rc, not 2"
+contains "$ROOT/main.err" 'reserved for the distinguished coordinator function' 'main is refused with its special-function reason'
+[[ ! -e $STATE/main/STATE.md ]] || fail 'ctl new main created an unreadable project role'
 
 # An unregistered account is refused before the role directory appears.
 rc=0
@@ -67,23 +74,39 @@ contains "$STATE/fresh-controller/STATE.md" '## RESUME HERE #1' 'skeleton gives 
 # positive assertion could never pass, and the negative one always "passed" -- a
 # false green in exactly the place this suite exists to prove.
 printf '%s\n' "$out" > "$ROOT/create.out"
-contains "$ROOT/create.out" 'PRIME.md when present; you can add that file later' 'the output explains the existing PRIME fallback'
+contains "$ROOT/create.out" "$STATE/fresh-controller/PRIME.md when present; you can add that file later" \
+  'the output explains the PRIME fallback under the actual state root'
+contains "$ROOT/create.out" 'registered account labels (from account-home.py): anthropic:subscription, codex:github2, opendesign:github2' \
+  'the output names the registered labels without implying login status'
+contains "$ROOT/create.out" 'live login state is unknown' 'the output does not claim that a registered label is authenticated'
 not_contains "$ROOT/create.out" 'PRIME-fresh-controller.md created' 'ctl new does not create an unneeded PRIME file'
-launch=$(grep '^ctl ' <<<"$out") || fail 'ctl new did not print the exact launch line'
-[[ $launch == 'ctl -H claude start '* ]] || fail "-H is not before the verb: $launch"
-[[ $launch == *'--account opendesign:github2'* ]] || fail "launch line has no resolved account: $launch"
-[[ $launch != *'<'* && $launch != *'>'* ]] || fail "launch line contains a placeholder: $launch"
-python3 - "$launch" "$FIXTURE_REPO" <<'PY' || fail 'the printed launch line is not the exact resolved argv'
+launch=$(grep '^RESUME_READ_STATE=' <<<"$out") || fail 'ctl new did not print the state-root environment on its launch line'
+python3 - "$launch" "$FIXTURE_REPO" "$STATE" <<'PY' || fail 'the printed launch line is not the exact resolved argv and state environment'
 import shlex, sys
 args = shlex.split(sys.argv[1])
-assert args == [
+assert args[:2] == ["RESUME_READ_STATE=" + sys.argv[3], "CTX_STATE_DIR=" + sys.argv[3]], args
+assert args[2:] == [
     "ctl", "-H", "claude", "start", "--new", "--name", "vbpub-fresh-controller",
     "--account", "opendesign:github2", "--cwd", sys.argv[2],
 ], args
+assert "<" not in sys.argv[1] and ">" not in sys.argv[1], sys.argv[1]
 PY
-RESUME_READ_STATE="$STATE" RESUME_READ_REPO="$REPO_ROOT" \
-  bash "$CONTROLLER_DIR/resume-read.sh" fresh-controller >"$ROOT/read.out" 2>"$ROOT/read.err" \
-  || fail 'resume-read refused the role created by ctl new'
+read_state_env=$(python3 - "$launch" <<'PY' || fail 'printed launch line omitted RESUME_READ_STATE'
+import shlex, sys
+args = shlex.split(sys.argv[1])
+print(next(arg for arg in args if arg.startswith("RESUME_READ_STATE=")))
+PY
+)
+ctx_state_env=$(python3 - "$launch" <<'PY' || fail 'printed launch line omitted CTX_STATE_DIR'
+import shlex, sys
+args = shlex.split(sys.argv[1])
+print(next(arg for arg in args if arg.startswith("CTX_STATE_DIR=")))
+PY
+)
+mkdir -p "$ROOT/different-cwd"
+(cd "$ROOT/different-cwd" && env "$read_state_env" "$ctx_state_env" RESUME_READ_REPO="$REPO_ROOT" \
+  bash "$CONTROLLER_DIR/resume-read.sh" fresh-controller >"$ROOT/read.out" 2>"$ROOT/read.err") \
+  || fail 'the printed launch environment did not let resume-read find its custom state root from another cwd'
 contains "$ROOT/read.out" '== ' 'resume-read printed its slices'
 contains "$ROOT/read.out" 'What this role is for' 'resume-read printed the packaged STATE slice'
 contains "$ROOT/read.out" 'First boundary' 'resume-read printed the first-boundary prompt'

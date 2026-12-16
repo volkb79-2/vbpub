@@ -17,6 +17,33 @@ and machine-specific details out of Git and lets one checkout serve more than
 one controller machine. The committed `*.example` files describe the schema;
 the local copies carry real paths and provider identity commands.
 
+## Derive project controller roles from state
+
+A project controller role exists exactly while its state root contains a
+readable regular `<role>/STATE.md`. `resume-read.sh` uses that predicate both to
+select a role and to advertise accepted names; the SessionStart hook derives
+its project-controller guidance from the same on-disk files. There is no
+`TOPICS` registry to update when a project starts, and the hygiene scan follows
+the same derived set. A role without `STATE.md` is a refusal, not an empty
+controller read. Symbolic links are refused even when they point to a regular
+file: following them could silently make a role read state outside its root.
+
+`main` is reserved for the distinguished coordinator function because
+`resume-read.sh main` selects the coordinator's different PRIME, handoff,
+programme, decision, and Git slices. `ctl new main` therefore refuses instead
+of creating state that cannot be read as a project role.
+
+`ctl new <project> --account <label>` publishes the packaged STATE skeleton
+atomically and prints a launch with the actual state root exported to both the
+reader and hook. It does not claim that a registry label is authenticated:
+`account-home.py --list` reports registered labels and homes only. The separate
+`agctl accounts` view uses `agctl/src/agctl/accounts.py:credential_state` to
+report local credential readiness, but file presence or key resolution does not
+prove the provider will accept a live session. The Claude window's visible login
+check is post-launch, not a trusted pre-launch inventory of authenticated
+accounts. Therefore `ctl new` states that live login is unknown instead of
+turning credential readiness into a login claim.
+
 ## Deployment-only state-root overrides
 
 `CTL_SESSION_REPO` and `SKILLS_SYNC_REPO_ROOT` let the deployed flat `bin/`
