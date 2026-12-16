@@ -296,8 +296,16 @@ read_topic() {
   section8_tail "$program"
 }
 
+# state_file_is_readable <path>: role registration requires an actual readable regular file.
+# Reject every symlink, even one whose target is inside the tree: following a link makes it
+# possible for STATE.md to point outside the state root, and resolving that safely is not needed
+# for this contract. The directory check below is also deliberate; `-r` alone accepts directories.
+state_file_is_readable() {
+  [[ ! -L $1 && -f $1 && -r $1 ]]
+}
+
 # project_role <role> <state>: one predicate for both selection and the usage list.
-# Every role is derived from a readable STATE.md on disk. A managed pane may use its
+# Every role is derived from a readable regular STATE.md on disk. A managed pane may use its
 # `vbpub-<project>` PI_CTL_NAME as an alias; direct directory names work in every context.
 project_role() {
   local role=$1 state=$2 name=${PI_CTL_NAME:-} suffix
@@ -305,12 +313,13 @@ project_role() {
   # PI_CTL_NAME is the authority inside a managed pane: vbpub-<project> -> <project>.
   if [[ -n $name && $role == "$name" ]]; then
     suffix=${name#vbpub-}
-    if [[ $suffix != "$name" && $suffix != . && $suffix != .. && $suffix != */* && -d $state/$suffix && -r $state/$suffix/STATE.md ]]; then
+    if [[ -n $suffix && $suffix != . && $suffix != .. && $suffix != */* && -d $state/$suffix ]] &&
+      state_file_is_readable "$state/$suffix/STATE.md"; then
       printf '%s\n' "$suffix"; return 0
     fi
   fi
-  # Otherwise the role IS the directory name, when its STATE.md is readable.
-  if [[ -d $state/$role && -r $state/$role/STATE.md ]]; then
+  # Otherwise the role IS the directory name, when its STATE.md is a readable regular file.
+  if [[ -d $state/$role ]] && state_file_is_readable "$state/$role/STATE.md"; then
     printf '%s\n' "$role"; return 0
   fi
   return 1
