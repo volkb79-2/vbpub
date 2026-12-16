@@ -143,18 +143,35 @@ contains "$O" 'CORE-HANDOFF-MARKER' 'core: a HANDOFF.md with a RESUME block is p
 not_contains "$O" 'SUCCESSOR-CORE-MARKER' 'core: a successor older than STATE.md is not printed'
 contains "$O" 'vbpub-core-successor.md [successor handover] SKIPPED (not newer than STATE.md)' 'core: the skipped successor says so'
 contains "$O" 'PRIME-CORE-MARKER' 'core: PRIME-core.md'
+# AGC-34 REVERSED this contract. A role now exists ONLY while its STATE.md is readable
+# (`project_role`), so a name with no files is a TYPO, not a role with empty slices: it
+# must REFUSE and name the file to create. The old assertions here required exit 0 plus
+# a MISSING header for every slice -- i.e. they required the literal-list behaviour the
+# backlog entry calls the maintenance defect. Inverted, not deleted, so the retired
+# contract cannot come back silently.
 rr assay
-[[ $RC == 0 ]] || fail "assay with no files exited $RC"
-contains "$O" "$STATE/assay/STATE.md [STATE] MISSING ==" 'assay: a missing STATE.md prints a MISSING header'
-contains "$O" "$STATE/assay/HANDOFF.md [newest RESUME HERE block] MISSING ==" 'assay: a missing HANDOFF.md prints a MISSING header'
-contains "$O" "vbpub-assay-successor.md [successor handover] MISSING ==" 'assay: a missing successor prints a MISSING header'
-contains "$O" "PRIME-assay.md [PRIME] MISSING ==" 'assay: a missing PRIME prints a MISSING header'
-contains "$O" 'S8-LINE-60' 'assay: the rest is still read after missing files'
-# a successor with no STATE.md at all counts as newer
+[[ $RC == 2 ]] || fail "assay with no files exited $RC (a role with no STATE.md must refuse)"
+contains "$ROOT/err" "'assay' is not a readable role. To START one, write .controller-state/assay/STATE.md" \
+  'a role with no STATE.md refuses and names the file that would register it'
+contains "$ROOT/err" 'A new controller needs no repo edit and no list entry' \
+  'the refusal says a new role needs no list entry (the whole point of AGC-34)'
+[[ ! -s $ROOT/out ]] || fail 'a refused role wrote output'
+# The SAME name works once its STATE.md exists: the predicate is on disk, not on a list.
+mkdir -p "$STATE/assay"
+printf 'STATE-ASSAY-MARKER\n' > "$STATE/assay/STATE.md"
+rr assay
+[[ $RC == 0 ]] || fail "assay with a STATE.md exited $RC"
+contains "$O" 'STATE-ASSAY-MARKER' 'assay: a role works as soon as its STATE.md exists'
+contains "$O" "$STATE/assay/HANDOFF.md [newest RESUME HERE block] MISSING ==" \
+  'a registered role still names its MISSING handoff rather than dying'
+contains "$O" 'S8-LINE-60' 'a registered role still reads the rest after missing files'
+rm -rf "$STATE/assay"
+# A successor with no STATE.md at all is NOT a role either: the successor file cannot
+# conjure a controller that has no state.
 printf 'SUCCESSOR-EDGE-MARKER\n' > "$STATE/handovers/vbpub-edge-successor.md"
 rr edge
-contains "$O" 'SUCCESSOR-EDGE-MARKER' 'edge: a successor with no STATE.md is printed'
-contains "$O" "edge/STATE.md [STATE] MISSING ==" 'edge: the missing STATE.md is named'
+[[ $RC == 2 ]] || fail "edge with only a successor file exited $RC (a successor cannot register a role)"
+contains "$ROOT/err" "'edge' is not a readable role" 'a successor file alone does not make a role real'
 rm -f -- "$STATE/handovers/vbpub-edge-successor.md"
 
 # --- 2b. a PROJECT sub-controller role (CTL-105) -----------------------------------------------
@@ -200,6 +217,29 @@ rr vbpub-nostate PI_CTL_NAME=vbpub-nostate
 contains "$ROOT/err" 'usage:' 'a derived role without STATE.md prints the usage'
 mkdir -p "$STATE/nostate"
 rm -rf -- "$STATE/agctl" "$STATE/nostate"
+
+# --- 2c. a role created only by its STATE.md is immediately readable and advertised -------------
+mkdir -p "$STATE/freshrole"
+printf 'STATE-FRESHROLE-MARKER\n' > "$STATE/freshrole/STATE.md"
+rr freshrole
+[[ $RC == 0 ]] || fail "fresh role with only STATE.md exited $RC, not 0"
+contains "$O" 'STATE-FRESHROLE-MARKER' 'a never-before-seen role is derived from its STATE.md alone'
+rr unlisted-role
+[[ $RC == 2 ]] || fail "unlisted role probe exited $RC, not 2"
+usage_line=$(grep '^usage:' "$ROOT/err") || fail 'unknown-role refusal has no usage line'
+advertised=${usage_line#*<}; advertised=${advertised%>}
+[[ "|$advertised|" == *'|freshrole|'* ]] || fail 'usage omitted the newly created on-disk role'
+IFS='|' read -r -a advertised_roles <<< "$advertised"
+for advertised_role in "${advertised_roles[@]}"; do
+  rr "$advertised_role"
+  [[ $RC == 0 ]] || fail "usage advertised '$advertised_role', but the reader refused it (exit $RC)"
+done
+rm -- "$STATE/freshrole/STATE.md"
+rr freshrole
+[[ $RC == 2 ]] || fail "a role after deleting its STATE.md exited $RC, not 2"
+contains "$ROOT/err" 'write .controller-state/freshrole/STATE.md' 'deleting STATE.md makes the role refuse with its remedy'
+not_contains "$ROOT/err" '|freshrole|' 'a role without STATE.md is no longer advertised'
+rmdir "$STATE/freshrole"
 
 # --- 2c. a NEWEST-FIRST handover (the highest #N wins, not the last line) -------------------------
 # platform appends (oldest first); a project trove may prepend. "#N is newest" is the
@@ -271,10 +311,7 @@ for role in '' bogus Main platform/../core ../x 'platform core' 'core assay'; do
   rc=$?
   [[ $rc == 2 ]] || fail "role '$role' exited $rc, not 2"
   [[ ! -s $O ]] || fail "role '$role' printed on stdout"
-  # NOT the full program name: the script prints ${0##*/}, so a mutant copy is named
-  # differently and would fail this assertion whatever it mutated -- killing it for a
-  # reason unrelated to its guarantee. Assert the role list, which is the behaviour.
-  contains "$ROOT/err" '<main|platform|core|assay|hostobs|edge|rollback|cmru>' "role '$role' prints the usage"
+  contains "$ROOT/err" 'usage:' "role '$role' prints the usage"
 done
 [[ $(tree_sum) == "$before" ]] || fail 'resume-read.sh changed a file of the state or the repository'
 ! grep -qE '\b(curl|wget|ssh|nc|git +(fetch|pull|push))\b' "$SCRIPT" || fail 'resume-read.sh must stay offline'

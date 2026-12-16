@@ -15,23 +15,13 @@ set -u
 # origin/main ref, there is no fetch), nothing is written. Exit 0 whenever a role was read (a
 # missing file prints a MISSING header and the read goes on), 2 for a
 # configuration-load refusal or an unknown or missing role.
-#   main                 PRIME-main-controller.md; the newest `## RESUME HERE #N` block of
-#                        the session's OWN HANDOFF.md (`.controller-state/sessions/index.tsv`
-#                        role main, else the frozen central HANDOFF.md) and every `(#N ...)` update line; the last 40
-#                        lines of PROGRAM.md section 8; the last 3 sections of operator-decisions.md;
-#                        `git log --oneline -8 origin/main`; the worktree count.
-#   platform|core|assay|hostobs|edge|rollback
-#                        <topic>/STATE.md; for platform and assay the newest RESUME block of
-#                        <topic>/HANDOFF.md and its update lines; handovers/vbpub-<topic>-successor.md
-#                        only when newer than STATE.md; PRIME-<topic>.md; the PROGRAM.md section 1-3
-#                        headings and the last 40 lines of section 8.
-#   vbpub-<project> | <project>
-#                        a PROJECT sub-controller (CTL-105), derived rather than listed: the
-#                        role names a state directory holding STATE.md, and PI_CTL_NAME supplies
-#                        the suffix for a managed pane (vbpub-<project> -> <project>). Same
-#                        slices as a topic, except PRIME is read from <project>/PRIME.md when
-#                        the programme directory has no PRIME-<project>.md. The STATE.md must
-#                        exist, so a mistyped role is refused (exit 2), never an empty read.
+#   main                 the distinguished coordinator read: PRIME-main-controller.md; its own
+#                        newest RESUME block; programme section 8, operator decisions and git/worktrees.
+#   <role>               every on-disk .controller-state/<role>/STATE.md role, plus the managed
+#                        PI_CTL_NAME alias when it names such a directory. All use the topic slice:
+#                        STATE, newest HANDOFF block, newer successor, PRIME and programme headings.
+#                        PRIME-<role>.md is preferred; <role>/PRIME.md is the existing fallback.
+#                        A role exists only while its STATE.md is readable; unknown names are refused.
 # Settings: RESUME_READ_STATE and RESUME_READ_REPO are DERIVED here (nearest
 # .controller-state above the current directory, else the one of the checkout holding
 # this script; and that checkout, where git runs). Everything else is configuration and
@@ -57,7 +47,6 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 controller_load_config || exit 2
 REPO=${RESUME_READ_REPO:-$(cd -- "$SCRIPT_DIR/../.." && pwd -P)}
 PROGRAM=${RESUME_READ_PROGRAM:?RESUME_READ_PROGRAM is not set: it comes from scripts/controller/.env.controller}
-TOPICS="platform core assay hostobs edge rollback cmru"
 # Which topics print a HANDOFF block is decided by the FILE, not by a list: a topic
 # that keeps a HANDOFF.md with a `## RESUME HERE #N` block gets it, and one without
 # keeps its MISSING header. A second hard-coded list drifted from the role derivation
@@ -101,15 +90,16 @@ fit_caps() {
 }
 
 usage() {
-  echo "usage: ${0##*/} <main|${TOPICS// /|}>" >&2
-  echo "or a project sub-controller: <vbpub-<project>>, derived from PI_CTL_NAME and a STATE.md in .controller-state/<project>/" >&2
+  local state=$1 requested=${2-} roles
+  roles=$(role_names "$state" | paste -sd '|' -)
+  echo "usage: ${0##*/} <${roles}>" >&2
   # A FAILED READ MUST SAY HOW TO FIX IT. The two prerequisites are not guessable --
   # a new project has no STATE.md yet, and a state directory that does not exist
   # cannot be named -- so an operator who is STARTING a project sees only this usage
   # line and cannot tell that the missing piece is the file. Measured 2026-12-15:
   # the operator made the directory, ran this, and got the usage text.
-  if [[ $# -eq 1 ]]; then
-    echo "  '${1}' is not a readable role. To START one, write .controller-state/${1}/STATE.md" >&2
+  if [[ -n $requested ]]; then
+    echo "  '${requested}' is not a readable role. To START one, write .controller-state/${requested}/STATE.md" >&2
     echo "  first -- that file is what makes the role real, and its absence is how a typo is refused." >&2
     echo "  Then rerun this. A new controller needs no repo edit and no list entry." >&2
   fi
@@ -306,36 +296,50 @@ read_topic() {
   section8_tail "$program"
 }
 
-# project_role <role> <state>: a project sub-controller is a state directory with a
-# STATE.md, named by the role's suffix after the repository prefix. DERIVED from
-# what exists on disk and from PI_CTL_NAME, never a second hard-coded list: a
-# project that adds a sub-controller must not have to edit this script, and a
-# role that names a directory that does not exist must still be refused.
+# project_role <role> <state>: one predicate for both selection and the usage list.
+# Every role is derived from a readable STATE.md on disk. A managed pane may use its
+# `vbpub-<project>` PI_CTL_NAME as an alias; direct directory names work in every context.
 project_role() {
   local role=$1 state=$2 name=${PI_CTL_NAME:-} suffix
+  case $role in ''|.|..|*/*) return 1 ;; esac
   # PI_CTL_NAME is the authority inside a managed pane: vbpub-<project> -> <project>.
   if [[ -n $name && $role == "$name" ]]; then
     suffix=${name#vbpub-}
-    if [[ $suffix != "$name" && -d $state/$suffix && -r $state/$suffix/STATE.md ]]; then
+    if [[ $suffix != "$name" && $suffix != . && $suffix != .. && $suffix != */* && -d $state/$suffix && -r $state/$suffix/STATE.md ]]; then
       printf '%s\n' "$suffix"; return 0
     fi
   fi
-  # Otherwise the role IS the directory name, when that directory is a real topic.
-  if [[ "$role" == "${role##*/}" && -d $state/$role && -r $state/$role/STATE.md ]]; then
+  # Otherwise the role IS the directory name, when its STATE.md is readable.
+  if [[ -d $state/$role && -r $state/$role/STATE.md ]]; then
     printf '%s\n' "$role"; return 0
   fi
   return 1
 }
 
+# role_names <state>: advertise exactly the disk roles project_role accepts, plus main's
+# distinguished function and the managed pane alias when it resolves to a real STATE.md.
+role_names() {
+  local state=$1 state_file role
+  local -a roles=(main)
+  shopt -s nullglob
+  for state_file in "$state"/*/STATE.md; do
+    role=${state_file%/STATE.md}
+    role=${role##*/}
+    if project_role "$role" "$state" >/dev/null; then roles+=("$role"); fi
+  done
+  if [[ -n ${PI_CTL_NAME:-} ]] && project_role "$PI_CTL_NAME" "$state" >/dev/null; then
+    roles+=("$PI_CTL_NAME")
+  fi
+  printf '%s\n' "${roles[@]}" | awk '!seen[$0]++'
+}
+
 role=${1:-}
 if [[ $role == main && $# -eq 1 ]]; then read_main "$(state_dir)"; exit 0; fi
-if [[ $# -eq 1 ]]; then
-  for topic in $TOPICS; do
-    if [[ $role == "$topic" ]]; then read_topic "$(state_dir)" "$role"; exit 0; fi
-  done
-  if derived=$(project_role "$role" "$(state_dir)"); then
-    PROJECT_ROLE_TOPIC=$derived read_topic "$(state_dir)" "$derived"; exit 0
-  fi
+state=$(state_dir)
+if [[ $# -eq 1 ]] && derived=$(project_role "$role" "$state"); then
+  # The existing topic slice already handles project roles: it reads local PRIME.md only
+  # when PRIME-<role>.md is absent. PROJECT_ROLE_TOPIC was not read by read_topic.
+  read_topic "$state" "$derived"; exit 0
 fi
-usage "$@"
+usage "$state" "$role"
 exit 2
