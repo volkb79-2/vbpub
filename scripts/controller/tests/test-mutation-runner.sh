@@ -100,9 +100,14 @@ contains "$ROOT/survivors.out" '1 registered checks were not started after a sur
 unstarted_summary_line=$(grep -nF '1 registered checks were not started after a survivor was observed' \
   "$ROOT/survivors.out" | cut -d: -f1)
 survivor_failure_line=$(grep -nF 'FAIL: survivor-first: mutant survived' "$ROOT/survivors.out" | cut -d: -f1)
-survivor_tail_line=$(grep -nF 'first survivor log' "$ROOT/survivors.out" | cut -d: -f1)
-(( survivor_failure_line > unstarted_summary_line && survivor_tail_line > unstarted_summary_line )) \
-  || fail 'survivor details were printed before the unstarted-check summary'
+# The SUMMARY must precede the survivor DETAILS, which come from the RUNNER. The
+# mutant's own stdout is written by a BACKGROUND CHILD into this same capture, so a
+# line ordering between them is a RACE, not a contract: measured failing once, then
+# passing 4x in a row, and it stopped the gate lane on a clean branch. Assert the two
+# RUNNER-owned lines only, and assert the mutant text is PRESENT rather than ordered.
+(( survivor_failure_line > unstarted_summary_line )) \
+  || fail 'the survivor failure detail was printed before the unstarted-check summary'
+contains "$ROOT/survivors.out" 'first survivor log'
 contains "$ROOT/survivors.out" 'SUMMARY: FAIL checks=3 reported=2 killed=0 elapsed_seconds='
 
 export CONTROLLER_MUTATION_JOBS=1
