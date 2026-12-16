@@ -779,7 +779,7 @@ def _physical_root_from_mountinfo(repo_root: Path) -> Optional[Path]:
     return best_root / resolved.relative_to(best_dest)
 
 
-def _detect_physical_repo_root(repo_root: Path) -> Path:
+def _detect_physical_repo_root(repo_root: Path, *, offline: bool = False) -> Path:
     """Contract precedence (SPEC.md S2.7): pre-set env (when consistent) ->
     mountinfo -> docker-ps devcontainer-origin label -> identity.
 
@@ -823,6 +823,13 @@ def _detect_physical_repo_root(repo_root: Path) -> Path:
 
     if via_mountinfo is not None:
         return via_mountinfo
+
+    if offline:
+        # CIU-248: the probe below is a DOCKER DAEMON metadata question ("what
+        # folder was this container created from"), and an offline root derives
+        # nothing from a daemon. The documented final fallback below (native
+        # PHYSICAL_REPO_ROOT == REPO_ROOT) is the whole answer for it.
+        return repo_root.resolve()
 
     # Contract 2 fallback (mountinfo yielded nothing): existing
     # devcontainer-origin behavior. NOTE: this label reflects the CONTAINER's
@@ -2214,7 +2221,7 @@ def generate_ciu_env(
                 "left empty. Set DOCKER_HOST=unix:///path/to/docker.sock before a "
                 "Docker-using command such as `ciu up`."
             )
-    physical_root = _detect_physical_repo_root(repo_root)
+    physical_root = _detect_physical_repo_root(repo_root, offline=offline)
     host_mdt_tmp = _detect_host_mdt_tmp()
     workspace_id: str | None = None
     root_instance_id: str | None = None
@@ -2225,7 +2232,7 @@ def generate_ciu_env(
         from . import workspace as workspace_adapter
         shared = workspace_adapter._shared()
         git_root, _common, _branch, _head = shared.discover_git_context(repo_root)
-        physical_git_root = _detect_physical_repo_root(git_root)
+        physical_git_root = _detect_physical_repo_root(git_root, offline=offline)
         workspace_id = shared.workspace_id_for_path(physical_git_root)
         root_instance_id = shared.workspace_id_for_path(physical_root)
     except Exception as exc:
