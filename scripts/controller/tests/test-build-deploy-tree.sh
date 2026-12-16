@@ -108,6 +108,35 @@ if grep -qxF -- 'hooks/__pycache__/ctx-hooks.cpython-314.pyc' "$ROOT/generated-l
 else
   ok 'an untracked __pycache__ bytecode file is not in the inventory'
 fi
+# A DOTTED CACHE DIRECTORY beside the payload is regenerable by SHAPE (measured on MAIN
+# after a merge: `.pytest_cache/`, written by a pytest run in scripts/controller, stopped
+# a clean build exactly as the bytecode cache had). A name list would always be one tool
+# behind, so the rule is the shape: a dot-named component that git does not track.
+mkdir -p -- "$SRC_COPY/.pytest_cache"
+printf 'cache\n' > "$SRC_COPY/.pytest_cache/CACHEDIR.TAG"
+if BUILD_STAGED --list >"$ROOT/dotcache-list.out" 2>"$ROOT/dotcache-list.err"; then
+  ok '--list tolerates a gitignored dotted cache directory beside the payload'
+else
+  bad "--list refused a regenerable dotted cache: $(cat "$ROOT/dotcache-list.err")"
+fi
+if grep -qF -- '.pytest_cache' "$ROOT/dotcache-list.out"; then
+  bad 'a dotted cache directory entered the inventory'
+else
+  ok 'a dotted cache directory is not in the inventory'
+fi
+# THE OTHER HALF, and the one that could break the product: a TRACKED dot-named file
+# must still deploy. `.env.controller` IS that file -- lib.sh reads it beside itself,
+# so filtering it would deploy the scripts without their defaults. It is already in
+# the staged inventory (stage_source copies the full --list), so this reads the same
+# list the dotted-cache witness just produced: the dot-shape rule must not reach a
+# TRACKED path, and the ONLY thing that distinguishes the two is trackedness.
+if grep -qxF -- '.env.controller' "$ROOT/dotcache-list.out"; then
+  ok 'a TRACKED dot-named payload file still deploys (.env.controller)'
+else
+  bad '.env.controller was filtered out of the inventory by the generated-shape rule'
+fi
+rm -rf -- "$SRC_COPY/.pytest_cache"
+
 # The tolerance is SHAPE-scoped, not directory-scoped: a stray file under the SAME
 # subdirectory is still refused. Without this, "skip __pycache__" could drift into
 # "skip anything under hooks/" and quietly narrow the inventory.

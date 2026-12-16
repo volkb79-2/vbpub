@@ -178,6 +178,15 @@ is_excluded_subdir_path() {
 # outright refusal is wrong -- the file is neither reviewed payload nor a fresh
 # credential. A tracked file always deploys whatever its name looks like, so a
 # genuine new script can never be filtered away here.
+#
+# DOTTED CACHE DIRECTORIES BY SHAPE, not by name. A list of known caches is a list
+# that is always one tool behind: measured on MAIN after a merge, `.pytest_cache/`
+# (written by a pytest run in scripts/controller) stopped a clean build the same way
+# the bytecode cache had. Every tool that caches beside its inputs names the
+# directory something starting with a dot and gitignores it, so the shape is the
+# rule: a dot-named component that git IGNORES is regenerable. A dot-named path that
+# is TRACKED still deploys (`.env.controller` must), because the check is applied only
+# to paths the inventory does not already contain.
 is_generated_path() {
   local candidate=$1 component
   case ${candidate##*/} in *.pyc|*.pyo) return 0 ;; esac
@@ -186,6 +195,9 @@ is_generated_path() {
   unset IFS
   for component in "${components[@]}"; do
     [[ $component == __pycache__ ]] && return 0
+    # A DOT-named PATH COMPONENT is a tool's cache directory, never payload: these
+    # scripts deploy flat into bin/, so a dotted component in a nested path is state.
+    [[ ${component:0:1} == . && $component != .env.controller ]] && return 0
   done
   return 1
 }
