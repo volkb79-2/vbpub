@@ -282,6 +282,12 @@ def _env_cli() -> Any:
         # before the full generation; not an operator control.
         flag("--identity-only", "write only the identity facts (S3.1b), not the machine facts",
              group="BEHAVIOUR", hidden=True),
+        # CIU-248: the explicit host-lane escape for a root that declares
+        # `[ciu] offline = true`. A per-invocation flag, never an ambient
+        # variable and never a default.
+        flag("--online", "derive a real Docker identity even though this root declares "
+             "`offline = true` in its [ciu] table (CIU-248 host lane)",
+             group="BEHAVIOUR"),
     )
     registry.register(VerbSpec(
         "generate",

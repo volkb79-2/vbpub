@@ -58,6 +58,10 @@ CLOSED_PUBLIC_VALUES = {
     "shared_image_tags",
     "--allow-shared-tag",
     "DRY_RUN_SAFE",
+    # CIU-248: the offline declaration a root commits, and the explicit
+    # host-lane flag a consumer types.
+    "offline = true",
+    "--online",
     "requires_worktree_mount",
     "stack",
     "service",
