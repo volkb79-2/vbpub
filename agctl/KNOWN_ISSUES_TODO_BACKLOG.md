@@ -2192,3 +2192,57 @@ have no machine-readable relation to the role/workflow that selects them.
    2026-12-16: the installed copy IS currently in sync with the tracked source; the hazard is that
    nothing can prove it stays so. Not filed as a separate id yet — decide whether it belongs here
    or in its own entry before closing this one.
+
+## AGC-43 — `plan.yaml` is WRITE-ONLY on the resume path, and the one path the hook permits is MAIN's
+
+**State:** open, REPORTED BY THE OPERATOR 2026-12-16 (*"if you work as controller and should be
+long-running with efficient self-compaction you need to persist a plan.yml! what is the logic not
+having a persisted plan? sounds like a design bug, report it."*), measurements by a peer controller
+(`wp-aio`) and each one re-checked here · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/resume-read.sh`, `scripts/controller/hooks/ctx-hooks.py:1352-1362,1552`,
+`agctl/src/agctl/skills/controller-handover/SKILL.md:53`, `docs/design/agctl/DESIGN.md:56`,
+`AGENTS.md` ("a controller's anchor is its plan file"), `agctl/src/agctl/estate.py:433`, AGC-41, AGC-42
+
+**Problem (the COMPOSITE is the defect; each fact alone looks harmless).** A long-running controller
+is *told* to maintain `plan.yaml`, is *permitted* to write exactly one `plan.yaml` — the main
+controller's — and is *never given it back* on resume:
+
+1. **`resume-read.sh` contains ZERO occurrences of `plan.yaml`** (measured: `grep -c` = 0). The one
+   command the SessionStart hook names as a controller's first action never prints a plan, for ANY
+   role, `main` included. So after every compaction the plan exists on disk and is not read.
+2. **`controller-handover/SKILL.md:53` step 3** orders *"Update `plan.yaml` item statuses (items,
+   not stories)"* — a write the reader never reads.
+3. **`ctx-hooks.py:1355-1359`** permits Write/Edit at `repo / "plan.yaml"`, and `repo` is
+   `resolve_repo_root()` = `state.parent`, i.e. **the MAIN checkout's `plan.yaml` for every role** —
+   the shared-checkout single-writer area. A project controller that follows the skill writes into
+   another controller's plan.
+4. **`docs/design/agctl/DESIGN.md:56`** states the intended per-controller location:
+   `~/controller-state/<name>/plan.yaml`, "the machine source". The hook contradicts the design.
+5. **No machine reader exists at all:** `agctl/src/agctl/estate.py:433` still emits
+   *"no machine plan state yet (DESIGN 4a: STATE.md until plan.yaml lands)"*. So nothing reads
+   plan.yaml AS DATA anywhere.
+
+**Wanted (minimum).**
+1. **One derived plan location per role:** `<state-root>/<role>/plan.yaml` (project roles) and
+   `<state-root>/plan.yaml` (main), from ONE function that `resume-read.sh`, the hook and the skill
+   all consult — the single-writer fix and the read fix are the same change.
+2. **`resume-read.sh` prints the plan on the resume path**, under its own cap (a fourth slice beside
+   STATE / DECISIONS / HANDOFF), for `main` AND derived project roles.
+3. **The hook's forced-yield roots come from that function**, so a project role may write ONLY its
+   own plan and the WARNING/hard-stop names the file it refused.
+4. **The skill's step 3 names the derived path**, not a relative `plan.yaml`.
+5. **A witness** in the shape of the failure: a fixture with `.controller-state/<role>/plan.yaml`
+   and a MAIN `plan.yaml` holding a hostile item; assert `resume-read.sh <role>` prints the ROLE's
+   plan (not main's), and that the hook's permitted roots exclude main's for that role.
+
+**Recorded as the interim truth, so a successor does not re-derive it:** until (1)-(2) land,
+**`plan.yaml` is prose-in-a-file and `STATE.md` is the controller's anchor.** The controller
+guidance that says "a single-thread project needs only STATE.md" is therefore a STOPGAP under that
+condition, NOT the design — the design is a persisted, per-role, machine-read plan, and the operator
+has now stated that plainly. `main`'s existing `plan.yaml` remains the only real one and is read by
+nothing on the resume path either.
+
+**Also folded in from the peer (AGC-41's scope):** the first-day directory contract — which of
+`plan.yaml` / `HANDOFF.md` / `DECISIONS.md` / `PRIME.md` is REQUIRED at creation and which accretes
+— is answered today only by reverse-engineering `resume-read.sh`'s slice list. A priming verb must
+STATE it. AGC-41 (4) is the place.
