@@ -153,7 +153,7 @@ remain authoritative; the model cannot change a threshold or authorize an over-w
 ## Normalized event phases and costs
 
 The observer consumes explicit normalized JSONL events or, for `advise`, the read-only Pi
-session adapter. A `session_start` names the role, model and optional parent. Each finalized
+and Claude Code session adapters. A `session_start` names the role, model and optional parent. Each finalized
 `request` has exclusive
 `fresh_input`, `cache_read`, `cache_write`, and `output` counts, `prompt_tokens`, and an optional
 reported `cost_usd`. All four token counts are required, and `cache_write` is explicitly `0`
@@ -192,8 +192,17 @@ is refused with its transcript line number; assistant text is not scanned for ma
 adapter supports session version 3, refuses other versions and requires the role as caller
 input. It refuses a missing model change before the first finalized assistant message and uses
 the active model. It refuses a later switch because an observer session stores one model.
-`session_end` and `in_place_compaction` remain available
-to normalized event consumers, but are not inferred from Pi transcript entries.
+Claude Code transcripts use `--claude-session PATH --role ROLE`; the adapter maps
+`input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, and `output_tokens`
+to the same four canonical classes. Omitted cache counters map to zero, while a missing input
+or output count is refused. It uses the first assistant message's model, refuses mixed
+`sessionId` values or later model changes, and emits the same user-text markers. A `system`
+entry's `compactMetadata` produces the existing `in_place_compaction` marker; its trigger,
+pre/post token counts, and duration are available through `read_claude_compactions`, not added
+to the canonical event schema. The measured automatic-compaction ceiling was 266,691–267,656
+pre-tokens, 9,543–15,414 post-tokens, and 55–130 seconds. These reset measurements come from
+`read_claude_compactions`. `session_end` and `in_place_compaction` remain available to
+normalized event consumers, but are not inferred from Pi transcript entries.
 
 Use the synthetic fixture from the agctl project directory:
 

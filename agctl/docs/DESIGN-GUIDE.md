@@ -193,6 +193,19 @@ A locally computed `cost.total` (`totalFromProvider: false`) and a zero total ar
 not observed zero-cost requests. The adapter stays offline and leaves the observer's report
 schemas unchanged.
 
+### Claude session adapter
+
+Claude Code's JSONL records contain the same four priced usage classes, so its reader maps
+those fields into the canonical request shape rather than widening `Observer`. Its role comes
+from the caller, while `sessionId` and the first assistant model come from the transcript;
+mixed session ids or a later model switch are refused. Marker extraction remains limited to
+exact `AGCTL_STATE v1` lines in user text. `compactMetadata` is deliberately split: the event
+stream emits the existing `in_place_compaction` marker, whose Observer behavior invalidates the
+session for cross-session matching, while `read_claude_compactions` exposes trigger, pre/post
+tokens and duration separately. A new `compaction` tag would duplicate one meaning and bypass
+the established invalidation behavior; `session_end` would claim the session finished, which a
+compaction does not establish.
+
 The earlier context sketch treated compaction as one fixed handoff charge and used one
 break-even count for both long-running and nearly complete work. That hides two different
 facts: each productive request rereads a retained prefix at the cache-read or miss price, and

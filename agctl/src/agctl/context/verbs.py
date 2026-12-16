@@ -142,14 +142,26 @@ def advise_view(
     config: Config | None = None,
     env: Mapping[str, str] | None = None,
 ) -> int:
-    """Advise from named normalized events or one Pi session transcript."""
+    """Advise from normalized events or one named Pi or Claude transcript."""
 
     from .live import Observer, advise, read_events
+    from .claude_session import read_claude_session_events
     from .pi_session import read_pi_session_events
 
     try:
+        if args.events is None and args.pi_session is None and args.claude_session is None:
+            raise ValueError("one of the arguments --events --pi-session is required")
         advice_config, resolved, profile = _advice_inputs(args, config=config, env=env)
-        if args.pi_session is not None:
+        if args.claude_session is not None:
+            if args.role is None:
+                raise ValueError(f"{args.claude_session}: --role is required with --claude-session")
+            events = read_claude_session_events(args.claude_session, args.role, args.session)
+            observer = Observer()
+            for event in events:
+                observer.ingest(event)
+            session_id = events[0]["session_id"]
+            input_path = args.claude_session
+        elif args.pi_session is not None:
             if args.role is None:
                 raise ValueError(f"{args.pi_session}: --role is required with --pi-session")
             events = read_pi_session_events(args.pi_session, args.role)
@@ -318,13 +330,15 @@ def build_context_cli(parent_identity: CliIdentity):
     registry.register(
         VerbSpec(
             "advise",
-            description="report advisory successor economics from named events or a Pi session (read-only)",
+            description="report advisory successor economics from named events or Pi/Claude sessions (read-only)",
             group="EXPLORATION",
             examples=(
                 "agctl context advise --config examples/context/advice.json "
                 "--events examples/context/events.jsonl --session impl-live --json",
                 "agctl context advise --config examples/context/advice.json "
                 "--pi-session /path/to/session.jsonl --role implementer --json",
+                "agctl context advise --config examples/context/advice.json "
+                "--claude-session /path/to/session.jsonl --role controller --json",
             ),
             include_progress=False,
             options=(
@@ -341,7 +355,6 @@ def build_context_cli(parent_identity: CliIdentity):
                     group="INPUT",
                     metavar="FILE",
                     mutually_exclusive_group="session_input",
-                    mutually_exclusive_required=True,
                 ),
                 OptionSpec(
                     ("--pi-session",),
@@ -349,17 +362,23 @@ def build_context_cli(parent_identity: CliIdentity):
                     group="INPUT",
                     metavar="FILE",
                     mutually_exclusive_group="session_input",
-                    mutually_exclusive_required=True,
+                ),
+                OptionSpec(
+                    ("--claude-session",),
+                    "Claude Code JSONL transcript (supply --role)",
+                    group="INPUT",
+                    metavar="FILE",
+                    mutually_exclusive_group="session_input",
                 ),
                 OptionSpec(
                     ("--role",),
-                    "required role for --pi-session; never inferred from prompts",
+                    "required role for --pi-session or --claude-session; never inferred from prompts",
                     group="INPUT",
                     metavar="ROLE",
                 ),
                 OptionSpec(
                     ("--session",),
-                    "session id in events; optional with --pi-session (must match its header)",
+                    "session id in events; optional with transcript input (must match its session id)",
                     group="INPUT",
                     metavar="ID",
                 ),

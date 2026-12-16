@@ -290,6 +290,8 @@ agctl context advise --config examples/context/advice.json \
   --events examples/context/events.jsonl --session impl-live --json
 agctl context advise --config examples/context/advice-pi.json \
   --pi-session tests/context/fixtures/pi-session-v3.jsonl --role implementer --json
+agctl context advise --config examples/context/advice-pi.json \
+  --claude-session tests/context/fixtures/claude-session-clean.jsonl --role implementer --json
 AGCTL_TOML=examples/context/agctl-context.toml agctl context advise \
   --config examples/context/advice-profile.json \
   --events examples/context/events.jsonl --session impl-live --profile impl-example --json
@@ -306,14 +308,17 @@ supports agctl's global `--json`: `analyze` emits `compaction-batch/1` with nest
 forecast has `feasible: false`, `cost_usd: null` and a reason. Advice never changes hard harness
 policy.
 
-The paste-ready Pi command above reads the committed **synthetic** fixture; it does not use an
-operator transcript. `--events` and `--pi-session` are mutually exclusive. Pi input requires
-`--role` because the file carries no agctl role; `--session` is optional and, when supplied,
-must match the session header. The adapter accepts session version 3 and refuses other
-versions, missing model changes before the first assistant request, and model switches after
-that request. These failures and malformed JSON or marker lines exit 2 and report the transcript
-file and line. It parses only exact `AGCTL_STATE v1 ...` marker lines from user messages.
-Assistant messages do not contribute markers.
+The paste-ready Pi and Claude commands above read committed **synthetic** fixtures; neither
+uses an operator transcript. `--events`, `--pi-session`, and `--claude-session` are mutually
+exclusive. Both transcript inputs require `--role` because neither file declares agctl's role;
+`--session` is optional and, when supplied, must match the transcript's session id. Pi accepts
+version 3 and refuses missing model changes or later model switches. Claude maps its four usage
+classes directly, refuses mixed session ids and model switches, and treats omitted cache
+counters as zero. Claude `compactMetadata` numbers are read separately with
+`read_claude_compactions`; its canonical marker is `in_place_compaction`, which invalidates
+cross-session matching. Marker strings in thinking/tool-result blocks or attachment/system
+entries are refused; only exact `AGCTL_STATE v1 ...` lines in user text become markers. These
+failures and malformed JSON or marker lines exit 2 with the transcript file and line.
 
 Pi `usage.output` is mapped directly to normalized output, with `usage.reasoning` already
 included in that documented output count; `input`, `cacheRead`, and `cacheWrite` remain the
