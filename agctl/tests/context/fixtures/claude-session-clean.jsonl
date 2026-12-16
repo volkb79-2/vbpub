@@ -1,0 +1,7 @@
+{"type":"user","sessionId":"synthetic-claude-session","message":{"role":"user","content":"AGCTL_STATE v1 orientation_read"}}
+{"type":"assistant","sessionId":"synthetic-claude-session","message":{"role":"assistant","model":"synthetic-claude-model","content":"redacted","usage":{"input_tokens":100,"cache_read_input_tokens":0,"cache_creation_input_tokens":5,"output_tokens":7}}}
+{"type":"user","sessionId":"synthetic-claude-session","message":{"role":"user","content":[{"type":"text","text":"AGCTL_STATE v1 ready"}]}}
+{"type":"assistant","sessionId":"synthetic-claude-session","message":{"role":"assistant","model":"synthetic-claude-model","content":"redacted","usage":{"input_tokens":30,"output_tokens":3}}}
+{"type":"file-history-snapshot","snapshot":{"synthetic":true}}
+{"type":"assistant","sessionId":"synthetic-claude-session","message":{"role":"assistant","model":"synthetic-claude-model","content":"redacted","usage":{"input_tokens":200,"cache_read_input_tokens":10,"cache_creation_input_tokens":2,"output_tokens":11}}}
+{"type":"system","sessionId":"synthetic-claude-session","compactMetadata":{"trigger":"auto","preTokens":267000,"postTokens":12000,"durationMs":76000,"cumulativeDroppedTokens":255000,"preservedMessages":4}}

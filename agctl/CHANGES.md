@@ -4,6 +4,13 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+
+### Claude Code transcript input for context advice
+- AGC-44. `agctl context advise --claude-session PATH --role ROLE` now maps Claude's four
+  usage counts into the same canonical events as Pi. It refuses mixed session ids, model
+  changes and misplaced state markers; `compactMetadata` stays additive through
+  `read_claude_compactions` while the event stream uses `in_place_compaction`.
+
 ### controller-handover: the plan path is the role's own, and resume-read prints it (2026-12-16, AGC-43)
 - Step 3 no longer says "Update `plan.yaml`": it names the derived path (`.controller-state/../plan.yaml` for
   the main controller, `.controller-state/<role>/plan.yaml` for a project role), says `resume-read.sh <role>`
