@@ -238,6 +238,26 @@ case $review_path_class in
       echo '  a retried review must use a fresh run name; reusing this one would record a launch that never started' >&2
       exit 2
     fi
+    # A material directory that EXISTS and is EMPTY is reusable: the earlier
+    # launch died before it rendered anything, so there is nothing to follow.
+    # A NON-EMPTY one is refused even though it has no before-state, because the
+    # renderer below writes with ordinary redirections, which FOLLOW a child
+    # symlink: a planted `commits.txt` pointing outside the runs directory had
+    # the render truncate the file it pointed at (measured 2026-12-16, AGC-38
+    # re-review). The root-path check above cannot see a child entry, so the
+    # refusal is the boundary that closes it -- a partial render is never
+    # resumed in place, only re-rendered under a FRESH run name.
+    material_entries=()
+    shopt -s nullglob dotglob
+    material_entries=("$REVIEW_MATERIAL_DIR"/*)
+    shopt -u nullglob dotglob
+    if (( ${#material_entries[@]} )); then
+      echo "review material directory is not empty ($REVIEW_MATERIAL_DIR has ${#material_entries[@]} entr$( (( ${#material_entries[@]} == 1 )) && echo y || echo ies)):" >&2
+      printf '  %s\n' "${material_entries[@]}" >&2
+      echo '  a partial render is not resumed in place: a child symlink there would be written THROUGH,' >&2
+      echo '  reaching a path outside the runs directory. Retry under a fresh run name.' >&2
+      exit 2
+    fi
     ;;
   anomaly)
     if [[ -L $REVIEW_MATERIAL_DIR ]]; then

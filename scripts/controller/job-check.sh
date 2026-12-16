@@ -149,6 +149,22 @@ case $review_path_class in
     red=1
     ;;
 esac
+# The MATERIAL path is the second spelling of review evidence, and an anomaly
+# there (a symlink, or a file where a directory belongs) leaves the material
+# uninterpretable while `.done` still reads clean. agctl reports it separately
+# as `review_material_kind`; this check must agree with that, because an
+# anomaly is not a thing to certify (AGC-38 re-review finding 2).
+material_file=$CONTROLLER_RUNS_DIR/$run.review-d
+review_path_kind "$material_file" || { echo "cannot classify review material path: $material_file" >&2; exit 2; }
+# shellcheck disable=SC2154 # review_path_kind sets the shared classification
+if [[ $review_path_class != absent && $review_path_class != material ]]; then
+  if [[ -L $material_file ]]; then
+    echo "REVIEW-MATERIAL-ANOMALY: $material_file is a symlink (resolved target: ${review_path_resolved:-unresolved}); adjudication evidence cannot be trusted"
+  else
+    echo "REVIEW-MATERIAL-ANOMALY: $material_file exists as $review_path_class, not a review material directory; adjudication evidence cannot be read"
+  fi
+  red=1
+fi
 
 if [[ -e $done_file ]]; then
   done_status=$(head -n 1 "$done_file")

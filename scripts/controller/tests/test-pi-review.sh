@@ -1173,6 +1173,27 @@ check_review_material_symlink_refused_before_write() {
   (( rc == 2 )) || fail "a dangling before-state link exited $rc, expected refusal 2"
   [[ -L $RUNS/$linked_before.review-d/before-state.txt && ! -e $ROOT/no-before-state-target ]] \
     || fail 'review rendering followed a dangling before-state link'
+
+  # THE CHILD-SYMLINK CASE (BLOCKING, measured 2026-12-16). The root-path check
+  # above cannot see an entry INSIDE an accepted directory, and the renderer
+  # writes with ordinary redirections, which follow a child link. A planted
+  # `commits.txt` pointing at a file outside the runs directory had the render
+  # truncate that file. The refusal is now "not empty": a partial render is
+  # never resumed in place.
+  local child_name=review-material-child-symlink sentinel=$ROOT/review-child-sentinel
+  printf 'sentinel text that must survive\n' > "$sentinel"
+  mkdir -p -- "$RUNS/$child_name.review-d"
+  ln -s -- "$sentinel" "$RUNS/$child_name.review-d/commits.txt" \
+    || fail 'could not construct the child-symlink material fixture'
+  before=$(pi_invocations)
+  rc=0
+  launch "$child_name" none --account volker || rc=$?
+  contains "$sentinel" 'sentinel text that must survive' \
+    'review rendering did not write through a child symlink inside the material directory'
+  (( rc == 2 )) || fail "a non-empty material directory exited $rc, expected refusal 2"
+  contains "$ROOT/$child_name.launch.log" 'review material directory is not empty' \
+    'the wrapper refuses a non-empty pre-existing material directory'
+  [[ $(pi_invocations) == "$before" ]] || fail 'pi launched despite a non-empty material directory'
 }
 
 check_review_material_and_receipt_are_distinct() {
@@ -1272,6 +1293,46 @@ check_dangling_receipt_symlink_is_anomaly_in_all_readers() {
     'job-check catches a dangling receipt link as an anomaly'
   lacks "$ROOT/$name.job-check" 'JOB-CHECK: GREEN' \
     'job-check cannot certify a dangling-receipt run green'
+}
+
+# A dangling MATERIAL link is the SECOND spelling of the same disagreement, and
+# it was live: `job-status`, `ctl-status` and `job-check` all looked at `.review`
+# alone while agctl reported `material=anomaly`, so one successful `.done` plus
+# a dangling `.review-d` link read FINISHED EXIT=0 OUTCOME=SUCCESS in the shell
+# and `agctl=active material=anomaly` in Python (measured 2026-12-16, AGC-38
+# re-review finding 2). The receipt here is ABSENT on purpose: the material path
+# is the ONLY evidence, so a reader that never looks at it has nothing else to
+# fall back on.
+check_dangling_material_symlink_is_anomaly_in_all_readers() {
+  local name=dangling-review-material material=$RUNS/dangling-review-material.review-d rc=0
+  clean_worktree
+  rm -f -- "$material" "$RUNS/$name.review" "$RUNS/$name.done" "$RUNS/$name.route" "$RUNS/$name.jsonl"
+  ln -s -- "$ROOT/no-such-review-material-target" "$material" \
+    || fail 'could not construct the dangling material symlink fixture'
+  printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$RUNS/$name.done"
+  printf 'deepseek-pi-volker\n' > "$RUNS/$name.route"
+  : > "$RUNS/$name.jsonl"
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" \
+    > "$ROOT/$name.job-status" 2>&1 || fail 'job-status failed on a dangling material symlink'
+  contains "$ROOT/$name.job-status" "$name: REVIEW-MATERIAL-ANOMALY ($material" \
+    'job-status catches a dangling material link before a successful .done'
+  lacks "$ROOT/$name.job-status" 'FINISHED' 'job-status does not call a dangling-material run finished'
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" CONTROLLER_REPO="$WORKTREE" \
+    "$CTL_STATUS" > "$ROOT/$name.ctl-status" 2>&1 \
+    || fail 'ctl-status failed on a dangling material symlink'
+  contains "$ROOT/$name.ctl-status" "$name route=deepseek-pi-volker REVIEW-MATERIAL-ANOMALY ($material" \
+    'ctl-status catches a dangling material link before a successful .done'
+  lacks "$ROOT/$name.ctl-status" 'FINISHED' 'ctl-status does not call a dangling-material run finished'
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" \
+    "$JOB_CHECK" "$name" "$WORKTREE" deepseek-pi-volker > "$ROOT/$name.job-check" 2>&1 || rc=$?
+  (( rc != 0 )) || fail 'job-check passed a dangling material symlink with successful .done'
+  contains "$ROOT/$name.job-check" "REVIEW-MATERIAL-ANOMALY: $material is a symlink" \
+    'job-check catches a dangling material link as an anomaly'
+  lacks "$ROOT/$name.job-check" 'JOB-CHECK: GREEN' \
+    'job-check cannot certify a dangling-material run green'
 }
 
 check_forcereuse_with_a_stale_receipt() {
@@ -1480,8 +1541,10 @@ check_docs() {
     'runs.py exposes its review receipt and legacy-material classes'
   contains "$SCRIPT_DIR/../job-check.sh" 'agctl also classifies review path shapes' \
     'job-check documents the shared review path classification'
-  contains "$SCRIPT_DIR/../job-status.sh" 'This shell reader flags a legacy .review/ directory' \
-    'job-status documents the intentional directory-scanner difference'
+  contains "$SCRIPT_DIR/../job-status.sh" 'BOTH spellings are read here now' \
+    'job-status documents that it classifies both review path spellings'
+  contains "$SCRIPT_DIR/../job-status.sh" 'REVIEW-MATERIAL-ANOMALY' \
+    'job-status names the material anomaly it now reports'
   contains "$SCRIPT_DIR/../ctl-status.sh" 'agctl classifies both review path spellings' \
     'ctl-status documents the shared review path classification'
   contains "$changes" 'Review material and receipt have distinct paths' 'CHANGES records AGC-38'
@@ -1524,6 +1587,11 @@ case ${PI_REVIEW_TEST_FOCUS:-} in
   material-receipt)
     check_review_material_and_receipt_are_distinct
     echo 'PASS pi-review focused receipt/material coexistence'
+    exit 0
+    ;;
+  material-readers)
+    check_dangling_material_symlink_is_anomaly_in_all_readers
+    echo 'PASS pi-review focused dangling-material reader agreement'
     exit 0
     ;;
 esac
@@ -1585,6 +1653,7 @@ check_review_material_and_receipt_are_distinct
 check_a_failed_claim_refuses_the_launch
 check_a_legacy_material_dir_is_a_loud_anomaly
 check_dangling_receipt_symlink_is_anomaly_in_all_readers
+check_dangling_material_symlink_is_anomaly_in_all_readers
 check_forcereuse_with_a_stale_receipt
 check_budget_stop_records_form
 check_docs
