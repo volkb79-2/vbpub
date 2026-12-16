@@ -2737,6 +2737,23 @@ controller's runs depend on a decision none of them was told about.
 > **median 1.79× slower** (worst cases 3.9-5.7× on the short ones). The suite is not slower; the
 > host was busier.
 >
+> **But the mechanism is OVER-SUBSCRIPTION of a shared CPU allowance, not general host load** (added
+> after a peer session asked the right question and I measured it). All `tester-unified` lanes inherit
+> `cpus = "3"` from `[environments.tester-unified.resources]` (`run-gate.root.toml:39`). So the two
+> co-admitted suite lanes were not two containers each taking 3 vCPUs — they were **two containers
+> sharing ONE 3-vCPU allowance**. 1.79× is therefore a per-container CPU-collapse factor specific to
+> lanes that inherit the SAME environment cap. It must NOT be ported to a shape where each container
+> carries its own `--cpus` cap (e.g. three `--cpus 3` r2 shards on an 8-core host): that is a
+> cap-sum-over-physical-cores problem, a different regime with a different factor.
+>
+> **The structural cause both shapes share: admission is MEMORY-ONLY.** `remote-gate.sh:177-186`
+> weighs a lane purely by MiB — there is no CPU term in the weight computation at all (zero grep hits
+> for cpu in that block) — and `scripts/netcup/runner/remote-gate.py` has no CPU admission either
+> (zero hits). The slot model therefore cannot see CPU over-subscription in ANY shape; it never was a
+> brake on it. PSI is the only real brake, exactly as the operator's 2026-11-24 override comment says.
+> This is why the suite's one-slot weight is the wrong lens: the suite does not contend for RAM
+> first, it contends for CPU.
+>
 > **Why admission let two 665-mutant suites run at once.** The live override
 > `/home/vscode/controller/.env.controller.local:28-29` sets `CONTROLLER_REMOTE_SLOTS=8` over
 > `CONTROLLER_REMOTE_BUDGET_MB=32768` (the operator's 2026-11-24 decision, comment at `:25-27`:
@@ -3012,3 +3029,52 @@ show.
 **Not in scope:** the cmru `r2` lane declaration (the peer worked around it and recorded it in its own
 state), and `--collect-store` / `--store-max-mib`, which are validated by the wrapper itself
 (`remote-gate.sh:64-72`) and behaved correctly.
+
+## AGC-55 — gate admission is MEMORY-ONLY, and the in-flight key silently ADOPTS a running lane instead of refusing a second one
+
+**State:** open, MEASURED 2026-12-16 (two independent workers, same day) · **Severity:** high (both
+defects are invisible to the caller and one of them looks like success) · **Owner:** vbpub-agctl +
+run-gate · **Links:** `scripts/controller/remote-gate.sh:177-186` (the memory-only weight),
+`scripts/netcup/runner/remote-gate.py` (no CPU admission), `run-gate.root.toml:39` (`cpus = "3"`
+environment cap), `run-gate`'s in-flight record key (`(project_dir, lane)`), AGC-51 (the measurement
+that exposed the first half), AGC-54 (the argv trap, same family: the wrapper's contract is not what
+it looks like), KI-247 (the shared `.assay` collision the peer hit alongside it)
+
+**Two defects, one root cause: the gate model accounts for the wrong resource and cannot see a
+duplicate.**
+
+**1. CPU is not in the admission model at all.** `remote-gate.sh:177-186` computes a lane's weight
+purely in MiB against `CONTROLLER_REMOTE_BUDGET_MB`; there is no CPU term in the weight computation
+(zero grep hits in that block) and `remote-gate.py` has no CPU admission (zero hits). Meanwhile every
+`tester-unified` lane inherits `cpus = "3"` (`run-gate.root.toml:39`), so all such lanes SHARE one
+3-vCPU allowance. Consequence, measured: two co-admitted suite lanes ran the identical TAP subtest a
+median **1.79× slower** (worst 3.9-5.7×) while admitting perfectly happily, because neither the
+slot count nor the MiB weight saw a problem. PSI is the only brake, and PSI is memory pressure, so it
+does not fire for CPU collapse.
+
+**2. A second lane with the same `(project_dir, lane)` is ADOPTED, not refused.** Reported by the
+`vbpub-54` peer and reproduced in its campaign: run-gate keys its in-flight record by
+(project_dir, lane), so a second launch in the SAME worktree prints
+`following … no new container was started` and attaches to the existing container. Both runs then
+show a live log, so **the failure looks exactly like success**. Two shards of one campaign cannot
+exist in one worktree without either a distinct worktree per shard or a distinct lane name; the peer
+used distinct worktrees, which also incidentally avoided the shared-`.assay` collision (KI-247).
+
+**Why this matters beyond the two incidents: `fleetd` cannot schedule on this model.** Both halves
+are preconditions for any scheduler: a scheduler needs a truthful occupancy signal (memory-only
+weight is not one) and it needs a duplicate launch to be REFUSED, not silently collapsed into the
+existing run. Filing this now so the fix is not rediscovered later by whoever builds the scheduler.
+
+**Wanted.**
+1. The in-flight record must REFUSE a second same-key launch by default (exit non-zero, naming the
+   existing run), and offer adoption only behind an explicit opt-in flag. Silent adoption is the
+   dangerous default; a caller that wanted a second run must not have to discover a container someone
+   else's launch is already holding.
+2. Admission must gain a CPU term: either weigh lanes by declared `cpus` against the host's core
+   count (so N lanes in one environment inherit the SHARED cap rather than each assuming it), or
+   record a per-environment CPU budget the way the MiB budget exists now.
+3. Whatever is chosen, record the measured peak per lane (`run-gate footprint <lane> --write`,
+   currently reporting `lanes: {}` for this project) so the weights are measurements, not guesses.
+
+**Not in scope:** the peer's campaign shape, which is a deliberate window trade and not this entry's
+business; and AGC-51's suite budget, which the operator has deferred.
