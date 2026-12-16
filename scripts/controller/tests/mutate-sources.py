@@ -349,7 +349,7 @@ pi_review_mutant("pi-review-report-on-any-text",
 # mutant drops the refusal, so the material is re-rendered (and pi-impl then
 # refuses), which the byte-identical assertion catches.
 pi_review_mutant("pi-review-material-overwrite",
-       'if [[ -e $REVIEW_MATERIAL_DIR/before-state.txt ]]; then',
+       'if [[ -e $REVIEW_MATERIAL_DIR/before-state.txt || -L $REVIEW_MATERIAL_DIR/before-state.txt ]]; then',
        'if false; then')
 # M3: the process group must be VERIFIED before it is signalled. The mutant
 # signals the group unconditionally, which the pgid shim makes an ESRCH: the log
@@ -883,32 +883,42 @@ fi''')
 # before the launch, or the window has no marker in it at all.
 mutant("scripts/controller/job-status.sh", "job-status-receipt-after-done.sh",
        """    receipt = runs_dir / f"{name}.review"
-    if receipt.is_file():
+    receipt_kind = receipt_kinds[name]
+    if receipt_kind == "receipt":
         state, what = receipt_state(receipt)
         print(receipt_line(name, state, what))
         continue
-    if (runs_dir / f"{name}.done").is_file():
-        print(finished_line(name))
+    if receipt_kind != "absent":
+        print(
+            f"{name}: REVIEW-RECEIPT-ANOMALY ({receipt} exists as {receipt_kind}, "
+            "not a regular receipt; adjudication state cannot be read)"
+        )
         continue""",
        """    if (runs_dir / f"{name}.done").is_file():
         print(finished_line(name))
         continue
     receipt = runs_dir / f"{name}.review"
-    if receipt.is_file():
+    receipt_kind = receipt_kinds[name]
+    if receipt_kind == "receipt":
         state, what = receipt_state(receipt)
         print(receipt_line(name, state, what))
+        continue
+    if receipt_kind != "absent":
+        print(
+            f"{name}: REVIEW-RECEIPT-ANOMALY ({receipt} exists as {receipt_kind}, "
+            "not a regular receipt; adjudication state cannot be read)"
+        )
         continue""")
 mutant("scripts/controller/ctl-status.sh", "ctl-status-receipt-after-done.sh",
-       """    if [[ -f $CONTROLLER_HOME/runs/$name.review ]]; then""",
-       """    if [[ -f $CONTROLLER_HOME/runs/$name.done ]]; then""")
+       """    receipt_path=$CONTROLLER_HOME/runs/$name.review""",
+       """    if [[ -f $CONTROLLER_HOME/runs/$name.done ]]; then continue; fi
+    receipt_path=$CONTROLLER_HOME/runs/$name.review""")
 mutant("scripts/controller/job-check.sh", "job-check-receipt-silent.sh",
-       """if [[ -e $receipt_file ]]; then
-  echo "REVIEW-NOT-ADJUDICATED: the review owner has not published a verdict ($receipt_file: $(review_receipt_state "$receipt_file")); $(head -n 1 "$done_file" 2>/dev/null || echo 'no .done yet') is the CHILD's record, not the review's"
-  red=1
-fi""",
-       """if false; then
-  red=1
-fi""")
+       """  receipt)
+    echo "REVIEW-NOT-ADJUDICATED: the review owner has not published a verdict ($receipt_file: $(review_receipt_state "$receipt_file")); $(head -n 1 "$done_file" 2>/dev/null || echo 'no .done yet') is the CHILD's record, not the review's"
+    red=1
+    ;;""",
+       """  receipt) ;;""")
 wrapper_mutant("scripts/controller/h-pi-review.sh", "review-receipt-never-claimed.sh",
        'receipt=$(review_receipt_path "$CONTROLLER_RUNS_DIR" "$name")',
        'receipt=')
@@ -1438,7 +1448,7 @@ mutant("scripts/controller/pi-impl.sh", "pi-mode-invalid-record-guessed.sh",
        'mode_record_state=absent; fi')
 # Review EVIDENCE beside a name with no mode record: the session is known to be
 # a review, so the missing record must not license the implementer tool set.
-mutant("scripts/controller/pi-impl.sh", "pi-mode-evidence-dropped.sh",
+mutant("scripts/controller/lib.sh", "pi-mode-evidence-dropped.sh",
        '    review_material_present=1',
        '    review_material_present=0')
 mutant("scripts/controller/pi-impl.sh", "pi-mode-thread-evidence-dropped.sh",
@@ -1449,9 +1459,9 @@ mutant("scripts/controller/pi-impl.sh", "pi-mode-stream-review-ignored.sh",
        '      if [[ $mode_record_value == review ]]; then',
        '    if read_mode_record_if_present "$stream_mode_path"; then\n'
        '      if false; then')
-mutant("scripts/controller/pi-impl.sh", "pi-mode-review-material-unreadable-allowed.sh",
-       '  if [[ -L $directory || ( -e $directory && ( ! -d $directory || ! -r $directory || ! -x $directory ) ) ]]; then',
-       '  if false; then')
+mutant("scripts/controller/lib.sh", "pi-mode-review-material-unreadable-allowed.sh",
+       """    if [[ ! -r $path || ! -x $path ]]; then""",
+       """    if false; then""")
 mutant("scripts/controller/pi-impl.sh", "pi-mode-retired-session-not-preserved.sh",
        '  if ! persist_retired_run_session_mode "$name"; then',
        '  if false; then')
@@ -1701,8 +1711,14 @@ mutant("scripts/controller/job-check.sh", "job-check-not-started-content.sh",
        '[[ -e $owner_record && ! -e $run_file ]]')
 pi_wrapper_with_lib_mutant(
     "pi-run-name-retire-deletes",
-    '    mv -- "$runs/$name.$extension" "$archive/" || return 2',
-    '    rm -f -- "$runs/$name.$extension" || return 2',
+    # Two retire lines are byte-identical (the preflight extension sweep and the
+    # review-artifact sweep), so the anchor carries the `done < <(...)` that
+    # closes the first loop: the mutant must delete the retired records rather
+    # than archive them in EITHER sweep, and this keeps it one unique site.
+    '    mv -- "$runs/$name.$extension" "$archive/" || return 2\n'
+    '  done < <(controller_run_record_extensions)',
+    '    rm -f -- "$runs/$name.$extension" || return 2\n'
+    '  done < <(controller_run_record_extensions)',
 )
 mutant("scripts/controller/pi-impl.sh", "pi-prompt-preserve-newlines.sh",
        'IFS= read -r -d \'\' prompt_text < "$prompt" || :',
