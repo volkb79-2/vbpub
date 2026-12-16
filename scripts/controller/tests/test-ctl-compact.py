@@ -789,8 +789,12 @@ def test_a_spec_body_is_verbatim_so_markdown_needs_no_escaping(compact):
 
 def test_the_four_file_form_still_works_and_a_partial_one_is_refused(compact, state_dir,
                                                                     monkeypatch):
-    """The spec is the new form, not the only one the TOOL accepts -- but a partial four-file call
-    is refused, because three of four inputs cannot produce a complete handover."""
+    """The spec is the new form, not the only one the TOOL accepts -- but a partial call is
+    refused, because a missing handover/prompt/state cannot produce a complete handover.
+
+    THREE are required, not four: AGC-39 made --guidance-text OPTIONAL, so its absence is the
+    bare `/compact` rather than a partial call. This test would pass either way if it only
+    asserted that an error occurred; it asserts the refusal NAMES the three."""
     block_file = state_dir / "block.md"
     block_file.write_text("## RESUME HERE #4 (2026-12-16T00:00Z, x) SUPERSEDES #3\n\nnew body.\n",
                           encoding="utf-8")
@@ -800,6 +804,92 @@ def test_the_four_file_form_still_works_and_a_partial_one_is_refused(compact, st
         "--guidance", "g.txt", "--prompt", "p.txt",
         "--handover-block", str(block_file), "--defaults", str(DEFAULTS),
     ])
-    with pytest.raises(compact.Refusal, match="ALL FOUR"):
+    with pytest.raises(compact.Refusal, match="ALL THREE"):
         compact.compact(args)
 
+
+
+# ── AGC-39: /compact with NOTHING after it is the DEFAULT ─────────────────────
+# The operator's measurement: a live pane compacted on 12,402 B of guidance while the
+# SessionStart hook had already delivered a 119,646 B readback carrying the role, the ONE
+# first command and the session's own readback path. So guidance was a hand-typed copy of
+# facts the hook delivers mechanistically -- typed from the context the compaction exists
+# to relieve. Bare /compact is now the default; guidance is an explicit opt-in.
+def _launching(compact, monkeypatch):
+    """The launch seam, captured: the helper ARGV says which form was typed."""
+    recorded = {}
+
+    class FakeProcess:
+        pid = 424242
+
+    def fake_popen(command, **kwargs):
+        recorded["command"] = command
+        return FakeProcess()
+
+    monkeypatch.setattr(compact.subprocess, "Popen", fake_popen)
+    return recorded
+
+
+def test_a_bare_compact_is_the_default_and_types_nothing_after_the_command(compact, state_dir,
+                                                                          monkeypatch):
+    """THE WITNESS for "bare by default": no guidance supplied still launches, the helper ARGV
+    carries an EMPTY guidance argument, and No guidance file is written -- because the run
+    reports `guidance_mode: bare` rather than leaving a reader to infer it."""
+    spec = _spec_file(state_dir, "=== HANDOVER ===\n## RESUME HERE #4 (2026-12-16T00:00Z, x) "
+                                 "SUPERSEDES #3\n\nnew body.\n"
+                                 "=== GUIDANCE ===\n\n=== PROMPT ===\n"
+                                 f"FIRST ACTION: read {COMPACT}\n=== STATE ===\n## newest\n\nB\n")
+    recorded = _launching(compact, monkeypatch)
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "guidance.txt", "--prompt", "prompt.txt", "--log", "helper.log",
+        "--spec", str(spec), "--defaults", str(DEFAULTS),
+    ])
+    report = compact.compact(args)
+    assert report["guidance_mode"] == "bare", report["guidance_mode"]
+    # argv is [helper, pane, GUIDANCE, prompt, log]: element 2 is the guidance SPELLING.
+    assert recorded["command"][2] == '', recorded["command"]
+    assert not (state_dir / "guidance.txt").exists(), 'a bare run wrote a guidance file'
+    assert "guidance" not in report["elements"], report["elements"]
+    # The resume prompt is a DIFFERENT mechanism and is still required and still written.
+    assert (state_dir / "prompt.txt").read_text(encoding="utf-8").strip() == \
+        f"FIRST ACTION: read {COMPACT}"
+
+
+def test_guidance_supplied_still_types_it_so_the_opt_in_works(compact, state_dir, monkeypatch):
+    """The OTHER direction: an opt-in that silently stopped working would be worse than no
+    opt-in. The guidance must reach the helper AND the file."""
+    spec = _spec_file(state_dir, "=== HANDOVER ===\n## RESUME HERE #4 (2026-12-16T00:00Z, x) "
+                                 "SUPERSEDES #3\n\nnew body.\n"
+                                 "=== GUIDANCE ===\nKEEP the in-flight ids\n\n=== PROMPT ===\n"
+                                 f"FIRST ACTION: read {COMPACT}\n=== STATE ===\n## newest\n\nB\n")
+    recorded = _launching(compact, monkeypatch)
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "guidance.txt", "--prompt", "prompt.txt", "--log", "helper.log",
+        "--spec", str(spec), "--defaults", str(DEFAULTS),
+    ])
+    report = compact.compact(args)
+    assert report["guidance_mode"] == "typed", report["guidance_mode"]
+    assert recorded["command"][2] == str(state_dir / "guidance.txt"), recorded["command"]
+    assert (state_dir / "guidance.txt").read_text(encoding="utf-8").strip() == \
+        "KEEP the in-flight ids"
+
+
+def test_the_resume_prompt_is_still_refused_when_empty(compact, state_dir, monkeypatch):
+    """AGC-39 point 2: the resume prompt must NOT become optional by accident. A change that
+    drops it is a regression, not a cleanup -- it is what stops a session idling at a bare prompt."""
+    spec = _spec_file(state_dir, "=== HANDOVER ===\n## RESUME HERE #4 (2026-12-16T00:00Z, x) "
+                                 "SUPERSEDES #3\n\nnew body.\n"
+                                 "=== GUIDANCE ===\nptrs\n=== PROMPT ===\n\n"
+                                 "=== STATE ===\n## newest\n\nB\n")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "g.txt", "--prompt", "p.txt",
+        "--spec", str(spec), "--defaults", str(DEFAULTS),
+    ])
+    with pytest.raises(compact.Refusal, match="resume prompt is empty"):
+        compact.compact(args)
