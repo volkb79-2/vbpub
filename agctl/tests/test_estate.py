@@ -1376,12 +1376,14 @@ def test_a_live_sidecar_that_cannot_be_read_is_reported_rather_than_skipped(tmp_
     # A JSON ARRAY is readable but not an object: still an unknown payload.
     array, array_lock = _active_with_live(tmp_path, "r-array", "[]")
     # A held lock with no live sidecar is undecidable progress, not an invented stall.
-    no_live = _record("r-no-live", source=str(tmp_path / "runs"), files=("lock",), outcome="")
-    (tmp_path / "runs" / "r-no-live.lock").touch()
+    no_live_lock = tmp_path / "runs" / "r-no-live.lock"
+    no_live_lock.touch()
+    no_live = _record("r-no-live", source=str(tmp_path / "runs"), files=("lock",), outcome="",
+                      paths={"lock": no_live_lock})
     view = _view(
         _git(tmp_path, ()),
         _run_set(tmp_path, (broken, array, no_live)),
-        locks=_held((lock, array_lock, tmp_path / "runs" / "r-no-live.lock")),
+        locks=_held((lock, array_lock, no_live_lock)),
         now=4000.0,
     )
 
@@ -1568,6 +1570,13 @@ def test_the_digest_row_body_is_bounded_where_it_is_composed():
     body = line[len("BLOCKED-CALL "):].split(" [")[0]
     assert len(body.encode("utf-8")) <= agg.DIGEST_BODY_LIMIT
 
+    # A note travels in parentheses, bounded the same way; a row with no evidence still
+    # renders (BLOCKED-UNKNOWN has none) rather than being dropped.
+    with_note = agg.render_digest([("BLOCKED-UNKNOWN", "no state", "", "x" * 400)])
+    note_line = with_note.splitlines()[1]
+    assert note_line.startswith("BLOCKED-UNKNOWN no state")
+    assert "(x" in note_line and note_line.endswith("~)")
+
 
 def test_the_digest_section_is_capped_by_whole_lines_with_its_own_marker():
     items = [("BLOCKED-CALL", f"Bash reason-{index} " + "y" * 100, f"/very/long/evidence/path/{index}.jsonl", "")
@@ -1648,3 +1657,31 @@ def test_a_setting_with_no_repo_root_reads_only_the_host_file_and_says_what_it_t
 
     assert value is None
     assert "is not set" in detail
+
+
+def test_a_hung_tool_with_fresh_progress_is_long_not_hung_and_a_young_tool_is_no_trigger():
+    now = 4000.0
+    measured_and_fresh = {
+        "tool_in_flight": "Bash",
+        "tool_in_flight_started_epoch": 2000,
+        "progress_measured": True,
+        "progress_epoch": 3999,
+        "last_event_epoch": 3999,
+    }
+    # Old tool, MEASURED progress that is fresh: LONG-TOOL, not HUNG-TOOL, and no stall.
+    assert agg._run_health(measured_and_fresh, now, 600, 1800) is None
+    young = {"tool_in_flight": "Bash", "tool_in_flight_started_epoch": 3990, "last_event_epoch": 3990}
+    # No stall threshold resolved: a young tool is not a trigger and the None stall branch is
+    # taken, which is what keeps an unresolved setting from inventing one.
+    assert agg._run_health(young, now, None, 1800) is None
+
+
+def test_a_repo_root_without_a_controller_state_is_reported_not_guessed(tmp_path, monkeypatch):
+    monkeypatch.delenv("CTX_STATE_DIR", raising=False)
+    repo = tmp_path / "repo-no-state"
+    repo.mkdir()
+
+    log_path, detail = agg._hook_log_path(_config(tmp_path, repo_state_dir=None), str(repo))
+
+    assert log_path is None
+    assert "no hook state directory" in detail
