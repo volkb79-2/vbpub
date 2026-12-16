@@ -22,11 +22,21 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # The STATE/source root, which is NOT the install root. In the deployed flat bin/
 # (`docs/design/agctl/PLAN-2026-12-PRODUCT.md` §4b) `../..` is an /opt/mdt path, so the
 # skill SOURCES below would resolve to nothing and the script would report a missing source
-# rather than a misconfigured root. The four sibling state-root derivations
-# (`resume-read.sh`, `ctl-hygiene.sh`, `pi-ctl-launch.sh`, `h-pi-controller.sh`) already take
-# an override of this same shape; this one had none. Defaulted, so a checkout caller is
-# unchanged.
-REPO_ROOT=${SKILLS_SYNC_REPO_ROOT:-$(cd -- "$SCRIPT_DIR/../.." && pwd -P)}
+# rather than a misconfigured root. A nonempty override is accepted only from a deployed
+# bin/ whose parent release directory carries VERSION and MANIFEST.sha256. The sibling
+# state-root variables have separate contracts and are not changed in this round. A checkout run
+# refuses an inherited override and names both roots instead of silently following it.
+DERIVED_REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd -P)
+if [[ -n ${SKILLS_SYNC_REPO_ROOT:-} ]]; then
+  if [[ ! -f $SCRIPT_DIR/../VERSION || ! -f $SCRIPT_DIR/../MANIFEST.sha256 ]]; then
+    printf 'REFUSED: SKILLS_SYNC_REPO_ROOT=%s would override checkout-derived root %s; this override is deployed-only (requires sibling VERSION and MANIFEST.sha256)\n' \
+      "$SKILLS_SYNC_REPO_ROOT" "$DERIVED_REPO_ROOT" >&2
+    exit 2
+  fi
+  REPO_ROOT=$SKILLS_SYNC_REPO_ROOT
+else
+  REPO_ROOT=$DERIVED_REPO_ROOT
+fi
 
 STAMP=.controller-skills-stamp.json
 # shellcheck disable=SC2100  # a literal name, not arithmetic

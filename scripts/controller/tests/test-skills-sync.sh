@@ -46,12 +46,9 @@ done
 run install || fail "second install exited non-zero"
 contains "$ROOT/out" "INFO every owned skill is already current" "second install is not idempotent"
 
-# 2b. THE STATE/SOURCE ROOT IS CONFIGURABLE, which is what makes this script deployable.
-# The deployed flat bin/ (PLAN-2026-12-PRODUCT.md §4b) puts the script under an install path
-# where `../..` is NOT a checkout: the owned SOURCES below would resolve to nothing and the
-# script would report a MISSING SOURCE, never that its root was misconfigured. This witness
-# points the override at a DIFFERENT tree's sources and asserts the install follows it,
-# rather than accepting the copy beside the script.
+# 2b. The source-root override is deployed-only; checkout runs reject ambient redirection.
+# Regression witness: before the guard, an inherited SKILLS_SYNC_REPO_ROOT silently made
+# install read another checkout. The refusal must name both the requested and derived roots.
 other=$ROOT/other-repo
 mkdir -p -- "$other"
 for source in run-gate-project/.claude/skills/run-gate-cli \
@@ -61,15 +58,25 @@ for source in run-gate-project/.claude/skills/run-gate-cli \
 done
 dest2=$ROOT/home2
 mkdir -p -- "$dest2"
-# The stamp records the source-relative path and a content digest, so it is IDENTICAL for
-# two copies of the same skill and cannot show which root was read. Make the other tree's
-# source differ in CONTENT: the digest then names which copy was installed, which is the
-# only evidence that distinguishes the two roots at all. (Measured: the first version of
-# this witness asserted the stamp names the root, which it never does -- a witness that
-# asserts something the code does not record fails for the wrong reason.)
+rc=0
+SKILLS_SYNC_REPO_ROOT=$other bash "$script" check --dest "$dest2" >"$ROOT/out2" 2>"$ROOT/err2" || rc=$?
+if (( rc == 2 )) && grep -qF -- 'REFUSED' "$ROOT/err2" && \
+   grep -qF -- "$other" "$ROOT/err2" && grep -qF -- "$repo" "$ROOT/err2"; then
+  echo 'PASS checkout run refuses SKILLS_SYNC_REPO_ROOT and names both roots'
+else
+  fail "checkout run did not refuse and identify both SKILLS_SYNC_REPO_ROOT roots (rc=$rc): $(cat "$ROOT/err2")"
+fi
+
+# A deployed bin with its release markers may intentionally source the checkout.
+# Distinct source content proves the accepted override selected the requested root.
+DEPLOYED_VERSION=$ROOT/deployed/version
+mkdir -p -- "$DEPLOYED_VERSION/bin"
+printf 'test-version\n' > "$DEPLOYED_VERSION/VERSION"
+printf 'test-manifest\n' > "$DEPLOYED_VERSION/MANIFEST.sha256"
+cp -- "$REAL_SCRIPT" "$DEPLOYED_VERSION/bin/skills-sync.sh"
 printf '\n<!-- the other-repo copy -->\n' >> "$other/run-gate-project/.claude/skills/run-gate-cli/SKILL.md"
-SKILLS_SYNC_REPO_ROOT=$other bash "$script" install --dest "$dest2" >"$ROOT/out2" 2>"$ROOT/err2" \
-  || fail "install under SKILLS_SYNC_REPO_ROOT exited non-zero: $(cat "$ROOT/err2")"
+SKILLS_SYNC_REPO_ROOT=$other bash "$DEPLOYED_VERSION/bin/skills-sync.sh" install --dest "$dest2" >"$ROOT/out2" 2>"$ROOT/err2" \
+  || fail "deployed install under SKILLS_SYNC_REPO_ROOT exited non-zero: $(cat "$ROOT/err2")"
 # Replicated EXACTLY from skills-sync.sh's tree_digest, not approximated: relative paths
 # with no leading "./", and the stamp file excluded. An approximation with either wrong
 # would differ from the product's own digest for reasons unrelated to the root.
@@ -254,4 +261,18 @@ anchor_of "$docs_root/docs/DESIGN-GUIDE.md" 'copy-hand-written-skills-instead-of
   fail 'the linked design-guide anchor has no matching heading'
 anchor_of "$docs_root/docs/CONSUMERS.md" 'install-the-tool-skills-an-agent-will-read' || \
   fail 'the linked consumers anchor has no matching heading'
+# Contract: every public root selector appears in WHAT/WHY/HOW, and the README's
+# cross-document links resolve to the sections that explain and demonstrate them.
+for doc in README.md docs/DESIGN-GUIDE.md docs/CONSUMERS.md; do
+  contains "$docs_root/$doc" 'CTL_SESSION_REPO' "$doc omits CTL_SESSION_REPO"
+  contains "$docs_root/$doc" 'SKILLS_SYNC_REPO_ROOT' "$doc omits SKILLS_SYNC_REPO_ROOT"
+done
+contains "$docs_root/README.md" 'docs/DESIGN-GUIDE.md#deployment-only-state-root-overrides' \
+  'README does not link the state-root design rationale'
+contains "$docs_root/README.md" 'docs/CONSUMERS.md#use-a-deployed-controller-against-a-checkout' \
+  'README does not link deployed state-root usage'
+anchor_of "$docs_root/docs/DESIGN-GUIDE.md" 'deployment-only-state-root-overrides' || \
+  fail 'the linked state-root design anchor has no matching heading'
+anchor_of "$docs_root/docs/CONSUMERS.md" 'use-a-deployed-controller-against-a-checkout' || \
+  fail 'the linked state-root consumer anchor has no matching heading'
 echo "PASS skills-sync"

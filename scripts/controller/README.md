@@ -46,7 +46,11 @@ storage factory: it resolves `CTL_SESSION_DIR` (launcher export), an explicit `-
 `<role>-<stamp>-<pid>` id, creates `compact/briefs/reviews/runs` beneath
 `.controller-state/sessions/<id>/`, and prints the path (or an export line). Harness launchers
 must export `CTL_SESSION_DIR`/`CTL_SESSION_ID` into the pane; the pi launcher does, and
-`resume-read.sh` uses that export before any role table.
+`resume-read.sh` uses that export before any role table. The deployed state-root selectors
+`CTL_SESSION_REPO` and `SKILLS_SYNC_REPO_ROOT` are honored only from a release `bin/` beside
+`VERSION` and `MANIFEST.sha256`; a checkout invocation refuses an inherited override and
+names both roots. See the [design rationale](docs/DESIGN-GUIDE.md#deployment-only-state-root-overrides)
+and [deployed use](docs/CONSUMERS.md#use-a-deployed-controller-against-a-checkout).
 
 ## Set up once
 

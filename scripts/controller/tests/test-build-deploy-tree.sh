@@ -49,7 +49,7 @@ BUILD_STAGED() { bash "$ROOT/src/scripts/controller/build-deploy-tree.sh" "$@"; 
 # remove a required file without touching the checkout, and it carries no tests/ or
 # docs/ (the deployed set does not name them, so their absence there is not a
 # missing SOURCE; the real checkout's own build is the check for those).
-stage_source() {   # <dir>
+stage_source() {   # <git-root>
   local dir=$1 name
   mkdir -p -- "$dir/scripts/controller"
   cp -a -- "$REAL_SCRIPT" "$dir/scripts/controller/build-deploy-tree.sh"
@@ -57,9 +57,71 @@ stage_source() {   # <dir>
     mkdir -p -- "$dir/scripts/controller/$(dirname -- "$name")"
     cp -a -- "$SCRIPT_DIR/../$name" "$dir/scripts/controller/$name"
   done < <(BUILD --list)
+  # The staged builder derives its reviewed inventory from git just like the real
+  # checkout. Stage the copied payload, then leave later witness additions untracked.
+  git -C "$dir" init -q
+  git -C "$dir" add -A -- scripts/controller
 }
 SRC_COPY=$ROOT/src/scripts/controller
 stage_source "$ROOT/src"
+
+# --- 0. untracked payload candidates cannot enter the reviewed inventory -----------
+# Regression witness: the review reproduction added this exact private-looking file;
+# the former filesystem-discovery builder listed and copied it without notice.
+printf 'do not deploy\n' > "$SRC_COPY/operator-secret.env"
+if BUILD_STAGED --list >"$ROOT/untracked-list.out" 2>"$ROOT/untracked-list.err"; then
+  bad '--list accepted an untracked operator-secret.env payload candidate'
+else
+  ok '--list refuses untracked operator-secret.env instead of silently filtering it'
+fi
+contains "$ROOT/untracked-list.err" 'operator-secret.env' 'the untracked candidate refusal did not name the file'
+UNTRACKED_TARGET=$ROOT/untracked-tree
+if BUILD_STAGED "$UNTRACKED_TARGET" witness-untracked >"$ROOT/untracked.out" 2>"$ROOT/untracked.err"; then
+  bad 'the build accepted untracked operator-secret.env'
+else
+  ok 'the build refuses the reproduced untracked operator-secret.env'
+fi
+contains "$ROOT/untracked.err" 'operator-secret.env' 'the build refusal did not name the candidate'
+[[ ! -e $UNTRACKED_TARGET ]] || bad 'an untracked-candidate refusal created a target'
+rm -- "$SRC_COPY/operator-secret.env"
+
+# A TRACKED file under a payload subdirectory deploys even when its NAME looks
+# like generated output, AND a gitignored __pycache__ is not a candidate. Both
+# halves are judged in the staged copy, because "we skipped it" and "we deployed
+# it anyway" are different facts a single --list line cannot tell apart.
+mkdir -p -- "$SRC_COPY/hooks/__pycache__"
+printf 'do not deploy either\n' > "$SRC_COPY/hooks/pycache-notes.pyc"
+printf 'bytecode\n' > "$SRC_COPY/hooks/__pycache__/ctx-hooks.cpython-314.pyc"
+git -C "$ROOT/src" add -f -- scripts/controller/hooks/pycache-notes.pyc
+if BUILD_STAGED --list >"$ROOT/generated-list.out" 2>"$ROOT/generated-list.err"; then
+  ok '--list tolerates a gitignored __pycache__ beside a payload subdirectory'
+else
+  bad "--list refused a regenerable bytecode cache: $(cat "$ROOT/generated-list.err")"
+fi
+if grep -qxF -- 'hooks/pycache-notes.pyc' "$ROOT/generated-list.out"; then
+  ok 'a TRACKED subdirectory file deploys even with a .pyc name'
+else
+  bad 'a tracked subdirectory file with a .pyc name was filtered out of the inventory'
+fi
+if grep -qxF -- 'hooks/__pycache__/ctx-hooks.cpython-314.pyc' "$ROOT/generated-list.out"; then
+  bad 'an untracked __pycache__ bytecode file entered the inventory'
+else
+  ok 'an untracked __pycache__ bytecode file is not in the inventory'
+fi
+# The tolerance is SHAPE-scoped, not directory-scoped: a stray file under the SAME
+# subdirectory is still refused. Without this, "skip __pycache__" could drift into
+# "skip anything under hooks/" and quietly narrow the inventory.
+printf 'do not deploy three\n' > "$SRC_COPY/hooks/operator-secret.env"
+if BUILD_STAGED --list >"$ROOT/subdir-untracked.out" 2>"$ROOT/subdir-untracked.err"; then
+  bad '--list accepted an untracked non-generated file under a payload subdirectory'
+else
+  ok '--list refuses an untracked non-generated file under a payload subdirectory'
+fi
+contains "$ROOT/subdir-untracked.err" 'hooks/operator-secret.env' 'the subdirectory refusal named no candidate'
+rm -- "$SRC_COPY/hooks/operator-secret.env"
+rm -rf -- "$SRC_COPY/hooks/__pycache__"
+rm -- "$SRC_COPY/hooks/pycache-notes.pyc"
+git -C "$ROOT/src" rm -q --cached -- scripts/controller/hooks/pycache-notes.pyc
 
 # --- 1. a fresh build verifies -------------------------------------------------------
 TREE1=$ROOT/tree1
@@ -133,6 +195,21 @@ else
 fi
 contains "$ROOT/verify2b.out" 'not-a-deployed-file' 'the unlisted file was not named'
 
+# --- 2c. pruning both payload and manifest cannot shrink expected inventory ----------
+# Regression witness: the old verifier accepted this exact paired deletion because
+# it compared only the remaining manifest rows to the remaining tree.
+TREE2C=$ROOT/tree2c
+BUILD "$TREE2C" witness-2c >/dev/null 2>&1 || fail 'a fresh tree was needed for witness 2c and the build failed'
+rm -- "$TREE2C/bin/rules.md"
+awk '$2 != "bin/rules.md"' "$TREE2C/MANIFEST.sha256" > "$ROOT/manifest-pruned"
+mv -- "$ROOT/manifest-pruned" "$TREE2C/MANIFEST.sha256"
+if BUILD --verify "$TREE2C" >"$ROOT/verify2c.out" 2>&1; then
+  bad '--verify PASSED after bin/rules.md and its manifest row were both removed'
+else
+  ok '--verify FAILS when a payload file and its manifest row are pruned together'
+fi
+contains "$ROOT/verify2c.out" 'bin/rules.md' 'the paired-prune failure did not name the expected file'
+
 # --- 3. a DELETED file fails verification, and is NAMED ------------------------------
 TREE3=$ROOT/tree3
 BUILD "$TREE3" witness-3 >/dev/null 2>&1 || fail 'a fresh tree was needed for witness 3 and the build failed'
@@ -164,6 +241,22 @@ fi
 # removed above instead of for the target it is meant to judge, and its message
 # assertion would pass only because the two refusals happen to share a word.
 cp -a -- "$SCRIPT_DIR/../resume-lib.sh" "$SRC_COPY/resume-lib.sh"
+# --- 4b. a runtime dependency is derived even after it leaves the Git inventory ----
+# Regression witness: account-home.py was omitted from the former hand-maintained
+# REQUIRED_FILES list. Remove it from both the staged source and index; callers still
+# name it, so deriving dependencies from the deployable source must refuse the build.
+rm -- "$SRC_COPY/account-home.py"
+git -C "$ROOT/src" rm --cached -q -- scripts/controller/account-home.py
+RUNTIME_MISSING_TARGET=$ROOT/runtime-missing-tree
+if BUILD_STAGED "$RUNTIME_MISSING_TARGET" witness-runtime-missing >"$ROOT/runtime-missing.out" 2>"$ROOT/runtime-missing.err"; then
+  bad 'the build succeeded after runtime-referenced account-home.py was removed from source and index'
+else
+  ok 'removing runtime-referenced account-home.py makes the build REFUSE'
+fi
+contains "$ROOT/runtime-missing.err" 'account-home.py' 'the runtime dependency refusal did not name account-home.py'
+[[ ! -e $RUNTIME_MISSING_TARGET ]] || bad 'a missing runtime dependency created a target'
+cp -a -- "$SCRIPT_DIR/../account-home.py" "$SRC_COPY/account-home.py"
+git -C "$ROOT/src" add -- scripts/controller/account-home.py
 # A target that already holds something is refused too: a rollout must not merge a
 # new tree into a half-built one.
 mkdir -p -- "$ROOT/occupied"
@@ -187,6 +280,8 @@ while IFS= read -r rel; do
   mkdir -p -- "$LATE_SRC/$(dirname -- "$rel")"
   cp -a -- "$SCRIPT_DIR/../$rel" "$LATE_SRC/$rel"
 done < <(BUILD --list)
+git -C "$ROOT/late-src" init -q
+git -C "$ROOT/late-src" add -A -- scripts/controller
 # Break the manifest step so the build fails AFTER the copy loop has run.
 python3 - "$LATE_SRC/build-deploy-tree.sh" <<'PY'
 import sys
@@ -197,13 +292,14 @@ text = text.replace('    while IFS= read -r rel; do sha256sum -- "bin/$rel"; don
 open(path, "w").write(text)
 PY
 LATE_TARGET=$ROOT/late-tree
+mkdir -p -- "$LATE_TARGET"  # reproduce the review's pre-existing EMPTY target
 if bash "$LATE_SRC/build-deploy-tree.sh" "$LATE_TARGET" late-fail >/dev/null 2>"$ROOT/late.err"; then
   bad 'a build with a broken manifest step reported success'
 else
   ok 'a build that fails after the copy loop exits non-zero'
 fi
-if [[ ! -e $LATE_TARGET ]]; then
-  ok 'a LATE failure removes the tree it created'
+if [[ -d $LATE_TARGET && -z $(find "$LATE_TARGET" -mindepth 1 -print -quit) ]]; then
+  ok 'a LATE failure leaves the pre-existing target empty, with no partial tree'
 else
   bad "a late failure left a partial tree at $LATE_TARGET ($(find "$LATE_TARGET" -type f 2>/dev/null | wc -l) files)"
 fi
