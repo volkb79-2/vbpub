@@ -2757,3 +2757,54 @@ and AGC-39's own code (its lane had 0 SURVIVED when killed).
 FAIL in the tail is treated as **UNPROVEN, not failed** — it is neither a PASS (no complete lane ran)
 nor a rejection of the branch. Say so in the handover; do not merge on it and do not re-dispatch a
 fix for it.
+
+## AGC-52 — the estate header is BUILT and INJECTABLE and nothing injects it; monitors live only in prose
+
+**State:** open, operator-directed 2026-12-16 (*"session should always be started steerable ... `agctl`
+would notice via its event / monitor system inform you as controller at some time ... injects/supplies
+them batched to the agent for more efficiency"*) · **Severity:** high (a controller must poll for what
+the estate already computes, and its watches die with its context window) · **Owner:** vbpub-agctl ·
+**Links:** `agctl/src/agctl/estate.py::render_header` (:673, built to `DESIGN.md` §8 1d), `DESIGN.md:170`
+(the spec: "the same hook appends it to `additionalContext` on change only, digest in its state dir,
+cap 4 KB"), `DESIGN.md:24` ("monitors are not readable by agctl, so the header prints `monitors: see
+prose`"), `scripts/controller/hooks/ctx-hooks.py` (the delivery path, **zero** references to the header),
+`agctl/src/agctl/jobs.py` (`job register`/`subscribe --follow --wait`, the persistent registry), the
+decision doc `docs/design/agctl/DECISION-2026-12-16-monitor-subscriptions.md`, AGC-50, AGC-51, AGC-43
+
+**Problem.** THREE pieces exist and are unused together:
+1. **`render_header` is implemented and explicitly designed for this** — deterministic, bucketed, 4 KB
+   cap, "an unchanged estate prints byte-identical text, which is what lets the hook emit it only when
+   the digest changes".
+2. **The hook is a PROVEN delivery path** — context-pressure notes already reach the model through it
+   with no polling.
+3. **`agctl job register`/`subscribe` is a persistent monitored registry** that "survives the session"
+   (`jobs.py:126`).
+The join is missing: `ctx-hooks.py` never calls the header, and a controller's monitors are prose, so
+they do not survive a compaction and no successor can read them (`DESIGN.md:24`).
+
+**Wanted** — the five steps and their witnesses are in the decision doc §6. In one sentence: a session
+SUBSCRIBES (registry), agctl COLLECTS (one derivation, cached), the hook DELIVERS a time-batched bounded
+digest on change only, covering four triggers: a gate verdict that is not PASS (including
+`BUDGET_EXCEEDED` marked UNPROVEN when 0 SURVIVED/0 FAIL, AGC-51), a run that ended and nobody acted on
+(SUCCESS/UNCOMMITTED/YIELD/NO-REPORT/BLOCKED), a run stalled or a tool hung, and a launch that is
+unsteerable (`.transport`, AGC-50) or a tool call blocked by a permission/safety check.
+
+**HARD CONSTRAINTS (binding, in the decision doc §5).**
+- **Silence must be EARNED**: an unchanged estate emits nothing, so a COLLECTOR FAILURE must emit a
+  FAILED line — otherwise "nothing changed" and "the watcher is dead" are the same message.
+- **The hook runs on EVERY tool call.** Its per-call cost is MEASURED before shipping, never asserted;
+  the digest path uses a cached collector result with a time-sliced refresh.
+- **Never an interrupt and never an auto-accept.** The digest accumulates and is reported at a batch
+  boundary (`CTX_ESTATE_BATCH_SECONDS`, configurable, "start bucket time from first event, wait x
+  minutes, then report all"). A blocked tool call is RECORDED (content-free) and reported; nothing may
+  auto-approve it.
+- **This REPLACES the harness's per-event monitor chatter for this class** rather than adding a second
+  one — one gate finished, a branch merged and a lease freed in the same minute are ONE digest.
+
+**Sequencing:** after AGC-43 (a readable plan gives the collector its plan source; same "one derivation,
+many readers" shape). Steps 1-5 each carry their own witness in the decision doc.
+
+**Observed cost of NOT having it (this session, 2026-12-16):** a gate that hit `BUDGET_EXCEEDED` while
+healthy, a run that ended UNCOMMITTED with 13 staged files, and a healthy-but-slow gate misread as
+flaky — each was discovered by polling, and the last two would have been noticed by a digest before a
+successor started over.
