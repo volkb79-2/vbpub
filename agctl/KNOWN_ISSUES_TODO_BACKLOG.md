@@ -3186,8 +3186,32 @@ explanation because it is the one a careful reader will independently re-derive 
 3. The trap must be stated where a caller will meet it: **`ls -la` on a slot file answers a different
    question than "is it held"**, and `grep` on `/proc/locks` will tell you it is free when it is not.
 
-**Not in scope:** the peer's campaign (unaffected in correctness — capped lanes, low PSI), and
-AGC-55's fix list, which this entry supplies the measurement tooling for.
+**A CHEAP, SOUND METHOD EXISTS AND WAS OVERLOOKED (peer, verified against my own counts).**
+`flock -n "$slotfile" true` answers occupancy directly and is the cheap read — it AGREED EXACTLY
+with the expensive `/proc/<pid>/fd` count (slots 1-3 HELD, 4-8 FREE) on both hosts at 11:32, 11:39
+and 11:42. So a new verb is a convenience, not a necessity. What was actually missing was **trusting a
+method only after a second independent method agreed with it**, and this entry's real defect is
+therefore narrower than first written: mtime and `/proc/locks` are unusable, `flock -n` and open-fd
+counting are usable, and nobody had checked two of them against each other.
+
+**The peer's own numbers show how bad mtime is**: `v1001.slot5` carries mtime `08:08:48` and is FREE,
+while `slot1..4` all carry `11:17:31` and slots 1-3 are HELD, 4 FREE. **The same mtime value covers a
+held and a free slot.** It is not merely uninformative, it is actively wrong.
+
+**THE SHARPEST LESSON, and the one to pin:** the peer produced TWO CONTRADICTORY readings of the same
+command 25 minutes apart ("slots 1-3 held by someone else's work", then "all eight FREE") and did not
+notice they disagreed — which is precisely what let the release-at-launch theory survive as long as it
+did. *A reader who is told occupancy is unknowable stops checking it, and then contradicts himself
+without noticing.* That is the hazard this entry should prevent, more than the missing verb.
+
+**Correction to this entry's framing, accepted from the peer:** the co-residency itself was NOT a
+broken guarantee. Its three shards legitimately took slots 1-3 and the `wp-aio` suites were admitted
+to genuinely FREE slots 4-8. That is admission WORKING, and it matches the operator's stated
+overcommit-by-design rule with PSI as the only stop signal. The defects above stand; "admission let
+things run together" was never one of them.
+
+**Not in scope:** the peer's campaign (unaffected in correctness — capped lanes, low PSI stayed ~2),
+and AGC-55's fix list, which this entry supplies the measurement tooling for.
 
 ## AGC-57 — the AGC-50 transport flip broke `test-pi-rpc`, and the failure was hiding because I never ran the suite
 
