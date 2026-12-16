@@ -207,8 +207,10 @@ therefore keys a request on `message.id` and emits that row at the group's first
 number is the fallback only for an entry that carries no id, where the group is that one line.
 The group's usage is its first member with non-zero `input_tokens`: Anthropic repeats identical
 usage on every block line, while the estate's deepseek route writes the counts on the first line
-and zero on the later ones. A group whose every member is zero usage did no work and becomes no
-request, and a later zero-usage line must never become a phantom prompt-0 row. Measured on a real
+and zero on the later ones. A single-member group is used as it stands, because its counts can be
+zero in the input class while still carrying cache or output work. A group whose every member is
+zero usage did no work and becomes no request, and a later zero-usage line must never become a
+phantom prompt-0 row. Measured on a real
 controller transcript: 18,074 assistant lines against 8,860 distinct ids, 2.04x inflation if
 counted per line. The committed fixture used to carry no `message.id` at all, so no branch
 existed for coverage to flag this.
