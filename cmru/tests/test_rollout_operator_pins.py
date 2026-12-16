@@ -205,3 +205,108 @@ def test_write_evidence_serializes_keys_in_sorted_order(tmp_path):
     )
     assert keys_in_file == ["alpha", "mike", "yankee", "zulu"]
 
+
+# ===========================================================================
+# Second wave — shards 2, 3, 4, 6 survivors. Same discipline: direct call,
+# one-term witness, mutant applied in place and measured.
+# ===========================================================================
+
+# ---------------------------------------------------------------------------
+# rollout.py:70  python:boolop-swap  And->Or   (shard 6)
+#
+# The FIRST `and` of the three-term filter. `A and B and C` -> `(A or B) and C`.
+# The existing controls falsify C, so the mutant refuses identically there. The
+# discriminator is a path where A is true but B is FALSE: name == coordinate, yet
+# parent is NOT "artifacts" — original refuses (0 roots), mutant accepts it as long
+# as C also holds. Distinct from the :71 pin, which witnesses B-true/A-false.
+# ---------------------------------------------------------------------------
+
+def test_retained_root_filter_rejects_a_coordinate_root_outside_the_artifacts_parent(tmp_path):
+    # tmp_path/demo/dist/<coordinate>: name == coordinate (A true), parent "dist" (B false),
+    # parent.parent "demo" (C true). Original: 0 roots -> refuse. Mutant: (A or B) and C -> accept.
+    wrong_parent = tmp_path / "demo" / "dist" / "demo-v1.2.3"
+    wrong_parent.mkdir(parents=True)
+    with pytest.raises(rollout.RolloutError, match="expected one retained artifact root"):
+        rollout._retained_artifact(_project(tmp_path, "released"), [wrong_parent], "demo-v1.2.3", "released")
+
+
+# ---------------------------------------------------------------------------
+# rollout.py:169  python:boolop-swap  Or->And   (shard 6)
+#
+# `if not python.is_file() or not os.access(python, os.X_OK)` -> `and`, so the guard
+# only fires when the path is BOTH not-a-file AND not-executable. A path that IS a
+# regular file but NOT executable is exactly that case: original refuses, mutant
+# proceeds and fails later with a different error (or not at all).
+# ---------------------------------------------------------------------------
+
+def test_installed_version_refuses_a_non_executable_python(tmp_path):
+    import os
+    venv = tmp_path / "target-venv"
+    (venv / "bin").mkdir(parents=True)
+    python = venv / "bin/python"
+    python.write_text("#!/bin/sh\nexit 0\n")
+    python.chmod(0o644)  # a real file, but NOT executable: is_file() True, access(X_OK) False
+    assert python.is_file() and not os.access(python, os.X_OK), "precondition: the one-term witness"
+    with pytest.raises(rollout.LocalInstallError, match="no executable Python"):
+        rollout._installed_version(venv, "demo")
+
+
+# ---------------------------------------------------------------------------
+# rollout.py:209  python:boolop-swap  Or->And   (shard 3)
+#
+# `str(getattr(project, "scm_dist", None) or project.name)` -> `and`. A project with
+# scm_dist unset has getattr(...) == None (falsy), so the original falls back to the
+# project NAME; the mutant yields str(None) == "None" and later names the wrong
+# distribution. Pin the DISTRIBUTION actually used, by observing the message.
+# ---------------------------------------------------------------------------
+
+def test_install_local_distribution_falls_back_to_the_name_when_scm_dist_is_unset(tmp_path, monkeypatch):
+    # Same term, reached through _install_local: the expected wheel name is built from the
+    # distribution, so a "None" distribution refuses a perfectly valid retained wheel.
+    wheel = _wheel(tmp_path, "released")
+    retained = rollout._retained_artifact(_project(tmp_path, "released"), [wheel.parent.parent], "demo-v1.2.3", "released")
+    project = SimpleNamespace(name="demo", project_root=tmp_path / "demo")
+    monkeypatch.setenv("CMRU_ROLLOUT_INSTALLER", str(_installer(tmp_path)))
+    # _install_local probes BEFORE installing (must not already be current) and AGAIN at the
+    # end (must equal wheel.version), so the stub has to answer twice.
+    versions = iter(("0.0.1", "1.2.3"))
+    monkeypatch.setattr(rollout, "_installed_version", lambda *_: next(versions))
+    monkeypatch.setattr(rollout.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0))
+    assert rollout._install_local("venv:/opt/mdt/venv", project, retained) == "installed and verified"
+
+
+# ---------------------------------------------------------------------------
+# rollout.py:265  python:boolop-swap  Or->And   (shard 2)
+#
+# `if not hook.is_file() or not os.access(hook, os.X_OK)` -> `and`: the hook is
+# reported DEGRADED only when it is BOTH not-a-file AND not-executable. A regular
+# file that is not executable is the one-term witness. The second half pins a
+# missing hook so the `<project>` prefix cannot be dropped from the message.
+# ---------------------------------------------------------------------------
+
+def test_hook_is_degraded_when_it_exists_but_is_not_executable(tmp_path):
+    import os
+    hook = tmp_path / "hook.sh"
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    hook.chmod(0o644)  # present, not executable
+    assert hook.is_file() and not os.access(hook, os.X_OK), "precondition: the one-term witness"
+    wheel = _wheel(tmp_path, "internal")
+    retained = rollout._retained_artifact(_project(tmp_path, "internal"), [wheel.parent.parent], "build-1", "internal")
+    result = rollout._invoke_hook(f"dc-rollout:{hook}", _project(tmp_path, "internal"), retained, "internal")
+    assert result["status"] == "DEGRADED"
+    assert "hook missing or not executable" in result["stderr_tail"]
+    assert "demo" in result["stderr_tail"], "the message must name the project"
+
+
+def test_hook_argv_carries_the_project_name(tmp_path, monkeypatch):
+    hook = tmp_path / "hook.sh"
+    args_file = tmp_path / "args.txt"
+    hook.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGS_FILE"\necho "ROLLOUT-TARGETS: v1001=ok:internal"\n')
+    hook.chmod(0o755)
+    monkeypatch.setenv("ARGS_FILE", str(args_file))
+    wheel = _wheel(tmp_path, "internal")
+    retained = rollout._retained_artifact(_project(tmp_path, "internal"), [wheel.parent.parent], "build-1", "internal")
+    rollout._invoke_hook(f"dc-rollout:{hook}", _project(tmp_path, "internal"), retained, "internal")
+    recorded = args_file.read_text().splitlines()
+    assert "--name" in recorded and recorded[recorded.index("--name") + 1] == "demo"
+
