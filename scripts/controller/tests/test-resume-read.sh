@@ -115,7 +115,10 @@ assert re.search(r"\[worktree count \(git worktree list\)\] \(\d+ B, cap 16 B\) 
 PY
 not_contains "$O" 'STATE-PLATFORM-MARKER' 'main does not print a sub-controller state'
 # every header has the documented shape
-bad=$(grep '^== ' "$O" | grep -vE '^== .+ \[.+\] (\([0-9]+ B, cap [0-9]+ B\)|MISSING|SKIPPED.*|none) ==$' || true)
+# every header the reader prints, including the plan slice's `none`/`unreadable`/`unavailable`
+# kinds, has the shape its own header comment documents (a slice word instead of the size when
+# nothing could be printed).
+bad=$(grep '^== ' "$O" | grep -vE '^== .+ \[.+\] (\([0-9]+ B, cap [0-9]+ B\)|MISSING|SKIPPED.*|none|unreadable|unavailable) ==$' || true)
 [[ -z $bad ]] || fail "a header does not match the documented shape: $bad"
 [[ -s $ROOT/err ]] && fail "main wrote to stderr: $(cat "$ROOT/err")"
 
@@ -252,6 +255,89 @@ mkdir -p "$STATE/nostate"
 rm -rf -- "$STATE/agctl" "$STATE/nostate" "$STATE/not-a-file" "$STATE/outside-link" "$STATE/linked-role"
 rm -rf -- "$ROOT/outside-state.md" "$ROOT/outside-role"
 
+# --- 2d. the PLAN slice (AGC-43): a role reads ITS OWN plan, never main's ----------------------
+# The defect this section witnesses: NO read printed a plan file at all (a write-only anchor), and
+# the plan path had no derivation -- so a project controller following the handover skill's bare
+# `plan.yaml` wrote MAIN's plan. The hostile fixture is the exact failure a peer controller hit:
+# the main plan carries a marker that must never appear in a project role's read.
+mkdir -p "$STATE/planrole"
+printf 'STATE-PLANROLE-MARKER\n' > "$STATE/planrole/STATE.md"
+printf 'updated: 2026-12-16\nrole: planrole\nPLAN-ROLE-ONLY\n' > "$STATE/planrole/plan.yaml"
+printf 'updated: 2026-12-16\nrole: main\nPLAN-HOSTILE-MAIN\n' > "$ROOT/plan.yaml"
+rr planrole
+[[ $RC == 0 ]] || fail "the planrole read exited $RC, not 0"
+contains "$O" "$STATE/planrole/plan.yaml [PLAN (the plan this role owns)]" \
+  'a project role: the plan slice names the DERIVED project path (<state>/<role>/plan.yaml)'
+contains "$O" 'PLAN-ROLE-ONLY' 'a project role reads its OWN plan'
+not_contains "$O" 'PLAN-HOSTILE-MAIN' "a project role never reads main's plan.yaml (the AGC-43 incident)"
+rr main
+[[ $RC == 0 ]] || fail "the main read exited $RC, not 0"
+contains "$O" "$ROOT/plan.yaml [PLAN (the plan this role owns)]" \
+  "main reads its own plan, at the state root's parent (the repo <state>/../plan.yaml)"
+contains "$O" 'PLAN-HOSTILE-MAIN' 'main reads the plan it owns'
+not_contains "$O" 'PLAN-ROLE-ONLY' "main does not print a project role's plan"
+# ABSENT is a NAMED line, not silence, and the rest of the read still happens (the plan is
+# git-ignored state: a role that has not written one yet is normal).
+rm -- "$STATE/planrole/plan.yaml"
+rr planrole
+[[ $RC == 0 ]] || fail "a role with no plan file exited $RC (an absent plan must not fail the read)"
+contains "$O" "plan: none at $STATE/planrole/plan.yaml" 'an absent plan is named, with its path'
+contains "$O" 'STATE-PLANROLE-MARKER' 'the rest of the read still happens when the plan is absent'
+contains "$O" 'S8-LINE-60' 'the last slice is still printed when the plan is absent'
+not_contains "$O" 'PLAN-HOSTILE-MAIN' "an absent plan never falls back to main's plan"
+# A file that EXISTS but cannot be read is neither "none" nor a silent empty slice. Skipped for
+# uid 0, where chmod 000 is still readable and the fixture would prove nothing.
+printf 'updated: 2026-12-16\nrole: planrole\nPLAN-UNREADABLE\n' > "$STATE/planrole/plan.yaml"
+if [[ $(id -u) != 0 ]]; then
+  chmod 000 "$STATE/planrole/plan.yaml"
+  rr planrole
+  [[ $RC == 0 ]] || fail "an unreadable plan file exited $RC, not 0"
+  contains "$O" "plan: unreadable at $STATE/planrole/plan.yaml" 'an unreadable plan says it is unreadable'
+  not_contains "$O" 'PLAN-UNREADABLE' 'an unreadable plan file is not printed as text'
+  chmod 644 "$STATE/planrole/plan.yaml"
+fi
+# The DERIVATION lives in the hook; a reader that cannot run it says so by name instead of
+# inventing a path (a guessed `plan.yaml` is how a role reads main's plan).
+mkdir -p "$ROOT/flat"
+cp -- "$SCRIPT" "$ROOT/flat/resume-read.sh"
+cp -- "$CONTROLLER_DIR/lib.sh" "$CONTROLLER_DIR/.env.controller" "$ROOT/flat/"
+env RESUME_READ_STATE="$STATE" RESUME_READ_REPO="$ROOT/repo" bash "$ROOT/flat/resume-read.sh" main \
+  > "$O" 2> "$ROOT/err" || fail 'a read whose plan derivation cannot run did not exit 0'
+contains "$O" 'plan: unavailable for role main' 'a read that cannot derive the plan path says so'
+not_contains "$O" '[PLAN (the plan this role owns)]' 'it prints no plan slice it could not locate'
+rm -rf -- "$ROOT/flat"
+rm -rf -- "$STATE/planrole" "$ROOT/plan.yaml"
+
+# --- 2e. the ONE derivation, cross-checked between the two languages ------------------------------
+# resume-read.sh (bash) and ctx-hooks.py (python) must name the SAME file: the reader prints the
+# plan the forced-yield allow-list lets this role write. This is the cross-language witness: for
+# every role shape (main, a project role, and a role derived from PI_CTL_NAME) the hook's
+# `plan-path` output must be the path the reader's header names.
+planpath() { # planpath [role] [VAR=val ...]: the hook's derived path on stdout
+  local role=${1-}
+  shift
+  env "$@" python3 "$CONTROLLER_DIR/hooks/ctx-hooks.py" plan-path "$role" --state-dir "$STATE" </dev/null
+}
+[[ $(planpath main) == "$ROOT/plan.yaml" ]] \
+  || fail "the hook derives main's plan somewhere other than <state>/../plan.yaml: $(planpath main)"
+mkdir -p "$STATE/xcheck"
+printf 'STATE-XCHECK-MARKER\n' > "$STATE/xcheck/STATE.md"
+printf 'XCHECK-PLAN\n' > "$STATE/xcheck/plan.yaml"
+[[ $(planpath xcheck) == "$STATE/xcheck/plan.yaml" ]] \
+  || fail "the hook does not derive a project role's plan beside its STATE.md: $(planpath xcheck)"
+[[ $(planpath '' CTX_ROLE=xcheck) == "$STATE/xcheck/plan.yaml" ]] \
+  || fail 'CTX_ROLE does not reach the derivation'
+[[ $(planpath '' PI_CTL_NAME=vbpub-xcheck) == "$STATE/xcheck/plan.yaml" ]] \
+  || fail 'a managed pane PI_CTL_NAME alias does not reach the derivation'
+[[ $(planpath) == "$ROOT/plan.yaml" ]] \
+  || fail 'a session with no role carrier does not fall back to main'
+[[ $(planpath '' PI_CTL_NAME=vbpub-main-controller) == "$ROOT/plan.yaml" ]] \
+  || fail 'the main controller long name does not resolve to main'
+rr xcheck
+contains "$O" "$STATE/xcheck/plan.yaml [PLAN (the plan this role owns)]" \
+  'the reader prints the path the hook derived (one derivation, two languages)'
+rm -rf -- "$STATE/xcheck"
+
 # --- 2c. a role created only by its STATE.md is immediately readable and advertised -------------
 mkdir -p "$STATE/freshrole"
 printf 'STATE-FRESHROLE-MARKER\n' > "$STATE/freshrole/STATE.md"
@@ -360,17 +446,22 @@ defaults() { # defaults <SLICE>...: the committed default of each cap
     awk -F= -v n="RESUME_READ_$name" '$1 == n { print $2; exit }' "$CONTROLLER_DIR/.env.controller"
   done
 }
-caps_main="$(defaults CAP_PRIME CAP_BLOCK CAP_UPDATES CAP_SECTION8 CAP_DECISIONS CAP_GIT)"
+caps_main="$(defaults CAP_PRIME CAP_PLAN CAP_BLOCK CAP_UPDATES CAP_SECTION8 CAP_DECISIONS CAP_GIT)"
 # A topic's slices are the seven below PLUS the DECISIONS slice when the file exists, so the
 # widest shape has to count it: leaving it out let a cap that is printed on every read of a
 # tree with DECISIONS.md (the common case) go unmeasured here.
-caps_topic="$(defaults CAP_STATE CAP_BLOCK CAP_UPDATES CAP_SUCCESSOR CAP_PRIME CAP_HEADINGS CAP_SECTION8 CAP_DECISION_FILE)"
-caps_plain="$(defaults CAP_STATE CAP_SUCCESSOR CAP_PRIME CAP_HEADINGS CAP_SECTION8 CAP_DECISION_FILE)"
+caps_topic="$(defaults CAP_STATE CAP_PLAN CAP_BLOCK CAP_UPDATES CAP_SUCCESSOR CAP_PRIME CAP_HEADINGS CAP_SECTION8 CAP_DECISION_FILE)"
+caps_plain="$(defaults CAP_STATE CAP_PLAN CAP_SUCCESSOR CAP_PRIME CAP_HEADINGS CAP_SECTION8 CAP_DECISION_FILE)"
 TOTAL=$(defaults TOTAL)
 CAP_STATE_WANTED=$(defaults CAP_STATE)
 [[ $TOTAL =~ ^[0-9]+$ ]] || fail "RESUME_READ_TOTAL is not a number: $TOTAL"
 (( TOTAL > 0 )) || fail "RESUME_READ_TOTAL is not positive: $TOTAL"
-(( TOTAL <= 27000 )) || fail "the output budget must stay under the 30,000-character inline limit: $TOTAL"
+# The budget is the widest shape that prints WITHOUT scaling (the plain topic, whose caps sum to
+# exactly TOTAL) plus the headers and truncation markers of a fully truncated read: one is ~150 B,
+# measured 745 B over the 8 slices of the main read (2026-12-16), so 1,500 B is a safe allowance and
+# TOTAL + that stays under the Bash tool's ~30,000-character inline limit.
+(( TOTAL <= 28500 )) || fail "the output budget plus the ~1,500 B of headers/markers must stay under the 30,000-character inline limit: $TOTAL"
+(( TOTAL >= 1500 )) || fail "the output budget must leave room for the headers: $TOTAL"
 # (the three role shapes: main, the widest topic, and the plain topic without a HANDOFF slice)
 # The invariant is the one the runtime promises: what a role PRINTS fits the budget. A shape
 # whose written caps exceed it is legal and is scaled proportionally by fit_caps (the widest
@@ -403,6 +494,21 @@ contains "$O" "cap ${CAP_STATE_WANTED} B) ==" 'an absent DECISIONS.md does not s
 printf '## DEC-001 — the rule\nstatus: binding\n\nthe slice is printed\n' > "$STATE/platform/DECISIONS.md"
 rr platform
 not_contains "$O" "cap ${CAP_STATE_WANTED} B) ==" 'a present DECISIONS.md shares the budget (STATE is scaled below its cap)'
+# The PLAN cap is a slice every role prints, so it is counted on every read. The witness that it
+# IS counted: on this scaled shape its own cap arrives BELOW its written value. A cap left out of
+# the fit_caps sum would arrive as written -- the regression that let a slice steal from STATE
+# silently (CAP_PLAN is new, so this is the assertion that binds it into the arithmetic).
+CAP_PLAN_WANTED=$(defaults CAP_PLAN)
+[[ -n $CAP_PLAN_WANTED && $CAP_PLAN_WANTED != 0 ]] || fail 'RESUME_READ_CAP_PLAN is missing from the committed defaults'
+# A plan file MUST exist here: an absent plan prints `none` with no cap text, and a witness checked
+# against a header that carries no cap is VACUOUS (it would pass with the cap removed from the sum).
+printf 'updated: 2026-12-16\nrole: platform\nPLAN-PLATFORM-MARKER\n' > "$STATE/platform/plan.yaml"
+rr platform
+contains "$O" "$STATE/platform/plan.yaml [PLAN (the plan this role owns)] (" \
+  'the plan slice of a scaled shape carries its size and cap (the witness below needs both)'
+not_contains "$O" "cap ${CAP_PLAN_WANTED} B) ==" 'the PLAN cap is counted in the fit_caps sum (it is scaled below its cap)'
+rr main
+contains "$O" "cap ${CAP_PLAN_WANTED} B) ==" 'main prints the PLAN cap as written (its shape fits the budget)'
 # a budget below the requested caps scales them down (proportionally, in whole bytes)
 rr main RESUME_READ_TOTAL=100 RESUME_READ_CAP_PRIME=1000
 premain=$(grep -E '^== .*\[PRIME\] ' "$O" | sed -n -E 's/.*cap ([0-9]+) B\) ==$/\1/p')
@@ -415,12 +521,14 @@ contains "$O" 'cap 50 B' 'RESUME_READ_TOTAL=0 disables the scaling'
 rr main
 [[ $RC == 0 ]] || fail 'main failed'
 bytes=$(wc -c < "$O")
-[[ ${bytes//[[:space:]]/} -le 26000 ]] || fail "the main read is $bytes B, over the output budget"
+[[ ${bytes//[[:space:]]/} -le $((TOTAL + 1500)) ]] || fail "the main read is $bytes B, over the output budget ($TOTAL B) plus its headers"
 { printf '## Now\n'; printf 'state-line-%s-aaaaaaaaaaaaaaaa\n' $(seq 1 1200); } > "$STATE/platform/STATE.md"
 rr platform
 [[ $RC == 0 ]] || fail 'platform failed on a large STATE.md'
 bytes=$(wc -c < "$O")
-[[ ${bytes//[[:space:]]/} -le 26000 ]] || fail "the platform read is $bytes B, over the output budget"
+# This fixture truncates five of the platform slices at their caps, so it is the near-worst case the
+# header/marker allowance above is measured against.
+[[ ${bytes//[[:space:]]/} -le $((TOTAL + 1500)) ]] || fail "the platform read is $bytes B, over the output budget ($TOTAL B) plus its headers"
 # the one-line STATE.md warning: it names the real size and the cap the owner has to fit
 [[ $(grep -c 'WARN STATE.md is' "$O") == 1 ]] || fail 'an oversized STATE.md does not get exactly one WARN line'
 grep -E '^WARN STATE\.md is [0-9]+ B, cap [0-9]+ B: shorten it' "$O" > /dev/null \

@@ -107,6 +107,7 @@ together.
 | CTL-111 | the codex REVIEW path is blind, dead or mis-scaffolded by four separate defects: `review-prompt-rules.md` asserts a tool surface codex lacks (so an obedient review cannot read the files it must cite), `codex-review.sh:12` defaults `CODEX_HOME_REVIEW` to the dead `~/.codex` while overriding an exported `CODEX_HOME`, the same script never sets `CODEX_RUN_MODE=review` so the brief is scaffolded with implementer rules, and `AGENTS.md` (84,823 B) exceeds codex's 32,768 B prompt budget so every agent silently reads the first 38 % | High | OPEN 2026-12-09 (the budget defect, item 4, is FIXED by P-plat-34a 2026-12-10: every exec, manual resume and automatic continuation passes `-c project_doc_max_bytes=131072`, and the wrapper refuses to launch when the installed CLI does not name that key. Items 1-3 stay open) |
 | CTL-120 | the route/account/model surface is not one decision: `start_job`'s enums cannot start the `openai-codex-*` routes that `pi-impl.sh`/`pi-review.sh` implement, `model-defaults.json` knows neither pi subscription account, and `codex:github2` records `gpt-6.2-sol` as unentitled although it answered (2026-12-13) | Medium | OPEN 2026-12-13 |
 | CTL-121 | `cancel_wakeup` reports success and the wake-up still arrives: it deletes the persisted record even when the prompt was already injected into pi's queue, so "Wake-up … cancelled" is a promise the code cannot keep (measured three times in one hostobs session) | Minor | OPEN 2026-12-13 |
+| CTL-127 | the forced-yield hook derives a role's own plan path from `CTX_ROLE`/`PI_CTL_NAME`, but `ctl new`'s Claude launch line exports neither, so a Claude project controller resolves to `main` and its permitted plan file stays `<state>/../plan.yaml` (AGC-43) | Minor | OPEN 2026-12-16 |
 
 ---
 
@@ -3677,3 +3678,31 @@ Three things follow:
 **Wanted.** No new machinery. The practice is: after any rewrite of a guarded branch, grep the mutant list
 for targets inside it; run that project's full mutant sweep LOCALLY before launching a lane (the sweep here
 takes ~20 min for 19 remote-gate mutants); and remove dead guards and their mutants together.
+
+## CTL-127 — a Claude project controller launched by `ctl new` still carries no role, so its plan root is main's
+
+**State:** open · **Severity:** minor · **Owner:** controller ·
+**Links:** `hooks/ctx-hooks.py` (`resolve_plan_role`, `plan_path`, `is_handover_call`), `ctl-new.py`
+(the printed launch line), `claude-window.sh` (the pane env it forwards), `tests/test-resume-read.sh`
+(the six AGC-43 witnesses), `tests/test-ctl-new.sh:135-172` (the launch-line assertions)
+
+**Measured 2026-12-16 (AGC-43).** The forced-yield allow-list now builds the plan root from the
+session's role: `CTX_ROLE`, else a managed pane's `PI_CTL_NAME` (`vbpub-<role>` alias), else `main`.
+A pi-ctl pane exports `PI_CTL_NAME` (`pi-ctl-pane.sh:134`), so a pi project controller is covered.
+A Claude window does not: `ctl new <project> --account <label>` prints
+`RESUME_READ_STATE=<state> CTX_STATE_DIR=<state> ctl -H claude start --name vbpub-<project> ...`, and
+`claude-window.sh` forwards only `RESUME_READ_STATE`/`CTX_STATE_DIR` into the pane (`pane_env`), so
+the hook sees no role and treats the session as `main`.
+
+**What that costs, and what it does not.** The READ half is unaffected: `resume-read.sh <role>` takes
+the role on its own command line, and `resume-read.sh main` for a Claude *main* controller is right.
+The WRITE half is the gap: at the forced yield such a session may write `<state>/../plan.yaml` (main's)
+and not `<state>/<role>/plan.yaml`, i.e. exactly the collision AGC-43 removed for every session that
+carries a role.
+
+**Wanted.** The role is decided by the verb that launches the session, not inferred: `ctl new` adds
+`CTX_ROLE=<project>` to its printed launch line, and `claude-window.sh` forwards it into the pane
+alongside the two state values. Both tests already read that line, so the same change extends
+`test-ctl-new.sh`'s assertion on the first argv elements and adds one forwarding assertion to
+`test-claude-window.sh`. Do not "fix" this by widening the hook's roots back to the repo's
+`plan.yaml`: a default that permits main's plan for every role is the defect AGC-43 removed.

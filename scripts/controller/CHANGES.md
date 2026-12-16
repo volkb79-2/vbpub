@@ -6,6 +6,22 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### The plan is read, and the one plan path the hook permits is the role's own (2026-12-16, AGC-43)
+- `resume-read.sh` prints a new PLAN slice for `main` and for every derived project role: header with the path,
+  the file's bytes and its cap, the head-truncated text, and `plan: none at <path>` when the file is absent
+  (plus `unreadable` and `unavailable` for a file it cannot read and a derivation that could not run). The plan
+  is git-ignored state, so a missing or unreadable one never fails the read. `RESUME_READ_CAP_PLAN=1500` is the
+  new committed cap; `RESUME_READ_TOTAL` rises by exactly that (26,500 -> 28,000), so no existing cap changes
+  in the plain shape and `fit_caps` still scales the shapes that exceed the budget.
+- The path is DERIVED, once: `hooks/ctx-hooks.py plan_path(state, role)` gives main `<state>/../plan.yaml` and a
+  project role `<state>/<role>/plan.yaml`, and `resume-read.sh` asks it (`plan-path <role>`) instead of spelling
+  the rule in bash. That was 0 occurrences of `plan.yaml` in the reader before this change: no resume read a
+  plan, for any role.
+- The forced-yield allow-list builds its writable roots from the same function: a project role may write its
+  own plan and NOT `<state>/../plan.yaml` (main's), and the refusal names the file it refused plus the role's
+  own path. The role comes from `CTX_ROLE`, then a managed pane's `PI_CTL_NAME` (`vbpub-<role>`), else main; a
+  launch that exports neither still resolves to main (CTL-127 names the remaining gap).
+
 ### AGC-38 receipt ownership, path safety and agctl classification (2026-12-16)
 - The receipt bypass now requires the exact live parent to have `/proc` argv for this controller's review wrapper and the same run name; caller-written PID/tick claims alone no longer establish ownership. `h-pi-review.sh` classifies `.review-d` before any write, refuses symlinks/unsupported shapes, and also refuses a dangling `before-state.txt` link.
 - `agctl` now exposes receipt, legacy-material, material and anomaly classes in estate run details. Legacy material and anomalous paths cannot be presented as ordinary ended runs; dangling symlinks are classified by `lstat`.
