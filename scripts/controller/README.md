@@ -1682,6 +1682,33 @@ verdict, or artifacts.
 of `--base <ref>`: either way the base commit travels to the host with the
 bundle and `--base` is forwarded to the host's `run-gate` once.
 
+### Who holds a gate host right now
+
+```bash
+scripts/controller/remote-gate.sh status --occupancy [host-alias]   # or: ctl gate-slots [host-alias]
+```
+
+Read-only, and the only supported read of remote-gate admission state. With no
+alias it reads every alias in `CONTROLLER_REMOTE_GATE_HOSTS`. Per host it prints
+one line per slot -- `HELD pid=… run=… weight=… started_utc=… controller_home=…`
+when the holder left a record, or `FREE` -- then the transient `admit:` ticket
+line and a count. Each slot's flock is taken with `-n` and dropped at once, so
+the read can never become the slot holder a lane waits on; it needs no host
+table, no repository and no ssh contact.
+
+**Do not answer that question from an mtime, and not from `/proc/locks`.**
+`ls -la` reports *when a slot file last changed*: measured 2026-12-16,
+`v1001.slot5` carried `08:08:48` and was FREE while `slot1..3` carried `11:17:31`
+and were HELD -- and `slot4` carried the same `11:17:31` and was FREE, so one
+mtime value covered a held and a free slot (a peer reported "all eight v1001
+slots FREE" off mtimes while its own clients were alive). `/proc/locks` reported
+provably held inodes as free. The holder record is advisory and the flock is the
+source of truth: a record whose slot is free is reported `STALE-RECORD` instead
+of being believed, and a slot file that cannot be opened is `UNREADABLE`, never
+`HELD`. Why it is built this way, and what a record carries for a later
+two-controller-home reconciliation:
+[design rationale](docs/DESIGN-GUIDE.md#admission-occupancy-is-a-record-not-an-inference-from-an-mtime).
+
 Differences from the program-directory `remote-gate.sh` this replaces. One rule
 first: stop using the old program-dir tool before using this one; the controller
 replaces the old script with a shim (the slot locks live in different places, so old

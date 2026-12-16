@@ -192,6 +192,8 @@ resources = { memory = "500m" }
 resources = { memory = "500m", cpus = "3" }
 [lanes.cpu-avg]
 kind = "command"
+[lanes.selftest]
+kind = "command"
 TOML
 # A commit-pinned footprint manifest: MEASURED demand, not the declared cap. cpuheavy has no memory declaration and a
 # measured 6 cores of 8 (slots 4 -> 2 cores per slot), so it takes three slots; capped DECLARES cpus = "3" but measured
@@ -210,7 +212,7 @@ git -C "$ROOT/repo" commit -q -m first
 SHA=$(git -C "$ROOT/repo" rev-parse HEAD)
 git -C "$ROOT/repo" branch topic
 printf 'x\n' > "$ROOT/repo/second"; git -C "$ROOT/repo" add second; git -C "$ROOT/repo" commit -q -m second
-printf '# comment\nproj:measured\t800\t1.5\nproj:bounded\t100\nproj:cpu-tab\t400\t3.5\nproj:capped\t1000\t0.5\nproj:big\t4000\n' > "$ROOT/controller/remote-gate-weights.tsv"
+printf '# comment\nproj:measured\t800\t1.5\nproj:bounded\t100\nproj:cpu-tab\t400\t3.5\nproj:capped\t1000\t0.5\nproj:big\t4000\nproj:selftest\t1073\n' > "$ROOT/controller/remote-gate-weights.tsv"
 
 export API_LOG=$ROOT/api.log API_ALT_LOG=$ROOT/api-alt.log SSH_LOG=$ROOT/ssh.log RG_LOG=$ROOT/rg.log OOM_STATE=$ROOT/oom.state HB_STATE=$ROOT/heartbeat.state
 export PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" CONTROLLER_REPO="$ROOT/repo"
@@ -772,6 +774,10 @@ check_dry plain 'slots [1] of 4 (weight 1024 MiB, cpu unmeasured' 'an unknown or
 check_dry r2-camp 'slots [1 2] of 4 (weight 2048 MiB' 'an unknown R2-class lane takes two slots'
 check_dry measured '(weight 920 MiB, cpu 1.5 cores (weights-table)' 'a measured peak carries 15 percent headroom and the weights table carries its measured CPU'
 check_dry bounded '(weight 115 MiB, cpu unmeasured' 'the smaller of declared and measured weight wins'
+# AGC-55: the memory weight is still ROUNDED UP to whole slots. 1073 measured MiB carries 15 percent headroom
+# (1234 MiB) and needs TWO 1024 MiB slots; a floor would keep it at one, which is the behaviour the round-up
+# exists to prevent (remote-gate-slot-roundup.sh is judged against this line).
+check_dry selftest 'slots [1 2] of 4 (weight 1234 MiB' 'a measured peak just above one slot must round UP to two slots'
 # AGC-55 (i): the CPU term is MEASURED demand. A lane measured at 6.0 cores of 8 (slots 4 -> 2 cores each) needs three
 # slots even though it declares no memory; a lane declaring cpus = "3" but measured at 0.5 core needs ONE.
 check_dry cpuheavy 'slots [1 2 3] of 4 (weight 1024 MiB, cpu 6.0 cores (footprint-avg)' 'a measured 6-core lane must take three slots (the old memory-only weight took one)'

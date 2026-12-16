@@ -37,7 +37,34 @@ the technical detail below it.
   recorded or not. Step 1 prints a target-side command that removes only a
   state-recorded restricted entry.
 
+### Changed
+- CIU-251: a bare `ciu up` in an OWN-ROOT — `[ciu] standalone_root = true`,
+  its stack AT the root (`ciu.defaults.toml.j2` or a shipped
+  `docker-compose.yml`), and NO `[deploy.phases]` / `[deploy.profiles]`
+  declared — now REFUSES with exit 2 and the `ciu up --dir .` remedy instead of
+  warning `No phases/stacks selected to deploy` and exiting 0. That is the
+  most common new-root shape (five live specimens measured 2026-12-16), and
+  exiting 0 reported a successful deploy that deployed nothing. The refusal
+  carries the stable token `[CIU-251]`, distinct from CIU-231(a)'s `[S10.3]`,
+  so a caller can tell which arm fired. Every other empty selection keeps its
+  exit-0 no-op: a root with no stack at all, a root declaring phases with
+  every service disabled, and a root declaring a profile that selects nothing
+  (including an empty `stacks = []` default profile). Known limit, deliberate
+  and in the safe direction: the "no `[deploy.profiles]`" clause is a
+  DECLARATION test, so a root that later declares an EMPTY default profile and
+  keeps a stack at the root goes inert here rather than wrong.
+
 ### Adoption / Migration Notes
+- CIU-250 needs no action: a root that already has a `ciu.env` gets a working
+  `ciu status` with no `eval`, and a root with none keeps the
+  `ciu env generate` advice.
+- CIU-251 CHANGES AN EXIT CODE for one shape: automation that ran a bare
+  `ciu up` inside an own-root (standalone root, stack at the root, no
+  `[deploy.phases]`/`[deploy.profiles]`) used to see exit 0 and now sees exit 2
+  with a `[CIU-251]` refusal naming `ciu up --dir .`. That bare invocation
+  never deployed anything, so no successful deploy becomes a failure — but a
+  pipeline that treated exit 0 as "deployed" must switch to `ciu up --dir .`
+  or to a declared profile.
 - No action is needed for existing enrollments. Consumers that need a
   fleetd-only key can opt in during enrollment and supply the installed agent
   path and group explicitly. The installing host needs a root-owned, protected
@@ -46,6 +73,20 @@ the technical detail below it.
   CIU's final check and atomic replacement can be lost.
 
 ### Fixed
+- CIU-250: `ciu status` now seeds the process from the selected root's own
+  instance record before rendering, through the same read-only
+  `_seed_selected_root_env` seam `ciu resolve`/`exec`/`run` use. It was the one
+  read-only verb that did not, so in a root whose `ciu.env` was present and
+  complete it rendered the global chain from AMBIENT environment alone and
+  refused with four values that were already on disk — while `ciu check` and
+  `ciu show` worked in the same root. Its remedy told the operator to run
+  `ciu env generate`, which would rewrite a working root's identity. The
+  missing-value refusal now distinguishes three cases: a `ciu.env` EXISTS for
+  this root and this process did not read it (token `[CIU-250]`, a CIU defect
+  to report, and `env generate` is explicitly NOT advised); no `ciu.env`
+  exists (then `ciu env generate` is the correct remedy); and a value CIU's
+  own records never carry (a checkout `.env*` secret, CIU-176), which keeps its
+  existing advice and gitignored-worktree hint.
 - fix(ciu): CIU-235 — the R2 lane's per-candidate bound is now DERIVED from the run's own baseline (`budget_per_candidate = "auto"`: `max(3 x baseline, baseline + 60 s)` over the measured lane-command wall time, recorded on the verdict) instead of a fixed number, because the ~416 s suite it bounds was being cut at 302 s under the old 5m bound, so a mutant no test kills read `BUDGET_EXCEEDED` instead of `survived`; `liveness = true` stays on and ends an IDLE stall only (`hung`/`CANDIDATE_HUNG`), with a complete pressure-free resource trace — a candidate that keeps working (spinning, printing, busy child) is ended by the per-candidate bound and reported `budget_exceeded` while more than that bound remains in the lane; if no more than the derived bound remains, the lane deadline can instead leave the attempt unclassified and end the lane `BUDGET_EXCEEDED`/`LANE_TIMEOUT` (see [SPEC S18.2](docs/SPEC.md#s18--implementation-gate-assay-backed)); the bound is a wall clock, the interim until assay's CPU-seconds-without-progress bound (design P4) ships; the `ciu-gate` canary's `budget_per_attempt` rises 20m -> 45m because the coverage baseline alone took 1108 s on a loaded host and the attempt expired (`rgw-ciu-gate-20261125T222402-v1001`); the three unjudged `engine.py` candidates (helper verdict, two dry-run `flush=True` lines) are now killed by behavioural tests
 
 <!-- cmru: release history -->

@@ -105,6 +105,26 @@ Admission weighs measured CPU demand, so an unmeasured lane prints
 `cpu unmeasured (...)` and tells you to record it with `run-gate footprint
 <lane> --write`. See the [design
 rationale](DESIGN-GUIDE.md#why-admission-weighs-measured-cpu-and-why-a-duplicate-is-refused).
+## Check whether a gate host has room, before launching
+
+```bash
+scripts/controller/remote-gate.sh status --occupancy configured-host-alias
+```
+
+Read-only and safe to run while lanes are live: it takes no slot. The slot lines
+say `HELD` (with the holder's `pid`, `run`, `weight`, `started_utc` and
+`controller_home`) or `FREE`; `FREE STALE-RECORD` means a holder record survived
+a free flock (a writer that was killed before its release) and the slot is
+actually free. Use this verb -- or `ctl gate-slots` -- and never an mtime or
+`/proc/locks`. See the [feature](../README.md#who-holds-a-gate-host-right-now) and
+the [design rationale](DESIGN-GUIDE.md#admission-occupancy-is-a-record-not-an-inference-from-an-mtime).
+
+```bash
+# a scripted gate of "is there room for one ordinary lane?"
+if scripts/controller/remote-gate.sh status --occupancy configured-host-alias | grep -q '^configured-host-alias slot[0-9]*: FREE'; then
+  echo 'at least one slot is free'
+fi
+```
 
 ## Run and check an implementation job
 

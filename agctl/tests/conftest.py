@@ -48,6 +48,23 @@ def context_examples() -> Path:
     return Path(__file__).resolve().parents[1] / "examples" / "context"
 
 
+@pytest.fixture(autouse=True)
+def isolated_user_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Own `$HOME` so the live-config layer can never read the operator's real `~/.config/agctl/`.
+
+    AGC-45 made `~/.config/agctl/` the FIRST layer a registry resolves from, so a test that left
+    `$HOME` alone would silently read whatever that host's operator keeps there and the suite's
+    result would depend on a file this repository does not own. `XDG_CONFIG_HOME` is cleared for
+    the same reason: the derivation reads it first.
+    """
+
+    home = tmp_path / "user-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    return home
+
+
 @pytest.fixture
 def isolated_controller_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Keep context CLI config reads inside the test's temporary tree."""
