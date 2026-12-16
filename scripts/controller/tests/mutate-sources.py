@@ -1172,7 +1172,7 @@ mutant("scripts/controller/hooks/ctx-hooks.py", "ctx-hooks-limits-order.py",
        '    urge = max(inform, positive("CTX_URGE_AT", URGE_AT))',
        '    urge = positive("CTX_URGE_AT", URGE_AT)')
 mutant("scripts/controller/resume-read.sh", "resume-read-no-budget.sh",
-       'TOTAL=${RESUME_READ_TOTAL:?RESUME_READ_TOTAL is not set: it comes from scripts/controller/.env.controller (bytes, 26500 in the shipped default)}', 'TOTAL=0')
+       'TOTAL=${RESUME_READ_TOTAL:?RESUME_READ_TOTAL is not set: it comes from scripts/controller/.env.controller (bytes, 28000 in the shipped default)}', 'TOTAL=0')
 # CTL-105: a project role is DERIVED, so the derivation is what gets mutated -- both
 # halves of it. Dropping the STATE.md requirement would turn a typo into a silent
 # empty read (the fail-open this estate treats as a hazard), and dropping the
