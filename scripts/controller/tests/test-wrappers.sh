@@ -1134,6 +1134,16 @@ refused_launch() {
   contains "$ROOT/refused-$name.out" "$text" "the $name refusal says why"
 }
 runs_dir=$ROOT/controller/runs
+# A killed pi review can leave only its owner receipt before child records exist.
+# Codex uses the same path classifier as pi, so that receipt alone blocks reuse.
+printf 'STATE=PENDING\nOWNER_PID=999999\nOWNER_START_TICKS=1\nWHAT=review\n' \
+  > "$runs_dir/codex-review-artifact.review"
+refused_launch codex-review-artifact 2 'controller run name already has evidence: codex-review-artifact' \
+  env CODEX_ROUTE=luna
+contains "$ROOT/refused-codex-review-artifact.out" "$runs_dir/codex-review-artifact.review" \
+  'Codex refusal names the receipt that blocks name reuse'
+[[ ! -e $ROOT/refused-codex-review-artifact.log ]] \
+  || fail 'Codex launched despite a review-only name collision'
 for case_name in bad-route bad-count both-blocked; do
   printf '%s\n' "$OWNER_LINE" > "$runs_dir/keep-$case_name.lock"
   cp -- "$runs_dir/keep-$case_name.lock" "$ROOT/keep-$case_name.expected"

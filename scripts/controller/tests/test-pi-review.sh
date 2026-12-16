@@ -11,7 +11,7 @@ unset PI_EXTRA_ARGS PI_REVIEW_MAX_SECONDS PI_REVIEW_MAX_STREAM_BYTES PI_REVIEW_P
 # The run mode is the wrapper's own switch (review vs implementer) and the
 # launcher always exports it for its own child: an ambient value must not decide
 # what the DIRECT pi-impl.sh launches below run under.
-unset PI_RUN_MODE
+unset PI_RUN_MODE PI_REVIEW_WRAPPER
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 SRC=${PI_REVIEW_SCRIPT:-$SCRIPT_DIR/../pi-review.sh}
 # The three .done readers are judged here on the marker the launcher itself
@@ -899,19 +899,16 @@ check_non_success_classes_not_persisted() {
   [[ ! -e $REPORTS/rev-usage-limit.md ]] || fail 'a usage-limited review wrote a report'
 }
 
-# M2: <run>.review-d/ is rendered before pi-impl refuses a reused run name, so a
-# retry with the same name would rewrite the earlier invocation's before-state
-# and then refuse to launch. The refusal must come first, and the evidence must
-# survive byte for byte.
+# M2: material is per run name. A retry with the same name must refuse before
+# rewriting the earlier invocation's before-state; that evidence must survive
+# byte for byte.
 check_earlier_material_not_rewritten() {
   local rc=0 before_sha
   launch rev-material none --account volker || rc=$?
   (( rc == 0 )) || fail "the first review of a name exited $rc"
   before_sha=$(git hash-object -- "$RUNS/rev-material.review-d/before-state.txt")
-  # A retry of the same RUN NAME, with a fresh report path at the wrapper's
-  # level: the name has evidence, so pi-impl would refuse it, and the material
-  # must not be rewritten before that happens. That earlier before-state is the
-  # thing the refusal is about, so it is read after the retry.
+  # A retry of the same RUN NAME with a fresh report path must be refused by
+  # the wrapper's existing-material check before it rewrites that before-state.
   rc=0
   PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" CONTROLLER_OD_STATE="$STATE" PI_LIVE=0 \
     FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
@@ -1181,6 +1178,8 @@ check_a_failed_claim_refuses_the_launch() {
     'a failed claim names its path and refuses before launch'
   [[ ! -e $RUNS/$name.done && ! -e $RUNS/$name.jsonl ]] \
     || fail 'a failed receipt claim left child run records'
+  [[ ! -e $RUNS/$name.review-d && ! -L $RUNS/$name.review-d ]] \
+    || fail 'a failed receipt claim left rendered review material behind'
 }
 
 check_a_legacy_material_dir_is_a_loud_anomaly() {
@@ -1215,6 +1214,38 @@ check_a_legacy_material_dir_is_a_loud_anomaly() {
     'job-check raises a path-specific red anomaly'
   lacks "$ROOT/$name.job-check" 'pending' 'job-check does not mistake the legacy directory for a pending receipt'
   lacks "$ROOT/$name.job-check" 'FINISHED' 'job-check does not call the legacy directory finished'
+}
+
+check_dangling_receipt_symlink_is_anomaly_in_all_readers() {
+  local name=dangling-review-receipt receipt=$RUNS/dangling-review-receipt.review rc=0
+  clean_worktree
+  rm -f -- "$receipt" "$RUNS/$name.done" "$RUNS/$name.route" "$RUNS/$name.jsonl"
+  ln -s -- "$ROOT/no-such-review-receipt-target" "$receipt" \
+    || fail 'could not construct the dangling receipt symlink fixture'
+  printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$RUNS/$name.done"
+  printf 'deepseek-pi-volker\n' > "$RUNS/$name.route"
+  : > "$RUNS/$name.jsonl"
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" "$JOB_STATUS" "$name" \
+    > "$ROOT/$name.job-status" 2>&1 || fail 'job-status failed on a dangling receipt symlink'
+  contains "$ROOT/$name.job-status" "$name: REVIEW-RECEIPT-ANOMALY ($receipt exists" \
+    'job-status catches a dangling receipt link before a successful .done'
+  lacks "$ROOT/$name.job-status" 'FINISHED' 'job-status does not call a dangling-receipt run finished'
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" CONTROLLER_REPO="$WORKTREE" \
+    "$CTL_STATUS" > "$ROOT/$name.ctl-status" 2>&1 \
+    || fail 'ctl-status failed on a dangling receipt symlink'
+  contains "$ROOT/$name.ctl-status" "$name route=deepseek-pi-volker REVIEW-RECEIPT-ANOMALY ($receipt" \
+    'ctl-status catches a dangling receipt link before a successful .done'
+  lacks "$ROOT/$name.ctl-status" 'FINISHED' 'ctl-status does not call a dangling-receipt run finished'
+
+  HOME="$HOME_ROOT" CONTROLLER_HOME="$CONTROLLER_ROOT" \
+    "$JOB_CHECK" "$name" "$WORKTREE" deepseek-pi-volker > "$ROOT/$name.job-check" 2>&1 || rc=$?
+  (( rc != 0 )) || fail 'job-check passed a dangling receipt symlink with successful .done'
+  contains "$ROOT/$name.job-check" "REVIEW-RECEIPT-ANOMALY: $receipt is a symlink" \
+    'job-check catches a dangling receipt link as an anomaly'
+  lacks "$ROOT/$name.job-check" 'JOB-CHECK: GREEN' \
+    'job-check cannot certify a dangling-receipt run green'
 }
 
 check_forcereuse_with_a_stale_receipt() {
@@ -1384,7 +1415,8 @@ check_pi_rc_passthrough() {
 
 check_docs() {
   local readme=$SCRIPT_DIR/../README.md changes=$SCRIPT_DIR/../CHANGES.md
-  local agents=$SCRIPT_DIR/../../../AGENTS.md
+  local design=$SCRIPT_DIR/../docs/DESIGN-GUIDE.md consumers=$SCRIPT_DIR/../docs/CONSUMERS.md
+  local runs_source=$SCRIPT_DIR/../../../agctl/src/agctl/runs.py agents=$SCRIPT_DIR/../../../AGENTS.md
   contains "$readme" 'pi-review.sh' 'README names the pi review launcher'
   contains "$readme" 'REVIEW-MODIFIED-TREE' 'README documents the modified-tree flag'
   # shellcheck disable=SC2016 # the backticked route row is the literal README text
@@ -1400,6 +1432,28 @@ check_docs() {
   contains "$readme" 'means exactly one thing' 'README states what exit 0 means for a review'
   contains "$readme" '<run>.review-d/before-state.txt' 'README names the persisted review material before-state'
   contains "$readme" '<runs-dir>/<run>.review-d/' 'README names the separate review material directory'
+  contains "$readme" 'legacy' 'README documents legacy .review/ material compatibility'
+  contains "$readme" 'including dangling links' 'README documents dangling receipt symlink anomalies'
+  contains "$readme" 'why-the-review-receipt-and-material-have-distinct-paths' \
+    'README links the receipt/material design rationale'
+  contains "$design" '#### Why the review receipt and material have distinct paths' \
+    'DESIGN-GUIDE documents the receipt/material decision'
+  contains "$design" 'legacy `<run>.review/` material directory' \
+    'DESIGN-GUIDE documents legacy material as review-mode evidence'
+  contains "$design" 'ambient environment flag cannot' \
+    'DESIGN-GUIDE explains why callers cannot forge wrapper ownership'
+  contains "$consumers" 'scripts/controller/job-status.sh pi-review-run' \
+    'CONSUMERS gives a copyable command for checking review receipt state'
+  contains "$consumers" 'legacy `<run>.review/` directory' \
+    'CONSUMERS documents legacy material compatibility'
+  contains "$runs_source" 'This scanner consumes file-backed run records only' \
+    'runs.py explains why its directory behavior differs from shell readers'
+  contains "$SCRIPT_DIR/../job-check.sh" "agctl's file-backed scanner does not" \
+    'job-check documents the intentional directory-scanner difference'
+  contains "$SCRIPT_DIR/../job-status.sh" 'This shell reader flags a legacy .review/ directory' \
+    'job-status documents the intentional directory-scanner difference'
+  contains "$SCRIPT_DIR/../ctl-status.sh" 'file-backed agctl scanner skips directory-shaped records' \
+    'ctl-status documents the intentional directory-scanner difference'
   contains "$changes" 'Review material and receipt have distinct paths' 'CHANGES records AGC-38'
   contains "$readme" 'ls-files -s -v' 'README lists the index-flag comparison'
   contains "$readme" 'info/exclude' 'README lists the exclude comparison'
@@ -1486,6 +1540,7 @@ check_review_receipt_window
 check_review_material_and_receipt_are_distinct
 check_a_failed_claim_refuses_the_launch
 check_a_legacy_material_dir_is_a_loud_anomaly
+check_dangling_receipt_symlink_is_anomaly_in_all_readers
 check_forcereuse_with_a_stale_receipt
 check_budget_stop_records_form
 check_docs

@@ -436,26 +436,6 @@ read_mode_record_if_present() {
   esac
 }
 
-inspect_review_material() {
-  local directory=$1 before_state
-  before_state=$directory/before-state.txt
-  review_material_present=0
-  if [[ -L $directory || ( -e $directory && ( ! -d $directory || ! -r $directory || ! -x $directory ) ) ]]; then
-    printf 'cannot establish review mode: review material directory is unreadable or not searchable: %s\n' \
-      "$directory" >&2
-    return 2
-  fi
-  [[ -e $directory ]] || return 0
-  if [[ -e $before_state || -L $before_state ]]; then
-    if [[ -L $before_state || ! -f $before_state || ! -r $before_state ]]; then
-      printf 'cannot establish review mode: review before-state is unreadable or not a regular file: %s\n' \
-        "$before_state" >&2
-      return 2
-    fi
-    review_material_present=1
-  fi
-}
-
 # Session events are at the head of pi's JSONL stream. Read at most 64 KiB per
 # file: run streams can be gigabytes, and later events are not needed to bind a
 # run name to the session pi opened. Any unreadable candidate makes the scan
@@ -589,13 +569,14 @@ write_session_mode() {
 # deadlock. Refusing the forced reuse leaves the old records intact.
 persist_retired_run_session_mode() {
   local run_name=$1 thread_path thread_id='' stream_id='' old_id='' old_mode=''
-  local stream_name stream_session_id streams rc old_review_material material_dir
+  local stream_name stream_session_id streams rc old_review_material
   thread_path=$out/$run_name.thread
-  # Only the .review-d directory is review material. A stale .review file is
-  # an orphaned receipt, not mode evidence; forcereuse archives that receipt
-  # with the rest of the retired name records below.
-  material_dir=$(review_material_path "$out" "$run_name") || return 2
-  inspect_review_material "$material_dir" || return 2
+  # The shared inspector treats either material directory spelling as review
+  # evidence and a regular .review file as a receipt only. If a session id has
+  # neither a recorded mode nor material evidence, the refusal below is correct:
+  # retirement cannot safely invent the old session's mode from a receipt alone.
+  inspect_review_material "$out" "$run_name" || return 2
+  # shellcheck disable=SC2154 # inspect_review_material sets this shared result
   old_review_material=$review_material_present
   if [[ -e $thread_path || -L $thread_path ]]; then
     if [[ -L $thread_path || ! -f $thread_path || ! -r $thread_path ]]; then
@@ -688,8 +669,7 @@ if [[ $mode == resume ]]; then
     echo "cannot establish the run mode of pi session $session_id: $session_mode_path is not 'review' or 'implementer'" >&2
     exit 2
   }
-  review_material_dir=$(review_material_path "$CONTROLLER_RUNS_DIR" "$name") || exit 2
-  inspect_review_material "$review_material_dir" || exit 2
+  inspect_review_material "$CONTROLLER_RUNS_DIR" "$name" || exit 2
   current_review_material_present=$review_material_present
   if (( current_review_material_present == 1 )); then
     session_review_found=1
@@ -719,8 +699,7 @@ if [[ $mode == resume ]]; then
       exit 2
     }
     thread_mode_path=$CONTROLLER_RUNS_DIR/$thread_name.mode
-    review_material_dir=$(review_material_path "$CONTROLLER_RUNS_DIR" "$thread_name") || exit 2
-    inspect_review_material "$review_material_dir" || exit 2
+    inspect_review_material "$CONTROLLER_RUNS_DIR" "$thread_name" || exit 2
     thread_has_review_material=$review_material_present
     if read_mode_record_if_present "$thread_mode_path"; then
       if [[ $mode_record_value == review ]]; then
@@ -743,8 +722,7 @@ if [[ $mode == resume ]]; then
   while IFS=$'\t' read -r stream_name stream_session_id; do
     [[ -n $stream_name && $stream_session_id == "$session_id" ]] || continue
     [[ $stream_name != "$name" ]] || continue
-    review_material_dir=$(review_material_path "$CONTROLLER_RUNS_DIR" "$stream_name") || exit 2
-    inspect_review_material "$review_material_dir" || exit 2
+    inspect_review_material "$CONTROLLER_RUNS_DIR" "$stream_name" || exit 2
     stream_has_review_material=$review_material_present
     stream_mode_path=$CONTROLLER_RUNS_DIR/$stream_name.mode
     if read_mode_record_if_present "$stream_mode_path"; then
@@ -810,11 +788,10 @@ if [[ $mode == resume ]]; then
       ;;
     absent)
       # No record: review EVIDENCE beside the name decides. pi-review.sh renders
-      # <run>.review-d/before-state.txt before it launches, so a resume of a name
-      # that carries that material is a resume of a review even when the mode
-      # record was lost; with no such evidence the mode the launch named (or the
-      # default) stands, which is what keeps a pre-existing implementer session
-      # unchanged.
+      # Review material in either the legacy `.review/` or current `.review-d/`
+      # directory is review evidence even when the mode record was lost. A
+      # regular `.review` receipt alone is not material; with no material the
+      # mode the launch named (or the default) stands, preserving implementers.
       if (( current_review_material_present == 1 )); then
         run_mode=review
         mode_source=review-material
@@ -1128,7 +1105,7 @@ fi
 # narrow this launch, never leave it with implementer tools.
 recheck_claimed_resume_mode() {
   [[ $mode == resume ]] || return 0
-  local claimed_name_mode='' review_material_dir=''
+  local claimed_name_mode=''
   if read_mode_record_if_present "$mode_record"; then
     claimed_name_mode=$mode_record_value
   else
@@ -1145,8 +1122,7 @@ recheck_claimed_resume_mode() {
     session_review_found=1
     session_review_source='name-record'
   fi
-  review_material_dir=$(review_material_path "$CONTROLLER_RUNS_DIR" "$name") || return 2
-  inspect_review_material "$review_material_dir" || return 2
+  inspect_review_material "$CONTROLLER_RUNS_DIR" "$name" || return 2
   current_review_material_present=$review_material_present
   if (( current_review_material_present == 1 )); then
     if [[ $request_origin == caller && $requested_mode == implementer ]]; then
@@ -1279,15 +1255,18 @@ recheck_claimed_resume_mode || exit 2
 retire_existing=0
 
 review_wrapper_owned=0
-[[ ${PI_REVIEW_WRAPPER-} != 1 ]] || review_wrapper_owned=1
+review_receipt=$(review_receipt_path "$out" "$name") || exit 2
+if review_receipt_owned_by_parent "$review_receipt"; then review_wrapper_owned=1; fi
+inspect_review_material "$out" "$name" || exit 2
 if [[ $mode == new ]]; then
   existing=()
   while IFS= read -r extension; do
     if [[ -e $out/$name.$extension ]]; then existing+=("$out/$name.$extension"); fi
   done < <(controller_run_record_extensions)
-  # The review wrapper creates its current material and pending receipt before
-  # this child claims the name. Direct pi-impl forcereuse has no such owner, so
-  # stale review artifacts count as evidence there and must be retired.
+  # The review wrapper creates current material and a pending receipt before
+  # this child claims the name. Only a receipt owned by this child's exact live
+  # parent proves that relationship; direct callers cannot suppress evidence by
+  # setting an environment variable, so stale review artifacts count as evidence.
   if (( review_wrapper_owned == 0 )); then
     for extension in review review-d; do
       if [[ -e $out/$name.$extension ]]; then existing+=("$out/$name.$extension"); fi

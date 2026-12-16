@@ -262,9 +262,18 @@ refused. The
 session record is locked and monotonic, so it cannot be changed back to
 `implementer`. The reverse direction is allowed: an implementer name or session
 may be resumed as a review, and its records then become `review`. An unreadable
-or invalid record is refused rather than guessed, and a name that carries
-`<run>.review-d/before-state.txt` but no mode record is resumed as a review. A
-pre-existing implementer session without review evidence resumes unchanged.
+or invalid record is refused rather than guessed, and a name that carries a
+legacy `<run>.review/` directory or current `<run>.review-d/` material directory
+but no mode record is resumed as a review. A regular `<run>.review` file is the
+receipt, not material evidence; a symlink at either spelling is an anomaly and
+is never trusted. For a run's receipt state, use the shell reader rather than
+inferring from `.done`:
+
+```bash
+scripts/controller/job-status.sh pi-review-run
+```
+
+A pre-existing implementer session without review evidence resumes unchanged.
 
 In `review` mode a caller's `PI_EXTRA_ARGS` is refused (exit 2) instead of
 merged: any element at all, and every spelling pi accepts for tools

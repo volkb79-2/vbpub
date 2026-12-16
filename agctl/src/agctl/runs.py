@@ -401,6 +401,12 @@ def read(config) -> RunSet:
         readable.append(str(directory))
         for entry in entries:
             if entry.is_dir():
+                # This scanner consumes file-backed run records only. In
+                # particular, it never sees legacy `<run>.review/` material as
+                # a receipt; the shell status/check readers do see that shape
+                # and report it as an anomaly rather than certifying `.done`.
+                # The scanner therefore may say ENDED for a `.done` plus legacy
+                # directory; that is intentional, not receipt evidence.
                 document = parse_registry(bounded.head(entry / RUN_JSON), entry.name)
                 if document is not None:
                     registries.setdefault(entry.name, document)
