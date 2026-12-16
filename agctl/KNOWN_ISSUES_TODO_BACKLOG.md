@@ -3272,3 +3272,79 @@ unset key"). The shipped default is now `rpc`, so **this case fails too** — it
 only one was visible. **`test-controller-config.sh:153-167` is the GOOD half and must be kept:** it
 asserts L8 directly (host file gives `rpc`, caller exports `PI_TRANSPORT=` empty, and `rpc` wins),
 which is exactly the invariant a fixture should own.
+
+## AGC-58 — the Claude adapter's PROSE names the shapes the corpus does not have, and three report claims are unverifiable
+
+**State:** open, found by the round-3 independent review of the AGC-44 fix (`6e971b1db`) on
+2026-12-16, each item RE-MEASURED against all 64 real transcripts in
+`~/.claude/projects/-workspaces-vbpub` · **Severity:** low (NO shipped behaviour is wrong on any
+real shape; every item here is prose, a test fixture's shape, or an unverifiable report sentence)
+· **Owner:** vbpub-agctl · **Links:** `src/agctl/context/claude_session.py:34,110-111`,
+`docs/DESIGN-GUIDE.md:209-210`, `docs/CONTEXT-ECONOMICS.md:201-202`,
+`tests/context/test_claude_session.py` (`test_later_zero_usage_block_lines…`),
+`agctl/docs/CONSUMERS.md`, `runs/agc44-fix-20261216-report.md`
+
+**Why this is filed rather than fixed in the review.** The reviewer changed NOTHING on purpose:
+any commit moves the head past `6e971b1db`, and the gate binds to that sha. Finding 1 is also a
+wording decision across three documents plus a test comment, which is past the "small unambiguous
+correction" line — so the controller words it, in the next change that touches these files.
+
+**(1) THE DIRECTIONS ARE DOCUMENTED BACKWARDS, and the test named for the shape encodes one that
+never occurs.** `claude_session.py:110-111`, `DESIGN-GUIDE.md:209-210`,
+`CONTEXT-ECONOMICS.md:201-202` and the comment on the deepseek-shaped test all say "the first
+line carries the counts and later lines are zero" (N→Z). **Measured across all 64 files: 16,475
+groups are FIRST-ZERO / LATER-NONZERO and 0 are the documented pattern** (thinking block first,
+`tool_use` last carries the usage — which is the same shape the report attributes to the
+deepseek route). The RULE is right: "the first member with non-zero input tokens" handles both,
+and `test_the_group_request_row_sits_at_the_groups_first_line` happens to encode the real Z→N
+direction (which is why mutant M4 dies). **The prose and the deepseek test's fixture are what are
+wrong, not the code.**
+
+**(2) "about half are not flagged `isApiErrorMessage`" is wrong — it is 25%, not 50%.** Measured
+**16 of 65** unflagged, **49** flagged. The skip-both behaviour is right; the number is not.
+(`claude_session.py:34`, DESIGN-GUIDE.)
+
+**(3) "a whole transcript is refused" is OVER-GENERAL — and it is a real usability fact, not a
+nit.** Of 64 files, **10** have a cold first-request row and therefore read end-to-end with NO
+start point; two were run through the CLI and returned **exit 0** (`5d827dcc`, `3d7d6deb`).
+The correct claim is "a **warm** transcript is refused; a cold-first transcript reads whole."
+README/CONSUMERS/DESIGN-GUIDE should say that.
+
+**(4) Two report sentences are NOT REPRODUCIBLE.** The report says `0b7364ec` "now reads" — whole
+file it still refuses at **line 11877** (a genuine opus→sonnet switch) and reads only with a start
+point after it. `adef3ef1` likewise refuses at 18682. The refusal is the documented one-model
+restriction, so this is a REPORT defect, not a code one — but a successor must not treat
+`0b7364ec` as a passing whole-file read.
+
+**(5) The marker-superset refusal is LIVE on a real file, so "measured 0 in the sample files" is
+false.** `f3ed7304` (this controller's own session) is refused at **line 63568** — an `attachment`
+whose `attachment.prompt` and `rendered[0].content` render the marker vocabulary
+(`malformed AGCTL_STATE marker line 'AGCTL_STATE orientation_read'`). Separately **6**
+AGCTL_STATE lines sit inside real `tool_result` blocks (same file, line 63854). Pre-existing, and
+a caller can start after it — but record it as a KNOWN LIMITATION with the measured file and line
+rather than a hypothetical.
+
+**(6) UNKNOWN — all-zero non-placeholder groups are dropped, and "did no work" is NOT established.**
+On `bd4e7b45` there are **885** all-zero groups (696 on `f3ed7304`), each with a unique
+`requestRef` and timestamp, **885 with non-empty content**, most followed by a `tool_result` —
+dropping them undercounts real responses by ~9% (8,860 rows vs 9,745 ids). Dropping them is
+exactly what round 2 asked for (no prompt-0 rows) and is the only way past `prompt must be
+positive`; what is NOT established is whether they are genuine responses or a logging artifact.
+**Settled by:** whether a distinct `requestRef` ever accompanies a nonzero sibling (measured: 0
+refs span zero and nonzero here) **plus** the provider's request log. Do not guess it.
+
+**(7) EDGE — a start point on a group's zero-usage member silently yields NO row** for the real
+Z→N pattern: the group becomes single-zero and is dropped. Callers normally name a `user`/uuid
+boundary, but this is the one way the start point can lose a response without saying so.
+
+**(8) EDGE/COSMETIC — `_start_point` (`verbs.py`) uses `str.isdigit()` then `int()`.** Input `'²'`
+passes `isdigit` and `int()` raises a bare `ValueError`, surfaced as
+`[ERROR] invalid literal for int() with base 10: '²'` (exit 2) instead of the option's own
+message. One-character fix; kept as a finding because it is a user-facing behaviour message.
+
+**(9) NOT A FINDING, confirmed fixed — do not re-litigate.** `--start-point LINE|UUID` is correctly
+**1-based**; a uuid resolves to an ENTRY not a group; a warm segment is still refused unwrapped;
+`--start-point` without `--claude-session` refuses and names the option; no input names all three.
+The three-way required message, the corrected `--role` message, the two streaming passes
+(**880 MiB → 16-30 MiB measured**, the report's "42 MiB" is the same claim in a subprocess) and
+`context/transcript.py` with no cross-module private imports are all verified in the tree.
