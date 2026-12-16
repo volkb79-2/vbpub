@@ -182,7 +182,7 @@ Useful settings:
 | `CTX_HANDOFF_FILE` | The controller handover file (stale-state warning, read order, PreCompact note); defaults to `<state dir>/HANDOFF.md`. |
 | `CTX_INFORM_AT`, `CTX_URGE_AT`, `CTX_FORCE_AT` | Controller thresholds in tokens; defaults `200000`, `250000`, `300000`. Below INFORM the controller persists and plans a voluntary stop; from INFORM (stronger from URGE) it is asked to write the handover and launch `compact-resume.sh` detached; from FORCE `pre-tool-use` denies all but the handover writes and that launch, after the grace. An invalid or non-positive value uses the default. `CTX_SOFT_CONTROLLER` / `CTX_CONTROLLER_SOFT` are gone. |
 | `CTX_FORCE_GRACE` | Tool calls that still pass once FORCE is reached; default `5`; `0` denies at once. |
-| `RESUME_READ_TOTAL` (`resume-read.sh`) | Output budget in bytes the per-slice caps are scaled to fit; default `26500` (the Bash tool persists output above about 30,000 chars). `0` disables the scaling. |
+| `RESUME_READ_TOTAL` (`resume-read.sh`) | Output budget in bytes the per-slice caps are scaled to fit; default `28000` (the Bash tool persists output above about 30,000 chars). `0` disables the scaling. |
 | `RESUME_READ_CAP_<SLICE>` (`resume-read.sh`) | Per-slice byte caps (`PRIME`, `BLOCK`, `UPDATES`, `SECTION8`, `DECISIONS`, `GIT`, `STATE`, `SUCCESSOR`, `HEADINGS`); defaults sum to the budget for each role. |
 | `CTX_SOFT_AGENT` | Agent soft threshold in tokens; default `200000`. Below it an agent gets only the context marker; from it, finish or return PARTIAL with a handoff report. |
 | `CTX_HOOK_ROLE` | `agent` or `controller`: the live hook's name for the session-kind override (`--session-kind` and `CTX_SESSION_KIND` win). |
@@ -222,7 +222,7 @@ full old-literal → key → line mapping.
 | `CONTROLLER_GATE_PSI_WAIT_S` | `1800` | `gate-run.sh` |
 | `CONTROLLER_REMOTE_PYTHON`, `_SLOTS`, `_BUDGET_MB`, `_SLOT_WAIT_S`, `_DRY_HOLD`, `_GATE_PY_REF`, `_REPO_NAME`, `_WAIT_PSI` | `python3`, `4`, `5120`, `7200`, `0`, `origin/main`, `vbpub`, `120` | `remote-gate.sh` |
 | `RELEASE_PSI_LIMIT`, `RELEASE_PSI_POLL_SECONDS`, `BUILDX_BUILDER` | `25`, `20`, `default` | `release-from-wt.sh` |
-| `RESUME_READ_PROGRAM`, `RESUME_READ_TOTAL`, `RESUME_READ_CAP_<SLICE>` | `PROGRAM-2026-11-24`, `26500`, the nine caps | `resume-read.sh` (which now loads this configuration too) |
+| `RESUME_READ_PROGRAM`, `RESUME_READ_TOTAL`, `RESUME_READ_CAP_<SLICE>` | `PROGRAM-2026-11-24`, `28000`, the caps | `resume-read.sh` (which now loads this configuration too) |
 | `AGENT_DEV_HOST`, `AGENT_DEV_WAIT_S` | `v1001`, `900` | `dev` |
 | `CONTROLLER_OD_PREFER_EXPIRING` | `0` | `opendesign-accounts.py` |
 

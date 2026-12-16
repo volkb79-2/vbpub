@@ -4,6 +4,12 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+### controller-handover: the plan path is the role's own, and resume-read prints it (2026-12-16, AGC-43)
+- Step 3 no longer says "Update `plan.yaml`": it names the derived path (`.controller-state/../plan.yaml` for
+  the main controller, `.controller-state/<role>/plan.yaml` for a project role), says `resume-read.sh <role>`
+  prints it as the PLAN slice, and says a controller never edits another role's plan -- the bare `plan.yaml`
+  is what made a project controller write main's.
+
 ### Classify review receipts and material in the estate reader (2026-12-16)
 - AGC-38 r3. The run scanner now classifies `.review` receipts, legacy `.review/` material,
   `.review-d/` material, and anomalous paths (including dangling symlinks) before its generic

@@ -33,6 +33,51 @@ file: following them could silently make a role read state outside its root.
 programme, decision, and Git slices. `ctl new main` therefore refuses instead
 of creating state that cannot be read as a project role.
 
+## The plan file is derived from the role, and both consumers read that one rule
+
+A controller's plan is the anchor AGENTS.md names ("its anchor is its plan file"), so
+`resume-read.sh` prints it as a slice and the forced-yield hook permits writing it. Both
+must agree on WHICH file it is, or the plan a session is shown and the plan it may save
+become two different files. The rule, in one sentence:
+
+> **main's plan is `<state>/../plan.yaml` (the checkout's `plan.yaml`, where it has
+> always lived and which predates role directories); a project role's plan is
+> `<state>/<role>/plan.yaml`, beside its own `STATE.md`.**
+
+`hooks/ctx-hooks.py plan_path(state, role)` is the ONE place that sentence is
+implemented. The reader asks it (`hooks/ctx-hooks.py plan-path <role>` prints the path) and
+the hook builds its writable roots from it, so a project controller may write only its own
+plan and never main's. `tests/test-resume-read.sh` pins the two languages together: the
+path the hook prints must be the path the reader's header names, for main, a project role
+and a `PI_CTL_NAME` alias.
+
+Why the printing half matters as much as the writing half, and why they were ONE change:
+before AGC-43 `grep -c plan.yaml resume-read.sh` was 0 — no resume read a plan, for any
+role — while the hook allowed `<repo>/plan.yaml` (main's) for every role. A project
+controller following the handover skill's bare "update `plan.yaml`" therefore wrote
+ANOTHER controller's plan, and no read was there to notice.
+
+Alternatives rejected:
+
+- **The rule stated once in each language** (bash arithmetic in `resume-read.sh`, the
+  `pathlib` expression in the hook): it saves one subprocess, but the two statements must
+  agree and their disagreement is silent — the reader prints one file while the hook
+  permits another. A cross-check test can hold them together, and then the test is the
+  third place the rule lives. Measured cost of the single implementation: ~0.12 s added to
+  one read that runs once per session start (a warm `ctx-hooks.py` import; the read itself
+  is 0.2-0.4 s), which is not material for a restart-time orientation call.
+- **A `plans:` list or registry** of which role owns which path: the derived role set
+  exists precisely because a list drifted (`Derive project controller roles from state`,
+  above), and a plan list would reintroduce it.
+- **One shared plan file for every controller**: it is the file that collides — two
+  controllers writing one YAML struct is the incident, not an alternative to it.
+
+The role itself comes from `CTX_ROLE`, or a managed pane's `PI_CTL_NAME` (`vbpub-<role>`
+alias), else main: the hook input carries no role (the session name a model reads is not in
+the hook JSON), so a carrier is the only signal. A launch that exports neither is treated
+as main — correct for every unconfigured session today, and the remaining gap for a Claude
+window opened by `ctl new` (CTL-127).
+
 `ctl new <project> --account <label>` publishes the packaged STATE skeleton
 atomically and prints a launch with the actual state root exported to both the
 reader and hook. It accepts a Claude label only when the selected account's
