@@ -327,11 +327,118 @@ def test_a_review_receipt_outranks_the_childs_done_file(tmp_path):
     record = ag_runs.read(_config(tmp_path)).by_id("p")
 
     assert record.state() == ag_runs.ACTIVE
+    assert record.review_receipt_kind == "receipt"
+    assert record.review_material_kind == "absent"
     # The receipt is a claim, not a verdict: it must not inject a REVIEW-* token
     # into the parsed outcome, or a pending review would read as a refused one.
     assert record.review == ""
     assert record.exit_code == 0
     assert record.outcome == "SUCCESS"
+
+
+def test_a_review_material_directory_is_not_a_receipt(tmp_path):
+    """Current material is classified separately; only a receipt outranks `.done`."""
+    material = tmp_path / "runs" / "p.review-d"
+    material.mkdir(parents=True)
+    (material / "before-state.txt").write_text("head=abc\n", encoding="utf-8")
+    _write(tmp_path, "runs", "p.done", "EXIT=0 OUTCOME=SUCCESS\n")
+
+    record = ag_runs.read(_config(tmp_path)).by_id("p")
+
+    assert record.state() == ag_runs.ENDED
+    assert record.review_receipt_kind == "absent"
+    assert record.review_material_kind == "material"
+    _write(tmp_path, "runs", "p.review", "STATE=PENDING\nOWNER_PID=1\n")
+
+    record = ag_runs.read(_config(tmp_path)).by_id("p")
+
+    assert record.state() == ag_runs.ACTIVE
+    assert record.review_receipt_kind == "receipt"
+    assert record.review_material_kind == "material"
+
+
+def test_a_legacy_review_material_directory_is_classified_and_not_ended(tmp_path):
+    """Legacy `.review/` is material evidence and cannot collapse into an ordinary `.done`."""
+    legacy_material = tmp_path / "runs" / "p.review"
+    legacy_material.mkdir(parents=True)
+    (legacy_material / "before-state.txt").write_text("head=abc\n", encoding="utf-8")
+    _write(tmp_path, "runs", "p.done", "EXIT=0 OUTCOME=SUCCESS\n")
+
+    record = ag_runs.read(_config(tmp_path)).by_id("p")
+
+    assert "review" not in record.files
+    assert record.state() == ag_runs.ACTIVE
+    assert record.review_receipt_kind == "legacy-material"
+    assert record.review_material_kind == "absent"
+
+
+def test_a_dangling_review_receipt_symlink_is_an_anomaly_not_ended(tmp_path):
+    """A path entry remains anomalous even when both normal existence probes are false."""
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    (runs / "p.review").symlink_to(tmp_path / "missing-review-target")
+    _write(tmp_path, "runs", "p.done", "EXIT=0 OUTCOME=SUCCESS\n")
+
+    record = ag_runs.read(_config(tmp_path)).by_id("p")
+
+    assert "review" not in record.files
+    assert record.state() == ag_runs.ACTIVE
+    assert record.review_receipt_kind == "anomaly"
+
+
+def test_first_runs_directory_wins_for_review_path_classification(tmp_path):
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    (runs / "p.review").symlink_to(tmp_path / "missing-first-review")
+    _write(tmp_path, "runs", "p.done", "EXIT=0 OUTCOME=SUCCESS\n")
+    _write(tmp_path, "other-runs", "p.review", "STATE=PENDING\nOWNER_PID=1\n")
+
+    record = ag_runs.read(_config(tmp_path, "other-runs")).by_id("p")
+
+    assert record.review_receipt_kind == "anomaly"
+    assert record.path("review") is None
+    assert record.state() == ag_runs.ACTIVE
+
+
+def test_a_review_path_that_disappears_after_listing_is_an_anomaly(tmp_path, monkeypatch):
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    receipt = runs / "p.review"
+    receipt.write_text("STATE=PENDING\n", encoding="utf-8")
+    _write(tmp_path, "runs", "p.done", "EXIT=0 OUTCOME=SUCCESS\n")
+    real_lstat = Path.lstat
+
+    def lstat(path):
+        if path == receipt:
+            raise PermissionError("fixture cannot classify this entry")
+        return real_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+
+    record = ag_runs.read(_config(tmp_path)).by_id("p")
+
+    assert record.review_receipt_kind == "anomaly"
+    assert record.state() == ag_runs.ACTIVE
+
+
+def test_wrong_review_path_shapes_are_anomalies(tmp_path):
+    """A material symlink or non-directory and a non-file receipt are not trusted evidence."""
+    import os
+
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    os.mkfifo(runs / "fifo.review")
+    (runs / "not-dir.review-d").write_text("not a directory\n", encoding="utf-8")
+    (runs / "linked.review-d").symlink_to(tmp_path / "missing-material-target")
+    for name in ("fifo", "not-dir", "linked"):
+        _write(tmp_path, "runs", f"{name}.done", "EXIT=0 OUTCOME=SUCCESS\n")
+
+    records = ag_runs.read(_config(tmp_path))
+
+    assert all(records.by_id(name).state() == ag_runs.ACTIVE for name in ("fifo", "not-dir", "linked"))
+    assert records.by_id("fifo").review_receipt_kind == "anomaly"
+    assert records.by_id("not-dir").review_material_kind == "anomaly"
+    assert records.by_id("linked").review_material_kind == "anomaly"
 
 
 def test_an_unlistable_runs_directory_costs_its_records_but_not_the_others(tmp_path, monkeypatch):

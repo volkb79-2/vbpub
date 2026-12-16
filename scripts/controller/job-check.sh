@@ -129,9 +129,40 @@ receipt_file=$CONTROLLER_RUNS_DIR/$run.review
 # verdict, so `.done`'s line 1 is a false certificate and every check below that
 # trusts it would certify a review that is about to be refused (AGC-30 #4).
 # This is a RED row, not a note: a review whose verdict nobody has published is
-# not a review this checker can pass.
-if [[ -e $receipt_file ]]; then
-  echo "REVIEW-NOT-ADJUDICATED: the review owner has not published a verdict ($receipt_file: $(review_receipt_state "$receipt_file")); $(head -n 1 "$done_file" 2>/dev/null || echo 'no .done yet') is the CHILD's record, not the review's"
+# not a review this checker can pass. agctl also classifies review path shapes
+# before its generic record scan; this reader flags a legacy .review/ directory
+# as an anomaly instead of trusting `.done`.
+review_path_kind "$receipt_file" || { echo "cannot classify review receipt path: $receipt_file" >&2; exit 2; }
+# shellcheck disable=SC2154 # review_path_kind sets the shared classification
+case $review_path_class in
+  receipt)
+    echo "REVIEW-NOT-ADJUDICATED: the review owner has not published a verdict ($receipt_file: $(review_receipt_state "$receipt_file")); $(head -n 1 "$done_file" 2>/dev/null || echo 'no .done yet') is the CHILD's record, not the review's"
+    red=1
+    ;;
+  absent) ;;
+  *)
+    if [[ -L $receipt_file ]]; then
+      echo "REVIEW-RECEIPT-ANOMALY: $receipt_file is a symlink (resolved target: ${review_path_resolved:-unresolved}); adjudication state cannot be trusted"
+    else
+      echo "REVIEW-RECEIPT-ANOMALY: $receipt_file exists as $review_path_class, not a regular receipt; adjudication state cannot be read"
+    fi
+    red=1
+    ;;
+esac
+# The MATERIAL path is the second spelling of review evidence, and an anomaly
+# there (a symlink, or a file where a directory belongs) leaves the material
+# uninterpretable while `.done` still reads clean. agctl reports it separately
+# as `review_material_kind`; this check must agree with that, because an
+# anomaly is not a thing to certify (AGC-38 re-review finding 2).
+material_file=$CONTROLLER_RUNS_DIR/$run.review-d
+review_path_kind "$material_file" || { echo "cannot classify review material path: $material_file" >&2; exit 2; }
+# shellcheck disable=SC2154 # review_path_kind sets the shared classification
+if [[ $review_path_class != absent && $review_path_class != material ]]; then
+  if [[ -L $material_file ]]; then
+    echo "REVIEW-MATERIAL-ANOMALY: $material_file is a symlink (resolved target: ${review_path_resolved:-unresolved}); adjudication evidence cannot be trusted"
+  else
+    echo "REVIEW-MATERIAL-ANOMALY: $material_file exists as $review_path_class, not a review material directory; adjudication evidence cannot be read"
+  fi
   red=1
 fi
 

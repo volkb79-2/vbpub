@@ -657,11 +657,17 @@ The read-only rule is now **measured, not enforced**: the launcher records the
 reviewed worktree's state before the run and compares it after, so a change every
 commit of which carries the reviewer's own trailer is `REVIEW-FIXED-TREE`
 (allowed and reported) and any other change is `REVIEW-MODIFIED-TREE`. The
-rendered material is still written before the launch into
-`<runs-dir>/<run>.review/`, OUTSIDE the reviewed worktree:
-`commits.txt`, `diff.txt`, `files.txt` (`--name-status`), `uncommitted.diff`,
-`status.txt` and `before-state.txt`; the reviewer's copy of the prompt names
-those files. The reviewer does not write the report either — its FINAL
+After claiming the pending `<run>.review` receipt, the wrapper renders material
+before launching the child into `<runs-dir>/<run>.review-d/`, OUTSIDE the
+reviewed worktree: `commits.txt`, `diff.txt`, `files.txt` (`--name-status`),
+`uncommitted.diff`, `status.txt` and `before-state.txt`; the reviewer's copy of
+the prompt names those files. A regular `.review` file is the receipt; a legacy
+`.review/` directory remains review material for mode recovery, while shell
+receipt readers flag that directory as an anomaly. Symlinks at either spelling
+are anomalies, including dangling links. `agctl` scans file-backed records and
+intentionally does not treat directories as receipts. See the [path design](docs/DESIGN-GUIDE.md#why-the-review-receipt-and-material-have-distinct-paths)
+and the [review-mode consumer guide](docs/CONSUMERS.md#run-mode-implementer-or-review).
+The reviewer does not write the report either — its FINAL
 assistant message is the report, and the launcher saves it at `--report`,
 **but only for a settled success class**: `SUCCESS` or `UNCOMMITTED`. A run that
 pi-impl.sh recorded as anything else writes no report, because having text in the
@@ -672,9 +678,9 @@ final message is not the same as having a review (`stopReason=length` text, the
 `REVIEW-NO-REPORT` (exit 2).
 A report path that already exists is refused (exit 2, and a dangling symlink
 counts as existing): a retried review that says nothing must not leave the
-previous file certified as this run's. So is a `<run>.review/before-state.txt`
-from an earlier review of the same NAME — the material is rendered before
-`pi-impl.sh` refuses the reused name, so a retry must use a fresh run name.
+previous file certified as this run's. So is material in either the legacy
+`<run>.review/` or current `<run>.review-d/` directory from an earlier review
+of the same NAME — a retry must use a fresh run name.
 Text in the final message is not the only thing checked; the outcome class is.
 
 **What this does NOT prevent, and cannot:** the `read` tool is not confined to
@@ -735,8 +741,9 @@ or write the true mode of that session (the one word `review` or `implementer`;
 `review` if unsure) to `<runs-dir>/<run>.mode` and force the reuse again.
 
 A record that exists but is unreadable or neither word is refused rather than
-guessed. A name that carries review material (`<run>.review/before-state.txt`)
-but no mode record is resumed as a review. A pre-existing implementer session
+guessed. A name that carries a legacy `<run>.review/` or current
+`<run>.review-d/` material directory but no mode record is resumed as a review;
+a regular `<run>.review` receipt alone is not material evidence. A pre-existing implementer session
 with no review evidence or matching review record resumes unchanged. A
 `PI_RUN_MODE` value that only the host's `controller.local.env` supplied is a
 default for launches that name none; it cannot flip a review, and a request
@@ -801,7 +808,7 @@ This is a comparison, so it does NOT cover: ignored paths (except `info/exclude`
 itself), `.git` metadata beyond the values above (hooks, the common config,
 other refs), the shared main checkout, other worktrees, and anything outside
 the worktree. A review that is killed loses its comparison; the before-state is
-persisted in `<run>.review/before-state.txt` so a later reader can still see
+persisted in `<run>.review-d/before-state.txt` so a later reader can still see
 what the tree looked like. Stop a review through the owner pid in `<run>.lock`
 (pi-impl), never through the `pi-review.sh` pid: the wrapper waits on its child
 and, if killed, orphans the guarded launch.

@@ -249,6 +249,14 @@ if [[ $mode == new ]]; then
   for extension in 'done' 'jsonl' 'err'; do
     [[ -e $out/$name.$extension ]] && existing+=("$out/$name.$extension")
   done
+  # Codex name reuse follows pi's shared receipt/material shape classifier;
+  # in particular a dangling receipt symlink is evidence, not an absent path.
+  for extension in review review-d; do
+    review_path="$out/$name.$extension"
+    review_path_kind "$review_path" || exit 2
+    # shellcheck disable=SC2154 # review_path_kind sets the shared classification
+    [[ $review_path_class == absent ]] || existing+=("$review_path")
+  done
   if (( ${#existing[@]} > 0 )); then
     if [[ ${CONTROLLER_RUN_FORCE:?CONTROLLER_RUN_FORCE is not set: it comes from scripts/controller/.env.controller (0 refuses a name with evidence, 1 replaces one)} != 1 ]]; then
       echo "controller run name already has evidence: $name" >&2

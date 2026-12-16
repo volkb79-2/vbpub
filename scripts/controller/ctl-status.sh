@@ -110,9 +110,43 @@ PY
     # moment the reviewer settles, but the wrapper adjudicates after that, so a
     # row read from `.done` alone shows a review about to be refused as finished
     # (AGC-30 #4). Checked FIRST, for that same reason.
-    if [[ -f $CONTROLLER_HOME/runs/$name.review ]]; then
+    # agctl classifies both review path spellings before its generic record
+    # scan; this shell reader also makes a legacy .review/ directory an anomaly,
+    # so `.done` cannot certify that ambiguous name as finished.
+    receipt_path=$CONTROLLER_HOME/runs/$name.review
+    review_path_kind "$receipt_path" || { echo "cannot classify review receipt path: $receipt_path" >&2; exit 2; }
+    # shellcheck disable=SC2154 # review_path_kind sets the shared classification
+    receipt_class=$review_path_class receipt_resolved=$review_path_resolved
+    # The MATERIAL path is the second spelling of review evidence: an anomaly
+    # there (a symlink, or a file where a directory belongs) leaves the
+    # adjudication evidence unreadable while `.done` still reads clean, so this
+    # reader must not print a finished row for it. agctl reports the material
+    # kind separately; this agrees with that (AGC-38 re-review finding 2,
+    # 2026-12-16). Classified EAGERLY, into its own variables, so the shared
+    # helper's globals are not clobbered by a second call.
+    material_path=$CONTROLLER_HOME/runs/$name.review-d
+    review_path_kind "$material_path" || { echo "cannot classify review material path: $material_path" >&2; exit 2; }
+    # shellcheck disable=SC2154 # review_path_kind sets the shared classification
+    material_class=$review_path_class material_resolved=$review_path_resolved
+    if [[ $receipt_class == receipt ]]; then
       printf '  %s route=%s REVIEW-NOT-ADJUDICATED (%s) age=%s\n' "$name" "$route" \
-        "$(review_receipt_state "$CONTROLLER_HOME/runs/$name.review")" "$(age "$mtime")"
+        "$(review_receipt_state "$receipt_path")" "$(age "$mtime")"
+    elif [[ $receipt_class != absent ]]; then
+      if [[ -L $receipt_path ]]; then
+        anomaly="is a symlink (resolved target: ${receipt_resolved:-unresolved}); adjudication state cannot be trusted"
+      else
+        anomaly="exists as $receipt_class, not a regular receipt; adjudication state cannot be read"
+      fi
+      printf '  %s route=%s REVIEW-RECEIPT-ANOMALY (%s %s) age=%s\n' \
+        "$name" "$route" "$receipt_path" "$anomaly" "$(age "$mtime")"
+    elif [[ $material_class != absent && $material_class != material ]]; then
+      if [[ -L $material_path ]]; then
+        material_anomaly="is a symlink (resolved target: ${material_resolved:-unresolved}); adjudication evidence cannot be trusted"
+      else
+        material_anomaly="exists as $material_class, not a review material directory; adjudication evidence cannot be read"
+      fi
+      printf '  %s route=%s REVIEW-MATERIAL-ANOMALY (%s %s) age=%s\n' \
+        "$name" "$route" "$material_path" "$material_anomaly" "$(age "$mtime")"
     elif [[ -f $CONTROLLER_HOME/runs/$name.done ]]; then
       printf '  %s route=%s %s age=%s\n' "$name" "$route" \
         "$(done_state "$CONTROLLER_HOME/runs/$name.done")" "$(age "$mtime")"

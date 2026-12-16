@@ -256,12 +256,32 @@ The mode is therefore `pi-impl.sh`'s own switch:
 - **Missing or unreadable: the safe direction only where the fact exists.** An
   unreadable or invalid name, session, or matching-name mode record is refused —
   no correct writer produces it, and guessing which word was meant is a fallback
-  that cannot fail loudly. A missing name record is not the same fact: a name
-  carrying `<run>.review/before-state.txt` (written by `pi-review.sh` before its
-  launch) is known to be a review and is resumed as one. A pre-existing
-  implementer session without review evidence or any matching review record
-  resumes unchanged rather than being turned into a review by a refusal it
-  never asked for.
+  that cannot fail loudly. A missing name record is not the same fact: either a
+  legacy `<run>.review/` material directory or current `<run>.review-d/` directory
+  is review evidence and resumes as review. A regular `<run>.review` receipt alone
+  is not material evidence. A pre-existing implementer session without review
+  evidence or any matching review record resumes unchanged rather than being
+  turned into a review by a refusal it never asked for.
+
+#### Why the review receipt and material have distinct paths
+
+Readers and `agctl` already name `.review` as the receipt extension, and the
+`agctl` scanner consumes file-backed records rather than directory-shaped
+material. The current material directory is therefore `<run>.review-d/`, so the
+regular-file receipt and material can coexist without changing the scanner's
+public vocabulary. Existing `<run>.review/` directories are not migrated: the
+shared `lib.sh` classifier treats them as legacy review material for mode
+recovery and retirement, while the three shell receipt readers report them as
+anomalies instead of trusting `.done`. That difference is intentional because
+the scanner never treats directories as receipt records.
+
+A `.review` symlink is always an anomaly, even when dangling: the classifier
+checks the link before checking target existence, resolves it for diagnostics,
+and never trusts the target. The review child also ignores its current material
+and receipt during name preflight only when the pending receipt's owner PID and
+start ticks match the child's live parent; an ambient environment flag cannot
+turn off the evidence refusal. Moving the receipt instead would make every reader
+and the scanner learn another suffix.
 - **A host file is a default, not a request.** `.env.controller.local` is parsed
   by `controller_load_config`, never sourced, so a `PI_RUN_MODE=implementer` line
   in it can decide a launch only through the caller-first precedence. The
