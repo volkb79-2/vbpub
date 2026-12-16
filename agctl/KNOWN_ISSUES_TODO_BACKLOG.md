@@ -2529,3 +2529,44 @@ not re-derive them):
 4. **Witnesses** (each must fail if its fix is reverted): init with `CONTROLLER_RUNS_DIR` overridden to
    a temp dir and assert `$CONTROLLER_HOME/runs` is NOT created; and the new verb's output asserted
    against a temp home for both the configured and the default case.
+
+## AGC-49 — `remote-gate.sh` tells the caller to "fetch it first" for a ref that is already visible, and cannot resolve a WORKTREE head by branch
+
+**State:** open, MEASURED 2026-12-16 by a pi implementer during its own self-check (run
+`wpa1-scaffold-20261216T074713`, project `wp-aio`) · **Severity:** medium (a false diagnosis the
+implementer spent turns on; the gate itself is correct) · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/remote-gate.sh:136-138`, `scripts/controller/job-check.sh` usage, `AGENTS.md`
+(worktree protocol)
+
+**Problem (measured).** Two separate halves, both hit in one self-check:
+
+1. **The advice is wrong.** `remote-gate.sh:137-138`:
+   `sha=$(git -C "$repo" rev-parse --verify --quiet "$ref^{commit}" || ... "origin/$ref^{commit}") || die
+   "cannot resolve '$ref' to a commit in $repo (fetch it first)"`. When the object DOES exist in the
+   repository and the caller simply passed a fat-fingered or abbreviated id, the message tells them
+   to `fetch`. Measured: `git -C /workspaces/vbpub cat-file -e
+   e3ba072b232f17697f3ddd09cba4f4d7ad76775c^{commit}` **succeeds** from the main checkout (objects
+   are shared with worktrees), so `fetch` would have been a no-op and the implementer went on a
+   wrong diagnostic detour before finding that the real fault was its own sha typo. `fetch it first`
+   should be reserved for the case where the ref genuinely exists in neither the local repo nor
+   `origin`.
+
+2. **A worktree head is not resolvable by the word a controller naturally has.** `repo` here is
+   `CONTROLLER_REPO` = the MAIN checkout (`/workspaces/vbpub`). The ref it resolves must be a
+   branch name visible there. A run's branch name ("footprint `/workspaces/vbpub/.worktrees/...`,
+   branch `wp-aio-scaffold-20261216`") is what a controller holds, but the call form the whole
+   estate uses is `<run> <lane> <sha>` — a SHA. So a controller who has only the branch name has to
+   `git -C <worktree> rev-parse HEAD` first, which is exactly the shared-`.git/config` area the
+   worktree rules forbid agents from poking at. Passing the sha always works and is what the tool
+   demands; the tool's usage line does not say "sha or a ref the MAIN checkout can resolve".
+
+**Wanted (minimum).**
+1. Split the die message: **"resolves to no such object"** (typo / truncation — say so, and suggest
+   `git -C <worktree> rev-parse HEAD`) vs **"not in the main checkout and not on origin"** (then,
+   and only then, `fetch`).
+2. State the contract in the usage line: the third positional is a **sha or a ref the MAIN checkout
+   resolves**; a worktree's branch name is NOT resolvable there unless it is checked out or the
+   tool resolves `--worktree <path>` itself.
+3. Better: accept `--worktree <path>` and resolve `HEAD` there, since every controller dispatch
+   already has the path and the branch, and this removes the reason an agent would run
+   `git -C <worktree> rev-parse` in the first place (a shared-`.git/config` write hazard).
