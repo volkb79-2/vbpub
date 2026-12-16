@@ -677,11 +677,13 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
                 "authorities for one element is how one of them silently wins"
             )
         spec_sections = read_spec(args.spec)
-    elif any(given is None for given in separate):
+    elif any(given is None for given in (args.handover_block, args.prompt_text, args.state_text)):
+        # THREE are required, not four: --guidance-text is optional (AGC-39), and its absence is
+        # the bare `/compact`. Saying "all four" here would refuse the very form the ticket wants.
         raise Refusal(
-            "give --spec PATH|- (all four elements in one payload), or ALL FOUR of "
-            "--handover-block/--guidance-text/--prompt-text/--state-text; a partial four-file "
-            "call cannot produce a complete handover"
+            "give --spec PATH|- (one payload carrying every element), or ALL THREE of "
+            "--handover-block/--prompt-text/--state-text (--guidance-text is OPTIONAL: omit it for "
+            "a bare `/compact`); a partial call cannot produce a complete handover"
         )
 
     if spec_sections is not None:
@@ -705,9 +707,13 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         section_text = read_element_text(args.state_text)
     if not block.strip():
         raise Refusal(f"{handover_block} is empty; a handover block with nothing in it is not a block")
-    if not guidance_text.strip():
-        raise Refusal(f"the compaction guidance is empty; /compact would be typed "
-                      "with no instruction")
+    # GUIDANCE IS OPTIONAL (AGC-39): absent or empty means a BARE `/compact`. The hook re-primes
+    # the session already, so a guidance is normally a hand-typed copy of facts it delivers, typed
+    # from the context the compaction exists to relieve. `guidance_mode` records which form this
+    # run typed, so a reader can tell rather than infer. THE RESUME PROMPT IS NOT OPTIONAL: it is
+    # a different mechanism (sent after the compact settles) and it is what stops a session from
+    # idling at an empty prompt; dropping it would be a regression, not a cleanup.
+    guidance_mode = "bare" if not guidance_text.strip() else "typed"
     if not prompt_text.strip():
         raise Refusal(f"the resume prompt is empty; a compacted session would never "
                       "be re-primed")
@@ -722,11 +728,13 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # Step 1b: every CONTENT refusal is decided here, BEFORE the first write. A refusal after the
     # writes is a partial run: the handoff gains a block and STATE gains a section that the caller
     # was told did not happen, and the next attempt is then refused by the block number it wrote.
-    check_texts(
-        {"handover block": block, "guidance": guidance_text, "resume prompt": prompt_text,
-         "STATE section": section_text},
-        prompt_text,
-    )
+    # A BARE run has no guidance text, and check_texts refuses an empty element by design (it
+    # guards the three that MUST carry content). So the guidance is included only when one was
+    # supplied: in bare mode there is nothing to check, and nothing to collide with the prompt.
+    texts = {"handover block": block, "resume prompt": prompt_text, "STATE section": section_text}
+    if guidance_mode == "typed":
+        texts["guidance"] = guidance_text
+    check_texts(texts, prompt_text)
 
     # Step 2: PLAN every element and decide every remaining refusal BEFORE the first byte changes (A5).
     # The HANDOFF block number, the STATE cap and its rotation are all decidable from the inputs plus
@@ -748,7 +756,11 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # Step 2b: APPLY. Re-planning (write=True) recomputes from the same inputs it just validated.
     handover = prepend_handover_block(handoff, block)
     state_result = append_state_section(state, section_text, archive, state_dir / "DECISIONS.md")
-    write_atomic(guidance, guidance_text.rstrip("\n") + "\n")
+    # A BARE run writes no guidance file at all: the helper is told, by the EMPTY path, to type
+    # `/compact` and nothing after it. Writing an empty file would work too, but it leaves a
+    # nothing-file on disk that a later reader would have to interpret.
+    if guidance_mode == "typed":
+        write_atomic(guidance, guidance_text.rstrip("\n") + "\n")
     write_atomic(prompt_path, prompt_text.rstrip("\n") + "\n")
 
     # Step 3: checks over what was just written (sizes and the bytes on disk). The CONTENT refusals
@@ -756,10 +768,12 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # here can refuse for a reason the caller could have been told before a byte changed. The
     # cap checks that used to sit here were dead once step 2 planned them: the same predicate, one
     # deciding site.
-    checks = file_report(
-        {"handover_block": handover_block, "guidance": guidance, "resume_prompt": prompt_path},
-        prompt_path,
-    )
+    # Only elements that EXIST are reported: in bare mode there is no guidance file, and listing
+    # a path that was deliberately not written would be a false receipt.
+    reported = {"handover_block": handover_block, "resume_prompt": prompt_path}
+    if guidance_mode == "typed":
+        reported["guidance"] = guidance
+    checks = file_report(reported, prompt_path)
 
     # Step 4: the detached helper. setsid, so closing this harness cannot take it down with it.
     log = log_path
@@ -770,7 +784,9 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     environment["COMPACT_RESUME_SESSION_ID"] = args.session_id or environment.get(
         "CLAUDE_CODE_SESSION_ID", ""
     )
-    command = [str(helper), args.pane, str(guidance), str(prompt_path), str(log)]
+    # An EMPTY guidance argument is what selects the bare `/compact` in the helper (AGC-39).
+    guidance_arg = str(guidance) if guidance_mode == "typed" else ''
+    command = [str(helper), args.pane, guidance_arg, str(prompt_path), str(log)]
     try:
         process = subprocess.Popen(
             command,
@@ -808,6 +824,9 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         # Kept for the existing readers and for the launch-time meaning they already give it.
         "completed_at": launched_at,
         "pane": facts,
+        # WHICH `/compact` WAS TYPED (AGC-39): "bare" means nothing followed the command. A reader
+        # must be able to tell that from the report rather than infer it from a missing field.
+        "guidance_mode": guidance_mode,
         "elements": checks,
         "handover": handover,
         "state": state_result,
@@ -851,8 +870,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="a file holding the '## RESUME HERE #N' block to prepend "
                              "(four-file form; refused together with --spec)")
     parser.add_argument("--guidance-text", metavar="PATH",
-                        help="a file whose text becomes the /compact guidance "
-                             "(four-file form; refused together with --spec)")
+                        help="a file whose text becomes the /compact guidance; OPTIONAL -- absent "
+                             "or empty means a BARE `/compact`, which is the normal path (AGC-39). "
+                             "The four-file form; refused together with --spec")
     parser.add_argument("--prompt-text", metavar="PATH",
                         help="a file whose text becomes the resume prompt "
                              "(four-file form; refused together with --spec)")
