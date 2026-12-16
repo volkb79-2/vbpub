@@ -98,7 +98,7 @@ def repo(tmp_path, monkeypatch, shared_test_repo_read_lock):
 def _declare_modes(
     repo_root: Path,
     *,
-    deploy_lines: tuple[str, ...] = ('default_mode = "normal"',),
+    deploy_lines: str | tuple[str, ...] = ('default_mode = "normal"',),
     tables: str = MODES_TABLES,
 ) -> Path:
     """Declare the modes in the CONSUMER's committed global config.
@@ -110,7 +110,8 @@ def _declare_modes(
     path = repo_root / "ciu.global.defaults.toml.j2"
     text = path.read_text(encoding="utf-8")
     assert 'log_level = "INFO"' in text, "fixture global config shape changed"
-    insertion = "".join(f"\n{line}" for line in deploy_lines)
+    lines = (deploy_lines,) if isinstance(deploy_lines, str) else tuple(deploy_lines)
+    insertion = "".join(f"\n{line}" for line in lines)
     text = text.replace('log_level = "INFO"', 'log_level = "INFO"' + insertion, 1)
     path.write_text(text + tables, encoding="utf-8")
     return path

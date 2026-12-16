@@ -3844,7 +3844,7 @@ def main(argv: Optional[list] = None) -> int:
     # CIU-249: a shipped stack renders NO ciu template, so there is no file
     # set for a mode to select. Refuse the combination rather than accept a
     # flag that would do nothing (a masked default, not a safety net).
-    if args.shipped and args.mode:
+    if args.shipped and getattr(args, "mode", None):
         print(
             "[ERROR] [CIU-249] --mode has no meaning with --shipped: a shipped "
             "stack renders no CIU template, so there is no file set to select",
