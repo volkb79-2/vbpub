@@ -459,14 +459,23 @@ assert "Context pressure is rising" in ctl_low and "from 200k on, plan a volunta
 assert "compact-resume.sh" not in ctl_low and "FORCED" not in ctl_low and "STOP voluntarily" not in ctl_low, ctl_low
 # 200k INFORM: a voluntary stop for compaction at the next semantic boundary, not yet forced
 assert "[controller] Past 200k:" in ctl_inform and "reach a voluntary stop for compaction" in ctl_inform, ctl_inform
-assert "good compaction point" in ctl_inform and "compact-resume.sh DETACHED on your own pane" in ctl_inform, ctl_inform
+assert "good compaction point" in ctl_inform and "ctl compact --pane" in ctl_inform, ctl_inform
 assert "FORCED" not in ctl_inform and "second reminder" not in ctl_inform, ctl_inform
 # 250k: the same reminder with a stronger urge, and it names the forced yield
 assert "[controller] Past 250k (second reminder, more urgent)" in ctl_urge and "STOP voluntarily" in ctl_urge, ctl_urge
-assert "At 300k a yield is FORCED" in ctl_urge and "compact-resume.sh DETACHED" in ctl_urge, ctl_urge
+assert "At 300k a yield is FORCED" in ctl_urge and "ctl compact --pane" in ctl_urge, ctl_urge
 # 300k: the forced yield, with the grace and what is still allowed
 assert "FORCED YIELD: past 300k. 5 more tool calls pass, then every tool call is DENIED" in ctl_force, ctl_force
-assert "compact-resume launch" in ctl_force and "Write/Edit under the state directory" in ctl_force, ctl_force
+assert "the `ctl compact` call" in ctl_force and "Write/Edit under the state directory" in ctl_force, ctl_force
+# AGC-46: THE WITNESS. The note a session READS at 200k+ must name the ATOMIC verb and its ONE-call
+# form, and must NOT instruct the old helper launch: the path an agent follows is the path the note
+# prints, and the note that printed `launch scripts/controller/compact-resume.sh` produced four
+# separate writes (measured twice by the operator). The helper stays named only as the FALLBACK.
+for text in (ctl_inform, ctl_urge, ctl_force):
+    assert "ctl compact --pane" in text and "--spec -" in text, text
+    assert "ONE call" in text, text
+    assert "launch scripts/controller/compact-resume.sh" not in text, text
+assert "FALLBACK" in ctl_inform and "compact-resume.sh" in ctl_inform, ctl_inform
 # the removed 500k/650k ceilings and the old wording are gone from every controller note
 for text in (ctl_low, ctl_inform, ctl_urge, ctl_force):
     assert "500k" not in text and "650k" not in text and "ceiling" not in text and "set READY" not in text, text
@@ -542,7 +551,8 @@ notes 199999 claude-opus-5-5
 not_contains 'voluntary stop for compaction at the next' 'one token below 200000 is still the low wording' "$ROOT/n.out"
 notes 200000 claude-opus-5-5
 contains "$ROOT/n.out" 'reach a voluntary stop for compaction at the next semantic boundary' 'exactly 200000 INFORMs the controller'
-contains "$ROOT/n.out" 'compact-resume.sh DETACHED' 'the INFORM note names the detached launch'
+contains "$ROOT/n.out" 'ctl compact --pane' 'the INFORM note names the atomic verb in its ONE-call form'
+not_contains 'launch scripts/controller/compact-resume.sh' 'the INFORM note does not instruct the old helper launch' "$ROOT/n.out"
 not_contains 'FORCED' 'the INFORM note does not force' "$ROOT/n.out"
 notes 249999 claude-opus-5-5
 not_contains 'more urgent' 'one token below 250000 is the first reminder' "$ROOT/n.out"
@@ -1119,7 +1129,7 @@ contains "$FAKE_EXTRACT_LOG" '--tail-prose-tokens 7000' \
 [[ ! -e $ROOT/elsewhere/.controller-state ]] || fail 'the hook wrote under the cwd'
 
 # 18. pre-tool-use, the forced yield: 5 grace calls from 300k, then every call is denied except the
-#     handover itself (Write/Edit under the state dir or plan.yaml, the compact-resume launch).
+#     handover itself (Write/Edit under the state dir or plan.yaml, the atomic `ctl compact` call).
 PT=$ROOT/state-pt
 mkdir -p "$PT"
 python3 "$ROOT/mk.py" "$ROOT/pt-hi.jsonl" 300000
@@ -1244,8 +1254,11 @@ for launch in \
 done
 # the deny reason carries a copy-paste template with the state dir in it (H1)
 pt "$ROOT/pt-hi.jsonl" s1 Bash '{"command":"ls"}'
-is_denied_with "$LAUNCH_SCRIPT" "$PT/compact-guidance.txt" "under the state dir" "ONE bare command" \
+is_denied_with "$LAUNCH_SCRIPT" "$PT/compact-guidance.txt" "under the state dir" "ONE call" \
   || fail 'the deny reason does not carry the launch template of H1'
+contains "$ROOT/pt.out" "ctl compact --pane" 'the deny reason names the ATOMIC verb, not only the superseded helper'
+contains "$ROOT/pt.out" "--spec -" 'the deny reason carries the ONE-call form'
+contains "$ROOT/pt.out" "FALLBACK" 'the deny reason keeps the helper as the FALLBACK, not as the instruction'
 # shellcheck disable=SC2016
 for bad in \
   "$LAUNCH_SCRIPT %13 g p l; rm -rf /x" \
@@ -1273,6 +1286,53 @@ for chained in \
   pt "$ROOT/pt-hi.jsonl" s1 Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$chained")"
   is_denied || fail "a lone '&' chained a second command past the allow-list: $chained"
 done
+# 18c. THE ATOMIC VERB AT THE FORCED YIELD (AGC-46). The pressure note and the deny reason both
+#      instruct `ctl compact --spec`; if that call were refused while the FIVE-CALL ritual it replaces
+#      (four Writes + the old helper) stayed allowed, the allow-list would invert the intent it exists
+#      for. The verb's payload is a HEREDOC and its body is a handover -- markdown that quotes shell
+#      commands, so it carries `;`, `|`, `$(...)` and backticks -- and the body is DATA: scanning it
+#      as command text would deny the call for its own CONTENT.
+COMPACT_VERB=$(python3 - "$HOOKS" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("ctx_hooks", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(Path(module.controller_dir()) / "ctl")
+PY
+)
+is_allowed_command() { # is_allowed_command <label> <command>
+  pt "$ROOT/pt-hi.jsonl" s1 Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$2")"
+  is_allowed || fail "the atomic verb was DENIED at the forced yield ($1): $2"
+}
+is_denied_command() { # is_denied_command <label> <command>: a deny, never allowed
+  pt "$ROOT/pt-hi.jsonl" s1 Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$2")"
+  is_denied || fail "a Bash call the allow-list must refuse was allowed ($1): $2"
+}
+# A handover body as a real one looks: a control operator, a pipe, a substitution and a backtick.
+# shellcheck disable=SC2016 # FIXTURE text on purpose: a real handover quotes these, unexpanded.
+HB='## RESUME HERE #4'$'\n''run `date -u`; git log | head -3; $(id)'
+verb_spec="$COMPACT_VERB compact --pane %13 --state-dir $PT --guidance compact-guidance.txt --prompt compact-prompt.txt --spec -"
+is_allowed_command 'a --spec file on STDIN' "$verb_spec < $PT/spec.md"
+is_allowed_command 'a QUOTED heredoc whose body is a handover' "$verb_spec <<'SPEC'"$'\n'"=== HANDOVER ==="$'\n'"$HB"$'\n''SPEC'
+is_allowed_command 'setsid nohup with one trailing & on its own line' "setsid nohup $verb_spec <<'SPEC'"$'\n''body'$'\n''SPEC'$'\n''&'
+is_allowed_command 'the ctl-compact.py backend spelled directly' "$COMPACT_VERB-compact.py --pane %13 --state-dir $PT --spec -"
+# `ctl` takes GLOBAL flags BEFORE the verb (`ctl -H claude compact …` is in ctl's own usage line),
+# so the allow-list must skip them to the verb word rather than require the verb in position 1: a
+# deny that also refuses a legitimate spelling of the command it exists to permit protects nothing.
+is_allowed_command 'the -H spelling of the verb' "$COMPACT_VERB -H claude compact --pane %13 --state-dir $PT --guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'"$'\n''body'$'\n''SPEC'
+is_allowed_command 'the -r spelling of the verb' "$COMPACT_VERB -r implementer compact --pane %13 --state-dir $PT --spec -"
+is_allowed_command 'a -- separator before the verb' "$COMPACT_VERB -- compact --pane %13 --state-dir $PT --spec -"
+# The other direction, and the one that matters most: what the hook STEERS AWAY FROM. A raw Bash
+# heredoc write of the handover (four of these were the observed ritual) is DENIED, and the same
+# content through the verb is ALLOWED. A chained command and a non-compact verb stay refused.
+is_denied_command 'a raw Bash heredoc write of HANDOFF.md' "cat >> $PT/HANDOFF.md <<'EOF'"$'\n'"$HB"$'\n''EOF'
+is_denied_command 'a second command chained after the verb' "$verb_spec < $PT/spec.md ; rm -rf $ROOT/victim"
+is_denied_command 'a non-compact ctl verb' "$COMPACT_VERB restart -H claude --compact"
+is_denied_command 'a non-compact ctl verb behind a GLOBAL flag' "$COMPACT_VERB -H claude restart --compact"
+is_denied_command 'ctl help, which is a flag not a verb' "$COMPACT_VERB --help"
+is_denied_command 'an UNQUOTED heredoc whose body expands' "$verb_spec <<SPEC"$'\n'"\$(id)"$'\n''SPEC'
+is_denied_command 'an unterminated heredoc' "$verb_spec <<'SPEC'"$'\n''no terminator'
 # The H1 allow-list: what an interactive controller really needs once the grace is used. Read is a
 # READ-ONLY pass (the harness refuses an Edit of a file this conversation did not Read, and
 # resume-read.sh prints HANDOFF.md through a Bash call, so no Read is registered for it).

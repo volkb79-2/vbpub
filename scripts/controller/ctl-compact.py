@@ -569,15 +569,27 @@ def check_texts(texts: dict[str, str], resume_prompt_text: str) -> None:
         raise Refusal("the resume prompt names no first action; a successor would start adrift")
 
 
-def file_report(elements: dict[str, Path], resume_prompt: Path) -> dict[str, Any]:
+def file_report(elements: dict[str, Path], resume_prompt: Path,
+                in_memory: dict[str, tuple[str, str]] | None = None) -> dict[str, Any]:
     """What landed on disk, for the JSON report. It REFUSES only on a write that did not land
-    (an empty file after an atomic write is a failed write, not a caller mistake)."""
+    (an empty file after an atomic write is a failed write, not a caller mistake).
+
+    `in_memory` carries an element whose text came from the `--spec` payload: a payload has no
+    element file to read back, and `--spec -` has no path at all, so such an element is reported by
+    its SOURCE and its byte count. Reading a placeholder path here was the AGC-46 traceback -- it
+    fired in step 3, AFTER all four elements had landed, which turned the atomic verb into four
+    manual steps plus a second call.
+    """
     checks: dict[str, Any] = {}
     for name, path in elements.items():
         text = path.read_text(encoding="utf-8")
         if not text.strip():
             raise Refusal(f"{name} was written empty: {path}; the write did not land")
         checks[name] = {"path": str(path), "bytes": len(text.encode())}
+    for name, (source, text) in (in_memory or {}).items():
+        if not text.strip():
+            raise Refusal(f"{name} is empty: the {source} payload carried nothing for it")
+        checks[name] = {"source": source, "bytes": len(text.encode())}
     prompt_text = resume_prompt.read_text(encoding="utf-8")
     referenced = re.findall(r"(/[\w./-]+\.(?:md|sh|txt))", prompt_text)
     checks["resume_prompt"] = {"path": str(resume_prompt), "bytes": len(prompt_text.encode()),
@@ -670,6 +682,9 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # pane report a pane failure when the payload was the thing that was wrong.
     separate = (args.handover_block, args.guidance_text, args.prompt_text, args.state_text)
     spec_sections: dict[str, str] | None = None
+    # The payload's SOURCE label when the four elements came from `--spec`: a payload is not an
+    # element ON DISK, so it is reported by source and bytes, never as a path (AGC-46).
+    spec_source: str | None = None
     if args.spec:
         if any(given is not None for given in separate):
             raise Refusal(
@@ -678,6 +693,7 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
                 "authorities for one element is how one of them silently wins"
             )
         spec_sections = read_spec(args.spec)
+        spec_source = "<stdin>" if args.spec == "-" else args.spec
     elif any(given is None for given in (args.handover_block, args.prompt_text, args.state_text)):
         # THREE are required, not four: --guidance-text is optional (AGC-39), and its absence is
         # the bare `/compact`. Saying "all four" here would refuse the very form the ticket wants.
@@ -694,10 +710,6 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         guidance_text = spec_sections["GUIDANCE"] + "\n"
         prompt_text = spec_sections["PROMPT"] + "\n"
         section_text = spec_sections["STATE"] + "\n"
-        if handover_block is None:
-            # `block` is no longer a file when it came from the spec, and the elements report
-            # names its path. A spec run names the payload instead, so nothing pretends a path.
-            handover_block = Path(args.spec) if args.spec != "-" else Path("<stdin>")
     else:
         block = handover_block.read_text(encoding="utf-8")
         # Each *_text argument is a PATH whose CONTENT becomes the element (measured defect
@@ -707,7 +719,8 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         prompt_text = read_element_text(args.prompt_text)
         section_text = read_element_text(args.state_text)
     if not block.strip():
-        raise Refusal(f"{handover_block} is empty; a handover block with nothing in it is not a block")
+        raise Refusal(f"{spec_source or handover_block} is empty; a handover block with nothing in "
+                      "it is not a block")
     # GUIDANCE IS OPTIONAL (AGC-39): absent or empty means a BARE `/compact`. The hook re-primes
     # the session already, so a guidance is normally a hand-typed copy of facts it delivers, typed
     # from the context the compaction exists to relieve. `guidance_mode` records which form this
@@ -771,10 +784,17 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # deciding site.
     # Only elements that EXIST are reported: in bare mode there is no guidance file, and listing
     # a path that was deliberately not written would be a false receipt.
-    reported = {"handover_block": handover_block, "resume_prompt": prompt_path}
+    reported: dict[str, Path] = {"resume_prompt": prompt_path}
     if guidance_mode == "typed":
         reported["guidance"] = guidance
-    checks = file_report(reported, prompt_path)
+    in_memory: dict[str, tuple[str, str]] = {}
+    if spec_source is not None:
+        # The handover text came from the payload: no element file holds it, so it is reported by
+        # source. A four-file run named its own input file, which is re-read exactly as before.
+        in_memory["handover_block"] = (spec_source, block)
+    else:
+        reported["handover_block"] = handover_block
+    checks = file_report(reported, prompt_path, in_memory)
 
     # Step 4: the detached helper. setsid, so closing this harness cannot take it down with it.
     log = log_path
