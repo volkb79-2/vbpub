@@ -81,6 +81,7 @@ files=(
   "$SCRIPT_DIR/test-review-adjudication.sh"
   "$SCRIPT_DIR/test-hardening-tools.sh"
   "$SCRIPT_DIR/test-gate-slots.sh"
+  "$SCRIPT_DIR/test-gate-occupancy.sh"
   "$SCRIPT_DIR/test-ctx-hooks.sh"
   "$SCRIPT_DIR/test-mutations.sh"
   "$SCRIPT_DIR/test-skills-sync.sh"
@@ -149,6 +150,9 @@ bash "$SCRIPT_DIR/test-pi-review.sh" || exit $?
 bash "$SCRIPT_DIR/test-controller-config.sh" || exit $?
 bash "$SCRIPT_DIR/test-hardening-tools.sh" || exit $?
 bash "$SCRIPT_DIR/test-gate-slots.sh" || exit $?
+# AGC-56: remote-gate admission occupancy is read from the flock plus the holder record, never from an
+# mtime; `ctl gate-slots` forwards that read. Registered here so it cannot regress silently.
+bash "$SCRIPT_DIR/test-gate-occupancy.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctx-hooks.sh" || exit $?
 bash "$SCRIPT_DIR/test-skills-sync.sh" || exit $?
 # The DEPLOY half (PLAN-2026-12-PRODUCT.md §4b/§5): it builds a tree and holds it to
