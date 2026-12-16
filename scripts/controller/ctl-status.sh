@@ -110,12 +110,23 @@ PY
     # moment the reviewer settles, but the wrapper adjudicates after that, so a
     # row read from `.done` alone shows a review about to be refused as finished
     # (AGC-30 #4). Checked FIRST, for that same reason.
-    if [[ -f $CONTROLLER_HOME/runs/$name.review ]]; then
+    # The file-backed agctl scanner skips directory-shaped records; this shell
+    # reader instead makes a legacy .review/ directory an anomaly, so `.done`
+    # cannot certify that ambiguous name as finished.
+    receipt_path=$CONTROLLER_HOME/runs/$name.review
+    review_path_kind "$receipt_path" || { echo "cannot classify review receipt path: $receipt_path" >&2; exit 2; }
+    # shellcheck disable=SC2154 # review_path_kind sets the shared classification
+    if [[ $review_path_class == receipt ]]; then
       printf '  %s route=%s REVIEW-NOT-ADJUDICATED (%s) age=%s\n' "$name" "$route" \
-        "$(review_receipt_state "$CONTROLLER_HOME/runs/$name.review")" "$(age "$mtime")"
-    elif [[ -e $CONTROLLER_HOME/runs/$name.review ]]; then
-      printf '  %s route=%s REVIEW-RECEIPT-ANOMALY (%s exists but is not a regular file; adjudication state cannot be read) age=%s\n' \
-        "$name" "$route" "$CONTROLLER_HOME/runs/$name.review" "$(age "$mtime")"
+        "$(review_receipt_state "$receipt_path")" "$(age "$mtime")"
+    elif [[ $review_path_class != absent ]]; then
+      if [[ -L $receipt_path ]]; then
+        anomaly="is a symlink (resolved target: ${review_path_resolved:-unresolved}); adjudication state cannot be trusted"
+      else
+        anomaly="exists as $review_path_class, not a regular receipt; adjudication state cannot be read"
+      fi
+      printf '  %s route=%s REVIEW-RECEIPT-ANOMALY (%s %s) age=%s\n' \
+        "$name" "$route" "$receipt_path" "$anomaly" "$(age "$mtime")"
     elif [[ -f $CONTROLLER_HOME/runs/$name.done ]]; then
       printf '  %s route=%s %s age=%s\n' "$name" "$route" \
         "$(done_state "$CONTROLLER_HOME/runs/$name.done")" "$(age "$mtime")"

@@ -760,6 +760,9 @@ controller_run_retire_records() {
   # directory moves whole and a second `mv` into the same archive would nest.
   local name=${1:-} keep_review=${2:-0} runs=${CONTROLLER_RUNS_DIR:-} stamp archive extension found=0
   [[ -n $name && -n $runs && ( $keep_review == 0 || $keep_review == 1 ) ]] || return 2
+  # Use the same shape check as resume: legacy material is preserved as review
+  # evidence, a regular .review is the receipt, and symlinks are anomalies.
+  inspect_review_material "$runs" "$name" || return 2
   stamp=$(date -u +%Y%m%dT%H%M%S)
   archive=$runs/retired/$name/$stamp
   while IFS= read -r extension; do
@@ -1488,6 +1491,83 @@ review_material_path() {
   printf '%s/%s.review-d\n' "$runs_dir" "$name"
 }
 
+# Classify either spelling of review state in one place. A .review regular file
+# is the receipt; a .review directory is legacy material; .review-d must be a
+# directory. Symlinks are always anomalies: test -L before -e, resolve for
+# diagnostics even when dangling, and never trust the target.
+review_path_kind() {
+  local path=${1:-} base resolved=''
+  review_path_class=''
+  review_path_resolved=''
+  [[ -n $path ]] || return 2
+  base=${path##*/}
+  if [[ -L $path ]]; then
+    resolved=$(readlink -m -- "$path" 2>/dev/null || :)
+    review_path_class=anomaly
+    review_path_resolved=$resolved
+    return 0
+  fi
+  if [[ ! -e $path ]]; then
+    review_path_class=absent
+    return 0
+  fi
+  case $base in
+    *.review)
+      if [[ -f $path ]]; then review_path_class=receipt
+      elif [[ -d $path ]]; then review_path_class=legacy-material
+      else review_path_class=anomaly
+      fi
+      ;;
+    *.review-d)
+      if [[ -d $path ]]; then review_path_class=material
+      else review_path_class=anomaly
+      fi
+      ;;
+    *) return 2 ;;
+  esac
+}
+
+# Resume and retirement share this validation: a receipt is not material, both
+# directory spellings are review evidence, and every unexpected shape refuses
+# rather than letting a review resume with implementer tools.
+inspect_review_material() {
+  local runs_dir=$1 name=$2 path before_state
+  [[ -n $runs_dir && -n $name ]] || return 2
+  review_material_present=0
+  for path in "$runs_dir/$name.review" "$runs_dir/$name.review-d"; do
+    review_path_kind "$path" || return 2
+    case $review_path_class in
+      absent | receipt) continue ;;
+      legacy-material | material) ;;
+      anomaly)
+        if [[ -L $path ]]; then
+          printf 'cannot establish review mode: review path is a symlink: %s (resolves to %s)\n' \
+            "$path" "${review_path_resolved:-unresolved}" >&2
+        else
+          printf 'cannot establish review mode: review path is not a supported receipt or material directory: %s\n' \
+            "$path" >&2
+        fi
+        return 2
+        ;;
+    esac
+    if [[ ! -r $path || ! -x $path ]]; then
+      printf 'cannot establish review mode: review material directory is unreadable or not searchable: %s\n' \
+        "$path" >&2
+      return 2
+    fi
+    before_state=$path/before-state.txt
+    if [[ -e $before_state || -L $before_state ]]; then
+      if [[ -L $before_state || ! -f $before_state || ! -r $before_state ]]; then
+        printf 'cannot establish review mode: review before-state is unreadable or not a regular file: %s\n' \
+          "$before_state" >&2
+        return 2
+      fi
+    fi
+    # shellcheck disable=SC2034 # exported result read by h-pi-job and retirement logic
+    review_material_present=1
+  done
+}
+
 # The owner side, BEFORE the child is launched: claim the name's receipt with a
 # PENDING state, so a poll taken while the child runs reads NOT-ADJUDICATED
 # rather than either "finished" (wrong) or "no record at all" (indistinguishable
@@ -1496,6 +1576,12 @@ review_material_path() {
 review_receipt_pending() {
   local path=$1 what=${2:-} pid='' ticks=''
   [[ -n $path ]] || return 2
+  review_path_kind "$path" || return 2
+  [[ $review_path_class == absent ]] || {
+    printf 'cannot claim review receipt path that is not absent: %s (%s)\n' \
+      "$path" "$review_path_class" >&2
+    return 2
+  }
   # The wrapper's OWN pid, not `$$`: every helper is called from a function, so
   # `$$` would be the shell that started the wrapper and a subshell's pid would
   # answer for a process that has already gone. BASHPID is the process the
@@ -1521,6 +1607,26 @@ review_receipt_pending() {
 # keys each run name on a set EXTENSIONS and a second suffix would split a
 # review across two names. AGC-38 keeps that short receipt spelling by moving the
 # bulky material directory to `<run>.review-d/`; the scanner skips directories.
+# A pi-impl child may ignore the receipt and material that its review wrapper
+# created for THIS launch only when the pending receipt names its exact parent
+# process and that parent's current /proc start ticks still match. No environment
+# flag is consulted: a direct caller can export any value, but cannot make its
+# parent match a receipt already claimed by a different live process.
+review_receipt_owned_by_parent() {
+  local path=$1 parent_pid=${PPID:-} owner_pid='' owner_ticks='' state='' token live_ticks
+  [[ -n $path && $parent_pid =~ ^[0-9]+$ && -f $path && ! -L $path && -r $path ]] || return 1
+  while IFS= read -r token; do
+    case $token in
+      STATE=*) state=${token#STATE=} ;;
+      OWNER_PID=*) owner_pid=${token#OWNER_PID=} ;;
+      OWNER_START_TICKS=*) owner_ticks=${token#OWNER_START_TICKS=} ;;
+    esac
+  done < "$path" || return 1
+  [[ $state == PENDING && $owner_pid == "$parent_pid" && $owner_ticks =~ ^[0-9]+$ ]] || return 1
+  live_ticks=$(controller_pid_start_ticks "$parent_pid" 2>/dev/null) || return 1
+  [[ $live_ticks == "$owner_ticks" ]]
+}
+
 review_receipt_clear() {
   local path=$1
   [[ -n $path ]] || return 2

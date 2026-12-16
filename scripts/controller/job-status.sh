@@ -86,8 +86,18 @@ for run in "${runs[@]}"; do
     exit 2
   }
 done
+review_path_classes=()
+for run in "${runs[@]}"; do
+  review_path_kind "$CONTROLLER_RUNS_DIR/$run.review" || {
+    echo "cannot classify review receipt path: $CONTROLLER_RUNS_DIR/$run.review" >&2
+    exit 2
+  }
+  # shellcheck disable=SC2154 # review_path_kind sets the shared classification
+  review_path_classes+=("$review_path_class")
+done
 
-python3 - "$CONTROLLER_RUNS_DIR" "$stall_seconds" "$hung_tool_seconds" "$base_ref" "${runs[@]}" <<'PY'
+python3 - "$CONTROLLER_RUNS_DIR" "$stall_seconds" "$hung_tool_seconds" "$base_ref" \
+  "${runs[@]}" --review-path-kinds "${review_path_classes[@]}" <<'PY'
 import json
 import os
 import sys
@@ -97,7 +107,12 @@ from pathlib import Path
 runs_dir = Path(sys.argv[1])
 stall_limit = int(sys.argv[2])
 hung_limit = int(sys.argv[3])
-names = sys.argv[5:]
+kind_marker = sys.argv.index("--review-path-kinds", 5)
+names = sys.argv[5:kind_marker]
+review_path_classes = sys.argv[kind_marker + 1 :]
+if len(names) != len(review_path_classes):
+    raise SystemExit("internal error: review receipt classifications do not match run names")
+receipt_kinds = dict(zip(names, review_path_classes))
 now = int(time.time())
 
 
@@ -568,15 +583,19 @@ for name in names:
     # first would report FINISHED for exactly the window this receipt exists to
     # cover. While the receipt is present the review is NOT finished, whatever
     # `.done` says (AGC-30 #4).
+    # This shell reader flags a legacy .review/ directory as an anomaly. agctl's
+    # file-backed scanner does not treat directories as records and can report
+    # `.done` as ENDED for the same shape; that difference is intentional.
     receipt = runs_dir / f"{name}.review"
-    if receipt.is_file():
+    receipt_kind = receipt_kinds[name]
+    if receipt_kind == "receipt":
         state, what = receipt_state(receipt)
         print(receipt_line(name, state, what))
         continue
-    if receipt.exists():
+    if receipt_kind != "absent":
         print(
-            f"{name}: REVIEW-RECEIPT-ANOMALY ({receipt} exists but is not a regular file; "
-            "adjudication state cannot be read)"
+            f"{name}: REVIEW-RECEIPT-ANOMALY ({receipt} exists as {receipt_kind}, "
+            "not a regular receipt; adjudication state cannot be read)"
         )
         continue
     if (runs_dir / f"{name}.done").is_file():

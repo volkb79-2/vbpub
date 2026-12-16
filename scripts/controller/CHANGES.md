@@ -7,10 +7,15 @@ no separate version number, so entries are grouped by the work that landed.
 ## [Unreleased]
 
 ### Review material and receipt have distinct paths (2026-12-15, AGC-38)
-- The bulky review material is now `<run>.review-d/`; `<run>.review` remains the receipt. This avoids the file/directory collision while preserving the name readers already spell. Existing `<run>.review/` directories are not migrated; the shell readers report them as unreadable receipt anomalies.
+- The bulky review material is now `<run>.review-d/`; `<run>.review` remains the receipt. This avoids the file/directory collision while preserving the name readers already spell. Existing `<run>.review/` directories are not migrated; resume treats them as legacy review-mode evidence, while shell receipt readers report them as anomalies.
 - `review_receipt_pending` fails closed when it cannot write, and `h-pi-review.sh` refuses before launching. `job-check.sh`, `job-status.sh`, and `ctl-status.sh` distinguish regular pending receipts from non-file anomalies and name the concrete path.
 - Forced reuse archives both review paths with the retired run, so a killed wrapper's stale receipt and the prior material cannot affect the new run. `agctl`'s `EXTENSIONS` is unchanged; its scanner skips the `.review-d/` directory.
 - Witnesses cover simultaneous material/receipt creation, failed claims, legacy-directory anomalies, stale-receipt forcereuse, and the scanner's directory behavior.
+
+### AGC-38 fix round 2 (2026-12-15)
+- Removed the caller-forgeable `PI_REVIEW_WRAPPER` bypass. The child recognizes the wrapper's current receipt/material only when the pending receipt's owner PID and start ticks match its live parent; direct environment values cannot suppress evidence checks.
+- Centralized receipt/material shape classification in `lib.sh`: legacy `.review/` and current `.review-d/` directories are mode evidence, `.review` regular files are receipts, and symlinks are anomalies even when dangling. Failed receipt claims occur before material rendering, and Codex name preflight now uses the same classifier.
+- The file-backed `agctl` scanner intentionally continues to ignore directory-shaped material; shell status/check readers flag it as an anomaly. Documentation records this difference. Regression witnesses cover direct flag forgery, legacy resume/retirement, failed-claim cleanup, Codex receipt-only collision, and dangling symlinks in all three readers.
 
 ### A review's completion is its OWNER's receipt, not the child's `.done` (2026-12-15, AGC-30 #4)
 - `h-pi-job.sh` writes `EXIT=<rc> OUTCOME=<class>` as `<run>.done` the instant the reviewer's

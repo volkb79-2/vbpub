@@ -9,7 +9,7 @@ unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CO
 unset PI_ROUTE PI_MODEL PI_THINKING PI_SESSION_DIR OPENDESIGN_API_KEY_VOLKER OPENDESIGN_API_KEY_GITHUB2
 # The run mode (PI_RUN_MODE) must not be decided by an ambient value: every check
 # here names the contract it launches under.
-unset PI_RUN_MODE
+unset PI_RUN_MODE PI_REVIEW_WRAPPER
 # The pi seams pi-review.sh exports for its own child, and the review budget: an
 # ambient PI_EXTRA_ARGS (which is exactly what a review launcher leaves in a
 # controller shell) would refuse or widen every launch this check makes.
@@ -3001,6 +3001,80 @@ check_mode_record_missing_reads_review_evidence() {
   assert_mode_prompt implementer 'pre-existing resume' mode-pre-existing
 }
 
+check_forged_review_wrapper_flag_does_not_skip_evidence() {
+  local runs=$CONTROLLER_ROOT/runs name=forged-review-wrapper before
+  clean_worktree
+  mkdir -p "$runs/$name.review-d"
+  printf 'head=prior-review\n' > "$runs/$name.review-d/before-state.txt"
+  printf 'STATE=PENDING\nOWNER_PID=999999\nOWNER_START_TICKS=1\nWHAT=old review\n' \
+    > "$runs/$name.review"
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    PI_REVIEW_WRAPPER=1 CONTROLLER_OD_STATE="$ROOT/forged-review-wrapper-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=forged-review-wrapper-session FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" "$name"
+  contains "$ROOT/focused-command.out" "controller run name already has evidence: $name" \
+    'a direct caller cannot forge review-wrapper ownership with PI_REVIEW_WRAPPER=1'
+  [[ $(pi_invocations) == "$before" ]] || fail 'a forged review-wrapper flag launched pi'
+  [[ -f $runs/$name.review && -f $runs/$name.review-d/before-state.txt ]] \
+    || fail 'the evidence refusal changed existing review artifacts'
+}
+
+check_legacy_review_material_resume_is_review() {
+  local runs=$CONTROLLER_ROOT/runs name=legacy-review-material-only session=legacy-review-material-session before
+  clean_worktree
+  mkdir -p "$runs/$name.review"
+  printf 'head=legacy\n' > "$runs/$name.review/before-state.txt"
+  printf '%s\n' "$session" > "$runs/$name.thread"
+  [[ ! -e $runs/$name.mode && ! -e $runs/session-modes/$session ]] \
+    || fail 'the legacy review resume fixture unexpectedly has mode evidence'
+  before=$(pi_invocations)
+  expect_rc 2 env PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    PI_RUN_MODE=implementer PI_LIVE=0 CONTROLLER_OD_STATE="$ROOT/legacy-review-implementer-state.json" \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$session" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" "$name" resume "$session"
+  contains "$ROOT/focused-command.out" 'has review material and cannot be resumed in implementer mode' \
+    'legacy .review directory evidence refuses an implementer resume'
+  [[ $(pi_invocations) == "$before" ]] || fail 'legacy review material resumed with implementer tools'
+  argv_reset
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/legacy-review-resume-state.json" PI_LIVE=0 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID="$session" FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" "$name" resume "$session" \
+    > "$ROOT/$name.launch.log" 2>&1 < /dev/null \
+    || fail 'legacy review material without a mode record did not resume safely as review'
+  assert_review_argv 'legacy review material resume'
+  contains "$ROOT/$name.launch.log" 'has review material but no mode record' \
+    'legacy material is reported as the fail-closed review source'
+  [[ $(cat "$runs/$name.mode") == review ]] \
+    || fail 'legacy review material was resumed or recorded as implementer'
+}
+
+check_legacy_review_material_retirement_preserves_review_mode() {
+  local runs=$CONTROLLER_ROOT/runs name=legacy-review-retire old_session=legacy-review-retired-session archive
+  clean_worktree
+  mkdir -p "$runs/$name.review" "$runs/session-modes"
+  printf 'head=legacy-retire\n' > "$runs/$name.review/before-state.txt"
+  printf '%s\n' "$old_session" > "$runs/$name.thread"
+  printf 'EXIT=137 OUTCOME=ERROR\n' > "$runs/$name.done"
+  [[ ! -e $runs/$name.mode && ! -e $runs/session-modes/$old_session ]] \
+    || fail 'the legacy retirement fixture unexpectedly has mode evidence'
+  PATH="$ROOT/bin:$PATH" HOME="$HOME_ROOT" PI_ROUTE=deepseek-pi-volker \
+    CONTROLLER_OD_STATE="$ROOT/legacy-review-retire-state.json" PI_LIVE=0 CONTROLLER_RUN_FORCE=1 \
+    FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
+    FAKE_PI_SESSION_ID=legacy-review-retirement-replacement FAKE_PI_RC=0 \
+    "$SRC" "$WORKTREE" "$PROMPT" "$name" > "$ROOT/$name.launch.log" 2>&1 < /dev/null \
+    || { cat "$ROOT/$name.launch.log" >&2; fail 'forced retirement of legacy review material failed'; }
+  archive=$(find "$runs/retired/$name" -mindepth 1 -maxdepth 1 -type d -print -quit)
+  [[ -n $archive && -f $archive/$name.review/before-state.txt ]] \
+    || fail 'forced retirement did not preserve the legacy material directory'
+  [[ $(cat "$runs/session-modes/$old_session") == review ]] \
+    || fail 'retirement did not preserve review mode inferred from legacy material'
+}
+
 check_mode_review_material_unreadable() {
   local runs=$CONTROLLER_ROOT/runs session=unreadable-review-material-session before
   clean_worktree
@@ -3013,8 +3087,11 @@ check_mode_review_material_unreadable() {
     FAKE_FIXTURE_DIR="$SCRIPT_DIR/fixtures" FAKE_PI_STREAM="$SCRIPT_DIR/fixtures/pi-success.jsonl" \
     FAKE_PI_SESSION_ID="$session" FAKE_PI_RC=0 \
     "$SRC" "$WORKTREE" "$PROMPT" unreadable-review-material resume "$session"
-  contains "$ROOT/focused-command.out" 'review material directory is unreadable or not searchable' \
-    'a review-material path that cannot be searched is refused as unreadable state'
+  # A regular FILE at the material spelling is now classified as an ANOMALY (AGC-38/r2), not
+  # as "an unreadable directory": the helper distinguishes receipt / legacy-material / material
+  # / anomaly, and the message names which shape it found. The refusal is the subject.
+  contains "$ROOT/focused-command.out" 'review path is not a supported receipt or material directory' \
+    'a review-material path that is not a material directory is refused as unusable state'
   [[ $(pi_invocations) == "$before" ]] || fail 'an unreadable review-material path launched pi'
   [[ ! -e $runs/unreadable-review-material.lock ]] \
     || fail 'an unreadable review-material path claimed the run name'
@@ -3518,6 +3595,9 @@ check_run_mode() {
   check_mode_session_record_resume
   check_mode_session_implementer_unchanged
   check_mode_record_missing_reads_review_evidence
+  check_legacy_review_material_resume_is_review
+  check_legacy_review_material_retirement_preserves_review_mode
+  check_forged_review_wrapper_flag_does_not_skip_evidence
   check_mode_review_material_unreadable
   check_implementer_mode_unchanged
 }

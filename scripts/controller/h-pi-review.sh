@@ -219,10 +219,9 @@ fi
 
 # The review material lives per RUN NAME, and its before-state is the only
 # record of what the tree looked like when an EARLIER review of that name
-# started. A retried review re-renders <run>.review-d/ BEFORE pi-impl.sh refuses
-# the name (it refuses a name that already has evidence), which would delete
-# that record and leave a before-state describing a launch that never started.
-# Refuse here, before a single byte of it is rewritten.
+# started. Refuse current material here before claiming the receipt or writing
+# anything; a legacy `.review/` directory is likewise rejected by the shared
+# receipt-shape check below, still before rendering starts.
 REVIEW_MATERIAL_DIR=$(review_material_path "$CONTROLLER_RUNS_DIR" "$name") || {
   printf 'cannot derive the review material path for run %s\n' "$name" >&2
   exit 2
@@ -479,6 +478,22 @@ prepare_review_material() {
   } > "$review_prompt" || return 1
   return 0
 }
+# Claim before rendering: if the receipt path is occupied, the refusal cannot
+# leave a fresh before-state that makes the next same-name attempt look old.
+# The report and prior-material refusals above still happen before any write.
+receipt=$(review_receipt_path "$CONTROLLER_RUNS_DIR" "$name")
+if ! review_receipt_pending "$receipt" "worktree=$worktree head=$(git -C "$worktree" rev-parse HEAD 2>/dev/null || printf '?')"; then
+  printf 'cannot claim the review receipt %s; nothing was launched\n' "$receipt" >&2
+  exit 2
+fi
+# An EXIT trap, not a list of exits: this wrapper has twenty of them, and a
+# missed one would leave a name permanently pending. Measured: bash runs an EXIT
+# trap on a TERM that reaches it, so a killed wrapper clears its claim too. A
+# KILL leaves the receipt behind, and the readers call that `orphaned` rather
+# than inventing a verdict from a dead owner.
+# shellcheck disable=SC2064 # the path is expanded NOW, deliberately: the trap must not depend on a later value
+trap 'review_receipt_clear "$receipt"' EXIT
+
 if ! prepare_review_material "$worktree"; then
   echo "cannot render the review material in $REVIEW_MATERIAL_DIR (.review-d); nothing was launched" >&2
   exit 2
@@ -514,19 +529,6 @@ budget_reason=''
 # a clean finish for a review that is about to be refused. The receipt is
 # cleared on EVERY way out (the trap below), so a reader's rule stays simple:
 # pending means un-adjudicated, and no pending receipt means the verdict stands.
-receipt=$(review_receipt_path "$CONTROLLER_RUNS_DIR" "$name")
-if ! review_receipt_pending "$receipt" "worktree=$worktree head=$(git -C "$worktree" rev-parse HEAD 2>/dev/null || printf '?')"; then
-  printf 'cannot claim the review receipt %s; nothing was launched\n' "$receipt" >&2
-  exit 2
-fi
-# An EXIT trap, not a list of exits: this wrapper has twenty of them, and a
-# missed one would leave a name permanently pending. Measured: bash runs an EXIT
-# trap on a TERM that reaches it, so a killed wrapper clears its claim too. A
-# KILL leaves the receipt behind, and the readers call that `orphaned` rather
-# than inventing a verdict from a dead owner.
-# shellcheck disable=SC2064 # the path is expanded NOW, deliberately: the trap must not depend on a later value
-trap 'review_receipt_clear "$receipt"' EXIT
-
 set -m
 # PI_REPORT is cleared: the reviewer cannot write the file, so pi-impl.sh must
 # not run its report check (that would always read NO-REPORT); the report is
@@ -534,7 +536,7 @@ set -m
 # than passed as an assignment: the sticky mode record is what a later resume
 # reads, and this launch must state its mode the same way every other launch
 # does.
-PI_REVIEW_WRAPPER=1 PI_ROUTE="$review_route" PI_REPORT='' \
+PI_ROUTE="$review_route" PI_REPORT='' \
   "$SCRIPT_DIR/pi-impl.sh" "$worktree" "$review_prompt" "$name" &
 launch_pid=$!
 set +m
