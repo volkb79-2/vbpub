@@ -30,6 +30,25 @@ and harness-agnostic. **Rule:** an adapter may not contain policy. If a decision
 harness's internals to make, that is a signal the shared layer is missing a canonical event, not
 a licence to branch on harness name.
 
+**Three surfaces, not one.** The measurement above is only half of what the framework must carry,
+and the existing product already has the other two (measured 2026-12-16):
+
+| surface | what it does | does NOT do |
+|---|---|---|
+| **adapter** | launch, tail the session stream, send/read keys, compact, exit | hold policy |
+| **guard** | intercept a tool call (pre-tool-use deny), show status, block a runaway | rewrite prompt text |
+| **injector** | write a steering line INTO the conversation so the model can read it | silently change the transcript |
+
+Role guidance is *inside the system prompt*, so a harness that has no in-process prompt
+hook (pi's extension host has one; a plain CLI agent does not) cannot be steered by text an
+adapter injects. **Therefore every generality that a model must READ (compaction advice,
+urgency, ack requests, the boundary contract) travels as a user-role message queued into the
+session, and the guard only ADDS a hard stop beside it.** This is measured, not assumed: agctl's
+Pi session adapter deliberately scans markers only in **user** messages (`pi_session.py`, and
+the test that pins it), because that is the one channel both a system hook and a CLI-only
+harness can write to. An aid that exists only as a hook is advisory on pi and unavailable
+everywhere else.
+
 ## 2. Prompt templates are COMPOSED, not authored per role
 
 Today `h-pi-job.sh:874-876` selects a rules file by an `if` chain on role, and a trailer example
@@ -88,9 +107,11 @@ So this section is **revised**, and the revision is the point of having done the
 shipping, but two of them are **thin on evidence** (§7 there: fresh-context reviewer vs
 self-review has no head-to-head study; "verify the fix" as its own round is unmeasured). So ship
 the two our practice actually uses and can defend — implement-with-self-review, and
-implement-then-separate-review — and treat the holistic/multi-stage profile as a NAME RESERVED
-FOR LATER, not an implemented workflow. **No workflow shape is to be hard-coded in Python before
-the executor exists.**
+implement-then-separate-review — and treat the holistic/multi-stage profile as an optional
+**controller-chosen** profile: a controller that judges the package warrants it selects it by
+name, and the operator may override the selection per instance in `~/.config/agctl/` or in the
+dispatch instruction. It is therefore **available but not default**, not a reserved word.
+**No workflow shape is to be hard-coded in Python before the executor exists.**
 
 ## 4. Live context advice — the monitor, the model, the contract
 
@@ -112,6 +133,39 @@ carry on" is a real question. `agctl/src/agctl/context/model.py` already holds a
 replays fixed vs adaptive vs never-reset vs clairvoyant policies. **What is missing is a pricing
 table for every model we run, and the wiring to a live feed.** Without per-model pricing the
 advisor cannot answer the question it exists to answer.
+
+**The price table is a small, operator-hand-edited file, not a feed (operator decision
+2026-12-16).** Model prices do not change on the timescale of a session, and the estate runs a
+short list today (deepseek-flash, luna, sol on exceptions). So:
+
+- **Where it lives and how it is shaped: `[[role_profile]]` tables in `agctl.toml`**
+  (`agctl/src/agctl/config.py` `ROLE_PROFILE_KEYS`), which ALREADY carry `fresh`, `cache_read`,
+  `output`, optional `cache_write`/`write_fraction`, plus `context_window`/`output_reserve` and
+  optional `compact_hint_percent`. That is the file to hand-edit; a new price store would be a
+  second home for one fact.
+- **When and how to edit:** a profile `id` is required and unique. The operator edits or adds a
+  `[[role_profile]]` per *(role, model)* they run and does NOT need to touch code. Hand-editing is
+  a sanctioned operator activity, not a stopgap.
+- **Two dynamic facts stay OUT of hand-edited TOML:** whether an account is ENTITLED to a model,
+  and the model's default EFFORT. Both are measured facts — `scripts/controller/model-defaults.json`
+  already holds them (measured 2026-11 and re-measured 2026-12-11 from the provider catalog and
+  the account identity) — and neither is a price.
+- **Which file the CURRENT code reads:** `$CONTROLLER_HOME/agctl.toml`, i.e. `~/controller/agctl.toml`
+  today, and `AGCTL_TOML` overrides it; `$CONTROLLER_HOME` defaults to `~/controller`.
+- **Which path it must MOVE to:** the deploy plan's end state is `~/.config/agctl/`
+  (`PLAN-2026-12-PRODUCT.md` §4). The reader does not look there today — it must gain
+  `~/.config/agctl/` first, legacy second WITH A WARNING on every legacy hit, so a rollout that
+  forgot to copy a value is visible rather than quietly right on one cockpit only. That is the
+  one code change this decision needs; the hand-editing workflow above is the same before and
+  after.
+- **Missing or unknown:** a price is never defaulted to zero. An unpriced model refuses (`fresh`/
+  `cache_read`/`output` are required profile keys), and an unknown model id is reported
+  `unavailable` with a reason rather than priced by a neighbouring row.
+
+Prices are `USD per million tokens`, list-price, as in the sibling usage tool
+(`nyxloom/src/nyxloom/session_extract/usage/usage-weights.toml`); that table is a dated
+*Claude-API* list and is NOT the agctl catalog. Do not reuse it for the estate's Codex/Pi
+models.
 
 ### 4c. Confidence gate, and why it matters
 
@@ -152,6 +206,37 @@ declines. `live.py` already names `orientation`, `productive`, `handoff` phases 
 stream is the next unit of work, and is to be done by measuring a real session, not by
 assuming.**
 
+### 4g. Lifetimes: the unit of comparison is one resume-to-yield interval
+
+One session is not the analysable unit — a **lifetime** is: the span from a resume (initial or
+successor) through productive work to a self-yield, a self-compaction or a session end. Every
+`AGCTL_STATE` marker is a boundary INSIDE a lifetime; the pair `ready -> preparing_handoff`
+delimits the productive part. The design consequences:
+
+- **Record the context size AT each marker**, not only the per-request growth. `Session` holds
+  `ready_context` and per-row `prompt_tokens` today; markers carry only `seq` and a productive-
+  request counter. A marker's context size is therefore the prompt of the request that PRECEDED
+  it, and the report must say so rather than interpolating.
+- **Compare lifetimes against each other, never sessions against sessions**, because the shape is
+  *task-, model- AND instruction-specific* (operator, 2026-12-16). A profile that looks wasteful
+  on a mechanical package and optimal on a research package is not a contradiction; it is the
+  signal that the estimator needs the task class as an input. So each lifetime is keyed by
+  `(role, model, effort, template/blocks, task class)` and an advice comparison across keys is a
+  comparison of DIFFERENT distributions, reported with the key, not averaged.
+- **The floor is a compound baseline, not one number** (operator question answered 2026-12-16 —
+  three separately reported numbers, no collapse):
+  1. `harness_floor` — system prompt + tool definitions + skills, as measured by the FIRST
+     request of a session with no user content;
+  2. `resume_floor` — the successor/resume package actually read in (STATE / HANDOFF / PLAN),
+     as `prompt(ready) - prompt(first request)`;
+  3. `ready_context` — the sum the agent must carry before productive work; the existing
+     `ready_context` field, reported AS a derived number so its two components are auditable.
+
+  Rationale: collapsing them hides the one term the product can CONTROL (the resume package —
+  `readback_budget_tokens` / the handoff budget in `context-policy.json`) inside two terms it
+  cannot. A single baseline would make "the successor started at 96k" actionable for nobody.
+  Cost is one extra numerator per session; the numbers come from data already recorded.
+
 ## 5. Model conformance ("does the model obey our instructions?") — accepted as design
 
 A **seldom/manually run acceptance suite** that qualifies a model (or a template change) before
@@ -164,6 +249,15 @@ we rely on it. Shape:
 - **Mechanical** scoring where possible (did it call tools? did it yield at a boundary? did it
   acknowledge or give a reason?); a **agent-judged** layer where it is not.
 - Secondary use: a **efficiency benchmark** — how well a model completes the task set.
+
+**The subject is the MODEL, not the (model, template) pair (operator decision 2026-12-16).** We
+choose a model for its intelligence, cost efficiency and suitability to a role and a task; the
+suite exists to validate that **our instruction set is honoured by that model**, so we can safely
+advise that model be run under agctl at all. Consequences: a template failure is a TEMPLATE
+defect to fix first (it is the cheaper side to change), and a green run is a statement about the
+model. Features that are safe unconditionally — supplying the model its own context-size
+numbers, the marker vocabulary, the tool-batching steer — are NOT what the suite gates; the suite
+gates the role rules that can be disobeyed.
 
 This exists because a template framework is only as good as the model's willingness to follow
 it. It is the answer to "how do we know our instructions still work after a model or prompt
@@ -213,3 +307,27 @@ these are enabled and with what thresholds; it never re-implements them.
 - Whether the conformance suite is one harness-agnostic task set or per-harness (§5).
 - The config key names for the confidence floor, urgency curve and continue-with-reason.
 - How urgency maps to a number (0-1? budget multiples?) — needs the cost model first.
+
+## 9. Where the prior simulator research already answered this
+
+The design above does not start from zero: `agctl/src/agctl/context/` is the adopted, reviewed
+compaction-economics engine. Durable references, so a later session does not re-derive them:
+
+- **Reviewed semantics and reference figures:** `~/controller/work/compaction-simulator-v2/REVIEW.md`
+  (+ `src/compaction_sim/{model,boundary,live,cli}.py`, `tests/`, `examples/`). **Not in any
+  repository** (measured 2026-12-16: `~/controller/work` is outside the vbpub checkout) — it is
+  cited by `agctl/nyxloom-trove/handoffs/agctl-P02-context-economics.md` and survives only on
+  this cockpit's disk. The adopted copy in `src/agctl/context/` plus
+  `agctl/docs/CONTEXT-ECONOMICS.md` is the durable record; do not treat the scratch tree as one.
+- **The reference arithmetic** (same handoff, "Prepared proof"): orientation `B=70,000`, cache-
+  read `115,000`, output `1,200`, cost `$0.02313`; advice growth mean `2,640`, p90 `4,200`,
+  successor `B=45,000`, reset `$0.01788`, threshold `171,720`; replay 20 units.
+- **What already exists and what does not:** `context analyze|advise|replay|hint` are shipped and
+  read-only; `advise` already accepts EITHER normalized events OR a real Pi session transcript
+  (`--pi-session ... --role ...`) through `pi_session.py`, and `Session` already records
+  `ready_context` and markers. **What does not exist is the live tail** (nothing follows a
+  running session) and the marker-with-context-size recording (§4g). Those two are the gap,
+  not the engine.
+- **The marker vocabulary is code, not a proposal.** `pi_session.py` compiles the six
+  `AGCTL_STATE v1` lines (and `CONTEXT-ECONOMICS.md` documents them), and it accepts them ONLY
+  in **user** messages — the constraint §1 turns into a design rule.
