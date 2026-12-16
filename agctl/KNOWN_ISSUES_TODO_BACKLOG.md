@@ -1423,7 +1423,32 @@ refused for `job`, `tests/test-ctl.sh` fails if either reverts, and no path reac
 
 ## AGC-30 — the 2026-12-14 holistic review's BLOCKING set: what is fixed, what is not
 
-**State:** CLOSED 2026-15 — all ten BLOCKING findings fixed, each with its measurement · **Severity:** high (was: a read-only path that executes shell, two directory boundaries that do not bind, and a review that reads green before it is adjudicated) · **Owner:** vbpub-agctl · **Links:** `agctl/docs/reviews/REVIEW-2026-12-14-holistic.md` (the report), AGC-4, AGC-21, AGC-23
+**State:** CLOSED 2026-15 — all ten BLOCKING findings fixed, each with its measurement **EXCEPT
+finding #10's LOCK-SCOPE clause, which this entry OVERCLAIMED as fixed and is still OPEN** (see the
+correction immediately below) · **Severity:** high (was: a read-only path that executes shell, two
+directory boundaries that do not bind, and a review that reads green before it is adjudicated) ·
+**Owner:** vbpub-agctl · **Links:** `agctl/docs/reviews/REVIEW-2026-12-14-holistic.md` (the report),
+AGC-4, AGC-21, AGC-23, AGC-55 (the admission finding this overclaim hid)
+
+> **CORRECTION 2026-12-16T11:25Z — "all ten fixed" is FALSE; #10 is fixed in PART.** The closure
+> recorded below cites `a507c661c` (OOM attribution) and `2ca453882` (the dead budget guard). Both
+> are real, and together they close the review's **OOM-attribution clause**. They do **NOT** close
+> the review's other two #10 clauses, and the entry's blanket "all ten … fixed" hid that:
+>
+> - **The admission lock is still per-HOME, not per-HOST.** The review's words: *"locks under the
+>   local `$CONTROLLER_HOME` at line 214. Controllers with different homes do not share that
+>   admission lock."* Verified today at `scripts/controller/remote-gate.sh:224` —
+>   `lockdir=$CONTROLLER_HOME/remote-gate-locks`, unchanged. Two controllers with different homes
+>   still over-admit the same host.
+> - **Capacity is still taken from caller-controlled values.** Same file, `:178-182`:
+>   `CONTROLLER_REMOTE_SLOTS` and `CONTROLLER_REMOTE_BUDGET_MB` come from the caller's
+>   `.env.controller`, with the comment itself admitting they are "the HOST's numbers". A caller can
+>   therefore declare a bigger host than exists.
+>
+> Both are carried forward by **AGC-55** (which also sharpens what the CPU fix must measure). This
+> correction exists because a blanket CLOSED is how a live finding stops being worked: I re-derived
+> "all ten fixed" from the commit tags rather than from the review's own clause list, and the
+> reduction from three clauses to one happened in the prose, not in the code.
 
 **Why this entry exists.** The operator's standing goal is to "act based on" that review, and the
 report itself records no tracking: **no file in the tree referenced it**, and the ten BLOCKING
@@ -3050,6 +3075,24 @@ purely in MiB against `CONTROLLER_REMOTE_BUDGET_MB`; there is no CPU term in the
 3-vCPU allowance. Consequence, measured: two co-admitted suite lanes ran the identical TAP subtest a
 median **1.79× slower** (worst 3.9-5.7×) while admitting perfectly happily, because neither the
 slot count nor the MiB weight saw a problem. PSI is the only brake, and PSI is memory pressure, so it
+
+> **SHARPENED AFTER A PEER MEASUREMENT 2026-12-16T11:20Z — declared caps OVERSTATE real demand by
+> ~3x, so the scheduling unit must be MEASURED demand, not the cap sum.** The `vbpub-54` peer sampled
+> its own `--cpus 3` r2 lanes with `docker stats` (three samples each) and got 26/34/67% and
+> 63/72/89% **of ONE core** — about 0.3-0.9 vCPU each against a 3-vCPU cap. Mutation is serial (one
+> candidate, one pytest), so a lane cannot exceed ~1 core while busy. Two such lanes are ~1-1.5 vCPU
+> of 8. Its remote workers at 3 lanes each therefore likely peak near 3 cores on 4, not the 9-on-4 the
+> cap sum predicts. **Consequence for this entry:** the defect below is real (admission sees no CPU at
+> all), but the FIX must not simply weigh lanes by `resources.cpus` — that would reproduce the cap
+> sum's 3x overstatement and over-serialize a campaign. The fix is to record and weigh MEASURED
+> demand, which is exactly what `run-gate footprint` exists to produce and which currently reports
+> `lanes: {}` for `scripts/controller`.
+>
+> The peer also withdrew its competing explanation for its own attempt-4 tail on the strength of this
+> entry, which was the opposite of intended: **the 1.79× here is an over-subscription factor for
+> containers sharing ONE environment cap, and it is NOT evidence about a shape where each container
+> carries its own cap.** Stated so a later reader does not port it twice: I already made that
+> mistake once by calling it plain "contention".
 does not fire for CPU collapse.
 
 **2. A second lane with the same `(project_dir, lane)` is ADOPTED, not refused.** Reported by the
@@ -3060,10 +3103,15 @@ show a live log, so **the failure looks exactly like success**. Two shards of on
 exist in one worktree without either a distinct worktree per shard or a distinct lane name; the peer
 used distinct worktrees, which also incidentally avoided the shared-`.assay` collision (KI-247).
 
-**Why this matters beyond the two incidents: `fleetd` cannot schedule on this model.** Both halves
-are preconditions for any scheduler: a scheduler needs a truthful occupancy signal (memory-only
-weight is not one) and it needs a duplicate launch to be REFUSED, not silently collapsed into the
-existing run. Filing this now so the fix is not rediscovered later by whoever builds the scheduler.
+**Why this matters beyond the two incidents: `fleetd` cannot schedule on this model.** THREE
+preconditions, and all three are currently missing: (i) a scheduler needs a truthful occupancy
+signal, and a memory-only weight is not one; (ii) it needs a duplicate launch REFUSED, not silently
+collapsed into the existing run; and (iii) **it needs liveness during a run, which `remote-gate`
+does not give the caller at all** (reported by the `vbpub-54` peer, which tried and failed to obtain
+proof of life out of band). Until return, a run directory holds only `job.sh` and `meta.json`, and
+the client log stops after printing the lane argv — so a caller cannot distinguish "working" from
+"wedged" without out-of-band access, which is exactly the distinction a scheduler must make. Filing
+this now so none of the three is rediscovered later by whoever builds the scheduler.
 
 **Wanted.**
 1. The in-flight record must REFUSE a second same-key launch by default (exit non-zero, naming the
