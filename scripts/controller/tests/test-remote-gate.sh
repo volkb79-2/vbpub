@@ -968,6 +968,13 @@ fi
 # later "never causes 76" warning intact, and this guard still passed -- because it
 # only scanned `map_text`. A contradiction in ONE of the two documents is a defect
 # even when the other is correct: a reader follows whichever they open.)
+# LIMIT, stated rather than guessed at: the pattern reads 76 BEFORE the shared/slice
+# words, which is the shape the first rejected wording had ("76 ... a shared slice ...
+# measured by"). A sentence that names the OOM clause FIRST and puts 76 after it
+# escapes this check; a second regex for the reversed order was tried and rejected,
+# because matching prose in both directions invents false positives on correct text.
+# The clause-level greps above are the positive half; this one catches the known
+# regression shape, not every conceivable phrasing.
 for document in "$map_text" "$readme_text"; do
   if grep -qiE '76.*(shared|slice)[^.]*(measured by|delta)[^.]*OOM' <<< "$document"; then
     fail 'a document still describes 76 as a shared-slice-delta OOM (the map or the README)'
