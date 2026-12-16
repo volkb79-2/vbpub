@@ -6,6 +6,20 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### `ctl new` accepts the registry's real rows, and the launch carries the role (2026-12-16, AGC-59 + CTL-127)
+- `ctl-new.py account_labels` accepts a `account-home.py --list` row whose provider and/or home is EMPTY:
+  the real first row is `anthropic:subscription<TAB><TAB>`, so requiring every field non-empty refused
+  EVERY `ctl new` call at line 1, before the caller's account was reached, for every project and account.
+  An absent field stays absent (a placeholder such as `none` was rejected); only a row with an empty LABEL
+  or a field count other than three is refused, and the message names the line AND the rule it broke.
+- The printed launch line now exports `CTX_ROLE=<project>`, and `claude-window.sh` forwards it into the
+  pane beside `RESUME_READ_STATE`/`CTX_STATE_DIR`. A Claude project controller launched by `ctl new`
+  therefore resolves its own role, so the forced-yield allow-list permits `<state>/<role>/plan.yaml` instead
+  of main's (AGC-43); the hook's permitted roots are not widened.
+- Witnesses: `tests/test-ctl-new.sh` (a fixture `--list` in the real shape — both-empty first row, one
+  empty-provider row, one empty-home row, plus an empty-label and a two-field malformed row — and the
+  end-to-end launch on the both-empty row) and `tests/test-claude-window.sh` (the role reaches the pane).
+
 ### The plan is read, and the one plan path the hook permits is the role's own (2026-12-16, AGC-43)
 - `resume-read.sh` prints a new PLAN slice for `main` and for every derived project role: header with the path,
   the file's bytes and its cap, the head-truncated text, and `plan: none at <path>` when the file is absent
