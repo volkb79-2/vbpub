@@ -37,6 +37,34 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 <!-- cmru: release history -->
 
+## [8.2.1] - 2026-12-16
+<!-- cmru: generated -->
+<!-- cmru: source-end=489272aa3f0953457ecd13d9d91c045abd7d4201 -->
+
+### Fixed
+- fix(cmru): pin the last six R2 survivors, each measured to fail under its mutant (359770140)
+- fix(cmru): pin :338 and :373; drop unproven :112/:162 pins (eaa74add9)
+- fix(cmru): pin four more rollout predicates (shards 2,3,6) (97e596d6b)
+- fix(cmru): pin evidence key ordering - R2 shard 7 survived a sort_keys flip (4757911ec)
+- fix(cmru): pin the four rollout predicates R2 found surviving (fcfa409e8)
+- fix(cmru): the rollout fixture guards skip in a non-checkout, never fail (c75e4bd8b)
+- fix(cmru): include rollout hook sources in fixture (f4b2203c2)
+
+### Documentation
+- docs(cmru): KI-245 pins are MERGED, not "still to be merged" (1c2ac7e5d)
+- docs(backlog): KI-246/KI-247, and KI-245's close condition widened by what attempt 4 measured (c97f91d62)
+- docs(backlog): KI-245's final count is 20 survivors, and the close condition covers every site (b837d198f)
+- docs(cmru): file KI-245 - four rollout.py acceptance predicates went unpinned through 6857 tests (1caf6eb76)
+- docs(cmru): update KI-243 closure evidence (0b0d23ac3)
+- docs(cmru): file KI-244 - a fixture-shape defect is invisible to the gate (c87e97e3e)
+- docs(cmru): close KI-243 with its measured before/after evidence (06c55cd32)
+
+### Testing
+- test(cmru): scan rollout hook fixture roots precisely (2eec8a570)
+- test(cmru): retain rollout fixture omission negative control (177361a29)
+- test(cmru): prove copied rollout hook uses fixture sources (34dee1b2b)
+
+
 ## [8.2.0] - 2026-12-15
 <!-- cmru: generated -->
 <!-- cmru: source-end=10534c6ae04eaac6668a441a93db38f82a4ba6d9 -->
