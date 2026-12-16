@@ -36,6 +36,37 @@ the technical detail below it.
   already on a line with the visible restricted marker or fixed command shape,
   recorded or not. Step 1 prints a target-side command that removes only a
   state-recorded restricted entry.
+- CIU-248 adds a consumer-facing OFFLINE signal that is DISTINCT from
+  `CIU_TEST_SUITE`: a root declares `offline = true` in the `[ciu]` table of its
+  own committed `ciu.global.defaults.toml.j2` (read as text, like
+  `standalone_root`, because `ciu env generate` decides it before any render).
+  Under it the three Docker touchpoints split from the checks they gate: no gid
+  is required (`DOCKER_GID` is written as the placeholder `offline`, and the
+  render is byte-identical whether or not a socket exists), the network create
+  and devcontainer attach are skipped, and the TLS probe is skipped — while
+  every validation still runs (an empty `DOCKER_NETWORK_INTERNAL` is still the
+  S2.2 hard failure). `ciu env generate --online` is the explicit
+  per-invocation host-lane escape. `ciu up --dry-run` no longer creates the
+  workspace network (including on the `--generate-env` path), and the `[S3.1c]`
+  missing-`ciu.env` remedy now names the offline declaration as the supported
+  alternative for a render-only root. SPEC S2.8b-S2.8d record the contract; the
+  witness drives a real own-root with no candidate socket and no `docker` group
+  and asserts zero daemon commands, the S2.2 check, and byte-identical renders
+  — with the converse (no declaration ⇒ socket still required) in the same
+  file.
+- CIU-244 adds [docs/ADOPT-EXISTING-STACK.md](docs/ADOPT-EXISTING-STACK.md): a
+  complete walkthrough for converting an existing `docker-compose.yml` (web +
+  DB + one-shot init via a `post_compose` hook), the SOURCE-vs-GENERATED file
+  table, "governance owns placement" (read the `[GOVERNANCE]` line; never
+  declare `cgroup_parent` in a compose template), the loopback `ports:` shape,
+  and the `{% if deploy is defined %}` guard. `ciu check` now names a
+  RENDERED-ONLY stack directory (`[CIU-244]`) instead of failing later with a
+  bare missing-template error.
+- CIU-243 rewrites [docs/CIU.md §Hook authoring](docs/CIU.md) into the full
+  contract: every `ctx` member, `validate_config` and its S9.5 `ERROR`/`WARN`
+  routing (linking CONSUMERS §14 instead of contradicting it), `DRY_RUN_SAFE`
+  and exactly what `--dry-run` skips, ordering/idempotency/failure isolation,
+  and the "hooks may use `docker run` where CIU has no verb" rule.
 
 ### Changed
 - CIU-251: a bare `ciu up` in an OWN-ROOT — `[ciu] standalone_root = true`,
@@ -65,6 +96,17 @@ the technical detail below it.
   never deployed anything, so no successful deploy becomes a failure — but a
   pipeline that treated exit 0 as "deployed" must switch to `ciu up --dir .`
   or to a declared profile.
+- CIU-248 is additive for every existing root: nothing changes unless a root
+  adds `offline = true` to its `[ciu]` table. A root that adds it becomes
+  render-only — `ciu up` refuses its placeholder `DOCKER_GID` and names
+  `ciu env generate --online` for the host lane. A `ciu.env` /
+  `ciu.instance.generated.toml` written by an offline root carries
+  `DOCKER_GID = offline`; regenerate it on the host before using that file
+  anywhere containers run.
+- CIU-243/CIU-244 are documentation plus one new `ciu check` refusal: a stack
+  directory with only the generated `ciu.toml`/`ciu.compose.yml` now fails
+  `ciu check` naming the missing `ciu.defaults.toml.j2` source instead of
+  discovering it at render time.
 - No action is needed for existing enrollments. Consumers that need a
   fleetd-only key can opt in during enrollment and supply the installed agent
   path and group explicitly. The installing host needs a root-owned, protected

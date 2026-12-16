@@ -453,9 +453,23 @@ Three hook points exist under `[<root>.hooks]` [S9.1]:
 A `Hook` class with a `run` method is also accepted. v1 function names
 (`pre_compose_hook`, `PostComposeHook`) are withdrawn [S9.1].
 
-**Context object** (`ctx`): provides `ctx.secret_file(name) -> Path` — the
-store-file path for a resolved secret [S9.3]. `pre_secrets` hooks run before
-values exist; they must not call `ctx.secret_file`.
+**Context object** (`ctx`). Every member a hook can rely on [S9.3, CIU-44]:
+
+| Member | Type | What it is |
+|---|---|---|
+| `ctx.stack_dir` | `Path` | Absolute path of the stack directory the hook belongs to |
+| `ctx.repo_root` | `Path` | Absolute path of this root |
+| `ctx.instance_id` | `str \| None` | This workspace's generated `instance_id`, read by exact path from its own `[ciu.instance.generated]` facts (CIU-75, CIU-80) |
+| `ctx.network` | `str \| None` | This workspace's generated Docker network name |
+| `ctx.selected_profiles` | `tuple[str, ...] \| None` | The named profiles this invocation resolved (`() ` = the default all-phases profile); `None` outside a deployment render |
+| `ctx.deployed_stacks` | `tuple[str, ...] \| None` | Every stack THIS invocation deploys, declaration order, deduped; `None` outside a deployment render |
+| `ctx.identity_unreadable` | `bool` | CIU-80 — identity could not be read (never guess from it) |
+| `ctx.secret_file(name)` | `-> Path` | The store-file path for a resolved secret [S9.3] |
+| `ctx.wait_healthy(service, *, timeout_s=120.0)` | `-> bool` | Readiness probe (see below) |
+| `ctx.wait_tcp(host, port, *, timeout_s=30.0)` | `-> bool` | Readiness probe (see below) |
+
+`pre_secrets` hooks run before secret values exist; they must not call
+`ctx.secret_file`.
 
 The context also carries two **readiness helpers** [S9.3, CIU-4]. `post_compose`
 hooks run immediately after `docker compose up -d` (step 17) with no implicit
@@ -477,6 +491,53 @@ def run(config: dict, ctx) -> dict:
 
 Both return `False` on timeout (the hook decides whether that is fatal); neither
 is available to `pre_*` hooks (containers do not exist yet).
+
+**`validate_config(config, ctx)` — the optional check-time entry point** [S9.5].
+A hook may define it beside `run`; `ciu check` and `ciu up`'s automatic
+preflight call it, and `run` is never invoked by either. The contract, stated
+once here:
+
+- return a **list of findings**: a plain `str` (or a finding dict without a
+  `severity`) is an **`ERROR`** — it blocks `ciu check` (exit 2) and refuses
+  `ciu up`; `WARN` is reported as a stage note and changes no exit code and
+  blocks nothing;
+- it receives the **same merged, guarded config and the same `HookContext`**
+  that `run()` will receive, so it validates exactly what `run()` consumes;
+- `ctx.secret_file(name)` raises **`KeyError` for every name** — check time
+  materializes nothing; validate that a secret is *declared*, not read it;
+- `ctx.wait_healthy` and `ctx.wait_tcp` are **`None`**;
+- `ctx.stack_dir`, `ctx.repo_root`, `ctx.instance_id`, `ctx.network`,
+  `ctx.identity_unreadable`, `ctx.selected_profiles` and `ctx.deployed_stacks`
+  are populated exactly as during a real run;
+- an exception raised by `validate_config` is reported **against that hook**
+  and CIU keeps checking every other hook and stack;
+- the hook file is imported **exactly once per `ciu check`**, however many hook
+  points or stacks list it;
+- a hook without one is skipped with a note, never an error.
+
+The worked example (findings, `--json` notes, and the `hooks-preflight` stage)
+is CONSUMERS.md §14, "Teach a hook to validate its own config".
+
+**`--dry-run` skips `post_compose` hooks unless the hook opts in** [S9.1/S9.2].
+`run_hooks` skips EVERY `post_compose` hook under `--dry-run` unless the hook's
+source contains the literal
+
+```python
+DRY_RUN_SAFE = True       # module-level: "my run() is safe with no containers"
+```
+
+and it does not even import the module when the literal is absent. The skip is
+reported, so an author can tell "skipped by design" from "broken":
+
+```console
+[INFO] [S9.2] --dry-run skipped post_compose hook <path>; declare DRY_RUN_SAFE = True to opt in
+```
+
+It applies to `post_compose` only: `pre_secrets` and `pre_compose` hooks run
+unchanged under `--dry-run` (they have no container to touch). Declaring the
+literal on a hook that DOES talk to a running container makes the dry run
+report a failure that a real run would not have — declare it only when the
+hook's `run()` genuinely needs no started service.
 
 **Structured return** [S9.4]:
 
@@ -521,6 +582,28 @@ configfile templates, and the compose template see it.
 Hooks MUST NOT mutate `os.environ`; the v1 plain `{KEY: value}` env-update form
 is withdrawn [S9.4]. A listed hook file that does not exist aborts the run [S9.2].
 
+**Ordering, idempotency and failure isolation.** For one hook point:
+
+- all listed hook paths are resolved and validated **before any hook runs**
+  [S9.2], so a missing file aborts the point with nothing half-executed;
+- hooks then run **sequentially, in declaration order** — never concurrently,
+  never re-ordered;
+- an exception from one hook's body **stops the run** at that hook (reported as
+  `[hook] <path>: <cause>`, engine exit 1); the remaining hooks of that point
+  do not run. It does not silently continue;
+- hooks re-run on **every** `ciu up`. No hook is remembered as "already run":
+  your `run()` must be idempotent (create-if-absent, upsert, or check-then-act),
+  because a second `ciu up` calls it a second time.
+
+**Hooks may use `docker run` / `docker exec` where ciu has no verb.** Hooks
+exist for the system-specific middle ground — initializing a database, creating
+a topic, seeding an index — and CIU deliberately does not grow a verb for each
+of them. Where the image's own CLI (or a one-shot `docker run --rm` of it) is
+the correct way to do that work, a hook may shell out to it:
+CIU does not sandbox hook processes, and that is a stated contract, not an
+oversight [S9.4]. It is also the reason the `post_compose` hooks are gated by
+`DRY_RUN_SAFE`: a hook that starts a container must say so.
+
 **State persistence** [S3.4]:
 
 ```python
@@ -533,6 +616,16 @@ def run(config: dict, ctx) -> dict:
         }
     }
 ```
+
+**Where the rest of the hook contract lives.** This section is self-contained
+for authoring a hook; these three places carry the neighbouring contracts and
+are not duplicates of it:
+
+| Need | Document |
+|---|---|
+| Check-time contract (`validate_config`, findings, `--json` stage) | [CONSUMERS.md](CONSUMERS.md) §14 |
+| Hook templates to adopt instead of hand-writing one (`ciu init --hooks`, S19.1) | [CONSUMERS.md](CONSUMERS.md) §15 |
+| `expose_env` vs a container env var — the interpolation rule a hook-written `env_file` often substitutes for | [CIU.md](CIU.md) §Secrets, `expose_env` |
 
 ---
 

@@ -1480,7 +1480,8 @@
         "option:route:entrypoint:ciu/env/generate/--log-prefix-time-short",
         "option:route:entrypoint:ciu/env/generate/--ksm",
         "option:route:entrypoint:ciu/env/generate/--no-ksm",
-        "option:route:entrypoint:ciu/env/generate/--identity-only"
+        "option:route:entrypoint:ciu/env/generate/--identity-only",
+        "option:route:entrypoint:ciu/env/generate/--online"
       ],
       "route_id": "route:entrypoint:ciu/env/generate",
       "shape": {
@@ -1488,14 +1489,15 @@
           "option:route:entrypoint:ciu/env/generate/--log-prefix-time-short",
           "option:route:entrypoint:ciu/env/generate/--ksm",
           "option:route:entrypoint:ciu/env/generate/--no-ksm",
-          "option:route:entrypoint:ciu/env/generate/--identity-only"
+          "option:route:entrypoint:ciu/env/generate/--identity-only",
+          "option:route:entrypoint:ciu/env/generate/--online"
         ],
         "required_argument_values": {},
         "required_arguments": [],
         "required_exclusive_groups": {},
         "required_options": []
       },
-      "signature": "sha256:a7251e696ddc5a2804e856ae22be18daa3ba1f027c363980a85d3b31123d7020"
+      "signature": "sha256:b354e12e9e0db67b6aa6fd280d02ca6d3e8f6ab6bd22c9d84c0312f6459410fb"
     },
     {
       "id": "case:route:entrypoint:ciu/env/generate/option-spelling/option:route:entrypoint:ciu/env/generate/--debug-raw/--debug-raw",
@@ -1561,6 +1563,19 @@
         "spelling": "--no-ksm"
       },
       "signature": "sha256:9f131438e38d5d276cf1774553a90f89b5c270a6a16a22f6475f15cc5af20533"
+    },
+    {
+      "id": "case:route:entrypoint:ciu/env/generate/option-spelling/option:route:entrypoint:ciu/env/generate/--online/--online",
+      "kind": "option-spelling",
+      "members": [
+        "option:route:entrypoint:ciu/env/generate/--online"
+      ],
+      "route_id": "route:entrypoint:ciu/env/generate",
+      "shape": {
+        "option_id": "option:route:entrypoint:ciu/env/generate/--online",
+        "spelling": "--online"
+      },
+      "signature": "sha256:dd1f3249197ab694dfe0933097167b0417789ddb64ecc1e21acb21367dc188a3"
     },
     {
       "id": "case:route:entrypoint:ciu/env/generate/option-spelling/option:route:entrypoint:ciu/env/generate/--root-folder/--root-folder",
@@ -13363,6 +13378,46 @@
           "help_group": "BEHAVIOUR",
           "hidden": true,
           "id": "option:route:entrypoint:ciu/env/generate/--identity-only",
+          "kind": "option",
+          "metavar": null,
+          "minimum_values": 0,
+          "nargs": 0,
+          "parser_kwargs": {
+            "action": "store_true",
+            "default": false
+          },
+          "parser_path": [
+            "env",
+            "generate"
+          ],
+          "placement": {
+            "after_verb": true,
+            "before_verb": false,
+            "single_command_invocation": false
+          },
+          "required": false,
+          "scope": "verb-local",
+          "type": null
+        },
+        {
+          "action": "argparse._StoreTrueAction",
+          "before_nested_subcommand": false,
+          "canonical": "--online",
+          "choices": null,
+          "const": true,
+          "default": false,
+          "default_present": true,
+          "description": "derive a real Docker identity even though this root declares `offline = true` in its [ciu] table (CIU-248 host lane)",
+          "dest": "online",
+          "effective_default": false,
+          "exclusive_group": null,
+          "exclusive_required": false,
+          "flags": [
+            "--online"
+          ],
+          "help_group": "BEHAVIOUR",
+          "hidden": false,
+          "id": "option:route:entrypoint:ciu/env/generate/--online",
           "kind": "option",
           "metavar": null,
           "minimum_values": 0,

@@ -397,6 +397,9 @@ def _env_generate(rest: list[str]) -> int:
                    help="Override repository root directory (no parent walking)")
     p.add_argument("--identity-only", action="store_true", default=False,
                    help=_ap.SUPPRESS)
+    p.add_argument("--online", action="store_true", default=False,
+                   help="Derive a real Docker identity even though this root "
+                        "declares `[ciu] offline = true` (CIU-248 host lane)")
     opts = p.parse_args(rest)
     from .workspace_env import WorkspaceEnvError
     try:
@@ -406,7 +409,7 @@ def _env_generate(rest: list[str]) -> int:
             generate_ciu_env(root)
             return 0
         from .deploy import action_generate_env
-        return action_generate_env(opts.define_root, Path.cwd())
+        return action_generate_env(opts.define_root, Path.cwd(), online=opts.online)
     except WorkspaceEnvError as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 1

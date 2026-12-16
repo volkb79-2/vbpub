@@ -1381,3 +1381,51 @@ created `config.worktree` and submodule working-tree gitfiles stay writable,
 and `.ciu/` sits inside the runner's own read-write mount, which is why CIU
 writes it with lstat discipline and refuses a planted link. Which of the two a dstdns lane needs is
 settled by the live acceptance probe, not by this document.
+
+## Why the offline declaration is a root property (CIU-248)
+
+A consumer project needs two lanes: an offline one on every commit (render,
+validate, run unit tests, start nothing) and a host one before merge (real
+`ciu up`, healthchecks, edge reachability). The host lane was fine; the offline
+lane could not exist, because the only supported way to give a fresh own-root
+its identity reached for a Docker socket, and `up --dry-run` still created the
+workspace network.
+
+Three shapes were weighed for the signal.
+
+1. **An ambient environment variable** (`CIU_OFFLINE=1`) exported by the lane.
+   Rejected: it is invisible in the tree, must be recreated by every consumer
+   and every developer's shell, and it is exactly how this estate got the
+   `DOCKER_GID=0` footgun — a host-specific number typed into a lane that must
+   keep working on any host. A value that is a property of the project cannot
+   live in one developer's environment.
+2. **`CIU_TEST_SUITE=1`.** Rejected outright: S2.8a reserves that name as a
+   test-suite signal, requires an exact match precisely so ambient state cannot
+   weaken a real run, and a consumer using it would also disarm the network
+   join of any real provisioning run in that environment.
+3. **A root property in the root's own committed config**, read as text before
+   any render — the shape `standalone_root` already has. Adopted: it travels
+   with the tree, survives into CI, names no host fact, and cannot be switched
+   on by accident in someone's shell.
+
+Two sub-decisions follow from one principle — *suppress the side effect, never
+the check* (S2.8a):
+
+- **The gid is never derived under the declaration, rather than derived when
+  possible.** Deriving it would make the render depend on whether a socket
+  happened to exist, so the same root would render differently in the offline
+  lane and on the host — the property "these bytes are what this root is"
+  would be false. Writing a recognisable placeholder (`offline`) instead keeps
+  S2.2's required key present, makes the render byte-identical either way, and
+  turns the old `DOCKER_GID=0` hazard into a loud refusal: a runtime verb will
+  not consume it, and the refusal names `ciu env generate --online`.
+- **Every validation keeps running.** The network CREATE is skipped; the empty
+  `DOCKER_NETWORK_INTERNAL` check is not. `up --dry-run` is made side-effect
+  free through the same suppression rather than by renaming the flag, because
+  the flag's promise ("everything except starting containers") was already the
+  right contract — it was the implementation that broke it.
+
+The accepted cost, stated rather than hidden: an offline root cannot `ciu up`,
+so a project that needs both lanes regenerates its host-lane identity with
+`--online` (an explicit flag, not a default). The alternative — two roots, or a
+host-specific gid in the lane — is what CIU-248 measured and rejected.

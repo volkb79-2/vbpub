@@ -7843,7 +7843,7 @@ containers and volumes intact and empties A's, a second `up --dir A` starts from
 
 ## CIU-243 — The hook contract is split between a stub and the consumers guide, and `DRY_RUN_SAFE` is missing where hooks are looked up
 
-**Status:** OPEN (filed 2026-12-11). Related: S9.1/S9.2/S9.4/S9.5, CIU-65 (`validate_config`). Severity: Moderate (docs; causes a silently unexercised hook).
+**Status:** FIXED 2026-12-16 (06bc98764): `docs/CIU.md` §"Hook authoring [S9]" is now the full authoring contract — every `ctx` member in a table, `validate_config` and its S9.5 `ERROR`/`WARN` routing (linking CONSUMERS §14 for the check-time detail rather than contradicting it), `DRY_RUN_SAFE` with the exact skip line and what it does NOT cover, ordering/idempotency/failure isolation, and "a hook may use `docker run`/`docker exec` where ciu has no verb" with its rationale. The section closes with a where-the-rest-lives table. Oracles: `grep DRY_RUN_SAFE docs/CIU.md` matches (3 occurrences), and the S9 section links CONSUMERS §14. Original: OPEN (filed 2026-12-11). Related: S9.1/S9.2/S9.4/S9.5, CIU-65 (`validate_config`). Severity: Moderate (docs; causes a silently unexercised hook).
 
 **Observed.** A consumer authoring a `post_compose` hook followed `docs/CIU.md` §"Hook authoring
 [S9]" (the section returned by searching the docs for hooks) and produced a hook with
@@ -7880,7 +7880,7 @@ docs/CIU.md` matches.
 
 ## CIU-244 — No walkthrough for adopting an existing compose stack; placement and source-vs-generated files are undocumented
 
-**Status:** OPEN (filed 2026-12-11). Related: `config_constants.py` (source filenames), S6.10/S13.2 (governance), CIU-205 (`--dir` render context). Severity: Moderate.
+**Status:** FIXED 2026-12-16 (06bc98764): `docs/ADOPT-EXISTING-STACK.md` ("Adopt an existing compose stack") carries the complete three-service example (web + Postgres + one-shot init through a `post_compose` hook), the SOURCE-vs-GENERATED file table, "governance owns placement" (read the `[GOVERNANCE]` line; never declare `cgroup_parent` in a compose template), the loopback `ports:` shape, the `{% if deploy is defined %}` guard, and the four commands in order. `render_selected_stacks` now refuses a RENDERED-ONLY stack directory with `[CIU-244]`, naming the generated files it found and the source file that is missing, so `ciu check` names it instead of leaving it to be discovered later. Tests: `tests/tests/test_ciu_244_rendered_only_stack.py` (both directions). Original: OPEN (filed 2026-12-11). Related: `config_constants.py` (source filenames), S6.10/S13.2 (governance), CIU-205 (`--dir` render context). Severity: Moderate.
 
 **Observed.** Converting an existing `docker-compose.yml` stack into a ciu stack required
 reconstructing the contract from four places, none of which is a guide:
@@ -8034,8 +8034,24 @@ remedy ("land the root at the same offset on the primary checkout"), not at STEP
 ## CIU-248 — A consumer project's OFFLINE lane cannot exist: `env generate` demands a Docker
 socket for effects a render-only root never wants, and `--dry-run` is not dry
 
-**Status:** OPEN (measured 2026-12-16 by the `wp-aio` project controller) · **Severity:** high for
-adoption — it blocks the first *honest* gate of every new ciu root · **Related:** CIU-239 (the same
+**Status:** FIXED 2026-12-16 (06bc98764) — all five sub-asks, in the entry's dependency order:
+(1) the consumer-facing signal is a ROOT property, `offline = true` in the `[ciu]` table of the
+root's own committed `ciu.global.defaults.toml.j2`, read as text like `standalone_root` because
+`env generate` decides it before any render — not an ambient variable and not `CIU_TEST_SUITE`;
+(2) the three touchpoints split from the checks they gate: no gid is derived (`DOCKER_GID` is
+written as the placeholder `offline`, so the render is byte-identical with or without a socket),
+the network create/devcontainer attach and the TLS probe are skipped, and every validation still
+runs (an empty `DOCKER_NETWORK_INTERNAL` is still the S2.2 hard failure); (3) `ciu env generate`
+works offline for such a root, and the `[S3.1c]` missing-env remedy names the declaration; (4)
+`ciu up --dry-run` creates nothing, including on the `--generate-env` path that measured the
+create; (5) the witness `tests/tests/test_ciu_248_offline_root.py` drives a real own-root with no
+candidate socket and no `docker` group through generate + the STEP-1 bootstrap + a render,
+asserting zero daemon argv, the S2.2 check, byte-identical renders, the placeholder refusal, and
+the converse (no declaration ⇒ a socket is still required). SPEC S2.8b-S2.8d record it; `ciu env
+generate --online` is the explicit per-invocation host-lane escape. The `DOCKER_GID=0` footgun is
+gone: the placeholder is refused by any verb that starts containers. Still open elsewhere: CIU-239
+(its `create` arm) and CIU-160 (derive the gid from the socket and remove the input) were NOT part
+of this package and remain OPEN. Original: OPEN (measured 2026-12-16 by the `wp-aio` project controller) · **Severity:** high for
 `DockerGidUnavailableError` in a hidden-socket sandbox), CIU-160 (derive `docker_gid` from the socket
 and remove the input), CIU-75/S3.1c (identity-source precedence), SPEC S2.8a, S1.9
 

@@ -2706,3 +2706,70 @@ marker or fixed restricted-command-shape line, recorded or not. It names the
 line and leaves the file unchanged. Use the printed target-side `remove-restricted` command to remove a
 recorded restricted key; it leaves general enrollment keys and every other
 line in place.
+
+## 28. Convert an existing compose stack, and run an offline lane (CIU-244, CIU-248)
+
+The full walkthrough — the two SOURCE files, the source-vs-generated table, a
+complete three-service example (web + Postgres + a one-shot init hook), the
+`[GOVERNANCE]` line, loopback `ports:`, and the `{% if deploy is defined %}`
+guard — is [ADOPT-EXISTING-STACK.md](ADOPT-EXISTING-STACK.md). Start there when
+you are converting a `docker-compose.yml`; this entry is the pasteable summary.
+
+```bash
+# in the converted stack directory
+ciu env generate
+ciu check --dir .                 # static, side-effect-free
+ciu up  --dir . --dry-run         # read the [GOVERNANCE] ... line it prints
+ciu up  --dir . --healthcheck
+ciu down --dir .
+```
+
+Never edit `ciu.toml` / `ciu.compose.yml` (both GENERATED and rewritten on
+every render). A directory holding only those is a RENDERED-ONLY stack and
+`ciu check` refuses it by name, telling you which source file is missing.
+
+### The offline lane (a CI container with no Docker socket)
+
+A root whose lane only renders, validates and runs unit tests declares it once,
+in its own committed config:
+
+```toml
+[ciu]
+offline = true
+```
+
+Then, with **no Docker socket, no `docker` group and no `DOCKER_GID`**:
+
+```bash
+ciu env generate                  # works: writes DOCKER_GID as the placeholder "offline"
+ciu check                         # validates everything (S2.2 is unchanged)
+ciu render                        # byte-identical whether or not a socket exists
+```
+
+What is suppressed is the daemon SIDE EFFECT — the network create, the
+devcontainer attach and the TLS probe — never the validation: an empty
+`DOCKER_NETWORK_INTERNAL` is still the S2.2 hard failure.
+
+Consequences, exactly:
+
+- `DOCKER_GID` is written as `offline`; a value copied out of this checkout
+  cannot mount a socket under a wrong group. A verb that STARTS containers
+  refuses it (`ciu up` exits 3 naming the remedy).
+- `ciu up --dry-run` on any root creates nothing: no network, no TLS probe,
+  no hostdir (CIU-227). The pure case, `--render-toml`, writes no runtime state
+  at all.
+- A project that also needs a host lane keeps the declaration and derives a
+  real identity on the host, explicitly:
+
+```bash
+ciu env generate --online         # per-invocation flag: never ambient, never a default
+```
+
+- A root WITHOUT the declaration keeps today's behaviour: no socket and no
+  `docker` group is a hard `DOCKER_GID not found` refusal. The declaration,
+  not the environment, is what changes the behaviour, and the witness asserts
+  both directions so they cannot collapse.
+
+For the reasoning (why not an ambient variable, why not `CIU_TEST_SUITE`, why
+the gid is never derived), see
+[DESIGN-GUIDE — Why the offline declaration is a root property](DESIGN-GUIDE.md#why-the-offline-declaration-is-a-root-property-ciu-248).
