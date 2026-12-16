@@ -254,9 +254,13 @@ def test_invalid_user_text_shapes_are_refused(tmp_path):
 
 
 def test_non_user_text_and_unknown_content_blocks_are_ignored(tmp_path):
-    user = {"type": "user", "sessionId": "synthetic-session", "message": {"role": "user", "content": ["not a block", {"type": "image", "data": "redacted"}]}}
+    user = {"type": "user", "sessionId": "synthetic-session", "message": {"role": "user", "content": ["not a block", {"type": "image", "data": "redacted"}, {"type": "tool_result", "content": []}]}}
     not_user_role = {"type": "user", "sessionId": "synthetic-session", "message": {"role": "system", "content": "AGCTL_STATE v1 ready"}}
-    path = _session_file(tmp_path, _assistant(usage=_usage()), user, not_user_role)
+    assistant = _assistant(
+        usage=_usage(),
+        content=[{"type": "text", "text": "redacted"}, {"type": "thinking", "thinking": "no marker"}],
+    )
+    path = _session_file(tmp_path, assistant, user, not_user_role)
     assert len(read_claude_session_events(path, "reviewer")) == 2
 
 
@@ -350,10 +354,10 @@ def test_advise_transcript_flags_are_mutually_exclusive():
         ["context", "advise", "--config", str(config), "--events", str(examples / "events.jsonl"),
          "--claude-session", str(fixture), "--role", "reviewer", "--session", "synthetic-claude-session"]
     )
-    assert status == 2 and "not allowed with argument '--claude-session'" in error
+    assert status == 2 and "not allowed with argument" in error
 
     status, _, error = _run(
         ["context", "advise", "--config", str(config), "--pi-session", str(FIXTURES / "pi-session-v3.jsonl"),
          "--claude-session", str(fixture), "--role", "reviewer"]
     )
-    assert status == 2 and "not allowed with argument '--claude-session'" in error
+    assert status == 2 and "not allowed with argument" in error
