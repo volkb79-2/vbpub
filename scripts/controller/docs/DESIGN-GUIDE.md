@@ -75,8 +75,9 @@ Alternatives rejected:
 The role itself comes from `CTX_ROLE`, or a managed pane's `PI_CTL_NAME` (`vbpub-<role>`
 alias), else main: the hook input carries no role (the session name a model reads is not in
 the hook JSON), so a carrier is the only signal. A launch that exports neither is treated
-as main — correct for every unconfigured session today, and the remaining gap for a Claude
-window opened by `ctl new` (CTL-127).
+as main — correct for every unconfigured session today. `ctl new` therefore prints
+`CTX_ROLE=<project>` and `claude-window.sh` forwards it beside the two state values (CTL-127):
+the role is decided by the verb that launches the pane, never inferred from a window name.
 
 `ctl new <project> --account <label>` publishes the packaged STATE skeleton
 atomically and prints a launch with the actual state root exported to both the
@@ -84,7 +85,12 @@ reader and hook. It accepts a Claude label only when the selected account's
 live login is confirmed; it never chooses a registered label by default.
 `account-home.py --list` supplies labels and config homes, not auth state, so
 `ctl new` probes `CLAUDE_CONFIG_DIR=<registered-home> claude auth status --json`
-and accepts only a boolean `loggedIn: true`. A false result or an unavailable
+and accepts only a boolean `loggedIn: true`. A row is `label<TAB>provider<TAB>home`
+and an EMPTY provider or home is a legitimate state — a plain subscription needs no
+account home, a gateway route needs no provider key — so `ctl new` refuses only a row
+with an empty LABEL or one that is not exactly three fields, and says which rule a
+line broke. Making `--list` print a placeholder for an absent value was rejected: a
+sentinel that reads as a real provider or home is the bug class the estate rejects. A false result or an unavailable
 probe is a refusal before state is created.
 
 This is deliberately provider-specific. Open Design's `claude-od` route uses a

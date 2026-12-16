@@ -168,7 +168,10 @@ project role.
 
 `ctl new <project> --account <registered-label>` creates the shipped STATE
 skeleton and prints a copy-pasteable Claude launch only when live login is
-confirmed. Anthropic labels are checked with `claude auth status --json` in the
+confirmed. The launch line exports the state root for the reader and the hook
+AND `CTX_ROLE=<project>`: `claude-window.sh` forwards the role into the pane, so
+the SessionStart/forced-yield hook permits that role's OWN
+`<state>/<role>/plan.yaml` rather than main's. Anthropic labels are checked with `claude auth status --json` in the
 registered config home. Open Design gateway labels report `login: unknown` and
 are refused because no live identity probe exists; registration and local key
 readiness are not authentication. See the

@@ -135,6 +135,10 @@ launch_command=$pane_command
 pane_env=()
 [[ -v RESUME_READ_STATE ]] && pane_env+=("RESUME_READ_STATE=$RESUME_READ_STATE")
 [[ -v CTX_STATE_DIR ]] && pane_env+=("CTX_STATE_DIR=$CTX_STATE_DIR")
+# The ROLE is decided by the verb that launched the pane (`ctl new` prints CTX_ROLE), never
+# inferred: the hook derives the role's OWN plan path from it, and a pane that carries no role
+# resolves to main and may only write main's plan (CTL-127, AGC-43).
+[[ -v CTX_ROLE ]] && pane_env+=("CTX_ROLE=$CTX_ROLE")
 pane_command="env $env_unset"
 for assignment in "${pane_env[@]}"; do pane_command+=" $(shell_quote "$assignment")"; done
 pane_command+=" $launch_command"
