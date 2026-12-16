@@ -363,15 +363,15 @@ harnesses = ["pi"]
         ag_routes.load(_routes(tmp_path, text), _providers(tmp_path))
 
 
-# The two committed samples load together: a route file is only meaningful against the
-# provider registry it references, and both are the §5.5 facts. They are never a default
-# (DESIGN §5.1) — this test is what keeps them loadable.
-SAMPLE_PROVIDERS = pathlib.Path(ag_providers.__file__).parent / "providers.sample.toml"
-SAMPLE_ROUTES = pathlib.Path(ag_routes.__file__).parent / "routes.sample.toml"
+# The two committed defaults load together: a route file is only meaningful against the
+# provider registry it references, and both are the §5.5 facts. They ARE the shipped default
+# layer (AGC-45), so this test is what keeps a fresh install's first read loadable.
+DEFAULTS_PROVIDERS = pathlib.Path(ag_providers.__file__).parent / "providers.defaults.toml"
+DEFAULTS_ROUTES = pathlib.Path(ag_routes.__file__).parent / "routes.defaults.toml"
 
 
-def test_the_committed_route_sample_loads_against_the_committed_provider_sample():
-    registry = ag_routes.load(SAMPLE_ROUTES, ag_providers.load(SAMPLE_PROVIDERS))
+def test_the_committed_route_defaults_load_against_the_committed_provider_defaults():
+    registry = ag_routes.load(DEFAULTS_ROUTES, ag_providers.load(DEFAULTS_PROVIDERS))
 
     assert sorted(registry.routes) == ["impl-github2-luna", "od-eco", "review-sol"]
     # §5.4: each route's resolved effort is its own stated value, never the provider's

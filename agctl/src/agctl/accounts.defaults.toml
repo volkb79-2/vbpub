@@ -1,27 +1,17 @@
-# agctl account registry — starter example (data, never a default).
+# agctl account registry — SHIPPED DEFAULTS.
 #
-# Copy this to $CONTROLLER_HOME/accounts.toml and edit:
+# This file ships WITH the wheel and is replaced on every release, so an edit here is
+# lost. agctl reads it as the LAST layer, under this precedence (one resolver, config.py
+# `resolve`):
 #
-#   install -m 0644 <this directory>/accounts.sample.toml ~/controller/accounts.toml
+#   1. --registry / AGCTL_TOML (an explicit caller value)
+#   2. ~/.config/agctl/accounts.toml  <-- the operator's live-config home
+#   3. $CONTROLLER_HOME/accounts.toml   (LEGACY: read with a WARNING naming it)
+#   4. this file          (WARN: a shipped default was used, naming it)
 #
-# This file is AGC-11's ONE registry: the labels below replace the three-way split between
-# `model-defaults.json`'s labels, `account-home.py`'s home resolution and each wrapper's own
-# route `case`. A label is `prefix:account` and is passed VERBATIM to a launcher; the prefix
-# is the provider family, which is why `opendesign:github2` is a PI account.
+# To OVERRIDE a value, write ~/.config/agctl/accounts.toml — not a copy under
+# $CONTROLLER_HOME, which is the legacy location this file is replacing.
 #
-# WHAT THIS FILE MUST NOT CARRY: an allowance figure. A usage percentage belongs to a dated
-# observation (`agctl limits`), never to this static registry (record §12.2). The Codex-home
-# accounts are read live from the provider's own channel; the two Pi subscription accounts
-# have no live allowance reader yet and must be reported UNKNOWN, never 0%.
-#
-# Every account states AT LEAST ONE credential source:
-#   auth_home  a subscription whose harness keeps a credential FILE inside that directory
-#              (pi: `auth.json`, Claude Code: `.credentials.json`; the loader defaults it
-#              per harness, so a reader never assumes one name for every account)
-#   key_var    a service API key, read from the environment first and `env_file` second
-# A key account may ALSO name `auth_home` — that directory is where its harness configures
-# the provider — but readiness then still means "does the key resolve", never "does a
-# foreign auth.json exist". Both sources are checked and reported separately.
 schema_version = 1
 
 # --- OpenAI Codex, two ChatGPT subscriptions ------------------------------------------------

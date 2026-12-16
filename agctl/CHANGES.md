@@ -4,6 +4,34 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+### Shipped defaults are named `.defaults.toml`, and `~/.config/agctl/` decides (AGC-45)
+- The three registry files are renamed `providers.defaults.toml`, `routes.defaults.toml` and
+  `accounts.defaults.toml`. `.sample` read as "copy this", which is the opposite of what they are:
+  they ARE the product defaults, ship as package data and are replaced on every release. The
+  rename is whole — `pyproject.toml` package-data, the modules' docstrings, `README.md`,
+  `docs/{CONSUMERS,DESIGN-GUIDE}.md`, `docs/design/agctl/{DESIGN.md,PLAN-2026-12-13-controller-seat.md}`
+  and the loader tests all move together, and `test_cli_entry` now fails when a
+  `src/agctl/*.toml` path CONSUMERS.md documents is absent from the package or from package data.
+- **`~/.config/agctl/` is read, and it wins.** Before this change nothing under `src/agctl/`
+  mentioned `XDG_CONFIG_HOME`: the readers took `$CONTROLLER_HOME/<name>` (`~/controller`) and a
+  value placed in the operator's agreed live-config home did nothing — silently. ONE resolver
+  (`config.resolve`) now chooses every named file — `providers.toml`, `routes.toml`,
+  `accounts.toml`, `agctl.toml` — in this order: an explicit `--registry`/`AGCTL_TOML` value, then
+  `~/.config/agctl/<name>` (or `$XDG_CONFIG_HOME/agctl/<name>`), then `$CONTROLLER_HOME/<name>`
+  with a `[WARN]` on stderr naming the file, then the shipped `<name>.defaults.toml` with a
+  `[WARN]` naming the default. A legacy file that the live-config home shadows warns too, so a
+  dead copy cannot masquerade as a live one.
+- An explicitly named `--registry /x/routes.toml` still takes its `providers.toml` from that file's
+  own directory, and refuses by name when it is absent; the payload builders now receive both
+  resolved paths instead of joining `routes_path.parent` (which reads the wrong name once the path
+  is the shipped `routes.defaults.toml`).
+- A missing file in every layer is still a refusal, and it now lists the three paths it tried.
+  Nothing moves the legacy files: the resolver reads them second, and a host migrates its own when
+  ready (the operator's "not in scope" for AGC-45).
+- Tests: the shipped-default chain has witnesses for a config/legacy DISAGREEMENT (the config file
+  wins and the legacy file is named), for a default-only host (the default loads and the warning
+  names it), for the no-layer refusal, and for `agctl.toml` resolving through the same order.
+
 
 ### Claude Code transcript input for context advice
 - AGC-44. `agctl context advise --claude-session PATH --role ROLE` now maps Claude's four

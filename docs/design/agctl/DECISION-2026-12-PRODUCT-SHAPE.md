@@ -186,9 +186,10 @@ short list today (deepseek-flash, luna, sol on exceptions). So:
     path was the CODE's behaviour, not the design.
   - **Naming: `.sample` is WRONG for these and `.defaults` is the fitting name** (operator, same
     2026-12-16). `providers.sample.toml`/`routes.sample.toml`/`accounts.sample.toml` are not
-    examples to copy — the loader does not fall back to them, so calling them "sample" invites
-    exactly that misreading. Rename to `*.defaults.toml`, which states their role: shipped
-    defaults, overridden per file in `~/.config/agctl/`. The rename touches `pyproject.toml`
+    examples to copy — the loader did not fall back to them, so calling them "sample" invited
+    exactly that misreading, while the rename also makes them the layer they should be. Renamed
+    to `*.defaults.toml` by AGC-45, which states their role: shipped defaults, read as the LAST
+    layer with a warning naming the file, overridden per file in `~/.config/agctl/`. The rename touches `pyproject.toml`
     package-data, three `src/agctl/*.toml` files, `README.md`, `CHANGES.md`, `docs/CONSUMERS.md`,
     `docs/DESIGN-GUIDE.md`, `docs/design/agctl/DESIGN.md`, and five test files — mechanical, but it
     must land as ONE change (a half-renamed set cannot be followed from a wheel).

@@ -138,14 +138,47 @@ Rejected alternatives: (a) the file wins — an inherited, deliberately set valu
 silently ignored; (b) resolving every key up front — it widens the process environment for
 no gain and invites a leak into a child.
 
-## Samples are data, never a default (DESIGN §5.1)
+## Shipped defaults, live overrides, and the legacy layer (DESIGN §5.1)
 
-`providers.sample.toml` and `routes.sample.toml` are committed so an adopter has a working
-starting point; the live files are `$CONTROLLER_HOME/providers.toml` and
-`routes.toml`, gitignored, and are never silently substituted with the samples. A missing
-live file is a refusal naming the path. Substituting a sample would launch a run on a
-placeholder account and look like it worked — the "silent-invention default" anti-pattern
-where a consumer invents on absence.
+`providers.defaults.toml`, `routes.defaults.toml` and `accounts.defaults.toml` are committed
+as the **product defaults** and ship as package data. The name is the contract: `*.sample`
+read as "copy this before you can start", while `.defaults.toml` says what the file is —
+shipped with the wheel, replaced on every release, overridden per file in `~/.config/agctl/`.
+
+`config.resolve` is the ONE place a named file is chosen, and its order is the decision:
+
+1. `--registry` / `AGCTL_TOML` — an explicit caller value beats everything (L8);
+2. `~/.config/agctl/<name>` — the operator's live-config home, and it wins;
+3. `$CONTROLLER_HOME/<name>` — the legacy location, read with a `[WARN]` naming the file and
+   again naming the pair when `~/.config/agctl/` shadows it;
+4. the shipped `<name>.defaults.toml` — read with a `[WARN]` naming the default.
+
+Why this order, and what each alternative cost:
+
+- **`~/.config/agctl/` first is the operator's decision (2026-12-16)** and it is what makes
+  the layer honest. Before AGC-45 nothing in `src/agctl/` mentioned `XDG_CONFIG_HOME`; the
+  code read `$CONTROLLER_HOME` and a file placed in the agreed home did nothing — *silently*.
+  An ignored override is worse than no override, because the operator believes it took effect.
+- **The legacy layer is read, not refused.** A migration that stops working the moment the
+  package updates is a migration nobody runs on a live host. Reading it second, with a warning
+  that NAMES the file, keeps every existing host working while making the move visible; the
+  warning stops when the host moves its own files, which is the operator's to do (AGC-45's
+  "not in scope": the tool does not move them).
+- **The shipped default is the last layer, with its own warning.** This is the one place the
+  earlier rule ("a missing live file is a refusal") changed: a fresh install must be able to
+  price and launch the models it lists with no operator action, so absence resolves to the
+  shipped default. The warning is what keeps the old refusal's *value*: a host that believes
+  it configured something it never did sees `[WARN] … is the SHIPPED DEFAULT` on every run.
+  "Refuse on absence" and "invent on absence" were the two rejected alternatives: the first
+  makes a first run fail, the second is the silent-invention anti-pattern with no name attached.
+- **`--registry /x/routes.toml` keeps its own pairing rule.** An explicitly named routes
+  registry takes `providers.toml` from *that* file's directory and refuses by name when it is
+  absent: the caller named a directory, so the companion is a fact, not a guess. Joining
+  `routes_path.parent` for the *live* case would be a second rule — and it reads the wrong
+  name once the path is the shipped `routes.defaults.toml` (which is how the two readers would
+  drift apart).
+
+The warnings go to stderr, never into the data stream, so `--json` stays parseable.
 
 ## Two flat verbs, not a `providers show` hierarchy
 
