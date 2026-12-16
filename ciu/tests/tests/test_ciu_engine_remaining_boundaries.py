@@ -160,7 +160,11 @@ def test_generate_env_fast_path_initializes_once_and_skips_stack_execution(
     calls: list[Path] = []
     monkeypatch.setattr(engine, "check_runtime_dependencies", lambda: None)
     monkeypatch.setattr(engine, "resolve_env_root", lambda **kwargs: tmp_path)
-    monkeypatch.setattr(engine, "bootstrap_env_init", lambda root: calls.append(root) or generated)
+    # CIU-248 gave the seam `offline`/`online` keywords; the stub follows it and
+    # absorbs them (this test's subject is "initialized once, no stack").
+    monkeypatch.setattr(
+        engine, "bootstrap_env_init", lambda root, **_kwargs: calls.append(root) or generated
+    )
     monkeypatch.setattr(engine, "main_execution", lambda **kwargs: pytest.fail("fast path must not execute a stack"))
 
     assert engine.main(["--generate-env", "-d", str(tmp_path)]) == 0

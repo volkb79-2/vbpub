@@ -99,10 +99,25 @@ def _forget_docker_env(monkeypatch) -> None:
         monkeypatch.delenv(key, raising=False)
 
 
+def _no_host_tmp_probe(monkeypatch) -> None:
+    """Pin the devcontainer /tmp bind-mount probe, so the lane is host-independent.
+
+    `_detect_host_mdt_tmp` shells out to `docker inspect <devcontainer name>`
+    whenever `DEVCONTAINER_NAME`/`HOSTNAME` is set and `HOST_MDT_TMP` is not —
+    a cockpit and a lane container differ on exactly that, so the daemon-call
+    assertion below would otherwise hold or fail by which machine ran the test.
+    The probe is a devcontainer convenience for sibling containers' /tmp bind
+    mount, not part of the offline identity or of any network/TLS duty, so this
+    file pins its no-devcontainer outcome the way three other suites already do.
+    """
+    monkeypatch.setattr(we, "_detect_host_mdt_tmp", lambda: "")
+
+
 @pytest.fixture
 def no_docker_socket(monkeypatch):
     """No candidate socket, no `docker` group, and no daemon argv is tolerated."""
     _forget_docker_env(monkeypatch)
+    _no_host_tmp_probe(monkeypatch)
     monkeypatch.setattr(
         we, "_docker_socket_candidates",
         lambda: [str(Path("/nonexistent-ciu-248") / "docker.sock")],
@@ -139,6 +154,7 @@ def _daemon_calls(calls: list) -> list:
 def socket_present(monkeypatch):
     """A derivable socket IS reachable — offline identity must still ignore it."""
     _forget_docker_env(monkeypatch)
+    _no_host_tmp_probe(monkeypatch)
     monkeypatch.setattr(
         we, "_docker_socket_candidates",
         lambda: ["/var/run/docker.sock"],
@@ -322,11 +338,29 @@ def test_an_unreadable_root_config_is_not_offline(tmp_path, monkeypatch):
     assert we.offline_declared(root) is False
 
 
-def test_generate_ciu_env_detects_the_declaration_when_the_caller_does_not(tmp_path, no_docker_socket):
-    """`offline=None` is the detection path a direct caller (a worktree) uses."""
+def test_generate_ciu_env_detects_the_declaration_when_the_caller_does_not(
+    tmp_path, no_docker_socket
+):
+    """`offline=None` is the detection path a direct caller (a worktree) uses.
+
+    The generated fact is the two DOCUMENTS this call writes, not the ambient
+    environment: `generate_ciu_env` is the side-effect-light writer (see its own
+    docstring, and `bootstrap_env_init`'s "write file only ... this function
+    composes the duties"). The invocation-level agreement between the
+    environment and the file belongs to the entry point that composes it, which
+    seeds `os.environ` from the record right after writing
+    (`bootstrap_env_init` -> `seed_generated_env`); the offline root's version of
+    that property is `test_offline_root_generates_checks_and_renders_with_no_docker`.
+
+    With no candidate socket and no `docker` group, the placeholder can only
+    come from the DECLARATION (without detection the gid derivation raises),
+    and it has to land in BOTH destinations, because the machine-facts record is
+    what later seeds the environment.
+    """
     root = _write_root(tmp_path, offline=True)
 
-    we.generate_ciu_env(root)
+    env_path = we.generate_ciu_env(root)
 
-    assert os.environ["DOCKER_GID"] == we.OFFLINE_GID_PLACEHOLDER
+    assert we.parse_workspace_env(env_path)["DOCKER_GID"] == we.OFFLINE_GID_PLACEHOLDER
+    assert we.read_generated_machine_facts(root)["docker_gid"] == we.OFFLINE_GID_PLACEHOLDER
     assert _daemon_calls(no_docker_socket) == []
