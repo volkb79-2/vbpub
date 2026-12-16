@@ -2401,3 +2401,46 @@ compaction ceiling work (AGC-44). **Related, separately measured the same day:**
 own auto-compaction at 267,506 preTokens (the 10th auto event, post 12,698, 69 s) the handover I had
 written by hand did NOT need to be re-authored — which is the argument FOR the verb, not against it.
 
+
+## AGC-47 — `pi-review --implementer-run` cannot resolve the account of a CODEX-SUBSCRIPTION implementer, and a dead subscription route reads as "not ready" only at launch time
+
+**State:** open, measured 2026-12-16 here · **Severity:** medium (a review refused to start; the workaround is a pin the caller must know) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/pi-review.sh:283-337` (the `--implementer-run` account resolution), `h-pi-review.sh:300-337` (same block, duplicated), `pi-impl.sh:1325-1335` (`openai-codex-volker|openai-codex-github2` route → `pi_subscription_subaccount`), `pi-auth-reseed.py`, AGC-33
+
+**Problem (measured).** `pi-review.sh <wt> <brief> <run> --implementer-run <impl-run>` resolves the
+implementer's Open Design account by a `case` over the implementer's `.route`, whose arms are ONLY
+`deepseek-pi-volker|deepseek-volker` and `deepseek-pi-github2|deepseek-github2`. Every other route
+falls to `*)`, which then reads the implementer's `.thread` and asks
+`opendesign-accounts.py find-thread-account` for its account. For a **codex subscription**
+implementer (`PI_ROUTE=openai-codex-github2`) that lookup answers exit 1:
+
+```
+no Open Design account is recorded for implementer thread 01a27daf-6455-71a8-9107-56c8f03d7696
+```
+
+and then `exit 2`. Two distinct defects behind one message:
+
+1. **The route's own record already names the account.** `pi-impl.sh:1325-1335` sets
+   `od_account=${route#openai-codex-}` for `openai-codex-volker|openai-codex-github2`, and
+   `pi-subscription_subaccount` is recorded. The reviewer's resolver does not mirror that mapping,
+   although the subscription convention is identical (`<route> -> <subscription>`), so it falls
+   through to a lookup that CANNOT succeed for such a run.
+2. **The refusal message is misleading**: it says no account "is recorded", when the truth is "this
+   route's account is not in the map this lookup consults". A caller reads it as a missing record.
+
+**Wanted.** The resolver names the subscription routes (`openai-codex-volker` → volker,
+`openai-codex-github2` → github2) BEFORE the thread fallback, and the fallback's message distinguishes
+"the thread carries no account" from "this route is not a subscription/OD route at all". One witness
+per arm: `--implementer-run` on an `openai-codex-github2` run must resolve to volker's subscription
+**and start**; the same for the reverse. Today the second one starts and the first refuses.
+
+**Blocked-on-operator, recorded here so it is not re-diagnosed:** the opposite-subscription pin
+(`--account openai-volker`) then failed too, with
+`openai-codex is not ready` — the volker pi agent dir's `auth.json` had expired **2026-12-06**, ten
+days earlier, while `~/.codex/auth.json` (the codex CLI's own copy) was logged in and fresh. A codex
+login refreshes only the codex copy; the pi copy needs
+`pi-auth-reseed.py --from-codex-home ~/.codex --pi-account volker`. After the reseed
+(`expires 2026-12-21T18:10:33Z`) `pi auth check --provider openai-codex` answered `ready` and the
+review started. **This is the second measured instance of the class already in memory as
+"reviewer routes all expired": a route reading `invalid` is repaired by a RESEED, not by a re-login,
+when the codex copy is still valid.**
+
