@@ -220,6 +220,7 @@ printf 'STATE-ROOT-MARKER\n' > "$STATE/STATE.md"
 rr vbpub- PI_CTL_NAME=vbpub-
 [[ $RC == 2 ]] || fail "an empty PI_CTL_NAME suffix exited $RC, not 2"
 contains "$ROOT/err" 'usage:' 'an empty alias suffix is refused'
+contains "$ROOT/err" 'write .controller-state/vbpub-/STATE.md' 'the empty alias diagnostic names its suggested STATE.md path'
 rm -- "$STATE/STATE.md"
 # -r alone accepts directories, and -f follows symlinks. Registration requires a readable
 # regular file itself, not a directory or a link whose target may be outside the state tree.
@@ -227,15 +228,29 @@ mkdir -p "$STATE/not-a-file/STATE.md"
 rr not-a-file
 [[ $RC == 2 ]] || fail "a directory named STATE.md exited $RC, not 2"
 [[ ! -s $ROOT/out ]] || fail 'a directory named STATE.md emitted an empty role read'
+contains "$ROOT/err" 'write .controller-state/not-a-file/STATE.md' 'the directory refusal names the suggested STATE.md path'
 mkdir -p "$STATE/outside-link"
 printf 'STATE-OUTSIDE-MARKER\n' > "$ROOT/outside-state.md"
 ln -s "$ROOT/outside-state.md" "$STATE/outside-link/STATE.md"
 rr outside-link
 [[ $RC == 2 ]] || fail "a symlink STATE.md pointing outside the state tree exited $RC, not 2"
 [[ ! -s $ROOT/out ]] || fail 'a symlink STATE.md was read as a role'
+contains "$ROOT/err" 'write .controller-state/outside-link/STATE.md' 'the STATE.md symlink refusal names the suggested path'
+# A symlinked role directory must not make its outside regular STATE.md a registered role.
+mkdir -p "$ROOT/outside-role"
+printf 'STATE-OUTSIDE-DIRECTORY-MARKER\n' > "$ROOT/outside-role/STATE.md"
+ln -s "$ROOT/outside-role" "$STATE/linked-role"
+rr linked-role
+[[ $RC == 2 ]] || fail "a symlinked role directory exited $RC, not 2"
+[[ ! -s $ROOT/out ]] || fail 'a symlinked role directory was read as a role'
+contains "$ROOT/err" 'write .controller-state/linked-role/STATE.md' 'the symlinked directory refusal names the suggested STATE.md path'
+not_contains "$ROOT/err" '|linked-role|' 'a symlinked role directory is not advertised'
+rr vbpub-linked-role PI_CTL_NAME=vbpub-linked-role
+[[ $RC == 2 ]] || fail "a managed alias to a symlinked role directory exited $RC, not 2"
+[[ ! -s $ROOT/out ]] || fail 'a managed alias read a symlinked role directory'
 mkdir -p "$STATE/nostate"
-rm -rf -- "$STATE/agctl" "$STATE/nostate" "$STATE/not-a-file" "$STATE/outside-link"
-rm -f -- "$ROOT/outside-state.md"
+rm -rf -- "$STATE/agctl" "$STATE/nostate" "$STATE/not-a-file" "$STATE/outside-link" "$STATE/linked-role"
+rm -rf -- "$ROOT/outside-state.md" "$ROOT/outside-role"
 
 # --- 2c. a role created only by its STATE.md is immediately readable and advertised -------------
 mkdir -p "$STATE/freshrole"

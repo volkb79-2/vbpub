@@ -35,14 +35,20 @@ of creating state that cannot be read as a project role.
 
 `ctl new <project> --account <label>` publishes the packaged STATE skeleton
 atomically and prints a launch with the actual state root exported to both the
-reader and hook. It does not claim that a registry label is authenticated:
-`account-home.py --list` reports registered labels and homes only. The separate
-`agctl accounts` view uses `agctl/src/agctl/accounts.py:credential_state` to
-report local credential readiness, but file presence or key resolution does not
-prove the provider will accept a live session. The Claude window's visible login
-check is post-launch, not a trusted pre-launch inventory of authenticated
-accounts. Therefore `ctl new` states that live login is unknown instead of
-turning credential readiness into a login claim.
+reader and hook. It accepts a Claude label only when the selected account's
+live login is confirmed; it never chooses a registered label by default.
+`account-home.py --list` supplies labels and config homes, not auth state, so
+`ctl new` probes `CLAUDE_CONFIG_DIR=<registered-home> claude auth status --json`
+and accepts only a boolean `loggedIn: true`. A false result or an unavailable
+probe is a refusal before state is created.
+
+This is deliberately provider-specific. Open Design's `claude-od` route uses a
+gateway API key, not Claude's logged-in identity, and this tree has no live
+identity probe for that gateway; those labels print `login: unknown` and are
+refused rather than treating key presence or a prior response as current login.
+`agctl accounts` reports local credential readiness only. Codex has a separate
+live identity source in its app-server JSON-RPC `account/read`, but `ctl new`
+launches Claude only; Pi/Open Design account history is not a live-login source.
 
 ## Deployment-only state-root overrides
 

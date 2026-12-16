@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shlex
@@ -50,7 +51,7 @@ def account_home_script(repository: Path) -> Path:
     return path
 
 
-def account_labels(script: Path, registry: str | None) -> list[str]:
+def account_labels(script: Path, registry: str | None) -> list[tuple[str, str, str]]:
     command = [sys.executable, str(script), "--list"]
     if registry is not None:
         command.append(str(Path(registry).expanduser()))
@@ -61,13 +62,51 @@ def account_labels(script: Path, registry: str | None) -> list[str]:
     if result.returncode != 0:
         detail = result.stderr.strip() or f"exit {result.returncode}"
         raise Refusal(f"{script} --list failed: {detail}")
-    labels: list[str] = []
+    accounts: list[tuple[str, str, str]] = []
     for number, line in enumerate(result.stdout.splitlines(), start=1):
         fields = line.split("\t")
-        if len(fields) != 3 or not fields[0]:
+        if len(fields) != 3 or any(not field for field in fields):
             raise Refusal(f"{script} --list returned an invalid row at line {number}")
-        labels.append(fields[0])
-    return labels
+        accounts.append((fields[0], fields[1], fields[2]))
+    return accounts
+
+
+def claude_login_state(label: str, home: str) -> str:
+    """Return live Claude login state, never infer it from registry or credential presence."""
+
+    if label.partition(":")[0] != "anthropic":
+        # Open Design's Claude route uses a gateway API key, not Claude's logged-in identity.
+        # No local reader in this tree proves that the gateway accepts that key right now.
+        return "unknown"
+    environment = os.environ.copy()
+    for name in (
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_PROFILE",
+    ):
+        environment.pop(name, None)
+    environment["CLAUDE_CONFIG_DIR"] = home
+    try:
+        result = subprocess.run(
+            ["claude", "auth", "status", "--json"],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=environment,
+        )
+    except OSError:
+        return "unknown"
+    if result.returncode != 0:
+        return "unknown"
+    try:
+        status = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return "unknown"
+    if not isinstance(status, dict) or not isinstance(status.get("loggedIn"), bool):
+        return "unknown"
+    return "logged in" if status["loggedIn"] else "not logged in"
 
 
 def controller_template(project: str) -> str:
@@ -166,8 +205,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="ctl new",
         description=(
             "Create a controller's STATE.md from the packaged skeleton and print the exact "
-            "Claude launch command. An account label is required; this registry lists labels "
-            "but does not report live login status."
+            "Claude launch command. A Claude account is accepted only when its live login "
+            "status is confirmed."
         ),
     )
     parser.add_argument("project", help="plain project role name, not a path")
@@ -201,26 +240,47 @@ def run(argv: list[str] | None = None) -> int:
         repository = repo_root(args.repo_root)
         root = state_root(args.state_dir, repository)
         account_script = account_home_script(repository)
-        labels = account_labels(account_script, args.accounts_registry)
-        claude_labels = [
-            label for label in labels if label.partition(":")[0] in CLAUDE_ACCOUNT_PREFIXES
+        accounts = account_labels(account_script, args.accounts_registry)
+        labels = [label for label, _, _ in accounts]
+        claude_accounts = [
+            (label, home)
+            for label, _, home in accounts
+            if label.partition(":")[0] in CLAUDE_ACCOUNT_PREFIXES
         ]
+        login_states = {
+            label: claude_login_state(label, home) for label, home in claude_accounts
+        }
+        login_summary = "; ".join(
+            f"{label} login: {login_states[label]}" for label, _ in claude_accounts
+        ) or "none listed"
+        claude_labels = [label for label, _ in claude_accounts]
         if not args.account:
-            available = ", ".join(claude_labels) or "none listed"
             raise Refusal(
-                "--account is required; account-home.py lists registered labels, not live login "
-                f"status. Claude-compatible registered labels: {available}. Choose an account "
-                "you have authenticated before running the launch line."
+                "--account is required; current Claude account status: "
+                f"{login_summary}. Only a label with login: logged in may be launched."
             )
         if args.account not in labels:
             raise Refusal(
                 f"account {args.account!r} is not listed by account-home.py; "
-                f"known labels: {', '.join(labels) or 'none'}"
+                f"known labels: {', '.join(labels) or 'none'}. Current Claude status: {login_summary}."
             )
         if args.account not in claude_labels:
             raise Refusal(
                 f"account {args.account!r} is not a Claude launch label; "
-                f"Claude-compatible labels: {', '.join(claude_labels) or 'none'}"
+                f"Claude-compatible labels: {', '.join(claude_labels) or 'none'}. "
+                f"Current Claude status: {login_summary}."
+            )
+        login_state = login_states[args.account]
+        if login_state != "logged in":
+            if login_state == "unknown" and args.account.partition(":")[0] == "opendesign":
+                detail = "no live identity probe exists for this Open Design gateway account"
+            elif login_state == "unknown":
+                detail = "claude auth status --json did not confirm the configured login"
+            else:
+                detail = "Claude reports that this account is not logged in"
+            raise Refusal(
+                f"account {args.account!r} login: {login_state}; refusing to launch an account "
+                f"whose live login is not confirmed ({detail}). Current Claude status: {login_summary}."
             )
         content = controller_template(args.project)
         state_file = publish_state(root, args.project, content)
@@ -251,12 +311,9 @@ def run(argv: list[str] | None = None) -> int:
         "PRIME: if PROGRAM-*/PRIME-" + args.project + ".md is absent, resume-read.sh reads "
         f"{root}/{args.project}/PRIME.md when present; you can add that file later."
     )
-    print(f"registered account labels (from account-home.py): {', '.join(labels) or 'none'}")
-    print(
-        "live login state is unknown: account-home.py reports registry labels and homes only; "
-        "the separate agctl accounts view reports local credential readiness, not a live login. "
-        "Authenticate the selected label before launch."
-    )
+    print("Claude account login status (live where supported):")
+    for label, _ in claude_accounts:
+        print(f"  {label} login: {login_states[label]}")
     print(launch)
     return 0
 

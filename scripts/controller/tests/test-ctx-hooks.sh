@@ -703,6 +703,12 @@ contains "$ROOT/derived-role.out" 'DERIVED PROJECT CONTROLLER roles (from on-dis
   'the hook emits its derived project-controller guidance'
 contains "$ROOT/derived-role.out" 'brand-new (vbpub-brand-new)' 'a fresh STATE.md role appears in the derived guidance'
 contains "$ROOT/derived-role.out" 'resume-read.sh <role>' 'the derived controller is told its first read command'
+mkdir -p "$ROOT/outside-role"
+printf 'STATE-OUTSIDE-ROLE\n' > "$ROOT/outside-role/STATE.md"
+ln -s "$ROOT/outside-role" "$DERIVED_STATE/linked-role"
+run "$ROOT/linked-role.out" session-start "$MAIN_JSON" --state-dir "$DERIVED_STATE" --extract "$BIN/fake-extract"
+not_contains 'linked-role (vbpub-linked-role)' 'a symlinked role directory is not advertised by the hook' "$ROOT/linked-role.out"
+contains "$ROOT/linked-role.out" 'brand-new (vbpub-brand-new)' 'a real directory remains in derived guidance beside a symlink'
 NO_DERIVED_STATE=$ROOT/state-no-derived
 mkdir -p "$NO_DERIVED_STATE/brand-new"
 run "$ROOT/no-derived-role.out" session-start "$MAIN_JSON" --state-dir "$NO_DERIVED_STATE" --extract "$BIN/fake-extract"

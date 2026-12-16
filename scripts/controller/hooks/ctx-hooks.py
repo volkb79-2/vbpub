@@ -1120,7 +1120,7 @@ def derived_project_roles(state: Path) -> list[str]:
     except OSError:
         return roles
     for candidate in candidates:
-        if candidate.name == "main" or not candidate.is_dir():
+        if candidate.name == "main" or candidate.is_symlink() or not candidate.is_dir():
             continue
         state_file = candidate / "STATE.md"
         try:

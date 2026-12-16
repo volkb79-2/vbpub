@@ -52,7 +52,7 @@ def controller_roles():
             roles = []
             for entry in entries:
                 state_file = os.path.join(entry.path, "STATE.md")
-                if (entry.name != "main" and entry.is_dir()
+                if (entry.name != "main" and not entry.is_symlink() and entry.is_dir()
                         and not os.path.islink(state_file)
                         and os.path.isfile(state_file) and os.access(state_file, os.R_OK)):
                     roles.append(entry.name)
