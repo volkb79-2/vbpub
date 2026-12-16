@@ -877,7 +877,7 @@ def _live_payload(path: Path | None) -> dict[str, Any] | None:
 
 
 def _run_health(payload: dict[str, Any], now: float, stall: int | None, hung: int | None) -> tuple[str, float] | None:
-    """`(STALLED|HUNG-TOOL, age)` for a live run past its threshold, else None.
+    """`(RUN-STALLED|RUN-HUNG-TOOL, age)` for a live run past its threshold, else None.
 
     HUNG-TOOL is decided exactly as `job-status.sh` does: a tool older than its threshold
     whose run ALSO stopped showing progress evidence. An unmeasured progress fact cannot
@@ -890,11 +890,11 @@ def _run_health(payload: dict[str, Any], now: float, stall: int | None, hung: in
         measured = payload.get("progress_measured") is True
         progress_age = _age(now, payload.get("progress_epoch"))
         if not measured or progress_age is None or progress_age > hung:
-            return "HUNG-TOOL", tool_age
+            return "RUN-HUNG-TOOL", tool_age
     if stall is not None:
         event_age = _age(now, payload.get("last_event_epoch"))
         if event_age is not None and event_age > stall:
-            return "STALLED", event_age
+            return "RUN-STALLED", event_age
     return None
 
 

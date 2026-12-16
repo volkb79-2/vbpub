@@ -1392,6 +1392,7 @@ def test_a_live_sidecar_that_cannot_be_read_is_reported_rather_than_skipped(tmp_
         ("RUN-UNKNOWN", "r-array live sidecar is not readable JSON"),
     ]
     assert agg._live_payload(None) is None
+    assert agg._live_payload(tmp_path / "runs" / "missing.live") is None
 
 
 @pytest.mark.parametrize("epoch", [None, True, "1000", 5000])
@@ -1626,3 +1627,24 @@ def test_read_view_reads_the_watch_registry_from_the_resolved_home(tmp_path, mon
 
     assert view.monitors == ("s1 gate:x",)
     assert "bad at" in view.monitors_detail
+
+
+def test_a_setting_with_no_repo_root_reads_only_the_host_file_and_says_what_it_tried(tmp_path, monkeypatch):
+    monkeypatch.delenv(agg.STALL_SETTING, raising=False)
+    config = _config(tmp_path)
+
+    value, detail = agg._setting(agg.STALL_SETTING, config, "")
+
+    assert value is None
+    assert detail == f"{agg.STALL_SETTING} is not set (tried {config.home / '.env.controller.local'})"
+
+    # A shipped file whose lines are all comments or not this key is exhaustion, not a value.
+    repo = tmp_path / "repo"
+    (repo / "scripts" / "controller").mkdir(parents=True)
+    (repo / "scripts" / "controller" / ".env.controller").write_text(
+        "# only comments\n\nOTHER=1\n", encoding="utf-8"
+    )
+    value, detail = agg._setting(agg.STALL_SETTING, config, str(repo))
+
+    assert value is None
+    assert "is not set" in detail
