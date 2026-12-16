@@ -1,0 +1,31 @@
+# wp-aio — independent CIU root for one WordPress stack.
+# Public TLS terminates at the host-side edge; this root owns no certificates
+# and does not auto-join the shared edge network.
+
+[deploy]
+project_name = "wp-aio"
+environment_tag = "$INSTANCE_ID"
+network_name = "$DOCKER_NETWORK_INTERNAL"
+log_level = "INFO"
+
+[deploy.env.shared]
+CONTAINER_UID = "$CONTAINER_UID"
+CONTAINER_GID = "$DOCKER_GID"
+DOCKER_GID = "$DOCKER_GID"
+
+[deploy.phases.phase_1]
+name = "WordPress"
+services = [
+  { path = ".", name = "wp-aio", enabled = true },
+]
+
+[governance]
+enabled = true
+cgroup_parent = "$CGROUP_PARENT_DEV_BACKGROUND"
+mem_limit = "2g"
+
+[ciu]
+standalone_root = true
+require_certs = false
+require_fqdn = false
+auto_connect_network = false
