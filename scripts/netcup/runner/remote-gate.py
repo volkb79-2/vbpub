@@ -902,12 +902,13 @@ until mem_admit_ok; do
 done
 log "memory admission ok (waited ${waited}s): ${MEM_LAST}"
 fi
-args=("$LANE")
-[[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")
 # The LANE's own flags must NOT sit in run-gate's option position: `--shard K/N` there is read by run-gate itself and
 # refused ("--shard ... are assay-only; lane 'r2' has kind 'command'"). run-gate splits its argv at the FIRST `--` and
-# hands the rest to the lane, so this marker -- inserted HERE, exactly once -- is what makes a single caller `--` deliver
-# a lane-level flag (AGC-54). Any separator the caller supplied was already removed by lane_extra().
+# hands the rest to the lane, so the marker below -- inserted HERE, exactly once -- is what makes a single caller `--`
+# deliver a lane-level flag (AGC-54). Any separator the caller supplied was already removed by lane_extra().
+# (The three lines are kept contiguous: tests/mutate-sources.py replaces them as ONE block.)
+args=("$LANE")
+[[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")
 if (( ${#EXTRA[@]} )); then args+=(-- "${EXTRA[@]}"); fi
 log "run-gate ${args[*]} (cwd $CKIN/$PROJ, run-gate $RG_VER)"
 LANE_STARTED=1
