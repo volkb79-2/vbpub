@@ -74,7 +74,9 @@ dependency for conditionals a block list already expresses.
 
 **Open question (not decided):** whether the composition is pure-data (ordered block ids + vars)
 or data plus a tiny declarative grammar. Start pure-data; revisit only if a real template needs
-a construct a block list cannot express.
+a construct a block list cannot express. The framework survey settles the *shape* of this: the
+field converges on **data for the roster, code for the flow** (only Microsoft Agent Framework
+ships a declarative workflow file, and it is a fixed action vocabulary — not a grammar).
 
 **One research finding constrains the BLOCKS themselves:** a meaning-preserving change of prompt
 FORMAT swung accuracy by up to **76 points** on one model, and older prompting techniques were
@@ -89,6 +91,15 @@ framework defines control flow in CODE** — LangGraph (graph/state/edges), Temp
 `Flow` (`@start/@listen/@router`) — while **YAML survives only for declarative rosters**
 (`agents.yaml`/`tasks.yaml`), and knowledge/instruction lives in **markdown**. A bespoke YAML
 workflow DSL would be the one thing nobody in the field does at the control-flow level.
+
+**A later research pass strengthened this to a first-party citation**
+(`RESEARCH-2026-12-16-FRAMEWORK-COMPARISON.md` §2): Microsoft Agent Framework ships *declarative
+workflows* — "define workflow logic using YAML configuration files instead of writing programmatic
+code… converting your YAML definitions into executable workflow graphs", with a fixed list of
+action types — i.e. exactly this section's shape, in a vendored product. Claude Code's dynamic
+workflows make the same argument from the other side: the plan lives in an executable **script**
+whose "intermediate results stay in script variables instead of landing in Claude's context" — so
+putting the plan in code is also what keeps orchestration OUT of the context window.
 
 So this section is **revised**, and the revision is the point of having done the research:
 
@@ -161,6 +172,26 @@ short list today (deepseek-flash, luna, sol on exceptions). So:
 - **Missing or unknown:** a price is never defaulted to zero. An unpriced model refuses (`fresh`/
   `cache_read`/`output` are required profile keys), and an unknown model id is reported
   `unavailable` with a reason rather than priced by a neighbouring row.
+
+**Three cost terms the advisor MUST include, from the framework survey**
+(`RESEARCH-2026-12-16-FRAMEWORK-COMPARISON.md` §3). Without them the optimum is biased in a
+knowable direction:
+
+1. **Cache invalidation at the cut.** A compaction replaces history, so the next request shares
+   no prefix with the old one and pays UNCACHED input for the summary path. Publishing multipliers
+   are read `0.1×`, 5-min write `1.25×`, 1-h write `2×` of base input. `Pricing.cache_read` and
+   `cache_write`/`write_fraction` already exist in `model.py` — this is why they must be FILLED,
+   not left absent: a profile without them silently prices every cut as if the cache survived.
+2. **Masking as a MODE, not just a metric.** Dropping old tool results while keeping the prose is
+   reported at roughly half the cost of summarization at equal-or-better solve rate. It requires no
+   summarization call, so it is the cheapest lever the advisor can recommend and it should be a
+   named compaction mode the steer can point at.
+3. **The rubric must name fire AND suppress conditions.** The one published judgement-driven
+   compactor (SelfCompact, arXiv 2606.23525) had to give the model a rubric — "a sub-task has
+   resolved, or the trajectory is converging" to fire, "mid-derivation, or when stuck" to suppress
+   — because unprompted models cannot tell when their own context is degrading. Our marker
+   vocabulary (`semantic_boundary`, `preparing_handoff`) plus §4d's give-a-reason rule is the same
+   mechanism; it must be *stated* as fire-conditions, not left to the model's discretion.
 
 Prices are `USD per million tokens`, list-price, as in the sibling usage tool
 (`nyxloom/src/nyxloom/session_extract/usage/usage-weights.toml`); that table is a dated
@@ -279,6 +310,24 @@ which changes what a green result MEANS:
 
 Mechanical scoring follows IFEval's model: constraints that a program can verify, so the suite
 does not depend on an LLM judge for its core claims.
+
+**AgentIF is the benchmark to model the suite on, and it is the evidence that IFEval's numbers do
+NOT transfer** (`RESEARCH-2026-12-16-FRAMEWORK-COMPARISON.md` §4, verified from the paper): 707
+human-annotated instructions from 50 real agentic apps, averaging **1,723 words and 11.9
+constraints** each — the size and shape of a real role template. Its headline metrics are **CSR**
+(share of constraints satisfied) and **ISR** (share of instructions with ALL constraints satisfied):
+the best model reached CSR **59.8** and ISR **27.2**, and GPT-4o **dropped from 87.0 on IFEval to
+58.5**. Its ISR falls to approximately zero above 6,000-word instructions. Consequences: report an
+**ISR-style number** (all constraints of a template honoured) as the headline rather than a
+constraint-average, keep each template well under the length where ISR collapses, and expect the
+failure modes to sit in "complex constraint structures and tool specifications" — exactly the layer
+this design owns.
+
+**Capability should be enforced structurally where the harness allows it.** The survey's most
+copyable structural idea is that Hermes narrows a subagent by its TOOLSET, not by prose: a child
+cannot widen tools, and a leaf loses delegation/clarification/memory tools. Where our adapters can
+restrict tools per role, that is a stronger guarantee than any sentence in a template — and it is
+the only part of conformance that is not a model-compliance question at all.
 
 ## 6. Overarching, role-independent features
 
