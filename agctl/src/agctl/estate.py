@@ -1003,7 +1003,7 @@ def digest_items(config: ag_config.Config, view: View, now: float | None = None)
     moment = view.now if now is None else now
     items: list[tuple[str, str, str, str]] = []
     for result in view.results:
-        if result.verdict in (GATE_PASS, UNKNOWN):
+        if result.verdict == GATE_PASS:
             continue
         evidence = config.remote_gate_out / result.name / "lane.log"
         note = ""
