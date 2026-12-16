@@ -2705,3 +2705,55 @@ that product defaults ship in the wheel and live overrides live in `~/.config/ag
 that decides whether every dispatch in the estate is steerable is exactly that class of file. The
 peer cannot authorise it, and a controller flipping it unilaterally would make every other
 controller's runs depend on a decision none of them was told about.
+
+## AGC-51 — the registered `suite` lane's 90m budget is now too small for a branch that ADDS tests, and the verdict "BUDGET_EXCEEDED" hides a healthy lane
+
+**State:** open, MEASURED 2026-12-16 on two live gates · **Severity:** medium (a green lane is
+reported as a failure, which either blocks a good branch or trains controllers to re-run until it
+squeaks under the cap) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/run-gate.toml:5-20`
+(the budget and its rationale), `scripts/controller/tests/mutate-sources.py`,
+`scripts/controller/tests/run-suite.sh`
+
+**Problem (measured).** Two `suite` gates ran on 2026-12-16, both on `scripts/controller`:
+
+| run | sha | wall | verdict |
+|---|---|---|---|
+| `rgw-20261216T061644` | `8c70223cd` (AGC-33) | 06:17:10 → 07:39:09 = **81m59s** | **PASS** |
+| `rgw-20261216T072917` | `65a75c463` (AGC-39) | 07:29:41 → 08:59:52 = **90m11s** | **BUDGET_EXCEEDED** |
+
+The AGC-39 lane was **still killing mutants when SIGKILL arrived**: `lane.log` ends with an unbroken
+run of `KILLED:` lines (577 KILLED, **0 SURVIVED, 0 FAIL**), and the run-gate message itself says
+`lane budget exceeded; assay state is resumable`. So nothing was wrong with the branch;
+**the budget ran out while the work was progressing**.
+
+**Why it is not flakiness, and not "load":** the 81m59s PASS was ALREADY 91% of the 90m budget, so
+there was under 8 minutes of headroom before this run. AGC-39's branch adds **135 lines across 4 test
+files** (`test-ctl-compact.py` +104, `mutate-sources.py` ±56, `test-compact-resume.sh` ±16,
+`test-pi-review.sh` +2) — i.e. it adds mutants to a mutation stage that was already near the cap. The
+budget comment at `run-gate.toml:5-20` states the rule is "slowest measured time x 1.6"; that
+measurement predates this suite's growth, and the SAME comment says "a run that needs more than this
+would be a real regression in the suite's cost and should be investigated, not absorbed here" —
+which is exactly what this is: the suite got more expensive, so the OLD number no longer fits.
+
+**Wanted.**
+1. **Re-measure and re-derive the budget** from the current suite: record the wall time of a PASSing
+   run on current main (`8c70223cd` at 81m59s is the newest PASS — use it as the floor) and set the
+   budget by the SAME x1.6 rule applied to a branch that adds tests, i.e. ~130-140m, with the
+   derivation written into the comment as the existing one is. **Do not silently absorb it** — either
+   the budget moves with its reason, or the suite's cost is cut.
+2. **`BUDGET_EXCEEDED` must not read as a verdict about the CODE.** It already carries
+   `lane budget exceeded; assay state is resumable`; `result.json` should say so too, for example
+   `verdict: BUDGET_EXCEEDED, progress: {killed: 577, survived: 0, failed: 0}` — a controller reading
+   `result.json` alone (the documented way, AGC-40) currently cannot tell a hung lane from a
+   healthy-but-slow one.
+3. **A resumable re-run must reuse the assay state** rather than restart from zero. The runner says
+   "assay state is resumable"; if the gate wrapper does not exploit that, every over-budget branch
+   pays the whole cost twice, which is how a 90m cap becomes a 3h turn.
+
+**Not in scope:** shrinking the suite by deleting mutants (a mutation that survives is evidence),
+and AGC-39's own code (its lane had 0 SURVIVED when killed).
+
+**Interim rule for this controller, until (1)-(3) land:** a `BUDGET_EXCEEDED` with 0 SURVIVED and 0
+FAIL in the tail is treated as **UNPROVEN, not failed** — it is neither a PASS (no complete lane ran)
+nor a rejection of the branch. Say so in the handover; do not merge on it and do not re-dispatch a
+fix for it.
