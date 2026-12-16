@@ -588,6 +588,23 @@ wrapper polls all of them every 5 seconds and prints progress every 300 seconds,
 gate uses the first freed slot instead of waiting only for the first path. The
 suite is a validation lane, not a release lane.
 
+## Use a deployed controller against a checkout
+
+The deployed flat `bin/` is separate from the checkout whose state or skill
+sources it needs. From the checkout root, pass that root only to the deployed
+commands:
+
+```bash
+CHECKOUT=$PWD
+CTL_SESSION_REPO=$CHECKOUT /opt/mdt/controller/current/bin/ctl-session-dir.sh core --id main
+SKILLS_SYNC_REPO_ROOT=$CHECKOUT /opt/mdt/controller/current/bin/skills-sync.sh check
+```
+
+These overrides are accepted only when the script is in a release `bin/` whose
+parent contains `VERSION` and `MANIFEST.sha256`. Running either checkout copy
+with an inherited `CTL_SESSION_REPO` or `SKILLS_SYNC_REPO_ROOT` is refused and
+prints both roots; unset the variable to use the checkout containing the script.
+
 ## Install the tool skills an agent will read
 
 Skills a tool packages install themselves:
