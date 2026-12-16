@@ -14,6 +14,7 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
+| KI-245 | FIXED IN THIS BRANCH (filed 2026-12-16 from the same campaign's attempt 3: both local shards ended `shard_outcome=failed` with FOUR surviving mutants, all in `cmru/src/cmru/rollout.py` — `:71 boolop-swap And->Or`, `:124 boolop-swap Or->And`, `:158 compare-swap NotEq->Eq`, `:257 boolop-swap Or->And`. Each escaped for a structural reason a naive replacement test would repeat: a precedence flip `(A and B) or C` whose existing negative controls all falsify the third term; a `or`->`and` chain that only refuses when all three faults coincide AND whose only passing test is satisfied by a downstream guard; an inverted skip whose existing assertion is identical down both branches; and an f-string swap where only the message's second line was ever matched. `cmru/tests/test_rollout_operator_pins.py` pins all nine cases by calling the seam directly, and every mutant was applied in place and measured to fail its pins. Detail section has the per-site escape analysis) | `fcfa409e8` |
 | KI-244 | OPEN (filed 2026-12-16: a fixture-shape defect is INVISIBLE to the full-tests gate, because the gate judges a real git checkout while the mutation campaign judges a `git ls-files` copy with no `.git`. The `cmru-v8.2.0` R2 burned two attempts this way: attempt 1 failed in 30 s on KI-243's missing hook sources, attempt 2 spent 390.95 s to reach a test that needs `.git` and died there, and the gate was green on BOTH heads — `6857 passed` on `06c55cd32` while that same commit's control failed `1 failed, 3683 passed`. Remedy in the detail section: a campaign-shaped pre-flight and a canary for every guard that resolves `Path(__file__).resolve().parents[2]`) | — |
 | KI-243 | FIXED IN THIS BRANCH (filed 2026-12-15 after the cmru-v8.2.0 R2 campaign produced 8 shards / 8 FAIL / 0 outcomes: the mutation fixture carried neither `scripts/controller/hx.sh` nor `mdt-cockpit/scripts/rollout-cockpit-tools.sh`, so the copied suite's `test_reference_hook_dry_run_never_contacts_host` exited 2 and the known-good control failed before any mutant was judged. Both tracked files are now part of `ROOT_CMRU_ARTIFACTS` as exact file pathspecs, and `test_project_fixture.py` carries a positive guard (copied test passes with `HOOK_ROLLOUT_SOURCE_ROOT` unset) plus a negative control that omits one source and requires the hook's verbatim setup error. Fixture/tooling only: `cmru/src`, `pyproject.toml` and `libraries` are byte-identical to the `cmru-v8.2.0` tag, so no new release is needed) | `f4b2203c2`, `34dee1b2b`, `177361a29` |
 | KI-239 | CLOSED/FIXED at `da1bbca49` (operator decision: option (b)). Current-main cleanup now fast-forwards only when local `main` is strictly behind; ahead or diverged local `main` is refused before any Git mutation with exact counts and remedies, and the unreachable rebase conflict cleanup is removed. Remote `assay-r0-r1` PASS is bound to `da1bbca49d8637caf31561de47c3e312e704564a` with R1 100.0% and empty missing line/branch lists. | `3dc5f5d5c`, `da1bbca49` |
@@ -5387,6 +5388,67 @@ The durable form of the rule is a canary asserting that every test which resolve
 procedure (not a paragraph in a backlog), and the canary above fails when a real-root test needing
 Git is added without its `.git` guard. A gate green alone must never be accepted as evidence for a
 fixture/tooling change.
+
+## KI-245 - four `rollout.py` acceptance predicates are unpinned: R2 swapped each operator and the 6857-test suite noticed nothing
+
+**Status:** FIXED IN THIS BRANCH (pins committed `fcfa409e8` on `cmru-r2-survivors-20261216`; that
+commit still has to be merged, and the campaign has to be re-run to prove the survivors are dead).
+Severity: medium — a wrong acceptance predicate in `_retained_artifact` decides which retained
+directory is treated as a verified artifact root, and a wrong one in `_install_local` decides what
+the refusal message reports. Neither ships a corrupt artifact today, because a second guard
+downstream usually catches the resulting state; what they cost is that a rewrite of those guards
+would go unnoticed.
+
+**Found by:** the `cmru-v8.2.0` distribution campaign, attempt 3, candidate `7eb486d03`, base
+`cmru-v8.1.1`. Shard 0 (`13 killed / 1 survived`) and shard 1 (`10 killed / 3 survived`), both
+`shard_outcome=failed`.
+
+| site | operator | mutation |
+| --- | --- | --- |
+| `cmru/src/cmru/rollout.py:71` | `python:boolop-swap` | `And->Or` |
+| `cmru/src/cmru/rollout.py:124` | `python:boolop-swap` | `Or->And` |
+| `cmru/src/cmru/rollout.py:158` | `python:compare-swap` | `NotEq->Eq` |
+| `cmru/src/cmru/rollout.py:257` | `python:boolop-swap` | `Or->And` |
+
+**Each escaped for a structural reason, not for want of a test.** This is the part worth keeping,
+because a replacement test that ignores it will survive the re-run too:
+
+- **`:71`** the mutated `and` opens the third filter line, so `A and B and C` becomes
+  `(A and B) or C`. Every existing negative control (`[tmp_path]`, `[root, root]`) falsifies `C`,
+  so the mutant refuses identically there. Only a path matching `C` **alone** (`parent.parent.name
+  == project name`, while `name != coordinate` and `parent.name != "artifacts"`) separates them.
+- **`:124`** `not isinstance(r, str) or not _DIGEST.fullmatch(r) or actual != r` becomes
+  `and`/`and`, which refuses only when **all three** faults coincide, so any single-fault case
+  stops raising. No test exercised this seam directly at all. Line 242's `"digest mismatch"` is in
+  the **remote** module, a different code path, and
+  `test_tampered_retained_wheel_never_reaches_hook` is satisfied by a second downstream guard even
+  under the mutant — so a wrapper-level test cannot pin it.
+- **`:158`** `if candidate.name != coordinate: continue` inverts. The existing test passes
+  `demo/artifacts/other` with coordinate `demo-v1` — exactly the shape the mutant wrongly accepts —
+  but asserts only `.parent`, and both branches yield the same project root there. The test
+  **cannot** see the difference.
+- **`:257`** the swap lands in the f-string `{actual or '<absent>'}`. On the failing path `actual`
+  is a truthy non-matching version, so the mutant prints `<absent>` where the original prints the
+  real version; the existing test matches only the second line ("does not equal 1.2.3") and never
+  looks at the first.
+
+**Fix:** `cmru/tests/test_rollout_operator_pins.py` — nine tests, each calling the mutated function
+**directly**. Routing through `run_post_transaction` would let a downstream guard satisfy the
+assertion and the mutant would survive exactly as it did before. Every term is independently
+load-bearing: three separate digest tests (non-str, non-hex, mismatch), both fallback polarities
+with `project_root` deliberately outside the retained tree, and both arms of the version message
+(a truthy wrong version and the falsy `<absent>` arm).
+
+**Proven, not asserted:** each mutant was applied in place, run, and reverted — mutating
+`:71`/`:124`/`:158`/`:257` fails its pins, and the reverted tree gives `63 passed` across
+`tests/test_rollout.py` plus the pins.
+
+**Caveat that does not flatter this fix:** this was written while shards 2-7 were still running.
+If those shards report further surviving sites, the pin file grows with them; the sites above are
+the complete, evidence-read list at the time of filing, no more.
+
+**Close when:** the pins are merged, the campaign re-runs over all eight shards, and no survivor is
+reported at any of the four sites. Merging the pins alone does not discharge R2.
 
 ## KI-243 - the mutation fixture omits the rollout hook's TWO source files, so the R2 known-good control fails before any mutant is judged
 
