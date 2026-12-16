@@ -655,3 +655,151 @@ def test_a_collided_target_refuses_before_the_pane_is_consulted(tmp_path):
     assert (directory / "HANDOFF.md").read_text(encoding="utf-8") == "## RESUME HERE #1\n\nx\n"
     _assert_nothing_written(directory)
 
+
+# ── AGC-37: the ONE-CALL payload ──────────────────────────────────────────────
+# The four elements used to be four tool calls, so auto-compaction could fire between any two and
+# leave a compacted session with NO handover, NO guidance and NO resume prompt. A spec is ONE call,
+# and a call cannot be interrupted by the thing it is racing.
+_PAYLOAD = """\
+=== HANDOVER ===
+## RESUME HERE #4 (2026-12-16T00:00Z, x) SUPERSEDES #3
+
+new body.
+
+=== GUIDANCE ===
+KEEP the in-flight ids; drop exploration detail
+
+=== PROMPT ===
+FIRST ACTION: read {compact}
+
+=== STATE ===
+## newest
+
+B
+"""
+
+
+def _spec_file(tmp_path: Path, payload: str) -> Path:
+    path = tmp_path / "spec.md"
+    path.write_text(payload, encoding="utf-8")
+    return path
+
+
+def test_a_spec_payload_lands_all_four_elements_in_one_call(compact, state_dir, monkeypatch):
+    """The witness AGC-37 asks for: ONE `--spec` drives the whole compact() path and every element
+    lands on disk with the spec's own text."""
+    spec = _spec_file(state_dir, _PAYLOAD.format(compact=COMPACT))
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+
+    class FakeProcess:
+        pid = 424242
+
+    monkeypatch.setattr(compact.subprocess, "Popen", lambda command, **kw: FakeProcess())
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "guidance.txt", "--prompt", "prompt.txt", "--log", "helper.log",
+        "--spec", str(spec), "--defaults", str(DEFAULTS),
+    ])
+    report = compact.compact(args)
+    # The handover block landed, numbered as the file required, and the STATE section landed.
+    handoff = (state_dir / "HANDOFF.md").read_text(encoding="utf-8")
+    assert "## RESUME HERE #4" in handoff and "new body." in handoff, handoff
+    state = (state_dir / "STATE.md").read_text(encoding="utf-8")
+    assert "## newest" in state, state
+    # Every element is in the report, and the guidance/prompt are the SPEC's text, not a path.
+    assert {"handover_block", "guidance", "resume_prompt"} <= set(report["elements"]), \
+        report["elements"]
+    guidance = (state_dir / "guidance.txt").read_text(encoding="utf-8")
+    prompt = (state_dir / "prompt.txt").read_text(encoding="utf-8")
+    assert guidance.strip() == "KEEP the in-flight ids; drop exploration detail", guidance
+    assert prompt.strip() == f"FIRST ACTION: read {COMPACT}", prompt
+    assert report["elements"]["guidance"]["bytes"] == len(guidance.encode())
+
+
+def test_a_spec_is_refused_together_with_any_four_file_argument(compact, tmp_path):
+    """Two authorities for one element is the CTL-126 duplication hazard: a REFUSAL (exit 2), never
+    a merge, because a merge lets one of them silently win."""
+    spec = _spec_file(tmp_path, _PAYLOAD.format(compact=COMPACT))
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(tmp_path),
+        "--guidance", "g.txt", "--prompt", "p.txt",
+        "--spec", str(spec), "--guidance-text", str(spec), "--defaults", str(DEFAULTS),
+    ])
+    with pytest.raises(compact.Refusal, match="cannot be combined"):
+        compact.compact(args)
+
+
+def test_a_spec_missing_a_section_is_refused_before_anything_is_written(compact, state_dir):
+    """A partial payload must refuse BEFORE the first byte: a handover block written and then
+    refused leaves the block number that makes the caller's own retry impossible."""
+    # Written out rather than sliced from _PAYLOAD: an index-based slice silently starts including
+    # the next marker when an earlier section changes, and the test then passes for a payload that
+    # was not the one it meant to judge.
+    truncated = ("=== HANDOVER ===\n## RESUME HERE #4 (2026-12-16T00:00Z, x) SUPERSEDES #3\n\n"
+                 "new body.\n")
+    spec = _spec_file(state_dir, truncated)
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "g.txt", "--prompt", "p.txt",
+        "--spec", str(spec), "--defaults", str(DEFAULTS),
+    ])
+    with pytest.raises(compact.Refusal, match="missing GUIDANCE, PROMPT, STATE"):
+        compact.compact(args)
+    assert not (state_dir / "g.txt").exists(), 'a refused spec wrote a guidance file'
+    assert (state_dir / "HANDOFF.md").read_text(encoding="utf-8") == (
+        "# handoff\n\norientation prose.\n\n"
+        "## RESUME HERE #3 (old) SUPERSEDED\n\nold body.\n"
+    ), 'a refused spec changed the handover'
+
+
+@pytest.mark.parametrize(
+    "payload, message",
+    [
+        # A duplicated marker: two authorities for one element.
+        ("=== HANDOVER ===\nx\n=== GUIDANCE ===\ng\n=== PROMPT ===\np\n"
+         "=== STATE ===\ns\n=== STATE ===\ns2\n", "appears twice"),
+        # An unknown marker: a misspelt section is not silently dropped.
+        ("=== HANDOVER ===\nx\n=== HANDOFF ===\ng\n=== PROMPT ===\np\n=== STATE ===\ns\n",
+         "unknown section"),
+        # Prose before the first marker: the payload's shape is not guessed at.
+        ("notes first\n=== HANDOVER ===\nx\n=== GUIDANCE ===\ng\n=== PROMPT ===\np\n"
+         "=== STATE ===\ns\n", "text before the first section marker"),
+    ],
+)
+def test_a_malformed_spec_is_refused_with_the_line_number(compact, payload, message):
+    with pytest.raises(compact.Refusal, match=message):
+        compact.parse_spec(payload)
+
+
+def test_a_spec_body_is_verbatim_so_markdown_needs_no_escaping(compact):
+    """The reason this is not JSON: a handover is markdown full of quotes, backslashes and shell
+    fragments. The section body must come back BYTE-IDENTICAL, with no unescaping applied.
+
+    The ONE transformation is the document's own line terminator: `splitlines` ends a body at the
+    newline before its marker, and compact() re-adds exactly that one newline when it writes. So
+    the round trip is `body + "\\n"` in and `body` out -- asserted here so a future "just strip it"
+    change is caught rather than silently trimming a handover's last line."""
+    body = 'see `lib.sh:1615` and "quoted" \\ backslashes\n$HOME ${VAR} \\n literal\n'
+    payload = (f"=== HANDOVER ===\n{body}=== GUIDANCE ===\ng\n=== PROMPT ===\np\n"
+               "=== STATE ===\ns\n")
+    sections = compact.parse_spec(payload)
+    assert sections["HANDOVER"] == body.rstrip("\n"), repr(sections["HANDOVER"])
+    assert sections["HANDOVER"] + "\n" == body
+
+
+def test_the_four_file_form_still_works_and_a_partial_one_is_refused(compact, state_dir,
+                                                                    monkeypatch):
+    """The spec is the new form, not the only one the TOOL accepts -- but a partial four-file call
+    is refused, because three of four inputs cannot produce a complete handover."""
+    block_file = state_dir / "block.md"
+    block_file.write_text("## RESUME HERE #4 (2026-12-16T00:00Z, x) SUPERSEDES #3\n\nnew body.\n",
+                          encoding="utf-8")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "g.txt", "--prompt", "p.txt",
+        "--handover-block", str(block_file), "--defaults", str(DEFAULTS),
+    ])
+    with pytest.raises(compact.Refusal, match="ALL FOUR"):
+        compact.compact(args)
+

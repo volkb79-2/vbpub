@@ -257,6 +257,83 @@ def read_element_text(path: str) -> str:
         raise Refusal(f"cannot read {path}: {error}") from error
 
 
+# ── the ONE-CALL payload (AGC-37) ─────────────────────────────────────────────
+# The four elements used to be four separate tool calls, and auto-compaction could fire between
+# any two of them: the worst outcome, where a session compacts having written no handover, no
+# guidance and no resume prompt because the payload never reached the tool at all. A single
+# section-delimited document removes that window, because there is only one call to interrupt.
+#
+# Text is chosen over JSON deliberately. These are multi-line MARKDOWN documents full of quotes,
+# backslashes and shell fragments; JSON is exactly the escaping layer that turns a correct
+# handover into a corrupted one, and a corrupted handover is read by a successor who has nothing
+# else. A section marker line is the whole format, so the body stays verbatim.
+SPEC_SECTIONS = ("HANDOVER", "GUIDANCE", "PROMPT", "STATE")
+SPEC_MARKER = re.compile(r"^===\s*([A-Z]+)\s*===\s*$")
+
+
+def parse_spec(text: str) -> dict[str, str]:
+    """Split a payload document into its four sections. Refuses anything that is not exactly one
+    section per name, in the declared set, each with a body.
+
+    Every ambiguity is an exit-2 refusal decided BEFORE a byte is written: a duplicated marker
+    (two authorities for one element is the CTL-126 duplication hazard), an unknown marker, a
+    missing section, or prose before the first marker. This is an INPUT FORMAT, not a second
+    implementation -- the caller's texts are handed to the same compact() they always were.
+    """
+    sections: dict[str, str] = {}
+    current: str | None = None
+    lines: list[str] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        match = SPEC_MARKER.match(line)
+        if match:
+            name = match.group(1)
+            if name not in SPEC_SECTIONS:
+                raise Refusal(
+                    f"--spec line {number}: unknown section '===' {name} '==='; "
+                    f"expected one of {', '.join(SPEC_SECTIONS)}"
+                )
+            if name in sections or current == name:
+                raise Refusal(
+                    f"--spec line {number}: section {name} appears twice; one payload cannot carry "
+                    "two authorities for one element"
+                )
+            if current is not None:
+                sections[current] = "\n".join(lines)
+            current = name
+            lines = []
+            continue
+        if current is None:
+            if line.strip():
+                raise Refusal(
+                    f"--spec line {number}: text before the first section marker; the payload must "
+                    f"begin with '=== {SPEC_SECTIONS[0]} ==='"
+                )
+            continue
+        lines.append(line)
+    if current is not None:
+        sections[current] = "\n".join(lines)
+    missing = [name for name in SPEC_SECTIONS if name not in sections]
+    if missing:
+        raise Refusal(
+            f"--spec is missing {', '.join(missing)}; all four sections are required "
+            "(an absent section would leave a successor with nothing)"
+        )
+    return sections
+
+
+def read_spec(path: str) -> dict[str, str]:
+    """Read the payload from a file, or from STDIN for `-`, so the whole handover is ONE call:
+    `ctl compact --spec - < document`. A caller who cannot pipe may name a file."""
+    if path == "-":
+        # The reader is the CALLER's stdin, deliberately: a heredoc is the common case, and a
+        # document is small. Nothing here buffers unbounded input.
+        return parse_spec(sys.stdin.read())
+    try:
+        return parse_spec(Path(path).read_text(encoding="utf-8"))
+    except OSError as error:
+        raise Refusal(f"cannot read --spec {path}: {error}") from error
+
+
 def write_atomic(path: Path, text: str) -> None:
     """Write a whole file through a sibling temp file and a rename.
 
@@ -565,9 +642,9 @@ def resolve_write_targets(state_dir: Path, names: dict[str, str]) -> dict[str, P
 
 def compact(args: argparse.Namespace) -> dict[str, Any]:
     state_dir = Path(args.state_dir).expanduser()
-    handover_block = Path(args.handover_block)
+    handover_block = Path(args.handover_block) if args.handover_block else None
     for required in (state_dir, handover_block):
-        if not required.exists():
+        if required is not None and not required.exists():
             raise Refusal(f"missing: {required}")
     if not os.access(state_dir, os.W_OK):
         raise Refusal(f"the state directory is not writable: {state_dir}")
@@ -586,25 +663,61 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     prompt_path = targets["prompt"]
     log_path = targets["log"]
 
-    facts = preflight(args.pane)
+    # The ONE-CALL payload (AGC-37) is parsed BEFORE the pane preflight: it is caller input, so
+    # every refusal it can raise (an unknown, duplicated or missing section) is decidable without a
+    # live tmux server. Deciding it after the preflight would make a correct payload with a busy
+    # pane report a pane failure when the payload was the thing that was wrong.
+    separate = (args.handover_block, args.guidance_text, args.prompt_text, args.state_text)
+    spec_sections: dict[str, str] | None = None
+    if args.spec:
+        if any(given is not None for given in separate):
+            raise Refusal(
+                "--spec cannot be combined with --handover-block/--guidance-text/--prompt-text/"
+                "--state-text; the payload is the ONLY authority for those four elements, and two "
+                "authorities for one element is how one of them silently wins"
+            )
+        spec_sections = read_spec(args.spec)
+    elif any(given is None for given in separate):
+        raise Refusal(
+            "give --spec PATH|- (all four elements in one payload), or ALL FOUR of "
+            "--handover-block/--guidance-text/--prompt-text/--state-text; a partial four-file "
+            "call cannot produce a complete handover"
+        )
 
-    block = handover_block.read_text(encoding="utf-8")
+    if spec_sections is not None:
+        # A section marker is a line; the body is everything after it, terminated by that same
+        # newline so the file form and the spec form produce the identical text.
+        block = spec_sections["HANDOVER"] + "\n"
+        guidance_text = spec_sections["GUIDANCE"] + "\n"
+        prompt_text = spec_sections["PROMPT"] + "\n"
+        section_text = spec_sections["STATE"] + "\n"
+        if handover_block is None:
+            # `block` is no longer a file when it came from the spec, and the elements report
+            # names its path. A spec run names the payload instead, so nothing pretends a path.
+            handover_block = Path(args.spec) if args.spec != "-" else Path("<stdin>")
+    else:
+        block = handover_block.read_text(encoding="utf-8")
+        # Each *_text argument is a PATH whose CONTENT becomes the element (measured defect
+        # 2026-12-14: the first version wrote the path string itself, so the guidance was 19 bytes
+        # of filename and the successor was compacted on nothing).
+        guidance_text = read_element_text(args.guidance_text)
+        prompt_text = read_element_text(args.prompt_text)
+        section_text = read_element_text(args.state_text)
     if not block.strip():
         raise Refusal(f"{handover_block} is empty; a handover block with nothing in it is not a block")
-    # Each *_text argument is a PATH whose CONTENT becomes the element (measured defect 2026-12-14: the
-    # first version wrote the path string itself, so the guidance was 19 bytes of filename and the
-    # successor was compacted on nothing).
-    guidance_text = read_element_text(args.guidance_text)
-    prompt_text = read_element_text(args.prompt_text)
-    section_text = read_element_text(args.state_text)
     if not guidance_text.strip():
-        raise Refusal(f"the compaction guidance is empty ({args.guidance_text}); /compact would be typed "
+        raise Refusal(f"the compaction guidance is empty; /compact would be typed "
                       "with no instruction")
     if not prompt_text.strip():
-        raise Refusal(f"the resume prompt is empty ({args.prompt_text}); a compacted session would never "
+        raise Refusal(f"the resume prompt is empty; a compacted session would never "
                       "be re-primed")
     if not section_text.strip():
-        raise Refusal(f"the STATE section is empty ({args.state_text}); nothing would be recorded")
+        raise Refusal(f"the STATE section is empty; nothing would be recorded")
+
+    # The pane is preflighted AFTER the bundle above, and that order is load-bearing: every refusal
+    # above is about CALLER CONTENT, so it must not depend on a live tmux server. A busy pane used
+    # to mask an empty section, and the caller was told to wait on tmux when the payload was wrong.
+    facts = preflight(args.pane)
 
     # Step 1b: every CONTENT refusal is decided here, BEFORE the first write. A refusal after the
     # writes is a partial run: the handoff gains a block and STATE gains a section that the caller
@@ -729,14 +842,23 @@ def build_parser() -> argparse.ArgumentParser:
                         help="resume prompt file to write, within the state dir")
     parser.add_argument("--log", default="compact-launch.log", metavar="NAME",
                         help="helper log file, within the state dir (default compact-launch.log)")
-    parser.add_argument("--handover-block", required=True, metavar="PATH",
-                        help="a file holding the '## RESUME HERE #N' block to prepend")
-    parser.add_argument("--guidance-text", required=True, metavar="PATH",
-                        help="a file whose text becomes the /compact guidance")
-    parser.add_argument("--prompt-text", required=True, metavar="PATH",
-                        help="a file whose text becomes the resume prompt")
-    parser.add_argument("--state-text", required=True, metavar="PATH",
-                        help="a file whose text becomes the new STATE section")
+    parser.add_argument("--spec", metavar="PATH",
+                        help="ONE payload document carrying all four elements, section-delimited "
+                             "(=== HANDOVER === / === GUIDANCE === / === PROMPT === / "
+                             "=== STATE ===); '-' reads STDIN. This is the ONLY form that is "
+                             "atomic against auto-compaction, so it is the form to use")
+    parser.add_argument("--handover-block", metavar="PATH",
+                        help="a file holding the '## RESUME HERE #N' block to prepend "
+                             "(four-file form; refused together with --spec)")
+    parser.add_argument("--guidance-text", metavar="PATH",
+                        help="a file whose text becomes the /compact guidance "
+                             "(four-file form; refused together with --spec)")
+    parser.add_argument("--prompt-text", metavar="PATH",
+                        help="a file whose text becomes the resume prompt "
+                             "(four-file form; refused together with --spec)")
+    parser.add_argument("--state-text", metavar="PATH",
+                        help="a file whose text becomes the new STATE section "
+                             "(four-file form; refused together with --spec)")
     parser.add_argument("--session-id", default="", metavar="UUID",
                         help="expected compaction receipt session id (default: CLAUDE_CODE_SESSION_ID)")
     parser.add_argument("--defaults", default=str(SCRIPT_DIR / ".env.controller"), metavar="PATH",
