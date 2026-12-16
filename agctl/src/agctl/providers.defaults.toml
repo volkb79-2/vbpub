@@ -1,21 +1,17 @@
-# agctl provider registry — starter example (data, never a default).
+# agctl provider registry — SHIPPED DEFAULTS.
 #
-# Copy this to $CONTROLLER_HOME/providers.toml and edit; the live file is what agctl reads:
+# This file ships WITH the wheel and is replaced on every release, so an edit here is
+# lost. agctl reads it as the LAST layer, under this precedence (one resolver, config.py
+# `resolve`):
 #
-#   install -m 0644 <this directory>/providers.sample.toml ~/controller/providers.toml
+#   1. --registry / AGCTL_TOML (an explicit caller value)
+#   2. ~/.config/agctl/providers.toml  <-- the operator's live-config home
+#   3. $CONTROLLER_HOME/providers.toml   (LEGACY: read with a WARNING naming it)
+#   4. this file          (WARN: a shipped default was used, naming it)
 #
-# Nothing in the package falls back to this file (DESIGN §5.1).
+# To OVERRIDE a value, write ~/.config/agctl/providers.toml — not a copy under
+# $CONTROLLER_HOME, which is the legacy location this file is replacing.
 #
-# `schema_version = 2` is an ARRAY OF TABLES: one `[[provider]]` element per service, naming
-# itself with `id = "..."`, and one `[[provider.account]]` element per subscription or
-# credential. An id is a VALUE, so TOML never splits it on a dot and no id ever needs quoting —
-# `id = "gpt-6.2-sol"` is one id, exactly like `id = "openai-codex"`.
-#
-# `[[provider.account]]` attaches to the most recently declared `[[provider]]`, so the
-# provider element is always written before its accounts.
-#
-# Facts below are DESIGN §5.5's table for the first Pi routes. `default_effort` is
-# documentation — the value an operator would write for a new route — and no launch reads it.
 schema_version = 2
 
 [[provider]]

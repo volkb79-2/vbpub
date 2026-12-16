@@ -9,7 +9,7 @@ import pytest
 from agctl import accounts
 from agctl.config import ConfigError
 
-SAMPLE_PATH = Path(accounts.__file__).with_name("accounts.sample.toml")
+DEFAULTS_PATH = Path(accounts.__file__).with_name("accounts.defaults.toml")
 
 
 HEADER = "schema_version = 1\n"
@@ -51,10 +51,10 @@ def refused(tmp_path: Path, body: str) -> str:
     return str(caught.value)
 
 
-def test_the_shipped_sample_loads_and_declares_the_controller_labels():
-    """The sample loads, and it covers AGC-11's seven labels plus Pi's two missing ones."""
+def test_the_shipped_defaults_load_and_declare_the_controller_labels():
+    """The shipped default loads, and it covers AGC-11's seven labels plus Pi's two missing ones."""
 
-    registry = accounts.load(SAMPLE_PATH)
+    registry = accounts.load(DEFAULTS_PATH)
     for label in (
         "codex:github2",
         "codex:volker",
@@ -68,7 +68,7 @@ def test_the_shipped_sample_loads_and_declares_the_controller_labels():
         "pi:openai-codex-volker",
     ):
         assert label in registry.accounts
-    assert registry.path == SAMPLE_PATH
+    assert registry.path == DEFAULTS_PATH
 
 
 def test_each_harness_defaults_to_its_own_credential_file(tmp_path: Path):

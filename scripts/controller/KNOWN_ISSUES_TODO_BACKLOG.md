@@ -108,6 +108,7 @@ together.
 | CTL-120 | the route/account/model surface is not one decision: `start_job`'s enums cannot start the `openai-codex-*` routes that `pi-impl.sh`/`pi-review.sh` implement, `model-defaults.json` knows neither pi subscription account, and `codex:github2` records `gpt-6.2-sol` as unentitled although it answered (2026-12-13) | Medium | OPEN 2026-12-13 |
 | CTL-121 | `cancel_wakeup` reports success and the wake-up still arrives: it deletes the persisted record even when the prompt was already injected into pi's queue, so "Wake-up … cancelled" is a promise the code cannot keep (measured three times in one hostobs session) | Minor | OPEN 2026-12-13 |
 | CTL-127 | the forced-yield hook derives a role's own plan path from `CTX_ROLE`/`PI_CTL_NAME`, but `ctl new`'s Claude launch line exports neither, so a Claude project controller resolves to `main` and its permitted plan file stays `<state>/../plan.yaml` (AGC-43) | Minor | OPEN 2026-12-16 |
+| CTL-129 | `test-hardening-tools.sh` leaks its backgrounded lock holders: when the fixture dir vanishes mid-block the script's `fail`→`exit` cannot run its EXIT trap while those jobs are alive, so they park forever in `wait_for_partner` on a deleted FIFO — a later test file then HANGS, reads as "the change broke the suite", and burns the run; three instances measured, one three days old | Medium | OPEN 2026-12-16 |
 
 ---
 
@@ -3706,3 +3707,58 @@ alongside the two state values. Both tests already read that line, so the same c
 `test-ctl-new.sh`'s assertion on the first argv elements and adds one forwarding assertion to
 `test-claude-window.sh`. Do not "fix" this by widening the hook's roots back to the repo's
 `plan.yaml`: a default that permits main's plan for every role is the defect AGC-43 removed.
+
+## CTL-129 — `test-hardening-tools.sh` leaks its lock holders, so a later test file hangs forever
+
+**State:** open, MEASURED 2026-12-16T16:56Z while an AGC-46 implementer ran its test sweep ·
+**Severity:** medium (a HANG, not a failure — it burns a whole run's wall clock and looks like
+"the change broke the suite") · **Owner:** controller · **Links:**
+`tests/test-hardening-tools.sh:475-486` (`hold_lock`), `:398-404` (the resume-claim holder),
+`:17` `ROOT=$(mktemp -d …)`, `:19` `trap cleanup EXIT`; `tests/run-suite.sh:82,150`
+
+**Measured, three instances.** Every holder is a backgrounded subshell
+`( exec 8>"$lock"; flock 8; printf 'locked\n' > "$ready"; IFS= read -r _ < "$release" ) &`.
+The script's own reader is `IFS= read -r _ < "$ready" || fail …`. When the fixture directory is
+removed while the script is between those two points, the reader's open fails → `fail` → `exit 1`.
+**Bash does not run the EXIT trap while jobs are still alive**, so `cleanup` never deletes anything
+(it was already deleted) and the two holders stay forever, blocked in `wait_for_partner` on a
+`read` whose FIFO writer no longer exists. The live ones measured:
+
+```
+pid 1568224  bash tests/test-hardening-tools.sh   cwd .worktrees/agc46-compact  started 16:38Z
+             wchan=wait_for_partner  fd8 -> /tmp/controller-hardening-test.nwlQi2/locks/gate-one.lock (deleted)
+pid 1568227  same, gate-two.lock (deleted)
+pid 3622965  same shape, cwd .worktrees/route-selection-20261213, etimes 267010 (THREE DAYS)
+```
+
+The third one proves it is not new. The visible symptom in the field was a pi implementer's
+one-shot bash sweep sitting on `test-hardening-tools.sh` for 13+ minutes with zero CPU — the
+implementer then cannot finish its report, and a controller reading `EXIT=0 OUTCOME=UNCOMMITTED`
+cannot tell "wedged" from "still working" (the same ambiguity AGC-55 exists to remove).
+
+**THE PART THAT MAKES IT A HANG AND NOT MERELY A LEAK (measured 17:10Z, 33 minutes in).** The
+orphaned holders inherited the SCRIPT's stdout/stderr, which is the tool call's own output pipe
+(`pipe:[675829314]`). The script has long since exited, so the tool call's reader (`tail -3`, pid
+1566530, the only child left) waits for EOF on a pipe that TWO UNRELATED ORPHANS still hold open
+by their fd 1/2. **A tool call whose child finished can therefore never return**, and nothing in
+the harness bounds it — pi's bash tool has no timeout. That is the general shape: any backgrounded
+job leak in a test file inherits the harness's pipe and turns a finished command into an
+unbounded call.
+
+**Wanted.**
+1. Bound both helpers: `read -t` with a heartbeat, or read with `timeout`, so a vanished FIFO
+   ends the holder instead of parking it; and/or `exec 8>&-` past the read.
+1a. **The holders must not inherit the caller's pipe**: launch them with the fixture's own
+   log/`</dev/null` and `exec 1>&- 2>&-` (or `&>/dev/null`), so even a leaked holder cannot make
+   a finished tool call unreturnable. This is the part that turns a leak into an outage.
+2. `cleanup` must reap what the script itself spawned: record the holder pids in a file under
+   `$ROOT` and `kill` those EXACT pids (a pid the script started and recorded is permitted; a
+   pattern kill is not).
+3. A witness in the shape of the failure: remove the fifo mid-block in a bounded harness and assert
+   the script exits AND no holder outlives it (compare a pre/post snapshot of the pids it recorded,
+   never a `pgrep`).
+4. `tests/mutate-sources.py` is unaffected (this file is not a mutation target), so no lane
+   re-baseline is needed for the change itself.
+
+**Not yet cleaned up:** the three live holders above are still parked. They are harmless at zero
+CPU but they deny nothing, and killing them needs the operator's say-so under the pid-signal rule.

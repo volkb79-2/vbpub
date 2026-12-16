@@ -6,27 +6,38 @@ each rule is in [`DESIGN-GUIDE.md`](DESIGN-GUIDE.md); the context formulas are i
 [`README.md`](../README.md). The launch registry contract is
 `docs/design/agctl/DESIGN.md` §5.
 
-## 1. Create the two live files
+## 1. Where the files are read from (do nothing for a first run)
 
-The live registries are **not** in the package: they live under `$CONTROLLER_HOME`
-(`~/controller` by default) and they are gitignored. The committed `*.sample.toml` files in
-`src/agctl/` are a starting point, never a default.
+The three shipped defaults are **package data**, so a fresh install already works: create no
+files and `agctl providers` / `agctl routes` load the defaults and print a `[WARN]` line naming
+the default they used.
+
+To **override** anything, put a file in the live-config home `~/.config/agctl/`:
 
 ```bash
-mkdir -p ~/controller
-install -m 0644 agctl/src/agctl/providers.sample.toml ~/controller/providers.toml
-install -m 0644 agctl/src/agctl/routes.sample.toml    ~/controller/routes.toml
+mkdir -p ~/.config/agctl
+# optional: seed a live file from the shipped default, then edit it
+install -m 0644 agctl/src/agctl/providers.defaults.toml ~/.config/agctl/providers.toml
+install -m 0644 agctl/src/agctl/routes.defaults.toml    ~/.config/agctl/routes.toml
+install -m 0644 agctl/src/agctl/accounts.defaults.toml  ~/.config/agctl/accounts.toml
 ```
 
-Both samples are **package data** (AGC-7), so this works from a checkout and from an
-installed wheel alike. This prints the directory holding them, whichever you are running:
+One resolver reads every named file, in this order; the first match wins:
+
+1. `--registry PATH` / `AGCTL_TOML` — an explicit caller value;
+2. `~/.config/agctl/<name>` (or `$XDG_CONFIG_HOME/agctl/<name>`) — **the live-config home**;
+3. `$CONTROLLER_HOME/<name>` (`~/controller`) — the **legacy** location, read with a `[WARN]`
+   line naming the file (and a second warning when `~/.config/agctl/` shadows it);
+4. `agctl/src/agctl/<name>.defaults.toml` — the **shipped default**, read with a `[WARN]` line
+   naming it. Those files are replaced on every release, so never edit one.
+
+`agctl.toml` (prices, roles, selection) resolves the same way, at `~/.config/agctl/agctl.toml`.
+A `[WARN]` line goes to stderr, so `--json` output stays parseable. This prints the directory
+holding the shipped defaults, from a checkout or an installed wheel alike:
 
 ```bash
 python3 -c 'import agctl.providers as p, pathlib; print(pathlib.Path(p.__file__).parent)'
 ```
-
-That path is the checkout's `src/agctl/` when agctl is imported from the source tree
-(`PYTHONPATH=src`) and the installed package directory otherwise; **both hold the samples**.
 
 ## 2. `providers.toml` — the services
 
@@ -112,7 +123,7 @@ agctl providers --json             # {"schema": "agctl-providers/1", ...}
 agctl providers --provider opendesign    # one provider, or exit 2 naming the id
 agctl routes                       # each route's resolved effort, marked as its own choice
 agctl routes --json                # {"schema": "agctl-routes/1", ...}
-agctl routes --registry ~/controller/routes.toml
+agctl routes --registry ~/.config/agctl/routes.toml
 agctl routes --route impl-github2-luna   # one route, or exit 2 naming the id
 ```
 
@@ -249,8 +260,9 @@ every candidate.
 
 `agctl context` accepts caller-named JSON or normalized event inputs. It does not find a live
 session, read a checkout, contact a provider or write a sidecar. Add these tables to the
-operator-owned `$CONTROLLER_HOME/agctl.toml` (default `~/controller/agctl.toml`), or name a
-different file with `AGCTL_TOML`. The profile below is synthetic fixture data; replace the
+operator-owned `~/.config/agctl/agctl.toml` (the same four layers as the registries: `AGCTL_TOML`,
+then `~/.config/agctl/`, then the legacy `$CONTROLLER_HOME/agctl.toml`, then a shipped default when
+one exists), or name a different file with `AGCTL_TOML`. The profile below is synthetic fixture data; replace the
 role/model/effort and prices with verified values before using a profile for advice.
 
 ```text
