@@ -196,3 +196,20 @@ def test_a_failed_record_write_removes_its_temp_file_and_tolerates_a_vanished_on
     monkeypatch.setattr(watch.os, "replace", replace_then_vanish)
     with pytest.raises(OSError, match="rename failed"):
         watch._write_record(tmp_path / "watches" / "y.json", {"session": "y"})
+
+
+def test_add_and_remove_emit_the_record_when_json_was_asked_for(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTROLLER_HOME", str(tmp_path))
+    monkeypatch.setenv("CTL_SESSION_ID", "sess-1")
+
+    status, stdout, stderr = _run(
+        ["watch", "add", "--kind", "gate", "--selector", "agctl-tests", "--json"]
+    )
+    assert status == 0 and stderr == ""
+    record = json.loads(stdout)
+    assert record["schema"] == "agctl-watch/1"
+    assert record["subscriptions"][0]["id"] == "gate:agctl-tests"
+
+    status, stdout, stderr = _run(["watch", "remove", "--id", "gate:agctl-tests", "--json"])
+    assert status == 0 and stderr == ""
+    assert json.loads(stdout)["subscriptions"] == []
