@@ -5389,15 +5389,29 @@ procedure (not a paragraph in a backlog), and the canary above fails when a real
 Git is added without its `.git` guard. A gate green alone must never be accepted as evidence for a
 fixture/tooling change.
 
-## KI-245 - four `rollout.py` acceptance predicates are unpinned: R2 swapped each operator and the 6857-test suite noticed nothing
+## KI-245 - twenty `rollout.py`/`transaction.py` acceptance predicates are unpinned: R2 swapped each operator and the 6857-test suite noticed nothing
 
-**Status:** FIXED IN THIS BRANCH (pins committed `fcfa409e8` on `cmru-r2-survivors-20261216`; that
-commit still has to be merged, and the campaign has to be re-run to prove the survivors are dead).
+**Status:** FIXED IN BRANCH `cmru-r2-survivors-20261216` (pins at `fcfa409e8`, `4757911ec`,
+`97e596d6b`, `eaa74add9`, `359770140`); still to be MERGED, and the campaign re-run to prove the
+survivors are dead. **FINAL COUNT IS 20 survivors, not the four first reported** — that first
+number covered only the two LOCAL shards; the six remote shards added 14 more, and the last one
+(shard 5) only returned at 03:56Z. 15 of the 20 are in `cmru/src/cmru/rollout.py`, 2 in
+`cmru/src/cmru/transaction.py`, and the rest are the same sites reached from different shards.
 Severity: medium — a wrong acceptance predicate in `_retained_artifact` decides which retained
 directory is treated as a verified artifact root, and a wrong one in `_install_local` decides what
 the refusal message reports. Neither ships a corrupt artifact today, because a second guard
 downstream usually catches the resulting state; what they cost is that a rewrite of those guards
 would go unnoticed.
+
+**These are unpinned predicates, NOT shipped defects.** A survivor means the MUTATED copy left
+the suite green; the original is what ships, and every pin asserts the ORIGINAL's behaviour. The
+`>` vs `>=` question at `transaction.py:732`/`:738` was checked against the fact that a 255-byte
+filesystem component is a legal filename — the original is correct and `>=` would be the bug.
+
+**The load-bearing trap for whoever extends this: ONE `file:line` can carry SEVERAL distinct
+mutants.** Shards 4 and 5 both reported `rollout.py:112`, with `compare-swap Eq->NotEq` and
+`boolop-swap And->Or` respectively. Always take the `operator` from the shard's own
+`mutation-cmru.json`, never from a transcribed table.
 
 **Found by:** the `cmru-v8.2.0` distribution campaign, attempt 3, candidate `7eb486d03`, base
 `cmru-v8.1.1`. Shard 0 (`13 killed / 1 survived`) and shard 1 (`10 killed / 3 survived`), both
@@ -5439,16 +5453,20 @@ load-bearing: three separate digest tests (non-str, non-hex, mismatch), both fal
 with `project_root` deliberately outside the retained tree, and both arms of the version message
 (a truthy wrong version and the falsy `<absent>` arm).
 
-**Proven, not asserted:** each mutant was applied in place, run, and reverted — mutating
-`:71`/`:124`/`:158`/`:257` fails its pins, and the reverted tree gives `63 passed` across
-`tests/test_rollout.py` plus the pins.
+**Proven, not asserted:** each mutant was applied in place with the replacement ASSERTED to have
+landed, run, seen to fail, and reverted. The final harness (`runs/measure3.py` in the
+`vbpub-cmru` controller session state) reported **7/7 KILLED** for the second wave, and the
+earlier waves were re-measured in one consolidated pass (11/11).
 
-**Caveat that does not flatter this fix:** this was written while shards 2-7 were still running.
-If those shards report further surviving sites, the pin file grows with them; the sites above are
-the complete, evidence-read list at the time of filing, no more.
+**The caveat above came true, and it is why the count moved.** This section was first written
+while shards 2-7 were still running, listing four sites. When all eight returned the true figure
+was 20. The pin file grew from 9 tests to 25. **Do not treat any intermediate survivor count in
+this file as the final one — read `reports/R2-SURVIVORS-8.2.0-FULL-2026-12-16.md`, which is
+store-derived, per-shard, and says which count is authoritative.**
 
-**Close when:** the pins are merged, the campaign re-runs over all eight shards, and no survivor is
-reported at any of the four sites. Merging the pins alone does not discharge R2.
+**Close when:** the pins are merged, the campaign re-runs over all eight shards, and NO survivor
+is reported at ANY site — not merely at the four first filed. Merging the pins alone does not
+discharge R2.
 
 ## KI-243 - the mutation fixture omits the rollout hook's TWO source files, so the R2 known-good control fails before any mutant is judged
 
