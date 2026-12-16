@@ -3188,3 +3188,54 @@ explanation because it is the one a careful reader will independently re-derive 
 
 **Not in scope:** the peer's campaign (unaffected in correctness — capped lanes, low PSI), and
 AGC-55's fix list, which this entry supplies the measurement tooling for.
+
+## AGC-57 — the AGC-50 transport flip broke `test-pi-rpc`, and the failure was hiding because I never ran the suite
+
+**State:** open, MEASURED 2026-16 12:45Z by the first suite gate on main after the flip · **Severity:**
+high (main went RED and I told the operator it was green-until-ungated, which understated it) ·
+**Owner:** vbpub-agctl · **Links:** `scripts/controller/tests/test-pi-rpc.sh:62,1197`,
+`scripts/controller/h-pi-job.sh:1072-1078`, `scripts/controller/.env.controller:94` (the flip),
+`lib.sh:113,299` (L8's rule), AGC-50 (the flip), AGC-51 (the gate that would have caught it)
+
+**What happened.** `76bc39d9e` (AGC-50) set `PI_TRANSPORT=rpc` in `.env.controller`. It was NEVER
+gated on any lane. The first suite lane run afterwards — on `f68eb8659`, which contains it — **FAILED
+in 3 minutes**:
+
+```text
+FAIL: transport: the print transport lost -p (argv: --mode rpc --model
+opendesign_volker/deepseek-v4.1-flash-eco --thinking high ...)
+```
+
+**The chain, verified.** `test-pi-rpc.sh:1197` launches with an explicitly EMPTY
+`PI_TRANSPORT=` and asserts the PRINT argv (`-p`, `--mode json`, the `--` prompt separator). The
+fixture at `:62` COPIES the repo's `.env.controller` into the test controller root, so the shipped
+value is live in the fixture. `lib.sh:113,299` says an explicitly EMPTY caller value does NOT win —
+it must still take the file's value, because otherwise a caller could not clear-and-fall-back (L8).
+So with the file saying `rpc`, an empty caller correctly yields **rpc**, and the test's print
+assertion fails.
+
+**The test is RIGHT and my change was the wrong place to make the fix.** L8's whole invariant is
+"an empty caller must NOT turn rpc into print"; the test encodes it. Flipping the SHIPPED default
+changed the fixture's premise out from under it. Any test that copies `.env.controller` and then
+asserts a transport is now coupled to product config.
+
+**Why it hid, which is the transferable part.** I verified the flip with `bash -n`, a manual probe
+that `PI_TRANSPORT=rpc` resolved, and a grep that `print` was deprecated — **none of which runs the
+suite**. The gate was launched only later, for a different reason (the merge head), and it caught the
+regression incidentally. **A default is a fixture premise; a change to a shipped default needs the
+suite, not a probe.** This is the same shape as AGC-55's "filter narrower than the condition": I
+checked that the code did what I intended and never checked what else depended on it.
+
+**Wanted.**
+1. The fixture must not inherit an ARBITRARY shipped transport. Either `test-pi-rpc.sh` writes its
+   own `PI_TRANSPORT` into the copied `.env.controller` (the value the case under test needs), or it
+   neutralises the copied file's transport line before the transport cases run. The test should
+   assert the MECHANISM (precedence, L8, argv per transport) and not the current product default.
+2. Audit the other test files that copy `.env.controller` (17 of them) for the same coupling: which
+   assert a value that the shipped default supplies? `test-controller-config.sh` is the obvious
+   second candidate and it already names `PI_TRANSPORT`.
+3. Whatever is chosen, a case must ALSO assert L8 directly with BOTH file values — the existing
+   `precedence-empty-rpc` case does this correctly, so the fix should keep it.
+
+**Not in scope:** reverting the flip. `rpc` as the estate default is the operator's decision
+(AGC-50); the defect is the test's coupling to it, not the default itself.
