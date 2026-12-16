@@ -257,6 +257,24 @@ contains "$ROOT/runtime-missing.err" 'account-home.py' 'the runtime dependency r
 [[ ! -e $RUNTIME_MISSING_TARGET ]] || bad 'a missing runtime dependency created a target'
 cp -a -- "$SCRIPT_DIR/../account-home.py" "$SRC_COPY/account-home.py"
 git -C "$ROOT/src" add -- scripts/controller/account-home.py
+# --- 4c. the SAME derivation under the OTHER spelling: a Python path join -----------
+# The deploy fix-verification review found the hole one level down: `account-home.py`
+# opens `model-defaults.json` through `os.path.join(os.path.dirname(os.path.abspath(
+# __file__)), "model-defaults.json")`, which no shell-side scan can see. account-home.py
+# is still in the deploy set here, so the derivation must require its Python sibling --
+# otherwise a tree could ship the caller without the file it opens.
+rm -- "$SRC_COPY/model-defaults.json"
+git -C "$ROOT/src" rm --cached -q -- scripts/controller/model-defaults.json
+SIBLING_MISSING_TARGET=$ROOT/sibling-missing-tree
+if BUILD_STAGED "$SIBLING_MISSING_TARGET" witness-sibling-missing >"$ROOT/sibling-missing.out" 2>"$ROOT/sibling-missing.err"; then
+  bad 'the build succeeded after the Python-sibling model-defaults.json was removed from source and index'
+else
+  ok 'removing the Python-sibling model-defaults.json makes the build REFUSE'
+fi
+contains "$ROOT/sibling-missing.err" 'model-defaults.json' 'the sibling-dependency refusal did not name model-defaults.json'
+[[ ! -e $SIBLING_MISSING_TARGET ]] || bad 'a missing Python sibling created a target'
+cp -a -- "$SCRIPT_DIR/../model-defaults.json" "$SRC_COPY/model-defaults.json"
+git -C "$ROOT/src" add -- scripts/controller/model-defaults.json
 # A target that already holds something is refused too: a rollout must not merge a
 # new tree into a half-built one.
 mkdir -p -- "$ROOT/occupied"

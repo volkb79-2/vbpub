@@ -244,11 +244,30 @@ sorted_set() { deploy_set | LC_ALL=C sort -u; }
 # second hand-written REQUIRED_FILES list. Literal SCRIPT_DIR/SELF_DIR paths cover
 # shell and interpreter-launched helpers; directory references are left to the
 # explicit layout rules, and parent traversals are checkout/state roots.
+#
+# TWO SPELLINGS, because the payload runs under two languages. Measured in the
+# deploy fix-verification review: `account-home.py` opens `model-defaults.json`
+# with `os.path.dirname(os.path.abspath(__file__))` joined to a literal name, and
+# a shell-only scan is blind to it. That is the SAME omission REQUIRED_FILES had
+# (`account-home.py` itself), one level down -- a derivation that reads only one
+# language's idiom has just moved the hole. The Python rule is anchored on the
+# dirname(abspath(__file__)) idiom rather than on any string near it, so a call
+# that merely MENTIONS a filename in prose is still not a dependency.
 runtime_required_files() {
   sorted_set | python3 -c '
 import pathlib, posixpath, re, sys
 src = pathlib.Path(sys.argv[1])
-pattern = re.compile(r"(?:\$\{?(?:SCRIPT_DIR|SELF_DIR)\}?|(?:SCRIPT_DIR|SELF_DIR))/([A-Za-z0-9_./-]+)")
+shell_reference = re.compile(
+    r"(?:\$\{?(?:SCRIPT_DIR|SELF_DIR)\}?|(?:SCRIPT_DIR|SELF_DIR))/([A-Za-z0-9_./-]+)")
+# A FILE NAME, not any quoted word near __file__: the anchor is the JOIN. Measured: `__file__` +
+# "any quoted string" matched PROSE and shell fragments (`.controller-state`, `claude`) and refused
+# a build that was correct. So it requires the path-join call, then a quoted name carrying a FILE
+# EXTENSION -- `model-defaults.json` and `dev-profiles.toml` are what this exists for.
+# NOTE the \x27: this block is a SINGLE-QUOTED python3 -c string, so a literal apostrophe would
+# close it early and turn the rest of the scanner into shell. Measured -- bash -n refused it.
+python_sibling = re.compile(
+    r"(?:dirname|join)\([^;]*?__file__[^;]*?[^\"\x27]*"
+    r"[\"\x27]((?:[A-Za-z0-9_./-]+)(?:\.json|\.toml|\.py|\.sh|\.txt|\.md|\.mjs|\.js))[\"\x27]")
 required = set()
 for line in sys.stdin:
     rel = line.rstrip("\n")
@@ -256,13 +275,14 @@ for line in sys.stdin:
     if not path.is_file():
         continue
     text = path.read_bytes().decode("utf-8", errors="ignore")
-    for match in pattern.finditer(text):
-        target = posixpath.normpath(match.group(1))
-        if target in (".", "..") or target.startswith("../"):
-            continue
-        if (src / target).is_dir():
-            continue
-        required.add(target)
+    for pattern in (shell_reference, python_sibling):
+        for match in pattern.finditer(text):
+            target = posixpath.normpath(match.group(1))
+            if target in (".", "..") or target.startswith("../"):
+                continue
+            if (src / target).is_dir():
+                continue
+            required.add(target)
 for target in sorted(required):
     print(target)
 ' "$SRC"
