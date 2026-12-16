@@ -13,7 +13,7 @@ norm() { sed -E 's/-[0-9]{4,}/-PID/g' | sed -E 's/328[0-9]{4}/PID/g'; }
 
 out=$(bash "$CTL" --help 2>&1) || fail 'ctl --help did not exit 0'
 grep -q 'usage: ctl' <<<"$out" || fail 'ctl --help does not print usage'
-for verb in start resume restart job review compact relaunch relaunch-run send status config accounts models doctor harness; do
+for verb in new start resume restart job review compact relaunch relaunch-run send status config accounts models doctor harness; do
   grep -qE "^  $verb( |$)" <<<"$out" || fail "ctl --help does not list the $verb verb"
 done
 
@@ -96,7 +96,7 @@ entries=(pi-ctl-launch.sh pi-impl.sh codex-impl.sh opencode-impl.sh pi-review.sh
   pi-ctl-send.sh pi-ctx.sh pi-run-ctl.sh codex-models.sh ctl-status.sh ctl-limits.sh ctl-hygiene.sh
   ctl-doctor.sh job-check.sh job-status.sh resume-read.sh resume-usage-limited.sh hx.sh
   gate-run.sh remote-gate.sh chain-run.sh push-image.sh release-from-wt.sh start-after.sh
-  skills-sync.sh account-home.py)
+  skills-sync.sh account-home.py ctl-new.py)
 for entry in "${entries[@]}"; do
   command=(bash)
   [[ $entry == *.py ]] && command=(python3)
@@ -185,4 +185,5 @@ for harness_name in pi codex claude opencode; do
   done
 done
 
-echo "PASS ctl: verbs listed, pass-through byte-identical, config/accounts/harness answer, refusals exit 2, $((${#entries[@]}+1)) help pages exit 0, harness table matches the dispatcher"
+bash "$SCRIPT_DIR/test-ctl-new.sh" || fail 'ctl new integration witness failed'
+echo "PASS ctl: verbs listed, pass-through byte-identical, config/accounts/harness answer, refusals exit 2, $((${#entries[@]}+2)) help pages exit 0, harness table matches the dispatcher"
