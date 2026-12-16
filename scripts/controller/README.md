@@ -1557,9 +1557,10 @@ exceptions applied BEFORE that rule: lane-local OOM is 76, an unbound PASS is 3,
 and a verified unknown-lane refusal is 2. Exit codes also include 2 for usage/refusal, 3
 for identity or transport failure, an unbound PASS, or no run record despite rc
 0, 75 for slots or PSI busy, and 76 `INCONCLUSIVE-OOM` **only** with lane-local
-anchored evidence — an ERROR verdict whose own line carries both `cgroup
-resource event during execution` and `memory.events oom_kill +` (not a lane
-FAIL). The SHARED slice's oom_kill delta is a warning beside a failing lane and
+anchored evidence **and a nonzero runner status** — an ERROR verdict whose own
+line carries both `cgroup resource event during execution` and
+`memory.events oom_kill +`, with the runner having exited nonzero (at rc 0 that
+line falls to the ordinary fallback and exits 1; not a lane FAIL). The SHARED slice's oom_kill delta is a warning beside a failing lane and
 never causes 76: any neighbouring lane can bump it, so on its own it keeps the
 runner's own status. A run-gate `BUDGET_EXCEEDED` verdict, read only from a line in this
 run's `lane.log` that starts with the requested lane's verdict prefix (or its
