@@ -41,12 +41,14 @@ where = ["src"]
 # checkout-only `.claude/skills` copy was the wrong home — it is invisible on any
 # other host and silently absent in every other checkout.
 #
-# The two `*.sample.toml` files ship for the same reason, with a different
-# failure shape: CONSUMERS.md section 1 tells a consumer to `install` them
-# somewhere, and it had to add "run this from a checkout, a wheel does not ship
-# them" (AGC-7). A guide that cannot be followed from the artefact it documents
-# is a broken guide, so the samples travel with the module that reads them.
-agctl = ["skills/*/*", "skills/*/**/*", "templates/*", "*.sample.toml"]
+# The three `*.defaults.toml` files ship for a different, STRONGER reason: they ARE the
+# product defaults, not examples to copy (AGC-45). The resolver reads them as the LAST layer
+# of `~/.config/agctl/` > `$CONTROLLER_HOME/` > shipped, so a wheel that omits them and a
+# checkout that has them disagree in the only way a fresh install can see: the defaults are
+# missing and every registry read refuses. `test_cli_entry` asserts the DECLARATION and holds
+# it to the files the package really carries, and CONSUMERS.md's documented paths must all
+# exist in the built wheel (AGC-7's failure shape, kept).
+agctl = ["skills/*/*", "skills/*/**/*", "templates/*", "*.defaults.toml"]
 
 # Version from the git tag `agctl-vX.Y.Z` minted by the release contract in cmru.toml; no
 # fallback_version, so a build without git metadata fails instead of inventing a number

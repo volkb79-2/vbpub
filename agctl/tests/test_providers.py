@@ -344,14 +344,14 @@ env_file = ".env.ai"
     assert loaded.providers["od"].accounts["volker"].env_file == home / ".env.ai"
 
 
-# The committed sample beside the module is *data*, never a default: nothing here reads it at
-# run time (DESIGN §5.1), so this test is the only thing that keeps it loadable. A sample the
-# shipped loader refuses would ship an adopter a starting point that does not start.
-SAMPLE = pathlib.Path(ag_providers.__file__).parent / "providers.sample.toml"
+# The committed `providers.defaults.toml` beside the module is the SHIPPED DEFAULT the resolver
+# reads as its last layer (AGC-45), so this test is what keeps a default a fresh install can
+# actually load: a default the shipped loader refuses is a first run that refuses.
+DEFAULTS = pathlib.Path(ag_providers.__file__).parent / "providers.defaults.toml"
 
 
-def test_the_committed_provider_sample_loads_through_the_shipped_loader():
-    registry = ag_providers.load(SAMPLE)
+def test_the_committed_provider_defaults_load_through_the_shipped_loader():
+    registry = ag_providers.load(DEFAULTS)
 
     assert sorted(registry.providers) == ["openai-codex", "opendesign"]
 
