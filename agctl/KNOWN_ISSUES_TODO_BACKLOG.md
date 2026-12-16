@@ -2808,3 +2808,48 @@ many readers" shape). Steps 1-5 each carry their own witness in the decision doc
 healthy, a run that ended UNCOMMITTED with 13 staged files, and a healthy-but-slow gate misread as
 flaky — each was discovered by polling, and the last two would have been noticed by a digest before a
 successor started over.
+
+## AGC-53 — `job-check.sh` cannot audit the trailer of an `openai-codex-*` run, so the trailer audited is the one the BRIEF asserted
+
+**State:** open, MEASURED 2026-12-16 by the `wp-aio` controller on its own runs and verified here ·
+**Severity:** high (the trailer is the commit's provenance marker, and the audit checks a value the
+brief chose rather than the model that actually ran) · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/job-check.sh:95-121` (the route→trailer `case`), `lib.sh:1065` (the `luna`
+trailer), `scripts/controller/tests/test-job-check.sh`, BRIEF-TEMPLATE §6 (the trailer table),
+AGC-33 (the same two-vocabulary defect one level UP), AGC-47
+
+**Problem (peer evidence, re-checked against the route table).** Route, model and trailer are three
+vocabularies with no join, and the audit uses the wrong one:
+
+- `job-check.sh:95-121`'s `case` arms are `luna|sol|deepseek|deepseek-volker|deepseek-github2|
+  deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode|claude|any|none`. There is **no
+  `openai-codex-*` arm**, so `job-check.sh <run> <wt> openai-codex-github2` exits 2 `unknown route`.
+- The measured runs' own streams carry model **`gpt-6-luna` only** on routes
+  `openai-codex-github2` and `openai-codex-volker`.
+- Their briefs instructed `Co-Authored-By: Codex deepseek-v4.1-flash`, and all 7 commits carry it.
+  The peer had to pass `deepseek-pi-github2` — the trailer the BRIEF asserted — to get
+  `trailers OK`. So the audit CONFIRMED a false statement.
+- `lib.sh:1065` already resolves a `luna` trailer, so the model→trailer half EXISTS; the missing
+  half is exactly the route→model join.
+
+**Wanted.**
+1. `job-check.sh` gains `openai-codex-github2 | openai-codex-volker` arms resolving to the
+   gpt-6-luna trailer (`lib.sh`'s existing one — do not add a second `luna` spelling).
+2. **BRIEF-TEMPLATE §6's trailer table becomes keyed on the ROUTE the launcher accepts**, and states
+   that a subscription route runs `gpt-6-luna` regardless of the `openai-codex-*` name, so a brief
+   cannot instruct a trailer the model cannot justify.
+3. **The durable join is the run, not the route:** AGC-50's `.transport` record establishes the
+   pattern; a `.model` record written at launch (the model the argv actually selected) would let
+   `job-check` compare RECORDED MODEL vs COMMIT TRAILER, which is the audit that should exist. If a
+   model is unknown at launch, say `unknown` and REFUSE the trailer audit rather than guessing.
+4. **Witnesses:** a synthetic run on `openai-codex-github2` passes the trailer audit when its commits
+   carry the `luna` trailer, and FAILS when they carry the deepseek one (today's behaviour inverted).
+   Plus an `unknown` model must be a named refusal, never a silent pass.
+
+**Do NOT rewrite the 7 existing commits.** The trailer is a provenance marker; a wrong one is
+corrected by recording the mismatch in the run's report and fixing the NEXT dispatch. History
+rewriting would replace evidence with a claim.
+
+**Related, same day:** AGC-47 is the SAME class in the review path — a codex-subscription
+implementer cannot be resolved by `--implementer-run` because the resolver's arms are deepseek-only.
+Both want one route→(model, trailer, subscription) join, so fix them together if the join lands once.
