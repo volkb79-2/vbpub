@@ -3248,7 +3248,14 @@ successor started over.
 
 ## AGC-53 — `job-check.sh` cannot audit the trailer of an `openai-codex-*` run, so the trailer audited is the one the BRIEF asserted
 
-**State:** open, MEASURED 2026-12-16 by the `wp-aio` controller on its own runs and verified here ·
+**State:** FIXED 2026-12-17 (`c4e40c877`), gating — originally MEASURED 2026-12-16 by the `wp-aio`
+controller on its own runs and verified here. **All four wants are built**: (1) the route→trailer
+`case` is no longer the authority — a recorded model is, and `openai-codex-*` is a NAMED refusal
+rather than `unknown route`; (2) BRIEF-TEMPLATE §6 is keyed on the route and states the subscription
+rule; (3) `<run>.model` is recorded at launch (`h-pi-job.sh`) so RECORDED MODEL is compared with the
+COMMIT TRAILER, and `unknown` REFUSES; (4) witnesses assert both directions plus the two refusals,
+and both counterfactuals fail on the old code. **The `.model` record is the durable join this entry
+predicted;** the agent-dir `settings.json` remains the source the launcher reads it from. ·
 **Severity:** high (the trailer is the commit's provenance marker, and the audit checks a value the
 brief chose rather than the model that actually ran) · **Owner:** vbpub-agctl · **Links:**
 `scripts/controller/job-check.sh:95-121` (the route→trailer `case`), `lib.sh:1065` (the `luna`
