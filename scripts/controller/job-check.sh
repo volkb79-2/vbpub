@@ -647,19 +647,49 @@ bound = bool(re.search(
 ))
 # A1: bind the LANE, not "some lane". Each line is (lane, verdict). When the caller
 # names a lane, only that lane's own verdict line may decide; another lane's PASS at
-# the same commit is a different claim. run-gate's shard form (`<lane>.shardKofN`)
-# belongs to the same lane and stays acceptable.
+# the same commit is a different claim.
+#
+# A SHARD is NOT that lane's verdict (REVIEW-2026-12-14 holistic, BLOCKING 1). The
+# product says so itself: `remote-gate.sh:1038` prints `SHARD PASS (not a full-run
+# PASS; ...)` and `:979` sets that marker only when the lane name is `<lane>.shardKofN`.
+# Accepting a shard here let a one-shard PASS certify a deliverable that requires the
+# WHOLE lane. A shard verdict is therefore REJECTED by name, with its own message, rather
+# than filtered out silently -- a silent filter would read as "no verdict" and let the
+# reader think the lane simply had not run.
 verdicts = re.findall(
     r"(?im)^\s*run-gate:\s*lane\s+'([^']*)'[^\r\n]*\bverdict\s+([A-Z][A-Z_]*)\b",
     text,
 )
+shard_seen = ""
 if want_lane:
-    def same_lane(name):
-        return name == want_lane or re.fullmatch(
-            re.escape(want_lane) + r"\.shard[0-9]+of[0-9]+", name) is not None
-    verdicts = [(n, v) for (n, v) in verdicts if same_lane(n)]
+    def lane_forms(name):
+        """'full' for the requested lane itself, 'shard' for its shard form, '' otherwise."""
+        if name == want_lane:
+            return "full"
+        if re.fullmatch(re.escape(want_lane) + r"\.shard[0-9]+of[0-9]+", name) is not None:
+            return "shard"
+        return ""
+
+    full = [(n, v) for (n, v) in verdicts if lane_forms(n) == "full"]
+    if full:
+        verdicts = full
+    else:
+        # No full-lane verdict. Say so explicitly when the only same-lane evidence is a
+        # shard, and refuse: a shard covers one slice of the work.
+        shard_ones = [(n, v) for (n, v) in verdicts if lane_forms(n) == "shard"]
+        if shard_ones:
+            shard_seen = shard_ones[-1][0]
+        verdicts = shard_ones
 final_verdict = verdicts[-1][1].upper() if verdicts else ""
 passed = final_verdict == "PASS"
+if shard_seen and final_verdict == "PASS":
+    # The only same-lane PASS is a SHARD's. It covers one slice, so it cannot certify the
+    # deliverable; the product itself calls it `SHARD PASS (not a full-run PASS)`.
+    print(
+        f"GATE EVIDENCE SHARD ONLY: the only PASS for lane {want_lane} is "
+        f"{shard_seen}, a shard of it, which is not a full-run PASS"
+    )
+    passed = False
 # A1: the project dir is a fact only when the log names it. Two published shapes carry
 # it -- the wrapper header `lane=<project-dir>:<lane>` and run-gate's own docker argv
 # label `run-gate.project=<name>`. Neither is universal, so an ABSENT project is
