@@ -925,3 +925,129 @@ def test_the_resume_prompt_is_still_refused_when_empty(compact, state_dir, monke
     ])
     with pytest.raises(compact.Refusal, match="resume prompt is empty"):
         compact.compact(args)
+
+
+# ── AGC-60: the decision dispositions, in the receipt, computed in the PLANNING half ─────────────
+# The file `ctl compact` deliberately refuses to rotate (a section that declares a decision) is the
+# one persistence file with no life cycle, read by resume-read.sh in HEAD mode. So the boundary this
+# verb fires at is where the surface belongs: the receipt says, per entry, which disposition is
+# available, and `ctl decisions archive <ID>` performs the one the controller picks. ADVISORY: the
+# cap is a measurement beside the dispositions, never a reason to refuse or to write.
+_DECISIONS_FIXTURE = (
+    "## DEC-002 implemented in the reader\n"
+    "status: binding\n"
+    "implemented-in: scripts/controller/resume-read.sh\n"
+    "## DEC-001 still binding and merely old\n"
+    "status: binding\n"
+    "2026-12-01\n"
+)
+
+
+def _decisions_argv(state_dir: Path, spec: Path, defaults: Path = DEFAULTS) -> list[str]:
+    return ["--pane", "%test", "--state-dir", str(state_dir),
+            "--guidance", "g.txt", "--prompt", "p.txt",
+            "--spec", str(spec), "--defaults", str(defaults)]
+
+
+def _compacting(compact, monkeypatch) -> None:
+    """Stub the two things a report test must not exercise: a live pane and a detached helper."""
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+
+    class FakeProcess:
+        pid = 424242
+
+    monkeypatch.setattr(compact.subprocess, "Popen", lambda command, **kw: FakeProcess())
+
+
+def test_a_decision_file_over_its_advisory_cap_still_compacts_and_reports_dispositions(
+        compact, state_dir, monkeypatch):
+    """ORACLE 3, and the operator's own limit ("a controller might really need to keep more").
+
+    A live decision file 5 kB past the 4,000 B cap must NOT turn the compaction into a refusal, and
+    the report must still classify every entry from the entry's own lines. The byte count is
+    reported beside them; it decides nothing.
+    """
+    decisions_file = state_dir / "DECISIONS.md"
+    text = _DECISIONS_FIXTURE + ("P" * 5000) + "\n"
+    decisions_file.write_text(text, encoding="utf-8")
+    before = decisions_file.read_bytes()
+    _compacting(compact, monkeypatch)
+    spec = _spec_file(state_dir, _PAYLOAD.format(compact=COMPACT))
+    report = compact.compact(compact.build_parser().parse_args(_decisions_argv(state_dir, spec)))
+    dispositions = report["decision_dispositions"]
+    assert dispositions["bytes"] > dispositions["cap"], dispositions
+    assert dispositions["within_cap"] is False, dispositions
+    assert {row["id"]: row["disposition"] for row in dispositions["entries"]} == {
+        "DEC-002": "retire", "DEC-001": "keep"}, dispositions["entries"]
+    assert dispositions["retire_ids"] == ["DEC-002"]
+    # ADVISORY also means it wrote nothing: the controller decides, and `ctl decisions` executes.
+    assert decisions_file.read_bytes() == before, "the report wrote the decision file"
+    assert not (state_dir / "DECISIONS-archive.md").exists()
+
+
+def test_the_dispositions_are_computed_in_the_planning_half_before_the_first_write(
+        compact, state_dir, monkeypatch):
+    """A report that only exists AFTER a write cannot be used to decide the write.
+
+    `compact()` plans every element with `write=False` and applies second (A5), so the surface has to
+    be produced in the planning half. This witness records the ORDER of the two events; it fails if
+    the report is computed after the handover/STATE writes, whatever the report then contains.
+    """
+    order: list[str] = []
+    compute = compact.decision_dispositions
+    write = compact.write_atomic
+    (state_dir / "DECISIONS.md").write_text(_DECISIONS_FIXTURE, encoding="utf-8")
+
+    def recorded_compute(*args, **kwargs):
+        order.append("report")
+        return compute(*args, **kwargs)
+
+    def recorded_write(path, text):
+        order.append(f"write {Path(path).name}")
+        return write(path, text)
+
+    monkeypatch.setattr(compact, "decision_dispositions", recorded_compute)
+    monkeypatch.setattr(compact, "write_atomic", recorded_write)
+    _compacting(compact, monkeypatch)
+    spec = _spec_file(state_dir, _PAYLOAD.format(compact=COMPACT))
+    report = compact.compact(compact.build_parser().parse_args(_decisions_argv(state_dir, spec)))
+    assert "decision_dispositions" in report, report.keys()
+    assert order[0] == "report", f"the report was computed after a write: {order}"
+    assert [item for item in order if item.startswith("write")], \
+        f"nothing was written, so this proves nothing: {order}"
+
+
+def test_an_absent_decision_file_reports_nothing_to_do_without_refusing(
+        compact, state_dir, monkeypatch):
+    """A topic with no DECISIONS.md is NORMAL (its decisions live in its handoff, rule D3), so the
+    receipt says `present: false` rather than inventing an empty file or a refusal."""
+    _compacting(compact, monkeypatch)
+    spec = _spec_file(state_dir, _PAYLOAD.format(compact=COMPACT))
+    report = compact.compact(compact.build_parser().parse_args(_decisions_argv(state_dir, spec)))
+    dispositions = report["decision_dispositions"]
+    assert dispositions["present"] is False and dispositions["entries"] == []
+    assert dispositions["decisions_path"] == str(state_dir / "DECISIONS.md")
+    assert not (state_dir / "DECISIONS.md").exists(), "the report created a decision file"
+
+
+def test_a_defaults_file_without_the_decision_cap_cannot_block_a_compaction(
+        compact, state_dir, monkeypatch, tmp_path):
+    """The cap key is ADVISORY, so its absence is a NOTE in the receipt, not a refusal.
+
+    The shipped `.env.controller` carries it; a host file that does not must still be able to
+    compact, and the report must say which key was missing rather than compare against a number it
+    made up (an invented cap is the config-centralized defect, AGENTS.md).
+    """
+    partial = tmp_path / "defaults"
+    lines = [line for line in DEFAULTS.read_text(encoding="utf-8").splitlines()
+             if not line.startswith("RESUME_READ_CAP_DECISION_FILE=")]
+    partial.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (state_dir / "DECISIONS.md").write_text(_DECISIONS_FIXTURE, encoding="utf-8")
+    _compacting(compact, monkeypatch)
+    spec = _spec_file(state_dir, _PAYLOAD.format(compact=COMPACT))
+    report = compact.compact(compact.build_parser().parse_args(
+        _decisions_argv(state_dir, spec, partial)))
+    dispositions = report["decision_dispositions"]
+    assert dispositions["cap"] is None and dispositions["within_cap"] is None, dispositions
+    assert "RESUME_READ_CAP_DECISION_FILE" in dispositions["cap_note"], dispositions
+    assert dispositions["retire_ids"] == ["DEC-002"], dispositions
