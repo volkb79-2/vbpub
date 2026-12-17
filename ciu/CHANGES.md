@@ -25,13 +25,14 @@ the technical detail below it.
 
 ## [7.29.0] - 2026-12-17
 <!-- cmru: generated -->
-<!-- cmru: source-end=6e9253de91d83e8d8e6be0090ee80f9b6b22a39a -->
+<!-- cmru: source-end=afd4876fe67fafa1856778df6b19afcc34c1cf27 -->
 
 ### Added
 - feat(ciu): CIU-248 offline lane, CIU-243 hook contract, CIU-244 adoption walkthrough (06bc98764)
 - feat(ciu): declarative named modes with a conditional file set, on both up paths (CIU-249 carve (a)) (52606c4f6)
 
 ### Fixed
+- fix(ciu): CIU-253 accepts a sticky world-writable /run/lock (fd6137fb2)
 - fix(ciu): CIU-238 refuses an unrecorded orphan line on a crashed first add; CIU-237 states the writer boundary (1d2115c56)
 - fix(ciu): CIU-240/241 -- recorded source root accepted as Path or str, landed refork named, record re-sourced before the library removal (2d9837cce)
 - fix(ciu): three mode witnesses that could never have passed (b2fea85d3)
@@ -64,6 +65,11 @@ the technical detail below it.
 - ciu: add opt-in fleetd restricted host enrollment (e37bdf416)
 
 ### Documentation
+- docs(ciu): CIU-253 entry names the six real-system failures (CIU-253) (4db2ef0fe)
+- docs(ciu): CIU-253 SPEC paragraph rewrap (594ea7695)
+- docs(ciu): CIU-253 backlog row and disposition (f44503d8c)
+- docs(ciu): CIU-253 states the sticky exception for the enrollment lock's directory (0cf324a0e)
+- docs(ciu): file CIU-253 -- PKG-5 refuses the standard sticky /run/lock (6e3227943)
 - docs(ciu): CIU-214's status row was stale -- the fix merged 2026-11-18 (6e9253de9)
 - docs(ciu): CIU-252 square (b) -- the lookup/record-location contradiction, offset theory retracted (5ee60a799)
 - docs(ciu): CIU-252 square (a) -- the BASE services are unlabelled too, a second cause (1f068b76b)
@@ -85,6 +91,7 @@ the technical detail below it.
 - docs: file open core backlog notes (1d9a595cc)
 
 ### Testing
+- test(ciu): CIU-253 witness helper reads plainly (68410b7cc)
 - test(ciu): PKG-2 coverage -- witnesses for every new end-of-life refusal arm (acf3775af)
 - test(ciu): the three record-less removal witnesses carry a readable instance identity (5c7117ef6)
 - test(ciu): the deploy stub records which keywords reach the initializer (d7812c9a4)
@@ -266,7 +273,6 @@ the technical detail below it.
   needed for a host whose `/run/lock` is already root-owned and sticky (that is
   the common `systemd` default); the change makes CIU accept it.
 <!-- cmru: pending release notes end -->
-
 ## [7.28.0] - 2026-11-24
 <!-- cmru: generated -->
 <!-- cmru: source-end=c45dd7393d469cda84ee280e302fec9a58683e91 -->
