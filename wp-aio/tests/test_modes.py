@@ -120,6 +120,40 @@ def test_normal_mode_publishes_the_site() -> None:
     assert wordpress["networks"] == ["private", "ingress_public"]
 
 
+# --------------------------------------------------------------------------
+# 2b. the published host set renders a VALID traefik rule (defect C)
+# --------------------------------------------------------------------------
+
+
+def _rule(compose: dict[str, Any]) -> str:
+    return compose["services"]["wordpress"]["labels"]["traefik.http.routers.wp-aio-web.rule"]
+
+
+def test_multi_host_rule_is_valid_traefik_grammar() -> None:
+    """A rule traefik cannot parse DISCARDS THE WHOLE ROUTER (measured 2026-12-17:
+    ``Host(`a`, `b`)`` answers 404 on every host, the canonical one included).
+    ``Host`` takes EXACTLY ONE parameter, so the published set must be
+    OR-joined single-parameter Hosts, and one domain must keep the plain form.
+    """
+    canonical = _config()["public_host"]
+    # Both separators, padded: whitespace is trimmed and empty entries skipped.
+    declared = " a.example.test , b.example.test "
+    rule = _rule(_compose("normal", WP_AIO_PUBLIC_HOSTS=declared))
+
+    terms = rule.split(" || ")
+    assert terms == [f"Host(`{host}`)" for host in (canonical, "a.example.test", "b.example.test")], (
+        f"one single-parameter Host per published domain, OR-joined: {rule}"
+    )
+    assert all(re.fullmatch(r"Host\(`[^`,()]+`\)", term) for term in terms), (
+        f"every term is exactly one Host(`host`): {rule}"
+    )
+    # The multi-parameter form is the defect: `Host(`a`, `b`)` never parses.
+    assert "," not in rule, f"invalid traefik grammar (Host got 2 parameters): {rule}"
+
+    # Steady state must not regress: one published domain, one Host, no join.
+    assert _rule(_compose("normal")) == f"Host(`{canonical}`)", "a single domain keeps the plain rule"
+
+
 def test_init_mode_render_carries_no_traefik_label() -> None:
     compose = _compose("init")
     labels = {
