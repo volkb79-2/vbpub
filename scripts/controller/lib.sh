@@ -510,7 +510,12 @@ controller_init() {
   [[ $CONTROLLER_RUNS_DIR == /* ]] || CONTROLLER_RUNS_DIR=$CONTROLLER_HOME/$CONTROLLER_RUNS_DIR
   CONTROLLER_LOGS_DIR_CONFIGURED=$CONTROLLER_LOGS_DIR
   CONTROLLER_RUNS_DIR_CONFIGURED=$CONTROLLER_RUNS_DIR
-  [[ -n ${CONTROLLER_INIT_READONLY:-} ]] || mkdir -p -- "$CONTROLLER_LOGS_DIR" "$CONTROLLER_HOME/runs" "$CONTROLLER_RUNS_DIR"
+  # AGC-48: create the LOGS dir and the RESOLVED runs dir, and NOTHING else. `$CONTROLLER_HOME/runs`
+  # used to be created here unconditionally, so a home whose CONTROLLER_RUNS_DIR points elsewhere got
+  # a DECOY directory that no launch ever wrote to -- and a watcher armed on the obvious path watched
+  # three-day-old `.done` markers while 1,972 current runs lived in the configured dir. A directory
+  # this function does not write to must not be created by it.
+  [[ -n ${CONTROLLER_INIT_READONLY:-} ]] || mkdir -p -- "$CONTROLLER_LOGS_DIR" "$CONTROLLER_RUNS_DIR"
   controller_init_resolve CONTROLLER_LOGS_DIR
   controller_init_resolve CONTROLLER_RUNS_DIR
   local script_dir

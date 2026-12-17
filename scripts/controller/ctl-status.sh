@@ -91,8 +91,13 @@ PY
 fi
 
 echo "--- controller runs"
+# AGC-48: the runs live where CONTROLLER_RUNS_DIR says, NOT at `$CONTROLLER_HOME/runs`. Reading the
+# home-default created a second defect on top of the decoy directory: this estate configures
+# CONTROLLER_RUNS_DIR elsewhere, so this section listed 108-hour-old rows from a stale directory
+# while 1,972 current runs sat unread in the configured one. One variable, used by every line below.
+runs_dir=${CONTROLLER_RUNS_DIR:-$CONTROLLER_HOME/runs}
 shopt -s nullglob
-run_files=("$CONTROLLER_HOME"/runs/*.jsonl)
+run_files=("$runs_dir"/*.jsonl)
 shopt -u nullglob
 if (( ${#run_files[@]} == 0 )); then echo "  none"
 else
@@ -105,7 +110,7 @@ PY
   for file in "${ordered[@]}"; do
     [[ -n $file ]] || continue
     name=${file##*/}; name=${name%.jsonl}; mtime=$(stat -c %Y "$file" 2>/dev/null || true)
-    route=$(cat "$CONTROLLER_HOME/runs/$name.route" 2>/dev/null || echo unknown)
+    route=$(cat "$runs_dir/$name.route" 2>/dev/null || echo unknown)
     # The review owner's receipt outranks `.done`: the child writes `.done` the
     # moment the reviewer settles, but the wrapper adjudicates after that, so a
     # row read from `.done` alone shows a review about to be refused as finished
@@ -113,7 +118,7 @@ PY
     # agctl classifies both review path spellings before its generic record
     # scan; this shell reader also makes a legacy .review/ directory an anomaly,
     # so `.done` cannot certify that ambiguous name as finished.
-    receipt_path=$CONTROLLER_HOME/runs/$name.review
+    receipt_path=$runs_dir/$name.review
     review_path_kind "$receipt_path" || { echo "cannot classify review receipt path: $receipt_path" >&2; exit 2; }
     # shellcheck disable=SC2154 # review_path_kind sets the shared classification
     receipt_class=$review_path_class receipt_resolved=$review_path_resolved
@@ -124,7 +129,7 @@ PY
     # kind separately; this agrees with that (AGC-38 re-review finding 2,
     # 2026-12-16). Classified EAGERLY, into its own variables, so the shared
     # helper's globals are not clobbered by a second call.
-    material_path=$CONTROLLER_HOME/runs/$name.review-d
+    material_path=$runs_dir/$name.review-d
     review_path_kind "$material_path" || { echo "cannot classify review material path: $material_path" >&2; exit 2; }
     # shellcheck disable=SC2154 # review_path_kind sets the shared classification
     material_class=$review_path_class material_resolved=$review_path_resolved
@@ -147,9 +152,9 @@ PY
       fi
       printf '  %s route=%s REVIEW-MATERIAL-ANOMALY (%s %s) age=%s\n' \
         "$name" "$route" "$material_path" "$material_anomaly" "$(age "$mtime")"
-    elif [[ -f $CONTROLLER_HOME/runs/$name.done ]]; then
+    elif [[ -f $runs_dir/$name.done ]]; then
       printf '  %s route=%s %s age=%s\n' "$name" "$route" \
-        "$(done_state "$CONTROLLER_HOME/runs/$name.done")" "$(age "$mtime")"
+        "$(done_state "$runs_dir/$name.done")" "$(age "$mtime")"
     else
       size=$(stat -c %s "$file" 2>/dev/null || echo '?')
       state="RUNNING (last write $(age "$mtime") ago, ${size} bytes)"
