@@ -716,7 +716,7 @@ entries.
 | CIU-211 | CIU R2 campaign 7241 survivor equivalences and seven bounded timeout decisions | Minor | KNOWN ISSUE/work record on `ciu-r2-tests-20261112` |
 | CIU-212 | The CIU test suite has no per-test timeout, so non-terminating mutants exhaust the candidate budget | Major | OPEN 2026-11-12 |
 | CIU-213 | Tests must scope process-wide `os.*` syscall fakes to the descriptor or path under test | Not rated in the entry | OPEN 2026-11-12 (the observed hazards are fixed on the pytest 9.2 audit branch) |
-| CIU-214 | `ciu down --dir PATH` rejects flags that `ciu down --help` lists (`--yes`, `--phases`, `--i-understand-this-is-protected`) | Minor | OPEN 2026-11-13 |
+| CIU-214 | `ciu down --dir PATH` rejects flags that `ciu down --help` lists (`--yes`, `--phases`, `--i-understand-this-is-protected`) | Minor | FIXED 2026-11-18 (`6776a1a0f`, verified an ancestor of origin/main 2026-12-17) |
 | CIU-215 | Linked-worktree exec runners rendered by CIU 7 lack the git common-dir mount, so every assay lane fails with GIT_FAILED | Major | FIXED 2026-11-18 in ciu 7.26.0 (opt-in `[<stack>.linked_worktree] git_common_dir`; live probe passed, see the entry) |
 | CIU-216 | `ciu worktree create` renders no `ciu.global.toml` when `DOCKER_HOST` is unset and the socket is at a non-default path | Minor | OPEN 2026-11-13 |
 | CIU-217 | The KSM ELF verifier accepts a program-header table whose declared entry size is zero (`e_phentsize = 0`) | Minor | OPEN 2026-11-13 (strict xfail `test_zero_program_header_entry_size_is_refused` records it) |
