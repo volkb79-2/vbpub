@@ -161,6 +161,21 @@ when there were no cache-write tokens; it is never inferred from an omitted fiel
 prompt equals the three input categories and the first request of a logical successor has no
 cache-read tokens.
 
+Every event also states `is_sidechain`, and every request states `tool_calls`. Both adapters
+emit them, so a consumer can keep a subagent's span out of its parent's and count tool calls
+per interval without re-reading a transcript. Claude's value is the entry's own `isSidechain`
+flag (absent means the main chain); Pi records no such field, so it states `false` and its
+reader's docstring carries the measurement. A hand-authored event file that omits
+`is_sidechain` is refused by the lifetime verb rather than read as a main chain, and an interval
+whose requests omit `tool_calls` reports the literal `unknown`.
+
+A **lifetime** is the decision record's resume-to-yield interval (§4g of
+`docs/design/agctl/DECISION-2026-12-PRODUCT-SHAPE.md`): a chain's requests from a resume to a
+self-yield (`handoff_complete`), a self-compaction (`in_place_compaction`) or a session end
+(`session_end`). `agctl context lifetime` reports one row per interval with its four token
+classes and tool-call count; see [`README.md`](../README.md) and
+[`DESIGN-GUIDE.md`](DESIGN-GUIDE.md) for the grouping key and its `unknown` rule.
+
 Every request is assigned to one phase:
 
 | phase | meaning |
@@ -252,9 +267,10 @@ start point of its cold segment (line 4) instead of asserting that a whole trans
 ## JSON contracts and limits
 
 The emitted schemas are `compaction-batch/1` for `analyze`, `compaction-advice/1` for `advise`,
-and `compaction-boundary-replay/1` for `replay`; each nested analysis is
-`compaction-simulation/1`. Unavailable observations use `null` with a companion status/reason,
-or an overall `urgency = "unavailable"` with `reason`. Infeasible forecasts name their reason.
+`compaction-boundary-replay/1` for `replay`, and `context-lifetime/1` for `lifetime`; each nested
+analysis is `compaction-simulation/1`. Unavailable observations use `null` with a companion
+status/reason, or an overall `urgency = "unavailable"` with `reason`. Infeasible forecasts name
+their reason.
 
 The engine and Pi adapter are deterministic for the same explicit files and configuration. They
 have no wall clock, network access, session discovery, or state writes. `read_events` ignores

@@ -59,6 +59,45 @@ def _check_session_id(
     return found
 
 
+def _sidechain(path: Path, line_number: int, entry: dict[str, Any]) -> bool:
+    """Read the entry's own ``isSidechain`` flag; an absent key is the main chain.
+
+    MEASURED 2026-12-17 (keys only, no content): Claude records this boolean on
+    message-bearing entries of ONE session tree. A main transcript carries
+    ``false`` on its ``user``/``assistant``/``system``/``attachment`` entries and
+    no such key on its filler entries (``file-history-snapshot``, ``mode``,
+    ``api-request``, ...); a subagent transcript (``<sessionId>/subagents/
+    agent-*.jsonl``) carries ``true`` on those same four types. So absence means
+    "this entry is not sidechain traffic", which is the only reading the file
+    supports, and a value that is not a boolean is refused rather than read as
+    truthy.
+    """
+
+    if "isSidechain" not in entry:
+        return False
+    value = entry["isSidechain"]
+    if type(value) is not bool:
+        raise fail(path, line_number, "isSidechain must be a boolean")
+    return value
+
+
+def _tool_calls(message: Any) -> int:
+    """Count this response's ``tool_use`` blocks across its content-block lines.
+
+    Claude writes one line per content block, so one response's tool calls are
+    spread over that ``message.id`` group's lines: measured 2026-12-17 at 1 to 11
+    ``tool_use`` blocks per response (5,073 tool-bearing responses in a sample
+    transcript, 4,155 of them single-call).
+    """
+
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list):
+        return 0
+    return sum(
+        1 for block in content if isinstance(block, dict) and block.get("type") == "tool_use"
+    )
+
+
 def _count(path: Path, line_number: int, usage: dict[str, Any], key: str, *, optional: bool = False) -> int:
     if optional and key not in usage:
         return 0
@@ -107,7 +146,7 @@ def _group_key(message: Any, line_number: int) -> str:
 
 
 def _group_request(
-    members: list[tuple[int, tuple[int, int, int, int]]],
+    members: list[tuple[int, tuple[int, int, int, int], int, bool]],
 ) -> tuple[int, tuple[int, int, int, int]] | None:
     """Choose the one usage the group's response carries, or None when it did no work.
 
@@ -122,12 +161,12 @@ def _group_request(
     is zero usage did no work and becomes no request at all.
     """
 
-    if all(counts == _ZERO_COUNTS for _, counts in members):
+    if all(counts == _ZERO_COUNTS for _, counts, _, _ in members):
         return None
-    for line_number, counts in members:
+    for line_number, counts, _, _ in members:
         if counts[0] > 0:
             return line_number, counts
-    return members[0]
+    return members[0][0], members[0][1]
 
 
 def _strings(value: Any) -> Iterator[str]:
@@ -274,14 +313,18 @@ def read_claude_session_events(
     # instead of materialising every entry, and a refusal is still line-anchored.
     transcript_id: str | None = None
     model: str | None = None
-    groups: dict[str, list[tuple[int, tuple[int, int, int, int]]]] = {}
+    groups: dict[str, list[tuple[int, tuple[int, int, int, int], int, bool]]] = {}
     compactions: dict[int, dict[str, Any]] = {}
+    segment_sidechain: bool | None = None
     started = start_uuid is None and start_line is None
     for line_number, entry in iter_records(source_path):
         transcript_id = _check_session_id(source_path, line_number, entry, transcript_id)
         started = _observes(entry, line_number, start_uuid, start_line, started)
         if not started:
             continue
+        sidechain = _sidechain(source_path, line_number, entry)
+        if segment_sidechain is None and "isSidechain" in entry:
+            segment_sidechain = sidechain
         message = entry.get("message")
         if entry.get("type") == "assistant":
             if _is_placeholder(entry, message):
@@ -307,7 +350,15 @@ def read_claude_session_events(
                         line_number,
                         "message.model differs from the session model; normalized sessions have one model",
                     )
-            groups.setdefault(_group_key(message, line_number), []).append((line_number, counts))
+            key = _group_key(message, line_number)
+            members = groups.setdefault(key, [])
+            if members and members[0][3] != sidechain:
+                raise fail(
+                    source_path,
+                    line_number,
+                    f"response {key} mixes sidechain and main-chain lines",
+                )
+            members.append((line_number, counts, _tool_calls(message), sidechain))
         measurement = _compaction(source_path, line_number, entry)
         if measurement is not None:
             compactions[line_number] = measurement
@@ -324,18 +375,32 @@ def read_claude_session_events(
             "no assistant request to select the session model",
         )
 
-    requests: dict[int, tuple[int, int, int, int]] = {}
+    requests: dict[int, tuple[tuple[int, int, int, int], int, bool]] = {}
     for members in groups.values():
         selected = _group_request(members)
         if selected is not None:
             # The row sits at the group's FIRST line, so an interleaved marker
             # keeps a stable order against one response written as many lines.
-            requests[members[0][0]] = selected[1]
+            requests[members[0][0]] = (
+                selected[1],
+                sum(tool_calls for _, _, tool_calls, _ in members),
+                members[0][3],
+            )
 
     # Pass two emits. It repeats the start-point rule and nothing else, so the
     # validated facts above are the only state carried across the two streams.
+    # ``session_start`` carries the segment's own chain: the first entry that
+    # states a flag decides it, and a segment that states none (a filler-only
+    # start point) is read as the main chain.
     events: list[dict[str, Any]] = [
-        {"session_id": transcript_id, "seq": 0, "type": "session_start", "role": role, "model": model}
+        {
+            "session_id": transcript_id,
+            "seq": 0,
+            "type": "session_start",
+            "role": role,
+            "model": model,
+            "is_sidechain": segment_sidechain is True,
+        }
     ]
     seq = 1
     started = start_uuid is None and start_line is None
@@ -345,6 +410,7 @@ def read_claude_session_events(
             continue
         entry_type = entry.get("type")
         message = entry.get("message")
+        sidechain = _sidechain(source_path, line_number, entry)
         if entry_type in ("attachment", "system"):
             _refuse_marker_outside_user(source_path, line_number, entry)
         elif isinstance(message, dict) and message.get("role") == "user":
@@ -353,7 +419,13 @@ def read_claude_session_events(
                     tag = marker_tag(source_path, line_number, marker_line)
                     if tag is not None:
                         events.append(
-                            {"session_id": transcript_id, "seq": seq, "type": "marker", "tag": tag}
+                            {
+                                "session_id": transcript_id,
+                                "seq": seq,
+                                "type": "marker",
+                                "tag": tag,
+                                "is_sidechain": sidechain,
+                            }
                         )
                         seq += 1
         if entry_type == "assistant":
@@ -361,8 +433,9 @@ def read_claude_session_events(
                 for block in message["content"]:
                     if isinstance(block, dict) and block.get("type") in ("thinking", "tool_result"):
                         _refuse_marker_outside_user(source_path, line_number, block)
-            counts = requests.get(line_number)
-            if counts is not None:
+            request = requests.get(line_number)
+            if request is not None:
+                counts, tool_calls, request_sidechain = request
                 fresh, cache_read, cache_write, output = counts
                 events.append(
                     {
@@ -374,6 +447,8 @@ def read_claude_session_events(
                         "cache_write": cache_write,
                         "output": output,
                         "prompt_tokens": fresh + cache_read + cache_write,
+                        "tool_calls": tool_calls,
+                        "is_sidechain": request_sidechain,
                     }
                 )
                 seq += 1
@@ -384,6 +459,7 @@ def read_claude_session_events(
                     "seq": seq,
                     "type": "marker",
                     "tag": "in_place_compaction",
+                    "is_sidechain": sidechain,
                 }
             )
             seq += 1
