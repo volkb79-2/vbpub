@@ -149,7 +149,7 @@ def test_multi_host_rule_is_valid_traefik_grammar() -> None:
     rule = _rule(_compose("normal", WP_AIO_PUBLIC_HOSTS=declared))
 
     terms = rule.split(" || ")
-    assert terms == [f"Host(`{host}`)" for host in (canonical, "a.example.test", "b.example.test")], (
+    assert terms == [f"Host(`{host}`)" for host in ("a.example.test", "b.example.test")], (
         f"one single-parameter Host per published domain, OR-joined: {rule}"
     )
     assert all(re.fullmatch(r"Host\(`[^`,()]+`\)", term) for term in terms), (
@@ -160,6 +160,28 @@ def test_multi_host_rule_is_valid_traefik_grammar() -> None:
 
     # Steady state must not regress: one published domain, one Host, no join.
     assert _rule(_compose("normal")) == f"Host(`{canonical}`)", "a single domain keeps the plain rule"
+
+
+def test_a_configured_set_replaces_the_default_host() -> None:
+    """Finding 10: the router published the default host, the allowlist did not.
+
+    After `configure --domain new.example` (before that name resolves) the edge
+    still routed `wp-aio.<PUBLIC_FQDN>` -- the one host that DID resolve -- and
+    the stored canonical redirected the admin to `new.example`, which answers
+    nothing. Publishing both leaves two sources of truth; the applied set is
+    now the whole edge rule, exactly the set the drop-in allowlists.
+    """
+    canonical = _config()["public_host"]
+    rule = _rule(_compose("normal", WP_AIO_PUBLIC_HOSTS="new.example"))
+    assert rule == "Host(`new.example`)", f"the default host is still published: {rule}"
+    assert canonical not in rule, (
+        f"a configured set must replace the default host, not extend it: {rule}"
+    )
+    # The default host is published again only when the set names it.
+    rule = _rule(_compose("normal", WP_AIO_PUBLIC_HOSTS=f"{canonical} new.example"))
+    assert rule == f"Host(`{canonical}`) || Host(`new.example`)", (
+        f"an explicitly configured default host must stay published: {rule}"
+    )
 
 
 def test_init_mode_render_carries_no_traefik_label() -> None:

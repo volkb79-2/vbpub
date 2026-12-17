@@ -17,10 +17,19 @@ host down with it and answered 404 on every name. Measured on a throwaway edge o
 2026-12-17: ``Host(`a`, `b`)`` was dead on `a` and `b` and 404 on an unlisted host, with
 parse errors in the log; the OR-joined ``Host(`a`) || Host(`b`)`` served `a` and `b` and
 404 on the unlisted host, with 0 parse errors. The template therefore builds one
-``Host(`h`)`` per published domain — the canonical host first, then each deduplicated
-allowlist entry, whitespace trimmed and empty entries skipped — and joins them with
-` || `. A single published domain still renders exactly ``Host(`x`)``: no trailing ` || `
-and no parentheses.
+``Host(`h`)`` per published domain — the applied allowlist in operator order (its
+first entry is the canonical), whitespace trimmed, duplicates and empty entries
+skipped — and joins them with ` || `. A single published domain still renders exactly
+``Host(`x`)``: no trailing ` || ` and no parentheses. With no configured set the
+published domain is the stack's own default host.
+
+A configured set **replaces** the default host rather than extending it. Publishing
+both was the hosted-admin trap: after `configure --domain new.example` the drop-in
+allowlist held only `new.example`, while the edge still routed
+`wp-aio.<PUBLIC_FQDN>` — the one host that did resolve — and the stored canonical
+sent that request on to a name with no DNS yet. One set, one rule, one allowlist;
+`bootstrap.sh configure` warns that the default host stops routing, and it is
+published again only by a set that names it.
 
 Route and certificate are independent facts here, and only route is engineered. With the OR
 form a certificate failure for a second, un-resolvable domain does not kill the router: it
