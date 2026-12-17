@@ -288,8 +288,61 @@ wp option update home "https://$WP_AIO_CANONICAL_HOST" >/dev/null ||
 wp option update siteurl "https://$WP_AIO_CANONICAL_HOST" >/dev/null ||
 	fail "wp option update siteurl failed"
 
+# The theme decision is a FLAG with a stated default, never a silent choice:
+# the measured archive carries the theme's PHP files but its own options say
+# `template=''` and `stylesheet=''` (and `active_plugins='a:0:{}'`), while
+# package.json names the theme. Rewriting the dump's value on every restore
+# would be a silent repair; not doing so must be reported instead.
+step="theme"
+case $WP_AIO_THEME_FROM_PACKAGE in
+	0|1) ;;
+	*) fail "WP_AIO_THEME_FROM_PACKAGE must be 0 or 1 (got '$WP_AIO_THEME_FROM_PACKAGE')" ;;
+esac
+pkg_field() {
+	_v=$(grep -o "\"$1\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" "$PACKAGE" | sed -n 1p)
+	[ -n "$_v" ] || return 0
+	_v=${_v#*:}
+	_v=${_v#*\"}
+	_v=${_v%\"}
+	printf '%s' "$_v"
+}
+pkg_plugins() {
+	# `"Plugins"` occurs TWICE in the measured manifest: once as the plugins
+	# DIRECTORY (a string) and once as the list of plugin files (an array).
+	# Only an array is the list, and the list is the last such occurrence.
+	_list=$(grep -o '"Plugins"[[:space:]]*:[[:space:]]*\[[^]]*]' "$PACKAGE" | tail -n 1 |
+		sed 's/^[^[]*\[//')
+	if [ -z "$_list" ]; then
+		printf 0
+		return 0
+	fi
+	printf '%s' "$_list" | grep -o '"[^"]*"' | wc -l | tr -d ' '
+}
+PLUGINS=$(pkg_plugins) || fail "could not count the Plugins list in package.json"
+_pkg_template=$(pkg_field Template)
+_pkg_stylesheet=$(pkg_field Stylesheet)
+_db_template=$(wp option get template) || fail "wp option get template failed"
+if [ "$WP_AIO_THEME_FROM_PACKAGE" = "1" ]; then
+	[ -n "$_pkg_template" ] ||
+		fail "--theme-from-package was requested but package.json names no Template"
+	wp option update template "$_pkg_template" >/dev/null ||
+		fail "wp option update template failed"
+	wp option update stylesheet "${_pkg_stylesheet:-$_pkg_template}" >/dev/null ||
+		fail "wp option update stylesheet failed"
+	THEME=$_pkg_template
+	THEME_SOURCE=archive
+else
+	# No repair: what the dump says stands, and an empty value is reported as
+	# empty rather than quietly replaced by the archive's package.json.
+	THEME=$_db_template
+	THEME_SOURCE=repair
+fi
+
+step="import-facts"
+PERMALINKS=$(wp option get permalink_structure) || fail "wp option get permalink_structure failed"
+ADMIN="archive"
 RESTORED="yes"
 
 step="done"
 receipt ok
-echo "init finished: restored=$RESTORED type=$RESTORE_TYPE tables=$TABLES canonical=https://$WP_AIO_CANONICAL_HOST"
+echo "init finished: restored=$RESTORED type=$RESTORE_TYPE theme=$THEME ($THEME_SOURCE) plugins=$PLUGINS tables=$TABLES canonical=https://$WP_AIO_CANONICAL_HOST"
