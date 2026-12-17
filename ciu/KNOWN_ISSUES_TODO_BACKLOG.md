@@ -8526,7 +8526,7 @@ implemented against it.** `wp-aio` re-tested with `ciu_root_offset: "wp-aio"` �
 own `_ciu_root_offset` computes from the deep root — and got the SAME refusal. The offset does
 describe the deep root correctly; the lookup never gets there.
 
-**Verified in source (`ciu/src/ciu/worktree.py:946-951`):** the refusal triggers on
+**Verified in source (`ciu/src/ciu/worktree.py:998-1001`):** the refusal triggers on
 `state == "ready"` AND `runtime == (None, None)` AND `_ciu_root_marker_present(path.parent)` —
 **not** on the offset. So the record is valid only where CIU never looks (the git top-level) and
 refused where CIU does look (the resolved env root, which is the deep CIU root).
@@ -8576,7 +8576,7 @@ volumes/networks. The owner questions above are answered by the rule itself:
 the offset was never stale (252(b) confirmed), so nothing is repaired; a record
 that contradicts this root is simply not this root's. **The
 `[S16] ready record lacks a closed runtime identity` refusal
-(`worktree.py:946-951`) is untouched** — nothing here relaxes it. Witnesses:
+(`worktree.py:998-1001`) is untouched** — nothing here relaxes it. Witnesses:
 `tests/test_ciu_pkg6_s16_git_shape.py` — the deep-root (`wp-aio`-shaped) fixture,
 a mode-only service labelled end to end through profile-mode `ciu up`, and the
 negative pin (a foreign instance is still refused).
