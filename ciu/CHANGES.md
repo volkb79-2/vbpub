@@ -21,23 +21,6 @@ the technical detail below it.
 
 ## [Unreleased]
 
-### Fixed
-- CIU-253: the enrollment lock's directory guard refused EVERY enrollment on a
-  standard host. `/run/lock` is mode `1777` — sticky and world-writable — and
-  the guard refused any world-writable ancestor with
-  `CIU lock directory /run/lock must be root-owned and not writable by other
-  users.` The sticky bit is what makes that mode safe here (another user cannot
-  unlink or replace a file they do not own, and the lock file is re-checked
-  after opening as a single-link `0600` file owned by the installer), so the
-  rule is now `/run/lock` and its parents must be real, root-owned directories
-  that are either not writable by group or other users or protected by the
-  sticky bit. A root-owned `1777` parent is ACCEPTED; a root-owned `0777`
-  parent WITHOUT the sticky bit is still refused with a message that names the
-  sticky bit, and a parent that is not root-owned is still refused whatever its
-  mode. `/run/lock/ciu-enroll-authorized-keys.lock` is unchanged. No action is
-  needed for a host whose `/run/lock` is already root-owned and sticky (that is
-  the common `systemd` default); the change makes CIU accept it.
-
 <!-- cmru: release history -->
 
 ## [7.29.0] - 2026-12-17
@@ -267,6 +250,21 @@ the technical detail below it.
 - fix(ciu): CIU-240 — `ciu worktree rm` compared the recorded `source_git_root` with the toplevel of whichever checkout invoked `rm`, so an instance created from inside a linked worktree (20 of 147 shared records in this repository) could never be removed once that worktree was gone; identity is now verified by checkout path, Git common dir and branch, a removed linked worktree of the same repository is accepted, and a live path that is neither the invoking checkout nor a worktree of this repository is refused with a supported remedy (`git worktree add` the recorded path), never a hand-edited record. The same rule covers the permission-retry and recovery comparisons (6c3e5be5a)
 - fix(ciu): CIU-229 — three `ciu worktree rm` defects: (1) the post-clean ignored-state recheck refused the caches CIU's OWN child `ciu clean` writes into the checkout (`__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`), so the first attempt failed and a retry succeeded; those entries may now appear or grow and every OTHER change is refused with the changed path named; (2) a record-less `git worktree add` checkout with N identity-less committed CIU roots gave one refusal per folder (12 for one `rm`); it now gives ONE refusal naming the count and `git worktree remove` as the remedy; (3) `--dry-run` judged mergedness against a stale local `main`, so a branch that landed on `origin/main` read `kept-unmerged`; the check now compares the base branch's configured upstream (or `origin/<base>`) and the local ref, and the reason names the refs compared (6c3e5be5a)
 - fix(ciu): CIU-235 — the R2 lane's per-candidate bound is now DERIVED from the run's own baseline (`budget_per_candidate = "auto"`: `max(3 x baseline, baseline + 60 s)` over the measured lane-command wall time, recorded on the verdict) instead of a fixed number, because the ~416 s suite it bounds was being cut at 302 s under the old 5m bound, so a mutant no test kills read `BUDGET_EXCEEDED` instead of `survived`; `liveness = true` stays on and ends an IDLE stall only (`hung`/`CANDIDATE_HUNG`), with a complete pressure-free resource trace — a candidate that keeps working (spinning, printing, busy child) is ended by the per-candidate bound and reported `budget_exceeded` while more than that bound remains in the lane; if no more than the derived bound remains, the lane deadline can instead leave the attempt unclassified and end the lane `BUDGET_EXCEEDED`/`LANE_TIMEOUT` (see [SPEC S18.2](docs/SPEC.md#s18--implementation-gate-assay-backed)); the bound is a wall clock, the interim until assay's CPU-seconds-without-progress bound (design P4) ships; the `ciu-gate` canary's `budget_per_attempt` rises 20m -> 45m because the coverage baseline alone took 1108 s on a loaded host and the attempt expired (`rgw-ciu-gate-20261125T222402-v1001`); the three unjudged `engine.py` candidates (helper verdict, two dry-run `flush=True` lines) are now killed by behavioural tests
+- CIU-253: the enrollment lock's directory guard refused EVERY enrollment on a
+  standard host. `/run/lock` is mode `1777` — sticky and world-writable — and
+  the guard refused any world-writable ancestor with
+  `CIU lock directory /run/lock must be root-owned and not writable by other
+  users.` The sticky bit is what makes that mode safe here (another user cannot
+  unlink or replace a file they do not own, and the lock file is re-checked
+  after opening as a single-link `0600` file owned by the installer), so the
+  rule is now `/run/lock` and its parents must be real, root-owned directories
+  that are either not writable by group or other users or protected by the
+  sticky bit. A root-owned `1777` parent is ACCEPTED; a root-owned `0777`
+  parent WITHOUT the sticky bit is still refused with a message that names the
+  sticky bit, and a parent that is not root-owned is still refused whatever its
+  mode. `/run/lock/ciu-enroll-authorized-keys.lock` is unchanged. No action is
+  needed for a host whose `/run/lock` is already root-owned and sticky (that is
+  the common `systemd` default); the change makes CIU accept it.
 <!-- cmru: pending release notes end -->
 
 ## [7.28.0] - 2026-11-24
