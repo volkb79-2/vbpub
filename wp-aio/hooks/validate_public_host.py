@@ -9,7 +9,8 @@ _LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 _HOST_SEPARATORS = re.compile(r"[,\s]+")
 
 
-def _bare_hostname(value: Any) -> bool:
+def is_bare_hostname(value: Any) -> bool:
+    """True for a bare DNS hostname: LABEL.LABEL..., no scheme, port or path."""
     if not isinstance(value, str) or not value or len(value) > 253:
         return False
     labels = value.split(".")
@@ -36,7 +37,7 @@ def validate_hosts(value: Any, *, field: str) -> list[str]:
         return [f"{field} must be a space or comma separated list of bare DNS hostnames"]
     findings: list[str] = []
     for entry in (item for item in _HOST_SEPARATORS.split(value) if item):
-        if not _bare_hostname(entry):
+        if not is_bare_hostname(entry):
             findings.append(
                 f"{field} entry {entry!r} must be a bare DNS hostname with no scheme, "
                 "port, or path"
@@ -47,7 +48,7 @@ def validate_hosts(value: Any, *, field: str) -> list[str]:
 def validate_config(config: dict, ctx) -> list[str]:
     """Reject absent, URL-shaped, or otherwise invalid public host values."""
     public_host = config.get("wp_aio", {}).get("public_host")
-    if not _bare_hostname(public_host):
+    if not is_bare_hostname(public_host):
         return [
             "wp_aio.public_host must be a bare DNS hostname with no scheme, port, or path"
         ]
