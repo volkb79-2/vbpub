@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- Fix `configure` publishing before its postcondition: publishing is now
+  `mode_name == 'normal'` instead of `mode != 'init'`, so a `configure` render is
+  as private as `init` (no traefik label, no `ingress_public`). The wrapper runs
+  the private mode first and publishes with the normal `ciu up` only after the
+  configure receipt says `ok`, and refuses to configure at all unless the last
+  `init.receipt` is `STATUS=ok`. A `configure` before `init` exposed
+  `/wp-admin/install.php` publicly until the job failed.
 - Fix the `www` cutover: the third URL pass is now PROTOCOL-RELATIVE
   (`//host` -> `//canonical`) instead of a bare-host replace, because
   `wp search-replace` is a plain string replace and a bare pass re-matches the

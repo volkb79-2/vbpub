@@ -1,13 +1,17 @@
 # One generic WordPress site. The database is private; only wordpress joins
 # the external ingress network where the host-side edge discovers its labels.
 #
-# CIU-249: `ciu.mode` is the deployment's operational mode. `init` renders the
-# SAME stack with NO edge surface at all — no label and no ingress network —
-# so the installer cannot be claimed from the internet. A render with no mode
-# (a root declaring none, or an offline `ciu check` of a mode-less root) is the
-# steady state, exactly as before.
+# CIU-249: `ciu.mode` is the deployment's operational mode. ONLY the steady
+# state (`normal`) publishes. `init` renders the SAME stack with NO edge surface
+# at all — no label and no ingress network — so the installer cannot be claimed
+# from the internet, and `configure` is just as private: it rewrites a database
+# and installs a drop-in, and a publication issued before its one-shot has
+# proved itself exposes an uninstalled or half-rewritten site. `bootstrap.sh
+# configure` publishes afterwards with the normal `ciu up`. A render with no
+# mode (a root declaring none, or an offline `ciu check` of a mode-less root) is
+# the steady state, exactly as before.
 {% set mode_name = ciu.mode.name if (ciu is defined and ciu.mode is defined) else 'normal' %}
-{% set publishing = mode_name != 'init' %}
+{% set publishing = mode_name == 'normal' %}
 # The published host set: the allowlisted domains supplied by
 # `bootstrap.sh configure`/`up`, plus the stack's own default host. Comma
 # overlays cannot remove a key, so the mode decides the whole label block.

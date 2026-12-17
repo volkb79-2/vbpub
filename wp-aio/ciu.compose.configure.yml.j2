@@ -1,10 +1,13 @@
 # CIU-249 mode `configure`: ONE-SHOT URL cutover, merged as a Compose overlay on
 # top of the base render (`ciu up --mode configure`).
 #
-# Unlike `init`, this mode PUBLISHES: the base render keeps its edge labels and
-# joins the ingress network. The router rule covers the whole domain set supplied
-# by `bootstrap.sh configure` (`WP_AIO_PUBLIC_HOSTS`), because a second published
-# domain is a Host-header fact the edge has to route, not an application detail.
+# Like `init`, this mode publishes NOTHING by itself: the base render carries no
+# traefik label and no ingress network unless the mode is `normal`, because a
+# publication issued before this job has proved itself would expose an
+# uninstalled or half-rewritten site. `bootstrap.sh configure` runs the normal
+# `ciu up` after the job's receipt says ok, and its router rule then covers the
+# whole domain set (`WP_AIO_PUBLIC_HOSTS`), because a second published domain is
+# a Host-header fact the edge has to route, not an application detail.
 #
 # The job rewrites STORED URLs to the canonical (first) domain and installs the
 # host-allowlist drop-in; the drop-in then derives WP_HOME/WP_SITEURL per

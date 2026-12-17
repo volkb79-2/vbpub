@@ -658,6 +658,7 @@ def test_wrapper_reports_a_mode_whose_one_shot_never_finished(tmp_path: Path) ->
     env = _wrapper_env(tmp_path)
     env["WP_AIO_CONFIGURE_TIMEOUT"] = "1"
     env["WP_AIO_POLL_INTERVAL"] = "1"
+    _init_receipt(tmp_path)
     result = subprocess.run(
         ["bash", str(BOOTSTRAP), "configure", "--domain", "alpha.example"],
         env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
