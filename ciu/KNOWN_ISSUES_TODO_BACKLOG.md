@@ -748,6 +748,7 @@ entries.
 | CIU-251 | A bare `ciu up` in a `standalone_root` + stack-at-the-root CIU root is a SILENT rc-0 no-op | High | FIXED IN THIS BRANCH (PKG-1) |
 | CIU-252 | A mode overlay's own services carry no CIU ownership label, so `ciu down` in a worktree refuses to stop the containers its own `ciu up --mode` started | High for worktree instances using `--mode` | OPEN 2026-12-17 |
 | CIU-253 | PKG-5's `/run/lock` ownership check refuses the STANDARD sticky world-writable `/run/lock` (mode 1777, `0o1777 & 0o022 == 0o022`), so every `ciu host enroll` fails on a normal host and the `enroll` lane cannot pass: the lock-directory guard treated world-writable as unsafe without asking whether the sticky bit protects it | High (blocks any ciu release whose gate runs the enroll lane) | FIXED and RELEASED 2026-12-17 in **ciu 7.29.0** (tag `ciu-v7.29.0` -> `4d36883e4`, promoted `679e842bc`; fix `fd6137fb2`, docs `0cf324a0e`); the enroll lane passed inside the release gate (`11 passed, 155 deselected`, verdict PASS) and the fix also ships in that release's `get.py` asset, which is where `installer/enroll.py` lives |
+| CIU-254 | A VENDORED ciu cannot find its own project root: `resolve_env_root` only tries `--root-folder` or a walk ABOVE the caller, and a vendored instance's root is BELOW it — so a consumer bundle invoked as documented (`<root>/bin/wp-aio init`, no `cd`) refuses `[no-ciu-root]` | High for any project that VENDORS ciu in its own root (blocks the documented install command) | OPEN 2026-12-17 |
 
 
 The approved milestone decisions and serial package order are in
@@ -8762,3 +8763,86 @@ grep witnesses still pass.
 `deselected` from the ordinary suite, so a green local suite does NOT exercise the real-system
 path. The closed condition is the `enroll` lane in `tester-unified` under
 `cmru tester-gate --enable-docker`, which the release controller runs.
+
+## CIU-254 — a VENDORED ciu cannot find its own project root: root resolution only ever looks at `--root-folder` or ABOVE the caller, and a vendored instance's root is BELOW it
+
+**Status: OPEN (filed 2026-12-17 by the ciu controller, from a consumer's measured acceptance run against the shipped ciu 7.29.0; the operator supplied the design framing and rejected the consumer-side workaround).**
+
+**Observed.** An installed consumer bundle vendors a ciu wheel INSIDE its own project root and
+ships a launcher beside it:
+
+```
+<root>/current/venv/bin/ciu                     the real vendored wheel
+<root>/stack/ciu                                a cmru installer STUB: exec "<root>/current/venv/bin/ciu" "$@"  (no project knowledge)
+<root>/stack/ciu.global.defaults.toml.j2        the actual CIU root marker file
+<root>/bin/wp-aio                               launcher: PATH="<root>/stack:$PATH", exec bash "<root>/stack/bootstrap.sh" "$@"
+```
+
+Invoked as documented (an absolute path from the instance root, no `cd`), it fails:
+
+```
+wp-aio: rendering CIU mode 'init'
+[ERROR] [no-ciu-root] no CIU root above <root>; expected ciu.global.defaults.toml.j2.
+        Use --root-folder PATH for an explicit root.
+exit 3
+```
+
+Run from INSIDE `<root>/stack` the same command succeeds to a receipt (STATUS=ok, site HTTP 200),
+so the `--mode` surface is sound; this is purely root resolution.
+
+**Root cause, in code.** `resolve_env_root` (`workspace_env.py:225`) has exactly three steps:
+(1) `--root-folder`, (2) walk UP from the caller's cwd, (3) `[no-ciu-root]` refusal. A vendored
+instance's CIU root is a DESCENDANT of the caller's cwd, and **no upward walk can ever reach a
+descendant** — so for this shape step 2 is structurally incapable of helping and only an explicit
+flag could. The consumer's shell script never passes one (it computes the right directory and does
+not use it), but per the operator framing below the flag is not the fix either.
+
+**Operator design framing (2026-12-17, BINDING direction).** The consumer-side `--root-folder
+"$HERE"` workaround was explicitly REJECTED as "uncomfortable". The operator's framing is a
+**use-case split**, so the knowledge lives in ciu rather than in every consumer's wrapper:
+
+- **INSTALLED WHEEL** (`ciu` on PATH with no project affiliation): the caller's cwd determines
+  the CIU root by default, exactly as today. `--root-folder` remains available.
+- **VENDORED DEPLOY** (a ciu installed INSIDE a project root, as a consumer bundle does): the ciu
+  instance KNOWS its project and must default to THAT, not to the caller's cwd.
+
+**Design.** Add a step to `resolve_env_root`'s order BETWEEN (1) explicit flag and (2) the upward
+walk — never replacing either: **a vendored/anchor default**, used only when the running ciu
+believes it belongs to a project. Candidate anchors, to be MEASURED and chosen by the implementer
+(most robust first, all must survive an arbitrary caller cwd):
+  (a) a marker file the installer writes into the venv (`site-packages`-adjacent or a small
+      `.ciu-root` beside the interpreter) naming the project root;
+  (b) a derivation from `sys.prefix` / `argv[0]` of the running interpreter — the venv is
+      physically inside the project root, so its location is the anchor;
+  (c) passing the root through the installer stub — REJECTED in advance: the stub is caller-owned
+      and the operator's point is that a marker read by ciu ITSELF survives any caller.
+**Order must stay:** explicit `--root-folder` > vendored anchor > upward walk > refusal. An anchor
+that is absent, or whose marker no longer names a real CIU root, falls through SILENTLY to the walk
+(a stale anchor must not turn a working installed case into a refusal). Never anchor a ciu that has
+no vendored marker — a plain installed wheel keeps today's cwd behaviour.
+
+**Preserve the refusal's SHAPE.** `no-ciu-root` naming the expected filename (`
+ciu.global.defaults.toml.j2`) and pointing at `--root-folder` is a NAMED ASSET: it is what let the
+consumer diagnose this in one step. Do not fold it into a generic "root not found", and if a
+vendored anchor is present but unusable, the message must distinguish that from "no root above".
+
+**Acceptance criteria — stated as the consumer's own test, because it is the failing one.**
+1. From `<root>` (the INSTANCE root, NOT `stack/`): `<root>/bin/wp-aio init` (equivalently any
+   `<root>/stack/ciu` invocation from `<root>`) reaches CIU with a root resolved and exits 0,
+   with NO change to `bootstrap.sh`.
+2. From inside `<root>/stack`, the same command still succeeds (no regression on the shape that
+   works today).
+3. A PLAIN installed ciu (no vendored marker) invoked from a directory with no root above still
+   refuses with the existing message — the new step must not invent a root for an unaffiliated ciu.
+4. A vendored marker naming a root that is no longer a CIU root falls through to the walk and
+   refuses as before (stale anchor is inert, never fatal).
+
+**Evidence in the consumer's tree.** `bootstrap.sh:21` computes
+`HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)` and `:255`/`:446`/`:475` never
+use it; the launcher only prepends `stack/` to `PATH`. The consumer states that under this split
+their side becomes OPTIONAL rather than load-bearing, which is why the fix is filed here.
+
+**Related.** CIU-228 (a relative `--dir` + `--root-folder` is `[no-ciu-root]`) is the same
+resolution step from the other direction — resolve 228's arithmetic to the SAME order rather than
+patching it separately. CIU-222/CIU-163 (non-git roots) exercise the walk's END, not this new
+anchored start; PKG-6 does not fix this entry.
