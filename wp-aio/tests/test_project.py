@@ -33,6 +33,17 @@ _DEFINE_SALT = re.compile(
     re.IGNORECASE,
 )
 _DYNAMIC_VALUE = re.compile(r"\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|{{.*?}}")
+# The image runs as root and its entrypoint `tar --owner=33 --group=33` into
+# /var/www/html, then chmods and reads files it no longer owns. Measured on an
+# EMPTY volume: without FOWNER 3715 chmods fail with EPERM, without
+# DAC_OVERRIDE root cannot read the 0600 wp-config and the container never
+# becomes healthy. CHOWN creates the copy, the other four are the pre-existing
+# runtime contract.
+_VOLUME_PREPARATION_CAPS = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "NET_BIND_SERVICE", "SETGID", "SETUID")
+_VOLUME_PREPARATION_MESSAGE = (
+    "wordpress must carry CHOWN, DAC_OVERRIDE, FOWNER, NET_BIND_SERVICE, SETGID and SETUID "
+    "so it can prepare a fresh volume"
+)
 
 
 def _literal_secret_findings() -> list[str]:
@@ -110,6 +121,9 @@ def _assert_contract(compose: dict[str, Any]) -> None:
         for key, value in environment.items()
     ), "wordpress WP_HOME/WP_SITEURL must not use http"
 
+    caps = set(wordpress.get("cap_add", []))
+    assert set(_VOLUME_PREPARATION_CAPS) <= caps, _VOLUME_PREPARATION_MESSAGE
+
     health_test = wordpress.get("healthcheck", {}).get("test", [])
     health_script = " ".join(str(part) for part in health_test)
     assert "mysqli_connect(" in health_script and all(
@@ -123,6 +137,13 @@ def _assert_contract(compose: dict[str, Any]) -> None:
 
 def test_rendered_compose_contract() -> None:
     _assert_contract(_compose())
+
+
+def test_wordpress_service_carries_the_volume_preparation_caps() -> None:
+    """On a FRESH volume the root entrypoint tar/chmods/reads as a non-owner."""
+    wordpress = _compose()["services"]["wordpress"]
+    assert wordpress["cap_drop"] == ["ALL"]
+    assert set(_VOLUME_PREPARATION_CAPS) <= set(wordpress["cap_add"]), _VOLUME_PREPARATION_MESSAGE
 
 
 def test_tracked_templates_have_no_literal_wordpress_secrets() -> None:
@@ -152,6 +173,8 @@ def test_contract_oracle_rejects_each_forbidden_mutation() -> None:
         ("wordpress config must define DISALLOW_FILE_EDIT as true", lambda c: c["services"]["wordpress"]["environment"].pop("WORDPRESS_CONFIG_EXTRA")),
         ("wordpress WP_HOME/WP_SITEURL must not use http", lambda c: c["services"]["wordpress"]["environment"].update({"WP_HOME": "http://example.test"})),
         ("wordpress healthcheck must verify database connectivity", lambda c: c["services"]["wordpress"]["healthcheck"].update(test=["CMD", "php", "-r", "exit(0);"])),
+        (_VOLUME_PREPARATION_MESSAGE, lambda c: c["services"]["wordpress"]["cap_add"].remove("DAC_OVERRIDE")),
+        (_VOLUME_PREPARATION_MESSAGE, lambda c: c["services"]["wordpress"]["cap_add"].remove("FOWNER")),
     )
     for message, mutate in cases:
         candidate = copy.deepcopy(baseline)
