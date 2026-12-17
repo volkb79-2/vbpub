@@ -149,6 +149,12 @@ wp core install \
 	--skip-email ||
 	fail "wp core install failed"
 INSTALLED="yes"
+# The installer credential has now been used for its ONLY purpose. Every later
+# `wp` call (importer install, import, search-replace, option update) works
+# without it, and CIU's `expose_env` is NOT mode-scoped: the value is in this
+# container's environment for the whole run and a stopped one-shot still shows
+# it to `docker inspect` (see ciu.defaults.toml.j2 [wp_aio.secrets]).
+unset WP_AIO_ADMIN_PASSWORD
 
 if [ -n "$WP_AIO_IMPORT_FILE" ]; then
 	step="probe-import-file"
@@ -157,9 +163,12 @@ if [ -n "$WP_AIO_IMPORT_FILE" ]; then
 	fi
 	step="importer-install"
 	# The importer is NOT bundled in the pinned cli image, so this needs the
-	# network. A site that silently has no content looks exactly like success,
-	# which is why this refuses instead of continuing.
-	wp plugin install wordpress-importer --activate ||
+	# network -- which is why the VERSION is pinned too: a floating install would
+	# run whatever wordpress.org serves next inside a job that has egress. 0.9.7
+	# is the version the acceptance run installed (live init.log). A site that
+	# silently has no content looks exactly like success, which is why this
+	# refuses instead of continuing.
+	wp plugin install wordpress-importer --version=0.9.7 --activate ||
 		fail "wordpress-importer could not be installed; the import was NOT performed"
 	step="import"
 	wp import "$WP_AIO_IMPORT_FILE" --authors=create ||
