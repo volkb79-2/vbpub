@@ -57,9 +57,15 @@ def repo(tmp_path, monkeypatch, shared_test_repo_read_lock):
 
 
 def _fake_docker(monkeypatch, states: dict) -> list[list[str]]:
-    """Script the volume passes: both listings, and the removal that empties them."""
+    """Script the volume passes: both listings, and the removal that empties them.
+
+    `states["volume"]` is read on EVERY call, not captured once: `_remove_project_volumes`
+    (`deploy.py:6591`) LISTS, removes, then RE-LISTS (`deploy.py:6601`) to report
+    survivors, and each listing is a fresh `docker volume ls`. A closure-local copy
+    would answer the re-list with the volume `rm` already deleted, so the survivors
+    list could never be empty even when the product is correct.
+    """
     calls: list[list[str]] = []
-    volume = states["volume"]
 
     def docker(argv, **_kwargs):
         argv = list(argv)
@@ -69,7 +75,7 @@ def _fake_docker(monkeypatch, states: dict) -> list[list[str]]:
                 arg.startswith("label=com.docker.compose.project=") for arg in argv
             )
             return subprocess.CompletedProcess(
-                argv, 0, f"{volume}\n" if (labelled and volume) else "", ""
+                argv, 0, f"{states['volume']}\n" if (labelled and states["volume"]) else "", ""
             )
         if argv[:2] == ["volume", "rm"]:
             states["volume"] = ""
