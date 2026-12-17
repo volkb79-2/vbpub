@@ -747,6 +747,7 @@ entries.
 | CIU-250 | `ciu status` is the ONE verb that never seeds from the root's own `ciu.env`, and its remedy told the operator to regenerate a file that already had every value | Medium | FIXED IN THIS BRANCH (PKG-1) |
 | CIU-251 | A bare `ciu up` in a `standalone_root` + stack-at-the-root CIU root is a SILENT rc-0 no-op | High | FIXED IN THIS BRANCH (PKG-1) |
 | CIU-252 | A mode overlay's own services carry no CIU ownership label, so `ciu down` in a worktree refuses to stop the containers its own `ciu up --mode` started | High for worktree instances using `--mode` | OPEN 2026-12-17 |
+| CIU-253 | A standard `/run/lock` (mode `1777`, sticky and world-writable) refused EVERY `enroll`, because the lock-directory guard treated world-writable as unsafe without asking whether the sticky bit protects it | High (released-code regression: every `enroll` failed) | FIXED 2026-12-17 in this branch (`fd6137fb2`, docs `0cf324a0e`) |
 
 
 The approved milestone decisions and serial package order are in
@@ -8661,3 +8662,73 @@ phased table at rc 0, a stackless root at rc 0, a non-standalone root at rc 0, a
 root-level rc-0 test was DELIBERATELY NARROWED to a root that is structurally stackless (no marker
 at the root, none in a subdirectory) and to a profile resolved from the root's real config chain, so
 it can no longer pass for the accident of a bare `tmp_path`.
+
+## CIU-253 — a standard `/run/lock` (mode `1777`) refused EVERY enrollment, because the lock-directory guard treated world-writable as unsafe without asking whether the sticky bit protects it
+
+**Status:** FIXED 2026-12-17 in this branch (`fd6137fb2`, docs `0cf324a0e`) · **Severity:** high
+(released-code regression: every `ciu get.py enroll` on `7.29.0` refused) · Related: CIU-237 /
+CIU-218 (the same S14.7 lock paragraph), CIU-24 (enroll), KI-24
+
+**Why this is real.** `_authorized_keys_lock()` (`installer/enroll.py`, rendered into `get.py`)
+walked every ancestor of `/run/lock/ciu-enroll-authorized-keys.lock` and refused with
+
+    if (path == Path("/run/lock/ciu-enroll-authorized-keys.lock")
+        and (info.st_uid != 0 or info.st_mode & 0o022)):
+
+A standard `/run/lock` is **mode 1777** — sticky AND world-writable. `0o1777 & 0o022 == 0o022`, so
+the arm was true and every enrollment refused with `CIU lock directory /run/lock must be
+root-owned and not writable by other users.` Measured on the devcontainer host
+(`drwxrwxrwt root root /run/lock`) and inside `tester-unified:local` (`drwxrwxrwt 1 root root`), and
+by the ciu 7.29.0 release gate's `enroll` lane (`6 failed, 5 passed, 152 deselected`; log kept at
+`.controller-state/ciu/reports/ciu-7.29.0-release-gate-enroll-failure-20261217.log`). The defect is
+in the predicate, not in the environment: 1777 is the ordinary `systemd` mode for that directory.
+
+**The predicate as corrected (the shipped text).**
+
+    if path == Path("/run/lock/ciu-enroll-authorized-keys.lock") and (
+        info.st_uid != 0
+        or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)
+    ):
+        fatal(f"CIU lock directory {parent} must be root-owned and either not "
+              "writable by other users or protected by the sticky bit.",
+              EXIT_CONFIG)
+
+`not info.st_mode & stat.S_ISVTX` parses as `not (info.st_mode & stat.S_ISVTX)`: `not` binds
+looser than `&`. `stat` was already imported; no new import.
+
+**Why the sticky bit is the right exception, and why it is uniform across ancestors.** With the
+sticky bit another user cannot unlink or replace a file they do not own, so a sticky
+world-writable parent cannot be used to substitute the lock; without it the parent can. The lock
+file itself is re-checked immediately after opening (`fstat`: single link, owned by the installer,
+mode `0600`), and the pre-existing-file case is covered there (`st_uid != os.geteuid()` refuses),
+so a sticky parent does not weaken the lock's own check. The loop inspects `/run` then `/run/lock`;
+the rule now applies to EVERY ancestor rather than only the immediate parent, because "another user
+cannot replace a file they do not own" is the same fact at any depth and a later deeper lock path
+must not reintroduce the same false refusal. Root ownership stays required for every ancestor.
+
+**What stays refused (deliberately).** A root-owned **0777 non-sticky** parent is still refused, and
+the refusal now names the sticky bit as the thing that would have made it acceptable, so an
+operator is not sent to `chmod` a directory that is already correct. A parent that is not
+root-owned is still refused whatever its mode. Scoped out and untouched: the OTHER `0o022` checks
+in `get.py` (`_check_dir`, the install-directory check) and the enroll-STATE parent check
+(`CIU enrollment state parent ...`) — separate rules with separate subjects; CIU-167 and CIU-252
+are unrelated. A behavioural change to any of those would need its own entry.
+
+**Evidence.** `tests/tests/test_getpy_enroll.py::TestEnrollLockDirectoryGuard` pins all three
+directions on the OUTCOME, not on a source literal: a root-owned `1777` parent is ACCEPTED and the
+lock is really held (a second open description's nonblocking `flock` raises), a root-owned `0777`
+parent is REFUSED with `EXIT_CONFIG` and an error naming the sticky bit, and a non-root-owned `1777`
+parent is REFUSED with ownership as the only difference. Because the guard's arm fires only for the
+production lock path, the witnesses keep that name and redirect its filesystem target (the
+`_lock_guard_path_type` helper), so the ancestor directories are real, test-owned, `chmod`-ed
+directories; only the root-ownership fact is injected (a non-root runner cannot create a root-owned
+directory, and a witness that passes only when the runner is root would test the host, not the
+code). Reverting the predicate to `info.st_mode & 0o022` makes the ACCEPT witness fail. The
+end-to-end proof is the `enroll` lane in `tester-unified`, run by the controller with
+`cmru tester-gate --enable-docker` — `TestEnrollAgainstRealSystem` is deselected from the ordinary
+suite, so a green local run does NOT exercise the real-system path.
+
+**Documents.** SPEC S14.7, CONSUMERS and CHANGES now state the sticky exception and name an
+ordinary `/run/lock` (1777) as ACCEPTED; the CIU-218/CIU-237 grep witnesses still pass. `get.py` is
+regenerated with `cmru installer render ciu`, and both `TestRenderedInstaller` guards (digest
+marker, byte-identity against a fresh render) are green.
