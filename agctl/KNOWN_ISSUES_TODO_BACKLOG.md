@@ -2216,11 +2216,44 @@ classification of a verdict it already has in hand.
 
 ## AGC-41 — a session that has a role, a state dir and NO handover is told to run the MAIN controller's first action
 
-**State:** **LAYER 2 FIXED and merged 2026-12-17 (`580b916d9`); layer 1 and the prime path REMAIN
-OPEN.** Measured 2026-12-16 by a fresh Claude session started as controller of a new project
-(`wp-aio`), and independently confirmed here · **Severity:** high · **Owner:** vbpub-agctl ·
+**State:** **LAYER 2 FIXED and merged 2026-12-17 (`580b916d9`); LAYER 1 BUILT (`4b61853ae`) and
+item 2 BUILT (`44280c01d`), BOTH GATING on `4b61853ae`'s and `2183e5388`'s suite lanes after each
+merged `origin/main`.** Measured 2026-12-16 by a fresh Claude session started as controller of a new
+project (`wp-aio`), and independently confirmed here · **Severity:** high · **Owner:** vbpub-agctl ·
 **Links:** `scripts/controller/hooks/ctx-hooks.py` `ROLE_RULE` and `resolve_handoff()`,
-`resume-read.sh`, AGC-35, AGC-34, worktree `agc3435-roles-20261216` (`1dbb1a8ad`)
+`resume-read.sh`, AGC-35, AGC-34, AGC-36, worktree `agc3435-roles-20261216` (`1dbb1a8ad`)
+
+**LAYER 1 CLOSED IN CODE (`4b61853ae`).** The rule NAMED six roles
+(`platform, core, assay, hostobs, edge, rollback`) while disk DERIVED eleven, and the five it
+omitted were `agctl` (this controller's own role), `ciu`, `cmru`, `truenas` and `wp-aio` — the last
+being the very project whose fresh controller was misdirected. **A rule that reads authoritative
+while naming a third of the truth is worse than one that names nothing, because a reader trusts
+it.** The rule now names no project role at all; the DERIVED line, measured off disk each run, is
+the only authoritative list. The same sentence also carried a `for platform and assay also
+<state>/<topic>/HANDOFF.md` carve-out that `resume-read.sh:286` contradicts in its own words —
+"The file decides; there is no list of which topics have a handoff" — so it was replaced by that
+rule, not deleted. `resume-read.sh:125` already stated the principle the rule broke: "A new
+controller needs no repo edit and no list entry."
+**The witness has BOTH halves, and it needed them:** a NEGATIVE (the stale list and the carve-out
+are absent) plus a POSITIVE (the same fixture still carries the derived line and its fresh role,
+so emptying `ROLE_RULE` wholesale does not pass) plus `the file decides` still present, so the
+negative cannot be satisfied by REMOVING the handover sentence instead of correcting it.
+**Counterfactual:** with only the hook reverted the test fails with
+`FAIL: the static role rule names no project roles (unexpected: platform, core, assay, ...)`.
+
+**ITEM 2 (the prime path) CLOSED IN CODE (`44280c01d`).** `resume-read.sh --prime <role>` emits the
+MISSING/PRESENT list per file, the state-directory contract, doctrine POINTERS and the workflow
+loop, and refuses `main` and traversal-shaped names. **Pointers, not content, and measured:**
+doctrine `.md` per subtree runs into the HUNDREDS (assay 447, nyxloom 436, ciu 188), which is
+exactly the redundant guidance AGC-39 already measured as its own defect. **A real bug in its own
+first version, found by running it:** `local state=$1 role=$2 base=$state/$role` on ONE line
+produced `<state>/--prime/PROMPT.md`, because bash expands EVERY word of a declaration before
+assigning ANY of them, so `$base` read the OUTER `role` — still the literal `--prime`. Split into
+three statements, reason recorded at the site. **Third bash-scoping bug this controller has hit
+(see AGC-36's `role_names`): declare every function-local first.**
+The two packages both edit `resume-read.sh`, and a test-merge proved they COMBINE: the merged file
+runs `test-resume-read.sh` to PASS with the `--prime` case included in its PASS line, so "merge
+cleanly" is not being mistaken for "work together".
 
 **Layer 2 CLOSED — the misdirection is gone.** `resolve_handoff()` returned `<state>/HANDOFF.md`,
 MAIN's, for EVERY session. It now derives the path from the ROLE by the rule `plan_path` ALREADY
@@ -2232,8 +2265,8 @@ ignored it. **Counterfactual:** against the original hook the new witness fails 
 HOSTILE-MAIN-FIRST-ACTION`. A **positive control** (a main session on the same fixture) caught the
 first fixture putting main's marker in a file nothing reads — three green negatives were worth
 nothing until that positive existed. Gated `40ed0190b`, PASS 665/665, 2543 s.
-**LAYER 1 and item 2 (the prime path) are untouched and still open** — `ROLE_RULE`'s literal role
-list, and the `agctl controller prime` / `resume-read.sh --prime` verb.
+**Layer 1 and item 2 are BUILT and gating** — `ROLE_RULE`'s literal role list and the
+`resume-read.sh --prime` verb; see the two sections above for the measurements and the limits.
 
 **Problem (measured, two layers, neither covered by AGC-35).** AGC-35 asks for the `new` VERB. That verb
 creates the state dir; it does not address what a session READS once it exists.
@@ -2282,8 +2315,13 @@ never-handed-over session is primed with) rather than a repair.
 
 ## AGC-42 — the doctrine set has no manifest, so "which prompt file is authoritative" is answered by prose
 
-**State:** **ITEMS 1 AND 2 BUILT 2026-12-17 on `agc42-doctrine-manifest-20261217` (`09f1ebfbe`,
-rebased onto `580b916d9` as `20fa908c3`), GATING; ITEM 3 (the skills-install gap) still undecided.**
+**State:** **ITEMS 1 AND 2 MERGED 2026-12-17 as `ac347630e` (gate `rgw-20261217T111112-p2261799`
+PASS 665/665 on `20fa908c3`, `binding=verified`); ITEM 3 (the skills-install gap) still undecided.**
+**The verdict TRANSFERRED, and that was MEASURED twice, not assumed:** the branch merged current
+`origin/main` before the gate finished, so the PRE-merge check
+`git diff --stat 20fa908c3 04241591e -- scripts/controller` was EMPTY (the merge-in touched only
+`agctl/` and `ciu/`), and the POST-merge check `git diff --stat 04241591e ac347630e --
+scripts/controller` was EMPTY as well — the gated bytes and the merged bytes are the same tree.
 Measured 2026-12-16 (a fresh controller asked which of `BRIEF-TEMPLATE.md`,
 
 **WHAT LANDED.** `scripts/controller/doctrine-manifest.yaml` records, per artifact: role(s), the
@@ -2318,12 +2356,34 @@ have no machine-readable relation to the role/workflow that selects them.
 2. **One test** asserting every `*.md` in `scripts/controller/` that a wrapper names appears in the
    manifest, and every manifest entry exists — the same "two spellings cannot drift" discipline
    `review_trailer` uses.
-3. **The skill-install gap, recorded here because it is the sibling defect:** `agctl skills install`
-   cannot run in this devcontainer (`cli_extended` is not installed), so the installed
-   `~/.agents/skills/controller-handover/SKILL.md` cannot be refreshed by a controller. Measured
-   2026-12-16: the installed copy IS currently in sync with the tracked source; the hazard is that
-   nothing can prove it stays so. Not filed as a separate id yet — decide whether it belongs here
-   or in its own entry before closing this one.
+3. **The skill-install gap — DECIDED 2026-12-17: it BELONGS HERE, and BOTH its premises were
+   MEASURED FALSE.** (a) "`agctl skills install` cannot run in this devcontainer because
+   `cli_extended` is not installed" — it runs: `agctl skills install --dry-run` completes normally
+   and needs no `cli_extended`. (b) "the installed copy IS currently in sync with the tracked
+   source" — it is NOT. Measured by `diff` against `agctl/src/agctl/skills/controller-handover/`:
+
+   | copy | bytes | `ctl compact --spec` | `Append to` |
+   |---|---|---|---|
+   | tracked source | 14162 | 2 | 0 |
+   | `~/.agents/skills/…` | 11913 | **0** | **1** |
+   | `~/.claude/skills/…` | 8864 | **0** | **1** |
+
+   **This is the AGC-37 defect still installed.** Both live copies instruct the reader to
+   "Append to the HANDOFF.md the reader will actually open" and never mention `ctl compact --spec`
+   — i.e. they teach the multi-call path whose failure mode is a session that compacts with no
+   handover at all. A skill that is 2.2 kB behind and says the OPPOSITE of the current rule is
+   worse than a missing one: the session trusts it.
+   The DRY RUN is what surfaced it: `[ERROR] controller-handover -> /home/vscode/.agents/skills:
+   locally modified; refusing to overwrite`, `rerun with --overwrite-modified to replace it`.
+   **So the gap is not "install cannot run"; it is "install cannot DISTINGUISH a hand-edit from a
+   stale install, so the only recovery is a blunt `--overwrite-modified` that would also discard a
+   genuine local edit."** Whether the right answer is a recorded install digest (so staleness is
+   distinguishable from modification) or accepting the blunt override as the documented operator
+   action is NOT decided here — it is a design question for AGC-42's own remaining scope, and
+   inventing an answer would be the prose-deciding-a-mechanism error this entry exists to fix.
+   **What a successor should NOT do:** refresh the copies by hand with a file write. That fixes
+   this host and leaves the next one stale again — the whole point is that the INSTALL is the
+   mechanism.
 
 ## AGC-43 — `plan.yaml` is WRITE-ONLY on the resume path, and the one path the hook permits is MAIN's
 
