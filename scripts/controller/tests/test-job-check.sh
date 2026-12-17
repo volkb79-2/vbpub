@@ -550,14 +550,31 @@ if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/m
 fi
 contains "$ROOT/scoped-project-mismatch.out" 'GATE EVIDENCE PROJECT MISMATCH' 'the header project dir must match the requested one'
 
-# run-gate's own shard form belongs to the same lane and stays acceptable.
+# A SHARD is NOT the requested lane's verdict (REVIEW-2026-12-14 holistic, BLOCKING 1).
+# The product marks it itself -- `remote-gate.sh:1038` prints `SHARD PASS (not a full-run
+# PASS)` -- so a one-shard PASS must not certify a deliverable that requires the whole lane.
+# The previous version of this block asserted the OPPOSITE and called it acceptable, which
+# is the defect the review names. It is inverted here, and the refusal is asserted by its
+# OWN message so a silent filter (which would read as "no verdict") cannot pass.
 write_scoped_gate_log 'suite.shard1of2' scripts/controller
 printf "run-gate: lane 'suite.shard2of2' verdict PASS; exit_code 0\n" >> "$CONTROLLER_LOGS_DIR/scoped.log"
-CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
-  "$SRC" healthy "$REPO" luna --lane suite --project-dir scripts/controller > "$ROOT/scoped-shard.out" 2>&1 \
-  || { cat "$ROOT/scoped-shard.out" >&2; fail 'a shard verdict line for the requested lane was rejected'; }
-contains "$ROOT/scoped-shard.out" 'gate evidence:' 'a shard landing names the requested lane'
+if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" healthy "$REPO" luna --lane suite --project-dir scripts/controller > "$ROOT/scoped-shard.out" 2>&1; then
+  cat "$ROOT/scoped-shard.out" >&2
+  fail 'a shard PASS was accepted as the requested full lane verdict'
+fi
+contains "$ROOT/scoped-shard.out" 'GATE EVIDENCE SHARD ONLY' 'a shard-only PASS is refused by name, not filtered to silence'
+contains "$ROOT/scoped-shard.out" 'suite.shard2of2' 'the refusal names WHICH shard was the only evidence'
 not_contains "$ROOT/scoped-shard.out" 'GATE EVIDENCE PROJECT MISMATCH' 'shard lane naming is not a project mismatch'
+# And a FULL-lane verdict beside a shard still wins: the rejection is of a shard as the ONLY
+# evidence, not of shards existing.
+write_scoped_gate_log suite scripts/controller
+printf "run-gate: lane 'suite.shard1of2' verdict PASS; exit_code 0\n" >> "$CONTROLLER_LOGS_DIR/scoped.log"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" healthy "$REPO" luna --lane suite --project-dir scripts/controller > "$ROOT/scoped-fullwins.out" 2>&1 \
+  || { cat "$ROOT/scoped-fullwins.out" >&2; fail 'a full-lane PASS was rejected because a shard line was also present'; }
+contains "$ROOT/scoped-fullwins.out" 'gate evidence:' 'a full-lane PASS with a shard beside it still lands'
+not_contains "$ROOT/scoped-fullwins.out" 'GATE EVIDENCE SHARD ONLY' 'a full-lane PASS is not refused for a shard sharing the log'
 
 # Without --lane/--project-dir the check stays permissive (prototype behaviour).
 write_scoped_gate_log suite scripts/controller
