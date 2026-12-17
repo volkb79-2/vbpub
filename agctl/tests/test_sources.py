@@ -186,7 +186,15 @@ def test_a_slot_with_a_detail_reports_it_and_one_without_omits_the_key():
     assert "pid" not in with_detail.text()
 
 
-def test_a_gate_result_prefers_run_gates_own_verdict_line(tmp_path):
+def test_the_recorder_record_wins_over_a_log_verdict_line(tmp_path):
+    """REVIEW-2026-12-14 holistic, BLOCKING 2 — INVERTED from
+    `test_a_gate_result_prefers_run_gates_own_verdict_line`.
+
+    That test asserted a recorder `FAIL` was DISPLAYED as `PASS` because the log said PASS --
+    the resurrection the review names. `result.json` is written only after `collect` checked the
+    binding, so when one exists it is the terminal receipt; the log observation keeps its
+    provenance and does not become the verdict. Measured on a fixture 2026-12-17.
+    """
     _gate_dir(
         tmp_path, "rgw-tests-1",
         meta='{"host": "v1001", "project_dir": "cmru", "lane": "tests", "sha": "5e02d731b", "started_utc": "2026-11-25T21:22:23Z"}',
@@ -196,12 +204,13 @@ def test_a_gate_result_prefers_run_gates_own_verdict_line(tmp_path):
 
     (result,) = ag_sources.read_results(_config(tmp_path))
 
-    assert result.verdict == "PASS"
-    assert result.verdict_source.endswith("lane.log: run-gate verdict line")
+    assert result.verdict == "FAIL", "the recorder's record is the receipt, not the log line"
     assert result.host == "v1001" and result.project == "cmru" and result.lane == "tests"
     assert result.sha == "5e02d731b"
-    assert "tests PASS v1001 5e02d731b" in result.text()
+    assert "tests FAIL v1001 5e02d731b" in result.text()
     assert result.as_dict()["run"] == "rgw-tests-1"
+    # Provenance survives: the log line is still visible, labelled as not being the verdict.
+    assert "lane.log says" in result.detail and "not a verdict" in result.detail
 
 
 def test_a_verdict_line_for_another_lane_is_not_this_lanes_verdict(tmp_path):
@@ -238,8 +247,15 @@ def test_a_binding_verified_record_outranks_a_lane_log_verdict_line(tmp_path):
     assert result.verdict_source == "result.json: binding verified"
 
 
-def test_an_unverified_record_does_not_outrank_the_lane_log(tmp_path):
-    """`binding: requested` means the runner never confirmed the sha; the log line stands."""
+def test_an_unverified_record_still_outranks_the_lane_log(tmp_path):
+    """REVIEW-2026-12-14 holistic, BLOCKING 2 — INVERTED from `does_not_outrank`.
+
+    This test used to assert that `binding: requested` let the LOG line win, and it was
+    the pin that kept the documented defect alive. The review says the opposite: `result.json`
+    is the recorder's own validated record, so when one EXISTS it is the terminal receipt,
+    and the log observation is provenance with an unknown verdict. Measured on a fixture
+    2026-12-17: a collected `CANCELLED` beside a PASS log line was displayed as PASS.
+    """
     _gate_dir(
         tmp_path, "rgw-tests-4",
         meta='{"host": "v1001", "project_dir": "cmru", "lane": "tests", "sha": "5e02d731b"}',
@@ -249,8 +265,41 @@ def test_an_unverified_record_does_not_outrank_the_lane_log(tmp_path):
 
     (result,) = ag_sources.read_results(_config(tmp_path))
 
-    assert result.verdict == "PASS"
-    assert result.verdict_source.endswith("lane.log: run-gate verdict line")
+    assert result.verdict == "FAIL"
+    assert result.verdict_source.startswith("result.json"), "the recorder's record is the receipt"
+    # The log observation stays VISIBLE with its own provenance: not discarded, not promoted.
+    assert "lane.log says" in result.detail and "not a verdict" in result.detail
+
+
+def test_a_cancelled_record_is_not_hidden_by_an_earlier_log_pass(tmp_path):
+    """BLOCKING 2's second clause, measured 2026-12-17: a CANCELLED result was displayed as PASS."""
+    _gate_dir(
+        tmp_path, "rgw-tests-5",
+        meta='{"host": "v1001", "project_dir": "cmru", "lane": "tests", "sha": "5e02d731b"}',
+        result='{"lane": "tests", "verdict": "CANCELLED", "exit_code": 143, "binding": "unverified"}',
+        lane_log="run-gate: lane 'tests' verdict PASS; exit_code 0\n",
+    )
+
+    (result,) = ag_sources.read_results(_config(tmp_path))
+
+    assert result.verdict == "CANCELLED", "the collected terminal record wins over a log PASS"
+
+
+def test_a_lone_lane_log_pass_is_an_unbound_observation_not_a_verdict(tmp_path):
+    """BLOCKING 2's first clause: `remote-gate.py` REMOVES `result.json` when a PASS is unbound,
+    so a lone log PASS is the SHAPE of a refused pass. It must not be shown as PASS."""
+    _gate_dir(
+        tmp_path, "rgw-tests-6",
+        meta='{"host": "v1001", "project_dir": "cmru", "lane": "tests", "sha": "5e02d731b"}',
+        result=None,
+        lane_log="run-gate: lane 'tests' verdict PASS; exit_code 0\n",
+    )
+
+    (result,) = ag_sources.read_results(_config(tmp_path))
+
+    assert result.verdict == ag_sources.UNKNOWN, "an unbound log PASS is not a verdict"
+    assert "unbound observation" in result.verdict_source
+    assert "no result.json binds it" in result.detail
 
 
 def test_a_run_without_a_readable_meta_file_is_stated_unknown(tmp_path):
