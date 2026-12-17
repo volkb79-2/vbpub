@@ -707,7 +707,12 @@ not_contains 'OLD-LIST-MARKER' 'an older block is never used' "$ROOT/ro.out"
 not_contains 'RESTART-SECTION-MARKER' 'the list ends where the next section starts' "$ROOT/ro.out"
 not_contains 'PROGRESS-last' 'no plan item id is hard-coded in the hook' "$ROOT/ro.out"
 # A new project role is added to the hook guidance from the same on-disk STATE.md predicate
-# resume-read uses; no edit to ROLE_RULE's static sub-controller list is needed.
+# resume-read uses. AGC-41 layer 1: the STATIC rule names no project role any more -- it used to
+# enumerate (platform, core, assay, hostobs, edge, rollback), which is 6 of the 11 roles on disk
+# and reads authoritative while omitting most of them (and omitted agctl, ciu, cmru, truenas,
+# wp-aio). It also said "for platform and assay also .../HANDOFF.md", which resume-read.sh:286
+# contradicts in its own words: "The file decides; there is no list of which topics have a
+# handoff." The only authoritative list left is the DERIVED one, which is measured off disk.
 DERIVED_STATE=$ROOT/state-derived
 mkdir -p "$DERIVED_STATE/brand-new"
 printf 'STATE-BRAND-NEW\n' > "$DERIVED_STATE/brand-new/STATE.md"
@@ -716,6 +721,21 @@ contains "$ROOT/derived-role.out" 'DERIVED PROJECT CONTROLLER roles (from on-dis
   'the hook emits its derived project-controller guidance'
 contains "$ROOT/derived-role.out" 'brand-new (vbpub-brand-new)' 'a fresh STATE.md role appears in the derived guidance'
 contains "$ROOT/derived-role.out" 'resume-read.sh <role>' 'the derived controller is told its first read command'
+# AGC-41 layer 1 witness, NEGATIVE half: the STATIC rule must name no project role. Each of these
+# was in the old literal list (or in its "for platform and assay" clause) and every one of them is
+# now spoken only by the DERIVED line, which is measured off disk. Asserting the names are ABSENT
+# from the static rule is what fails against the old text; asserting the derived line exists would
+# pass against it too, because the derived line was already there beside the stale list.
+not_contains 'platform, core, assay, hostobs, edge, rollback' 'the static role rule names no project roles' \
+  "$ROOT/derived-role.out"
+not_contains 'for platform and assay also' 'the static role rule carries no platform/assay handoff carve-out' \
+  "$ROOT/derived-role.out"
+# POSITIVE half, and the one that makes the negative mean something: the SAME run must still carry
+# the derived line and the fresh role. Without this, emptying ROLE_RULE entirely would pass.
+contains "$ROOT/derived-role.out" 'brand-new (vbpub-brand-new)' 'the derived line is the one that names roles'
+# The handover clause must now be stated as the FILE's rule, not a platform/assay list, or the
+# negative above would be satisfied by deleting the guidance instead of correcting it.
+contains "$ROOT/derived-role.out" 'the file decides' 'the static rule states the file-decides rule for HANDOFF slices'
 mkdir -p "$ROOT/outside-role"
 printf 'STATE-OUTSIDE-ROLE\n' > "$ROOT/outside-role/STATE.md"
 ln -s "$ROOT/outside-role" "$DERIVED_STATE/linked-role"
