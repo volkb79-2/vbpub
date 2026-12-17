@@ -71,6 +71,10 @@ retired untracked `.controller-state/hooks/ctx.py` are kept, so re-pointing
                    hook's own resolved one refuse the match).
                  Everything else is denied until the fill is below FORCE_AT again.
                  Unreadable fill or state: fail open (nothing is denied).
+                 Every deny above (and the tmux guard's) also records ONE
+                 content-free `blocked-call` line -- the tool and a bounded reason,
+                 never the call's arguments -- which the estate digest reports. The
+                 hook NEVER auto-approves a denied call (AGC-52 decision section 2.5).
                  Independently of the fill, an instruction-independent guard refuses
                  tmux commands that would reach the cockpit's default server: `tmux
                  kill-server`, a bare `tmux kill-session`, and any `tmux` command
@@ -269,6 +273,7 @@ ESTATE_CMD_ENV = "CTX_ESTATE_CMD"
 ESTATE_BATCH_ENV = "CTX_ESTATE_BATCH_SECONDS"
 ESTATE_BATCH_SECONDS = _controller_value("estate_batch_seconds")
 ESTATE_TIMEOUT = 20.0  # the collector's whole wall clock: a hook call must never hang on it
+BLOCKED_EVENT = "blocked-call"  # the closed value agctl/src/agctl/estate.py's digest reads
 REASON_LIMIT = 160      # one bounded reason line: a path or a message, never the call's arguments
 NOTE_TRUNCATED = "\n~ [truncated at the hook cap]"
 HANDOFF_TAIL_BYTES = 400_000  # the newest handover block is read from the file's tail
@@ -786,6 +791,16 @@ def estate_note(args: argparse.Namespace, state: Path | None, session: str, who:
         return None
     write_state(key, {**stored, "emitted": digest})
     return bounded_note(digest)
+
+
+def record_blocked(log_path: Path | None, hook: dict, reason: str) -> None:
+    """Record ONE content-free blocked call: the tool and a bounded reason, never arguments.
+
+    The estate digest reports these rows. Nothing here -- or anywhere in this hook -- may
+    approve a denied call (AGC-52 decision section 2.5).
+    """
+    log(log_path, {"ev": BLOCKED_EVENT, "tool": bounded_line(hook.get("tool_name") or "?", 40),
+                   "reason": bounded_line(reason, REASON_LIMIT)})
 
 
 # ---------------------------------------------------------------- modes
@@ -1892,6 +1907,7 @@ def run(mode: str, args: argparse.Namespace) -> int:
         # agents and below the forced-yield threshold. Fail open on its own errors.
         tmux_reason = tmux_guard_reason(hook)
         if tmux_reason is not None:
+            record_blocked(log_path, hook, tmux_reason)
             log(log_path, {"ev": "tmux-deny", "tool": hook.get("tool_name")})
             print(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -1905,6 +1921,7 @@ def run(mode: str, args: argparse.Namespace) -> int:
                                 str(hook.get("agent_id") or "main"), fill, controller_limits())
         if reason is None:
             return 0
+        record_blocked(log_path, hook, reason)
         log(log_path, {"ev": "force-deny", "tool": hook.get("tool_name"), "ctx": fill})
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason,
