@@ -12,19 +12,23 @@
 # the steady state, exactly as before.
 {% set mode_name = ciu.mode.name if (ciu is defined and ciu.mode is defined) else 'normal' %}
 {% set publishing = mode_name == 'normal' %}
-# The published host set: the allowlisted domains supplied by
-# `bootstrap.sh configure`/`up`, plus the stack's own default host. Comma
-# overlays cannot remove a key, so the mode decides the whole label block.
+# The published host set. A CONFIGURED set (`bootstrap.sh configure`/`up`
+# supplies `wp_aio.public_hosts`) REPLACES the stack's default host rather than
+# extending it: the edge rule and the runtime allowlist are then the same fact,
+# so a Host the router publishes is exactly a Host the drop-in derives URLs for.
+# Publishing both would leave the still-resolving default host redirecting the
+# admin to a new domain whose DNS may not exist yet. With no configured set the
+# default host alone is published, exactly as before.
 {% set declared_hosts = wp_aio.public_hosts if wp_aio.public_hosts is defined else '' %}
-{% set extra_hosts = [] %}
+{% set declared = [] %}
 {% for entry in declared_hosts.replace(',', ' ').split() %}
-{% if entry != wp_aio.public_host and entry not in extra_hosts %}{% set _ = extra_hosts.append(entry) %}{% endif %}
+{% if entry and entry not in declared %}{% set _ = declared.append(entry) %}{% endif %}
 {% endfor %}
 # Traefik's `Host` takes EXACTLY ONE parameter, and a rule it cannot parse
 # DISCARDS THE WHOLE ROUTER: `Host(`a`, `b`)` 404s every domain, the canonical
 # one included (measured 2026-12-17). A multi-domain set therefore OR-joins
 # single-parameter Hosts and a single domain stays exactly `Host(`x`)`.
-{% set hosts_all = [wp_aio.public_host] + extra_hosts %}
+{% set hosts_all = declared if declared else [wp_aio.public_host] %}
 {% set terms = [] %}
 {% for host in hosts_all %}{% set _ = terms.append("Host(`" ~ host ~ "`)") %}{% endfor %}
 {% set host_rule = terms | join(" || ") %}

@@ -22,6 +22,15 @@
 # can never look like success.
 set -eu
 
+# `init --restore FILE` is a DIFFERENT contract from `init --export`: the
+# archive carries the database, theme, plugins and uploads, not WXR content.
+# Both run as mode `init` (the wrapper and CIU need no second mode), and the
+# entrypoint stays this script, so the restore reader lives in its own file and
+# this dispatch is the only seam between them.
+if [ -n "${WP_AIO_RESTORE_FILE:-}" ]; then
+	exec /bin/sh "$(dirname -- "$0")/restore_wordpress.sh"
+fi
+
 : "${WP_AIO_STATE_DIR:?WP_AIO_STATE_DIR must be set (the receipt directory)}"
 : "${WP_AIO_CANONICAL_HOST:?WP_AIO_CANONICAL_HOST must be set}"
 : "${WP_AIO_ADMIN_USER:?WP_AIO_ADMIN_USER must be set}"
@@ -62,45 +71,7 @@ fail() {
 	exit 1
 }
 
-# `origin_host ORIGIN` -> host[:port] without scheme, path or trailing slash.
-origin_host() {
-	_value=${1#*://}
-	printf '%s' "${_value%%/*}"
-}
-
-# `rewrite_origin HOST` -> rewrite every stored reference to HOST.
-#
-# `wp search-replace` is a plain string replace over stored rows, so a pass that
-# matches a BARE host re-matches the canonical a previous pass just wrote:
-# old host `example.com` and canonical `www.example.com` turn
-# `https://example.com` into `https://www.example.com` (scheme pass) and then
-# into `https://www.www.example.com` (bare pass). The third pass is therefore
-# PROTOCOL-RELATIVE: `//example.com` is not a substring of
-# `https://www.example.com`, while it still catches the real remaining case
-# (`src="//example.com/x"`).
-#
-# The plain-HTTP pass runs even when HOST already IS the canonical, because a
-# stored `http://canonical` reference still has to become HTTPS; the other two
-# passes are skipped then, since they would rewrite the canonical into itself.
-rewrite_origin() {
-	_host=$1
-	if [ -z "$_host" ]; then
-		return 0
-	fi
-	wp search-replace "http://$_host" "https://$WP_AIO_CANONICAL_HOST" \
-		--all-tables --skip-columns=guid --report-changed-only ||
-		fail "wp search-replace http://$_host failed"
-	if [ "$_host" = "$WP_AIO_CANONICAL_HOST" ]; then
-		return 0
-	fi
-	wp search-replace "https://$_host" "https://$WP_AIO_CANONICAL_HOST" \
-		--all-tables --skip-columns=guid --report-changed-only ||
-		fail "wp search-replace https://$_host failed"
-	wp search-replace "//$_host" "//$WP_AIO_CANONICAL_HOST" \
-		--all-tables --skip-columns=guid --report-changed-only ||
-		fail "wp search-replace //$_host failed"
-	return 0
-}
+. "$(dirname -- "$0")/wp_aio_common.sh"
 
 # A WXR records its source site; those origins are what the imported body text
 # actually points at, and no runtime trick can rewrite a stored absolute URL.
