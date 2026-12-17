@@ -3367,7 +3367,7 @@ The three-way required message, the corrected `--role` message, the two streamin
 
 ## AGC-59 — `ctl new` refuses EVERY project: its account parser rejects the registry's own legitimate rows
 
-**State:** open, found 2026-12-16T15:04Z while creating the `ciu` controller on operator request ·
+**State:** FIXED 2026-12-16 in `6f187a4cc` (all three wants; the workaround below is no longer needed) · found 2026-12-16T15:04Z while creating the `ciu` controller on operator request ·
 **Severity:** high (the documented way to create a controller role does not work at all) ·
 **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-new.py:54-71` (`account_labels`),
 `scripts/controller/account-home.py --list`, `scripts/controller/model-defaults.json`,
@@ -3413,6 +3413,15 @@ narrower than its condition this backlog keeps recording.
    malformed one is still refused by name and line.
 3. Do not "fix" it by making `account-home.py` print a placeholder such as `none`: a sentinel that
    reads as a real provider/home is the class of bug this estate rejects. Absent must stay absent.
+
+**What landed (2026-12-16, `6f187a4cc`).** `account_labels` accepts an empty provider and/or home and
+refuses only (a) an empty label or (b) a field count other than 3, with TWO distinct messages that name
+the line and the rule that broke — one message for two faults cannot tell a reader which one it hit.
+Absence is preserved as absence; `account-home.py --list` still prints `label<TAB>provider<TAB>home`.
+`tests/test-ctl-new.sh` carries a fixture `--list` in the real shape (first row
+`anthropic:subscription<TAB><TAB>`, plus an empty-provider row, an empty-home row, an empty-label row,
+and a two-field row) plus the end-to-end `ctl new` launch on the both-empty row; against `d45cd9490`'s
+source it fails with the field's own message, `... --list returned an invalid row at line 1`.
 
 **Workaround used in the field (not a fix).** The `ciu` role state was created directly from the
 packaged template `agctl/src/agctl/templates/controller-state.md` and `resume-read.sh ciu` reads it

@@ -6,6 +6,21 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### `ctl new` accepts the registry's real rows, and the launch carries the role (2026-12-16, AGC-59 + CTL-127)
+- `ctl-new.py account_labels` accepts a `account-home.py --list` row whose provider and/or home is EMPTY:
+  the real first row is `anthropic:subscription<TAB><TAB>`, so requiring every field non-empty refused
+  EVERY `ctl new` call at line 1, before the caller's account was reached, for every project and account.
+  An absent field stays absent (a placeholder such as `none` was rejected); only a row with an empty LABEL
+  or a field count other than three is refused, and the message names the line AND the rule it broke.
+- The printed launch line now exports `CTX_ROLE=<project>`, and `claude-window.sh` forwards it into the
+  pane beside `RESUME_READ_STATE`/`CTX_STATE_DIR`. A Claude project controller launched by `ctl new`
+  therefore resolves its own role, so the forced-yield allow-list permits `<state>/<role>/plan.yaml` instead
+  of main's (AGC-43); the hook's permitted roots are not widened.
+- Witnesses: `tests/test-ctl-new.sh` (a fixture `--list` in the real shape — both-empty first row, one
+  empty-provider row, one empty-home row, plus an empty-label and a two-field malformed row — and the
+  end-to-end launch on the both-empty row) and `tests/test-claude-window.sh` (the role reaches the pane).
+  `test-claude-window.sh` ran in no lane before this change, so `tests/run-suite.sh` now runs it: a
+  witness the lane never runs can regress silently.
 ### AGC-55: a lane is now alive, unique and weighed on measured CPU (2026-12-16)
 - `remote-gate.sh` refuses a second launch of the same `(project_dir, lane)` while the first is LIVE: **exit 79**, naming
 the existing run, its owner and the escape. run-gate keys its in-flight record by that pair and a second caller FOLLOWS

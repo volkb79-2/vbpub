@@ -133,11 +133,17 @@ contains "$ROOT/create.out" 'opendesign:github2 login: unknown' 'the output labe
 not_contains "$ROOT/create.out" 'PRIME-fresh-controller.md created' 'ctl new does not create an unneeded PRIME file'
 [[ ! -e $STATE/fresh-controller/PRIME.md ]] || fail 'ctl new claimed not to create PRIME.md but left one on disk'
 launch=$(grep '^RESUME_READ_STATE=' <<<"$out") || fail 'ctl new did not print the state-root environment on its launch line'
-python3 - "$launch" "$FIXTURE_REPO" "$STATE" <<'PY' || fail 'the printed launch line is not the exact resolved argv and state environment'
+python3 - "$launch" "$FIXTURE_REPO" "$STATE" <<'PY' || fail 'the printed launch line is not the exact resolved argv and state/role environment'
 import shlex, sys
 args = shlex.split(sys.argv[1])
-assert args[:2] == ["RESUME_READ_STATE=" + sys.argv[3], "CTX_STATE_DIR=" + sys.argv[3]], args
-assert args[2:] == [
+assert args[:3] == [
+    "RESUME_READ_STATE=" + sys.argv[3],
+    "CTX_STATE_DIR=" + sys.argv[3],
+    # CTL-127: the ROLE is decided by the verb that launches the pane, not inferred by the
+    # hook from a tmux window name (a pane that carries none resolves to main's plan file).
+    "CTX_ROLE=fresh-controller",
+], args
+assert args[3:] == [
     "ctl", "-H", "claude", "start", "--new", "--name", "vbpub-fresh-controller",
     "--account", "anthropic:subscription", "--cwd", sys.argv[2],
 ], args
@@ -161,7 +167,7 @@ env -i HOME="$HOME" PATH="$BIN:/usr/bin:/bin" CONTROLLER_DIR="$CONTROLLER_DIR" \
   TMUX_LOG="$TMUX_LOG" CTL_ACCOUNT_WINDOW_CLAUDE=anthropic:subscription \
   CTL_CLAUDE_WINDOW_READY_SECONDS=1 bash -c "$launch" >"$ROOT/pane.out" 2>"$ROOT/pane.err" \
   || fail "the printed launch command did not reach tmux: $(cat "$ROOT/pane.err")"
-python3 - "$TMUX_LOG.new-window" "$STATE" <<'PY' || fail 'tmux was not given the custom roots in the constructed pane command'
+python3 - "$TMUX_LOG.new-window" "$STATE" <<'PY' || fail 'tmux was not given the custom roots and role in the constructed pane command'
 import shlex, sys
 argv = open(sys.argv[1], "rb").read().split(bytes([0]))[:-1]
 args = [item.decode() for item in argv]
@@ -170,6 +176,9 @@ command = shlex.split(args[-1])
 claude = command.index("claude")
 assert "RESUME_READ_STATE=" + sys.argv[2] in command[:claude], command
 assert "CTX_STATE_DIR=" + sys.argv[2] in command[:claude], command
+# CTL-127: claude-window.sh forwards the role into the pane, so the SessionStart hook
+# derives the role's OWN plan path instead of main's.
+assert "CTX_ROLE=fresh-controller" in command[:claude], command
 PY
 mkdir -p "$ROOT/different-cwd"
 (cd "$ROOT/different-cwd" && env "$read_state_env" "$ctx_state_env" RESUME_READ_REPO="$REPO_ROOT" \
@@ -187,4 +196,99 @@ run_new partial --account anthropic:subscription >"$ROOT/partial.out" 2>"$ROOT/p
 contains "$ROOT/partial.err" 'without STATE.md' 'a pre-existing empty directory is refused'
 [[ ! -e $STATE/partial/STATE.md ]] || fail 'the refusal filled an existing directory'
 
-echo 'PASS ctl-new: account refusal, no overwrite, packaged skeleton, exact launch line, resume-read loop'
+# --- AGC-59: the account listing expresses ABSENT, and refuses only MALFORMED -----------
+# `account-home.py --list` legitimately prints an EMPTY provider and/or home: a plain
+# `claude` subscription needs no account home, a gateway route needs no provider key. The
+# FIRST real row is `anthropic:subscription<TAB><TAB>`, so a reader that refuses any empty
+# field refuses EVERY `ctl new` call at line 1, before the caller's account is reached (the
+# measured field failure). The three fixed rows below are the registry's real shapes; the
+# FOURTH row is the variable under test, so each malformed shape gets its own listing (a
+# refusal stops at its own line and cannot be observed past a later one).
+LIST_REPO=$ROOT/list-repo
+mkdir -p "$LIST_REPO/scripts/controller"
+cat > "$LIST_REPO/scripts/controller/account-home.py" <<'LIST'
+#!/usr/bin/env python3
+"""Fixture `label<TAB>provider<TAB>home` listing; an EMPTY field means ABSENT, not corrupt."""
+import os, sys
+if sys.argv[1:2] != ["--list"]:
+    raise SystemExit(2)
+rows = [
+    "anthropic:subscription\t\t",
+    "codex:github2\t\t~/.codex2",
+    "opendesign:github2\topendesign_github2\t",
+]
+extra = os.environ.get("FIXTURE_FOURTH_ROW", "")
+if extra:
+    rows.append(extra)
+for row in rows:
+    print(row)
+LIST
+chmod 0700 "$LIST_REPO/scripts/controller/account-home.py"
+LIST_SCRIPT=$LIST_REPO/scripts/controller/account-home.py
+
+# The parser ACCEPTS the three legitimate shapes, with an absent field preserved as absent.
+python3 - "$CONTROLLER_DIR/ctl-new.py" "$LIST_SCRIPT" <<'PY' || fail 'a listing with an empty provider and/or home is still refused (AGC-59)'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("ctl_new_under_test", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+rows = module.account_labels(Path(sys.argv[2]), None)
+assert rows == [
+    ("anthropic:subscription", "", ""),
+    ("codex:github2", "", "~/.codex2"),
+    ("opendesign:github2", "opendesign_github2", ""),
+], rows
+PY
+
+# Each MALFORMED shape is refused, and the message names its LINE and the rule it broke.
+parse_refusal() { # <fourth row>; prints the refusal message (exit 0) or ACCEPTED (exit 3)
+  FIXTURE_FOURTH_ROW=$1 python3 - "$CONTROLLER_DIR/ctl-new.py" "$LIST_SCRIPT" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("ctl_new_under_test", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+try:
+    module.account_labels(Path(sys.argv[2]), None)
+except module.Refusal as error:
+    print(error)
+    raise SystemExit(0)
+print("ACCEPTED")
+raise SystemExit(3)
+PY
+}
+msg=$(parse_refusal $'\tprovider\t/home') || fail 'a row whose LABEL field is empty was accepted (AGC-59)'
+grep -qF -- 'line 4' <<<"$msg" || fail "the empty-label refusal does not name its line: $msg"
+grep -qF -- 'label field' <<<"$msg" || fail "the empty-label refusal does not name its rule: $msg"
+[[ $msg != *'3 tab-separated fields'* ]] || fail "one refusal message for two different faults: $msg"
+msg=$(parse_refusal $'half:row\tprovider') || fail 'a row with only TWO fields was accepted (AGC-59)'
+grep -qF -- 'line 4' <<<"$msg" || fail "the two-field refusal does not name its line: $msg"
+grep -qF -- '3 tab-separated fields' <<<"$msg" || fail "the two-field refusal does not name its rule: $msg"
+grep -qF -- 'found 2' <<<"$msg" || fail "the two-field refusal does not say what it found: $msg"
+[[ $msg != *'label field'* ]] || fail "one refusal message for two different faults: $msg"
+
+# The END-TO-END path that failed in the field: the FIRST fixture row has an EMPTY provider
+# AND home, so `ctl new` must reach the launch line instead of refusing at line 1. Every
+# invocation writes its STATE.md into this test's temp state root, never the real home.
+out=$(bash "$CONTROLLER_DIR/ctl" new empty-fields --account anthropic:subscription \
+  --state-dir "$STATE" --repo-root "$LIST_REPO" --accounts-registry "$REGISTRY" \
+  2>"$ROOT/empty-fields.err") \
+  || fail "ctl new refused an account whose provider and home are empty (AGC-59 field path): $(cat "$ROOT/empty-fields.err")"
+[[ -f $STATE/empty-fields/STATE.md ]] || fail 'the empty-field account path did not publish STATE.md'
+launch=$(grep '^RESUME_READ_STATE=' <<<"$out") || fail 'the empty-field account path printed no launch line'
+python3 - "$launch" "$LIST_REPO" "$STATE" <<'PY' || fail 'the empty-field account launch line is not the exact resolved argv'
+import shlex, sys
+args = shlex.split(sys.argv[1])
+assert args[:3] == [
+    "RESUME_READ_STATE=" + sys.argv[3],
+    "CTX_STATE_DIR=" + sys.argv[3],
+    "CTX_ROLE=empty-fields",
+], args
+assert args[3:] == [
+    "ctl", "-H", "claude", "start", "--new", "--name", "vbpub-empty-fields",
+    "--account", "anthropic:subscription", "--cwd", sys.argv[2],
+], args
+PY
+
+echo 'PASS ctl-new: account refusal, no overwrite, packaged skeleton, exact launch line, absent account fields, resume-read loop'

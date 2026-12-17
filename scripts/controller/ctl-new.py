@@ -52,6 +52,16 @@ def account_home_script(repository: Path) -> Path:
 
 
 def account_labels(script: Path, registry: str | None) -> list[tuple[str, str, str]]:
+    """Return `(label, provider, home)` for every row `account-home.py --list` prints.
+
+    A row is `label<TAB>provider<TAB>home`, and an EMPTY provider or home is a
+    MEANINGFUL state, not corrupt data: a plain `claude` subscription needs no account
+    home, and a gateway route needs no provider key. Only a row that is not an account at
+    all is refused -- no label, or not exactly three fields -- and the refusal names the
+    line AND the rule it broke, because one message for two different faults cannot tell
+    a reader which one it hit.
+    """
+
     command = [sys.executable, str(script), "--list"]
     if registry is not None:
         command.append(str(Path(registry).expanduser()))
@@ -65,8 +75,17 @@ def account_labels(script: Path, registry: str | None) -> list[tuple[str, str, s
     accounts: list[tuple[str, str, str]] = []
     for number, line in enumerate(result.stdout.splitlines(), start=1):
         fields = line.split("\t")
-        if len(fields) != 3 or any(not field for field in fields):
-            raise Refusal(f"{script} --list returned an invalid row at line {number}")
+        if len(fields) != 3:
+            raise Refusal(
+                f"{script} --list returned a malformed row at line {number}: expected "
+                "label<TAB>provider<TAB>home (3 tab-separated fields), "
+                f"found {len(fields)}"
+            )
+        if not fields[0]:
+            raise Refusal(
+                f"{script} --list returned a malformed row at line {number}: the label "
+                "field (the first of label<TAB>provider<TAB>home) is empty"
+            )
         accounts.append((fields[0], fields[1], fields[2]))
     return accounts
 
@@ -300,6 +319,7 @@ def run(argv: list[str] | None = None) -> int:
         state_value = shlex.quote(str(root))
         launch = (
             f"RESUME_READ_STATE={state_value} CTX_STATE_DIR={state_value} "
+            f"CTX_ROLE={args.project} "
             + shlex.join(launch_argv)
         )
     except Refusal as error:
