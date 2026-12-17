@@ -4,12 +4,20 @@ Never kill by pattern: no `pkill`, no `killall`, no `pgrep`-then-kill, no shell 
 message, naming **the route THIS run was launched with** -- not a literal copied from here. The
 mapping is the authority, and `scripts/controller/lib.sh` `review_trailer` implements it:
 
-| route | trailer |
+| route or model | trailer |
 |---|---|
-| `openai-codex-github2`, `openai-codex-volker` | `Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>` |
 | `gpt-6-luna` (any `…-luna…` route) | `Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>` |
 | `gpt-6-sol` (any `…-sol…` route) | `Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>` |
+| `deepseek*` or `opencode` | `Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>` |
 | a Claude route | `Co-Authored-By: Claude Code <noreply@anthropic.com>` |
+| `openai-codex-github2`, `openai-codex-volker` (ChatGPT subscription) | **the trailer of the MODEL, never of the route name** — see the row below this table |
+
+**A ChatGPT subscription route (`openai-codex-github2`, `openai-codex-volker`) does NOT have its
+own trailer.** Its model comes from that account's agent dir (`~/.pi-codex-<account>/settings.json`
+`defaultModel`), which is `gpt-6-luna` for both accounts as measured on 2026-12-17 (AGC-53) — so a
+subscription run signs with the **Luna** trailer. Read your run's own `.model` record, which the
+launcher writes beside `.route`, `.mode` and `.transport`; do **not** infer the trailer from the
+`github2`/`volker` account name, and do not copy the DeepSeek row onto it.
 
 **Do not assume the DeepSeek row.** If your `.route` file or your brief says a `luna` or `sol`
 route, the trailer is that model's: a run launched on `openai-codex-github2` once committed three

@@ -22,6 +22,15 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
 absent() { ! grep -qF -- "$2" "$1" || fail "$3 (unexpected: $2)"; }
 
+# Section 4 renders the trailer table by CALLING `review_trailer`, so the one
+# mapping under test is lib.sh's own rather than a copy that can go stale. The
+# `LIB_SCRIPT` seam is how `test-mutations.sh` swaps in a mutated helper.
+LIB=${LIB_SCRIPT:-$SCRIPT_DIR/../lib.sh}
+# shellcheck source=../lib.sh
+# shellcheck disable=SC1090,SC1091 # the helper is sourced by path, as every wrapper does
+[[ -r $LIB ]] || fail "lib.sh is not readable: $LIB"
+. "$LIB"
+
 [[ -r $CODEX_IMPL ]] || fail "codex-impl.sh is not readable: $CODEX_IMPL"
 [[ -r $RULES_FILE ]] || fail "the implementer rule file is missing: $RULES_FILE"
 [[ -r $YIELD_BLOCK ]] || fail "the implementer yield block is missing: $YIELD_BLOCK"
@@ -130,15 +139,36 @@ contains "$RULES_FILE" 'naming **the route THIS run was launched with**' \
   'the trailer rule does not say the trailer follows the ROUTE'
 contains "$RULES_FILE" 'Do not assume the DeepSeek row' \
   'the trailer rule does not forbid the literal-default reading'
-# Every route lib.sh maps must appear in the table, so the prose and the code
-# cannot drift apart without this failing. Read them from lib.sh itself rather
-# than restating them: a copy here would be the same fixed literal problem.
-for route_trailer in sol luna; do
-  contains "$RULES_FILE" "Codex gpt-6-$route_trailer" \
-    "the trailer table omits the '$route_trailer' route (lib.sh review_trailer maps it)"
+# Every trailer lib.sh can render must appear in the table, so the prose and the
+# code cannot drift apart without this failing. DERIVED from lib.sh by CALLING
+# review_trailer for each shape, never restated here: a copy in this file would
+# be the same fixed-literal problem the rule itself forbids, and it would go
+# stale silently -- which is exactly how the false `openai-codex-*` row survived
+# AGC-33's own fix (the table said a subscription route signs as DeepSeek while
+# both agent dirs ran gpt-6-luna; AGC-53, measured 2026-12-17).
+seen='|'
+for shape in sol luna deepseek claude; do
+  trailer=$(review_trailer "$shape") || fail "lib.sh review_trailer refuses '$shape'"
+  contains "$RULES_FILE" "$trailer" \
+    "the trailer table omits '$shape' ($trailer) that lib.sh review_trailer renders"
+  # Presence alone is a WEAK witness: a mutant that renders the DeepSeek literal
+  # for every shape still passes it, because the DeepSeek row is legitimately
+  # there. Measured -- that mutant SURVIVED this check before the line below
+  # existed. Distinctness is what makes a collapsed mapping fail.
+  case $seen in
+    *"|$trailer|"*) fail "two trailer shapes render the SAME literal ($trailer); the table and lib.sh disagree" ;;
+  esac
+  seen=$seen$trailer'|'
 done
-contains "$RULES_FILE" 'Co-Authored-By: Claude Code <noreply@anthropic.com>' \
-  'the trailer table omits the Claude route'
+# The false join, asserted in its own words: no row may hand a subscription
+# route the DeepSeek trailer. The row exists in the table, so match the row and
+# not the model-name prose -- `deepseek-v4.1-flash` legitimately appears in the
+# `deepseek*` row directly above it.
+if grep 'openai-codex-' "$RULES_FILE" | grep -q 'deepseek-v4.1-flash'; then
+  fail 'the trailer table still signs a subscription route (openai-codex-*) as DeepSeek'
+fi
+contains "$RULES_FILE" 'the trailer of the MODEL, never of the route name' \
+  'the trailer table does not state that a subscription route signs with its MODEL'
 # The old defect, asserted in its own words: the rule must NOT present the
 # DeepSeek trailer as the unqualified block a reader copies.
 if grep -A2 'must carry exactly ONE provenance trailer' "$RULES_FILE" \
