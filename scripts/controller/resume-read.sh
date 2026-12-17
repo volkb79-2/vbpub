@@ -401,7 +401,66 @@ role_names() {
   printf '%s\n' "${roles[@]}" | awk '!seen[$0]++'
 }
 
+# read_prime <state> <role>: what a controller needs BEFORE it has ever been handed over (AGC-41).
+#
+# This is NOT a read of the role's own slices -- there are none yet. It emits the half a new
+# controller genuinely needs: WHERE ITS STATE GOES, the DOCTRINE POINTERS (pointers, not content:
+# the estate holds hundreds of .md per subtree, so an enumeration would be the 12 KB guidance
+# AGC-39 measured as its own defect), the WORKFLOW LOOP, and -- the part that matters -- WHAT IS
+# MISSING, named. It must never print another role's material: substituting main's first action
+# is the exact misdirection AGC-41 was filed for.
+read_prime() {
+  # THREE statements, not one `local a=$1 b=$2 c=$a/$b`: bash expands EVERY word of the command
+  # BEFORE assigning any of them, so a combined declaration computes `$base` from the OUTER
+  # variables. Measured here: it produced `<state>/--prime/PROMPT.md` -- the ROLE was still the
+  # literal `--prime` from `role=${1:-}` at the top of this script. A single-line declaration
+  # reads as idiomatic and is silently wrong.
+  local state=$1 role=$2
+  local base=$state/$role
+  local prompt_file=$base/PROMPT.md
+  # shellcheck disable=SC2016 # the backticked words are literal PROSE for a new controller (a command NAME to look up, not an expansion), exactly the case h-pi-review.sh:502 disables for
+  {
+    printf 'PRIME — starting a controller for project %s (agctl, AGC-41)\n\n' "$role"
+    printf 'You have %s. Nothing below is another project'"'"'s material.\n\n' \
+      "$([[ -e $base/STATE.md ]] && echo 'a STATE.md already' || echo 'NO STATE.md yet')"
+    printf 'WHAT EXISTS vs WHAT IS MISSING\n'
+    if [[ -e $base/STATE.md ]]; then printf '  PRESENT  %s/STATE.md\n' "$role"
+    else printf '  MISSING  %s/STATE.md — this is the file that MAKES the role real; nothing else creates it\n' "$role"; fi
+    if [[ -e $base/plan.yaml ]]; then printf '  PRESENT  %s/plan.yaml (the anchor you re-read at every boundary)\n' "$role"
+    else printf '  MISSING  %s/plan.yaml — write it; a controller with no persisted plan cannot survive a compaction\n' "$role"; fi
+    if [[ -e $base/HANDOFF.md ]]; then printf '  PRESENT  %s/HANDOFF.md\n' "$role"
+    else printf '  MISSING  %s/HANDOFF.md — expected: you have never been handed over. `ctl compact` writes it.\n' "$role"; fi
+    [[ -e $base/DECISIONS.md ]] || printf '  MISSING  %s/DECISIONS.md — optional; binding decisions outlive state, so a durable one goes here\n' "$role"
+    printf '\nWHERE YOUR STATE GOES\n  %s/  (STATE.md, plan.yaml, HANDOFF.md, DECISIONS.md)\n' "$role"
+    printf '  This directory IS the role. Its existence is what makes `resume-read.sh %s` work; there is no repo edit and no list entry to add.\n' "$role"
+    printf '\nDOCTRINE POINTERS (pointers, not content — the estate holds HUNDREDS of .md per subtree)\n'
+    printf '  %s/AGENTS.md or CLAUDE.md — this project'"'"'s own operating contract; read it FIRST and it WINS over anything here\n' "$role"
+    printf '  scripts/controller/doctrine-manifest.yaml — WHICH prompt file is authoritative, and whether a wrapper appends it or you paste it (AGC-42)\n'
+    local prompt=$prompt_file
+    if [[ -e $prompt ]]; then printf '  %s — the package-local prime; it WINS over this generic output\n' "$prompt"
+    else printf '  (no %s — nothing more specific exists, so the pointers above are all you get)\n' "$prompt"; fi
+    printf '  controller-handover skill (`ctl compact`) — the WRITE side: it produces the handover this verb cannot\n'
+    printf '\nWORKFLOW LOOP\n'
+    printf '  1. read your plan; 2. take ONE package at a time (implement, witness, gate, merge, push);\n'
+    printf '  3. at a boundary, re-read the plan and the gate result; 4. pre-compaction, `ctl compact` writes handover+state+prompt.\n'
+    printf '  A verification claim is a HYPOTHESIS until run. A test needs a NEGATIVE and a POSITIVE control.\n'
+  }
+}
+
 role=${1:-}
+# --prime <role>: emit what a NEW controller needs, and name what is missing (AGC-41).
+if [[ ${1-} == --prime ]]; then
+  state=$(state_dir)
+  prime_role=${2:-}
+  if [[ -z $prime_role || ! $prime_role =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "--prime needs a plain role name (letters, digits, dot, underscore, dash)" >&2; exit 2
+  fi
+  if [[ $prime_role == main ]]; then
+    echo "--prime is for a PROJECT role; main already has a handover and a PRIME file" >&2; exit 2
+  fi
+  read_prime "$state" "$prime_role"
+  exit 0
+fi
 if [[ $role == main && $# -eq 1 ]]; then read_main "$(state_dir)"; exit 0; fi
 state=$(state_dir)
 if [[ $# -eq 1 ]] && derived=$(project_role "$role" "$state"); then
