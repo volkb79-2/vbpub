@@ -4810,8 +4810,9 @@ mode `0600`. Before an atomic replacement, CIU verifies that `authorized_keys`
 is still the same file and has the same bytes as the version read; this check
 is the last step before `os.replace`. The target account owns `.ssh` and may
 write `authorized_keys` without taking CIU's lock. An outside write between
-the final check and atomic replacement can be lost; CIU does not claim to
-prevent that race. A restricted add or rotation persists a `prepared` state
+the final check and atomic replacement can be lost — a possible lost update —
+and CIU does not claim to prevent that race. A restricted add or rotation
+persists a `prepared` state
 record, atomically replaces `authorized_keys`, then persists `committed`;
 recovery checks the exact
 line hashes to determine whether the write happened and refuses ambiguous
