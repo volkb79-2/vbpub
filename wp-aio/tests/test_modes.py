@@ -785,12 +785,126 @@ def test_wrapper_reports_a_mode_whose_one_shot_never_finished(tmp_path: Path) ->
     assert result.returncode != 0, "an unfinished one-shot must never report success"
     assert "wrote no receipt" in (result.stdout + result.stderr)
     assert any("--mode configure" in call for call in _ciu_calls(tmp_path))
-    # The validated domain set is recorded BEFORE the mode runs, so `status`
-    # and a later `up` never lose the applied domains.
+    # The applied set is a POSTCONDITION, not a request: a job that never
+    # finished applied nothing, so nothing may be recorded (finding 5).
+    assert not (_run_dir(tmp_path) / "domains.env").exists(), (
+        "a set was recorded for a configure whose one-shot never wrote a receipt"
+    )
+
+
+# --------------------------------------------------------------------------
+# 7b. the recorded domain set is the job's postcondition (finding 5)
+# --------------------------------------------------------------------------
+
+
+def test_wrapper_records_the_domain_set_only_after_the_job_succeeded(tmp_path: Path) -> None:
+    """`domains.env` is APPLIED state, so it carries the moment it was applied."""
+    env = _wrapper_env(tmp_path)
+    env["STUB_CIU_RECEIPT_MODE"] = "configure"
+    _init_receipt(tmp_path)
+    result = subprocess.run(
+        ["bash", str(BOOTSTRAP), "configure", "--domain", "alpha.example"],
+        env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
     domains = _run_dir(tmp_path) / "domains.env"
-    assert domains.is_file()
+    assert domains.is_file(), "a successful configure must record its applied set"
     assert stat.S_IMODE(domains.stat().st_mode) & 0o077 == 0, "the domain record is not world-readable"
-    assert "alpha.example" in domains.read_text(encoding="utf-8")
+    record = dict(
+        line.split("=", 1) for line in domains.read_text(encoding="utf-8").splitlines() if "=" in line
+    )
+    assert record["CANONICAL"] == "alpha.example", record
+    assert record["HOSTS"] == "alpha.example", record
+    assert record["APPLIED_AT"], f"the record must say WHEN it was applied: {record}"
+
+
+def test_wrapper_does_not_record_a_domain_set_when_the_job_failed(tmp_path: Path) -> None:
+    """A failed cutover applied nothing; a record would let `up` publish it."""
+    env = _wrapper_env(tmp_path)
+    env["STUB_CIU_RECEIPT_MODE"] = "configure"
+    env["STUB_CIU_RECEIPT_STATUS"] = "failed"
+    _init_receipt(tmp_path)
+    result = subprocess.run(
+        ["bash", str(BOOTSTRAP), "configure", "--domain", "alpha.example"],
+        env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode != 0, f"{result.stdout}\n{result.stderr}"
+    assert not (_run_dir(tmp_path) / "domains.env").exists(), (
+        "a failed configure recorded its domain set as applied"
+    )
+    assert _ciu_calls(tmp_path) == ["up --mode configure"], (
+        "a failed cutover must not be published: the plain `ciu up` never ran"
+    )
+
+
+def test_wrapper_status_does_not_claim_a_set_whose_configure_failed(tmp_path: Path) -> None:
+    """`status` derived URLs from the record alone, so a failed run looked applied."""
+    env = _wrapper_env(tmp_path)
+    run_dir = _run_dir(tmp_path)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "domains.env").write_text(
+        "CANONICAL=alpha.example\nHOSTS=alpha.example\nAPPLIED_AT=2026-12-17T00:00:00Z\n",
+        encoding="utf-8",
+    )
+    (run_dir / "configure.receipt").write_text(
+        "MODE=configure\nSTATUS=failed\nSTEP=search-replace-domains\n", encoding="utf-8"
+    )
+    result = subprocess.run(
+        ["bash", str(BOOTSTRAP), "status"],
+        env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
+    )
+    out = result.stdout + result.stderr
+    assert "configured canonical" not in out, f"status claimed a failed cutover as configured: {out}"
+    assert "published domains" not in out, out
+    assert "NONE" in out, f"status must say the recorded set is not applied: {out}"
+    assert "not ok" in out, out
+
+
+@pytest.mark.parametrize("configure_status", (None, "failed"))
+def test_wrapper_up_refuses_a_set_without_a_successful_configure_receipt(
+    tmp_path: Path, configure_status: str | None
+) -> None:
+    """`up` published the record, not the cutover that was supposed to prove it."""
+    env = _wrapper_env(tmp_path)
+    run_dir = _run_dir(tmp_path)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "domains.env").write_text(
+        "CANONICAL=alpha.example\nHOSTS=alpha.example\nAPPLIED_AT=2026-12-17T00:00:00Z\n",
+        encoding="utf-8",
+    )
+    if configure_status is not None:
+        (run_dir / "configure.receipt").write_text(
+            f"MODE=configure\nSTATUS={configure_status}\nSTEP=search-replace-domains\n",
+            encoding="utf-8",
+        )
+    result = subprocess.run(
+        ["bash", str(BOOTSTRAP), "up"],
+        env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode != 0, f"up published a failed cutover: {result.stdout}"
+    assert _ciu_calls(tmp_path) == [], "up must start nothing while the receipt is not ok"
+    assert "configure" in (result.stdout + result.stderr), (
+        "the refusal must name the way out: run configure again"
+    )
+
+
+def test_wrapper_up_publishes_a_set_whose_configure_succeeded(tmp_path: Path) -> None:
+    """Witness for the refusal: the legitimate state is not blocked."""
+    env = _wrapper_env(tmp_path)
+    run_dir = _run_dir(tmp_path)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "domains.env").write_text(
+        "CANONICAL=alpha.example\nHOSTS=alpha.example beta.example\nAPPLIED_AT=2026-12-17T00:00:00Z\n",
+        encoding="utf-8",
+    )
+    (run_dir / "configure.receipt").write_text("MODE=configure\nSTATUS=ok\nSTEP=done\n", encoding="utf-8")
+    result = subprocess.run(
+        ["bash", str(BOOTSTRAP), "up"],
+        env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert _ciu_calls(tmp_path) == ["up"], _ciu_calls(tmp_path)
+    assert "alpha.example beta.example" in result.stdout, result.stdout
 
 
 # --------------------------------------------------------------------------

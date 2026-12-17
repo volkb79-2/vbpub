@@ -138,6 +138,11 @@ is missing or not `ok`. The mode render itself publishes nothing -- it is a
 rewrite with a postcondition -- and the publishing `ciu up` runs only after the
 configure job has written an ok receipt, so a failed cutover leaves the site
 private instead of serving a half-rewritten database.
+
+The applied set is recorded (`domains.env`, with `APPLIED_AT`) only AFTER the
+job's receipt says ok. A failed configure therefore records nothing: `status`
+keeps reporting the previous set as NOT applied and `up` refuses to publish
+while the last configure receipt is not ok.
 EOF
 }
 
@@ -148,6 +153,9 @@ usage: bootstrap.sh up
 Runs `ciu up` with the domain set recorded by the last successful `configure`,
 so a plain re-up keeps every published domain in the edge router rule. Uses no
 recorded set when `configure` has never run (the stack's own default host only).
+Refuses when a set is recorded but the last configure receipt is not `ok`: a
+cutover that did not prove itself must not be published by a plain re-up
+(run `bootstrap.sh configure` again instead).
 EOF
 }
 
@@ -156,8 +164,9 @@ usage_status() {
 usage: bootstrap.sh status
 
 Read-only report: the checkout and state paths, the configured domain set with
-the URL the drop-in derives for each host, the last init/configure receipts, the
-admin credential PATH, and `ciu status` for live container state.
+the URL the drop-in derives for each host (claimed only when the last configure
+receipt is `ok`), the last init/configure receipts, the admin credential PATH,
+and `ciu status` for live container state.
 EOF
 }
 
@@ -177,6 +186,15 @@ ensure_state_dir() {
 
 receipt_value() { # <file> <key>
     sed -n "s/^$2=//p" "$1" | sed -n '1p'
+}
+
+# `receipt_field FILE KEY` -> the value, or empty when the receipt does not
+# exist. `receipt_value` on a missing file would read that file's status, so
+# every optional lookup goes through this one.
+receipt_field() { # <file> <key>
+    if [ -f "$1" ]; then
+        receipt_value "$1" "$2"
+    fi
 }
 
 # `file_kind PATH` -> wpress | wxr | empty | unknown.
@@ -381,19 +399,25 @@ cmd_configure() {
     if [ "$init_status" != "ok" ]; then
         die "configure: the last init did not succeed (STATUS=$init_status at step '$(receipt_value "$RUN_DIR/init.receipt" STEP)'); run 'bootstrap.sh init' first"
     fi
-    # 3. Only now is state written and the one-shot allowed to run.
+    # 3. Only now is state written and the one-shot allowed to run. The MISSION
+    #    input must exist before the job starts (it copies it into the volume),
+    #    but the APPLIED set is a POSTCONDITION: it is recorded only after the
+    #    job's receipt says ok, so a failed configure cannot leave a state that
+    #    `status` calls "published" and `up` publishes.
     ensure_state_dir
     "$WP_AIO_PYTHON" "$HELPER" --hosts="$joined" --write-mu-plugin "$RUN_DIR/wp-aio-urls.php" >/dev/null ||
         die "could not write the allowlist drop-in to $RUN_DIR/wp-aio-urls.php"
-    # The applied set is host state: 0600 in the ignored .ciu/ tree.
-    ( umask 077 && printf 'CANONICAL=%s\nHOSTS=%s\nAPPLIED_AT=%s\n' \
-        "$canonical" "$hosts" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RUN_DIR/domains.env.tmp" ) ||
-        die "could not write $RUN_DIR/domains.env"
-    mv "$RUN_DIR/domains.env.tmp" "$RUN_DIR/domains.env"
     export WP_AIO_DOMAINS="$hosts"
     export WP_AIO_CANONICAL_HOST="$canonical"
     export WP_AIO_PUBLIC_HOSTS="$hosts"
     run_mode configure "$WP_AIO_CONFIGURE_TIMEOUT"
+    # The job's postcondition now holds for this set: record it as APPLIED. 0600
+    # in the ignored .ciu/ tree, and a whole-file rename so a reader never sees
+    # half a record.
+    ( umask 077 && printf 'CANONICAL=%s\nHOSTS=%s\nAPPLIED_AT=%s\n' \
+        "$canonical" "$hosts" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RUN_DIR/domains.env.tmp" ) ||
+        die "could not write $RUN_DIR/domains.env"
+    mv "$RUN_DIR/domains.env.tmp" "$RUN_DIR/domains.env"
     # Publication is a separate, deliberate step: the mode render is private, so
     # the site answers nothing until the cutover has proved itself here.
     say "publishing at: $hosts (canonical: $canonical)"
@@ -403,7 +427,7 @@ cmd_configure() {
 }
 
 cmd_up() {
-    local hosts
+    local hosts configure_status
     while [ "$#" -gt 0 ]; do
         case $1 in
             --help|-h) usage_up; return 0 ;;
@@ -411,6 +435,14 @@ cmd_up() {
         esac
     done
     if [ -f "$RUN_DIR/domains.env" ]; then
+        # The record is evidence only together with the receipt that produced
+        # it: `configure` deletes the receipt before every run, so a recorded
+        # set whose receipt is not `ok` belongs to a cutover that did not
+        # prove itself (its job may have half-rewritten the database).
+        configure_status=$(receipt_field "$RUN_DIR/configure.receipt" STATUS)
+        if [ "$configure_status" != "ok" ]; then
+            die "up: a domain set is recorded but the last configure receipt is '${configure_status:-missing}', not ok; refusing to publish a set whose cutover did not succeed (run 'bootstrap.sh configure' again)"
+        fi
         hosts=$(receipt_value "$RUN_DIR/domains.env" HOSTS)
         export WP_AIO_PUBLIC_HOSTS="$hosts"
         say "up with configured domains: ${hosts:-none}"
@@ -422,7 +454,7 @@ cmd_up() {
 }
 
 cmd_status() {
-    local f status step canonical hosts url detail
+    local f status step canonical hosts url detail configure_status
     while [ "$#" -gt 0 ]; do
         case $1 in
             --help|-h) usage_status; return 0 ;;
@@ -432,13 +464,20 @@ cmd_status() {
     say "checkout: $HERE"
     say "state:    $RUN_DIR"
     if [ -f "$RUN_DIR/domains.env" ]; then
-        canonical=$(receipt_value "$RUN_DIR/domains.env" CANONICAL)
-        hosts=$(receipt_value "$RUN_DIR/domains.env" HOSTS)
-        say "configured canonical: $canonical"
-        say "published domains:    $hosts (applied $(receipt_value "$RUN_DIR/domains.env" APPLIED_AT))"
-        for url in $hosts; do
-            say "  request Host $url -> $("$WP_AIO_PYTHON" "$HELPER" --hosts="$hosts" --show | sed -n "s|^url $url: ||p")"
-        done
+        configure_status=$(receipt_field "$RUN_DIR/configure.receipt" STATUS)
+        if [ "$configure_status" = "ok" ]; then
+            canonical=$(receipt_value "$RUN_DIR/domains.env" CANONICAL)
+            hosts=$(receipt_value "$RUN_DIR/domains.env" HOSTS)
+            say "configured canonical: $canonical"
+            say "published domains:    $hosts (applied $(receipt_value "$RUN_DIR/domains.env" APPLIED_AT))"
+            for url in $hosts; do
+                say "  request Host $url -> $("$WP_AIO_PYTHON" "$HELPER" --hosts="$hosts" --show | sed -n "s|^url $url: ||p")"
+            done
+        else
+            # A recorded set proves nothing without its receipt; do not let the
+            # output claim a state that the failed cutover never applied.
+            say "configured domains:   NONE (a set is recorded at $RUN_DIR/domains.env, but the last configure receipt is '${configure_status:-missing}', not ok: run 'bootstrap.sh configure' again)"
+        fi
     else
         say "configured domains:   none (configure has not run here)"
     fi
