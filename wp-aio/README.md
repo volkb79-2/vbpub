@@ -2,7 +2,7 @@
 
 ## What this project is for
 
-A standalone CIU root for one general-purpose WordPress site backed by MariaDB. It is designed to accept an empty installation, an official WordPress WXR export, or content produced by `wordpress-salvage`, through one `init`/`configure` pair (see [install, import, then publish](README.md#install-import-then-publish)). The templates contain no source-site domain, slug, or content assumptions.
+A standalone CIU root for one general-purpose WordPress site backed by MariaDB. It is designed to accept an empty installation, an official WordPress WXR export (content only), or a **full-site archive** from All-in-One WP Migration (`.wpress`: database, theme, plugins and uploads), through one `init`/`configure` pair (see [install, import, then publish](README.md#install-import-then-publish)). The templates contain no source-site domain, slug, or content assumptions.
 
 ## Wiring
 
@@ -23,19 +23,23 @@ Generated CIU artifacts (`.ciu/`, rendered TOML, and rendered Compose) are ignor
 `wp-aio/bootstrap.sh` drives the three CIU operational modes (`ciu up --mode ...`). It validates its own arguments and files, waits for each one-shot job and reads its receipt: CIU-249 carve (a) renders and runs a mode but verifies nothing about the install, and the declared `repeat` is not enforced (see [the design notes](docs/DESIGN-GUIDE.md#why-repeat-is-declared-but-not-relied-on)).
 
 ```bash
-bash bootstrap.sh init                            # empty site, published NOWHERE
-bash bootstrap.sh init --export imports/site.xml   # empty site + WXR import
+bash bootstrap.sh init                             # empty site, published NOWHERE
+bash bootstrap.sh init --export imports/site.xml   # site + WXR content import
+bash bootstrap.sh init --restore imports/site.wpress   # whole site from an archive
+bash bootstrap.sh init --restore imports/site.wpress --theme-from-package
 bash bootstrap.sh configure --domain a.example --domain b.example
 bash bootstrap.sh status
-bash bootstrap.sh up                               # steady state, domains intact
+bash bootstrap.sh up                                # steady state, domains intact
 ```
 
-- **`init`** installs WordPress with a CIU-generated admin password (reported as a PATH under `.ciu/secrets/`, never printed) and imports the export when one is given. The importer plugin is *not* bundled, so an unimportable export fails the job loudly instead of leaving a site that silently has no content. Re-running `init` on an installed site is a clean no-op only without `--export`; with one it refuses (`STATUS=failed`, a second import needs a fresh volume or a manual `wp import`), because a re-run must never report success for an import it did not perform.
+- **`init`** installs WordPress with a CIU-generated admin password (reported as a PATH under `.ciu/secrets/`, never printed) and imports the export when one is given. The importer plugin is *not* bundled, so an unimportable export fails the job loudly instead of leaving a site that silently has no content. Re-running `init` on an installed site is a clean no-op only without an input file; with one it refuses (`STATUS=failed`, a second import needs a fresh volume or a manual `wp import`), because a re-run must never report success for an import it did not perform.
+- **`init --restore FILE`** is the *other* input, and [a different contract](docs/DESIGN-GUIDE.md#why---restore-is-a-separate-route-from---export): a `.wpress` archive carries the database, the theme PHP, the plugins and the uploads, so the imported database **is** the site -- nothing is installed first and the archive's own users are the administrators (`ADMIN=archive`; the generated installer password is not reported, because it was never applied to that site). `--export` and `--restore` are refused together. The type is detected by **content**, not extension: a `.wpress` begins with its `package.json` record at offset 0, a WXR begins with XML, and a mismatch is refused naming what was found (`--restore` on a WXR tells you to use `--export`). `--restore` also refuses an installed site, an archive that does not fit the volume with the configured headroom, and a path that escapes `wp-content`. The receipt reports what the run did: `RESTORED=yes`, `RESTORE_TYPE=wpress`, `THEME`, `THEME_SOURCE`, `PLUGINS`, `TABLES`, `ADMIN`, `PERMALINKS`.
 - **`configure`** takes a domain set: `wp search-replace` rewrites stored content to the canonical (first) domain, and a generated mu-plugin drop-in derives `WP_HOME`/`WP_SITEURL` per request for every supplied domain only. The site is then published at the whole set, because the router rule has to carry the Hosts the edge must route.
-- The wrapper refuses a missing export file, a path outside this CIU root, a domain that is not a bare hostname, and a job whose one-shot never produced a receipt.
+- **The theme is an explicit flag, because the measured archive contradicts itself.** A real archive ships the theme's PHP files while its own `template`/`stylesheet` options are empty, so `--restore` keeps the dump's values by default and reports `THEME_SOURCE=repair` (an empty value is reported empty, not quietly replaced); `--theme-from-package` applies the `Template`/`Stylesheet` named in `package.json` instead and reports `THEME_SOURCE=archive`. Either way the receipt says which source won, and neither path is silent.
+- The wrapper refuses a missing input file, a path outside this CIU root, an input of the wrong kind, a domain that is not a bare hostname, and a job whose one-shot never produced a receipt.
 
 ## Content and original-domain plan
 
-WordPress and its database are durable volumes and the content path is not fixed: an empty site, an official WXR export, and `wordpress-salvage` output all arrive through the same `init`/`configure` pair, and nothing about one export is encoded in the templates. A second published domain is an explicit `configure --domain` decision and needs matching DNS/edge routing; it never happens implicitly. The reasons for the two URL mechanisms are in the [design guide](docs/DESIGN-GUIDE.md#why-two-url-mechanisms-coexist).
+WordPress and its database are durable volumes and the content path is not fixed: an empty site, an official WXR export, a full-site `.wpress` archive, and `wordpress-salvage` output all arrive through the same `init`/`configure` pair, and nothing about one site is encoded in the templates. A restore rewrites the archive's stored origin (read from its own `siteurl`) to the canonical host with the same cutover the WXR import uses, and rewrites its database table prefix to this site's own before the import. A second published domain is an explicit `configure --domain` decision and needs matching DNS/edge routing; it never happens implicitly. The reasons for the two URL mechanisms are in the [design guide](docs/DESIGN-GUIDE.md#why-two-url-mechanisms-coexist).
 
 For adoption steps and offline validation, see the [consumer guide](docs/CONSUMERS.md#validate-the-stack-offline). This scaffold does not start containers.

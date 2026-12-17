@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+- Add `init --restore FILE` (and `--theme-from-package`): import a **full-site**
+  All-in-One WP Migration `.wpress` archive instead of WXR content. It runs CIU
+  mode `init` (no second mode) and dispatches the same one-shot entrypoint to
+  `hooks/restore_wordpress.sh`, which unpacks the archive into `wp-content`
+  using the MEASURED 4377-byte header layout (absolute offsets, a 2-byte gap
+  before the path field, a mandatory path field -- the cited 437-byte header
+  mis-walks the file and makes every directory collide), imports `./database.sql`
+  after rewriting its `SERVMASK_PREFIX` placeholder to this site's own
+  `$table_prefix` (the placeholder stands for the prefix WITHOUT its trailing
+  underscore), and rewrites the archive's stored origin through the SAME
+  `rewrite_origin` the WXR import uses (`hooks/wp_aio_common.sh`). The imported
+  database supplies the site: no `wp core install`, the archive's own users are
+  the administrators (`ADMIN=archive`), and a restored site no longer reports
+  the unused CIU installer password as a credential (init and `status` now say
+  whose admins they are). The receipt adds `RESTORED`, `RESTORE_TYPE`, `THEME`,
+  `THEME_SOURCE`, `PLUGINS`, `TABLES`, `ADMIN` and `PERMALINKS`.
+  Refusals: both inputs together, the flag without `--restore`, a file that does
+  not begin with `package.json` (naming the detected kind; a WXR is told to use
+  `--export`), an installed site (`STEP=probe-installed`, `RESTORED=no`, the
+  fresh-volume remedy), free space below `WP_AIO_RESTORE_SPACE_MARGIN` (a whole
+  percentage, in `bootstrap.env`), a path that escapes `wp-content`, and a dump
+  that embeds the prefix placeholder inside a serialized string.
+
 - Tighten the init job's secret handling: `hooks/init_wordpress.sh` unsets
   `WP_AIO_ADMIN_PASSWORD` as soon as `wp core install` has used it (no later
   `wp` call needs it), and pins `wordpress-importer` to `0.9.7` -- the version
