@@ -27,7 +27,21 @@ def load_module():
     spec = importlib.util.spec_from_file_location("ctl_compact", COMPACT)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
-    spec.loader.exec_module(module)
+    # A fresh module per test, and the registry MUST be cleared to match. `ctl-compact.py` publishes
+    # itself under a fixed name with `setdefault` (one module object per process, which is what a
+    # verb does: it loads once). Here every test loads a NEW copy, so a registry left from the
+    # previous test pins the OLD module under that name and `ctl-decisions.py` comes back bound to
+    # the old `Refusal` class — a second class, so `except Refusal` misses it and a refusal escapes.
+    # Clearing makes each load self-consistent, which is the invariant the production line states.
+    for name in ("ctl_compact_helpers", "ctl_decisions_report"):
+        sys.modules.pop(name, None)
+    # Register BEFORE executing: ctl-compact.py looks itself up by name while it imports.
+    sys.modules["ctl_compact"] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop("ctl_compact", None)   # a failed load is not a module
+        raise
     return module
 
 
@@ -954,9 +968,32 @@ def _compacting(compact, monkeypatch) -> None:
     monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
 
     class FakeProcess:
+        """Just enough of the launched helper: a pid, nothing more.
+
+        `compact()` only reads `process.pid`, so a pid is the whole contract.
+        """
+
         pid = 424242
 
-    monkeypatch.setattr(compact.subprocess, "Popen", lambda command, **kw: FakeProcess())
+    class FakeSubprocess:
+        """ctl-compact's OWN `subprocess` name, with ONLY the helper launch stubbed.
+
+        `subprocess` is a single module object shared by every file in the process, so patching
+        `Popen` on it captures `subprocess.run` too — and `run` calls `with Popen(...)`,
+        `communicate()` and `kill()` internally. ctl-decisions.py's `git_root` uses that real `run`
+        to answer the tracked-path check, so the module itself must stay intact. Replacing the
+        module behind ctl-compact's own binding keeps the stub local to the code under test.
+        """
+
+        DEVNULL = subprocess.DEVNULL
+        SubprocessError = subprocess.SubprocessError
+        run = staticmethod(subprocess.run)
+
+        @staticmethod
+        def Popen(command, **kw):
+            return FakeProcess()
+
+    monkeypatch.setattr(compact, "subprocess", FakeSubprocess())
 
 
 def test_a_decision_file_over_its_advisory_cap_still_compacts_and_reports_dispositions(

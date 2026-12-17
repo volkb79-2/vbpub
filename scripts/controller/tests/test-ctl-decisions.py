@@ -89,6 +89,9 @@ def load_module():
     spec = importlib.util.spec_from_file_location("ctl_decisions_under_test", DECISIONS_SCRIPT)
     assert spec is not None and spec.loader is not None, DECISIONS_SCRIPT
     module = importlib.util.module_from_spec(spec)
+    # The production contract, mirrored: register BEFORE executing. ctl-decisions.py loads
+    # ctl-compact.py by path, which publishes itself under SHARED_MODULE_NAME during import.
+    sys.modules["ctl_decisions_under_test"] = module
     spec.loader.exec_module(module)
     return module
 

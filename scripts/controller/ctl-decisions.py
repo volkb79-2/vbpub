@@ -123,7 +123,18 @@ def _load(name: str, filename: str) -> Any:
     if spec is None or spec.loader is None:
         raise SystemExit(f"{VERB}: cannot load {filename}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # REGISTERED BEFORE EXECUTION, which is what the import machinery itself does. A loaded file
+    # needs its own `sys.modules[__name__]` while it executes: ctl-compact.py publishes itself
+    # under SHARED_MODULE_NAME at import time so the two directions of this load meet at ONE
+    # object, and without this line that lookup raises KeyError and the verb dies before main().
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        # A load that failed is not a module: leaving the half-initialised object registered
+        # would hand the next caller a module missing every name defined after the failure.
+        sys.modules.pop(name, None)
+        raise
     return module
 
 
@@ -406,7 +417,12 @@ def archive_entry(decisions: Path, archive: Path, entry_id: str, *,
             "with no decision in it, which a successor reads as 'none were ever made'")
     at = now_utc()
     remainder = text[:entry.start] + text[entry.end:]
-    moved = [entry.id]
+    # CHRONOLOGICAL, and that is the point: the archive appends (`current + header + entry.text`),
+    # so it is OLDEST FIRST, and the pointer says "exact text, in order" about the document it
+    # names. Listing the ids in the order they were moved lets a reader match the line against the
+    # archive without opening it; prepending the newest id instead put the pointer and its target
+    # in opposite orders. Carried ids therefore come first, the entry being moved goes last.
+    moved: list[str] = []
     previous = POINTER_RE.match(remainder)
     if previous is not None:
         # The pointer already there is REPLACED, not stacked: its ids are carried forward so the
@@ -417,6 +433,8 @@ def archive_entry(decisions: Path, archive: Path, entry_id: str, *,
         remainder = remainder[previous.end():]
         while remainder.startswith("\n"):
             remainder = remainder[1:]
+    if entry.id not in moved:
+        moved.append(entry.id)
     # The remainder must stay a valid file: the entry text ends at the next entry's heading, so
     # nothing of a neighbour is cut, and the last entry's removal leaves a single trailing newline.
     body = remainder.rstrip("\n") + "\n" if remainder.strip() else ""
