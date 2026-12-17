@@ -90,3 +90,45 @@ def test_refork_still_refuses_a_genuinely_diverged_branch(tmp_repo, fake_generat
     assert "'main' is not an ancestor of HEAD" in message
     assert "HEAD is not an ancestor of 'main'" in message
     assert _stored(record)["fork_point_sha"] == previous
+
+
+def test_refork_refuses_a_checkout_whose_head_does_not_resolve(
+    tmp_repo, fake_generate_env
+):
+    """241(c): HEAD must be a commit before the two containments can be measured.
+
+    A real broken HEAD, not a patched one: the branch ref HEAD names is
+    deleted, so the branch keeps its NAME while it has no commit. The checkout
+    is otherwise clean (empty index, ignore-everything `.gitignore`), so
+    `git status` answers and only `rev-parse HEAD^{commit}` fails. A refused
+    refork is right here — with an unresolvable HEAD neither containment can be
+    measured, and reporting "diverged" would state a fact nobody checked.
+    """
+    record = worktree.create(tmp_repo, "one", base="main")
+    checkout = record.git_worktree_path
+    previous = _stored(record)["fork_point_sha"]
+
+    assert _git(
+        ["update-ref", "-d", f"refs/heads/{record.branch}"], checkout
+    ).returncode == 0
+    # An empty index plus an ignore-everything `.gitignore`: the checkout is
+    # clean (so the status guard has nothing to report) while HEAD is unborn.
+    assert _git(["rm", "-r", "-f", "--cached", "."], checkout).returncode == 0
+    (checkout / ".gitignore").write_text("*\n", encoding="utf-8")
+
+    # Fixture sanity: the status guard passes and only HEAD is unresolvable.
+    status = _git(["status", "--porcelain"], checkout)
+    assert status.returncode == 0 and status.stdout.strip() == ""
+    head = _git(
+        ["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"], checkout
+    )
+    assert head.returncode != 0 and head.stdout.strip() == ""
+
+    with pytest.raises(worktree.WorktreeError) as exc:
+        worktree.refork_instance(tmp_repo, "one")
+
+    message = str(exc.value)
+    assert "[CIU-142] could not resolve HEAD in" in message
+    assert str(checkout) in message
+    assert "diverged" not in message
+    assert _stored(record)["fork_point_sha"] == previous
