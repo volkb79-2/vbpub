@@ -13,7 +13,7 @@ norm() { sed -E 's/-[0-9]{4,}/-PID/g' | sed -E 's/328[0-9]{4}/PID/g'; }
 
 out=$(bash "$CTL" --help 2>&1) || fail 'ctl --help did not exit 0'
 grep -q 'usage: ctl' <<<"$out" || fail 'ctl --help does not print usage'
-for verb in new start resume restart job review compact relaunch relaunch-run send status gate-slots config accounts models doctor harness; do
+for verb in new start resume restart job review compact decisions relaunch relaunch-run send status gate-slots config accounts models doctor harness; do
   grep -qE "^  $verb( |$)" <<<"$out" || fail "ctl --help does not list the $verb verb"
 done
 
