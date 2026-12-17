@@ -90,13 +90,26 @@ split only where work must stop.
 - Update user-facing README, DESIGN-GUIDE, and CONSUMERS docs together for a
   changed capability, config key, vocabulary, or compatibility fact.
 - Use `git commit --only -- <paths>`. Each commit, including an origin/main
-  merge commit, carries exactly one trailer for the caller-selected route:
+  merge commit, carries exactly one trailer, selected by the ROUTE the
+  launcher accepts (AGC-53 — the table is keyed on the route, not the model
+  name, because route and model are different vocabularies):
 
   | Route | Exact trailer |
   | --- | --- |
-  | Codex Luna | `Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>` |
-  | Codex Sol (review route) | `Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>` |
-  | Codex DeepSeek or OpenCode | `Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>` |
+  | Codex Luna (`luna`) | `Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>` |
+  | Codex Sol (review route, `sol`) | `Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>` |
+  | Codex DeepSeek (`deepseek*`), OpenCode (`opencode`) | `Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>` |
+  | ChatGPT subscription (`openai-codex-github2`, `openai-codex-volker`) | the trailer of the MODEL that route runs — **today `gpt-6-luna`, so the Luna row** |
+
+  **A subscription route's trailer follows its MODEL, not its route name.** An
+  `openai-codex-*` route reads `defaultModel` from its own agent directory's
+  `settings.json` (`~/.pi-codex-<account>/`); both subscription accounts currently
+  resolve to `gpt-6-luna`. A model change in that file changes the trailer, so a
+  brief must never hard-code "deepseek" for an `openai-codex-*` route merely because
+  the route name does not say Luna. `h-pi-job.sh` records the model it launched
+  with in `<run>.model`, and `job-check.sh` audits the commits against THAT record
+  — so a trailer the brief asserts but the model cannot justify now fails the
+  audit instead of silently passing.
 
   Name the exact route in the brief; never use a generic Codex trailer.
 - Do not push, tag, release, or merge the task branch into shared main unless

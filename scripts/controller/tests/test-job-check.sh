@@ -286,6 +286,58 @@ write_gate_log
 if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
   "$SRC" healthy "$REPO" sol > "$ROOT/route-luna-as-sol.out" 2>&1; then fail 'sol route accepted luna trailers'; fi
 contains "$ROOT/route-luna-as-sol.out" 'NO/WRONG TRAILER' 'sol route reports luna trailers as wrong'
+# AGC-53: the RUN's own record decides the trailer, not the caller's claim. `sub-written` is
+# `healthy`'s history (luna trailers) presented as a run that recorded model gpt-6-luna and route
+# openai-codex-github2 -- the route whose model comes from the agent dir, which is exactly the case
+# that used to exit 2 `unknown route`. Both directions are asserted, plus the fail-closed refusal.
+cp "$HOME_ROOT/runs/healthy.jsonl" "$HOME_ROOT/runs/sub-written.jsonl"
+cp "$HOME_ROOT/runs/healthy.done" "$HOME_ROOT/runs/sub-written.done"
+printf 'gpt-6-luna\n' > "$HOME_ROOT/runs/sub-written.model"
+printf 'openai-codex-github2\n' > "$HOME_ROOT/runs/sub-written.route"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" sub-written "$REPO" openai-codex-github2 > "$ROOT/agc53-luna.out" 2>&1 || {
+    cat "$ROOT/agc53-luna.out" >&2
+    fail 'a subscription route whose run recorded model gpt-6-luna must accept the luna trailer'
+  }
+contains "$ROOT/agc53-luna.out" 'trailers OK (all commits incl. merges: openai-codex-github2)' 'the recorded model carries the trailer audit'
+contains "$ROOT/agc53-luna.out" "trailer evidence: run's recorded model 'gpt-6-luna'" 'the audit names the RECORDED model as its evidence'
+not_contains "$ROOT/agc53-luna.out" 'unknown route' 'a subscription route is not an unknown route'
+# A run that recorded the DEEPSEEK model while its commits carry luna trailers must FAIL, the
+# inverse of the peer's false pass: the audit compares recorded model against the commit trailer.
+cp "$HOME_ROOT/runs/healthy.jsonl" "$HOME_ROOT/runs/sub-deepseek.jsonl"
+cp "$HOME_ROOT/runs/healthy.done" "$HOME_ROOT/runs/sub-deepseek.done"
+printf 'deepseek-v4.1-flash\n' > "$HOME_ROOT/runs/sub-deepseek.model"
+printf 'openai-codex-github2\n' > "$HOME_ROOT/runs/sub-deepseek.route"
+if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" sub-deepseek "$REPO" openai-codex-github2 > "$ROOT/agc53-deepseek.out" 2>&1; then
+  cat "$ROOT/agc53-deepseek.out" >&2
+  fail 'a run that recorded the deepseek model must not pass on luna trailers'
+fi
+contains "$ROOT/agc53-deepseek.out" 'NO/WRONG TRAILER' 'the recorded model rejects the wrong trailer'
+# An UNKNOWN recorded model is a NAMED refusal, never a silent pass and never a guess.
+cp "$HOME_ROOT/runs/healthy.jsonl" "$HOME_ROOT/runs/sub-unknown.jsonl"
+cp "$HOME_ROOT/runs/healthy.done" "$HOME_ROOT/runs/sub-unknown.done"
+printf 'unknown\n' > "$HOME_ROOT/runs/sub-unknown.model"
+printf 'openai-codex-github2\n' > "$HOME_ROOT/runs/sub-unknown.route"
+if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" sub-unknown "$REPO" openai-codex-github2 > "$ROOT/agc53-unknown.out" 2>&1; then
+  cat "$ROOT/agc53-unknown.out" >&2
+  fail 'an unknown recorded model must refuse rather than pass'
+fi
+contains "$ROOT/agc53-unknown.out" "trailer audit REFUSED: run sub-unknown recorded model 'unknown'" 'an unknown model is a named refusal'
+contains "$ROOT/agc53-unknown.out" 'trailer audit skipped for sub-unknown' 'the skipped audit says why'
+# A run with NO model record on a subscription route refuses, naming the route, instead of
+# blaming the caller with `unknown route` / exiting 2.
+cp "$HOME_ROOT/runs/healthy.jsonl" "$HOME_ROOT/runs/sub-nomodel.jsonl"
+cp "$HOME_ROOT/runs/healthy.done" "$HOME_ROOT/runs/sub-nomodel.done"
+printf 'openai-codex-github2\n' > "$HOME_ROOT/runs/sub-nomodel.route"
+if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" sub-nomodel "$REPO" openai-codex-github2 > "$ROOT/agc53-nomodel.out" 2>&1; then
+  cat "$ROOT/agc53-nomodel.out" >&2
+  fail 'a subscription route with no model record must refuse rather than pass'
+fi
+contains "$ROOT/agc53-nomodel.out" "trailer audit REFUSED: run sub-nomodel is on subscription route 'openai-codex-github2'" 'the refusal names the route and the missing record'
+
 printf "run-gate.commit=%s\nPASS ctl-status\nrun-gate: lane 'suite' verdict PASS; exit_code 0\n" \
   "$(git -C "$REPO" rev-parse HEAD)" > "$CONTROLLER_LOGS_DIR/suite.log"
 printf "run-gate.commit=%s\nPASS ctl-status\nrun-gate: lane 'suite' verdict PASS; exit_code 0\n" \

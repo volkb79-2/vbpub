@@ -1695,7 +1695,13 @@ first live applied restart onto an `auth_home` route.
 
 ## AGC-33 — a job's prompt hard-codes ONE trailer, so every run signs itself as DeepSeek whatever route it launched on
 
-**State:** FIXED 2026-12-17 (`ef33bf0be`), gating — originally measured 2026-12-15.
+**State:** CLOSED 2026-12-17 — `ef33bf0be` is ON `origin/main` (verified by ancestry) and its lane
+**PASSED** (`rgw-20261217T202751-p2649841-suite-v1001`, exit 0, `run-gate.commit=ef33bf0be118b`,
+binding verified, 21:28:02Z). **Wants 1 and 2 are DONE** (the prose names the route, with the table
+and the fail-closed mapping). **Wants 3 and 4 moved to AGC-53** — measured on main: `job-check.sh`
+still takes `route` as a REQUIRED positional (`:34`) and its case at `:96-121` has no
+`openai-codex-*` arm, so a subscription route still cannot be audited without being told its route
+by hand. Originally measured 2026-12-15.
 **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
 `scripts/controller/implementer-prompt-rules.md:7`, `scripts/controller/h-pi-job.sh:1477`, `lib.sh` `review_trailer` (`:1047`),
 `job-check.sh:99-115`, `tests/test-codex-parity.sh:68`
