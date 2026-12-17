@@ -3646,3 +3646,32 @@ leave the tree byte-identical.
 
 **Not to be done:** do not widen the containment test to accept escapes; do not silently accept both
 forms "for convenience" (that is how the doubling happened).
+
+### 2026-12-17T08:2xZ — DECIDED: **(A) bare filename only**, and option (B) is DROPPED because its stated premise was MEASURED false
+
+**The deciding measurement, taken with `pathlib` on 3.14, not read from the ticket:**
+`Path('/state') / '/abs/p.txt'` is **`/abs/p.txt`** — an absolute name already wins the join, so it
+already arrives at the containment test as an escape and is **already refused today**. Option (B)'s
+whole selling point ("use an absolute path verbatim") therefore describes the CURRENT behaviour, not a
+new one. What (B) would actually add is acceptance of `state_dir-relative/with/a/separator`, which is
+precisely the form that produced the doubling — and the ticket's own "not to be done" line forbids
+accepting it for convenience. **So (B) is not a friendlier variant of (A); it is (A) plus the defect.**
+
+**A second fact that makes (A) bigger than it looks, found after the ticket was written:** the suite
+already has `test_a_nested_target_inside_the_state_dir_is_allowed`
+(`scripts/controller/tests/test-ctl-compact.py:593`), which deliberately permits a nested target and
+its comment says refusing it "would be a new limit the finding never asked for". (A) does not contradict
+that test — `sub/helper.log` is still *relative* and the doubling needs a caller-relative path that
+usually contains the state dir's own name — but it means the refusal must be **"a name containing a
+separator is refused"**, not "a nested target is refused", and `:593` should keep passing unchanged.
+
+**Consequence for the reporter's actual case:** `--prompt .controller-state/wp-aio/prompt.txt` becomes
+a NAMED refusal (exit 2) telling them to pass a bare name. That is a better outcome than either silently
+doubling the directory or quietly reinterpreting their path.
+
+**Still open, and NOT decided here:** whether `write_atomic` should keep `mkdir(parents=True)`. Under
+(A) no caller-named target can contain a separator, so that `mkdir` can only ever create the state dir
+itself — but it is the mechanism that turned a misinterpretation into a TRACKED-TREE SIDE EFFECT, and
+a verb that never legitimately creates a directory should not be able to. Leaving it is defensible;
+removing it is a separate, small, independently-testable change. Do not bundle it into (A) without
+stating which behaviour each test pins.
