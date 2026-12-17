@@ -71,7 +71,15 @@ services:
     cap_drop:
       - ALL
     cap_add:
+      # The image runs as root and its entrypoint `tar --owner=33 --group=33`
+      # into /var/www/html: root chowns the copy away from itself, so it needs
+      # FOWNER to chmod it and DAC_OVERRIDE to read the 0600 wp-config it no
+      # longer owns. Measured on an EMPTY volume: without these the entrypoint
+      # logs 3715 EPERM, no wp-config is written and the container never turns
+      # healthy (docs/DESIGN-GUIDE.md).
       - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
       - NET_BIND_SERVICE
       - SETGID
       - SETUID
@@ -139,3 +147,12 @@ networks:
   ingress_public:
     external: true
     name: {{ wp_aio.ingress_network }}
+{% if mode_name == 'init' %}
+  # The import job installs `wordpress-importer`, which the pinned cli image does
+  # not bundle. `private` is internal, so the registry is unreachable from there.
+  # Project-owned and NOT internal: egress for the job without an installer that
+  # can reach the database joining the edge's shared network. Declared only for
+  # `init`, the one mode whose job downloads anything.
+  bootstrap_egress:
+    driver: bridge
+{% endif %}

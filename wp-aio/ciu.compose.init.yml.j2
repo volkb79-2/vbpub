@@ -10,7 +10,8 @@
 #
 # The only thing here is the install job. It runs the hook as UID 33:33 (the
 # cli image is Alpine UID 82 while the WordPress volume is Debian UID 33),
-# on the private network only, and it never restarts.
+# joins `private` plus a project-owned egress bridge (the job installs
+# `wordpress-importer`, which `private` cannot fetch), and it never restarts.
 {% set physical_root = env.PHYSICAL_REPO_ROOT if (env.PHYSICAL_REPO_ROOT is defined and env.PHYSICAL_REPO_ROOT) else env.REPO_ROOT %}
 {% set state_dir = physical_root ~ '/.ciu/wp-aio/run' %}
 {% set repo_root = env.REPO_ROOT if env.REPO_ROOT is defined else physical_root %}
@@ -72,7 +73,11 @@ services:
       - "{{ export_host_path }}:/wp-aio-import/export.xml:ro"
 {% endif %}
     networks:
+      # `private` reaches the database; `bootstrap_egress` reaches the plugin
+      # registry. NOT the ingress network: the job publishes nothing (it has no
+      # label) and a DB-adjacent installer never joins the edge's shared network.
       - private
+      - bootstrap_egress
     mem_limit: {{ wp_aio.cli.mem_limit }}
     memswap_limit: {{ wp_aio.cli.mem_swap_limit }}
     cpus: {{ wp_aio.cli.cpus }}
