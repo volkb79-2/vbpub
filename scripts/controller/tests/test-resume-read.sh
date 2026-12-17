@@ -208,6 +208,23 @@ contains "$ROOT/err" 'write .controller-state/nostate/STATE.md' \
   'a refused role NAMES the file to create, not just that it is unreadable'
 contains "$ROOT/err" 'makes the role real' \
   'and says WHY that file is the prerequisite, so it is not mistaken for boilerplate'
+# (c3) AGC-36: `CTX_ROLE` is the HARNESS-NEUTRAL carrier and must work where PI_CTL_NAME does.
+#      Measured before the fix: a Claude pane launched as `--name vbpub-wp-aio` exports CTX_ROLE
+#      (claude-window.sh) and NO PI_CTL_NAME, and the read exited 2 telling the controller to
+#      create a directory that will never exist. The hook already read CTX_ROLE FIRST
+#      (ctx-hooks.py resolve_plan_role); only this script was pi-only.
+rr vbpub-agctl CTX_ROLE=vbpub-agctl
+[[ $RC == 0 ]] || fail "a CTX_ROLE-derived project role exited $RC, not 0"
+contains "$O" 'STATE-PROJECT-MARKER' 'AGC-36: CTX_ROLE derives the role exactly as PI_CTL_NAME did'
+# NEGATIVE half: the alias must stay READ, not be replaced. A pi pane still carries PI_CTL_NAME,
+# and a fix that only taught CTX_ROLE would silently break every pi pane in the estate.
+rr vbpub-agctl PI_CTL_NAME=vbpub-agctl
+[[ $RC == 0 ]] || fail "the PI_CTL_NAME alias no longer resolves after the CTX_ROLE fix"
+contains "$O" 'STATE-PROJECT-MARKER' 'AGC-36: PI_CTL_NAME remains a working alias'
+# And a CTX_ROLE naming a directory with no STATE.md is refused, so the new carrier is
+# subject to the SAME guard as the old one and cannot become a fail-open path.
+rr vbpub-nostate CTX_ROLE=vbpub-nostate
+[[ $RC == 2 ]] || fail "CTX_ROLE deriving a directory without STATE.md exited $RC, not 2"
 # (d) PI_CTL_NAME that does not match the requested role is not consulted
 rr other PI_CTL_NAME=vbpub-agctl
 [[ $RC == 2 ]] || fail "a mismatched PI_CTL_NAME exited $RC, not 2"
