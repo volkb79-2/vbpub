@@ -1792,7 +1792,39 @@ command, not a recipe) and AGC-36 (`PI_CTL_NAME` and the names the operator aske
 
 ## AGC-35 — starting a new controller is a RECIPE with three undocumented prerequisites, not a verb
 
-**State:** open, measured 2026-12-15 by the operator hitting all three live · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `T6` (AGC-21 §14.2), `ctl start -H claude`, `claude-window.sh`, `resume-read.sh`, `scripts/controller/hooks/ctx-hooks.py`, AGC-22, AGC-34
+**State:** **RECOVERED IN CODE — `ctl new` EXISTS and implements items 1-6; VERIFIED 2026-12-17.
+The ONE remaining gap is the ACCOUNT GATE, and it is an environment/probe limitation, not a missing
+verb.** Measured 2026-12-15 by the operator hitting all three live · **Severity:** high ·
+**Owner:** vbpub-agctl · **Links:** `T6` (AGC-21 §14.2), `ctl start -H claude`, `claude-window.sh`,
+`resume-read.sh`, `scripts/controller/hooks/ctx-hooks.py`, AGC-22, AGC-34, AGC-59
+
+**THE HEADING SAYS `open` AND THE HEADING IS WRONG (same lesson as AGC-38).** `scripts/controller/ctl
+new` implements every numbered item: (1) it refuses a project already on disk; (2) it writes STATE.md
+from a PACKAGED template, `agctl/src/agctl/templates/controller-state.md` (verified to exist and to
+carry the `{{PROJECT}}` marker the code requires); (3) it says in as many words what PRIME a project
+role reads; (4) it resolves accounts fail-closed and NAMES each label's live status; (5) it prints
+one copy-pasteable launch line. Arrived via `ae53b8398` (AGC-34/35) and `6f187a4cc` (AGC-59/CTL-127).
+
+**THE COMPLETED LOOP WAS WITNESSED, which is what item 6 actually asks for.** On a fixture tree,
+the shipped template rendered and written, `resume-read.sh probe-role` then exits **0** and prints
+the skeleton under its own header. That is the loop, not a file write.
+
+**THE ONE REAL GAP: `ctl new` cannot complete in this devcontainer, and the refusal is CORRECT.**
+```
+ctl new: --account is required; current Claude account status: anthropic:subscription login: unknown;
+opendesign:github2 login: unknown; opendesign:volker login: unknown.
+Only a label with login: logged in may be launched.
+```
+and naming a real account does not help:
+```
+ctl new: account 'opendesign:github2' login: unknown; refusing to launch an account whose live login
+is not confirmed (no live identity probe exists for this Open Design gateway account).
+```
+The code says why itself: **there is no live identity probe for the Open Design gateway accounts**,
+so every Claude label is permanently `unknown` and the verb is permanently closed here. **The verb
+therefore cannot be exercised end-to-end on this host — but that is the ACCOUNT probe's absence, not
+AGC-35's.** Do NOT "fix" this by defaulting to an account: the fail-closed gate is the item 4 fix.
+The thing that is missing is a login probe for the `opendesign:` accounts.
 
 **Problem (measured, all three at once).** The operator attempted `role wp-aio` and the published recipe
 failed in three independent ways, each discoverable only by failing:
