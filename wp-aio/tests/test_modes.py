@@ -37,6 +37,11 @@ INIT_HOOK = PROJECT / "hooks/init_wordpress.sh"
 CONFIGURE_HOOK = PROJECT / "hooks/configure_wordpress.sh"
 URLS_MODULE = PROJECT / "hooks/wordpress_urls.py"
 
+# Project-owned, non-internal bridge: egress for the import job only. It is NOT
+# the edge's shared network, so an installer that can reach the database never
+# sits next to the public ingress.
+_EGRESS_NETWORK = "bootstrap_egress"
+
 
 def _render(path: Path, context: dict[str, Any]) -> str:
     env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
@@ -164,6 +169,31 @@ def test_init_overlay_declares_a_contained_one_shot() -> None:
     assert service["entrypoint"] == ["/bin/sh", "/wp-aio/hooks/init_wordpress.sh"]
     assert "WP_AIO_ADMIN_PASSWORD" in service["environment"]
     assert service["environment"]["WP_AIO_ADMIN_PASSWORD"].startswith("${WP_AIO_ADMIN_PASSWORD:")
+
+
+def test_init_job_gets_egress_without_publishing() -> None:
+    """The pinned cli image has no wordpress-importer, so the job must install it."""
+    service = _overlay(INIT_OVERLAY)["services"]["wp-cli-init"]
+    assert "private" in service["networks"]
+    assert _EGRESS_NETWORK in service["networks"], (
+        "the init job must reach downloads.wordpress.org to install wordpress-importer"
+    )
+    assert "ingress_public" not in service["networks"], (
+        "a DB-adjacent installer must not join the edge's shared network"
+    )
+    declared = _compose("init")["networks"][_EGRESS_NETWORK]
+    assert declared["driver"] == "bridge"
+    assert declared.get("internal") is not True, (
+        "an internal network has no egress, so the plugin install cannot resolve"
+    )
+
+
+def test_only_the_init_job_joins_the_egress_network() -> None:
+    base = _compose("init")
+    assert _EGRESS_NETWORK not in base["services"]["db"]["networks"]
+    assert _EGRESS_NETWORK not in base["services"]["wordpress"]["networks"]
+    configure = _overlay(CONFIGURE_OVERLAY)["services"]["wp-cli-configure"]
+    assert configure["networks"] == ["private"], "the cutover job installs nothing and needs no egress"
 
 
 def test_configure_overlay_declares_a_contained_one_shot() -> None:
