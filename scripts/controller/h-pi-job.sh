@@ -1606,6 +1606,13 @@ printf '%s\n' "$(agent_role_canonical "${requested_role:-$run_mode}")" > "$out/$
 # unsteerable one. Written with the other name-owned records, after every refusal, so it describes
 # the run that actually exists.
 printf '%s\n' "$pi_transport" > "$out/$name.transport"
+# WHICH MODEL this launch actually selected, as a fact of the RUN (AGC-53). Route and model are two
+# vocabularies with no join -- `openai-codex-github2` and `openai-codex-volker` both resolve to
+# `gpt-6-luna` from their agent dir's settings.json -- so a trailer audit keyed on the ROUTE checks a
+# value the brief chose instead of the model that ran. Recording the model lets `job-check.sh` compare
+# RECORDED MODEL against COMMIT TRAILER, which is the audit that should exist. Written with the other
+# name-owned records, after every refusal; `unknown` is a recorded fact, not a missing one.
+printf '%s\n' "${model:-unknown}" > "$out/$name.model"
 if [[ $mode == resume ]]; then
   rm -f -- "$out/$name.done"
   printf '%s\n' "$session_id" > "$out/$name.thread"

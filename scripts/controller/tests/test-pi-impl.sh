@@ -2437,6 +2437,16 @@ check_series_role_paragraph() {
   # the record must say `print` -- the assertion reads the file's OWN contract, not an assumption.
   [[ $(cat "$CONTROLLER_ROOT/runs/series-role.transport") == print ]] \
     || fail "the recorded transport is $(cat "$CONTROLLER_ROOT/runs/series-role.transport"), not the print the launch used"
+  # AGC-53: the MODEL the launch selected is likewise a fact of the RUN, and it is the only honest
+  # join to the trailer a commit must carry -- route and model are different vocabularies
+  # (`openai-codex-github2` runs `gpt-6-luna`). The witness is the value the test's OWN fixture
+  # configures (`controller.local.env` above) and that `assert_review_argv` already pins on the real
+  # argv, so the record is compared against a measured value, not a shell variable that the
+  # environment may have moved.
+  [[ -r $CONTROLLER_ROOT/runs/series-role.model ]] \
+    || fail 'the launch did not record its model, so job-check cannot audit the trailer the model justifies'
+  [[ $(cat "$CONTROLLER_ROOT/runs/series-role.model") == deepseek-v4.1-flash-eco ]] \
+    || fail "the recorded model is $(cat "$CONTROLLER_ROOT/runs/series-role.model"), not the configured deepseek-v4.1-flash-eco the launch used"
 }
 
 # The mode value is a closed vocabulary: a typo must be refused, not read as
@@ -4957,6 +4967,17 @@ PY
         'README states that the yield block reads no run file for its context figure'
       contains "$BRIEF_SOURCE" 'deliberately does NOT' \
         'brief template states the block names no gauge file'
+      # AGC-53 want 2: the trailer table is keyed on the ROUTE, and it states that a subscription
+      # route follows its MODEL rather than its route name. Without these three, a briefer re-derives
+      # "openai-codex-* -> deepseek" from the route name and instructs a trailer the model cannot justify -- the exact defect the peer measured on 7 commits.
+      contains "$BRIEF_SOURCE" 'the ROUTE the' \
+        'brief template keys the trailer table on the route, not a model label'
+      contains "$BRIEF_SOURCE" "ChatGPT subscription (\`openai-codex-github2\`, \`openai-codex-volker\`)" \
+        'brief template has a subscription-route row'
+      contains "$BRIEF_SOURCE" 'A subscription route''s trailer follows its MODEL' \
+        'brief template states that a subscription route follows its MODEL, not its route name'
+      not_contains "$BRIEF_SOURCE" '| Codex Luna |' \
+        'the trailer table is no longer keyed on bare model labels'
       contains "$README_SOURCE" 'BRIEF-TEMPLATE.md' 'README points a briefer at the pi brief procedure'
       contains "$DESIGN_SOURCE" 'Why every pi prompt carries a rule paragraph, and where enforcement applies' \
         'design guide explains the appended rule paragraphs'

@@ -48,6 +48,32 @@ while (( $# )); do
   esac
 done
 [[ $run =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $run != *..* ]] || { echo "invalid run name" >&2; exit 2; }
+# THE RUN DECIDES ITS OWN TRAILER, not the caller (AGC-33 want 3, AGC-53). `route` is still a
+# required argument, but it is now a PROVENANCE NOTE for a run that records neither a model nor a
+# route shape, and a CHECK against the run's own records otherwise: a caller who passes the
+# friendlier vocabulary (`deepseek-pi-github2` for a run that launched `openai-codex-github2`) gets
+# the run's answer, not theirs. The records are read beside the other name-owned files.
+#   * `<run>.model`   -- the model THIS launch selected (AGC-53). Best evidence: it maps through
+#     `trailer_shape_from_model` onto `review_trailer`, so RECORDED MODEL is compared with the
+#     COMMIT TRAILER. `unknown` or an unmapped model REFUSES the trailer audit by name.
+#   * `<run>.route`   -- absent a a model record (runs launched before it existed). A
+#     subscription route refuses here too, because its model is the agent dir's fact, not the route's.
+#   * neither record   -- the caller's route is the only evidence left, and the audit says so.
+trailer_source='caller'
+run_model_file=$CONTROLLER_RUNS_DIR/$run.model
+run_route_file=$CONTROLLER_RUNS_DIR/$run.route
+if [[ -r $run_model_file ]]; then
+  recorded_model=$(head -n 1 "$run_model_file" 2>/dev/null | tr -d '\r')
+  trailer_source='model'
+else
+  recorded_model=''
+fi
+if [[ -r $run_route_file ]]; then
+  recorded_route=$(head -n 1 "$run_route_file" 2>/dev/null | tr -d '\r')
+else
+  recorded_route=''
+fi
+
 probe_run_lock() {
   # $1 the run name's lock file. Sets lock_state to `held` (a wrapper holds the
   # name right now), `free` (nobody does) or `unknown` (the file cannot be
@@ -93,33 +119,59 @@ PY
 }
 
 red=0
-case $route in
-  luna)
-    trailer_mode=single
-    trailer='Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>'
-    ;;
-  sol)
-    trailer_mode=single
-    trailer='Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>'
-    ;;
-  deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode)
-    trailer_mode=single
-    trailer='Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>'
-    ;;
-  claude)
-    trailer_mode=single
-    trailer='Co-Authored-By: Claude Code <noreply@anthropic.com>'
-    ;;
-  any)
-    trailer_mode=allowed_set
-    trailer_pattern='Co-Authored-By: (Codex (gpt-6-luna|gpt-6-sol|deepseek-v4.1-flash)|Claude [A-Za-z0-9. ]+) <noreply@(openai|anthropic)\.com>'
-    ;;
-  none)
-    trailer_mode=none
-    trailer=''
-    ;;
-  *) echo "unknown route: $route" >&2; exit 2 ;;
-esac
+# WHICH trailer this run must carry, decided by the RUN's own record when it has one (AGC-33 want 3,
+# AGC-53). A recorded model is mapped through `lib.sh`'s `trailer_shape_from_model` and its shape
+# rendered by `review_trailer`, so the audit compares RECORDED MODEL with the COMMIT TRAILER instead
+# of restating a value the caller (or the brief) chose. `any` and `none` remain caller-controlled:
+# they say "accept this set" or "audit nothing", which is not a claim about which model ran.
+trailer_mode=''
+trailer=''
+trailer_pattern=''
+trailer_shape=''
+trailer_source_note='caller route (the run records neither .model nor .route)'
+if [[ $trailer_source == model ]]; then
+  if trailer_shape=$(trailer_shape_from_model "$recorded_model"); then
+    trailer=$(review_trailer "$trailer_shape") || { echo "no trailer for shape '$trailer_shape'" >&2; exit 2; }
+    case $route in
+      any|none) : ;;  # the caller's explicit set/none mode is honoured below
+      *) trailer_mode=single; trailer_source_note="run's recorded model '$recorded_model'" ;;
+    esac
+  elif [[ $route == any || $route == none ]]; then
+    :  # an unknown model does not override an explicit set/none request
+  else
+    # A model this map does not know, or an `unknown` record. The audit cannot honestly name a
+    # trailer, so it names WHICH and refuses instead of guessing (AGC-53's fail-closed rule).
+    echo "trailer audit REFUSED: run $run recorded model '$recorded_model' at launch, and no trailer shape is known for it -- refusing rather than guessing a trailer the run may not justify (AGC-53)" >&2
+    trailer_mode=refused
+    red=1
+  fi
+fi
+if [[ -z $trailer_mode ]]; then
+  # No model record. A run that recorded a ROUTE still gets audited, but a subscription route
+  # cannot be: its model is the AGENT DIR's fact, not the route's, so `openai-codex-*` refuses by
+  # name here rather than exiting `unknown route` (which reads as "this route does not exist").
+  audit_route=${recorded_route:-$route}
+  [[ $trailer_source == model ]] || [[ -z $recorded_route ]] || trailer_source_note="run's recorded route '$recorded_route'"
+  case $audit_route in
+    luna|sol|claude|deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode)
+      trailer=$(review_trailer "$audit_route") || { echo "no trailer for route '$audit_route'" >&2; exit 2; }
+      trailer_mode=single
+      ;;
+    openai-codex-*)
+      echo "trailer audit REFUSED: run $run is on subscription route '$audit_route', whose model comes from the agent dir's settings.json and is not recorded for this run -- job-check cannot name the trailer that route implies, so it refuses rather than auditing the one the BRIEF asserted (AGC-53)" >&2
+      trailer_mode=refused
+      red=1
+      ;;
+    any)
+      trailer_mode=allowed_set
+      trailer_pattern='Co-Authored-By: (Codex (gpt-6-luna|gpt-6-sol|deepseek-v4.1-flash)|Claude [A-Za-z0-9. ]+) <noreply@(openai|anthropic)\.com>'
+      ;;
+    none)
+      trailer_mode=none
+      ;;
+    *) echo "unknown route: $audit_route" >&2; exit 2 ;;
+  esac
+fi
 run_file=$CONTROLLER_RUNS_DIR/$run.jsonl
 done_file=$CONTROLLER_RUNS_DIR/$run.done
 receipt_file=$CONTROLLER_RUNS_DIR/$run.review
@@ -518,7 +570,11 @@ else
   if [[ -n $(git -C "$worktree" status --short 2>/dev/null) ]]; then
     echo 'DIRTY WORKTREE:'; git -C "$worktree" status --short | head -5; red=1
   fi
-  if [[ $trailer_mode != none && $ahead != unknown ]]; then
+  if [[ $trailer_mode == refused ]]; then
+    # The refusal was announced above; the audit is skipped on purpose and `red` is already 1. Saying
+    # so here keeps the transcript honest about WHY no trailer lines follow.
+    echo "trailer audit skipped for $run: the run cannot be mapped to one trailer (see the refusal above)"
+  elif [[ $trailer_mode != none && $ahead != unknown ]]; then
     commits=$(git -C "$worktree" rev-list "$base..HEAD" 2>/dev/null) || { echo "COMMIT RANGE UNREADABLE: $base..HEAD"; commits=''; red=1; }
     bad=0
     while IFS= read -r commit; do
@@ -540,7 +596,10 @@ else
         bad=1
       fi
     done <<< "$commits"
-    if (( bad == 0 )); then echo "trailers OK (all commits incl. merges: $route)"; else red=1; fi
+    if (( bad == 0 )); then
+      echo "trailers OK (all commits incl. merges: $route)"
+      echo "trailer evidence: $trailer_source_note"
+    else red=1; fi
   fi
   if [[ $ahead =~ ^[0-9]+$ ]] && (( ahead > 0 )); then
     gate_log=''

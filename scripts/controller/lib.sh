@@ -1075,6 +1075,35 @@ review_trailer() {
   esac
 }
 
+# `trailer_shape_from_model` is the MODEL -> trailer-shape join (AGC-53). The run, not the route, is
+# the durable identity: route and model are two vocabularies with no join (`openai-codex-github2`
+# runs `gpt-6-luna`), so a route-keyed trailer map ships a FALSE fact and a later model change in
+# the agent dir would invalidate it silently. `h-pi-job.sh` records the model it actually launched
+# with; this maps that recorded model onto `review_trailer`'s shapes, and returns 1 -- a REFUSAL,
+# never a guess -- for a model it does not know.
+trailer_shape_from_model() {
+  case $1 in
+    gpt-6-luna) printf 'luna' ;;
+    gpt-6-sol) printf 'sol' ;;
+    deepseek-v4.1-flash) printf 'deepseek' ;;
+    ''|unknown) return 1 ;;
+    *) return 1 ;;
+  esac
+}
+
+# `trailer_shape_from_route` is the ROUTE -> trailer-shape join, kept ONLY for a run that recorded
+# no `.model` (launched before the record existed; AGC-50's `.transport` is the pattern). It answers
+# the shape the ROUTE implies for the single-trailer routes, and refuses on `openai-codex-*` because
+# that route's model is the AGENT DIR's fact, not the route's -- a caller with no recorded model
+# cannot audit a subscription route honestly, and saying so beats inventing a trailer (AGC-53).
+trailer_shape_from_route() {
+  case $1 in
+    luna|sol|claude|deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode)
+      printf '%s' "$1" ;;
+    *) return 1 ;;
+  esac
+}
+
 # --- one cross-harness role (AGC-10) -----------------------------------------
 #
 # `AGENT_ROLE` is the ONE selector for every harness; it answers the operator's
