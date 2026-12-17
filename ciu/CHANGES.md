@@ -21,6 +21,37 @@ the technical detail below it.
 
 ## [Unreleased]
 
+### Fixed
+- fix(ciu): CIU-252 — the S16.9 ownership record is found by ONE root-independent rule, and the
+  ownership fragment covers the MERGED service set. A deep CIU root below its Git top-level (the
+  `wp-aio` shape) is labelled again, and a mode's own service carries the label, so `ciu down` in
+  a managed worktree can stop the containers its own `ciu up --mode` started.
+- fix(ciu): CIU-163, CIU-222 — a standalone CIU root that is no Git repository, and a fresh
+  `git init` with no commit, record the Git-derived identity fields as ABSENT. The S16 family
+  steps that need a Git common directory (family lock, budget slot, managed-checkout record) are
+  skipped for a positively non-Git root; an indeterminate Git context still refuses loudly. S1.7's
+  `.ciu/` ignore check is skipped outside a work tree and still enforced inside one.
+- fix(ciu): CIU-167 — an absent derived primary CIU root means "no policy": no cap, no lock, no
+  lease TTL, and `ciu up` proceeds (operator decision 2026-12-17, option (a)). A CONFIGURED cap
+  that cannot be enforced still refuses loudly.
+
+### Adoption / Migration Notes
+- **No action needed** for a checkout with a record at its own CIU root and a Git family: the
+  lookup and the label order are unchanged for that shape.
+- **A managed worktree whose CIU root sits below its Git top-level** now labels its containers,
+  volumes and networks, and `ciu down` stops them again without `--force`. Everything already
+  running stays unlabelled until it is re-created by the next `ciu up`; `ciu clean` continues to
+  leave those legacy objects alone (S16.9's documented behaviour), so use
+  `docker compose -p <project> down --volumes` once for a stack started before this version.
+- **A standalone, non-Git instance root** (`/srv/<name>-instance`, a `get.py`/CMRU-installed
+  `standalone_root = true` root) needs no `git init`, no empty commit, no `.ciu/` ignore entry and
+  no `safe.directory`. Clear an existing `[S1.7]`/`[S16.3]`/`[S2.8]` workaround at your own pace:
+  keeping the repository is still supported, and the checks are unchanged inside one.
+- **Consumers that declared `[ciu.worktree]` in a linked-worktree-only CIU root** no longer abort
+  at `[S16.3] derived primary CIU root ... does not exist` when the primary checkout has no such
+  root. That is the absent-policy case: no cap applies until the root exists in the primary
+  checkout too.
+
 <!-- cmru: release history -->
 
 ## [7.29.0] - 2026-12-17
