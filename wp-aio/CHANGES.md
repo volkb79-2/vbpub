@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- Fix the multi-domain router rule: the published set now renders as OR-joined
+  single-parameter `Host`s — ``Host(`a`) || Host(`b`)`` — instead of
+  ``Host(`a`, `b`)``. Traefik's `Host` takes exactly one parameter, and a rule
+  it cannot parse **discards the whole router**, so a second domain answered
+  404 on every host, the canonical one included (measured 2026-12-17). One
+  domain still renders exactly ``Host(`x`)``. Routing no longer depends on the
+  certificate: with the OR form a name without DNS keeps the router answering
+  while ACME errors for that name (a documented limit, not a promise of TLS).
 - Fix fresh-volume bring-up: the `wordpress` service carries `CAP_FOWNER` and
   `CAP_DAC_OVERRIDE` again. Its image runs as root, chowns the volume to UID 33
   and then chmods and reads files it no longer owns, so on an EMPTY volume the
