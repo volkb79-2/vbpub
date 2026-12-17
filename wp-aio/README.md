@@ -4,6 +4,18 @@
 
 A standalone CIU root for one general-purpose WordPress site backed by MariaDB. It is designed to accept an empty installation, an official WordPress WXR export (content only), or a **full-site archive** from All-in-One WP Migration (`.wpress`: database, theme, plugins and uploads), through one `init`/`configure` pair (see [install, import, then publish](README.md#install-import-then-publish)). The templates contain no source-site domain, slug, or content assumptions.
 
+## Install it as a release
+
+This project ships as a self-contained, offline-installable **instance** (like `tls-edge`): a CIU root plus a `get.py` installer, one bundle per interpreter (`wp-aio-v<ver>-py313.tar.xz` / `-py314`). A fresh host runs
+
+```bash
+sudo python3 get.py install --version wp-aio-v<ver> --variant py313
+```
+
+and gets `<root>/bin/wp-aio` (the stack's launcher, running the stable `stack/` folder with the bundled `ciu`), `<root>/bin/ciu`, and one stable stack path across updates. The fresh-host steps, the three supported workflows (run it on the host itself, rename it to a new domain, restore as-is under the archive's own domain), updates and limits are in [docs/INSTALL.md](docs/INSTALL.md#installing-and-operating-wp-aio); what each receipt field means is in the [consumer guide](docs/CONSUMERS.md#how-the-hooks-interact).
+
+**No site content ships in the release.** No database, no WXR or `.wpress` archive, no uploads, no theme or plugin payload and no credential is part of a bundle: it carries the stack, its hooks, templates and docs, and the operator supplies their own export at `init --export` or `init --restore`. A release built against a `ciu` older than the `--mode` release installs but cannot install WordPress — the floor and the exact failure are in [docs/INSTALL.md](docs/INSTALL.md#7-limits).
+
 ## Wiring
 
 Only the `wordpress` service joins the external `ingress_public` network. Its `wp-aio-web` router serves plain HTTP inside the stack on port 80, while the host-side `tls-edge` owns public ports 80/443 and terminates TLS on `websecure`. The database stays on the private network. Neither service publishes a host port.
