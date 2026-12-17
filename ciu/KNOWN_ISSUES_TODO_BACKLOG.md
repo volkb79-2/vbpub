@@ -11,7 +11,10 @@ WITHDRAWN issue means the claimed product behavior was removed or never
 adopted after its premise was disproved; it must not remain described as a
 shipped capability.
 
-Last updated: 2026-12-16 — **CIU-250 and CIU-251 FIXED IN THIS BRANCH (PKG-1)** (filed earlier the
+Last updated: 2026-12-17 — **CIU-249 carve (b)/(c) FIXED IN THIS BRANCH (PKG-8)** (mode
+memory, the repeat refusal and the transition's residue ownership ship together; SPEC S7.12,
+`docs/CONSUMERS.md` §29 and `docs/DESIGN-GUIDE.md` carry the rule, the four-flow table and the
+reasoning). 2026-12-16 — **CIU-250 and CIU-251 FIXED IN THIS BRANCH (PKG-1)** (filed earlier the
 same day from operator reports against `voice-screen-share/jitsi-server`): `ciu status` now seeds
 from the root's own `ciu.env` through the same seam `resolve`/`exec` use, and its remedy no longer
 tells you to regenerate a file that already has every value; a bare `ciu up` in a
@@ -8323,9 +8326,11 @@ Docker?"), and 160 removes the input this entry is currently forced to fabricate
 
 ## CIU-249 — `--mode`: a named operational mode is not expressible; the pieces exist but never compose
 
-**Status:** OPEN — carve (a) SHIPPED 2026-12-16 (declarative modes, conditional render,
-`--mode` on both paths; SPEC S7.12/S8.1, `ciu/docs/CONSUMERS.md` §24). Carve (b) (mode
-memory + refuse-a-repeat) and carve (c) (transition owns residue) remain. · **Severity:**
+**Status:** FIXED 2026-12-17 — carve (a) shipped 2026-12-16 (declarative modes, conditional
+render, `--mode` on both paths; SPEC S7.12/S8.1, `ciu/docs/CONSUMERS.md` §29), and carve (b)
+(mode memory + refuse-a-repeat) plus carve (c) (the transition owns its residue) ship with it
+(PKG-8; SPEC S7.12, `docs/CONSUMERS.md` §29, `docs/DESIGN-GUIDE.md` "Why a completed one-time
+mode is the only refusal"). · **Severity:**
 medium for ciu, high for any stack with a one-time install step · Related: CIU-141
 (`ciu run --extend`), CIU-205 (`selection_record`), CIU-243 (hook lookup), CIU-242
 (per-stack reset).
@@ -8388,6 +8393,46 @@ ownership (piece 5) are carve (b)/(c). A mode's hooks and postcondition are
 likewise (b)'s surface, deliberately not declarable here rather than
 half-implemented.
 
+**Carve (b) and (c) as shipped (2026-12-17, PKG-8).** Piece 4 and piece 5 are closed:
+
+* **Mode memory** is `<stack>/.ciu/mode-record.json` (`mode_record.py`): one file per STACK (never
+  per root, so two stacks of a checkout never share or race over it), holding `last` and
+  `completed`, written only by a run that SUCCEEDED, after Compose reported success and the
+  transition reconciled. A failed run records nothing and never erases an earlier completion.
+  `ciu down`/`--stop` keep it (they stop containers, they do not uninstall); `ciu clean` and
+  `ciu up --reset` remove it with the stack's volumes and rendered configuration, so a cleaned
+  stack is installable again.
+* **Refuse-a-repeat** is the conjunction of the consumer's CURRENT `repeat = "refuse"` and this
+  stack's completion fact: exit 2, naming the completed mode, its timestamp, the record path and
+  `ciu down` as the remedy. A mode declared `allow`, or one that never completed here, is never
+  refused. Render-only paths (`--render-toml`, `--print-context`) are exempt; `--dry-run` refuses.
+  A bare `ciu up` REPORTS the recorded mode and never reselects it.
+* **The transition owns the residue** on a mode CHANGE: after a successful start, `up` removes
+  this stack's OWN containers whose service the new render no longer declares, reusing the
+  CIU-141/CIU-193 label proof (`_labels_prove_ownership`, shared with `clean`'s one-shot guard).
+  `ciu run` one-shots (`oneoff=True`) are never touched; another checkout's container is reported
+  and left running (shared deploy tags, CIU-104, make that ordinary); anything indeterminate
+  refuses the run. `clean` stays mode-agnostic and remains the volume backstop (a witness in
+  `tests/tests/test_ciu_249_mode_clean_backstop.py` removes a mode's volume with no transition
+  ever run).
+* **Operator's decided shape (2026-12-17):** reconcile is general, the deny is narrow (only a
+  repeat of an already-completed `repeat = "refuse"` mode, because adopting the deny generally
+  would make every mode change cost a full teardown — `--volumes` included — and the
+  `init` → `configure` → `up` flow impossible).
+* **Residue measured on this base, correcting an earlier report.** The `wp-aio` report of
+  2026-12-16 (before 7.29.0) saw TWO exited one-shot containers surviving `init` → `configure`
+  → `up`; measured read-only on 2026-12-17 against the live stacks, the residue is ONE exited
+  compose service container (`wp-aio-cgt2xh-cli-init`, service `wp-cli-init`,
+  `com.docker.compose.oneoff=False`, created by the mode overlay
+  `.ciu/rendered/ciu.compose.init.yml`) and it carries NO `ciu.instance`/`ciu.repo-root` labels
+  because it predates CIU-252 (PKG-6, `b787ed461`) — which is exactly why CIU-193's label proof
+  left it for `down`. Mode services created from this version on DO carry the labels (CIU-252), so
+  `down` can attribute them; the transition removes rather than stops, which is what releases the
+  volumes the container pins (CIU-3).
+* **Not built, and still not declarable:** per-mode hooks and a per-mode postcondition (carve
+  (a)'s note above). A consumer that needs a postcondition writes it in its own hook or reads
+  `ciu.mode` in a template.
+
 **Wanted** (the ordering matters; 1-3 are separable and 4 depends on them):
 
 1. **A mode is one unit, declared by the CONSUMER.** In the stack's `ciu.defaults.toml.j2` /
@@ -8426,9 +8471,13 @@ not give an ordering or a postcondition, which is what an install step actually 
 
 ## CIU-252 — a MODE OVERLAY's own services carry no CIU ownership label, so `ciu down` in a worktree refuses to stop the containers its own `ciu up --mode` just started
 
-**Status:** OPEN (reported 2026-12-17 by the `wp-aio` project controller from a real acceptance
-run on `ciu 7.28.1.dev4508+g5afb0d950`, which is CIU-249 carve (a); confirmed in source by the
-`ciu` controller) · **Severity:** high for any worktree instance that uses `--mode`, medium
+**Status:** FIXED IN THIS BRANCH (PKG-6, `b787ed461`, 2026-12-17) — `write_ownership_overlay`
+covers the MERGED service set (`merged_compose_texts=()`, `engine.py:2267`) and
+`_instance_record_root` (`engine.py:1836`) finds the record by ONE root-independent rule, so a
+worktree's `ciu down` stops the containers its own `ciu up --mode` started; CIU-249 carve (c)
+relies on that label proof (`_labels_prove_ownership`). (reported 2026-12-17 by the `wp-aio`
+project controller from a real acceptance run on `ciu 7.28.1.dev4508+g5afb0d950`, which is CIU-249
+carve (a); confirmed in source by the `ciu` controller) · **Severity:** high for any worktree instance that uses `--mode`, medium
 otherwise · Related: CIU-249 (named modes, carve (c) residue ownership), CIU-104 (per-instance
 deploy tags), S16.9 (ownership labels)
 
@@ -8916,3 +8965,31 @@ their side becomes OPTIONAL rather than load-bearing, which is why the fix is fi
 resolution step from the other direction — resolve 228's arithmetic to the SAME order rather than
 patching it separately. CIU-222/CIU-163 (non-git roots) exercise the walk's END, not this new
 anchored start; PKG-6 does not fix this entry.
+
+## CIU-255 — a `repeat = "refuse"` refusal is evaluated PER STACK, so a profile-mode `ciu up` can deploy stack 1 and then refuse on stack 2
+
+**Status:** OPEN (filed 2026-12-17 by the PKG-8 implementer while shipping CIU-249 carve (b)):
+low severity, real · Related: CIU-249 carve (b), CIU-141 and CIU-200 (which both collect their
+refusals UP FRONT for exactly this reason)
+
+**Why this is real.** `engine.main_execution` resolves the mode and evaluates the refusal before
+that STACK's first Docker mutation (SPEC S7.12), which is right for `ciu up --dir` but not atomic
+for profile mode: `deploy.action_deploy` runs one `main_execution` per selected stack, so a refusal
+raised by the second stack happens after the first stack has already started. The operator sees a
+partial run plus a config refusal.
+
+**What the shape of the fix is** (do not invent it again):
+- `action_clean` already builds `reset_refusals` / `one_shot_refusals` lists in its preflight
+  (`deploy.py`, "Step 2 ... a refusal found before anything is removed") by asking the per-stack
+  question for EVERY selected stack first, then refusing before the first mutation.
+- CIU-249's refusal is the same class of question (per-stack config + state fact), so it belongs
+  on that list: a preflight pass over the selection, calling
+  `mode_record.repeat_refusal(<stack>, mode.name, mode.repeat)` for each stack that will be
+  deployed, refusing (exit 2) before the first one starts. `engine.main_execution` keeps its own
+  check as the second line of defence (it is what makes the single-stack path safe).
+
+**Not fixed in PKG-8 deliberately.** It needs the mode resolved once for the whole selection in
+`action_deploy` before any stack runs, which is its own package-sized change to the deploy
+preflight, and the per-stack check already makes the single-stack path correct. Acceptance for the
+fix: a fixture root with two stacks and a completed `repeat = "refuse"` mode on the SECOND stack
+starts neither stack and exits 2 naming it.

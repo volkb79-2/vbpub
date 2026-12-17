@@ -1720,19 +1720,84 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
   later. `[deploy.profiles]` keeps its own axis unchanged: modes select a file
   set, profiles select a deployment scope (S7.4's "distinct concepts" rule).
   A mode's `env_overrides` are applied to the process environment for the
-  duration of the invocation and restored (no permanent mutation, S8.4). A
-  mode's `repeat` is a DECLARED precondition axis: carve (a) validates and
-  exposes it to templates as `ciu.mode.repeat`, and enforcing it needs the
-  mode memory of CIU-249 carve (b), which is a separate package. Residue a
-  mode transition leaves is CIU-249 carve (c)'s job: the `up` path still
-  passes no `--remove-orphans`.
-  **Known limit carried into carve (c):** CIU's generated fragments (secrets,
-  configfiles, governance, ownership labels, the gitdir mount and the
-  container-name ownership guard) are computed from the BASE render only.
-  A container that exists solely in a mode's overlay therefore carries no
-  CIU ownership labels and is not name-guarded; the mode overlay is the
-  consumer's own file, and the transition that would have to reconcile it
-  is carve (c)'s job (the residue note above).
+  duration of the invocation and restored (no permanent mutation, S8.4).
+  **The lifecycle — mode memory, the refusal, the transition (CIU-249 carve
+  (b)/(c)).** `repeat = "refuse"` marks a mode that must NEVER be re-run once
+  it has SUCCEEDED (a one-time install); `"allow"` (the default) is never
+  refused. Three parts, one mechanism:
+  * *The record* (`mode_record.py`) is `<stack>/.ciu/mode-record.json` — one
+    file per STACK, never per root, so two stacks of one checkout never share
+    or race over it. It holds `last` (the most recent completed mode) and
+    `completed` (every mode that completed, by name), and it is written ONLY by
+    a run that SUCCEEDED, after Compose reported success and the transition
+    reconciled. A failed run records nothing and never erases an earlier
+    completion. `.ciu` is already required to be gitignored (S1.7).
+  * *The refusal* (carve (b), the `(c-i)` shape) fires when the consumer's
+    CURRENT declaration is `repeat = "refuse"` AND that mode completed on this
+    stack: exit 2, naming the completed mode, its timestamp, the record path
+    and `ciu down` as the remedy. Both directions of the negative hold: a mode
+    declared `"allow"` is never refused, and a mode that never completed here
+    is never refused. Render-only paths (`--render-toml`, `--print-context`)
+    are exempt — they run no install and exist to inspect a stack, including
+    one already installed; every other path refuses, `--dry-run` included,
+    because the command itself is the repeat.
+  * *The transition* (carve (c-ii)) runs on a mode CHANGE — the resolved mode
+    differs from the recorded one, or no record exists yet, so a stack
+    deployed before this shipment has its residue cleared once. Right after a
+    successful compose start, `up` removes the containers of THIS stack's
+    compose project whose service the new render no longer DECLARES at all,
+    using Docker's own labels: `ciu run` one-shots
+    (`com.docker.compose.oneoff=True`) are never touched, and a container whose
+    labels do not prove this checkout's ownership (the CIU-141/CIU-193 rule,
+    S16.9) is REPORTED and left running. Everything indeterminate refuses the
+    run: a listing that cannot be read, a partial ID, an inspect that does not
+    identify exactly the listed container, or a removal that fails.
+  **The decided shape (operator, 2026-12-17).** RECONCILE is the GENERAL rule;
+  a DENY applies ONLY to repeating an already-completed `repeat = "refuse"`
+  mode. Reconcile is a SUPERSET of "refuse while the stack is running": it does
+  everything a deny would on a change without requiring a teardown. Adopting
+  the deny generally would make every mode change cost a full stack teardown —
+  and, with `--volumes`, its data — so the adoption flow
+  `--mode init` → `--mode configure` → bare `up` would become impossible: the
+  volume init had just created would have to be destroyed before configure
+  could run. The four flows:
+
+  | flow | shape | why |
+  |---|---|---|
+  | `--mode init` on a root whose init ALREADY SUCCEEDED (`repeat="refuse"`) | REFUSE, naming the completed mode and `ciu down` | a one-time install must never re-run (the wp-aio contract verbatim: "must exit cleanly and must NEVER re-install"); this is the only genuinely non-repeatable operation |
+  | `--mode init` → `--mode configure` → bare `up` on ONE root | RECONCILE | each step is a DIFFERENT mode; denying would force `ciu down --volumes` between steps and destroy the volume the init step created |
+  | switching one long-running mode to another on a live root | RECONCILE | the stack keeps running: the new render's services start, the services the new render no longer selects stop. A deny here would tax every deliberate mode change with a full teardown |
+  | re-running `up` with the SAME mode on a running stack | neither — ordinary reconcile | not a mode transition at all; `up` reconciles as it always did, and no new refusal applies |
+
+  **A bare `ciu up` REPORTS the recorded mode** (one `[INFO]` line naming it and
+  its timestamp) and never reselects it: reselecting a completed `refuse` mode
+  would silently re-run the install the refusal above forbids, and reselecting
+  any other recorded mode would make `up` depend on state instead of config.
+  The declared `[deploy] default_mode` stays the one deterministic answer.
+  **Lifetime:** `ciu down`/`--stop` keep the record — they stop containers, they
+  do not uninstall the stack; `ciu clean` and `ciu up --reset` remove it with
+  the stack's volumes and rendered configuration, because keeping it would
+  refuse a legitimate re-install of a stack that no longer exists. A record
+  that exists and cannot be read is INDETERMINATE: the refusal refuses, while
+  the report and the write warn instead of failing an `up` whose containers
+  already run.
+  **`clean` stays MODE-AGNOSTIC, required both ways.** A mode is a Compose
+  OVERLAY merged as a separate `-f`, so it can change SERVICES but never the
+  compose project (`compose_project_name` = `{project}-{env_tag}-{stack dir
+  basename}`). Clean's volume passes key on exactly that name — the
+  `{project}-{env_tag}-` prefix pass and the CIU-43
+  `label=com.docker.compose.project` pass — so no mode can make anything
+  invisible to clean; and a mode's own services carry the S16.9 ownership
+  labels too (CIU-252), so clean's one-shot guard attributes them instead of
+  refusing them. The transition is not a substitute for clean: with no
+  transition ever run, `clean` alone still removes a mode's volumes (the
+  backstop witness).
+  **Ownership labels cover the MERGED service set (CIU-252).** CIU's generated
+  fragments (secrets, configfiles, governance, ownership labels, the gitdir
+  mount and the container-name ownership guard) are computed from the merged
+  render including a mode's own overlays, and the instance record is found by
+  one root-independent rule, so a container that exists only in a mode's
+  overlay DOES carry the ownership labels and IS name-guarded.
   **In-template gate:** from the STACK render onward (stack TOML, compose,
   configfiles and hooks) a resolved mode puts `ciu.mode = { name, repeat }`
   in the render context, so a base template may branch
@@ -1757,7 +1822,8 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
   never silently overridden by a mode template. A mode's templates are
   resolved in each stack's own directory and are opt-in per stack: a stack
   that does not carry one keeps its base render and says so (never a silent
-  no-op).
+  no-op). The `up` path still passes no `--remove-orphans`; after a successful
+  mode CHANGE CIU removes this checkout's own residue itself (S7.12).
 
   *Why a separate overlay instead of injecting into the rendered
   `ciu.compose.yml` (informative):* both files are generated, but by

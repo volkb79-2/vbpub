@@ -21,6 +21,27 @@ the technical detail below it.
 
 ## [Unreleased]
 
+### Added
+- feat(ciu): CIU-249 carve (b) — a stack's MODE is a lifecycle fact. `<stack>/.ciu/mode-record.json`
+  records which mode last ran and that it SUCCEEDED (a state file, never a container), so a bare
+  `ciu up` reports the recorded mode, and `ciu up --mode <name>` REFUSES (exit 2, naming the
+  completed mode and `ciu down` as the remedy) when the mode is declared `repeat = "refuse"` and
+  has already completed on this stack. A mode declared `allow`, or one that never completed here,
+  is never refused; a failed run records nothing and never erases an earlier completion.
+- feat(ciu): CIU-249 carve (c-ii) — a mode CHANGE owns its residue. Right after a successful compose
+  start, `up` removes this stack's OWN containers whose service the new render no longer declares
+  (the exited one-shot init that otherwise pins the project's named volumes, CIU-3). It reuses the
+  CIU-141/CIU-193 label proof: `ciu run` one-shots are never touched, another checkout's
+  container is reported and left running, and anything indeterminate refuses the run. `clean`
+  stays mode-agnostic and remains the volume backstop.
+
+Note the operator's decided shape (2026-12-17): RECONCILE is the general rule for a mode change;
+DENY applies only to repeating an already-completed `repeat = "refuse"` mode, because adopting
+the deny generally would make every mode change cost a full stack teardown (`--volumes` included)
+and the `init` → `configure` → `up` adoption flow impossible. SPEC S7.12 and
+`docs/CONSUMERS.md` §29 carry the rule and the four-flow table; `docs/DESIGN-GUIDE.md` carries the
+reasoning and the rejected alternatives.
+
 ### Fixed
 - fix(ciu): CIU-252 — the S16.9 ownership record is found by ONE root-independent rule, and the
   ownership fragment covers the MERGED service set. A deep CIU root below its Git top-level (the
@@ -38,6 +59,16 @@ the technical detail below it.
 ### Adoption / Migration Notes
 - **No action needed** for a checkout with a record at its own CIU root and a Git family: the
   lookup and the label order are unchanged for that shape.
+- **Modes now have a lifecycle.** If you already declared `[deploy.modes]`: a bare `ciu up` now
+  prints one extra `[INFO] [CIU-249]` line naming the last completed mode (it still renders the
+  declared `default_mode`), and the first mode CHANGE after upgrading also sweeps residue from an
+  earlier mode (a stack with no record counts as a change, once). Nothing is refused until a mode
+  actually completes under this version. A stack whose data you remove with `ciu clean` /
+  `ciu up --reset` also loses its mode memory, so it can be installed again — that is the
+  intended behaviour, not a lost record.
+- **A record that exists but cannot be read** refuses the `repeat = "refuse"` mode it would
+  protect (remove `<stack>/.ciu/mode-record.json`, or run `ciu clean`). An ordinary `up` only
+  warns, so a corrupt file cannot block a stack that is already running.
 - **A managed worktree whose CIU root sits below its Git top-level** now labels its containers,
   volumes and networks, and `ciu down` stops them again without `--force`. Everything already
   running stays unlabelled until it is re-created by the next `ciu up`; `ciu clean` continues to
