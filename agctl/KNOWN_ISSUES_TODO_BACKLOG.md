@@ -2315,12 +2315,13 @@ never-handed-over session is primed with) rather than a repair.
 
 ## AGC-42 — the doctrine set has no manifest, so "which prompt file is authoritative" is answered by prose
 
-**State:** **ITEMS 1 AND 2 BUILT 2026-12-17 on `agc42-doctrine-manifest-20261217`, gating at
-`04241591e` (gate `rgw-20261217T111112-p2261799` ran on `20fa908c3`, and the branch then merged
-current `origin/main`); ITEM 3 (the skills-install gap) still undecided.**
-**The verdict TRANSFERS, MEASURED:** `git diff --stat 20fa908c3 04241591e -- scripts/controller`
-is EMPTY, because that merge-in touched only `agctl/` and `ciu/`. The five manifest tests also
-pass on `04241591e` (`5 passed`).
+**State:** **ITEMS 1 AND 2 MERGED 2026-12-17 as `ac347630e` (gate `rgw-20261217T111112-p2261799`
+PASS 665/665 on `20fa908c3`, `binding=verified`); ITEM 3 (the skills-install gap) still undecided.**
+**The verdict TRANSFERRED, and that was MEASURED twice, not assumed:** the branch merged current
+`origin/main` before the gate finished, so the PRE-merge check
+`git diff --stat 20fa908c3 04241591e -- scripts/controller` was EMPTY (the merge-in touched only
+`agctl/` and `ciu/`), and the POST-merge check `git diff --stat 04241591e ac347630e --
+scripts/controller` was EMPTY as well — the gated bytes and the merged bytes are the same tree.
 Measured 2026-12-16 (a fresh controller asked which of `BRIEF-TEMPLATE.md`,
 
 **WHAT LANDED.** `scripts/controller/doctrine-manifest.yaml` records, per artifact: role(s), the
