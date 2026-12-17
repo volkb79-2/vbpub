@@ -1642,6 +1642,43 @@ class TestRenderedInstaller:
         assert "/run/lock/ciu-enroll-authorized-keys.lock" in changes
         assert "CIU-237" in backlog
 
+    def test_ciu237_documents_the_ciu_writer_boundary_and_drops_the_over_promise(self):
+        """CIU-237's close condition, as a grep witness rather than an intention.
+
+        CIU cannot serialize the target account's own writes, so the documents
+        state (i) the lock serializes CIU writers only, (ii) the
+        final-check-to-`os.replace` race and its possible lost update, (iii) the
+        root-owned `/run/lock` host requirement, and (iv) nothing that promises
+        no concurrent change can be lost. The absence assertions are the grep
+        that shows the old over-promise CLAUSE is gone: a changelog that quotes
+        the promise while saying it was removed is not a promise.
+        """
+        spec = re.sub(
+            r"\s+", " ",
+            (CIU_ROOT / "docs" / "SPEC.md").read_text(encoding="utf-8"),
+        )
+        consumers = re.sub(
+            r"\s+", " ",
+            (CIU_ROOT / "docs" / "CONSUMERS.md").read_text(encoding="utf-8"),
+        )
+        changes = re.sub(
+            r"\s+", " ", (CIU_ROOT / "CHANGES.md").read_text(encoding="utf-8"),
+        )
+
+        for document in (spec, consumers):
+            assert "serializes CIU writers only" in document
+            assert "between the final check and atomic replacement can be lost" in document
+            assert "lost update" in document
+            assert "root-owned" in document and "not writable" in document
+            assert "cannot be lost" not in document
+            assert "no concurrent change" not in document
+        for document in (spec, consumers, changes):
+            assert "`/run/lock/ciu-enroll-authorized-keys.lock`" in document
+            # The over-promise was this CLAUSE, so the witness is the clause itself
+            # (a changelog quoting the promise as removed is not a promise).
+            assert "serializes updates and preserves unrelated bytes" not in document
+        assert "serializes CIU's own writes only" in changes
+
     def test_enroll_help_lists_exactly_the_ki24_flag_set(self):
         result = subprocess.run(
             [sys.executable, str(self.GET_PY), "enroll", "--help"],
