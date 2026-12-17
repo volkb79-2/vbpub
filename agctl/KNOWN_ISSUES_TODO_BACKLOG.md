@@ -1862,9 +1862,10 @@ never got it.
 
 ## AGC-36 — `PI_CTL_NAME` and its family are misnamed for a cross-harness contract, and a Claude pane cannot derive its role at all
 
-**State:** **ITEM 1 (the DERIVATION half) FIXED 2026-12-17 on `agc36-role-carrier-20261217`
-(`822d7af56`), GATING; ITEM 3 (the family mapping table) NOTED below; the `claude-window.sh`
-`--name` half and the aliases' RETIREMENT releases remain open.** Measured 2026-12-15
+**State:** **BOTH READER AND LAUNCHER FIXED 2026-12-17. The reader (`resume-read.sh` honours
+`CTX_ROLE`) is `822d7af56` -> `25e8cb370`, GATING; the launcher (`--name vbpub-<role>` carries
+the role) is `c07a3359d`, GATING. Item 3's family mapping table is NOTED below. The aliases'
+RETIREMENT releases and a codex starter remain open.** Measured 2026-12-15
 (operator-reported) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
 `pi-ctl-pane.sh:48,134`, `h-pi-pane.sh:134`, `claude-window.sh`, `resume-read.sh`,
 `ctx-hooks.py` `resolve_plan_role`, `lib.sh` `agent_role`, `CTX_HOOK_ROLE` / `AGENT_ROLE` /
@@ -1909,8 +1910,16 @@ is the way an alias becomes permanent, and this entry's own history is a lesson 
 state it had not measured.
 
 **STILL OPEN, and each is a mechanism rather than a rename:**
-1. `claude-window.sh --name vbpub-<role>` should SET `CTX_ROLE` from the name it was given,
-   so the operator's stated path works without a pre-set env var.
+1. ~~`claude-window.sh --name vbpub-<role>` should SET `CTX_ROLE`~~ — **DONE 2026-12-17
+   (`c07a3359d`, branch `agc36-name-role-20261217`, GATING).** `ctl new` pairs `--name
+   vbpub-<project>` WITH `CTX_ROLE=<project>`, so its own path always worked; the operator typing
+   that name BY HAND got a window title and no role. The launcher now derives the role from that
+   ONE documented shape, with three witnesses that keep it narrow: POSITIVE (the name derives),
+   NEGATIVE (**a plain window name derives NOTHING**, so no arbitrary name can silently claim to be
+   a project controller — the AGC-41 layer-2 misdirection arriving by another door), and
+   PRECEDENCE (an explicit `CTX_ROLE` always WINS over the name, so a launcher that already
+   decided is never overridden). Counterfactual: with only the launcher reverted the test fails
+   printing the old launch command with no `CTX_ROLE` in it at all.
 2. A codex pane starter carrying the same contract (none was measured).
 3. The aliases' retirement, per the discipline above.
 4. The witness item 4 asks for — a claude-window FIXTURE asserting the export — was not
@@ -2248,14 +2257,16 @@ classification of a verdict it already has in hand.
 
 ## AGC-41 — a session that has a role, a state dir and NO handover is told to run the MAIN controller's first action
 
-**State:** **LAYER 2 FIXED and merged 2026-12-17 (`580b916d9`); LAYER 1 BUILT (`4b61853ae`) and
-item 2 BUILT (`44280c01d`), BOTH GATING on `4b61853ae`'s and `2183e5388`'s suite lanes after each
-merged `origin/main`.** Measured 2026-12-16 by a fresh Claude session started as controller of a new
-project (`wp-aio`), and independently confirmed here · **Severity:** high · **Owner:** vbpub-agctl ·
+**State:** **LAYER 2 MERGED `580b916d9`; LAYER 1 MERGED `378250e1e` (gated `2cbc9a2db`, PASS,
+`binding=verified`); ITEM 2 (the prime path) GATING as `b367eeb77`.** See the two sections below
+for the measurements and the limits. Measured 2026-12-16 by a fresh Claude session started as
+controller of a new project (`wp-aio`), and independently confirmed here · **Severity:** high ·
+**Owner:** vbpub-agctl ·
 **Links:** `scripts/controller/hooks/ctx-hooks.py` `ROLE_RULE` and `resolve_handoff()`,
 `resume-read.sh`, AGC-35, AGC-34, AGC-36, worktree `agc3435-roles-20261216` (`1dbb1a8ad`)
 
-**LAYER 1 CLOSED IN CODE (`4b61853ae`).** The rule NAMED six roles
+**LAYER 1 MERGED (`378250e1e`; commit `4b61853ae`, gate `2cbc9a2db` PASS `binding=verified`).**
+The rule NAMED six roles
 (`platform, core, assay, hostobs, edge, rollback`) while disk DERIVED eleven, and the five it
 omitted were `agctl` (this controller's own role), `ciu`, `cmru`, `truenas` and `wp-aio` — the last
 being the very project whose fresh controller was misdirected. **A rule that reads authoritative
