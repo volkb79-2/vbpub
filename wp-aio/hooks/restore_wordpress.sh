@@ -112,8 +112,12 @@ at() {
 }
 
 # `field OFFSET LENGTH` -> the ASCII value of a fixed-width header field.
+#
+# The producer pads with NULs, so only NULs (and trailing line noise) are
+# removed: a name may legitimately contain a space (`my logo.png`), and a
+# blanket `tr -d ' '` would rename it.
 field() {
-	at "$1" "$2" | tr -d '\000\t\r\n '
+	at "$1" "$2" | tr -d '\000' | sed 's/[[:space:]]*$//'
 }
 
 step="db-ready"
