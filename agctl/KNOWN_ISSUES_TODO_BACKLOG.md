@@ -2588,7 +2588,22 @@ own files when it is ready.
 
 ## AGC-46 — the atomic self-compaction verb EXISTS and nothing uses it: the pressure hook still names the old helper, the skill still teaches the four-file ritual, and the forced-yield grace EATS the verb
 
-**State:** open, measured 2026-12-16 by the operator's own observation and re-verified here · **Severity:** high (the atomicity the programme paid for is bypassed by the path the agent is actually told to take) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py` (`--spec`, landed `8cdd9af1b`), `scripts/controller/hooks/ctx-hooks.py:670-690` (the pressure note's `launch` text), `ctx-hooks.py:1241,1269-1328,1471-1505` (`launch_ok`, `force_decision`), `agctl/src/agctl/skills/controller-handover/SKILL.md:59`, AGC-37, AGC-39, AGC-21 §16.1
+**State:** **CLOSED — VERIFIED IN THE CODE 2026-12-17, all four parts and the correction, by MEASUREMENT
+not by this heading. `a971afa94` is on `origin/main` and carries them.** The four wanted parts: (1) the
+pressure note names the ONE-call `ctl compact --spec -` form and keeps the helper only as the FALLBACK
+(`grep -c 'ctl compact --pane'` = 2, both in the INFORM/URGE notes); (2) `launch_ok` accepts the verb
+through `COMPACT_VERB_NAMES = ("ctl", "ctl-compact.py")` (2 occurrences), with the heredoc body treated
+as DATA via `command_before_heredoc_body`; (3) the SKILL teaches the ONE-call form (`grep -c
+'ctl compact --spec'` = 2, and it says the four-file form exists for a caller that cannot pipe); (4) the
+deny text carries the same one-call template. **The CORRECTION at the end of this entry is closed too,
+and it is the half that was only prose before:** the note's printed FALLBACK and the gate now AGREE.
+Measured directly by calling `launch_ok` — `… compact-resume.sh %63 g p log >log 2>&1 &` is **False**
+(the old relative log path, the very defect), the same command with the log INSIDE the state dir is
+**True**, `ctl compact … --spec - < spec.md` is **True**, and `… --spec - ; rm -rf x` is **False**.
+`test-ctx-hooks.sh` PASSes. **The lesson this ticket leaves behind is the one it was filed for:** the
+atomic verb existed and every path the agent was actually instructed to take bypassed it, so a fixed
+tool is not a fixed workflow until the TEXT the agent reads names it.
+· **Severity:** high (the atomicity the programme paid for is bypassed by the path the agent is actually told to take) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py` (`--spec`, landed `8cdd9af1b`), `scripts/controller/hooks/ctx-hooks.py:670-690` (the pressure note's `launch` text), `ctx-hooks.py:1241,1269-1328,1471-1505` (`launch_ok`, `force_decision`), `agctl/src/agctl/skills/controller-handover/SKILL.md:59`, AGC-37, AGC-39, AGC-21 §16.1
 
 **Operator, 2026-12-16, verbatim:** *"i see you updated at least in 3 tool calls HANDOFF.md, STATE.md,
 resume-prompt-… separately, so self-compaction is not yet atomic as intended. check. could a single call to
