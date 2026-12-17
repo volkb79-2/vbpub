@@ -20,6 +20,13 @@
 {% set _ = domains.append(entry) %}
 {% endfor %}
 {% set canonical = env.WP_AIO_CANONICAL_HOST if (env.WP_AIO_CANONICAL_HOST is defined and env.WP_AIO_CANONICAL_HOST) else wp_aio.public_host %}
+{# The set the PREVIOUS successful configure applied. The job rewrites every
+   host in it that this run DROPS to the new canonical, so a removed domain
+   leaves no stored link pointing at a host that no longer routes. #}
+{% set previous_hosts = [] %}
+{% for entry in (env.WP_AIO_PREVIOUS_HOSTS if (env.WP_AIO_PREVIOUS_HOSTS is defined and env.WP_AIO_PREVIOUS_HOSTS) else '').replace(',', ' ').split() %}
+{% set _ = previous_hosts.append(entry) %}
+{% endfor %}
 services:
   wp-cli-configure:
     image: {{ wp_aio.cli.image }}
@@ -46,6 +53,7 @@ services:
       WORDPRESS_DB_PASSWORD: "${WP_AIO_DB_PASSWORD:?CIU database secret is required}"
       WP_AIO_DOMAINS: "{{ domains|join(' ') }}"
       WP_AIO_CANONICAL_HOST: "{{ canonical }}"
+      WP_AIO_PREVIOUS_HOSTS: "{{ previous_hosts|join(' ') }}"
       WP_AIO_STATE_DIR: "/wp-aio-state"
       # Generated host-side by `bootstrap.sh configure` (hooks/wordpress_urls.py)
       # so the allowlist is validated data, not shell-quoted PHP.

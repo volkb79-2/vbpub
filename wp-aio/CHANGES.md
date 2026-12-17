@@ -2,6 +2,41 @@
 
 ## [Unreleased]
 
+- Correct the documentation to what the code does, and stop `init` inheriting the
+  caller's shell: the README no longer says the scaffold "does not start
+  containers" (the offline `ciu check` starts none; `bootstrap.sh` starts the
+  stack); the consumer guide no longer says container startup and content
+  import "belong to later work" or that `wordpress-salvage` output waits for a
+  separate import workflow (the `--export` route imports it), and it says host
+  validation runs in the `pre_compose` hook on every `ciu up`, not only in
+  `ciu check`; the design guide records that the import workflow IS this stack,
+  that canonical HTTPS was measured on 2026-12-17 (the open item is a fresh
+  two-name issuance), and that the drop box's sticky bit separates different
+  uids, while the two one-shots (both UID 33) are separated by their per-mode
+  receipt names. `cmd_init` now clears `WP_AIO_CANONICAL_HOST` as well as the
+  two input paths, so an ambient value can no longer retarget the install.
+
+- Fix the edge rule publishing a host the drop-in allowlist does not: the rule
+  was the stack's default host PLUS the `--domain` set, while the allowlist held
+  only `--domain`. After `configure --domain new.example` (before that name
+  resolves) the still-resolving default host redirected the admin to a host the
+  router would not serve correctly and DNS did not reach. A configured set now
+  **replaces** the default host (with no set, the default host alone is
+  published, exactly as before), so the edge rule, the drop-in allowlist and the
+  recorded set are one fact. `bootstrap.sh configure --help` warns that the
+  default host stops routing until a set names it, and the README, design guide
+  and consumer guide say the same.
+
+- Fix `configure` leaving a **dropped** domain behind: a set can shrink, and
+  content written while a previous domain was published still held
+  `https://dropped/...` while that host had stopped routing (with an ok
+  receipt). `bootstrap.sh` now reads the set the previous successful configure
+  applied from `domains.env` and passes it to the job as
+  `WP_AIO_PREVIOUS_HOSTS`; every previous host that is not in the new set is
+  rewritten to the new canonical, and the receipt's count is renamed from
+  `REWRITTEN` to `REWRITE_TARGETS` because it counts origins TARGETED, not
+  changed rows.
+
 - Add `init --restore FILE` (and `--theme-from-package`): import a **full-site**
   All-in-One WP Migration `.wpress` archive instead of WXR content. It runs CIU
   mode `init` (no second mode) and dispatches the same one-shot entrypoint to
