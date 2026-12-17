@@ -2871,7 +2871,15 @@ fix for it.
 
 ## AGC-52 — the estate header is BUILT and INJECTABLE and nothing injects it; monitors live only in prose
 
-**State:** open, operator-directed 2026-12-16 (*"session should always be started steerable ... `agctl`
+**State:** implemented 2026-12-17 (steps 1-5 of the decision doc §6) on branch
+`agc52-monitor-20261216`; gate: agctl `tests` PASS @`d9e2af2d0`
+(`rgw-20261217T044951-p3970609-tests-v1001`), `scripts/controller` `suite` PASS @`449685835`
+(`rgw-20261217T071148-p288790-suite-v1001`). Awaiting the series review; not merged, not released.
+**Residual (named, not fixed here):** (1) the pi harness's deny path is the `tmux-guard` CLI, not a
+PreToolUse event, so it records no `blocked-call` line yet (the decision names the PreToolUse hook);
+(2) `<state>/hooks/estate-<session>-<who>.json` is not pruned by `prune()` (one small file per
+session/agent, and pruning it would silently re-baseline the digest). · **Originally open**,
+operator-directed 2026-12-16 (*"session should always be started steerable ... `agctl`
 would notice via its event / monitor system inform you as controller at some time ... injects/supplies
 them batched to the agent for more efficiency"*) · **Severity:** high (a controller must poll for what
 the estate already computes, and its watches die with its context window) · **Owner:** vbpub-agctl ·
