@@ -2142,7 +2142,24 @@ classification of a verdict it already has in hand.
 
 ## AGC-41 — a session that has a role, a state dir and NO handover is told to run the MAIN controller's first action
 
-**State:** open, measured 2026-12-16 by a fresh Claude session started as controller of a new project (`wp-aio`), and independently confirmed here · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/hooks/ctx-hooks.py` `ROLE_RULE` (:307) and `resolve_handoff()` (:458), `resume-read.sh`, AGC-35, AGC-34, worktree `agc3435-roles-20261216` (`1dbb1a8ad`)
+**State:** **LAYER 2 FIXED and merged 2026-12-17 (`580b916d9`); layer 1 and the prime path REMAIN
+OPEN.** Measured 2026-12-16 by a fresh Claude session started as controller of a new project
+(`wp-aio`), and independently confirmed here · **Severity:** high · **Owner:** vbpub-agctl ·
+**Links:** `scripts/controller/hooks/ctx-hooks.py` `ROLE_RULE` and `resolve_handoff()`,
+`resume-read.sh`, AGC-35, AGC-34, worktree `agc3435-roles-20261216` (`1dbb1a8ad`)
+
+**Layer 2 CLOSED — the misdirection is gone.** `resolve_handoff()` returned `<state>/HANDOFF.md`,
+MAIN's, for EVERY session. It now derives the path from the ROLE by the rule `plan_path` ALREADY
+used for the plan (a project role reads `<state>/<role>/HANDOFF.md`, main reads
+`<state>/HANDOFF.md`), and `read_order()` reports an absent project handover as
+`NO HANDOVER YET for <role>`, naming the path, instead of substituting another project's material.
+**The asymmetry WAS the bug:** in one function `plan_path` derived the role and `resolve_handoff`
+ignored it. **Counterfactual:** against the original hook the new witness fails with `unexpected:
+HOSTILE-MAIN-FIRST-ACTION`. A **positive control** (a main session on the same fixture) caught the
+first fixture putting main's marker in a file nothing reads — three green negatives were worth
+nothing until that positive existed. Gated `40ed0190b`, PASS 665/665, 2543 s.
+**LAYER 1 and item 2 (the prime path) are untouched and still open** — `ROLE_RULE`'s literal role
+list, and the `agctl controller prime` / `resume-read.sh --prime` verb.
 
 **Problem (measured, two layers, neither covered by AGC-35).** AGC-35 asks for the `new` VERB. That verb
 creates the state dir; it does not address what a session READS once it exists.
@@ -2191,7 +2208,23 @@ never-handed-over session is primed with) rather than a repair.
 
 ## AGC-42 — the doctrine set has no manifest, so "which prompt file is authoritative" is answered by prose
 
-**State:** open, measured 2026-12-16 (a fresh controller asked which of `BRIEF-TEMPLATE.md`,
+**State:** **ITEMS 1 AND 2 BUILT 2026-12-17 on `agc42-doctrine-manifest-20261217` (`09f1ebfbe`,
+rebased onto `580b916d9` as `20fa908c3`), GATING; ITEM 3 (the skills-install gap) still undecided.**
+Measured 2026-12-16 (a fresh controller asked which of `BRIEF-TEMPLATE.md`,
+
+**WHAT LANDED.** `scripts/controller/doctrine-manifest.yaml` records, per artifact: role(s), the
+workflow step, and `delivery: appended-by-wrapper | written-by-controller` — the distinction that
+decides whether a rule is sent TWICE. Every path was MEASURED from a `SCRIPT_DIR/<name>.md` a wrapper
+really resolves, not copied from prose. `tests/test-doctrine-manifest.py` refuses drift in BOTH
+directions (a wrapper-resolved `.md` missing from the manifest, and a manifest entry claiming to be
+appended that no wrapper appends), and pins the `(mode, role)` selection ORDER — implementer, then
+review, then series-reviewer LAST, because last-matching wins.
+**My own first entry was WRONG and the test caught it:** `review-prompt-rules.md` was listed as
+appended by `h-claude-review.sh`/`codex-review.sh`. Those are ADJUDICATORS that delegate the job to
+`h-claude-job.sh`/`h-codex-job.sh`, and the JOB wrapper selects the rule file. **Counterfactual both
+ways:** renaming a manifest entry fails 4 tests; making a wrapper stop resolving a file fails 2.
+Registered in `run-suite.sh`, which enumerates pytest files EXPLICITLY — an unregistered test file
+there is silently skipped, which would have made the manifest's "it is checked" claim false.
 `impl-run-and-selfcheck-block.md` and `finisher-generic.md` is current) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/README.md` (:150, stale `TOPICS` prose — fixed on `agc3435-roles-20261216`), `scripts/controller/*.md`, `h-pi-job.sh` (which files the wrapper APPENDS), `agctl/src/agctl/skills/controller-handover/SKILL.md`, AGC-41
 
 **Problem (measured).** The prompt instruction files are real and current, but the only index is
