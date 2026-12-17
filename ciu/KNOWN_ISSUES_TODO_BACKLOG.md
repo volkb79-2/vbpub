@@ -8410,14 +8410,14 @@ Traced in source and CONFIRMED by the `ciu` controller:
   -> `_owner_verdict` refuses every container, running ones included, and `ciu down` is a
   **no-op for the whole stack, not just mode containers.**
 
-The record in this case is ALSO **STALE**: it carries `ciu_root_offset: "."` while the CIU root is
-now `wp-aio/` (written for an earlier layout, never regenerated after the stack moved). The
-offsets machinery (`workspace.py:185`, `worktree.py:394-401`) loads it fine — the loading side is
-sound; the stored identity is out of date.
+**SUPERSEDED — I first wrote that the record was "STALE" (`ciu_root_offset: "."` vs a deep CIU
+root). `wp-aio` disproved that by re-testing with the offset set to the deep root and getting the
+SAME refusal. See square (b) below for the verified trigger; do not implement against the stale
+theory.**
 
 **RULED OUT (do not spend a cycle re-testing):** copying the record into `wp-aio/` makes CIU
-refuse with `[S16] ready record lacks a closed runtime identity`. The record must stay at the repo
-root; the offset is how a deeper root is reached.
+refuse with `[S16] ready record lacks a closed runtime identity` — and that refusal is
+offset-independent (square (b)).
 
 **Open questions the owner must answer before implementing** (`wp-aio` asked these, the `ciu`
 controller endorses them):
@@ -8431,6 +8431,47 @@ controller endorses them):
 
 **Scope note:** (a) is the OVERLAY gap from the original report; this second cause is a
 IDENTITY-RESOLUTION gap and affects a stack EVEN WITHOUT modes. Fix both, or split the ticket.
+
+### 252(b) — CORRECTION to what the `ciu` controller first wrote here (measured by `wp-aio`, verified by me)
+
+My first text blamed a STALE `ciu_root_offset`. **That is wrong, and the ticket must not be
+implemented against it.** `wp-aio` re-tested with `ciu_root_offset: "wp-aio"` — the value CIU's
+own `_ciu_root_offset` computes from the deep root — and got the SAME refusal. The offset does
+describe the deep root correctly; the lookup never gets there.
+
+**Verified in source (`ciu/src/ciu/worktree.py:946-951`):** the refusal triggers on
+`state == "ready"` AND `runtime == (None, None)` AND `_ciu_root_marker_present(path.parent)` —
+**not** on the offset. So the record is valid only where CIU never looks (the git top-level) and
+refused where CIU does look (the resolved env root, which is the deep CIU root).
+
+**Q3 ANSWERED — and it must NOT go in the ticket as a remedy:** `ciu env generate` run in the CIU
+root does **NOT** rewrite the offset. Measured: rc 0, `ciu_root_offset` still `'.'`,
+`ciu.worktree-instance.json` and `ciu.instance.generated.toml` both byte-identical. It is also
+**not read-only** — it reconnects the devcontainer to the project network. So "run
+`ciu env generate` in the CIU root" is NOT the remedy; do not ship that advice.
+
+**The two defects STACK, in this order:**
+1. `workspace_ownership_labels` looks for the record at `resolve_env_root`'s answer (the deep
+   CIU root), but the record can only legitimately live at the git top-level — so the lookup
+   **misses** and NO overlay is written. Nothing is labelled, base services included.
+2. Even if the lookup hit, `write_ownership_overlay` builds from the BASE text only, so a mode's
+   own service would still be missed.
+
+**Remedy shapes (a design decision for the owner, not for this filing):**
+- (i) look for the record at the git TOP-LEVEL rather than at the resolved env root, so the
+  record's location and the lookup agree again for a deep-CIU-root project; **or**
+- (ii) permit a ready/null-runtime record that sits beside a CIU root marker — or populate the
+  runtime identity at the moment `ciu env generate` connects the network, when it already knows
+  the network name.
+
+**Do NOT** implement (ii) as "relax the refusal" without saying what replaces it: the refusal
+exists to stop a half-written identity from becoming authoritative, so a relaxation must either
+close the identity or prove the marker cannot be a different root's.
+
+**Corroboration that this is structural, not a stale-file accident:** `wp-aio/ciu.global.toml`
+`[ciu.instance.generated]` has `repo_root` and `physical_repo_root` both equal to the DEEP root,
+consistent with `resolve_env_root` — so the facts agree with the lookup, and only the record's
+required location disagrees.
 
 ## CIU-250 — `ciu status` is the ONE verb that never seeds from the root's own `ciu.env`, and its remedy text is false
 
