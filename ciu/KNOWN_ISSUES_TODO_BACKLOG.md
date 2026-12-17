@@ -8674,8 +8674,8 @@ record for that issue. · **Severity:** High — it blocked ANY ciu release whos
 (the restricted forced-command feature), CIU-24 / KI-24 (enroll).
 
 **Observed (measured 2026-12-17 by the `ciu` controller during the ciu 7.29.0 release).** The
-coverage lane passed; the `enroll` lane then failed `6 failed, 5 passed, 152 deselected`, and
-every `TestEnrollAgainstRealSystem` case died with:
+coverage lane passed; the `enroll` lane then failed `6 failed, 5 passed, 152 deselected`, and all
+six `TestEnrollAgainstRealSystem` cases died with:
 
     err CIU lock directory /run/lock must be root-owned and not writable by other users.
     assert 2 == 0
