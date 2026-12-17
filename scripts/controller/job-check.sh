@@ -133,7 +133,15 @@ if [[ $trailer_source == model ]]; then
   if trailer_shape=$(trailer_shape_from_model "$recorded_model"); then
     trailer=$(review_trailer "$trailer_shape") || { echo "no trailer for shape '$trailer_shape'" >&2; exit 2; }
     case $route in
-      any|none) : ;;  # the caller's explicit set/none mode is honoured below
+      any|none)
+        # The caller asked for a SET or for nothing. A model record cannot be used to check a set
+        # (the set legitimately contains other trailers) and must not be used to check `none`,
+        # so the designation stays the caller's. BUT the MAPPED evidence has to survive: the block
+        # below falls through to the route case, and without the two lines here it read
+        # `audit_route=openai-codex-github2` and REFUSED a run whose model it had just mapped --
+        # claiming that model "is not recorded for this run" when it was. Measured 2026-12-17:
+        # `job-check.sh <run> <wt> any` refused a run whose `.model` said `gpt-6-luna`.
+        trailer_mode='' ;;
       *) trailer_mode=single; trailer_source_note="run's recorded model '$recorded_model'" ;;
     esac
   elif [[ $route == any || $route == none ]]; then
@@ -146,10 +154,26 @@ if [[ $trailer_source == model ]]; then
     red=1
   fi
 fi
+if [[ -z $trailer_mode && -n $trailer ]]; then
+  # The run RECORDED a model and it MAPPED, and the caller asked for a set (`any`) or for nothing
+  # (`none`). That is not a failure to identify the model -- the identification SUCCEEDED above and
+  # `$trailer` holds its answer. Fall through to the caller's own mode, never to the route case,
+  # because the route case would refuse `openai-codex-*` on the false premise that the model is
+  # unknown. `$trailer` is then the run's evidence and the caller's set/none still governs.
+  trailer_source_note="run's recorded model '$recorded_model' -> $trailer_shape (audited against the caller's '$route' mode)"
+  case $route in
+    any)
+      trailer_mode=allowed_set
+      trailer_pattern='Co-Authored-By: (Codex (gpt-6-luna|gpt-6-sol|deepseek-v4.1-flash)|Claude [A-Za-z0-9. ]+) <noreply@(openai|anthropic)\.com>' ;;
+    none) trailer_mode=none ;;
+    *) echo "job-check: recorded model '$recorded_model' maps to '$trailer_shape', but the caller asked for '$route'; pass any|none or the matching single route" >&2; exit 2 ;;
+  esac
+fi
 if [[ -z $trailer_mode ]]; then
-  # No model record. A run that recorded a ROUTE still gets audited, but a subscription route
-  # cannot be: its model is the AGENT DIR's fact, not the route's, so `openai-codex-*` refuses by
-  # name here rather than exiting `unknown route` (which reads as "this route does not exist").
+  # NO model record, or one this map does not know. A run that recorded a ROUTE still gets audited,
+  # but a subscription route cannot be: its model is the AGENT DIR's fact, not the route's, so
+  # `openai-codex-*` refuses by name here rather than exiting `unknown route` (which reads as
+  # "this route does not exist").
   audit_route=${recorded_route:-$route}
   [[ $trailer_source == model ]] || [[ -z $recorded_route ]] || trailer_source_note="run's recorded route '$recorded_route'"
   case $audit_route in
