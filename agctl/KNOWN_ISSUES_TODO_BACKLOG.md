@@ -1862,9 +1862,10 @@ never got it.
 
 ## AGC-36 — `PI_CTL_NAME` and its family are misnamed for a cross-harness contract, and a Claude pane cannot derive its role at all
 
-**State:** **ITEM 1 (the DERIVATION half) FIXED 2026-12-17 on `agc36-role-carrier-20261217`
-(`822d7af56`), GATING; ITEM 3 (the family mapping table) NOTED below; the `claude-window.sh`
-`--name` half and the aliases' RETIREMENT releases remain open.** Measured 2026-12-15
+**State:** **BOTH READER AND LAUNCHER FIXED 2026-12-17. The reader (`resume-read.sh` honours
+`CTX_ROLE`) is `822d7af56` -> `25e8cb370`, GATING; the launcher (`--name vbpub-<role>` carries
+the role) is `c07a3359d`, GATING. Item 3's family mapping table is NOTED below. The aliases'
+RETIREMENT releases and a codex starter remain open.** Measured 2026-12-15
 (operator-reported) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
 `pi-ctl-pane.sh:48,134`, `h-pi-pane.sh:134`, `claude-window.sh`, `resume-read.sh`,
 `ctx-hooks.py` `resolve_plan_role`, `lib.sh` `agent_role`, `CTX_HOOK_ROLE` / `AGENT_ROLE` /
@@ -1909,8 +1910,16 @@ is the way an alias becomes permanent, and this entry's own history is a lesson 
 state it had not measured.
 
 **STILL OPEN, and each is a mechanism rather than a rename:**
-1. `claude-window.sh --name vbpub-<role>` should SET `CTX_ROLE` from the name it was given,
-   so the operator's stated path works without a pre-set env var.
+1. ~~`claude-window.sh --name vbpub-<role>` should SET `CTX_ROLE`~~ — **DONE 2026-12-17
+   (`c07a3359d`, branch `agc36-name-role-20261217`, GATING).** `ctl new` pairs `--name
+   vbpub-<project>` WITH `CTX_ROLE=<project>`, so its own path always worked; the operator typing
+   that name BY HAND got a window title and no role. The launcher now derives the role from that
+   ONE documented shape, with three witnesses that keep it narrow: POSITIVE (the name derives),
+   NEGATIVE (**a plain window name derives NOTHING**, so no arbitrary name can silently claim to be
+   a project controller — the AGC-41 layer-2 misdirection arriving by another door), and
+   PRECEDENCE (an explicit `CTX_ROLE` always WINS over the name, so a launcher that already
+   decided is never overridden). Counterfactual: with only the launcher reverted the test fails
+   printing the old launch command with no `CTX_ROLE` in it at all.
 2. A codex pane starter carrying the same contract (none was measured).
 3. The aliases' retirement, per the discipline above.
 4. The witness item 4 asks for — a claude-window FIXTURE asserting the export — was not
