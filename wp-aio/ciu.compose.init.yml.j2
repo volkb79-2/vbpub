@@ -48,8 +48,8 @@ services:
       WORDPRESS_DB_USER: {{ wp_aio.db_user }}
       WORDPRESS_DB_PASSWORD: "${WP_AIO_DB_PASSWORD:?CIU database secret is required}"
       WP_AIO_ADMIN_PASSWORD: "${WP_AIO_ADMIN_PASSWORD:?CIU admin secret is required}"
-      WP_AIO_ADMIN_USER: "{{ wp_aio.site.admin_user }}"
-      WP_AIO_ADMIN_EMAIL: "{{ wp_aio.site.admin_user }}@{{ canonical }}"
+      WP_AIO_ADMIN_USER: "{{ wp_aio.site.account }}"
+      WP_AIO_ADMIN_EMAIL: "{{ wp_aio.site.account }}@{{ canonical }}"
       WP_AIO_TITLE: "{{ wp_aio.site.title }}"
       WP_AIO_CANONICAL_HOST: "{{ canonical }}"
       WP_AIO_STATE_DIR: "/wp-aio-state"

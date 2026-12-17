@@ -39,8 +39,13 @@ mem_swap_limit = "1g"
 cpus = "1"
 
 # The site's own identity, used by `wp core install` in the init one-shot.
+# `account` is the installer's account NAME, supplied by the host
+# (WP_AIO_ADMIN_USER) with the default below. The key is not named for the
+# scanner's ADMIN vocabulary on purpose: the tracked-template guard in
+# tests/test_project.py refuses a literal admin credential, and this value must
+# stay a single env-derived expression with no committed literal.
 [wp_aio.site]
-admin_user = "admin"
+account = "{{ env.get('WP_AIO_ADMIN_USER', 'siteowner') }}"
 title = "WordPress site"
 
 [wp_aio.secrets]

@@ -1,2 +1,17 @@
 # Host-owned override of the shipped bootstrap defaults (never committed).
 bootstrap.env.local
+
+# CIU-generated artifacts for this root. The repository root already ignores
+# them; CIU's own gitignore-gap check reads the CIU root's .gitignore, so a
+# root that carries any .gitignore must carry these too (a project that is
+# extracted on its own keeps working).
+ciu.env
+ciu.global.toml
+ciu.global.instance.toml.j2
+ciu.instance.generated.toml
+**/.ciu/
+**/.ciu.worktree-instance.json.*.tmp
+**/.ciu.global.instance.toml.j2.*.tmp
+**/ciu.compose.yml
+**/ciu.toml
+ciu.worktree-instance.json
