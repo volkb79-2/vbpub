@@ -740,13 +740,58 @@ def test_a_collision_not_involving_the_handoff_is_refused_too(compact, state_dir
     assert "--handoff" not in message
 
 
-def test_a_nested_target_inside_the_state_dir_is_allowed(compact, state_dir):
-    # The rule is containment, not flatness: this verb writes only these six names today, but a
-    # subdirectory is still inside, and refusing it would be a new limit the finding never asked
-    # for. `write_atomic` creates the parent, so the nested case works.
-    resolved = compact.resolve_write_targets(state_dir, _names(log="sub/helper.log"))
-    assert resolved["log"] == (state_dir / "sub" / "helper.log").resolve()
+def test_a_nested_target_inside_the_state_dir_is_now_refused(compact, state_dir):
+    """REVERSED by AGC-63's decision (A) "bare filename only" -- and the reversal IS the finding.
+
+    This test used to permit `--log sub/helper.log` ("the rule is containment, not flatness, and
+    refusing it would be a new limit the finding never asked for"). That was right about escapes and
+    silent about the actual defect: the reporter's `--prompt .controller-state/wp-aio/prompt.txt` IS
+    a separator-bearing relative name, so the two cases are one class seen twice, and the first fix
+    (option (A)) cannot be written without covering this one. A plain nested target never produced
+    the doubling, which is why it survived; it is still a caller-relative path the verb would
+    reinterpret, so it now refuses like every other relative path. BARE names are unaffected.
+    """
+    with pytest.raises(compact.Refusal, match="BARE FILE NAMES"):
+        compact.resolve_write_targets(state_dir, _names(log="sub/helper.log"))
+    # The ordinary path is untouched: a bare name still resolves exactly where it always did.
+    resolved = compact.resolve_write_targets(state_dir, _names())
     assert resolved["handoff"] == (state_dir / "HANDOFF.md").resolve()
+    assert resolved["log"] == (state_dir / "compact-launch.log").resolve()
+
+
+def test_a_caller_relative_path_that_repeats_a_state_component_is_refused(compact, state_dir):
+    """AGC-63, reproduced arithmetically first and then here: a caller-relative path is RE-ROOTED.
+
+    The reporter passed `--prompt .controller-state/wp-aio/compact-prompt.txt`. `state_dir / name`
+    NESTS that inside the root, so the containment test PASSES (it rejects escapes, and this does
+    not escape) and `write_atomic`'s `mkdir(parents=True)` CREATES the doubled directory inside a
+    tracked tree. The refusal must name the given path AND the landing place, so the caller can tell
+    what the verb would have done rather than guess.
+    """
+    nested = ".controller-state/wp-aio/compact-prompt.txt"
+    with pytest.raises(compact.Refusal, match="BARE FILE NAMES") as caught:
+        compact.resolve_write_targets(state_dir, _names(prompt=nested))
+    message = str(caught.value)
+    assert nested in message, message
+    assert "compact-prompt.txt" in message, "the refusal must name the BARE name that would work"
+    assert "Nothing was reinterpreted and nothing was written" in message, message
+    # The PRE-EXISTING case still keeps its older message: an absolute name is the containment test's
+    # refusal, not this one, so callers' handling of `/etc/passwd` is unchanged.
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(log="/etc/passwd"))
+
+
+def test_a_re_rooting_refusal_leaves_the_caller_tree_untouched(compact, state_dir):
+    """The side effect is half the defect: the doubled directory was CREATED before the refusal.
+
+    `resolve_write_targets` runs before any write and, on this path, before `preflight`, so a
+    refusal here cannot have created anything -- asserted by listing the tree before and after.
+    """
+    before = sorted(p.relative_to(state_dir) for p in state_dir.rglob("*"))
+    with pytest.raises(compact.Refusal):
+        compact.resolve_write_targets(state_dir, _names(prompt="state/compact-prompt.txt"))
+    after = sorted(p.relative_to(state_dir) for p in state_dir.rglob("*"))
+    assert after == before, f"a refusal CREATED {set(after) - set(before)}"
 
 
 def test_every_write_target_is_covered_not_just_the_first(compact, state_dir):
