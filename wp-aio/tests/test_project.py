@@ -15,7 +15,7 @@ import yaml
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
-from hooks.validate_public_host import validate_config  # noqa: E402
+from hooks.validate_public_host import run, validate_config  # noqa: E402
 
 DEFAULTS = PROJECT / "ciu.defaults.toml.j2"
 COMPOSE = PROJECT / "ciu.compose.yml.j2"
@@ -204,6 +204,31 @@ def test_public_host_must_be_a_bare_hostname() -> None:
     config = _config()
     config["wp_aio"]["public_host"] = "https://wp-aio.example.test/path"
     assert validate_config(config, None)
+
+
+def test_the_pre_compose_hook_refuses_an_invalid_public_host() -> None:
+    """`run` is what `ciu up` calls; `validate_config` only runs inside `ciu check`.
+
+    A `PUBLIC_FQDN` carrying a port renders ``Host(`wp-aio.example.test:443`)``,
+    a rule traefik cannot parse, and an unparseable rule DISCARDS THE WHOLE
+    ROUTER -- so the site answers 404 on every host while `configure` still
+    writes an ok receipt. Parsing the config is not validating it: the hook must
+    abort `ciu up` before compose rendering.
+    """
+    for bad in ("example.test:443", "https://example.test/path", "two words.example"):
+        with pytest.raises(ValueError) as refused:
+            run({"wp_aio": {"public_host": f"wp-aio.{bad}"}}, None)
+        assert "wp_aio.public_host" in str(refused.value), refused.value
+        assert bad in str(refused.value), (
+            f"the refusal must name the offending value: {refused.value}"
+        )
+    with pytest.raises(ValueError) as refused:
+        run({"wp_aio": {"public_host": "wp-aio.example.test",
+                        "public_hosts": "good.example bad.example:8443"}}, None)
+    assert "public_hosts" in str(refused.value), refused.value
+    # The legitimate state must not be refused: a healthy config passes untouched.
+    assert run({"wp_aio": {"public_host": "wp-aio.example.test",
+                           "public_hosts": "a.example b.example"}}, None) == {}
 
 
 def test_root_marker_is_an_independent_no_certificate_root() -> None:
