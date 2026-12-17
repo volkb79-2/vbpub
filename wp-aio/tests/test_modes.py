@@ -1,0 +1,415 @@
+"""Contract tests for the `init` / `configure` operational modes (CIU-249).
+
+The modes are declared in ``ciu.global.defaults.toml.j2``, the one-shot services
+live in the two mode overlays, and the WordPress work is done by the hook
+scripts the overlays run (``hooks/init_wordpress.sh`` / ``hooks/configure_wordpress.sh``).
+These tests are offline: ``php`` is not installed in the gate image and no
+Docker is reachable, so the "runtime" contract is witnessed against the REAL
+artifacts (rendered templates, the hook scripts under stub tools, and the
+generated drop-in) rather than against a copy of them.
+"""
+from __future__ import annotations
+
+import importlib.util
+import os
+import re
+import stat
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import jinja2
+import pytest
+import yaml
+
+PROJECT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT))
+
+GLOBAL = PROJECT / "ciu.global.defaults.toml.j2"
+COMPOSE = PROJECT / "ciu.compose.yml.j2"
+DEFAULTS = PROJECT / "ciu.defaults.toml.j2"
+INIT_OVERLAY = PROJECT / "ciu.compose.init.yml.j2"
+CONFIGURE_OVERLAY = PROJECT / "ciu.compose.configure.yml.j2"
+BOOTSTRAP = PROJECT / "bootstrap.sh"
+INIT_HOOK = PROJECT / "hooks/init_wordpress.sh"
+CONFIGURE_HOOK = PROJECT / "hooks/configure_wordpress.sh"
+URLS_MODULE = PROJECT / "hooks/wordpress_urls.py"
+
+
+def _render(path: Path, context: dict[str, Any]) -> str:
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
+    return env.from_string(path.read_text(encoding="utf-8")).render(**context)
+
+
+def _urls():
+    """Import hooks/wordpress_urls.py by path so a missing module fails one test."""
+    spec = importlib.util.spec_from_file_location("wp_aio_wordpress_urls", URLS_MODULE)
+    assert spec and spec.loader, f"missing {URLS_MODULE}"
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _config(**overrides: str) -> dict[str, Any]:
+    config = tomllib.loads(_render(DEFAULTS, {"env": {"PUBLIC_FQDN": "example.test", **overrides}}))["wp_aio"]
+    config["container_prefix"] = "wp-aio-test"
+    return config
+
+
+def _mode_context(mode: str) -> dict[str, Any]:
+    return {"mode": {"name": mode, "repeat": "allow"}}
+
+
+def _compose(mode: str, **env: str) -> dict[str, Any]:
+    return yaml.safe_load(
+        _render(COMPOSE, {"wp_aio": _config(**env), "ciu": _mode_context(mode), "env": dict(os.environ)})
+    )
+
+
+def _overlay(path: Path, **env: str) -> dict[str, Any]:
+    return yaml.safe_load(
+        _render(path, {"wp_aio": _config(**env), "ciu": _mode_context("configure"), "env": dict(os.environ)})
+    )
+
+
+# --------------------------------------------------------------------------
+# 1. mode declaration
+# --------------------------------------------------------------------------
+
+
+def test_root_declares_the_three_operational_modes() -> None:
+    config = tomllib.loads(GLOBAL.read_text(encoding="utf-8"))
+    deploy = config["deploy"]
+    assert deploy["default_mode"] == "normal", "a bare `ciu up` must name the steady-state mode explicitly"
+    modes = deploy["modes"]
+    assert set(modes) == {"normal", "init", "configure"}
+    assert modes["normal"]["compose_templates"] == [], "normal renders the base template only"
+    assert modes["init"]["compose_templates"] == ["ciu.compose.init.yml.j2"]
+    assert modes["configure"]["compose_templates"] == ["ciu.compose.configure.yml.j2"]
+    # `repeat` is DECLARED only: CIU-249 carve (a) exposes it but enforcement is
+    # carve (b). init's "refuse" is the intent our own hook script enforces.
+    assert modes["init"]["repeat"] == "refuse"
+    assert modes["configure"]["repeat"] == "allow"
+
+
+# --------------------------------------------------------------------------
+# 2. init publishes NOTHING (review finding #1)
+# --------------------------------------------------------------------------
+
+
+def test_normal_mode_publishes_the_site() -> None:
+    """Witness for the next test: the mode branch really does remove a surface."""
+    wordpress = _compose("normal")["services"]["wordpress"]
+    assert wordpress["labels"]["traefik.enable"] == "true"
+    assert wordpress["labels"]["traefik.http.routers.wp-aio-web.rule"] == "Host(`wp-aio.example.test`)"
+    assert wordpress["networks"] == ["private", "ingress_public"]
+
+
+def test_init_mode_render_carries_no_traefik_label() -> None:
+    compose = _compose("init")
+    labels = {
+        name: {key.lower() for key in (service.get("labels") or {})}
+        for name, service in compose["services"].items()
+    }
+    traefik = {name: keys for name, keys in labels.items() if any("traefik" in key for key in keys)}
+    assert traefik == {}, f"the init render must publish nothing: {traefik}"
+    assert compose["services"]["wordpress"]["networks"] == ["private"], (
+        "wordpress must not join the public ingress network while the installer is open"
+    )
+    assert "ports" not in compose["services"]["wordpress"]
+    assert "ports" not in compose["services"]["db"]
+
+
+def test_init_overlay_itself_carries_no_traefik_label() -> None:
+    text = INIT_OVERLAY.read_text(encoding="utf-8")
+    assert "traefik" not in text.lower(), "the init overlay must not (and cannot) restate edge labels"
+    overlay = _overlay(INIT_OVERLAY)
+    for service in overlay["services"].values():
+        assert not [key for key in (service.get("labels") or {}) if "traefik" in str(key).lower()]
+
+
+# --------------------------------------------------------------------------
+# 3. the overlay declares the one-shot with the measured container contract
+# --------------------------------------------------------------------------
+
+
+def test_init_overlay_declares_a_contained_one_shot() -> None:
+    overlay = _overlay(INIT_OVERLAY)
+    service = overlay["services"]["wp-cli-init"]
+    assert service["image"].startswith("wordpress:cli-")
+    assert service["image"].endswith("@sha256:" + _config()["cli"]["image"].split("@sha256:")[1])
+    # Measured (WRAPPER-PLAN 2026-12-17): the Alpine cli image is UID 82 while the
+    # WordPress volume is Debian UID 33, so the volume owner must run the job.
+    assert service["user"] == "33:33"
+    assert "private" in service["networks"]
+    assert "ingress_public" not in service["networks"]
+    assert "wordpress_data:/var/www/html" in service["volumes"]
+    assert service["depends_on"] == {
+        "db": {"condition": "service_healthy"},
+        "wordpress": {"condition": "service_healthy"},
+    }
+    assert service["restart"] == "no", "a one-shot must not restart"
+    assert service["security_opt"] == ["no-new-privileges:true"]
+    assert service["cap_drop"] == ["ALL"]
+    assert service["entrypoint"] == ["/bin/sh", "/wp-aio/hooks/init_wordpress.sh"]
+    assert "WP_AIO_ADMIN_PASSWORD" in service["environment"]
+    assert service["environment"]["WP_AIO_ADMIN_PASSWORD"].startswith("${WP_AIO_ADMIN_PASSWORD:")
+
+
+def test_configure_overlay_declares_a_contained_one_shot() -> None:
+    overlay = _overlay(CONFIGURE_OVERLAY)
+    service = overlay["services"]["wp-cli-configure"]
+    assert service["image"].startswith("wordpress:cli-")
+    assert service["user"] == "33:33"
+    assert "private" in service["networks"]
+    assert "wordpress_data:/var/www/html" in service["volumes"]
+    assert service["restart"] == "no"
+    assert service["cap_drop"] == ["ALL"]
+    assert service["security_opt"] == ["no-new-privileges:true"]
+    assert service["entrypoint"] == ["/bin/sh", "/wp-aio/hooks/configure_wordpress.sh"]
+    assert "WP_AIO_DOMAINS" in service["environment"]
+
+
+# --------------------------------------------------------------------------
+# 4. init hook: idempotency is enforced by the SCRIPT, not by `repeat`
+# --------------------------------------------------------------------------
+
+
+_STUB_WP = """#!/bin/sh
+printf '%s\\n' "$*" >> "$STUB_LOG"
+case "$1 $2" in
+  "core is-installed") exit "${STUB_INSTALLED_EXIT:-1}" ;;
+  "db check") exit 0 ;;
+  "core install") printf 'home=%s\\n' "https://${STUB_JUST_INSTALLED_HOST:-canonical.example}" > "$STUB_STATE" ;;
+  "option get") case "$3" in home|siteurl) sed -n "s/^$3=//p" "$STUB_STATE" 2>/dev/null ;; esac ;;
+  "option update") case "$3" in home|siteurl) printf '%s=%s\\n' "$3" "$4" >> "$STUB_STATE" ;; esac ;;
+  "plugin install") exit "${STUB_PLUGIN_EXIT:-0}" ;;
+  "search-replace") exit "${STUB_SEARCH_REPLACE_EXIT:-0}" ;;
+  "import "*) exit "${STUB_IMPORT_EXIT:-0}" ;;
+esac
+exit 0
+"""
+
+
+def _stub_wp(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    stub = bin_dir / "wp"
+    stub.write_text(_STUB_WP, encoding="utf-8")
+    stub.chmod(0o755)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(mode=0o777, exist_ok=True)
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "STUB_LOG": str(tmp_path / "wp.log"),
+        "STUB_STATE": str(tmp_path / "wp.state"),
+        "WP_AIO_STATE_DIR": str(state_dir),
+        "WP_AIO_CANONICAL_HOST": "canonical.example",
+        "WP_AIO_ADMIN_USER": "siteadmin",
+        "WP_AIO_ADMIN_PASSWORD": "stub-only-not-a-secret",
+        "WP_AIO_ADMIN_EMAIL": "siteadmin@canonical.example",
+        "WP_AIO_TITLE": "A generic site",
+        "WP_AIO_DB_RETRIES": "2",
+        "WP_AIO_DB_INTERVAL": "0",
+    }
+    return state_dir, env
+
+
+def _run_hook(script: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["sh", str(script)], env={**os.environ, **env}, capture_output=True, text=True, timeout=120
+    )
+
+
+def _wp_calls(tmp_path: Path) -> list[str]:
+    log = tmp_path / "wp.log"
+    return log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+
+
+def _receipt(state_dir: Path, mode: str) -> dict[str, str]:
+    path = state_dir / f"{mode}.receipt"
+    assert path.is_file(), f"no receipt written at {path}"
+    return dict(
+        line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines() if "=" in line
+    )
+
+
+def test_init_hook_is_idempotent_when_core_is_installed(tmp_path: Path) -> None:
+    state_dir, env = _stub_wp(tmp_path)
+    env["STUB_INSTALLED_EXIT"] = "0"
+    result = _run_hook(INIT_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    calls = _wp_calls(tmp_path)
+    assert "core is-installed" in calls, "the script must probe with `wp core is-installed`"
+    assert "core install" not in calls, "an installed site must never be re-installed"
+    receipt = _receipt(state_dir, "init")
+    assert receipt["STATUS"] == "ok"
+    assert receipt["STEP"] == "probe-installed"
+
+
+def test_init_hook_installs_an_empty_site(tmp_path: Path) -> None:
+    """Witness for the guard: the only difference is the probe's exit status."""
+    state_dir, env = _stub_wp(tmp_path)
+    env["STUB_INSTALLED_EXIT"] = "1"
+    result = _run_hook(INIT_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    calls = _wp_calls(tmp_path)
+    assert "core install" in calls
+    receipt = _receipt(state_dir, "init")
+    assert receipt["STATUS"] == "ok"
+    assert receipt["INSTALLED"] == "yes"
+
+
+def test_init_hook_refuses_loudly_when_the_importer_cannot_install(tmp_path: Path) -> None:
+    state_dir, env = _stub_wp(tmp_path)
+    env["STUB_INSTALLED_EXIT"] = "1"
+    env["STUB_PLUGIN_EXIT"] = "1"
+    export = tmp_path / "export.xml"
+    export.write_text("<rss/>", encoding="utf-8")
+    env["WP_AIO_IMPORT_FILE"] = str(export)
+    result = _run_hook(INIT_HOOK, env)
+    assert result.returncode != 0, "a failed import must never look like success"
+    receipt = _receipt(state_dir, "init")
+    assert receipt["STATUS"] == "failed"
+    assert receipt["STEP"] == "importer-install"
+
+
+# --------------------------------------------------------------------------
+# 5. configure: allowlist / Host-injection guard
+# --------------------------------------------------------------------------
+
+
+def test_allowlist_derives_urls_only_for_allowlisted_hosts() -> None:
+    urls = _urls()
+    allowed = ["alpha.example", "beta.example"]
+    php = urls.render_mu_plugin(allowed)
+    assert "evil.example" not in php, "an unlisted host must never reach the drop-in"
+    # the generated drop-in gates on membership, it does not merely list hosts
+    assert re.search(r"in_array\(\s*\$_SERVER\['HTTP_HOST'\]|in_array\(\s*\$host", php), php
+    assert "mu-plugins" in php or "add_filter" in php
+    monkey = urls.derived_site_url("evil.example", allowed)
+    assert monkey is None, "a Host outside the allowlist must not derive a URL"
+    assert urls.derived_site_url("beta.example", allowed) == "https://beta.example"
+    assert urls.render_mu_plugin(allowed) == php, "the generator is deterministic"
+
+
+def test_configure_hook_is_idempotent_and_rewrites_only_stale_origins(tmp_path: Path) -> None:
+    state_dir, env = _stub_wp(tmp_path)
+    env["STUB_INSTALLED_EXIT"] = "0"
+    (Path(env["STUB_STATE"])).write_text("home=https://old.example\nsiteurl=https://old.example\n", encoding="utf-8")
+    mu_plugin = state_dir / "wp-aio-urls.php"
+    mu_plugin.write_text("<?php // generated\n", encoding="utf-8")
+    env["WP_AIO_DOMAINS"] = "old.example canonical.example"
+    env["WP_AIO_MU_PLUGIN_SOURCE"] = str(mu_plugin)
+    env["WP_AIO_WP_ROOT"] = str(tmp_path / "html")
+    (tmp_path / "html/wp-content/mu-plugins").mkdir(parents=True)
+    result = _run_hook(CONFIGURE_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    calls = _wp_calls(tmp_path)
+    assert any("search-replace http://old.example" in call for call in calls), calls
+    assert (tmp_path / "html/wp-content/mu-plugins/wp-aio-urls.php").is_file()
+    assert _receipt(state_dir, "configure")["STATUS"] == "ok"
+
+    # Second run: stored URLs already canonical -> nothing is rewritten.
+    (tmp_path / "wp.log").write_text("", encoding="utf-8")
+    (Path(env["STUB_STATE"])).write_text(
+        "home=https://canonical.example\nsiteurl=https://canonical.example\n", encoding="utf-8"
+    )
+    result = _run_hook(CONFIGURE_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    calls = _wp_calls(tmp_path)
+    assert not [call for call in calls if call.startswith("search-replace")], (
+        f"a second configure must change nothing: {calls}"
+    )
+
+
+# --------------------------------------------------------------------------
+# 6. wrapper: help, refusals, no container start on a refusal
+# --------------------------------------------------------------------------
+
+
+_STUB_CIU = """#!/bin/sh
+printf '%s\\n' "$*" >> "$STUB_CIU_LOG"
+exit 0
+"""
+
+
+def _wrapper_env(tmp_path: Path) -> dict[str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    stub = bin_dir / "ciu"
+    stub.write_text(_STUB_CIU, encoding="utf-8")
+    stub.chmod(0o755)
+    return {"PATH": f"{bin_dir}:{os.environ['PATH']}", "STUB_CIU_LOG": str(tmp_path / "ciu.log"),
+            "WP_AIO_CIU": "ciu", "WP_AIO_POLL_INTERVAL": "1"}
+
+
+def _ciu_calls(tmp_path: Path) -> list[str]:
+    log = tmp_path / "ciu.log"
+    return log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+
+
+@pytest.mark.parametrize("argv", (["--help"], ["init", "--help"], ["configure", "--help"],
+                                 ["status", "--help"], ["up", "--help"]))
+def test_wrapper_help_works(argv: list[str]) -> None:
+    result = subprocess.run(["bash", str(BOOTSTRAP), *argv], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert "usage" in result.stdout.lower()
+
+
+def test_wrapper_refuses_a_missing_export_file(tmp_path: Path) -> None:
+    env = _wrapper_env(tmp_path)
+    missing = tmp_path / "no-such-export.xml"
+    result = subprocess.run(
+        ["bash", str(BOOTSTRAP), "init", "--export", str(missing)],
+        env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode != 0
+    assert "no-such-export.xml" in (result.stdout + result.stderr)
+    assert _ciu_calls(tmp_path) == [], "a refused export must not start anything"
+
+
+def test_wrapper_refuses_a_domain_that_is_not_a_bare_hostname(tmp_path: Path) -> None:
+    env = _wrapper_env(tmp_path)
+    for bad in ("https://site.example/path", "site.example:8443", "localhost", "-bad.example", "two words.example"):
+        result = subprocess.run(
+            ["bash", str(BOOTSTRAP), "configure", "--domain", bad],
+            env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
+        )
+        assert result.returncode != 0, f"{bad!r} must be refused"
+        assert bad in (result.stdout + result.stderr), "the refusal must name the offending value"
+    assert _ciu_calls(tmp_path) == [], "a refused domain must not start anything"
+
+
+def test_configure_hook_refuses_an_empty_domain_set(tmp_path: Path) -> None:
+    state_dir, env = _stub_wp(tmp_path)
+    env["STUB_INSTALLED_EXIT"] = "0"
+    env["WP_AIO_DOMAINS"] = "  "
+    mu_plugin = state_dir / "wp-aio-urls.php"
+    mu_plugin.write_text("<?php // generated\n", encoding="utf-8")
+    env["WP_AIO_MU_PLUGIN_SOURCE"] = str(mu_plugin)
+    env["WP_AIO_WP_ROOT"] = str(tmp_path / "html")
+    (tmp_path / "html/wp-content/mu-plugins").mkdir(parents=True)
+    result = _run_hook(CONFIGURE_HOOK, env)
+    assert result.returncode != 0, "an empty domain set must refuse, not install a no-op drop-in"
+    assert _receipt(state_dir, "configure")["STEP"] == "domain-set"
+    assert not (tmp_path / "html/wp-content/mu-plugins/wp-aio-urls.php").exists()
+
+
+def test_wrapper_reports_a_mode_whose_one_shot_never_finished(tmp_path: Path) -> None:
+    """The receipt is the postcondition: CIU-249 has none, so the wrapper owns it."""
+    env = _wrapper_env(tmp_path)
+    env["WP_AIO_INIT_TIMEOUT"] = "1"
+    result = subprocess.run(
+        ["bash", str(BOOTSTRAP), "configure", "--domain", "alpha.example"],
+        ["bash", str(BOOTSTRAP), "configure", "--domain", "alpha.example"],
+        env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode != 0, "the stub ciu never writes a receipt, so the wrapper must fail loudly"
+    assert "wp-cli-configure" in (result.stdout + result.stderr)
+    assert any("--mode configure" in call for call in _ciu_calls(tmp_path))
+    assert domains.is_file(), "the applied domain set must be persisted for `status`/`up`"
+    assert "alpha.example" in domains.read_text(encoding="utf-8")
+    assert stat.S_IMODE(domains.stat().st_mode) & 0o077 == 0, "the domain record is not world-readable"
