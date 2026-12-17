@@ -255,7 +255,7 @@ def test_configure_overlay_declares_a_contained_one_shot() -> None:
 # is exactly the cutover bug under test). bash's `${var//pat/rep}` is a literal
 # replace; a sed/awk one would be a regex on the dots of a hostname.
 _STUB_WP = """#!/usr/bin/env bash
-printf '%s\\n' "$*" >> "$STUB_LOG"
+printf '%s [admin-password:%s]\\n' "$*" "${WP_AIO_ADMIN_PASSWORD:+present}" >> "$STUB_LOG"
 case "$1 $2" in
   "core is-installed") exit "${STUB_INSTALLED_EXIT:-1}" ;;
   "db check") exit 0 ;;
@@ -364,6 +364,50 @@ def test_init_hook_refuses_loudly_when_the_importer_cannot_install(tmp_path: Pat
     receipt = _receipt(state_dir, "init")
     assert receipt["STATUS"] == "failed"
     assert receipt["STEP"] == "importer-install"
+
+
+def test_init_hook_unshadows_the_admin_password_after_core_install(tmp_path: Path) -> None:
+    """The secret is needed ONCE, and the job's env is what a stopped job keeps.
+
+    CIU injects `expose_env` into the compose process for every mode, so the
+    admin credential sits in this container's environment; `wp core install`
+    is its only consumer and every later call (importer install, import,
+    search-replace, option update) runs fine without it.
+    """
+    state_dir, env = _stub_wp(tmp_path)
+    env["STUB_INSTALLED_EXIT"] = "1"
+    export = tmp_path / "export.xml"
+    export.write_text("<rss/>", encoding="utf-8")
+    env["WP_AIO_IMPORT_FILE"] = str(export)
+    result = _run_hook(INIT_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    calls = _wp_calls(tmp_path)
+    install = next(i for i, call in enumerate(calls) if call.startswith("core install"))
+    assert "[admin-password:present]" in calls[install], f"the install needs the secret: {calls}"
+    later = calls[install + 1:]
+    assert later, "the run must still make later wp calls, or this witness proves nothing"
+    leaked = [call for call in later if "[admin-password:present]" in call]
+    assert leaked == [], f"the admin secret outlived `wp core install`: {leaked}"
+
+
+def test_init_hook_pins_the_importer_version(tmp_path: Path) -> None:
+    """A floating `wp plugin install` runs whatever wordpress.org serves next.
+
+    The importer runs inside the job that has egress, so an unpinned version is
+    a supply-chain input nobody reviewed. 0.9.7 is what the acceptance run
+    installed (the live init log).
+    """
+    state_dir, env = _stub_wp(tmp_path)
+    env["STUB_INSTALLED_EXIT"] = "1"
+    export = tmp_path / "export.xml"
+    export.write_text("<rss/>", encoding="utf-8")
+    env["WP_AIO_IMPORT_FILE"] = str(export)
+    result = _run_hook(INIT_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    installs = [call for call in _wp_calls(tmp_path) if call.startswith("plugin install wordpress-importer")]
+    assert installs, _wp_calls(tmp_path)
+    unpinned = [call for call in installs if "--version=0.9.7" not in call]
+    assert unpinned == [], f"the importer must be pinned, not floating: {unpinned}"
 
 
 # --------------------------------------------------------------------------
@@ -805,3 +849,22 @@ def test_wrapper_status_reports_what_the_receipts_actually_say(tmp_path: Path) -
     assert "last init: failed" in out, out
     for field in ("mode=init", "installed=yes", "imported=no"):
         assert field in out, f"status must report the receipt's own fields: {out}"
+
+
+# --------------------------------------------------------------------------
+# 9. where the exposed secret actually reaches (finding 6)
+# --------------------------------------------------------------------------
+
+
+def test_the_exposed_secret_is_documented_as_reaching_every_mode() -> None:
+    """`expose_env` is not scoped to a mode; the docs said it was."""
+    defaults = DEFAULTS.read_text(encoding="utf-8")
+    assert "init one-shot only" not in defaults, "the exposure is not init-only"
+    assert "every mode" in defaults.lower(), (
+        "the secrets comment must say CIU injects expose_env for EVERY mode"
+    )
+    readme = (PROJECT / "README.md").read_text(encoding="utf-8")
+    assert "exposed only to the containers that need them" not in readme
+    assert "every mode" in readme.lower(), (
+        "the README must say the compose process gets the secret on every mode"
+    )
