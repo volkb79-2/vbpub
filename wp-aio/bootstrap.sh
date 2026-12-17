@@ -262,7 +262,7 @@ run_mode() { # <mode> <timeout-seconds>
 # password was never applied to it: reporting that PATH as a credential would be
 # a false claim (the check's message has to match what the code compared).
 admin_note() { # [receipt]
-    if [ -n "${1:-}" ] && [ "$(receipt_value "$1" ADMIN)" = "archive" ]; then
+    if [ -n "${1:-}" ] && [ -f "$1" ] && [ "$(receipt_value "$1" ADMIN)" = "archive" ]; then
         say "admin: the archive's own users (this site was RESTORED; the generated installer password was not applied to it, so no credential is reported here)"
     else
         print_admin_credential

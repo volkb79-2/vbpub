@@ -284,6 +284,7 @@ INSTALLED="yes"
 step="rewrite-urls"
 _origin=$(wp option get siteurl) || fail "wp option get siteurl failed after the import"
 _host=$(origin_host "$_origin")
+[ -n "$_host" ] || fail "the imported database has no stored origin to rewrite (wp option get siteurl returned '$_origin')"
 rewrite_origin "$_host"
 
 step="canonical-options"
