@@ -1830,7 +1830,61 @@ never got it.
 
 ## AGC-36 — `PI_CTL_NAME` and its family are misnamed for a cross-harness contract, and a Claude pane cannot derive its role at all
 
-**State:** open, measured 2026-12-15 (operator-reported) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `pi-ctl-pane.sh:48,134`, `h-pi-pane.sh:134`, `claude-window.sh` (no export), `resume-read.sh:316`, `lib.sh` `agent_role`, `CTX_HOOK_ROLE` / `AGENT_ROLE` / `PI_RUN_MODE`, `PI_SESSION_DIR` / `CTL_SESSION_DIR` / `RESUME_SESSION_DIR`
+**State:** **ITEM 1 (the DERIVATION half) FIXED 2026-12-17 on `agc36-role-carrier-20261217`
+(`822d7af56`), GATING; ITEM 3 (the family mapping table) NOTED below; the `claude-window.sh`
+`--name` half and the aliases' RETIREMENT releases remain open.** Measured 2026-12-15
+(operator-reported) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+`pi-ctl-pane.sh:48,134`, `h-pi-pane.sh:134`, `claude-window.sh`, `resume-read.sh`,
+`ctx-hooks.py` `resolve_plan_role`, `lib.sh` `agent_role`, `CTX_HOOK_ROLE` / `AGENT_ROLE` /
+`PI_RUN_MODE`, `PI_SESSION_DIR` / `CTL_SESSION_DIR` / `RESUME_SESSION_DIR`
+
+**WHAT THE MEASUREMENT ACTUALLY SHOWED, and it is narrower than this entry first said.**
+`claude-window.sh` DOES carry a cross-harness role — it re-exports `CTX_ROLE` into the pane
+at `:141` — but it only does so when the CALLER already has `CTX_ROLE` set, so a controller
+launched as `claude-window.sh --name vbpub-wp-aio` still carries nothing. The defect that
+made the operator's report true was in the READER: `resume-read.sh` consulted `PI_CTL_NAME`
+only. Measured on the carrier alone:
+
+```
+CTX_ROLE=vbpub-wp-aio  PI_CTL_NAME unset  ->  rc=2   (refused; told to create a dir that will never exist)
+PI_CTL_NAME=vbpub-wp-aio                  ->  rc=0
+```
+
+The hook side was ALREADY correct and read `CTX_ROLE` FIRST (`ctx-hooks.py`
+`resolve_plan_role`: `for source in ("CTX_ROLE", "PI_CTL_NAME")`). `resume-read.sh` was the
+single pi-only reader left, in an estate where a role is cross-harness. **The fix is one
+carrier function, `ctl_role_name()`, used by both `project_role` and `role_names`, so the
+concept has ONE unprefixed spelling and `PI_CTL_NAME` is read as its documented alias.**
+
+**A latent second defect found beside it:** `role_names()` assigned `name` without declaring
+it `local`, so it leaked into every function called afterwards as a global. Declared in the
+fix. This is the third bash-scoping bug this controller has hit (see AGC-41's
+`local a=$1 b=$2 c=$a/$b`), so it is worth a habit: **declare every function-local first.**
+
+**The family mapping (item 3), as measured — counts are references under `scripts/controller/`:**
+
+| concept | name | aliases / legacy spellings | refs |
+|---|---|---|---|
+| the role a PANE was launched under | `CTX_ROLE` | `PI_CTL_NAME` (pi-era spelling) | 65 / — |
+| the role a HOOK/JOB runs as | `AGENT_ROLE` | `PI_RUN_MODE`, `CODEX_RUN_MODE`, `CLAUDE_JOB_ROLE` | 73 |
+| whether the hook may act as a controller | `CTX_HOOK_ROLE` | — | 32 |
+| a role's own session directory | `CTL_SESSION_DIR` | `PI_SESSION_DIR`, `RESUME_SESSION_DIR` | 19 / 25 / 2 |
+
+`AGENT_ROLE`'s alias discipline (read the legacy name, and a launcher that finds both and
+disagrees REFUSES rather than guessing) is the model; `CTX_ROLE` now follows it.
+**Retirement releases are deliberately NOT set here** — naming a release that nothing tracks
+is the way an alias becomes permanent, and this entry's own history is a lesson in claiming a
+state it had not measured.
+
+**STILL OPEN, and each is a mechanism rather than a rename:**
+1. `claude-window.sh --name vbpub-<role>` should SET `CTX_ROLE` from the name it was given,
+   so the operator's stated path works without a pre-set env var.
+2. A codex pane starter carrying the same contract (none was measured).
+3. The aliases' retirement, per the discipline above.
+4. The witness item 4 asks for — a claude-window FIXTURE asserting the export — was not
+   built: `claude-window.sh` creates a real tmux window and needs a live harness, so the
+   carrier contract was witnessed directly instead (positive, alias-negative, and a
+   no-STATE.md negative), which is the same contract one layer in from the launcher.
 
 **Operator, 2026-12-15, verbatim:** *"`PI_CTL_NAME consider the name - why is PI in it? reflect on all variable
 names!`"* and *"`claude-window.sh` does not export the role into the pane, so a Claude project controller
@@ -1929,7 +1983,27 @@ still exposed, so on a tight window, compact EARLY (the tool's whole purpose), n
 
 ## AGC-38 — the pi review RECEIPT path collides with the review MATERIAL directory, so the AGC-30 #4 pending claim never happens
 
-**State:** open, measured 2026-12-15 live · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `pi-review.sh:226` (`REVIEW_MATERIAL_DIR`), `h-pi-review.sh:226` (same), `lib.sh:1463-1467` (`review_receipt_path`), `pi-review.sh:515` / `h-pi-review.sh:515`, AGC-30 #4
+**State:** **ITEMS 1, 2 AND 3 ARE DONE (verified in the code 2026-12-17, not assumed from the
+heading); the ONE remaining item is the documented forgery limit its own r3 note names, which needs
+a different MECHANISM, not a code fix here.** Measured 2026-12-15 live · **Severity:** high ·
+**Owner:** vbpub-agctl · **Links:** `pi-review.sh` (`REVIEW_MATERIAL_DIR`), `h-pi-review.sh` (same),
+`lib.sh` (`review_receipt_path`, `review_receipt_pending`, `review_receipt_owned_by_parent`),
+AGC-30 #4
+
+**RE-VERIFIED 2026-12-17, because a ticket heading saying `open` is not evidence.** The collision is
+GONE: the material directory is `<run>.review-d/` (`pi-review.sh:225` `review_material_path`, and
+`:40` says so in prose), so it no longer shares a name with the `<run>.review` receipt FILE — item 1.
+The claim is FAIL-CLOSED: `:530` is `if ! review_receipt_pending …; then printf 'cannot claim the
+review receipt %s; nothing was launched'; exit 2; fi`, so a wrapper that cannot claim a receipt
+REFUSES rather than launching unclaimed — item 2, and the exact defect the entry was filed for.
+Item 3's witness exists twice over: `tests/test-pi-review.sh:1230` asserts the two paths COEXIST
+(`material=directory receipt=file state=STATE=PENDING`), and `:1236`'s
+`check_a_failed_claim_refuses_the_launch` puts a DIRECTORY at the receipt path and asserts exit 2,
+the naming message, and that no child run records or material were left behind.
+**What is NOT done, and is deliberately not attempted here:** the r3 note's `dirname(BASH_SOURCE[0])`
+forgery. It is a real limit, but it is not closable by a stricter check — the forger IS the child's
+own parent, so it needs a private non-relocatable assertion (a signed token or an inherited fd).
+That is a mechanism change with its own design, not a drive-by in a doc pass.
 
 **2026-12-16 (r3 review, fixes `a42f78ba6`):** two further defects were found and FIXED, and one is
 DELIBERATELY LEFT as a documented limit.
@@ -2142,7 +2216,57 @@ classification of a verdict it already has in hand.
 
 ## AGC-41 — a session that has a role, a state dir and NO handover is told to run the MAIN controller's first action
 
-**State:** open, measured 2026-12-16 by a fresh Claude session started as controller of a new project (`wp-aio`), and independently confirmed here · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/hooks/ctx-hooks.py` `ROLE_RULE` (:307) and `resolve_handoff()` (:458), `resume-read.sh`, AGC-35, AGC-34, worktree `agc3435-roles-20261216` (`1dbb1a8ad`)
+**State:** **LAYER 2 FIXED and merged 2026-12-17 (`580b916d9`); LAYER 1 BUILT (`4b61853ae`) and
+item 2 BUILT (`44280c01d`), BOTH GATING on `4b61853ae`'s and `2183e5388`'s suite lanes after each
+merged `origin/main`.** Measured 2026-12-16 by a fresh Claude session started as controller of a new
+project (`wp-aio`), and independently confirmed here · **Severity:** high · **Owner:** vbpub-agctl ·
+**Links:** `scripts/controller/hooks/ctx-hooks.py` `ROLE_RULE` and `resolve_handoff()`,
+`resume-read.sh`, AGC-35, AGC-34, AGC-36, worktree `agc3435-roles-20261216` (`1dbb1a8ad`)
+
+**LAYER 1 CLOSED IN CODE (`4b61853ae`).** The rule NAMED six roles
+(`platform, core, assay, hostobs, edge, rollback`) while disk DERIVED eleven, and the five it
+omitted were `agctl` (this controller's own role), `ciu`, `cmru`, `truenas` and `wp-aio` — the last
+being the very project whose fresh controller was misdirected. **A rule that reads authoritative
+while naming a third of the truth is worse than one that names nothing, because a reader trusts
+it.** The rule now names no project role at all; the DERIVED line, measured off disk each run, is
+the only authoritative list. The same sentence also carried a `for platform and assay also
+<state>/<topic>/HANDOFF.md` carve-out that `resume-read.sh:286` contradicts in its own words —
+"The file decides; there is no list of which topics have a handoff" — so it was replaced by that
+rule, not deleted. `resume-read.sh:125` already stated the principle the rule broke: "A new
+controller needs no repo edit and no list entry."
+**The witness has BOTH halves, and it needed them:** a NEGATIVE (the stale list and the carve-out
+are absent) plus a POSITIVE (the same fixture still carries the derived line and its fresh role,
+so emptying `ROLE_RULE` wholesale does not pass) plus `the file decides` still present, so the
+negative cannot be satisfied by REMOVING the handover sentence instead of correcting it.
+**Counterfactual:** with only the hook reverted the test fails with
+`FAIL: the static role rule names no project roles (unexpected: platform, core, assay, ...)`.
+
+**ITEM 2 (the prime path) CLOSED IN CODE (`44280c01d`).** `resume-read.sh --prime <role>` emits the
+MISSING/PRESENT list per file, the state-directory contract, doctrine POINTERS and the workflow
+loop, and refuses `main` and traversal-shaped names. **Pointers, not content, and measured:**
+doctrine `.md` per subtree runs into the HUNDREDS (assay 447, nyxloom 436, ciu 188), which is
+exactly the redundant guidance AGC-39 already measured as its own defect. **A real bug in its own
+first version, found by running it:** `local state=$1 role=$2 base=$state/$role` on ONE line
+produced `<state>/--prime/PROMPT.md`, because bash expands EVERY word of a declaration before
+assigning ANY of them, so `$base` read the OUTER `role` — still the literal `--prime`. Split into
+three statements, reason recorded at the site. **Third bash-scoping bug this controller has hit
+(see AGC-36's `role_names`): declare every function-local first.**
+The two packages both edit `resume-read.sh`, and a test-merge proved they COMBINE: the merged file
+runs `test-resume-read.sh` to PASS with the `--prime` case included in its PASS line, so "merge
+cleanly" is not being mistaken for "work together".
+
+**Layer 2 CLOSED — the misdirection is gone.** `resolve_handoff()` returned `<state>/HANDOFF.md`,
+MAIN's, for EVERY session. It now derives the path from the ROLE by the rule `plan_path` ALREADY
+used for the plan (a project role reads `<state>/<role>/HANDOFF.md`, main reads
+`<state>/HANDOFF.md`), and `read_order()` reports an absent project handover as
+`NO HANDOVER YET for <role>`, naming the path, instead of substituting another project's material.
+**The asymmetry WAS the bug:** in one function `plan_path` derived the role and `resolve_handoff`
+ignored it. **Counterfactual:** against the original hook the new witness fails with `unexpected:
+HOSTILE-MAIN-FIRST-ACTION`. A **positive control** (a main session on the same fixture) caught the
+first fixture putting main's marker in a file nothing reads — three green negatives were worth
+nothing until that positive existed. Gated `40ed0190b`, PASS 665/665, 2543 s.
+**Layer 1 and item 2 are BUILT and gating** — `ROLE_RULE`'s literal role list and the
+`resume-read.sh --prime` verb; see the two sections above for the measurements and the limits.
 
 **Problem (measured, two layers, neither covered by AGC-35).** AGC-35 asks for the `new` VERB. That verb
 creates the state dir; it does not address what a session READS once it exists.
@@ -2191,7 +2315,23 @@ never-handed-over session is primed with) rather than a repair.
 
 ## AGC-42 — the doctrine set has no manifest, so "which prompt file is authoritative" is answered by prose
 
-**State:** open, measured 2026-12-16 (a fresh controller asked which of `BRIEF-TEMPLATE.md`,
+**State:** **ITEMS 1 AND 2 BUILT 2026-12-17 on `agc42-doctrine-manifest-20261217` (`09f1ebfbe`,
+rebased onto `580b916d9` as `20fa908c3`), GATING; ITEM 3 (the skills-install gap) still undecided.**
+Measured 2026-12-16 (a fresh controller asked which of `BRIEF-TEMPLATE.md`,
+
+**WHAT LANDED.** `scripts/controller/doctrine-manifest.yaml` records, per artifact: role(s), the
+workflow step, and `delivery: appended-by-wrapper | written-by-controller` — the distinction that
+decides whether a rule is sent TWICE. Every path was MEASURED from a `SCRIPT_DIR/<name>.md` a wrapper
+really resolves, not copied from prose. `tests/test-doctrine-manifest.py` refuses drift in BOTH
+directions (a wrapper-resolved `.md` missing from the manifest, and a manifest entry claiming to be
+appended that no wrapper appends), and pins the `(mode, role)` selection ORDER — implementer, then
+review, then series-reviewer LAST, because last-matching wins.
+**My own first entry was WRONG and the test caught it:** `review-prompt-rules.md` was listed as
+appended by `h-claude-review.sh`/`codex-review.sh`. Those are ADJUDICATORS that delegate the job to
+`h-claude-job.sh`/`h-codex-job.sh`, and the JOB wrapper selects the rule file. **Counterfactual both
+ways:** renaming a manifest entry fails 4 tests; making a wrapper stop resolving a file fails 2.
+Registered in `run-suite.sh`, which enumerates pytest files EXPLICITLY — an unregistered test file
+there is silently skipped, which would have made the manifest's "it is checked" claim false.
 `impl-run-and-selfcheck-block.md` and `finisher-generic.md` is current) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/README.md` (:150, stale `TOPICS` prose — fixed on `agc3435-roles-20261216`), `scripts/controller/*.md`, `h-pi-job.sh` (which files the wrapper APPENDS), `agctl/src/agctl/skills/controller-handover/SKILL.md`, AGC-41
 
 **Problem (measured).** The prompt instruction files are real and current, but the only index is
