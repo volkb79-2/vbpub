@@ -59,23 +59,37 @@ origin_host() {
 }
 
 # `rewrite_origin HOST [CURRENT_HOST]`: rewrite stored references to HOST.
-# An origin that is already canonical (or is the site's current origin, which
-# has just been rewritten) is skipped, so a repeat leaves the database alone.
+#
+# `wp search-replace` is a plain string replace over stored rows, so a pass that
+# matches a BARE host re-matches the canonical a previous pass just wrote (old
+# host `example.com`, canonical `www.example.com` -> `https://www.www.example.com`).
+# The third pass is therefore PROTOCOL-RELATIVE: `//example.com` is not a
+# substring of `https://www.example.com`, while it still catches the real
+# remaining case (`src="//example.com/x"`).
+#
+# The plain-HTTP pass always runs, including when HOST already IS the canonical
+# (a stored `http://canonical` reference is still stale) and when HOST is the
+# current origin whose full rewrite just ran (it is a no-op by then). The other
+# two passes are skipped for those hosts, since they would rewrite the
+# canonical into itself.
 rewrite_origin() {
 	_host=$1
 	_skip=${2:-}
-	if [ -z "$_host" ] || [ "$_host" = "$WP_AIO_CANONICAL_HOST" ] || [ "$_host" = "$_skip" ]; then
+	if [ -z "$_host" ]; then
 		return 0
 	fi
 	wp search-replace "http://$_host" "https://$WP_AIO_CANONICAL_HOST" \
 		--all-tables --skip-columns=guid --report-changed-only ||
 		fail "wp search-replace http://$_host failed"
+	if [ "$_host" = "$WP_AIO_CANONICAL_HOST" ] || [ "$_host" = "$_skip" ]; then
+		return 0
+	fi
 	wp search-replace "https://$_host" "https://$WP_AIO_CANONICAL_HOST" \
 		--all-tables --skip-columns=guid --report-changed-only ||
 		fail "wp search-replace https://$_host failed"
-	wp search-replace "$_host" "$WP_AIO_CANONICAL_HOST" \
+	wp search-replace "//$_host" "//$WP_AIO_CANONICAL_HOST" \
 		--all-tables --skip-columns=guid --report-changed-only ||
-		fail "wp search-replace $_host failed"
+		fail "wp search-replace //$_host failed"
 	DOMAINS_REWRITTEN=$((DOMAINS_REWRITTEN + 1))
 	return 0
 }

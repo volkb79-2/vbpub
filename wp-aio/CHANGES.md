@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- Fix the `www` cutover: the third URL pass is now PROTOCOL-RELATIVE
+  (`//host` -> `//canonical`) instead of a bare-host replace, because
+  `wp search-replace` is a plain string replace and a bare pass re-matches the
+  canonical the previous passes just wrote. Old host `example.com` with
+  canonical `www.example.com` produced `https://www.www.example.com` on every
+  stored link to the canonical, with a `STATUS=ok` receipt (measured by
+  simulation; now witnessed over the stub `wp`'s literal replace). The
+  plain-HTTP pass now also runs when the host already IS the canonical, so a
+  stored `http://canonical` reference is upgraded to HTTPS.
 - Fix the multi-domain router rule: the published set now renders as OR-joined
   single-parameter `Host`s — ``Host(`a`) || Host(`b`)`` — instead of
   ``Host(`a`, `b`)``. Traefik's `Host` takes exactly one parameter, and a rule
