@@ -189,6 +189,7 @@ class TestTheRecordIsFoundWhereverItLives:
         parent's identity: the record proves which CIU root it describes, and
         a record that describes somewhere else is not this root's."""
         parent = tmp_path / "parent"
+        parent.mkdir()
         _record(parent, offset="somewhere-else", worktree_path=parent)
         root = parent / "proj"
         _marker(root)
@@ -398,7 +399,12 @@ class TestTheNonGitRoot:
         self, tmp_path
     ):
         """`iso` vs emptiness: a repository whose `.git` is broken must refuse
-        loudly, not degrade to "no recorded checkout"."""
+        loudly, not degrade to "no recorded checkout".
+
+        The refusal is the FAMILY's: `_git_family_absent` does not read a failed
+        git call as an absent family, so the allocation lock is still taken and
+        `_git_common_dir` raises its own `[S16.3]` — it fires BEFORE any record
+        lookup, which is the loudest form of "this is not an unmanaged root"."""
         root = tmp_path / "broken"
         root.mkdir()
         (root / ".git").write_text("gitdir: /nonexistent/nope\n", encoding="utf-8")
@@ -408,8 +414,7 @@ class TestTheNonGitRoot:
         assert worktree.repository_without_commit(root) is False
         assert worktree._git_family_absent(root) is False
         with pytest.raises(
-            worktree.RuntimeNetworkVerificationError,
-            match=r"\[S16\] could not determine whether",
+            worktree.WorktreeError, match=r"\[S16\.3\].*git-common-dir"
         ):
             worktree.verify_own_runtime_network(
                 root, expected_instance_id=INSTANCE_ID, expected_network=NETWORK,
