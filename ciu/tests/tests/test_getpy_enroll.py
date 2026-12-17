@@ -87,8 +87,8 @@ _ENROLL_LOCK_GUARD_PATH = "/run/lock/ciu-enroll-authorized-keys.lock"
 def _lock_guard_path_type(redirect: dict, uids: dict):
     """A ``Path`` subclass named like the production lock, backed by ``redirect``.
 
-    The CIU-253 guard (`_authorized_keys_lock`) refuses a lock parent by name
-    and by mode, so a witness has to reach the arm that inspects
+    The CIU-253 guard (`_authorized_keys_lock`) refuses a lock ancestor by its
+    name, ownership and mode, so a witness has to reach the arm that inspects
     `/run` and `/run/lock`. Moving `_ENROLL_LOCK_PATH` to a tmp dir moves the
     path AWAY from the arm; this type keeps the production NAME (so the
     `path == Path(...)` comparison still holds) while every filesystem
@@ -97,23 +97,23 @@ def _lock_guard_path_type(redirect: dict, uids: dict):
     ``uids`` maps a redirected name to the uid ``lstat()`` must report for it. A
     non-root test run cannot create a root-owned directory, and a witness that
     only passes when the runner happens to be root would make its verdict a
-    property of the host instead of of the code; the MODE is always the real
+    property of the host rather than of the code; the MODE is always the real
     directory's mode, so the sticky-bit comparison is never simulated.
     """
     def _target(path: "Path") -> str:
         return str(redirect.get(str(path), str(path)))
 
-    class _LockGuardPath(type(Path("."))):
+    class _LockGuardPath(Path):
         def __fspath__(self) -> str:
             return _target(self)
 
-        def lstat(self):
+        def lstat(self) -> os.stat_result:
             info = os.lstat(_target(self))
             reported = uids.get(str(self))
             if reported is None:
                 return info
             fields = list(info)
-            fields[4] = reported
+            fields[4] = reported  # stat_result index 4 is st_uid
             return os.stat_result(fields)
 
     return _LockGuardPath
