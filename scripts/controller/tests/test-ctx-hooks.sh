@@ -1902,10 +1902,13 @@ cost_probe 'hook post-tool-use, collector refresh (once per bucket)' cost_hook -
 # the collector itself, on this lane's synthetic estate (no git root, no gate records): a FLOOR
 # for the real cost, which the backlog measures at ~1.4 s for `estate --header` over 4358 gate
 # dirs. `python3 -m agctl` is the same reader the derived `agctl estate --digest` runs.
+# run-suite.sh's REPO_ROOT is not exported, so this derives the same checkout from this file's
+# own location instead of depending on a parent's shell variable.
+WT_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd -P)
 COST_PY=python3
-if PYTHONPATH="$REPO_ROOT/agctl/src:$REPO_ROOT/libraries/cli-extended/src" "$COST_PY" -m agctl estate --digest \
+if PYTHONPATH="$WT_ROOT/agctl/src:$WT_ROOT/libraries/cli-extended/src" "$COST_PY" -m agctl estate --digest \
     > /dev/null 2>&1; then
-  COST_ENV=(env PYTHONPATH="$REPO_ROOT/agctl/src:$REPO_ROOT/libraries/cli-extended/src" "$COST_PY" -m agctl)
+  COST_ENV=(env PYTHONPATH="$WT_ROOT/agctl/src:$WT_ROOT/libraries/cli-extended/src" "$COST_PY" -m agctl)
   cost_probe 'collector python3 -m agctl estate --digest (synthetic estate)' \
     "${COST_ENV[@]}" estate --digest
 else
