@@ -745,6 +745,7 @@ entries.
 | CIU-241 | `ciu worktree refork` refuses a branch that is BEHIND the trunk (fully merged, trunk advanced) and reports it as diverged | Minor | FIXED IN THIS BRANCH (PKG-2, 2026-12-16); both containments accepted, only a genuine divergence refused |
 | CIU-250 | `ciu status` is the ONE verb that never seeds from the root's own `ciu.env`, and its remedy told the operator to regenerate a file that already had every value | Medium | FIXED IN THIS BRANCH (PKG-1) |
 | CIU-251 | A bare `ciu up` in a `standalone_root` + stack-at-the-root CIU root is a SILENT rc-0 no-op | High | FIXED IN THIS BRANCH (PKG-1) |
+| CIU-252 | A mode overlay's own services carry no CIU ownership label, so `ciu down` in a worktree refuses to stop the containers its own `ciu up --mode` started | High for worktree instances using `--mode` | OPEN 2026-12-17 |
 
 
 The approved milestone decisions and serial package order are in
@@ -8335,6 +8336,61 @@ not just `--dir`; (f) an unknown mode name refuses and names the modes the consu
 **Do not** implement this as Docker Compose `profiles:`. Measured during the `wp-aio` design
 round: compose's service-level `profiles` is unrelated to ciu's `[deploy.profiles]`, and it does
 not give an ordering or a postcondition, which is what an install step actually needs.
+
+## CIU-252 — a MODE OVERLAY's own services carry no CIU ownership label, so `ciu down` in a worktree refuses to stop the containers its own `ciu up --mode` just started
+
+**Status:** OPEN (reported 2026-12-17 by the `wp-aio` project controller from a real acceptance
+run on `ciu 7.28.1.dev4508+g5afb0d950`, which is CIU-249 carve (a); confirmed in source by the
+`ciu` controller) · **Severity:** high for any worktree instance that uses `--mode`, medium
+otherwise · Related: CIU-249 (named modes, carve (c) residue ownership), CIU-104 (per-instance
+deploy tags), S16.9 (ownership labels)
+
+**Why this is real.** `write_ownership_overlay` (`engine.py:2050`) builds the S16.9 fragment from
+the **BASE** compose text only:
+
+    services = doc.get("services")          # doc = base render
+    fragment["services"] = {name: {"labels": entries} for name in services}
+
+A mode's own services exist only in the MODE overlay, which is merged as a separate `-f` file
+(`composefile.compose_file_args(..., mode_overlays=...)`), so **they never appear in that dict and
+are never labelled.** `_owner_verdict` (`deploy.py:4757`) then refuses them:
+
+    if instance in _NO_LABEL:
+        if owner.is_instance:
+            return "unlabelled (cannot be attributed to this worktree instance)"
+
+**Measured by wp-aio** after a `ciu up --mode init` that failed mid-start:
+
+    ciu down --yes  ->  "NOT stopping wp-aio-nazleb-db: unlabelled (cannot be attributed to this
+                        worktree instance)"
+
+while the container genuinely carried
+`com.docker.compose.project=wp-aio-nazleb-wp-aio` and
+`com.docker.compose.project.config_files=.../ciu.compose.yml,.../.ciu/rendered/ciu.compose.init.yml,.../.ciu/ciu.compose.overlay.yml`.
+So Docker's own labels DO identify it as this root's; CIU looks only for its own S16.9 label and
+has no fallback. Net effect: `ciu up --mode init` + a failed start leaves containers that
+`ciu down` will not stop, and the operator must
+`docker compose -p <project> down --volumes` by hand.
+
+**Why the "unlabelled" refusal exists — do not simply delete it.** The docstring is explicit:
+a name prefix is shared by every checkout whose deploy tags are not per-instance (CIU-104), so "no
+label is unattributable, which a worktree instance leaves alone (the main checkout predates the
+labels and keeps removing its own legacy objects)". That reasoning is about LEGACY objects created
+BEFORE S16.9. It does not apply to a container CIU ITSELF created moments earlier under a mode.
+
+**Fix, in this order:**
+1. **Label the mode's services too.** `write_ownership_overlay` should take the MERGED service set
+   (base + every mode overlay that will be merged), or the engine should write a second ownership
+   fragment covering the mode services. Labelling is the primary fix; a `down` fallback that
+   guesses ownership is a second-best answer.
+2. Only if (1) is impossible for some overlay shape, add a narrow fallback in `_owner_verdict`
+   for a container whose `com.docker.compose.project` is this root's resolved project AND whose
+   `config_files` all point under this root — never a name-prefix guess.
+
+**Close when.** A fixture (or a worktree instance) declares a mode with a service the base does
+not have; `ciu up --mode <name>` starts it; `ciu down` in that worktree stops it WITHOUT
+`--force`, and the S16.9 label is present on that container. Also pin the negative: a container
+from ANOTHER checkout is still refused.
 
 ## CIU-250 — `ciu status` is the ONE verb that never seeds from the root's own `ciu.env`, and its remedy text is false
 
