@@ -40,8 +40,9 @@ copy_config(controller)
 # ctl-compact.py for the ONE tmux wrapper and the pane classifier). A mutant staged without
 # them cannot even import, so it would be "killed" by every test for the wrong reason -- the
 # staged-mutant lesson from the AGC-20 wiring mutants. They are copied once, beside every
-# mutant that lives in this directory.
-for _sibling in ("ctl-relaunch.py", "ctl-compact.py", "pi-resume-lib.sh", "resume-lib.sh", "lib.sh"):
+# mutant that lives in this directory. ctl-decisions.py joined them for the same reason: ctl-compact.py
+# loads it by path for the decision disposition report (AGC-60).
+for _sibling in ("ctl-relaunch.py", "ctl-compact.py", "ctl-decisions.py", "pi-resume-lib.sh", "resume-lib.sh", "lib.sh"):
     shutil.copy2(repo / "scripts/controller" / _sibling, controller / _sibling)
 
 # A mutant wrapper must be judged on the change it carries, not on a missing

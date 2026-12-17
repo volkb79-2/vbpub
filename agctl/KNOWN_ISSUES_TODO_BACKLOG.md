@@ -3624,3 +3624,141 @@ DECISIONS.md case keeps `ctl decisions` (AGC-60) and its one-id-per-call rule.
 correct ("trimming superseded blocks") and its mechanism was a guess about a file it had just read —
 which is precisely the split DEC-007 names: the session knows WHAT should go, the verb should know
 HOW to make that happen safely. Today the HOW is a heredoc.
+## AGC-62 — re-running `ctl compact` with an already-applied payload is refused by a guard that cannot distinguish "already applied" from "mis-numbered", and opens a retry loop
+
+**State:** open, measured 2026-12-17 (relayed by `vbpub-wp-aio`, reproduced here) · **Severity:** high
+(it destroys context) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py:382-384`
+(the numbering refusal), `:758` (the planning call), `:771` (the apply), `:893-920` (the launch)
+
+**Reported by the wp-aio controller, measured on pane `%53`.** `.controller-state/wp-aio/compact-launch.log`
+records TWO full runs on the same session `9bc98e6b-…`: run 1 at 04:54:39Z with `ctx 257k` → `ctx 42k`
+afterwards (legitimate), and run 2 at 07:40:40Z with **`ctx 41k`** — it compacted 41k that run 1 had
+just freed. The operator spotted it.
+
+**WHAT IS PROVEN, and it is NOT quite the reported mechanism.** The reporter attributed the damage to
+"a guard that fires AFTER the write". I checked that specific claim and it is **wrong**: `compact()` calls
+`prepend_handover_block(..., write=False)` at `:758` (step 2), and its `write_atomic` is at `:771` (step
+2b). Measured directly: a duplicate `#7` block against a HANDOFF already holding `#7` raises the refusal
+and leaves the file byte-identical. **So the numbering guard is correctly on the BEFORE side.** Do not
+"fix" the ordering on the strength of this ticket; it is already right.
+
+**WHAT IS REAL, and worse than a bad message: an already-applied payload cannot be told apart from a
+mis-numbered one, AND the launch is not gated on that answer.** Two separately-measured halves:
+
+(a) **THE MESSAGE INVITES THE WRONG ACTION.** The refusal reads "the block is numbered #7 but … already
+holds up to #7; the next block must be #8". After a successful apply those are indistinguishable, so the
+caller reads it as a retryable input error and "fixes" the number — which is exactly what the reporter
+did, producing run 2. A re-run of the same payload is NOT a retry, and the refusal must say so and name
+WHICH call applied it (the handoff's mtime/utc is the evidence). The absorbing state is knowable from
+content alone: a block whose number is already present AND whose body is byte-identical to the block at
+that number has already been applied.
+
+(b) **A REFUSAL AFTER A WRITE DOES NOT UNDO THE WRITE, AND THE LAUNCH IS NOT LAST.** Measured in the
+code, and it is WORSE than "guard after the launch": `write_atomic` for the guidance and the resume
+prompt sits at `:777-778`, then `raise Refusal("the compaction helper is missing")` at **`:803`** is
+still reachable, and only then does `Popen` run at `:812`. So a run can **write the prompt, refuse
+because the helper is missing, and return non-zero** while the caller was told nothing landed — and the
+reporter's "both the refusal and the launch happened" is consistent with any refusal raised between the
+launch and the return. **The helper launch must be the LAST action of `compact()`, after every write and
+every decidable check**, so "a guard that fires after the write cannot protect the write" is true
+structurally rather than per-guard. Note the ordering bug is INDEPENDENT of the launch: fixing only the
+launch order still leaves a refusal that fired after `:777-778`.
+
+**Consequence for the operator, worth stating plainly:** the classifier "which failures cost the most
+context" is knife-edge — a re-run against a just-compacted pane destroys the work the previous run did.
+
+**Fix sketch (purely mechanical, no new policy):** decide the already-applied case in step 1b/2 from
+CONTENT (same number AND identical body) and refuse it as `already applied at <utc>`, distinctly from
+mis-numbering; move `Popen` to the single last action of the function. Add a witness that a re-run of an
+applied payload writes NOTHING and launches NOTHING (the second half is the one no existing test asserts).
+
+### 2026-12-17T08:22Z — REFINEMENT measured before an implementer is spent: move the **CHECK**, not the launch
+
+Reading the sequence again for (b), the sketch above under-states the fix and would leave half of it in
+place. As written, "move `Popen` to the last action" is **necessary but not sufficient**: `Popen` is
+ALREADY the last write-adjacent action (it is at `:812`), so nothing moves. The problem is a **decidable
+precondition sitting after the write**: `if not helper.is_file(): raise Refusal(...)` at `:803`.
+
+**The two post-write refusals are not the same fault, and only one is already handled honestly:**
+- `:820` — `except OSError` around `Popen` — **SAYS WHAT IS TRUE**: *"cannot launch …; the files are
+  written and are the recovery"* (`exit_code=4`). The write happened, the caller is told, and the
+  written files ARE the recovery. This one is CORRECT as it stands and must not be "fixed".
+- `:803` — `if not helper.is_file(): raise Refusal("the compaction helper is missing")` — **SAYS
+  NOTHING ABOUT THE WRITES THAT ALREADY HAPPENED** at `:777-778`. Same class, inconsistent handling.
+
+**So the correct fix is: `helper.is_file()` becomes a STEP-1 precondition, evaluated beside the other
+caller/environment checks BEFORE the first write, and the post-write `Refusal` is removed rather than
+merely moved.** A missing helper is decidable without touching the state dir — it is exactly the kind of
+check the code's own comment at `:780-784` says must be decided before a byte changes. Keeping the
+`except OSError` where it is preserves the honest message for the one case that genuinely cannot be
+pre-decided.
+**The general rule this instance teaches:** "the launch is last" is the WEAK form; the invariant is
+**every DECIDABLE check precedes the first write, and only a NON-DECIDABLE failure may follow it** —
+and when one does, it must say the writes landed, as `:820` already does.
+
+## AGC-63 — a caller-relative `--prompt` is silently RE-ROOTED under `--state-dir`, and the verb then CREATES the doubled directory
+
+**State:** open, measured 2026-12-17 (relayed by `vbpub-wp-aio`, reproduced here) · **Severity:** medium
+(a silent path reinterpretation plus an untracked directory inside a tracked tree) · **Owner:**
+vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py:634` (`state_dir / name`), `:635` (the
+containment test), `:341-357` (`write_atomic`'s `mkdir(parents=True)`), `:610-628` (the docstring that
+says these "are file names within the state dir, not paths")
+
+**Measured, twice over.** The reporter passed `--prompt .controller-state/wp-aio/compact-prompt.txt` from
+the repo cwd. The helper received
+`/workspaces/vbpub/.controller-state/wp-aio/.controller-state/wp-aio/compact-prompt.txt` — the state dir
+joined onto a caller-relative path. **Reproduced here arithmetically:** `Path(state_dir) / name` nests
+that path INSIDE the root, so the containment test at `:635` **passes** (it only rejects escapes), and
+`write_atomic`'s `mkdir(parents=True)` then creates the doubled directory. `ctl` also SILENTLY copied the
+prompt there.
+**So this is a re-rooting defect, not a traversal defect** — the existing guard is doing its job on the
+case it was built for and does not see this one at all.
+
+**Why it matters beyond tidiness:** (a) a caller-supplied path is reinterpreted instead of used verbatim
+or refused, and the user cannot tell from the error or the receipt; (b) a compaction verb writes and
+CREATES a directory inside a tracked state tree as a side effect — the reporter had to remove it by hand
+to get a clean tree. The docstring at `:610-628` already asserts the intended contract ("these names are
+file names within the state dir, not paths"), so the implementation contradicts its own promise.
+
+**Decision needed (this is the part the reporter explicitly asked the controller to settle rather than
+guess):** the contract for these six `*_text`/target names should be ONE of —
+ (A) **bare filename only**: reject any name containing a separator, with the message naming the state
+     dir; simplest, matches the docstring, and no silent reinterpretation is possible; or
+ (B) **file name OR absolute path inside the state dir**: use an absolute path verbatim (still
+     containment-checked), and treat a name containing a separator as a caller error that says which
+     form to pass.
+(A) is the smaller change and removes the whole class; (B) is friendlier for the `--prompt` caller above.
+**Either way the verb must not create directories it was not asked to own**, and a refusal path must
+leave the tree byte-identical.
+
+**Not to be done:** do not widen the containment test to accept escapes; do not silently accept both
+forms "for convenience" (that is how the doubling happened).
+
+### 2026-12-17T08:19Z — DECIDED: **(A) bare filename only**, and option (B) is DROPPED because its stated premise was MEASURED false
+
+**The deciding measurement, taken with `pathlib` on 3.14, not read from the ticket:**
+`Path('/state') / '/abs/p.txt'` is **`/abs/p.txt`** — an absolute name already wins the join, so it
+already arrives at the containment test as an escape and is **already refused today**. Option (B)'s
+whole selling point ("use an absolute path verbatim") therefore describes the CURRENT behaviour, not a
+new one. What (B) would actually add is acceptance of `state_dir-relative/with/a/separator`, which is
+precisely the form that produced the doubling — and the ticket's own "not to be done" line forbids
+accepting it for convenience. **So (B) is not a friendlier variant of (A); it is (A) plus the defect.**
+
+**A second fact that makes (A) bigger than it looks, found after the ticket was written:** the suite
+already has `test_a_nested_target_inside_the_state_dir_is_allowed`
+(`scripts/controller/tests/test-ctl-compact.py:593`), which deliberately permits a nested target and
+its comment says refusing it "would be a new limit the finding never asked for". (A) does not contradict
+that test — `sub/helper.log` is still *relative* and the doubling needs a caller-relative path that
+usually contains the state dir's own name — but it means the refusal must be **"a name containing a
+separator is refused"**, not "a nested target is refused", and `:593` should keep passing unchanged.
+
+**Consequence for the reporter's actual case:** `--prompt .controller-state/wp-aio/prompt.txt` becomes
+a NAMED refusal (exit 2) telling them to pass a bare name. That is a better outcome than either silently
+doubling the directory or quietly reinterpreting their path.
+
+**Still open, and NOT decided here:** whether `write_atomic` should keep `mkdir(parents=True)`. Under
+(A) no caller-named target can contain a separator, so that `mkdir` can only ever create the state dir
+itself — but it is the mechanism that turned a misinterpretation into a TRACKED-TREE SIDE EFFECT, and
+a verb that never legitimately creates a directory should not be able to. Leaving it is defensible;
+removing it is a separate, small, independently-testable change. Do not bundle it into (A) without
+stating which behaviour each test pins.

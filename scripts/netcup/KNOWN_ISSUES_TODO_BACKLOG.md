@@ -2251,3 +2251,68 @@ Fix: `scripts/netcup/runner/README.md` now names the image, its pinned digest an
 loses it. Both hosts carry it as of 2026-12-13. Close when the lane's SQL phase reaches
 `sql-qualification-passed` on a host rebuilt from `provision-runner.sh`, or fold the tag into that
 provisioner so a fresh host cannot miss it.
+
+## NC-81 — the netcup `suite` lane is red and out of budget on `origin/main`: 7 failures where NC-75 recorded 2
+
+**Status:** **CLOSED / GREEN 2026-12-17 08:35Z**, merged to `origin/main` as `ddfe7099f`
+(`merge(netcup): NC-81`). Filed 2026-12-17 by vbpub-agctl while gating AGC-54; Should-fix.
+**Measured, not inherited.**
+
+**How it closed, because the sequence is the point:** the lane failed at 88 % of budget EVERY run, so
+it could never name its failure — and a killed lane cannot prove its untested tail clean. The budget
+was raised **TO DIAGNOSE, not to declare green**; that single completed run named the cause (`PHASE_FILE`
+was undefined under `set -u` in the spliced lane-wait block — the JOB defines it, so the writer died and
+the arms waited out the 120 s timeout); the test was fixed; and the budget was then **re-derived from a
+GREEN run**, not from the diagnostic one. Corrected twice: 675 s from the diagnostic was inflated by the
+very hang it was diagnosing (517 s green -> **14 m** for 840 s, a 63 % margin). Verified on three runs
+(514.39 s, 517.22 s unmerged, **561.70 s on the merged head**, the last carrying one MORE test because
+`origin/main`'s own change added it).
+
+Two runs, same results, and neither is the branch under test:
+
+- base `abe68d952` (`rgw-20261217T050123-p4014602-suite-v1001`): **7 failed, 1939 passed in 657.26 s**,
+  verdict `BUDGET_EXCEEDED`.
+- AGC-54's head `597ac2633` (`rgw-20261217T044803-p3964404-suite-v1001`): the SAME seven F positions
+  (25 %, 59 %, 70 %, 85 % ×3); the one extra F is that branch's own new test at 85 %, which shifts the
+  progress column rather than failing. Killed at 96 % of the budget.
+
+NC-75 (filed 2026-12-09 on `f6c231b3`) recorded **2** and named both. They still fail, verbatim:
+`test_debian_install_layout_examples.py::test_r1002_and_v1001_install_examples_resolve_to_the_netcup_layout`
+(`('data', 4, 338044928, 702140416) != (..., 685363200)`, right has an extra `('swap', 9, ...)`) and
+`test_pre_reinstall_preflight.py::test_preflight_validates_config_bundle_offline_plan_and_sha256`
+(`[3, 4, 5, 6, 7, 8] == [3, 4, 5, 6, 7, 8, 9]`).
+
+**FIVE are new since NC-75, in two causes:**
+
+1. **A code change whose tests were never updated — four tests (CTL-118, `0cb7fd6bd` 2026-12-14).**
+   `collect()` began writing `binding`, `project_dir` and `sha` into `result.json` (the commit message
+   is literally "collect() checked the sha binding and then wrote a record without it"). The four tests
+   still assert an **exact** three-key dict — `tests/test_remote_gate.py:306` is
+   `assert json.loads(...) == {"lane": "suite", "verdict": "FAIL", "exit_code": 1}` — so they fail with
+   `Left contains 3 more items: {'binding': 'requested', 'project_dir': 'scripts/netcup', 'sha': ...}`.
+   The production change is correct; the assertions must pin the keys they care about (or the whole
+   record deliberately updated) in `test_remote_gate.py` and `test_remote_gate_store.py`.
+2. **A test that HANGS instead of expiring — one test, and it alone is 18 % of the budget.**
+   `test_remote_gate_store.py::test_an_interrupted_lane_wait_is_bounded_while_its_real_child_stays_active`
+   drives a carved shell block through a stubbed `sleep() { SECONDS=$((SECONDS + 500)); }` meant to
+   advance a `STORE_CANCEL_STOP_CAP_S=1000` cap to expiry. It ends `subprocess.TimeoutExpired ... timed
+   out after 120 seconds`, so the poll loop never reaches its deadline. Either the stub no longer matches
+   the block's `sleep 0.2` call form, or `jobs -p` keeps reporting the child so the loop spins. Fix the
+   seam, not the timeout: **raise the `timeout=120` only after proving the block really expires.**
+
+**The budget is now wrong, not merely tight.** `run-gate.toml` sizes `budget = "11m"` from
+`288.95 s × 1.6` (its own comment) and says a run needing more is "a real regression in the suite's cost;
+investigate it, do not absorb it here". The suite now needs **657 s** — 2.3× that basis — and so
+finishes at 96 % of the budget and is killed while summarizing. That is exactly the AGC-51 pattern
+(a branch that adds tests cannot fit). Fix in this order: (a) the hang and the four assertions, then
+(b) re-measure a clean run and re-size the budget from the measurement, updating the comment with the
+new basis. Do not raise the budget first — it would hide the hang.
+
+**Also to reconcile:** NC-75's own close condition ("close when the netcup `suite` lane passes on
+`origin/main`") has never been met, and its body now understates the count. Fold NC-75 into this entry
+(or mark NC-75 superseded) so the next reader does not fix two failures and believe the lane is green.
+
+**Evidence a LATER reader can re-run:** base `abe68d952` -> `rgw-20261217T050123-p4014602-suite-v1001`
+(`7 failed, 1939 passed in 657.26s`); AGC-54 head `597ac2633` -> `rgw-20261217T044803-p3964404-suite-v1001`
+(`BUDGET_EXCEEDED`, killed at 96 %). Both lane logs are under
+`artifacts/release-program-20261027/logs/`.

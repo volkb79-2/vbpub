@@ -65,6 +65,13 @@ def controller_roles():
 # normal: a topic with no DECISIONS.md has its decisions in its handoff, which rule D3 reports.
 DECISION_FILE = "DECISIONS.md"
 DECISION_ARCHIVE = "DECISIONS-archive.md"
+# The verb that EXECUTES a disposition the controller picked (AGC-60). D1 names it and never calls
+# it: hygiene is report-only, and a notifier that acts is a pruner.
+DECISION_VERB = "ctl decisions"
+# The documented removal forms, ONE vocabulary for D1's message and D2's skip below. `status:` and a
+# retire KEY LINE are separate facts (`status: binding` beside `implemented-in: X` is the commonest
+# real shape), and both are removal forms.
+RETIRED_STATUSES = ("revoked", "superseded-by", "implemented-in", "implemented", "done")
 # The decisions share, passed from the caller: it is the READER's cap (RESUME_READ_CAP_DECISION_FILE),
 # because reporting a file as fine when every successor read already truncates it is the defect D1 exists
 # to catch. A literal here drifted 2.25x above that cap; a cap belongs in .env.controller, one place.
@@ -235,12 +242,28 @@ def decision_rules():
         if data is not None:
             declared = {entry[0] for entry in decision_entries(data)}
             if len(data) > DECISION_BUDGET_BYTES:
+                # AGC-60: D1's message names the DISPOSITION and the verb, not just the archive file.
+                # "move entries with implemented-in/revoked to DECISIONS-archive.md" told a controller
+                # nothing about WHY an entry was over, and nothing in the tree read the file it named.
+                # The two cases are different work: an entry that retired itself can be rotated whole
+                # by the tool; an entry that is merely old cannot be rotated at all, and age is never
+                # a removal reason (DEC-001 §3.2) -- it may need folding into a doc, or nothing.
+                retired = [entry[0] for entry in decision_entries(data)
+                           if entry[3] or entry[2] in RETIRED_STATUSES]
+                if retired:
+                    remedy = (f"retire-class entries present ({', '.join(retired)}): "
+                              f"'{DECISION_VERB} archive <ID> --state-dir <dir>' rotates ONE entry "
+                              f"whole into {DECISION_ARCHIVE}, which resume-read.sh does not print")
+                else:
+                    remedy = ("no entry carries implemented-in/revoked/superseded-by: age is never a "
+                              f"reason -- an entry may need folding into a tracked doc, or nothing "
+                              f"('{DECISION_VERB}' reports which)")
                 finding("D1", state_rel(decisions), f"{len(data)} B live decisions",
-                        f"{DECISION_BUDGET_BYTES} B; move entries with implemented-in/revoked to {DECISION_ARCHIVE}")
+                        f"{DECISION_BUDGET_BYTES} B; {remedy}")
             for entry in decision_entries(data):
                 eid, size, status, retire, date = entry
                 # Retired by either documented form: a `status:` value or a key line.
-                if retire or status in ("revoked", "superseded-by", "implemented-in", "implemented", "done"):
+                if retire or status in RETIRED_STATUSES:
                     continue
                 try:
                     age = (today - datetime.date.fromisoformat(date)).days if date else None
