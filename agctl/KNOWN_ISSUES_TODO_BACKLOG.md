@@ -1695,9 +1695,20 @@ first live applied restart onto an `auth_home` route.
 
 ## AGC-33 — a job's prompt hard-codes ONE trailer, so every run signs itself as DeepSeek whatever route it launched on
 
-**State:** open, measured 2026-12-15 · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+**State:** FIXED 2026-12-17 (`ef33bf0be`), gating — originally measured 2026-12-15.
+**Severity:** medium · **Owner:** vbpub-agctl · **Links:**
 `scripts/controller/implementer-prompt-rules.md:7`, `scripts/controller/h-pi-job.sh:1477`, `lib.sh` `review_trailer` (`:1047`),
 `job-check.sh:99-115`, `tests/test-codex-parity.sh:68`
+
+**FIXED 2026-12-17 (`ef33bf0be`) — the INSTRUCTION was the defect, not the mapping.** The prose in
+`implementer-prompt-rules.md` handed every agent ONE fenced DeepSeek literal with the other routes
+merely parenthetical, so a `openai-codex-github2` run signed three commits as `gpt-6-luna` and
+`job-check.sh` scored them `NO/WRONG TRAILER` — while `lib.sh` `review_trailer` had mapped the route
+correctly all along. The rule now names **the route THIS run was launched with**, carries a mapping
+TABLE (github2/volker→deepseek, `…-luna…`→gpt-6-luna, `…-sol…`→gpt-6-sol, Claude route→Claude Code)
+and says "**Do not assume the DeepSeek row.**" Witness in `test-codex-parity.sh` asserts the route is
+named, the literal default is forbidden, every `lib.sh` route appears, and the OLD defect is asserted
+in its own words; the counterfactual fails on the old text. 89-file shellcheck precheck rc=0.
 
 **Problem (measured, not inferred).** A job launched on **`openai-codex-github2`** (`.route` says so) committed three
 times carrying `Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>`, and `job-check.sh` scored them
