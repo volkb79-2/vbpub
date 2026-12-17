@@ -108,7 +108,10 @@ requirements are marked *(withdrawn)*.
   live in `<repo-root>/.ciu/secrets/`. Humans MUST NOT edit `.ciu/` content.
 - **S1.7** `**/.ciu/` MUST be gitignored. At startup CIU MUST verify via
   `git check-ignore` (when inside a git work tree) that its `.ciu/` paths are
-  ignored, and abort if not.
+  ignored, and abort if not. A root that is NOT inside a git work tree has
+  nothing that could be committed by accident, so the check is SKIPPED there
+  (CIU-163/CIU-222); inside a repository it stays enforced, including a
+  repository with no commit yet.
 - **S1.8** Rendered outputs (`ciu.global.toml`, `ciu.toml`,
   `ciu.compose.yml`) and the auto-created override templates
   (`ciu.global.toml.j2`, `ciu.toml.j2`) are gitignored (see `.gitignored.ciu`).
@@ -205,6 +208,16 @@ requirements are marked *(withdrawn)*.
   agent, IDE settings); CIU is the sole implementation of detection
   (today's logic is duplicated across `workspace_env.py` and those scripts —
   the script copies are retired).
+
+- **S2.8e** (CIU-163/CIU-222) The Git-derived identity fields are recorded as
+  **absent**, not fatal. A standalone CIU root (`standalone_root = true`) that
+  is no Git repository at all, and a fresh `git init` whose `HEAD` does not
+  resolve yet (a repository with zero commits), both derive the workspace and
+  root ids from the PHYSICAL PATH alone — deterministic, and the same
+  derivation a scaffold used before its first commit. The `[S2.8]` refusal
+  survives where it belongs: a repository that EXISTS but cannot be read
+  (a broken `.git` file, dubious ownership, a failing Git executable) is an
+  unreadable identity and still aborts `ciu env generate`.
 
 - **S2.8a** (CIU-87) The two daemon side effects of S2.8's middle steps —
   creating `DOCKER_NETWORK_INTERNAL` and attaching the devcontainer to it —
@@ -6565,6 +6578,32 @@ even outside git; `worktree_budget_slot` itself then refuses loudly the
 moment it tries to enumerate worktrees for a cap it cannot actually honour,
 rather than silently treating a real ambient request as "no cap".
 
+**The non-Git root (CIU-163/CIU-222).** The distinction the paragraph above
+relies on is made POSITIVELY from the filesystem, never from a failed Git
+call: a root is a non-Git root only when no `.git` metadata exists anywhere in
+its ancestry and no external `GIT_DIR`/`GIT_WORK_TREE`/`GIT_COMMON_DIR`/
+`GIT_INDEX_FILE` selector is set. That shape has no family to coordinate with,
+so every S16 step that needs a Git common directory is skipped for it — the
+family allocation lock, the budget slot, and the managed-checkout record
+lookup — and `ciu env generate`, `ciu check` and `ciu up --dry-run` run there
+without Git. A repository that exists but cannot answer (a broken `gitdir`
+file, dubious ownership, a failing Git executable) is INDETERMINATE and stays
+a loud `[S16.3]` error: silently reading "cannot tell" as "there is none" is
+how a managed checkout would lose its lock and its cap.
+
+**An absent derived primary CIU root (CIU-167).** `primary_ciu_root` derives
+the primary CIU root by re-applying this process's offset to the registered
+primary Git worktree, and that directory may not exist — a CIU root that
+lives only in a linked worktree, for example a project not yet merged. Every
+reader of the repository-wide POLICY table treats that exactly like an absent
+`ciu.global.defaults.toml.j2` at the primary root: no file policy. An absent
+policy therefore means **no cap, no lock and no lease TTL**, and `ciu up`
+proceeds. Loudness is reserved for a CONFIGURED-but-unenforceable cap: an
+ambient `CIU_MAX_CONCURRENT_WORKTREES` (or a readable policy table) is still
+honoured, and `worktree_budget_slot` still refuses loudly when it cannot
+enumerate the family it was asked to cap. `primary_ciu_root` itself keeps its
+`[S16.3]` refusal for any caller that asked it for THE root.
+
 **The deployment classifier.** Candidates are exclusively the entries in
 `worktree.list_git_worktrees()`; its parser consumes Git's
 `--porcelain -z` inventory and marks the primary without probing `.git` paths.
@@ -7126,6 +7165,29 @@ checkout's root, which is precisely the input a future destructive verb
 reads. A managed instance whose record names no `instance_id`/
 `physical_repo_root` REFUSES rather than stamping a guess.
 
+**Where the record is found (CIU-252, and CIU-163/CIU-222).** The record that
+makes a checkout a MANAGED instance is looked up by ONE root-INDEPENDENT rule
+— never "at this exact path", and never "the Git top-level", which is a
+git-shaped fact a non-Git root does not have:
+
+1. the explicit CIU root: `--root-folder` when the operator typed one, else
+   the root `resolve_env_root` selected by walking up to the nearest
+   `ciu.global.defaults.toml.j2`;
+2. else a walk UP from it to the nearest ancestor CIU root (one carrying that
+   same marker) that ALSO carries the record;
+3. else the record's OWN location: the nearest ancestor whose record, with
+   `git_worktree_path` + `ciu_root_offset` applied, names THIS root as its own
+   CIU root.
+
+A record found above the CIU root is accepted only when that last proof
+holds: a record describing some other checkout (a nested project inside a
+managed worktree) is never borrowed, and an unreadable record is skipped
+rather than turned into a label. A root that no record describes is a
+PRIMARY/unmanaged checkout and stamps nothing, exactly as before. The record
+LOCATION and the CIU ROOT can differ; the two label VALUES are always read at
+the CIU ROOT, because that is where `ciu env generate` wrote them and where
+`clean`'s owner identity reads them back.
+
 The labels are emitted as a separate compose fragment,
 `<stack>/.ciu/ciu.compose.ownership.yml`, merged as an additional `-f` and
 removed by `reset_service` alongside every other generated artifact. It is
@@ -7133,6 +7195,15 @@ deliberately NOT folded into `ciu.compose.overlay.yml` (S4.17/S8.1): that
 overlay is omitted entirely when a stack has no secrets, configfiles,
 governance or image revisions to wire, and the plainest possible stack's
 containers still have to be attributable.
+
+The fragment covers the **MERGED service set** — the base render plus every
+mode overlay that will be merged after it (CIU-249) — and the merged top-level
+volumes/networks with the same `external: true` exception. Labelling the base
+render alone left a mode's own services unlabelled, which `_owner_verdict`
+then refuses as unattributable, so a container `ciu up --mode` had just
+started could not be stopped by that same checkout's `ciu down` (CIU-252).
+Compose merges this fragment AFTER every mode overlay, so these labels win
+over a label a mode template carries itself.
 
 Two things are deliberately NOT labeled. **A PRIMARY/unmanaged checkout's
 resources** — widening a future destructive verb's field of view to include

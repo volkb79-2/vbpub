@@ -123,7 +123,9 @@ def _shared_record_for_checkout(path: Path):
         # metadata in this path's ancestry and no external Git dir was supplied.
         # A broken .git file, inaccessible repository, or failed Git executable
         # is indeterminate and must not make a managed checkout look unmanaged.
-        if exc.category == "git-error" and not _path_may_have_git_context(path):
+        if exc.category == "git-error" and (
+            not _path_may_have_git_context(path) or repository_without_commit(path)
+        ):
             return None
         raise WorktreeError(
             f"[S16] cannot determine Git-family ownership for {Path(path)}: {exc}"
@@ -161,6 +163,53 @@ def _path_may_have_git_context(path: Path) -> bool:
             current = parent
     except OSError:
         return True
+
+
+def repository_without_commit(path: Path) -> bool:
+    """True when Git finds a repository here but *HEAD* does not resolve.
+
+    A fresh ``git init`` is a perfectly readable repository with zero commits
+    (CIU-163/CIU-222): ``git rev-parse HEAD`` fails while every repository
+    fact CIU needs — git dir, common dir, toplevel — answers. That is an
+    ABSENT commit, not an unreadable repository, and the path-only identity
+    derivation of `ciu env generate` is deterministic in it. Sandbox refs and
+    grafts do not change the answer: without ``HEAD`` there is no commit
+    identity to record either way.
+    """
+    try:
+        head = procutil.run_cmd(
+            ["git", "-C", str(path), "rev-parse", "--verify", "--quiet", "HEAD"],
+        )
+        git_dir = procutil.run_cmd(
+            ["git", "-C", str(path), "rev-parse", "--git-dir"],
+        )
+    except OSError:
+        return False
+    return (
+        head.returncode != 0
+        and git_dir.returncode == 0
+        and bool(git_dir.stdout.strip())
+    )
+
+
+def _git_family_absent(repo_root: Path) -> bool:
+    """True only when the filesystem POSITIVELY shows no Git family here.
+
+    CIU-163/CIU-222: a standalone CIU root that is not a repository has no
+    sibling checkout to coordinate with, so the S16 steps that need a Git
+    common directory (the family allocation lock, the budget slot, the
+    managed-checkout record) are skipped for it. Every INDETERMINATE case —
+    Git metadata somewhere up the ancestry, an external ``GIT_DIR`` selector,
+    an unreadable ``.git``, a failing git executable — stays a loud error:
+    that is the same distinction :func:`_shared_record_for_checkout` already
+    makes, and folding "cannot tell" into "there is none" is how a managed
+    checkout silently loses its lock.
+    """
+    try:
+        _git_common_dir(repo_root)
+    except WorktreeError:
+        return not _path_may_have_git_context(repo_root)
+    return False
 
 
 def is_linked_git_worktree(repo_root: Path) -> bool:
@@ -5633,7 +5682,11 @@ def verify_own_runtime_network(
         raise RuntimeNetworkVerificationError(
             "[S16] internal allocation-lock reuse requires an allocating-record check"
         )
-    lock = nullcontext() if allocation_lock_held else _allocation_lock(ciu_root)
+    lock = (
+        nullcontext()
+        if allocation_lock_held or _git_family_absent(ciu_root)
+        else _allocation_lock(ciu_root)
+    )
     with lock:
         record = read_own_instance_record(ciu_root)
         if record is None:
@@ -10149,6 +10202,21 @@ def _ciu_root_offset(repo_root: Path) -> Path:
         ) from exc
 
 
+def _derived_primary_ciu_root(repo_root: Path) -> tuple[Path, Path, Path]:
+    """``(primary git worktree, CIU-root offset, derived primary CIU root)``.
+
+    The whole namespace translation, in one place: *repo_root*'s own offset
+    from its Git toplevel, applied verbatim to the registered primary Git
+    worktree. The third element may NOT exist as a directory (CIU-167: a CIU
+    root that lives only in a linked worktree has no primary checkout), and
+    each caller decides what that absence means.
+    """
+    repo_root = Path(repo_root).resolve()
+    offset = _ciu_root_offset(repo_root)
+    primary = primary_worktree_root(repo_root)
+    return primary, offset, primary / offset
+
+
 def primary_ciu_root(repo_root: Path) -> Path:
     """This process's family's PRIMARY CIU configuration root (S16.3).
 
@@ -10159,11 +10227,11 @@ def primary_ciu_root(repo_root: Path) -> Path:
     offset, or an absent derived root, is a loud ``[S16.3]`` failure: silently
     falling back to the git root is exactly the bug this function exists to
     prevent in a monorepo where the CIU marker sits below the git top-level.
+    A caller for which "no primary CIU root" means "no policy" must ask
+    :func:`_derived_primary_ciu_root` and interpret the absence itself —
+    :func:`_primary_worktree_table` is that caller (CIU-167).
     """
-    repo_root = Path(repo_root).resolve()
-    offset = _ciu_root_offset(repo_root)
-    primary = primary_worktree_root(repo_root)
-    candidate = primary / offset
+    primary, offset, candidate = _derived_primary_ciu_root(repo_root)
     if not candidate.is_dir():
         raise WorktreeError(
             f"[S16.3] derived primary CIU root {candidate} (primary "
@@ -10238,9 +10306,28 @@ def _primary_worktree_table(repo_root: Path) -> Any:
     repo_root = Path(repo_root).resolve()
     try:
         _shared_worktree().discover_git_root(repo_root)
-    except WorktreeError:
+    except WorktreeError as exc:
+        # CIU-163/CIU-222: a root with POSITIVELY no Git metadata has no
+        # worktree family, so it has no family policy (see
+        # `resolve_worktree_cap`). An indeterminate Git context — metadata up
+        # the ancestry, an external GIT_DIR, a broken repository — is NOT
+        # "no policy": dropping a configured cap silently is the failure this
+        # distinction exists to prevent.
+        if _path_may_have_git_context(repo_root):
+            raise WorktreeError(
+                f"[S16.3] could not establish the Git family of {repo_root}: {exc}"
+            ) from exc
         return None
-    root = primary_ciu_root(repo_root)
+    _primary, _offset, root = _derived_primary_ciu_root(repo_root)
+    if not root.is_dir():
+        # CIU-167 (operator decision 2026-12-17): an absent derived primary
+        # CIU root means "the primary checkout has no policy for this root" —
+        # the same answer as an absent `ciu.global.defaults.toml.j2` there.
+        # No cap, no lock, no lease TTL. A cap that cannot be enforced is not
+        # dropped silently: `worktree_budget_slot` still refuses loudly for a
+        # non-None cap (an ambient CIU_MAX_CONCURRENT_WORKTREES is honoured by
+        # `resolve_max_concurrent_instances` even against a None table).
+        return None
     try:
         root_global = config_model.render_global_chain(
             root, root, write_rendered=False
