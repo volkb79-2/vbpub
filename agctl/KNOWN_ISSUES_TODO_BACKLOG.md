@@ -2803,10 +2803,30 @@ failure in this tool is a named exit-2/3/4 refusal, and this one is neither.
 
 ## AGC-48 — `controller_init` CREATES a runs directory nothing writes, so a watcher armed on the obvious path watches three-day-old files
 
-**State:** open, MEASURED 2026-12-16 (reported by the `wp-aio` project controller, reproduced and
-CORRECTED here) · **Severity:** high (silent; a monitor armed on the wrong directory looks armed) ·
-**Owner:** vbpub-agctl · **Links:** `scripts/controller/lib.sh:508,513,524-525`, `ctl-doctor.sh:449-455`,
+**State:** FIXED 2026-12-17 (`99e20f9aa`), gating. Expected this item to FAILURE, not merely be
+created — see the second defect below. Originally MEASURED 2026-12-16 (reported by the `wp-aio`
+project controller, reproduced and CORRECTED here) · **Severity:** high (silent; a monitor armed on
+the wrong directory looks armed — and `ctl-status.sh` READ that wrong directory, so the stale
+answer was already shipping) · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/lib.sh:508,513`, `ctl-status.sh:94-98`, `ctl-doctor.sh:449-455`,
 `agctl/README.md:207`, AGC-43 (same class: a derived path with no single source)
+
+**FIXED 2026-12-17, and the item was WORSE than filed: the decoy was being READ.** Two defects, one
+root cause (a derived path with no single source):
+1. `controller_init` created `$CONTROLLER_HOME/runs` unconditionally beside the resolved
+   `CONTROLLER_RUNS_DIR`. Measured in THIS home: the configured dir holds **1,972** current runs, the
+   decoy holds **189** files whose newest is `2026-12-13 13:03`. Now only the LOGS dir and the
+   resolved runs dir are created.
+2. **`ctl-status.sh` read `$CONTROLLER_HOME/runs`** while launches write to `CONTROLLER_RUNS_DIR`, so
+   its "controller runs" section printed **108-hour-old** rows and never a current one. All six
+   readers now pass through ONE `runs_dir=${CONTROLLER_RUNS_DIR:-$CONTROLLER_HOME/runs}`. Verified
+   after the fix on this home: it lists `pkg6-successor` RUNNING 21m ago with its real route and
+   `pkg6-s16`/`ciu253`/`wpa-*` with settled outcomes.
+**Witnesses assert the DIRECTION both ways, so the old behaviour cannot pass:** `test-hardening-tools.sh`
+requires the configured dir to exist AND `$CONTROLLER_HOME/runs` to be absent; `test-ctl-status.sh`
+puts ONE distinct run in each directory so the listing proves WHICH was read (configured present,
+decoy absent). Counterfactuals on the old `lib.sh` and old `ctl-status.sh` each FAIL by name.
+The decoy directory itself is NOT deleted here — existing data is the operator's.
 
 **Problem (reproduced).** `controller_init` resolves `CONTROLLER_RUNS_DIR` and then creates BOTH that
 path and `$CONTROLLER_HOME/runs`, unconditionally — `lib.sh:513`:
