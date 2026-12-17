@@ -60,7 +60,7 @@ def _fake_docker(monkeypatch, states: dict) -> list[list[str]]:
     """Script the volume passes: both listings, and the removal that empties them.
 
     `states["volume"]` is read on EVERY call, not captured once: `_remove_project_volumes`
-    (`deploy.py:6591`) LISTS, removes, then RE-LISTS (`deploy.py:6601`) to report
+    (`deploy.py:6574`) LISTS, removes, then RE-LISTS (`deploy.py:6602`) to report
     survivors, and each listing is a fresh `docker volume ls`. A closure-local copy
     would answer the re-list with the volume `rm` already deleted, so the survivors
     list could never be empty even when the product is correct.
