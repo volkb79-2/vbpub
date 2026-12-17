@@ -3318,8 +3318,25 @@ state), and `--collect-store` / `--store-max-mib`, which are validated by the wr
 
 ## AGC-55 — gate admission is MEMORY-ONLY, and the in-flight key silently ADOPTS a running lane instead of refusing a second one
 
-**State:** open, MEASURED 2026-12-16 (two independent workers, same day) · **Severity:** high (both
-defects are invisible to the caller and one of them looks like success) · **Owner:** vbpub-agctl +
+**State:** **CLOSED 2026-12-17 by MEASUREMENT — all three wants are on `origin/main`, and the one residue
+is NOT a controller fix.** (1) duplicate refusal: `remote-gate.sh:2d` keys a CLAIM per run (name, host,
+project_dir, lane, commit, owner pid **and that process's START time**), a claim is LIVE while unfinished, a
+**reused pid reads DEAD** because the start time is the identity, and `--adopt` is the explicit opt-in. (2) the
+CPU term: `CONTROLLER_REMOTE_CPUS` → `unit_cpu`, weighed by **MEASURED** demand from `run-gate.footprint.json`
+and **explicitly NOT by declared `resources.cpus`**, citing the peer's 0.3-0.9 vCPU samples and the ~3x cap-sum
+overstatement this entry's own sharpening demanded avoid; a lane with no measurement adds no CPU weight and the
+admission line says so. (3) liveness: `remote-gate-liveness` + `remote-gate-claims`. **AGC-30's surviving #10
+clauses close with this:** the lock is still per-HOME (`$CONTROLLER_HOME/remote-gate-locks`), but a foreign
+home's run is now VISIBLE via the claim and a duplicate is REFUSED, which is what the review's clause was about.
+**RESIDUE (want 3's artefact), and it is run-gate/netcup infrastructure, not `scripts/controller`:**
+`cd scripts/controller && run-gate footprint suite` answers *"no lane has a completed, profiled run in its
+history yet"*, so `lanes: {}` can never fill. Cause measured twice: the `suite` lane declares **no
+`resource_observer`**, and the plugin that writes a profile needs `RUN_GATE_PROFILE_DIR` **and** a mounted
+cgprofile observer socket (`ASSAY_RESOURCE_OBSERVER_SOCKET`) — `grep resource_observer|OBSERVER_SOCKET|PROFILE_DIR
+scripts/netcup/runner/remote-gate.py` returns NOTHING and the wrapper plumbs nothing; remote-gate also runs each
+lane in a THROWAWAY checkout that is deleted, so no profile could reach this store even if measured.
+**Do not "fix" this by inventing a `cpu_cores` value — that is the made-up default the kit refuses.**
+Originally MEASURED 2026-12-16 (two independent workers, same day) · **Severity:** high (was) · **Owner:** vbpub-agctl +
 run-gate · **Links:** `scripts/controller/remote-gate.sh:177-186` (the memory-only weight),
 `scripts/netcup/runner/remote-gate.py` (no CPU admission), `run-gate.root.toml:39` (`cpus = "3"`
 environment cap), `run-gate`'s in-flight record key (`(project_dir, lane)`), AGC-51 (the measurement
