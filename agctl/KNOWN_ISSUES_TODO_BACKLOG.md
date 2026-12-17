@@ -2993,14 +2993,33 @@ was told, so the failure is a controller-side contract defect, not an implemente
 
 ## AGC-54 — `remote-gate.sh`'s documented `[-- extra run-gate args...]` cannot deliver a LANE-level flag; the second `--` it needs is undocumented
 
-**State:** open, MEASURED 2026-12-16 by the `vbpub-54` peer session on a real six-shard launch, mechanism
-re-verified HERE against the source · **Severity:** medium (every caller that needs a lane-level flag —
+**State:** FIXED 2026-12-16 (worktree `.worktrees/agc54-dashdash`, agent run `agc54-dashdash-20261216`), MEASURED
+2026-12-16 by the `vbpub-54` peer session on a real six-shard launch, mechanism re-verified HERE against the source
+before the fix · **Severity:** medium (every caller that needs a lane-level flag —
 `--shard K/N` above all — loses a whole multi-shard gate to a 2-second ERROR and cannot tell why from
 the usage line) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/remote-gate.sh:98-110` (the
 `extra` strip loop), `:315` (the single `--` insertion), `:310-314` (`run_args`),
 `scripts/netcup/runner/remote-gate.py:683` (`EXTRA=(@@EXTRA@@)`), `:903`
 (`args+=("${EXTRA[@]}")`), `:1567` (`r.add_argument("extra", nargs="*")`), AGC-49 (same file, same
 "the wrapper's argv contract is not what it looks like" family)
+
+**Fix (wanted 1 + 3, 2026-12-16).** The rendered job now inserts run-gate's end-of-options marker itself —
+`if (( ${#EXTRA[@]} )); then args+=(-- "${EXTRA[@]}"); fi` in `JOB_TEMPLATE`, so `--shard` lands in run-gate's
+`lane_args` (run-gate splits its argv at the FIRST `--`) and never in its option parser. BOTH layers strip a
+caller-supplied leading `--` (`remote-gate.sh`, after its arg loop; `lane_extra()` in the runner, also applied in
+`cmd_run` so `meta.json` records the normalised array), so the ONE-marker form and the old two-marker workaround
+produce the same `EXTRA` and the same argv — a caller who typed the workaround does NOT get a doubled separator.
+Both layers are needed because `remote-gate.sh` is read from its checkout while the runner is snapshotted from
+`CONTROLLER_REMOTE_GATE_PY_REF` (`origin/main`). The usage line now reads `[-- extra lane args]` -- exactly what the
+argv does, every word after `--` being a LANE word -- and the two-marker spelling is documented only as an
+equivalent, not as a requirement.
+`CONTROLLER_REMOTE_DRYRUN=1` prints `remote-gate.sh: EXTRA [<word>]...` and `remote-gate.sh: run-gate argv:
+<lane> [<--base> <sha>] [<--> <extra...>]`, so a wrong pass-through shows before anything is sent. Tests:
+`scripts/controller/tests/test-remote-gate.sh` (both spellings through the wrapper + the three dry-run shapes),
+`scripts/netcup/tests/test_remote_gate_repos.py::test_one_marker_pass_through_delivers_a_lane_flag` (the argv the
+rendered job really passes; its one-marker assertion is false on the pre-fix template). The mutation target of
+`remote-gate-base-after-pass-through.py` was re-spelled to the new template lines (same single property: base placed
+before the pass-through), so the mutant count is unchanged.
 
 **Problem (measured).** The documented pass-through form is
 

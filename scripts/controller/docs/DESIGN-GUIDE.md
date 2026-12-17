@@ -1191,6 +1191,36 @@ is inferred from lane output, which a silent lane does not produce. A stall is
 counted in consecutive unchanged READS rather than seconds so that no test or
 assertion depends on host speed.
 
+## Why the pass-through separator belongs to the rendered job, not to the caller
+
+`remote-gate.sh <host> <pdir> <lane> <sha> [-- extra lane args]` has two option parsers in the path, not
+one: the caller's `--` separates the wrapper's own argv (that is how the wrapper stops reading `--base`,
+`--collect-store`, …), `remote-gate.py`'s `--` separates its `run` subcommand's argv, and run-gate then has ITS
+OWN option position, which ends at the first `--` in *its* argv. A pass-through word written straight after the
+lane word (`run-gate r2 --shard 2/8`) therefore lands in run-gate's option parser and is refused
+(`--shard, --merge-shards, … are assay-only; lane 'r2' has kind 'command'`); it has to arrive after run-gate's own
+end-of-options marker (`run-gate r2 -- --shard 2/8`), where run-gate hands it to the lane as `lane_args`. The
+chosen owner of that marker is the RENDERED JOB (`JOB_TEMPLATE`'s `args+=` lines), for three reasons: the job is
+the only place that composes run-gate's argv at all, so the rule lives where the argv is built; the wrapper's
+`.sh` and the runner's `.py` are installed by different mechanisms and updated at different times (the wrapper is
+read from its checkout, the runner is snapshotted from `origin/main`), so a rule stated once in the job cannot
+disagree with itself across that gap; and the caller then only has to say *what* they want passed, never *where*.
+The price of that ownership is that EVERY pass-through word is a LANE word: a run-gate option cannot ride the
+pass-through any more (it would have to be a named wrapper option, or `--base`), because the wrapper cannot
+tell a lane flag from a run-gate flag without duplicating run-gate's own option vocabulary -- a list that lives
+in `run-gate-project/run_gate.py` and would silently drift. The measured evidence that this price is right: the
+callers who needed the pass-through needed it for `--shard K/N`, which is a lane flag, and no caller in this
+repository passes a run-gate option through it.
+The one thing the job cannot do is undo a separator a caller already typed, so both layers strip a leading `--`
+(`remote-gate.sh` after its arg loop, `lane_extra()` in the runner — idempotent, so a double strip is a no-op).
+That convergence is deliberate: the older two-marker spelling was a working workaround, and a caller who used it
+must not suddenly get a doubled separator. The rejected alternative is keeping the marker in the wrapper
+(`remote-gate.sh`'s `run_args` tail): it would make the wrapper's argv correct while leaving the runner's own
+`run` entry point, the `job.log` echo and the mutation target of `remote-gate-base-after-pass-through` describing
+different argv. `CONTROLLER_REMOTE_DRYRUN=1` printing `EXTRA` and the composed argv is what makes this inspectable
+without a launch: the defect that prompted the rule cost six shards, each returning `verdict=ERROR exit_code=2`,
+while the dry run reported only slots and the commit.
+
 ## Keep validation in the registered gate
 
 The `suite` lane runs in `tester-unified` and covers fake-root behavior,
