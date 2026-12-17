@@ -188,7 +188,7 @@ argv = [
   "/opt/tester-venv/bin/python", "-m", "pytest", "tests",
   "--cov=ciu", "-n", "0", "--dist", "loadfile", "--cov-branch",
   "--cov-report=term-missing", "--cov-report=json:coverage.json",
-  "--cov-fail-under=100", "-rs", "-rf", "--tb=line",
+  "--cov-fail-under=100", "-rs",
 ]
 env = { PYTHONPATH = "src:../cmru/src:../libraries/worktree/src", PYTHONDONTWRITEBYTECODE = "1" }
 env_passthrough = ["CGROUP_PARENT_DEV_BACKGROUND", "HOME", "PATH", "TERM", "LANG"]
