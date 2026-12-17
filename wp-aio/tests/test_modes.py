@@ -11,12 +11,14 @@ generated drop-in) rather than against a copy of them.
 from __future__ import annotations
 
 import importlib.util
+import math
 import os
 import re
 import stat
 import subprocess
 import sys
 import tomllib
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +36,8 @@ INIT_OVERLAY = PROJECT / "ciu.compose.init.yml.j2"
 CONFIGURE_OVERLAY = PROJECT / "ciu.compose.configure.yml.j2"
 BOOTSTRAP = PROJECT / "bootstrap.sh"
 INIT_HOOK = PROJECT / "hooks/init_wordpress.sh"
+RESTORE_HOOK = PROJECT / "hooks/restore_wordpress.sh"
+COMMON_LIB = PROJECT / "hooks/wp_aio_common.sh"
 CONFIGURE_HOOK = PROJECT / "hooks/configure_wordpress.sh"
 URLS_MODULE = PROJECT / "hooks/wordpress_urls.py"
 
@@ -80,6 +84,9 @@ def _overlay(path: Path, **env: str) -> dict[str, Any]:
         "WP_AIO_DOMAINS": "alpha.example beta.example",
         "WP_AIO_CANONICAL_HOST": "alpha.example",
         "WP_AIO_EXPORT_PATH": "",
+        "WP_AIO_RESTORE_PATH": "",
+        "WP_AIO_THEME_FROM_PACKAGE": "0",
+        "WP_AIO_RESTORE_SPACE_MARGIN": "10",
     }
     base_env.update(env)
     return yaml.safe_load(
@@ -205,6 +212,34 @@ def test_init_overlay_declares_a_contained_one_shot() -> None:
     assert service["environment"]["WP_AIO_ADMIN_PASSWORD"].startswith("${WP_AIO_ADMIN_PASSWORD:")
 
 
+def test_init_overlay_mounts_the_restore_archive_only_when_asked() -> None:
+    """A bind source must never appear for a run that restores nothing: Docker
+    would create an empty directory in its place."""
+    plain = _overlay(INIT_OVERLAY)
+    service = plain["services"]["wp-cli-init"]
+    assert service["environment"]["WP_AIO_RESTORE_FILE"] == ""
+    assert service["environment"]["WP_AIO_IMPORT_FILE"] == ""
+    assert [volume for volume in service["volumes"] if "/wp-aio-restore/" in str(volume)] == []
+    assert "WP_AIO_WP_ROOT" in service["environment"], (
+        "the restore reader needs the volume root, not an inline /var/www/html"
+    )
+    restore = _overlay(
+        INIT_OVERLAY,
+        WP_AIO_RESTORE_PATH="/workspace/checkout/wp-aio/imports/site.wpress",
+        WP_AIO_THEME_FROM_PACKAGE="1",
+    )["services"]["wp-cli-init"]
+    assert restore["environment"]["WP_AIO_RESTORE_FILE"] == "/wp-aio-restore/archive.wpress"
+    assert restore["environment"]["WP_AIO_THEME_FROM_PACKAGE"] == "1"
+    assert restore["environment"]["WP_AIO_RESTORE_SPACE_MARGIN"] == "10"
+    volumes = [str(volume) for volume in restore["volumes"]]
+    assert "/host/checkout/wp-aio/imports/site.wpress:/wp-aio-restore/archive.wpress:ro" in volumes, (
+        f"the archive must be bound read-only at the documented path: {volumes}"
+    )
+    assert "/wp-aio-import/export.xml:ro" not in " ".join(volumes), (
+        "one input at most: a restore must not also bind an export"
+    )
+
+
 def test_init_job_gets_egress_without_publishing() -> None:
     """The pinned cli image has no wordpress-importer, so the job must install it."""
     service = _overlay(INIT_OVERLAY)["services"]["wp-cli-init"]
@@ -257,11 +292,16 @@ def test_configure_overlay_declares_a_contained_one_shot() -> None:
 _STUB_WP = """#!/usr/bin/env bash
 printf '%s [admin-password:%s]\\n' "$*" "${WP_AIO_ADMIN_PASSWORD:+present}" >> "$STUB_LOG"
 case "$1 $2" in
-  "core is-installed") exit "${STUB_INSTALLED_EXIT:-1}" ;;
+  # An imported database is what makes WordPress installed here: the marker
+  # `db import` leaves is the receipt of the prefix rewrite (a prefix that did
+  # not match wp-config.php would leave `wp core is-installed` false).
+  "core is-installed") [ -f "${STUB_STATE}.imported" ] && exit 0; exit "${STUB_INSTALLED_EXIT:-1}" ;;
   "db check") exit 0 ;;
   "core install") printf 'home=%s\\n' "https://${STUB_JUST_INSTALLED_HOST:-canonical.example}" > "$STUB_STATE" ;;
-  "option get") case "$3" in home|siteurl) sed -n "s/^$3=//p" "$STUB_STATE" 2>/dev/null ;; esac ;;
-  "option update") case "$3" in home|siteurl) printf '%s=%s\\n' "$3" "$4" >> "$STUB_STATE" ;; esac ;;
+  "config get") [ "${3:-}" = table_prefix ] && printf '%s\\n' "${STUB_TABLE_PREFIX:-wp_}" ;;
+  "db import") : > "${STUB_STATE}.imported"; [ -n "${STUB_IMPORTED_SQL:-}" ] && cat "$3" > "$STUB_IMPORTED_SQL"; exit "${STUB_IMPORT_EXIT:-0}" ;;
+  "option get") sed -n "s/^$3=//p" "$STUB_STATE" 2>/dev/null ;;
+  "option update") printf '%s=%s\\n' "$3" "$4" >> "$STUB_STATE" ;;
   "plugin install") exit "${STUB_PLUGIN_EXIT:-0}" ;;
   "import "*) exit "${STUB_IMPORT_EXIT:-0}" ;;
 esac
@@ -630,10 +670,17 @@ _STUB_CIU = """#!/bin/sh
 printf '%s\\n' "$*" >> "$STUB_CIU_LOG"
 if [ "$1 $2" = "up --mode" ]; then
   printf '[INFO] [CIU-249] mode %s: merged ciu.compose.%s.yml.j2\\n' "$3" "$3"
+  if [ -n "${STUB_ENV_LOG:-}" ]; then
+    printf 'EXPORT=%s RESTORE=%s THEME=%s MARGIN=%s\\n' \
+      "${WP_AIO_EXPORT_PATH-}" "${WP_AIO_RESTORE_PATH-}" "${WP_AIO_THEME_FROM_PACKAGE-}" \
+      "${WP_AIO_RESTORE_SPACE_MARGIN-}" >> "$STUB_ENV_LOG"
+  fi
   if [ -n "${STUB_CIU_RECEIPT_MODE:-}" ] && [ "$3" = "$STUB_CIU_RECEIPT_MODE" ]; then
     mkdir -p "$STUB_CIU_RECEIPT_DIR"
     printf 'MODE=%s\\nSTATUS=%s\\nSTEP=done\\nINSTALLED=yes\\nIMPORTED=no\\n' \
       "$3" "${STUB_CIU_RECEIPT_STATUS:-ok}" > "$STUB_CIU_RECEIPT_DIR/$3.receipt"
+    [ -n "${STUB_RESTORE_FIELDS:-}" ] && \
+      printf '%s\\n' "$STUB_RESTORE_FIELDS" >> "$STUB_CIU_RECEIPT_DIR/$3.receipt"
   fi
 fi
 exit 0
@@ -652,6 +699,7 @@ def _wrapper_env(tmp_path: Path) -> dict[str, str]:
     stub.write_text(_STUB_CIU, encoding="utf-8")
     stub.chmod(0o755)
     return {"PATH": f"{bin_dir}:{os.environ['PATH']}", "STUB_CIU_LOG": str(tmp_path / "ciu.log"),
+            "STUB_ENV_LOG": str(tmp_path / "env.log"),
             "WP_AIO_CIU": "ciu", "WP_AIO_POLL_INTERVAL": "1",
             # A wrapper test must never write a live checkout's `.ciu`: receipts,
             # logs and domains.env all land in this scratch tree instead.
@@ -868,3 +916,523 @@ def test_the_exposed_secret_is_documented_as_reaching_every_mode() -> None:
     assert "every mode" in readme.lower(), (
         "the README must say the compose process gets the secret on every mode"
     )
+
+
+# --------------------------------------------------------------------------
+# 10. init --restore: a full-site archive, a DIFFERENT contract from --export
+# --------------------------------------------------------------------------
+
+# The producer's header is 4377 bytes, not the widely cited 437. Its field
+# offsets are absolute (`mtime` ends at 279 while `path` starts at 281: a
+# measured 2-byte gap), and the path field is what tells two `style.css`
+# records apart. A reader that used 437 bytes, or that ignored the path, is
+# exactly what these tests have to catch.
+_WPRESS_HEADER = 4377
+_WPRESS_GAP = 2
+_WPRESS_PATH_WIDTH = 4079
+
+# `"Plugins"` occurs TWICE in the measured manifest: the plugins DIRECTORY
+# (a string) and the list of plugin files (an array). Only the array is the
+# plugin count, so the fixture carries the duplicate too.
+_SYNTHETIC_PACKAGE = (
+    '{"SiteURL":"https://origin.example","HomeURL":"https://origin.example",'
+    '"Database":{"Prefix":"orig_"},"Plugins":"\\/srv\\/example\\/plugins",'
+    '"Plugins":["clean/clean.php","other/other.php"],'
+    '"Template":"packagetheme","Stylesheet":"packagestyles"}'
+)
+
+# Two tables, the archive's origin, and the options the receipt reports. No
+# real site's data appears here: `origin.example` is synthetic.
+_SYNTHETIC_SQL = """-- synthetic dump
+DROP TABLE IF EXISTS `SERVMASK_PREFIX_posts`;
+CREATE TABLE `SERVMASK_PREFIX_posts` (`ID` bigint(20) NOT NULL);
+INSERT INTO `SERVMASK_PREFIX_posts` VALUES (1);
+DROP TABLE IF EXISTS `SERVMASK_PREFIX_options`;
+CREATE TABLE `SERVMASK_PREFIX_options` (`option_id` bigint(20) NOT NULL);
+INSERT INTO `SERVMASK_PREFIX_options` VALUES
+(1,'siteurl','https://origin.example','yes'),
+(2,'home','https://origin.example','yes'),
+(3,'template','synthetictheme','yes'),
+(4,'stylesheet','synthetictheme','yes'),
+(5,'permalink_structure','/%postname%/','yes');
+"""
+
+_SYNTHETIC_STATE = (
+    "siteurl=https://origin.example\nhome=https://origin.example\n"
+    "template=synthetictheme\nstylesheet=synthetictheme\n"
+    "permalink_structure=/%postname%/\n"
+)
+
+
+def _wpress_header(name: str, size: int, directory: str, mtime: int = 1793297226, crc: int = 0) -> bytes:
+    raw = (
+        name.encode().ljust(255, b"\0")
+        + str(size).encode().ljust(14, b"\0")
+        + str(mtime).encode().ljust(10, b"\0")
+        + b"\0" * _WPRESS_GAP
+        + directory.encode().ljust(_WPRESS_PATH_WIDTH, b"\0")
+        + b"\0" * 9
+        + f"{crc:08x}".encode()
+    )
+    assert len(raw) == _WPRESS_HEADER, len(raw)
+    return raw
+
+
+def _wpress(archive: Path, records: list[tuple[str, str, bytes]]) -> Path:
+    """Write the measured layout: <header><payload> per record, then the trailer.
+
+    The trailer is one more header whose name is empty and whose size field is
+    the archive's own length (measured on the real producer).
+    """
+    blob = bytearray()
+    for name, directory, payload in records:
+        blob += _wpress_header(name, len(payload), directory, crc=zlib.crc32(payload))
+        blob += payload
+    blob += _wpress_header("", len(blob), "")
+    archive.write_bytes(bytes(blob))
+    return archive
+
+
+def _synthetic_archive(
+    tmp_path: Path, *,
+    sql: str = _SYNTHETIC_SQL,
+    package: str = _SYNTHETIC_PACKAGE,
+    extra: list[tuple[str, str, bytes]] | None = None,
+) -> Path:
+    records = [
+        ("package.json", ".", package.encode()),
+        ("index.php", "plugins/clean", b"<?php // plugin\n"),
+        ("index.php", "themes/clean", b"<?php // theme\n"),
+        ("style.css", "themes/clean", b"/* theme root */\n"),
+        ("style.css", "themes/clean/css", b"/* nested css */\n"),
+        # A theme's own package.json is CONTENT; the measured archive carries
+        # two of them under themes/<name>/.
+        ("package.json", "themes/clean", b'{"name":"clean-theme-package"}'),
+        ("logo.png", "uploads/2020", b"\x89PNG\r\n\x1a\nbinary"),
+        # The name field is a file name, not a token: a space is legal.
+        ("my logo.png", "uploads/2026", b"space is a file name too\n"),
+        ("database.sql", ".", sql.encode()),
+    ]
+    records += list(extra or [])
+    return _wpress(tmp_path / "site.wpress", records)
+
+
+def _restore_env(
+    tmp_path: Path, archive: Path, *, theme_from_package: str = "0", margin: str = "10",
+    installed_exit: str = "1", table_prefix: str = "wp_", state: str | None = _SYNTHETIC_STATE,
+    **extra: str,
+) -> tuple[Path, dict[str, str]]:
+    """The one-shot's environment: a stub `wp`, a scratch volume, the archive."""
+    state_dir, env = _stub_wp(tmp_path)
+    env.update({
+        "STUB_INSTALLED_EXIT": installed_exit,
+        "STUB_TABLE_PREFIX": table_prefix,
+        "STUB_IMPORTED_SQL": str(tmp_path / "imported.sql"),
+        "WP_AIO_WP_ROOT": str(tmp_path / "html"),
+        "WP_AIO_RESTORE_FILE": str(archive),
+        "WP_AIO_THEME_FROM_PACKAGE": theme_from_package,
+        "WP_AIO_RESTORE_SPACE_MARGIN": margin,
+    })
+    env.update(extra)
+    (tmp_path / "html/wp-content").mkdir(parents=True, exist_ok=True)
+    if state is not None:
+        Path(env["STUB_STATE"]).write_text(state, encoding="utf-8")
+    return state_dir, env
+
+
+def test_restore_unpacks_the_measured_layout(tmp_path: Path) -> None:
+    """Witness for the header size AND the mandatory path field.
+
+    The archive holds `style.css` twice (a theme root and its css/ subdirectory)
+    and `index.php` twice (a theme and a plugin). A reader that ignored the path
+    field writes each pair to one place, so the pair is the collision witness.
+    """
+    archive = _synthetic_archive(tmp_path)
+    state_dir, env = _restore_env(tmp_path, archive)
+    # INIT_HOOK is the entrypoint the overlay runs: this also witnesses the
+    # dispatch to the full-site reader.
+    result = _run_hook(INIT_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    content = tmp_path / "html/wp-content"
+    assert (content / "themes/clean/style.css").read_bytes() == b"/* theme root */\n"
+    assert (content / "themes/clean/css/style.css").read_bytes() == b"/* nested css */\n", (
+        "two records named style.css in different directories collided: "
+        "the reader ignored the header's path field"
+    )
+    assert (content / "themes/clean/index.php").read_bytes() == b"<?php // theme\n"
+    assert (content / "plugins/clean/index.php").read_bytes() == b"<?php // plugin\n"
+    assert (content / "uploads/2020/logo.png").read_bytes() == b"\x89PNG\r\n\x1a\nbinary"
+    assert (content / "uploads/2026/my logo.png").read_bytes() == b"space is a file name too\n", (
+        "a file name containing a space was mangled by padding removal"
+    )
+    assert (content / "themes/clean/package.json").is_file(), (
+        "a theme's own package.json is content and must be unpacked"
+    )
+    assert not (content / "package.json").exists(), "the archive manifest is metadata, not content"
+    assert not (content / "database.sql").exists(), "the dump is imported, not unpacked"
+    receipt = _receipt(state_dir, "init")
+    assert receipt["STEP"] == "done", receipt
+    assert receipt["RESTORED"] == "yes", receipt
+
+
+def test_restore_refuses_a_file_that_is_not_a_wpress(tmp_path: Path) -> None:
+    wxr = tmp_path / "export.xml"
+    wxr.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"/>\n', encoding="utf-8")
+    state_dir, env = _restore_env(tmp_path, wxr)
+    result = _run_hook(RESTORE_HOOK, env)
+    assert result.returncode != 0, "a WXR is not a full-site archive"
+    receipt = _receipt(state_dir, "init")
+    assert receipt["STATUS"] == "failed"
+    assert receipt["STEP"] == "probe-archive"
+    assert receipt["RESTORED"] == "no"
+    log = (state_dir / "init.log").read_text(encoding="utf-8")
+    assert "package.json" in log, f"the refusal must name what the first record actually is: {log}"
+    assert "--export" in log, f"the refusal must name the route that fits a WXR: {log}"
+    assert not (tmp_path / "html/wp-content/themes").exists(), "a refused archive unpacked files"
+
+
+def test_restore_refuses_when_the_site_is_already_installed(tmp_path: Path) -> None:
+    """Mirror of the `--export` refusal: a second import needs a fresh volume."""
+    archive = _synthetic_archive(tmp_path)
+    state_dir, env = _restore_env(tmp_path, archive, installed_exit="0")
+    result = _run_hook(RESTORE_HOOK, env)
+    assert result.returncode != 0, "a restore over an installed site must never report success"
+    receipt = _receipt(state_dir, "init")
+    assert receipt["STATUS"] == "failed"
+    assert receipt["STEP"] == "probe-installed"
+    assert receipt["RESTORED"] == "no", "nothing was restored, so the receipt must say so"
+    log = (state_dir / "init.log").read_text(encoding="utf-8")
+    assert "fresh volume" in log.lower(), f"the refusal must name the way out: {log}"
+    assert not (tmp_path / "html/wp-content/themes").exists()
+
+
+def test_restore_refuses_below_the_free_space_margin(tmp_path: Path) -> None:
+    """Refuse rather than half-write. The margin is a percentage of the archive,
+    so a gross margin derived from the volume's OWN free space must refuse --
+    the check under test is the production arithmetic, not a test seam."""
+    archive = _synthetic_archive(tmp_path)
+    (tmp_path / "html/wp-content").mkdir(parents=True, exist_ok=True)
+    free_kb = int(
+        subprocess.run(["df", "-P", "-k", str(tmp_path / "html")], capture_output=True, text=True,
+                       check=True).stdout.splitlines()[1].split()[3]
+    )
+    needed_with_ten_percent = math.ceil(archive.stat().st_size * 110 / 100 / 1024)
+    margin = str(max(math.ceil((free_kb * 2 * 1024 * 100) / archive.stat().st_size - 100), 100))
+    assert math.ceil(archive.stat().st_size * (100 + int(margin)) / 100 / 1024) > free_kb, (
+        f"the test's margin ({margin}%) must require more than {free_kb} KiB; "
+        f"ten percent needs {needed_with_ten_percent} KiB"
+    )
+    state_dir, env = _restore_env(tmp_path, archive, margin=margin)
+    result = _run_hook(RESTORE_HOOK, env)
+    assert result.returncode != 0, "an archive that does not fit must be refused, not half-written"
+    receipt = _receipt(state_dir, "init")
+    assert receipt["STEP"] == "space-check"
+    assert receipt["RESTORED"] == "no"
+    log = (state_dir / "init.log").read_text(encoding="utf-8")
+    assert "not enough free space" in log, log
+    assert not (tmp_path / "html/wp-content/themes").exists(), "the refusal wrote files anyway"
+
+
+def test_restore_refuses_a_path_that_escapes_wp_content(tmp_path: Path) -> None:
+    archive = _synthetic_archive(
+        tmp_path, extra=[("passwd", "../../etc", b"not for you\n")]
+    )
+    state_dir, env = _restore_env(tmp_path, archive)
+    result = _run_hook(RESTORE_HOOK, env)
+    assert result.returncode != 0, "a traversal path must never be unpacked"
+    receipt = _receipt(state_dir, "init")
+    assert receipt["STEP"] == "unpack"
+    log = (state_dir / "init.log").read_text(encoding="utf-8")
+    assert "escapes wp-content" in log, log
+    assert not (tmp_path / "etc/passwd").exists()
+
+
+def test_restore_rewrites_the_prefix_before_the_import(tmp_path: Path) -> None:
+    """`SERVMASK_PREFIX` stands for the prefix WITHOUT its trailing underscore:
+    the measured dump spells `SERVMASK_PREFIX_commentmeta` for a table whose
+    name is `<prefix>commentmeta`. So `$table_prefix = 'site_'` must produce
+    `site_commentmeta`, never `site__commentmeta`."""
+    archive = _synthetic_archive(tmp_path)
+    state_dir, env = _restore_env(tmp_path, archive, table_prefix="site_")
+    result = _run_hook(RESTORE_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    imported = Path(env["STUB_IMPORTED_SQL"]).read_text(encoding="utf-8")
+    assert "SERVMASK_PREFIX" not in imported, "the placeholder reached the database"
+    assert "CREATE TABLE `site_options`" in imported, imported
+    assert "site__" not in imported, f"the trailing underscore doubled: {imported}"
+    calls = _wp_calls(tmp_path)
+    assert any(call.startswith("config get table_prefix") for call in calls), (
+        "the site's own prefix must be READ from wp-config.php, not assumed"
+    )
+    assert any(call.startswith("db import ") for call in calls), calls
+    receipt = _receipt(state_dir, "init")
+    assert receipt["TABLES"] == "2"
+    assert receipt["INSTALLED"] == "yes"
+
+
+def test_restore_refuses_a_prefix_placeholder_inside_a_serialized_string(tmp_path: Path) -> None:
+    archive = _synthetic_archive(
+        tmp_path,
+        sql="CREATE TABLE `SERVMASK_PREFIX_options` (`option_id` bigint);\n"
+            'INSERT INTO `SERVMASK_PREFIX_options` VALUES '
+            "(1,'x','s:15:\"SERVMASK_PREFIX_user_roles\";');\n",
+    )
+    state_dir, env = _restore_env(tmp_path, archive)
+    result = _run_hook(RESTORE_HOOK, env)
+    assert result.returncode != 0, "a plain rewrite would corrupt a serialized row"
+    receipt = _receipt(state_dir, "init")
+    assert receipt["STEP"] == "db-import"
+    log = (state_dir / "init.log").read_text(encoding="utf-8")
+    assert "serialized" in log, log
+
+
+def test_restore_cuts_the_archive_origin_over_with_the_shared_function(tmp_path: Path) -> None:
+    """The same cutover as the WXR import, not a second bespoke sed.
+
+    And it must not re-mint its own output: the bare-host pass is
+    protocol-relative, so `www.www.<canonical>` can never appear.
+    """
+    archive = _synthetic_archive(tmp_path)
+    (tmp_path / "content.txt").write_text(
+        'https://origin.example/a-page\n<img src="//origin.example/logo.png">\n', encoding="utf-8"
+    )
+    state_dir, env = _restore_env(
+        tmp_path, archive,
+        STUB_CONTENT=str(tmp_path / "content.txt"),
+        WP_AIO_CANONICAL_HOST="www.canonical.example",
+    )
+    result = _run_hook(RESTORE_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    rows = (tmp_path / "content.txt").read_text(encoding="utf-8")
+    assert "https://www.canonical.example/a-page" in rows, rows
+    assert "//www.canonical.example/logo.png" in rows, rows
+    assert "www.www" not in rows, f"the bare-host pass re-matched its own output: {rows}"
+    calls = _wp_calls(tmp_path)
+    assert any(call.startswith("search-replace http://origin.example") for call in calls), calls
+    assert [call for call in calls if call.startswith("search-replace origin.example ")] == [], (
+        "no pass may replace the bare host: it re-matches the canonical it just wrote"
+    )
+    # One definition: the restore reader and the installer both source the lib.
+    lib = COMMON_LIB.read_text(encoding="utf-8")
+    assert "rewrite_origin() {" in lib
+    assert "rewrite_origin() {" not in RESTORE_HOOK.read_text(encoding="utf-8"), (
+        "the restore path defined a second cutover instead of using the shared one"
+    )
+    for hook in (INIT_HOOK, RESTORE_HOOK):
+        assert '/wp_aio_common.sh' in hook.read_text(encoding="utf-8"), (
+            f"{hook.name} does not source the shared helpers"
+        )
+
+
+@pytest.mark.parametrize("flag", ("0", "1"))
+def test_restore_theme_flag_is_explicit_and_reported(tmp_path: Path, flag: str) -> None:
+    """The archive's own files carry the theme while its own options say the
+    theme is empty (measured). Restoring the dump's value by default and
+    reporting WHICH source was used is the whole point of the flag."""
+    archive = _synthetic_archive(tmp_path)
+    state_dir, env = _restore_env(tmp_path, archive, theme_from_package=flag)
+    result = _run_hook(RESTORE_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    receipt = _receipt(state_dir, "init")
+    calls = _wp_calls(tmp_path)
+    if flag == "1":
+        assert receipt["THEME"] == "packagetheme"
+        assert receipt["THEME_SOURCE"] == "archive"
+        assert any(call.startswith("option update template packagetheme") for call in calls), calls
+        assert any(call.startswith("option update stylesheet packagestyles") for call in calls), calls
+    else:
+        assert receipt["THEME"] == "synthetictheme", "the dump's own template must stand by default"
+        assert receipt["THEME_SOURCE"] == "repair", "the receipt must say no repair was applied"
+        assert [call for call in calls if call.startswith("option update template")] == [], (
+            f"the default must not write a theme the dump did not name: {calls}"
+        )
+
+
+def test_restore_receipt_carries_the_full_account(tmp_path: Path) -> None:
+    archive = _synthetic_archive(tmp_path)
+    state_dir, env = _restore_env(tmp_path, archive)
+    result = _run_hook(RESTORE_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    receipt = _receipt(state_dir, "init")
+    assert receipt["RESTORED"] == "yes"
+    assert receipt["RESTORE_TYPE"] == "wpress"
+    assert receipt["PLUGINS"] == "2", "the Plugins ARRAY is the list; the directory string is not"
+    assert receipt["TABLES"] == "2"
+    assert receipt["ADMIN"] == "archive", "the archive's own users are the administrators"
+    assert receipt["PERMALINKS"] == "/%postname%/", "the imported permalink structure is reported"
+    assert receipt["IMPORTED"] == "no", "a full-site restore is not a WXR import"
+    assert receipt["THEME"], receipt
+
+
+def test_export_stays_a_vanilla_wxr_import(tmp_path: Path) -> None:
+    """Witness that the two contracts did not merge: an export still installs
+    the site and imports its content, and reports NO restore fields."""
+    wxr = tmp_path / "export.xml"
+    wxr.write_text(
+        '<?xml version="1.0"?>\n<rss version="2.0">'
+        "<wp:base_site_url>https://origin.example</wp:base_site_url></rss>\n", encoding="utf-8"
+    )
+    state_dir, env = _stub_wp(tmp_path)
+    env["STUB_INSTALLED_EXIT"] = "1"
+    env["WP_AIO_IMPORT_FILE"] = str(wxr)
+    result = _run_hook(INIT_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    calls = _wp_calls(tmp_path)
+    assert any(call.startswith("core install") for call in calls), calls
+    assert any(call.startswith("import ") for call in calls), calls
+    receipt = _receipt(state_dir, "init")
+    assert receipt["IMPORTED"] == "yes"
+    assert "RESTORED" not in receipt, "a WXR import must not report the restore contract"
+
+
+# --------------------------------------------------------------------------
+# 11. wrapper: --restore validation, exports and the receipt it prints
+# --------------------------------------------------------------------------
+
+
+def _wrapper_root(tmp_path: Path) -> Path:
+    """A copy of the wrapper under its OWN root, so `$HERE` accepts a fixture.
+
+    The wrapper refuses an input outside the CIU root (the host Docker daemon
+    binds it), so a test that wants a valid archive cannot point at the real
+    checkout's root without writing into it.
+    """
+    root = tmp_path / "aio"
+    (root / "imports").mkdir(parents=True)
+    for name in ("bootstrap.sh", "bootstrap.env"):
+        (root / name).write_text((PROJECT / name).read_text(encoding="utf-8"), encoding="utf-8")
+    return root
+
+
+def _run_wrapper(
+    root: Path, tmp_path: Path, *argv: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(root / "bootstrap.sh"), *argv],
+        env={**os.environ, **_wrapper_env(tmp_path), **(env or {})},
+        capture_output=True, text=True, timeout=120,
+    )
+
+
+@pytest.mark.parametrize("argv", (
+    ("init", "--export", "{root}/imports/site.wpress", "--restore", "{root}/imports/site.wpress"),
+    ("init", "--theme-from-package"),
+))
+def test_wrapper_refuses_conflicting_restore_arguments(tmp_path: Path, argv: tuple[str, ...]) -> None:
+    root = _wrapper_root(tmp_path)
+    _synthetic_archive(tmp_path)
+    (root / "imports/site.wpress").write_bytes((tmp_path / "site.wpress").read_bytes())
+    expanded = tuple(value.replace("{root}", str(root)) for value in argv)
+    result = _run_wrapper(root, tmp_path, *expanded)
+    assert result.returncode != 0, f"{expanded} must be refused"
+    assert "wp-aio: init:" in (result.stdout + result.stderr), result.stderr
+    assert _ciu_calls(tmp_path) == [], "a refused init must not start anything"
+
+
+def test_wrapper_restore_refuses_a_wxr_naming_the_detected_kind(tmp_path: Path) -> None:
+    root = _wrapper_root(tmp_path)
+    wxr = root / "imports/export.xml"
+    wxr.write_text('<?xml version="1.0"?>\n<rss version="2.0"/>\n', encoding="utf-8")
+    result = _run_wrapper(root, tmp_path, "init", "--restore", str(wxr))
+    assert result.returncode != 0
+    message = result.stdout + result.stderr
+    assert "WXR/XML" in message, f"the refusal must name the detected kind: {message}"
+    assert "--export" in message, "the refusal must name the route that fits a WXR"
+    assert _ciu_calls(tmp_path) == []
+
+
+def test_wrapper_restore_refuses_a_missing_archive(tmp_path: Path) -> None:
+    root = _wrapper_root(tmp_path)
+    result = _run_wrapper(root, tmp_path, "init", "--restore", str(root / "imports/none.wpress"))
+    assert result.returncode != 0
+    assert "none.wpress" in (result.stdout + result.stderr)
+    assert _ciu_calls(tmp_path) == [], "a refused restore must not start anything"
+
+
+def test_wrapper_restore_hands_both_inputs_and_the_theme_flag_to_ciu(tmp_path: Path) -> None:
+    root = _wrapper_root(tmp_path)
+    archive = _wpress(root / "imports/site.wpress", [
+        ("package.json", ".", _SYNTHETIC_PACKAGE.encode()),
+        ("database.sql", ".", _SYNTHETIC_SQL.encode()),
+    ])
+    result = _run_wrapper(
+        root, tmp_path, "init", "--restore", str(archive), "--theme-from-package",
+        env={
+            "STUB_CIU_RECEIPT_MODE": "init",
+            "STUB_RESTORE_FIELDS": (
+                "RESTORED=yes\nRESTORE_TYPE=wpress\nTHEME=packagetheme\nTHEME_SOURCE=archive\n"
+                "PLUGINS=2\nTABLES=2\nADMIN=archive\nPERMALINKS=/%postname%/"
+            ),
+        },
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    out = result.stdout + result.stderr
+    for field in ("restored=yes", "restore_type=wpress", "theme=packagetheme",
+                  "theme_source=archive", "plugins=2", "tables=2",
+                  "admin=archive", "permalinks=/%postname%/"):
+        assert field in out, f"{field} must be printed from the receipt: {out}"
+    assert _ciu_calls(tmp_path) == ["up --mode init"], (
+        "a restore runs the SAME mode as an install; no second mode is invented"
+    )
+    env_log = (tmp_path / "env.log").read_text(encoding="utf-8")
+    assert f"RESTORE={archive}" in env_log, env_log
+    assert "EXPORT=" in env_log, "an empty export path must be handed over, not inherited"
+    assert "EXPORT=" in env_log and f"EXPORT={archive}" not in env_log
+    assert "THEME=1" in env_log
+    assert "MARGIN=10" in env_log, "the configured free-space margin must reach the one-shot"
+
+
+def test_wrapper_export_hands_the_wxr_path_and_no_restore(tmp_path: Path) -> None:
+    root = _wrapper_root(tmp_path)
+    wxr = root / "imports/export.xml"
+    wxr.write_text('<?xml version="1.0"?>\n<rss version="2.0"/>\n', encoding="utf-8")
+    result = _run_wrapper(
+        root, tmp_path, "init", "--export", str(wxr), env={"STUB_CIU_RECEIPT_MODE": "init"},
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    env_log = (tmp_path / "env.log").read_text(encoding="utf-8")
+    assert f"EXPORT={wxr}" in env_log, env_log
+    assert "RESTORE=" in env_log and f"RESTORE={wxr}" not in env_log
+    assert "THEME=0" in env_log
+    out = result.stdout + result.stderr
+    assert "restored=" not in out, f"an export must not print restore fields: {out}"
+
+
+@pytest.mark.parametrize("restored", (True, False))
+def test_wrapper_reports_whose_admin_a_restore_leaves(tmp_path: Path, restored: bool) -> None:
+    """A restored site keeps the archive's own users, so the CIU-generated
+    installer password is not a credential for it: reporting that PATH as if it
+    were would be a false claim."""
+    root = _wrapper_root(tmp_path)
+    secret = root / ".ciu/secrets/wp_aio/admin_password"
+    secret.parent.mkdir(parents=True)
+    secret.write_text("stub-only-not-a-secret\n", encoding="utf-8")
+    result = _run_wrapper(
+        root, tmp_path, "init",
+        env={
+            "STUB_CIU_RECEIPT_MODE": "init",
+            "STUB_RESTORE_FIELDS": "RESTORED=yes\nRESTORE_TYPE=wpress\nADMIN=archive" if restored else "",
+        },
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    out = result.stdout + result.stderr
+    if restored:
+        assert "the archive's own users" in out, out
+        assert "admin credential:" not in out, (
+            f"a restored site must not report the unused installer password: {out}"
+        )
+        status = _run_wrapper(
+            root, tmp_path, "status",
+            env={
+                "STUB_CIU_RECEIPT_MODE": "init",
+                "STUB_RESTORE_FIELDS": "RESTORED=yes\nRESTORE_TYPE=wpress\nADMIN=archive",
+            },
+        )
+        assert status.returncode == 0, f"{status.stdout}\n{status.stderr}"
+        status_out = status.stdout + status.stderr
+        assert "the archive's own users" in status_out, (
+            f"status must not report a credential that was never applied: {status_out}"
+        )
+        assert "theme=" in status_out, "status must report the receipt's restore account"
+    else:
+        assert "admin credential:" in out, "the witness needs the other branch to differ"
