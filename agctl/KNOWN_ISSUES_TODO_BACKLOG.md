@@ -2952,9 +2952,10 @@ advice asserted ABSENT; counterfactual on the OLD text FAILS by name; 89-file sh
 
 ## AGC-50 — `PI_TRANSPORT=print` is the estate default, so NO run is steerable, the receipt does not record the transport, and the refusal misdiagnoses a healthy run as broken
 
-**State:** open, MEASURED 2026-12-16 by the `wp-aio` project controller on a live run and re-verified
-here · **Severity:** high (silent; a controller cannot tell a healthy run from a dead one, and the
-only verb that could fix it reads as a failure) · **Owner:** vbpub-agctl · **Links:**
+**State:** FIXED 2026-12-17 (`9fa85b011`), gating. Part 1 was already fixed earlier (the shipped
+default is `PI_TRANSPORT=rpc`); parts 2 and 3 were still live and are fixed in that commit. Originally
+MEASURED 2026-12-16 by the `wp-aio` project controller on a live run and re-verified here ·
+**Severity:** high · **Owner:** vbpub-agctl · **Links:**
 `scripts/controller/.env.controller:88` (`PI_TRANSPORT=print`), `pi-impl.sh:1067-1080` (the
 transport contract), `pi-impl.sh:1586-1600` (the receipt writes), `pi-rpc-driver.py:1110-1145` (the
 four refusal states), `pi-run-ctl.sh`, AGC-47
