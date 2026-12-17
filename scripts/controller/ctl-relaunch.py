@@ -79,7 +79,17 @@ def _load_compact_markers() -> Any:
     if spec is None or spec.loader is None:
         raise SystemExit("ctl relaunch: cannot load ctl-compact.py (the pane-marker authority)")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # REGISTERED BEFORE EXECUTION, as the import machinery itself does. ctl-compact.py publishes
+    # itself under SHARED_MODULE_NAME while it imports, so a by-path load that leaves the registry
+    # empty kills it at that lookup (KeyError) before this verb's main() ever runs.
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        # Never leave a half-initialised module registered: the next caller would get an object
+        # missing every name defined after the failure.
+        sys.modules.pop(name, None)
+        raise
     return module
 
 
