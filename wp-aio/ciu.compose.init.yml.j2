@@ -1,0 +1,88 @@
+# CIU-249 mode `init`: ONE-SHOT installer, merged as a Compose overlay on top of
+# the base render (`ciu up --mode init`).
+#
+# This overlay deliberately declares NO edge surface: in `init` the base
+# template already renders WordPress with no traefik label at all and without
+# the external ingress network, so the installer's "claim the site" page has no
+# public address while the admin account does not exist yet. Compose merges
+# labels and list entries rather than replacing them, so unpublishing from an
+# overlay is not possible — the MODE decides the whole block in the base file.
+#
+# The only thing here is the install job. It runs the hook as UID 33:33 (the
+# cli image is Alpine UID 82 while the WordPress volume is Debian UID 33),
+# joins `private` plus a project-owned egress bridge (the job installs
+# `wordpress-importer`, which `private` cannot fetch), and it never restarts.
+{% set physical_root = env.PHYSICAL_REPO_ROOT if (env.PHYSICAL_REPO_ROOT is defined and env.PHYSICAL_REPO_ROOT) else env.REPO_ROOT %}
+{% set state_dir = physical_root ~ '/.ciu/wp-aio/run' %}
+{% set repo_root = env.REPO_ROOT if env.REPO_ROOT is defined else physical_root %}
+{% set export_path = env.WP_AIO_EXPORT_PATH if (env.WP_AIO_EXPORT_PATH is defined and env.WP_AIO_EXPORT_PATH) else '' %}
+{# The wrapper hands over the path the operator sees (the container's view of
+   the checkout); Docker resolves binds on the HOST, so the checkout prefix is
+   swapped for PHYSICAL_REPO_ROOT. Paths outside the checkout never reach here
+   (bootstrap.sh refuses them). #}
+{% set export_host_path = physical_root ~ export_path.replace(repo_root, '', 1) if (repo_root and export_path.startswith(repo_root)) else export_path %}
+{% set canonical = env.WP_AIO_CANONICAL_HOST if (env.WP_AIO_CANONICAL_HOST is defined and env.WP_AIO_CANONICAL_HOST) else wp_aio.public_host %}
+services:
+  wp-cli-init:
+    image: {{ wp_aio.cli.image }}
+    container_name: {{ wp_aio.container_prefix }}-cli-init
+    hostname: {{ wp_aio.container_prefix }}-cli-init
+    restart: "no"
+    user: "{{ wp_aio.cli.user }}"
+    entrypoint: ["/bin/sh", "/wp-aio/hooks/init_wordpress.sh"]
+    depends_on:
+      db:
+        condition: service_healthy
+      wordpress:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64M,mode=1777,noexec
+    environment:
+      # wp-config.php is written by the image from these, so the cli container
+      # needs them too: measured, a probe without them cannot reach the database.
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_NAME: {{ wp_aio.db_name }}
+      WORDPRESS_DB_USER: {{ wp_aio.db_user }}
+      WORDPRESS_DB_PASSWORD: "${WP_AIO_DB_PASSWORD:?CIU database secret is required}"
+      WP_AIO_ADMIN_PASSWORD: "${WP_AIO_ADMIN_PASSWORD:?CIU admin secret is required}"
+      WP_AIO_ADMIN_USER: "{{ wp_aio.site.account }}"
+      WP_AIO_ADMIN_EMAIL: "{{ wp_aio.site.account }}@{{ canonical }}"
+      WP_AIO_TITLE: "{{ wp_aio.site.title }}"
+      WP_AIO_CANONICAL_HOST: "{{ canonical }}"
+      WP_AIO_STATE_DIR: "/wp-aio-state"
+      WP_AIO_DB_RETRIES: "{{ wp_aio.health.retries }}"
+      WP_AIO_DB_INTERVAL: "{{ wp_aio.health.interval }}"
+      # Empty means "install an empty site": no export, no import step.
+      WP_AIO_IMPORT_FILE: "{% if export_path %}/wp-aio-import/export.xml{% endif %}"
+    volumes:
+      - wordpress_data:/var/www/html
+      # The hook scripts themselves, read-only, so the nested path in the
+      # entrypoint resolves and one checkout can be reviewed as a whole.
+      - "{{ physical_root }}:/wp-aio:ro"
+      # Container-written receipts/logs and the host-written drop-in. The
+      # directory is a sticky drop box (see docs/DESIGN-GUIDE.md): the job runs
+      # as UID 33 and cannot own a host-owned secret file.
+      - "{{ state_dir }}:/wp-aio-state"
+{% if export_path %}
+      # The WXR export. The wrapper refuses a path outside the CIU root and a
+      # missing file, so this bind never silently mounts an empty directory.
+      - "{{ export_host_path }}:/wp-aio-import/export.xml:ro"
+{% endif %}
+    networks:
+      # `private` reaches the database; `bootstrap_egress` reaches the plugin
+      # registry. NOT the ingress network: the job publishes nothing (it has no
+      # label) and a DB-adjacent installer never joins the edge's shared network.
+      - private
+      - bootstrap_egress
+    mem_limit: {{ wp_aio.cli.mem_limit }}
+    memswap_limit: {{ wp_aio.cli.mem_swap_limit }}
+    cpus: {{ wp_aio.cli.cpus }}
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{ wp_aio.logging.max_size }}"
+        max-file: "{{ wp_aio.logging.max_file }}"
