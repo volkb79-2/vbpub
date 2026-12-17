@@ -28,6 +28,8 @@ agctl context advise --config examples/context/advice-pi.json \
 agctl context advise --config examples/context/advice-pi.json \
   --claude-session tests/context/fixtures/claude-session-clean.jsonl --role implementer \
   --start-point 4 --json
+agctl context lifetime --claude-session \
+  tests/context/fixtures/claude-session-lifetimes.jsonl --role controller --json
 agctl context replay --config examples/context/replay.json --json
 ```
 
@@ -44,6 +46,15 @@ refused" was too general. Placeholder `<synthetic>` entries are not model switch
 event JSONL, a version-3 Pi session, or a Claude Code session; transcript inputs require `--role`
 and explicit economic assumptions. Each request row states its fresh, cache-read,
 cache-write (including an explicit zero) and output counts. It emits `compaction-advice/1`.
+`lifetime` reads the same three inputs with no configuration and emits `context-lifetime/1`: a
+**lifetime** is the decision record's resume-to-yield interval (decision §4g) -- one chain's
+requests between two `(session_id, is_sidechain)` grouping boundaries, ending at
+`handoff_complete`, `in_place_compaction` or `session_end`. Each interval reports its four token
+classes, its tool-call count, whether it is closed and by which marker, and the grouping key
+`(role, model, effort, blocks, task class)`; a component the canonical events do not carry is
+the literal `unknown` with its reason in the report's `derivation`, never a substituted guess.
+A subagent's interval is reported separately from its parent's, because the chain is keyed by
+`is_sidechain` as well as `session_id`.
 `replay` compares finite boundary policies and emits `compaction-boundary-replay/1`. An
 infeasible forecast has `feasible: false`, `cost_usd: null` and a reason; an unavailable input
 has `null` plus a status reason or an `urgency: "unavailable"` explanation. Missing price,
@@ -71,7 +82,11 @@ later model switches. Claude also requires `--role`, maps its four usage classes
 canonical events, emits one request per `message.id` group, skips `<synthetic>` placeholders,
 checks one `sessionId` and one model within the segment selected by `--start-point`, and reports
 `compactMetadata` measurements separately while emitting the existing `in_place_compaction`
-marker. A Pi `cost.total` with `totalFromProvider: false` is absent, never free. The example commands above use only synthetic
+marker. Every canonical event carries `is_sidechain`: Claude's own entry flag, read as `false`
+when an entry states none; Pi records no sidechain boundary at all, so its reader states
+`false` and says so. Every request also carries `tool_calls` (Claude's `tool_use` blocks over
+the response group; Pi's `toolCall` blocks on the finalized message). A Pi `cost.total` with
+`totalFromProvider: false` is absent, never free. The example commands above use only synthetic
 fixtures.
 
 ## Install
