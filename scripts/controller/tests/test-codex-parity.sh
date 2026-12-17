@@ -120,4 +120,30 @@ contains "$ROOT/review.stdin" "$(cat "$ROOT/review.expect")" \
 absent "$ROOT/review.stdin" 'Voluntary yield (experiment E-021' \
   'a review-mode Codex prompt carries the implementer yield block'
 
-echo 'PASS codex-parity: rule paragraph, rendered yield block, --report/NO-REPORT, review mode'
+# --- 4. the trailer rule names the ROUTE, not one literal default (AGC-33) ---
+# The prose told every agent to write the DeepSeek trailer and mentioned the
+# others only parenthetically, so a run launched on a luna/sol route committed
+# with the wrong one and job-check scored it NO/WRONG TRAILER (measured
+# 2026-12-15: three commits on openai-codex-github2, all wrong). The rule must
+# point at the mapping, and the mapping must be the one lib.sh implements.
+contains "$RULES_FILE" 'naming **the route THIS run was launched with**' \
+  'the trailer rule does not say the trailer follows the ROUTE'
+contains "$RULES_FILE" 'Do not assume the DeepSeek row' \
+  'the trailer rule does not forbid the literal-default reading'
+# Every route lib.sh maps must appear in the table, so the prose and the code
+# cannot drift apart without this failing. Read them from lib.sh itself rather
+# than restating them: a copy here would be the same fixed literal problem.
+for route_trailer in sol luna; do
+  contains "$RULES_FILE" "Codex gpt-6-$route_trailer" \
+    "the trailer table omits the '$route_trailer' route (lib.sh review_trailer maps it)"
+done
+contains "$RULES_FILE" 'Co-Authored-By: Claude Code <noreply@anthropic.com>' \
+  'the trailer table omits the Claude route'
+# The old defect, asserted in its own words: the rule must NOT present the
+# DeepSeek trailer as the unqualified block a reader copies.
+if grep -A2 'must carry exactly ONE provenance trailer' "$RULES_FILE" \
+    | grep -qF '```' ; then
+  fail 'the trailer rule still hands the reader a single fenced literal to copy'
+fi
+
+echo 'PASS codex-parity: rule paragraph, rendered yield block, --report/NO-REPORT, review mode, route-mapped trailer'
