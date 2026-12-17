@@ -1738,11 +1738,16 @@ def validate_declared_features(global_cfg: dict, hosts_cfg: dict) -> None:
 #       The mode a bare ``ciu up`` renders. Absent (with no modes declared at
 #       all) keeps every existing root's render byte-identical.
 
+#: CIU-249 — the two ``repeat`` values, named once so the enforcement
+#: (`ciu.mode_record.repeat_refusal`) and the declaration cannot drift apart.
+MODE_ALLOW = "allow"
+MODE_REFUSE = "refuse"
+
 #: CIU-249 — the closed ``repeat`` vocabulary a mode may declare.
-MODE_REPEAT_VALUES: tuple[str, ...] = ("allow", "refuse")
+MODE_REPEAT_VALUES: tuple[str, ...] = (MODE_ALLOW, MODE_REFUSE)
 
 #: CIU-249 — what an absent ``repeat`` means: entering the mode again is fine.
-MODE_DEFAULT_REPEAT = "allow"
+MODE_DEFAULT_REPEAT = MODE_ALLOW
 
 #: CIU-249 — the only keys accepted inside ``[deploy.modes.<name>]``. Strict
 #: on purpose: a typo'd key that ciu silently ignored would be a mode that

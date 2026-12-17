@@ -60,6 +60,7 @@ from . import governance
 from . import hooks_runner
 from . import hosts
 from . import image_isolation
+from . import mode_record
 from . import procutil
 from . import selection_record
 from . import worktree
@@ -1154,6 +1155,74 @@ def guard_clean_stack(config: dict, stack_dir: Path, *, repo_root: Path) -> None
     )
 
 
+def _labels_prove_ownership(
+    labels: dict,
+    expected_ownership: Optional[Mapping[str, str]],
+    repo_root: Path,
+) -> bool:
+    """CIU-141 / CIU-193 — do the DOCKER LABELS prove this is *repo_root*'s?
+
+    ONE ownership rule for every destructive pass (`clean`'s one-shot guard and
+    the mode-transition sweep below):
+
+    * when this checkout stamps ownership labels (a managed worktree instance,
+      S16.9 / CIU-252), every stamped pair must match exactly;
+    * when it stamps none (a primary checkout is deliberately unlabelled), the
+      Compose ``project.working_dir`` label is the exact-root evidence — it is
+      the value CIU passes as ``--project-directory``, so it names THIS
+      checkout and never a sibling's.
+
+    Either way the answer comes from evidence. "I could not tell" is never
+    folded into "mine".
+    """
+    if expected_ownership is not None:
+        return all(
+            labels.get(key) == value for key, value in expected_ownership.items()
+        )
+    return labels.get("com.docker.compose.project.working_dir") == str(repo_root)
+
+
+def _inspect_exact_container(
+    container_id: str, *, tag: str, what: str, phase: str,
+) -> tuple[dict, dict]:
+    """Inspect ONE container by its exact full ID; return ``(container, labels)``.
+
+    Every way the evidence can be missing or inconsistent refuses (the CIU-141
+    discipline): an inspect failure, a non-JSON answer, a document that is not
+    exactly one container, an answer for a different ID, or no label map at all.
+    The messages carry *tag*/*what*/*phase* so both callers keep their own
+    wording while sharing the ONE rule.
+    """
+    inspected = procutil.run_cmd(
+        ["docker", "inspect", "--type", "container", container_id],
+        check=False, capture=True,
+    )
+    if inspected.returncode != 0:
+        raise ComposeError(
+            f"[{tag}] {what} {container_id} changed during {phase}"
+        )
+    try:
+        document = json.loads(inspected.stdout or "")
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise ComposeError(
+            f"[{tag}] Docker returned invalid inspect data for {what} {container_id}"
+        ) from exc
+    if not isinstance(document, list) or len(document) != 1 or not isinstance(document[0], dict):
+        raise ComposeError(
+            f"[{tag}] Docker did not identify exact {what} {container_id}"
+        )
+    container = document[0]
+    if container.get("Id") != container_id:
+        raise ComposeError(f"[{tag}] Docker inspect changed {what} ID {container_id}")
+    config = container.get("Config") or {}
+    labels = config.get("Labels") if isinstance(config, dict) else None
+    if not isinstance(labels, dict):
+        raise ComposeError(
+            f"[{tag}] {what} {container_id} has no provable ownership labels"
+        )
+    return container, labels
+
+
 def guard_clean_one_shots(
     project: str, *, repo_root: Path, stack_dir: Path,
 ) -> None:
@@ -1193,33 +1262,10 @@ def guard_clean_one_shots(
         raise ComposeError("[CIU-141] Docker did not return full IDs while guarding clean")
 
     for container_id in sorted(set(container_ids)):
-        inspected = procutil.run_cmd(
-            ["docker", "inspect", "--type", "container", container_id],
-            check=False, capture=True,
+        container, labels = _inspect_exact_container(
+            container_id, tag="CIU-141", what="one-shot",
+            phase="clean ownership inspection",
         )
-        if inspected.returncode != 0:
-            raise ComposeError(
-                f"[CIU-141] one-shot {container_id} changed during clean ownership inspection"
-            )
-        try:
-            document = json.loads(inspected.stdout or "")
-        except (json.JSONDecodeError, TypeError) as exc:
-            raise ComposeError(
-                f"[CIU-141] Docker returned invalid inspect data for one-shot {container_id}"
-            ) from exc
-        if not isinstance(document, list) or len(document) != 1 or not isinstance(document[0], dict):
-            raise ComposeError(
-                f"[CIU-141] Docker did not identify exact one-shot {container_id}"
-            )
-        container = document[0]
-        if container.get("Id") != container_id:
-            raise ComposeError(f"[CIU-141] Docker inspect changed one-shot ID {container_id}")
-        config = container.get("Config") or {}
-        labels = config.get("Labels") if isinstance(config, dict) else None
-        if not isinstance(labels, dict):
-            raise ComposeError(
-                f"[CIU-141] one-shot {container_id} has no provable ownership labels"
-            )
         if (
             labels.get("com.docker.compose.project") != project
             or labels.get("com.docker.compose.oneoff") != "True"
@@ -1228,18 +1274,7 @@ def guard_clean_one_shots(
             raise ComposeError(
                 f"[CIU-141] one-shot {container_id} changed its clean ownership labels"
             )
-        if expected_ownership is not None:
-            owns_root = all(
-                labels.get(key) == value for key, value in expected_ownership.items()
-            )
-        else:
-            # Primary checkouts deliberately carry no ciu.instance/ciu.repo-root
-            # labels. Compose's project working_dir is their existing exact-root
-            # evidence; the run's repo-relative stack label closes same-root
-            # cross-stack collisions.
-            owns_root = (
-                labels.get("com.docker.compose.project.working_dir") == str(root)
-            )
+        owns_root = _labels_prove_ownership(labels, expected_ownership, root)
         owns_stack = labels.get("ciu.run.stack") == stack_rel
         if not owns_root or not owns_stack:
             name = str(container.get("Name", "")).lstrip("/")
@@ -1248,6 +1283,122 @@ def guard_clean_one_shots(
                 f"one-shot {container_id} ({name}) from another checkout or stack; "
                 "let its owner remove it, then retry clean"
             )
+
+
+def reconcile_mode_residue(
+    *,
+    project: str,
+    repo_root: Path,
+    stack_dir: Path,
+    selected_services: Iterable[str],
+) -> list[str]:
+    """CIU-249 carve (c-ii) — remove containers a mode transition no longer selects.
+
+    ``docker compose up -d`` reconciles only the services the NEW render
+    selects. A service only the PREVIOUS mode declared is left exactly as it
+    was: an exited one-shot init keeps pinning the project's named volumes
+    (CIU-3), and a long-running service of the mode being left keeps running
+    beside the new one. There is no ``--remove-orphans`` on the up path (only
+    ``clean`` has it), and adding it unconditionally would remove ANOTHER
+    checkout's containers whenever checkouts share deploy tags — the exact case
+    CIU-141's refusal exists for.
+
+    So the transition removes the residue itself, keyed on Docker's own labels:
+
+    * only containers of THIS stack's compose *project* (so a sibling stack of
+      the same checkout is never touched);
+    * only compose-created services (``oneoff=False``): a ``ciu run`` one-shot
+      carries ``oneoff=True`` and belongs to the run that owns it (CIU-141);
+    * only services the new render no longer DECLARES (a declared but
+      profile-inactive service is still selected, so it is left alone);
+    * only containers whose labels prove they are THIS checkout's
+      (:func:`_labels_prove_ownership`, the CIU-141 / CIU-193 rule). A candidate
+      that fails the proof is reported and left RUNNING, never removed and
+      never fatal: checkouts sharing deploy tags (CIU-104) legitimately see a
+      sibling's containers in this project, so refusing the ``up`` over one
+      would be a superset refusal blocking the ordinary state it was written
+      for.
+
+    Everything INDETERMINATE refuses (``ComposeError``): an unreadable listing,
+    a partial ID, an inspect that does not identify exactly the listed
+    container, or a removal that fails. A transition that cannot prove what it
+    left behind must not report that it reconciled.
+
+    Returns the removed containers' names, in listing order. ``up --dry-run``
+    never reaches this: it starts nothing, so it transitions nothing.
+    """
+    root = Path(repo_root).resolve()
+    stack = Path(stack_dir).resolve()
+    try:
+        stack.relative_to(root)
+    except ValueError as exc:
+        raise ComposeError(
+            f"[CIU-249] cannot prove transition stack {stack} belongs to CIU root {root}"
+        ) from exc
+    try:
+        expected_ownership = workspace_ownership_labels(root)
+    except (OSError, ValueError, worktree.WorktreeError) as exc:
+        raise ComposeError(
+            "[CIU-249] cannot prove this checkout's ownership before a mode "
+            f"transition: {exc}"
+        ) from exc
+
+    query = [
+        "docker", "ps", "-a", "--no-trunc",
+        "--filter", f"label=com.docker.compose.project={project}",
+        "--format", "{{.ID}}",
+    ]
+    listed = procutil.run_cmd(query, check=False, capture=True)
+    if listed.returncode != 0:
+        raise ComposeError(
+            "[CIU-249] cannot list this stack's containers for a mode transition: "
+            f"{(listed.stderr or '').strip()}"
+        )
+    container_ids = [
+        line.strip() for line in (listed.stdout or "").splitlines() if line.strip()
+    ]
+    if any(not re.fullmatch(r"[0-9a-f]{64}", container_id) for container_id in container_ids):
+        raise ComposeError(
+            "[CIU-249] Docker did not return full IDs while listing a mode transition"
+        )
+
+    selected = set(selected_services)
+    removed: list[str] = []
+    for container_id in sorted(set(container_ids)):
+        container, labels = _inspect_exact_container(
+            container_id, tag="CIU-249", what="container",
+            phase="mode-transition ownership inspection",
+        )
+        if labels.get("com.docker.compose.project") != project:
+            raise ComposeError(
+                f"[CIU-249] container {container_id} left Compose project "
+                f"{project!r} during a mode transition"
+            )
+        if labels.get("com.docker.compose.oneoff") == "True":
+            continue
+        service = labels.get("com.docker.compose.service")
+        if not service or service in selected:
+            continue
+        name = str(container.get("Name") or "").lstrip("/") or container_id
+        if not _labels_prove_ownership(labels, expected_ownership, root):
+            print(
+                f"[WARNING] [CIU-249] not removing {name} (service '{service}'): its "
+                "Docker labels do not prove it belongs to this checkout (CIU-193); "
+                "another checkout sharing these deploy tags owns it, so its owner "
+                "removes it",
+                flush=True,
+            )
+            continue
+        removed_result = procutil.run_cmd(
+            ["docker", "rm", "-f", container_id], check=False, capture=True,
+        )
+        if removed_result.returncode != 0:
+            raise ComposeError(
+                f"[CIU-249] cannot remove {name}, which the mode being entered no "
+                f"longer selects: {(removed_result.stderr or '').strip()}"
+            )
+        removed.append(name)
+    return removed
 
 
 def reset_service(
@@ -1269,7 +1420,7 @@ def reset_service(
       2. Remove ``<stack>/vol-*`` directories — resolved against the STACK DIR,
          never the process cwd (B14 / S6.4).
       3. Remove rendered ``ciu.compose.yml`` + ``ciu.toml`` + ``.ciu/rendered/``
-         + the overlay.
+         + the overlay + the CIU-249 mode record (a reset uninstalls the stack).
       4. Orphan cleanup via the anchored label filter
          ``<prefix>.component=<service>`` (docker ps label equality, S6.4).
 
@@ -1395,6 +1546,11 @@ def reset_service(
         stack_dir / STACK_CONFIG_RENDERED,
         overlay_path,
         ownership_path,
+        # CIU-249 carve (b): a reset wipes the volumes and the rendered
+        # configuration the mode record describes, so the record goes with them.
+        # Keeping it would refuse a legitimate re-install of a stack that no
+        # longer exists (a reset IS the operator's "install me again" verb).
+        mode_record.record_path(stack_dir),
     ]
     removed = 0
     for f in targets:
@@ -2765,6 +2921,21 @@ def main_execution(
         # modes, never start a stack and fail later.
         mode = config_model.resolve_mode(global_config, mode_name)
         if mode is not None:
+            # ---- CIU-249 carve (b): a completed one-time mode is not repeated ----
+            # The conjunction of the consumer's CURRENT declaration
+            # (``repeat = "refuse"``) and THIS stack's own completion fact
+            # (`ciu.mode_record`), so a mode declared ``allow`` is never refused
+            # and a mode that never SUCCEEDED here is never refused. Render-only
+            # paths are exempt: `--render-toml`/`--print-context` run no install
+            # and exist to INSPECT a stack, including one already installed.
+            # Every other path refuses — `--dry-run` included — because the
+            # command itself is the repeat, even when it would mutate nothing.
+            if not (render_toml or print_context):
+                refusal = mode_record.repeat_refusal(
+                    working_dir, mode.name, mode.repeat,
+                )
+                if refusal is not None:
+                    raise ValueError(refusal)
             print(
                 f"[INFO] [CIU-249] mode '{mode.name}' "
                 f"({len(mode.compose_templates)} override template(s), "
@@ -2777,6 +2948,23 @@ def main_execution(
             # on it (StrictUndefined still catches a typo'd key).
             ciu_context = dict(ciu_context or {})
             ciu_context["mode"] = mode.render_context()
+        else:
+            # ---- CIU-249 carve (b): a bare `up` REPORTS the last completed mode ----
+            # It does not SELECT it. Reselecting a completed ``repeat = "refuse"``
+            # mode would silently re-run the one-time install the refusal above
+            # forbids, and reselecting any other recorded mode would make a bare
+            # `up` depend on remote state instead of the consumer's config; the
+            # declared ``[deploy] default_mode`` stays the one deterministic
+            # answer. The record is still read, because knowing what the stack
+            # last completed is the operator's context for the next mode.
+            last = _last_completed_mode(working_dir)
+            if last is not None:
+                print(
+                    f"[INFO] [CIU-249] this stack's last COMPLETED mode was "
+                    f"'{last['mode']}' (at {last['at']}); a bare `ciu up` renders "
+                    "the declared default mode (or no mode), never a recorded one",
+                    flush=True,
+                )
 
         # CIU-205: the opt-in selection record, before any Docker mutation.
         if ciu_context is not None and not render_toml and not print_context:
@@ -3378,6 +3566,46 @@ def main_execution(
             # must fail only this stack (deploy._run_stack's `except
             # engine.ComposeError`), never escape and crash the whole run.
             if docker_result["status"] == "success":
+                # ---- CIU-249 carve (c-ii): a mode CHANGE owns its residue ----
+                # `up -d` reconciles only the services the NEW render selects, so
+                # the previous mode's one-shot init (CIU-3) and any long-running
+                # service the new render no longer declares survive it. The
+                # sweep below removes them — within this checkout's ownership
+                # only (CIU-141/CIU-193 semantics) and never a `ciu run` one-shot.
+                # ONLY a change sweeps: re-running the SAME mode is the ordinary
+                # idempotent reconcile `up` already does, and the operator's rule
+                # is that a mode change never needs a teardown. A stack with no
+                # record (deployed before carve (b)) counts as a change, so the
+                # residue it may already carry is cleared once.
+                if mode is not None:
+                    previous = _last_completed_mode(working_dir)
+                    if previous is None or previous["mode"] != mode.name:
+                        removed = reconcile_mode_residue(
+                            project=project,
+                            repo_root=repo_root,
+                            stack_dir=working_dir,
+                            selected_services=(merged.get("services") or {}),
+                        )
+                        if removed:
+                            print(
+                                f"[INFO] [CIU-249] mode transition to '{mode.name}': "
+                                f"removed {len(removed)} container(s) the new render "
+                                f"no longer selects: {', '.join(removed)}",
+                                flush=True,
+                            )
+                    # Carve (b): the completion fact, written only now — after
+                    # Compose reported SUCCESS and the transition reconciled — so
+                    # "completed" never describes a run that failed or half
+                    # transitioned. A corrupt existing record WARNS rather than
+                    # failing an `up` whose containers are already running, and
+                    # is left in place so the next `repeat = "refuse"` attempt
+                    # still refuses loudly.
+                    try:
+                        mode_record.record_success(
+                            working_dir, mode=mode.name, repeat=mode.repeat,
+                        )
+                    except ValueError as exc:
+                        print(f"[WARNING] {exc}", flush=True)
                 try:
                     shared_infra_intent = worktree.parse_shared_infra_config(global_config)
                     if shared_infra_intent is not None:
@@ -3906,6 +4134,23 @@ def _exit_code_for(exc: BaseException) -> int:
         return 1  # runtime: hook body raised
     # SecretLeakError, VaultError, ComposeError, anything else.
     return 1
+
+
+def _last_completed_mode(stack_dir: Path) -> Optional[dict]:
+    """CIU-249 carve (b) — this stack's last completed mode, tolerantly read.
+
+    ``None`` when no mode ever completed here. A record that exists and cannot
+    be read WARNS and is treated as absent: this is the REPORTING/SWEEPING read,
+    and neither may turn an ``up`` whose containers are already running into a
+    config failure. The strict read stays where it belongs —
+    :func:`ciu.mode_record.repeat_refusal` — because a one-time install
+    protected by an unreadable record must refuse, never proceed.
+    """
+    try:
+        return mode_record.last_mode(stack_dir)
+    except ValueError as exc:
+        print(f"[WARNING] {exc}", flush=True)
+        return None
 
 
 def _apply_mode_env(env_overrides: Mapping[str, str]) -> dict[str, Optional[str]]:

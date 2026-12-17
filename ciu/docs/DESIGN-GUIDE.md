@@ -1161,13 +1161,92 @@ stacks with no trace; refusing outright would make the mode unusable in a
 mixed root. The middle is the honest one: the stack keeps its base render and
 CIU prints one `[CIU-249]` line naming the stack and the missing file.
 
-**What this package deliberately does NOT build.** `repeat = "refuse"` is
-declared and validated and readable (`ciu.mode.repeat`) but not enforced: that
-needs mode memory in `.ciu`, which is CIU-249 carve (b) — with it, `--mode init`
-on an already-installed volume refuses and never re-runs the install. Residue a
-transition leaves is carve (c): the `up` path passes no `--remove-orphans`, so
-an init-only container survives a switch back to `normal` until (c) owns the
-removal. Both are separate packages by the entry's own carve note.
+**What carve (a) deliberately did not build (and carve (b)/(c) did).** The
+declaration shipped first, with `repeat` validated and readable but unenforced.
+Mode memory in `.ciu` (carve (b)) is what makes `--mode init` on an already-installed
+volume refuse; residue removal on a transition (carve (c)) is what removes an
+init-only container after a switch back to `normal` — the `up` path still passes
+no `--remove-orphans`, because CIU does the removal itself under an ownership
+proof. The rule those two carves settled (reconcile general, deny narrow) is
+the next section.
+
+## Why a completed one-time mode is the only refusal (CIU-249)
+
+**The decision (operator, 2026-12-17).** RECONCILE is the general rule for a
+mode change; a DENY applies ONLY to a repeat of an already-completed
+`repeat = "refuse"` mode. Two candidate rules were on the table, and the
+asymmetric one won:
+
+| candidate rule | verdict |
+|---|---|
+| **(c-i)** `up` refuses whenever the stack is running, so a mode change requires `ciu down` first | REJECTED as a general rule. It buys nothing (c-ii) does not: (c-ii) can stop everything a deny would stop on a CHANGE, without making a mode change require a teardown. What it costs is concrete — every mode change becomes a full stack teardown, and with `--volumes` the data goes too. The adoption flow `--mode init` → `--mode configure` → `up` would be impossible: `init`'s volume would have to be destroyed before `configure` could run. It survives only where "repeating this at all is the error" — a completed one-time install |
+| **(c-ii)** `up` stops the containers the new render no longer SELECTS | ADOPTED, generally. It is a SUPERSET of the deny on a change, and it keeps the stack (and its volumes) alive across a deliberate switch |
+
+**Why the narrow deny is still needed.** A one-time install is genuinely
+non-repeatable: re-running it re-applies migrations, re-seeds a database and
+re-generates credentials against data that already exists. `wp-aio`'s contract
+says it verbatim — `--mode init` "must exit cleanly and must NEVER re-install" —
+and a refusal with `ciu down` as the remedy is the only mechanism that makes
+that contract hold against an operator who typed the flag again. The fact must
+therefore outlive the containers: it is a ``.ciu`` FILE per stack, not a
+container (a container is residue, and the whole point of carve (c) is that
+residue disappears), and it survives ``ciu down`` because a stuck container is
+not an uninstall. It is removed by ``clean``/``--reset``, which DO uninstall —
+otherwise the refusal would block the legitimate case it was written for
+("I cleaned this stack's data, install it again").
+
+**Why the precondition is the conjunction of two things.** POLICY lives in the
+consumer's declaration (``repeat``), FACT lives in the stack's record. Keeping
+them apart is what makes each one independently reviewable: relaxing a mode to
+``repeat = "allow"`` stops the refusal immediately with no state to migrate, and
+a mode that never SUCCEEDED on a given stack is never refused even when declared
+``refuse``. A record that exists and cannot be read is INDETERMINATE, so the
+refusal refuses rather than reading an unreadable file as "never ran" — that
+fold would silently re-enable the install (the absence-for-emptiness anti-pattern).
+
+**Why a bare ``up`` reports and does not reselect.** The alternatives were
+"bare ``up`` selects the recorded mode" (rejected: it silently re-runs a
+completed one-time install, exactly the thing the refusal forbids, and it makes
+an unrelated ``up`` depend on remote state) and "bare ``up`` ignores the record"
+(rejected: the operator then has no way to know which mode the stack is in).
+Reporting is the middle: the deterministic render stays the consumer's declared
+``default_mode``, and the record is visible context.
+
+**Why the transition REUSES CIU-141/CIU-193 instead of a new rule.** The
+removal is a destructive pass over containers a project name selects, and
+checkouts that share deploy tags (CIU-104) legitimately see each other's
+containers under that name. A second ownership rule would drift from
+``clean``'s; sharing the label proof means the transition and the teardown
+answer "is this mine?" identically. The asymmetry is deliberate: what the
+transition cannot prove it LEAVES and reports (shared tags make that state
+ordinary, so refusing the ``up`` over it would be a superset refusal that blocks
+the case the guard was written for), while what ``clean`` cannot prove it
+REFUSES, because ``clean`` deletes volumes and the wrong answer there is
+destructive. Everything a transition cannot even READ is indeterminate and
+refuses the run: a transition that cannot say what it left behind must not
+claim it reconciled.
+
+**Why `clean` must stay mode-agnostic, and it is a requirement both ways.**
+NEGATIVE: the transition must not make anything ``clean`` can see invisible to
+it — a mode's own services carry the S16.9 ownership labels (CIU-252), so
+``_owner_verdict`` attributes them instead of refusing them. POSITIVE: ``clean``
+stays the BACKSTOP — with no transition ever run, ``clean`` alone still removes
+a mode's volumes, because a mode is an ``-f`` overlay and cannot move the
+compose project name its volume passes key on. If the transition became the
+only path that removed residue, an upgraded or never-transitioned stack would
+leak volumes forever.
+
+**A measured residue fact, and what it changed.** wp-aio measured on
+2026-12-16 (before 7.29.0) that after ``init`` -> ``configure`` -> ``up`` two
+exited one-shot containers survived and ``ciu down`` could not remove them at
+all. Re-measured on this package's base: the residue is ONE exited compose
+service container (``wp-aio-cgt2xh-cli-init``, service ``wp-cli-init``,
+``com.docker.compose.oneoff=False``, created by the mode overlay
+``.ciu/rendered/ciu.compose.init.yml``), and it carries NO ``ciu.instance`` /
+``ciu.repo-root`` labels because it predates CIU-252 — which is why ``down``'s
+label proof refused it. Newly created mode services DO carry the labels
+(CIU-252), so ``down`` can now stop them; the transition removes the container
+rather than merely stopping it, which is what releases the volumes.
 
 ## Rejected alternatives
 
