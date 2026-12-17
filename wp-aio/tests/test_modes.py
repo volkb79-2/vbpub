@@ -476,6 +476,30 @@ def test_configure_upgrades_a_plain_http_canonical(tmp_path: Path) -> None:
     ), _wp_calls(tmp_path)
 
 
+def test_init_hook_refuses_a_second_import_on_an_installed_site(tmp_path: Path) -> None:
+    """Re-`init --export` performed NO import and still reported success (finding 3).
+
+    The natural retry for a first import that failed after `wp core install` is
+    `init --export` again; the probe saw "installed", wrote `STATUS=ok` with
+    `IMPORTED=no` and the wrapper printed "init ok". A second import cannot
+    happen on an installed site, so the job must refuse and say what would work.
+    """
+    state_dir, env = _stub_wp(tmp_path)
+    env["STUB_INSTALLED_EXIT"] = "0"
+    export = tmp_path / "export.xml"
+    export.write_text("<rss/>", encoding="utf-8")
+    env["WP_AIO_IMPORT_FILE"] = str(export)
+    result = _run_hook(INIT_HOOK, env)
+    assert result.returncode != 0, "a refused import must never look like success"
+    receipt = _receipt(state_dir, "init")
+    assert receipt["STATUS"] == "failed", f"the receipt still claims success: {receipt}"
+    assert receipt["STEP"] == "probe-installed"
+    assert receipt["IMPORTED"] == "no", "no import was performed, so the receipt must say so"
+    message = (state_dir / "init.log").read_text(encoding="utf-8")
+    assert "fresh volume" in message.lower(), f"the refusal must name the way out: {message}"
+    assert "wp import" in message, message
+
+
 # --------------------------------------------------------------------------
 # 5. configure: allowlist / Host-injection guard
 # --------------------------------------------------------------------------
@@ -591,11 +615,14 @@ def _wrapper_env(tmp_path: Path) -> dict[str, str]:
             "STUB_CIU_RECEIPT_DIR": str(_run_dir(tmp_path))}
 
 
-def _init_receipt(tmp_path: Path, status: str = "ok") -> None:
+def _init_receipt(
+    tmp_path: Path, status: str = "ok", *, step: str = "done",
+    installed: str = "yes", imported: str = "no",
+) -> None:
     run_dir = _run_dir(tmp_path)
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "init.receipt").write_text(
-        f"MODE=init\nSTATUS={status}\nSTEP=done\nINSTALLED=yes\nIMPORTED=no\n"
+        f"MODE=init\nSTATUS={status}\nSTEP={step}\nINSTALLED={installed}\nIMPORTED={imported}\n"
         "CANONICAL=alpha.example\n",
         encoding="utf-8",
     )
@@ -746,3 +773,35 @@ def test_wrapper_state_dir_is_not_the_live_checkout(tmp_path: Path) -> None:
     assert result.returncode != 0
     after = sorted((p.name, p.stat().st_mtime_ns) for p in live.glob("*")) if live.is_dir() else []
     assert after == before, f"the wrapper wrote the checkout's live state directory: {set(after) - set(before)}"
+
+
+# --------------------------------------------------------------------------
+# 8. what the wrapper prints: the receipt's own fields (finding 3)
+# --------------------------------------------------------------------------
+
+
+def test_wrapper_init_prints_the_install_fields(tmp_path: Path) -> None:
+    """`init ok (step: ...)` says a step finished, not what the run did."""
+    env = _wrapper_env(tmp_path)
+    env["STUB_CIU_RECEIPT_MODE"] = "init"
+    result = subprocess.run(
+        ["bash", str(BOOTSTRAP), "init"],
+        env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    out = result.stdout + result.stderr
+    for field in ("mode=init", "installed=yes", "imported=no"):
+        assert field in out, f"{field} must be printed from the receipt: {out}"
+
+
+def test_wrapper_status_reports_what_the_receipts_actually_say(tmp_path: Path) -> None:
+    env = _wrapper_env(tmp_path)
+    _init_receipt(tmp_path, status="failed", step="probe-installed", imported="no")
+    result = subprocess.run(
+        ["bash", str(BOOTSTRAP), "status"],
+        env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
+    )
+    out = result.stdout + result.stderr
+    assert "last init: failed" in out, out
+    for field in ("mode=init", "installed=yes", "imported=no"):
+        assert field in out, f"status must report the receipt's own fields: {out}"
