@@ -22,33 +22,42 @@ argv = ["bash", "-c", "cd {worktree}/scripts/netcup && export PYTHONPATH=\"{work
 # rounded up to 11m). A run that needs more than this is a heavier host load than
 # measured here or a real regression in the suite's cost; investigate it, do not
 # absorb it here.
-budget = "20m"
+budget = "18m"
 # RG-320/RG-326: SILENT BY CONSTRUCTION during pytest -q; the test output
 # cadence is not guaranteed within 300s; no silence bound is measured; see RG-326.
-stall_timeout = "20m"
+stall_timeout = "18m"
 # =============================================================================
-# 2026-12-17 -- RAISED TO **DIAGNOSE**, NOT TO DECLARE GREEN. THIS IS NOT THE
-# FINAL BUDGET; it must be re-derived from the completed measurement below.
+# FINALISED 2026-12-17 FROM A COMPLETED MEASUREMENT -- this is a measured need,
+# not a convenience. Basis: rgw-20261217T073520-p379023-suite-v1001 on
+# 26aedc738 ran the whole suite to COMPLETION in **675.02 s** (pytest's own
+# "passed in" line, 1 failed 1945 passed). The config's stated rule is slowest
+# need x 1.6, and 675.02 x 1.6 = 1080 s EXACTLY, so 18m. Margin over the
+# measurement: 405 s (60%).
 # =============================================================================
-# WHY IT HAD TO MOVE. Two independent measurements agree that the earlier "11m"
-# is genuinely too small for this head: 667 s while a scripts/controller suite
-# ran concurrently, and 661 s SOLO -- a 0.9% difference, so this is NOT host
-# contention. Both ended BUDGET_EXCEEDED at 88%, killing the run before pytest
-# printed its summary, and PYTEST NAMES A FAILURE ONLY AT THE SUMMARY. A killed
-# lane therefore cannot name the failure it stopped on, and cannot even prove
-# the untested last 12% is clean -- tests that never ran cannot fail. NO
-# measurement was possible until one run was allowed to COMPLETE.
-# The fix is expected to reduce the need (the pre-fix baseline showed 7
-# failures, the current head shows 1), so this head's real cost is unknown.
-# 20m is the config's own stated rule -- slowest need x 1.6 -- applied to the
-# extrapolation 661 s / 0.88 ~= 751 s, i.e. ~12.5m, rather than a round number
-# chosen to be comfortable. It is a CEILING for one diagnostic run only.
-# ONCE A RUN COMPLETES: read the real duration from pytest's own "passed in"
-# line and the NAMED failure from the summary, fix that test, then REPLACE this
-# value with the slowest COMPLETED measurement x 1.6 and rewrite this comment
-# with its new basis. Raising it again to make a red lane look green is
-# FORBIDDEN. A lane that needs more than the final value is a heavier host or a
-# real regression in the suite's cost -- investigate it, never absorb it here.
-# PROVENANCE, in prose because run-gate REJECTS unknown lane keys (measured: `run-gate
-# history` refused `budget_previous`/`budget_raised_to_diagnose_on` by name, exit 2).
-# Raise happened 2026-12-17, previous value "11m", reason DIAGNOSIS (see above).
+# WHY THE OLD VALUE WAS WRONG, kept because it is the reason this rule exists.
+# "11m" (660 s) was smaller than the suite's real cost (675 s) even SOLO, so it
+# was arithmetically impossible to pass, not merely tight. Two independent
+# measurements agreed before the value was touched: 667 s while a
+# scripts/controller suite ran concurrently, and 661 s SOLO -- a 0.9% difference,
+# so this was NEVER host contention. Both died BUDGET_EXCEEDED at 88%, which
+# kills the run BEFORE pytest prints its summary, and PYTEST NAMES A FAILURE
+# ONLY AT THE SUMMARY -- so a killed lane can neither name what it stopped on
+# nor prove the untested last 12% clean: tests that never ran cannot fail.
+# THE ORACLE USED: 661 s / 0.88 ~= 751 s (~12.5m). The COMPLETED run MEASURED
+# 675 s, so the extrapolation was ~11% HIGH -- it over-estimated because the
+# pre-fix baseline carried 7 failures against this head's 1, and it is recorded
+# here rather than dropped, because an estimate that was checked against a
+# measurement is worth more than one that was never tested.
+# =============================================================================
+# A FUNDAMENTAL LIMIT, so a future reader does not re-raise this at the wrong
+# place: `stall_timeout` is HARMLESS while it equals `budget` (the budget ends
+# the lane first). RG-320/RG-326 note that -q output is silent by construction
+# and NO SILENCE BOUND IS MEASURED; making stall_timeout larger than budget, or
+# raising budget without a new measurement, both re-create exactly the
+# blindness this file just escaped. Raising either to make a RED lane look green
+# is FORBIDDEN. A lane that needs more than 18m is a heavier host or a real
+# regression in the suite's cost -- investigate it, never absorb it here.
+# PROVENANCE is prose because run-gate REJECTS unknown lane keys (measured
+# 2026-12-17: `run-gate history` named budget_previous/budget_raised_to_diagnose_on
+# and exited 2). History: "11m" -> "20m" (2026-12-17, TO DIAGNOSE, one run) ->
+# "18m" (2026-12-17, from the completed 675.02 s).
