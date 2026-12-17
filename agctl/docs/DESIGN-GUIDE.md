@@ -249,10 +249,11 @@ counted per line. The committed fixture used to carry no `message.id` at all, so
 existed for coverage to flag this.
 
 **Placeholders are not model switches.** Claude writes API-error and empty entries with
-`message.model: "<synthetic>"` and zero usage, and about half are not flagged
-`isApiErrorMessage`; 6 of 64 real session files begin with one. Such an entry carries no model
-identity, so it is skipped before the one-model assertion and never prices the session. A real
-model change is still refused: a normalized observer session has one model.
+`message.model: "<synthetic>"` and zero usage, and **17%** are not flagged `isApiErrorMessage`
+(measured 2026-12-17: 17 of 98 such rows across 65 real session files — AGC-58 corrected the old
+"about half"); 6 of those 65 files begin with one. Such an entry carries no model identity, so
+it is skipped before the one-model assertion and never prices the session. A real model change
+is still refused: a normalized observer session has one model.
 
 **A transcript begins warm, so the caller names the segment.** Claude reuses a cached system
 prompt across sessions, so a real transcript's first request is warm (measured `input 2 /

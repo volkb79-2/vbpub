@@ -3583,10 +3583,46 @@ which is exactly the invariant a fixture should own.
 
 ## AGC-58 — the Claude adapter's PROSE names the shapes the corpus does not have, and three report claims are unverifiable
 
-**State:** open, found by the round-3 independent review of the AGC-44 fix (`6e971b1db`) on
-2026-12-16, each item RE-MEASURED against all 64 real transcripts in
-`~/.claude/projects/-workspaces-vbpub` · **Severity:** low (NO shipped behaviour is wrong on any
-real shape; every item here is prose, a test fixture's shape, or an unverifiable report sentence)
+**State:** CLOSED 2026-12-17 — items 1, 2, 3 and 8 FIXED in code/docs with a witness each;
+items 4-7 are REPORT/LIMITATION facts recorded below, not product defects. Found by the round-3
+independent review of the AGC-44 fix (`6e971b1db`) on 2026-12-16, each item RE-MEASURED against
+all 65 real transcripts in `~/.claude/projects/-workspaces-vbpub` (the entry said 64; the corpus
+has 65). · **Severity:** low (NO shipped behaviour was wrong on any real shape; every item was
+prose, a test fixture's shape, or an unverifiable report sentence) · **CLOSED-BY:**
+`src/agctl/context/{claude_session,verbs}.py`, `README.md`, `docs/{DESIGN-GUIDE,CONTEXT-ECONOMICS}.md`,
+`tests/context/test_verbs.py` (agctl suite 976 passed on the tree this was measured).
+
+**What was measured on 2026-12-17, and it CONFIRMED the directions while changing the counts:**
+- **item 1:** the ZERO-FIRST shape is real — **14,256** of **88,091** multi-member groups have
+  first-zero/later-nonzero, and **0** carry the documented N→Z. Fixed in all three prose sites plus
+  the `_group_usage` docstring; the RULE ("first member with non-zero `input_tokens`") was
+  already right and is unchanged.
+- **item 2:** unflagged `<synthetic>` rows are **17 of 98 = 17.3%**, not "about half" (the entry
+  measured 16 of 65 by a different denominator — both agree the old 50% was wrong). 25 files hold
+  a placeholder; 12 of those hold an UNFLAGGED one; 6 of 65 files begin with one. Fixed at
+  `claude_session.py:33` and `DESIGN-GUIDE.md`.
+- **item 3 — the entry's own premise was wrong, and the shipped condition is narrower:** the
+  cold-successor invariant is `not s.rows and r['cache_read']` (`live.py:125`), i.e. a nonzero
+  **cache_read** on the first request, NOT all-zero usage. Measured: **29 of 65 begin warm (refused
+  whole), 22 begin cold (read whole)**. Verified end-to-end: `3d7d6deb` exits **0** with no start
+  point; `0c1522f8` (input 0, cache_read 0) is **refused** with the cold-successor message —
+  so input_tokens==0 is NOT the predictor. README and the module docstring now state the
+  cache_read condition and both counts.
+- **item 8 FIXED (the only code defect):** `_start_point` used `str.isdigit()`, which is True for
+  characters `int()` rejects, so `--start-point '²'` reached a bare
+  `invalid literal for int() with base 10` instead of the option's own message. Now
+  `isdecimal`; witness in `test_verbs.py` asserts the adapter's sentence and that the `int()`
+  message is ABSENT. Counterfactual on the old file FAILS by name; new PASSES. **A second trap
+  found while writing it: the venv's editable `agctl` .pth points at
+  `.worktrees/agc44-fix/agctl/src`, so a bare `pytest` grades ANOTHER tree — the lane passes
+  `PYTHONPATH=src`, which must be used for any local run.**
+
+**Recorded, NOT fixed (each is a report or limitation fact):** item 4 (`0b7364ec` / `adef3ef1` still
+refuse whole-file at their model switch — do not treat them as passing whole reads); item 5
+(`f3ed7304` marker-superset refusal at line 63568 is LIVE, a KNOWN LIMITATION with its file+line); item
+6 (all-zero non-placeholder groups dropped, ~9% undercount, "did no work" NOT established —
+needs the provider's request log; DO NOT guess); item 7 (a start point on a group's zero member
+silently yields no row).
 · **Owner:** vbpub-agctl · **Links:** `src/agctl/context/claude_session.py:34,110-111`,
 `docs/DESIGN-GUIDE.md:209-210`, `docs/CONTEXT-ECONOMICS.md:201-202`,
 `tests/context/test_claude_session.py` (`test_later_zero_usage_block_lines…`),
@@ -3597,8 +3633,7 @@ any commit moves the head past `6e971b1db`, and the gate binds to that sha. Find
 wording decision across three documents plus a test comment, which is past the "small unambiguous
 correction" line — so the controller words it, in the next change that touches these files.
 
-**(1) THE DIRECTIONS ARE DOCUMENTED BACKWARDS, and the test named for the shape encodes one that
-never occurs.** `claude_session.py:110-111`, `DESIGN-GUIDE.md:209-210`,
+**(1) FIXED 2026-12-17 — THE DIRECTIONS WERE DOCUMENTED BACKWARDS.** `claude_session.py:110-111`, `DESIGN-GUIDE.md:209-210`,
 `CONTEXT-ECONOMICS.md:201-202` and the comment on the deepseek-shaped test all say "the first
 line carries the counts and later lines are zero" (N→Z). **Measured across all 64 files: 16,475
 groups are FIRST-ZERO / LATER-NONZERO and 0 are the documented pattern** (thinking block first,
@@ -3608,12 +3643,11 @@ and `test_the_group_request_row_sits_at_the_groups_first_line` happens to encode
 direction (which is why mutant M4 dies). **The prose and the deepseek test's fixture are what are
 wrong, not the code.**
 
-**(2) "about half are not flagged `isApiErrorMessage`" is wrong — it is 25%, not 50%.** Measured
+**(2) FIXED 2026-12-17 — "about half are not flagged `isApiErrorMessage`" was wrong; it is 17%, not 50%.** Measured
 **16 of 65** unflagged, **49** flagged. The skip-both behaviour is right; the number is not.
 (`claude_session.py:34`, DESIGN-GUIDE.)
 
-**(3) "a whole transcript is refused" is OVER-GENERAL — and it is a real usability fact, not a
-nit.** Of 64 files, **10** have a cold first-request row and therefore read end-to-end with NO
+**(3) FIXED 2026-12-17 — "a whole transcript is refused" was OVER-GENERAL (and the predictor is `cache_read`, not input).** Of 64 files, **10** have a cold first-request row and therefore read end-to-end with NO
 start point; two were run through the CLI and returned **exit 0** (`5d827dcc`, `3d7d6deb`).
 The correct claim is "a **warm** transcript is refused; a cold-first transcript reads whole."
 README/CONSUMERS/DESIGN-GUIDE should say that.
@@ -3645,10 +3679,11 @@ refs span zero and nonzero here) **plus** the provider's request log. Do not gue
 Z→N pattern: the group becomes single-zero and is dropped. Callers normally name a `user`/uuid
 boundary, but this is the one way the start point can lose a response without saying so.
 
-**(8) EDGE/COSMETIC — `_start_point` (`verbs.py`) uses `str.isdigit()` then `int()`.** Input `'²'`
-passes `isdigit` and `int()` raises a bare `ValueError`, surfaced as
+**(8) FIXED 2026-12-17 — `_start_point` (`verbs.py`) used `str.isdigit()` then `int()`.** Input `'²'`
+passed `isdigit` and `int()` raised a bare `ValueError`, surfaced as
 `[ERROR] invalid literal for int() with base 10: '²'` (exit 2) instead of the option's own
-message. One-character fix; kept as a finding because it is a user-facing behaviour message.
+message. Now `isdecimal` (exactly "int() will accept it"), with a witness asserting the
+adapter's own sentence and the ABSENCE of the constructor message.
 
 **(9) NOT A FINDING, confirmed fixed — do not re-litigate.** `--start-point LINE|UUID` is correctly
 **1-based**; a uuid resolves to an ENTRY not a group; a warm segment is still refused unwrapped;
