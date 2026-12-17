@@ -207,7 +207,11 @@ become the coarse fallback for harnesses whose session file cannot be read.
 
 ## AGC-17 — Claude has no job or review entry point, so the framework cannot start it
 
-**State:** implemented-in `57d317fce` (entry point) + `e5318ea29` (role paragraph) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl` (`job`/`review` harness cases), `h-claude-new.sh`, `h-claude-compact.sh`, record §14.3
+**State:** CLOSED 2026-12-17 by measurement — `ctl -H claude job` and `ctl -H claude review` BOTH
+dispatch to the entry points (verified live), and `ctl harness` reports `claude ... job yes review yes`.
+The original defect ("both refuse claude by name") is gone. Built in `57d317fce` (entry point) +
+`e5318ea29` (role paragraph); `test-claude-job.sh` passes, including the detached-tmux-pane leg.
+· **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl` (`job`/`review` harness cases), `h-claude-new.sh`, `h-claude-compact.sh`, record §14.3
 
 **Problem.** Measured 2026-12-13: `ctl job` accepts pi, codex and opencode; `ctl review` accepts pi
 and codex; both **refuse claude by name**. Claude — the most-used harness in this estate — is
@@ -489,7 +493,13 @@ and not "want 2 done".**
 
 ## AGC-21 — routine operations need agent-written mini scripts; the tool is missing verbs
 
-**State:** open — A5 FIXED 2026-12-14 (`2c60d1171`, plan-then-apply); **A6 CLOSED 2026-12-15**, in
+**State:** PARTIAL — measured 2026-12-17: **THREE of the four listed wants are BUILT** and the
+binding §16.1 "whole self-compact is ONE call" is on the tree (`ctl compact`: pane preflight, all
+elements persisted with in-tool cap checks, one JSON receipt — and it REFUSES loudly, as this
+session's own two rejections proved). `ctl state prune` covers append+rotate with plan-bound
+`--apply`; `ctl decisions archive` covers archive-and-point. **NOT built: "tracked-file edit with
+its own verification"** (apply, prove it landed, prove nothing else moved) — that is the residue.
+A5 FIXED 2026-12-14 (`2c60d1171`, plan-then-apply); **A6 CLOSED 2026-12-15**, in
 TWO parts: the CLAUDE half in `a05ed786d` (the `tmux()` wrapper) and the PI half in `2f5f9e3ae`
 (the proof), judged by `rgw-20261215T033730-p3973595-suite-v1001`:
 **`SUMMARY: PASS checks=651 reported=651 killed=651`**, zero survivors, `binding = verified`. ·
