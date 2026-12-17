@@ -57,6 +57,34 @@ See the [design rationale](DESIGN-GUIDE.md#derive-project-controller-roles-from-
 for why a readable on-disk `STATE.md`, rather than a maintained name list,
 registers a role.
 
+## Prune STATE sections
+
+From the repository root, preview caller-selected whole sections, inspect the receipt, then copy its
+`plan:` id into the apply call. The plan id refuses if the file, cap, decision
+snapshot, selectors, or replacement pointers changed between calls:
+
+```bash
+state_dir="$PWD/.controller-state/wp-aio"
+selectors=(heading-ts:2026-12-14T09:12Z superseded-by:CTL-143)
+plan=$(scripts/controller/ctl state prune --state-dir "$state_dir" --plan "${selectors[@]}") || exit
+printf '%s\n' "$plan"  # inspect before/after, removed bytes, and any remaining overage
+plan_id=$(awk '/^plan: sha256:/ { sub(/^plan: /, ""); id=$0 } END { print id }' <<<"$plan")
+[[ $plan_id =~ ^sha256:[0-9a-f]{64}$ ]] || exit 2
+read -r -p 'Apply this exact receipt? [y/N] ' answer
+[[ $answer == y ]] || exit 0
+scripts/controller/ctl state prune --state-dir "$state_dir" --apply "$plan_id" "${selectors[@]}"
+```
+
+Other selector forms are `marker-prefix:<literal line prefix>` and
+`exact-file:<path-to-a-quoted-whole-section>`. If a selected section carries
+the newest state or an unrecorded binding decision, name the replacement
+explicitly with `--replace-pointer <selector> <one-line-pointer>` on both calls.
+For the rotation marker, quote its exact line with `exact-file:` and supply a
+replacement line beginning `# Sections above this line were rotated to `.
+The verb never drops a rotation pointer without replacing it, never chooses a
+section because of the cap, and can leave the file over cap. See the
+[design guide](DESIGN-GUIDE.md#planned-multipart-state-pruning).
+
 ## Run one lane on a remote gate worker
 
 From the repository root, replace the host alias, project directory and lane

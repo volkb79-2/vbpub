@@ -35,8 +35,8 @@ about 530 lines including the moved host-side scripts; `dev_profile.py` is alrea
 Python) is ported with the fleetd host agent — the reason is its design target, not a
 line budget.
 
-`ctl` is the operator entry point (verbs only: `new start resume restart job review
-send status config accounts models doctor harness`), `ctl-<noun>.sh` are tools and
+`ctl` is the operator entry point (verbs include `new start resume restart job review
+compact state send status config accounts models doctor harness`), `ctl-<noun>` backends are tools and
 `h-<harness>-<role>.sh` are the harness-bound launchers; for the A3 SAFE-ALIAS set
 they are symlinks to the existing scripts, and for the MIGRATION set (impl/review
 launchers, the claude resume helpers) the h- name is now the REAL script while the
@@ -148,6 +148,16 @@ naming them: the real state lives in the main checkout. What is state and what i
 ## Restart read (`resume-read.sh`)
 
 `resume-read.sh <role>`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). `main` selects the distinguished coordinator slices; a project role is derived from a readable regular `<state-root>/<role>/STATE.md` (symlinks are refused). The output has a budget (`RESUME_READ_TOTAL`, default 28000 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
+
+## Prune selected STATE sections
+
+`ctl state prune --state-dir DIR --plan SELECTOR...` prints the before/after
+receipt and writes nothing. To apply, repeat the same selectors and any pointer
+options with `--apply sha256:<plan-id>` copied from that receipt. The cap is
+advisory and the caller names every section; the verb never chooses a victim.
+Selectors and pointer replacement rules are documented in the
+[design guide](docs/DESIGN-GUIDE.md#planned-multipart-state-pruning), with a
+[copyable example](docs/CONSUMERS.md#prune-state-sections).
 
 Every project-role slice includes its `HANDOFF.md` — the newest `## RESUME HERE #N` block or a
 `MISSING` header — because the file decides, not a list of role names; a hard-coded handoff list
