@@ -63,7 +63,7 @@ sudo python3 get.py install --version "$TAG" --variant py313
 cd /srv/wp-aio-instance/stack
 # If Docker has no group entry, use: sudo env DOCKER_GID=<gid> ./ciu env generate
 sudo ./ciu env generate
-sudo PUBLIC_FQDN=example.test ./ciu check
+sudo env PUBLIC_FQDN=example.test ./ciu check
 ```
 
 `ciu env generate` writes this root's own CIU identity. `ciu check` renders the templates offline
@@ -84,8 +84,8 @@ Every stack command is the launcher, which runs `stack/bootstrap.sh` with the bu
 
 ```bash
 sudo /srv/wp-aio-instance/bin/wp-aio init                              # empty site, published NOWHERE
-sudo /srv/wp-aio-instance/bin/wp-aio init --export   stack/imports/site.xml
-sudo /srv/wp-aio-instance/bin/wp-aio init --restore  stack/imports/site.wpress
+sudo /srv/wp-aio-instance/bin/wp-aio init --export   /srv/wp-aio-instance/stack/imports/site.xml
+sudo /srv/wp-aio-instance/bin/wp-aio init --restore  /srv/wp-aio-instance/stack/imports/site.wpress
 sudo /srv/wp-aio-instance/bin/wp-aio configure --domain example.test
 sudo /srv/wp-aio-instance/bin/wp-aio status
 sudo /srv/wp-aio-instance/bin/wp-aio up
@@ -109,7 +109,7 @@ For inspection on the machine the stack runs on, configure a name that resolves 
 let the PHP drop-in do the URL work:
 
 ```bash
-sudo /srv/wp-aio-instance/bin/wp-aio init --restore stack/imports/site.wpress
+sudo /srv/wp-aio-instance/bin/wp-aio init --restore /srv/wp-aio-instance/stack/imports/site.wpress
 sudo /srv/wp-aio-instance/bin/wp-aio configure --domain site.localhost
 ```
 
@@ -142,7 +142,7 @@ drops, so a removed domain does not leave pages pointing at a host that no longe
 ### (c) Restore as-is, keeping the archive's own domain
 
 ```bash
-sudo /srv/wp-aio-instance/bin/wp-aio init --restore stack/imports/site.wpress
+sudo /srv/wp-aio-instance/bin/wp-aio init --restore /srv/wp-aio-instance/stack/imports/site.wpress
 sudo /srv/wp-aio-instance/bin/wp-aio configure --domain <the archive's own domain>
 ```
 

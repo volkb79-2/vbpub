@@ -317,14 +317,18 @@ def fetch_github_wheel(
         # declaration into an undeclared gate. A bundle below the floor still
         # builds and installs; it fails where the requirement actually bites --
         # `ciu up --mode` in bootstrap.sh -- and the operator sees it then.
+        why = ""
+        if distribution == "ciu":
+            why = (
+                " `bootstrap.sh init` and `configure` drive `ciu up --mode` "
+                "(CIU-249 carve (a)), which this release does not have, so the "
+                "bundle installs and the stack cannot install WordPress."
+            )
         print(
             f"[WARN] {distribution} {version} is BELOW the declared "
-            f"{distribution} >={floor} floor: `bootstrap.sh init` and `configure` "
-            "drive `ciu up --mode` (CIU-249 carve (a)), which this release does "
-            "not have. The bundle installs; the stack cannot install WordPress "
-            "until a release carrying --mode is bundled. Re-run stage once it "
-            f"is published: no code change is needed, {distribution} is fetched "
-            "from the latest release.",
+            f"{distribution} >={floor} floor.{why} Re-run stage once a release "
+            "above the floor is published: no code change is needed, "
+            f"{distribution} is fetched from the latest release.",
             file=sys.stderr,
         )
     name = str(release["asset"])

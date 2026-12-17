@@ -109,7 +109,7 @@ the configured domain set.
   | both | `CANONICAL`, `FINISHED_AT` | the host stored URLs were written to, and when the job ended |
 
   `bootstrap.sh configure` records the applied set in `stack/.ciu/wp-aio/run/domains.env`
-  (`DOMAINS`, `CANONICAL`, `APPLIED_AT`) only **after** the receipt says `ok`; `up` refuses to
+  (`CANONICAL`, `HOSTS`, `APPLIED_AT`) only **after** the receipt says `ok`; `up` refuses to
   publish a recorded set whose last configure receipt is not `ok`.
 
 ## What `bootstrap.sh` read and what CIU owns
