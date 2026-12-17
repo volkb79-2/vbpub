@@ -319,7 +319,12 @@ def test_this_checkouts_service_the_new_render_dropped_is_removed(
     assert ["docker", "rm", "-f", CID] in calls
     # The removal is by ID, never by a name that could match a sibling's.
     assert not any("app-config-installer-1" in arg for call in calls for arg in call)
-    assert capsys.readouterr().out.count("does not prove it belongs") == 0
+    # NEGATIVE half of the ownership warning: this container IS ours, so the
+    # sweep must report nothing about unproven ownership. The needle matches
+    # `engine.py:1386` verbatim, so the count CAN be nonzero (the probe
+    # recorded in PKG-8's report shows this assertion failing on a foreign
+    # container); a mismatched needle here would make the count 0 vacuously.
+    assert capsys.readouterr().out.count("do not prove it belongs to this checkout") == 0
 
 
 def test_a_managed_checkout_owns_a_container_carrying_its_ownership_labels(
