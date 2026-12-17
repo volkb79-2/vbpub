@@ -3951,8 +3951,27 @@ Three things this settles, and one of them overturns the natural first design:
 
 ## AGC-61 — the product's verb must do MULTIPART EDITS of the persistence files, atomically, with feedback the agent can act on
 
-**State:** open, operator-directed 2026-12-17 · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
-AGC-60 (the same subsystem, a narrower ask), `scripts/controller/ctl-hygiene.sh` D1, `ctl compact`
+**State:** CLOSED 2026-12-17 — the verb is BUILT and verified; the heading was STALE. Operator-directed
+2026-12-17 · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-state-prune.py`,
+`ctl` (`state prune`), `scripts/controller/tests/test-ctl-compact.py` (15 `test_prune_*`),
+AGC-60 (the same subsystem, a narrower ask), `ctl-hygiene.sh` D1
+
+**CLOSED-BY (measured 2026-12-17 on the tree, not read off the heading):** `ctl state prune` exists
+(`ctl:189` → `ctl-state-prune.py`, 16,818 B) and implements ALL FOUR wants:
+(1) **multipart in ONE atomic write** — any selector matching zero/many sections refuses the WHOLE
+edit before the first byte (`selectors: list[str]`; the `--plan` receipt is computed first);
+(2) **correctness is the verb's** — refuses to drop the newest section, the rotation pointer line, or
+the only unrecorded binding decision without an explicit `--replace-pointer`;
+(3) **before/after feedback** — I ran it on my OWN STATE.md and got
+`before: 12502 B (cap 15000 B), 7 sections, oldest 2026-12-17T20:30Z` →
+`after: 9942 B, 6 sections, oldest …20:33Z`, `removed: … 2560 B`, `over: 0 B`;
+(4) **plan-bound apply** — `--plan` prints a `sha256:` id and `--apply PLAN_ID` refuses a non-matching
+one (`test_prune_preview_requires_a_matching_plan_id_and_apply_calls_write_atomic_once` asserts
+`write_atomic` is called exactly once). Exit 2 on an unmatched or partly-unmatched selector set.
+Witness: **15 `test_prune_*` behavioural tests pass** (`pytest -k prune`, 15/15) covering zero-match,
+nonregular path, ambiguous marker, newest-section, pointer-line, binding-decision and the atomic
+single-write. The BOUNDS hold: the cap stays ADVISORY (no "prune to fit"; every removal is a caller
+selector), and DECISIONS.md is never edited — `ctl decisions` keeps its one-id-per-call rule.
 
 **Operator, verbatim (2026-12-17), after hand-rolling it in a live session:**
 
