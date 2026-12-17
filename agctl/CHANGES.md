@@ -4,6 +4,8 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+- AGC-61 adds `ctl state prune` for plan-bound, atomic multipart STATE section edits with protected pointers and before/after receipts.
+
 ### Shipped defaults are named `.defaults.toml`, and `~/.config/agctl/` decides (AGC-45)
 - The three registry files are renamed `providers.defaults.toml`, `routes.defaults.toml` and
   `accounts.defaults.toml`. `.sample` read as "copy this", which is the opposite of what they are:

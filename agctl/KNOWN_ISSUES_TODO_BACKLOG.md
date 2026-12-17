@@ -3561,6 +3561,69 @@ Three things this settles, and one of them overturns the natural first design:
 **Not to be done:** do not add a reader for an archive that only restates live content; do not make
 `ctl-hygiene` edit anything; do not trim a still-binding decision to fit a byte count (DEC-001).
 
+---
+
+## AGC-61 — the product's verb must do MULTIPART EDITS of the persistence files, atomically, with feedback the agent can act on
+
+**State:** open, operator-directed 2026-12-17 · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+AGC-60 (the same subsystem, a narrower ask), `scripts/controller/ctl-hygiene.sh` D1, `ctl compact`
+
+**Operator, verbatim (2026-12-17), after hand-rolling it in a live session:**
+
+> "i have one more antipattern example for hand-rolled state handling by `vbpub-wp-aio`: … 'STATE is
+> 1772 over. Trimming superseded blocks now, then one-call compaction.' … `python3 - <<'PY'` …
+> `s.index(...)` / `s.index(...)` …
+>
+> our tool should support this, ideally atomic multipart editing, guaranteeing correctness in the
+> file and feedback as needed, e.g. before after size, count of states, oldest, …"
+
+**Problem.** When a STATE file is over its cap, a controller does not have one thing to remove — it
+has *several*: three superseded blocks, a stale run record, an entry whose conclusion moved into a
+doc. So the agent hand-writes a `python3` heredoc that does string-index surgery on the file. That
+path has no guarantees at all, and every guarantee is one the tool already knows how to keep:
+
+* **`s.index(a)` then `s.index(b)` is not an edit, it is a bet.** If `a` is absent, `index` raises and
+  nothing happens — fine. If `a` appears twice (and superseded markers are copied into successor
+  sections routinely), the wrong copy is replaced, silently. If `b` occurs *before* `a`, the slice is
+  empty and the "delete" is a no-op that reports success. Neither failure is loud.
+* **No atomicity across the parts.** Three separate heredoc edits means three windows in which the
+  file is half-pruned, and a later `ctl compact` reading it sees a file that was never a valid state.
+* **No before/after feedback**, so the controller cannot tell a 400 B win from a 4 kB loss without
+  re-listing the file — and the numbers that matter for this decision (live bytes, cap, section
+  count, oldest section, what is still unpromoted) are exactly the ones the tool computes anyway.
+
+**What the verb must be (revised from AGC-60, not replacing it).** AGC-60 fixes the *decision*: the
+trigger is pre-compaction, limits are advisory, the controller decides and the verb executes. AGC-61
+is the *mechanical* half that ask implies — the verb must accept a **list of parts to remove**, not
+one:
+
+1. **MULTIPART, in ONE atomic write.** `ctl state prune --state-dir <dir> <selector>...` (name
+   indicative), where each selector identifies a part the way a controller can actually think about
+   it: by section heading timestamp, by "superseded by", by marker prefix, or by an exact block the
+   caller quotes. All parts are located, ALL are validated, then ONE `write_atomic`. Any selector that
+   does not match exactly once refuses the whole edit **before** the first byte moves — a partial
+   apply is never reachable.
+2. **CORRECTNESS IS THE VERB'S JOB, not the caller's.** Every removal must be provably lossless-or-explicit:
+   a removal that would drop the newest section, the pointer line, or the only copy of a still-binding
+   decision REFUSES unless the caller says which pointer replaces it. The caller names what leaves; the
+   verb proves what remains.
+3. **FEEDBACK, before and after, in the receipt.** Print `before: N B (cap C), S sections, oldest <ts>`
+   then `after: N' B, S' sections, oldest <ts>`, the parts removed with their byte sizes, and whatever
+   is still over. That is the report the controller needs to decide whether a second pass is worth it —
+   and it converts the 1,772-over judgement into data instead of prose.
+4. **DRY RUN BY DEFAULT, or at least unavoidable.** `--plan` prints exactly the same receipt with
+   nothing written, so the destructive form is a re-run of something already seen.
+
+**Bounds (binding, from AGC-60 and DEC-001):** the cap stays ADVISORY and the verb never chooses a
+victim — every removal is a selector the controller supplied, and "you are over by N bytes, so I
+removed the oldest" must remain impossible. A "prune to fit" form is not wanted even as a convenience.
+No archive reader appears on the resume path. Nothing here may delete a still-binding decision; the
+DECISIONS.md case keeps `ctl decisions` (AGC-60) and its one-id-per-call rule.
+
+**Evidence it is worth building, from the operator's own transcript:** the controller's judgement was
+correct ("trimming superseded blocks") and its mechanism was a guess about a file it had just read —
+which is precisely the split DEC-007 names: the session knows WHAT should go, the verb should know
+HOW to make that happen safely. Today the HOW is a heredoc.
 ## AGC-62 — re-running `ctl compact` with an already-applied payload is refused by a guard that cannot distinguish "already applied" from "mis-numbered", and opens a retry loop
 
 **State:** open, measured 2026-12-17 (relayed by `vbpub-wp-aio`, reproduced here) · **Severity:** high
