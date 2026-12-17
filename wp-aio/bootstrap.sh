@@ -18,7 +18,10 @@
 set -euo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-RUN_DIR="$HERE/.ciu/wp-aio/run"
+# RUN_DIR (the one-shot state directory) comes from bootstrap.env; it is
+# overridable so a test can point it at a scratch tree instead of a live
+# checkout's `.ciu` (a wrapper test must never delete or rewrite the state of a
+# configured stack).
 HELPER="$HERE/hooks/wordpress_urls.py"
 ADMIN_CREDENTIAL="$HERE/.ciu/secrets/wp_aio/admin_password"
 
@@ -34,6 +37,8 @@ fi
 : "${WP_AIO_CONFIGURE_TIMEOUT:?bootstrap.env must set WP_AIO_CONFIGURE_TIMEOUT}"
 : "${WP_AIO_POLL_INTERVAL:?bootstrap.env must set WP_AIO_POLL_INTERVAL}"
 : "${WP_AIO_LOG_TAIL:?bootstrap.env must set WP_AIO_LOG_TAIL}"
+: "${WP_AIO_RUN_DIR:?bootstrap.env must set WP_AIO_RUN_DIR (derived from the checkout)}"
+RUN_DIR=$WP_AIO_RUN_DIR
 
 say() { printf 'wp-aio: %s\n' "$*"; }
 die() { printf 'wp-aio: %s\n' "$*" >&2; exit 2; }
@@ -119,10 +124,13 @@ EOF
 # The one-shot jobs run as UID 33 and cannot own a host-owned file, so this
 # directory is the single place they may write. It holds receipts, container
 # logs and the generated drop-in -- no credential -- and the sticky bit stops
-# one container replacing another's file. `.ciu/` itself stays 0700.
+# one container replacing another's file. Its parent lives in the ignored
+# `.ciu/` tree that holds the secrets, so it is never world-readable.
 ensure_state_dir() {
-    mkdir -p "$HERE/.ciu"
-    chmod 0700 "$HERE/.ciu"
+    local parent
+    parent=$(dirname -- "$RUN_DIR")
+    mkdir -p "$parent"
+    chmod 0700 "$parent"
     mkdir -p "$RUN_DIR"
     chmod 1777 "$RUN_DIR"
 }

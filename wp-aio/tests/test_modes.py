@@ -554,13 +554,27 @@ def test_configure_hook_is_idempotent_and_rewrites_only_stale_origins(tmp_path: 
 # --------------------------------------------------------------------------
 
 
+# The stub CIU announces the merged overlay exactly as CIU does and, when
+# STUB_CIU_RECEIPT_MODE names the mode being run, writes that mode's receipt
+# into the wrapper's state directory -- that is how a test lets a one-shot
+# "finish". STUB_CIU_RECEIPT_MODE unset means the job never finishes.
 _STUB_CIU = """#!/bin/sh
 printf '%s\\n' "$*" >> "$STUB_CIU_LOG"
 if [ "$1 $2" = "up --mode" ]; then
   printf '[INFO] [CIU-249] mode %s: merged ciu.compose.%s.yml.j2\\n' "$3" "$3"
+  if [ -n "${STUB_CIU_RECEIPT_MODE:-}" ] && [ "$3" = "$STUB_CIU_RECEIPT_MODE" ]; then
+    mkdir -p "$STUB_CIU_RECEIPT_DIR"
+    printf 'MODE=%s\\nSTATUS=%s\\nSTEP=done\\nINSTALLED=yes\\nIMPORTED=no\\n' \
+      "$3" "${STUB_CIU_RECEIPT_STATUS:-ok}" > "$STUB_CIU_RECEIPT_DIR/$3.receipt"
+  fi
 fi
 exit 0
 """
+
+
+def _run_dir(tmp_path: Path) -> Path:
+    """The wrapper's one-shot state directory, pointed away from the checkout."""
+    return tmp_path / "run"
 
 
 def _wrapper_env(tmp_path: Path) -> dict[str, str]:
@@ -570,7 +584,21 @@ def _wrapper_env(tmp_path: Path) -> dict[str, str]:
     stub.write_text(_STUB_CIU, encoding="utf-8")
     stub.chmod(0o755)
     return {"PATH": f"{bin_dir}:{os.environ['PATH']}", "STUB_CIU_LOG": str(tmp_path / "ciu.log"),
-            "WP_AIO_CIU": "ciu", "WP_AIO_POLL_INTERVAL": "1"}
+            "WP_AIO_CIU": "ciu", "WP_AIO_POLL_INTERVAL": "1",
+            # A wrapper test must never write a live checkout's `.ciu`: receipts,
+            # logs and domains.env all land in this scratch tree instead.
+            "WP_AIO_RUN_DIR": str(_run_dir(tmp_path)),
+            "STUB_CIU_RECEIPT_DIR": str(_run_dir(tmp_path))}
+
+
+def _init_receipt(tmp_path: Path, status: str = "ok") -> None:
+    run_dir = _run_dir(tmp_path)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "init.receipt").write_text(
+        f"MODE=init\nSTATUS={status}\nSTEP=done\nINSTALLED=yes\nIMPORTED=no\n"
+        "CANONICAL=alpha.example\n",
+        encoding="utf-8",
+    )
 
 
 def _ciu_calls(tmp_path: Path) -> list[str]:
@@ -639,7 +667,81 @@ def test_wrapper_reports_a_mode_whose_one_shot_never_finished(tmp_path: Path) ->
     assert any("--mode configure" in call for call in _ciu_calls(tmp_path))
     # The validated domain set is recorded BEFORE the mode runs, so `status`
     # and a later `up` never lose the applied domains.
-    domains = PROJECT / ".ciu" / "wp-aio" / "run" / "domains.env"
+    domains = _run_dir(tmp_path) / "domains.env"
     assert domains.is_file()
     assert stat.S_IMODE(domains.stat().st_mode) & 0o077 == 0, "the domain record is not world-readable"
     assert "alpha.example" in domains.read_text(encoding="utf-8")
+
+
+# --------------------------------------------------------------------------
+# 7. configure publishes only after its postcondition exists (finding 1)
+# --------------------------------------------------------------------------
+
+
+def test_configure_mode_render_is_private_until_the_job_succeeded() -> None:
+    """`configure` is not a publication event: it is a rewrite with a postcondition.
+
+    Publishing is `mode_name == 'normal'`. A `configure` over an uninstalled or
+    half-rewritten site must not answer `/wp-admin/install.php` on the edge, so
+    the mode render is as private as `init` and the wrapper publishes with the
+    normal `ciu up` only after the job's receipt says ok.
+    """
+    compose = _compose("configure")
+    label_keys = {str(key).lower() for key in (compose["services"]["wordpress"].get("labels") or {})}
+    assert not [key for key in label_keys if "traefik" in key], (
+        f"the configure render must publish nothing: {label_keys}"
+    )
+    assert compose["services"]["wordpress"]["networks"] == ["private"]
+    on_ingress = [name for name, service in compose["services"].items()
+                  if "ingress_public" in set(service.get("networks", []))]
+    assert on_ingress == [], f"no service may join the ingress network in configure: {on_ingress}"
+
+
+@pytest.mark.parametrize("receipt", (None, "failed"))
+def test_wrapper_configure_refuses_before_a_successful_init(tmp_path: Path, receipt: str | None) -> None:
+    """The wrapper refuses to configure what `init` never installed."""
+    env = _wrapper_env(tmp_path)
+    env["WP_AIO_CONFIGURE_TIMEOUT"] = "1"
+    if receipt is not None:
+        _init_receipt(tmp_path, status=receipt)
+    result = subprocess.run(
+        ["bash", str(BOOTSTRAP), "configure", "--domain", "alpha.example"],
+        env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode != 0
+    assert "init" in (result.stdout + result.stderr).lower()
+    assert _ciu_calls(tmp_path) == [], "configure must start nothing before init has succeeded"
+    assert not (_run_dir(tmp_path) / "domains.env").exists(), (
+        "a refused configure must not record a domain set"
+    )
+
+
+def test_wrapper_publishes_only_after_the_configure_job_succeeded(tmp_path: Path) -> None:
+    """Private mode first, normal `up` second -- in that order."""
+    env = _wrapper_env(tmp_path)
+    env["STUB_CIU_RECEIPT_MODE"] = "configure"
+    _init_receipt(tmp_path)
+    result = subprocess.run(
+        ["bash", str(BOOTSTRAP), "configure", "--domain", "alpha.example"],
+        env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert _ciu_calls(tmp_path) == ["up --mode configure", "up"], (
+        "the rewrite runs privately, and only its receipt unlocks the publishing `up`"
+    )
+    assert (_run_dir(tmp_path) / "domains.env").is_file()
+
+
+def test_wrapper_state_dir_is_not_the_live_checkout(tmp_path: Path) -> None:
+    """Finding 7: a wrapper test must never rewrite a live checkout's `.ciu`."""
+    live = PROJECT / ".ciu" / "wp-aio" / "run"
+    before = sorted((p.name, p.stat().st_mtime_ns) for p in live.glob("*")) if live.is_dir() else []
+    env = _wrapper_env(tmp_path)
+    env["WP_AIO_CONFIGURE_TIMEOUT"] = "1"
+    result = subprocess.run(
+        ["bash", str(BOOTSTRAP), "configure", "--domain", "alpha.example"],
+        env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode != 0
+    after = sorted((p.name, p.stat().st_mtime_ns) for p in live.glob("*")) if live.is_dir() else []
+    assert after == before, f"the wrapper wrote the checkout's live state directory: {set(after) - set(before)}"
