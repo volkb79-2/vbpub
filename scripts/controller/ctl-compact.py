@@ -62,8 +62,63 @@ class Refusal(Exception):
         self.exit_code = exit_code
 
 
+def compaction_helper() -> Path:
+    """The helper this run launches. A SEAM, not a constant: a caller (and a witness) can point it
+    at another path, so "the helper is missing" is testable without moving `SCRIPT_DIR` -- which the
+    decisions module and every other helper lookup also read from, and which a test must leave
+    alone. Nothing in production sets the variable; the default is the shipped file.
+    """
+    override = os.environ.get("COMPACT_HELPER_PATH", "")
+    return Path(override) if override else SCRIPT_DIR / "h-claude-compact.sh"
+
+
 def now_utc() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def handover_block_at(text: str, number: int) -> str | None:
+    """The RESUME HERE #<number> block in `text`, header line included, as a comparison needs it.
+
+    The slice runs from the block's own `## RESUME HERE #` line to the next such line (or EOF), with
+    trailing newlines stripped. Applied to BOTH the file and the incoming block, so the comparison
+    is symmetric and does not depend on where the header line's text ends: a header rewritten in the
+    file and a header typed by a caller are compared the same way. Returns None when that number is
+    absent, so the caller keeps the older mis-numbering refusal.
+    """
+    headers = list(RESUME_BLOCK_RE.finditer(text))
+    for index, header in enumerate(headers):
+        if int(header.group(1)) != number:
+            continue
+        end = len(text)
+        for later in headers[index + 1:]:
+            end = later.start()
+            break
+        return text[header.start():end].rstrip("\n")
+    return None
+
+
+def already_applied_message(handoff: Path, number: int, *, block_bytes: int) -> str:
+    """The refusal for a payload that is ALREADY IN THE FILE, distinguishable from a mis-number.
+
+    Says four things a retrying caller needs: it is not a retry, the evidence (the file's mtime and
+    size, which is when the earlier run landed), what to do next instead, and that nothing was
+    written by this call. The evidence is what a caller cannot reconstruct: the number it "fixes"
+    is the wrong repair, and retrying it compacts a pane the first run already freed.
+    """
+    try:
+        stat = handoff.stat()
+        landed = (datetime.fromtimestamp(stat.st_mtime, timezone.utc)
+                  .strftime("%Y-%m-%dT%H:%M:%SZ"))
+        evidence = f"{handoff} was last written {landed} ({stat.st_size} B)"
+    except OSError:
+        evidence = f"{handoff}'s mtime is unreadable"
+    return (f"this payload is ALREADY APPLIED: block #{number} is in the file, byte for byte "
+            f"({block_bytes} B body). {evidence}, which is the earlier run that landed it. This is "
+            "NOT a mis-numbered block and NOT a retryable input error: do NOT change the number. "
+            f"If the compaction really must run again, write the NEXT block as #{number + 1} with "
+            "different content. Nothing was written by this call.")
+
+
 
 
 def tmux_socket_argv() -> list[str]:
@@ -432,6 +487,17 @@ def prepend_handover_block(handoff: Path, block: str, *, write: bool = True) -> 
                       "successor cannot identify is not a block")
     number = int(declared.group(1))
     if number != highest + 1:
+        # AN ALREADY-APPLIED PAYLOAD IS NOT A RETRYABLE INPUT ERROR (AGC-62). Re-running the same
+        # payload used to read "the next block must be #{highest + 1}", so the caller "fixed" the
+        # number and re-ran the verb -- which compacted a pane the first run had just freed (a real
+        # incident, 41k rewritten on pane %53). The absorbing state is knowable from CONTENT alone:
+        # a block whose number is already present AND whose body is byte-identical to the block at
+        # that number has already landed. Say that, and name the evidence (the file's mtime) rather
+        # than invite the caller to renumber. A DIFFERENT body at a taken number stays the
+        # mis-numbering refusal it always was, so this cannot hide a real mistake.
+        if number in numbers:
+            if handover_block_at(current, number) == handover_block_at(block, number):
+                raise Refusal(already_applied_message(handoff, number, block_bytes=len(block.encode())))
         raise Refusal(f"the block is numbered #{number} but {handoff} already holds up to "
                       f"#{highest}; the next block must be #{highest + 1}")
     anchor = "## RESUME HERE #"
@@ -820,6 +886,22 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # to mask an empty section, and the caller was told to wait on tmux when the payload was wrong.
     facts = preflight(args.pane)
 
+    # Step 1aa: THE HELPER IS A DECIDABLE PRECONDITION, SO IT IS DECIDED BEFORE THE FIRST WRITE
+    # (AGC-62b). It used to be checked immediately before `Popen`, i.e. AFTER the guidance and the
+    # resume prompt had been written: a run could write both files and then refuse because the
+    # helper was missing, telling the caller nothing had landed. The invariant is not "the launch is
+    # last" (Popen was already last) -- it is that every check DECIDABLE without touching the state
+    # dir precedes the first write, and only a non-decidable failure may follow one. `helper.is_file()`
+    # is decidable here, so it belongs here. The `except OSError` around `Popen` stays where it is:
+    # that failure genuinely cannot be pre-decided, and it already says the files landed (exit 3).
+    helper = compaction_helper()
+    if not helper.is_file():
+        # EXIT 2, NOT 4, and that is the point of moving this: exit 4 is documented as "every file
+        # was written but the helper could not be launched". A refusal here wrote NOTHING, so
+        # returning 4 would tell the caller the opposite of what happened -- the same class of
+        # wrong message this ticket is about, one level up.
+        raise Refusal(f"the compaction helper is missing: {helper}; nothing was written")
+
     # Step 1b: every CONTENT refusal is decided here, BEFORE the first write. A refusal after the
     # writes is a partial run: the handoff gains a block and STATE gains a section that the caller
     # was told did not happen, and the next attempt is then refused by the block number it wrote.
@@ -889,10 +971,10 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     checks = file_report(reported, prompt_path, in_memory)
 
     # Step 4: the detached helper. setsid, so closing this harness cannot take it down with it.
+    # The helper's EXISTENCE was decided in step 1aa, before the first write (AGC-62b), so there is
+    # no post-write refusal here any more: what remains is the launch itself, and its only failure
+    # mode (`OSError` below) is one that genuinely cannot be pre-decided.
     log = log_path
-    helper = SCRIPT_DIR / "h-claude-compact.sh"
-    if not helper.is_file():
-        raise Refusal(f"the compaction helper is missing: {helper}", exit_code=4)
     environment = dict(os.environ)
     environment["COMPACT_RESUME_SESSION_ID"] = args.session_id or environment.get(
         "CLAUDE_CODE_SESSION_ID", ""
