@@ -8,6 +8,30 @@ This document records why the scaffold has its current boundaries. User-facing b
 
 The public edge is already a separate host service. Keeping TLS termination there avoids publishing a second listener or maintaining certificates inside the application stack. The router and service names use the stable `<stack>-<service>` form required by the edge; the hostname is derived from `PUBLIC_FQDN` and validated before the template is used.
 
+## Why a multi-domain rule OR-joins single-parameter `Host`s
+
+Traefik's `Host` takes **exactly one parameter**: ``Host(`a`, `b`)`` is rejected with
+"unexpected number of parameters; got 2, expected one of [1]". A rule that fails to parse
+**discards the whole router**, so a two-domain set did not degrade — it took the canonical
+host down with it and answered 404 on every name. Measured on a throwaway edge on
+2026-12-17: ``Host(`a`, `b`)`` was dead on `a` and `b` and 404 on an unlisted host, with
+parse errors in the log; the OR-joined ``Host(`a`) || Host(`b`)`` served `a` and `b` and
+404 on the unlisted host, with 0 parse errors. The template therefore builds one
+``Host(`h`)`` per published domain — the canonical host first, then each deduplicated
+allowlist entry, whitespace trimmed and empty entries skipped — and joins them with
+` || `. A single published domain still renders exactly ``Host(`x`)``: no trailing ` || `
+and no parentheses.
+
+Route and certificate are independent facts here, and only route is engineered. With the OR
+form a certificate failure for a second, un-resolvable domain does not kill the router: it
+kept answering on both hosts while ACME errored for the unresolvable one (measured 2026-12-17).
+**Documented limit, not a promise of TLS:** a domain whose DNS does not reach the edge gets
+no certificate for that name. Nothing in this stack requests, obtains or stores a certificate;
+the edge owns TLS, so no cert directive, resolver label or `tls:` block is added here.
+Rejected alternative: one bundled SAN certificate for the whole set — what the invalid
+single-parameter form made traefik attempt, and it fails entirely when one name in the set
+cannot be resolved.
+
 ## Why content and site identity remain separate
 
 The runtime should accept an empty site and content from either official WXR or salvage tooling. Site-specific domains, page slugs, and import rules belong to data and later migration workflows, not the shared Compose template. The persistent database and WordPress volumes preserve content without prescribing how it arrived.
@@ -19,3 +43,51 @@ A later original-domain cutover is an explicit routing and DNS decision. Silentl
 When the pinned WordPress image initializes a site without `wp-config.php` and receives WordPress environment settings, its entrypoint copies `wp-config-docker.php` and replaces each `put your unique phrase here` salt placeholder with a digest derived from random bytes. The scaffold therefore does not supply shared salts. The generated keys persist in `wp-config.php` inside the persisted WordPress data volume; rotating them is an operation on that file within the volume, not an image or Compose update.
 
 The image's `wp-config-docker.php` sets `$_SERVER['HTTPS']` when `HTTP_X_FORWARDED_PROTO` contains `https`. This documents the image-side behavior only: it does not prove that the deployed edge forwards the header or that HTTPS works end to end. Host-side verification remains pending in WPA-9.
+
+## Why two URL mechanisms coexist
+
+WordPress stores exactly **one** `home`/`siteurl` pair, and an imported WXR carries **absolute** URLs inside post bodies (`http://old-host/2019/06/...`). One mechanism cannot cover both facts, so the stack uses two, and each has a job the other cannot do:
+
+| mechanism | what it fixes | what it cannot do |
+|---|---|---|
+| `wp search-replace` (stored data → canonical) | `home`/`siteurl` and absolute URLs already written into rows | make *several* domains serve correct URLs at the same time: the rows can hold only one origin |
+| mu-plugin drop-in (per-request `HTTP_HOST` → `WP_HOME`/`WP_SITEURL`) | one database answering several allowlisted domains | rewrite anything stored: filtering the option at read time never touches a post body |
+
+The drop-in derives URLs **only** for the hosts in its embedded allowlist; any other `Host` keeps the stored canonical value. That is the Host-injection guard: without it, a forged `Host` header would make WordPress emit password-reset links and cached pages pointing at an attacker's domain. The allowlist is generated on the host (`hooks/wordpress_urls.py`) from the operator's validated `--domain` set and copied into the volume by the `configure` one-shot, because the volume is not host-writable and PHP is what runs at request time. Stored `home`/`siteurl` stay canonical, so a site with no drop-in still behaves.
+
+## Why the modes are an overlay plus a one-shot job
+
+`[deploy.modes.*]` (CIU-249 carve (a)) chooses a *template set*, so a mode can add a Compose service but cannot remove one and cannot remove a label: Compose merges labels and service lists instead of replacing them. "Publish nothing during `init`" therefore cannot be done from the overlay — the mode branch lives in `ciu.compose.yml.j2`, where **only** `ciu.mode.name == 'normal'` publishes: `init` and `configure` both render `wordpress` with **no** traefik label and **without** the ingress network. `configure` is private for the same reason as `init` — a publication issued before its one-shot has proved the cutover exposes an uninstalled or half-rewritten site — so `bootstrap.sh configure` runs the normal `ciu up` only after the configure receipt says `ok`. An unlabeled container that still joined the ingress network would be at the mercy of the edge's `exposedByDefault` setting, which is not ours to control.
+
+The WordPress work itself runs as a one-shot Compose service (`wp-cli-init` / `wp-cli-configure`) instead of a host-side `docker run`, because a bare run needs three measured facts at once — the stack network, the WordPress volume, and `--user 33:33` (the Alpine cli image is UID 82 while the volume is Debian UID 33) — plus the database environment, without which `wp core is-installed` cannot even reach the database. Declaring all of that in Compose makes it reviewable and reproducible.
+
+Two consequences the design accepts: `docker compose up -d` returns before the one-shot finishes, and CIU-249 carve (a) has no postcondition ("the install succeeded"). So the job writes a key/value **receipt** into `.ciu/wp-aio/run/`, and `bootstrap.sh` waits for it and refuses to report success without it. A failed import, a missing importer plugin, or a job that never started can therefore never look like success, and neither can a re-run: `init --export` on an installed site writes a `failed` receipt instead of a no-op `ok`, because a second import is not performed and the retry must not look like it was.
+
+## Fresh-volume bring-up needs FOWNER + DAC_OVERRIDE, and the import job needs its own egress bridge
+The `wordpress` image runs as root and its entrypoint `tar --owner=33 --group=33` into
+`/var/www/html`, so root chowns the copy away from itself and then chmods and reads it. On an
+EMPTY volume the shipped cap set logged **3715** "Operation not permitted" (the chmods) and
+**3715** "Permission denied", left everything 0600 with no `wp-config`, and the container never
+turned healthy; `+CAP_FOWNER` alone left one 0600 `wp-config` root could not read;
+`+CAP_FOWNER +CAP_DAC_OVERRIDE` logged **0/0**, wrote `wp-config` 0644 and served HTTP 302. An
+already-installed volume needs neither, which is why the defect only shows on the first `up`
+from an empty volume. Rejected alternative: running the service as `33:33` also works, but
+Apache then cannot write its pid into the root-owned `/run/apache2` tmpfs — more surgery than
+two caps.
+
+`wp-cli-init` installs `wordpress-importer`, which the pinned cli image does not bundle, so the
+job must reach `downloads.wordpress.org`; `private` is `internal: true` and has no egress. The
+job therefore joins `private` plus a project-owned, non-internal `bootstrap_egress` bridge
+(measured from one dual-attached container: HTTP 302 from the registry AND `db:3306` reachable).
+The bridge is declared only in the `init` render and belongs to the JOB alone: `db` and
+`wordpress` stay on `private`, `wp-cli-configure` needs no egress, and the job never joins
+`ingress_public` — publishing is a label fact, and a DB-adjacent installer has no business on
+the edge's shared network.
+
+## Why the receipt drop box is a sticky world-writable directory
+
+The one-shot runs as UID 33 and the checkout is owned by the invoking user, so a host-owned directory is not writable by the job — and a host-owned 0600 *secret* file must never be readable by it either. `.ciu/wp-aio/run/` is therefore a **drop box**: mode 1777 inside the already-0700 `.ciu/` tree, holding only container-written receipts and logs (0644) and the generated drop-in (public code, 0644). The sticky bit stops one container replacing another's file. No credential goes there: the admin password stays a CIU secret at `.ciu/secrets/wp_aio/admin_password` (0600), written by CIU, never by a container.
+
+## Why `repeat` is declared but not relied on
+
+`[deploy.modes.init] repeat = "refuse"` states the intent — an install must not be entered twice — but CIU-249 **carve (a)** only declares and exposes it; enforcement is carve (b) ("mode memory"), a separate package. A declaration that nothing enforces would read as a guarantee while providing none, so the stack does not depend on it: `hooks/init_wordpress.sh` probes `wp core is-installed` and exits 0 without touching the database when the site exists. The wrapper additionally deletes the previous receipt before every mode run, because a stale receipt would otherwise stand in for a new one.

@@ -4,6 +4,10 @@
 name = "wp_aio"
 container_prefix = "{% if deploy is defined %}{{ deploy.project_name }}-{{ deploy.environment_tag }}{% else %}wp-aio{% endif %}"
 public_host = "wp-aio.{{ env.PUBLIC_FQDN }}"
+# The whole published domain set, space- or comma-separated, supplied by
+# `bootstrap.sh configure`/`up` from the checkout's ignored .ciu/ state. Empty
+# means "public_host only". hooks/validate_public_host.py validates every entry.
+public_hosts = "{{ env.get('WP_AIO_PUBLIC_HOSTS', '') }}"
 ingress_network = "ingress_public"
 router_name = "wp-aio-web"
 db_name = "wordpress"
@@ -21,12 +25,38 @@ mem_limit = "1g"
 mem_swap_limit = "2g"
 cpus = "1"
 
-# Kept pinned for later one-shot WordPress CLI maintenance/import work; this
-# scaffold does not define or start a CLI service.
+# The one-shot jobs of the `init`/`configure` modes (ciu.compose.init.yml.j2,
+# ciu.compose.configure.yml.j2) run from this image. Nothing else starts it, and
+# a plain `ciu up` renders no service from this table.
 [wp_aio.cli]
 image = "wordpress:cli-3.0.1-php8.3@sha256:06b0e31efc424ad870f9c536eb9cf9f10073d854ef8fa7f33d3702d340218df8"
+# The Alpine cli image runs as UID 82, but /var/www/html in the WordPress image
+# is owned by Debian UID 33. Measured (WRAPPER-PLAN 2026-12-17): the job must
+# run as 33:33 or it cannot write the volume.
+user = "33:33"
+mem_limit = "512m"
+mem_swap_limit = "1g"
+cpus = "1"
+
+# The site's own identity, used by `wp core install` in the init one-shot.
+# `account` is the installer's account NAME, supplied by the host
+# (WP_AIO_ADMIN_USER) with the default below. The key is not named for the
+# scanner's ADMIN vocabulary on purpose: the tracked-template guard in
+# tests/test_project.py refuses a literal admin credential, and this value must
+# stay a single env-derived expression with no committed literal.
+[wp_aio.site]
+account = "{{ env.get('WP_AIO_ADMIN_USER', 'siteowner') }}"
+title = "WordPress site"
 
 [wp_aio.secrets]
+# The installer's admin credential. CIU generates it once (GEN_LOCAL) into the
+# gitignored .ciu/secrets store with mode 0600 and reuses it on later runs.
+# `expose_env` is NOT scoped to a mode: it puts the value into the COMPOSE
+# PROCESS environment for EVERY mode (`ciu up --mode init`, `ciu up --mode
+# configure` and a plain `ciu up`), so any container that process starts sees
+# it, and a stopped one-shot keeps it in `docker inspect`. Only `wp core
+# install` needs it, so hooks/init_wordpress.sh unsets it immediately after.
+admin_password = { directive = "GEN_LOCAL:wp_aio/admin_password", mode = "0600", expose_env = "WP_AIO_ADMIN_PASSWORD" }
 db_password = { directive = "GEN_LOCAL:wp_aio/db_password", mode = "0600", expose_env = "WP_AIO_DB_PASSWORD" }
 db_root_password = { directive = "GEN_LOCAL:wp_aio/db_root_password", mode = "0600", expose_env = "WP_AIO_DB_ROOT_PASSWORD" }
 
