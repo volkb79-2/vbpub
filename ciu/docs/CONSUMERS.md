@@ -2686,8 +2686,9 @@ recovery advice. Before atomic replacement,
 the restricted writer rechecks the original file identity and contents as its
 last step before `os.replace`. The target account owns `.ssh` and may edit
 `authorized_keys` without taking CIU's lock; an outside write between the
-final check and atomic replacement can be lost. CIU does not claim to exclude
-or preserve such an outside write. A restricted add or rotation records a
+final check and atomic replacement can be lost (a possible lost update). CIU
+does not claim to exclude or preserve such an outside write. A restricted add
+or rotation records a
 prepared transaction before changing `authorized_keys`, then commits state;
 retries recover either side by exact hashes. Removal persists its pending
 record before replacement.

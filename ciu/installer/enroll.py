@@ -976,6 +976,13 @@ def _recover_enroll_state(
         new_lines = _record_line_numbers(records, new_record)
         old_lines = _record_line_numbers(records, old_record) if old_record else []
         if old_record is None and not new_lines:
+            # CIU-238: the crashed first add has neither side in the file. Scan
+            # for unrecorded CIU lines BEFORE clearing this record: clearing
+            # first returns early and lets the install path append beside an
+            # outside writer's unrecorded marker or forced-command shape.
+            recorded_hashes = _recorded_restricted_line_hashes_for_user(entry)
+            _refuse_unrecorded_markers(records, recorded_hashes, authorized)
+            _refuse_unrecorded_restricted_shapes(records, recorded_hashes, authorized)
             _save_enroll_state(entry, name, None)
             return None
         if old_record is not None and len(old_lines) == 1 and not new_lines:
