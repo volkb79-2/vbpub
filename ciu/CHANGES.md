@@ -21,6 +21,23 @@ the technical detail below it.
 
 ## [Unreleased]
 
+### Fixed
+- CIU-253: the enrollment lock's directory guard refused EVERY enrollment on a
+  standard host. `/run/lock` is mode `1777` — sticky and world-writable — and
+  the guard refused any world-writable ancestor with
+  `CIU lock directory /run/lock must be root-owned and not writable by other
+  users.` The sticky bit is what makes that mode safe here (another user cannot
+  unlink or replace a file they do not own, and the lock file is re-checked
+  after opening as a single-link `0600` file owned by the installer), so the
+  rule is now `/run/lock` and its parents must be real, root-owned directories
+  that are either not writable by group or other users or protected by the
+  sticky bit. A root-owned `1777` parent is ACCEPTED; a root-owned `0777`
+  parent WITHOUT the sticky bit is still refused with a message that names the
+  sticky bit, and a parent that is not root-owned is still refused whatever its
+  mode. `/run/lock/ciu-enroll-authorized-keys.lock` is unchanged. No action is
+  needed for a host whose `/run/lock` is already root-owned and sticky (that is
+  the common `systemd` default); the change makes CIU accept it.
+
 <!-- cmru: release history -->
 
 ## [7.29.0] - 2026-12-17

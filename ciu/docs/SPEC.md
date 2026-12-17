@@ -4805,8 +4805,12 @@ enrollment modes and removal. Lock acquisition uses nonblocking attempts for
 at most 10 seconds, then refuses with the lock path and recovery advice. The
 lock serializes CIU writers only. The root
 installer requires `/run/lock` and its parents to be real, root-owned
-directories not writable by group or other users; the lock file is root-owned
-mode `0600`. Before an atomic replacement, CIU verifies that `authorized_keys`
+directories that are either not writable by group or other users or protected
+by the sticky bit; a world-writable parent without the sticky bit is refused.
+An ordinary `/run/lock` (mode `1777`, sticky and world-writable) is therefore
+ACCEPTED: the sticky bit stops another user from unlinking or replacing a file
+they do not own, and the lock file itself is re-checked after opening. The
+lock file is root-owned mode `0600`. Before an atomic replacement, CIU verifies that `authorized_keys`
 is still the same file and has the same bytes as the version read; this check
 is the last step before `os.replace`. The target account owns `.ssh` and may
 write `authorized_keys` without taking CIU's lock. An outside write between
