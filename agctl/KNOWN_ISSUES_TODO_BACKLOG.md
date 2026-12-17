@@ -3836,8 +3836,21 @@ this entry is fixed.
 
 ## AGC-60 — controller persistence has ONE mechanical cap and no lifecycle: no disposition, no decay rate, and an archive nothing reads
 
-**State:** open, operator-directed 2026-12-16 · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
+**State:** CLOSED 2026-12-17 — the verb is BUILT and verified live; the heading was STALE (the sixth
+such heading this session). Operator-directed 2026-12-16 · **Severity:** high · **Owner:** vbpub-agctl
+· **Links:** `scripts/controller/ctl-decisions.py`, `ctl` (`decisions`), `ctl-state-prune.py` ·
 `scripts/controller/resume-read.sh:322` (`whole_file` on a role's DECISIONS), `:238` + `:278`
+
+**CLOSED-BY (measured 2026-12-17, live against THIS state dir — not read off the heading):** the
+lifecycle verb EXISTS and works. `ctl decisions --state-dir .controller-state/agctl show` prints the
+disposition report — `bytes: 5876, cap: 4000`, `counts: {keep: 7, fold-candidate: 1, retire: 0}` —
+i.e. exactly the three dispositions this entry asked for, and exactly what I had checked by hand
+before finding it. `ctl decisions archive <ID>` rotates ONE named retire-class entry whole and
+losslessly into `DECISIONS-archive.md`. **The bounds hold as demanded:** the cap is ADVISORY
+("a SYMPTOM, not a trigger"), nothing rotates on a byte count, and there is no bulk form — the verb
+does not pick victims, the controller does. The missing PRIMITIVE is therefore supplied for
+DECISIONS, and `ctl-state-prune.py` supplies the same multipart atomic rotation for STATE (AGC-61).
+**The gap this entry described was real when filed; it closed with these two verbs.**
 (`last_sections`/`tail`, main's operator-decisions only), `scripts/controller/.env.controller:402`
 (`RESUME_READ_CAP_DECISION_FILE=4000`), `scripts/controller/ctl-hygiene.sh` D1 (`:232-240`),
 `docs/design/agctl/CONTEXT-ECONOMY.md:322`, `docs/design/agctl/DECISION-decisions-vs-state-20261214.md` §3.4, §4, §5
