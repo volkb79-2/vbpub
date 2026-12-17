@@ -1738,9 +1738,23 @@ is wrong. Correct the trailers at cherry-pick time until this is fixed.
 
 ## AGC-34 — `resume-read.sh` gates project roles on a hard-coded TOPICS list, so a new controller cannot exist until someone edits the script
 
-**State:** open, measured 2026-12-15 (operator-reported) · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
-`scripts/controller/resume-read.sh:60` (`TOPICS=`), `:333` (the loop), `project_role()` `:314`, `PI_CTL_NAME` `:316`,
-AGENTS.md "product, not a script tree"
+**State:** **CLOSED — VERIFIED IN THE CODE 2026-12-17, all four wants, not assumed from this heading.
+`TOPICS` is GONE (`grep -c TOPICS` on `origin/main:scripts/controller/resume-read.sh` = **0**), it went
+with AGC-34/35's `ae53b8398`/`1dbb1a8ad`.** Measured 2026-12-15 (operator-reported) · **Severity:** high ·
+**Owner:** vbpub-agctl · **Links:** `scripts/controller/resume-read.sh` (`project_role`,
+`role_names`, `usage`), `PI_CTL_NAME` / `CTX_ROLE`, AGENTS.md "product, not a script tree"
+
+**THE FOUR WANTS, each measured on `origin/main` rather than read from the code's shape:**
+1. The literal is deleted (count 0, above).
+2. `main` is no longer an exclusion from a list, because there IS no list; `read_main` still differs in
+   CONTENT, which is what the entry asked for.
+3. The usage line DERIVES its roles — `usage()` calls `role_names "$state"`, so `--help` cannot advertise
+   a set the program does not enforce.
+4. **The positivity the entry said was still missing now PASSES:** on a fixture, a never-before-seen
+   `fresh-role` with ONLY a `STATE.md` resolves `rc=0`; deleting that file returns `rc=2`. Both halves
+   measured just now, which is the "a new role WORKS with only a STATE.md" case item 4 asked for.
+**The lesson this entry is an example of:** its heading said `open` for two days after the code was fixed,
+and so did AGC-35's and AGC-38's. **A heading saying `open` is not evidence — measure ancestry, not prose.**
 
 **Operator, 2026-12-15, verbatim:** *"its topic isn't in the hard-coded list (platform core assay hostobs edge
 rollback cmru) hard coded list wtf??? we develop a generic solution/product! even having `main` controller is
