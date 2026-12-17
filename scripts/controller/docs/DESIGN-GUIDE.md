@@ -33,6 +33,38 @@ file: following them could silently make a role read state outside its root.
 programme, decision, and Git slices. `ctl new main` therefore refuses instead
 of creating state that cannot be read as a project role.
 
+## Planned multipart STATE pruning
+
+`ctl state prune` edits complete `## ` sections from a caller-supplied selector
+list; the only non-section target is the exact rotation marker when replacing
+it with another marker. `--plan` resolves every selector and prints the exact proposed
+receipt without writing. The `plan:` digest binds the state bytes, the decision
+file snapshot, the configured advisory cap, selectors and replacement pointers;
+`--apply <plan-id>` recomputes that plan and refuses if any input changed. A
+successful apply calls the shared sibling-temp-and-rename `write_atomic` once
+for `STATE.md`.
+
+The caller supplies `heading-ts:<UTC timestamp>`,
+`superseded-by:<value>`, `marker-prefix:<literal line prefix>`, or
+`exact-file:<path>` selectors. A selector must identify exactly one whole
+section. Missing or ambiguous matches and overlapping selectors refuse before
+the write. Exact blocks may omit trailing newline bytes, but cannot select a
+substring or a fragment of a section. A section carrying the newest state, the
+rotation pointer, or an unrecorded binding decision is protected. The caller
+may supply `--replace-pointer <selector> <text>`; that replaces the selected
+section body with a one-line `Pointer: ...` under its original heading. The
+rotation marker itself can be selected only by quoting that exact line and its
+replacement text must itself start with `# Sections above this line were
+rotated to ` and name the new target. The
+decision refusal reuses `decision_warning`'s existing detection and keeps its
+non-blocking behavior in `ctl compact` unchanged.
+
+This keeps judgment with the controller and mechanical safety with the verb.
+The size cap never selects a victim, no prune-to-fit mode exists, and a receipt
+may say the state remains over cap after the requested removals. STATE sections
+are still written live by `ctl compact`; this verb does not add an archive
+reader or remove anything from `DECISIONS.md`.
+
 ## The plan file is derived from the role, and both consumers read that one rule
 
 A controller's plan is the anchor AGENTS.md names ("its anchor is its plan file"), so

@@ -45,6 +45,15 @@ def load_module():
     return module
 
 
+def load_prune_module():
+    prune_path = HERE.parent / "ctl-state-prune.py"
+    spec = importlib.util.spec_from_file_location("ctl_state_prune", prune_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 @pytest.fixture()
 def compact():
     module = load_module()
@@ -941,6 +950,211 @@ def test_the_resume_prompt_is_still_refused_when_empty(compact, state_dir, monke
         compact.compact(args)
 
 
+# ── AGC-61: multipart STATE pruning is a planned single replacement ──────────
+def _prune_state(tmp_path: Path, text: str) -> Path:
+    state_dir = tmp_path / "prune-state"
+    state_dir.mkdir()
+    state_file = state_dir / "STATE.md"
+    state_file.write_text(text, encoding="utf-8")
+    return state_file
+
+
+def test_prune_refuses_zero_matches_before_any_write(tmp_path, monkeypatch):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## 2026-12-14T09:12Z old\n\nold\n"
+                                   "\n## 2026-12-16T04:20Z newest\n\nnew\n")
+    original = state.read_bytes()
+    writes = []
+    monkeypatch.setattr(prune, "write_atomic", lambda *args: writes.append(args))
+    with pytest.raises(prune.Refusal, match="matched no section"):
+        prune.prune_state(state, ["heading-ts:2026-12-13T00:00Z"], 1000, apply_id="0" * 64)
+    assert state.read_bytes() == original
+    assert writes == []
+
+
+def test_prune_refuses_a_nonregular_state_path_before_reading(tmp_path):
+    prune = load_prune_module()
+    state_dir = tmp_path / "not-a-file"
+    state_dir.mkdir()
+    (state_dir / "STATE.md").mkdir()
+    with pytest.raises(prune.Refusal, match="not a regular file"):
+        prune.prune_state(state_dir / "STATE.md", ["marker-prefix:x"], 1000)
+
+
+def test_prune_refuses_an_ambiguous_marker_prefix_before_any_write(tmp_path, monkeypatch):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## first\n\nMARK: stale one\n"
+                                   "\n## second\n\nMARK: stale two\n"
+                                   "\n## newest\n\nnew\n")
+    original = state.read_bytes()
+    writes = []
+    monkeypatch.setattr(prune, "write_atomic", lambda *args: writes.append(args))
+    with pytest.raises(prune.Refusal, match="matched 2 times"):
+        prune.prune_state(state, ["marker-prefix:MARK:"], 1000, apply_id="0" * 64)
+    assert state.read_bytes() == original
+    assert writes == []
+
+
+def test_prune_refuses_to_drop_the_newest_section_without_a_pointer(tmp_path):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## 2026-12-14T09:12Z old\n\nold\n"
+                                   "\n## 2026-12-16T04:20Z newest\n\nnew\n")
+    with pytest.raises(prune.Refusal, match="newest section"):
+        prune.prune_state(state, ["heading-ts:2026-12-16T04:20Z"], 1000)
+    assert "newest\n" in state.read_text(encoding="utf-8")
+
+
+def test_prune_refuses_to_remove_the_rotation_pointer_line(tmp_path):
+    prune = load_prune_module()
+    pointer = "# Sections above this line were rotated to STATE-archive.md by ctl compact at 2026-12-16T00:00Z.\n"
+    state = _prune_state(tmp_path, pointer + "\n## 2026-12-16T04:20Z newest\n\nnew\n")
+    original = state.read_bytes()
+    quoted = tmp_path / "pointer.txt"
+    quoted.write_text(pointer, encoding="utf-8")
+    with pytest.raises(prune.Refusal, match="pointer line"):
+        prune.prune_state(state, [f"exact-file:{quoted}"], 1000)
+    assert state.read_bytes() == original
+
+
+def test_prune_rotation_pointer_replacement_requires_an_explicit_new_marker(tmp_path):
+    prune = load_prune_module()
+    pointer = "# Sections above this line were rotated to STATE-archive.md by ctl compact at 2026-12-16T00:00Z.\n"
+    state = _prune_state(tmp_path, pointer + "\n## 2026-12-16T04:20Z newest\n\nnew\n")
+    quoted = tmp_path / "pointer.txt"
+    quoted.write_text(pointer, encoding="utf-8")
+    selector = f"exact-file:{quoted}"
+    replacement = "# Sections above this line were rotated to STATE-archive-v2.md"
+    plan = prune.prune_state(state, [selector], 1000, replacements=[(selector, replacement)])
+    assert replacement in plan["after_text"]
+    assert "STATE-archive.md by ctl compact" not in plan["after_text"]
+
+
+def test_prune_refuses_to_drop_the_only_unrecorded_binding_decision(tmp_path):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## BINDING deployment rule\n\n"
+                                   "BINDING: keep signed images only.\n\n"
+                                   "## 2026-12-16T04:20Z newest\n\nnew\n")
+    with pytest.raises(prune.Refusal, match="decision"):
+        prune.prune_state(state, ["marker-prefix:BINDING:"], 1000)
+    assert "BINDING: keep signed images only." in state.read_text(encoding="utf-8")
+
+
+def test_prune_allows_a_decision_section_when_decisions_file_has_the_record(tmp_path):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## BINDING deployment rule — DEC-009\n\n"
+                                   "BINDING: keep signed images only.\n\n"
+                                   "## 2026-12-16T04:20Z newest\n\nnew\n")
+    state.with_name("DECISIONS.md").write_text("## DEC-009 — deployment rule\nstatus: binding\n",
+                                                encoding="utf-8")
+    plan = prune.prune_state(state, ["marker-prefix:BINDING:"], 1000)
+    assert "BINDING: keep signed images only." not in plan["after_text"]
+    assert "## 2026-12-16T04:20Z newest" in plan["after_text"]
+
+
+def test_prune_validates_every_selector_before_the_single_atomic_write(tmp_path, monkeypatch):
+    """The second bad selector must be found before the valid first one can move a byte."""
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## first\n\nMARK: stale\n"
+                                   "\n## newest\n\nnew\n")
+    original = state.read_bytes()
+    writes = []
+    monkeypatch.setattr(prune, "write_atomic", lambda *args: writes.append(args))
+    with pytest.raises(prune.Refusal, match="matched no section"):
+        prune.prune_state(state, ["marker-prefix:MARK:", "heading-ts:2026-12-13T00:00Z"],
+                          1000, apply_id="0" * 64)
+    assert state.read_bytes() == original
+    assert writes == []
+
+
+def test_prune_preview_requires_a_matching_plan_id_and_apply_calls_write_atomic_once(tmp_path, monkeypatch):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## 2026-12-14T09:12Z old\n\nold\n"
+                                   "\n## 2026-12-16T04:20Z newest\n\nnew\n")
+    original = state.read_bytes()
+    preview = prune.prune_state(state, ["heading-ts:2026-12-14T09:12Z"], 1000)
+    assert state.read_bytes() == original
+    assert preview["receipt"].startswith("before: ")
+    assert "\nafter: " in preview["receipt"]
+    writes = []
+    real_write_atomic = prune.write_atomic
+
+    def counted_write(path, text):
+        writes.append((path, text))
+        real_write_atomic(path, text)
+
+    monkeypatch.setattr(prune, "write_atomic", counted_write)
+    applied = prune.prune_state(state, ["heading-ts:2026-12-14T09:12Z"], 1000,
+                                apply_id=preview["plan_id"])
+    assert applied["receipt"] == preview["receipt"]
+    assert len(writes) == 1
+    assert state.read_bytes() == applied["after_text"].encode("utf-8")
+
+
+def test_prune_apply_refuses_a_stale_plan_without_writing(tmp_path, monkeypatch):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## 2026-12-14T09:12Z old\n\nold\n"
+                                   "\n## 2026-12-16T04:20Z newest\n\nnew\n")
+    preview = prune.prune_state(state, ["heading-ts:2026-12-14T09:12Z"], 1000)
+    state.write_text(state.read_text(encoding="utf-8") + "\n## concurrent update\n\nchanged\n",
+                     encoding="utf-8")
+    writes = []
+    monkeypatch.setattr(prune, "write_atomic", lambda *args: writes.append(args))
+    changed = state.read_bytes()
+    with pytest.raises(prune.Refusal, match="changed since --plan"):
+        prune.prune_state(state, ["heading-ts:2026-12-14T09:12Z"], 1000,
+                          apply_id=preview["plan_id"])
+    assert state.read_bytes() == changed
+    assert writes == []
+
+
+def test_prune_receipt_reports_real_synthetic_before_and_after_metrics(tmp_path):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## 2026-12-14T09:12Z oldest\n\n" + "a" * 90 + "\n"
+                                   "\n## 2026-12-15T10:00Z middle\n\n" + "b" * 60 + "\n"
+                                   "\n## 2026-12-16T04:20Z newest\n\nnew\n")
+    plan = prune.prune_state(state, ["heading-ts:2026-12-14T09:12Z"], 120)
+    receipt = plan["receipt"]
+    assert "before: " + str(len(state.read_bytes())) + " B (cap 120 B), 3 sections, oldest 2026-12-14T09:12Z" in receipt
+    assert "after: " + str(len(plan["after_text"].encode("utf-8"))) + " B, 2 sections, oldest 2026-12-15T10:00Z" in receipt
+    assert "removed: heading-ts:2026-12-14T09:12Z — " in receipt and " B" in receipt
+    assert "over: " in receipt
+
+
+def test_prune_replacement_pointer_allows_newest_and_decision_sections_to_be_replaced(tmp_path):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## BINDING deployment rule\n\n"
+                                   "BINDING: keep signed images only.\n\n"
+                                   "## 2026-12-16T04:20Z newest\n\nnew\n")
+    selector = "marker-prefix:BINDING:"
+    newest = "heading-ts:2026-12-16T04:20Z"
+    pointer = "DECISIONS.md#DEC-009"
+    newest_pointer = "docs/design-guide.md#deployment-rule"
+    plan = prune.prune_state(state, [selector, newest], 1000,
+                             replacements=[(selector, pointer), (newest, newest_pointer)])
+    assert "Pointer: " + pointer in plan["after_text"]
+    assert "Pointer: " + newest_pointer in plan["after_text"]
+    assert "BINDING: keep signed images only." not in plan["after_text"]
+    assert "\nnew\n" not in plan["after_text"]
+
+
+def test_prune_exact_file_selector_requires_and_removes_one_complete_section(tmp_path):
+    prune = load_prune_module()
+    section = "## 2026-12-14T09:12Z old\n\nold details\n"
+    state = _prune_state(tmp_path, "# state\n\n" + section + "\n## newest\n\nnew\n")
+    quoted = tmp_path / "quoted.md"
+    quoted.write_text(section, encoding="utf-8")
+    plan = prune.prune_state(state, [f"exact-file:{quoted}"], 1000)
+    assert section not in plan["after_text"]
+    assert "## newest" in plan["after_text"]
+
+
+def test_prune_superseded_by_selector_matches_one_exact_line(tmp_path):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## retired rule\nsuperseded-by: DEC-009\n\nold\n"
+                                   "\n## newest\n\nnew\n")
+    plan = prune.prune_state(state, ["superseded-by:DEC-009"], 1000)
+    assert "## retired rule" not in plan["after_text"]
+    assert "## newest" in plan["after_text"]
 # ── AGC-60: the decision dispositions, in the receipt, computed in the PLANNING half ─────────────
 # The file `ctl compact` deliberately refuses to rotate (a section that declares a decision) is the
 # one persistence file with no life cycle, read by resume-read.sh in HEAD mode. So the boundary this
