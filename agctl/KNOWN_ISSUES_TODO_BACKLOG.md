@@ -2444,7 +2444,10 @@ have no machine-readable relation to the role/workflow that selects them.
 
 ## AGC-43 — `plan.yaml` is WRITE-ONLY on the resume path, and the one path the hook permits is MAIN's
 
-**State:** open, REPORTED BY THE OPERATOR 2026-12-16 (*"if you work as controller and should be
+**State:** **CLOSED — MERGED `876c02e62`.** Verified on current main: `grep -c 'PLAN (the plan this role owns)'
+scripts/controller/resume-read.sh` = 1, so every role's `resume-read.sh` prints its OWN plan file at the one path
+the hook's `plan-path` derivation returns; the same run is what a successor sees, so the write-only defect is
+gone in the read direction too. Reported by the operator 2026-12-16 (*"if you work as controller and should be
 long-running with efficient self-compaction you need to persist a plan.yml! what is the logic not
 having a persisted plan? sounds like a design bug, report it."*), measurements by a peer controller
 (`wp-aio`) and each one re-checked here · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
@@ -3879,7 +3882,16 @@ which is precisely the split DEC-007 names: the session knows WHAT should go, th
 HOW to make that happen safely. Today the HOW is a heredoc.
 ## AGC-62 — re-running `ctl compact` with an already-applied payload is refused by a guard that cannot distinguish "already applied" from "mis-numbered", and opens a retry loop
 
-**State:** open, measured 2026-12-17 (relayed by `vbpub-wp-aio`, reproduced here) · **Severity:** high
+**State:** **CLOSED — MERGED `ba8b31a14` 2026-12-17 (lane `rgw-20261217T171251-p1092144` PASS `binding=verified` on
+`1bb1837df`; four-step transfer test passed and the post-merge subtree was byte-identical).** Both halves built:
+(a) an already-applied payload refuses as ALREADY APPLIED (a block whose number is present AND whose body is
+byte-identical), naming the file's mtime/size as evidence and saying the number must NOT be changed, while a
+DIFFERENT body at a taken number keeps the old mis-numbering refusal so the new branch hides nothing; (b)
+`helper.is_file()` is now a PRE-WRITE precondition with **exit 2**, since exit 4 is documented as "every file WAS
+written" and a pre-write refusal would make that false. `compaction_helper()` (seam, `COMPACT_HELPER_PATH`) was
+added because the first counterfactual monkeypatched `SCRIPT_DIR` and failed for an unrelated reason.
+**The finding the fix recorded:** the helper-missing witness first fired on the exit code, so the write assertion
+was moved ahead of it -- the primary claim must be able to fail first. · **Severity:** high
 (it destroys context) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py:382-384`
 (the numbering refusal), `:758` (the planning call), `:771` (the apply), `:893-920` (the launch)
 
@@ -3951,7 +3963,16 @@ and when one does, it must say the writes landed, as `:820` already does.
 
 ## AGC-63 — a caller-relative `--prompt` is silently RE-ROOTED under `--state-dir`, and the verb then CREATES the doubled directory
 
-**State:** open, measured 2026-12-17 (relayed by `vbpub-wp-aio`, reproduced here) · **Severity:** medium
+**State:** **CLOSED — MERGED `ebca321ed` 2026-12-17 (re-gated on the COMBINATION `97208dd5d`, lane
+`rgw-20261217T191422-p2071714` PASS `binding=verified`).** Option (A) implemented: any separator in a RELATIVE
+target name is a named refusal that states the given path, the doubled landing place it would have had, the bare
+name that works, and that nothing was written. **Two facts a successor needs:** (1) the recorded decision was
+INTERNALLY INCONSISTENT -- it chose "bare filename only" while requiring
+`test_a_nested_target_inside_the_state_dir_is_allowed` (`sub/helper.log`) to keep passing, and those cannot both
+hold; (A) is the decision, so that test moved with it and its docstring records the reversal. (2) ORDER IS
+LOAD-BEARING: the escape tests run FIRST, so absolute/`..`/symlink keep their pinned messages and only a name that
+does NOT escape reaches the separator refusal. An earlier lane of this branch PASSED on a tree that contained no
+AGC-62 at all and the four-step transfer test REFUSED that merge (`git reset --hard ba8b31a14`). · **Severity:** medium
 (a silent path reinterpretation plus an untracked directory inside a tracked tree) · **Owner:**
 vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py:634` (`state_dir / name`), `:635` (the
 containment test), `:341-357` (`write_atomic`'s `mkdir(parents=True)`), `:610-628` (the docstring that
