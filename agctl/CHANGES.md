@@ -4,6 +4,35 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+### Monitors are a session subscription and the hook delivers a batched digest (AGC-52)
+- `agctl watch add|list|remove` records what a SESSION cares about (`gate|run|lease|launch` plus
+  a selector) as ONE record keyed by the session id under the jobs home, so a subscription
+  outlives a context window and a successor reads its predecessor's. Identity is
+  `kind:selector`; `add` MERGES, `list` on an absent registry is empty rather than an error, and
+  `remove` of an unknown id refuses and lists the ids it knows. `list` is read-only; `add`/`remove`
+  write only the caller's own record.
+- `agctl estate --digest` prints the header text UNCHANGED and then one digest section of the four
+  triggers a controller must look at: a gate verdict that is not PASS (`BUDGET_EXCEEDED` marked
+  `UNPROVEN` when the lane log shows `0 SURVIVED`/`0 FAIL`, AGC-51), a run that ENDED and nobody
+  acted on, a run STALLED or a tool HUNG past its configured threshold, and a launch that is
+  unsteerable (`.transport` = `print`) or a tool call a permission check BLOCKED. Every row names
+  the evidence file to open. Two calls on an unchanged estate print byte-identical text, which is
+  the property the delivery rests on. `--json --digest` is refused (exit 2) like `--json --header`.
+- The `MONITORS` line of the header now reads the watch registry, so the estate design's
+  `monitors: see prose` (`docs/design/agctl/DESIGN.md` section 3) is gone.
+- `scripts/controller/hooks/ctx-hooks.py` (the PostToolUse delivery) collects the digest at most
+  once per `estate_batch_seconds` bucket, caches it in
+  `<state>/hooks/estate-<session>-<who>.json`, and injects it ONLY when it changed (bounded to the
+  hook's 9,000-character cap, alongside the pressure note). The first successful collection is a
+  silent baseline; a collector that cannot deliver prints `ESTATE FAILED: <bounded reason>`, so
+  silence means "nothing changed" rather than "the watcher is dead". `PreToolUse` records ONE
+  content-free `blocked-call` line (tool and a bounded reason, never the call's arguments) at both
+  deny sites, which the digest reports; nothing in the hook auto-approves a denied call.
+- New configuration: `estate_batch_seconds` in `scripts/controller/context-policy.json`'s
+  `controller` block is the ONE owner of the bucket, with `CTX_ESTATE_BATCH_SECONDS` as the caller
+  override; `CTX_ESTATE_CMD` points the hook at a different collector (`agctl estate --digest`
+  is derived from PATH otherwise). No literal default lives in a script.
+
 ### Shipped defaults are named `.defaults.toml`, and `~/.config/agctl/` decides (AGC-45)
 - The three registry files are renamed `providers.defaults.toml`, `routes.defaults.toml` and
   `accounts.defaults.toml`. `.sample` read as "copy this", which is the opposite of what they are:

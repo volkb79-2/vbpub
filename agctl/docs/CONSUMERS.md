@@ -205,6 +205,47 @@ material and anomalies are never reported as an ordinary ended run, even beside 
 `.done`. A `.review-d` material directory by itself is informational and does not override `.done`.
 The distinctions and rationale are in [`DESIGN-GUIDE.md`](DESIGN-GUIDE.md#review-paths-are-classified-before-they-can-hide-a-run).
 
+## 6b. Subscribe a session to what it cares about, and let the hook deliver it (AGC-52)
+
+Declare the monitors ONCE, against the session id, instead of writing them into prose that dies
+with the context window. The session id defaults to `$CTL_SESSION_ID`, then
+`$CLAUDE_CODE_SESSION_ID`; pass `--session` to name another one (a successor reading its
+predecessor's watches):
+
+```bash
+agctl watch add --kind gate  --selector tests      # this session's next tests gate
+agctl watch add --kind run   --selector agc52-monitor-20261216a
+agctl watch add --kind launch --selector impl-1    # a launch whose .transport says print
+agctl watch list                                   # one line per subscription, every session
+agctl watch remove --id gate:tests                 # the id is `kind:selector`
+```
+
+`watch list` on a home with no registry is EMPTY, not an error, and `remove` of an unknown id
+refuses and lists the ids it knows. A second `add` for the same session MERGES: it adds a
+subscription and never overwrites the others.
+
+See what a controller would be told, and what a successor can read back:
+
+```bash
+agctl estate --digest
+```
+
+That prints the header (its `MONITORS` line lists every session's subscriptions) and then the
+digest section: one line per trigger, each with the path of the evidence file to open, for
+example `GATE tests BUDGET_EXCEEDED v1001 6af1201 [...]/lane.log (629 KILLED 0 SURVIVED 0 FAIL
+-- UNPROVEN (AGC-51))`. Run it twice on an unchanged estate and the two texts are identical —
+that is what lets the hook say nothing.
+
+The delivery is the controller hook, already registered for `PostToolUse`:
+`scripts/controller/hooks/ctx-hooks.py` collects the digest at most once per
+`estate_batch_seconds` bucket, keeps the last emitted copy in
+`<state>/hooks/estate-<session>-<who>.json`, and injects it only when it changed. To point it at
+a different collector (a wrapper, a fixture) set `CTX_ESTATE_CMD`; to change the bucket set
+`CTX_ESTATE_BATCH_SECONDS`. A collector that cannot deliver prints `ESTATE FAILED: ...` — silence
+is never a failure. Why this shape and not a watcher per session: see
+[`DESIGN-GUIDE.md`](DESIGN-GUIDE.md#the-digest-is-a-subscription-of-the-session-not-a-watcher).
+
+
 ## 7. What is intentionally not here yet
 
 This package ships the registries, the capability table and credential resolution. Live
