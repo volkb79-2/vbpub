@@ -19,3 +19,30 @@ A later original-domain cutover is an explicit routing and DNS decision. Silentl
 When the pinned WordPress image initializes a site without `wp-config.php` and receives WordPress environment settings, its entrypoint copies `wp-config-docker.php` and replaces each `put your unique phrase here` salt placeholder with a digest derived from random bytes. The scaffold therefore does not supply shared salts. The generated keys persist in `wp-config.php` inside the persisted WordPress data volume; rotating them is an operation on that file within the volume, not an image or Compose update.
 
 The image's `wp-config-docker.php` sets `$_SERVER['HTTPS']` when `HTTP_X_FORWARDED_PROTO` contains `https`. This documents the image-side behavior only: it does not prove that the deployed edge forwards the header or that HTTPS works end to end. Host-side verification remains pending in WPA-9.
+
+## Why two URL mechanisms coexist
+
+WordPress stores exactly **one** `home`/`siteurl` pair, and an imported WXR carries **absolute** URLs inside post bodies (`http://old-host/2019/06/...`). One mechanism cannot cover both facts, so the stack uses two, and each has a job the other cannot do:
+
+| mechanism | what it fixes | what it cannot do |
+|---|---|---|
+| `wp search-replace` (stored data → canonical) | `home`/`siteurl` and absolute URLs already written into rows | make *several* domains serve correct URLs at the same time: the rows can hold only one origin |
+| mu-plugin drop-in (per-request `HTTP_HOST` → `WP_HOME`/`WP_SITEURL`) | one database answering several allowlisted domains | rewrite anything stored: filtering the option at read time never touches a post body |
+
+The drop-in derives URLs **only** for the hosts in its embedded allowlist; any other `Host` keeps the stored canonical value. That is the Host-injection guard: without it, a forged `Host` header would make WordPress emit password-reset links and cached pages pointing at an attacker's domain. The allowlist is generated on the host (`hooks/wordpress_urls.py`) from the operator's validated `--domain` set and copied into the volume by the `configure` one-shot, because the volume is not host-writable and PHP is what runs at request time. Stored `home`/`siteurl` stay canonical, so a site with no drop-in still behaves.
+
+## Why the modes are an overlay plus a one-shot job
+
+`[deploy.modes.*]` (CIU-249 carve (a)) chooses a *template set*, so a mode can add a Compose service but cannot remove one and cannot remove a label: Compose merges labels and service lists instead of replacing them. "Publish nothing during `init`" therefore cannot be done from the overlay — the mode branch lives in `ciu.compose.yml.j2`, where `ciu.mode.name == 'init'` renders `wordpress` with **no** traefik label and **without** the ingress network. An unlabeled container that still joined the ingress network would be at the mercy of the edge's `exposedByDefault` setting, which is not ours to control.
+
+The WordPress work itself runs as a one-shot Compose service (`wp-cli-init` / `wp-cli-configure`) instead of a host-side `docker run`, because a bare run needs three measured facts at once — the stack network, the WordPress volume, and `--user 33:33` (the Alpine cli image is UID 82 while the volume is Debian UID 33) — plus the database environment, without which `wp core is-installed` cannot even reach the database. Declaring all of that in Compose makes it reviewable and reproducible.
+
+Two consequences the design accepts: `docker compose up -d` returns before the one-shot finishes, and CIU-249 carve (a) has no postcondition ("the install succeeded"). So the job writes a key/value **receipt** into `.ciu/wp-aio/run/`, and `bootstrap.sh` waits for it and refuses to report success without it. A failed import, a missing importer plugin, or a job that never started can therefore never look like success.
+
+## Why the receipt drop box is a sticky world-writable directory
+
+The one-shot runs as UID 33 and the checkout is owned by the invoking user, so a host-owned directory is not writable by the job — and a host-owned 0600 *secret* file must never be readable by it either. `.ciu/wp-aio/run/` is therefore a **drop box**: mode 1777 inside the already-0700 `.ciu/` tree, holding only container-written receipts and logs (0644) and the generated drop-in (public code, 0644). The sticky bit stops one container replacing another's file. No credential goes there: the admin password stays a CIU secret at `.ciu/secrets/wp_aio/admin_password` (0600), written by CIU, never by a container.
+
+## Why `repeat` is declared but not relied on
+
+`[deploy.modes.init] repeat = "refuse"` states the intent — an install must not be entered twice — but CIU-249 **carve (a)** only declares and exposes it; enforcement is carve (b) ("mode memory"), a separate package. A declaration that nothing enforces would read as a guarantee while providing none, so the stack does not depend on it: `hooks/init_wordpress.sh` probes `wp core is-installed` and exits 0 without touching the database when the site exists. The wrapper additionally deletes the previous receipt before every mode run, because a stale receipt would otherwise stand in for a new one.
