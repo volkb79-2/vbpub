@@ -16,7 +16,14 @@
 {% for entry in declared_hosts.replace(',', ' ').split() %}
 {% if entry != wp_aio.public_host and entry not in extra_hosts %}{% set _ = extra_hosts.append(entry) %}{% endif %}
 {% endfor %}
-{% set host_rule = "Host(`" ~ wp_aio.public_host ~ "`" ~ (", `" ~ extra_hosts|join("`, `") ~ "`" if extra_hosts else "") ~ ")" %}
+# Traefik's `Host` takes EXACTLY ONE parameter, and a rule it cannot parse
+# DISCARDS THE WHOLE ROUTER: `Host(`a`, `b`)` 404s every domain, the canonical
+# one included (measured 2026-12-17). A multi-domain set therefore OR-joins
+# single-parameter Hosts and a single domain stays exactly `Host(`x`)`.
+{% set hosts_all = [wp_aio.public_host] + extra_hosts %}
+{% set terms = [] %}
+{% for host in hosts_all %}{% set _ = terms.append("Host(`" ~ host ~ "`)") %}{% endfor %}
+{% set host_rule = terms | join(" || ") %}
 services:
   db:
     image: {{ wp_aio.db.image }}
