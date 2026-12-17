@@ -11,6 +11,12 @@ All notable changes to scripts/netcup are recorded here.
   commit. Echoed `run-gate` argv is not a binding. An unbound PASS exits 3, prints
   no PASS verdict, and leaves no `result.json` that could certify one (P-plat-34a).
 - `runner/remote-gate.py` places the bundled `--base SHA` before run-gate pass-through arguments, so an extra-argument `--` cannot turn it into a lane argument and make a sharded run fail with NOT_RUN (P-plat-34a). Tests: `tests/test_remote_gate_repos.py::test_job_places_bundle_base_before_run_gate_pass_through`.
+- `runner/remote-gate.py` inserts run-gate's end-of-options marker in front of the pass-through, so the documented ONE-marker form delivers a LANE-level flag (`--shard K/N`, `--merge-shards`) instead of run-gate consuming it as its own
+  (`--shard, --merge-shards, … are assay-only; lane 'r2' has kind 'command'`, AGC-54). `lane_extra()` strips every
+  leading `--` the caller supplied, so the older two-marker workaround resolves to the same `EXTRA` array and the same
+  argv rather than a doubled separator; `meta.json`'s `extra` now records the normalised array. Tests:
+  `tests/test_remote_gate_repos.py::test_one_marker_pass_through_delivers_a_lane_flag` (fails on the pre-fix template,
+  which put `--shard 0/3` straight after the lane word).
 - `remote-gate cancel` keeps the `--collect-store` store of the run it stops (plat-29): the job's TERM/INT handler stops the lane
   first, then packs `assay-store.tgz` + `assay-store.tgz.sha256` while the throwaway checkout still exists, and exits 143 — before
   this, `finish()` removed that checkout, so the store an interrupted mutation campaign would resume from was lost. An uncancelled

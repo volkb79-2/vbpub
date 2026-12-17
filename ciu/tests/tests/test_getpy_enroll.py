@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import fcntl
 import os
 import re
 import shutil
@@ -59,6 +60,8 @@ ENROLL_TEST_KEY_2 = (
     "AAAAC3NzaC1lZDI1NTE5AAAAIBw2P3n2sVQe6ce6t2m1u4wynAV4CmimGgAqZ0rrz+lI"
     " ciu@control-rotated.example"
 )
+ENROLL_TEST_KEY_TYPE_2 = "ssh-ed25519"
+ENROLL_TEST_KEY_B64_2 = ENROLL_TEST_KEY_2.split()[1]
 
 # Enrollment flags exposed by the rendered CIU installer (CIU-93/O6 and CIU-218).
 ENROLL_EXPECTED_FLAGS = {
@@ -1238,6 +1241,155 @@ class TestFleetdForcedCommand:
         )
         assert authorized.read_bytes() == committed_bytes
         assert len(list(Path(ns["_ENROLL_STATE_DIR"]).iterdir())) == 1
+
+    @pytest.mark.parametrize("orphan_kind", ["marker", "shape"])
+    def test_first_add_crash_then_orphan_line_is_refused_on_retry(
+        self, ns, tmp_path, monkeypatch, capsys, orphan_kind,
+    ):
+        """CIU-238: a crashed first add must not let a retry skip the scans.
+
+        The `prepared` record has neither side in the file (old is absent, the
+        new line was never written), which used to clear the state and return
+        BEFORE either unrecorded-line refusal, so the install path appended a
+        managed line beside the outside writer's orphan line. The scans must run
+        before the clear, and the clear must not happen when they refuse.
+        """
+        home = tmp_path / "home"
+        ssh_dir = home / ".ssh"
+        ssh_dir.mkdir(parents=True)
+        authorized = ssh_dir / "authorized_keys"
+        entry = argparse.Namespace(pw_dir=str(home), pw_uid=os.getuid(), pw_gid=os.getgid())
+        command = "/usr/bin/fleetd-agent forced-command --group campaigns"
+        real_write = ns["_write_restricted_authorized_keys"]
+
+        def crash_before_replace(*_args, **_kwargs):
+            raise RuntimeError("simulated first-add crash before key replacement")
+
+        monkeypatch.setitem(ns, "_write_restricted_authorized_keys", crash_before_replace)
+        with pytest.raises(RuntimeError, match="first-add crash"):
+            ns["_enroll_install_restricted_key"](
+                entry, (ENROLL_TEST_KEY_TYPE, ENROLL_TEST_KEY_B64, "ciu@control.example"),
+                "web-01", command,
+            )
+        prepared = ns["_load_enroll_state"](entry, "web-01")
+        assert prepared["status"] == "prepared"
+        assert prepared["old"] is None
+        assert not authorized.exists()
+
+        if orphan_kind == "marker":
+            orphan = f"not-a-key {ns['_restricted_marker']('web-01')}\n".encode()
+        else:
+            orphan = (
+                f'restrict,command="{command}" {ENROLL_TEST_KEY_TYPE_2} '
+                f'{ENROLL_TEST_KEY_B64_2} orphan\n'
+            ).encode()
+        # The target account owns this file and writes without CIU's lock.
+        authorized.write_bytes(orphan)
+
+        monkeypatch.setitem(ns, "_write_restricted_authorized_keys", real_write)
+        with pytest.raises(SystemExit) as exc:
+            ns["_enroll_install_restricted_key"](
+                entry, (ENROLL_TEST_KEY_TYPE, ENROLL_TEST_KEY_B64, "ciu@control.example"),
+                "web-01", command,
+            )
+
+        assert exc.value.code == 2
+        err = capsys.readouterr().err
+        assert "line 1" in err
+        assert "unrecorded" in err
+        assert authorized.read_bytes() == orphan
+        assert ns["_load_enroll_state"](entry, "web-01")["status"] == "prepared"
+
+    def test_first_add_crash_retry_allows_a_line_recorded_for_another_name(
+        self, ns, tmp_path, monkeypatch,
+    ):
+        """CIU-238's scans must not refuse a line CIU itself recorded.
+
+        `_recorded_restricted_line_hashes_for_user` already exempts other names'
+        recorded lines on the no-state path; the crashed-first-add path must
+        keep that permission, or an ordinary second enrollment starts refusing.
+        """
+        home = tmp_path / "home"
+        ssh_dir = home / ".ssh"
+        ssh_dir.mkdir(parents=True)
+        authorized = ssh_dir / "authorized_keys"
+        entry = argparse.Namespace(pw_dir=str(home), pw_uid=os.getuid(), pw_gid=os.getgid())
+        command = "/usr/bin/fleetd-agent forced-command --group campaigns"
+        real_write = ns["_write_restricted_authorized_keys"]
+
+        ns["_enroll_install_restricted_key"](
+            entry, (ENROLL_TEST_KEY_TYPE, ENROLL_TEST_KEY_B64, "db"), "db-01", command,
+        )
+        recorded = authorized.read_bytes()
+
+        def crash_before_replace(*_args, **_kwargs):
+            raise RuntimeError("simulated first-add crash before key replacement")
+
+        monkeypatch.setitem(ns, "_write_restricted_authorized_keys", crash_before_replace)
+        with pytest.raises(RuntimeError, match="first-add crash"):
+            ns["_enroll_install_restricted_key"](
+                entry, (ENROLL_TEST_KEY_TYPE_2, ENROLL_TEST_KEY_B64_2, "web"),
+                "web-01", command,
+            )
+        assert ns["_load_enroll_state"](entry, "web-01")["status"] == "prepared"
+        assert authorized.read_bytes() == recorded
+
+        monkeypatch.setitem(ns, "_write_restricted_authorized_keys", real_write)
+        ns["_enroll_install_restricted_key"](
+            entry, (ENROLL_TEST_KEY_TYPE_2, ENROLL_TEST_KEY_B64_2, "web"), "web-01", command,
+        )
+
+        result = authorized.read_bytes()
+        assert result.startswith(recorded)
+        assert result.count(ns["_restricted_marker"]("db-01").encode()) == 1
+        assert result.count(ns["_restricted_marker"]("web-01").encode()) == 1
+        assert ns["_load_enroll_state"](entry, "web-01")["status"] == "committed"
+        assert ns["_load_enroll_state"](entry, "db-01")["status"] == "committed"
+
+    @pytest.mark.parametrize("operation", ["install", "remove"])
+    def test_the_shared_lock_is_held_across_the_key_file_replacement(
+        self, ns, tmp_path, monkeypatch, operation,
+    ):
+        """CIU-237's code half: the writer really holds the lock.
+
+        The declaration in SPEC/CONSUMERS is a doc oracle; this one proves the
+        lock is ENTERED and still held when the atomic replacement happens. A
+        second open file description of the lock file is refused while CIU's own
+        descriptor holds it, so a nonblocking flock there must raise.
+        """
+        home = tmp_path / "home"
+        ssh_dir = home / ".ssh"
+        ssh_dir.mkdir(parents=True)
+        entry = argparse.Namespace(pw_dir=str(home), pw_uid=os.getuid(), pw_gid=os.getgid())
+        command = "/usr/bin/fleetd-agent forced-command --group campaigns"
+        ns["_enroll_install_restricted_key"](
+            entry, (ENROLL_TEST_KEY_TYPE, ENROLL_TEST_KEY_B64, "ciu@control.example"),
+            "web-01", command,
+        )
+        real_write = ns["_write_restricted_authorized_keys"]
+
+        def assert_lock_held_then_write(*args, **kwargs):
+            other_fd = os.open(Path(ns["_ENROLL_LOCK_PATH"]), os.O_RDWR)
+            try:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(other_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(other_fd)
+            return real_write(*args, **kwargs)
+
+        monkeypatch.setitem(
+            ns, "_write_restricted_authorized_keys", assert_lock_held_then_write,
+        )
+        if operation == "install":
+            ns["_enroll_install_restricted_key"](
+                entry, (ENROLL_TEST_KEY_TYPE, ENROLL_TEST_KEY_B64, "rotated"),
+                "web-01", command,
+            )
+            result = (ssh_dir / "authorized_keys").read_bytes()
+            assert result.count(ns["_restricted_marker"]("web-01").encode()) == 1
+        else:
+            assert ns["_enroll_remove_restricted_keys"](entry, "web-01") == 1
+            assert (ssh_dir / "authorized_keys").read_bytes() == b""
 
     @pytest.mark.parametrize("replace_inode", [False, True])
     def test_restricted_writer_refuses_authorized_keys_change_after_read(

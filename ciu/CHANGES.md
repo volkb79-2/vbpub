@@ -30,8 +30,8 @@ the technical detail below it.
   empty stderr and the matching SSH status. Its JSON object has exactly
   `schema`, `agent_version`, and `error: {exit_code, reason}`. This proves login,
   forced-command execution and group resolution, not an agent operation. Root-owned state records exact written
-  lines for safe rotation/removal; the installer serializes updates and
-  preserves unrelated bytes. Without the flag, ordinary enrollment keeps its
+  lines for safe rotation/removal; the installer serializes CIU's own writes only
+  and preserves unrelated bytes. Without the flag, ordinary enrollment keeps its
   prior behavior, except that it takes the shared lock and refuses a key that is
   already on a line with the visible restricted marker or fixed command shape,
   recorded or not. Step 1 prints a target-side command that removes only a
@@ -139,6 +139,23 @@ the technical detail below it.
   CIU's final check and atomic replacement can be lost.
 
 ### Fixed
+- CIU-238: a first restricted add that crashed before replacing `authorized_keys`
+  could not be retried safely once an outside writer had added a line. The retry
+  found neither the prepared record's old side nor its new line in the file, so
+  `_recover_enroll_state` cleared the state and returned BEFORE either
+  unrecorded-line refusal; the install path then checked only same-blob
+  collisions and appended a managed line beside the unrecorded one. The
+  unrecorded-marker and unrecorded-shape scans now run BEFORE that clear, with the
+  hashes CIU already recorded for other names allowed, so such a line is refused
+  with its number and the file is left byte-unchanged while the prepared record
+  stays for a later recovery.
+- CIU-237: the enrollment documentation now states the concurrency boundary CIU
+  actually has. `/run/lock/ciu-enroll-authorized-keys.lock` serializes CIU's OWN
+  writers only; the target account can write `authorized_keys` without it, and an
+  outside write between the final identity/content check and `os.replace` can be
+  lost (a possible lost update). The last unqualified promise — "the installer
+  serializes updates" — is gone. Excluding every target-side writer is a separate
+  ownership/coordination design, not part of this change.
 - CIU-250: `ciu status` now seeds the process from the selected root's own
   instance record before rendering, through the same read-only
   `_seed_selected_root_env` seam `ciu resolve`/`exec`/`run` use. It was the one
@@ -153,6 +170,9 @@ the technical detail below it.
   exists (then `ciu env generate` is the correct remedy); and a value CIU's
   own records never carry (a checkout `.env*` secret, CIU-176), which keeps its
   existing advice and gitignored-worktree hint.
+- fix(ciu): CIU-241 — `ciu worktree refork` refused a LANDED branch (HEAD contained in the trunk) as "diverged and was not rebased", which is the ordinary end-of-life state of every merged instance, so the one supported verb that could re-record its fork point was unusable; both legitimate containments (rebased: the branch CONTAINS the trunk; landed: the branch is CONTAINED in it) are accepted and the record still gets `merge-base(trunk, HEAD)`, while a genuinely diverged branch is refused naming both containment facts and the two commits (6c3e5be5a)
+- fix(ciu): CIU-240 — `ciu worktree rm` compared the recorded `source_git_root` with the toplevel of whichever checkout invoked `rm`, so an instance created from inside a linked worktree (20 of 147 shared records in this repository) could never be removed once that worktree was gone; identity is now verified by checkout path, Git common dir and branch, a removed linked worktree of the same repository is accepted, and a live path that is neither the invoking checkout nor a worktree of this repository is refused with a supported remedy (`git worktree add` the recorded path), never a hand-edited record. The same rule covers the permission-retry and recovery comparisons (6c3e5be5a)
+- fix(ciu): CIU-229 — three `ciu worktree rm` defects: (1) the post-clean ignored-state recheck refused the caches CIU's OWN child `ciu clean` writes into the checkout (`__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`), so the first attempt failed and a retry succeeded; those entries may now appear or grow and every OTHER change is refused with the changed path named; (2) a record-less `git worktree add` checkout with N identity-less committed CIU roots gave one refusal per folder (12 for one `rm`); it now gives ONE refusal naming the count and `git worktree remove` as the remedy; (3) `--dry-run` judged mergedness against a stale local `main`, so a branch that landed on `origin/main` read `kept-unmerged`; the check now compares the base branch's configured upstream (or `origin/<base>`) and the local ref, and the reason names the refs compared (6c3e5be5a)
 - fix(ciu): CIU-235 — the R2 lane's per-candidate bound is now DERIVED from the run's own baseline (`budget_per_candidate = "auto"`: `max(3 x baseline, baseline + 60 s)` over the measured lane-command wall time, recorded on the verdict) instead of a fixed number, because the ~416 s suite it bounds was being cut at 302 s under the old 5m bound, so a mutant no test kills read `BUDGET_EXCEEDED` instead of `survived`; `liveness = true` stays on and ends an IDLE stall only (`hung`/`CANDIDATE_HUNG`), with a complete pressure-free resource trace — a candidate that keeps working (spinning, printing, busy child) is ended by the per-candidate bound and reported `budget_exceeded` while more than that bound remains in the lane; if no more than the derived bound remains, the lane deadline can instead leave the attempt unclassified and end the lane `BUDGET_EXCEEDED`/`LANE_TIMEOUT` (see [SPEC S18.2](docs/SPEC.md#s18--implementation-gate-assay-backed)); the bound is a wall clock, the interim until assay's CPU-seconds-without-progress bound (design P4) ships; the `ciu-gate` canary's `budget_per_attempt` rises 20m -> 45m because the coverage baseline alone took 1108 s on a loaded host and the attempt expired (`rgw-ciu-gate-20261125T222402-v1001`); the three unjudged `engine.py` candidates (helper verdict, two dry-run `flush=True` lines) are now killed by behavioural tests
 
 <!-- cmru: release history -->
