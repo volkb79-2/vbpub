@@ -702,11 +702,11 @@ reset_logs
 CONTROLLER_REMOTE_API_CHECK="$ROOT/bin/api-check-alt" rg gate-a proj small "$SHA" > /dev/null 2>&1 || fail 'run with an override but the switch off failed'
 [[ ! -e $API_ALT_LOG ]] || fail 'the override ran although the switch is off (it selects the command, it does not enable the check)'
 
-# --- pass-through of --base and extra run-gate arguments
+# --- pass-through of --base and the LANE's extra arguments
 reset_logs
 rg gate-a proj small "$SHA" --base "$SHA" -- --jobs 3 > /dev/null 2>&1 || fail 'run with --base and extras failed'
 contains "$RG_LOG" '"--base", "'"$SHA"'"' '--base reaches remote-gate.py'
-contains "$RG_LOG" '"--", "--jobs", "3"' 'extra run-gate arguments are forwarded after --'
+contains "$RG_LOG" '"--", "--jobs", "3"' 'extra lane arguments are forwarded after --'
 # the old spelling `-- --base <ref>` reaches the same effect: the base is bundled (remote-gate.py --base) and not sent twice
 for spelling in '--base' '--base='; do
   reset_logs
@@ -720,6 +720,20 @@ reset_logs
 if rg gate-a proj small "$SHA" --base "$SHA" -- --base "$SHA" > /dev/null 2>&1; then fail 'a base given as option and as pass-through was accepted'; fi
 if rg gate-a proj small "$SHA" -- --base > /dev/null 2>&1; then fail 'a pass-through --base without a ref was accepted'; fi
 [[ ! -e $RG_LOG ]] || fail 'a refused --base reached the runner'
+# --- AGC-54: ONE marker must be enough for a LANE-level flag. The wrapper consumes the caller's `--` as its own
+# separator and the rendered job inserts run-gate's end-of-options marker exactly once, so the pass-through that
+# reaches the runner is the lane's flag words only -- the old two-marker workaround must not add a second separator.
+expass() { python3 -c 'import json,sys; a=json.loads(sys.argv[1]); print(json.dumps(a[a.index("--"):]))' "$1"; }
+reset_logs
+rg gate-a proj small "$SHA" -- --shard 2/8 > /dev/null 2>&1 || fail 'the one-marker pass-through form was refused'
+contains "$RG_LOG" '"--", "--shard", "2/8"' 'one marker forwards a lane-level flag after the wrapper-owned separator'
+one_marker=$(sed -n '$p' "$RG_LOG")
+reset_logs
+rg gate-a proj small "$SHA" -- -- --shard 2/8 > /dev/null 2>&1 || fail 'the two-marker (older workaround) spelling was refused'
+contains "$RG_LOG" '"--", "--shard", "2/8"' 'the two-marker spelling forwards the same lane-level flag'
+two_marker=$(sed -n '$p' "$RG_LOG")
+[[ $(expass "$one_marker") == "$(expass "$two_marker")" ]] \
+  || fail 'AGC-54: the one-marker and two-marker spellings must resolve to the SAME pass-through (no doubled separator)'
 # --- RG-298: --collect-store / --store-max-mib reach remote-gate.py run as separate argv words, before `--`
 reset_logs
 if rg gate-a proj small "$SHA" --collect-store 'proj/.run-gate/store a' > /dev/null 2>&1; then fail 'a --collect-store path with a space was accepted'; fi
@@ -728,7 +742,7 @@ reset_logs
 rg gate-a proj small "$SHA" --collect-store proj/.run-gate/s1 --base "$SHA" --collect-store proj/.run-gate/s2 --store-max-mib 64 -- --jobs 3 > /dev/null 2>&1 || fail 'run with store options failed'
 contains "$RG_LOG" '"--collect-store", "proj/.run-gate/s1", "--collect-store", "proj/.run-gate/s2", "--store-max-mib", "64"' 'store options are forwarded as one argv word each'
 contains "$RG_LOG" '"--base", "'"$SHA"'"' '--base still reaches remote-gate.py beside the store options'
-contains "$RG_LOG" '"--", "--jobs", "3"' 'extra run-gate arguments stay after --'
+contains "$RG_LOG" '"--", "--jobs", "3"' 'extra lane arguments stay after --'
 python3 - "$RG_LOG" <<'PY' || fail 'the store options were not placed before the run-gate pass-through'
 import json, sys
 a = json.loads(open(sys.argv[1]).read().splitlines()[-1])
@@ -788,6 +802,23 @@ check_dry cpu-avg 'cpu 1.7 cores (footprint-peak)' 'a manifest with only a measu
 if CONTROLLER_REMOTE_CPUS=2 CONTROLLER_REMOTE_DRYRUN=1 rg gate-a proj small "$SHA" > "$ROOT/cpulow.out" 2>&1; then fail 'CONTROLLER_REMOTE_CPUS below the slot count was accepted'; fi
 contains "$ROOT/cpulow.out" 'CONTROLLER_REMOTE_CPUS (2) must be at least one core per slot (4)' 'a CPU capacity below one core per slot refuses by name'
 [[ ! -e $SSH_LOG && ! -e $RG_LOG ]] || fail 'a dry run contacted the host or the runner'
+# AGC-54: a dry run must answer the ONE question a failed launch raises afterwards -- what argv will actually reach
+# the lane. It prints the resolved pass-through array and the run-gate argv that array produces, for BOTH spellings.
+dry_pass() { rm -f -- "$SSH_LOG" "$RG_LOG"; CONTROLLER_REMOTE_DRYRUN=1 rg gate-a proj "$@" 2>&1 >/dev/null | grep -E '^remote-gate.sh: (EXTRA|run-gate argv)'; }
+one=$(dry_pass small "$SHA" -- --shard 2/8)
+two=$(dry_pass small "$SHA" -- -- --shard 2/8)
+[[ $one == "$two" ]] || fail 'AGC-54: the two spellings must print the same dry-run pass-through and argv'
+[[ $one == *'remote-gate.sh: EXTRA [--shard] [2/8]'* ]] || fail "the dry run must print the resolved EXTRA array ($one)"
+[[ $one == *"remote-gate.sh: run-gate argv: <small> <--> <--shard> <2/8>"* ]] \
+  || fail "the dry run must print the argv with run-gate's marker before the lane flags ($one)"
+none=$(dry_pass small "$SHA")
+[[ $none == *'remote-gate.sh: EXTRA'* && $none == *"remote-gate.sh: run-gate argv: <small>"* ]] \
+  || fail "a dry run without extras must print an empty EXTRA and the bare lane word ($none)"
+[[ $none != *'<-->'* ]] || fail 'a dry run without extras must not invent a separator'
+based=$(dry_pass small "$SHA" --base "$SHA" -- --shard 2/8)
+[[ $based == *"remote-gate.sh: run-gate argv: <small> <--base> <$SHA> <--> <--shard> <2/8>"* ]] \
+  || fail "the dry-run argv must place the comparison base before the separator ($based)"
+[[ ! -e $SSH_LOG && ! -e $RG_LOG ]] || fail 'a dry-run pass-through contacted the host or the runner'
 # a weights file that exists but cannot be read warns; a missing one is the documented silent fallback
 mkdir -p "$ROOT/weights-dir"
 CONTROLLER_REMOTE_WEIGHTS_FILE=$ROOT/weights-dir CONTROLLER_REMOTE_DRYRUN=1 rg gate-a proj plain "$SHA" > /dev/null 2> "$ROOT/wunread.err" || fail 'an unreadable weights file must not stop the run'
