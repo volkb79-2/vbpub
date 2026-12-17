@@ -6,6 +6,28 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### One `--` is enough, and the dry run shows the argv (2026-12-16, AGC-54)
+- `remote-gate.sh`'s documented pass-through `[-- extra run-gate args]` could not deliver a LANE-level flag: the wrapper
+  inserted the `--` separator once (for `remote-gate.py`'s own arguments) and the rendered job then put the caller's
+  pass-through words straight after the lane word, i.e. in run-gate's OWN option position, so run-gate refused them
+  (`--shard, --merge-shards, … are assay-only; lane 'r2' has kind 'command'`) and a six-shard launch returned
+  `verdict=ERROR exit_code=2` on every shard. The job now inserts run-gate's end-of-options marker itself
+  (`args+=(-- "${EXTRA[@]}")`, `scripts/netcup/runner/remote-gate.py`), and a caller-supplied leading `--` is stripped
+  in BOTH layers (`remote-gate.sh` after its arg loop, `lane_extra()` in the runner) so the one-marker and the older
+  two-marker spellings resolve to the same `EXTRA` array and the same argv. Both layers are needed: this file is run
+  from its checkout, the runner is snapshotted from `origin/main`. The usage line therefore names the pass-through
+  `[-- extra lane args]`: every word after `--` is a LANE word, and run-gate's own options are the named options
+  (`--base`) -- a run-gate option can no longer ride the pass-through, because the wrapper will not duplicate
+  run-gate's option vocabulary to tell the two apart.
+- `CONTROLLER_REMOTE_DRYRUN=1` now prints the resolved pass-through (`remote-gate.sh: EXTRA [<word>]...`) and the argv
+  it produces (`remote-gate.sh: run-gate argv: <lane> [<--base> <sha>] [<--> <extra...>]`), which is the question a dry
+  run is needed for. The comparison base is printed as the commit the runner hands the job.
+- Tests: `tests/test-remote-gate.sh` (both spellings through the wrapper reaching ONE identical pass-through array, and the three
+  dry-run shapes), `scripts/netcup/tests/test_remote_gate_repos.py::test_one_marker_pass_through_delivers_a_lane_flag`
+  (the argv the rendered job really hands run-gate, whose one-marker assertion fails on the old template), and the
+  existing `test_job_places_bundle_base_before_run_gate_pass_through` still kills
+  `remote-gate-base-after-pass-through` (its mutation target was re-spelled to the new template lines).
+
 ### AGC-55: a lane is now alive, unique and weighed on measured CPU (2026-12-16)
 - `remote-gate.sh` refuses a second launch of the same `(project_dir, lane)` while the first is LIVE: **exit 79**, naming
 the existing run, its owner and the escape. run-gate keys its in-flight record by that pair and a second caller FOLLOWS

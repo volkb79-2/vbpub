@@ -372,6 +372,27 @@ def test_job_places_bundle_base_before_run_gate_pass_through(sandbox):
     assert f"argv: <r2> <--base> <{sha}>" in (sandbox.tmp / "rg.log").read_text()
 
 
+def _lane_argv_lines(tmp_path: Path, lane="r2"):
+    return [x for x in (tmp_path / "rg.log").read_text().splitlines() if x.startswith("argv:") and f"<{lane}>" in x]
+
+
+def test_one_marker_pass_through_delivers_a_lane_flag(sandbox):
+    """AGC-54: the documented ONE-marker form must put the lane's own flags after run-gate's end-of-options marker.
+
+    `--shard 0/3` written straight after the lane word is run-gate's OWN option position, so run-gate refuses it
+    ("--shard ... are assay-only; lane 'r2' has kind 'command'") and every shard of a six-shard launch dies with
+    verdict=ERROR. The rendered job inserts the marker itself, and the older two-marker workaround must resolve to
+    the SAME argv rather than a doubled separator."""
+    one, sha_one, _ = _job(sandbox, "dstdns", extra=("--shard", "0/3"), lane="r2", base=True)
+    assert one.returncode == 0, one.stdout + one.stderr
+    assert _lane_argv_lines(sandbox.tmp)[-1] == f"argv: <r2> <--base> <{sha_one}> <--> <--shard> <0/3>"
+    two, sha_two, _ = _job(sandbox, "dstdns", extra=("--", "--shard", "0/3"), lane="r2", base=True)
+    assert two.returncode == 0, two.stdout + two.stderr
+    lines = _lane_argv_lines(sandbox.tmp)
+    assert lines[-1] == f"argv: <r2> <--base> <{sha_two}> <--> <--shard> <0/3>"
+    assert lines[-1].replace(sha_two, "<sha>") == lines[-2].replace(sha_one, "<sha>"), lines
+
+
 def _preflight(sandbox, host, repo="dstdns", psi_value="0.00", io_full="0.00"):
     """Run the real preflight script in bash with the sandbox's fake docker; the pressure files are the sandbox's own."""
     (sandbox.tmp / "psi").write_text(f"some avg10={psi_value} avg60=0.00 avg300=0.00 total=0\n")  # memory: some
@@ -482,7 +503,9 @@ def test_job_runs_a_dstdns_lane_from_the_repo_layout_with_the_selected_run_gate(
     assert "ASSAY_GATE_HOST_REPO_ROOT=" + str(sandbox.home / "checkouts" / "dstdns") in lane
     assert "RUN_GATE_TESTER_UNIFIED_IMAGE=tester-unified:r25-x" in lane and "FOO=bar baz" in lane
     rglog = (sandbox.tmp / "rg.log").read_text()
-    assert "argv: <docs> <--x>" in rglog and f"PATH0={sandbox.rgbin.parent}" in rglog and "FOO=bar baz" in rglog and "IMG=tester-unified:r25-x" in rglog
+    # AGC-54: the pass-through is a LANE pass-through -- run-gate's own end-of-options marker precedes it, so the
+    # arguments stay where the lane receives them instead of in run-gate's option position
+    assert "argv: <docs> <--> <--x>" in rglog and f"PATH0={sandbox.rgbin.parent}" in rglog and "FOO=bar baz" in rglog and "IMG=tester-unified:r25-x" in rglog
     assert f"REPOROOT={sandbox.home}/checkouts/dstdns\n" in rglog
     assert not (sandbox.home / "checkouts" / "dstdns" / ".worktrees" / f"rg-j1-{sha[:12]}").exists()  # throwaway checkout removed on exit
     assert (sandbox.home / "rg" / "j1" / "rc").read_text().strip() == "0"

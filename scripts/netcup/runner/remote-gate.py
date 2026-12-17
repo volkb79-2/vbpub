@@ -4,8 +4,13 @@
 usage:
   remote-gate run <host|auto> <worktree-of-any-git-repo> <lane> [--project-dir DIR] [--repo NAME] [--base REF] [--name N] [--detach]
               [--wait-psi SECONDS] [--mem-need-mb MIB] [--mem-floor-mb MIB] [--wait-mem SECONDS] [--out-dir DIR]
-              [--collect-store REL]... [--seed-store LOCALDIR=REL]... [--store-max-mib MIB] [-- extra run-gate args...]
+              [--collect-store REL]... [--seed-store LOCALDIR=REL]... [--store-max-mib MIB] [-- extra lane args...]
   remote-gate status|logs|collect|cancel <id> [--out-dir DIR]
+
+The `-- extra lane args...` words reach run-gate AFTER its own end-of-options marker, so they address the LANE
+(`--shard K/N`, `--merge-shards`, a command lane's own flags) and not run-gate's option parser. ONE marker is enough:
+a leading `--` in the pass-through is stripped (`lane_extra`), so the older two-marker spelling means the same thing.
+run-gate's own options are this command's named options, never the pass-through.
 
 The host table (ssh argv, provider identity check, guard, cockpit name) lives in a gitignored JSON file
 (`--hosts-file`, $REMOTE_GATE_HOSTS or ~/.config/remote-gate/hosts.json); see remote-gate-hosts.example.json.
@@ -920,7 +925,12 @@ log "memory admission ok (waited ${waited}s): ${MEM_LAST}"
 fi
 args=("$LANE")
 [[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")
-args+=("${EXTRA[@]}")
+if (( ${#EXTRA[@]} )); then args+=(-- "${EXTRA[@]}"); fi
+# The marker above is run-gate's end-of-options separator, and it belongs to the LANE's flags: `--shard K/N` written in
+# run-gate's own option position is consumed by run-gate and refused ("--shard ... are assay-only; lane 'r2' has kind
+# 'command'"). run-gate splits its argv at the FIRST `--` and hands the rest to the lane, so this ONE insertion is what
+# makes a single caller `--` deliver a lane-level flag (AGC-54). A separator the caller supplied was already removed by
+# lane_extra(). (The three lines above stay contiguous: tests/mutate-sources.py replaces them as ONE block.)
 log "run-gate ${args[*]} (cwd $CKIN/$PROJ, run-gate $RG_VER)"
 printf '%s\n' lane > "$PHASE_FILE"
 LANE_STARTED=1
@@ -1085,10 +1095,24 @@ def substitute(template: str, sub: dict) -> str:
     return re.sub(r"@@([A-Z_]+)@@", lambda m: sub.get(m.group(1), m.group(0)), template)
 
 
+def lane_extra(extra: Sequence[str]) -> list:
+    """The LANE's own flags, with every caller-supplied end-of-options separator removed.
+
+    The rendered job inserts run-gate's `--` exactly once, in front of EXTRA (AGC-54). A caller who types the documented
+    ONE marker (`... -- --shard 2/8`) and a caller who types the older two-marker workaround (`... -- --base X --
+    --shard 2/8`) must therefore reach run-gate as the SAME argv, not one with a doubled separator: drop every leading
+    `--` here and let the job re-insert the single marker. Idempotent, so calling it twice changes nothing."""
+    words = list(extra)
+    while words and words[0] == "--":
+        words.pop(0)
+    return words
+
+
 def render_job(host: Host, name: str, st: dict, lane: str, proj: str, seed: str, psi_wait: int, extra: Sequence[str],
                repo: str = "vbpub", prof: Optional[RepoProfile] = None, mem_need_mb: int = 0, mem_floor_mb: int = 1024,
                mem_wait: int = 900, mem_settle: int = 20, collect_stores: Sequence[str] = (), store_max_mib: int = STORE_MAX_MIB, seed_stores: Sequence[str] = ()) -> str:
     prof = prof or host.profile(repo)
+    extra = lane_extra(extra)  # the job, not the caller, inserts run-gate's `--` (AGC-54)
     sub = {"NAME": name, "SHORT": st["sha"][:12], "PROJ": shlex.quote(proj), "LANE": shlex.quote(lane), "REPO": shlex.quote(repo),
            "SHA": st["sha"], "BASE": st["base"] or "''", "MAIN": st.get("main") or "''", "SEED": shlex.quote(seed), "PSI_LIMIT": f"{PSI_LIMIT:g}",
            "PSI_WAIT": str(int(psi_wait)), "MEM_NEED_MB": str(int(mem_need_mb)), "MEM_FLOOR_MB": str(int(mem_floor_mb)),
@@ -1239,6 +1263,9 @@ def cmd_run(ctx: Ctx, a: argparse.Namespace) -> int:
     if not 1 <= a.store_max_mib < 10 ** 7:
         raise GateError(f"--store-max-mib must be a positive number of MiB below 10^7, got {a.store_max_mib}")
     st = local_state(ctx, a.worktree, a.base)
+    # the pass-through, normalised once here: the rendered job re-inserts run-gate's single `--` (AGC-54), and the run
+    # record must show the words that really reached the lane, not the spelling the caller happened to use
+    extra = lane_extra(a.extra)
     stores = list(dict.fromkeys(normalise_store_rel(x, st["top"]) for x in a.collect_store))  # refused here, before a host is contacted
     seeds = [parse_seed(x, st["top"], a.store_max_mib) for x in a.seed_store]
     if len({r for _, r in seeds}) != len(seeds):
@@ -1280,7 +1307,7 @@ def cmd_run(ctx: Ctx, a: argparse.Namespace) -> int:
         if got != [want]:
             raise GateError(f"{host.name}: bundle checksum mismatch after upload", 3)
     upload_seeds(ctx, host, run_dir, rgd, seeds)
-    job = render_job(host, name, st, lane, proj, seed or "", a.wait_psi, a.extra, repo, prof,
+    job = render_job(host, name, st, lane, proj, seed or "", a.wait_psi, extra, repo, prof,
                      a.mem_need_mb, a.mem_floor_mb, a.wait_mem, collect_stores=stores, store_max_mib=a.store_max_mib,
                      seed_stores=[r for _, r in seeds])
     job_path = run_dir / "job.sh"
@@ -1290,7 +1317,7 @@ def cmd_run(ctx: Ctx, a: argparse.Namespace) -> int:
         raise GateError(f"{host.name}: job upload failed: {r.err.strip()[:200]}", 3)
     meta = {"name": name, "host": host.name, "repo": repo, "run_gate": rg_bin, "lane": lane, "project_dir": proj, "sha": st["sha"], "base": st["base"],
             "seed_checkout": seed, "bundle": need_bundle, "started_utc": ctx.now().strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "remote_dir": rgd, "extra": list(a.extra), "collect_store": stores, "store_max_mib": a.store_max_mib, "seed_store": [r for _, r in seeds]}
+            "remote_dir": rgd, "extra": extra, "collect_store": stores, "store_max_mib": a.store_max_mib, "seed_store": [r for _, r in seeds]}
     (run_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     if need_bundle:
         os.unlink(bundle)
@@ -1586,7 +1613,7 @@ def parser() -> argparse.ArgumentParser:
                    help="repeatable: upload this local directory (regular files and directories only; tar + sha256) and unpack it at REL of the run's own host checkout after the checkout is prepared and before the lane starts, replacing what is there (never tracked files). Any failure ends the run as exit 78 (STORE_SEED_FAILED), never a lane FAIL; the bound is --store-max-mib")
     r.add_argument("--store-max-mib", type=int, default=STORE_MAX_MIB, help=f"bound on the uncompressed tar bytes of each --collect-store directory (default {STORE_MAX_MIB})")
     r.add_argument("--poll", type=float, default=20)
-    r.add_argument("extra", nargs="*", help="after `--`: extra run-gate arguments")
+    r.add_argument("extra", nargs="*", help="after `--`: the LANE's own argv -- to run-gate these arrive after its end-of-options marker, so they are not run-gate options")
     for n in ("status", "logs", "collect", "cancel"):
         s = sub.add_parser(n, help="stop a run, keeping its --collect-store store" if n == "cancel" else None)
         s.add_argument("id")
