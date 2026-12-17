@@ -30,7 +30,7 @@ OLD-BLOCK-MARKER
 (#2 08:00Z) UPDATE-BEFORE-BLOCK
 ## RESUME HERE #2 (2026-11-24T10:00Z, main controller)
 FIRST ACTION: NEW-BLOCK-FIRST-ACTION
-BODY-LINE-TWO
+BODY-LINE-TWO HOSTILE-PRIME-MAIN-ACTION isolate another project gate
 (#2 10:00Z) UPDATE-INSIDE-BLOCK
 ## Later section
 LATER-SECTION-MARKER
@@ -565,4 +565,39 @@ rr platform
 not_contains "$O" 'DECISIONS' 'an absent DECISIONS.md prints no slice'
 not_contains "$O" 'MISSING' 'an absent DECISIONS.md is not a MISSING slice'
 
-echo 'PASS resume-read: slices per role, caps, MISSING, successor-newer rule, exit 2, read-only'
+# ── AGC-41 item 2: `--prime <role>` is for a controller that has NEVER been handed over ──────
+# The failure it exists to prevent was measured 2026-12-16: a fresh project controller was handed
+# the MAIN controller's FIRST ACTION and told to do another project's gate work. So the witness has
+# TWO halves -- the NEGATIVE (no other project's material appears) and the POSITIVE (the missing
+# files ARE named). On its own, either half can pass for the wrong reason: a verb that printed
+# nothing would pass every negative, and one that printed main's handover would pass a positive
+# that only checked for the word 'MISSING'.
+mkdir -p "$STATE/brand-new"
+rr_prime() { RESUME_READ_STATE="$STATE" RESUME_READ_REPO="$ROOT/repo" "$SCRIPT" --prime "$1" > "$O" 2>&1; RC=$?; }
+rr_prime brand-new
+[[ $RC == 0 ]] || fail "--prime exited $RC on a role with no state: $(cat "$O")"
+# POSITIVE: the three things a new controller must be told are missing, named.
+contains "$O" 'MISSING  brand-new/STATE.md' 'the absent STATE.md is NAMED as missing'
+contains "$O" 'MISSING  brand-new/plan.yaml' 'the absent plan is NAMED as missing'
+contains "$O" 'MISSING  brand-new/HANDOFF.md' 'the never-written handover is NAMED as missing'
+contains "$O" 'WHERE YOUR STATE GOES' 'the state directory contract is stated'
+contains "$O" 'DOCTRINE POINTERS' 'the doctrine pointers are given'
+contains "$O" 'WORKFLOW LOOP' 'the workflow loop is given'
+# NEGATIVE: never another project's material. main's handover carries a hostile first action in
+# this fixture, and the role slice must not reach it.
+not_contains "$O" 'HOSTILE-PRIME-MAIN-ACTION' '--prime does not print MAIN first action' "$O"
+not_contains "$O" 'PRIME-main-controller' '--prime does not print the main PRIME file' "$O"
+# The path must be the ROLE's, not the literal argument: measured defect -- a combined `local`
+# declaration produced `<state>/--prime/PROMPT.md` because bash expands every word before assigning.
+contains "$O" "$STATE/brand-new/PROMPT.md" 'the PROMPT.md pointer is the ROLE path, not the literal --prime'
+# An EXISTING role reports PRESENT rather than claiming everything is missing.
+rr_prime platform
+contains "$O" 'PRESENT  platform/STATE.md' 'an existing role STATE.md is reported PRESENT'
+not_contains "$O" 'MISSING  platform/STATE.md' 'an existing role STATE.md is not called missing'
+# Refusals: main is not a prime case, and a name that is not a plain role is rejected BEFORE any path.
+rr_prime main
+[[ $RC == 2 ]] || fail "--prime main exited $RC, expected 2"
+rr_prime '../etc'
+[[ $RC == 2 ]] || fail '--prime accepted a traversal-shaped role name'
+
+echo 'PASS resume-read: slices per role, caps, MISSING, successor-newer rule, exit 2, read-only, --prime'

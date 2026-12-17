@@ -1738,9 +1738,23 @@ is wrong. Correct the trailers at cherry-pick time until this is fixed.
 
 ## AGC-34 — `resume-read.sh` gates project roles on a hard-coded TOPICS list, so a new controller cannot exist until someone edits the script
 
-**State:** open, measured 2026-12-15 (operator-reported) · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
-`scripts/controller/resume-read.sh:60` (`TOPICS=`), `:333` (the loop), `project_role()` `:314`, `PI_CTL_NAME` `:316`,
-AGENTS.md "product, not a script tree"
+**State:** **CLOSED — VERIFIED IN THE CODE 2026-12-17, all four wants, not assumed from this heading.
+`TOPICS` is GONE (`grep -c TOPICS` on `origin/main:scripts/controller/resume-read.sh` = **0**), it went
+with AGC-34/35's `ae53b8398`/`1dbb1a8ad`.** Measured 2026-12-15 (operator-reported) · **Severity:** high ·
+**Owner:** vbpub-agctl · **Links:** `scripts/controller/resume-read.sh` (`project_role`,
+`role_names`, `usage`), `PI_CTL_NAME` / `CTX_ROLE`, AGENTS.md "product, not a script tree"
+
+**THE FOUR WANTS, each measured on `origin/main` rather than read from the code's shape:**
+1. The literal is deleted (count 0, above).
+2. `main` is no longer an exclusion from a list, because there IS no list; `read_main` still differs in
+   CONTENT, which is what the entry asked for.
+3. The usage line DERIVES its roles — `usage()` calls `role_names "$state"`, so `--help` cannot advertise
+   a set the program does not enforce.
+4. **The positivity the entry said was still missing now PASSES:** on a fixture, a never-before-seen
+   `fresh-role` with ONLY a `STATE.md` resolves `rc=0`; deleting that file returns `rc=2`. Both halves
+   measured just now, which is the "a new role WORKS with only a STATE.md" case item 4 asked for.
+**The lesson this entry is an example of:** its heading said `open` for two days after the code was fixed,
+and so did AGC-35's and AGC-38's. **A heading saying `open` is not evidence — measure ancestry, not prose.**
 
 **Operator, 2026-12-15, verbatim:** *"its topic isn't in the hard-coded list (platform core assay hostobs edge
 rollback cmru) hard coded list wtf??? we develop a generic solution/product! even having `main` controller is
@@ -3460,11 +3474,25 @@ and AGC-55's fix list, which this entry supplies the measurement tooling for.
 
 ## AGC-57 — the AGC-50 transport flip broke `test-pi-rpc`, and the failure was hiding because I never ran the suite
 
-**State:** open, MEASURED 2026-16 12:45Z by the first suite gate on main after the flip · **Severity:**
-high (main went RED and I told the operator it was green-until-ungated, which understated it) ·
-**Owner:** vbpub-agctl · **Links:** `scripts/controller/tests/test-pi-rpc.sh:62,1197`,
-`scripts/controller/h-pi-job.sh:1072-1078`, `scripts/controller/.env.controller:94` (the flip),
-`lib.sh:113,299` (L8's rule), AGC-50 (the flip), AGC-51 (the gate that would have caught it)
+**State:** **CLOSED — FIXED AND MERGED as `9fc468477` ("the fixture owns the transport, so a shipped
+default cannot break the suite"); VERIFIED IN THE CODE 2026-12-17, all three wants.** Measured
+2026-16 12:45Z by the first suite gate on main after the flip · **Severity:** high (main went RED and
+I told the operator it was green-until-ungated, which understated it) · **Owner:** vbpub-agctl ·
+**Links:** `scripts/controller/tests/test-pi-rpc.sh`, `scripts/controller/tests/test-controller-config.sh`,
+`scripts/controller/.env.controller:94` (the flip), `lib.sh` (L8's rule), AGC-50 (the flip), AGC-51
+
+**VERIFIED, each want measured on `origin/main` rather than read from the fix's description:**
+1. **The fixture owns the transport.** `test-pi-rpc.sh:92` now runs
+   `sed -i '/^PI_TRANSPORT=/d' "$TEST_CONTROLLER/.env.controller"` and `:93-94` FAILS if a
+   `PI_TRANSPORT` line survives, so a shipped default cannot decide a transport case again.
+2. **The second occurrence is gone too.** `test-controller-config.sh` no longer hard-codes
+   `TRANSPORT=print`; its expectation now reads `TRANSPORT=default`, and the file carries the
+   AGC-57 note at `:44` and `:74-78` explaining why comparing the committed value proves nothing.
+3. **L8 is still asserted directly**, which is the half the entry said must be KEPT:
+   `test-controller-config.sh:185` "An explicitly EMPTY caller value must NOT beat the host file (L8)".
+**The transferable part, unchanged:** a shipped default is a FIXTURE PREMISE, so changing one needs
+the suite, not a probe. `bash -n`, a manual resolution probe and a grep are all things that do not
+run 89 test files. **Fourth stale `open` heading found this way (AGC-34, AGC-35, AGC-38, AGC-57).**
 
 **What happened.** `76bc39d9e` (AGC-50) set `PI_TRANSPORT=rpc` in `.env.controller`. It was NEVER
 gated on any lane. The first suite lane run afterwards — on `f68eb8659`, which contains it — **FAILED
