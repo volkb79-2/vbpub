@@ -136,11 +136,17 @@ def _advice_inputs(
 
 
 def _start_point(value: str | None) -> int | str | None:
-    """Read ``--start-point`` as a 1-based line number when it is all digits."""
+    """Read ``--start-point`` as a 1-based line number when it is DECIMAL digits.
+
+    ``str.isdigit`` is the wrong predicate: it is True for characters ``int`` cannot read,
+    so a caller who passes a superscript (``'²'``) or another Unicode digit reached a bare
+    ``int()`` ValueError, surfaced as ``invalid literal for int() with base 10`` instead of
+    this option's own message (AGC-58 item 8). ``isdecimal`` is exactly "int() will accept it".
+    """
 
     if value is None:
         return None
-    return int(value) if value.isdigit() else value
+    return int(value) if value.isdecimal() else value
 
 
 def advise_view(

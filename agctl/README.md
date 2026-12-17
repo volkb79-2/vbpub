@@ -32,9 +32,12 @@ agctl context replay --config examples/context/replay.json --json
 ```
 
 Claude Code writes one line per content block of one response and repeats that response's
-usage on each line, so the adapter emits one request per `message.id`; a Claude transcript also
-begins warm, so `--start-point LINE|UUID` selects the observed segment and a whole transcript is
-refused with that remedy. Placeholder `<synthetic>` entries are not model switches.
+usage on each line, so the adapter emits one request per `message.id`. A transcript that begins
+**warm** — its first real request carries a nonzero `cache_read_input_tokens`, the reused cached
+prefix — is refused whole and told to pass `--start-point LINE|UUID`; a transcript that begins
+**cold** (cache_read 0 on that first real line) reads end-to-end with no start point. Measured
+2026-12-17: 29 of 65 real transcripts begin warm and 22 begin cold, so "a whole transcript is
+refused" was too general. Placeholder `<synthetic>` entries are not model switches.
 
 `analyze` accepts one scenario or a `{"scenarios": [...]}` batch and emits
 `compaction-batch/1` with nested `compaction-simulation/1` results. `advise` reads normalized

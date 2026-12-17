@@ -12,8 +12,11 @@ repeats that response's whole ``usage`` on each line, so the response key
 (``message.id``) is the request key here. A real Claude session's first request
 is **warm** (a cached system prompt reused across sessions, measured
 ``input 2 / cache_read 26,577 / cache_creation 27,094``), which is not the
-Observer's cold-successor shape; callers therefore observe a segment that
-starts at a caller-chosen start point, and the boundary semantics stay theirs.
+Observer's cold-successor shape, and that invariant (``not rows and cache_read``)
+refuses it whole; callers therefore observe a segment that starts at a
+caller-chosen start point, and the boundary semantics stay theirs. A transcript
+whose FIRST real request is cold (``cache_read`` 0) reads whole with no start
+point at all -- measured 2026-12-17: 29 of 65 warm, 22 cold (AGC-58).
 """
 
 from __future__ import annotations
@@ -30,8 +33,10 @@ _COMPACTION_COUNTS = (
 )
 
 # Claude's API-error and empty placeholders carry this model name. They are not
-# a model identity: their usage is all zero and about half are not flagged
-# ``isApiErrorMessage``, and 6 of 64 real session files begin with one.
+# a model identity: their usage is all zero and 17% are not flagged
+# ``isApiErrorMessage`` (measured 2026-12-17: 17 of 98 such rows across 65 real
+# session files -- AGC-58 corrected the old "about half"), and 6 of those 65
+# files begin with one.
 _SYNTHETIC_MODEL = "<synthetic>"
 
 _ZERO_COUNTS = (0, 0, 0, 0)
@@ -106,13 +111,15 @@ def _group_request(
 ) -> tuple[int, tuple[int, int, int, int]] | None:
     """Choose the one usage the group's response carries, or None when it did no work.
 
-    Anthropic repeats identical usage on every block line, so the first member
-    is the response's usage. On the estate's deepseek route only the group's
-    first line carries counts and the later lines are zero, so the rule is the
-    first member with non-zero ``input_tokens``; a group of one member is
-    taken as it is, because its counts may be zero in the input class while
-    carrying cache or output work. A group whose every member is zero usage did
-    no work and becomes no request at all.
+    The RULE is "the first member with non-zero ``input_tokens``", and it is
+    indifferent to WHICH member carries the counts. What the corpus actually
+    holds is the ZERO-FIRST shape: the FIRST line is all-zero and a LATER block
+    (``tool_use``, typically last) carries the usage -- measured 2026-12-17 at
+    14256 of 88091 multi-member groups, against 0 carrying the older "first line
+    counts, later lines zero" note this docstring used to assert (AGC-58). A
+    group of one member is taken as it is, because its counts may be zero in the
+    input class while carrying cache or output work. A group whose every member
+    is zero usage did no work and becomes no request at all.
     """
 
     if all(counts == _ZERO_COUNTS for _, counts in members):

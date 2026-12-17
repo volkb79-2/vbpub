@@ -198,9 +198,11 @@ to the same four canonical classes. Omitted cache counters map to zero, while a 
 or output count is refused. Claude writes **one assistant line per content block of one API
 response** and repeats that response's whole usage on each line, so the adapter emits one
 request per `message.id` group and places that row at the group's first line. The group's usage
-is its first member with non-zero `input_tokens` (identical usage on the Anthropic route; on the
-deepseek route the first line carries the counts and later lines are zero); a group whose every
-member is zero usage did no work and is not a request. Measured on a real transcript: 18,074
+is its first member with non-zero `input_tokens` — indifferent to which member carries them.
+The real corpus's shape is ZERO-FIRST: the first block line is all-zero and a later block
+(`tool_use`) carries the usage (measured 2026-12-17: 14,256 of 88,091 multi-member groups;
+0 carry the "first line counts" shape). A group whose every member is zero usage did no work
+and is not a request. Measured on a real transcript: 18,074
 assistant lines against 8,860 distinct ids, a 2.04x per-line inflation. `isApiErrorMessage` and
 `<synthetic>` API-error/empty placeholders are skipped before the one-model rule and never become
 requests. The adapter uses the first assistant message's model, refuses mixed `sessionId` values
