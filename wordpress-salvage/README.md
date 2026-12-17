@@ -31,7 +31,8 @@ plugins: strictly more than a crawl or a WXR can give you. `wpsalvage` does not
 read those archives — obtain one out of band and import it with a WordPress-side
 consumer. Why a crawl cannot get PHP, what an archive measurably carries, the two
 wp-admin routes and the warning that an archive restores a site *as it was,
-including as broken as it was* are in `docs/ARCHIVE-ROUTE-2026-12-17.md`.
+including as broken as it was* are in
+[`docs/ARCHIVE-ROUTE-2026-12-17.md`](docs/ARCHIVE-ROUTE-2026-12-17.md).
 
 ## Gate
 

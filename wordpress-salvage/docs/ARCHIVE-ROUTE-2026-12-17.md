@@ -111,7 +111,7 @@ crawl can see.
 Never read "archive" as "healthy". The measured `.wpress` above shipped a complete
 theme while its own `wp_options` said `template=''` and `stylesheet=''` — no active
 theme — and `active_plugins` was `a:0:{}`, no plugins active. Its `package.json` meanwhile
-named the theme and the plugins, and a recon five days earlier proved that theme *was*
+named the theme and the plugins, and a recon on 2026-12-11 proved that theme *was*
 live. The site had been deactivated (likely someone troubleshooting a fatal
 `undefined function` in the parent theme's front-page template) between the recon and
 the export, and it was still broken when it was archived.
@@ -135,6 +135,6 @@ sites, and the choice belongs behind an explicit option, never a silent default.
 - **The crawl path's limits stand.** On a site with no admin access, a crawl is what
   remains available, and it still cannot see PHP source. Nothing on this page softens
   that.
-- **An archive is an input, not a substitute.** When you can obtain one, it is better
-  evidence than a crawl or a WXR; `wpsalvage` still consumes its own crawl, and the
-  archive is used outside the salvage pipeline.
+- **An archive is a better input, not one `wpsalvage` consumes.** When you can obtain one,
+  it is stronger evidence than a crawl or a WXR — but it is material for the operator
+  and for a WordPress-side consumer, and it lives outside the salvage pipeline.
