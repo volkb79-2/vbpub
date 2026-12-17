@@ -2,6 +2,76 @@
 
 ## [Unreleased]
 
+<!-- cmru: release history -->
+
+## [0.1.0] - 2026-12-17
+<!-- cmru: generated -->
+<!-- cmru: source-end=5a322f83ca261037fccd4d132d45693f9ad32afc -->
+
+### Added
+- feat(wp-aio): add the installer adapter and the rendered get.py (4db3c8741)
+- feat(wp-aio): add the release contract -- version, cmru project and bundle (434b5a08c)
+- feat(wp-aio): the restore's theme decision and its receipt (afff06415)
+- feat(wp-aio): import the archive's database with this site's prefix (3c4cba6ff)
+- feat(wp-aio): init --restore reads a full-site .wpress archive (c040b52b7)
+- feat(wp-aio): init/configure modes, overlay one-shots, bootstrap wrapper (17c8bfe60)
+- feat(wp-aio): add standalone WordPress stack scaffold (e3ba072b2)
+
+### Fixed
+- fix(wp-aio): self-review fixes -- the floor warning, the sudo/path examples, the key name (1d3b19df4)
+- fix(wp-aio): correct two comments the helper's own doc must match (64797fb6e)
+- fix(wp-aio): a configured domain set replaces the published default host (f1afeb17d)
+- fix(wp-aio): rewrite the stored links of a domain dropped from the set (c8f2f95eb)
+- fix(wp-aio): record the applied domain set only after the cutover proved itself (9b82e8b86)
+- fix(wp-aio): guard two silent paths in the restore account (43ed41126)
+- fix(wp-aio): keep the overlay rendering, and two restore-side checks honest (538cf4c0e)
+- fix(wp-aio): drop the admin secret after core install and pin the importer (37e7ea3d8)
+- fix(wp-aio): validate the public host in the pre_compose hook, not only in check (30238812d)
+- fix(wp-aio): refuse a second init import instead of reporting a no-op (fb7e6370b)
+- fix(wp-aio): publish only in normal mode, and only after the configure receipt (cb2f64c9f)
+- fix(wp-aio): make the third cutover pass protocol-relative, upgrade plain HTTP always (7d314e17e)
+- fix(wp-aio): OR-join single-parameter Hosts for a multi-domain rule (daa3546b9)
+- fix(wp-aio): restore the fresh-volume caps and give the init job egress (8fda96639)
+- fix(wp-aio): keep the tracked-template secret guard green (650373955)
+- fix(wp-aio): harden admin editor and database health (d32c2981e)
+- fix(wp-aio): keep database unpublished and validate root stack (7083f6b9c)
+- fix(wp-aio): register root stack for offline checks (1162235c7)
+
+### Changed
+- docs+test(wp-aio): state exactly what the fresh-volume measurement showed (98a7e9989)
+- refactor(wp-aio): one bare-hostname rule for the edge rule and the allowlist (eaaa7c9bb)
+- test/fix(wp-aio): make the new witnesses pass against the real artifacts (f8d2cc623)
+
+### Documentation
+- docs(wp-aio): fix the INSTALL limits anchor the README links to (fa2b09d1b)
+- docs(wp-aio): the fresh-host guide, the three workflows, and the object model (58a77c10e)
+- docs(wp-aio): correct the sentences the code contradicts, and clear an ambient init target (cff47dd8c)
+- docs(wp-aio): the restore route in README, design guide, changes and adoption (8f51bc083)
+- docs(wp-aio): state the private configure and the refused second import (700bcca19)
+- docs(wp-aio): record the multi-domain rule grammar and its certificate limit (d01a3e236)
+- docs(wp-aio): record the fresh-volume caps and the init job's egress bridge (f83e0559a)
+- docs(wp-aio): record image salts and proxy behavior (a72dd5337)
+
+### Testing
+- test(wp-aio): compare the imports placeholder in sorted order (6a56736ff)
+- test(wp-aio): pin the release contract -- what it ships and what it never ships (e802c652d)
+- test(wp-aio): scan every tracked template, bootstrap.env and hook for literal credentials (925fa9530)
+- test(wp-aio): red-first witnesses for init --restore (daded7246)
+- test(wp-aio): witness the admin secret outliving core install and the floating importer (311bf6a7e)
+- test(wp-aio): witness that `ciu up` never validates the public host (67ca25815)
+- test(wp-aio): witness the silent re-import and the printed receipt fields (7ffac1c5b)
+- test(wp-aio): witness configure publishing before its postcondition (09044858a)
+- test(wp-aio): witness the www cutover and the plain-HTTP canonical upgrade (1d34e31e6)
+- test(wp-aio): witness the traefik grammar of the multi-domain rule (56d68ea5f)
+- test(wp-aio): witnesses for the fresh-volume caps and the import job's egress (2bb4aedf0)
+- test(wp-aio): add the init/configure mode contract tests (red-first) (f3bd5e163)
+- test(wp-aio): tighten offline contract oracle (4cb6a84cd)
+- test(wp-aio): select stack in offline render lane (8aa269dba)
+- test(wp-aio): allow offline CIU identity generation (8c9f28141)
+- test(wp-aio): initialize CIU root before checks (1a9e47ed2)
+- test(wp-aio): install checkout CIU in suite lane (b650aa4c1)
+
+<!-- cmru: pending release notes begin -->
 - Package wp-aio as a releasable, installable instance, the way `tls-edge` is: a
   `VERSION` (`0.1.0`), a `cmru.toml` project document, a `bundle.toml` recipe, a
   generated `requirements-bundle.txt`, `tools/bundle_wheels.py`,
@@ -210,3 +280,4 @@
 - Add offline render-contract and public-host validation tests.
 - Disable the WordPress file editor without disabling theme or plugin management, and require database connectivity in the WordPress healthcheck.
 - Tighten the offline Compose contract oracle; document image-generated per-site salts and forwarded-scheme handling, with host-side HTTPS verification still pending in WPA-9.
+<!-- cmru: pending release notes end -->

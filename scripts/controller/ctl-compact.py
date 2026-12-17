@@ -749,12 +749,41 @@ def resolve_write_targets(state_dir: Path, names: dict[str, str]) -> dict[str, P
     resolved: dict[str, Path] = {}
     for field_name in WRITE_TARGETS:
         name = names[field_name]
+        # A CALLER-RELATIVE PATH IS RE-ROOTED, NOT REJECTED, AND THAT IS THE DEFECT (AGC-63).
+        # `state_dir / ".controller-state/wp-aio/prompt.txt"` NESTS the whole path inside the root,
+        # so the containment test BELOW passes and the write lands at
+        # `<state>/.controller-state/wp-aio/prompt.txt` -- a doubled directory CREATED inside a
+        # tracked tree as a side effect, with the caller told nothing. The escape guard is doing its
+        # job on the case it was built for; it cannot see this one, because this one does not escape.
+        #
+        # The predicate is the one the decision chose, "bare filename only": ANY separator in a
+        # relative name is refused. That deliberately REVERSES the suite's older
+        # `test_a_nested_target_inside_the_state_dir_is_allowed` (`--log sub/helper.log`), and the
+        # reversal is the finding, not collateral: the recorded decision required both (A) and that
+        # test UNCHANGED, and they cannot both hold, because `sub/helper.log` contains the separator
+        # (A) refuses. (A) is the decision, so the test moved with it -- see its docstring for why the
+        # older rule survived a release: a bare relative nested target never produced the doubling,
+        # so nobody noticed it was the same class until a caller passed a path that repeated the
+        # state dir's own component.
+        #
+        # ORDER IS DELIBERATE: the ESCAPE tests run first, so an absolute name, a `..` component and
+        # a symlink keep the refusal and the message callers already know (the suite pins several of
+        # them verbatim). Only a name that does NOT escape -- the doubling case, which the escape
+        # test cannot see because it stays inside -- reaches the separator refusal below.
         target = (state_dir / name).resolve()
         if target == root or root not in target.parents:
             raise Refusal(
                 f"--{field_name} {name!r} resolves to {target}, which is NOT inside the state "
                 f"directory {root}; these names are file names within the state dir, not paths "
                 "(an absolute name, a `..` component or a symlink leaves it)"
+            )
+        if os.sep in name:
+            raise Refusal(
+                f"--{field_name} {name!r} is a PATH; these are BARE FILE NAMES within the state "
+                f"directory, e.g. --{field_name} {Path(name).name}, which lands at "
+                f"{root / Path(name).name}. A relative path is NOT reinterpreted: joining it under "
+                f"{root} would silently write {root / name} -- a doubled directory created inside a "
+                "tracked tree. Nothing was reinterpreted and nothing was written (AGC-63)"
             )
         resolved[field_name] = target
     # Distinctness: one resolved path may own one element only.
