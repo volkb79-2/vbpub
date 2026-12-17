@@ -3560,3 +3560,89 @@ Three things this settles, and one of them overturns the natural first design:
 
 **Not to be done:** do not add a reader for an archive that only restates live content; do not make
 `ctl-hygiene` edit anything; do not trim a still-binding decision to fit a byte count (DEC-001).
+
+## AGC-62 — re-running `ctl compact` with an already-applied payload is refused by a guard that cannot distinguish "already applied" from "mis-numbered", and opens a retry loop
+
+**State:** open, measured 2026-12-17 (relayed by `vbpub-wp-aio`, reproduced here) · **Severity:** high
+(it destroys context) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py:382-384`
+(the numbering refusal), `:758` (the planning call), `:771` (the apply), `:893-920` (the launch)
+
+**Reported by the wp-aio controller, measured on pane `%53`.** `.controller-state/wp-aio/compact-launch.log`
+records TWO full runs on the same session `9bc98e6b-…`: run 1 at 04:54:39Z with `ctx 257k` → `ctx 42k`
+afterwards (legitimate), and run 2 at 07:40:40Z with **`ctx 41k`** — it compacted 41k that run 1 had
+just freed. The operator spotted it.
+
+**WHAT IS PROVEN, and it is NOT quite the reported mechanism.** The reporter attributed the damage to
+"a guard that fires AFTER the write". I checked that specific claim and it is **wrong**: `compact()` calls
+`prepend_handover_block(..., write=False)` at `:758` (step 2), and its `write_atomic` is at `:771` (step
+2b). Measured directly: a duplicate `#7` block against a HANDOFF already holding `#7` raises the refusal
+and leaves the file byte-identical. **So the numbering guard is correctly on the BEFORE side.** Do not
+"fix" the ordering on the strength of this ticket; it is already right.
+
+**WHAT IS REAL, and worse than a bad message: an already-applied payload cannot be told apart from a
+mis-numbered one, AND the launch is not gated on that answer.** Two separately-measured halves:
+
+(a) **THE MESSAGE INVITES THE WRONG ACTION.** The refusal reads "the block is numbered #7 but … already
+holds up to #7; the next block must be #8". After a successful apply those are indistinguishable, so the
+caller reads it as a retryable input error and "fixes" the number — which is exactly what the reporter
+did, producing run 2. A re-run of the same payload is NOT a retry, and the refusal must say so and name
+WHICH call applied it (the handoff's mtime/utc is the evidence). The absorbing state is knowable from
+content alone: a block whose number is already present AND whose body is byte-identical to the block at
+that number has already been applied.
+
+(b) **A REFUSAL AFTER A WRITE DOES NOT UNDO THE WRITE, AND THE LAUNCH IS NOT LAST.** Measured in the
+code, and it is WORSE than "guard after the launch": `write_atomic` for the guidance and the resume
+prompt sits at `:777-778`, then `raise Refusal("the compaction helper is missing")` at **`:803`** is
+still reachable, and only then does `Popen` run at `:812`. So a run can **write the prompt, refuse
+because the helper is missing, and return non-zero** while the caller was told nothing landed — and the
+reporter's "both the refusal and the launch happened" is consistent with any refusal raised between the
+launch and the return. **The helper launch must be the LAST action of `compact()`, after every write and
+every decidable check**, so "a guard that fires after the write cannot protect the write" is true
+structurally rather than per-guard. Note the ordering bug is INDEPENDENT of the launch: fixing only the
+launch order still leaves a refusal that fired after `:777-778`.
+
+**Consequence for the operator, worth stating plainly:** the classifier "which failures cost the most
+context" is knife-edge — a re-run against a just-compacted pane destroys the work the previous run did.
+
+**Fix sketch (purely mechanical, no new policy):** decide the already-applied case in step 1b/2 from
+CONTENT (same number AND identical body) and refuse it as `already applied at <utc>`, distinctly from
+mis-numbering; move `Popen` to the single last action of the function. Add a witness that a re-run of an
+applied payload writes NOTHING and launches NOTHING (the second half is the one no existing test asserts).
+
+## AGC-63 — a caller-relative `--prompt` is silently RE-ROOTED under `--state-dir`, and the verb then CREATES the doubled directory
+
+**State:** open, measured 2026-12-17 (relayed by `vbpub-wp-aio`, reproduced here) · **Severity:** medium
+(a silent path reinterpretation plus an untracked directory inside a tracked tree) · **Owner:**
+vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py:634` (`state_dir / name`), `:635` (the
+containment test), `:341-357` (`write_atomic`'s `mkdir(parents=True)`), `:610-628` (the docstring that
+says these "are file names within the state dir, not paths")
+
+**Measured, twice over.** The reporter passed `--prompt .controller-state/wp-aio/compact-prompt.txt` from
+the repo cwd. The helper received
+`/workspaces/vbpub/.controller-state/wp-aio/.controller-state/wp-aio/compact-prompt.txt` — the state dir
+joined onto a caller-relative path. **Reproduced here arithmetically:** `Path(state_dir) / name` nests
+that path INSIDE the root, so the containment test at `:635` **passes** (it only rejects escapes), and
+`write_atomic`'s `mkdir(parents=True)` then creates the doubled directory. `ctl` also SILENTLY copied the
+prompt there.
+**So this is a re-rooting defect, not a traversal defect** — the existing guard is doing its job on the
+case it was built for and does not see this one at all.
+
+**Why it matters beyond tidiness:** (a) a caller-supplied path is reinterpreted instead of used verbatim
+or refused, and the user cannot tell from the error or the receipt; (b) a compaction verb writes and
+CREATES a directory inside a tracked state tree as a side effect — the reporter had to remove it by hand
+to get a clean tree. The docstring at `:610-628` already asserts the intended contract ("these names are
+file names within the state dir, not paths"), so the implementation contradicts its own promise.
+
+**Decision needed (this is the part the reporter explicitly asked the controller to settle rather than
+guess):** the contract for these six `*_text`/target names should be ONE of —
+ (A) **bare filename only**: reject any name containing a separator, with the message naming the state
+     dir; simplest, matches the docstring, and no silent reinterpretation is possible; or
+ (B) **file name OR absolute path inside the state dir**: use an absolute path verbatim (still
+     containment-checked), and treat a name containing a separator as a caller error that says which
+     form to pass.
+(A) is the smaller change and removes the whole class; (B) is friendlier for the `--prompt` caller above.
+**Either way the verb must not create directories it was not asked to own**, and a refusal path must
+leave the tree byte-identical.
+
+**Not to be done:** do not widen the containment test to accept escapes; do not silently accept both
+forms "for convenience" (that is how the doubling happened).
