@@ -2564,15 +2564,30 @@ STATE it. AGC-41 (4) is the place.
 
 ## AGC-44 — context telemetry has NO Claude adapter: `advise` reads Pi only, and the controller's own session is the biggest sample we have
 
-**State:** PARTIAL — the adapter LANDED (`489272aa3`, merged 2026-12-16); wants 1 (except
-`is_sidechain`), 2, 3, 5 and 6 are measurably DONE, wants 1's `is_sidechain` and 4 (`lifetime`) are
-NOT. Measured 2026-12-17 on main: `src/agctl/context/claude_session.py` exists (245-line
-`read_claude_session_events`, `read_claude_compactions`) and is WIRED at `verbs.py:162`
-(`--claude-session`); `test_claude_session.py` carries **43** `def test_` entries. **`is_sidechain`
-appears NOWHERE** — not in `claude_session.py`, not in `pi_session.py`, not in the tests — so want
-1's "on every event so a lifetime can be scoped" is unmet (and the Pi adapter lacks it too, so the
-parity claim is half-made). **Want 4's `lifetime` verb is absent** (`grep -rn lifetime
-agctl/src/agctl/context/` finds only `role_profiles`). Originally operator-directed 2026-12-16
+**State:** DONE — wants 1-6 are all landed. The adapter landed in `489272aa3` (merged 2026-12-16)
+with wants 2, 3, 5 and 6; **the AGC-44 residue of 2026-12-17 landed wants 1 (`is_sidechain`) and 4
+(`context lifetime`)** (see `CHANGES.md` [Unreleased]). Measured before that residue, kept as the
+record of what was true then: `src/agctl/context/claude_session.py` existed (390-line file,
+`read_claude_session_events` and `read_claude_compactions`) and was WIRED at `verbs.py:162`
+(`--claude-session`); `test_claude_session.py` carried **43** `def test_` entries; `is_sidechain`
+appeared NOWHERE — not in `claude_session.py`, not in `pi_session.py`, not in the tests — so want
+1's "on every event so a lifetime can be scoped" was unmet (and the Pi adapter lacked it too, so
+the parity claim was half-made); want 4's `lifetime` verb was absent (`grep -rn lifetime
+agctl/src/agctl/context/` found only `role_profiles`). **Measured 2026-12-17 after the residue**
+(`run-gate tests`, tester-unified, `PYTHONPATH=src`: **1013 passed, 1 warning, 20 subtests**, 100%
+line+branch): every event from BOTH readers now carries `is_sidechain` and every request carries
+`tool_calls`; `src/agctl/context/lifetime.py` (252 lines) plus `verbs.py:239` `lifetime_view` give
+`agctl context lifetime` emitting `context-lifetime/1`; `test_claude_session.py` carries 48
+`def test_` entries and the new `test_lifetime.py` 13. **Remainder, recorded not closed:** the
+lifetime grouping key's `effort`, `blocks` and `task class` components are the literal `unknown`,
+because no canonical event carries them — Claude does record `effort`/`perTurnEffort` on an
+assistant response (38,038 of 38,051 measured entries) and Pi records `message.thinkingLevel`, but
+neither adapter emits it, and neither harness records the instruction block or task class. Emitting
+`effort` (in both adapters, by one named rule) is what would make that key comparable; until then
+`lifetime` groups by role and model only and says so in its `derivation`. Also noted while
+measuring: `context/transcript.py`'s `AGCTL_STATE` marker patterns have no `session_end` line, so
+neither transcript adapter can emit that ender (only a hand-authored event file can), even though
+`live.MARKERS` and `examples/context/events.jsonl` carry it. Originally operator-directed 2026-12-16
 (*"we need parity for claude as well!"*) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `src/agctl/context/pi_session.py` (`read_pi_session_events`, Pi v3 only), `src/agctl/context/verbs.py:148-160` (`--pi-session`), `docs/CONTEXT-ECONOMICS.md`, `scripts/controller/hooks/ctx-hooks.py` (the controller's own `[context]` notes)
 
 **Problem.** `agctl context advise` accepts normalized events OR a real Pi transcript, and nothing
@@ -2605,16 +2620,26 @@ carried out):** `~/.claude/projects/<project>/<sessionId>.jsonl`, one JSON objec
   optimum, then self-compact before auto fires" safe: the auto trigger is 267k, not 95%.
 
 **Wanted.**
-1. `src/agctl/context/claude_session.py` emitting the SAME canonical event dicts as
-   `pi_session.py` (session_start, request with the four token classes, marker, compaction), with
-   `is_sidechain` on every event so a lifetime can be scoped.
+1. **DONE 2026-12-17.** `src/agctl/context/claude_session.py` emits the SAME canonical event
+   dicts as `pi_session.py` (session_start, request with the four token classes, marker,
+   compaction), with `is_sidechain` on every event so a lifetime can be scoped: Claude's own
+   entry flag (absent = main chain, non-boolean refused with its line, a response may not mix
+   chains), and `false` on every Pi event because Pi records no such field (measured over 12 real
+   v3 sessions, 3,433 records). Every request also carries `tool_calls`.
 2. Markers: keep the "user-role text only" rule — it is what both harnesses can carry — and refuse
    a marker found in `thinking`, `tool_result` or a quoted file (the REVIEW.md phase-contract
    section, now at `docs/reviews/REVIEW-2026-12-06-compaction-simulator-v2.md`, is the spec).
 3. Emit a `compaction` canonical event from `compactMetadata`, so the economics can price a REAL
    reset (preTokens/postTokens/durationMs) instead of estimating one.
-4. A `lifetime` verb (or `analyze --profiles`): group events into resume→yield intervals and
-   compare them per `(role, model, effort, blocks, task class)` (decision §4g).
+4. **DONE 2026-12-17** as `agctl context lifetime` (in the existing `context` surface, the
+   smaller change: it takes the same `--events`/`--pi-session`/`--claude-session` inputs as
+   `advise` and needs no config). It groups events into resume→yield intervals per decision §4g —
+   a lifetime ends at `handoff_complete`, `in_place_compaction` or `session_end`, and
+   `preparing_handoff` stays inside it — and reports per interval the four token classes, the
+   tool-call count, `closed`/`closed_by` and the key `(role, model, effort, blocks, task class)`.
+   Chains are keyed by `(session_id, is_sidechain)`, so a subagent's interval is never pooled with
+   its parent's. `role`/`model` come from that chain's own `session_start`; the other three are
+   the literal `unknown` (see the Remainder in State) rather than a substituted guess.
 5. Fixtures from THIS session's shape, with the content stripped: a small .jsonl with usage,
    two markers, one `compactMetadata`. Never commit a real transcript.
 6. Tests on the registered agctl lane; the reader must refuse an unknown entry shape by

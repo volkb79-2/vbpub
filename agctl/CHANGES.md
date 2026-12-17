@@ -6,6 +6,38 @@ All notable changes to `agctl` are recorded here.
 
 - AGC-61 adds `ctl state prune` for plan-bound, atomic multipart STATE section edits with protected pointers and before/after receipts.
 
+### Context: `is_sidechain` on every canonical event, and a `context lifetime` verb (AGC-44 residue)
+- **AGC-44 want 1 is landed.** Both readers now put `is_sidechain` on EVERY canonical event they
+  emit — `session_start`, every marker (including the `in_place_compaction` one derived from
+  `compactMetadata`), and every request. Claude's value is the entry's own `isSidechain` flag,
+  read as `false` when the entry states none (measured 2026-12-17, keys only: a main transcript
+  carries `false` on its user/assistant/system/attachment entries and no key on its filler
+  entries, while a `<sessionId>/subagents/agent-*.jsonl` transcript carries `true` on those same
+  four types — 984 such files on this host); a non-boolean value is refused with its line, and
+  one response may not mix sidechain and main-chain content-block lines. **Pi records no such
+  field at all** (measured 2026-12-17 over 12 real v3 sessions, 3,433 records of the seven entry
+  types the format uses; the only parent-like key is `parentId`, the in-session entry tree), so
+  the Pi reader states `false` on every event and its docstring carries that measurement instead
+  of leaving a bare literal.
+- Every request also carries `tool_calls`, counted from Claude's `tool_use` blocks over the
+  response's content-block group (1–11 per response measured) and from Pi's `toolCall` blocks on
+  the finalized assistant message (19 of 19 `toolUse` messages carried one; 19 `toolResult`
+  messages matched them, `pending` streaming messages are skipped before the count).
+- **AGC-44 want 4 is landed** as `agctl context lifetime` (a new verb in the existing
+  `agctl context` surface, not a new top-level command, because it reads the same three inputs
+  `advise` does and needs no configuration). It groups events into resume-to-yield intervals
+  following decision §4g: a lifetime ends at `handoff_complete` (a completed self-yield),
+  `in_place_compaction` or `session_end`, and `preparing_handoff` stays inside the interval it
+  ends. Each interval reports its four token classes, its tool-call count, `closed`/`closed_by`
+  and the grouping key `(role, model, effort, blocks, task class)`. Chains are keyed by
+  `(session_id, is_sidechain)`, so a subagent's interval is never pooled with its parent's.
+  `role`/`model` come from that chain's own `session_start`; `effort`, `blocks` and `task_class`
+  are the literal `unknown` with their reason in `derivation` — the event surface carries none of
+  them, and a substituted guess is the defect, not the fix. Output schema is
+  `context-lifetime/1`; `examples/context/events.jsonl` gained the now-required
+  `is_sidechain`, and README, DESIGN-GUIDE, CONSUMERS and CONTEXT-ECONOMICS are updated with the
+  new event keys and verb.
+
 ### Shipped defaults are named `.defaults.toml`, and `~/.config/agctl/` decides (AGC-45)
 - The three registry files are renamed `providers.defaults.toml`, `routes.defaults.toml` and
   `accounts.defaults.toml`. `.sample` read as "copy this", which is the opposite of what they are:
