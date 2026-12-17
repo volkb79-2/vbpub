@@ -298,9 +298,20 @@ else
   thread_id=''
   [[ ! -r $route_file ]] || route_value=$(<"$route_file")
   implementer_account=''
+  # A ChatGPT-SUBSCRIPTION implementer names its account in its own route record, exactly as
+  # `pi-impl.sh:1325-1335` derives it (`od_account=${route#openai-codex-}`). Mirror that mapping
+  # HERE, before the thread fallback, because that fallback CANNOT succeed for these routes: a
+  # subscription route writes no Open Design thread map, so `find-thread-account` answers exit 1
+  # and the wrapper reported "no account is recorded" about a record that names it plainly
+  # (AGC-47). The reviewer is then the OTHER subscription, the same alternation the deepseek arms
+  # below use, so an implementer and its reviewer never share an account.
+  subscription_implementer=''
   case $route_value in
     deepseek-pi-volker | deepseek-volker) implementer_account=volker ;;
     deepseek-pi-github2 | deepseek-github2) implementer_account=github2 ;;
+    openai-codex-volker | openai-codex-github2)
+      subscription_implementer=${route_value#openai-codex-}
+      ;;
     *)
       # A route that names no Open Design account in its own record: `luna`,
       # `sol` and `opencode` never do, and a `.route` that is missing or garbled
@@ -328,18 +339,33 @@ else
       fi
       ;;
   esac
-  if [[ -z $implementer_account ]]; then
-    echo "cannot determine the Open Design account of implementer run $implementer" >&2
-    echo "  $route_file: ${route_value:-missing}" >&2
-    echo "  $thread_file: ${thread_id:-missing}" >&2
-    echo '  pin the review account with --account volker|github2 instead' >&2
-    exit 2
+  if [[ -n $subscription_implementer ]]; then
+    # The subscription reviewer is the OTHER account's subscription, stated as a route directly:
+    # there is no Open Design account to alternate and no thread map to consult.
+    case $subscription_implementer in
+      volker) review_route=openai-codex-github2 ;;
+      github2) review_route=openai-codex-volker ;;
+      *) echo "implementer run $implementer recorded subscription route '$route_value', whose account is not volker or github2" >&2; exit 2 ;;
+    esac
+    echo "implementer run $implementer is a ChatGPT subscription ('$route_value'); reviewing on the other subscription '$review_route'" >&2
+  else
+    if [[ -z $implementer_account ]]; then
+      echo "cannot determine the Open Design account of implementer run $implementer" >&2
+      echo "  $route_file: ${route_value:-missing}" >&2
+      echo "  $thread_file: ${thread_id:-missing}" >&2
+      # The message says what is TRUE. A route that names no Open Design or subscription account
+      # (luna, sol, opencode, or a garbled record) is a different fact from "the thread carries
+      # none", and the old single sentence conflated them (AGC-47 defect 2).
+      echo '  this route names neither an Open Design account nor a ChatGPT subscription, so no account can be derived from it' >&2
+      echo '  pin the review account with --account volker|github2 instead' >&2
+      exit 2
+    fi
+    case $implementer_account in
+      volker) review_account=github2 ;;
+      github2) review_account=volker ;;
+      *) echo 'account lookup returned an invalid account' >&2; exit 2 ;;
+    esac
   fi
-  case $implementer_account in
-    volker) review_account=github2 ;;
-    github2) review_account=volker ;;
-    *) echo 'account lookup returned an invalid account' >&2; exit 2 ;;
-  esac
 fi
 review_route=${review_route:-deepseek-pi-$review_account}
 
