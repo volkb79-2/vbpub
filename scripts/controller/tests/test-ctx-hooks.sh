@@ -744,6 +744,32 @@ CTX_HANDOFF_FILE="$ROOT/state-ro/HANDOFF.md" run "$ROOT/envh.out" session-start 
   --state-dir "$ROOT/state-ro2" --extract "$BIN/fake-extract"
 contains "$ROOT/envh.out" 'NEW-LIST-MARKER-ONE' 'CTX_HANDOFF_FILE points the hook at another handover file'
 
+# AGC-41: a session with a ROLE, a state dir and NO handover must be told "no handover yet", and
+# must NEVER be handed the MAIN controller's first action. The fixture is the shape of the real
+# failure (measured 2026-12-16): main's handover carried a hostile FIRST ACTION, and a fresh
+# project controller was told to run it -- another project's gate work.
+# NOTE which file is "main's": for the MAIN role the hook reads `<state>/HANDOFF.md` (the central
+# one), so that is where the hostile main marker goes. Putting it in `<state>/main/HANDOFF.md`
+# would have made the negative assertions pass for the WRONG reason -- the file was never read
+# by anyone. (Measured: the first version of this fixture did exactly that, and the positive
+# control below is what caught it.)
+RO2_STATE=$ROOT/state-agc41
+mkdir -p "$RO2_STATE/brand-new"
+printf '## 2026-12-16T00:00Z — brand-new state\n' > "$RO2_STATE/brand-new/STATE.md"
+printf '## RESUME HERE #2\nFIRST ACTION: HOSTILE-MAIN-FIRST-ACTION isolate another project gate\nREAD FIRST: MAIN-ONLY-MARKER\n' \
+  > "$RO2_STATE/HANDOFF.md"
+# role given as a pi managed-pane alias, which is how a project controller is really named
+CTX_ROLE='' PI_CTL_NAME='vbpub-brand-new' run "$ROOT/agc41.out" session-start "$MAIN_JSON" \
+  --state-dir "$RO2_STATE" --extract "$BIN/fake-extract"
+not_contains 'HOSTILE-MAIN-FIRST-ACTION' 'a project role is not handed MAIN first-action' "$ROOT/agc41.out"
+not_contains 'MAIN-ONLY-MARKER' 'nor main handover READ FIRST list' "$ROOT/agc41.out"
+contains "$ROOT/agc41.out" 'NO HANDOVER YET for brand-new' 'the absence is REPORTED, not substituted'
+contains "$ROOT/agc41.out" "$RO2_STATE/brand-new/HANDOFF.md" 'the report NAMES this role handover path'
+# and the SAME fixture for a main session still reads main material, so the fix did not just silence it
+CTX_ROLE='main' PI_CTL_NAME='' run "$ROOT/agc41-main.out" session-start "$MAIN_JSON" \
+  --state-dir "$RO2_STATE" --extract "$BIN/fake-extract"
+contains "$ROOT/agc41-main.out" 'HOSTILE-MAIN-FIRST-ACTION' 'a main session DOES get main handover first action'
+
 # 10d3. PreCompact tells the summariser how old the handover is and what merged since.
 GREPO=$ROOT/grepo
 git init -q "$GREPO"
