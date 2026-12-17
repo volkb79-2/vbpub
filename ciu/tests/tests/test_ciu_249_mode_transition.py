@@ -51,7 +51,7 @@ def _run_cmd(monkeypatch, *, ps=(0, CID + "\n"), inspect=(0, None), rm=(0, "")):
 
     ``ps`` is ``(returncode, stdout, stderr)``: a failed ``docker ps`` reports
     its reason on **stderr**, which is the stream the product reads
-    (``engine.py:1354-1356``).
+    (``engine.py:1353-1357``).
     """
     calls: list[list[str]] = []
     ps_stderr = ps[2] if len(ps) > 2 else ""
