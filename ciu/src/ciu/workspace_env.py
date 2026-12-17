@@ -2252,7 +2252,14 @@ def generate_ciu_env(
         # A CIU env can be generated before a Git repository exists in a
         # scaffold. The path-only derivation above is still deterministic; the
         # next Git-backed generation supplies the full workspace/root pair.
-        if git_context_expected:
+        # CIU-163/CIU-222: a fresh `git init` (a repository with no commit, so
+        # `git rev-parse HEAD` fails while every other repository fact answers)
+        # is that same state, and is tolerated for the same reason. A
+        # repository that exists and cannot be read at all stays a loud
+        # [S2.8] refusal.
+        from . import worktree
+
+        if git_context_expected and not worktree.repository_without_commit(repo_root):
             raise WorkspaceEnvError(
                 f"[S2.8] cannot derive the workspace identity from the git checkout "
                 f"at {repo_root}: {exc}. A git checkout needs at least one commit "

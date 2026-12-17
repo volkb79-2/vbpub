@@ -50,7 +50,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 from cli_extended import procio
 
@@ -1814,26 +1814,86 @@ OWNERSHIP_LABEL_INSTANCE = "ciu.instance"
 OWNERSHIP_LABEL_REPO_ROOT = "ciu.repo-root"
 
 
+def _record_describes_root(record_path: Path, root: Path) -> bool:
+    """True when *record_path*'s S16 record names *root* as its OWN CIU root.
+
+    A record found ABOVE this process's CIU root is accepted only when it
+    PROVES the root belongs to it: the record's own ``git_worktree_path`` +
+    ``ciu_root_offset`` is exactly how CIU derives a family's CIU roots
+    (:func:`worktree.primary_ciu_root`), so a record of some OTHER checkout
+    (a nested repository inside a managed worktree, say) cannot be mistaken
+    for this one. An unreadable or malformed candidate is skipped for the same
+    reason: it cannot prove anything, and a label is worse than no label.
+    """
+    try:
+        record = worktree.read_instance_record(record_path)
+        claimed = (record.git_worktree_path / record.ciu_root_offset).resolve()
+    except (OSError, worktree.WorktreeError):
+        return False
+    return claimed == Path(root).resolve()
+
+
+def _instance_record_root(repo_root: Path) -> tuple[Path, Path] | None:
+    """The S16 instance record that describes this root, with its location.
+
+    ONE root-INDEPENDENT rule (SPEC S16.9), used instead of "./record at this
+    exact path" — that lookup missed every project whose CIU root sits BELOW
+    its Git top-level, where the record legitimately lives (CIU-252).
+
+    1. this root itself — the explicit ``--root-folder`` when one was given,
+       else the root :func:`workspace_env.resolve_env_root` selected;
+    2. else a walk UP to the nearest ancestor CIU root (one carrying
+       ``ciu.global.defaults.toml.j2``) that ALSO carries the record;
+    3. else the record's OWN location, at the nearest ancestor that carries a
+       record describing this root with no CIU root marker beside it.
+
+    A root with no record anywhere above it is a PRIMARY or unmanaged
+    checkout and gets ``None`` — the same answer as before, unchanged.
+    Nothing here needs Git: a standalone non-Git root (CIU-163/CIU-222)
+    carries its record at its own root and is found by rule 1.
+    """
+    root = Path(repo_root).resolve()
+    own_record = root / worktree.WORKTREE_INSTANCE_RECORD
+    if own_record.is_file():
+        return root, own_record
+
+    marker_root: tuple[Path, Path] | None = None
+    record_root: tuple[Path, Path] | None = None
+    for ancestor in root.parents:
+        record = ancestor / worktree.WORKTREE_INSTANCE_RECORD
+        if not record.is_file() or not _record_describes_root(record, root):
+            continue
+        if record_root is None:
+            record_root = (ancestor, record)
+        if marker_root is None and (ancestor / GLOBAL_CONFIG_DEFAULTS).exists():
+            marker_root = (ancestor, record)
+    return marker_root or record_root
+
+
 def workspace_ownership_labels(repo_root: Path) -> dict[str, str] | None:
     """The S16.9 ownership label pair for THIS checkout, or ``None``.
 
     ``None`` — meaning "stamp nothing, behave exactly as before" — for any
-    checkout that is not a MANAGED worktree instance, i.e. that carries no
-    ``ciu.worktree-instance.json``. A PRIMARY checkout's resources are
-    deliberately left unlabeled by this package: labels are the input to a
-    future destructive verb, and widening what that verb can see to include
-    the primary workspace is a decision that needs its own package, not a
-    side effect of this one.
+    checkout that is not a MANAGED worktree instance, i.e. that has no
+    ``ciu.worktree-instance.json`` describing it (see
+    :func:`_instance_record_root` for the one root-independent lookup). A
+    PRIMARY checkout's resources are deliberately left unlabeled by this
+    package: labels are the input to a future destructive verb, and widening
+    what that verb can see to include the primary workspace is a decision that
+    needs its own package, not a side effect of this one.
 
-    Both values are read from THIS workspace's OWN
-    ``ciu.instance.generated.toml`` by EXACT PATH (CIU-75) — never
-    from the legacy ``ciu.env`` export, and never from the ambient process
-    environment, which a shell that sourced a sibling checkout's ciu.env
-    carries (the CIU-41 species of contamination). Mislabeling here would be
-    worse than not labeling: it would attribute one instance's containers to
+    The label VALUES are read from THIS workspace's OWN
+    ``ciu.instance.generated.toml`` at *repo_root* by EXACT PATH (CIU-75) —
+    never from the legacy ``ciu.env`` export, and never from the ambient
+    process environment, which a shell that sourced a sibling checkout's
+    ciu.env carries (the CIU-41 species of contamination). *repo_root* is the
+    CIU root (where ``ciu env generate`` wrote those facts, and where
+    ``deploy._clean_owner`` reads them back), NOT the record's location: the
+    two differ whenever the record sits above a deep CIU root, and reading
+    the facts anywhere else would attribute one instance's containers to
     another checkout's root.
     """
-    if not (repo_root / worktree.WORKTREE_INSTANCE_RECORD).is_file():
+    if _instance_record_root(repo_root) is None:
         return None
     facts_path = generated_facts_path(repo_root)
     values = read_generated_facts(repo_root)
@@ -2049,7 +2109,11 @@ def _labelable_top_level(doc: dict, key: str) -> list[str]:
 
 
 def write_ownership_overlay(
-    stack_dir: Path, compose_yaml_text: str, labels: dict[str, str]
+    stack_dir: Path,
+    compose_yaml_text: str,
+    labels: dict[str, str],
+    *,
+    merged_compose_texts: Iterable[str] = (),
 ) -> Path | None:
     """Write the S16.9 ownership fragment for one stack; ``None`` if nothing
     to label.
@@ -2058,23 +2122,45 @@ def write_ownership_overlay(
     composefile.py's overlay generation is untouched. Labels use the LIST
     form (``- k=v``) the shipped compose templates already use, so the base
     file and this fragment are the same shape for compose's merge.
+
+    *merged_compose_texts* are the compose documents merged AFTER the base
+    render — a mode's own rendered overlays (CIU-249). CIU-252 measured the
+    consequence of labelling the base only: a mode's own service carries no
+    ``ciu.instance`` label, so ``_owner_verdict`` refuses it as unlabelled and
+    `ciu down` cannot stop a container `ciu up --mode` started moments
+    earlier. The fragment therefore covers the MERGED service set (and the
+    merged top-level volumes/networks), not just the base one. Compose's own
+    merge order keeps this fragment last, so these labels still win over any
+    label a mode template carries itself.
     """
     import yaml as _yaml
 
     doc = _yaml.safe_load(compose_yaml_text) or {}
     if not isinstance(doc, dict):
         return None
+    parts: list[dict] = [doc]
+    for text in merged_compose_texts:
+        merged = _yaml.safe_load(text) or {}
+        if isinstance(merged, dict):
+            parts.append(merged)
     entries = [f"{key}={value}" for key, value in sorted(labels.items())]
-    services = doc.get("services")
+    services: set[str] = set()
+    volumes: set[str] = set()
+    networks: set[str] = set()
+    for part in parts:
+        block = part.get("services")
+        if isinstance(block, dict):
+            services.update(str(name) for name in block)
+        volumes.update(_labelable_top_level(part, "volumes"))
+        networks.update(_labelable_top_level(part, "networks"))
     fragment: dict[str, Any] = {}
-    if isinstance(services, dict) and services:
+    if services:
         fragment["services"] = {
-            str(name): {"labels": list(entries)} for name in services
+            name: {"labels": list(entries)} for name in sorted(services)
         }
-    for key in ("volumes", "networks"):
-        names = _labelable_top_level(doc, key)
+    for key, names in (("volumes", volumes), ("networks", networks)):
         if names:
-            fragment[key] = {name: {"labels": list(entries)} for name in names}
+            fragment[key] = {name: {"labels": list(entries)} for name in sorted(names)}
     if not fragment:
         return None
 
@@ -3073,6 +3159,7 @@ def main_execution(
         # base render and says so (never a silent no-op). The rendered artifact
         # lives in .ciu/rendered/, which `reset_service` already tears down.
         mode_file_args: list[str] = []
+        mode_overlay_texts: list[str] = []
         for template_name in (mode.compose_templates if mode is not None else ()):
             mode_source = working_dir / template_name
             if not mode_source.is_file():
@@ -3097,6 +3184,7 @@ def main_execution(
             # S4.22: the mode overlay is compose text this stack will run, so
             # it gets the same secret leak scan the base render gets.
             composefile.leak_scan(mode_text, materialized)
+            mode_overlay_texts.append(mode_text)
             mode_file_args.append(
                 composefile.write_rendered_mode_overlay(
                     working_dir, template_name, mode_text
@@ -3149,7 +3237,10 @@ def main_execution(
         # generated artifact.
         ownership_labels = workspace_ownership_labels(repo_root)
         ownership_path = (
-            write_ownership_overlay(working_dir, rendered_compose, ownership_labels)
+            write_ownership_overlay(
+                working_dir, rendered_compose, ownership_labels,
+                merged_compose_texts=mode_overlay_texts,
+            )
             if ownership_labels is not None
             else None
         )
