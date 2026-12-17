@@ -529,11 +529,29 @@ def resolve_repo_root(args: argparse.Namespace, state: Path | None) -> Path | No
     return None if state is None else state.parent
 
 
-def resolve_handoff(args: argparse.Namespace, state: Path | None) -> Path | None:
+def resolve_handoff(args: argparse.Namespace, state: Path | None, role: str | None = None) -> Path | None:
+    """The handover file THIS session is entitled to read (AGC-41).
+
+    Explicit wins. Otherwise the path is DERIVED FROM THE ROLE, by the same rule
+    `plan_path` uses for the plan: a project role reads `<state>/<role>/HANDOFF.md`,
+    main reads `<state>/HANDOFF.md`. Before this, the hook returned MAIN's path for
+    EVERY session, so a fresh project controller was handed the main controller's
+    FIRST ACTION -- another project's gate work. Measured 2026-12-16 on a new
+    `wp-aio` controller whose first instruction was "isolate the AGC-33 gate
+    failure". That is active misdirection, not a documentation gap.
+
+    A project role's path is returned whether or not the file exists: `read_order`
+    then reports "no handover yet", which is the truth, instead of substituting
+    another project's material. The main fallback is reachable only when the role
+    IS main, or when the role is unresolvable (and then `read_order` says so).
+    """
     explicit = args.handoff_file or os.environ.get("CTX_HANDOFF_FILE")
     if explicit:
         return Path(explicit).expanduser()
-    return None if state is None else state / "HANDOFF.md"
+    if state is None:
+        return None
+    role = role or resolve_plan_role()[0]
+    return state / "HANDOFF.md" if role == "main" else state / role / "HANDOFF.md"
 
 
 def resolve_extract(args: argparse.Namespace) -> list[str]:
@@ -1246,11 +1264,27 @@ def read_order(handoff: Path | None, state: Path, repo: Path | None = None) -> s
             f"run `{resume_read} <role>` as your first command. A role is present only while "
             f"{state}/<role>/STATE.md is a readable regular file (symlinks are refused)."
         )
-    out = [
-        "CONTROLLER RESUME (printed by the SessionStart hook).",
-        role_rule,
-        f"HANDOVER LIST OF THE MAIN CONTROLLER ({main}) ONLY:",
-    ]
+    out = ["CONTROLLER RESUME (printed by the SessionStart hook).", role_rule]
+    # AGC-41: the handover list belongs to MAIN, so it is labelled with main's name for every
+    # session -- but its CONTENT may only be main's. When this session's own handover is a
+    # different file, main's first action must never appear here: that is how a fresh project
+    # controller was told to run another project's gate work.
+    role = resolve_plan_role()[0]
+    own_main_handoff = state / "HANDOFF.md"
+    if handoff is not None and role != "main" and Path(handoff) != own_main_handoff:
+        out.append(f"HANDOVER FOR YOUR ROLE ({role}) -- main's list is NOT yours:")
+        if Path(handoff).is_file() and block:
+            out.append(f"Newest handover: {handoff} -- {header}")
+            out.append("\n".join(lines[1:])[:3000])
+        else:
+            out.append(
+                f"NO HANDOVER YET for {role}: {handoff} does not exist, so this session has never been "
+                "handed over. Read your STATE.md and your plan, then write one (`controller-handover` skill "
+                "or `ctl compact`). Do NOT substitute the main controller's handover: it describes a "
+                "different project's work."
+            )
+        return "\n".join(out + [REALITY_CHECK])
+    out.append(f"HANDOVER LIST OF THE MAIN CONTROLLER ({main}) ONLY:")
     action = next((line for line in lines[1:] if line.startswith("FIRST ACTION")), "")
     if action:
         out.append(action[:600])
@@ -1790,7 +1824,8 @@ def run(mode: str, args: argparse.Namespace) -> int:
     transcript = transcript_of(hook)
     fill = last_assistant(transcript)[0]
     repo = resolve_repo_root(args, state)
-    handoff = resolve_handoff(args, state)
+    # The role decides WHICH handover: a project controller must not be handed main's (AGC-41).
+    handoff = resolve_handoff(args, state, resolve_plan_role()[0])
     budget = args.budget_tokens or env_int("CTX_READBACK_BUDGET_TOKENS", READBACK_BUDGET_TOKENS)
     tail = args.tail_prose_tokens
     if tail is None:
