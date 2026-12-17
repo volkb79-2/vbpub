@@ -200,8 +200,8 @@ receipt_value() { # <file> <key>
 }
 
 # `receipt_field FILE KEY` -> the value, or empty when the receipt does not
-# exist. `receipt_value` on a missing file would read that file's status, so
-# every optional lookup goes through this one.
+# exist. Calling `receipt_value` on a missing file makes `sed` fail, and under
+# `set -e` that aborts the script, so every optional lookup goes through this.
 receipt_field() { # <file> <key>
     if [ -f "$1" ]; then
         receipt_value "$1" "$2"
@@ -413,11 +413,11 @@ cmd_configure() {
     if [ "$init_status" != "ok" ]; then
         die "configure: the last init did not succeed (STATUS=$init_status at step '$(receipt_value "$RUN_DIR/init.receipt" STEP)'); run 'bootstrap.sh init' first"
     fi
-    # 3. Only now is state written and the one-shot allowed to run. The MISSION
-    #    input must exist before the job starts (it copies it into the volume),
-    #    but the APPLIED set is a POSTCONDITION: it is recorded only after the
-    #    job's receipt says ok, so a failed configure cannot leave a state that
-    #    `status` calls "published" and `up` publishes.
+    # 3. Only now is state written and the one-shot allowed to run. The drop-in
+    #    SOURCE must exist before the job starts (the job copies it into the
+    #    volume), but the APPLIED set is a POSTCONDITION: it is recorded only
+    #    after the job's receipt says ok, so a failed configure cannot leave a
+    #    state that `status` calls "published" and `up` publishes.
     ensure_state_dir
     "$WP_AIO_PYTHON" "$HELPER" --hosts="$joined" --write-mu-plugin "$RUN_DIR/wp-aio-urls.php" >/dev/null ||
         die "could not write the allowlist drop-in to $RUN_DIR/wp-aio-urls.php"
