@@ -21,6 +21,10 @@
    swapped for PHYSICAL_REPO_ROOT. Paths outside the checkout never reach here
    (bootstrap.sh refuses them). #}
 {% set export_host_path = physical_root ~ export_path.replace(repo_root, '', 1) if (repo_root and export_path.startswith(repo_root)) else export_path %}
+{% set restore_path = env.WP_AIO_RESTORE_PATH if (env.WP_AIO_RESTORE_PATH is defined and env.WP_AIO_RESTORE_PATH) else '' %}
+{# Same host-path swap as the WXR export: bootstrap.sh refused a path outside
+   the CIU root, so the checkout prefix is the only part to translate. #}
+{% set restore_host_path = physical_root ~ restore_path.replace(repo_root, '', 1) if (repo_root and restore_path.startswith(repo_root)) else restore_path %}
 {% set canonical = env.WP_AIO_CANONICAL_HOST if (env.WP_AIO_CANONICAL_HOST is defined and env.WP_AIO_CANONICAL_HOST) else wp_aio.public_host %}
 services:
   wp-cli-init:
@@ -58,6 +62,12 @@ services:
       WP_AIO_DB_INTERVAL: "{{ wp_aio.health.interval }}"
       # Empty means "install an empty site": no export, no import step.
       WP_AIO_IMPORT_FILE: "{% if export_path %}/wp-aio-import/export.xml{% endif %}"
+      # `init --restore` dispatches the entrypoint to the full-site reader
+      # (hooks/restore_wordpress.sh); empty means the WXR/empty path above.
+      WP_AIO_RESTORE_FILE: "{% if restore_path %}/wp-aio-restore/archive.wpress{% endif %}"
+      WP_AIO_THEME_FROM_PACKAGE: "{{ env.WP_AIO_THEME_FROM_PACKAGE }}"
+      WP_AIO_RESTORE_SPACE_MARGIN: "{{ env.WP_AIO_RESTORE_SPACE_MARGIN }}"
+      WP_AIO_WP_ROOT: "/var/www/html"
     volumes:
       - wordpress_data:/var/www/html
       # The hook scripts themselves, read-only, so the nested path in the
@@ -71,6 +81,11 @@ services:
       # The WXR export. The wrapper refuses a path outside the CIU root and a
       # missing file, so this bind never silently mounts an empty directory.
       - "{{ export_host_path }}:/wp-aio-import/export.xml:ro"
+{% endif %}
+{% if restore_path %}
+      # The full-site archive, read-only, under the same rule as the export:
+      # the wrapper validated the content and refused a path outside the root.
+      - "{{ restore_host_path }}:/wp-aio-restore/archive.wpress:ro"
 {% endif %}
     networks:
       # `private` reaches the database; `bootstrap_egress` reaches the plugin
