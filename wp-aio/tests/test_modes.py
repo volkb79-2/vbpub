@@ -87,6 +87,7 @@ def _overlay(path: Path, **env: str) -> dict[str, Any]:
         "WP_AIO_RESTORE_PATH": "",
         "WP_AIO_THEME_FROM_PACKAGE": "0",
         "WP_AIO_RESTORE_SPACE_MARGIN": "10",
+        "WP_AIO_PREVIOUS_HOSTS": "",
     }
     base_env.update(env)
     return yaml.safe_load(
@@ -277,6 +278,17 @@ def test_configure_overlay_declares_a_contained_one_shot() -> None:
     assert service["security_opt"] == ["no-new-privileges:true"]
     assert service["entrypoint"] == ["/bin/sh", "/wp-aio/hooks/configure_wordpress.sh"]
     assert "WP_AIO_DOMAINS" in service["environment"]
+    # The previous applied set is what lets the job clean up a DROPPED domain.
+    assert service["environment"]["WP_AIO_PREVIOUS_HOSTS"] == "", (
+        "a first configure passes no previous set, and empty means exactly that"
+    )
+
+
+def test_configure_overlay_passes_the_previous_host_set_trimmed() -> None:
+    service = _overlay(
+        CONFIGURE_OVERLAY, WP_AIO_PREVIOUS_HOSTS=" a.example , b.example "
+    )["services"]["wp-cli-configure"]
+    assert service["environment"]["WP_AIO_PREVIOUS_HOSTS"] == "a.example b.example", service["environment"]
 
 
 # --------------------------------------------------------------------------
@@ -560,6 +572,47 @@ def test_configure_upgrades_a_plain_http_canonical(tmp_path: Path) -> None:
     ), _wp_calls(tmp_path)
 
 
+def test_configure_rewrites_stored_links_to_a_domain_dropped_from_the_set(tmp_path: Path) -> None:
+    """Finding 9: configure rewrote only the current origin and the NEW set.
+
+    `configure --domain a --domain b`, then `configure --domain a`: content
+    edited while b was active still says `https://b/...`, b stops routing, and
+    the pages link to a dead host -- with an ok receipt. The previous applied
+    set is the missing fact, and the wrapper hands it over as
+    `WP_AIO_PREVIOUS_HOSTS`.
+    """
+    state_dir, env = _configured_env(tmp_path, "a.example", "a.example")
+    env["WP_AIO_PREVIOUS_HOSTS"] = "a.example b.example"
+    (tmp_path / "content.txt").write_text(
+        "https://b.example/a-page\nhttps://a.example/kept\n", encoding="utf-8"
+    )
+    (Path(env["STUB_STATE"])).write_text(
+        "home=https://a.example\nsiteurl=https://a.example\n", encoding="utf-8"
+    )
+    result = _run_hook(CONFIGURE_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    rows = (tmp_path / "content.txt").read_text(encoding="utf-8")
+    assert "b.example" not in rows, f"a dropped domain's stored links were left behind: {rows}"
+    assert "https://a.example/a-page" in rows, rows
+    assert any(
+        call.startswith("search-replace https://b.example https://a.example")
+        for call in _wp_calls(tmp_path)
+    ), _wp_calls(tmp_path)
+    # The receipt count is named for what it counts: origins TARGETED, not rows
+    # changed (`wp search-replace` is not asked for a total here).
+    receipt = _receipt(state_dir, "configure")
+    assert "REWRITE_TARGETS" in receipt, f"the receipt must name its count: {receipt}"
+    assert "REWRITTEN" not in receipt, f"the old name claimed changed rows: {receipt}"
+
+    # Once the host is no longer in the previous set, a repeat does not re-scan
+    # it: the old code ran the non-canonical passes again on every repeat.
+    (tmp_path / "wp.log").write_text("", encoding="utf-8")
+    env["WP_AIO_PREVIOUS_HOSTS"] = "a.example"
+    result = _run_hook(CONFIGURE_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    assert [call for call in _wp_calls(tmp_path) if "b.example" in call] == [], _wp_calls(tmp_path)
+
+
 def test_init_hook_refuses_a_second_import_on_an_installed_site(tmp_path: Path) -> None:
     """Re-`init --export` performed NO import and still reported success (finding 3).
 
@@ -671,9 +724,9 @@ printf '%s\\n' "$*" >> "$STUB_CIU_LOG"
 if [ "$1 $2" = "up --mode" ]; then
   printf '[INFO] [CIU-249] mode %s: merged ciu.compose.%s.yml.j2\\n' "$3" "$3"
   if [ -n "${STUB_ENV_LOG:-}" ]; then
-    printf 'EXPORT=%s RESTORE=%s THEME=%s MARGIN=%s\\n' \
+    printf 'EXPORT=%s RESTORE=%s THEME=%s MARGIN=%s PREVIOUS=%s\\n' \
       "${WP_AIO_EXPORT_PATH-}" "${WP_AIO_RESTORE_PATH-}" "${WP_AIO_THEME_FROM_PACKAGE-}" \
-      "${WP_AIO_RESTORE_SPACE_MARGIN-}" >> "$STUB_ENV_LOG"
+      "${WP_AIO_RESTORE_SPACE_MARGIN-}" "${WP_AIO_PREVIOUS_HOSTS-}" >> "$STUB_ENV_LOG"
   fi
   if [ -n "${STUB_CIU_RECEIPT_MODE:-}" ] && [ "$3" = "$STUB_CIU_RECEIPT_MODE" ]; then
     mkdir -p "$STUB_CIU_RECEIPT_DIR"
@@ -905,6 +958,33 @@ def test_wrapper_up_publishes_a_set_whose_configure_succeeded(tmp_path: Path) ->
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
     assert _ciu_calls(tmp_path) == ["up"], _ciu_calls(tmp_path)
     assert "alpha.example beta.example" in result.stdout, result.stdout
+
+
+def test_wrapper_hands_the_previous_applied_set_and_never_an_ambient_one(tmp_path: Path) -> None:
+    """The job can only rewrite a dropped domain if the wrapper tells it what
+    was applied before, and the value must come from the record, not the shell."""
+    env = _wrapper_env(tmp_path)
+    env["STUB_CIU_RECEIPT_MODE"] = "configure"
+    env["WP_AIO_PREVIOUS_HOSTS"] = "ambient.example"
+    _init_receipt(tmp_path)
+    run_dir = _run_dir(tmp_path)
+    (run_dir / "domains.env").write_text(
+        "CANONICAL=alpha.example\nHOSTS=alpha.example beta.example\nAPPLIED_AT=2026-12-17T00:00:00Z\n",
+        encoding="utf-8",
+    )
+    (run_dir / "configure.receipt").write_text(
+        "MODE=configure\nSTATUS=ok\nSTEP=done\n", encoding="utf-8"
+    )
+    result = subprocess.run(
+        ["bash", str(BOOTSTRAP), "configure", "--domain", "alpha.example"],
+        env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    env_log = (tmp_path / "env.log").read_text(encoding="utf-8")
+    assert "PREVIOUS=alpha.example beta.example" in env_log, (
+        f"the job must receive the set the previous configure applied: {env_log}"
+    )
+    assert "ambient.example" not in env_log, f"an ambient previous set leaked in: {env_log}"
 
 
 # --------------------------------------------------------------------------

@@ -9,7 +9,8 @@
 # exactly how that returns.
 #
 # The `configure` hook keeps its own variant: it takes the current-origin skip
-# argument and counts DOMAINS_REWRITTEN, which neither of these callers needs.
+# argument and counts REWRITE_TARGETS (origins targeted by the full passes),
+# which neither of these callers needs.
 #
 # A sourcing script must define `fail` and set WP_AIO_CANONICAL_HOST first.
 
