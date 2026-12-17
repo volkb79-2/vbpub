@@ -233,6 +233,29 @@ hyg; lacks 'D1 ' 'a decision file just under the reader cap is quiet'
 { printf '## DEC-001 — still binding, no date\nstatus: binding\n'; n_bytes $((read_cap + 2000)); } > "$S/agctl/DECISIONS.md"
 hyg
 has 'D2 state/agctl/DECISIONS.md#DEC-001: still binding, no date' 'an undated binding entry is a question'
+# AGC-60: D1's message names the DISPOSITION and the VERB, and the two causes are different work.
+# An entry that retired ITSELF can be rotated whole by the tool; an entry that is only OLD cannot be
+# rotated at all, because age is never a removal reason (DEC-001 §3.2) -- it may need folding into a
+# tracked doc, or nothing. A single message naming DECISIONS-archive.md for both told a controller
+# nothing about why the entry was over, and nothing in the tree read the file it named.
+{ printf '## DEC-001 — still binding\nstatus: binding\n2026-11-01\n'
+  printf '## DEC-002 — implemented in the reader\nstatus: binding\nimplemented-in: scripts/controller/ctl\n'
+  n_bytes $((read_cap + 1000)); } > "$S/agctl/DECISIONS.md"
+hyg
+has "D1 state/agctl/DECISIONS.md: [0-9]+ B live decisions \\(threshold [0-9]+ B; retire-class entries present \\(DEC-002\\): 'ctl decisions archive <ID>" \
+  'a retired entry names the verb and the id it can rotate'
+lacks 'D1 .*age is never a reason' 'a retired entry is not described as merely old'
+# ... and D1 REPORTS that entry without acting on it: no archive appears and the file keeps its bytes.
+before_dec=$(cksum < "$S/agctl/DECISIONS.md")
+hyg
+has 'D1 .*retire-class entries present \(DEC-002\)' 'D1 reports the retired entry it may not rotate'
+[[ $(cksum < "$S/agctl/DECISIONS.md") == "$before_dec" ]] || fail 'D1 changed the decision file it reports'
+[[ ! -e $S/agctl/DECISIONS-archive.md ]] || fail 'D1 created the archive: the notifier must stay report-only'
+{ printf '## DEC-001 — still old and still binding\nstatus: binding\n2026-11-01\n'; n_bytes $((read_cap + 1000)); } > "$S/agctl/DECISIONS.md"
+hyg
+has 'D1 .*age is never a reason' 'an entry that is only old is told age is never a reason'
+has "D1 .*'ctl decisions' reports which" 'the old-only message still names the verb, as the report'
+lacks "D1 .*ctl decisions archive <ID>" 'no retired entry: the message does not offer a rotation'
 # D2 happy path: an implemented-in path and an old entry that is NOT still binding are both quiet.
 { printf '## DEC-002 — implemented\nstatus: binding\nimplemented-in: scripts/controller/ctl\n'
   printf '## DEC-003 — revoked long ago\nstatus: revoked\n2020-01-01\n'; } > "$S/agctl/DECISIONS.md"
