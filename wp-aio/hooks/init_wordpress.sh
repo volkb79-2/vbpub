@@ -66,20 +66,36 @@ origin_host() {
 }
 
 # `rewrite_origin HOST` -> rewrite every stored reference to HOST.
+#
+# `wp search-replace` is a plain string replace over stored rows, so a pass that
+# matches a BARE host re-matches the canonical a previous pass just wrote:
+# old host `example.com` and canonical `www.example.com` turn
+# `https://example.com` into `https://www.example.com` (scheme pass) and then
+# into `https://www.www.example.com` (bare pass). The third pass is therefore
+# PROTOCOL-RELATIVE: `//example.com` is not a substring of
+# `https://www.example.com`, while it still catches the real remaining case
+# (`src="//example.com/x"`).
+#
+# The plain-HTTP pass runs even when HOST already IS the canonical, because a
+# stored `http://canonical` reference still has to become HTTPS; the other two
+# passes are skipped then, since they would rewrite the canonical into itself.
 rewrite_origin() {
 	_host=$1
-	if [ "$_host" = "$WP_AIO_CANONICAL_HOST" ]; then
+	if [ -z "$_host" ]; then
 		return 0
 	fi
 	wp search-replace "http://$_host" "https://$WP_AIO_CANONICAL_HOST" \
 		--all-tables --skip-columns=guid --report-changed-only ||
 		fail "wp search-replace http://$_host failed"
+	if [ "$_host" = "$WP_AIO_CANONICAL_HOST" ]; then
+		return 0
+	fi
 	wp search-replace "https://$_host" "https://$WP_AIO_CANONICAL_HOST" \
 		--all-tables --skip-columns=guid --report-changed-only ||
 		fail "wp search-replace https://$_host failed"
-	wp search-replace "$_host" "$WP_AIO_CANONICAL_HOST" \
+	wp search-replace "//$_host" "//$WP_AIO_CANONICAL_HOST" \
 		--all-tables --skip-columns=guid --report-changed-only ||
-		fail "wp search-replace $_host failed"
+		fail "wp search-replace //$_host failed"
 	return 0
 }
 

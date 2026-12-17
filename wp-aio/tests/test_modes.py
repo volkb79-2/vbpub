@@ -513,9 +513,10 @@ def test_configure_hook_is_idempotent_and_rewrites_only_stale_origins(tmp_path: 
     assert _receipt(state_dir, "configure")["STATUS"] == "ok"
 
     # Second run with the same domain set: the site is already canonical, so the
-    # stored data must be untouched. The canonical origin is never rewritten
-    # into itself -- that is the skip guard, not a no-op call that happens to
-    # report zero rows.
+    # stored data must be untouched. The canonical host is never rewritten into
+    # itself -- that is the skip guard, not a no-op call that happens to report
+    # zero rows. The plain-HTTP pass is the one exception: `http://canonical` is
+    # still a stale stored origin, so it runs and finds nothing to change here.
     (tmp_path / "wp.log").write_text("", encoding="utf-8")
     (Path(env["STUB_STATE"])).write_text(
         "home=https://canonical.example\nsiteurl=https://canonical.example\n", encoding="utf-8"
@@ -524,13 +525,17 @@ def test_configure_hook_is_idempotent_and_rewrites_only_stale_origins(tmp_path: 
     result = _run_hook(CONFIGURE_HOOK, env)
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
     calls = _wp_calls(tmp_path)
-    rewritten = [
+    forbidden = [
         call for call in calls
-        if call.startswith(("search-replace http://canonical.example",
-                            "search-replace https://canonical.example",
+        if call.startswith(("search-replace https://canonical.example",
+                            "search-replace //canonical.example",
                             "search-replace canonical.example"))
     ]
-    assert rewritten == [], f"the canonical origin must never be search-replaced: {calls}"
+    assert forbidden == [], f"the canonical host must never be rewritten into itself: {calls}"
+    assert any(
+        call.startswith("search-replace http://canonical.example https://canonical.example")
+        for call in calls
+    ), f"a repeat must still upgrade a stored plain-HTTP canonical: {calls}"
     state = dict(
         line.split("=", 1)
         for line in (Path(env["STUB_STATE"])).read_text(encoding="utf-8").splitlines() if "=" in line
