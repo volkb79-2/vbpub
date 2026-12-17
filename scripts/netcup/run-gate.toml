@@ -22,32 +22,38 @@ argv = ["bash", "-c", "cd {worktree}/scripts/netcup && export PYTHONPATH=\"{work
 # rounded up to 11m). A run that needs more than this is a heavier host load than
 # measured here or a real regression in the suite's cost; investigate it, do not
 # absorb it here.
-budget = "18m"
+budget = "14m"
 # RG-320/RG-326: SILENT BY CONSTRUCTION during pytest -q; the test output
 # cadence is not guaranteed within 300s; no silence bound is measured; see RG-326.
-stall_timeout = "18m"
+stall_timeout = "14m"
 # =============================================================================
-# FINALISED 2026-12-17 FROM A COMPLETED MEASUREMENT -- this is a measured need,
-# not a convenience. Basis: rgw-20261217T073520-p379023-suite-v1001 on
-# 26aedc738 ran the whole suite to COMPLETION in **675.02 s** (pytest's own
-# "passed in" line, 1 failed 1945 passed). The config's stated rule is slowest
-# need x 1.6, and 675.02 x 1.6 = 1080 s EXACTLY, so 18m. Margin over the
-# measurement: 405 s (60%).
+# FINALISED 2026-12-17 FROM A **GREEN** COMPLETED MEASUREMENT. Basis:
+# rgw-20261217T075624-p490004-suite-v1001 on 86b109acd -- verdict PASS,
+# `1946 passed in 517.22s (0:08:37)`, binding=verified. The stated rule is
+# slowest need x 1.6: 517.22 x 1.6 = 827.6 s -> 14m (840 s). Margin 323 s (62%).
 # =============================================================================
-# WHY THE OLD VALUE WAS WRONG, kept because it is the reason this rule exists.
-# "11m" (660 s) was smaller than the suite's real cost (675 s) even SOLO, so it
-# was arithmetically impossible to pass, not merely tight. Two independent
-# measurements agreed before the value was touched: 667 s while a
-# scripts/controller suite ran concurrently, and 661 s SOLO -- a 0.9% difference,
-# so this was NEVER host contention. Both died BUDGET_EXCEEDED at 88%, which
-# kills the run BEFORE pytest prints its summary, and PYTEST NAMES A FAILURE
-# ONLY AT THE SUMMARY -- so a killed lane can neither name what it stopped on
-# nor prove the untested last 12% clean: tests that never ran cannot fail.
-# THE ORACLE USED: 661 s / 0.88 ~= 751 s (~12.5m). The COMPLETED run MEASURED
-# 675 s, so the extrapolation was ~11% HIGH -- it over-estimated because the
-# pre-fix baseline carried 7 failures against this head's 1, and it is recorded
-# here rather than dropped, because an estimate that was checked against a
-# measurement is worth more than one that was never tested.
+# THE FIRST "FINAL" VALUE (18m) WAS WRONG FOR AN INSTRUCTIVE REASON, kept here
+# rather than quietly replaced. It was derived from 675.02 s measured on the
+# DIAGNOSTIC run -- a number CONTAMINATED BY THE BUG THAT RUN WAS DIAGNOSING:
+# the hanging test burned its own 120 s timeout, and 675 - 517 = 158 s is that
+# waste. **A MEASUREMENT TAKEN BEFORE A KNOWN DEFECT IS FIXED SIZES THE DEFECT,
+# NOT THE SUITE.** The rule is slowest need x 1.6 where "need" means the cost
+# of the code as it will actually run, so the budget had to be re-derived after
+# the fix, not inherited from the diagnosis.
+# =============================================================================
+# WHY 11m WAS WRONG, kept because it is why this rule exists. "11m" (660 s)
+# was below the suite's real cost, so it was arithmetically impossible to pass,
+# not merely tight. Two independent measurements agreed before it was touched:
+# 667 s while a scripts/controller suite ran concurrently, and 661 s SOLO -- a
+# 0.9% difference, so this was NEVER host contention. Both died
+# BUDGET_EXCEEDED at 88%, which kills the run BEFORE pytest prints its summary,
+# and PYTEST NAMES A FAILURE ONLY AT THE SUMMARY -- so a killed lane can neither
+# name what it stopped on nor prove the untested tail clean: tests that never
+# ran cannot fail. THE ORACLE was 661 s / 0.88 ~= 751 s (~12.5m); the diagnostic
+# run then measured 675 s, so the extrapolation was ~11% high BECAUSE the
+# pre-fix baseline carried 7 failures against that head's 1. Both estimates are
+# recorded because one checked against a measurement is worth more than one
+# never tested.
 # =============================================================================
 # A FUNDAMENTAL LIMIT, so a future reader does not re-raise this at the wrong
 # place: `stall_timeout` is HARMLESS while it equals `budget` (the budget ends
