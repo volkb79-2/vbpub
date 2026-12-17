@@ -8,6 +8,30 @@ This document records why the scaffold has its current boundaries. User-facing b
 
 The public edge is already a separate host service. Keeping TLS termination there avoids publishing a second listener or maintaining certificates inside the application stack. The router and service names use the stable `<stack>-<service>` form required by the edge; the hostname is derived from `PUBLIC_FQDN` and validated before the template is used.
 
+## Why a multi-domain rule OR-joins single-parameter `Host`s
+
+Traefik's `Host` takes **exactly one parameter**: ``Host(`a`, `b`)`` is rejected with
+"unexpected number of parameters; got 2, expected one of [1]". A rule that fails to parse
+**discards the whole router**, so a two-domain set did not degrade — it took the canonical
+host down with it and answered 404 on every name. Measured on a throwaway edge on
+2026-12-17: ``Host(`a`, `b`)`` was dead on `a` and `b` and 404 on an unlisted host, with
+parse errors in the log; the OR-joined ``Host(`a`) || Host(`b`)`` served `a` and `b` and
+404 on the unlisted host, with 0 parse errors. The template therefore builds one
+``Host(`h`)`` per published domain — the canonical host first, then each deduplicated
+allowlist entry, whitespace trimmed and empty entries skipped — and joins them with
+` || `. A single published domain still renders exactly ``Host(`x`)``: no trailing ` || `
+and no parentheses.
+
+Route and certificate are independent facts here, and only route is engineered. With the OR
+form a certificate failure for a second, un-resolvable domain does not kill the router: it
+kept answering on both hosts while ACME errored for the unresolvable one (measured 2026-12-17).
+**Documented limit, not a promise of TLS:** a domain whose DNS does not reach the edge gets
+no certificate for that name. Nothing in this stack requests, obtains or stores a certificate;
+the edge owns TLS, so no cert directive, resolver label or `tls:` block is added here.
+Rejected alternative: one bundled SAN certificate for the whole set — what the invalid
+single-parameter form made traefik attempt, and it fails entirely when one name in the set
+cannot be resolved.
+
 ## Why content and site identity remain separate
 
 The runtime should accept an empty site and content from either official WXR or salvage tooling. Site-specific domains, page slugs, and import rules belong to data and later migration workflows, not the shared Compose template. The persistent database and WordPress volumes preserve content without prescribing how it arrived.
