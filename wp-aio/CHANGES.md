@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- Fix the silent `init --export` re-run: when the site is installed AND an export
+  was supplied, the hook now writes `STATUS=failed`, `STEP=probe-installed` with
+  the remedy (a fresh volume or a manual `wp import`) instead of exiting 0 with
+  `IMPORTED=no`. `bootstrap.sh` and `status` print the receipt's own `MODE`,
+  `INSTALLED` and `IMPORTED`, so "init ok (step: probe-installed)" can no longer
+  stand in for "the content is there". README and the design guide state the
+  no-op is without `--export`.
 - Fix `configure` publishing before its postcondition: publishing is now
   `mode_name == 'normal'` instead of `mode != 'init'`, so a `configure` render is
   as private as `init` (no traefik label, no `ingress_public`). The wrapper runs
