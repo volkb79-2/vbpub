@@ -249,7 +249,12 @@ def test_configure_overlay_declares_a_contained_one_shot() -> None:
 # --------------------------------------------------------------------------
 
 
-_STUB_WP = """#!/bin/sh
+# The stub is `bash`, not `sh`, for one reason: `wp search-replace` is a PLAIN
+# string replace over stored rows, and the simulated case below has to behave
+# the same way (a later pass may match what an earlier pass just wrote, which
+# is exactly the cutover bug under test). bash's `${var//pat/rep}` is a literal
+# replace; a sed/awk one would be a regex on the dots of a hostname.
+_STUB_WP = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$STUB_LOG"
 case "$1 $2" in
   "core is-installed") exit "${STUB_INSTALLED_EXIT:-1}" ;;
@@ -258,8 +263,17 @@ case "$1 $2" in
   "option get") case "$3" in home|siteurl) sed -n "s/^$3=//p" "$STUB_STATE" 2>/dev/null ;; esac ;;
   "option update") case "$3" in home|siteurl) printf '%s=%s\\n' "$3" "$4" >> "$STUB_STATE" ;; esac ;;
   "plugin install") exit "${STUB_PLUGIN_EXIT:-0}" ;;
-  "search-replace") exit "${STUB_SEARCH_REPLACE_EXIT:-0}" ;;
   "import "*) exit "${STUB_IMPORT_EXIT:-0}" ;;
+esac
+case "$1" in
+  search-replace)
+    # Same literal replace the real command performs, applied to STUB_CONTENT so
+    # a test can read the resulting rows instead of guessing from the argv.
+    if [ -n "${STUB_CONTENT:-}" ] && [ -f "$STUB_CONTENT" ]; then
+      _rows=$(<"$STUB_CONTENT")
+      printf '%s\\n' "${_rows//"$2"/"$3"}" > "$STUB_CONTENT"
+    fi
+    exit "${STUB_SEARCH_REPLACE_EXIT:-0}" ;;
 esac
 exit 0
 """
@@ -350,6 +364,116 @@ def test_init_hook_refuses_loudly_when_the_importer_cannot_install(tmp_path: Pat
     receipt = _receipt(state_dir, "init")
     assert receipt["STATUS"] == "failed"
     assert receipt["STEP"] == "importer-install"
+
+
+# --------------------------------------------------------------------------
+# 4b. the cutover passes: a bare-host pass re-matches its own output (finding 2)
+# --------------------------------------------------------------------------
+
+# The stored rows a cutover has to fix: one scheme-qualified link to the old
+# host and one protocol-relative reference, which no scheme pass can catch.
+_CONTENT = 'https://{origin}/a-page\n<img src="//{origin}/logo.png">\n'
+
+
+def _cutover_content(tmp_path: Path, origin: str) -> Path:
+    path = tmp_path / "content.txt"
+    path.write_text(_CONTENT.format(origin=origin), encoding="utf-8")
+    return path
+
+
+def _configured_env(tmp_path: Path, canonical: str, domains: str) -> tuple[Path, dict[str, str]]:
+    """An installed site + a generated drop-in, the two preconditions of configure."""
+    state_dir, env = _stub_wp(tmp_path)
+    env["STUB_INSTALLED_EXIT"] = "0"
+    env["WP_AIO_CANONICAL_HOST"] = canonical
+    env["WP_AIO_DOMAINS"] = domains
+    env["STUB_CONTENT"] = str(tmp_path / "content.txt")
+    mu_plugin = state_dir / "wp-aio-urls.php"
+    mu_plugin.write_text("<?php // generated\n", encoding="utf-8")
+    env["WP_AIO_MU_PLUGIN_SOURCE"] = str(mu_plugin)
+    env["WP_AIO_WP_ROOT"] = str(tmp_path / "html")
+    (tmp_path / "html/wp-content/mu-plugins").mkdir(parents=True, exist_ok=True)
+    return state_dir, env
+
+
+def _init_cutover_env(tmp_path: Path, canonical: str, origin: str) -> tuple[Path, dict[str, str]]:
+    """An uninstalled site plus a WXR export whose source origin is `origin`."""
+    state_dir, env = _stub_wp(tmp_path)
+    env["STUB_INSTALLED_EXIT"] = "1"
+    env["WP_AIO_CANONICAL_HOST"] = canonical
+    env["STUB_CONTENT"] = str(tmp_path / "content.txt")
+    env["STUB_JUST_INSTALLED_HOST"] = origin
+    _cutover_content(tmp_path, origin)
+    export = tmp_path / "export.xml"
+    export.write_text(
+        f"<rss><wp:base_site_url>https://{origin}</wp:base_site_url></rss>\n", encoding="utf-8"
+    )
+    env["WP_AIO_IMPORT_FILE"] = str(export)
+    return state_dir, env
+
+
+def test_init_cutover_never_mints_a_double_prefix(tmp_path: Path) -> None:
+    """The `www` cutover: old host `example.com`, canonical `www.example.com`.
+
+    Passes 1-2 rewrite the scheme-qualified link to `https://www.example.com`;
+    a third pass matching the BARE host re-matches that output and produces
+    `https://www.www.example.com` (measured by simulation). The replacement
+    must catch `//example.com` without matching `//www.example.com`.
+    """
+    state_dir, env = _init_cutover_env(tmp_path, canonical="www.example.com", origin="example.com")
+    result = _run_hook(INIT_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    rows = (tmp_path / "content.txt").read_text(encoding="utf-8")
+    assert "www.www" not in rows, f"the bare-host pass re-matched its own output: {rows}"
+    assert "https://www.example.com/a-page" in rows, rows
+    assert "//www.example.com/logo.png" in rows, f"a protocol-relative reference must still be caught: {rows}"
+    assert [call for call in _wp_calls(tmp_path) if call.startswith("search-replace example.com ")] == [], (
+        "no pass may replace the bare host: it re-matches the canonical it just wrote"
+    )
+
+
+def test_init_cutover_upgrades_a_plain_http_canonical(tmp_path: Path) -> None:
+    """`host == canonical` is not a reason to skip the http->https pass."""
+    state_dir, env = _init_cutover_env(tmp_path, canonical="www.example.com", origin="www.example.com")
+    (tmp_path / "content.txt").write_text("http://www.example.com/a-page\n", encoding="utf-8")
+    result = _run_hook(INIT_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    rows = (tmp_path / "content.txt").read_text(encoding="utf-8")
+    assert "http://www.example.com" not in rows, f"the stored plain-HTTP canonical was never upgraded: {rows}"
+    assert "https://www.example.com/a-page" in rows, rows
+
+
+def test_configure_cutover_never_mints_a_double_prefix(tmp_path: Path) -> None:
+    state_dir, env = _configured_env(tmp_path, "www.example.com", "www.example.com example.com")
+    _cutover_content(tmp_path, "example.com")
+    (Path(env["STUB_STATE"])).write_text(
+        "home=https://example.com\nsiteurl=https://example.com\n", encoding="utf-8"
+    )
+    result = _run_hook(CONFIGURE_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    rows = (tmp_path / "content.txt").read_text(encoding="utf-8")
+    assert "www.www" not in rows, f"the bare-host pass re-matched its own output: {rows}"
+    assert "https://www.example.com/a-page" in rows, rows
+    assert [call for call in _wp_calls(tmp_path) if call.startswith("search-replace example.com ")] == [], (
+        "no pass may replace the bare host: it re-matches the canonical it just wrote"
+    )
+
+
+def test_configure_upgrades_a_plain_http_canonical(tmp_path: Path) -> None:
+    """A stored `http://canonical` link is still a stale origin after configure."""
+    state_dir, env = _configured_env(tmp_path, "www.example.com", "www.example.com")
+    (tmp_path / "content.txt").write_text("http://www.example.com/a-page\n", encoding="utf-8")
+    (Path(env["STUB_STATE"])).write_text(
+        "home=http://www.example.com\nsiteurl=http://www.example.com\n", encoding="utf-8"
+    )
+    result = _run_hook(CONFIGURE_HOOK, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    rows = (tmp_path / "content.txt").read_text(encoding="utf-8")
+    assert "http://www.example.com" not in rows, f"the stored plain-HTTP canonical was never upgraded: {rows}"
+    assert any(
+        call.startswith("search-replace http://www.example.com https://www.example.com")
+        for call in _wp_calls(tmp_path)
+    ), _wp_calls(tmp_path)
 
 
 # --------------------------------------------------------------------------
