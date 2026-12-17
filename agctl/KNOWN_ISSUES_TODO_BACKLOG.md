@@ -284,8 +284,11 @@ the visible screen verbatim, `wait-idle` and `exists` round it out; the pane is 
 explicitly ("never inferred from a cursor position"), a missing/dead pane is a LOUD exit 2, and its
 own header states "this is NOT a message bus -- no queue, no retry loop". `ctl pane` dispatches to
 it, and `tests/test-ctl-pane.sh` PASSES ("send/read/wait over a named pane, missing and dead panes
-refused loudly"). The remaining doc gap is that `ctl`'s verb HELP text does not surface `pane`
-(the script is reachable and tested). · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `pi-ctl-send.sh`, `ctl` `send`, record §14.1
+refused loudly"). **CORRECTION to my own first close note:** I wrote that `ctl`'s help does not
+surface it — measured since, `ctl steer <pane> <file>` EXISTS, dispatches to `ctl-pane.sh`, and its
+own help line says "(AGC-19: the mechanism is the pane, not the harness)". So the SEND half is fully
+exposed. The one real residue is narrow: `read` is not its own `ctl` verb (a caller uses
+`ctl-pane.sh read <pane>` directly). · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `pi-ctl-send.sh`, `ctl` `send`, record §14.1
 
 **Problem.** Session steering works today only for pi (`pi-ctl-send.sh` writes a peer envelope +
 `ctl send`). The worked example the operator cites — self-compaction — is controller→Claude over a
