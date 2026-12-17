@@ -30,8 +30,8 @@ the technical detail below it.
   empty stderr and the matching SSH status. Its JSON object has exactly
   `schema`, `agent_version`, and `error: {exit_code, reason}`. This proves login,
   forced-command execution and group resolution, not an agent operation. Root-owned state records exact written
-  lines for safe rotation/removal; the installer serializes updates and
-  preserves unrelated bytes. Without the flag, ordinary enrollment keeps its
+  lines for safe rotation/removal; the installer serializes CIU's own writes only
+  and preserves unrelated bytes. Without the flag, ordinary enrollment keeps its
   prior behavior, except that it takes the shared lock and refuses a key that is
   already on a line with the visible restricted marker or fixed command shape,
   recorded or not. Step 1 prints a target-side command that removes only a
@@ -139,6 +139,23 @@ the technical detail below it.
   CIU's final check and atomic replacement can be lost.
 
 ### Fixed
+- CIU-238: a first restricted add that crashed before replacing `authorized_keys`
+  could not be retried safely once an outside writer had added a line. The retry
+  found neither the prepared record's old side nor its new line in the file, so
+  `_recover_enroll_state` cleared the state and returned BEFORE either
+  unrecorded-line refusal; the install path then checked only same-blob
+  collisions and appended a managed line beside the unrecorded one. The
+  unrecorded-marker and unrecorded-shape scans now run BEFORE that clear, with the
+  hashes CIU already recorded for other names allowed, so such a line is refused
+  with its number and the file is left byte-unchanged while the prepared record
+  stays for a later recovery.
+- CIU-237: the enrollment documentation now states the concurrency boundary CIU
+  actually has. `/run/lock/ciu-enroll-authorized-keys.lock` serializes CIU's OWN
+  writers only; the target account can write `authorized_keys` without it, and an
+  outside write between the final identity/content check and `os.replace` can be
+  lost (a possible lost update). The last unqualified promise — "the installer
+  serializes updates" — is gone. Excluding every target-side writer is a separate
+  ownership/coordination design, not part of this change.
 - CIU-250: `ciu status` now seeds the process from the selected root's own
   instance record before rendering, through the same read-only
   `_seed_selected_root_env` seam `ciu resolve`/`exec`/`run` use. It was the one

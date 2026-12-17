@@ -739,7 +739,8 @@ entries.
 | CIU-234 | `procutil.run_cmd`'s helper-thread branch leaves the child running when a main-thread `KeyboardInterrupt` or `SystemExit` interrupts `worker.join()` | Minor | OPEN 2026-11-24 (P-core-10 review r2, M2) |
 | CIU-235 | The CIU R2 lane's 5m per-candidate wall budget was shorter than the full suite, so an unkillable mutant was reported `BUDGET_EXCEEDED` and the lane could never report a survivor (now `budget_per_candidate = "auto"`, derived from the run's own baseline; liveness ends idle stalls only, and the working-candidate bound is the interim until Assay P4) | Major for CIU R2 evidence | FIXED IN THIS BRANCH (P-core-11 r2fix) |
 | CIU-236 | Restricted-mode enrollment lacks a real-sshd acceptance test; `TestEnrollAgainstRealSystem` covers only ordinary enrollment | Minor | OPEN 2026-11-28 |
-| CIU-237 | CIU's authorized_keys lock cannot serialize changes made by target-side writers that do not take the lock | Medium | OPEN 2026-11-28 |
+| CIU-237 | CIU's authorized_keys lock cannot serialize changes made by target-side writers that do not take the lock | Medium | FIXED IN THIS BRANCH (PKG-5, 2026-12-16); boundary stated in SPEC S14.7, CONSUMERS and CHANGES (lost update named), doc-oracle test + lock-held test |
+| CIU-238 | Retry after a crashed first restricted add skipped the unrecorded-line refusal | Medium | FIXED IN THIS BRANCH (PKG-5, 2026-12-16); both scans run before the prepared-state clear, orphan marker/shape crash witnesses and the other-name guard |
 | CIU-239 | `ciu worktree create` fails at env generation with `DOCKER_GID not found` where the Docker socket is hidden (pi controller sandbox) | Minor | OPEN 2026-11-28 |
 | CIU-240 | `ciu worktree rm` refuses an instance created from inside a linked worktree that is gone | Minor | FIXED IN THIS BRANCH (PKG-2, 2026-12-16); identity by checkout path + common dir + branch, a removed worktree of the same repository accepted |
 | CIU-241 | `ciu worktree refork` refuses a branch that is BEHIND the trunk (fully merged, trunk advanced) and reports it as diverged | Minor | FIXED IN THIS BRANCH (PKG-2, 2026-12-16); both containments accepted, only a genuine divergence refused |
@@ -7631,7 +7632,26 @@ SSH capabilities and the restricted step-2 probe contract.
 
 ## CIU-237 — CIU cannot serialize target-side authorized_keys writers
 
-**Status:** OPEN (filed 2026-11-28). Related: CIU-218, CIU-236.
+**Status:** FIXED IN THIS BRANCH (PKG-5, 2026-12-16). Related: CIU-218, CIU-236.
+
+**Disposition.** The CIU-218 wave had already landed most of the wanted prose
+(`2b58ab9ef`, `28eb88f52`): SPEC S14.7 and CONSUMERS both said the lock
+"serializes CIU writers only", described the final-check-to-replacement race and
+named the root-owned `/run/lock` requirement. What remained was the one
+unqualified promise in `CHANGES.md` ("the installer serializes updates") and the
+missing witnesses. PKG-5 rewrites that claim as "serializes CIU's own writes
+only", names the race's possible **lost update** explicitly in SPEC and
+CONSUMERS, and adds both witnesses:
+`tests/tests/test_ciu_host_enroll.py::TestRenderedInstaller::test_ciu237_documents_the_ciu_writer_boundary_and_drops_the_over_promise`
+is the grep that would fail if the over-promise came back, and
+`tests/tests/test_getpy_enroll.py::TestFleetdForcedCommand::test_the_shared_lock_is_held_across_the_key_file_replacement`
+proves the lock is still HELD when the atomic replacement runs (a second open
+file description of the lock file is refused by `flock` inside the writer, on
+both the install and the removal path). The race itself is deliberately not
+asserted as a test: it is not deterministically reproducible, so the evidence is
+that the boundary is DOCUMENTED and the lock is HELD. Excluding every
+target-side writer still needs its own ownership/coordination design, as this
+entry says.
 
 **Observed.** `/run/lock/ciu-enroll-authorized-keys.lock` serializes CIU's own
 ordinary/restricted enrollment and removal operations. The target account owns
@@ -7652,7 +7672,23 @@ change can be lost.
 
 ## CIU-238 — retry after a crashed first restricted add skips the unrecorded-line refusal
 
-**Status:** OPEN (filed 2026-11-28). Related: CIU-218. Severity: Medium.
+**Status:** FIXED IN THIS BRANCH (PKG-5, 2026-12-16). Related: CIU-218. Severity:
+Medium.
+
+**Disposition.** `installer/enroll.py::_recover_enroll_state` now runs the
+unrecorded-marker and unrecorded-SHAPE scans BEFORE clearing a `prepared` record
+that has neither its old side nor its new line in the file, using the hashes CIU
+already recorded for this user's other names
+(`_recorded_restricted_line_hashes_for_user`) — the same order the
+`pending-remove` branch already used. A refusal therefore leaves the file
+byte-unchanged and the prepared record intact. `ciu/get.py` is re-rendered from
+the fragment (never hand-edited). Witnesses in
+`tests/tests/test_getpy_enroll.py::TestFleetdForcedCommand`:
+`test_first_add_crash_then_orphan_line_is_refused_on_retry[marker|shape]` crashes
+the first add before the atomic replacement, lets the outside writer add its own
+line, and asserts the retry refusal names the line and changes no byte;
+`test_first_add_crash_retry_allows_a_line_recorded_for_another_name` pins the
+converse, so the new scan cannot turn the existing permission into a refusal.
 
 **Observed.** A first restricted add saves `prepared` state and crashes before
 replacing `authorized_keys`. An outside writer then adds an unrelated
