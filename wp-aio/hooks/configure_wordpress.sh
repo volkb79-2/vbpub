@@ -23,11 +23,19 @@ set -eu
 : "${WP_AIO_CANONICAL_HOST:?WP_AIO_CANONICAL_HOST must be set}"
 : "${WP_AIO_MU_PLUGIN_SOURCE:?WP_AIO_MU_PLUGIN_SOURCE must be set}"
 WP_AIO_DOMAINS="${WP_AIO_DOMAINS:-}"
+# The set the PREVIOUS successful configure applied, if any. The overlay always
+# renders this key (empty on the first configure), so an empty value means "no
+# previous record" -- a fact, not a missing default.
+WP_AIO_PREVIOUS_HOSTS="${WP_AIO_PREVIOUS_HOSTS:-}"
 WP_AIO_WP_ROOT="${WP_AIO_WP_ROOT:-/var/www/html}"
 
 RECEIPT="$WP_AIO_STATE_DIR/configure.receipt"
 LOG="$WP_AIO_STATE_DIR/configure.log"
-DOMAINS_REWRITTEN=0
+# How many origins this run TARGETED with the full (scheme + protocol-relative)
+# rewrite. It is not a changed-row count: `wp search-replace` is not asked for a
+# total here, and an origin whose rows already say the canonical still counts as
+# targeted.
+REWRITE_TARGETS=0
 step="domain-set"
 
 exec >"$LOG" 2>&1
@@ -38,7 +46,7 @@ receipt() {
 		printf 'MODE=configure\n'
 		printf 'STATUS=%s\n' "$status"
 		printf 'STEP=%s\n' "$step"
-		printf 'REWRITTEN=%s\n' "$DOMAINS_REWRITTEN"
+		printf 'REWRITE_TARGETS=%s\n' "$REWRITE_TARGETS"
 		printf 'DOMAINS=%s\n' "$WP_AIO_DOMAINS"
 		printf 'CANONICAL=%s\n' "$WP_AIO_CANONICAL_HOST"
 		printf 'FINISHED_AT=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -90,7 +98,7 @@ rewrite_origin() {
 	wp search-replace "//$_host" "//$WP_AIO_CANONICAL_HOST" \
 		--all-tables --skip-columns=guid --report-changed-only ||
 		fail "wp search-replace //$_host failed"
-	DOMAINS_REWRITTEN=$((DOMAINS_REWRITTEN + 1))
+	REWRITE_TARGETS=$((REWRITE_TARGETS + 1))
 	return 0
 }
 
@@ -128,6 +136,26 @@ for _domain in "$@"; do
 	rewrite_origin "$_domain" "$_current"
 done
 
+# A domain DROPPED from the set left its stored links pointing at a host that
+# stops routing, while the receipt said ok. The previous applied set is what
+# this run has to clean up: every host in it that is NOT in the new set is
+# rewritten to the new canonical like any other stale origin. Hosts kept in the
+# new set are already covered above, so a repeat of the same set targets nothing
+# extra here.
+step="search-replace-previous"
+for _previous in $WP_AIO_PREVIOUS_HOSTS; do
+	_kept=no
+	for _domain in "$@"; do
+		if [ "$_previous" = "$_domain" ]; then
+			_kept=yes
+		fi
+	done
+	if [ "$_kept" = "yes" ]; then
+		continue
+	fi
+	rewrite_origin "$_previous" "$_current"
+done
+
 step="install-drop-in"
 mkdir -p "$WP_AIO_WP_ROOT/wp-content/mu-plugins"
 cp "$WP_AIO_MU_PLUGIN_SOURCE" "$WP_AIO_WP_ROOT/wp-content/mu-plugins/wp-aio-urls.php" ||
@@ -141,4 +169,4 @@ wp option update siteurl "https://$WP_AIO_CANONICAL_HOST" >/dev/null ||
 
 step="done"
 receipt ok
-echo "configure finished: canonical=https://$WP_AIO_CANONICAL_HOST rewritten=$DOMAINS_REWRITTEN domains=$WP_AIO_DOMAINS"
+echo "configure finished: canonical=https://$WP_AIO_CANONICAL_HOST rewrite_targets=$REWRITE_TARGETS domains=$WP_AIO_DOMAINS"

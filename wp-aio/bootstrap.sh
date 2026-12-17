@@ -131,7 +131,11 @@ data already stored, and the drop-in is what lets one database serve several
 domains with correct absolute URLs. A Host outside the allowlist keeps the
 canonical URLs it already had (Host-injection guard).
 
-Repeatable: the same domain set changes nothing but the receipt.
+Repeatable: a repeat re-runs the same string-replace passes over the set
+(`--report-changed-only` makes a pass that matches nothing visible as "0
+rows"), and it also rewrites stored links to any domain that the PREVIOUS
+configure applied and this one drops, so a removed domain does not leave pages
+pointing at a host that no longer routes.
 
 `init` must have succeeded first: configure refuses when the last init receipt
 is missing or not `ok`. The mode render itself publishes nothing -- it is a
@@ -410,6 +414,14 @@ cmd_configure() {
     export WP_AIO_DOMAINS="$hosts"
     export WP_AIO_CANONICAL_HOST="$canonical"
     export WP_AIO_PUBLIC_HOSTS="$hosts"
+    # The set the PREVIOUS successful configure applied: without it the job can
+    # only rewrite the current origin and the new set, so a domain DROPPED from
+    # the set keeps its stored links to a host that stops routing. Empty on a
+    # first configure, and never inherited from the caller's environment.
+    export WP_AIO_PREVIOUS_HOSTS=""
+    if [ -f "$RUN_DIR/domains.env" ]; then
+        WP_AIO_PREVIOUS_HOSTS=$(receipt_value "$RUN_DIR/domains.env" HOSTS)
+    fi
     run_mode configure "$WP_AIO_CONFIGURE_TIMEOUT"
     # The job's postcondition now holds for this set: record it as APPLIED. 0600
     # in the ignored .ciu/ tree, and a whole-file rename so a reader never sees

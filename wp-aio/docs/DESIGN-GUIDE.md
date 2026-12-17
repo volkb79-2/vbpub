@@ -55,6 +55,8 @@ WordPress stores exactly **one** `home`/`siteurl` pair, and an imported WXR carr
 
 The drop-in derives URLs **only** for the hosts in its embedded allowlist; any other `Host` keeps the stored canonical value. That is the Host-injection guard: without it, a forged `Host` header would make WordPress emit password-reset links and cached pages pointing at an attacker's domain. The allowlist is generated on the host (`hooks/wordpress_urls.py`) from the operator's validated `--domain` set and copied into the volume by the `configure` one-shot, because the volume is not host-writable and PHP is what runs at request time. Stored `home`/`siteurl` stay canonical, so a site with no drop-in still behaves.
 
+The cutover also cleans up a **dropped** domain. A set can shrink (`configure --domain a` after `configure --domain a --domain b`), and content written while `b` was published still contains `https://b/...`; `b` stops routing, so those pages would link to a dead host while the receipt still said `ok`. `bootstrap.sh` therefore reads the set the previous successful configure **applied** from `domains.env` and hands it to the job as `WP_AIO_PREVIOUS_HOSTS`; every host in it that is not in the new set is rewritten to the new canonical like any other stale origin. The receipt's count is `REWRITE_TARGETS` — the origins this run targeted, not a changed-row total, because `wp search-replace` is not asked for one.
+
 ## Why `--restore` is a separate route from `--export`
 
 An official WXR is **content only**: it carries posts, pages and terms, and no site options, no

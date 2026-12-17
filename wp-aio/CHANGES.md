@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+- Fix `configure` leaving a **dropped** domain behind: a set can shrink, and
+  content written while a previous domain was published still held
+  `https://dropped/...` while that host had stopped routing (with an ok
+  receipt). `bootstrap.sh` now reads the set the previous successful configure
+  applied from `domains.env` and passes it to the job as
+  `WP_AIO_PREVIOUS_HOSTS`; every previous host that is not in the new set is
+  rewritten to the new canonical, and the receipt's count is renamed from
+  `REWRITTEN` to `REWRITE_TARGETS` because it counts origins TARGETED, not
+  changed rows.
+
 - Add `init --restore FILE` (and `--theme-from-package`): import a **full-site**
   All-in-One WP Migration `.wpress` archive instead of WXR content. It runs CIU
   mode `init` (no second mode) and dispatches the same one-shot entrypoint to
