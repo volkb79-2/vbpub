@@ -252,7 +252,7 @@ def test_imports_placeholder_is_exactly_what_the_stage_step_writes(tmp_path):
     written = sorted(
         path.relative_to(bundle_dir).as_posix() for path in (bundle_dir / "imports").iterdir()
     )
-    assert written == list(_IMPORTS_PLACEHOLDERS), written
+    assert written == sorted(_IMPORTS_PLACEHOLDERS), written
     # The refusal is the witness: a bundle imports/ holding an operator's export
     # must fail the build, not ride into a release asset.
     (bundle_dir / "imports" / "site.wpress").write_bytes(b"PK\x03\x04")
