@@ -746,9 +746,9 @@ printf '%s\\n' "$*" >> "$STUB_CIU_LOG"
 if [ "$1 $2" = "up --mode" ]; then
   printf '[INFO] [CIU-249] mode %s: merged ciu.compose.%s.yml.j2\\n' "$3" "$3"
   if [ -n "${STUB_ENV_LOG:-}" ]; then
-    printf 'EXPORT=%s RESTORE=%s THEME=%s MARGIN=%s PREVIOUS=%s\\n' \
+    printf 'EXPORT=%s RESTORE=%s THEME=%s MARGIN=%s PREVIOUS=%s CANONICAL=%s\\n' \
       "${WP_AIO_EXPORT_PATH-}" "${WP_AIO_RESTORE_PATH-}" "${WP_AIO_THEME_FROM_PACKAGE-}" \
-      "${WP_AIO_RESTORE_SPACE_MARGIN-}" "${WP_AIO_PREVIOUS_HOSTS-}" >> "$STUB_ENV_LOG"
+      "${WP_AIO_RESTORE_SPACE_MARGIN-}" "${WP_AIO_PREVIOUS_HOSTS-}" "${WP_AIO_CANONICAL_HOST-}" >> "$STUB_ENV_LOG"
   fi
   if [ -n "${STUB_CIU_RECEIPT_MODE:-}" ] && [ "$3" = "$STUB_CIU_RECEIPT_MODE" ]; then
     mkdir -p "$STUB_CIU_RECEIPT_DIR"
@@ -1596,6 +1596,31 @@ def test_wrapper_restore_hands_both_inputs_and_the_theme_flag_to_ciu(tmp_path: P
     assert "EXPORT=" in env_log and f"EXPORT={archive}" not in env_log
     assert "THEME=1" in env_log
     assert "MARGIN=10" in env_log, "the configured free-space margin must reach the one-shot"
+
+
+def test_wrapper_init_clears_an_ambient_input_and_an_ambient_canonical_host(tmp_path: Path) -> None:
+    """`cmd_init` cleared the two input paths but let a caller's canonical leak.
+
+    `init` writes the canonical host it derives (the stack's default host); an
+    inherited `WP_AIO_CANONICAL_HOST` would silently retarget the cutover, and an
+    inherited `WP_AIO_EXPORT_PATH` would import content nobody asked for.
+    """
+    root = _wrapper_root(tmp_path)
+    result = _run_wrapper(
+        root, tmp_path, "init",
+        env={
+            "STUB_CIU_RECEIPT_MODE": "init",
+            "WP_AIO_EXPORT_PATH": "/tmp/ambient-export.xml",
+            "WP_AIO_CANONICAL_HOST": "ambient.example",
+        },
+    )
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    env_log = (tmp_path / "env.log").read_text(encoding="utf-8")
+    fields = dict(token.split("=", 1) for token in env_log.split() if "=" in token)
+    assert fields["EXPORT"] == "", f"an ambient export path leaked into init: {env_log}"
+    assert fields["CANONICAL"] == "", f"an ambient canonical host leaked into init: {env_log}"
+    assert "ambient.example" not in env_log, env_log
+    assert "ambient-export" not in env_log, env_log
 
 
 def test_wrapper_export_hands_the_wxr_path_and_no_restore(tmp_path: Path) -> None:

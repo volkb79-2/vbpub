@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+- Correct the documentation to what the code does, and stop `init` inheriting the
+  caller's shell: the README no longer says the scaffold "does not start
+  containers" (the offline `ciu check` starts none; `bootstrap.sh` starts the
+  stack); the consumer guide no longer says container startup and content
+  import "belong to later work" or that `wordpress-salvage` output waits for a
+  separate import workflow (the `--export` route imports it), and it says host
+  validation runs in the `pre_compose` hook on every `ciu up`, not only in
+  `ciu check`; the design guide records that the import workflow IS this stack,
+  that canonical HTTPS was measured on 2026-12-17 (the open item is a fresh
+  two-name issuance), and that the drop box's sticky bit separates different
+  uids, while the two one-shots (both UID 33) are separated by their per-mode
+  receipt names. `cmd_init` now clears `WP_AIO_CANONICAL_HOST` as well as the
+  two input paths, so an ambient value can no longer retarget the install.
+
 - Fix the edge rule publishing a host the drop-in allowlist does not: the rule
   was the stack's default host PLUS the `--domain` set, while the allowlist held
   only `--domain`. After `configure --domain new.example` (before that name
