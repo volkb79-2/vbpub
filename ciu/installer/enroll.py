@@ -500,12 +500,20 @@ def _authorized_keys_lock():
         if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
             fatal(f"CIU authorized_keys lock parent {parent} must be a real directory.",
                   EXIT_CONFIG)
-        if (
-            path == Path("/run/lock/ciu-enroll-authorized-keys.lock")
-            and (info.st_uid != 0 or info.st_mode & 0o022)
+        # CIU-253: the sticky bit is what makes a world-writable lock parent safe
+        # here — other users cannot unlink or replace a file they do not own, and
+        # the lock file itself is re-checked below (single link, owned by the
+        # installer, mode 0600). A standard /run/lock is mode 1777, so a
+        # "not writable" rule alone refused every enrollment. The rule is the
+        # same fact at every depth, so it applies to EVERY ancestor, not only
+        # the immediate parent.
+        if path == Path("/run/lock/ciu-enroll-authorized-keys.lock") and (
+            info.st_uid != 0
+            or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)
         ):
-            fatal(f"CIU lock directory {parent} must be root-owned and not writable "
-                  "by other users.", EXIT_CONFIG)
+            fatal(f"CIU lock directory {parent} must be root-owned and either not "
+                  "writable by other users or protected by the sticky bit.",
+                  EXIT_CONFIG)
     flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     try:
         fd = os.open(path, flags, 0o600)
