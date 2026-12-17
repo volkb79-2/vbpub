@@ -6,7 +6,7 @@ This document records why the scaffold has its current boundaries. User-facing b
 
 `wp-aio` is an independent CIU root so its generated identity, local secrets, and lifecycle state do not inherit another project's stack identity. The root does not auto-connect to the public network: the Compose template attaches only the WordPress web service to the external network, leaving MariaDB private.
 
-The public edge is already a separate host service. Keeping TLS termination there avoids publishing a second listener or maintaining certificates inside the application stack. The router and service names use the stable `<stack>-<service>` form required by the edge; the hostname is derived from `PUBLIC_FQDN` and validated before the template is used.
+The public edge is already a separate host service. Keeping TLS termination there avoids publishing a second listener or maintaining certificates inside the application stack. The router and service names use the stable `<stack>-<service>` form required by the edge; the hostname is derived from `PUBLIC_FQDN` and validated by the `pre_compose` hook on every `ciu up` (and by `ciu check`), before Compose renders the template.
 
 ## Why a multi-domain rule OR-joins single-parameter `Host`s
 
@@ -43,7 +43,7 @@ cannot be resolved.
 
 ## Why content and site identity remain separate
 
-The runtime should accept an empty site and content from either official WXR or salvage tooling. Site-specific domains, page slugs, and import rules belong to data and later migration workflows, not the shared Compose template. The persistent database and WordPress volumes preserve content without prescribing how it arrived.
+The runtime should accept an empty site and content from either official WXR or salvage tooling. The import workflow IS this stack: `init --export` installs and imports a WXR, `init --restore` imports a full-site archive, and `configure` rewrites the content's URLs. What stays out of the shared Compose template is the *site's identity* -- its original domains, slugs and URLs are data, supplied by the operator through `--export`, `--restore` or `--domain`. The persistent database and WordPress volumes preserve content without prescribing how it arrived.
 
 A later original-domain cutover is an explicit routing and DNS decision. Silently embedding an export's former domain in the stack would make the project non-generic and could misroute an unrelated site.
 
@@ -51,7 +51,7 @@ A later original-domain cutover is an explicit routing and DNS decision. Silentl
 
 When the pinned WordPress image initializes a site without `wp-config.php` and receives WordPress environment settings, its entrypoint copies `wp-config-docker.php` and replaces each `put your unique phrase here` salt placeholder with a digest derived from random bytes. The scaffold therefore does not supply shared salts. The generated keys persist in `wp-config.php` inside the persisted WordPress data volume; rotating them is an operation on that file within the volume, not an image or Compose update.
 
-The image's `wp-config-docker.php` sets `$_SERVER['HTTPS']` when `HTTP_X_FORWARDED_PROTO` contains `https`. This documents the image-side behavior only: it does not prove that the deployed edge forwards the header or that HTTPS works end to end. Host-side verification remains pending in WPA-9.
+The image's `wp-config-docker.php` sets `$_SERVER['HTTPS']` when `HTTP_X_FORWARDED_PROTO` contains `https`. This documents the image-side behavior only: it does not prove that the deployed edge forwards the header. Host-side HTTPS WAS measured on 2026-12-17 -- the canonical host answered 200 over real TLS -- so general end-to-end HTTPS is no longer an open question. The remaining unknown is a **fresh** issuance for a two-name router (see below), not whether HTTPS works.
 
 ## Why two URL mechanisms coexist
 
@@ -134,7 +134,7 @@ that disagrees with the shipped config.
 
 The WordPress work itself runs as a one-shot Compose service (`wp-cli-init` / `wp-cli-configure`) instead of a host-side `docker run`, because a bare run needs three measured facts at once — the stack network, the WordPress volume, and `--user 33:33` (the Alpine cli image is UID 82 while the volume is Debian UID 33) — plus the database environment, without which `wp core is-installed` cannot even reach the database. Declaring all of that in Compose makes it reviewable and reproducible.
 
-Two consequences the design accepts: `docker compose up -d` returns before the one-shot finishes, and CIU-249 carve (a) has no postcondition ("the install succeeded"). So the job writes a key/value **receipt** into `.ciu/wp-aio/run/`, and `bootstrap.sh` waits for it and refuses to report success without it. A failed import, a missing importer plugin, or a job that never started can therefore never look like success, and neither can a re-run: `init --export` on an installed site writes a `failed` receipt instead of a no-op `ok`, because a second import is not performed and the retry must not look like it was.
+Two consequences the design accepts: `docker compose up -d` returns before the one-shot finishes, and CIU-249 carve (a) has no postcondition ("the install succeeded"). So the job writes a key/value **receipt** into `.ciu/wp-aio/run/`, and `bootstrap.sh` waits for it and refuses to report success without it. A failed import, a missing importer plugin, a job that never started, and a re-run all end as a non-`ok` receipt (or no receipt at all, which the wrapper cannot mistake for one): the hook writes `STATUS=failed` before exiting, the wrapper turns anything but `ok` into a failure, and `status` reports that same receipt. `init --export` on an installed site therefore writes a `failed` receipt instead of a no-op `ok`, because a second import is not performed and the retry must not look like it was. The applied domain set is subject to the same rule: `bootstrap.sh configure` records it only after the job's configure receipt says `ok`.
 
 ## Fresh-volume bring-up needs FOWNER + DAC_OVERRIDE, and the import job needs its own egress bridge
 The `wordpress` image runs as root and its entrypoint `tar --owner=33 --group=33` into
@@ -159,7 +159,7 @@ the edge's shared network.
 
 ## Why the receipt drop box is a sticky world-writable directory
 
-The one-shot runs as UID 33 and the checkout is owned by the invoking user, so a host-owned directory is not writable by the job — and a host-owned 0600 *secret* file must never be readable by it either. `.ciu/wp-aio/run/` is therefore a **drop box**: mode 1777 inside the already-0700 `.ciu/` tree, holding only container-written receipts and logs (0644) and the generated drop-in (public code, 0644). The sticky bit stops one container replacing another's file. No credential goes there: the admin password stays a CIU secret at `.ciu/secrets/wp_aio/admin_password` (0600), written by CIU, never by a container.
+The one-shot runs as UID 33 and the checkout is owned by the invoking user, so a host-owned directory is not writable by the job — and a host-owned 0600 *secret* file must never be readable by it either. `.ciu/wp-aio/run/` is therefore a **drop box**: mode 1777 inside the already-0700 `.ciu/` tree, holding only container-written receipts and logs (0644) and the generated drop-in (public code, 0644). The sticky bit keeps a *different* uid from replacing or removing another user's file; it does not separate the two one-shots from each other, because both run as UID 33. What separates them is the per-mode file name (`init.receipt` / `configure.receipt`) and the `MODE=` field inside each receipt. No credential goes there: the admin password stays a CIU secret at `.ciu/secrets/wp_aio/admin_password` (0600), written by CIU, never by a container.
 
 ## Why `repeat` is declared but not relied on
 

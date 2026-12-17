@@ -328,8 +328,11 @@ cmd_init() {
     fi
     # One input at most, and never one inherited from the caller's environment:
     # a stale WP_AIO_RESTORE_PATH would otherwise restore over this run.
+    # `init` also owns the canonical host it writes (the stack's default host);
+    # an ambient WP_AIO_CANONICAL_HOST must not become init's target.
     export WP_AIO_EXPORT_PATH=""
     export WP_AIO_RESTORE_PATH=""
+    export WP_AIO_CANONICAL_HOST=""
     if [ "$theme_from_package" = "yes" ]; then
         export WP_AIO_THEME_FROM_PACKAGE=1
     else
