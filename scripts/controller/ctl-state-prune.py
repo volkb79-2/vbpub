@@ -29,7 +29,18 @@ def _load_compact_authority() -> Any:
     if spec is None or spec.loader is None:
         raise SystemExit("ctl state prune: cannot load ctl-compact.py (the state-write authority)")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # REGISTERED BEFORE EXECUTION, as the import machinery itself does. ctl-compact.py publishes
+    # itself under SHARED_MODULE_NAME while it imports (sys.modules[__name__]), so a by-path load
+    # that leaves the registry empty raises KeyError there and this verb dies before main(). This
+    # is not hypothetical: it is exactly how the AGC-60 lane failed, and this file joins ctl-compact
+    # on main at the same boundary.
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        # A failed load is not a module; never hand a half-initialised one to the next caller.
+        sys.modules.pop(name, None)
+        raise
     return module
 
 
