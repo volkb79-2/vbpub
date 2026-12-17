@@ -2742,8 +2742,16 @@ def refork_instance(
             ["merge-base", "--is-ancestor", "HEAD", trunk], checkout
         ).returncode == 0
         if not (trunk_in_branch or branch_in_trunk):
+            trunk_sha = _git(
+                ["rev-parse", "--verify", "--end-of-options", f"{trunk}^{{commit}}"],
+                checkout,
+            ).stdout.strip()
+            trunk_named = (
+                f"{trunk!r} ({trunk_sha})" if _FULL_SHA_RE.fullmatch(trunk_sha)
+                else f"{trunk!r}"
+            )
             raise WorktreeError(
-                f"[CIU-142] trunk {trunk!r} and HEAD {head_sha} in {checkout} "
+                f"[CIU-142] trunk {trunk_named} and HEAD {head_sha} in {checkout} "
                 f"are diverged: {trunk!r} is not an ancestor of HEAD, and HEAD "
                 f"is not an ancestor of {trunk!r}. Neither containment holds, "
                 "so the branch was neither rebased onto nor landed in the "
@@ -3251,10 +3259,11 @@ def _ignored_state_changes(
     and that child `ciu` process WRITES into the checkout it cleans (interpreter
     bytecode caches). Those entries are regenerable, CIU-owned, and can hold no
     user data, so their appearance or growth is not a change a removal must
-    review. Everything else — a new unclassified entry, a protected one, growth,
-    a class change, newly unreadable sizing — is reported BY PATH, so the refusal
-    names what changed instead of leaving the operator to compare two
-    inventories. Removal-only changes (an entry clean deleted) stay allowed.
+    review. Everything else — a new entry, one that BECAME protected, growth,
+    newly unreadable sizing, a newly capped walk — is reported BY PATH, so the
+    refusal names what changed instead of leaving the operator to compare two
+    inventories. Removal-only changes (an entry clean deleted) stay allowed, as
+    does protected state that became unclassified, exactly as before.
     """
     initial_by_path = {item["path"]: item for item in initial}
     lease_record_path = None
@@ -7199,7 +7208,7 @@ def _record_less_identityless_refusal(
     if not identityless:
         return None
     return (
-        f"[S16] {checkout} is not a CIU-managed worktree instance "
+        f"{checkout} is not a CIU-managed worktree instance "
         f"(no {WORKTREE_INSTANCE_RECORD} record and no shared record), and "
         f"{len(identityless)} of the {len(roots)} committed CIU root(s) it "
         "carries have no readable generated instance identity, so CIU cannot "
@@ -7980,10 +7989,22 @@ def _source_root_accepted(
     the common dir already proves the repository). Refused: a live path that
     is neither, because CIU cannot tell one repository's checkout from another —
     and a record or checkpoint that carries no path at all.
+
+    ``recorded`` comes from TWO shapes of the same fact: a
+    ``WorkspaceRecord``/``WorkspaceContext`` holds ``source_git_root`` as a
+    ``Path``, while CIU's removal checkpoint stores it as ``str``. Both are
+    the recorded path; only an absent, empty or otherwise unusable value is a
+    refusal.
     """
-    if not isinstance(recorded, str) or not recorded.strip():
-        return False, "it records no creating checkout path at all"
-    resolved = Path(str(recorded)).resolve(strict=False)
+    try:
+        recorded_text = os.fspath(recorded) if isinstance(
+            recorded, (str, os.PathLike)
+        ) else None
+    except TypeError:
+        recorded_text = None
+    if not isinstance(recorded_text, str) or not recorded_text.strip():
+        return False, "missing (the record carries no creating checkout path)"
+    resolved = Path(recorded_text).resolve(strict=False)
     invoking = Path(invoking_top).resolve(strict=False)
     if resolved == invoking:
         return True, f"the invoking checkout {invoking}"
@@ -7996,9 +8017,56 @@ def _source_root_accepted(
         if worktree.path.resolve(strict=False) == resolved:
             return True, f"the worktree {resolved} of this repository"
     return False, (
-        f"{resolved} exists but is neither the invoking checkout {invoking} "
-        f"nor a worktree of this repository (Git common dir {common})"
+        f"{resolved}, which exists but is neither the invoking checkout "
+        f"{invoking} nor a worktree of this repository (Git common dir {common})"
     )
+
+
+def _resourced_shared_record(
+    shared: Any, shared_record: object, invoking_top: Path,
+) -> object:
+    """CIU-240: give a tombstoned creating checkout a live one before removal.
+
+    ``libraries/worktree.remove_workspace`` re-derives the Git facts of the
+    record's ``source_git_root`` and refuses unless that path still resolves to
+    its recorded toplevel; a record whose creating checkout was removed can
+    therefore never be removed through the library. CIU-240 accepts that
+    tombstone because the Git COMMON dir proves the repository, so this re-sources
+    the record — under the workspace lock, and only for the removal this helper
+    serves — to the invoking checkout, which the callers have already verified
+    belongs to the same repository. The removal deletes the record; a live
+    recorded source is left untouched.
+    """
+    source = getattr(shared_record, "source_git_root", None)
+    try:
+        source_text = (
+            os.fspath(source) if isinstance(source, (str, os.PathLike)) else None
+        )
+    except TypeError:
+        source_text = None
+    if not isinstance(source_text, str) or not source_text.strip():
+        return shared_record
+    resolved = Path(source_text).resolve(strict=False)
+    invoking = Path(invoking_top).resolve(strict=False)
+    if resolved == invoking or resolved.exists():
+        return shared_record
+    with shared.workspace_lock(shared_record.git_common_dir):
+        current = shared.read_record(shared_record.record_path)
+        if (
+            current.workspace_id != shared_record.workspace_id
+            or current.worktree_path != shared_record.worktree_path
+            or current.physical_worktree_path != shared_record.physical_worktree_path
+            or current.git_common_dir != shared_record.git_common_dir
+            or current.branch != shared_record.branch
+            or current.source_git_root != shared_record.source_git_root
+        ):
+            raise WorktreeError(
+                "shared worktree identity changed before re-sourcing its removed "
+                "creating checkout"
+            )
+        healed = replace(current, source_git_root=invoking)
+        shared.write_record(healed)
+    return healed
 
 
 def _verify_permission_retry_identity(
@@ -9457,6 +9525,11 @@ def remove(
             _engine_module._make_tree_writable(wt.path)
 
         if shared_record is not None:
+            # CIU-240: a removed creating checkout is this repository's own, but
+            # the library's removal still needs a LIVE source checkout path.
+            shared_record = _resourced_shared_record(
+                shared, shared_record, family_root,
+            )
             shared.remove_workspace(
                 shared_record,
                 cleanup=make_checkout_writable,
