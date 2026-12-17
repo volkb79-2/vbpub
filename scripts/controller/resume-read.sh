@@ -406,6 +406,7 @@ read_prime() {
   local state=$1 role=$2
   local base=$state/$role
   local prompt_file=$base/PROMPT.md
+  # shellcheck disable=SC2016 # the backticked words are literal PROSE for a new controller (a command NAME to look up, not an expansion), exactly the case h-pi-review.sh:502 disables for
   {
     printf 'PRIME — starting a controller for project %s (agctl, AGC-41)\n\n' "$role"
     printf 'You have %s. Nothing below is another project'"'"'s material.\n\n' \
