@@ -1560,8 +1560,18 @@ cannot be read is not waited on: exit 75 at once, `not admitted (memory PSI unre
 ## Run one lane on a remote gate worker
 
 ```bash
-scripts/controller/remote-gate.sh <host-alias> <project-dir> <lane> <commit-or-branch> [--base <ref>] [--adopt] [-- extra run-gate args]
+scripts/controller/remote-gate.sh <host-alias> <project-dir> <lane> <commit-or-branch> [--base <ref>] [--adopt] [-- extra lane args]
 ```
+
+The `[-- extra lane args]` pass-through is the LANE's argv and needs ONE `--`: the rendered host job inserts
+run-gate's own end-of-options marker in front of those words, so `... -- --shard 2/8` delivers `--shard` to the
+LANE's command flags (`accepts_args` lanes) instead of to run-gate's option parser. The older two-marker spelling
+(`... -- --base X -- --shard 2/8`) means exactly the same thing — every leading `--` in the pass-through is stripped
+by the wrapper and again by the runner — so both resolve to the same `EXTRA` array and the same argv (AGC-54); see
+[why the separator belongs to the job](docs/DESIGN-GUIDE.md#why-the-pass-through-separator-belongs-to-the-rendered-job-not-to-the-caller).
+Every word after `--` is a lane word; run-gate's own options are the named options here (`--base`).
+`CONTROLLER_REMOTE_DRYRUN=1` prints that array and the argv (`remote-gate.sh: EXTRA [...]`,
+`remote-gate.sh: run-gate argv: <...>`) so a wrong pass-through is visible without a launch.
 
 `remote-gate.sh` is the guard-checked, commit-pinned, slot-admitted wrapper
 around `scripts/netcup/runner/remote-gate.py`. It resolves the commit in the

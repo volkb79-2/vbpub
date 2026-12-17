@@ -108,6 +108,7 @@ together.
 | CTL-120 | the route/account/model surface is not one decision: `start_job`'s enums cannot start the `openai-codex-*` routes that `pi-impl.sh`/`pi-review.sh` implement, `model-defaults.json` knows neither pi subscription account, and `codex:github2` records `gpt-6.2-sol` as unentitled although it answered (2026-12-13) | Medium | OPEN 2026-12-13 |
 | CTL-121 | `cancel_wakeup` reports success and the wake-up still arrives: it deletes the persisted record even when the prompt was already injected into pi's queue, so "Wake-up … cancelled" is a promise the code cannot keep (measured three times in one hostobs session) | Minor | OPEN 2026-12-13 |
 | CTL-127 | the forced-yield hook derives a role's own plan path from `CTX_ROLE`/`PI_CTL_NAME`, but `ctl new`'s Claude launch line exported neither, so a Claude project controller resolved to `main` and its permitted plan file stayed `<state>/../plan.yaml` (AGC-43) | Minor | FIXED 2026-12-16 (`6f187a4cc`) |
+| CTL-128 | two netcup mutants are judged through a pytest NODE-ID selection with no `--cli-case-partial`, so cli-extended's CLI-case guard aborts collection (exit 4, "no tests ran") before the killing test executes; `expect_killed` accepts any non-zero status, so both are recorded KILLED by a collection error, not by the assertion | Medium | OPEN 2026-12-16 |
 | CTL-129 | `test-hardening-tools.sh` leaks its backgrounded lock holders: when the fixture dir vanishes mid-block the script's `fail`→`exit` cannot run its EXIT trap while those jobs are alive, so they park forever in `wait_for_partner` on a deleted FIFO — a later test file then HANGS, reads as "the change broke the suite", and burns the run; three instances measured, one three days old | Medium | FIXED 2026-12-16 (`8fe2c13db`, on main) |
 
 ---
@@ -3707,6 +3708,40 @@ alongside the two state values. Both tests already read that line, so the same c
 `test-ctl-new.sh`'s assertion on the first argv elements and adds one forwarding assertion to
 `test-claude-window.sh`. Do not "fix" this by widening the hook's roots back to the repo's
 `plan.yaml`: a default that permits main's plan for every role is the defect AGC-43 removed.
+
+## CTL-128 — two netcup mutants are recorded KILLED by a pytest COLLECTION error, not by their assertion
+
+**State:** open, MEASURED 2026-12-16 (the AGC-54 fix round) · **Severity:** medium (a mutation score that
+says KILLED when the killing test never ran is a false certification, not a missing check) · **Owner:**
+controller · **Links:** `tests/test-mutations.sh:713-720` (the two `expect_killed` invocations),
+`expect_killed` in `mutation-runner.sh`, `libraries/cli-extended`'s CLI-case guard
+("for a focused (partial) run, pass --cli-case-partial"), AGC-54
+
+**Measured.** The two netcup mutants are judged through pytest NODE-ID selections:
+
+```
+pytest -q -p no:cacheprovider tests/test_remote_gate.py::test_collect_refuses_an_unbound_pass_and_leaves_no_pass_result
+pytest -q -p no:cacheprovider tests/test_remote_gate_repos.py::test_job_places_bundle_base_before_run_gate_pass_through
+```
+
+cli-extended's CLI-case guard refuses a PARTIAL collection unless `--cli-case-partial` is given, and it
+refuses it at COLLECTION time, i.e. before the selected test runs: the run exits **4** with
+`no tests ran in …` and hundreds of `CLI case … references uncollected test` lines. `expect_killed`
+treats any non-zero status as KILLED, so both mutants score KILLED although no assertion evaluated them.
+Control measurement for the same selection, 2026-12-16: with `--cli-case-partial` the mutant run exits
+**1** with `1 failed` and the argv assertion that names the defect — the mutant is properly killed; the
+unfixed *module* run of the same test also exits 1 for the intended reason.
+
+**Why it matters here.** A mutant killed by a collection error cannot tell anyone when the behaviour it
+guards regresses: `remote-gate-base-after-pass-through` and `remote-gate-collect-unbound-pass` are exactly
+the two guards on remote-gate's argv and PASS binding, so the surface where a wrong argv would ship is the
+one whose witness is not actually executed.
+
+**Wanted.** Pass `--cli-case-partial` on both invocations (a focused run is what they are), and make
+`expect_killed` prove the kill rather than infer it from an exit code: either assert the killer's log
+carries at least one executed test (`1 failed` / a failed test id), or refuse a killer that reports
+`no tests ran`. The second half is the general fix — any future killer with a broken selection would
+inherit the same false KILLED.
 
 ## CTL-129 — `test-hardening-tools.sh` leaks its lock holders, so a later test file hangs forever
 
