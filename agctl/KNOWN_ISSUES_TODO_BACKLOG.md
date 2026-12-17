@@ -1929,7 +1929,27 @@ still exposed, so on a tight window, compact EARLY (the tool's whole purpose), n
 
 ## AGC-38 — the pi review RECEIPT path collides with the review MATERIAL directory, so the AGC-30 #4 pending claim never happens
 
-**State:** open, measured 2026-12-15 live · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `pi-review.sh:226` (`REVIEW_MATERIAL_DIR`), `h-pi-review.sh:226` (same), `lib.sh:1463-1467` (`review_receipt_path`), `pi-review.sh:515` / `h-pi-review.sh:515`, AGC-30 #4
+**State:** **ITEMS 1, 2 AND 3 ARE DONE (verified in the code 2026-12-17, not assumed from the
+heading); the ONE remaining item is the documented forgery limit its own r3 note names, which needs
+a different MECHANISM, not a code fix here.** Measured 2026-12-15 live · **Severity:** high ·
+**Owner:** vbpub-agctl · **Links:** `pi-review.sh` (`REVIEW_MATERIAL_DIR`), `h-pi-review.sh` (same),
+`lib.sh` (`review_receipt_path`, `review_receipt_pending`, `review_receipt_owned_by_parent`),
+AGC-30 #4
+
+**RE-VERIFIED 2026-12-17, because a ticket heading saying `open` is not evidence.** The collision is
+GONE: the material directory is `<run>.review-d/` (`pi-review.sh:225` `review_material_path`, and
+`:40` says so in prose), so it no longer shares a name with the `<run>.review` receipt FILE — item 1.
+The claim is FAIL-CLOSED: `:530` is `if ! review_receipt_pending …; then printf 'cannot claim the
+review receipt %s; nothing was launched'; exit 2; fi`, so a wrapper that cannot claim a receipt
+REFUSES rather than launching unclaimed — item 2, and the exact defect the entry was filed for.
+Item 3's witness exists twice over: `tests/test-pi-review.sh:1230` asserts the two paths COEXIST
+(`material=directory receipt=file state=STATE=PENDING`), and `:1236`'s
+`check_a_failed_claim_refuses_the_launch` puts a DIRECTORY at the receipt path and asserts exit 2,
+the naming message, and that no child run records or material were left behind.
+**What is NOT done, and is deliberately not attempted here:** the r3 note's `dirname(BASH_SOURCE[0])`
+forgery. It is a real limit, but it is not closable by a stricter check — the forger IS the child's
+own parent, so it needs a private non-relocatable assertion (a signed token or an inherited fd).
+That is a mechanism change with its own design, not a drive-by in a doc pass.
 
 **2026-12-16 (r3 review, fixes `a42f78ba6`):** two further defects were found and FIXED, and one is
 DELIBERATELY LEFT as a documented limit.
