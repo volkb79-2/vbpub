@@ -51,9 +51,10 @@ usage: bootstrap.sh <init|configure|up|status> [options]
   init       render CIU mode `init` (the stack published NOWHERE), install
              WordPress, optionally import a WXR export, and wait for the job.
              options: --export PATH   the export to import (omitted = empty site)
-  configure  render CIU mode `configure`: rewrite stored URLs to the canonical
-             (first) domain, install the host-allowlist drop-in, publish the
-             stack at the whole domain set.
+  configure  rewrite stored URLs to the canonical (first) domain and install
+             the host-allowlist drop-in in CIU mode `configure` (still private),
+             then publish the stack at the whole domain set with a normal `ciu
+             up` once the job's receipt says ok.
              options: --domain HOST  required, repeatable (bare hostnames)
   up         the steady state, with the recorded domain set in the edge rule.
   status     what is installed, which domains are configured, what runs.
@@ -98,6 +99,12 @@ domains with correct absolute URLs. A Host outside the allowlist keeps the
 canonical URLs it already had (Host-injection guard).
 
 Repeatable: the same domain set changes nothing but the receipt.
+
+`init` must have succeeded first: configure refuses when the last init receipt
+is missing or not `ok`. The mode render itself publishes nothing -- it is a
+rewrite with a postcondition -- and the publishing `ciu up` runs only after the
+configure job has written an ok receipt, so a failed cutover leaves the site
+private instead of serving a half-rewritten database.
 EOF
 }
 
@@ -214,7 +221,7 @@ cmd_init() {
 
 cmd_configure() {
     local -a domains=()
-    local joined="" rendered canonical hosts
+    local joined="" rendered canonical hosts init_status
     while [ "$#" -gt 0 ]; do
         case $1 in
             --domain) [ "$#" -ge 2 ] || die "configure: --domain needs a hostname"; domains+=("$2"); shift 2 ;;
@@ -233,17 +240,32 @@ cmd_configure() {
         esac
         joined="${joined:+$joined }$host"
     done
-    ensure_state_dir
-    # Validate the domain set AND generate the drop-in before anything starts:
-    # a refusal here must not leave a half-configured stack running.
+    # 1. Argument validation first, and off the disk: a bad domain is the
+    #    operator's typo and must be refused before any state is written or
+    #    anything starts, without leaving a half-configured stack behind.
     # `--hosts=...`: a value such as `-bad.example` must reach argparse as a
     # value, never be read as an option.
-    if ! rendered=$("$WP_AIO_PYTHON" "$HELPER" --hosts="$joined" --write-mu-plugin "$RUN_DIR/wp-aio-urls.php" --show 2>&1); then
+    if ! rendered=$("$WP_AIO_PYTHON" "$HELPER" --hosts="$joined" --show 2>&1); then
         die "configure refused the domain set: $rendered"
     fi
     canonical=$(printf '%s\n' "$rendered" | sed -n 's/^canonical: //p')
     hosts=$(printf '%s\n' "$rendered" | sed -n 's/^hosts: //p')
     [ -n "$canonical" ] || die "could not determine the canonical domain from: $rendered"
+    # 2. `init`'s postcondition gates this mode: configuring an uninstalled site
+    #    rewrites nothing, and configuring a site whose install failed would
+    #    publish the result. A `STATUS=failed` receipt is not evidence either --
+    #    the hook writes it before exiting non-zero.
+    if [ ! -f "$RUN_DIR/init.receipt" ]; then
+        die "configure: no init receipt at $RUN_DIR/init.receipt; run 'bootstrap.sh init' first"
+    fi
+    init_status=$(receipt_value "$RUN_DIR/init.receipt" STATUS)
+    if [ "$init_status" != "ok" ]; then
+        die "configure: the last init did not succeed (STATUS=$init_status at step '$(receipt_value "$RUN_DIR/init.receipt" STEP)'); run 'bootstrap.sh init' first"
+    fi
+    # 3. Only now is state written and the one-shot allowed to run.
+    ensure_state_dir
+    "$WP_AIO_PYTHON" "$HELPER" --hosts="$joined" --write-mu-plugin "$RUN_DIR/wp-aio-urls.php" >/dev/null ||
+        die "could not write the allowlist drop-in to $RUN_DIR/wp-aio-urls.php"
     # The applied set is host state: 0600 in the ignored .ciu/ tree.
     ( umask 077 && printf 'CANONICAL=%s\nHOSTS=%s\nAPPLIED_AT=%s\n' \
         "$canonical" "$hosts" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RUN_DIR/domains.env.tmp" ) ||
@@ -253,6 +275,11 @@ cmd_configure() {
     export WP_AIO_CANONICAL_HOST="$canonical"
     export WP_AIO_PUBLIC_HOSTS="$hosts"
     run_mode configure "$WP_AIO_CONFIGURE_TIMEOUT"
+    # Publication is a separate, deliberate step: the mode render is private, so
+    # the site answers nothing until the cutover has proved itself here.
+    say "publishing at: $hosts (canonical: $canonical)"
+    "$WP_AIO_CIU" up ||
+        die "the publish step ('ciu up') failed; the cutover ran, but the site is still private"
     say "published at: $hosts (canonical: $canonical)"
 }
 
