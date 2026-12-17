@@ -30,7 +30,7 @@ bash bootstrap.sh status
 bash bootstrap.sh up                               # steady state, domains intact
 ```
 
-- **`init`** installs WordPress with a CIU-generated admin password (reported as a PATH under `.ciu/secrets/`, never printed) and imports the export when one is given. The importer plugin is *not* bundled, so an unimportable export fails the job loudly instead of leaving a site that silently has no content. Re-running `init` on an installed site is a clean no-op.
+- **`init`** installs WordPress with a CIU-generated admin password (reported as a PATH under `.ciu/secrets/`, never printed) and imports the export when one is given. The importer plugin is *not* bundled, so an unimportable export fails the job loudly instead of leaving a site that silently has no content. Re-running `init` on an installed site is a clean no-op only without `--export`; with one it refuses (`STATUS=failed`, a second import needs a fresh volume or a manual `wp import`), because a re-run must never report success for an import it did not perform.
 - **`configure`** takes a domain set: `wp search-replace` rewrites stored content to the canonical (first) domain, and a generated mu-plugin drop-in derives `WP_HOME`/`WP_SITEURL` per request for every supplied domain only. The site is then published at the whole set, because the router rule has to carry the Hosts the edge must route.
 - The wrapper refuses a missing export file, a path outside this CIU root, a domain that is not a bare hostname, and a job whose one-shot never produced a receipt.
 

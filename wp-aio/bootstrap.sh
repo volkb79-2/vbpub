@@ -71,8 +71,10 @@ usage: bootstrap.sh init [--export PATH]
 Installs WordPress privately: CIU mode `init` renders this stack with NO edge
 label at all and without the public ingress network, so nothing is published
 while the installer is open. Re-running is a clean no-op once the site is
-installed (the hook probes `wp core is-installed`; CIU-249's declared
-`repeat = "refuse"` is not enforced by carve (a)).
+installed, WITHOUT `--export` (the hook probes `wp core is-installed`; CIU-249's
+declared `repeat = "refuse"` is not enforced by carve (a)). WITH `--export` it
+refuses when the site is already installed: a second import cannot happen, so
+reviving a failed import needs a fresh volume or a manual `wp import`.
 
   --export PATH   an official WXR export to import. Paths must live under this
                   CIU root (imports/ is the ignored placeholder for them), so
@@ -154,7 +156,7 @@ show_job_log() { # <mode>
 }
 
 run_mode() { # <mode> <timeout-seconds>
-    local mode=$1 timeout=$2 receipt="$RUN_DIR/$1.receipt" ciu_log="$RUN_DIR/$1.ciu.log" rc=0 waited=0 status step
+    local mode=$1 timeout=$2 receipt="$RUN_DIR/$1.receipt" ciu_log="$RUN_DIR/$1.ciu.log" rc=0 waited=0 status step detail
     ensure_state_dir
     # A stale receipt from an earlier run must never stand in for this one.
     rm -f "$receipt"
@@ -181,7 +183,15 @@ run_mode() { # <mode> <timeout-seconds>
         show_job_log "$mode"
         die "$mode failed at step '$step'"
     fi
-    say "$mode ok (step: $step, receipt: $receipt)"
+    # What the run DID, from the receipt: "step=done" alone does not tell an
+    # operator whether the site was installed or whether the export was imported
+    # (`init --export` can no longer report ok without importing, but a reader
+    # still needs to see which of the two happened).
+    detail="step=$step mode=$(receipt_value "$receipt" MODE)"
+    case $(receipt_value "$receipt" MODE) in
+        init) detail="$detail installed=$(receipt_value "$receipt" INSTALLED) imported=$(receipt_value "$receipt" IMPORTED)" ;;
+    esac
+    say "$mode ok ($detail receipt: $receipt)"
 }
 
 print_admin_credential() {
@@ -327,7 +337,11 @@ cmd_status() {
         if [ -f "$RUN_DIR/$f.receipt" ]; then
             status=$(receipt_value "$RUN_DIR/$f.receipt" STATUS)
             step=$(receipt_value "$RUN_DIR/$f.receipt" STEP)
-            say "last $f: $status at step '$step' ($(receipt_value "$RUN_DIR/$f.receipt" FINISHED_AT))"
+            detail="step=$step mode=$(receipt_value "$RUN_DIR/$f.receipt" MODE)"
+            case $f in
+                init) detail="$detail installed=$(receipt_value "$RUN_DIR/$f.receipt" INSTALLED) imported=$(receipt_value "$RUN_DIR/$f.receipt" IMPORTED)" ;;
+            esac
+            say "last $f: $status, $detail, finished $(receipt_value "$RUN_DIR/$f.receipt" FINISHED_AT)"
         else
             say "last $f: never ran here"
         fi

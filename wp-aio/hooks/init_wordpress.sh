@@ -12,7 +12,10 @@
 # idempotency probe, the install, the import and the URL rewrite all happen
 # here. CIU-249 carve (a) DECLARES `repeat = "refuse"` but does not enforce it
 # (carve (b) is a separate package), so `wp core is-installed` below is what
-# makes a repeated `ciu up --mode init` a clean no-op.
+# makes a repeated `ciu up --mode init` a clean no-op -- WITHOUT an export. With
+# one, a repeat refuses: a second import cannot happen on an installed site, and
+# reporting `ok` with `IMPORTED=no` would tell an operator that their retry
+# worked.
 #
 # The receipt is the postcondition: CIU verifies "the mode rendered and ran",
 # never "the install succeeded". bootstrap.sh reads this file, so a failed step
@@ -126,6 +129,11 @@ done
 
 step="probe-installed"
 if wp core is-installed >/dev/null 2>&1; then
+	if [ -n "$WP_AIO_IMPORT_FILE" ]; then
+		fail "the site is already installed and an export was supplied, so the
+import was NOT performed: a second import needs a fresh volume (or a manual
+'wp import' of the export into this site)"
+	fi
 	echo "already installed, nothing to do"
 	receipt ok
 	exit 0
