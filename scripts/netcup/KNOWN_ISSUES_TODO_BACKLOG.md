@@ -2254,7 +2254,19 @@ provisioner so a fresh host cannot miss it.
 
 ## NC-81 — the netcup `suite` lane is red and out of budget on `origin/main`: 7 failures where NC-75 recorded 2
 
-**Status:** OPEN (filed 2026-12-17, vbpub-agctl while gating AGC-54); Should-fix. **Measured, not inherited.**
+**Status:** **CLOSED / GREEN 2026-12-17 08:35Z**, merged to `origin/main` as `ddfe7099f`
+(`merge(netcup): NC-81`). Filed 2026-12-17 by vbpub-agctl while gating AGC-54; Should-fix.
+**Measured, not inherited.**
+
+**How it closed, because the sequence is the point:** the lane failed at 88 % of budget EVERY run, so
+it could never name its failure — and a killed lane cannot prove its untested tail clean. The budget
+was raised **TO DIAGNOSE, not to declare green**; that single completed run named the cause (`PHASE_FILE`
+was undefined under `set -u` in the spliced lane-wait block — the JOB defines it, so the writer died and
+the arms waited out the 120 s timeout); the test was fixed; and the budget was then **re-derived from a
+GREEN run**, not from the diagnostic one. Corrected twice: 675 s from the diagnostic was inflated by the
+very hang it was diagnosing (517 s green -> **14 m** for 840 s, a 63 % margin). Verified on three runs
+(514.39 s, 517.22 s unmerged, **561.70 s on the merged head**, the last carrying one MORE test because
+`origin/main`'s own change added it).
 
 Two runs, same results, and neither is the branch under test:
 
