@@ -2356,12 +2356,34 @@ have no machine-readable relation to the role/workflow that selects them.
 2. **One test** asserting every `*.md` in `scripts/controller/` that a wrapper names appears in the
    manifest, and every manifest entry exists — the same "two spellings cannot drift" discipline
    `review_trailer` uses.
-3. **The skill-install gap, recorded here because it is the sibling defect:** `agctl skills install`
-   cannot run in this devcontainer (`cli_extended` is not installed), so the installed
-   `~/.agents/skills/controller-handover/SKILL.md` cannot be refreshed by a controller. Measured
-   2026-12-16: the installed copy IS currently in sync with the tracked source; the hazard is that
-   nothing can prove it stays so. Not filed as a separate id yet — decide whether it belongs here
-   or in its own entry before closing this one.
+3. **The skill-install gap — DECIDED 2026-12-17: it BELONGS HERE, and BOTH its premises were
+   MEASURED FALSE.** (a) "`agctl skills install` cannot run in this devcontainer because
+   `cli_extended` is not installed" — it runs: `agctl skills install --dry-run` completes normally
+   and needs no `cli_extended`. (b) "the installed copy IS currently in sync with the tracked
+   source" — it is NOT. Measured by `diff` against `agctl/src/agctl/skills/controller-handover/`:
+
+   | copy | bytes | `ctl compact --spec` | `Append to` |
+   |---|---|---|---|
+   | tracked source | 14162 | 2 | 0 |
+   | `~/.agents/skills/…` | 11913 | **0** | **1** |
+   | `~/.claude/skills/…` | 8864 | **0** | **1** |
+
+   **This is the AGC-37 defect still installed.** Both live copies instruct the reader to
+   "Append to the HANDOFF.md the reader will actually open" and never mention `ctl compact --spec`
+   — i.e. they teach the multi-call path whose failure mode is a session that compacts with no
+   handover at all. A skill that is 2.2 kB behind and says the OPPOSITE of the current rule is
+   worse than a missing one: the session trusts it.
+   The DRY RUN is what surfaced it: `[ERROR] controller-handover -> /home/vscode/.agents/skills:
+   locally modified; refusing to overwrite`, `rerun with --overwrite-modified to replace it`.
+   **So the gap is not "install cannot run"; it is "install cannot DISTINGUISH a hand-edit from a
+   stale install, so the only recovery is a blunt `--overwrite-modified` that would also discard a
+   genuine local edit."** Whether the right answer is a recorded install digest (so staleness is
+   distinguishable from modification) or accepting the blunt override as the documented operator
+   action is NOT decided here — it is a design question for AGC-42's own remaining scope, and
+   inventing an answer would be the prose-deciding-a-mechanism error this entry exists to fix.
+   **What a successor should NOT do:** refresh the copies by hand with a file write. That fixes
+   this host and leaves the next one stale again — the whole point is that the INSTALL is the
+   mechanism.
 
 ## AGC-43 — `plan.yaml` is WRITE-ONLY on the resume path, and the one path the hook permits is MAIN's
 
