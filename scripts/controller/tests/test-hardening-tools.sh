@@ -81,6 +81,21 @@ if HOME="$ROOT/home" CONTROLLER_HOME="$LIB_TEST_HOME" CONTROLLER_RUNS_DIR="$LIB_
 else
   fail 'environment run directory did not override the local configuration file'
 fi
+# AGC-48: controller_init must create ONLY the dirs it writes to. It used to mkdir
+# `$CONTROLLER_HOME/runs` unconditionally beside the resolved RUNS_DIR, so a home whose
+# CONTROLLER_RUNS_DIR points elsewhere got a DECOY directory nothing ever wrote -- and this
+# estate's decoy held 189 stale files whose newest was three days old, which is exactly what a
+# watcher armed on the obvious path watched. Assert the DIRECTION both ways: the configured
+# dir exists, the home-default does not.
+AGC48_HOME=$ROOT/agc48-home
+AGC48_RUNS=$ROOT/agc48-elsewhere/runs
+mkdir -p "$AGC48_HOME"
+HOME="$ROOT/home" CONTROLLER_HOME="$AGC48_HOME" CONTROLLER_RUNS_DIR="$AGC48_RUNS" \
+  CONTROLLER_LIB_SCRIPT="$LIB_SRC" \
+  bash -c '. "$CONTROLLER_LIB_SCRIPT"; controller_init' > "$ROOT/agc48-init.out" 2>&1 \
+  || { cat "$ROOT/agc48-init.out" >&2; fail 'controller_init failed for the AGC-48 decoy witness'; }
+[[ -d $AGC48_RUNS ]] || fail 'controller_init did not create the CONFIGURED runs dir'
+[[ ! -e $AGC48_HOME/runs ]] || fail "controller_init created the decoy \$CONTROLLER_HOME/runs nothing writes (AGC-48)"
 usage_retry_text_output=$(CONTROLLER_LIB_SCRIPT="$LIB_SRC" \
   bash -c '. "$CONTROLLER_LIB_SCRIPT"; usage_retry_text "$1"' _ \
   "$SCRIPT_DIR/fixtures/usage-limit-dated.jsonl") \

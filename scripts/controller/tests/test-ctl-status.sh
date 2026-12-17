@@ -208,4 +208,24 @@ contains "$ROOT/status-absent.out" 'runner-a: loop DEAD' \
 # Restore a live queue pid for any later section.
 printf '%s\n' "$$" > "$HOME_ROOT/logs/host-sat-queue/runner-a.pid"
 
-echo 'PASS ctl-status: repo snapshot, queue liveness, streak, pause metadata, attention, pi run stalls, review verdicts, missing config'
+# AGC-48: the runs live where CONTROLLER_RUNS_DIR says, not at $CONTROLLER_HOME/runs. This estate
+# configures it elsewhere, and this section used to print 108-hour-old rows from the home-default
+# while 1,972 current runs sat unread. Each directory gets ONE distinct run, so the listing proves
+# which one was read rather than merely that a row appeared.
+CONFIGURED_RUNS=$ROOT/elsewhere/runs
+mkdir -p "$CONFIGURED_RUNS"
+printf '{"type":"session","id":"configured"}\n' > "$CONFIGURED_RUNS/configured-run.jsonl"
+printf 'deepseek-pi-github2\n' > "$CONFIGURED_RUNS/configured-run.route"
+printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$CONFIGURED_RUNS/configured-run.done"
+printf '{"type":"session","id":"decoy"}\n' > "$HOME_ROOT/runs/decoy-only.jsonl"
+printf 'decoy-route\n' > "$HOME_ROOT/runs/decoy-only.route"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_RUNS_DIR=$CONFIGURED_RUNS CONTROLLER_REPO=$REPO \
+  "$SRC" > "$ROOT/status-configured.out" 2>&1
+contains "$ROOT/status-configured.out" 'configured-run' \
+  'a configured CONTROLLER_RUNS_DIR is the one read'
+contains "$ROOT/status-configured.out" 'route=deepseek-pi-github2 EXIT=0 OUTCOME=SUCCESS' \
+  'the configured run keeps its route and settled outcome'
+not_contains "$ROOT/status-configured.out" 'decoy-only' \
+  'the home-default runs dir is NOT read when CONTROLLER_RUNS_DIR is configured'
+
+echo 'PASS ctl-status: repo snapshot, queue liveness, streak, pause metadata, attention, pi run stalls, review verdicts, missing config, configured runs dir'
