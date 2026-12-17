@@ -244,11 +244,52 @@ done
 [ "$_db_seen" = "yes" ] || fail "the archive has no ./database.sql record, so there is nothing to import"
 echo "unpacked $_count files into $CONTENT"
 
-# Until the database import lands, an unpacked archive is a half-restore: the
-# receipt says exactly that (RESTORED=yes, INSTALLED=no, TABLES=0), never that
-# the site serves.
+# The dump uses the producer's own placeholder, `SERVMASK_PREFIX`, wherever the
+# origin prefix appeared. Measured on the real archive: the placeholder stands
+# in for the prefix WITHOUT its trailing underscore (`SERVMASK_PREFIX_commentmeta`
+# is table `<prefix>commentmeta`), and no occurrence sits inside a PHP-serialized
+# string (a serialized `s:15:"SERVMASK_PREFIX..."` would carry a stale length
+# after a plain rewrite and corrupt the row; the guard below refuses instead).
+step="db-import"
+_prefix=$(wp config get table_prefix) || fail "could not read this site's table_prefix from wp-config.php"
+case $_prefix in
+	''|*[!A-Za-z0-9_]*) fail "this site's table_prefix is not a plain identifier: '$_prefix'" ;;
+esac
+_placeholder_replacement=${_prefix%_}
+if grep -Eq 's:[0-9]+:"[^"]*SERVMASK_PREFIX' "$DATABASE"; then
+	fail "the dump embeds the prefix placeholder inside a PHP-serialized string; a plain text rewrite would leave a stale length prefix and corrupt that row"
+fi
+sed "s/SERVMASK_PREFIX/$_placeholder_replacement/g" "$DATABASE" >"$DATABASE.rewritten" ||
+	fail "could not rewrite the table prefix in database.sql"
+mv "$DATABASE.rewritten" "$DATABASE"
+TABLES=$(grep -c '^CREATE TABLE ' "$DATABASE" || true)
+if [ "${TABLES:-0}" -lt 1 ]; then
+	fail "the dump declares no CREATE TABLE statement, so it is not a database dump"
+fi
+wp db import "$DATABASE" || fail "wp db import failed; the site has no imported database"
+rm -f "$DATABASE"
+# The import is only real when wp-config's prefix finds the imported tables;
+# `wp core is-installed` is that check, and a prefix mismatch fails it.
+if ! wp core is-installed >/dev/null 2>&1; then
+	fail "the imported database does not make WordPress installed under table_prefix '$_prefix': the tables and wp-config.php disagree"
+fi
+INSTALLED="yes"
+
+# The archive's stored origin is what the imported rows point at; the SAME
+# cutover the WXR import uses rewrites it to this site's canonical host.
+step="rewrite-urls"
+_origin=$(wp option get siteurl) || fail "wp option get siteurl failed after the import"
+_host=$(origin_host "$_origin")
+rewrite_origin "$_host"
+
+step="canonical-options"
+wp option update home "https://$WP_AIO_CANONICAL_HOST" >/dev/null ||
+	fail "wp option update home failed"
+wp option update siteurl "https://$WP_AIO_CANONICAL_HOST" >/dev/null ||
+	fail "wp option update siteurl failed"
+
 RESTORED="yes"
 
 step="done"
 receipt ok
-echo "init finished: restored=$RESTORED type=$RESTORE_TYPE (archive unpacked; no database yet) canonical=https://$WP_AIO_CANONICAL_HOST"
+echo "init finished: restored=$RESTORED type=$RESTORE_TYPE tables=$TABLES canonical=https://$WP_AIO_CANONICAL_HOST"
