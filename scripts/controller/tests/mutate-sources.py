@@ -2261,10 +2261,14 @@ mutant("scripts/controller/remote-gate.sh", "remote-gate-allow-list.sh",
        '  *" $host "*) ;;', '  *) ;;')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-project-dir-guard.sh",
        '[[ $pdir != /* && $pdir != *..* ]] ||', 'true ||')
+# AGC-55: the round-up is now TWO round-ups (memory MiB and measured CPU cores into whole slots), and both
+# live in the weight heredoc's `emit`. This pins the MEMORY one: flooring it loses the slot a measured peak
+# expects (the witness is a measured 1073 MiB lane, whose 1234 MiB needs two slots and gets one when floored).
 mutant("scripts/controller/remote-gate.sh", "remote-gate-slot-roundup.sh",
-       'need=$(( (weight + unit - 1) / unit ));', 'need=$(( weight / unit ));')
+       '    mem_need = max(1, math.ceil(round(mem / unit, 6)))',
+       '    mem_need = max(1, math.floor(round(mem / unit, 6)))')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-weight-min.sh",
-       '    w = min(cands)', '    w = max(cands)')
+       '    mem = min(cands)', '    mem = max(cands)')
 # A10/CTL-62: the lane-local cgroup oom_kill line is the ONLY OOM attribution; a shared
 # slice delta is a warning. n = the mutant restores the slice-delta attribution o = the
 # lane-local signal is ignored p = any cgroup event (pids.max too) counts as an OOM.

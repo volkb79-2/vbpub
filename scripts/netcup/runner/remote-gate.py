@@ -32,6 +32,10 @@ from typing import Callable, Optional, Sequence
 
 ALLOWED_HOSTS = ("r1002", "v1001")  # hard allowlist: no other host is ever contacted
 PSI_LIMIT = 25.0
+# AGC-55: the host job writes a heartbeat every JOB_HEARTBEAT_S seconds, and the wrapper reads it as the liveness signal
+# of a run the caller cannot otherwise tell apart from a wedged one (run-gate prints nothing for an hour on a suite
+# lane). One small atomic write per interval; the loop is a child of the job and is killed by its EXIT trap.
+JOB_HEARTBEAT_S = 10
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40,64}$")
 DEFAULT_OUT = "/home/vscode/vbpub-release-program-20261027/remote-gates"
@@ -701,6 +705,21 @@ rc=70
 @@PREREQ_FUNCS@@
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*"; }
 printf '%s\n' "$$" > "$D/pid"
+# AGC-55 liveness: `<utc> phase=<phase> pid=<job pid>` every JOB_HEARTBEAT_S seconds, atomically replaced, so a caller
+# reading this run's record can tell a WORKING job from a WEDGED one without out-of-band access. The phase is the job's
+# own next step, so a heartbeat that keeps arriving while nothing else changes still says WHERE it is.
+PHASE_FILE=$D/phase
+printf '%s\n' starting > "$PHASE_FILE"
+hb_pid=
+beat() {
+  local phase
+  phase=$(cat "$PHASE_FILE" 2>/dev/null || echo starting)
+  printf '%s phase=%s pid=%s\n' "$(date -u +%FT%TZ)" "$phase" "$$" > "$D/.heartbeat.tmp" \
+    && mv -f -- "$D/.heartbeat.tmp" "$D/heartbeat"
+}
+heartbeat_loop() { while :; do beat; sleep @@JOB_HEARTBEAT_S@@; done; }
+heartbeat_loop &
+hb_pid=$!
 # shellcheck disable=SC2329  # invoked from the TERM trap
 cancel_lane() {
   docker exec -u vscode "$COCKPIT" sh -c 'test -s "$1" && kill -TERM "$(cat "$1")"' sh "$PIDF" 2>/dev/null || true
@@ -711,6 +730,7 @@ finish() {
   # nothing may interrupt the cleanup (a TERM here would leave containers, the checkout and an unwritten rc behind): the
   # handler below sees this flag and does nothing but report the cancel
   FINISHING=1
+  if [[ -n $hb_pid ]]; then kill "$hb_pid" 2>/dev/null; wait "$hb_pid" 2>/dev/null; fi
   rm -f -- "$D/pid"
   log "cleanup: lane containers of this run, then the throwaway checkout"
   # Only after the lane started, and only containers whose inspect data references THIS run's unique checkout
@@ -902,6 +922,7 @@ args=("$LANE")
 [[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")
 args+=("${EXTRA[@]}")
 log "run-gate ${args[*]} (cwd $CKIN/$PROJ, run-gate $RG_VER)"
+printf '%s\n' lane > "$PHASE_FILE"
 LANE_STARTED=1
 docker exec -u vscode -w "$CKIN/$PROJ" -e RUN_GATE_TESTER_UNIFIED_IMAGE="$IMAGE" -e RUN_GATE_ALLOW_MAIN_CHECKOUT=1 -e ASSAY_GATE_HOST_REPO_ROOT="$HOME/checkouts/$REPO" -e RUN_GATE_PROFILE=off "${ENVX[@]}" \
   "$COCKPIT" sh -c 'echo $$ > "$1"; b=$2; shift 2; d=${b%/*}; PATH=${d:-/}:$PATH; exec nice -n 19 "$b" "$@"' sh "$PIDF" "$RG_BIN" "${args[@]}" > "$D/lane.log" 2>&1 9>&- &
@@ -917,6 +938,7 @@ fi
 # drive the same shell code through bash's measured interrupted-wait sequence.
 wait "$lanepid"
 rc=$?
+printf '%s\n' collecting > "$PHASE_FILE"
 if (( rc > 128 )); then
   lane_wait_deadline=$(( STORE_CANCEL_STOP_CAP_S > 0 ? SECONDS + STORE_CANCEL_STOP_CAP_S : 0 ))
   lane_wait_polled=0
@@ -1070,7 +1092,7 @@ def render_job(host: Host, name: str, st: dict, lane: str, proj: str, seed: str,
     sub = {"NAME": name, "SHORT": st["sha"][:12], "PROJ": shlex.quote(proj), "LANE": shlex.quote(lane), "REPO": shlex.quote(repo),
            "SHA": st["sha"], "BASE": st["base"] or "''", "MAIN": st.get("main") or "''", "SEED": shlex.quote(seed), "PSI_LIMIT": f"{PSI_LIMIT:g}",
            "PSI_WAIT": str(int(psi_wait)), "MEM_NEED_MB": str(int(mem_need_mb)), "MEM_FLOOR_MB": str(int(mem_floor_mb)),
-           "MEM_WAIT": str(int(mem_wait)), "MEM_SETTLE": str(int(mem_settle)), "TAGS": "\n".join(f"{c} {n}" for c, n in st.get("tags", [])),
+           "MEM_WAIT": str(int(mem_wait)), "MEM_SETTLE": str(int(mem_settle)), "JOB_HEARTBEAT_S": str(JOB_HEARTBEAT_S), "TAGS": "\n".join(f"{c} {n}" for c, n in st.get("tags", [])),
            "EXTRA": " ".join(shlex.quote(a) for a in extra), "STORES": " ".join(shlex.quote(x) for x in collect_stores), "SEEDS": " ".join(shlex.quote(x) for x in seed_stores),
            "STORE_MAX_BYTES": str(int(store_max_mib) * 1024 * 1024),
            "STORE_CANCEL_STOP_CAP_S": str(int(STORE_CANCEL_STOP_CAP_S)), "STORE_CANCEL_PACK_CAP_S": str(int(STORE_CANCEL_PACK_CAP_S)),

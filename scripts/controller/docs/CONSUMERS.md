@@ -81,6 +81,30 @@ Missing or unrecognized verdict evidence is non-zero; an unbound PASS is exit
 exit-code map](../README.md#run-one-lane-on-a-remote-gate-worker) and its
 [design rationale](DESIGN-GUIDE.md#why-remote-gate-requires-a-pinned-bound-pass).
 
+Exit 79 means a LIVE run of this lane already exists in this project directory,
+and a second launch would have followed it instead of starting its own:
+
+```bash
+scripts/controller/remote-gate.sh "$host_alias" "$project_dir" "$lane" "$commit" || {
+  rc=$?
+  [[ $rc != 79 ]] || echo 'this lane is already running: wait, or pass --adopt to share that run'
+}
+```
+
+While it runs, the same directory carries the run's liveness record, so "still
+working" is a fact you can read instead of a guess:
+
+```bash
+out=${CONTROLLER_REMOTE_OUT:-$CONTROLLER_HOME/remote-gates}
+cat "$out/<run>/heartbeat"     # state=working|stalled|absent|unreachable, phase, reads, unchanged
+```
+
+`state=unreachable` is not `state=stalled`: the first says this client could not
+read the host, the second says the worker's own heartbeat stopped advancing.
+Admission weighs measured CPU demand, so an unmeasured lane prints
+`cpu unmeasured (...)` and tells you to record it with `run-gate footprint
+<lane> --write`. See the [design
+rationale](DESIGN-GUIDE.md#why-admission-weighs-measured-cpu-and-why-a-duplicate-is-refused).
 ## Check whether a gate host has room, before launching
 
 ```bash
