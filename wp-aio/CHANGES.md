@@ -2,6 +2,77 @@
 
 ## [Unreleased]
 
+- Package wp-aio as a releasable, installable instance, the way `tls-edge` is: a
+  `VERSION` (`0.1.0`), a `cmru.toml` project document, a `bundle.toml` recipe, a
+  generated `requirements-bundle.txt`, `tools/bundle_wheels.py`,
+  `installer/adapter.py`, the rendered `get.py` and `docs/INSTALL.md`. A fresh
+  host installs one bundle per interpreter and drives the stack with
+  `<root>/bin/wp-aio`; nothing about the stack, its hooks or its modes changed.
+
+  **A release carries no content.** No `.wpress`, WXR, `database.sql`, uploads,
+  theme or plugin payload, no users and no credential: the bundle is the stack
+  and its machinery, and the operator supplies their own export at
+  `init --export` / `init --restore`. `imports/` is written by the stage step as
+  an empty slot (two placeholder files), never copied: cmru archives a copied
+  file at its basename, and copying the directory would wrap whatever export
+  the operator keeps there. `tests/test_release_contract.py` asserts the
+  exclusion by name and by class, and asserts that the stage step refuses a
+  bundle `imports/` that holds anything else.
+
+  Deliberate differences from `tls-edge`, each measured:
+  * `[runtime] kind = "none"` (CIU needs no Python runtime of its own; this
+    project is shell, jinja and hooks);
+  * `required_commands` DOES include `git` -- CIU-163 (open) is that a standalone
+    CIU root which is not a git repository cannot run `ciu env generate` or
+    `ciu up`, so the adapter creates an empty identity in `stack/`;
+  * the bundle carries two first-party wheels, `ciu` and `cli-extended`: ciu
+    imports `cli_extended` at module import time, so an offline
+    `pip install --no-index --require-hashes` of ciu alone cannot resolve;
+  * `[archive] keep` names `bootstrap.env` and `run-gate.toml`, both cmru hard-exclude
+    class (.env / .toml) SOURCES that a bundle must ship;
+  * `installer/` is a `[copy] dirs` input because `get.py` resolves its adapter
+    ENTRYPOINT inside the release tree, and `wp-aio` is written by the adapter
+    rather than listed in `launchers` (get.py refuses a launcher whose
+    `venv/bin` script does not exist, and this project ships no Python package).
+
+- Declare the ciu floor the stack needs and make an older release fail where it
+  actually bites. `bootstrap.sh init` and `configure` drive `ciu up --mode`
+  (CIU-249 carve (a)), which the latest published `ciu` (`7.28.0`, 2026-11-24)
+  does not have: measured, a bundle built on it installs fine and then stops
+  with `[ERROR] ciu up: unrecognized arguments: --mode init` (exit 2).
+  `tools/bundle_wheels.py` declares `ciu >= 7.29.0` and WARNS loudly when the
+  fetched release is below it instead of refusing the build -- refusing would
+  turn the declaration into an undeclared gate and block every build of this
+  project until that release is published. Once a ciu carrying `--mode` is
+  published, a rebuild needs no code change: the fetcher takes the latest
+  release. `docs/INSTALL.md` states the floor and quotes the failure.
+
+- Add the three supported workflows and the object model the operator asked
+  for: `docs/INSTALL.md` (a) run it on the host itself under a name that resolves
+  to the machine, with the PHP drop-in as the multi-domain fix; (b) rename to a
+  new domain; (c) restore as-is under the archive's own domain. `docs/CONSUMERS.md`
+  now names the root/mode model, which hook runs when, what each receipt field
+  means, what `bootstrap.sh` reads versus what CIU owns, the replaced-not-extended
+  domain set and where an input file must live.
+
+- Follow-up, filed here rather than silently forked: `tools/bundle_wheels.py`
+  and `tools/bundle_contract.py` are the `tls-edge` implementations adapted to
+  this stack. One shared first-party tool is the right home for them; until it
+  exists, both copies must be changed together when cmru's bundle or installer
+  contract moves.
+
+- Follow-up, NOT done here on purpose: `wp-aio` is not yet registered in the
+  repository's `cmru.orchestration.toml`. cmru loads a project document only
+  through an orchestration config (a project document may not carry
+  `[github]`/`[targets]`), so `cmru handler bundle-build --name wp-aio`,
+  `cmru installer render wp-aio` and `cmru release` cannot see this project until
+  it is. The registration is one `[orchestration.project.wp-aio]` entry
+  (`config = "wp-aio/cmru.toml"`) plus `wp-aio` in `project_order`; the bundle,
+  the installer and the install path in this change were built and proved through
+  a local orchestration config for that reason. `steps.build` and `steps.push`
+  already name `../cmru.orchestration.toml`, so they start working when the
+  registration lands and need no change.
+
 - Correct the documentation to what the code does, and stop `init` inheriting the
   caller's shell: the README no longer says the scaffold "does not start
   containers" (the offline `ciu check` starts none; `bootstrap.sh` starts the
