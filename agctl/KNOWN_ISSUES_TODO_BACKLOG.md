@@ -278,7 +278,14 @@ Not an event bus or a pub/sub broker in this version.
 
 ## AGC-19 — cross-harness send/read is pi-only
 
-**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `pi-ctl-send.sh`, `ctl` `send`, record §14.1
+**State:** CLOSED 2026-12-17 by measurement — **`ctl-pane.sh` IS this contract** and it is tested.
+It implements exactly the entry's three wants: `send`/`send-text` paste into a pane, `read` prints
+the visible screen verbatim, `wait-idle` and `exists` round it out; the pane is ALWAYS named
+explicitly ("never inferred from a cursor position"), a missing/dead pane is a LOUD exit 2, and its
+own header states "this is NOT a message bus -- no queue, no retry loop". `ctl pane` dispatches to
+it, and `tests/test-ctl-pane.sh` PASSES ("send/read/wait over a named pane, missing and dead panes
+refused loudly"). The remaining doc gap is that `ctl`'s verb HELP text does not surface `pane`
+(the script is reachable and tested). · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `pi-ctl-send.sh`, `ctl` `send`, record §14.1
 
 **Problem.** Session steering works today only for pi (`pi-ctl-send.sh` writes a peer envelope +
 `ctl send`). The worked example the operator cites — self-compaction — is controller→Claude over a
