@@ -3231,7 +3231,10 @@ fix for it.
 
 ## AGC-52 — the estate header is BUILT and INJECTABLE and nothing injects it; monitors live only in prose
 
-**State:** open, operator-directed 2026-12-16 (*"session should always be started steerable ... `agctl`
+**State:** open, operator-directed 2026-12-16 — REFINED 2026-12-17 by measurement: the entry
+overstated the gap. `render_header` is BUILT (`estate.py:673`) **and `agctl estate --header` once
+PRINTED it at `:833`, so step 2 is HALF-DONE, not unstarted** — what is missing is `--digest`, the
+`watch` record, and the hook join (`ctx-hooks.py` references the header 0 times, confirmed). (*"session should always be started steerable ... `agctl`
 would notice via its event / monitor system inform you as controller at some time ... injects/supplies
 them batched to the agent for more efficiency"*) · **Severity:** high (a controller must poll for what
 the estate already computes, and its watches die with its context window) · **Owner:** vbpub-agctl ·
