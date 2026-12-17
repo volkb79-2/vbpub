@@ -126,8 +126,16 @@ grep -q 'Co-Authored-By: Claude Code <noreply@anthropic.com>' "$argv" \
 # the route the run records, or a Claude run is told to write a trailer that
 # job-check.sh then reports as NO/WRONG TRAILER.
 grep -q 'route=claude' "$ROOT/runs/ruled.route" || fail "route record does not say route=claude"
-grep -q "trailer='Co-Authored-By: Claude Code <noreply@anthropic.com>'" "$SCRIPT_DIR/../job-check.sh" \
-  || fail "job-check's claude route does not accept the trailer this wrapper renders"
+# AGC-53 moved the route -> trailer mapping OUT of job-check's own `case` and into lib.sh's
+# `review_trailer`, where the shape is RENDERED rather than spelled. Asserting the source TEXT
+# would pin where the string lives instead of whether the join WORKS, so this calls the join, then
+# asserts job-check DELEGATES to it -- a literal copied into job-check is what AGC-53 removed.
+claude_trailer=$(bash -c '. "$1/lib.sh"; review_trailer claude' _ "$SCRIPT_DIR/..") \
+  || fail "lib.sh review_trailer has no claude shape, so job-check cannot accept what this wrapper renders"
+[[ $claude_trailer == 'Co-Authored-By: Claude Code <noreply@anthropic.com>' ]] \
+  || fail "review_trailer claude renders '$claude_trailer', not the trailer this wrapper renders"
+grep -qF -- "review_trailer \"\$audit_route\"" "$SCRIPT_DIR/../job-check.sh" \
+  || fail "job-check does not render its route trailer through review_trailer, so the two spellings can drift"
 grep -q 'HARNESS=claude MODEL=deepseek-v4.1-flash-eco ROLE=implementer' "$ROOT/runs/ruled.done" \
   || fail "the done record does not state the role: $(cat "$ROOT/runs/ruled.done")"
 grep -q 'role=implementer' "$ROOT/runs/ruled.route" || fail "the route record does not state the role"
