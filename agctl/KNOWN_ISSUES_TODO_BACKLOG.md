@@ -2564,7 +2564,13 @@ STATE it. AGC-41 (4) is the place.
 
 ## AGC-44 — context telemetry has NO Claude adapter: `advise` reads Pi only, and the controller's own session is the biggest sample we have
 
-**State:** DONE — wants 1-6 are all landed. The adapter landed in `489272aa3` (merged 2026-12-16)
+**State:** DONE — wants 1-6 are all landed, and the residue is MERGED `98917633f` (branch
+`agc44-residue-20261217`, commits `4361eb54f` feat + `ff4addd8f` report). **Merged with an
+explicit invariant, because that branch was based on `d3a9a0135` and so predated three
+`scripts/controller` fixes made the same night:** `git diff --stat <merge> <main-pre-merge>
+ -- scripts/controller` is EMPTY, so the controller work is byte-identical and only `agctl/**`
+came from the branch. Verified after the merge: 1014 tests passed (the branch's 1013 plus the
+merged-in controller tests), 100% line+branch re-run by its own `run-gate tests` lane. The adapter landed in `489272aa3` (merged 2026-12-16)
 with wants 2, 3, 5 and 6; **the AGC-44 residue of 2026-12-17 landed wants 1 (`is_sidechain`) and 4
 (`context lifetime`)** (see `CHANGES.md` [Unreleased]). Measured before that residue, kept as the
 record of what was true then: `src/agctl/context/claude_session.py` existed (390-line file,
@@ -4273,3 +4279,46 @@ itself — but it is the mechanism that turned a misinterpretation into a TRACKE
 a verb that never legitimately creates a directory should not be able to. Leaving it is defensible;
 removing it is a separate, small, independently-testable change. Do not bundle it into (A) without
 stating which behaviour each test pins.
+
+## AGC-64 — `pi-impl.sh --report <path>` is CHECKED but never COMMUNICATED: a run that writes a perfect report to the wrong path is stamped `NO-REPORT`
+
+**State:** OPEN (filed 2026-12-17 by vbpub-ciu, measured on two consecutive runs) · **Severity:** medium
+(it mislabels a SUCCESSFUL run as a missing report, and the label is what a controller reads first) ·
+**Owner:** vbpub-agctl · **Links:** `scripts/controller/pi-impl.sh:350-352` (accepts and validates the
+path), `:1810` (the existence check that produces the label), `:34` (the `NO-REPORT` definition),
+`scripts/controller/pi-impl.sh` (usage text, line 5 and the `--report` paragraph at ~line 42)
+
+**The defect.** `--report` takes an ABSOLUTE path, refuses a relative one (`:351`), and at the end
+stamps `NO-REPORT` when that file is absent (`:1810`). **Nothing ever puts the path into the agent's
+prompt.** Measured: `grep -n report_path` returns 7 hits and not one of them emits the value into any
+prompt or text file — the only non-mutating use is the absolutism check. So the agent learns the
+expected path ONLY from the brief a controller wrote by hand, and if that brief names it RELATIVELY
+(as mine did: `` `reports/PKG-8-report.md` ``, a path relative to an unspecified root) the agent
+chooses its own location — a sane choice inside its worktree — writes a complete, high-quality
+report, and the wrapper reports `NO-REPORT` because the file is not where it alone knew to look.
+
+**Measured on two consecutive runs on 2026-12-17:** `pkg8-mode-lifecycle-20261217` and
+`pkg8-successor-b-20261217` both ended `EXIT=0 OUTCOME=NO-REPORT`. Both had, in fact, written their
+report — committed to `ciu/reports/PKG-8-report.md` INSIDE the worktree. The second one's report is
+27,160 B, `OUTCOME=SUCCESS`, and corrects five measured facts in its own brief. **The work was
+done; the label was wrong.** A controller who trusted `NO-REPORT` would have re-dispatched a
+finished package.
+
+**Why this is worse than a typo.** `NO-REPORT` is the SAME token the estate uses for a genuine
+E-021 voluntary yield (where a `<run>.prime.md` handover replaces the report). So one label now
+covers two opposite states — "yielded with a handover" and "finished, report filed elsewhere" — and
+neither the label nor the `.done` file distinguishes them. The correct discriminator is already on
+disk and simply is not consulted: the run's own commit log and the worktree.
+
+**The fix belongs in the tool, not in a brief convention.** At minimum the prompt/priming text must
+carry the absolute expected report path VERBATIM, so an agent cannot choose a location by default;
+and when the check at `:1810` fails it should say whether a report-looking file exists elsewhere
+(any `*/reports/*.md` newer than the run start, or the run's own `git log` since its base) so
+`NO-REPORT` can never again be read as "no report exists". A brief-side convention ("always give an
+absolute path") is a workaround a successor controller will eventually forget; the guard is the
+durable fix.
+
+**Interim rule until this lands (BINDING for vbpub-ciu, and recommended estate-wide):** a
+`NO-REPORT` outcome is NOT evidence that no report exists. Before concluding anything, check (1)
+`<run>.prime.md`, and (2) the worktree's own recent commits for a committed report. Treat
+`NO-REPORT` as "the wrapper could not find the file", never as "the run produced no report".
