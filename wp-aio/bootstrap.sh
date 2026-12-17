@@ -126,6 +126,13 @@ canonical domain — the FIRST --domain — and installs a mu-plugin drop-in tha
 derives WP_HOME/WP_SITEURL per request for every supplied domain only. The stack
 is then published at the whole set: the edge router rule covers all of them.
 
+WARNING: the published set becomes exactly this --domain set. The stack's own
+default host (`wp-aio.<PUBLIC_FQDN>`) stops routing while a set is configured;
+it is published again only by a `configure` whose set includes it. Keep the
+host that works today in --domain until the new name resolves (a domain whose
+DNS does not reach the edge has no certificate and answers nothing), and put
+the host you want stored URLs rewritten to first.
+
 Both mechanisms exist because neither replaces the other: search-replace fixes
 data already stored, and the drop-in is what lets one database serve several
 domains with correct absolute URLs. A Host outside the allowlist keeps the

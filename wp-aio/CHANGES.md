@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- Fix the edge rule publishing a host the drop-in allowlist does not: the rule
+  was the stack's default host PLUS the `--domain` set, while the allowlist held
+  only `--domain`. After `configure --domain new.example` (before that name
+  resolves) the still-resolving default host redirected the admin to a host the
+  router would not serve correctly and DNS did not reach. A configured set now
+  **replaces** the default host (with no set, the default host alone is
+  published, exactly as before), so the edge rule, the drop-in allowlist and the
+  recorded set are one fact. `bootstrap.sh configure --help` warns that the
+  default host stops routing until a set names it, and the README, design guide
+  and consumer guide say the same.
+
 - Fix `configure` leaving a **dropped** domain behind: a set can shrink, and
   content written while a previous domain was published still held
   `https://dropped/...` while that host had stopped routing (with an ok
