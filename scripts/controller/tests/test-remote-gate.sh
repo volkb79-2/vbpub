@@ -648,6 +648,28 @@ done
 if rg gate-a proj 'bad lane' "$SHA" > /dev/null 2>&1; then fail 'invalid lane name was accepted'; fi
 if rg gate-a proj small no-such-ref > "$ROOT/noref.out" 2>&1; then fail 'unresolvable ref was accepted'; fi
 contains "$ROOT/noref.out" "cannot resolve 'no-such-ref'" 'unresolvable ref is named'
+# AGC-49: the two kinds of unresolved ref need DIFFERENT advice, and the old text gave the object-id case
+# "(fetch it first)" -- a remedy that cannot work, because a mistyped or truncated id is absent from both
+# the local repository and origin by definition. Each arm is asserted by its own words, and the no-op
+# advice is asserted ABSENT from the id arm, so a future edit that collapses them again fails here.
+# (1) an id that IS in the repository but is NOT A COMMIT (a tree): the object is already here, so its
+# TYPE is what is wrong and no fetch can fix it. git resolves a unique COMMIT prefix on its own, so a
+# truncated commit sha never reaches this path -- the non-commit object is the real "here but unusable" case.
+TREE_OF_SHA=$(git -C "$ROOT/repo" rev-parse "$SHA^{tree}")
+if rg gate-a proj small "$TREE_OF_SHA" > "$ROOT/truncated.out" 2>&1; then fail 'a tree object id was accepted as a commit'; fi
+contains "$ROOT/truncated.out" 'it is a tree, not a commit' 'a non-commit object id is diagnosed by its TYPE'
+contains "$ROOT/truncated.out" "$TREE_OF_SHA" 'the non-commit arm names the object it prefix-matched'
+contains "$ROOT/truncated.out" 'fetching again changes nothing' 'the non-commit arm says fetching cannot help'
+not_contains "$ROOT/truncated.out" 'fetch it first' 'the non-commit arm no longer recommends a no-op fetch'
+# (2) all-hex but NO such object: still not a fetch problem -- say no object carries the prefix.
+if rg gate-a proj small 'deadbeef00' > "$ROOT/typo.out" 2>&1; then fail 'a mistyped id was accepted'; fi
+contains "$ROOT/typo.out" 'no object in' 'a mistyped id is diagnosed as a non-existent prefix'
+contains "$ROOT/typo.out" 'would be a no-op' 'the mistyped-id arm says fetching cannot help'
+not_contains "$ROOT/typo.out" 'fetch it first' 'the mistyped-id arm no longer recommends a no-op fetch'
+# (3) a genuine NAME (not hex) absent locally and on origin: NOW "fetch" is the right advice, and only here.
+if rg gate-a proj small no-such-ref > "$ROOT/noref2.out" 2>&1; then fail 'a missing branch name was accepted'; fi
+contains "$ROOT/noref2.out" 'origin/no-such-ref does not resolve' 'the name arm says origin was consulted too'
+contains "$ROOT/noref2.out" 'was always meant for' 'the name arm names fetch as the remedy exactly here'
 if rg gate-a proj small "$SHA" --base no-such-base > "$ROOT/nobase.out" 2>&1; then fail 'unresolvable --base was accepted'; fi
 contains "$ROOT/nobase.out" "--base 'no-such-base' does not resolve" 'unresolvable --base is named'
 if CONTROLLER_REMOTE_GATE_HOSTS=acceptance-b rg gate-a proj small "$SHA" > "$ROOT/notallowed.out" 2>&1; then fail 'a host outside CONTROLLER_REMOTE_GATE_HOSTS was accepted'; fi

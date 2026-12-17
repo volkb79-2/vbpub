@@ -326,8 +326,28 @@ py=${CONTROLLER_REMOTE_PYTHON:?CONTROLLER_REMOTE_PYTHON is not set: it comes fro
 repo=$(git -C "$CONTROLLER_REPO" rev-parse --show-toplevel 2>/dev/null) || die "CONTROLLER_REPO is not a git checkout: $CONTROLLER_REPO"
 
 # 1. commit
-sha=$(git -C "$repo" rev-parse --verify --quiet "$ref^{commit}" || git -C "$repo" rev-parse --verify --quiet "origin/$ref^{commit}") \
-  || die "cannot resolve '$ref' to a commit in $repo (fetch it first)"
+sha=$(git -C "$repo" rev-parse --verify --quiet "$ref^{commit}" || git -C "$repo" rev-parse --verify --quiet "origin/$ref^{commit}") || sha=''
+if [[ -z $sha ]]; then
+  # AGC-49: WHICH KIND of failure this is decides the remedy, and one of the old remedies is a no-op. The
+  # text ended in "(fetch it first)" for every case, so a truncated or mistyped OBJECT ID sent the caller to
+  # `git fetch`, which cannot produce it -- a local object either exists or it does not, and an absent one
+  # does not arrive from a remote because someone typed it wrong. The arms below are separated by what the
+  # STRING IS, never by a network probe: this is a refusal path and must not contact a remote to word itself.
+  if [[ $ref =~ ^[0-9a-f]{4,40}$ ]]; then
+    # An all-hex string short enough to be an id is being used AS an id. Ask the local object store, which
+    # is shared with every worktree, whether some object carries this prefix.
+    prefix_hit=$(git -C "$repo" rev-parse --disambiguate="$ref" 2>/dev/null | head -n 1)
+    if [[ -n $prefix_hit ]]; then
+      # An object with this prefix IS in the repository but does not dereference to a commit -- a tree,
+      # a blob or an annotated tag. Fetching cannot change that either: the object is already here and
+      # its TYPE is what is wrong. Measured: `rev-parse --verify <tree>^{commit}` fails exactly here.
+      obj_type=$(git -C "$repo" cat-file -t "$prefix_hit" 2>/dev/null || printf 'object')
+      die "cannot resolve '$ref' to a COMMIT: an object with that prefix exists in $repo ('$prefix_hit') but it is a $obj_type, not a commit. A gate takes a commit, so fetching again changes nothing -- pass the commit that owns it (for a tree, its enclosing commit; for a tag, its ^{commit})."
+    fi
+    die "cannot resolve '$ref': no object in $repo carries that prefix. A mistyped or missing id is not something \`git fetch\` can produce, so fetching would be a no-op with a wrong explanation -- re-check the characters, or read the id from a run's own record (its .wt / meta.json sha) if this was a gate."
+  fi
+  die "cannot resolve '$ref' to a commit in $repo, and origin/$ref does not resolve either: this ref genuinely exists in neither the local repository nor origin, which is the case \`git -C $repo fetch\` was always meant for. (A branch that was never pushed is the exception: no fetch will create it.)"
+fi
 [[ $sha =~ ^[0-9a-f]{40}$ ]] || die "unexpected commit id '$sha'"
 if [[ -n $base ]]; then
   git -C "$repo" rev-parse --verify --quiet "$base^{commit}" >/dev/null || die "--base '$base' does not resolve to a commit in $repo"
