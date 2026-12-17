@@ -165,4 +165,26 @@ CW_ROLE=agctl CW_DEAD=0 out=$(run --name agctl 2>"$ROOT/err6"); rc=$?
 cmd=$(pane_command)
 [[ $cmd == *"CTX_ROLE=agctl"* ]] || fail "the role did not reach the pane env: $cmd"
 
-echo "PASS claude-window: detached window + remain-on-exit, resume vs new, account route, role forwarded, death reported"
+# 7. AGC-36 item 1: `--name vbpub-<role>` IS the operator stating a role by hand. Case 6 shows an
+#    UNSET role passing nothing; the gap was that a name with the role's own documented shape still
+#    carried no role, so a Claude pane could not derive it (measured: that pane refused, while the
+#    pi path resolved). `vbpub-` is exactly the spelling `ctl new` pairs with CTX_ROLE.
+CW_ROLE= CW_DEAD=0 out=$(run --name vbpub-wp-aio 2>"$ROOT/err7"); rc=$?
+[[ $rc -eq 0 ]] || fail "vbpub-name launch exited $rc: $(cat "$ROOT/err7")"
+cmd=$(pane_command)
+[[ $cmd == *"CTX_ROLE=wp-aio"* ]] || fail "a --name vbpub-<role> carried no role into the pane: $cmd"
+# NEGATIVE half, and the one that keeps this narrow: a name WITHOUT the documented prefix must
+# still carry NO role. Otherwise every pane ever named would silently claim to be a project
+# controller -- which is the misdirection AGC-41 layer 2 removed, arriving by another door.
+CW_ROLE= CW_DEAD=0 out=$(run --name plain-window 2>"$ROOT/err8"); rc=$?
+[[ $rc -eq 0 ]] || fail "plain-name launch exited $rc: $(cat "$ROOT/err8")"
+cmd=$(pane_command)
+[[ $cmd != *"CTX_ROLE="* ]] || fail "a plain window name invented a role: $cmd"
+# And the PRECEDENCE half: an explicit CTX_ROLE always WINS over the name, so a launcher that
+# already decided is never overridden by a --name someone happened to pass.
+CW_ROLE=agctl CW_DEAD=0 out=$(run --name vbpub-something-else 2>"$ROOT/err9"); rc=$?
+[[ $rc -eq 0 ]] || fail "precedence launch exited $rc: $(cat "$ROOT/err9")"
+cmd=$(pane_command)
+[[ $cmd == *"CTX_ROLE=agctl"* ]] || fail "the --name overrode an explicit CTX_ROLE: $cmd"
+
+echo "PASS claude-window: detached window + remain-on-exit, resume vs new, account route, role forwarded, name-derived role, death reported"
