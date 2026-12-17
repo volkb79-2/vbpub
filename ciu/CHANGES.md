@@ -21,6 +21,82 @@ the technical detail below it.
 
 ## [Unreleased]
 
+<!-- cmru: release history -->
+
+## [7.29.0] - 2026-12-17
+<!-- cmru: generated -->
+<!-- cmru: source-end=6e9253de91d83e8d8e6be0090ee80f9b6b22a39a -->
+
+### Added
+- feat(ciu): CIU-248 offline lane, CIU-243 hook contract, CIU-244 adoption walkthrough (06bc98764)
+- feat(ciu): declarative named modes with a conditional file set, on both up paths (CIU-249 carve (a)) (52606c4f6)
+
+### Fixed
+- fix(ciu): CIU-238 refuses an unrecorded orphan line on a crashed first add; CIU-237 states the writer boundary (1d2115c56)
+- fix(ciu): CIU-240/241 -- recorded source root accepted as Path or str, landed refork named, record re-sourced before the library removal (2d9837cce)
+- fix(ciu): three mode witnesses that could never have passed (b2fea85d3)
+- fix(ciu): the --mode call site tolerates a namespace without the attribute (e72646fbe)
+- fix(ciu): the offline physical-root flag reaches only the path it changes (8d8c37dfd)
+- fix(ciu): an offline root derives no physical root from the Docker daemon (05d2c9716)
+- fix(ciu): the placeholder refusal names the signal in its exact spelling (34532bfd3)
+- fix(ciu): keep generate_ciu_env's call shape so the bootstrap stubs still apply (9a7e8fd3e)
+- fix(ciu): two gate-diagnosed defects in the mode package (CIU-249 carve (a)) (d458098ca)
+- fix(ciu): PKG-4 self-review — refuse before side effects, cover the new branches (6c2b9d39f)
+- fix(ciu): CIU-241 landed-branch refork, CIU-240 source-root tombstone, CIU-229 rm defects (6c3e5be5a)
+- fix(ciu): remove an unreachable arm in the remedy seam; stub the seed in the dispatch tests (a3c743be1)
+- fix(ciu): CIU-251 own-root empty selection refuses; CIU-250 status seeds its root env (0df9584be)
+- fix(cmru): page the installer's release listing (KI-202 second half) (043943b8e)
+- fix(run-gate): H1 — declare an explicit silence bound on lanes that are silent by construction (RG-320 fix round 1) (ed9a28248)
+- fix(ciu): close CIU-235 review findings (cdd548d82)
+- fix(ciu): CIU-235 — the R2 lane's canary carries the same 45m per-attempt bound as ciu-gate (fa5341065)
+- fix(ciu): CIU-235 review r1 — derive the R2 per-candidate bound, correct what ends a candidate, canary 45m (1727f8315)
+- fix(ciu): CIU-235 — no per-candidate wall budget (progress, not a clock) + 3 unjudged mutants killed (d5b83200a)
+- fix(ciu): CIU-235 — R2 per-candidate budget 15m, and the three unjudged candidates killed (c8d44e135)
+
+### Changed
+- ciu: record wpsalvage consumer friction and backlog items (02a5063ce)
+- ciu: name the four source-root comparisons a CIU-240 fix must cover (4a38138c4)
+- ciu: amend the CIU-240 inference to the source comparison and note its retry path (bf3c29534)
+- ciu: file CIU-240 (ciu worktree rm refuses an instance whose creating linked worktree is gone) (aa5f32085)
+- Fix CIU-218 restricted enrollment review findings (28eb88f52)
+- ciu: harden opt-in forced-command enrollment (2b58ab9ef)
+- ciu: regenerate CLI surface and review catalog for restricted enrollment (CIU-218) (abe8544e7)
+- ciu: add opt-in fleetd restricted host enrollment (e37bdf416)
+
+### Documentation
+- docs(ciu): CIU-214's status row was stale -- the fix merged 2026-11-18 (6e9253de9)
+- docs(ciu): CIU-252 square (b) -- the lookup/record-location contradiction, offset theory retracted (5ee60a799)
+- docs(ciu): CIU-252 square (a) -- the BASE services are unlabelled too, a second cause (1f068b76b)
+- docs(ciu): file CIU-252 -- a mode overlay's own services carry no CIU ownership label (91375d61d)
+- docs(ciu): one status row per issue after the PKG-2 merge (badbd324b)
+- docs(ciu): CIU-229/240/241 -- the release notes, backlog rows and SPEC text for the worktree end-of-life fixes (82c279684)
+- docs(ciu): close CIU-243, CIU-244 and CIU-248 in the backlog with their oracles (e22b47d8c)
+- docs(ciu): file CIU-250/251 — status never seeds from ciu.env, and a bare `ciu up` in an own-root deploys nothing (8800f5ff2)
+- docs(ciu): file CIU-249 — a named operational mode is not expressible; the pieces exist but never compose (fcaf84a4f)
+- docs(ciu): file CIU-248 — a consumer's OFFLINE lane cannot exist; env generate and dry-run both demand Docker (d9d2a7877)
+- docs(ciu): CIU-239 gains the OFFLINE-GATE context — env generate needs a Docker socket an offline root cannot have (6331a5a58)
+- docs(ciu): CIU-241 refork refuses a merged branch behind a moved trunk; CIU-240 prevalence (9f2c28a05)
+- docs: file CIU-239 and CTL-84 from the hostobs pi pilot (55fd5e85c)
+- docs(ciu): state the ordinary-mode refusal as visible restricted lines, file CIU-238 (CIU-218 closure follow-ups) (7ab058aa9)
+- docs(ciu): regenerate CLI surface for the restricted enrollment help text (CIU-218) (352b7cd91)
+- docs(cmru,ciu): close the round 2 documentation findings (controller fix-forward) (c1cfa2eed)
+- docs: correct CMRU and CIU review findings (89fa5084d)
+- docs: close cmru and ciu review findings (0b2da473e)
+- docs: file open core backlog notes (1d9a595cc)
+
+### Testing
+- test(ciu): PKG-2 coverage -- witnesses for every new end-of-life refusal arm (acf3775af)
+- test(ciu): the three record-less removal witnesses carry a readable instance identity (5c7117ef6)
+- test(ciu): the deploy stub records which keywords reach the initializer (d7812c9a4)
+- test(ciu): three bootstrap doubles follow the CIU-248 seams, one assertion moves to its owner (eae3bcacd)
+- test(ciu): make every mode witness fail when the mode binding is reverted (564859723)
+- test(ciu): failing witness for CIU-249 declarative modes (red-first) (269fe3bf2)
+- test(ciu): red-first witnesses for CIU-229/240/241 worktree end-of-life (2df1db58f)
+- test(ciu): exercise every new branch — real template sources, and a config-less profile (bfb45fb69)
+- test(ciu): CIU-251/250 witnesses — the own-root empty selection and the unseeded status (361e01ebd)
+- test(ciu): keep the existing name of the required-flags enrollment test (CIU-218) (ee02b9247)
+
+<!-- cmru: pending release notes begin -->
 ### Added
 - CIU-218 adds opt-in `ciu host enroll --forced-command` for a fleetd-only SSH
   key. The caller must provide an absolute normalized agent path and a
@@ -174,8 +250,7 @@ the technical detail below it.
 - fix(ciu): CIU-240 — `ciu worktree rm` compared the recorded `source_git_root` with the toplevel of whichever checkout invoked `rm`, so an instance created from inside a linked worktree (20 of 147 shared records in this repository) could never be removed once that worktree was gone; identity is now verified by checkout path, Git common dir and branch, a removed linked worktree of the same repository is accepted, and a live path that is neither the invoking checkout nor a worktree of this repository is refused with a supported remedy (`git worktree add` the recorded path), never a hand-edited record. The same rule covers the permission-retry and recovery comparisons (6c3e5be5a)
 - fix(ciu): CIU-229 — three `ciu worktree rm` defects: (1) the post-clean ignored-state recheck refused the caches CIU's OWN child `ciu clean` writes into the checkout (`__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`), so the first attempt failed and a retry succeeded; those entries may now appear or grow and every OTHER change is refused with the changed path named; (2) a record-less `git worktree add` checkout with N identity-less committed CIU roots gave one refusal per folder (12 for one `rm`); it now gives ONE refusal naming the count and `git worktree remove` as the remedy; (3) `--dry-run` judged mergedness against a stale local `main`, so a branch that landed on `origin/main` read `kept-unmerged`; the check now compares the base branch's configured upstream (or `origin/<base>`) and the local ref, and the reason names the refs compared (6c3e5be5a)
 - fix(ciu): CIU-235 — the R2 lane's per-candidate bound is now DERIVED from the run's own baseline (`budget_per_candidate = "auto"`: `max(3 x baseline, baseline + 60 s)` over the measured lane-command wall time, recorded on the verdict) instead of a fixed number, because the ~416 s suite it bounds was being cut at 302 s under the old 5m bound, so a mutant no test kills read `BUDGET_EXCEEDED` instead of `survived`; `liveness = true` stays on and ends an IDLE stall only (`hung`/`CANDIDATE_HUNG`), with a complete pressure-free resource trace — a candidate that keeps working (spinning, printing, busy child) is ended by the per-candidate bound and reported `budget_exceeded` while more than that bound remains in the lane; if no more than the derived bound remains, the lane deadline can instead leave the attempt unclassified and end the lane `BUDGET_EXCEEDED`/`LANE_TIMEOUT` (see [SPEC S18.2](docs/SPEC.md#s18--implementation-gate-assay-backed)); the bound is a wall clock, the interim until assay's CPU-seconds-without-progress bound (design P4) ships; the `ciu-gate` canary's `budget_per_attempt` rises 20m -> 45m because the coverage baseline alone took 1108 s on a loaded host and the attempt expired (`rgw-ciu-gate-20261125T222402-v1001`); the three unjudged `engine.py` candidates (helper verdict, two dry-run `flush=True` lines) are now killed by behavioural tests
-
-<!-- cmru: release history -->
+<!-- cmru: pending release notes end -->
 
 ## [7.28.0] - 2026-11-24
 <!-- cmru: generated -->
