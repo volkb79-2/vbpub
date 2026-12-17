@@ -24,6 +24,14 @@
 # thing on pi, codex and claude. `review` defaults to reviewer and `job` to
 # implementer, so the flag is only needed for `series-reviewer`.
 #   compact                        ONE call for the whole self-compaction path (claude pane)
+#   decisions                      the decision file's lifecycle (AGC-60): print the disposition
+#                                  report for one state directory — KEEP / FOLD-CANDIDATE / RETIRE per
+#                                  entry, from the entry's own lines, never from age — and write
+#                                  nothing. The cap is ADVISORY: nothing acts on a byte count.
+#   decisions archive <ID>         rotate exactly ONE retire-class entry, whole and losslessly, into
+#                                  DECISIONS-archive.md and leave a pointer naming it. The
+#                                  CONTROLLER picks the id; there is no bulk form and no --retired.
+#                                  `ctl compact` reports the same dispositions in its receipt.
 #   relaunch                       record a request for THIS session to be replaced on a
 #                                  new route (AGC-26): a marker, never an exit or a launch
 #   relaunch-run <marker>          the DETACHED helper that CARRIES the request out (idle
@@ -173,6 +181,7 @@ case $verb in
       *) refuse "review is implemented for pi, codex and claude" 'use: ctl review -H pi …' ;;
     esac ;;
   compact) run ctl-compact.py "$@" ;;
+  decisions) run ctl-decisions.py "$@" ;;
   relaunch)
     # AGC-26: records a REQUEST for this session to be replaced on a new route. It exits
     # nothing and launches nothing (the helper does that, from the marker), so it is safe to
