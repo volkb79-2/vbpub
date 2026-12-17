@@ -188,7 +188,7 @@ run_mode() { # <mode> <timeout-seconds>
     # (`init --export` can no longer report ok without importing, but a reader
     # still needs to see which of the two happened).
     detail="step=$step mode=$(receipt_value "$receipt" MODE)"
-    case $(receipt_value "$receipt" MODE) in
+    case "$(receipt_value "$receipt" MODE)" in
         init) detail="$detail installed=$(receipt_value "$receipt" INSTALLED) imported=$(receipt_value "$receipt" IMPORTED)" ;;
     esac
     say "$mode ok ($detail receipt: $receipt)"
@@ -313,7 +313,7 @@ cmd_up() {
 }
 
 cmd_status() {
-    local f status step canonical hosts url
+    local f status step canonical hosts url detail
     while [ "$#" -gt 0 ]; do
         case $1 in
             --help|-h) usage_status; return 0 ;;
