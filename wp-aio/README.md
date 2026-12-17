@@ -14,7 +14,7 @@ sudo python3 get.py install --version wp-aio-v<ver> --variant py313
 
 and gets `<root>/bin/wp-aio` (the stack's launcher, running the stable `stack/` folder with the bundled `ciu`), `<root>/bin/ciu`, and one stable stack path across updates. The fresh-host steps, the three supported workflows (run it on the host itself, rename it to a new domain, restore as-is under the archive's own domain), updates and limits are in [docs/INSTALL.md](docs/INSTALL.md#installing-and-operating-wp-aio); what each receipt field means is in the [consumer guide](docs/CONSUMERS.md#how-the-hooks-interact).
 
-**No site content ships in the release.** No database, no WXR or `.wpress` archive, no uploads, no theme or plugin payload and no credential is part of a bundle: it carries the stack, its hooks, templates and docs, and the operator supplies their own export at `init --export` or `init --restore`. A release built against a `ciu` older than the `--mode` release installs but cannot install WordPress — the floor and the exact failure are in [docs/INSTALL.md](docs/INSTALL.md#limits).
+**No site content ships in the release.** No database, no WXR or `.wpress` archive, no uploads, no theme or plugin payload and no credential is part of a bundle: it carries the stack, its hooks, templates and docs, and the operator supplies their own export at `init --export` or `init --restore`. A release built against a `ciu` older than the `--mode` release installs but cannot install WordPress — the floor and the exact failure are in [docs/INSTALL.md](docs/INSTALL.md#7-limits).
 
 ## Wiring
 
