@@ -1830,7 +1830,61 @@ never got it.
 
 ## AGC-36 — `PI_CTL_NAME` and its family are misnamed for a cross-harness contract, and a Claude pane cannot derive its role at all
 
-**State:** open, measured 2026-12-15 (operator-reported) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `pi-ctl-pane.sh:48,134`, `h-pi-pane.sh:134`, `claude-window.sh` (no export), `resume-read.sh:316`, `lib.sh` `agent_role`, `CTX_HOOK_ROLE` / `AGENT_ROLE` / `PI_RUN_MODE`, `PI_SESSION_DIR` / `CTL_SESSION_DIR` / `RESUME_SESSION_DIR`
+**State:** **ITEM 1 (the DERIVATION half) FIXED 2026-12-17 on `agc36-role-carrier-20261217`
+(`822d7af56`), GATING; ITEM 3 (the family mapping table) NOTED below; the `claude-window.sh`
+`--name` half and the aliases' RETIREMENT releases remain open.** Measured 2026-12-15
+(operator-reported) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+`pi-ctl-pane.sh:48,134`, `h-pi-pane.sh:134`, `claude-window.sh`, `resume-read.sh`,
+`ctx-hooks.py` `resolve_plan_role`, `lib.sh` `agent_role`, `CTX_HOOK_ROLE` / `AGENT_ROLE` /
+`PI_RUN_MODE`, `PI_SESSION_DIR` / `CTL_SESSION_DIR` / `RESUME_SESSION_DIR`
+
+**WHAT THE MEASUREMENT ACTUALLY SHOWED, and it is narrower than this entry first said.**
+`claude-window.sh` DOES carry a cross-harness role — it re-exports `CTX_ROLE` into the pane
+at `:141` — but it only does so when the CALLER already has `CTX_ROLE` set, so a controller
+launched as `claude-window.sh --name vbpub-wp-aio` still carries nothing. The defect that
+made the operator's report true was in the READER: `resume-read.sh` consulted `PI_CTL_NAME`
+only. Measured on the carrier alone:
+
+```
+CTX_ROLE=vbpub-wp-aio  PI_CTL_NAME unset  ->  rc=2   (refused; told to create a dir that will never exist)
+PI_CTL_NAME=vbpub-wp-aio                  ->  rc=0
+```
+
+The hook side was ALREADY correct and read `CTX_ROLE` FIRST (`ctx-hooks.py`
+`resolve_plan_role`: `for source in ("CTX_ROLE", "PI_CTL_NAME")`). `resume-read.sh` was the
+single pi-only reader left, in an estate where a role is cross-harness. **The fix is one
+carrier function, `ctl_role_name()`, used by both `project_role` and `role_names`, so the
+concept has ONE unprefixed spelling and `PI_CTL_NAME` is read as its documented alias.**
+
+**A latent second defect found beside it:** `role_names()` assigned `name` without declaring
+it `local`, so it leaked into every function called afterwards as a global. Declared in the
+fix. This is the third bash-scoping bug this controller has hit (see AGC-41's
+`local a=$1 b=$2 c=$a/$b`), so it is worth a habit: **declare every function-local first.**
+
+**The family mapping (item 3), as measured — counts are references under `scripts/controller/`:**
+
+| concept | name | aliases / legacy spellings | refs |
+|---|---|---|---|
+| the role a PANE was launched under | `CTX_ROLE` | `PI_CTL_NAME` (pi-era spelling) | 65 / — |
+| the role a HOOK/JOB runs as | `AGENT_ROLE` | `PI_RUN_MODE`, `CODEX_RUN_MODE`, `CLAUDE_JOB_ROLE` | 73 |
+| whether the hook may act as a controller | `CTX_HOOK_ROLE` | — | 32 |
+| a role's own session directory | `CTL_SESSION_DIR` | `PI_SESSION_DIR`, `RESUME_SESSION_DIR` | 19 / 25 / 2 |
+
+`AGENT_ROLE`'s alias discipline (read the legacy name, and a launcher that finds both and
+disagrees REFUSES rather than guessing) is the model; `CTX_ROLE` now follows it.
+**Retirement releases are deliberately NOT set here** — naming a release that nothing tracks
+is the way an alias becomes permanent, and this entry's own history is a lesson in claiming a
+state it had not measured.
+
+**STILL OPEN, and each is a mechanism rather than a rename:**
+1. `claude-window.sh --name vbpub-<role>` should SET `CTX_ROLE` from the name it was given,
+   so the operator's stated path works without a pre-set env var.
+2. A codex pane starter carrying the same contract (none was measured).
+3. The aliases' retirement, per the discipline above.
+4. The witness item 4 asks for — a claude-window FIXTURE asserting the export — was not
+   built: `claude-window.sh` creates a real tmux window and needs a live harness, so the
+   carrier contract was witnessed directly instead (positive, alias-negative, and a
+   no-STATE.md negative), which is the same contract one layer in from the launcher.
 
 **Operator, 2026-12-15, verbatim:** *"`PI_CTL_NAME consider the name - why is PI in it? reflect on all variable
 names!`"* and *"`claude-window.sh` does not export the role into the pane, so a Claude project controller
