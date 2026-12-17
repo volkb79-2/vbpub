@@ -43,8 +43,8 @@ Two consequences the design accepts: `docker compose up -d` returns before the o
 The `wordpress` image runs as root and its entrypoint `tar --owner=33 --group=33` into
 `/var/www/html`, so root chowns the copy away from itself and then chmods and reads it. On an
 EMPTY volume the shipped cap set logged **3715** "Operation not permitted" (the chmods) and
-**3715** "Permission denied", left everything 0600 with no `wp-config`, and the container
-restarted forever; `+CAP_FOWNER` alone left one 0600 `wp-config` root could not read;
+**3715** "Permission denied", left everything 0600 with no `wp-config`, and the container never
+turned healthy; `+CAP_FOWNER` alone left one 0600 `wp-config` root could not read;
 `+CAP_FOWNER +CAP_DAC_OVERRIDE` logged **0/0**, wrote `wp-config` 0644 and served HTTP 302. An
 already-installed volume needs neither, which is why the defect only shows on the first `up`
 from an empty volume. Rejected alternative: running the service as `33:33` also works, but
