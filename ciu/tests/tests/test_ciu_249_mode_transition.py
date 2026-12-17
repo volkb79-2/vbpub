@@ -47,14 +47,20 @@ def checkout(tmp_path, monkeypatch):
 
 
 def _run_cmd(monkeypatch, *, ps=(0, CID + "\n"), inspect=(0, None), rm=(0, "")):
-    """Script the sweep's Docker calls; any unscripted command fails the test."""
+    """Script the sweep's Docker calls; any unscripted command fails the test.
+
+    ``ps`` is ``(returncode, stdout, stderr)``: a failed ``docker ps`` reports
+    its reason on **stderr**, which is the stream the product reads
+    (``engine.py:1354-1356``).
+    """
     calls: list[list[str]] = []
+    ps_stderr = ps[2] if len(ps) > 2 else ""
 
     def run_cmd(argv, **_kwargs):
         argv = list(argv)
         calls.append(argv)
         if argv[:3] == ["docker", "ps", "-a"]:
-            return subprocess.CompletedProcess(argv, ps[0], ps[1], "")
+            return subprocess.CompletedProcess(argv, ps[0], ps[1], ps_stderr)
         if argv[:2] == ["docker", "inspect"]:
             return subprocess.CompletedProcess(argv, inspect[0], inspect[1], "")
         if argv[:2] == ["docker", "rm"]:
