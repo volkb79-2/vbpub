@@ -6,6 +6,29 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### AGC-55: a lane is now alive, unique and weighed on measured CPU (2026-12-16)
+- `remote-gate.sh` refuses a second launch of the same `(project_dir, lane)` while the first is LIVE: **exit 79**, naming
+the existing run, its owner and the escape. run-gate keys its in-flight record by that pair and a second caller FOLLOWS
+the first one instead of starting its own container, so both stream one live log and the duplicate looked exactly like
+success. The refusal reads a per-run claim in `$CONTROLLER_HOME/remote-gate-claims/<run>.json` whose owner is a
+CONJUNCTION (pid + `/proc/<pid>/stat` start time + pid namespace + boot id): a foreign namespace or boot reads UNKNOWN and
+counts as live (fail-closed), a same-namespace absent or reused pid reads dead, and a finished claim blocks nobody.
+`--adopt` is the explicit opt-in and says which live run it shares. The run's own record identity (the output directory,
+log path, run directory and the pre-existing-record refusal) joined the run name AGC-56 builds before admission, so a
+duplicate is refused without waiting for a slot.
+- Liveness the CALLER can read (the `suite` lane is silent by construction, so silence is not evidence): the host job
+writes `<utc> phase=<phase> pid=<pid>` every 10 s and the wrapper keeps
+`$CONTROLLER_HOME/remote-gate-liveness/<run>.heartbeat` (also `heartbeat` inside the run directory) with one of four
+states — `working`, `stalled` (the same stamp for `CONTROLLER_REMOTE_HEARTBEAT_STALL_READS` consecutive reads),
+`absent`, `unreachable`. A failed read is never reported as a stalled worker, and a stall is counted in READS, not seconds.
+The final log and the stdout `liveness:` line carry the summary and the record path.
+- Admission gained a CPU term weighed on MEASURED demand: the weights table's optional third column, else the project's
+committed `run-gate.footprint.json` at the judged commit (`cpu_cores.avg_median`, falling back to `max`), against
+`CONTROLLER_REMOTE_CPUS`. `resources.cpus` stays unread: it is the shared environment cap and overstates real demand
+about 3x. An unmeasured lane adds no CPU term and the admission line says `cpu unmeasured (...)`.
+- One exit trap does both: it rewrites the claim with `finished_utc`+`rc` and releases AGC-56's holder records through
+`close_slots --release` (the occupancy record stays advisory; the flock stays the truth), then removes the scratch worktree.
+
 ### Admission occupancy is readable, and the record says who holds it (2026-12-16, AGC-56)
 - New read-only verb `remote-gate.sh status --occupancy [host-alias]`, forwarded unchanged by `ctl gate-slots`. Per host it prints `HELD` (with the holder's pid, run, weight, started_utc and controller home when a record exists) or `FREE` per slot, the transient `admit:` ticket line, and a count; with no alias it reads every host in `CONTROLLER_REMOTE_GATE_HOSTS`. It takes each slot's flock with `-n` and drops it at once, so the read is never an admission and never blocks the next lane.
 - The acquisition loop now writes `<host>.slot<N>.holder` beside each slot it takes (one `KEY=value` per line: pid, run, weight, started_utc, host, slot, controller_home) and `close_slots --release` removes it on release, only in the process that owns the slots. The record is advisory; the flock stays the source of truth, and the reader reports `STALE-RECORD` when a record survives a free flock instead of believing it. A slot file it cannot open is `UNREADABLE`, never `HELD`. The run name is now built before admission so the record can name the run.

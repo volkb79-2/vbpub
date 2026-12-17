@@ -1557,15 +1557,16 @@ cannot be read is not waited on: exit 75 at once, `not admitted (memory PSI unre
 ## Run one lane on a remote gate worker
 
 ```bash
-scripts/controller/remote-gate.sh <host-alias> <project-dir> <lane> <commit-or-branch> [--base <ref>] [-- extra run-gate args]
+scripts/controller/remote-gate.sh <host-alias> <project-dir> <lane> <commit-or-branch> [--base <ref>] [--adopt] [-- extra run-gate args]
 ```
 
 `remote-gate.sh` is the guard-checked, commit-pinned, slot-admitted wrapper
 around `scripts/netcup/runner/remote-gate.py`. It resolves the commit in the
 controller checkout, runs the provider identity check from the host table,
-admits the lane by weight into k of N flock slots (declared
-`resources.memory`, measured peak from `remote-gate-weights.tsv`, else one
-slot), builds a throwaway detached worktree under `CONTROLLER_HOME`, runs the
+admits the lane by weight into k of N flock slots on TWO resources (memory:
+declared `resources.memory`, measured peak from `remote-gate-weights.tsv`, else
+one slot; CPU: measured demand, see below), builds a throwaway detached worktree
+under `CONTROLLER_HOME`, runs the
 lane and writes `$CONTROLLER_LOGS_DIR/<run>.log` with a binding line
 `run-gate.commit=<sha>` plus the copied verdict JSON files. A created run record
 succeeds only when this invocation pinned a PASS for its lane (or exact shard)
@@ -1576,7 +1577,9 @@ records return the runner's non-zero code, or 1 if it returned zero, with three
 exceptions applied BEFORE that rule: lane-local OOM is 76, an unbound PASS is 3,
 and a verified unknown-lane refusal is 2. Exit codes also include 2 for usage/refusal, 3
 for identity or transport failure, an unbound PASS, or no run record despite rc
-0, 75 for slots or PSI busy, and 76 `INCONCLUSIVE-OOM` **only** with lane-local
+0, 75 for slots or PSI busy, 79 for a LIVE run already holding this
+`(project_dir, lane)` in this controller (pass `--adopt` to launch anyway),
+and 76 `INCONCLUSIVE-OOM` **only** with lane-local
 anchored evidence **and a nonzero runner status** — an ERROR verdict whose own
 line carries both `cgroup resource event during execution` and
 `memory.events oom_kill +`, with the runner having exited nonzero (at rc 0 that
@@ -1593,6 +1596,53 @@ Every setting
 is a `CONTROLLER_REMOTE_*` variable in
 [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md); `CONTROLLER_REMOTE_GATE_HOSTS`
 is required. The weights sample is `remote-gate-weights.tsv.example`.
+
+Admission weighs MEASURED CPU demand, never the declared cap. The CPU term
+comes from the optional third column of the weights table, else the project's
+committed `run-gate.footprint.json` at the resolved commit
+(`lanes.<lane>.cpu_cores.avg_median`, falling back to the named `max`), weighed
+against `CONTROLLER_REMOTE_CPUS` (the host's own core count, refused when it
+cannot hold one core per slot); the slot count is `max(memory, cpu)`.
+`resources.cpus` is never read: it is the environment cap every lane shares and
+it overstates real demand about 3x, so weighing it would over-serialise a
+campaign. A lane with no measurement adds no CPU term and the admission line
+SAYS so (`cpu unmeasured (...: memory decides; record it with run-gate
+footprint <lane> --write)`), never a silent zero. See the [design
+rationale](docs/DESIGN-GUIDE.md#why-admission-weighs-measured-cpu-and-why-a-duplicate-is-refused).
+
+**A second launch of the same lane in the same project directory is REFUSED,
+not adopted.** run-gate keys its in-flight record by `(project_dir, lane)` and
+a second caller FOLLOWS the first one there instead of starting its own
+container, so both callers stream one live log and the duplicate looks exactly
+like success. Before admission the wrapper writes a claim
+(`$CONTROLLER_HOME/remote-gate-claims/<run>.json`: host, project directory,
+lane, commit, owner pid and that process's start time, its pid namespace, the
+boot id, and `finished_utc`+`rc` once it ends) and refuses with **exit 79** when
+another claim for the same `(project_dir, lane)` is LIVE, naming the run, its
+owner and the escape. A claim is live while it has no `finished_utc` and its
+owner either provably still runs or CANNOT be resolved from here: a pid from
+another pid namespace or another boot reads UNKNOWN and counts as live
+(fail-closed — calling it dead would certify a death nobody observed), a
+same-namespace absent pid or a reused pid number reads dead and blocks nobody,
+and a finished claim blocks nobody, because re-running one lane is routine.
+`--adopt` launches anyway and says which live run it shares.
+
+**Liveness is a worker heartbeat, not lane output.** The controller `suite`
+lane prints nothing for an idle half hour by construction (RG-326), so silence
+is not evidence of a wedge. The host job writes `<utc> phase=<phase> pid=<pid>`
+into the run's `heartbeat` every 10 s, and the wrapper reads it every
+`CONTROLLER_REMOTE_HEARTBEAT_S` while it runs, keeping a record in
+`$CONTROLLER_HOME/remote-gate-liveness/<run>.heartbeat` (copied into the run
+directory as `heartbeat` while it runs and once more after). Its `state` is one
+of `working` (the stamp advanced), `stalled` (the SAME stamp for
+`CONTROLLER_REMOTE_HEARTBEAT_STALL_READS` consecutive reads, one stderr line per
+`STALL_READS` unchanged reads), `absent` (no heartbeat written yet) and
+`unreachable` (the read itself failed — a different fact from a dead worker, and
+never reported as stalled). Stall is counted in READS, never in seconds. The
+final log and the stdout `liveness:` line print the summary
+(`worker heartbeat present (phase lane, working), unchanged for 0 of 4 read(s)`)
+and the record path.
+
 Run names have the form `rgw-<UTC-second>-p<PID>-<lane>-<host>`, truncated to
 60 characters after the PID so same-second launches remain distinct. The
 runner writes directly into the public reader directory,
