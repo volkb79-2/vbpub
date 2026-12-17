@@ -228,7 +228,9 @@ cmd_configure() {
     ensure_state_dir
     # Validate the domain set AND generate the drop-in before anything starts:
     # a refusal here must not leave a half-configured stack running.
-    if ! rendered=$("$WP_AIO_PYTHON" "$HELPER" --hosts "$joined" --write-mu-plugin "$RUN_DIR/wp-aio-urls.php" --show 2>&1); then
+    # `--hosts=...`: a value such as `-bad.example` must reach argparse as a
+    # value, never be read as an option.
+    if ! rendered=$("$WP_AIO_PYTHON" "$HELPER" --hosts="$joined" --write-mu-plugin "$RUN_DIR/wp-aio-urls.php" --show 2>&1); then
         die "configure refused the domain set: $rendered"
     fi
     canonical=$(printf '%s\n' "$rendered" | sed -n 's/^canonical: //p')
@@ -281,7 +283,7 @@ cmd_status() {
         say "configured canonical: $canonical"
         say "published domains:    $hosts (applied $(receipt_value "$RUN_DIR/domains.env" APPLIED_AT))"
         for url in $hosts; do
-            say "  request Host $url -> $("$WP_AIO_PYTHON" "$HELPER" --hosts "$hosts" --show | sed -n "s|^url $url: ||p")"
+            say "  request Host $url -> $("$WP_AIO_PYTHON" "$HELPER" --hosts="$hosts" --show | sed -n "s|^url $url: ||p")"
         done
     else
         say "configured domains:   none (configure has not run here)"

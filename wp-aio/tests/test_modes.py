@@ -131,8 +131,8 @@ def test_init_mode_render_carries_no_traefik_label() -> None:
 
 
 def test_init_overlay_itself_carries_no_traefik_label() -> None:
-    text = INIT_OVERLAY.read_text(encoding="utf-8")
-    assert "traefik" not in text.lower(), "the init overlay must not (and cannot) restate edge labels"
+    # The overlay's own comments explain WHY it carries no label, so the check
+    # is on the rendered declaration, not on the raw text.
     overlay = _overlay(INIT_OVERLAY)
     for service in overlay["services"].values():
         assert not [key for key in (service.get("labels") or {}) if "traefik" in str(key).lower()]
@@ -250,8 +250,12 @@ def test_init_hook_is_idempotent_when_core_is_installed(tmp_path: Path) -> None:
     result = _run_hook(INIT_HOOK, env)
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
     calls = _wp_calls(tmp_path)
-    assert "core is-installed" in calls, "the script must probe with `wp core is-installed`"
-    assert "core install" not in calls, "an installed site must never be re-installed"
+    assert any(call.startswith("core is-installed") for call in calls), (
+        "the script must probe with `wp core is-installed`"
+    )
+    assert not [call for call in calls if call.startswith("core install")], (
+        "an installed site must never be re-installed"
+    )
     receipt = _receipt(state_dir, "init")
     assert receipt["STATUS"] == "ok"
     assert receipt["STEP"] == "probe-installed"
@@ -264,7 +268,7 @@ def test_init_hook_installs_an_empty_site(tmp_path: Path) -> None:
     result = _run_hook(INIT_HOOK, env)
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
     calls = _wp_calls(tmp_path)
-    assert "core install" in calls
+    assert any(call.startswith("core install") for call in calls)
     receipt = _receipt(state_dir, "init")
     assert receipt["STATUS"] == "ok"
     assert receipt["INSTALLED"] == "yes"

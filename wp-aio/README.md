@@ -2,13 +2,13 @@
 
 ## What this project is for
 
-A standalone CIU root for one general-purpose WordPress site backed by MariaDB. It is designed to accept an empty installation, an official WordPress WXR export, or content produced by `wordpress-salvage`, through one `init`/`configure` pair (see [install, import, then publish](#install-import-then-publish)). The templates contain no source-site domain, slug, or content assumptions.
+A standalone CIU root for one general-purpose WordPress site backed by MariaDB. It is designed to accept an empty installation, an official WordPress WXR export, or content produced by `wordpress-salvage`, through one `init`/`configure` pair (see [install, import, then publish](README.md#install-import-then-publish)). The templates contain no source-site domain, slug, or content assumptions.
 
 ## Wiring
 
 Only the `wordpress` service joins the external `ingress_public` network. Its `wp-aio-web` router serves plain HTTP inside the stack on port 80, while the host-side `tls-edge` owns public ports 80/443 and terminates TLS on `websecure`. The database stays on the private network. Neither service publishes a host port.
 
-The router rule covers the hostname from `PUBLIC_FQDN` **plus every domain the last `bootstrap.sh configure` applied**, taken from `wp_aio.public_hosts`. `.ciu/` is the only place that set is stored; no domain is ever committed. The `init` mode renders this same stack with *no* edge surface at all — no traefik label and no ingress network — so nothing is published until the site has an admin account (see [the mode walkthrough](#install-import-then-publish)). See the [design rationale](docs/DESIGN-GUIDE.md#why-a-separate-root-and-edge-owned-hostname).
+The router rule covers the hostname from `PUBLIC_FQDN` **plus every domain the last `bootstrap.sh configure` applied**, taken from `wp_aio.public_hosts`. `.ciu/` is the only place that set is stored; no domain is ever committed. The `init` mode renders this same stack with *no* edge surface at all — no traefik label and no ingress network — so nothing is published until the site has an admin account (see [the mode walkthrough](README.md#install-import-then-publish)). See the [design rationale](docs/DESIGN-GUIDE.md#why-a-separate-root-and-edge-owned-hostname).
 
 The default public hostname is `wp-aio.{{ env.PUBLIC_FQDN }}`. CIU validates that the resolved value is a bare DNS hostname before compose rendering. Change the FQDN through the host environment or a deliberate tracked override; do not encode a restored site's original domain into the stack template.
 
