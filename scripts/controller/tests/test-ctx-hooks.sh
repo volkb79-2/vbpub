@@ -1876,7 +1876,43 @@ assert state["dropped"] == ["--tail-prose-tokens", "--goal-file"], state
 PY
 unset FAKE_EXTRACT_OFFERS
 
-echo 'PASS controller ctx hooks: readback build, marker, numbering, failure, timeout, subagent, 200/250/300k ladder, forced yield, prune, extract option probe'
+#  22. COST (INFORMATIONAL, never an assertion). AGC-52 decision section 5 makes the digest's
+#      per-call cost a DESIGN constraint, because the hook runs on EVERY tool call, so the figure
+#      is MEASURED here on this lane's own host and printed for the report. Nothing below asserts
+#      a duration: a test whose verdict depends on host speed or load is a test that lies.
+cost_ms() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.0f", (b - a) * 1000 }'; }
+cost_probe() { # cost_probe <label> <command...>: one measured line on stderr, never a verdict
+  local label=$1 start=$EPOCHREALTIME end
+  shift
+  "$@" > /dev/null 2>&1
+  end=$EPOCHREALTIME
+  printf 'COST %s: %s ms\n' "$label" "$(cost_ms "$start" "$end")" >&2
+}
+COSTSTATE=$ROOT/state-cost
+mkdir -p "$COSTSTATE"
+python3 "$ROOT/mk.py" "$ROOT/cost.jsonl" 50000
+COST_JSON='{"session_id":"cost","transcript_path":"'"$ROOT"'/cost.jsonl","cwd":"'"$ROOT"'"}'
+cost_hook() { printf '%s' "$COST_JSON" | python3 "$HOOKS" post-tool-use --state-dir "$COSTSTATE" "${@}" > /dev/null 2>&1; }
+# the ships-every-call path: the collector result is cached, so this is a state read plus a
+# string compare. The first call pays the collection; the second is the steady state.
+cost_hook --estate-now 10
+cost_hook --estate-now 20
+cost_probe 'hook post-tool-use, collector cached (the per-call path)' cost_hook --estate-now 21
+cost_probe 'hook post-tool-use, collector refresh (once per bucket)' cost_hook --estate-now 4000
+# the collector itself, on this lane's synthetic estate (no git root, no gate records): a FLOOR
+# for the real cost, which the backlog measures at ~1.4 s for `estate --header` over 4358 gate
+# dirs. `python3 -m agctl` is the same reader the derived `agctl estate --digest` runs.
+COST_PY=python3
+if PYTHONPATH="$REPO_ROOT/agctl/src:$REPO_ROOT/libraries/cli-extended/src" "$COST_PY" -m agctl estate --digest \
+    > /dev/null 2>&1; then
+  COST_ENV=(env PYTHONPATH="$REPO_ROOT/agctl/src:$REPO_ROOT/libraries/cli-extended/src" "$COST_PY" -m agctl)
+  cost_probe 'collector python3 -m agctl estate --digest (synthetic estate)' \
+    "${COST_ENV[@]}" estate --digest
+else
+  printf 'COST collector: not measured (python3 -m agctl is unavailable in this lane)\n' >&2
+fi
+
+echo 'PASS controller ctx hooks: readback build, marker, numbering, failure, timeout, subagent, 200/250/300k ladder, forced yield, prune, extract option probe, estate digest delivery, blocked-call record'
 # review: `env -u TMUX` alone is NOT isolation; without -L/-S tmux falls back to
 # the same default socket, which is this cockpit's server.
 guard_call 'env -u TMUX tmux kill-server'
