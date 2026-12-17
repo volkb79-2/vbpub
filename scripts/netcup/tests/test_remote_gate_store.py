@@ -469,6 +469,10 @@ wait() {{
   printf 'WAIT-CALLED-WHILE-THE-CHILD-WAS-ACTIVE\\n'
   builtin wait "$1"
 }}
+jobs() {{
+  [[ $# == 1 && $1 == -p ]] || {{ printf 'UNEXPECTED-JOBS-ARGV %s\\n' "$*" >&2; return 98; }}
+  printf '%s\\n' "$lanepid"
+}}
 sleep() {{
   # The generated block calls plain "sleep 0.2"; advance SECONDS beyond the cap on this tick.
   [[ $# == 1 && $1 == 0.2 ]] || {{ printf 'UNEXPECTED-SLEEP-ARGV %s\\n' "$*"; exit 98; }}
@@ -485,7 +489,7 @@ bash -c 'while [[ ! -e $1 ]]; do command sleep 0.01; done; exit 3' child "$child
 lanepid=$!
 child=$lanepid
 {block}
-unset -f wait sleep kill
+unset -f wait jobs sleep kill
 wait "$child"
 child_rc=$?
 printf 'RESULT rc=%s child_rc=%s wait_calls=%s sleep_calls=%s kill_probes=%s lanepid=%s\\n' \
