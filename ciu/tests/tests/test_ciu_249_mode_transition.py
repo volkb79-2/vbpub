@@ -278,7 +278,7 @@ def test_another_checkouts_container_is_reported_and_left_running(
     assert [c[:2] for c in calls if c[:2] == ["docker", "rm"]] == []
     out = capsys.readouterr().out
     assert "not removing app-config-installer-1 (service 'installer')" in out
-    assert "does not prove it belongs to this checkout" in out
+    assert "do not prove it belongs to this checkout" in out
 
 
 def test_a_managed_checkout_refuses_a_container_of_another_instance(
@@ -301,7 +301,7 @@ def test_a_managed_checkout_refuses_a_container_of_another_instance(
     )
     assert _sweep(root, stack) == []
     assert [c[:2] for c in calls if c[:2] == ["docker", "rm"]] == []
-    assert "does not prove it belongs to this checkout" in capsys.readouterr().out
+    assert "do not prove it belongs to this checkout" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
