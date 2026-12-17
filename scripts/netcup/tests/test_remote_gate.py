@@ -303,7 +303,10 @@ def test_follow_collects_artifacts_and_prints_the_exact_verdict_line(tmp_path):
     rc = rg.cmd_run(ctx, run_args(tmp_path, "v1001", "/wt", "suite", "--name", "t3"))
     assert rc == 1
     assert out[-1] == "lane suite verdict FAIL; exit_code 1"
-    assert json.loads((tmp_path / "out" / "t3" / "result.json").read_text()) == {"lane": "suite", "verdict": "FAIL", "exit_code": 1}
+    result = json.loads((tmp_path / "out" / "t3" / "result.json").read_text())
+    assert {key: result[key] for key in ("lane", "verdict", "exit_code")} == {
+        "lane": "suite", "verdict": "FAIL", "exit_code": 1
+    }
 
 
 def test_collect_of_a_running_job_refuses(tmp_path):

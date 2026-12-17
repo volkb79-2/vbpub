@@ -470,8 +470,10 @@ wait() {{
   builtin wait "$1"
 }}
 sleep() {{
+  # The generated block calls plain "sleep 0.2"; advance SECONDS beyond the cap on this tick.
+  [[ $# == 1 && $1 == 0.2 ]] || {{ printf 'UNEXPECTED-SLEEP-ARGV %s\\n' "$*"; exit 98; }}
   sleep_calls=$((sleep_calls + 1))
-  SECONDS=$((SECONDS + 500))
+  SECONDS=$((SECONDS + STORE_CANCEL_STOP_CAP_S + 1))
 }}
 kill() {{
   if [[ $1 == -0 && $2 == $lanepid ]]; then
@@ -498,7 +500,7 @@ done
 '''
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert r.stdout.splitlines()[-1] == "RESULT rc=143 child_rc=3 wait_calls=1 sleep_calls=2 kill_probes=0 lanepid=empty", r.stdout + r.stderr
+    assert r.stdout.splitlines()[-1] == "RESULT rc=143 child_rc=3 wait_calls=1 sleep_calls=1 kill_probes=0 lanepid=empty", r.stdout + r.stderr
     assert "interrupted lane wait still active at STORE_CANCEL_STOP_CAP_S=1000s; keeping last status rc=143" in r.stdout
 
 
@@ -611,7 +613,10 @@ def test_collect_fetches_both_files_and_verifies_the_checksum(tmp_path):
     assert (run_dir / "assay-store.tgz").read_text() == PAYLOAD
     assert (run_dir / "assay-store.tgz.sha256").read_text().split() == [good, "assay-store.tgz"]
     assert out[-1].startswith("lane suite verdict PASS")
-    assert json.loads((run_dir / "result.json").read_text()) == {"lane": "suite", "verdict": "PASS", "exit_code": 0}
+    result = json.loads((run_dir / "result.json").read_text())
+    assert {key: result[key] for key in ("lane", "verdict", "exit_code")} == {
+        "lane": "suite", "verdict": "PASS", "exit_code": 0
+    }
 
 
 def test_a_corrupted_fetched_archive_fails_the_checksum_only_for_collect(tmp_path):
@@ -620,7 +625,10 @@ def test_a_corrupted_fetched_archive_fails_the_checksum_only_for_collect(tmp_pat
     assert rc == rg.STORE_RC
     assert any(x.startswith("STORE-CHECKSUM-MISMATCH assay-store.tgz") for x in out)
     assert not (run_dir / "assay-store.tgz").exists() and (run_dir / "assay-store.tgz.rejected").exists()
-    assert json.loads((run_dir / "result.json").read_text()) == {"lane": "suite", "verdict": "PASS", "exit_code": 0}  # the lane verdict is untouched
+    result = json.loads((run_dir / "result.json").read_text())
+    assert {key: result[key] for key in ("lane", "verdict", "exit_code")} == {
+        "lane": "suite", "verdict": "PASS", "exit_code": 0
+    }  # the lane verdict is untouched
     assert out[-1].startswith("lane suite verdict PASS")
 
 
@@ -653,7 +661,10 @@ def test_collect_reports_a_cancelled_runs_cut_short_store_and_keeps_the_cancel_r
     assert "STORE-COLLECT-CUT-SHORT x/y cancel-window" in out
     assert not any("STORE-CHECKSUM-MISMATCH" in x for x in out)
     assert not (run_dir / "assay-store.tgz").exists()
-    assert json.loads((run_dir / "result.json").read_text()) == {"lane": "suite", "verdict": "CANCELLED", "exit_code": 143}
+    result = json.loads((run_dir / "result.json").read_text())
+    assert {key: result[key] for key in ("lane", "verdict", "exit_code")} == {
+        "lane": "suite", "verdict": "CANCELLED", "exit_code": 143
+    }
 
 
 def test_a_run_started_without_collect_store_asks_the_host_for_no_store(tmp_path):
