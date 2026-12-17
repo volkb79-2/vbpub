@@ -8392,6 +8392,46 @@ not have; `ciu up --mode <name>` starts it; `ciu down` in that worktree stops it
 `--force`, and the S16.9 label is present on that container. Also pin the negative: a container
 from ANOTHER checkout is still refused.
 
+### 252(a) — MEASURED 2026-12-17 by the `wp-aio` controller: the label is missing on the BASE services TOO
+
+This is a SECOND cause, not the same one as above, and it must be fixed for the ticket to close.
+In `wp-aio`'s worktree `docker inspect` showed **ZERO `io.ciu.*` labels on every container** —
+base `-db`, base `-wordpress` AND the mode one-shot. So the mode overlay is not the only gap: no
+ownership overlay was written AT ALL.
+
+Traced in source and CONFIRMED by the `ciu` controller:
+
+- `engine.py:1836` — `workspace_ownership_labels(repo_root)` returns **`None`** (stamp nothing)
+  unless `repo_root / ciu.worktree-instance.json` **is a FILE**.
+- `repo_root` comes from `resolve_env_root` (`workspace_env.py:225`), which walks UP to the
+  nearest `ciu.global.defaults.toml.j2`. In this project that root is `wp-aio/`, **not** the repo
+  root.
+- The instance record exists ONLY at the repo root. So `None` -> no overlay -> nothing labelled
+  -> `_owner_verdict` refuses every container, running ones included, and `ciu down` is a
+  **no-op for the whole stack, not just mode containers.**
+
+The record in this case is ALSO **STALE**: it carries `ciu_root_offset: "."` while the CIU root is
+now `wp-aio/` (written for an earlier layout, never regenerated after the stack moved). The
+offsets machinery (`workspace.py:185`, `worktree.py:394-401`) loads it fine — the loading side is
+sound; the stored identity is out of date.
+
+**RULED OUT (do not spend a cycle re-testing):** copying the record into `wp-aio/` makes CIU
+refuse with `[S16] ready record lacks a closed runtime identity`. The record must stay at the repo
+root; the offset is how a deeper root is reached.
+
+**Open questions the owner must answer before implementing** (`wp-aio` asked these, the `ciu`
+controller endorses them):
+1. A record whose `ciu_root_offset` is `"."` but whose RESOLVED CIU root is a subdirectory —
+   REFUSE it or REPAIR it? Today it silently yields **no labels**, which is the worst of the three.
+2. Should `ciu up` regenerate the record when the resolved CIU root contradicts the stored offset?
+   The mismatch is silent today and only surfaces at teardown, as a refusal.
+3. Does `ciu env generate` run in the CIU root rewrite the offset? If yes, the remedy is "run it in
+   the CIU root" and CIU should SAY so, instead of leaving containers unlabelled and
+   un-teardownable.
+
+**Scope note:** (a) is the OVERLAY gap from the original report; this second cause is a
+IDENTITY-RESOLUTION gap and affects a stack EVEN WITHOUT modes. Fix both, or split the ticket.
+
 ## CIU-250 — `ciu status` is the ONE verb that never seeds from the root's own `ciu.env`, and its remedy text is false
 
 **Status:** FIXED IN THIS BRANCH (PKG-1) — was OPEN (measured 2026-12-16 by the `wp-aio` project
