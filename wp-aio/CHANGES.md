@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- Fix fresh-volume bring-up: the `wordpress` service carries `CAP_FOWNER` and
+  `CAP_DAC_OVERRIDE` again. Its image runs as root, chowns the volume to UID 33
+  and then chmods and reads files it no longer owns, so on an EMPTY volume the
+  shipped cap set logged 3715 "Operation not permitted" + 3715 "Permission
+  denied" and never produced a `wp-config` (measured: 0/0 and HTTP 302 with
+  both caps).
+- Give the `init` job egress without publishing it: `wp-cli-init` joins
+  `private` plus a project-owned, non-internal `bootstrap_egress` bridge
+  (declared in the `init` render only), so `wp plugin install
+  wordpress-importer` can reach `downloads.wordpress.org`. `db`, `wordpress`
+  and `wp-cli-configure` stay on `private`; init still publishes nothing.
 - Add the `init` and `configure` operational modes (CIU-249 carve (a)) with
   `bootstrap.sh`: install a private site, optionally import a WXR export, then
   rewrite stored URLs to a domain set and publish it. `init` renders the stack
