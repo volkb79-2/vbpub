@@ -2758,7 +2758,12 @@ denials — that mistake is worth recording because it nearly produced a wrong e
 
 ## AGC-47 — `pi-review --implementer-run` cannot resolve the account of a CODEX-SUBSCRIPTION implementer, and a dead subscription route reads as "not ready" only at launch time
 
-**State:** open, measured 2026-12-16 here · **Severity:** medium (a review refused to start; the workaround is a pin the caller must know) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/pi-review.sh:283-337` (the `--implementer-run` account resolution), `h-pi-review.sh:300-337` (same block, duplicated), `pi-impl.sh:1325-1335` (`openai-codex-volker|openai-codex-github2` route → `pi_subscription_subaccount`), `pi-auth-reseed.py`, AGC-33
+**State:** FIXED 2026-12-17 (`b8f042bc1` + witnesses `955cdadee`), gating — originally measured
+2026-12-16 here. **Both defects fixed:** the resolver mirrors `h-pi-job.sh`'s `${route#openai-codex-}`
+derivation BEFORE the thread fallback and reviews on the OTHER subscription, and the refusal now
+distinguishes "this route names neither an Open Design account nor a ChatGPT subscription" from "the
+thread carries no account". `pi-review.sh` is a SYMLINK to `h-pi-review.sh`, so the entry's "same block,
+duplicated" was stale — one file, not two. **Severity:** medium (a review refused to start; the workaround is a pin the caller must know) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/pi-review.sh:283-337` (the `--implementer-run` account resolution), `h-pi-review.sh:300-337` (same block, duplicated), `pi-impl.sh:1325-1335` (`openai-codex-volker|openai-codex-github2` route → `pi_subscription_subaccount`), `pi-auth-reseed.py`, AGC-33
 
 **Problem (measured).** `pi-review.sh <wt> <brief> <run> --implementer-run <impl-run>` resolves the
 implementer's Open Design account by a `case` over the implementer's `.route`, whose arms are ONLY
