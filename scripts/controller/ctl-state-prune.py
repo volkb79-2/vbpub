@@ -283,7 +283,7 @@ def plan_state_prune(state_file: Path, selectors: list[str], cap: int,
     receipt = "\n".join([
         f"before: {before_stats['bytes']} B (cap {cap} B), {before_stats['sections']} sections, "
         f"oldest {before_stats['oldest']}",
-        f"after:  {after_stats['bytes']} B, {after_stats['sections']} sections, oldest {after_stats['oldest']}",
+        f"after: {after_stats['bytes']} B, {after_stats['sections']} sections, oldest {after_stats['oldest']}",
         *removed_receipts,
         over_line,
         f"plan: {plan_id}",
