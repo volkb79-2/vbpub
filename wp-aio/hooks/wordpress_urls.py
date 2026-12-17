@@ -35,26 +35,18 @@ import re
 import sys
 from pathlib import Path
 
-#: Same rule as hooks/validate_public_host.py (a bare DNS hostname, no scheme,
-#: no port, no path, no trailing dot, not an IP literal).
-_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+# ONE rule for "a bare DNS hostname": the pre_compose hook validates the router
+# rule's hosts with it, and this module validates the same values before they
+# become the runtime allowlist. Two copies of this rule could disagree, and a
+# domain the edge rule accepts while the allowlist refuses (or the reverse) is
+# a published site that derives the wrong URLs.
+try:  # imported as a package (`hooks.wordpress_urls`)
+    from .validate_public_host import is_bare_hostname
+except ImportError:  # run as a file: `python3 hooks/wordpress_urls.py`
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from validate_public_host import is_bare_hostname
+
 _SEPARATORS = re.compile(r"[,\s]+")
-
-
-def is_bare_hostname(value: object) -> bool:
-    """True when *value* is a bare DNS hostname (LABEL.LABEL, at least two labels)."""
-    if not isinstance(value, str) or not value or len(value) > 253:
-        return False
-    labels = value.split(".")
-    if len(labels) < 2 or not all(_LABEL.fullmatch(label) for label in labels):
-        return False
-    try:
-        import ipaddress
-
-        ipaddress.ip_address(value)
-    except ValueError:
-        return True
-    return False
 
 
 def parse_domains(values: str | list[str]) -> list[str]:
