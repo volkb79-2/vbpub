@@ -36,6 +36,7 @@ not ready (busy, not a Claude pane, or a draft in the input line) - NOTHING was 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -353,6 +354,57 @@ def write_atomic(path: Path, text: str) -> None:
         except FileNotFoundError:
             pass
         raise
+
+
+# ONE MODULE OBJECT PER PROCESS (AGC-60). ctl-decisions.py loads THIS file by path for the
+# `Refusal` class, the atomic writer and the clock, exactly as ctl-relaunch-run.py does; this file
+# loads ctl-decisions.py for the disposition report. Two loads of one file would define two
+# `Refusal` classes, and then `except Refusal` in main() would stop catching a refusal raised
+# through the other name. Registering the EXECUTING module under a fixed name is what makes the
+# second load a lookup instead of a re-execution.
+SHARED_MODULE_NAME = "ctl_compact_helpers"
+sys.modules.setdefault(SHARED_MODULE_NAME, sys.modules[__name__])
+
+# The disposition report's module, loaded on FIRST USE rather than at import: ctl-decisions.py loads
+# this file back, and a load of this file that is still executing has no `write_atomic` to give it.
+DECISIONS_MODULE_NAME = "ctl_decisions_report"
+
+
+def decisions_module() -> Any:
+    """ctl-decisions.py by PATH, one object per process (see SHARED_MODULE_NAME above)."""
+    registered = sys.modules.get(DECISIONS_MODULE_NAME)
+    if registered is not None:
+        return registered
+    spec = importlib.util.spec_from_file_location(DECISIONS_MODULE_NAME,
+                                                  SCRIPT_DIR / "ctl-decisions.py")
+    if spec is None or spec.loader is None:
+        raise Refusal(f"cannot load {SCRIPT_DIR / 'ctl-decisions.py'}; the decision disposition "
+                      "report needs it (a broken kit, not a decision-file finding)")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[DECISIONS_MODULE_NAME] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def decision_dispositions(state_dir: Path, defaults: Path) -> dict[str, Any]:
+    """The decision file's dispositions, from READS ONLY, for the compaction receipt (AGC-60).
+
+    ADVISORY BY CONSTRUCTION. Three things this must never do, each of them a defect the operator
+    named: it must never refuse because of what an entry says (a controller "might really need to
+    keep more" than the cap); it must never write (the controller decides which entry moves, and
+    `ctl decisions archive <ID>` executes that); and it must never act on a byte count, because the
+    trigger is the pre-compaction boundary this verb already fires at, and a cap firing at an
+    arbitrary moment produces exactly the "invent a shorter wording to fit" rewriting DEC-001 §3.4
+    forbids. So a defaults file without the cap key is reported as a note, not raised.
+    """
+    decisions = decisions_module()
+    cap: int | None = None
+    cap_note: str | None = None
+    try:
+        cap = decisions.read_decision_cap(defaults)
+    except Refusal as missing:
+        cap_note = str(missing)
+    return decisions.report(state_dir / "DECISIONS.md", cap, cap_note=cap_note)
 
 
 def prepend_handover_block(handoff: Path, block: str, *, write: bool = True) -> dict[str, Any]:
@@ -767,6 +819,17 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     if not state_result["within_cap"]:
         raise Refusal(f"STATE.md is {state_result['bytes']} B past its {state_result['cap']} B cap")
 
+    # Step 2c: THE DECISION DISPOSITIONS (AGC-60), computed HERE in the planning half and reported
+    # in the receipt. Why this boundary: the operator named it ("the right time to do
+    # controller-based archiving/pruning/moving things from persistence files is pre-compaction, the
+    # most information is present to decide"). `ctl compact` already fires there, and DECISIONS.md is
+    # the one persistence file this tool deliberately refuses to rotate — so it is the one file with
+    # no lifecycle at all, and the surface belongs beside the rotation that refuses it.
+    # Every refusal above is already decided, so this report costs no refusal and cannot move the
+    # point at which a caller is turned away; it reads only, and `write=False` semantics hold by
+    # construction because `decision_dispositions` has no write path.
+    decision_report = decision_dispositions(state_dir, Path(args.defaults))
+
     # Step 2b: APPLY. Re-planning (write=True) recomputes from the same inputs it just validated.
     handover = prepend_handover_block(handoff, block)
     state_result = append_state_section(state, section_text, archive, state_dir / "DECISIONS.md")
@@ -851,6 +914,11 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         "elements": checks,
         "handover": handover,
         "state": state_result,
+        # The decision file's dispositions (AGC-60): KEEP / FOLD-CANDIDATE / RETIRE per entry, with
+        # the advisory cap as a measurement beside them. A successor's DECISIONS read is HEAD
+        # truncated, so what leaves the file has to be chosen at the moment the session still knows
+        # what retired — which is this one. `ctl decisions archive <ID>` performs the choice.
+        "decision_dispositions": decision_report,
         "helper": {"script": str(helper), "pid": process.pid, "log": str(log),
                    "command": command},
         "session_id": environment["COMPACT_RESUME_SESSION_ID"] or None,

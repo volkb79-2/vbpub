@@ -6,6 +6,32 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### The decision file gets the life cycle STATE already has, fired at pre-compaction (AGC-60, 2026-12-17)
+- `ctl decisions` is the verb that EXECUTES a disposition the controller picked. `ctl decisions --state-dir DIR`
+  prints the disposition report for one live `DECISIONS.md` and writes nothing: per entry, `retire` (it retired
+  itself by an `implemented-in:`/`revoked:`/`superseded-by:` LINE or a retired `status:`), `fold-candidate` (its
+  body names a TRACKED path that exists, so the durable knowledge may already live in a doc) or `keep`
+  (everything else, INCLUDING every entry that is merely old). `ctl decisions archive <ID>` rotates exactly ONE
+  retire-class entry, whole and losslessly, into `DECISIONS-archive.md`, and leaves ONE pointer line at the top of
+  the live file naming the archive and the ids moved. There is no bulk form and no `--retired`: a verb that picks
+  its own entrants is the pruner this package exists not to build. Every refusal (an unknown id, a duplicated id,
+  a `keep` or fold-candidate entry, the last remaining entry, a name that leaves the state dir) is decided before
+  the first write, so a refusal leaves both files byte-identical.
+- `ctl compact`'s receipt gains `decision_dispositions`: the same report, computed in the PLANNING half
+  (`write=False`) and ADVISORY by construction — it never refuses because of what an entry says, never writes,
+  and the byte cap is a measurement BESIDE the dispositions, never a trigger. The pre-compaction boundary is the
+  host because that is where the information is; a byte cap fires long after the memory of WHICH entry could go
+  has decayed.
+- hygiene D1's message names the DISPOSITION and the verb: with a retire-class entry present it names the id and
+  `ctl decisions archive <ID>`; when the only finding is old entries it says "age is never a reason -- an entry
+  may need folding into a tracked doc, or nothing". D1 stays report-only, and the test asserts that a run leaves
+  the decision file byte-identical and creates no archive.
+- the entry parser is ctl-hygiene.sh's, literal for literal (`ENTRY_HEADING`, `STATUS_LINE`, `KEY_LINE`,
+  `ENTRY_DATE` and the retired-status vocabulary), and a test compares the module's own pattern strings against
+  the shell file so the two cannot drift.
+- `resume-read.sh` gains NO archive reader: `DECISIONS-archive.md` is not printed, so a successor does not pay for
+  closed decisions forever. The live file's pointer is what a reader follows.
+
 ### AGC-55: a lane is now alive, unique and weighed on measured CPU (2026-12-16)
 - `remote-gate.sh` refuses a second launch of the same `(project_dir, lane)` while the first is LIVE: **exit 79**, naming
 the existing run, its owner and the escape. run-gate keys its in-flight record by that pair and a second caller FOLLOWS
