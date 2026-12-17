@@ -50,7 +50,11 @@ def test_refork_records_the_tip_of_a_branch_that_landed_in_the_trunk(
     ).returncode == 0
     trunk_tip = _commit(tmp_repo, "later.txt")
     # The end-of-life containment: the trunk contains the branch, not vice versa.
-    assert _git(["merge-base", "--is-ancestor", tip, "main"], tmp_repo).returncode == 1
+    # A `--no-ff` merge makes the branch tip an ancestor of the trunk, so the
+    # containment to REFUTE is the trunk inside the branch (`merge-base
+    # --is-ancestor main tip`), the one refork used to demand.
+    assert _git(["merge-base", "--is-ancestor", "main", tip], tmp_repo).returncode == 1
+    assert _git(["merge-base", "--is-ancestor", tip, "main"], tmp_repo).returncode == 0
 
     assert worktree.inspect_instance(tmp_repo, "one")["fork_point"]["status"] == "stale"
 
