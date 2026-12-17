@@ -217,12 +217,24 @@ job_check=$SCRIPT_DIR/../job-check.sh
 grep -qF -- "review_trailer \"\$audit_route\"" "$job_check" \
   || fail 'job-check.sh does not render its route trailer through review_trailer, so the two spellings can drift again'
 
-# Every single-trailer route must resolve through the ONE helper; a route job-check
-# knows but the helper refuses is a route whose audit would silently name no trailer.
-for route in luna sol claude deepseek-volker deepseek-pi-github2 opencode; do
+# Every single-trailer route must render its EXACT trailer, not merely something non-empty.
+# `[[ -n $got ]]` was too weak: a drifted arm still renders a string, so the
+# `review-trailer-drift` mutant (an extra `claude)` line printing the wrong address) survived
+# it, and the lane caught that. The expected text is stated here, one row per route, so a
+# drift in ANY arm changes a value this test compares -- which is the property the mutant
+# probe exists to prove.
+while IFS='|' read -r route want; do
   got=$(review_trailer "$route") || fail "review_trailer refused route $route, which job-check knows"
-  [[ -n $got ]] || fail "review_trailer($route) rendered an empty trailer"
-done
+  [[ $got == "$want" ]] || fail "review_trailer($route) is '$got', not '$want'"
+done <<'ROWS'
+luna|Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>
+sol|Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>
+claude|Co-Authored-By: Claude Code <noreply@anthropic.com>
+deepseek|Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>
+deepseek-volker|Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>
+deepseek-pi-github2|Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>
+opencode|Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>
+ROWS
 # A refusal is asserted POSITIVELY: `review_trailer any && fail ...` only fires when the
 # caller SUCCEEDS, so a wrongly-refusing function would leave the line as a bare `&&` and
 # it passed by falling through. `if` reaches `fail` on both branches.
