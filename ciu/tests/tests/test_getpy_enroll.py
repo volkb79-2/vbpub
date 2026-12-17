@@ -79,6 +79,46 @@ def _render_enroll_ns() -> dict:
     return ns
 
 
+# The lock path the CIU-253 directory guard is written against. The guard arm
+# fires only when the lock path compares EQUAL to this production constant.
+_ENROLL_LOCK_GUARD_PATH = "/run/lock/ciu-enroll-authorized-keys.lock"
+
+
+def _lock_guard_path_type(redirect: dict, uids: dict):
+    """A ``Path`` subclass named like the production lock, backed by ``redirect``.
+
+    The CIU-253 guard (`_authorized_keys_lock`) refuses a lock parent by name
+    and by mode, so a witness has to reach the arm that inspects
+    `/run` and `/run/lock`. Moving `_ENROLL_LOCK_PATH` to a tmp dir moves the
+    path AWAY from the arm; this type keeps the production NAME (so the
+    `path == Path(...)` comparison still holds) while every filesystem
+    operation lands on the test's own directories via ``redirect``.
+
+    ``uids`` maps a redirected name to the uid ``lstat()`` must report for it. A
+    non-root test run cannot create a root-owned directory, and a witness that
+    only passes when the runner happens to be root would make its verdict a
+    property of the host instead of of the code; the MODE is always the real
+    directory's mode, so the sticky-bit comparison is never simulated.
+    """
+    def _target(path: "Path") -> str:
+        return str(redirect.get(str(path), str(path)))
+
+    class _LockGuardPath(type(Path("."))):
+        def __fspath__(self) -> str:
+            return _target(self)
+
+        def lstat(self):
+            info = os.lstat(_target(self))
+            reported = uids.get(str(self))
+            if reported is None:
+                return info
+            fields = list(info)
+            fields[4] = reported
+            return os.stat_result(fields)
+
+    return _LockGuardPath
+
+
 def _enroll_args(**kw):
     """A fully-populated enroll Namespace (argparse defaults spelled out)."""
     values = dict(
@@ -1675,6 +1715,115 @@ class TestFleetdForcedCommand:
         with pytest.raises(SystemExit):
             ns["_enroll_install_restricted_key"](entry2, entry_args, "web-01", command)
         assert outside_keyfile.read_bytes() == b"leave me byte-identical"
+
+
+class TestEnrollLockDirectoryGuard:
+    """CIU-253: a sticky world-writable lock parent is accepted; a plain one is not.
+
+    A standard `/run/lock` is mode `1777` — sticky AND world-writable — so the
+    old ``info.st_mode & 0o022`` rule refused every enrollment. The sticky bit
+    is what makes it safe: another user cannot unlink or replace a file they do
+    not own, and the lock file itself is re-checked after opening. These
+    witnesses pin both directions plus the ownership half, which must not
+    regress while the mode half is edited.
+    """
+
+    @pytest.fixture()
+    def ns(self):
+        return _render_enroll_ns()
+
+    def _guarded_lock(
+        self, ns, tmp_path, monkeypatch, *, lock_mode: int, uids: dict,
+    ) -> Path:
+        run_dir = tmp_path / "run"
+        lock_dir = run_dir / "lock"
+        lock_dir.mkdir(parents=True)
+        os.chmod(run_dir, 0o755)
+        os.chmod(lock_dir, lock_mode)
+        lock_file = lock_dir / "authorized-keys.lock"
+        redirect = {
+            "/run": run_dir,
+            "/run/lock": lock_dir,
+            _ENROLL_LOCK_GUARD_PATH: lock_file,
+        }
+        guard_path = _lock_guard_path_type(redirect, uids)
+        monkeypatch.setitem(ns, "Path", guard_path)
+        monkeypatch.setitem(
+            ns, "_ENROLL_LOCK_PATH", guard_path(_ENROLL_LOCK_GUARD_PATH),
+        )
+        return lock_file
+
+    def test_root_owned_sticky_world_writable_lock_parent_is_accepted(
+        self, ns, tmp_path, monkeypatch,
+    ):
+        """The measured defect: `/run/lock` 1777 root-owned must not refuse.
+
+        Reverting the sticky exception (``info.st_mode & 0o022`` alone) makes
+        this witness refuse, which is the whole point of the test.
+        """
+        lock_file = self._guarded_lock(
+            ns, tmp_path, monkeypatch,
+            lock_mode=0o777 | stat.S_ISVTX,
+            uids={"/run": 0, "/run/lock": 0},
+        )
+        assert stat.S_IMODE(os.stat(lock_file.parent).st_mode) == 0o1777
+        with ns["_authorized_keys_lock"]():
+            assert lock_file.exists()
+            assert stat.S_IMODE(lock_file.stat().st_mode) == 0o600
+            other_fd = os.open(lock_file, os.O_RDWR)
+            try:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(other_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(other_fd)
+
+    def test_root_owned_non_sticky_world_writable_lock_parent_is_still_refused(
+        self, ns, tmp_path, monkeypatch, capsys,
+    ):
+        """Only the sticky bit buys world-writability; a plain 0777 stays a refusal."""
+        lock_file = self._guarded_lock(
+            ns, tmp_path, monkeypatch,
+            lock_mode=0o777,
+            uids={"/run": 0, "/run/lock": 0},
+        )
+        assert stat.S_IMODE(os.stat(lock_file.parent).st_mode) == 0o777
+        with pytest.raises(SystemExit) as exc:
+            with ns["_authorized_keys_lock"]():
+                pytest.fail("a non-sticky world-writable lock parent must be refused")
+
+        assert exc.value.code == ns["EXIT_CONFIG"]
+        error = capsys.readouterr().err
+        # The refusal names the ancestor that failed (the immediate parent, whose
+        # 0777 mode is the only difference from the accepted case) and the sticky
+        # bit as the thing that would have made it acceptable, so the operator is
+        # not sent to chmod a directory that a chmod cannot fix.
+        assert "/run/lock" in error
+        assert "sticky" in error.lower()
+        assert not lock_file.exists()
+
+    def test_non_root_owned_lock_parent_is_refused_even_when_sticky(
+        self, ns, tmp_path, monkeypatch, capsys,
+    ):
+        """The ownership half: a 1777 parent that is not root-owned is refused.
+
+        `/run` is root-owned here and `/run/lock` is the sticky world-writable
+        directory the previous case accepts, so ownership is the ONLY difference
+        and the mode cannot be what refuses it.
+        """
+        non_root = os.getuid() or 1  # `or 1`: a root runner must not invert the case
+        lock_file = self._guarded_lock(
+            ns, tmp_path, monkeypatch,
+            lock_mode=0o777 | stat.S_ISVTX,
+            uids={"/run": 0, "/run/lock": non_root},
+        )
+        assert stat.S_IMODE(os.stat(lock_file.parent).st_mode) == 0o1777
+        with pytest.raises(SystemExit) as exc:
+            with ns["_authorized_keys_lock"]():
+                pytest.fail("a non-root-owned lock parent must be refused")
+
+        assert exc.value.code == ns["EXIT_CONFIG"]
+        assert "/run/lock" in capsys.readouterr().err
+        assert not lock_file.exists()
 
 
 class TestEnrollOrdering:
