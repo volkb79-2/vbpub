@@ -2679,8 +2679,12 @@ The installer holds `/run/lock/ciu-enroll-authorized-keys.lock` across
 authorized-keys reads, checks and writes; ordinary enrollment does not read CIU
 ownership state. This lock serializes CIU writers only. The installing root
 host must have `/run/lock` and its parent directories available as real,
-root-owned directories not writable by group or other users, and must be able
-to create/use the root-owned mode-`0600` lock file. Lock acquisition retries
+root-owned directories that are either not writable by group or other users or
+protected by the sticky bit, and must be able to create/use the root-owned
+mode-`0600` lock file. An ordinary `/run/lock` is mode `1777` — sticky and
+world-writable — and is ACCEPTED, because the sticky bit stops another user
+from unlinking or replacing a file they do not own; a world-writable directory
+WITHOUT the sticky bit is refused. Lock acquisition retries
 nonblocking for at most 10 seconds before refusing with the lock path and
 recovery advice. Before atomic replacement,
 the restricted writer rechecks the original file identity and contents as its
