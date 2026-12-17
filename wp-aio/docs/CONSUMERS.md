@@ -13,6 +13,37 @@ python3 -m ciu check
 
 The root has one registered stack, so `ciu check` includes its Compose-template render and validates it without Docker or container startup. CIU refuses an empty suffix or a `wp_aio.public_host` value containing a URL scheme, port, or path. The default hostname is derived from `PUBLIC_FQDN`; tracked site overrides belong in `ciu.toml.j2`, not the generated `ciu.toml`.
 
+## Install, then publish a domain set
+
+From `wp-aio/`, with a CIU identity already generated (see above):
+
+```bash
+bash bootstrap.sh init --export imports/site.xml     # private install + import
+bash bootstrap.sh configure --domain a.example --domain b.example
+bash bootstrap.sh status
+```
+
+`init` renders `ciu up --mode init`: the stack is published **nowhere** while the installer runs, and the admin password is reported as a PATH (`.ciu/secrets/wp_aio/admin_password`, 0600) — never printed. Re-running it on an installed site exits 0 without reinstalling; WITH `--export` it refuses instead (`STATUS=failed`), because a second import is not performed — reviving a failed import needs a fresh volume or a manual `wp import`.
+
+`configure` runs CIU mode `configure` — still private, exactly like `init` — which rewrites stored URLs to the canonical (first) domain and installs the allowlist drop-in; the wrapper then publishes with the normal `ciu up` once that job's receipt says `ok`, at every supplied domain. It refuses to run at all unless the last `init` receipt is `STATUS=ok`. Both are repeatable except for the install, which is idempotent by its own probe.
+
+What the wrapper refuses, loudly and before anything starts:
+
+| input | refusal |
+|---|---|
+| `--export` pointing at a missing file | the path is echoed; nothing is rendered |
+| `--export` outside this CIU root | copy it to `imports/` (gitignored placeholder) — the host Docker daemon cannot bind a path it cannot see |
+| `--domain` that is not a bare hostname | the offending value is echoed; no domain set is written |
+| a mode whose one-shot wrote no receipt | the job log tail is shown and the command fails |
+
+To validate the mode declarations without Docker, from `wp-aio/`:
+
+```bash
+python3 -m ciu up --mode init --dry-run
+python3 -m ciu up --mode configure --dry-run
+python3 -m ciu check
+```
+
 ## Supported content paths
 
 The stack is intentionally indifferent to how WordPress content is created. An operator can configure an empty site, import an official WXR, or consume output produced by `wordpress-salvage` when a separate import workflow is available. WPA-1 does not perform those imports or alter the content's URLs.
