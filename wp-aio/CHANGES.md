@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Fix host validation running only in `ciu check`: the `pre_compose` hook
+  (`hooks/validate_public_host.py`) now calls `validate_config` and raises on
+  findings, so a bad `PUBLIC_FQDN` aborts `ciu up` instead of rendering a
+  `Host()` rule traefik discards (which answers 404 on every host while the
+  receipts stay green).
 - Fix the silent `init --export` re-run: when the site is installed AND an export
   was supplied, the hook now writes `STATUS=failed`, `STEP=probe-installed` with
   the remedy (a fresh volume or a manual `wp import`) instead of exiting 0 with

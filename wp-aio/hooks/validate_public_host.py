@@ -50,7 +50,8 @@ def validate_config(config: dict, ctx) -> list[str]:
     public_host = config.get("wp_aio", {}).get("public_host")
     if not is_bare_hostname(public_host):
         return [
-            "wp_aio.public_host must be a bare DNS hostname with no scheme, port, or path"
+            "wp_aio.public_host must be a bare DNS hostname with no scheme, port, or "
+            f"path; got {public_host!r}"
         ]
     return validate_hosts(
         config.get("wp_aio", {}).get("public_hosts"), field="wp_aio.public_hosts"
@@ -58,5 +59,17 @@ def validate_config(config: dict, ctx) -> list[str]:
 
 
 def run(config: dict, ctx) -> dict:
-    """The hook is validation-only; deployment behavior remains in Compose."""
+    """Refuse to render with an invalid public host (the `pre_compose` hook).
+
+    CIU calls this on every `ciu up`, and it is the ONLY validation `ciu up`
+    performs: `validate_config` is otherwise reached just by the explicit
+    `ciu check` preflight. Rendering an unvalidated value is not safe -- a
+    `PUBLIC_FQDN` carrying a port renders ``Host(`wp-aio.example.test:443`)``,
+    which traefik cannot parse, and an unparseable rule DISCARDS THE WHOLE
+    ROUTER, so the site answers 404 on every host while `configure` writes an
+    ok receipt. Raising here aborts the run before compose rendering.
+    """
+    findings = validate_config(config, ctx)
+    if findings:
+        raise ValueError("invalid public host: " + "; ".join(findings))
     return {}
