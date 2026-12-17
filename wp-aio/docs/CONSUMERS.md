@@ -23,9 +23,9 @@ bash bootstrap.sh configure --domain a.example --domain b.example
 bash bootstrap.sh status
 ```
 
-`init` renders `ciu up --mode init`: the stack is published **nowhere** while the installer runs, and the admin password is reported as a PATH (`.ciu/secrets/wp_aio/admin_password`, 0600) — never printed. Re-running it on an installed site exits 0 without reinstalling.
+`init` renders `ciu up --mode init`: the stack is published **nowhere** while the installer runs, and the admin password is reported as a PATH (`.ciu/secrets/wp_aio/admin_password`, 0600) — never printed. Re-running it on an installed site exits 0 without reinstalling; WITH `--export` it refuses instead (`STATUS=failed`), because a second import is not performed — reviving a failed import needs a fresh volume or a manual `wp import`.
 
-`configure` renders `ciu up --mode configure`: it rewrites stored URLs to the canonical (first) domain and publishes the site at every supplied domain. Both are repeatable except for the install, which is idempotent by its own probe.
+`configure` runs CIU mode `configure` — still private, exactly like `init` — which rewrites stored URLs to the canonical (first) domain and installs the allowlist drop-in; the wrapper then publishes with the normal `ciu up` once that job's receipt says `ok`, at every supplied domain. It refuses to run at all unless the last `init` receipt is `STATUS=ok`. Both are repeatable except for the install, which is idempotent by its own probe.
 
 What the wrapper refuses, loudly and before anything starts:
 
