@@ -84,6 +84,9 @@ def _overlay(path: Path, **env: str) -> dict[str, Any]:
         "WP_AIO_DOMAINS": "alpha.example beta.example",
         "WP_AIO_CANONICAL_HOST": "alpha.example",
         "WP_AIO_EXPORT_PATH": "",
+        "WP_AIO_RESTORE_PATH": "",
+        "WP_AIO_THEME_FROM_PACKAGE": "0",
+        "WP_AIO_RESTORE_SPACE_MARGIN": "10",
     }
     base_env.update(env)
     return yaml.safe_load(
@@ -207,6 +210,34 @@ def test_init_overlay_declares_a_contained_one_shot() -> None:
     assert service["entrypoint"] == ["/bin/sh", "/wp-aio/hooks/init_wordpress.sh"]
     assert "WP_AIO_ADMIN_PASSWORD" in service["environment"]
     assert service["environment"]["WP_AIO_ADMIN_PASSWORD"].startswith("${WP_AIO_ADMIN_PASSWORD:")
+
+
+def test_init_overlay_mounts_the_restore_archive_only_when_asked() -> None:
+    """A bind source must never appear for a run that restores nothing: Docker
+    would create an empty directory in its place."""
+    plain = _overlay(INIT_OVERLAY)
+    service = plain["services"]["wp-cli-init"]
+    assert service["environment"]["WP_AIO_RESTORE_FILE"] == ""
+    assert service["environment"]["WP_AIO_IMPORT_FILE"] == ""
+    assert [volume for volume in service["volumes"] if "/wp-aio-restore/" in str(volume)] == []
+    assert "WP_AIO_WP_ROOT" in service["environment"], (
+        "the restore reader needs the volume root, not an inline /var/www/html"
+    )
+    restore = _overlay(
+        INIT_OVERLAY,
+        WP_AIO_RESTORE_PATH="/workspace/checkout/wp-aio/imports/site.wpress",
+        WP_AIO_THEME_FROM_PACKAGE="1",
+    )["services"]["wp-cli-init"]
+    assert restore["environment"]["WP_AIO_RESTORE_FILE"] == "/wp-aio-restore/archive.wpress"
+    assert restore["environment"]["WP_AIO_THEME_FROM_PACKAGE"] == "1"
+    assert restore["environment"]["WP_AIO_RESTORE_SPACE_MARGIN"] == "10"
+    volumes = [str(volume) for volume in restore["volumes"]]
+    assert "/host/checkout/wp-aio/imports/site.wpress:/wp-aio-restore/archive.wpress:ro" in volumes, (
+        f"the archive must be bound read-only at the documented path: {volumes}"
+    )
+    assert "/wp-aio-import/export.xml:ro" not in " ".join(volumes), (
+        "one input at most: a restore must not also bind an export"
+    )
 
 
 def test_init_job_gets_egress_without_publishing() -> None:
@@ -978,6 +1009,8 @@ def _synthetic_archive(
         # two of them under themes/<name>/.
         ("package.json", "themes/clean", b'{"name":"clean-theme-package"}'),
         ("logo.png", "uploads/2020", b"\x89PNG\r\n\x1a\nbinary"),
+        # The name field is a file name, not a token: a space is legal.
+        ("my logo.png", "uploads/2026", b"space is a file name too\n"),
         ("database.sql", ".", sql.encode()),
     ]
     records += list(extra or [])
@@ -1029,6 +1062,9 @@ def test_restore_unpacks_the_measured_layout(tmp_path: Path) -> None:
     assert (content / "themes/clean/index.php").read_bytes() == b"<?php // theme\n"
     assert (content / "plugins/clean/index.php").read_bytes() == b"<?php // plugin\n"
     assert (content / "uploads/2020/logo.png").read_bytes() == b"\x89PNG\r\n\x1a\nbinary"
+    assert (content / "uploads/2026/my logo.png").read_bytes() == b"space is a file name too\n", (
+        "a file name containing a space was mangled by padding removal"
+    )
     assert (content / "themes/clean/package.json").is_file(), (
         "a theme's own package.json is content and must be unpacked"
     )
@@ -1385,5 +1421,18 @@ def test_wrapper_reports_whose_admin_a_restore_leaves(tmp_path: Path, restored: 
         assert "admin credential:" not in out, (
             f"a restored site must not report the unused installer password: {out}"
         )
+        status = _run_wrapper(
+            root, tmp_path, "status",
+            env={
+                "STUB_CIU_RECEIPT_MODE": "init",
+                "STUB_RESTORE_FIELDS": "RESTORED=yes\nRESTORE_TYPE=wpress\nADMIN=archive",
+            },
+        )
+        assert status.returncode == 0, f"{status.stdout}\n{status.stderr}"
+        status_out = status.stdout + status.stderr
+        assert "the archive's own users" in status_out, (
+            f"status must not report a credential that was never applied: {status_out}"
+        )
+        assert "theme=" in status_out, "status must report the receipt's restore account"
     else:
         assert "admin credential:" in out, "the witness needs the other branch to differ"

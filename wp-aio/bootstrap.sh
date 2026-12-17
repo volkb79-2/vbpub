@@ -256,6 +256,19 @@ run_mode() { # <mode> <timeout-seconds>
     say "$mode ok ($detail receipt: $receipt)"
 }
 
+# `admin_note RECEIPT` -> whose administrators this site has.
+#
+# A restored site keeps the ARCHIVE's own users, so the CIU-generated installer
+# password was never applied to it: reporting that PATH as a credential would be
+# a false claim (the check's message has to match what the code compared).
+admin_note() { # [receipt]
+    if [ -n "${1:-}" ] && [ "$(receipt_value "$1" ADMIN)" = "archive" ]; then
+        say "admin: the archive's own users (this site was RESTORED; the generated installer password was not applied to it, so no credential is reported here)"
+    else
+        print_admin_credential
+    fi
+}
+
 print_admin_credential() {
     if [ -f "$ADMIN_CREDENTIAL" ]; then
         say "admin credential: $ADMIN_CREDENTIAL ($(stat -c %a "$ADMIN_CREDENTIAL" 2>/dev/null || echo 'mode unknown'))"
@@ -321,11 +334,7 @@ cmd_init() {
     # init publishes nothing: no extra host may enter the edge rule.
     export WP_AIO_PUBLIC_HOSTS=""
     run_mode init "$WP_AIO_INIT_TIMEOUT"
-    if [ "$(receipt_value "$RUN_DIR/init.receipt" ADMIN)" = "archive" ]; then
-        say "admin: the archive's own users (this site was RESTORED; the generated installer password was not applied to it, so no credential is reported here)"
-    else
-        print_admin_credential
-    fi
+    admin_note "$RUN_DIR/init.receipt"
     say "init finished; run 'bootstrap.sh configure --domain <host>' to publish"
 }
 
@@ -446,7 +455,7 @@ cmd_status() {
             say "last $f: never ran here"
         fi
     done
-    print_admin_credential
+    admin_note "$RUN_DIR/init.receipt"
     say "live stack state (ciu status):"
     "$WP_AIO_CIU" status || say "ciu status could not report the live stack (no Docker daemon?)"
 }
