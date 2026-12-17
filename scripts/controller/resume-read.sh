@@ -351,13 +351,24 @@ state_file_is_readable() {
   [[ ! -L $1 && -f $1 && -r $1 ]]
 }
 
+# The role a PANE was launched under, harness-neutrally (AGC-36). `CTX_ROLE` is the
+# cross-harness carrier the HOOK already reads first (ctx-hooks.py resolve_plan_role),
+# and `ctl new` exports it plain. `PI_CTL_NAME` is its pi-era spelling and stays a
+# documented ALIAS -- read, never required. Before this, resume-read.sh read ONLY the
+# pi spelling, so a Claude pane carrying CTX_ROLE (claude-window.sh) could not derive
+# its role and was told to write a .controller-state/vbpub-<project>/ directory that
+# will never exist. One concept, one unprefixed name, one legacy alias.
+ctl_role_name() { printf '%s\n' "${CTX_ROLE:-${PI_CTL_NAME:-}}"; }
+
 # project_role <role> <state>: one predicate for both selection and the usage list.
-# Every role is derived from a readable regular STATE.md on disk. A managed pane may use its
-# `vbpub-<project>` PI_CTL_NAME as an alias; direct directory names work in every context.
+# Every role is derived from a readable regular STATE.md on disk. A pane may name itself
+# by its pipeline name (the `vbpub-<project>` alias); a direct directory name works in
+# every context.
 project_role() {
-  local role=$1 state=$2 name=${PI_CTL_NAME:-} suffix
+  local role=$1 state=$2 name suffix
+  name=$(ctl_role_name)
   case $role in ''|.|..|*/*) return 1 ;; esac
-  # PI_CTL_NAME is the authority inside a managed pane: vbpub-<project> -> <project>.
+  # The PANE's own name is an alias for its project: vbpub-<project> -> <project>.
   if [[ -n $name && $role == "$name" ]]; then
     suffix=${name#vbpub-}
     if [[ -n $suffix && $suffix != . && $suffix != .. && $suffix != */* && ! -L $state/$suffix && -d $state/$suffix ]] &&
@@ -375,7 +386,7 @@ project_role() {
 # role_names <state>: advertise exactly the disk roles project_role accepts, plus main's
 # distinguished function and the managed pane alias when it resolves to a real STATE.md.
 role_names() {
-  local state=$1 state_file role
+  local state=$1 state_file role name
   local -a roles=(main)
   shopt -s nullglob
   for state_file in "$state"/*/STATE.md; do
@@ -383,8 +394,9 @@ role_names() {
     role=${role##*/}
     if project_role "$role" "$state" >/dev/null; then roles+=("$role"); fi
   done
-  if [[ -n ${PI_CTL_NAME:-} ]] && project_role "$PI_CTL_NAME" "$state" >/dev/null; then
-    roles+=("$PI_CTL_NAME")
+  name=$(ctl_role_name)
+  if [[ -n $name ]] && project_role "$name" "$state" >/dev/null; then
+    roles+=("$name")
   fi
   printf '%s\n' "${roles[@]}" | awk '!seen[$0]++'
 }
