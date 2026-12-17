@@ -2356,8 +2356,8 @@ for _name, _before, _after in (
 ):
     mutant("scripts/controller/remote-gate.sh", f"remote-gate-{_name}.sh", _before, _after)
 mutant("scripts/netcup/runner/remote-gate.py", "remote-gate-base-after-pass-through.py",
-       'args=("$LANE")\n[[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")\nargs+=("${EXTRA[@]}")',
-       'args=("$LANE" "${EXTRA[@]}")\n[[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")',
+       'args=("$LANE")\n[[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")\nif (( ${#EXTRA[@]} )); then args+=(-- "${EXTRA[@]}"); fi',
+       'args=("$LANE")\nif (( ${#EXTRA[@]} )); then args+=(-- "${EXTRA[@]}"); fi\n[[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")',
        runner)
 mutant("scripts/netcup/runner/remote-gate.py", "remote-gate-collect-unbound-pass.py",
        'if verdict == "PASS" and not job_binds_sha(job_log, meta["sha"]):',
