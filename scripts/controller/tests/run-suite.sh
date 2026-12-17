@@ -129,6 +129,10 @@ fi
 # leave both files byte-identical. Registered beside ctl compact's, because the two surfaces judge
 # the same guarantee from opposite sides (the report must not act, the verb must not guess).
 "$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-decisions.py" || exit $?
+# The doctrine manifest (AGC-42): "which prompt file is authoritative" must be a lookup, not a
+# reading. It is a pure file-consistency check over the wrappers, so it costs almost nothing and
+# catches a wrapper that starts appending a file nobody declared -- the drift README prose had.
+"$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test-doctrine-manifest.py" || exit $?
 # The RPC transport runs right after the generic dev tool: it is the newest pi
 # start path, and a broken driver would otherwise show up only after the long
 # suites of the other tools have already run.
