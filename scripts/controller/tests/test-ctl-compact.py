@@ -130,6 +130,133 @@ def test_a_block_without_a_resume_header_is_refused(compact, state_dir):
         compact.prepend_handover_block(state_dir / "HANDOFF.md", "just some prose\n")
 
 
+def test_an_already_applied_payload_is_named_as_such_not_as_a_mis_number(compact, state_dir):
+    """AGC-62(a): a re-run of an applied payload must NOT be told to renumber.
+
+    The real incident: pane %53 was compacted a second time at 41k because the first run's refusal
+    read "the next block must be #8", the caller obliged, and the verb compacted work the first run
+    had just freed. Mis-numbering and already-applied are indistinguishable from the NUMBER alone;
+    they are distinguishable from CONTENT, and this asserts the two cases stay distinct -- the
+    identical body gets the applied message, and a DIFFERENT body at a taken number keeps the old
+    mis-number refusal (so the new branch cannot hide a genuine mistake).
+    """
+    handoff = state_dir / "HANDOFF.md"
+    applied = handoff.read_text(encoding="utf-8")
+    # The file already holds #3; re-running the SAME block is what a retry looks like.
+    same = compact.handover_block_at(applied, 3)
+    assert same is not None, "the fixture must contain the block this test compares"
+    with pytest.raises(compact.Refusal) as raised:
+        compact.prepend_handover_block(handoff, same + "\n")
+    message = str(raised.value)
+    assert "ALREADY APPLIED" in message, message
+    assert "do NOT change the number" in message, message
+    # The evidence a caller cannot reconstruct is named, so "which run landed it" is answerable.
+    assert "last written" in message and "B body" in message.replace("(", "("), message
+    assert raised.value.exit_code == 2
+    # A DIFFERENT body at a taken number is still a mis-numbering, and says so.
+    with pytest.raises(compact.Refusal) as mismatched:
+        compact.prepend_handover_block(handoff, "## RESUME HERE #3\n\ndifferent body.\n")
+    assert "ALREADY APPLIED" not in str(mismatched.value)
+    assert "next block must be #4" in str(mismatched.value)
+
+
+def test_an_already_applied_rerun_writes_and_launches_nothing(compact, state_dir, monkeypatch):
+    """The half of AGC-62 no existing test asserted: a re-run must write NOTHING and launch NOTHING.
+
+    Asserting only the message would leave the destructive half untested -- the second run's damage
+    was the LAUNCH it performed, not the words it printed. Every write target is byte-compared and
+    `Popen` is stubbed to record any call, so a run that writes or launches fails here.
+    """
+    handoff = state_dir / "HANDOFF.md"
+    state = state_dir / "STATE.md"
+    archive = state_dir / "STATE-archive.md"
+    applied = compact.handover_block_at(handoff.read_text(encoding="utf-8"), 3)
+    assert applied is not None
+    # The INPUT files the payload is built from are NOT the verb's OUTPUT targets (those are
+    # `state_dir/<--prompt NAME>` and `state_dir/<--guidance NAME>`): naming one input as an output
+    # would make the "changed X" assertions below compare the verb's own write to itself.
+    prompt_file = state_dir / "in-prompt.txt"
+    prompt_file.write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    section_file = state_dir / "in-section.md"
+    section_file.write_text("## newest\n\nB\n", encoding="utf-8")
+    before = {handoff: handoff.read_bytes(), state: state.read_bytes()}
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    launched = []
+    monkeypatch.setattr(compact.subprocess, "Popen", lambda *a, **kw: launched.append(a))
+    # Through the SPEC form, because that is the path the operator's caller actually takes (AGC-46):
+    # a re-run re-sends the same payload on STDIN, not re-typed files.
+    payload = ("=== HANDOVER ===\n" + applied + "\n=== GUIDANCE ===\n\n=== PROMPT ===\n"
+               + prompt_file.read_text(encoding="utf-8") + "=== STATE ===\n"
+               + section_file.read_text(encoding="utf-8"))
+    spec_file = state_dir / "spec.txt"
+    spec_file.write_text(payload, encoding="utf-8")
+    spec_args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "out-guidance.txt", "--prompt", "out-prompt.txt", "--log", "out-log.txt",
+        "--spec", str(spec_file), "--defaults", str(DEFAULTS),
+    ])
+    with pytest.raises(compact.Refusal) as raised:
+        compact.compact(spec_args)
+    assert "ALREADY APPLIED" in str(raised.value), str(raised.value)
+    for path, bytes_before in before.items():
+        assert path.read_bytes() == bytes_before, f"the re-run changed {path}"
+    assert not archive.exists(), "the re-run rotated STATE into an archive"
+    assert launched == [], "the re-run LAUNCHED the helper -- the destructive half of AGC-62"
+
+
+def test_a_missing_helper_refuses_before_any_write(compact, state_dir, monkeypatch, tmp_path):
+    """AGC-62(b): `helper.is_file()` was checked AFTER the guidance and the prompt were written.
+
+    The refusal then said nothing about the writes that had already landed. It is decidable without
+    touching the state dir, so it must be decided before the first byte changes; a run that writes
+    then refuses is a partial run the caller was told did not happen.
+    """
+    handoff = state_dir / "HANDOFF.md"
+    state = state_dir / "STATE.md"
+    archive = state_dir / "STATE-archive.md"
+    before = {handoff: handoff.read_bytes(), state: state.read_bytes()}
+    block_file = state_dir / "in-block.md"
+    block_file.write_text("## RESUME HERE #4 (x) SUPERSEDES #3\n\nnew body.\n", encoding="utf-8")
+    section_file = state_dir / "in-section.md"
+    section_file.write_text("## newest\n\nB\n", encoding="utf-8")
+    prompt_file = state_dir / "in-prompt.txt"
+    prompt_file.write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    guidance_file = state_dir / "in-guidance.txt"
+    guidance_file.write_text("do the compaction\n", encoding="utf-8")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    # The helper is missing through the module's OWN SEAM. `SCRIPT_DIR` must NOT be moved: the
+    # decisions module is loaded by path from it, so moving it broke this test for an unrelated
+    # reason when the counterfactual was run (a fixture that manufactures a different failure
+    # proves nothing about the one being tested).
+    missing = tmp_path / "no-such-helper.sh"
+    monkeypatch.setenv("COMPACT_HELPER_PATH", str(missing))
+    launched = []
+    monkeypatch.setattr(compact.subprocess, "Popen", lambda *a, **kw: launched.append(a))
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "out-guidance.txt", "--prompt", "out-prompt.txt", "--log", "out-log.txt",
+        "--handover-block", str(block_file), "--guidance-text", str(guidance_file),
+        "--prompt-text", str(prompt_file), "--state-text", str(section_file),
+        "--defaults", str(DEFAULTS),
+    ])
+    with pytest.raises(compact.Refusal) as raised:
+        compact.compact(args)
+    assert "compaction helper is missing" in str(raised.value)
+    # THE PRIMARY CLAIM FIRST: nothing was written. A post-write refusal leaves the OUTPUT targets
+    # behind, so they are what is pinned -- and they are checked before the exit code, because the
+    # exit code is the same fault's SECOND symptom and must not be able to mask the first.
+    for path, bytes_before in before.items():
+        assert path.read_bytes() == bytes_before, \
+            f"the helper check refused AFTER writing {path} -- the pre-write invariant is broken"
+    assert not (state_dir / "out-guidance.txt").exists(), "the helper check wrote the guidance file"
+    assert not (state_dir / "out-prompt.txt").exists(), "the helper check wrote the resume prompt"
+    # AND THE EXIT CODE IS PART OF THE WITNESS. Exit 4 is documented as "every file WAS written";
+    # this refusal wrote nothing, so returning 4 would say the opposite of what happened.
+    assert raised.value.exit_code == 2, "a pre-write refusal must not report the post-write exit 4"
+    assert launched == []
+
+
+
 def test_state_rotation_moves_whole_sections_and_writes_a_pointer(compact, state_dir, tmp_path):
     # The whole file must cross the cap while the NEW section stays comfortably under it - that is
     # the only situation in which rotation has an older section to move out. Making the new
