@@ -56,6 +56,8 @@ def _is_credential_name(name: str) -> bool:
     """
     bare = name.upper().removeprefix("WORDPRESS_")
     return bare in _WP_SALT_NAMES or bool(re.search(r"(?:PASS|PASSWD|PASSWORD)", bare))
+
+
 # The image runs as root and its entrypoint `tar --owner=33 --group=33` into
 # /var/www/html, then chmods and reads files it no longer owns. Measured on an
 # EMPTY volume with the shipped set: 3715 "Operation not permitted" and 3715
