@@ -2257,14 +2257,16 @@ classification of a verdict it already has in hand.
 
 ## AGC-41 — a session that has a role, a state dir and NO handover is told to run the MAIN controller's first action
 
-**State:** **LAYER 2 FIXED and merged 2026-12-17 (`580b916d9`); LAYER 1 BUILT (`4b61853ae`) and
-item 2 BUILT (`44280c01d`), BOTH GATING on `4b61853ae`'s and `2183e5388`'s suite lanes after each
-merged `origin/main`.** Measured 2026-12-16 by a fresh Claude session started as controller of a new
-project (`wp-aio`), and independently confirmed here · **Severity:** high · **Owner:** vbpub-agctl ·
+**State:** **LAYER 2 MERGED `580b916d9`; LAYER 1 MERGED `378250e1e` (gated `2cbc9a2db`, PASS,
+`binding=verified`); ITEM 2 (the prime path) GATING as `b367eeb77`.** See the two sections below
+for the measurements and the limits. Measured 2026-12-16 by a fresh Claude session started as
+controller of a new project (`wp-aio`), and independently confirmed here · **Severity:** high ·
+**Owner:** vbpub-agctl ·
 **Links:** `scripts/controller/hooks/ctx-hooks.py` `ROLE_RULE` and `resolve_handoff()`,
 `resume-read.sh`, AGC-35, AGC-34, AGC-36, worktree `agc3435-roles-20261216` (`1dbb1a8ad`)
 
-**LAYER 1 CLOSED IN CODE (`4b61853ae`).** The rule NAMED six roles
+**LAYER 1 MERGED (`378250e1e`; commit `4b61853ae`, gate `2cbc9a2db` PASS `binding=verified`).**
+The rule NAMED six roles
 (`platform, core, assay, hostobs, edge, rollback`) while disk DERIVED eleven, and the five it
 omitted were `agctl` (this controller's own role), `ciu`, `cmru`, `truenas` and `wp-aio` — the last
 being the very project whose fresh controller was misdirected. **A rule that reads authoritative
