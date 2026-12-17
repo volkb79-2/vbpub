@@ -302,6 +302,36 @@ CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main
 contains "$ROOT/agc53-luna.out" 'trailers OK (all commits incl. merges: openai-codex-github2)' 'the recorded model carries the trailer audit'
 contains "$ROOT/agc53-luna.out" "trailer evidence: run's recorded model 'gpt-6-luna'" 'the audit names the RECORDED model as its evidence'
 not_contains "$ROOT/agc53-luna.out" 'unknown route' 'a subscription route is not an unknown route'
+# AGC-53 residue, measured 2026-12-17 on a REAL run (`agc44-residue-20261217`, `.model`
+# `gpt-6-luna`, `.route` `openai-codex-github2`): with the caller passing `any`, the recorded
+# model was read and mapped correctly and then THROWN AWAY -- the route case ran instead and
+# REFUSED, claiming that model was "not recorded for this run" when it was. `any` asks for a
+# SET, not for the model to be forgotten.
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" sub-written "$REPO" any > "$ROOT/agc53-any.out" 2>&1 || {
+    cat "$ROOT/agc53-any.out" >&2
+    fail 'a run with a RECORDED model must not be refused when the caller asks for the any set'
+  }
+contains "$ROOT/agc53-any.out" 'trailers OK (all commits incl. merges: any)' 'the any set still accepts a recorded model with luna trailers'
+contains "$ROOT/agc53-any.out" "trailer evidence: run's recorded model 'gpt-6-luna'" 'the any set still names the RECORDED model as its evidence'
+not_contains "$ROOT/agc53-any.out" 'is not recorded for this run' 'a run that recorded its model is never told it did not'
+# THE MODEL THE ESTATE ACTUALLY RUNS: `deepseek-v4.1-flash-eco` is the registry's declared model
+# (`agctl/src/agctl/routes.defaults.toml:42`) and PI_MODEL's value, so a map that refuses it fails
+# closed on the COMMONEST run rather than on an unknown one. It is a tier of the same model, so it
+# shares the deepseek trailer -- asserted by rendering the shape, not by restating the literal.
+eco_shape=$(bash -c '. "$1"; trailer_shape_from_model "$2"' _ "$SCRIPT_DIR/../lib.sh" deepseek-v4.1-flash-eco 2>/dev/null) || eco_shape=''
+[[ $eco_shape == deepseek ]] || fail "trailer_shape_from_model refuses the estate's own model deepseek-v4.1-flash-eco (got '$eco_shape')"
+cp "$HOME_ROOT/runs/healthy.jsonl" "$HOME_ROOT/runs/sub-eco.jsonl"
+cp "$HOME_ROOT/runs/healthy.done" "$HOME_ROOT/runs/sub-eco.done"
+printf 'deepseek-v4.1-flash-eco\n' > "$HOME_ROOT/runs/sub-eco.model"
+printf 'openai-codex-github2\n' > "$HOME_ROOT/runs/sub-eco.route"
+if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" sub-eco "$REPO" openai-codex-github2 > "$ROOT/agc53-eco.out" 2>&1; then
+  cat "$ROOT/agc53-eco.out" >&2
+  fail 'the -eco model must be MAPPED (deepseek) and so reject luna trailers, not pass them'
+fi
+contains "$ROOT/agc53-eco.out" 'NO/WRONG TRAILER' 'the -eco tier maps to deepseek and rejects luna trailers'
+not_contains "$ROOT/agc53-eco.out" "no trailer shape is known" 'the -eco tier is MAPPED, not refused as unknown'
 # A run that recorded the DEEPSEEK model while its commits carry luna trailers must FAIL, the
 # inverse of the peer's false pass: the audit compares recorded model against the commit trailer.
 cp "$HOME_ROOT/runs/healthy.jsonl" "$HOME_ROOT/runs/sub-deepseek.jsonl"
