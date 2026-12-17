@@ -3609,6 +3609,30 @@ CONTENT (same number AND identical body) and refuse it as `already applied at <u
 mis-numbering; move `Popen` to the single last action of the function. Add a witness that a re-run of an
 applied payload writes NOTHING and launches NOTHING (the second half is the one no existing test asserts).
 
+### 2026-12-17T08:22Z — REFINEMENT measured before an implementer is spent: move the **CHECK**, not the launch
+
+Reading the sequence again for (b), the sketch above under-states the fix and would leave half of it in
+place. As written, "move `Popen` to the last action" is **necessary but not sufficient**: `Popen` is
+ALREADY the last write-adjacent action (it is at `:812`), so nothing moves. The problem is a **decidable
+precondition sitting after the write**: `if not helper.is_file(): raise Refusal(...)` at `:803`.
+
+**The two post-write refusals are not the same fault, and only one is already handled honestly:**
+- `:820` — `except OSError` around `Popen` — **SAYS WHAT IS TRUE**: *"cannot launch …; the files are
+  written and are the recovery"* (`exit_code=4`). The write happened, the caller is told, and the
+  written files ARE the recovery. This one is CORRECT as it stands and must not be "fixed".
+- `:803` — `if not helper.is_file(): raise Refusal("the compaction helper is missing")` — **SAYS
+  NOTHING ABOUT THE WRITES THAT ALREADY HAPPENED** at `:777-778`. Same class, inconsistent handling.
+
+**So the correct fix is: `helper.is_file()` becomes a STEP-1 precondition, evaluated beside the other
+caller/environment checks BEFORE the first write, and the post-write `Refusal` is removed rather than
+merely moved.** A missing helper is decidable without touching the state dir — it is exactly the kind of
+check the code's own comment at `:780-784` says must be decided before a byte changes. Keeping the
+`except OSError` where it is preserves the honest message for the one case that genuinely cannot be
+pre-decided.
+**The general rule this instance teaches:** "the launch is last" is the WEAK form; the invariant is
+**every DECIDABLE check precedes the first write, and only a NON-DECIDABLE failure may follow it** —
+and when one does, it must say the writes landed, as `:820` already does.
+
 ## AGC-63 — a caller-relative `--prompt` is silently RE-ROOTED under `--state-dir`, and the verb then CREATES the doubled directory
 
 **State:** open, measured 2026-12-17 (relayed by `vbpub-wp-aio`, reproduced here) · **Severity:** medium
