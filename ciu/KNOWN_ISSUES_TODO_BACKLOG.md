@@ -747,6 +747,7 @@ entries.
 | CIU-250 | `ciu status` is the ONE verb that never seeds from the root's own `ciu.env`, and its remedy told the operator to regenerate a file that already had every value | Medium | FIXED IN THIS BRANCH (PKG-1) |
 | CIU-251 | A bare `ciu up` in a `standalone_root` + stack-at-the-root CIU root is a SILENT rc-0 no-op | High | FIXED IN THIS BRANCH (PKG-1) |
 | CIU-252 | A mode overlay's own services carry no CIU ownership label, so `ciu down` in a worktree refuses to stop the containers its own `ciu up --mode` started | High for worktree instances using `--mode` | OPEN 2026-12-17 |
+| CIU-253 | PKG-5's `/run/lock` ownership check refuses the STANDARD sticky world-writable `/run/lock` (mode 1777), so every `ciu host enroll` fails on a normal host and the `enroll` lane cannot pass | High (blocks any ciu release whose gate runs the enroll lane) | OPEN 2026-12-17 |
 
 
 The approved milestone decisions and serial package order are in
@@ -8661,3 +8662,55 @@ phased table at rc 0, a stackless root at rc 0, a non-standalone root at rc 0, a
 root-level rc-0 test was DELIBERATELY NARROWED to a root that is structurally stackless (no marker
 at the root, none in a subdirectory) and to a profile resolved from the root's real config chain, so
 it can no longer pass for the accident of a bare `tmp_path`.
+
+## CIU-253 — PKG-5's `/run/lock` ownership check refuses the STANDARD sticky world-writable `/run/lock`
+
+**Status:** OPEN (measured 2026-12-17 by the `ciu` controller during the ciu 7.29.0 release) ·
+**Severity:** High — it blocks ANY ciu release whose gate runs the `enroll` lane, and it makes
+`ciu host enroll` fail on every ordinary Unix host. Introduced by `1d2115c56` (PKG-5 / CIU-237).
+
+**Observed.** The ciu 7.29.0 release gate passed the coverage lane, then the `enroll` lane failed
+`6 failed, 5 passed, 152 deselected`. Every `TestEnrollAgainstRealSystem` case died with:
+
+    err CIU lock directory /run/lock must be root-owned and not writable by other users.
+    assert 2 == 0
+
+**Cause (read from source).** `installer/enroll.py:503-508`, in the ancestor loop of
+`_authorized_keys_lock()`:
+
+    if (path == Path("/run/lock/ciu-enroll-authorized-keys.lock")
+            and (info.st_uid != 0 or info.st_mode & 0o022)):
+        fatal(f"CIU lock directory {parent} must be root-owned and not writable by other users.")
+
+`/run/lock` on a standard host — and inside `tester-unified` — is **mode 1777**:
+
+    $ stat -c '%a %U:%G %n' /run /run/lock
+    755 root:root /run
+    1777 root:root /run/lock            # sticky bit, world-writable: the ordinary Unix shape
+    $ docker run --rm --entrypoint sh tester-unified:local -c 'ls -ld /run/lock'
+    drwxrwxrwt 1 root root 4096 /run/lock
+
+`0o1777 & 0o022 == 0o022`, so the check is TRUE and every enrollment refuses. The intent (CIU-237)
+was sound: a lock whose directory another user can write is a lock another user can swap. But the
+STICKY bit is exactly how `/run/lock` makes that safe — a world-writable dir WITH the sticky bit
+still prevents another user from replacing or unlinking a file they do not own.
+
+**Why PLAN-1 did not catch it.** PKG-5 was gated `ciu-gate` only; the `enroll` lane runs solely
+under `cmru tester-gate --enable-docker` (the release gate's second command, `ciu/cmru.toml`
+`[steps.run-tests]`). `TestEnrollAgainstRealSystem` is `deselected` without it, so the lane had
+never executed against PKG-5's change until the release ran it.
+
+**Wanted.** Accept a sticky-bit directory as safe, and keep refusing one that is world-writable
+WITHOUT the sticky bit. Concretely the condition should be
+`mode & 0o022 and not mode & stat.S_ISVTX` (plus the existing ownership test), and the message
+should name the sticky bit when that is what makes it acceptable. Decide whether the rule applies
+to every ancestor or only to the lock's own parent — today it walks ALL ancestors (`/run` then
+`/run/lock`), which is right for the direct parent but over-broad above it.
+
+**Close when.** A fixture with a root-owned 1777 sticky `/run/lock` enrolls successfully, a
+root-owned 0777 NON-sticky one is still refused, and the `enroll` lane passes in
+`tester-unified` under `cmru tester-gate --enable-docker`.
+
+**Related:** CIU-237 (the boundary this check implements), CIU-218 (the restricted forced-command
+feature). Note this is a REGRESSION in released code once 7.29.0 ships, so it must gate that
+release or be fixed before it.

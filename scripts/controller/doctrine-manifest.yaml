@@ -1,0 +1,143 @@
+# Which prompt/doctrine file is AUTHORITATIVE, as a lookup rather than a reading (AGC-42).
+#
+# MEASURED 2026-12-17 from the wrappers themselves, not from README prose: every path below
+# was taken from a `SCRIPT_DIR/<name>.md` the wrapper actually resolves (h-pi-job.sh:877-890,
+# h-codex-job.sh:104, and the review twins), so a file the wrapper NAMES but never appends is
+# not listed as appended. The stale alternative -- a prose list in README.md -- is exactly the
+# defect this replaces, and it had already drifted once (the retired `TOPICS` contract).
+#
+# `delivery` is the distinction that decides whether a rule is given TWICE:
+#   appended-by-wrapper -- the wrapper concatenates this file into every prompt of that role.
+#                          A controller that ALSO pastes it double-sends the rule.
+#   written-by-controller -- the controller authors this text per task (a template or a
+#                          hand-written brief). The wrapper never appends it.
+#
+# THE JOIN: `(mode, role) -> appended` is the wrapper's own selection chain. For pi it is
+#
+#   rules_file = implementer-prompt-rules.md
+#   if mode == review:                 rules_file = review-prompt-rules.md
+#   if role == series-reviewer:        rules_file = series-review-prompt-rules.md
+#
+# i.e. the LAST matching line wins, and `series-reviewer` overrides `review` regardless of mode.
+# The yield block is independent of `rules_file` and is implementer-only.
+
+schema: agctl-doctrine/1
+measured: 2026-12-17
+applies_to: scripts/controller
+
+artifacts:
+  - name: implementer-prompt-rules.md
+    role: implementer
+    workflow_step: launch
+    delivery: appended-by-wrapper
+    wrappers: [h-pi-job.sh, h-codex-job.sh]
+    note: the default rule paragraph for every implementer launch.
+
+  - name: review-prompt-rules.md
+    role: reviewer
+    workflow_step: launch
+    delivery: appended-by-wrapper
+    wrappers: [h-pi-job.sh, h-codex-job.sh, h-claude-job.sh]
+    where: >
+      MEASURED 2026-12-17, and it CORRECTS a natural guess: `review-prompt-rules.md` is NOT a
+      `SCRIPT_DIR/*.md` reference in h-claude-review.sh or codex-review.sh. Those two are
+      ADJUDICATORS -- they delegate the actual job to `h-claude-job.sh` / `h-codex-job.sh`
+      (h-claude-review.sh:70), and the JOB wrapper is what selects the review rule file when
+      `mode == review`. So the list above names the wrappers that RESOLVE the file, and the
+      review pair reaches it through them. A manifest that listed the review wrappers as
+      "appended-by" would be wrong in the direction that matters: someone grepping
+      h-claude-review.sh for it would find nothing and conclude the manifest lied.
+    note: selected by `mode == review`; the per-package scope paragraph.
+
+  - name: series-review-prompt-rules.md
+    role: series-reviewer
+    workflow_step: launch
+    delivery: appended-by-wrapper
+    wrappers: [h-pi-job.sh]
+    note: >
+      selected by `role == series-reviewer` and OVERRIDES review-prompt-rules.md whatever the
+      mode. One review per SERIES, not per step -- the whole-diff scope paragraph.
+
+  - name: implementer-yield-block.md
+    role: implementer
+    workflow_step: launch
+    delivery: appended-by-wrapper
+    wrappers: [h-pi-job.sh]
+    note: >
+      experiment E-021 block v4. APPENDED after the rule paragraph of every IMPLEMENTER prompt;
+      review mode never carries it. Its thresholds are RENDERED into the text, so an unusable
+      value is refused before the run name is claimed.
+
+  - name: continue-empty-completion.md
+    role: implementer
+    workflow_step: continue
+    delivery: appended-by-wrapper
+    wrappers: [h-pi-job.sh]
+    note: the same-task continuation block; not part of a first launch.
+
+  - name: BRIEF-TEMPLATE.md
+    role: [implementer, reviewer]
+    workflow_step: brief
+    delivery: written-by-controller
+    wrappers: []
+    note: >
+      the controller AUTHORS a brief from this template. The wrapper never appends it, so it
+      belongs in the controller's own output, not in the appended layer. AGC-28 records that its
+      section 9i still orders a Sonnet reviewer -- do NOT act on that unasked.
+
+  - name: finisher-generic.md
+    role: implementer
+    workflow_step: finalize
+    delivery: written-by-controller
+    wrappers: []
+    note: the finalization instruction the controller hands an implementer at the end of a run.
+
+  - name: finisher-audit.md
+    role: reviewer
+    workflow_step: finalize
+    delivery: written-by-controller
+    wrappers: []
+
+  - name: backlog-burn-generic.md
+    role: [controller]
+    workflow_step: backlog
+    delivery: written-by-controller
+    wrappers: []
+    note: the controller's own backlog-burning instruction; not a prompt fragment.
+
+  - name: rules.md
+    role: [controller]
+    workflow_step: orientation
+    delivery: written-by-controller
+    wrappers: []
+    note: orientation prose for a controller; read, never appended.
+
+  - name: implementer-run-and-selfcheck-block.md
+    role: implementer
+    workflow_step: launch
+    delivery: written-by-controller
+    wrappers: []
+    note: >
+      the controller composes this into a brief by hand. It is NOT in the wrapper's append
+      chain -- the wrapper appends implementer-prompt-rules.md and implementer-yield-block.md
+      only -- so pasting it is correct and not doubled.
+
+  - name: implementer-successor-block.md
+    role: implementer
+    workflow_step: handover
+    delivery: written-by-controller
+    wrappers: []
+
+  - name: sonnet-continuation-preamble.md
+    role: implementer
+    workflow_step: continue
+    delivery: written-by-controller
+    wrappers: []
+
+# NOT doctrine, and deliberately absent above: CHANGES.md, KNOWN_ISSUES_TODO_BACKLOG.md and
+# README.md are PROJECT RECORDS, not prompt text. Listing them here would make the manifest a
+# directory listing, which is the thing a manifest exists to avoid being.
+records:
+  - CHANGES.md
+  - KNOWN_ISSUES_TODO_BACKLOG.md
+  - README.md
