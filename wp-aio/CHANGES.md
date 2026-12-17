@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- Tighten the init job's secret handling: `hooks/init_wordpress.sh` unsets
+  `WP_AIO_ADMIN_PASSWORD` as soon as `wp core install` has used it (no later
+  `wp` call needs it), and pins `wordpress-importer` to `0.9.7` -- the version
+  the acceptance run installed -- instead of floating the latest inside a job
+  that has egress. The `expose_env` comment and README now state the real
+  reach: CIU injects it into the compose process for EVERY mode, not "only the
+  containers that need it".
 - Fix host validation running only in `ciu check`: the `pre_compose` hook
   (`hooks/validate_public_host.py`) now calls `validate_config` and raises on
   findings, so a bad `PUBLIC_FQDN` aborts `ciu up` instead of rendering a

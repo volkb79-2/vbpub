@@ -50,8 +50,12 @@ title = "WordPress site"
 
 [wp_aio.secrets]
 # The installer's admin credential. CIU generates it once (GEN_LOCAL) into the
-# gitignored .ciu/secrets store with mode 0600, reuses it on later runs, and
-# exposes it into the compose environment for the init one-shot only.
+# gitignored .ciu/secrets store with mode 0600 and reuses it on later runs.
+# `expose_env` is NOT scoped to a mode: it puts the value into the COMPOSE
+# PROCESS environment for EVERY mode (`ciu up --mode init`, `ciu up --mode
+# configure` and a plain `ciu up`), so any container that process starts sees
+# it, and a stopped one-shot keeps it in `docker inspect`. Only `wp core
+# install` needs it, so hooks/init_wordpress.sh unsets it immediately after.
 admin_password = { directive = "GEN_LOCAL:wp_aio/admin_password", mode = "0600", expose_env = "WP_AIO_ADMIN_PASSWORD" }
 db_password = { directive = "GEN_LOCAL:wp_aio/db_password", mode = "0600", expose_env = "WP_AIO_DB_PASSWORD" }
 db_root_password = { directive = "GEN_LOCAL:wp_aio/db_root_password", mode = "0600", expose_env = "WP_AIO_DB_ROOT_PASSWORD" }
