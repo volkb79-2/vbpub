@@ -2544,7 +2544,16 @@ STATE it. AGC-41 (4) is the place.
 
 ## AGC-44 — context telemetry has NO Claude adapter: `advise` reads Pi only, and the controller's own session is the biggest sample we have
 
-**State:** open, operator-directed 2026-12-16 (*"we need parity for claude as well!"*) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `src/agctl/context/pi_session.py` (`read_pi_session_events`, Pi v3 only), `src/agctl/context/verbs.py:148-160` (`--pi-session`), `docs/CONTEXT-ECONOMICS.md`, `scripts/controller/hooks/ctx-hooks.py` (the controller's own `[context]` notes)
+**State:** PARTIAL — the adapter LANDED (`489272aa3`, merged 2026-12-16); wants 1 (except
+`is_sidechain`), 2, 3, 5 and 6 are measurably DONE, wants 1's `is_sidechain` and 4 (`lifetime`) are
+NOT. Measured 2026-12-17 on main: `src/agctl/context/claude_session.py` exists (245-line
+`read_claude_session_events`, `read_claude_compactions`) and is WIRED at `verbs.py:162`
+(`--claude-session`); `test_claude_session.py` carries **43** `def test_` entries. **`is_sidechain`
+appears NOWHERE** — not in `claude_session.py`, not in `pi_session.py`, not in the tests — so want
+1's "on every event so a lifetime can be scoped" is unmet (and the Pi adapter lacks it too, so the
+parity claim is half-made). **Want 4's `lifetime` verb is absent** (`grep -rn lifetime
+agctl/src/agctl/context/` finds only `role_profiles`). Originally operator-directed 2026-12-16
+(*"we need parity for claude as well!"*) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `src/agctl/context/pi_session.py` (`read_pi_session_events`, Pi v3 only), `src/agctl/context/verbs.py:148-160` (`--pi-session`), `docs/CONTEXT-ECONOMICS.md`, `scripts/controller/hooks/ctx-hooks.py` (the controller's own `[context]` notes)
 
 **Problem.** `agctl context advise` accepts normalized events OR a real Pi transcript, and nothing
 else. Every CONTROLLER session — the longest-lived, highest-context, most valuable thing to
