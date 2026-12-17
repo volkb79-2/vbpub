@@ -1977,7 +1977,22 @@ cannot derive its role."*
 
 ## AGC-37 — `ctl compact` is atomic INSIDE the tool but its inputs are written by N tool calls, so auto-compaction can fire before the handoff exists
 
-**State:** open, measured 2026-12-15 (operator-reported; this controller's own procedure) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py` (`--handover-block`, `--guidance-text`, `--prompt-text`, `--state-text`), `.claude/skills/controller-handover/SKILL.md`, AGC-21 §16.1, record §16.1
+**State:** CLOSED 2026-12-17 — all four parts verified on the tree, by measurement, not from the
+heading. Measured 2026-12-15 (operator-reported; this controller's own procedure) ·
+**Severity:** high (was) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py`
+(`--spec`), `agctl/src/agctl/skills/controller-handover/SKILL.md`, `scripts/controller/hooks/ctx-hooks.py`
+(`launch_ok`, the pressure note), AGC-21 §16.1, record §16.1
+
+**CLOSED-BY (each measured 2026-12-17 on `origin/main`):** (1) the pressure note NAMES the verb —
+`grep -c 'ctl compact --spec' hooks/ctx-hooks.py` = 5, and the note says the separate writes are
+the defect AGC-37 closed, with `compact-resume.sh` named only as the FALLBACK; (2) the forced-yield
+deny LETS THE VERB THROUGH — `COMPACT_VERB_NAMES = ("ctl", "ctl-compact.py")` (hooks:1389), with the
+old `RESUME_SCRIPT_NAMES` left intact because it names the helper; (3) the shipped SKILL teaches
+`ctl compact --spec` as the ONLY form (`grep -c` = 2, §3a: "This is the ONLY form to use"); (4) the
+four-part fixture asserts the informative/urge/force texts all carry `ctl compact --pane` and
+`--spec -` (`test-ctx-hooks.sh:462-475`). The verb itself plans all elements before the first byte
+(5 `write=False` sites) and this session's own two compactions used the ONE `--spec` call
+(receipt `agctl-compact/1`, rc=0, `block_bytes` 2872 of 3000).
 
 **Operator, 2026-12-15, verbatim:** *"we aimed for atomic compaction, yet i noticed you used several tool calls
 to write state, guidance, ... independantly before compaction itself. so this does not work - with tight
@@ -2114,9 +2129,20 @@ makes a safety mechanism report success while doing nothing — the failure clas
 
 ## AGC-39 — compaction guidance is a redundant 12 KB typed into the prompt, while the hook and the readback already re-prime the session
 
-**State:** open, measured 2026-12-15 (operator-reported) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+**State:** CLOSED 2026-12-17 — all three wants verified on the tree, by measurement. Measured
+2026-12-15 (operator-reported) · **Severity:** medium (was) · **Owner:** vbpub-agctl · **Links:**
 `scripts/controller/h-claude-compact.sh:83-86`, `scripts/controller/ctl-compact.py` (`--guidance-text` required),
 `scripts/controller/hooks/ctx-hooks.py` (`session-start`), `.claude/skills/controller-handover/SKILL.md`, AGC-37, AGC-25's note
+
+**CLOSED-BY (each measured 2026-12-17 on `origin/main`):** (1) `--guidance-text` is OPTIONAL —
+`ctl-compact.py:845` says "THREE are required, not four" and a missing or empty GUIDANCE section
+is explicitly "the bare `/compact`" (`grep -c 'guidance_mode'` = 5); (2) the RECEIPT records which
+form was typed (`guidance_mode = "bare" if not guidance_text.strip() else "typed"` at :877), so a
+reader is TOLD rather than left to infer — this session's own #117 receipt reads `"bare"`; (3) the
+resume prompt is still REQUIRED, as want 2 demanded (the two are not conflated); (4) the shipped
+SKILL states the reason with the entry's own measurement (12,402 B typed against a 119,646 B
+readback) and that typed guidance is the exception, not the default. Note the entry's `Links` line
+says "`--guidance-text` required" — that link text is STALE; the code is what it is.
 
 **Operator, 2026-12-15, verbatim:** *"claude `vbpub-cmru` has just written lots of KB of compact guidance into
 the compact prompt and is now compacting. i think we changed that to just `/compact` and write anything needed
@@ -2834,9 +2860,10 @@ not re-derive them):
 
 ## AGC-49 — `remote-gate.sh` tells the caller to "fetch it first" for a ref that is already visible, and cannot resolve a WORKTREE head by branch
 
-**State:** open, MEASURED 2026-12-16 by a pi implementer during its own self-check (run
-`wpa1-scaffold-20261216T074713`, project `wp-aio`) · **Severity:** medium (a false diagnosis the
-implementer spent turns on; the gate itself is correct) · **Owner:** vbpub-agctl · **Links:**
+**State:** FIXED 2026-12-17 (`0b64a36da`), gating — originally MEASURED 2026-12-16 by a pi
+implementer during its own self-check (run `wpa1-scaffold-20261216T074713`, project `wp-aio`).
+**Severity:** medium (was; a false diagnosis the implementer spent turns on — the gate itself was
+correct) · **Owner:** vbpub-agctl · **Links:**
 `scripts/controller/remote-gate.sh:136-138`, `scripts/controller/job-check.sh` usage, `AGENTS.md`
 (worktree protocol)
 
@@ -2862,7 +2889,26 @@ implementer spent turns on; the gate itself is correct) · **Owner:** vbpub-agct
    worktree rules forbid agents from poking at. Passing the sha always works and is what the tool
    demands; the tool's usage line does not say "sha or a ref the MAIN checkout can resolve".
 
-**Wanted (minimum).**
+**FIXED 2026-12-17 — and the fix MEASURED against the premise rather than implementing it as written.**
+The die now separates three arms by **what the string is**, never by a network probe (a refusal path
+must not contact a remote to word itself):
+1. **all-hex with a prefix present but NOT A COMMIT** — names the object and its TYPE
+   (`it is a tree, not a commit`) and says fetching cannot change it. **This is the real "exists here
+   but will not resolve" case:** measured, `git rev-parse` resolves a UNIQUE COMMIT prefix on its own,
+   so a truncated commit sha never reaches this path — a non-commit object does.
+2. **all-hex with no such prefix** — "no object in <repo> carries that prefix", not a fetch.
+3. **a genuine NAME absent locally and on `origin`** — fetch is the remedy, and only here.
+
+**THE ENTRY'S WANT 2/3 PREMISE IS OVERSTATED, measured:** a worktree's branch DOES resolve from the
+MAIN checkout (refs are shared — `git -C .worktrees/<x> symbolic-ref --short HEAD` then
+`git rev-parse --verify <branch>^{commit}` from main succeeds), and a detached head's OBJECT is
+shared too, so the "cannot resolve a worktree head" and "forces `git -C <worktree> rev-parse`"
+claims do not reproduce. `--worktree <path>` is therefore NOT added: it would solve a problem the
+repository does not have. Want 1 — the wrong diagnosis — was the whole defect.
+Witness: `test-remote-gate.sh` drives all three arms, each asserted by its own words with the no-op
+advice asserted ABSENT; counterfactual on the OLD text FAILS by name; 89-file shellcheck rc=0.
+
+**Wanted (minimum, as originally filed — keep for the record).**
 1. Split the die message: **"resolves to no such object"** (typo / truncation — say so, and suggest
    `git -C <worktree> rev-parse HEAD`) vs **"not in the main checkout and not on origin"** (then,
    and only then, `fetch`).
