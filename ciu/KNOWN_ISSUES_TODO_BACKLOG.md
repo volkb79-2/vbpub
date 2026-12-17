@@ -670,11 +670,11 @@ entries.
 | CIU-160 | Derive `docker_gid` from the effective Docker socket and remove the `DOCKER_GID` input/export | — | OPEN |
 | CIU-161 | Worktree create fails multi-root preparation on a missing Docker gid and ignores `--branch` | — | FIXED 2026-11-05 |
 | CIU-162 | `ciu env generate` creates unused consumer networks; `ciu up --dry-run` creates a network and attaches the devcontainer | — | OPEN |
-| CIU-163 | A standalone CIU root that is not a git repository cannot generate its environment or deploy | — | OPEN |
+| CIU-163 | A standalone CIU root that is not a git repository cannot generate its environment or deploy | — | FIXED in branch `ciu-pkg6-s16-git-shape-20261217` (unreleased; the Git-derived facts are recorded as ABSENT) |
 | CIU-164 | The S6.5 root-helper preflight blocks hostdir creation in a devcontainer | — | FIXED 2026-11-05 |
 | CIU-165 | A dry run creates operator-owned hostdirs that break the next real run | — | OPEN |
 | CIU-166 | Moving between a worktree and the primary changes identity, names and volumes without a supported way to preserve them | — | OPEN |
-| CIU-167 | A new CIU root present only in a linked worktree fails the unconditionally derived primary-root budget probe | — | OPEN |
+| CIU-167 | A new CIU root present only in a linked worktree fails the unconditionally derived primary-root budget probe | — | FIXED in branch `ciu-pkg6-s16-git-shape-20261217` (unreleased; operator decision 2026-12-17, option (a): absent policy = no cap, no lock) |
 | CIU-168 | Remote verbs require generated local machine facts and a committed control checkout | — | FIXED 2026-11-05 |
 | CIU-169 | Push-deploy preconditions are not checked or documented: remote command path, bundle parent and gitignore-without-git | — | FIXED 2026-11-05 |
 | CIU-170 | `--host --dir` remote health/down dispatch runs outside the bundle or rejects the flag | — | FIXED 2026-11-05 |
@@ -724,7 +724,7 @@ entries.
 | CIU-219 | The packaged ciu skills have no grammar or coverage oracle, so a released verb can be absent from the text a consumer's agent reads | Minor | OPEN 2026-11-15 |
 | CIU-220 | Subprocess output loops wait for pipe EOF and can hang after the child has exited | High for unattended runs | FIXED IN THIS BRANCH (P-core-10) for `run_cmd` + Compose-up; CIU-233 owns the remaining 17 captured sites |
 | CIU-221 | `ciu up --dir` applies no profile `topology_overrides` to the per-stack render, unlike profile-mode `ciu up` after CIU-208 | Medium | OPEN 2026-11-18 |
-| CIU-222 | `ciu up` in a standalone, non-git instance directory (the PWMCP instance a cockpit image ships) aborts at the S16.3 git requirement, and a bare `git init` still fails (no `HEAD`) | Minor | OPEN 2026-11-18 |
+| CIU-222 | `ciu up` in a standalone, non-git instance directory (the PWMCP instance a cockpit image ships) aborts at the S16.3 git requirement, and a bare `git init` still fails (no `HEAD`) | Minor | FIXED in branch `ciu-pkg6-s16-git-shape-20261217` (unreleased; option (a), measured possible) |
 | CIU-223 | The four CIU-215 tests leave git auto-maintenance children behind, so assay's R0 subreaper reports a leaked process tree | Major for CIU R2 baselines | FIXED 2026-11-18 (`132f7bebb`; tests only) |
 | CIU-224 | ciu's `SeverityStream` is a private copy of the severity renderer (with the KI-184 defect) instead of cli-extended's shared renderer | Minor | FIXED IN THIS BRANCH (P-core-10) |
 | CIU-225 | ciu's release gate still runs `cmru tester-gate`, which is being retired (cmru KI-191) | Minor | OPEN 2026-11-24 |
@@ -746,7 +746,7 @@ entries.
 | CIU-241 | `ciu worktree refork` refuses a branch that is BEHIND the trunk (fully merged, trunk advanced) and reports it as diverged | Minor | FIXED IN THIS BRANCH (PKG-2, 2026-12-16); both containments accepted, only a genuine divergence refused |
 | CIU-250 | `ciu status` is the ONE verb that never seeds from the root's own `ciu.env`, and its remedy told the operator to regenerate a file that already had every value | Medium | FIXED IN THIS BRANCH (PKG-1) |
 | CIU-251 | A bare `ciu up` in a `standalone_root` + stack-at-the-root CIU root is a SILENT rc-0 no-op | High | FIXED IN THIS BRANCH (PKG-1) |
-| CIU-252 | A mode overlay's own services carry no CIU ownership label, so `ciu down` in a worktree refuses to stop the containers its own `ciu up --mode` started | High for worktree instances using `--mode` | OPEN 2026-12-17 |
+| CIU-252 | A mode overlay's own services carry no CIU ownership label, so `ciu down` in a worktree refuses to stop the containers its own `ciu up --mode` started | High for worktree instances using `--mode` | FIXED in branch `ciu-pkg6-s16-git-shape-20261217` (unreleased; both causes: the root-independent record lookup and the merged service set) |
 | CIU-253 | PKG-5's `/run/lock` ownership check refuses the STANDARD sticky world-writable `/run/lock` (mode 1777, `0o1777 & 0o022 == 0o022`), so every `ciu host enroll` fails on a normal host and the `enroll` lane cannot pass: the lock-directory guard treated world-writable as unsafe without asking whether the sticky bit protects it | High (blocks any ciu release whose gate runs the enroll lane) | FIXED and RELEASED 2026-12-17 in **ciu 7.29.0** (tag `ciu-v7.29.0` -> `4d36883e4`, promoted `679e842bc`; fix `fd6137fb2`, docs `0cf324a0e`); the enroll lane passed inside the release gate (`11 passed, 155 deselected`, verdict PASS) and the fix also ships in that release's `get.py` asset, which is where `installer/enroll.py` lives |
 | CIU-254 | A VENDORED ciu cannot find its own project root: `resolve_env_root` only tries `--root-folder` or a walk ABOVE the caller, and a vendored instance's root is BELOW it — so a consumer bundle invoked as documented (`<root>/bin/wp-aio init`, no `cd`) refuses `[no-ciu-root]` | High for any project that VENDORS ciu in its own root (blocks the documented install command) | OPEN 2026-12-17 |
 
@@ -6010,6 +6010,23 @@ pwmcp is the candidate to verify) hits the same refusals.
 - **Non-mdt path.** The test needs no devcontainer, no Docker socket and no mdt paths (uses the pure derivation of CIU-162).
 
 **Dependencies and order.** After CIU-162 (shares the env-step split).
+
+**Disposition (PKG-6, this branch — FIXED, unreleased).** The Git-derived
+fields are recorded as ABSENT. `workspace_env`'s existing `git_context_expected`
+hook now also tolerates a repository whose `HEAD` does not resolve (a fresh
+`git init`), through `worktree.repository_without_commit`, while a repository
+that exists and cannot be READ still raises `[S2.8]`. The S16 steps that need
+a Git common directory are skipped for a POSITIVELY non-Git root
+(`worktree._git_family_absent` → no family allocation lock) and the
+managed-checkout record lookup answers "no record"
+(`_shared_record_for_checkout`). S1.7's `.ciu/` ignore check was already
+skipped outside a work tree and stays enforced inside one, including a repo
+with no commit. **Measured live on this branch, no Docker side effects
+required:** in a `ciu init` root with no `.git`, `ciu env generate`, `ciu check`
+and `ciu up --dry-run` all exit 0; in a root WITH `.git`, one commit and no
+`.ciu` ignore, `ciu up --dry-run` still fails `[S1.7]`. The tls-edge adapter
+may drop its `git init` once this releases. Witnesses:
+`tests/test_ciu_pkg6_s16_git_shape.py` `TestTheNonGitRoot`.
 ## CIU-167 — `ciu up` of a NEW ciu root inside a linked git worktree always fails S16.3 ("derived primary CIU root ... does not exist")
 
 **Status: OPEN (filed 2026-11-04, observed live the same day on `voice-screen-share/fluxer-server`).**
@@ -6033,6 +6050,23 @@ loud error only when `CIU_MAX_CONCURRENT_WORKTREES` is set (a cap that cannot be
 - **Non-mdt path.** Plain git, no devcontainer.
 
 **Related.** CIU-161 (`ciu worktree create` also fails for this class of root), CIU-162 (dry-run side effects hit the same flow).
+
+**Disposition (PKG-6, this branch — FIXED, unreleased; operator decision 2026-12-17, option (a)).**
+`worktree._primary_worktree_table` now treats an absent derived primary CIU root
+as NO POLICY — no cap, no lock, no lease TTL — instead of letting
+`primary_ciu_root` abort the whole `ciu up`; `primary_ciu_root` itself keeps
+its `[S16.3]` refusal for any caller that asked it for THE root. **The entry's
+claim above that `worktree_budget_slot` "calls it unconditionally" is PARTLY
+WRONG about shipped code**, corrected here by measurement: the slot already
+begins with `if cap is None: yield; return`, so no Docker call and no lock
+happen without a cap. The unconditional call was
+`resolve_worktree_cap` → `_primary_worktree_table` → `primary_ciu_root`, and
+that is where the abort came from. Loudness is preserved for a CONFIGURED cap:
+an ambient `CIU_MAX_CONCURRENT_WORKTREES` is still honoured against a `None`
+table, and `worktree_budget_slot` refuses loudly when it cannot enumerate the
+family. Witnesses: `TestAbsentPrimaryCiuRootIsNoPolicy` — the absent policy
+(no cap/lock/lease), the configured cap's loud refusal, and
+`primary_ciu_root`'s own refusal unchanged.
 
 ## CIU-164 — in a devcontainer the S6.5 root helper preflight always fails, so `ciu up` cannot create a hostdir owned by any uid but the operator's
 
@@ -7217,6 +7251,21 @@ supplies the close-when holder and guard evidence.
 **Wanted.** Either (a) a non-git CIU root skips the worktree-family steps that need a git common directory (no family lock, no budget slot, no managed-checkout record), with a spec sentence and a test, so `ciu up` in a standalone instance directory works without git, or (b) a clear error that names the cause and the full measured workaround (`git init`, one commit, `.ciu` in `.git/info/exclude`, `safe.directory`) and the cockpit docs say so; (a) is preferred because the shipped docs promise it. Which of the two is a design decision for the ciu owner; the entry does not pick one.
 
 **Close when.** A test runs the `up` path (dry-run through the S16 steps) in a temporary non-git directory with a minimal stack and succeeds under (a) or fails with the named message under (b), a controlled-wrong implementation that keeps the raw `git rev-parse` failure fails that oracle, the SPEC says which behaviour holds, and the mdt-cockpit README sentence about `/srv/pwmcp-instance` matches it.
+
+**Disposition (PKG-6, this branch — FIXED, unreleased; option (a) MEASURED POSSIBLE, so (b) is not used).**
+The measured failure chain was `bootstrap_env_init` → `ensure_workspace_network` →
+`verify_managed_record` → `worktree.verify_own_runtime_network` → `_allocation_lock`
+→ `_git_common_dir` → `[S16.3]`. That SITE now skips the lock when the filesystem
+POSITIVELY shows no Git family (`worktree._git_family_absent`) and the
+managed-checkout record lookup answers "no record"; a repository WITH no commit
+is tolerated by `worktree.repository_without_commit`, so a bare `git init` no
+longer moves the failure to `HEAD`. An INDETERMINATE Git context (broken
+`gitdir`, dubious ownership) still refuses, which is the property the
+"absence for emptiness" rule requires. `.ciu/` ignore handling is unchanged
+and is still enforced inside a repository (S1.7). The cockpit image's
+`/srv/pwmcp-instance` therefore needs no `git init`, no commit and no
+`safe.directory` workaround; SPEC S2.8e/S16.3 now state that shape. Witness:
+`TestTheNonGitRoot` plus the live run recorded in the PKG-6 report.
 
 ## CIU-223 — CIU-215 tests leave git maintenance children behind
 
@@ -8510,6 +8559,27 @@ close the identity or prove the marker cannot be a different root's.
 `[ciu.instance.generated]` has `repo_root` and `physical_repo_root` both equal to the DEEP root,
 consistent with `resolve_env_root` — so the facts agree with the lookup, and only the record's
 required location disagrees.
+
+**Disposition (PKG-6, this branch — FIXED, unreleased; both causes, at the seam that produced them).**
+Cause 1: the record lookup is now ONE root-INDEPENDENT rule
+(`engine._instance_record_root`) — (1) this CIU root (the explicit
+`--root-folder`, else `resolve_env_root`'s walk-up), (2) else the nearest
+ANCESTOR CIU root (`ciu.global.defaults.toml.j2`) that also carries the record,
+(3) else the record's own location, accepted only when the record's
+`git_worktree_path` + `ciu_root_offset` resolves to THIS root
+(`engine._record_describes_root`). "The Git top-level" is deliberately NOT the
+rule: a non-Git root has no top-level, and the operator's constraint (2026-12-17)
+rules it out. Cause 2: `engine.write_ownership_overlay` takes
+`merged_compose_texts=` and labels the MERGED service set — base plus every
+mode overlay `main_execution` renders (CIU-249) — and their top-level
+volumes/networks. The owner questions above are answered by the rule itself:
+the offset was never stale (252(b) confirmed), so nothing is repaired; a record
+that contradicts this root is simply not this root's. **The
+`[S16] ready record lacks a closed runtime identity` refusal
+(`worktree.py:946-951`) is untouched** — nothing here relaxes it. Witnesses:
+`tests/test_ciu_pkg6_s16_git_shape.py` — the deep-root (`wp-aio`-shaped) fixture,
+a mode-only service labelled end to end through profile-mode `ciu up`, and the
+negative pin (a foreign instance is still refused).
 
 ## CIU-250 — `ciu status` is the ONE verb that never seeds from the root's own `ciu.env`, and its remedy text is false
 
