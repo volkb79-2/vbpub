@@ -3647,7 +3647,7 @@ leave the tree byte-identical.
 **Not to be done:** do not widen the containment test to accept escapes; do not silently accept both
 forms "for convenience" (that is how the doubling happened).
 
-### 2026-12-17T08:2xZ — DECIDED: **(A) bare filename only**, and option (B) is DROPPED because its stated premise was MEASURED false
+### 2026-12-17T08:19Z — DECIDED: **(A) bare filename only**, and option (B) is DROPPED because its stated premise was MEASURED false
 
 **The deciding measurement, taken with `pathlib` on 3.14, not read from the ticket:**
 `Path('/state') / '/abs/p.txt'` is **`/abs/p.txt`** — an absolute name already wins the join, so it
