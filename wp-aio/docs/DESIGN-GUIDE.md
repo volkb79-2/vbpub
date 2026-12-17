@@ -55,6 +55,68 @@ WordPress stores exactly **one** `home`/`siteurl` pair, and an imported WXR carr
 
 The drop-in derives URLs **only** for the hosts in its embedded allowlist; any other `Host` keeps the stored canonical value. That is the Host-injection guard: without it, a forged `Host` header would make WordPress emit password-reset links and cached pages pointing at an attacker's domain. The allowlist is generated on the host (`hooks/wordpress_urls.py`) from the operator's validated `--domain` set and copied into the volume by the `configure` one-shot, because the volume is not host-writable and PHP is what runs at request time. Stored `home`/`siteurl` stay canonical, so a site with no drop-in still behaves.
 
+## Why `--restore` is a separate route from `--export`
+
+An official WXR is **content only**: it carries posts, pages and terms, and no site options, no
+themes, no plugins and no uploads. It cannot make an instance "like it was on the original site"
+(and a measured export could not restore the theme at all). A full-site archive from All-in-One
+WP Migration carries the database, the theme PHP, the plugins and the uploads. The two inputs
+therefore have two contracts, and the wrapper refuses them together: one input, one route.
+
+A restore deliberately does **not** install WordPress first. The imported database *is* the site:
+`wp core install` would add a second set of tables and a second admin the original site never had,
+so the archive's own users are the administrators (`ADMIN=archive`) and the CIU-generated
+installer password, which that site never used, is not reported as a credential for it. The
+receipt says `IMPORTED=no` (this is not a WXR import) and `RESTORED=yes`.
+
+Rejected alternative: inferring the kind from the file extension. It is a name, not a fact -- a
+renamed archive or a `.wpress` that is really XML would silently take the wrong route. The wrapper
+reads the first bytes instead (a `.wpress` begins with its `package.json` record at offset 0, a
+WXR begins with XML) and the one-shot checks the header again.
+
+**The format is measured, not documented.** The widely cited 437-byte header does not describe
+this producer's archive: it desynchronises after the first record, which then looks like
+`index.php` seventy-two times. The measured header is 4377 bytes with absolute offsets (there is a
+2-byte gap between `mtime` and `path`), a 255-byte file name, a 4079-byte **path** relative to
+`wp-content`, nine zero bytes, an eight-hex-digit CRC32, then the payload. The path field is
+mandatory: names alone are not unique, so ignoring it makes `themes/a/style.css` and
+`themes/b/style.css` (and a theme's own `package.json`) collide. The archive ends with one more
+4377-byte block whose name is empty and whose size field is the archive's own length. Only the
+ROOT `package.json` (the manifest) and `./database.sql` are metadata: everything else, including a
+theme's `package.json`, is content.
+
+The reader is POSIX shell (`tail -c` + `head -c`), not PHP. The container has PHP, but the gate
+(`tester-unified`) does not -- and an implementation whose only oracle can never run is not
+tested at all. The tests build a synthetic archive in the measured layout, so a reader that used
+437 bytes or ignored the path would fail them.
+
+**The prefix rewrite happens before `wp db import`.** The dump replaces the origin prefix with the
+literal `SERVMASK_PREFIX`, which stands in for the prefix *without* its trailing underscore
+(`SERVMASK_PREFIX_commentmeta` is table `<prefix>commentmeta`). The site's own `$table_prefix` is
+read from `wp-config.php`, its trailing underscore dropped, and the text rewritten; `wp core
+is-installed` afterwards is what proves the imported tables and `wp-config.php` agree. A dump that
+embedded the placeholder inside a PHP-serialized string is refused instead: a plain text rewrite
+would leave a stale `s:<length>:` prefix and corrupt the row. (The measured archive has no such
+occurrence; the guard exists because the failure would be silent.) The stored origin is then
+rewritten to the canonical host through the **same** `rewrite_origin` the WXR import uses, so the
+protocol-relative fix from the `www.` cutover cannot drift into a second copy.
+
+**The theme is a flag, never a silent choice.** The measured archive contradicts itself: the theme
+PHP files are in the archive, `theme_mods_<theme>` is in the database, and the archive's own
+options say `template=''`, `stylesheet=''`, `active_plugins='a:0:{}'`. Rewriting those values on
+every restore would be a silent repair of the operator's own backup; leaving them unreported would
+hide that the site has no active theme. So the default keeps the dump's values and the receipt says
+`THEME_SOURCE=repair` (an empty value is reported empty), while `--theme-from-package` applies the
+`Template`/`Stylesheet` from `package.json` and reports `THEME_SOURCE=archive`. `PLUGINS` is the
+count of the `Plugins` **array** -- the measured manifest has the key twice, once as the plugins
+directory (a string) and once as the list.
+
+**Free space is checked before anything is written.** The margin is a whole percentage of the
+archive's own size, owned by `bootstrap.env` (`WP_AIO_RESTORE_SPACE_MARGIN`), and the one-shot
+refuses rather than half-writing a site. The template carries no default for it: an unset value
+makes the job refuse, so a rendering harness that predates the option can never invent a number
+that disagrees with the shipped config.
+
 ## Why the modes are an overlay plus a one-shot job
 
 `[deploy.modes.*]` (CIU-249 carve (a)) chooses a *template set*, so a mode can add a Compose service but cannot remove one and cannot remove a label: Compose merges labels and service lists instead of replacing them. "Publish nothing during `init`" therefore cannot be done from the overlay — the mode branch lives in `ciu.compose.yml.j2`, where **only** `ciu.mode.name == 'normal'` publishes: `init` and `configure` both render `wordpress` with **no** traefik label and **without** the ingress network. `configure` is private for the same reason as `init` — a publication issued before its one-shot has proved the cutover exposes an uninstalled or half-rewritten site — so `bootstrap.sh configure` runs the normal `ciu up` only after the configure receipt says `ok`. An unlabeled container that still joined the ingress network would be at the mercy of the edge's `exposedByDefault` setting, which is not ours to control.
