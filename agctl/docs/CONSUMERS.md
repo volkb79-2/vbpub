@@ -294,7 +294,7 @@ explicit `write_fraction`; a positive `write_fraction` requires `cache_write`. T
 invalid numbers and invalid enums refuse at load with exit 2 and a message naming the file,
 table and key. If `[[role_profile]]` is absent, no model profile is assumed.
 
-Run the three verbs against the committed reference inputs:
+Run the verbs against the committed reference inputs:
 
 ```bash
 agctl context analyze --scenario examples/context/scenarios.json --json
@@ -309,15 +309,37 @@ AGCTL_TOML=examples/context/agctl-context.toml agctl context advise \
   --config examples/context/advice-profile.json \
   --events examples/context/events.jsonl --session impl-live --profile impl-example --json
 agctl context replay --config examples/context/replay.json --json
+agctl context lifetime --claude-session \
+  tests/context/fixtures/claude-session-lifetimes.jsonl --role controller
+agctl context lifetime --events examples/context/events.jsonl --json
 ```
+
+`context lifetime` needs no configuration and emits `context-lifetime/1`. It reports one row
+per resume-to-yield interval (decision §4g), keyed by `(role, model, effort, blocks, task
+class)`; an interval that belongs to a subagent is its own row. The committed Claude fixture,
+which carries one subagent request between two main-chain intervals, prints:
+
+```text
+synthetic-lifetime-session sidechain=no: interval 1 seq 2-6 closed by handoff_complete; 2 requests, tool_calls 2; fresh 30 cache_read 10 cache_write 0 output 3; role=controller model=synthetic-lifetime-model effort=unknown blocks=unknown task_class=unknown
+synthetic-lifetime-session sidechain=no: interval 2 seq 9-10 closed by handoff_complete; 1 requests, tool_calls 0; fresh 30 cache_read 0 cache_write 0 output 3; role=controller model=synthetic-lifetime-model effort=unknown blocks=unknown task_class=unknown
+synthetic-lifetime-session sidechain=yes: interval 3 seq 7-8 closed by handoff_complete; 1 requests, tool_calls 1; fresh 5 cache_read 0 cache_write 0 output 1; role=unknown model=unknown effort=unknown blocks=unknown task_class=unknown
+```
+
+The subagent row says `sidechain=yes` and is not pooled with the parent's rows. Its
+`role`/`model` are `unknown` because a sidechain interleaved into a main-chain transcript has
+no `session_start` of its own -- the parent's identity is not borrowed for it. `effort`,
+`blocks` and `task_class` are `unknown` for every row today, with the reason in the JSON
+report's `derivation`: neither adapter emits them, so the verb states what it cannot derive
+instead of substituting a guess. `tool_calls` is `unknown` in `examples/context/events.jsonl`
+because that reference file states no tool-call counts; the transcript adapters always do.
 
 Without `--profile`, advice JSON must include `pricing`, `context_window` and `output_reserve`;
 `history_miss_fraction` must be supplied unless measured `new_tail_tokens` make it identifiable.
 With `--profile`, profile values fill only fields omitted by the advice JSON. JSON values take
 precedence. The event session's role and model must match the selected profile. Every command
 supports agctl's global `--json`: `analyze` emits `compaction-batch/1` with nested
-`compaction-simulation/1`, `advise` emits `compaction-advice/1`, and `replay` emits
-`compaction-boundary-replay/1`. An unknown observation is `null` with a reason; an infeasible
+`compaction-simulation/1`, `advise` emits `compaction-advice/1`, `replay` emits
+`compaction-boundary-replay/1`, and `lifetime` emits `context-lifetime/1`. An unknown observation is `null` with a reason; an infeasible
 forecast has `feasible: false`, `cost_usd: null` and a reason. Advice never changes hard harness
 policy.
 
