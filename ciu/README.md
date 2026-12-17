@@ -302,8 +302,13 @@ ciu up --dir applications/app --mode init   # same mode, single-stack path
 
 The mode's templates merge over the base render as real Compose overlays; a
 bare `ciu up` in a root that declares no modes is byte-identical to before.
-Mode memory and repeat-refusal are CIU-249 carve (b); residue removal on a
-transition is carve (c). Paste-able declaration, worked example and the exact
+**Your stack's mode is a lifecycle fact, not a flag:** ciu records in
+`<stack>/.ciu/mode-record.json` which mode last SUCCEEDED, `ciu up --mode init`
+**refuses** (exit 2, naming the completed mode and `ciu down` as the remedy)
+once that `repeat = "refuse"` mode has completed, and a mode CHANGE removes the
+containers the new render no longer selects — within this checkout's ownership.
+`clean` stays the volume backstop, in any mode.
+Paste-able declaration, worked example and the exact
 `-f` chain: [docs/CONSUMERS.md §29](docs/CONSUMERS.md#29-render-a-named-operational-mode--ciu-up---mode-name-ciu-249);
 why it is spelled this way: [docs/DESIGN-GUIDE.md](docs/DESIGN-GUIDE.md#why-a-mode-is-which-files-get-rendered-and-not-a-compose-profile-ciu-249).
 

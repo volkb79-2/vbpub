@@ -2805,7 +2805,7 @@ compose_templates = []           # base template only
 [deploy.modes.init]
 compose_templates = ["ciu.compose.init.yml.j2"]
 env_overrides = { MYAPP_INSTALL_GATE = "1" }
-repeat = "refuse"                # declared precondition (enforcement: carve (b))
+repeat = "refuse"                # one-time: a repeat of this mode REFUSES
 
 [deploy.modes.configure]
 compose_templates = ["ciu.compose.configure.yml.j2"]
@@ -2866,17 +2866,70 @@ ownership labels and gitdir mount always win.
   not the global config render (which necessarily runs before the declaration
   it is reading).
 
-**Not in this package (CIU-249 carve (b) and (c)).** `repeat = "refuse"` is
-declared, validated and readable, but nothing yet *remembers* that a mode
-already succeeded; `--mode init` on an already-installed volume does not refuse
-by itself today. And a mode transition does not remove the containers the new
-render no longer selects (`ciu up` passes no `--remove-orphans`). If a mode
-must refuse a repeat *now*, have its `init` overlay template gate on a fact you
-control (a sentinel file on the volume, read through `{{ env.* }}`) until carve
-(b) lands.
+**The mode is a lifecycle fact, not a one-shot flag.** CIU records which mode
+a stack last COMPLETED in `<stack>/.ciu/mode-record.json` (a file, not a
+container) and acts on it in two ways:
+
+- **It refuses to repeat a finished one-time install.** `repeat = "refuse"` on
+the `init` mode means "this must never run again after it succeeded". A second
+`ciu up --mode init` on that stack refuses with exit 2, names the completed
+mode, its timestamp and the record, and names `ciu down` as the remedy. A mode
+declared `"allow"` (the default) is never refused, and neither is a mode that
+never completed on that stack — so a failed install is retryable.
+- **A mode change owns its residue.** `docker compose up -d` reconciles only the
+services the NEW render selects, so the previous mode's one-shot init container
+survives it, exited and still pinning the project's named volumes (CIU-3). On a
+mode CHANGE, `ciu up` removes exactly those containers — the ones in this stack's
+compose project whose service the new render no longer declares — within this
+checkout's ownership (the CIU-141/CIU-193 label proof). A `ciu run` one-shot is
+never touched, and another checkout's container is reported and left running.
+
+```bash
+ciu up --mode init                    # the one-time install; recorded on success
+ciu up --mode init                    # REFUSES now: 'init' already COMPLETED … run `ciu down`
+ciu up --mode configure               # a DIFFERENT mode: reconciles, no refusal
+ciu up                                # renders [deploy] default_mode, and PRINTS the last completed mode
+```
+
+**Which flow gets which shape** (the rule the operator decided 2026-12-17:
+reconcile is general, a deny exists only for a repeat of a completed
+`repeat = "refuse"` mode):
+
+| your flow | what CIU does | why |
+|---|---|---|
+| `--mode init` on a root whose init ALREADY SUCCEEDED (`repeat = "refuse"`) | REFUSE, naming the completed mode and `ciu down` | a one-time install must never re-run; this is the only genuinely non-repeatable operation |
+| `--mode init` → `--mode configure` → bare `up` on ONE root (the wp-aio adoption flow) | RECONCILE | each step is a DIFFERENT mode. Denying would force a full `down --volumes` between steps and destroy the very volume `init` just created — the flow becomes impossible. Reconcile removes the previous mode's one-shots and lets the next step run |
+| switching one long-running mode to another on a live root | RECONCILE | the stack keeps running, the new render's services start, the services the new render no longer selects stop. A deny here taxes every deliberate mode change with a full teardown |
+| re-running `up` with the SAME mode on an already-running stack | neither — ordinary reconcile | not a mode transition at all; `up` reconciles as it does today, and no new refusal applies |
+
+**Do not expect a mode change to need a teardown.** If CIU denied every mode
+change while the stack runs, every `init` → `configure` step would cost a
+`ciu down --volumes`: the data `init` created is destroyed before `configure`
+can use it, and a long-running stack would go dark for every deliberate switch.
+That is the concrete harm the narrow deny avoids.
+
+**Your bare `ciu up` never silently reselects a mode.** It prints the last
+completed mode and renders the declared `default_mode` (or no mode at all):
+reselecting a completed `refuse` mode would re-run the install the refusal
+forbids, and reselecting any other recorded mode would make `up` depend on
+state instead of on your config.
+
+**`clean` is still the volume backstop, in any mode.** `ciu down`/`--stop` keep
+the mode record (they stop containers; they do not uninstall). `ciu clean` and
+`ciu up --reset` remove it together with the stack's volumes and rendered
+configuration — because a stack whose data is gone must be installable again.
+A mode cannot hide anything from `clean`: a mode is an extra `-f` overlay, so it
+changes services but never the compose project, and clean's volume passes key on
+exactly that project name (including the CIU-43 labelled pass that catches
+named volumes carrying the bare project prefix).
 
 **Reading the declaration is not optional.** A malformed mode table — an
 unknown key, a non-`allow`/`refuse` `repeat`, a template name that is absolute
 or contains `..`, an `env_overrides` value that is not a string, or a
 `default_mode` naming no declared mode — refuses on every render path with an
-`[CIU-249]` message, before any Docker work.
+`[CIU-249]` message, before any Docker work. A mode record that exists and
+cannot be read refuses the mode it would protect (remove the file, or run
+`ciu clean`, to reset that stack's mode memory).
+
+Why the shape is this shape (and the alternatives rejected):
+[DESIGN-GUIDE — why a completed one-time mode is the only refusal](DESIGN-GUIDE.md#why-a-completed-one-time-mode-is-the-only-refusal-ciu-249).
