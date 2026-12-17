@@ -69,8 +69,16 @@ def _compose(mode: str, **env: str) -> dict[str, Any]:
 
 
 def _overlay(path: Path, **env: str) -> dict[str, Any]:
+    base_env = {
+        "PHYSICAL_REPO_ROOT": "/host/checkout/wp-aio",
+        "REPO_ROOT": "/workspace/checkout/wp-aio",
+        "WP_AIO_DOMAINS": "alpha.example beta.example",
+        "WP_AIO_CANONICAL_HOST": "alpha.example",
+        "WP_AIO_EXPORT_PATH": "",
+    }
+    base_env.update(env)
     return yaml.safe_load(
-        _render(path, {"wp_aio": _config(**env), "ciu": _mode_context("configure"), "env": dict(os.environ)})
+        _render(path, {"wp_aio": _config(**env), "ciu": _mode_context("configure"), "env": base_env})
     )
 
 
@@ -312,17 +320,36 @@ def test_configure_hook_is_idempotent_and_rewrites_only_stale_origins(tmp_path: 
     assert (tmp_path / "html/wp-content/mu-plugins/wp-aio-urls.php").is_file()
     assert _receipt(state_dir, "configure")["STATUS"] == "ok"
 
-    # Second run: stored URLs already canonical -> nothing is rewritten.
+    # Second run with the same domain set: the site is already canonical, so the
+    # stored data must be untouched. The canonical origin is never rewritten
+    # into itself -- that is the skip guard, not a no-op call that happens to
+    # report zero rows.
     (tmp_path / "wp.log").write_text("", encoding="utf-8")
     (Path(env["STUB_STATE"])).write_text(
         "home=https://canonical.example\nsiteurl=https://canonical.example\n", encoding="utf-8"
     )
+    drop_in = (tmp_path / "html/wp-content/mu-plugins/wp-aio-urls.php").read_bytes()
     result = _run_hook(CONFIGURE_HOOK, env)
     assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
     calls = _wp_calls(tmp_path)
-    assert not [call for call in calls if call.startswith("search-replace")], (
-        f"a second configure must change nothing: {calls}"
+    rewritten = [
+        call for call in calls
+        if call.startswith(("search-replace http://canonical.example",
+                            "search-replace https://canonical.example",
+                            "search-replace canonical.example"))
+    ]
+    assert rewritten == [], f"the canonical origin must never be search-replaced: {calls}"
+    state = dict(
+        line.split("=", 1)
+        for line in (Path(env["STUB_STATE"])).read_text(encoding="utf-8").splitlines() if "=" in line
     )
+    assert state == {"home": "https://canonical.example", "siteurl": "https://canonical.example"}, (
+        "a second configure must leave the stored URLs unchanged"
+    )
+    assert (tmp_path / "html/wp-content/mu-plugins/wp-aio-urls.php").read_bytes() == drop_in, (
+        "the drop-in must not change when the domain set has not changed"
+    )
+    assert _receipt(state_dir, "configure")["STATUS"] == "ok"
 
 
 # --------------------------------------------------------------------------
@@ -332,6 +359,9 @@ def test_configure_hook_is_idempotent_and_rewrites_only_stale_origins(tmp_path: 
 
 _STUB_CIU = """#!/bin/sh
 printf '%s\\n' "$*" >> "$STUB_CIU_LOG"
+if [ "$1 $2" = "up --mode" ]; then
+  printf '[INFO] [CIU-249] mode %s: merged ciu.compose.%s.yml.j2\\n' "$3" "$3"
+fi
 exit 0
 """
 
@@ -401,15 +431,18 @@ def test_configure_hook_refuses_an_empty_domain_set(tmp_path: Path) -> None:
 def test_wrapper_reports_a_mode_whose_one_shot_never_finished(tmp_path: Path) -> None:
     """The receipt is the postcondition: CIU-249 has none, so the wrapper owns it."""
     env = _wrapper_env(tmp_path)
-    env["WP_AIO_INIT_TIMEOUT"] = "1"
+    env["WP_AIO_CONFIGURE_TIMEOUT"] = "1"
+    env["WP_AIO_POLL_INTERVAL"] = "1"
     result = subprocess.run(
-        ["bash", str(BOOTSTRAP), "configure", "--domain", "alpha.example"],
         ["bash", str(BOOTSTRAP), "configure", "--domain", "alpha.example"],
         env={**os.environ, **env}, capture_output=True, text=True, timeout=120,
     )
-    assert result.returncode != 0, "the stub ciu never writes a receipt, so the wrapper must fail loudly"
-    assert "wp-cli-configure" in (result.stdout + result.stderr)
+    assert result.returncode != 0, "an unfinished one-shot must never report success"
+    assert "wrote no receipt" in (result.stdout + result.stderr)
     assert any("--mode configure" in call for call in _ciu_calls(tmp_path))
-    assert domains.is_file(), "the applied domain set must be persisted for `status`/`up`"
-    assert "alpha.example" in domains.read_text(encoding="utf-8")
+    # The validated domain set is recorded BEFORE the mode runs, so `status`
+    # and a later `up` never lose the applied domains.
+    domains = PROJECT / ".ciu" / "wp-aio" / "run" / "domains.env"
+    assert domains.is_file()
     assert stat.S_IMODE(domains.stat().st_mode) & 0o077 == 0, "the domain record is not world-readable"
+    assert "alpha.example" in domains.read_text(encoding="utf-8")

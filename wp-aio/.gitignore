@@ -1,0 +1,2 @@
+# Host-owned override of the shipped bootstrap defaults (never committed).
+bootstrap.env.local

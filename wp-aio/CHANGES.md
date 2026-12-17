@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+- Add the `init` and `configure` operational modes (CIU-249 carve (a)) with
+  `bootstrap.sh`: install a private site, optionally import a WXR export, then
+  rewrite stored URLs to a domain set and publish it. `init` renders the stack
+  with NO edge surface at all (no traefik label, no ingress network), so the
+  installer is never claimable from the internet.
+- `[deploy] default_mode = "normal"` plus `[deploy.modes.init]` /
+  `[deploy.modes.configure]`, each carrying its overlay template.
+  **`repeat` is DECLARED, NOT ENFORCED** — CIU-249 carve (b) ("mode memory") is
+  a separate package. `init` therefore declares `repeat = "refuse"` as intent
+  while `hooks/init_wordpress.sh` enforces idempotency itself with
+  `wp core is-installed`; a second `ciu up --mode init` is a clean no-op.
+- The url strategy is two mechanisms, not one: `wp search-replace` rewrites
+  stored data to the canonical (first) domain, and a generated mu-plugin drop-in
+  derives WP_HOME/WP_SITEURL per request for the whole allowlisted domain set.
+- The admin credential is a CIU `GEN_LOCAL` secret materialized at
+  `.ciu/secrets/wp_aio/admin_password` (0600); `bootstrap.sh` prints the PATH
+  only, never the value.
+- The installed WordPress CLI image now runs the two one-shot jobs as `33:33`
+  (the Alpine cli image is UID 82, the WordPress volume Debian UID 33).
+
 - Add a standalone CIU root for a generic WordPress and MariaDB stack routed through an external TLS edge.
 - Pin the WordPress, MariaDB, and WordPress CLI images; generate database credentials through CIU.
 - Add offline render-contract and public-host validation tests.

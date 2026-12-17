@@ -1,5 +1,22 @@
 # One generic WordPress site. The database is private; only wordpress joins
 # the external ingress network where the host-side edge discovers its labels.
+#
+# CIU-249: `ciu.mode` is the deployment's operational mode. `init` renders the
+# SAME stack with NO edge surface at all — no label and no ingress network —
+# so the installer cannot be claimed from the internet. A render with no mode
+# (a root declaring none, or an offline `ciu check` of a mode-less root) is the
+# steady state, exactly as before.
+{% set mode_name = ciu.mode.name if (ciu is defined and ciu.mode is defined) else 'normal' %}
+{% set publishing = mode_name != 'init' %}
+# The published host set: the allowlisted domains supplied by
+# `bootstrap.sh configure`/`up`, plus the stack's own default host. Comma
+# overlays cannot remove a key, so the mode decides the whole label block.
+{% set declared_hosts = wp_aio.public_hosts if wp_aio.public_hosts is defined else '' %}
+{% set extra_hosts = [] %}
+{% for entry in declared_hosts.replace(',', ' ').split() %}
+{% if entry != wp_aio.public_host and entry not in extra_hosts %}{% set _ = extra_hosts.append(entry) %}{% endif %}
+{% endfor %}
+{% set host_rule = "Host(`" ~ wp_aio.public_host ~ "`" ~ (", `" ~ extra_hosts|join("`, `") ~ "`" if extra_hosts else "") ~ ")" %}
 services:
   db:
     image: {{ wp_aio.db.image }}
@@ -88,17 +105,23 @@ services:
       retries: {{ wp_aio.health.retries }}
       start_period: {{ wp_aio.health.start_period }}
     networks:
+{% if publishing %}
       - private
       - ingress_public
+{% else %}
+      - private
+{% endif %}
     mem_limit: {{ wp_aio.wordpress.mem_limit }}
     memswap_limit: {{ wp_aio.wordpress.mem_swap_limit }}
     cpus: {{ wp_aio.wordpress.cpus }}
+{% if publishing %}
     labels:
       traefik.enable: "true"
       traefik.docker.network: "{{ wp_aio.ingress_network }}"
-      traefik.http.routers.wp-aio-web.rule: "Host(`{{ wp_aio.public_host }}`)"
+      traefik.http.routers.wp-aio-web.rule: "{{ host_rule }}"
       traefik.http.routers.wp-aio-web.entrypoints: "websecure"
       traefik.http.services.wp-aio-web.loadbalancer.server.port: "80"
+{% endif %}
     logging:
       driver: json-file
       options:

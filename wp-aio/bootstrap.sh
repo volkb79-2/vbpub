@@ -1,0 +1,316 @@
+#!/usr/bin/env bash
+# wp-aio bootstrap — the ONE wrapper over this stack's operational modes.
+#
+#   bootstrap.sh init [--export PATH]        install privately, import optionally
+#   bootstrap.sh configure --domain D [...]  rewrite URLs, write the allowlist
+#   bootstrap.sh up                          the steady state, domains included
+#   bootstrap.sh status                      what is installed, configured, running
+#
+# `init` and `configure` are CIU-249 modes (`ciu up --mode ...`): they render an
+# overlay with a one-shot job instead of the steady-state stack. This wrapper
+# adds what CIU does not do — argument and file validation, waiting for the job,
+# and its postcondition — because `repeat` is declared but not enforced by
+# carve (a) and CIU verifies nothing about the install itself.
+#
+# Nothing here holds a domain, an export path or a credential: the domain set
+# and receipts live under the checkout's ignored .ciu/, and the admin password
+# is a CIU secret this script prints the PATH of, never the value.
+set -euo pipefail
+
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+RUN_DIR="$HERE/.ciu/wp-aio/run"
+HELPER="$HERE/hooks/wordpress_urls.py"
+ADMIN_CREDENTIAL="$HERE/.ciu/secrets/wp_aio/admin_password"
+
+# shellcheck source=bootstrap.env
+. "$HERE/bootstrap.env"
+if [ -f "$HERE/bootstrap.env.local" ]; then
+    # shellcheck source=/dev/null
+    . "$HERE/bootstrap.env.local"
+fi
+: "${WP_AIO_CIU:?bootstrap.env must set WP_AIO_CIU (the ciu executable)}"
+: "${WP_AIO_PYTHON:?bootstrap.env must set WP_AIO_PYTHON (the host interpreter)}"
+: "${WP_AIO_INIT_TIMEOUT:?bootstrap.env must set WP_AIO_INIT_TIMEOUT}"
+: "${WP_AIO_CONFIGURE_TIMEOUT:?bootstrap.env must set WP_AIO_CONFIGURE_TIMEOUT}"
+: "${WP_AIO_POLL_INTERVAL:?bootstrap.env must set WP_AIO_POLL_INTERVAL}"
+: "${WP_AIO_LOG_TAIL:?bootstrap.env must set WP_AIO_LOG_TAIL}"
+
+say() { printf 'wp-aio: %s\n' "$*"; }
+die() { printf 'wp-aio: %s\n' "$*" >&2; exit 2; }
+
+usage_main() {
+    cat <<'EOF'
+usage: bootstrap.sh <init|configure|up|status> [options]
+       bootstrap.sh --help
+
+  init       render CIU mode `init` (the stack published NOWHERE), install
+             WordPress, optionally import a WXR export, and wait for the job.
+             options: --export PATH   the export to import (omitted = empty site)
+  configure  render CIU mode `configure`: rewrite stored URLs to the canonical
+             (first) domain, install the host-allowlist drop-in, publish the
+             stack at the whole domain set.
+             options: --domain HOST  required, repeatable (bare hostnames)
+  up         the steady state, with the recorded domain set in the edge rule.
+  status     what is installed, which domains are configured, what runs.
+
+Every subcommand accepts --help. Configuration lives in bootstrap.env and the
+ignored bootstrap.env.local beside it.
+EOF
+}
+
+usage_init() {
+    cat <<'EOF'
+usage: bootstrap.sh init [--export PATH]
+
+Installs WordPress privately: CIU mode `init` renders this stack with NO edge
+label at all and without the public ingress network, so nothing is published
+while the installer is open. Re-running is a clean no-op once the site is
+installed (the hook probes `wp core is-installed`; CIU-249's declared
+`repeat = "refuse"` is not enforced by carve (a)).
+
+  --export PATH   an official WXR export to import. Paths must live under this
+                  CIU root (imports/ is the ignored placeholder for them), so
+                  the host Docker daemon can bind them. Omitted installs an
+                  EMPTY site.
+
+On success the admin credential is reported as a PATH under .ciu/secrets/;
+the value is never printed.
+EOF
+}
+
+usage_configure() {
+    cat <<'EOF'
+usage: bootstrap.sh configure --domain HOST [--domain HOST ...]
+
+Rewrites stored URLs (home/siteurl and absolute URLs inside post bodies) to the
+canonical domain — the FIRST --domain — and installs a mu-plugin drop-in that
+derives WP_HOME/WP_SITEURL per request for every supplied domain only. The stack
+is then published at the whole set: the edge router rule covers all of them.
+
+Both mechanisms exist because neither replaces the other: search-replace fixes
+data already stored, and the drop-in is what lets one database serve several
+domains with correct absolute URLs. A Host outside the allowlist keeps the
+canonical URLs it already had (Host-injection guard).
+
+Repeatable: the same domain set changes nothing but the receipt.
+EOF
+}
+
+usage_up() {
+    cat <<'EOF'
+usage: bootstrap.sh up
+
+Runs `ciu up` with the domain set recorded by the last successful `configure`,
+so a plain re-up keeps every published domain in the edge router rule. Uses no
+recorded set when `configure` has never run (the stack's own default host only).
+EOF
+}
+
+usage_status() {
+    cat <<'EOF'
+usage: bootstrap.sh status
+
+Read-only report: the checkout and state paths, the configured domain set with
+the URL the drop-in derives for each host, the last init/configure receipts, the
+admin credential PATH, and `ciu status` for live container state.
+EOF
+}
+
+# The one-shot jobs run as UID 33 and cannot own a host-owned file, so this
+# directory is the single place they may write. It holds receipts, container
+# logs and the generated drop-in -- no credential -- and the sticky bit stops
+# one container replacing another's file. `.ciu/` itself stays 0700.
+ensure_state_dir() {
+    mkdir -p "$HERE/.ciu"
+    chmod 0700 "$HERE/.ciu"
+    mkdir -p "$RUN_DIR"
+    chmod 1777 "$RUN_DIR"
+}
+
+receipt_value() { # <file> <key>
+    sed -n "s/^$2=//p" "$1" | sed -n '1p'
+}
+
+show_job_log() { # <mode>
+    if [ -f "$RUN_DIR/$1.log" ]; then
+        say "last $WP_AIO_LOG_TAIL lines of $RUN_DIR/$1.log:"
+        tail -n "$WP_AIO_LOG_TAIL" "$RUN_DIR/$1.log" >&2 || true
+    fi
+}
+
+run_mode() { # <mode> <timeout-seconds>
+    local mode=$1 timeout=$2 receipt="$RUN_DIR/$1.receipt" ciu_log="$RUN_DIR/$1.ciu.log" rc=0 waited=0 status step
+    ensure_state_dir
+    # A stale receipt from an earlier run must never stand in for this one.
+    rm -f "$receipt"
+    say "rendering CIU mode '$mode'"
+    "$WP_AIO_CIU" up --mode "$mode" 2>&1 | tee "$ciu_log" || rc=${PIPESTATUS[0]}
+    if [ "$rc" -ne 0 ]; then
+        die "ciu up --mode $mode failed with exit $rc; see $ciu_log"
+    fi
+    if ! grep -q "merged ciu.compose.$mode.yml.j2" "$ciu_log"; then
+        die "mode '$mode' merged no overlay: this stack carries no ciu.compose.$mode.yml.j2, so CIU kept the base render and the one-shot never ran (CIU announces this on stdout; see $ciu_log)"
+    fi
+    say "waiting up to ${timeout}s for the $mode one-shot receipt"
+    until [ -f "$receipt" ]; do
+        if [ "$waited" -ge "$timeout" ]; then
+            show_job_log "$mode"
+            die "the $mode one-shot wrote no receipt within ${timeout}s; inspect its container and $ciu_log"
+        fi
+        sleep "$WP_AIO_POLL_INTERVAL"
+        waited=$((waited + WP_AIO_POLL_INTERVAL))
+    done
+    status=$(receipt_value "$receipt" STATUS)
+    step=$(receipt_value "$receipt" STEP)
+    if [ "$status" != "ok" ]; then
+        show_job_log "$mode"
+        die "$mode failed at step '$step'"
+    fi
+    say "$mode ok (step: $step, receipt: $receipt)"
+}
+
+print_admin_credential() {
+    if [ -f "$ADMIN_CREDENTIAL" ]; then
+        say "admin credential: $ADMIN_CREDENTIAL ($(stat -c %a "$ADMIN_CREDENTIAL" 2>/dev/null || echo 'mode unknown'))"
+        say "read it as the checkout owner; this wrapper never prints the value"
+    else
+        say "WARNING: no admin credential at $ADMIN_CREDENTIAL — CIU materializes it at 'ciu up', so check 'ciu secrets'"
+    fi
+}
+
+cmd_init() {
+    local export_path="" host_path
+    while [ "$#" -gt 0 ]; do
+        case $1 in
+            --export) [ "$#" -ge 2 ] || die "init: --export needs a path"; export_path=$2; shift 2 ;;
+            --export=*) export_path=${1#*=}; shift ;;
+            --help|-h) usage_init; return 0 ;;
+            *) die "init: unknown argument '$1' (see 'bootstrap.sh init --help')" ;;
+        esac
+    done
+    if [ -n "$export_path" ]; then
+        [ -f "$export_path" ] || die "export file does not exist: $export_path"
+        host_path=$(realpath "$export_path")
+        case $host_path in
+            "$HERE"/*) ;;
+            *) die "export must live under the CIU root $HERE (e.g. $HERE/imports/) so the host Docker daemon can bind it; got $host_path" ;;
+        esac
+        export WP_AIO_EXPORT_PATH="$host_path"
+    fi
+    # init publishes nothing: no extra host may enter the edge rule.
+    export WP_AIO_PUBLIC_HOSTS=""
+    run_mode init "$WP_AIO_INIT_TIMEOUT"
+    print_admin_credential
+    say "init finished; run 'bootstrap.sh configure --domain <host>' to publish"
+}
+
+cmd_configure() {
+    local -a domains=()
+    local joined="" rendered canonical hosts
+    while [ "$#" -gt 0 ]; do
+        case $1 in
+            --domain) [ "$#" -ge 2 ] || die "configure: --domain needs a hostname"; domains+=("$2"); shift 2 ;;
+            --domain=*) domains+=("${1#*=}"); shift ;;
+            --help|-h) usage_configure; return 0 ;;
+            *) die "configure: unknown argument '$1' (see 'bootstrap.sh configure --help')" ;;
+        esac
+    done
+    if [ "${#domains[@]}" -lt 1 ]; then
+        die "configure needs at least one --domain (a bare hostname such as site.example)"
+    fi
+    for host in "${domains[@]}"; do
+        case $host in
+            *[[:space:]]*)
+                die "configure: refusing domain '$host': a bare hostname cannot contain whitespace" ;;
+        esac
+        joined="${joined:+$joined }$host"
+    done
+    ensure_state_dir
+    # Validate the domain set AND generate the drop-in before anything starts:
+    # a refusal here must not leave a half-configured stack running.
+    if ! rendered=$("$WP_AIO_PYTHON" "$HELPER" --hosts "$joined" --write-mu-plugin "$RUN_DIR/wp-aio-urls.php" --show 2>&1); then
+        die "configure refused the domain set: $rendered"
+    fi
+    canonical=$(printf '%s\n' "$rendered" | sed -n 's/^canonical: //p')
+    hosts=$(printf '%s\n' "$rendered" | sed -n 's/^hosts: //p')
+    [ -n "$canonical" ] || die "could not determine the canonical domain from: $rendered"
+    # The applied set is host state: 0600 in the ignored .ciu/ tree.
+    ( umask 077 && printf 'CANONICAL=%s\nHOSTS=%s\nAPPLIED_AT=%s\n' \
+        "$canonical" "$hosts" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$RUN_DIR/domains.env.tmp" ) ||
+        die "could not write $RUN_DIR/domains.env"
+    mv "$RUN_DIR/domains.env.tmp" "$RUN_DIR/domains.env"
+    export WP_AIO_DOMAINS="$hosts"
+    export WP_AIO_CANONICAL_HOST="$canonical"
+    export WP_AIO_PUBLIC_HOSTS="$hosts"
+    run_mode configure "$WP_AIO_CONFIGURE_TIMEOUT"
+    say "published at: $hosts (canonical: $canonical)"
+}
+
+cmd_up() {
+    local hosts
+    while [ "$#" -gt 0 ]; do
+        case $1 in
+            --help|-h) usage_up; return 0 ;;
+            *) die "up: unknown argument '$1' (see 'bootstrap.sh up --help')" ;;
+        esac
+    done
+    if [ -f "$RUN_DIR/domains.env" ]; then
+        hosts=$(receipt_value "$RUN_DIR/domains.env" HOSTS)
+        export WP_AIO_PUBLIC_HOSTS="$hosts"
+        say "up with configured domains: ${hosts:-none}"
+    else
+        export WP_AIO_PUBLIC_HOSTS=""
+        say "up with no configured domain set (configure has not run here)"
+    fi
+    "$WP_AIO_CIU" up
+}
+
+cmd_status() {
+    local f status step canonical hosts url
+    while [ "$#" -gt 0 ]; do
+        case $1 in
+            --help|-h) usage_status; return 0 ;;
+            *) die "status: unknown argument '$1' (see 'bootstrap.sh status --help')" ;;
+        esac
+    done
+    say "checkout: $HERE"
+    say "state:    $RUN_DIR"
+    if [ -f "$RUN_DIR/domains.env" ]; then
+        canonical=$(receipt_value "$RUN_DIR/domains.env" CANONICAL)
+        hosts=$(receipt_value "$RUN_DIR/domains.env" HOSTS)
+        say "configured canonical: $canonical"
+        say "published domains:    $hosts (applied $(receipt_value "$RUN_DIR/domains.env" APPLIED_AT))"
+        for url in $hosts; do
+            say "  request Host $url -> $("$WP_AIO_PYTHON" "$HELPER" --hosts "$hosts" --show | sed -n "s|^url $url: ||p")"
+        done
+    else
+        say "configured domains:   none (configure has not run here)"
+    fi
+    for f in init configure; do
+        if [ -f "$RUN_DIR/$f.receipt" ]; then
+            status=$(receipt_value "$RUN_DIR/$f.receipt" STATUS)
+            step=$(receipt_value "$RUN_DIR/$f.receipt" STEP)
+            say "last $f: $status at step '$step' ($(receipt_value "$RUN_DIR/$f.receipt" FINISHED_AT))"
+        else
+            say "last $f: never ran here"
+        fi
+    done
+    print_admin_credential
+    say "live stack state (ciu status):"
+    "$WP_AIO_CIU" status || say "ciu status could not report the live stack (no Docker daemon?)"
+}
+
+if [ "$#" -lt 1 ]; then
+    usage_main >&2
+    exit 2
+fi
+command=$1
+shift
+case $command in
+    init) cmd_init "$@" ;;
+    configure) cmd_configure "$@" ;;
+    up) cmd_up "$@" ;;
+    status) cmd_status "$@" ;;
+    --help|-h|help) usage_main ;;
+    *) usage_main >&2; die "unknown subcommand '$command'" ;;
+esac
