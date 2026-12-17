@@ -2428,6 +2428,15 @@ check_series_role_paragraph() {
     || fail 'a series reviewer does not run under pi review mode'
   [[ $(cat "$CONTROLLER_ROOT/runs/series-role.role") == series-reviewer ]] \
     || fail 'the canonical role is not recorded, so a resume would collapse it to reviewer'
+  # AGC-50 part 2: steerability is a fact of the LAUNCH, so the run must record WHICH transport it
+  # used. The old receipt set had no such file, so a reader could only infer it from global config --
+  # wrong for any run another controller launched under a different env.
+  [[ -r $CONTROLLER_ROOT/runs/series-role.transport ]] \
+    || fail 'the launch did not record its transport, so steerability cannot be recovered from the run'
+  # This file exports PI_TRANSPORT=print at the top (its fake `pi` speaks only the print stream), so
+  # the record must say `print` -- the assertion reads the file's OWN contract, not an assumption.
+  [[ $(cat "$CONTROLLER_ROOT/runs/series-role.transport") == print ]] \
+    || fail "the recorded transport is $(cat "$CONTROLLER_ROOT/runs/series-role.transport"), not the print the launch used"
 }
 
 # The mode value is a closed vocabulary: a typo must be refused, not read as

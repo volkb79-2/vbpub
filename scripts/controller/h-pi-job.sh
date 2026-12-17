@@ -1600,6 +1600,12 @@ printf '%s\n' "$run_mode" > "$out/$name.mode"
 # resume reads this file and re-states the role it records; the mode stays the
 # authority for the tool set, exactly as before.
 printf '%s\n' "$(agent_role_canonical "${requested_role:-$run_mode}")" > "$out/$name.role"
+# WHICH TRANSPORT this launch used, as a fact of the RUN (AGC-50 part 2). Steerability is decided
+# at LAUNCH time and was recoverable only from global config, which is wrong for any run another
+# controller launched under a different env -- so a reader could not tell a steerable run from an
+# unsteerable one. Written with the other name-owned records, after every refusal, so it describes
+# the run that actually exists.
+printf '%s\n' "$pi_transport" > "$out/$name.transport"
 if [[ $mode == resume ]]; then
   rm -f -- "$out/$name.done"
   printf '%s\n' "$session_id" > "$out/$name.thread"
