@@ -35,9 +35,10 @@ _DEFINE_SALT = re.compile(
 _DYNAMIC_VALUE = re.compile(r"\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|{{.*?}}")
 # The image runs as root and its entrypoint `tar --owner=33 --group=33` into
 # /var/www/html, then chmods and reads files it no longer owns. Measured on an
-# EMPTY volume: without FOWNER 3715 chmods fail with EPERM, without
-# DAC_OVERRIDE root cannot read the 0600 wp-config and the container never
-# becomes healthy. CHOWN creates the copy, the other four are the pre-existing
+# EMPTY volume with the shipped set: 3715 "Operation not permitted" and 3715
+# "Permission denied", no wp-config, and the container never became healthy;
+# FOWNER alone fixes the chmods and DAC_OVERRIDE is what lets root read the
+# 0600 wp-config. CHOWN creates the copy; the other four are the pre-existing
 # runtime contract.
 _VOLUME_PREPARATION_CAPS = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "NET_BIND_SERVICE", "SETGID", "SETUID")
 _VOLUME_PREPARATION_MESSAGE = (
