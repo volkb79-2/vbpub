@@ -4335,7 +4335,9 @@ durable fix.
 
 ## AGC-65 — the cache TTL a keepalive counts against is not a persisted, per-provider/per-model fact: one hard-coded 110/3300 pair, and no call-timestamp baseline
 
-**State:** OPEN (filed 2026-12-18 by the operator, live-session requirement) · **Severity:** medium
+**State:** FIXED. **NOT MERGED YET — gating on a lane PASS bound to `371ec74ea`** (branch
+`agc65-cache-ttl-20261218`, pushed to origin; the required repair is measured present, see below) ·
+**Severity:** medium
 (a keepalive that pings at the wrong age either pays a cold re-read or pays a ping for a cache already
 gone, and every role that forgets to arm its wakeup silently loses the warmth) · **Owner:** vbpub-agctl ·
 **IN FLIGHT 2026-12-18 — AND ITS FIRST FIX IS A PRODUCTION DISABLER. Read this before merging anything.**
@@ -4359,6 +4361,24 @@ deepseek -> opendesign, the three claude ids -> anthropic); refuse ambiguity as 
 `a_rec` to emit NO provider so the unknown path is the suite's DEFAULT**, with one explicit-provider arm
 and one two-providers-same-model arm asserting `unknown`. A lane PASS obtained before this repair
 certifies nothing.
+**THE REQUIRED REPAIR HAS NOW LANDED ON THE BRANCH — re-measured 2026-12-18 at `371ec74ea` by reading
+the tree, not the heading.** Each of the five required clauses, verified at `371ec74ea`:
+1. `a_rec()` **no longer fabricates a provider** — `local provider=` empty, emitting `,"provider":"…"`
+   only when an arm passes `$5` explicitly, with a header recording WHY (65 transcripts / 24,117
+   records / provider on none).
+2. The armable gate is now `[[ $requested == unknown || $model == unknown ]]` in
+   `ctl-keepalive.sh:214` — **`provider` is DROPPED from it**, exactly as required, and `$provider`
+   is passed only to `controller_policy_keepalive_window`.
+3. Model-only resolution with an ambiguity refusal lives in `lib.sh` (`controller_policy_keepalive_window`).
+4. An `analyze-fields` arm pins the **7-field** contract (`anchor n ctx after requested model
+   provider`), so a dropped field can no longer shift every later positional read.
+5. An **`ambiguous-model`** arm exists asserting two providers claiming one model resolve `unknown`
+   **and send nothing** — the activity the whole entry exists to prevent, not just the label.
+**So the two previous `BUDGET_EXCEEDED` lanes did not lose a fix: the fix is on
+`agc65-cache-ttl-20261218` at `371ec74ea`, pushed to origin. What is still MISSING is a PASS bound to
+that sha** — the docs lane died at its 90m deadline inside the mutation sweep with `FAIL:` count 0.
+**Do NOT merge on the ancestry argument** (`28a436d22` PASSED @58m is NOT on main either, and
+`371ec74ea` is not docs-only — a test file is code).
 **Links:** `scripts/controller/ctl-keepalive.sh:15-22` (`DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110`,
 `DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100`, with a comment that no code path reaches them),
 `:29-31` (`KEEPALIVE_IDLE_MIN=3300`, `KEEPALIVE_IDLE_MAX=3540`, the Claude 1 h pair as PLAIN ASSIGNMENTS),
