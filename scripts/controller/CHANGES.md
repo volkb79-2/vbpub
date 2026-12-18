@@ -6,6 +6,27 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Keepalive resolves a providerless real record by its unique model (AGC-65, 2026-12-18)
+- `controller_policy_keepalive_window` (`lib.sh:512`) resolves the exact `observed[provider][model]` when the
+  record names a provider, and otherwise resolves by `requestedModel` ALONE only when exactly one provider claims
+  that model. Zero claimants and multiple claimants are both `unknown`: ambiguity is refused, never guessed, and a
+  named provider never falls back to the model-only rule. The policy stays structurally keyed by provider and
+  model; the operator's 110/100-minute DeepSeek values stay in `ctl-keepalive.sh:26-27` as provenance the suite
+  asserts the policy arithmetic against.
+- `ctl-keepalive.sh` `handle` (`:198`) no longer refuses a route whose record has no provider. A real assistant
+  record carries NO `provider` field (measured: 65 transcripts, 24,117 assistant records -- `requestedModel` on
+  24,081, `promptCacheRequested` on 24,073, `provider` on none), so the earlier version of this fix armed NOTHING
+  in production: it did not narrow DeepSeek, it removed every ping, worse than the wrong-age defect it replaced.
+  `requestedModel` and `promptCacheRequested` stay in the gate because their absence is a real gap.
+- `tests/test-ctl-keepalive.sh` `a_rec` (`:101`) no longer fabricates `"provider":"anthropic"`; the fixture now
+  emits the production shape and the whole suite exercises the providerless path by default, plus an
+  explicit-provider arm, a known-provider-exact-miss arm and an ambiguity arm (a copied policy where two
+  providers claim one model).
+- `analyze`'s output shape is asserted FIRST in the test file, field by field (7 fields; positions 5/6/7 =
+  requested TTL, `requestedModel`, provider), and the file stops there when the shape is wrong. Downstream of a
+  `fail`-able scenario, a mutant that dropped the requested-TTL field shifted the positional read and died as an
+  unrelated `happy path call sequence`; it now fails naming the absent field.
+
 ### Admission ticket is released before the wait, not after it (CTL-62, 2026-12-18)
 - `remote-gate.sh` took the `<host>.admit` ticket ONCE, before the whole acquire loop, and dropped
   it only after the loop — so a caller that wanted a slot it could not get held the ticket across
