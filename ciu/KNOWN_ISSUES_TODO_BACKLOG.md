@@ -18,6 +18,15 @@ sweep's selection is always empty and it removes every container of the project 
 its caller waits out the full timeout. Filed from a real acceptance run of the published
 `wp-aio-v0.1.1` bundle (see the CIU-256 section for the log, the cause and the fix direction).
 
+2026-12-18 — **PKG-18 FIXED CIU-245 (docs) and CIU-213 (test hygiene), and re-verified the CIU-217
+index row.** CIU-245: `docs/CIU.md` no longer teaches `expose_env` as a container-env escape hatch and
+its example now interpolates `${LEGACY_PASS}` (see the entry). CIU-213: the last two non-delegating
+`os.*` fake-patches are scoped and delegate, with mutation-proven witnesses. CIU-217: the index row
+(`FIXED 2026-11-18 (7b9bbd337)`, corrected at `b40017209`) and the body agree with the tree (a passing
+oracle, no xfail marker) — verified, no change. Also folded in: the `cli-extended>=0.8.1` floor claim
+in `assay.toml`, `docs/SPEC.md` and the CIU-215 runbook (three stale literals of the same defect class
+as the `ciu-gate` oracle corrected in the same package).
+
 2026-12-18 — **CIU-256 FIXED IN THIS BRANCH (PKG-13, `685eb85b0`)**: the transition's selection is derived
 from the Compose documents the run hands to compose (base render plus every mode overlay, one parse shared
 with the S16.9 ownership labels), and an indeterminate or empty selection refuses instead of removing
@@ -731,7 +740,7 @@ entries.
 | CIU-210 | The CIU R2 lane is pinned to one worker in both tag-time configuration and its documentation-contract test | Major | PENDING on `r2-jobs-20261111` |
 | CIU-211 | CIU R2 campaign 7241 survivor equivalences and seven bounded timeout decisions | Minor | KNOWN ISSUE/work record on `ciu-r2-tests-20261112` |
 | CIU-212 | The CIU test suite has no per-test timeout, so non-terminating mutants exhaust the candidate budget | Major | OPEN 2026-11-12 |
-| CIU-213 | Tests must scope process-wide `os.*` syscall fakes to the descriptor or path under test | Not rated in the entry | OPEN 2026-11-12 (the observed hazards are fixed on the pytest 9.2 audit branch) |
+| CIU-213 | Tests must scope process-wide `os.*` syscall fakes to the descriptor or path under test | Not rated in the entry | FIXED IN THIS BRANCH (PKG-18, 2026-12-18): the last two non-delegating fake-patches are scoped and delegate; mutation evidence in the entry |
 | CIU-214 | `ciu down --dir PATH` rejects flags that `ciu down --help` lists (`--yes`, `--phases`, `--i-understand-this-is-protected`) | Minor | FIXED 2026-11-18 (`6776a1a0f`, verified an ancestor of origin/main 2026-12-17) |
 | CIU-215 | Linked-worktree exec runners rendered by CIU 7 lack the git common-dir mount, so every assay lane fails with GIT_FAILED | Major | FIXED 2026-11-18 in ciu 7.26.0 (opt-in `[<stack>.linked_worktree] git_common_dir`; live probe passed, see the entry) |
 | CIU-216 | `ciu worktree create` renders no `ciu.global.toml` when `DOCKER_HOST` is unset and the socket is at a non-default path | Minor | PARTIAL IN THIS BRANCH (PKG-11, 2026-12-18): the ciu half is the prepare-only INFO naming `ciu render`/`ciu up` (`tests/tests/test_ciu_216_create_info_names_the_renderer.py`); the early refusal is a cross-project request in run-gate-project (vbpub-core) |
@@ -7126,13 +7135,47 @@ ceiling; and a fresh campaign records no non-terminating candidate in the
 
 ## CIU-213 — tests must scope process-wide `os.*` syscall fakes to the descriptor or path under test
 
-**Status:** OPEN (filed 2026-11-12); the observed CIU hazards are fixed in the
-pytest 9.2 audit branch. Pytest 9.2 calls `os.fstat` during capture and
-teardown. The run-launch, transport-temporary-file, workspace-env, and
-worktree-overlay tests originally replaced shared `os.write`, `os.fdopen`, or
-`os.open` with raising or incomplete fakes for every caller. They now match
-the synthetic descriptor or overlay path under test and delegate every other
-call to the saved real function.
+**Status:** FIXED (filed 2026-11-12; closed 2026-12-18, PKG-18). Pytest 9.2 calls
+`os.fstat` during capture and teardown. The run-launch, transport-temporary-file,
+workspace-env, and worktree-overlay tests originally replaced shared `os.write`,
+`os.fdopen`, or `os.open` with raising or incomplete fakes for every caller. They
+now match the synthetic descriptor or overlay path under test and delegate
+every other call to the saved real function.
+
+**Disposition (PKG-18, 2026-12-18): FIXED.** Two exact-symbol patches were still
+genuine violations, and both are now scoped with delegation:
+
+- `tests/tests/test_ciu_host_enroll.py` `_interrupting_replace(target)` — was
+  `monkeypatch.setattr(os, "replace", boom)` with `boom` raising
+  `OSError("interrupted")` for every rename in the process. Now it raises only
+  when the DESTINATION is the `.ciu.hosts.toml` under test and delegates every
+  other src/dst to the saved real `os.replace`.
+- `tests/tests/test_ciu_dev.py` `_cwd_fake(nested)` — was
+  `lambda: str(nested_cwd)` answering a constant for every caller. Now it
+  answers the fixture tree only while a `ciu` module is on the calling stack
+  (the resolver under test reaches `Path.cwd()` from a CIU handler) and
+  delegates every other caller to the real `os.getcwd`.
+
+Measured inventory after the fix (`grep -rn 'setattr(os, "' ciu/tests/`): three
+hits remain, none a violation. `test_ciu_resolve_unprimed_env.py:37` is
+`setattr(os, "environ", os.environ.copy())` — a VALUE substitution of the
+mapping, not a syscall fake, with no delegation question to answer. The two
+fixed sites are the other two. `grep -rnE 'setattr\((builtins|io), "open"'`
+returns one hit, `test_ciu_worktree.py:3113`, which already delegates through
+a saved `real_open`.
+
+Witnesses (both added RED first, then green on the scoping commit):
+`test_ciu_host_enroll.py`
+`test_the_replace_guard_delegates_for_an_unrelated_destination` performs an
+unrelated `os.replace` through the patched symbol, and `test_ciu_dev.py`
+`test_the_cwd_fake_delegates_for_callers_outside_ciu` reads `os.getcwd` from
+outside CIU's code and requires the real cwd. The pre-existing short-write /
+temporary-file-cleanup oracle and the six parametrized conflicting-root call
+sites stay green. Mutation evidence: one hand-mutation removing the delegation
+from BOTH guards made exactly those two witnesses fail (`2 failed, 7304 passed`,
+lane `ciu-gate` on `8e81fbc49`, temporary commit reverted) — the cleanup oracle
+and all six call sites stayed green, which is what makes the witnesses the
+owners of the delegation rather than of some unrelated behaviour.
 
 **Contract.** A process-wide `os.*` patch must prove the fd/path is the one
 under test. It may affect only that call and must delegate unrelated calls to
@@ -8272,7 +8315,23 @@ the missing source to be discovered later.
 
 ## CIU-245 — `expose_env` is documented as a container-env escape hatch; it is an interpolation variable for the compose process
 
-**Status:** OPEN (filed 2026-12-11). Related: S4.19, `composefile.py` variable validation. Severity: Moderate (docs teach the wrong mechanism).
+**Status:** FIXED (filed 2026-12-11; fixed 2026-12-18, PKG-18). Related: S4.19, `composefile.py` variable validation. Severity: Moderate (docs teach the wrong mechanism).
+
+**Disposition (PKG-18, 2026-12-18): FIXED, docs only.** `docs/CIU.md:409-411` no
+longer calls `expose_env` "an escape hatch for images with no `*_FILE` support";
+the comment now says the value is exported to the COMPOSE PROCESS env for the
+stack's own `${...}` interpolation only, and names S4.18's wrapper pattern as
+the different mechanism an image without `*_FILE` support needs. The
+`expose_env` paragraph at `docs/CIU.md:431-438` states that the only consumer
+is the stack's own compose template, that CIU injects no container environment
+variable and that neither the secret's table nor its service selects a target;
+a `services.legacy_app` example at `:422-429` now shows the
+`LEGACY_PASS=${LEGACY_PASS}` interpolation the example secret exists for, so
+the chapter DOs something instead of describing a mechanism a reader cannot
+place. `:453` (the consumption ladder's correctly-worded last resort),
+`docs/MIGRATION-V2.md:146`, `docs/CONFIG.md:1208` and `docs/FEATURES.md:25`
+already stated the truth and are unchanged; `composefile.py` (S4.19-conformant)
+and every `SPEC.md` statement of S4.19 are unchanged.
 
 **Observed.** `docs/CIU.md:390-400` introduces `expose_env` as an "opt-in escape hatch for images
 with no `*_FILE` support" and shows it on a root-level secret with no template reference, which
