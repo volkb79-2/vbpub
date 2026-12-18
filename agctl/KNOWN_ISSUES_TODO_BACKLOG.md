@@ -4322,3 +4322,63 @@ durable fix.
 `NO-REPORT` outcome is NOT evidence that no report exists. Before concluding anything, check (1)
 `<run>.prime.md`, and (2) the worktree's own recent commits for a committed report. Treat
 `NO-REPORT` as "the wrapper could not find the file", never as "the run produced no report".
+
+## AGC-65 — the cache TTL a keepalive counts against is not a persisted, per-provider/per-model fact: one hard-coded 110/3300 pair, and no call-timestamp baseline
+
+**State:** OPEN (filed 2026-12-18 by the operator, live-session requirement) · **Severity:** medium
+(a keepalive that pings at the wrong age either pays a cold re-read or pays a ping for a cache already
+gone, and every role that forgets to arm its wakeup silently loses the warmth) · **Owner:** vbpub-agctl ·
+**Links:** `scripts/controller/ctl-keepalive.sh:15-22` (`DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110`,
+`DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100`, with a comment that no code path reaches them),
+`:29-31` (`KEEPALIVE_IDLE_MIN=3300`, `KEEPALIVE_IDLE_MAX=3540`, the Claude 1 h pair as PLAIN ASSIGNMENTS),
+`:59-61` (`KEEPALIVE_CTX_MAX` derived from `context-policy.json` — the pattern the TTL should follow),
+`agctl/src/agctl/providers.py:62-65` (`PROVIDER_KEYS`/`ACCOUNT_KEYS`; a TTL key is refused today as
+unknown), `agctl/src/agctl/config.py:126-145` (`RoleProfile`, the only per-model record that exists and
+it carries PRICING, not lifetime)
+
+**The requirement (operator, verbatim intent).** "we need to persist the cache TTL — probably per
+provider and model, counting from the *call* timestamp, not the response. this is relevant to when a
+session does keepalives. agctl [mechanical] support when possible, agents forget to do this right!
+sometimes they dont schedule the wakeup. e.g. opendesign deepseek seems to be still cached (experience
+from last days checking provider logs) after even 3h, a safe cache read would probably be 1h55min. for
+openai i do not know, currently cannot test, empty/unknown values must also be ok."
+
+**Why this is a real defect and not a tidy-up.** Three separate facts, each measured in the tree:
+1. The only TTL numbers we have are TWO literals in `ctl-keepalive.sh`: a Claude family pair assigned
+   to `KEEPALIVE_IDLE_MIN/MAX` (3300/3540 s) and a DeepSeek pair that is *documented but DEAD* —
+   the header says so (`:19-22`). A keepalive therefore counts every session against the Claude 1 h
+   TTL, so a DeepSeek session (cache alive at 3 h per the operator's provider-log observation) is
+   declared dead at 59 min and its keepalive STOPS exactly when it was still worth pinging.
+2. There is no per-provider/per-model storage at all. `providers.toml` refuses any key outside
+   `PROVIDER_KEYS` (`providers.py:62`), so a `cache_ttl_min` cannot even be written today; `RoleProfile`
+   is the nearest per-model record and it is a PRICING profile.
+3. The anchor is measured from the JSONL, so it is a *response* time (or a file mtime), not the CALL
+   time the operator named. A call that took minutes makes the cache older than the anchor says.
+The operator's framing is right: the mechanical support is missing, and "an agent forgot to schedule the
+wakeup" is exactly what a mechanical owner fixes. This is the same class as the pressure ladder owning
+its thresholds in `context-policy.json` so two readers cannot disagree.
+
+**What a fix looks like (boundaries, not a workaround).**
+- ONE owner for the numbers, in the registry the estate already has: a `cache_ttl_min` on the model/
+  route record (provider-level default, per-model override), with **absent = unknown = legal** — an
+  unknown TTL must not refuse a document and must not silently become 60 min. Unknown must be
+  DISTINGUISHABLE from "short": a consumer says "TTL unknown; keepalive not armed for this route" rather
+  than guessing a number.
+- The keepalive reads THAT, keyed by the session's own route (`model=` + provider), instead of its
+  current literal pair. `KEEPALIVE_CTX_MAX` already derives from a policy file; the TTL pair should
+  follow that same shape, not a second hard-coded constant.
+- The baseline is the last REQUEST timestamp of the session, and the safety margin is explicit and
+  bounded (the operator's own figure: a 3 h observed TTL -> ping at ~1 h55 m, not at 3 h). Ping age,
+  not TTL, is what the loop compares against now.
+- A session with NO armed wakeup is the second half of the same finding: whether `ctl-keepalive` can
+  OWN the arming (a planned wakeup/event it schedules itself) or whether a role must be reminded is a
+  design decision for the fix, but today this script is a WAR TOWER: it pings an idle pane and writes
+  nothing that would make a session schedule its own next wakeup.
+
+**Not to be done here:** a TTL value for openai-codex must NOT be invented. The operator said it cannot
+be tested now; the correct behaviour is unknown-and-legal until a measurement exists, and the record
+should say which providers are MEASURED and which are unknown.
+
+**Interim rule until this lands:** a keepalive's 3300/3540 s window is a CLAUDE-CLASS assumption. On an
+OpenDesign/DeepSeek controller it under-keeps the cache; nobody should read "the keepalive stopped
+pinging" as "the cache is cold".
