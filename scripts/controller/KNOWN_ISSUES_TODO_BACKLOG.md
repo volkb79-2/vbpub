@@ -4396,15 +4396,45 @@ mergeable. `git merge-tree --write-tree origin/main 4ed927dbb` exits 1 with **th
 append-only docs `agctl/CHANGES.md` and `agctl/KNOWN_ISSUES_TODO_BACKLOG.md`. **So this one needs a
 review-and-integrate, not a merge**, and AGC-52 cannot be called landed by a push.
 
-## CTL-142 — `ctl persistence` REPORTS a `decisions` slice as over its effective cap and offers NO selector that can move it: the one slice whose overflow is a silent loss cannot be remediated by the verb that names it
+## CTL-142 — `ctl persistence` REPORTS a `decisions` slice as over its effective cap and offers NO selector that can move it: the one slice whose overflow is a silent loss is not remediable THROUGH the verb that names it
 
-**State:** OPEN, MEASURED 2026-12-18 against `7263201ae` · **Severity:** medium-high (the verb exists
-precisely so a controller MOVES content out instead of shaving bytes; on the slice where the loss is
-worst it is a report with no action, and an operator reading `over_effective_cap` concludes the tool
-offered a remedy) · **Owner:** vbpub-ctl · **Links:** `scripts/controller/ctl-persistence.py`
-(`--move` accepts `plan:<KEY>` and `state:<HEADING TEXT>` only), `.controller-state/agctl/DECISIONS.md`,
-CTL-137 (same verb, the cap it READS vs the cap the reader USES), CTL-138 (the `plan.yaml` slice the
-notifier never reports)
+**CORRECTION 2026-12-18 (this ticket's first draft was WRONG and is corrected here, not deleted).**
+`ctl decisions archive <ID>` **DOES exist** (`ctl:33`, `:204` → `ctl-decisions.py`) and it moves one
+entry whole and losslessly into `DECISIONS-archive.md`. My first draft said "there is no selector
+that can move it" and "the controller has exactly two moves available and both are forbidden" —
+**both statements are false.** The correct, narrower defect is below; the first draft is left
+visible above this paragraph only as the reason the correction exists. **The lesson is the ticket's
+own subject in a smaller form: I measured the slice and the selector I expected, and concluded the
+absence of the verb from the absence of the SELECTOR in ONE tool.**
+
+**The real defect, measured: `ctl persistence` and `ctl decisions` are two disjoint reports over the
+SAME file, and neither knows the other's answer.** `ctl persistence` measures `decisions` in BYTES
+(`5876 B / 3500 effective / 2376 omitted`) and lists it in `over_effective_cap`; `ctl decisions show`
+measures the SAME file in ENTRIES and reports `counts: keep 7, fold-candidate 1, retire 0`. **So a
+controller told "this slice is 2,376 B over" has no fold-candidate-vs-overflow join:** the byte
+report says what does not FIT, the entry report says what the POLICY allows to move, and the
+question a controller actually asks — *"which of the entries that must move are entries I may
+move?"* — is answerable only by holding both outputs side by side. Today the honest answer for this
+file is **nothing may move** (0 retire-class; the one fold-candidate is DEC-008, whose fold is "the
+controller's call" and reduces an entry rather than rotating it), and **no single verb says so.**
+Correction: have `ctl persistence` name, FOR the over-cap `decisions` slice, the disposition counts
+from `ctl decisions` (or delegate the slice's report to it), so one call answers both halves. That
+is the same "one derivation, one reader" rule the estate applies everywhere else.
+
+**Why the byte count alone is dangerous here, and this part of the first draft STANDS:** `DECISIONS.md`
+has no superseding vocabulary — the handover skill says an entry is removed ONLY with an
+`implemented-in` artefact, a revocation or a superseding id, and **age is never a reason** (the verb's
+own help repeats it: *"there is no bulk form and no --retired: a verb that picks which entries move is
+a pruner"*). DEC-001 — *decisions outlive state; the tool triggers, the controller decides* — is the
+doctrine every other rule here derives from, and it sits among the entries a tail cut would drop first.
+**So the correct failure is not "unfixable", it is "the fix is a controller DECISION that no single
+report supports."**
+
+· **Severity:** medium · **Owner:** vbpub-ctl · **Links:** `scripts/controller/ctl-persistence.py`
+(`--move` accepts `plan:<KEY>` and `state:<HEADING TEXT>` only — **by design, not by omission**),
+`scripts/controller/ctl-decisions.py` (`show`/`archive`, the entry-class report),
+`.controller-state/agctl/DECISIONS.md`, CTL-137 (the cap it READS vs the cap the reader USES), CTL-138
+(the `plan.yaml` slice the notifier never reports)
 
 **MEASURED, on the agctl role's own state dir, in ONE call:**
 ```
