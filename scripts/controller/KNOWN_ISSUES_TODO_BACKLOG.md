@@ -4231,3 +4231,69 @@ reflow the preamble to its own line, put the header at column 0, and reword the 
 survives in prose (never wrap a template line — a wrapped continuation can also become a header). After repair the
 reader served `#5` and the numbering was contiguous `#5..#1`. Note the repair must also restore the block's
 EXTENT: the glued header had swallowed the preamble's trailing paragraph INTO the block.
+
+## CTL-140 — the forced-yield message reads as if the agent must CREATE the two "output" files, and an agent that believes it loses the compaction
+
+**State:** OPEN (found 2026-12-18, operator-reported; I reproduced the mechanism and measured it)
+
+**The operator's report, verbatim:** *"another antipattern, controller cannot compact as needed to due
+hard limit when it needs a override - it found a workaround that should not have been necessary."* They
+pasted a wp-aio controller's transcript: a session past 300k context, denied by the forced yield, that
+
+1. tried to `Write(/tmp/wpa-prompt26.txt)` — **denied** (the forced yield permits only Write/Edit
+   under the state dir, the role's own plan file, and the scratchpad dir);
+2. tried `Write(.controller-state/wp-aio/compact-prompt.txt)` — succeeded only on the **second**
+   attempt ("Couldn't write file", then a Read, then it worked);
+3. read STATE again to build a payload, then `Write(/tmp/wpa-state-readback.md)` — **denied again**;
+4. finally gave up on the verb and wrote the handover **by hand** ("Writes are restricted to the
+   state dir. Writing my compact inputs there") plus a HANDOFF block via Update, and ended the turn
+   **without ever running `ctl compact`** — no helper launched, no resume prompt written, so the
+   successor's re-priming depended on a hand-written file.
+
+**MEASURED 2026-12-18 — the message is the defect, NOT the verb.** I tested the deny predicate
+directly (`ctx-hooks.py: is_handover_call` / `launch_ok`) against the two commands the message
+actually prints:
+
+| printed form | passes its own deny? |
+|---|---|
+| the FALLBACK `setsid nohup .../compact-resume.sh "$TMUX_PANE" …` | **True** |
+| `ctl compact --pane … --guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC' …` | **True** |
+
+and, decisively, **`ctl compact --spec` does NOT read those two files at all**: with an EMPTY state
+dir it passed every file check and reached the pane preflight
+(`ctl compact: pane %1 runs 'zsh', not a Claude Code session`). `ctl-compact.py:1076` **writes**
+`prompt_path` from the payload; the names are OUTPUT targets, never inputs.
+
+So an agent needs to run **one** command and create **zero** files. The message nevertheless:
+- lists "`=== GUIDANCE ===`" and "`=== PROMPT ===`" as payload *sections* (correct) but then shows
+  `--guidance compact-guidance.txt --prompt compact-prompt.txt` inline, which reads as "you must
+  supply these two files";
+- never says those two names are **written by the verb**, are relative to `--state-dir`, and need
+  not exist beforehand;
+- never says **where the scratchpad dir is**, while telling the agent "Write/Edit under your
+  scratchpad dir" passes. An agent that does not know the path guesses `/tmp` — which is denied —
+  and concludes it cannot build a payload at all.
+
+**WHY IT MATTERS BEYOND ONE WASTED TURN:** the forced yield is the LAST safety valve before a hard
+context limit. The session it fires in is by definition the one that cannot afford exploration. A
+message that sends it hunting for file permissions it never needed turns the valve into the failure
+it exists to prevent — and the observed outcome (a hand-written handover, no `ctl compact`, no
+launched helper) is exactly the "half-written handover" the message's own sentence warns about.
+
+**THE FIX (message and one dest line; no behaviour change):**
+1. State plainly that `--guidance`/`--prompt` are **names the verb writes**, relative to
+   `--state-dir`, and that **nothing needs to exist beforehand**; the payload on STDIN is the only
+   input.
+2. Print the **scratchpad dir** if the harness supplied one (`hook["scratchpad_dir"]`), or say that
+   no payload file is needed at all — which is the normal case, since `--spec -` reads STDIN.
+3. Make the SPEC line copy-pasteable **as printed** (it currently ends `<<'SPEC'` with the body to be
+   appended by the agent, which is fine, but the paragraph must say "append these four sections,
+   then the line SPEC — do not create any file").
+
+**Witness to write:** drive `is_handover_call` with a `Bash` call carrying the message's OWN printed
+`ctl compact --spec -` form and assert True; then a `Write` to `/tmp/x` and assert False; and a
+`Write` into `hook["scratchpad_dir"]` and assert True. A message that recommends a command must be
+shown to pass its own gate (`counterfactual-must-mirror-the-advice`).
+
+**Related:** CTL-127 (the forced yield's plan-path derivation), CTL-131 (a test that must FREE a
+flock), and AGC-71/T6 (docs). Not the same defect as any of them.
