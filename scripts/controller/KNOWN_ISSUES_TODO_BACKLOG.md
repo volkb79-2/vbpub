@@ -3922,30 +3922,62 @@ controller not self-compact? Answers, each checked rather than assumed:
    `skip "$name" "$sid" "context $ctx >= $KEEPALIVE_CTX_MAX: compact instead"` — it declines to keep a
    warm cache, which is correct (a ping near the ceiling is waste), but the "compact instead" is a log
    string. Nothing compacts.
-4. **The harness reads `autoCompactWindow` at process start**, and this repo's settings carry
-   `modelSettings.deepseek-v4.1-flash-eco.autoCompactWindow = 300000` with `--autocompact <auto|tokens>`
-   available on the CLI (`claude --help`). Whether the harness auto-compacts an IDLE session with no
-   further turn is NOT established here and must not be assumed: the observed session stopped at 242k,
-   well below 300k, and was never compacted, which is consistent with either "no idle trigger" or
-   "below its own window". The 300k harness window and the 150k `compact_at_tokens` are DIFFERENT
-   numbers serving different purposes (AGENTS.md:962 says the pressure ladder deliberately does not
-   read `autoCompactWindow`); a fix must not collapse them.
+4. **The harness DOES have idle compaction, and it is THRESHOLD-gated, not
+   opportunity-gated — this is now MEASURED, not assumed (corrected 2026-12-18 after
+   the research pass; the sentence filed an hour earlier said "not established").**
+   Harness 2.1.347 carries an `idleCompaction` setting (defaults **true**, offset
+   ~104027052: "stop Claude Code from compacting a long conversation while the session
+   is idle, or before your first message when you resume one whose prompt cache has
+   expired"), and it demos itself in our OWN transcripts: two auto compactions with NO
+   new user turn between turn end and boundary, ~55 min after the last turn
+   (3300.6 s and 3107.3 s), each followed by the continuation message
+   (`~/.claude/projects/-workspaces-vbpub/8a5b6d1c-*.jsonl:101510`,
+   `30cb3a5f-*.jsonl:2269`). So "the harness never idles-compacts" is FALSE.
+   **But the measured trigger is the WINDOW, not the stop:** 580 boundaries scanned, every
+   2.1.347 auto boundary sits at preTokens **266,691-267,825** (~300k minus a ~33k
+   buffer), and **no idle compaction ever fired below its trigger**. At 242k of 300k
+   nothing was due, which is why that session was not compacted and why no machinery
+   could have made it — **the harness's idle compaction cannot be turned into an
+   opportunity trigger, only a decision (or a forced turn) can.**
+   The three numbers must not be collapsed: `compact_at_tokens` **150k** (policy, pi-only,
+   `pi-ctl/core.mjs:47`), `inform_tokens` **200k** (where the CLAUDE ladder first says
+   "plan a voluntary stop" — the Claude side has NO compaction threshold at all), and
+   the harness's ~267k effective window trigger. **Policy says 150k, Claude hears 200k,
+   the harness acts at 267k.**
+   Also measured, and it sharpens the "was the agent at fault" half: the 200k URGE DID
+   fire (`9bc98e6b-*.jsonl:16712`, 18:19Z) — 34 minutes before the stop — so the agent
+   was told ONCE and continued. That part is agent adherence; the 150k-vs-200k split
+   is the tooling gap.
 
 **Wanted (mechanically, in the controller kit, not in a brief).** The missing link is a single one:
 `Stop` → "is the fill over `compact_at_tokens`?" → cause a compaction (or an operator-visible alert)
 instead of only printing a note. Concretely, in rough order of preference — the first two are the
 decisions this entry wants, and they are the controller's call, not an implementer's:
-1. **Extend the `Stop` hook to ACT**: at fill >= `compact_at_tokens`, emit the hook output that asks
-   for a compact (or write a durable "compaction due" marker that `ctl keepalive`/`ctl compact` picks up),
-   so an idle session past the threshold is compacted without a human. `stop` already has `fill`.
+1. **Extend the `Stop` hook to ACT** — and the MEASURED lever is `{"decision":"block","reason":…}`,
+   not a bare `systemMessage`. A Stop block makes the harness append `Stop hook feedback:` and give
+   the session ONE more turn (measured in this estate:
+   `nyxloom/docs/design/ctlstat/EXPERIMENT-compaction-steering-2026-11.md:87`). At fill >= the idle
+   hint, emit it ONCE, guarded twice: on the harness's own `stop_hook_active` (which `stop` does
+   NOT currently read — grep: absent) and on a per-session flag file (the experiment used one).
+   Below the hint, keep today's `systemMessage`.
+   **Two costs that must be stated:** a block FORCES another model turn (the agent may spend 20k
+   learning nothing), and an unguarded block loops. It must never compress or touch the pane
+   itself. **Use a NEW key** (e.g. `idle_compact_hint_tokens`), never pi's `compact_at_tokens`:
+   the two harnesses have different economics and one key for both is how a ladder drifts.
 2. **Make the keepalive's `"compact instead"` a verb**: the script already decides the session should be
    compacted and already owns the pane-id/lock machinery. The blocking rule is absolute and already
    documented: never compact a pane holding unsent operator text (the reason `ctl compact` refuses at
    its PREFLIGHT). Any automated path must go through that same preflight, not around it.
 3. **Cover the interactive Claude class in whatever owns the trigger**, so pi-ctl and Claude agree from
    ONE policy value rather than pi having a working path and Claude having none.
-**Do not build** a fourth ladder or a second threshold file for this. `compact_at_tokens` is already
-the owner; the defect is that one harness reads it and the other does not.
+**Do not build** a fourth ladder or a second threshold file for this. The policy file is already
+the owner; the defect is that ONE harness (pi) reads a compaction threshold and the other (Claude)
+has none. And **do not build an idle-compaction daemon**: every route to it (`compact-resume.sh`,
+`ctl compact`) either types into a live pane or writes a handover payload over the live session's
+own state files, and both already refuse a draft/dialog for exactly that reason
+(`ctl-compact.py:237-268`, `resume-lib.sh:202`). There is no verb that compacts a pane without a
+payload, and inventing one over a live handover is worse than the gap. **The honest limit: idle
+compaction is the operator's decision, or one forced turn via fix 1.**
 
 **Interim rule (BINDING, and it is what actually cost this session):** a controller turn that ends while
 `[stop] ctx >= 150k` is a turn that should have handed to `ctl compact`. An agent that ended without
