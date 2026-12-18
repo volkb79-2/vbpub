@@ -4737,6 +4737,13 @@ complete-looking document whose prohibitions or units are entirely below the fol
 top notice that head mode lacks), `.env.controller:391` (`RESUME_READ_TOTAL=28000`), `:397`
 (`RESUME_READ_CAP_PLAN=1500`), AGC-43 (the plan is READ — this is about WHAT of it is read)
 
+**FOLDED 2026-12-18 into a larger unit.** This entry is the READ-path half. The same measurement found the two
+root causes that let a controller believe its persistence is fine: `ctl compact` certifies against the cap it READ rather
+than the cap a successor's reader USES (`scripts/controller/KNOWN_ISSUES_TODO_BACKLOG.md` **CTL-137**), and the notifier
+aimed at persistence mentions `plan.yaml` zero times and resolves a role's STATE to a different file than the reader
+(**CTL-138**). The operator's direction is that the whole thing is ONE unit: the cap is ADVISORY, and prune/archive/move
+happens MECHANICALLY before compaction. Brief: `.controller-state/agctl/briefs/BRIEF-AGC71-read-geometry.md`.
+
 **Caps quoted in this entry are the UNSCALED ones.** The fixture uses a minimal state root with one plan slice, where
 `fit_caps` does not engage and the slice prints `cap 1500 B` (the configured `RESUME_READ_CAP_PLAN`). A REAL topic role
 prints its plan under a scaled cap — measured 2026-12-18 at `cap 1312 B` for both `rustdesk` and `agctl`, because the
