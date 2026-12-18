@@ -57,6 +57,25 @@ See the [design rationale](DESIGN-GUIDE.md#derive-project-controller-roles-from-
 for why a readable on-disk `STATE.md`, rather than a maintained name list,
 registers a role.
 
+## Keep a configured prompt cache warm
+
+From the repository root, start the shared watcher detached; it serves the named interactive controller panes and
+uses their newest assistant record to select the route policy:
+
+```bash
+setsid nohup scripts/controller/ctl-keepalive.sh >/dev/null 2>&1 &
+```
+
+The watcher only pings inside the observed safe-age window in `scripts/controller/context-policy.json` and still
+requires the pane to be idle with an empty input box. `promptCacheRequested` is a requested lower bound, not a
+lifetime. A real assistant record carries no `provider` field, so the route is matched by `requestedModel` and arms
+only when exactly one provider claims that model; an explicit provider is looked up exactly, and two claimants are
+`unknown`. An unmeasured or ambiguous model is deliberately not armed: the log says
+`ttl unknown; keepalive not armed for this route`. To add a route, measure its safe ping age, then add its exact
+provider/model observation, response-anchor margin and window to the committed policy and run the controller suite;
+never derive the observed age from `promptCacheRequested`. See the
+[cache-age design](DESIGN-GUIDE.md#keepalive-age-uses-the-observed-route-policy).
+
 ## Prune STATE sections
 
 From the repository root, preview caller-selected whole sections, inspect the receipt, then copy its
