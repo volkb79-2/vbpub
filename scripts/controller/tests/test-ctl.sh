@@ -65,6 +65,18 @@ rc=0; out=$(bash "$CTL" -H opencode job /tmp/x /tmp/y zz 2>&1) || rc=$?
 grep -qi 'REMOVED' <<<"$out" || fail "opencode job was refused without saying it is REMOVED: $out"
 grep -q 'ctl job -H pi' <<<"$out" || fail 'the opencode refusal does not name what works instead'
 bash "$CTL" -H pi restart >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'restart without --compact/--new was not refused with 2'
+# AGC-80: BOTH modes together must be refused FOR THAT REASON, not merely exit 2. The old defect
+# also exited 2 here (it ran the helper, which then refused a missing operand), so an assertion
+# that checks only the CODE passes on the defect -- the assertion has to read the refusal.
+out=$(bash "$CTL" -H pi restart --compact --new 2>&1); rc=$?
+[[ $rc -eq 2 ]] || fail "restart with BOTH --compact and --new exited $rc, not 2: $out"
+grep -q 'mutually exclusive' <<<"$out" || fail "restart accepted both modes and failed for another reason: $out"
+grep -q -- '--compact' <<<"$out" || fail 'the conflict refusal does not name the mode it discarded'
+# A REPEATED flag is one intent, not a conflict: it must get PAST the flag parser (it then fails
+# on the missing operand, which is a different refusal and proves the parser accepted it).
+out=$(bash "$CTL" -H pi restart --new --new 2>&1); rc=$?
+grep -q 'mutually exclusive' <<<"$out" && fail "a REPEATED --new was refused as a conflict: $out"
+[[ $rc -eq 2 ]] || fail "restart --new --new exited $rc, not the operand refusal's 2"
 bash "$CTL" -H slack job >/dev/null 2>&1; [[ $? -eq 2 ]] || fail 'an unknown harness was not refused with 2'
 
 # 4b. The cross-harness ROLE (AGC-10). `-r` must reach the launcher as
