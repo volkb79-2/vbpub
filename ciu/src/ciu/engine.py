@@ -2298,10 +2298,11 @@ def _compose_merge_parts(
     must never disagree about what this stack's render declares.
 
     *strict=False* (the ownership fragment): a document that is not a Compose
-    mapping contributes nothing and is skipped — labelling is best-effort and
-    compose itself refuses such a file when the `up` runs — and a BASE render
-    that is not a mapping yields no parts at all, so nothing is ever labelled
-    from an overlay alone.
+    mapping contributes nothing and is skipped (the pre-CIU-256 behaviour), and
+    an unparseable one still raises — labelling never repairs a render, and
+    compose refuses such a file at the `up`. A BASE render that is not a
+    mapping yields no parts at all, so nothing is ever labelled from an overlay
+    alone.
 
     *strict=True* (a mode transition): every such document is INDETERMINATE
     and raises. Skipping one would only SHRINK the selection, and a short
