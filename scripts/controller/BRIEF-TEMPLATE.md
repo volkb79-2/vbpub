@@ -236,6 +236,30 @@ A yield writes no report and no reply line, so `.done` reads `OUTCOME=NO-REPORT`
 or `OUTCOME=UNCOMMITTED`. That is expected: the YIELD line wins, and the
 untracked work is the point.
 
+**§6 Failing tests may not say "names unknown".** A yield whose section 6 does not
+NAME the failing tests hands the successor a bill it cannot avoid: the gate verdict
+structurally cannot supply them (the runner keeps a 65536-B stdout tail, and failing
+names are not in it), so the successor re-derives them by running a lane itself.
+
+**Measured 2026-12-18 (PLAN-2 cohort, report
+`.controller-state/ciu/reports/pi-lifecycle-analysis-20261218.md`):** ALL THREE
+voluntary yields wrote section 6 as "UNKNOWN NAMES", and every successor paid extra
+calls plus one full remote-gate lane to recover them — except PKG-8b, whose controller
+had already run the local reproduction and put the ten names in its own brief.
+
+So ONE local reproduction is a PRECONDITION of writing the brief, not an optional
+favour. It costs seconds and it is the difference between a successor that edits and
+one that first pays ~9 minutes:
+
+```bash
+cd <worktree> && python3 -m pytest <test file> --maxfail=1 -rf --tb=line
+```
+
+Record the names it prints in section 6 with the file:line of the assertion. If a
+reproduction is genuinely impossible before the boundary (a 20-minute lane, a
+flaky-ordering case), say WHICH command the successor must run first — that is still
+a section 6 a successor can act on, and it is not "unknown".
+
 1. **Check the priming brief for secrets** before re-sending any of it:
    `python3 -I /workspaces/vbpub/.controller-state/platform/briefs/e021-pi-measure.py check-prime "$RUNS/<run>.prime.md"`.
    It prints `PRIME OK` or `PRIME REJECT <reasons>` (names and counts only, never
