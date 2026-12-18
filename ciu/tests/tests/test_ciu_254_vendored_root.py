@@ -333,6 +333,29 @@ def test_resolve_ciu_root_also_consults_the_anchor(tmp_path, monkeypatch):
     assert resolve_ciu_root(tmp_path / "an-unrelated-cwd") == stack
 
 
+def test_resolve_env_root_returns_the_anchored_root_not_a_walked_one(tmp_path, monkeypatch):
+    """The CONSUMER's anchored return — ``resolve_env_root``, not its helper.
+
+    ``cli.py``/``engine.py``/``deploy.py`` all call this function; the helper tests
+    above prove the anchor's arms but never that the anchored root is RETURNED by
+    the entry point the product uses. The cwd here answers nothing: it does not
+    exist, and no marker sits on its (or the install root's) ancestor chain, so a
+    falling-through ``resolve_env_root`` would REFUSE rather than guess.
+    """
+    _root, venv, stack = _bundled_root(tmp_path)
+    unrelated = tmp_path / "an-unrelated-cwd"
+    assert not unrelated.exists()
+
+    # The premise, pinned: with the anchor removed, this cwd cannot resolve at all.
+    monkeypatch.setattr(sys, "prefix", str(_plain_venv(tmp_path)))
+    with pytest.raises(we.WorkspaceEnvError):
+        we.resolve_env_root(unrelated, None, deploy.GLOBAL_CONFIG_DEFAULTS)
+
+    # ... so only the vendored anchor can answer, and the consumer must return it.
+    monkeypatch.setattr(sys, "prefix", str(venv))
+    assert we.resolve_env_root(unrelated, None, deploy.GLOBAL_CONFIG_DEFAULTS) == stack
+
+
 def test_anchor_resolves_the_unique_marker_child_not_the_current_pointer(tmp_path, monkeypatch):
     """With exactly one marker-bearing child, the anchor IS that child."""
     root, venv, stack = _bundled_root(tmp_path)
