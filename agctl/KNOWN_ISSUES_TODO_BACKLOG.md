@@ -4550,10 +4550,12 @@ pid it did not start.
 **Interim rule:** the observed loop is still running and is NOT ours to kill by pattern. Any
 future report of it should name the pid and its recorded start ticks, and the operator decides.
 
-## AGC-68 — seven help examples named a subcommand their verb does not have, or omitted a REQUIRED flag, so all seven exited 2 — FIXED-gating
+## AGC-68 — seven help examples named a subcommand their verb does not have, or omitted a REQUIRED flag, so all seven exited 2 — FIXED, MERGED `51ac46244`
 
-**State:** FIXED-gating — `agctl/src/agctl/cli.py` carries the corrected examples and
-`agctl/tests/test_help_examples_parse.py` is the witness that keeps them runnable · **Severity:** low
+**State:** FIXED, MERGED `51ac46244` — `agctl/src/agctl/cli.py` carries the corrected examples and
+`agctl/tests/test_help_examples_parse.py` is the witness that keeps them runnable. Merge-head lane
+`rgw-20261218T074522-p1961106-tests-v1001` PASS, `binding: verified`, 1027 passed, coverage 100.00%.
+Six mutant lanes each FAILED on their own sha, proving every guard bites. **Severity:** low
 (nothing was broken, but the only examples a caller is given did not run, and a controller probing
 account readiness follows them because help is the authority it has) · **Owner:** vbpub-agctl ·
 **Links:** `agctl/src/agctl/cli.py` (the `examples=` tuples on the `pi`, `auth` and `resume`
