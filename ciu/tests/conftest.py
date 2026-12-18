@@ -619,10 +619,22 @@ def _absolute_pythonpath_for_child_processes(monkeypatch: pytest.MonkeyPatch) ->
 def _default_docker_gid(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep ordinary tests independent of the host Docker group and socket.
 
-    Tests of Docker-GID detection clear or set this value themselves, so they
-    continue to exercise each fallback explicitly.
+    CIU-160 split this into two consumers, and an ordinary test must be pinned
+    on BOTH: the environment value (`DOCKER_GID`) is what hostdir and secret
+    ownership, the TLS probe and the compose environment read, and the
+    DERIVATION is what `ciu env generate` calls to compute it. Pinning only the
+    environment value would let generation stat a socket the test host may or
+    may not have — the exact host-dependence this fixture exists to remove.
+
+    Tests of the derivation itself put the real function back with
+    `monkeypatch.setattr(workspace_env, "_detect_docker_gid", _REAL_...)`
+    (each such module captures it at import, before any fixture runs); tests of
+    the detection *contract* clear or set the environment value themselves.
     """
+    from ciu import workspace_env
+
     monkeypatch.setenv("DOCKER_GID", "999")
+    monkeypatch.setattr(workspace_env, "_detect_docker_gid", lambda: "999")
 
 
 @pytest.fixture(autouse=True)

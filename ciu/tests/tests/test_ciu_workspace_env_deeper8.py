@@ -12,6 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from ciu import workspace_env  # noqa: E402
 
+# CIU-160: the test suite pins the DERIVATION for ordinary tests, so a contract
+# test that exercises the real one puts it back — captured before any fixture.
+_REAL_DETECT_DOCKER_GID = workspace_env._detect_docker_gid
+
 
 def test_docker_gid_never_falls_back_to_a_group_name(monkeypatch) -> None:
     """A host without a Docker socket has NO group-name fallback (CIU-160).
@@ -24,6 +28,7 @@ def test_docker_gid_never_falls_back_to_a_group_name(monkeypatch) -> None:
     """
     monkeypatch.delenv("DOCKER_GID", raising=False)
     monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.setattr(workspace_env, "_detect_docker_gid", _REAL_DETECT_DOCKER_GID)
     monkeypatch.setattr(workspace_env.Path, "exists", lambda _path: False)
     consulted: list[str] = []
     monkeypatch.setattr(

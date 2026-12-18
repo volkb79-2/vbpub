@@ -35,6 +35,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from ciu import worktree, workspace_env  # noqa: E402
 from test_ciu_worktree import fake_generate_env, tmp_repo  # noqa: E402,F401
 
+# The suite pins the DERIVATION for ordinary tests (conftest
+# `_default_docker_gid`); every test in this file is ABOUT that derivation, so
+# it runs the real function, captured here before any fixture applies its patch.
+_REAL_DETECT_DOCKER_GID = workspace_env._detect_docker_gid
+
 
 def _git(args, cwd):
     return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
@@ -57,9 +62,14 @@ def _bound_socket(path: Path) -> Path:
 
 @pytest.fixture(autouse=True)
 def _no_docker_inputs(monkeypatch):
-    """Neither input this package removes may leak in from the runner."""
+    """Neither input this package removes may leak in from the runner.
+
+    Also puts the REAL derivation back: the suite pins it to a constant for
+    ordinary tests, and a constant is exactly what these witnesses must not see.
+    """
     for name in ("DOCKER_GID", "DOCKER_HOST", workspace_env.DOCKER_GID_OPTIONAL_ENV):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(workspace_env, "_detect_docker_gid", _REAL_DETECT_DOCKER_GID)
 
 
 @pytest.fixture

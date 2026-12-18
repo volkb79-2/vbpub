@@ -37,6 +37,10 @@ from ciu import config_constants, config_model, deploy, engine  # noqa: E402
 from ciu import workspace_env as we  # noqa: E402
 from ciu.deploy_pkg.profiles import Profile  # noqa: E402
 
+# CIU-160: ordinary tests pin the DERIVATION to a value; these fixtures exercise
+# the real one (a missing endpoint must still refuse), so they put it back.
+_REAL_DETECT_DOCKER_GID = we._detect_docker_gid
+
 ROOT_NAME = "offline-demo"
 
 ROOT_GLOBAL = """\
@@ -123,6 +127,7 @@ def no_docker_socket(monkeypatch):
         we, "_docker_socket_candidates",
         lambda: [str(Path("/nonexistent-ciu-248") / "docker.sock")],
     )
+    monkeypatch.setattr(we, "_detect_docker_gid", _REAL_DETECT_DOCKER_GID)
 
     def no_group(_name):
         raise KeyError("docker")
