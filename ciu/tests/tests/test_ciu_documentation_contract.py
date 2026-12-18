@@ -377,9 +377,10 @@ def test_workspace_identity_spec_keeps_export_and_authority_distinct():
 def test_release_gate_child_env_uses_repo_sources_and_matches_the_assay_lane(
     monkeypatch, tmp_path,
 ):
-    """The release gate (`cmru tester-gate -- run-ciu-tests.py`) runs in an image whose
-    installed cmru predates installer extensions; the pytest child must therefore put the
-    repo's own sources first, resolved from the script (not the cwd), as assay.toml does."""
+    """`run-ciu-tests.py` (the 100% helper for a local or manual full run; CIU-225 moved
+    the RELEASE step onto `run-gate ciu-gate`) must put the repo's own sources first,
+    resolved from the script (not the cwd), as assay.toml does — so an image whose
+    installed cmru predates installer extensions cannot shadow them."""
     monkeypatch.chdir(tmp_path)
     helper = runpy.run_path(str(REPO_ROOT / "run-ciu-tests.py"))
     env = helper["child_env"]({"PYTHONPATH": "/ambient", "KEEP": "1"})
