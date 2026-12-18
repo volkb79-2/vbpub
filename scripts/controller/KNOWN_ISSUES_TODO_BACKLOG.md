@@ -4546,3 +4546,88 @@ recovers the 219 B cut, which is a load-bearing sentence (`CIU-256 … is still 
 plainly`). `agctl` and `platform`/`wp-aio`/`rustdesk` blocks fit their caps and correctly gain nothing,
 which is the vacuous direction confirmed on production data. Default read byte-identical: agctl
 23,091 B before and after.
+
+## CTL-144 — `HANDOFF.md` has NO rotation at all: STATE sections rotate into an archive, handoff blocks never do, and the file grows without a ceiling in every role
+
+**State:** OPEN, MEASURED 2026-12-18 by the `rustdesk` project controller · **Severity:** medium
+(the newest block is capped and read correctly, so nothing is BROKEN today — but the persistence
+file grows forever, and `ctl compact` prepends to it on every compaction) · **Owner:** vbpub-ctl ·
+**Links:** `ctl-compact.py:13-19` (PERSIST: "the STATE section (appended, **rotating the oldest
+sections into the archive**)" — the same paragraph has no rotation clause for the HANDOFF),
+`ctl-state-prune.py:55-56` (the rotation marker regex is STATE-shaped only),
+`resume-read.sh` (reads the NEWEST block only), CTL-133, CTL-143
+
+**Measured.** Every role, `find .controller-state -name 'HANDOFF-archive*'` → **no such file
+anywhere**; no verb has a handoff-rotate form:
+- `.controller-state/HANDOFF.md` — **248,572 B, 22 blocks**
+- `.controller-state/platform/HANDOFF.md` — **421,105 B, 66 blocks**
+- `.controller-state/rustdesk/HANDOFF.md` — 29,646 B, 13 blocks
+- `.controller-state/edge/HANDOVER.md` — 35,495 B
+
+The asymmetry is in the code, not in the prose: `ctl compact`'s PERSIST step says STATE sections
+rotate and says nothing about blocks; `ctl state prune`'s selectors and its
+`# Sections above this line were rotated to …` marker are STATE-file concepts. So a controller
+that compacts 66 times — as `platform` has — carries every block it ever wrote, in a file no
+reader opens past the first one.
+
+**Why it matters now rather than eventually.** The blocks are how a role proves what it decided and
+when; they are the only place several binding decisions lived until they were relocated (this role's
+DEC-004 was one). An unrotated file is therefore not merely large, it is the sole archive, and
+`git`-free (`.controller-state` is gitignored) — so a `ctl state prune` fan-out, a `.git` clean or a
+host loss takes the lot. A rotation that PRESERVES (the CTL-133 rule: archive, never delete) is the
+fix.
+
+**Fix shape (do not build a second reader).** Teach the PERSIST step the SAME rotation it already
+performs for STATE, with the same guarantees: rotate blocks by WHOLE block beyond a retained
+window, write the exact removed text in order into `HANDOFF-archive.md`, prepend a one-line
+pointer naming it. The retained window should be chosen by the reader's own contract — `resume-
+read.sh` serves the newest ONLY, so a window of the newest few plus a pointer is sufficient and a
+"how many" is a knob, not a cap. `ctl persistence` should then REPORT the handoff slice the way it
+already reports STATE (bytes, declared vs effective, omitted) so the growth is visible at the point
+of use (CTL-137/138's rule). A witness: 5 blocks written, archive contains blocks 1-2 byte-identical,
+live file has 3-5 contiguous, pointer names the archive.
+
+**Interim:** nothing to do per role — the newest block is correct. Do not hand-edit a handoff file;
+this needs the verb so the numbering stays contiguous (see the operator's 2026-12-18 pruning rule,
+DEC-006 in `rustdesk/DECISIONS.md`: prune by DURABLE HOME — a rotated block's home must be an
+archive, never deletion).
+
+## CTL-145 — the controller PRIMER states the DECLARED STATE cap as if it were the one a reader applies, and carries no pruning doctrine at all: the two prompt sentences a controller acts on most are both incomplete
+
+**State:** OPEN, MEASURED 2026-12-18 by the `rustdesk` project controller, against
+`agctl/docs/CONTROLLER-PRIMER.md` and `scripts/controller/.env.controller` · **Severity:** medium
+(the primer is the one document every controller reads first, so a wrong number here is re-learned
+by every role independently — and this role proved it four times in one session) · **Owner:** the
+primer's owner (agctl docs) with the cap value owned by vbpub-ctl · **Links:**
+`CONTROLLER-PRIMER.md:75` ("**`STATE.md`** (cap 15,000 B)"), `.env.controller:403`
+(`RESUME_READ_CAP_STATE=15000`), `resume-read.sh:78-87` (`fit_caps` scales DOWN per role shape),
+CTL-137 (the same read-vs-use split inside `ctl compact`), CTL-138
+
+**Measured.** The primer says `STATE.md`'s cap is 15,000 B. On this role the reader reported
+**"STATE.md is 13934 B, cap 13125 B"** on a file the primer calls within cap. The 15,000 is the
+DECLARED value in `.env.controller`; `fit_caps` scales it proportionally once a role prints
+DECISIONS.md *and* a handoff block *and* update lines, which is the normal shape for every project
+controller. So the number a controller budgets against is systematically ~12% lower than the number
+the doctrine tells it to budget against, and the discovery always happens at the moment it is
+already over.
+
+**Second, and the more expensive half.** The primer's §3 covers what to WRITE and nothing about
+what to REMOVE, so every role reinvents pruning. The operator's rule exists and is better than
+anything in the primer (verbatim 2026-12-18: *"prune at the right time is more important, and
+always be careful that pruned things are really irrelevant now, that state does not contain things
+to be remembered like a decision/design reasoning... that should be somewhere else. ... it is a
+high-level forward-oriented controller decision."*) It reached the kit only as a CTL-133 appendix
+and one commit message, neither of which is on a controller's read path.
+
+**Fix shape (both halves are prose, not code).** (1) Quote the cap the READER applies, or say
+"15,000 B declared, scaled per role shape — `ctl persistence <role>` prints the one you will
+actually get", and make that command the instruction rather than a footnote. (2) Add two sentences
+of pruning doctrine to §3: *the test before removing a section is not its size but whether the fact
+has been relocated to a durable home; `ctl state prune` deletes without archiving (CTL-133), so an
+unrelocated decision is the one it eats.* A controller that reads only the primer should be able to
+prune correctly.
+
+**Witness for (1):** a test that reads `CONTROLLER-PRIMER.md`'s cap sentence and asserts it equals
+either `RESUME_READ_CAP_STATE` or a documented scaling note. Today the two disagree by 1,875 B and
+nothing compares them (the same class CTL-137 fixed for receipts and CTL-138 for the notifier — this
+is the third reader of that one number).
