@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from ciu import workspace_env  # noqa: E402
+from ciu import procutil, workspace_env  # noqa: E402
 
 
 def _result(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
@@ -34,8 +34,8 @@ def test_failed_docker_discovery_never_selects_stdout_as_physical_root(
     monkeypatch.delenv("PHYSICAL_REPO_ROOT", raising=False)
     monkeypatch.setattr(workspace_env, "_physical_root_from_mountinfo", lambda _root: None)
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
+        procutil,
+        "run_cmd",
         lambda *_args, **_kwargs: _result(returncode=1, stdout="/host/unrelated-repo\n", stderr="daemon down"),
     )
 
@@ -49,8 +49,8 @@ def test_failed_docker_inspect_never_exports_tmp_source(
     monkeypatch.delenv("HOST_MDT_TMP", raising=False)
     monkeypatch.setenv("DEVCONTAINER_NAME", "ciu-cockpit")
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
+        procutil,
+        "run_cmd",
         lambda *_args, **_kwargs: _result(returncode=1, stdout="/host/stale-tmp\n", stderr="not found"),
     )
 

@@ -20,7 +20,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from ciu import workspace_env as we  # noqa: E402
+from ciu import procutil, workspace_env as we  # noqa: E402
 from ciu import worktree  # noqa: E402
 
 _REAL_DETECT_DOCKER_GID = we._detect_docker_gid
@@ -40,7 +40,7 @@ def clean_environment(monkeypatch):
     def no_docker_command(argv, *_args, **_kwargs):
         raise AssertionError(f"preparation issued a docker command: {argv}")
 
-    monkeypatch.setattr(we.subprocess, "run", no_docker_command)
+    monkeypatch.setattr(procutil, "run_cmd", no_docker_command)
 
 
 @pytest.fixture

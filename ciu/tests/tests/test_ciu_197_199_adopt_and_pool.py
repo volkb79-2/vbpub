@@ -18,7 +18,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from ciu import worktree, workspace_env  # noqa: E402
+from ciu import procutil, workspace_env, worktree  # noqa: E402
 from test_ciu_worktree import _git, fake_generate_env, tmp_repo  # noqa: E402,F401
 
 
@@ -122,7 +122,7 @@ def _create_failing(monkeypatch, stderr):
     monkeypatch.delenv("CIU_TEST_SUITE", raising=False)
     monkeypatch.setattr(workspace_env, "_test_suite_gate_active", lambda: False)
     monkeypatch.setattr(workspace_env, "_docker_available", lambda: True)
-    monkeypatch.setattr(workspace_env.subprocess, "run", run)
+    monkeypatch.setattr(procutil, "run_cmd", run)
     return calls
 
 

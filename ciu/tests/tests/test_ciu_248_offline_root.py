@@ -33,7 +33,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from ciu import config_constants, config_model, deploy, engine  # noqa: E402
+from ciu import config_constants, config_model, deploy, engine, procutil  # noqa: E402
 from ciu import workspace_env as we  # noqa: E402
 from ciu.deploy_pkg.profiles import Profile  # noqa: E402
 
@@ -136,15 +136,26 @@ def no_docker_socket(monkeypatch):
 
     calls: list = []
     real_run = subprocess.run
+    real_run_cmd = procutil.run_cmd
 
-    def recording_run(argv, *args, **kwargs):
+    def _record(argv):
         calls.append(argv)
         executable = str(argv[0]) if isinstance(argv, (list, tuple)) and argv else ""
         if Path(executable).name == "docker":
             raise AssertionError(f"daemon call attempted on an offline lane: {argv}")
+
+    def recording_run(argv, *args, **kwargs):
+        _record(argv)
         return real_run(argv, *args, **kwargs)
 
+    def recording_run_cmd(argv, *args, **kwargs):
+        # CIU-233: the bounded capture seam is where a Docker probe would now
+        # appear, so the offline guard must intercept it too.
+        _record(argv)
+        return real_run_cmd(argv, *args, **kwargs)
+
     monkeypatch.setattr(subprocess, "run", recording_run)
+    monkeypatch.setattr(procutil, "run_cmd", recording_run_cmd)
     return calls
 
 

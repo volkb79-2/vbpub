@@ -17,7 +17,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from ciu import config_model, deploy, workspace_env  # noqa: E402
+from ciu import config_model, deploy, procutil, workspace_env  # noqa: E402
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -267,7 +267,7 @@ class TestOwnContainerAttach:
             return subprocess.CompletedProcess(argv, 0, "/naf-cockpit\n", "")
 
         monkeypatch.setattr(workspace_env, "_own_container_id", lambda: "c" * 64)
-        monkeypatch.setattr(workspace_env.subprocess, "run", fake_run)
+        monkeypatch.setattr(procutil, "run_cmd", fake_run)
         assert (
             workspace_env._resolve_own_container_name("dstdns-devcontainer-vb")
             == "naf-cockpit"
@@ -282,7 +282,7 @@ class TestOwnContainerAttach:
         assert workspace_env._resolve_own_container_name("x") == "x"
         monkeypatch.setattr(workspace_env, "_own_container_id", lambda: "c" * 64)
         monkeypatch.setattr(
-            workspace_env.subprocess, "run",
+            procutil, "run_cmd",
             lambda *_a, **_k: subprocess.CompletedProcess([], 0, "/x\n", ""),
         )
         assert workspace_env._resolve_own_container_name("x") == "x"
@@ -294,7 +294,7 @@ class TestOwnContainerAttach:
         own = "abcdef012345" + "0" * 52
         monkeypatch.setattr(workspace_env, "_own_container_id", lambda: own)
         monkeypatch.setattr(
-            workspace_env.subprocess, "run",
+            procutil, "run_cmd",
             lambda *_a, **_k: subprocess.CompletedProcess([], 0, "/naf-cockpit\n", ""),
         )
         assert workspace_env._resolve_own_container_name("abcdef012345") == "naf-cockpit"
@@ -312,7 +312,7 @@ class TestOwnContainerAttach:
         self, monkeypatch, capsys, result
     ):
         monkeypatch.setattr(workspace_env, "_own_container_id", lambda: "c" * 64)
-        monkeypatch.setattr(workspace_env.subprocess, "run", lambda *_a, **_k: result)
+        monkeypatch.setattr(procutil, "run_cmd", lambda *_a, **_k: result)
         assert workspace_env._resolve_own_container_name("x") == "x"
         out = capsys.readouterr().out
         assert "could not inspect this process's own container" in out
@@ -332,6 +332,6 @@ class TestOwnContainerAttach:
             calls.append(argv)
             return subprocess.CompletedProcess(argv, 0, "", "")
 
-        monkeypatch.setattr(workspace_env.subprocess, "run", fake_run)
+        monkeypatch.setattr(procutil, "run_cmd", fake_run)
         workspace_env._connect_devcontainer_to_network("net")
         assert calls[-1] == ["docker", "network", "connect", "net", "naf-cockpit"]

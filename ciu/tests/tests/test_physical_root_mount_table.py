@@ -187,7 +187,7 @@ class TestFallbackWhenMountinfoYieldsNothing:
         fake_result = subprocess.CompletedProcess(
             args=[], returncode=0, stdout="/workspaces\n", stderr=""
         )
-        with patch("ciu.workspace_env.subprocess.run", return_value=fake_result) as mock_run:
+        with patch("ciu.procutil.run_cmd", return_value=fake_result) as mock_run:
             result = _detect_physical_repo_root(Path("/workspaces/totally-unmounted-repo"))
 
         mock_run.assert_called_once()
@@ -202,7 +202,7 @@ class TestFallbackWhenMountinfoYieldsNothing:
         )
 
         with patch(
-            "ciu.workspace_env.subprocess.run", side_effect=FileNotFoundError()
+            "ciu.procutil.run_cmd", side_effect=FileNotFoundError()
         ):
             result = _detect_physical_repo_root(tmp_path / "some-native-repo")
 
@@ -484,7 +484,7 @@ class TestCiu257LabelMustDescribeTheRoot:
         the daemon answers ANOTHER project's origin folder -> the physical root
         is the install root itself, not that folder."""
         monkeypatch.setattr(
-            "ciu.workspace_env.subprocess.run", _fake_docker(label=_FOREIGN_ORIGIN)
+            "ciu.procutil.run_cmd", _fake_docker(label=_FOREIGN_ORIGIN)
         )
 
         physical_root = _detect_physical_repo_root(ciu257_install_root)
@@ -503,7 +503,7 @@ class TestCiu257LabelMustDescribeTheRoot:
         physical root silently propagates instead of failing.
         """
         with patch(_URLOPEN, side_effect=urllib.error.URLError("no network")), patch(
-            "ciu.workspace_env.subprocess.run", _fake_docker(label=_FOREIGN_ORIGIN)
+            "ciu.procutil.run_cmd", _fake_docker(label=_FOREIGN_ORIGIN)
         ):
             out = generate_ciu_env(ciu257_install_root)
 
@@ -535,7 +535,7 @@ class TestCiu257LabelMustDescribeTheRoot:
         deletion of the probe would break for every devcontainer consumer."""
         origin = ciu257_install_root.parent
         monkeypatch.setattr(
-            "ciu.workspace_env.subprocess.run",
+            "ciu.procutil.run_cmd",
             _fake_docker(label=f"{origin}\n"),
         )
 
@@ -557,7 +557,7 @@ class TestCiu257LabelMustDescribeTheRoot:
         root = origin / ".worktrees" / "feature"
         root.mkdir(parents=True)
         monkeypatch.setattr(
-            "ciu.workspace_env.subprocess.run", _fake_docker(label=f"{origin}\n")
+            "ciu.procutil.run_cmd", _fake_docker(label=f"{origin}\n")
         )
 
         assert _detect_physical_repo_root(root) == origin.resolve()
@@ -569,7 +569,7 @@ class TestCiu257LabelMustDescribeTheRoot:
         the non-ancestor label is REPORTED as rejected, with the reason and with
         PHYSICAL_REPO_ROOT named as the explicit override."""
         monkeypatch.setattr(
-            "ciu.workspace_env.subprocess.run", _fake_docker(label=_FOREIGN_ORIGIN)
+            "ciu.procutil.run_cmd", _fake_docker(label=_FOREIGN_ORIGIN)
         )
 
         _detect_physical_repo_root(ciu257_install_root)
@@ -587,7 +587,7 @@ class TestCiu257LabelMustDescribeTheRoot:
         """The daemon can report several containers' origins; each non-ancestor
         label is refused, and the report stays ONE line."""
         monkeypatch.setattr(
-            "ciu.workspace_env.subprocess.run",
+            "ciu.procutil.run_cmd",
             _fake_docker(label=f"{_FOREIGN_ORIGIN}\n/opt/another-project\n"),
         )
 
@@ -603,7 +603,7 @@ class TestCiu257LabelMustDescribeTheRoot:
         ancestor of the same root."""
         origin = ciu257_install_root.parent
         monkeypatch.setattr(
-            "ciu.workspace_env.subprocess.run",
+            "ciu.procutil.run_cmd",
             _fake_docker(label=f"{_FOREIGN_ORIGIN}\n{origin}\n"),
         )
 
@@ -617,7 +617,7 @@ class TestCiu257LabelMustDescribeTheRoot:
         a path. No rejection is reported either: nothing was rejected, because
         nothing was a candidate."""
         monkeypatch.setattr(
-            "ciu.workspace_env.subprocess.run",
+            "ciu.procutil.run_cmd",
             _fake_docker(
                 label="/no/such/origin\n",
                 returncode=1,
@@ -649,7 +649,7 @@ class TestCiu257ControlledWrong:
         from worktree import workspace_id_for_path
 
         monkeypatch.setattr(
-            "ciu.workspace_env.subprocess.run", _fake_docker(label=_FOREIGN_ORIGIN)
+            "ciu.procutil.run_cmd", _fake_docker(label=_FOREIGN_ORIGIN)
         )
         monkeypatch.setattr(
             "ciu.workspace_env._label_describes_repo_root",
@@ -685,7 +685,7 @@ class TestCiu257ControlledWrong:
         (it accepts anything), so the two arms' difference IS the constraint."""
         origin = ciu257_install_root.parent
         monkeypatch.setattr(
-            "ciu.workspace_env.subprocess.run",
+            "ciu.procutil.run_cmd",
             _fake_docker(label=f"{origin}\n"),
         )
         monkeypatch.setattr(
