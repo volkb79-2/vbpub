@@ -239,12 +239,17 @@ run_doctor --
 expect_rc 1 'a command line in controller.local.env'
 line '^FAIL env-file: the host override has lines that are not NAME=value assignments.*the loader REFUSES them' 'stray command'
 [[ ! -e $ROOT/PWNED ]] || fail 'the doctor must not execute a non-assignment line of controller.local.env'
-# The documented limit: the assignment parser EXPANDS a valid value, so a command substitution runs; refusing the
-# line is not a promise that no valid assignment can execute.
+# INVERTED for REVIEW-2026-12-14 holistic A9. This was the "documented limit": a valid
+# assignment still EXPANDED, so a command substitution RAN, and the docs were FORBIDDEN
+# from saying the env file is never executed. That is the defect -- a READ-ONLY doctor
+# ran the host file's commands. Measured 2026-12-18 before the fix: doctor created the
+# marker and still printed "host override parses (assignments only)". Now the
+# substitution is REFUSED, so the doctor must keep the text INERT and report the refusal.
 fixture env-substitution; printf 'SUBST=$(echo ran > %s)\n' "$ROOT/SUBST-RAN" >> "$H/.env.controller.local"
 run_doctor --
-[[ -e $ROOT/SUBST-RAN ]] || fail 'the documented limit changed: a valid assignment with a command substitution is no longer executed'
-! grep -qE 'refused, never executed|runs nothing' "$SCRIPT_DIR/../README.md" "$SCRIPT_DIR/../docs/CONFIGURATION.md" "$DOCTOR" || fail 'the docs claim the env file is never executed'
+expect_rc 1 'a host line with a command substitution is refused, not executed'
+[[ ! -e $ROOT/SUBST-RAN ]] || fail 'the doctor EXECUTED a host file command substitution (A9)'
+line '^FAIL env-file: .*uses command substitution' 'the doctor reports the substitution refusal as an env-file finding'
 grep -qF 'PARSED as NAME=value assignments by lib.sh' "$DOCTOR" || fail 'the doctor header must say that the host file is parsed, not sourced'
 grep -qF 'PARSED (not sourced as a script) by' "$SCRIPT_DIR/../docs/CONFIGURATION.md" || fail 'CONFIGURATION must say that the host file is parsed, not sourced'
 fixture env-expansion; printf 'BROKEN=${CONTROLLER_CONFIG_TEST_MISSING:?still unset}\n' >> "$H/.env.controller.local"
