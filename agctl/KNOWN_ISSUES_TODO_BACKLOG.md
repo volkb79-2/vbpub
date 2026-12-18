@@ -4737,6 +4737,12 @@ complete-looking document whose prohibitions or units are entirely below the fol
 top notice that head mode lacks), `.env.controller:391` (`RESUME_READ_TOTAL=28000`), `:397`
 (`RESUME_READ_CAP_PLAN=1500`), AGC-43 (the plan is READ — this is about WHAT of it is read)
 
+**Caps quoted in this entry are the UNSCALED ones.** The fixture uses a minimal state root with one plan slice, where
+`fit_caps` does not engage and the slice prints `cap 1500 B` (the configured `RESUME_READ_CAP_PLAN`). A REAL topic role
+prints its plan under a scaled cap — measured 2026-12-18 at `cap 1312 B` for both `rustdesk` and `agctl`, because the
+role's total slice caps exceed `RESUME_READ_TOTAL` and every cap is reduced proportionally. Both numbers are correct for
+their own configuration; do not read the fixture's 1500 as stale against your role's 1312.
+
 **Measured (fixture, reproducible).** A role state with a 1573 B `plan.yaml` whose `forbidden:` block begins at byte
 1500. `RESUME_READ_STATE=<fixture> resume-read.sh fixture` prints the narrative, cuts at 1500 B sharing the word
 `something`, and then appends
