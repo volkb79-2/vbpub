@@ -4430,9 +4430,9 @@ should say which providers are MEASURED and which are unknown.
 OpenDesign/DeepSeek controller it under-keeps the cache; nobody should read "the keepalive stopped
 pinging" as "the cache is cold".
 
-## AGC-66 — agctl's code supports `pi` ONLY while the operator declared Claude the first-grade harness: no `claude` adapter row exists — FIXED, gating on merge
+## AGC-66 — agctl's code supports `pi` ONLY while the operator declared Claude the first-grade harness: no `claude` adapter row exists — FIXED, MERGED `a94deabc7`
 
-**State:** FIXED on branch `agc66-claude-adapter-20261218` at `8ec8c3716`, GATING on the merge ·
+**State:** FIXED and MERGED to origin/main as `a94deabc7` (merge commit, TWO parents `eec12246a`+`5b45cce2e` verified) ·
   `a5814dc3a` is certified PASS/verified (`rgw-20261218T063133-p1261199-tests-v1001`) and the
   restore head `fb6baedf5` also PASS/verified; ALL THREE called-for mutants came back FAIL
   (`70173e682` claude row removed, `740877e44` stale `DIALECTS` literal, `db2df43ab` `check()`
