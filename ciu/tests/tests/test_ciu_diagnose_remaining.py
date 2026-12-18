@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 
 import pytest
 
@@ -15,12 +15,27 @@ def test_run_uses_bounded_text_subprocess_boundary(monkeypatch):
         calls.append((argv, kwargs))
         return CompletedProcess(argv, 0, "containers", "")
 
-    monkeypatch.setattr(diagnose.subprocess, "run", fake_run)
+    monkeypatch.setattr(diagnose.procutil, "run_cmd", fake_run)
 
     result = diagnose._run(["docker", "ps"])
 
     assert result.stdout == "containers"
-    assert calls == [(["docker", "ps"], {"text": True, "capture_output": True, "check": False})]
+    assert calls == [(["docker", "ps"], {"timeout": diagnose._DOCKER_QUERY_TIMEOUT_SECONDS})]
+
+
+def test_a_query_that_does_not_answer_is_a_failed_probe_naming_its_bound(monkeypatch):
+    def timed_out(argv, **kwargs):
+        raise TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(diagnose.procutil, "run_cmd", timed_out)
+
+    result = diagnose._run(["docker", "ps"])
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == "docker did not answer within 30s"
+    with pytest.raises(RuntimeError, match="docker did not answer within 30s"):
+        diagnose._inspect(None)
 
 
 def test_inspect_scopes_project_and_reports_failed_probes(monkeypatch):
