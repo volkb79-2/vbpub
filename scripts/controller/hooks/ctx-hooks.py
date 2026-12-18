@@ -1752,20 +1752,33 @@ def force_decision(
     if used <= grace:
         return None
     own = plan_path(state, role)
+    # WHERE a scratch file may go, NAMED. The message used to tell the agent "Write/Edit under your
+    # scratchpad dir" passes without ever saying where that is, so an agent that did not know guessed
+    # `/tmp`, was denied, and lost the compaction (CTL-140, operator-reported 2026-12-18). A deny that
+    # names a permission must name the path it grants, or the permission is unusable.
+    scratch = hook.get("scratchpad_dir")
+    scratch_note = (
+        f"and under your scratchpad dir ({scratch})"
+        if isinstance(scratch, str) and scratch
+        else "and a scratchpad dir was NOT supplied by this harness, but you need none (the payload is STDIN)"
+    )
     return (
         f"FORCED YIELD: the context is {fill // 1000}k (limit {force // 1000}k) and the {grace}-call grace is used, so "
-        "this tool call is denied. Do this now, nothing else: (1) write the handover with the controller-handover "
-        "skill or by hand: a HANDOFF.md block and your role's OWN plan file. "
-        f"{plan_refusal_note(hook, state, role, role_source)} "
-        f"These pass and are NOT counted: Write/Edit under {state} and of {own}, Write/Edit under your scratchpad "
-        "dir, Read under the state dir, any plan file and scripts/controller/, the Skill tool for "
-        "controller-handover, `ctl compact` (the atomic verb), and the FALLBACK launch below. "
-        "(2) THEN hand all four elements to that verb in ONE call, with the payload on STDIN: it writes "
-        "every file under the state dir, checks them and launches the helper detached itself, so neither "
-        "a deny nor an auto-compaction can leave the handover half-written. Its payload is one "
-        "'=== HANDOVER ===' block, one '=== GUIDANCE ===' section (EMPTY is the normal case), one "
-        "'=== PROMPT ===' and one '=== STATE ==='. Start from this line, append your payload, then a "
-        "line that is only SPEC:\n"
+        "this tool call is denied. Do this now and nothing else: (1) COMPOSE the handover TEXT -- the "
+        "controller-handover skill (or your own judgement) tells you what belongs in it -- and DO NOT WRITE "
+        "FILES for it. The `ctl compact` call below WRITES the handoff block, the STATE, the guidance and "
+        "the resume prompt itself, so you create NO file. Its `--guidance`/`--prompt` arguments are bare "
+        f"file names INSIDE {state} that it writes from your payload: nothing needs to exist beforehand. "
+        f"Writing to /tmp or anywhere else is denied. {plan_refusal_note(hook, state, role, role_source)} "
+        f"These pass and are NOT counted: Write/Edit under {state}, of {own}, {scratch_note}, "
+        "Read under the state dir, any plan file and scripts/controller/, the Skill tool for "
+        "controller-handover, and this ONE `ctl compact` call. "
+        "(2) Give it ONE payload on STDIN, four section markers in this order: one '=== HANDOVER ===' "
+        "block, which must be a NEW '## RESUME HERE #N' where N is the NEXT number (the verb REFUSES one "
+        "that is already applied), so read the handoff first if you are unsure; one '=== GUIDANCE ===' "
+        "(EMPTY is the normal case); one '=== PROMPT ===' that begins with a FIRST ACTION; and one "
+        "'=== STATE ===' holding the WHOLE new state, because the file is REPLACED and anything you leave "
+        "out is gone. Start from this line, append your payload, then a line that is only SPEC:\n"
         f"{controller_dir()}/ctl compact --pane \"$TMUX_PANE\" --state-dir {state} "
         "--guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'\n"
         "(3) end the turn. Every other tool call is denied until the context is below the limit again. "

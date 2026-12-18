@@ -58,6 +58,9 @@ def load_prune_module():
 def compact():
     module = load_module()
     module.read_caps_cache = module.read_caps(DEFAULTS)
+    # AGC-71/T1: the EFFECTIVE caps come from the same authority. A test that calls a receipt
+    # function directly must set both caches, exactly as `main()` does for the verbs.
+    module.read_geometry_cache = module.read_geometry_config(DEFAULTS)
     return module
 
 
@@ -93,6 +96,115 @@ def test_a_missing_cap_key_is_a_refusal_not_a_guess(compact, tmp_path):
         compact.read_caps(broken)
 
 
+# ── AGC-71/T1: ONE cap authority, and the EFFECTIVE cap decides ────────────────
+# `resume-read.sh` SCALES every cap down when the slices a role prints would exceed
+# RESUME_READ_TOTAL. `ctl compact` used to certify its receipt against the DECLARED cap, so a
+# successor already read a smaller file than the verb promised (measured 2026-12-18: a 2,975 B
+# block "within" 3,000 while the reader printed it at 2,625). These witness the arithmetic and
+# the both-caps receipt.
+
+def test_fit_caps_reproduces_the_readers_measured_arithmetic(compact):
+    """The ONE arithmetic, pinned to the geometry measured on 2026-12-18 (AGC-71/D1).
+
+    A role WITH a DECISIONS.md prints nine slices whose DECLARED caps sum to 32,000; against
+    RESUME_READ_TOTAL=28,000 the reader's `fit_caps` scales every cap down. These are the numbers
+    `resume-read.sh` prints, and a receipt that names only the declared cap certifies a file the
+    reader has already begun to cut.
+    """
+    config = compact.read_geometry_config(DEFAULTS)
+    declared = [config["caps"][name] for name in compact.TOPIC_SLICES]
+    assert sum(declared) == 32000, declared
+    fitted = dict(zip(compact.TOPIC_SLICES, compact.fit_caps(declared, config["total"])))
+    assert fitted == {
+        "state": 13125, "plan": 1312, "block": 2625, "updates": 1050, "successor": 1312,
+        "prime": 2625, "headings": 262, "section8": 2187, "decision_file": 3500,
+    }, fitted
+
+
+def test_effective_caps_names_the_shape_the_reader_prints(compact):
+    """A topic WITHOUT a DECISIONS.md spends no decision share (the reader sets `decision_cap=0`),
+    so nothing scales; main prints seven slices and no STATE slice at all. A fix that always
+    printed the smaller number would break both."""
+    config = compact.read_geometry_config(DEFAULTS)
+    with_decisions = compact.effective_caps("agctl", True, config)
+    assert with_decisions["state"] == 13125 and with_decisions["block"] == 2625
+    without = compact.effective_caps("agctl", False, config)
+    assert without["state"] == 15000 and without["block"] == 3000
+    assert "decision_file" not in without
+    main = compact.effective_caps("main", False, config)
+    assert main["block"] == 3000 and main["plan"] == 1500 and "state" not in main
+
+
+def test_the_refusal_set_does_not_grow_with_the_geometry_keys(compact, tmp_path):
+    """The steer of 2026-12-18: `ctl compact`, `ctl relaunch-run` and `ctl state prune` share
+    `read_caps`, so a newly REQUIRED key would make every relaunch and every prune die on a host
+    defaults file that lacks it -- a hard boundary on an ADVISORY cap. The geometry keys are read
+    non-refusingly: absent means unknown, never a guess."""
+    required = tmp_path / "defaults"
+    required.write_text(
+        "RESUME_READ_CAP_BLOCK=3000\nRESUME_READ_CAP_STATE=15000\nRESUME_READ_CAP_PRIME=3000\n"
+        "CTL_RELAUNCH_IDLE_TRIES=10\nCTL_RELAUNCH_POLL_SECONDS=2\n"
+        "CTL_RELAUNCH_DEAD_TRIES=30\nCTL_RELAUNCH_EXIT_TRIES=60\n",
+        encoding="utf-8")
+    assert compact.read_caps(required)["state"] == 15000
+    geometry = compact.read_geometry_config(required)
+    assert geometry["total"] is None, geometry
+    assert "RESUME_READ_TOTAL" in geometry["missing"], geometry
+    assert geometry["caps"]["plan"] is None, geometry
+
+
+def test_the_block_receipt_reports_both_caps_and_the_effective_one_decides(compact, state_dir):
+    """D1's measured false certification, reproduced: a 2,975 B block was reported `within_cap`
+    against its declared 3,000 B while the reader printed it at 2,625 B. A receipt that names only
+    the declared cap hides that the other exists; the one that decides `within_cap` is the one the
+    reader applies."""
+    block = "## RESUME HERE #4 (2026-12-16T00:00Z, x) SUPERSEDES #3\n\n" + ("b" * 2900) + "\n"
+    result = compact.prepend_handover_block(state_dir / "HANDOFF.md", block,
+                                            role="agctl", has_decisions=True)
+    assert result["cap"] == 3000
+    assert result["effective_cap"] == 2625
+    assert 2625 < result["block_bytes"] <= 3000, result
+    assert result["within_declared_cap"] is True
+    assert result["within_cap"] is False, \
+        "the receipt certified the block against a cap the reader does not apply"
+
+
+def test_the_state_receipt_reports_both_caps_and_never_refuses(compact, state_dir):
+    """D1's STATE half, and T2's advisory cap: a state INSIDE its declared 15,000 B cap but
+    OUTSIDE the reader's 13,125 B one is WRITTEN and REPORTED, never refused."""
+    decisions = state_dir / "DECISIONS.md"
+    decisions.write_text("## DEC-001 - a rule\nstatus: binding\n", encoding="utf-8")
+    archive = state_dir / "STATE-archive.md"
+    state = state_dir / "STATE.md"
+    padding = "C" * 13000
+    result = compact.append_state_section(state, "## newest\n\n" + padding + "\n", archive, decisions)
+    assert result["bytes"] <= 15000, result
+    assert result["cap"] == 15000 and result["effective_cap"] == 13125, result
+    assert result["within_declared_cap"] is True and result["within_cap"] is False, result
+    assert result["over_effective_cap"] is True, result
+    assert padding in state.read_text(encoding="utf-8"), "the section was cut instead of written"
+
+
+def test_the_geometry_report_names_over_effective_and_inside_declared(compact):
+    """The report a controller reads BEFORE compacting. The list that matters is the one the old
+    receipt could not produce: files INSIDE their declared cap but OUTSIDE the effective one -- the
+    silent-invisibility case."""
+    config = compact.read_geometry_config(DEFAULTS)
+    report = compact.geometry_report("agctl", True, [
+        ("handoff_block", "/h", "block", 2975),
+        ("state", "/s", "state", 11618),
+        ("plan", "/p", "plan", 16746),
+        ("decisions", "/d", "decision_file", 3900),
+    ], config)
+    assert report["files"]["handoff_block"]["effective_cap"] == 2625
+    assert report["files"]["state"]["effective_cap"] == 13125
+    assert report["files"]["plan"]["effective_cap"] == 1312
+    assert report["over_effective_cap"] == ["handoff_block", "plan", "decisions"], report
+    assert report["inside_declared_outside_effective"] == ["handoff_block", "decisions"], report
+    assert report["files"]["state"]["within_cap"] is True, report
+    assert report["files"]["state"]["over_declared_cap"] is False, report
+
+
 def test_the_block_is_prepended_and_must_be_the_next_number(compact, state_dir):
     block = state_dir / "block.md"
     block.write_text("## RESUME HERE #4 (new)\n\nFIRST ACTION: none.\n", encoding="utf-8")
@@ -115,7 +227,8 @@ def test_the_block_cap_applies_to_the_newest_block_not_the_file(compact, state_d
     assert result["bytes"] > result["cap"], "the file is over the block cap; that must not matter"
     oversized = "## RESUME HERE #13\n\n" + ("y" * (compact.read_caps_cache["block"] + 10)) + "\n"
     result = compact.prepend_handover_block(state_dir / "HANDOFF.md", oversized)
-    assert result["within_cap"] is False, "an oversized BLOCK must be reported, and compact() refuses on it"
+    assert result["within_cap"] is False, "an oversized BLOCK must be reported; the cap refuses nothing"
+    assert result["geometry"]["over_effective_cap"] is True
 
 
 def test_a_skipped_or_repeated_block_number_is_refused(compact, state_dir):
@@ -405,17 +518,23 @@ def test_rotation_of_events_only_says_nothing_about_decisions(compact, state_dir
     assert result["decision_warning"] is None, result
 
 
-def test_a_newest_section_that_alone_exceeds_the_cap_is_refused(compact, state_dir):
+def test_a_newest_section_past_the_cap_is_written_and_reported_not_refused(compact, state_dir):
     """Rotation removes OLDER sections; it must never be asked to cut the one being written.
 
     A fixture with an oversized OLDER section rotates it out and succeeds (see the rotation test).
-    The refusal case is the NEW section alone being past the cap: there is then nothing to
-    rotate, and truncating it would hand a successor half a section.
+    AGC-71/T2: when the NEW section alone is past the cap there is nothing to rotate, and the cap is
+    ADVISORY (DEC-001/DEC-002) -- so the section is WRITTEN WHOLE and the receipt names it over its
+    cap. Until 2026-12-18 this raised, refusing to record a controller's own state over a number the
+    operator explicitly made advisory: the controller could keep NOTHING rather than keep more than
+    a cap.
     """
     archive = state_dir / "STATE-archive.md"
     oversized = "## too big\n\n" + ("C" * 200000) + "\n"
-    with pytest.raises(compact.Refusal, match="NEWEST section plus the rotation pointer"):
-        compact.append_state_section(state_dir / "STATE.md", oversized, archive)
+    result = compact.append_state_section(state_dir / "STATE.md", oversized, archive)
+    assert result["bytes"] > result["cap"], result
+    assert result["within_cap"] is False and result["over_effective_cap"] is True, result
+    assert oversized.rstrip("\n") in (state_dir / "STATE.md").read_text(encoding="utf-8"), \
+        "the newest section was cut instead of written whole"
 
 
 def test_a_plan_only_call_writes_nothing(compact, state_dir):
@@ -441,22 +560,25 @@ def test_a_plan_only_call_writes_nothing(compact, state_dir):
         'the planned size does not account for the section it was given'
 
 
-def test_a_state_refusal_leaves_the_handoff_untouched(compact, state_dir, monkeypatch):
-    """A5's measured defect: the handover block was written, THEN STATE refused, so the caller was
-    told nothing happened while a new block number had already landed -- and the retry then failed
-    the "next block must be #N+1" check. Planned first means a STATE refusal leaves HANDOFF
-    byte-identical.
+def test_a_planning_refusal_leaves_the_handoff_untouched(compact, state_dir, monkeypatch):
+    """A5's measured defect: the handover block was written, THEN the planning half refused, so
+    the caller was told nothing happened while a new block number had already landed -- and the
+    retry then failed the "next block must be #N+1" check. Planned first means a refusal in the
+    planning half leaves HANDOFF byte-identical.
+
+    The CAP is no longer a refusal (AGC-71/T2), so this witness moves onto the refusal that SURVIVES: a
+    handover block NUMBER (#9 where HANDOFF holds #3). Renamed from
+    `test_a_state_refusal_leaves_the_handoff_untouched`, which pinned the removed cap refusal; the A5
+    property it guards is unchanged and must keep a witness.
     """
     handoff = state_dir / "HANDOFF.md"
     before = handoff.read_bytes()
-    state = state_dir / "STATE.md"
     archive = state_dir / "STATE-archive.md"
-    oversized = "## too big\n\n" + ("C" * 200000) + "\n"
     block_file = state_dir / "block.md"
-    block_file.write_text("## RESUME HERE #4 (2026-12-14T18:00Z, x) SUPERSEDES #3\n\nnew body.\n",
+    block_file.write_text("## RESUME HERE #9 (2026-12-14T18:00Z, x) SUPERSEDES #3\n\nnew body.\n",
                           encoding="utf-8")
     section_file = state_dir / "section.md"
-    section_file.write_text(oversized, encoding="utf-8")
+    section_file.write_text("## newest\n\nB\n", encoding="utf-8")
     guidance_file = state_dir / "guidance.txt"
     guidance_file.write_text("do the compaction\n", encoding="utf-8")
     prompt_file = state_dir / "prompt.txt"
@@ -471,10 +593,10 @@ def test_a_state_refusal_leaves_the_handoff_untouched(compact, state_dir, monkey
         "--prompt-text", str(prompt_file), "--state-text", str(section_file),
         "--defaults", str(DEFAULTS),
     ])
-    with pytest.raises(compact.Refusal, match="NEWEST section plus the rotation pointer"):
+    with pytest.raises(compact.Refusal, match="#4"):
         compact.compact(args)
-    assert handoff.read_bytes() == before, 'the handoff gained a block before STATE refused'
-    assert not archive.exists(), 'the archive was written before STATE refused'
+    assert handoff.read_bytes() == before, 'the handoff gained a block before the planning half refused'
+    assert not archive.exists(), 'the archive was written before the planning half refused'
 
 
 def test_the_report_separates_launch_restart_and_prompt(compact, state_dir, monkeypatch, tmp_path):
@@ -1598,26 +1720,30 @@ def test_the_claim_file_cannot_be_named_as_a_write_target(compact, state_dir):
 
 
 def test_a_refusal_changes_zero_bytes_and_frees_the_block_number(compact, state_dir, monkeypatch):
-    """END-TO-END A5: a cap refusal leaves the state dir byte-identical, claim included.
+    """END-TO-END A5: a refusal leaves the state dir byte-identical, claim included.
 
-    `test_a_state_refusal_leaves_the_handoff_untouched` pins the HANDOFF half only, and it predates
-    the claim: a refusal that left the claim behind would still trip every later run. This one
-    compares the WHOLE directory (the claim file included) and then proves the retry works -- the
-    block number the refusal must not consume is still #4, so the corrected second run lands it.
+    `test_a_planning_refusal_leaves_the_handoff_untouched` pins the HANDOFF half only, and it
+    predates the claim: a refusal that left the claim behind would still trip every later run. This
+    one compares the WHOLE directory (the claim file included) and then proves the retry works --
+    the block number the refusal must not consume is still #4, so the corrected second run lands it.
+
+    The refusal is the one that SURVIVES AGC-71/T2: a handover block NUMBER (#9 where HANDOFF holds
+    #3). The cap refuses nothing any more, so the old `NEWEST section plus the rotation pointer`
+    witness moved here (and to `test_a_newest_section_past_the_cap_is_written_and_reported_not_refused`).
     """
     spec = _spec_file(state_dir, _PAYLOAD.format(compact=COMPACT))
     monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
     argv = _decisions_argv(state_dir, spec)
-    # A STATE section past the cap is refused in the PLANNING half: the oldest refusal the ordering
-    # fix deliberately keeps refusing, which is what makes it the right witness. Its own file name,
-    # because `_spec_file` always writes `spec.md` and the retry below must read the FITTING payload.
-    oversized = state_dir / "oversized-spec.md"
-    oversized.write_text(_PAYLOAD.format(compact=COMPACT).replace("B\n", "B" * 200000 + "\n"),
-                         encoding="utf-8")
+    # A handover block that SKIPS the next number is the refusal the planning half still decides.
+    # Its own file name, because `_spec_file` always writes `spec.md` and the retry below must read
+    # the FITTING payload.
+    misnumbered = state_dir / "misnumbered-spec.md"
+    misnumbered.write_text(_PAYLOAD.format(compact=COMPACT).replace(
+        "## RESUME HERE #4", "## RESUME HERE #9"), encoding="utf-8")
     before = _outcomes(compact, state_dir)
-    with pytest.raises(compact.Refusal, match="NEWEST section plus the rotation pointer"):
+    with pytest.raises(compact.Refusal, match="#4"):
         compact.compact(compact.build_parser().parse_args(
-            argv[:argv.index("--spec") + 1] + [str(oversized)]))
+            argv[:argv.index("--spec") + 1] + [str(misnumbered)]))
     assert _outcomes(compact, state_dir) == before, "a refusal changed the state directory"
     assert "## RESUME HERE #3" in (state_dir / "HANDOFF.md").read_text(encoding="utf-8")
     # AND THE RETRY: the same state dir, a payload that fits, lands block #4. If the refusal had

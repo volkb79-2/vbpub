@@ -11,7 +11,20 @@ WITHDRAWN issue means the claimed product behavior was removed or never
 adopted after its premise was disproved; it must not remain described as a
 shipped capability.
 
-Last updated: 2026-12-17 — **CIU-249 carve (b)/(c) FIXED IN THIS BRANCH (PKG-8)** (mode
+Last updated: 2026-12-18 — **CIU-256 FILED: a RELEASED defect in ciu 7.30.0.** CIU-249 carve (c-ii)
+passes the CIU **config model** where the **Compose** service set belongs, so the mode-transition
+sweep's selection is always empty and it removes every container of the project — including the ones
+`docker compose up` created and waited healthy. A `--mode` run therefore never writes its receipt and
+its caller waits out the full timeout. Filed from a real acceptance run of the published
+`wp-aio-v0.1.1` bundle (see the CIU-256 section for the log, the cause and the fix direction).
+
+2026-12-18 — **CIU-256 FIXED IN THIS BRANCH (PKG-13, `685eb85b0`)**: the transition's selection is derived
+from the Compose documents the run hands to compose (base render plus every mode overlay, one parse shared
+with the S16.9 ownership labels), and an indeterminate or empty selection refuses instead of removing
+everything; the real-model-shape fixture and the honest-ordering witnesses land with it. A real `--mode`
+integration run to its receipt is still the acceptance this ticket asked for.
+
+2026-12-17 — **CIU-249 carve (b)/(c) FIXED IN THIS BRANCH (PKG-8)** (mode
 memory, the repeat refusal and the transition's residue ownership ship together; SPEC S7.12,
 `docs/CONSUMERS.md` §29 and `docs/DESIGN-GUIDE.md` carry the rule, the four-flow table and the
 reasoning). 2026-12-16 — **CIU-250 and CIU-251 FIXED IN THIS BRANCH (PKG-1)** (filed earlier the
@@ -672,10 +685,10 @@ entries.
 | CIU-159 | Worktree create/rm should snapshot and delete the project's declared CoW paths | — | OPEN |
 | CIU-160 | Derive `docker_gid` from the effective Docker socket and remove the `DOCKER_GID` input/export | — | FIXED IN THIS BRANCH (PKG-7, 2026-12-17); gid `stat`ed from the effective socket (no group name, no export), `getgrnam("docker")` gone, no alias, refusal names every path + both escapes; test + live probe |
 | CIU-161 | Worktree create fails multi-root preparation on a missing Docker gid and ignores `--branch` | — | FIXED 2026-11-05 |
-| CIU-162 | `ciu env generate` creates unused consumer networks; `ciu up --dry-run` creates a network and attaches the devcontainer | — | OPEN |
+| CIU-162 | `ciu env generate` creates unused consumer networks; `ciu up --dry-run` creates a network and attaches the devcontainer | — | FIXED IN THIS BRANCH (PKG-11, 2026-12-18): the network step is split and a dry run REPORTS it (`workspace_env.plan_workspace_network`, SPEC S2.8e); `env generate`, including a worktree's preparation children, creates no unused consumer-stack network; `tests/tests/test_ciu_162_165_dry_run_purity.py`; live consumer-stack probe not run |
 | CIU-163 | A standalone CIU root that is not a git repository cannot generate its environment or deploy | — | FIXED in branch `ciu-pkg6-s16-git-shape-20261217` (unreleased; the Git-derived facts are recorded as ABSENT) |
 | CIU-164 | The S6.5 root-helper preflight blocks hostdir creation in a devcontainer | — | FIXED 2026-11-05 |
-| CIU-165 | A dry run creates operator-owned hostdirs that break the next real run | — | OPEN |
+| CIU-165 | A dry run creates operator-owned hostdirs that break the next real run | — | FIXED IN THIS BRANCH (PKG-11, 2026-12-18): the dry run takes CIU-227's pre-existing `plan_only` `create_hostdirs` path (witnessed, no code change); `tests/tests/test_ciu_162_165_dry_run_purity.py` |
 | CIU-166 | Moving between a worktree and the primary changes identity, names and volumes without a supported way to preserve them | — | OPEN |
 | CIU-167 | A new CIU root present only in a linked worktree fails the unconditionally derived primary-root budget probe | — | FIXED in branch `ciu-pkg6-s16-git-shape-20261217` (unreleased; operator decision 2026-12-17, option (a): absent policy = no cap, no lock) |
 | CIU-168 | Remote verbs require generated local machine facts and a committed control checkout | — | FIXED 2026-11-05 |
@@ -721,16 +734,16 @@ entries.
 | CIU-213 | Tests must scope process-wide `os.*` syscall fakes to the descriptor or path under test | Not rated in the entry | OPEN 2026-11-12 (the observed hazards are fixed on the pytest 9.2 audit branch) |
 | CIU-214 | `ciu down --dir PATH` rejects flags that `ciu down --help` lists (`--yes`, `--phases`, `--i-understand-this-is-protected`) | Minor | FIXED 2026-11-18 (`6776a1a0f`, verified an ancestor of origin/main 2026-12-17) |
 | CIU-215 | Linked-worktree exec runners rendered by CIU 7 lack the git common-dir mount, so every assay lane fails with GIT_FAILED | Major | FIXED 2026-11-18 in ciu 7.26.0 (opt-in `[<stack>.linked_worktree] git_common_dir`; live probe passed, see the entry) |
-| CIU-216 | `ciu worktree create` renders no `ciu.global.toml` when `DOCKER_HOST` is unset and the socket is at a non-default path | Minor | OPEN 2026-11-13 |
+| CIU-216 | `ciu worktree create` renders no `ciu.global.toml` when `DOCKER_HOST` is unset and the socket is at a non-default path | Minor | PARTIAL IN THIS BRANCH (PKG-11, 2026-12-18): the ciu half is the prepare-only INFO naming `ciu render`/`ciu up` (`tests/tests/test_ciu_216_create_info_names_the_renderer.py`); the early refusal is a cross-project request in run-gate-project (vbpub-core) |
 | CIU-217 | The KSM ELF verifier accepts a program-header table whose declared entry size is zero (`e_phentsize = 0`) | Minor | OPEN 2026-11-13 (strict xfail `test_zero_program_header_entry_size_is_refused` records it) |
 | CIU-218 | `ciu host enroll` cannot install an opt-in forced-command key for the fleet campaign runner | Major | FIXED 2026-11-27 in this branch (CIU-218 fix round 1) |
-| CIU-219 | The packaged ciu skills have no grammar or coverage oracle, so a released verb can be absent from the text a consumer's agent reads | Minor | OPEN 2026-11-15 |
+| CIU-219 | The packaged ciu skills have no grammar or coverage oracle, so a released verb can be absent from the text a consumer's agent reads | Minor | FIXED IN THIS BRANCH (PKG-10, 2026-12-18): `tests/tests/test_ciu219_skill_surface.py` (SPEC S10.9) |
 | CIU-220 | Subprocess output loops wait for pipe EOF and can hang after the child has exited | High for unattended runs | FIXED IN THIS BRANCH (P-core-10) for `run_cmd` + Compose-up; CIU-233 owns the remaining 17 captured sites |
-| CIU-221 | `ciu up --dir` applies no profile `topology_overrides` to the per-stack render, unlike profile-mode `ciu up` after CIU-208 | Medium | OPEN 2026-11-18 |
+| CIU-221 | `ciu up --dir` applies no profile `topology_overrides` to the per-stack render, unlike profile-mode `ciu up` after CIU-208 | Medium | FIXED IN THIS BRANCH (PKG-11, 2026-12-18): `up --dir` carries the profile's accumulated `topology_overrides` over its own chain (SPEC S3.12 item 1, S7.4); `tests/tests/test_ciu_221_dir_topology_overrides.py`; `env_overrides`/`compose_profiles` stay open |
 | CIU-222 | `ciu up` in a standalone, non-git instance directory (the PWMCP instance a cockpit image ships) aborts at the S16.3 git requirement, and a bare `git init` still fails (no `HEAD`) | Minor | FIXED in branch `ciu-pkg6-s16-git-shape-20261217` (unreleased; option (a), measured possible) |
 | CIU-223 | The four CIU-215 tests leave git auto-maintenance children behind, so assay's R0 subreaper reports a leaked process tree | Major for CIU R2 baselines | FIXED 2026-11-18 (`132f7bebb`; tests only) |
 | CIU-224 | ciu's `SeverityStream` is a private copy of the severity renderer (with the KI-184 defect) instead of cli-extended's shared renderer | Minor | FIXED IN THIS BRANCH (P-core-10) |
-| CIU-225 | ciu's release gate still runs `cmru tester-gate`, which is being retired (cmru KI-191) | Minor | OPEN 2026-11-24 |
+| CIU-225 | ciu's release gate still runs `cmru tester-gate`, which is being retired (cmru KI-191) | Minor | PARTIAL IN THIS BRANCH (PKG-10, 2026-12-18): the coverage gate is `run-gate ciu-gate`; the enroll half stays OPEN (the P-core-11 design note decides its isolated Docker daemon) |
 | CIU-226 | A site override can replace a hook list the defaults require, silently dropping a stack's validator hook | Medium | FIXED IN THIS BRANCH (PKG-9, 2026-12-18); the new `hooks-required` stage (S9.1a) |
 | CIU-227 | `ciu up` (also `--dry-run`) creates hostdirs before the S6.5 precondition check refuses | Medium | FIXED IN THIS BRANCH (P-core-11) |
 | CIU-228 | `ciu up --dir <relative> --root-folder <root>` fails with `[no-ciu-root]`; how a relative `--dir` resolves with `--root-folder` is undefined | Minor | FIXED IN THIS BRANCH (CIU-254 package, 2026-12-18); SPEC S1.1c states the cwd rule and `engine._invocation_path` resolves `--dir` once at parse time; the entry's "joined twice" claim is withdrawn by measurement (no join of `--dir` and `--root-folder` exists) |
@@ -752,6 +765,7 @@ entries.
 | CIU-252 | A mode overlay's own services carry no CIU ownership label, so `ciu down` in a worktree refuses to stop the containers its own `ciu up --mode` started | High for worktree instances using `--mode` | FIXED in branch `ciu-pkg6-s16-git-shape-20261217` (unreleased; both causes: the root-independent record lookup and the merged service set) |
 | CIU-253 | PKG-5's `/run/lock` ownership check refuses the STANDARD sticky world-writable `/run/lock` (mode 1777, `0o1777 & 0o022 == 0o022`), so every `ciu host enroll` fails on a normal host and the `enroll` lane cannot pass: the lock-directory guard treated world-writable as unsafe without asking whether the sticky bit protects it | High (blocks any ciu release whose gate runs the enroll lane) | FIXED and RELEASED 2026-12-17 in **ciu 7.29.0** (tag `ciu-v7.29.0` -> `4d36883e4`, promoted `679e842bc`; fix `fd6137fb2`, docs `0cf324a0e`); the enroll lane passed inside the release gate (`11 passed, 155 deselected`, verdict PASS) and the fix also ships in that release's `get.py` asset, which is where `installer/enroll.py` lives |
 | CIU-254 | A VENDORED ciu cannot find its own project root: `resolve_env_root` only tries `--root-folder` or a walk ABOVE the caller, and a vendored instance's root is BELOW it — so a consumer bundle invoked as documented (`<root>/bin/wp-aio init`, no `cd`) refuses `[no-ciu-root]` | High for any project that VENDORS ciu in its own root (blocks the documented install command) | FIXED IN THIS BRANCH (2026-12-18); S1.1b's vendored anchor (`<venv>/.ciu-root`, or the install root's unique marker child) sits between the flag and the walk at BOTH resolver sites, stale/inert by rule; READER only — no in-tree installer writes the opt-in marker |
+| CIU-256 | CIU-249 carve (c-ii)'s mode-transition sweep is handed `merged.get("services")`, the CIU **configuration** model, which has no top-level `services` key (services are phase entries: `[deploy.phases.phase_1] services = [{path,name,enabled}]`). It is therefore always empty, so no container passes the `service in selected` filter and the sweep removes **every container of the project — including the ones `docker compose up` created and waited healthy seconds earlier**. A mode run's one-shot job is killed before it writes its receipt, so the caller waits out its full timeout | **High — RELEASED DEFECT**: shipped in ciu 7.30.0 (`e3e4e75db`, contained in tag `ciu-v7.30.0`). Blocks EVERY `--mode` run; `wp-aio` is the only estate project with modes, so no wp-aio instance can complete `init`/`configure` on 7.30.0 | **FIXED-gating** (2026-12-18, `685eb85b0`; filed by the `wp-aio` project controller, measured on a published `wp-aio-v0.1.1` root) |
 
 
 The approved milestone decisions and serial package order are in
@@ -5985,6 +5999,29 @@ shows up in later cleanup, and a name collision across checkouts is the class be
 **Amendment (2026-11-24, from vbpub-edge, tls-edge/vss acceptance on r1002, ciu 7.26.0).** `ciu env generate` on a native host also creates unused networks for consumer stacks (`jitsi-server-8t8og4-863dot-network`, `fluxer-server-8t8og4-yjhhex-network`). They remain after `ciu down`. The close test should cover a consumer stack's network, not only the devcontainer attachment.
 
 **Amendment (2026-11-26, ciu 7.28.0).** `ciu env generate` still creates unused networks for consumer stacks. This reproduces the same side effect. Source: `/workspaces/vbpub/.controller-state/edge/reports/P-edge-11b-400-report.md`, sections 7 and 12 (V2). The close test must confirm that `env generate` creates no unused consumer-stack networks.
+
+**Disposition (PKG-11, this branch — FIXED, unreleased).**
+The step is SPLIT as the entry's Design asks. `workspace_env.plan_workspace_network`
+(`ciu/src/ciu/workspace_env.py:1394`) is the pure derivation: it stats the endpoint and INSPECTS
+the existing network and membership, prints `PLAN_NETWORK_CREATE` / `PLAN_NETWORK_CONNECT`
+(defined :1387-1388), and issues no `docker network create` or `docker network connect`.
+`ensure_workspace_network(plan_only=...)` (:1624) stops at it (:1675), and every dry-run
+entry point passes `plan_only`: `engine.py:3028` (single-stack `--dir --dry-run`) and
+`engine.py:3850` (the shipped path). `ciu env generate` — and the per-root `env generate` a
+worktree preparation runs (`worktree.py:2168` and `:2174`) — takes
+`bootstrap_env_init(report_only=True)` (`workspace_env.py:2745`, called :2811 from
+`deploy.py:6790` with `report_only=True`), so it creates no unused
+CONSUMER-STACK network either. The real `ciu up` still creates the network and attaches this
+devcontainer, naming the exact container; `_prepare_only` (CIU-141) is a real start's preparation
+and is unchanged. SPEC S2.8e and `docs/CIU.md` "What is read-only, and about what" state the
+contract. Oracle: `tests/tests/test_ciu_162_165_dry_run_purity.py` records zero mutating calls on
+the fake client for `env generate` and `up --dry-run`, and the real-run positive still requires
+them. **Limit, stated rather than papered over:** the 2026-11-26 amendment asks the close test to
+confirm `env generate` leaves no unused CONSUMER-STACK network. That is covered STRUCTURALLY (the
+verb now takes the plan-only path, including its worktree-preparation children), but the original
+live vss/edge host case was NOT re-run; a live before/after `docker network ls` probe belongs to
+the controller, not this package.
+
 ## CIU-163 — a standalone CIU root that is not a git repository cannot run `ciu env generate` or `ciu up`
 
 **Status: OPEN (filed 2026-11-04, found while packaging tls-edge as a get.py instance).**
@@ -6106,6 +6143,17 @@ real run.
 **Acceptance criteria.** After `ciu up --dry-run` the project directory contains no new `vol-*` entries; a second dry-run and then a real run behave the same as a run without the first.
 
 **Related.** CIU-162 (other dry-run side effects).
+
+**Disposition (PKG-11, this branch — FIXED, unreleased).**
+The behaviour is the pre-existing CIU-227 `plan_only` path of `engine.create_hostdirs`
+(`ciu/src/ciu/engine.py:884`, called :3118 with `plan_only=dry_run and not _prepare_only`): resolve, validate, report
+`Would create: <path> (<uid>:<gid>, <mode>)`, create nothing; the S6.3/S6.6 refusals and the S6.2
+absolute-physical rewrite still apply. This package changes no product code here — it WITNESSES
+that the dry run takes it, which is what the entry's Acceptance criteria asks: the oracle
+(`tests/tests/test_ciu_162_165_dry_run_purity.py`) runs two real `ciu up --dry-run` passes, then
+the REAL Step-8 step and a second real pass, against a control stack that never ran a dry run;
+no `vol-*` entry appears, and the real run does not refuse. `docs/CIU.md` lists hostdir creation
+among what a dry run does not do.
 
 ## CIU-166 — moving a project from a worktree to the primary checkout changes its instance id, project name and named volumes, with no way to keep them
 
@@ -7090,13 +7138,29 @@ test.
 
 ## CIU-216 — `ciu worktree create` renders no `ciu.global.toml` when `DOCKER_HOST` is unset and the Docker socket is at a non-default path
 
-**Status:** OPEN (filed 2026-11-13; 2026-11-18 analysis: `ciu worktree create` without `--up` is prepare-only by design and never renders `ciu.global.toml` (CIU-161, `worktree.py` `_docker_network_exists`: "preparing a checkout does not need Docker"; with no Docker socket creation deliberately continues with an INFO instead of failing); only `ciu up` / `render` (`create --up`, `worktree up`) write it. The defect is therefore late and unnamed: the consumer that needs the rendered file (a run-gate exec-mode lane) fails on infrastructure without naming the missing file or the command that produces it; reshaped 2026-11-18 from "create must render it"); severity: minor, unclear late failure. Found in netcup-api-filter on CIU 7.25.0 (a clean environment with `env -i`, socket at a non-default path). Not re-reproduced on 7.25.1.
+**Status:** PARTIAL (filed 2026-11-13; its run-gate half is filed as **RG-343**
+in `run-gate-project/KNOWN_ISSUES_TODO_BACKLOG.md` and is not re-filed here; 2026-11-18 analysis: `ciu worktree create` without `--up` is prepare-only by design and never renders `ciu.global.toml` (CIU-161, `worktree.py` `_docker_network_exists`: "preparing a checkout does not need Docker"; with no Docker socket creation deliberately continues with an INFO instead of failing); only `ciu up` / `render` (`create --up`, `worktree up`) write it. The defect is therefore late and unnamed: the consumer that needs the rendered file (a run-gate exec-mode lane) fails on infrastructure without naming the missing file or the command that produces it; reshaped 2026-11-18 from "create must render it"); severity: minor, unclear late failure. Found in netcup-api-filter on CIU 7.25.0 (a clean environment with `env -i`, socket at a non-default path). Not re-reproduced on 7.25.1.
 
 **Observed.** `ciu worktree create` finished and created the checkout and its identity file, but the worktree had no `ciu.global.toml`, so run-gate lanes for it failed on infrastructure instead of on the code. Setting `DOCKER_HOST` to the socket, or copying a sibling's rendered file, restored it. The command printed no error.
 
 **Wanted.** The consumer that needs the rendered `ciu.global.toml` (a run-gate exec-mode lane reading it) refuses early, naming the missing file, the command that produces it (`ciu render`, or `ciu up`) and, when `DOCKER_HOST` is unset with no default socket, the missing Docker endpoint and `DOCKER_HOST=unix:///path/to/docker.sock`. `ciu worktree create` stays prepare-only; its existing INFO may additionally say that `ciu.global.toml` is rendered later by `ciu render`/`ciu up`.
 
 **Close when.** A lane run in a freshly created worktree that has no `ciu.global.toml` ends with a refusal naming the file and the producing command (not a late infrastructure failure), and a test pins that message under a clean environment (`DOCKER_HOST` unset, socket at a non-default path). Which project (run-gate or ciu) owns the refusal is to be decided when this is carved.
+
+**Disposition (PKG-11, this branch — SPLIT; the ciu half FIXED, unreleased; the run-gate half is NOT in this package).**
+The entry's Close-when leaves ownership open; the decision is to SPLIT it. The ciu half is
+`worktree._report_docker_endpoint_for_preparation` (`ciu/src/ciu/worktree.py:6476`): the
+prepare-only INFO now says `ciu.global.toml` is rendered later by `ciu render` or `ciu up`, and it
+keeps naming every socket path it tried plus `DOCKER_HOST`. `create` stays prepare-only (CIU-161)
+and adds NO refusal, because a refusal naming the file, the producing command and
+`DOCKER_HOST=unix:///path/to/docker.sock` belongs to the consumer that needs the file. An offline
+root (S2.8b) gets no endpoint line at all. Oracle:
+`tests/tests/test_ciu_216_create_info_names_the_renderer.py` pins the sentence, the socket paths,
+`DOCKER_HOST`, the offline negative and that `create` still needs no Docker.
+The run-gate half — the early refusal naming the missing file and the producing command — is NOT
+in this package: it belongs to `run-gate-project/` (vbpub-core) as a cross-project request the
+controller files there, named here rather than silently dropped. CIU-216 therefore does not close
+on this branch alone; its Close-when still needs that lane-run refusal, so this entry is PARTIAL.
 
 ## CIU-217 — KSM ELF verifier accepts a zero-sized program-header entry declaration
 
@@ -7183,9 +7247,13 @@ No live host action is part of CIU-218.
 
 ## CIU-219 — the packaged ciu skills have no grammar or coverage oracle
 
-**Status:** OPEN (filed 2026-11-15 during the estate-wide skills refresh);
-severity: minor (documentation drift, no product behaviour). Contrast CMRU
-KI-171, which has the grammar half of this oracle and lacks the coverage half.
+**Status:** FIXED and merged (filed 2026-11-15 during the estate-wide skills
+refresh); severity: minor (documentation drift, no product behaviour). Fixed by
+`tests/tests/test_ciu219_skill_surface.py` (commit `ba03f3a13`): the grammar
+oracle (every documented command resolves to a registered verb path and uses
+only that path's options) and the coverage oracle (every registered leaf verb is
+documented or exempted with a NAMED covering skill), each witnessed failing in
+both directions against the packaged skills.
 
 **Observed.** `ciu skills install|check` bind the INSTALLED copy to the packaged
 one (`cli_extended.skills`), and that is all that is verified. No test parses the
@@ -7209,6 +7277,33 @@ nobody documented.
 **Close when.** Mutating a documented flag and deleting a documented verb each
 turn the test red, the refreshed 7.25.1 text passes unchanged, and
 `ciu skills check` still reports the installed copies current.
+
+**Disposition (PKG-10, this branch — FIXED, unreleased, 2026-12-18).**
+`tests/tests/test_ciu219_skill_surface.py` + SPEC S10.9. It reads CODE SPANS ONLY
+(fenced blocks and inline backticks) from both packaged SKILL.md files, resolves
+each `ciu ...` command against `cli_registry.build_cli()` (delegates included, so
+`ciu env print` / `ciu worktree create` are judged by their own group's grammar),
+and refuses any option that verb path does not accept. Coverage requires each
+registered LEAF verb in `ciu-cli` or in a DECLARED `EXEMPTIONS` entry naming the
+skill that covers it — and asserts that skill really documents it, so an entry
+cannot hide drift. Non-vacuity comes first: file identity (the skills are read
+from beside the module that REGISTERED the grammar, with `src` pinned ahead of any
+installed wheel — measured: the cockpit's installed ciu 7.29.1 wheel shadowed
+`src` and the first run "failed" on text that was not in the file), a per-skill
+command COUNT, and a named verb each. Close-when evidence, all three directions
+measured: mutating `--healthcheck` to `--healthchecks` in ciu-cli turns the
+options arm red ONLY; deleting the `ciu provenance` example turns the coverage
+arm red (`ciu provenance: in no skill, not exempted`); registering an
+undocumented, unexempted verb turns the same arm red
+(`ciu shadowprobe: in no skill, not exempted`). The negative arms were also shown
+to DEPEND on the implementation: an out-of-repo plugin neutering the flag
+decision (`flag_is_accepted -> True`) makes the mutated-flag run green again, and
+one neutering the reader (`documented_commands -> []`) reds on the COUNT first.
+The refreshed text passes unchanged after the two human-shaped corrections the
+parser found and could not fix: `ciu health` (retired in 7.20, now
+`ciu status --gate`) is no longer presented as a command, and `ciu skills
+list`/`ciu skills uninstall` (registered, in neither skill) are now documented in
+ciu-cli's environment block. R2 is a later campaign.
 
 ## CIU-220 — subprocess output loops wait for pipe EOF and can hang after the child has exited
 
@@ -7235,13 +7330,29 @@ supplies the close-when holder and guard evidence.
 
 ## CIU-221 — `ciu up --dir` applies no profile `topology_overrides` to the per-stack render
 
-**Status:** OPEN (filed 2026-11-18); severity: Medium. Split from CIU-208 and CIU-205: CIU-205 deliberately derived only the S3.12 selection facts for `ciu up --dir`, and the CIU-208 fix covers profile-mode `ciu up` only. CIU-208 is fixed on main (fix commit `8d8dd2ed3`, merged as `66db19734`), unreleased.
+**Status:** FIXED and merged (filed 2026-11-18; fix `4c4df0cd6` in
+`tests/tests/test_ciu_221_dir_topology_overrides.py`, SPEC S7.4 updated);
+severity: Medium. Split from CIU-208 and CIU-205: CIU-205 deliberately derived only the S3.12 selection facts for `ciu up --dir`, and the CIU-208 fix covers profile-mode `ciu up` only. CIU-208 is fixed on main (fix commit `8d8dd2ed3`, merged as `66db19734`), unreleased.
 
 **Observed.** `engine.single_stack_ciu_context` (`ciu/src/ciu/engine.py`, CIU-205) resolves the checkout's default selection and returns only the `ciu` facts (`selected_profiles`, `deployed_stacks`); its docstring says the profile's env/topology overrides and compose profiles are not applied. `ciu up --dir PATH` therefore renders the stack from the global chain on disk, so a template reading `topology.services.<name>.<key>` receives the disk-chain value even when the checkout's selected profile overrides it. Profile-mode `ciu up` carries the accumulated override into `engine.main_execution` after the CIU-208 fix (new `topology_overrides` parameter, deep-merged over the rendered chain's `topology`), but the `--dir` path passes none, so the two paths now disagree for the same selection. The limit is currently documented, not refused: `ciu/docs/SPEC.md` S3.12 item 1 says `--dir` "still applies no profile `env_overrides`, `compose_profiles` or `topology_overrides`" (the parenthetical there now points to S7.4 for the profile-mode behaviour).
 
 **Wanted.** The `--dir` path carries the resolved profile's `topology_overrides` into the per-stack render exactly like profile mode: the same accumulated override, deep-merged over the topology of the chain that stack renders, so keys the profile does not override keep that chain's value. Whether `--dir` should also apply `env_overrides` and `compose_profiles` is a separate decision and is not part of this entry; SPEC S3.12 item 1 and S7.4 are updated to state whichever contract results.
 
 **Close when.** A test with the CIU-208 fixture (`ciu/tests/tests/test_ciu_208_profile_topology_overrides.py`) driven through `ciu up --dir` renders the profile-overridden value, and a controlled-wrong implementation that passes no override on the `--dir` path renders the disk-chain value and fails the oracle; a nested-global-chain layer stays effective; and SPEC S3.12 no longer says `--dir` applies no `topology_overrides`.
+
+**Disposition (PKG-11, this branch — FIXED, unreleased).**
+`engine.single_stack_selection` (`ciu/src/ciu/engine.py:3685`) now returns the S3.12 facts AND the
+resolved profile's ACCUMULATED `topology_overrides`; `single_stack_ciu_context` (:3718) stays the
+facts-only wrapper, and the engine call site (:2925) passes the override into the per-stack
+render, deep-merged OVER the topology that stack's own global chain rendered — so a key the
+profile does not override keeps the chain's value, including a committed chain LAYER between the
+repo root and the stack. An explicit `topology_overrides` argument still wins. SPEC S3.12 item 1
+and S7.4 now state the contract instead of the "applies no `topology_overrides`" limit.
+Oracle: `tests/tests/test_ciu_221_dir_topology_overrides.py` drives the CIU-208 fixture through
+`ciu up --dir`: the render shows the profile-overridden value, the no-profile control shows the
+disk-chain value, and a nested layer stays effective. The `env_overrides` / `compose_profiles`
+half is DELIBERATELY still open and is stated as open in SPEC S3.12 item 1 and S7.4; the entry
+declares it a separate decision.
 
 ## CIU-222 — `ciu up` in a standalone, non-git instance directory aborts at the S16.3 git requirement
 
@@ -7325,13 +7436,46 @@ decoration. The cli-extended floor is 0.8.0. Multi-line prefix, colour,
 
 ## CIU-225 — ciu's release gate still runs `cmru tester-gate`
 
-**Status:** OPEN (filed 2026-11-24); severity: Minor.
+**Status:** PARTIAL (filed 2026-11-24); severity: Minor. **Fixed half:** `ciu/cmru.toml`'s
+`[steps.run-tests]` coverage command is `run-gate ciu-gate --base origin/main`, the
+lane this repository declares, instead of `cmru tester-gate` + `run-ciu-tests.py`.
+**Open half, named and pinned:** the isolated `enroll` lane still runs through
+`cmru tester-gate` (needs a run-gate DinD sidecar or a host-mode lane, the P-core-11
+design note's decision), so a ciu release does NOT yet run entirely without that
+retired verb.
 
 **Observed.** `ciu/cmru.toml` runs the release gate through `cmru tester-gate`. cmru is retiring that verb (cmru KI-191): deprecated in the next cmru minor, removed in the next major with KI-182, and frozen until then.
 
 **Wanted.** `ciu/cmru.toml` runs `run-gate ciu-gate` plus the chosen `enroll` lane. The `enroll` and `ciu-run-os-integration` lanes need an isolated Docker daemon without cmru: a run-gate DinD-sidecar environment, or a host-mode lane on a remote worker with its own daemon. That is decided in the P-core-11 design note.
 
 **Close when.** A ciu release runs without `cmru tester-gate`, and the enroll lane passes on its chosen host. Implementation: P-core-11 (T2).
+
+**Disposition (PKG-10, this branch — PARTIAL, unreleased, 2026-12-18).**
+The COVERAGE half is closed: `ciu/cmru.toml` `[steps.run-tests]` command 0 is now
+`["run-gate", "ciu-gate", "--base", "origin/main"]`, the lane `run-gate.toml` declares at
+`[lanes.ciu-gate]` (environment `tester-unified`, assay lane `ciu-gate`, R0+R1+R3
+at the global `--cov-fail-under=100`). Measurement behind it, taken from the
+INSTALLED tools rather than from config: `run-gate --list` (run-gate 25.10.0) lists
+`ciu-gate` as a lane it provides in `tester-unified`, and `cmru --help`
+(cmru 8.2.1) still lists `tester-gate`, so nothing declares a name that cannot
+run. run-gate starts the lane's declared environment itself, so the step no longer
+needs a cmru wrapper, and `scripts/check_run_gate_wheel.py` left THAT command with
+it (it compared the wheel installed inside tester-unified against the checkout, and
+that wheel no longer executes anything here; the enroll command keeps it). The lane
+refuses a dirty tree; a release worktree is clean.
+The comparison BASE is PKG-10 residue, measured live on 2026-12-18: the lane DELEGATES
+its base (`run-gate` will not derive one), and CMRU's isolated release candidate is a
+durable branch with NO upstream, so `cmru release ciu` failed its `run-tests` step with
+`lane 'ciu-gate' verdict NOT_RUN; reason no-base`, exit 3. The step therefore also names
+`--base origin/main` — a REF, not a SHA: the candidate's own fetch leaves `origin/main` at
+the commit the candidate was cut from, while a recorded SHA goes stale at the next
+candidate. The pinned argv test (`tests/tests/test_ciu_host_enroll.py`) and SPEC S18.9
+carry the same claim.
+The ENROLL half stays OPEN and is NAMED IN THE CONFIG, not dropped: command 1 still
+runs `cmru tester-gate --enable-docker`, because the `enroll` lane needs an isolated
+Docker daemon and choosing between a run-gate DinD sidecar and a host-mode lane on
+a remote worker is the P-core-11 design note's decision. No daemon was improvised.
+The gate's verdict on this branch is the controller's, not the package's.
 
 ## CIU-226 — An override can replace a hook list the defaults require
 
@@ -7424,7 +7568,8 @@ precondition its foreign ownership now requires before the first directory exist
 
 ## CIU-228 — a relative `--dir` with `--root-folder` fails with `[no-ciu-root]`
 
-**Status:** OPEN (filed 2026-11-24, from vbpub-edge; judged a bug, not a vss limit); severity: Minor.
+**Status:** FIXED and merged (filed 2026-11-24, from vbpub-edge; fix `b08a8e06d`
+plus SPEC S1.1c, whose rule the CIU-254 package completed); severity: Minor.
 
 **Observed.** `ciu up --dir voice-screen-share/fluxer-server --root-folder <checkout>` fails with `[no-ciu-root]`; the root and `--dir` appear to be joined twice. `--dir` alone, from the checkout root, works. SPEC S1.1 says an explicit `--root-folder` wins and that the walk starts at "cwd or --dir". It does not define how a RELATIVE `--dir` resolves when `--root-folder` is given (relative to the cwd, or to the root).
 
@@ -9044,3 +9189,184 @@ partial run plus a config refusal.
 preflight, and the per-stack check already makes the single-stack path correct. Acceptance for the
 fix: a fixture root with two stacks and a completed `repeat = "refuse"` mode on the SECOND stack
 starts neither stack and exits 2 naming it.
+
+## CIU-256 — the mode-transition sweep removes the containers `docker compose up` just started
+
+**Status:** **FIXED-gating** (2026-12-18, `685eb85b0`, branch `pkg13-ciu256`; filed 2026-12-18 by the
+`wp-aio` project controller). **Severity: High — this is a
+RELEASED defect**, shipped in **ciu 7.30.0** as CIU-249 carve (c-ii) (`e3e4e75db`, 2026-12-17T21:24Z,
+contained in tag `ciu-v7.30.0`). Full write-up with the measured log and container evidence:
+`.controller-state/wp-aio/reports/ciu-249-c-ii-sweeps-every-service-20261218.md`.
+
+### Measured
+
+On a freshly installed `wp-aio-v0.1.1` root (published assets, real `get.py`, ciu 7.30.0,
+`INSTANCE_ID=2nqhkw`), `bin/wp-aio init` from the instance root:
+
+```text
+  [COMPOSE]  Container wp-aio-2nqhkw-cli-init Started
+[SUCCESS] Docker compose up completed
+[INFO] [CIU-249] mode transition to 'init': removed 3 container(s) the new render no longer
+       selects: wp-aio-2nqhkw-wordpress, wp-aio-2nqhkw-cli-init, wp-aio-2nqhkw-db
+wp-aio: waiting up to 1800s for the init one-shot receipt      <- never arrives
+```
+
+`docker ps -a --filter name=wp-aio-2nqhkw` is empty immediately afterwards; the two named volumes
+survive. The same stack on 7.29.0 completed its receipt with no sweep line, so this is a 7.30.0
+regression, not a consumer defect.
+
+### Cause
+
+`engine.py:3630`, inside `if mode is not None:`
+
+```python
+selected_services=(merged.get("services") or {}),
+```
+
+`merged` is `config_model.deep_merge(global_config, stack_config)` (`engine.py:3039`) — the CIU
+**config model**, which has NO top-level `services` key: services are phase entries
+(`[deploy.phases.phase_1] services = [{path, name, enabled}]`; wp-aio declares exactly that). The
+only top-level `services` the codebase knows is the **Compose** one (`engine.py:1959`,
+`oneshot.py:57`), on compose TEXT. So the expression is always `None`, `selected` is always empty,
+and `engine.py:1385`'s `if not service or service in selected: continue` filters nothing out — every
+container of the project is removed. The rendered Compose text that answers the question is already
+in scope as `rendered_compose` (`engine.py:3362`/`:3369`).
+
+Compose sets `oneoff=False` on services it creates itself, so the `oneoff` exemption does not
+protect the install job; and the project-match and ownership-label refusals all PASS because the
+value they compare against is EMPTY rather than wrong.
+
+### Why the tests missed it
+
+`tests/tests/test_ciu_249_mode_transition.py` calls `reconcile_mode_residue` DIRECTLY with a
+`selected_services=("wordpress", "db")` helper — the helper is right in isolation, the **call site**
+is what is wrong. Nothing in the suite exercises the engine's own argument.
+
+**And one witness CERTIFIES the defect.** `tests/tests/test_ciu_249_mode_record.py:350` asserts
+`set(sweep.calls[0]["selected_services"]) == {"normalmarker"}` — but `_pipeline`'s default fixture
+(`:78`, not `:80`) INJECTS that key itself:
+
+```python
+merged = {"services": {"normalmarker": {}}, "ciu": {}, "deploy": {}}
+```
+
+The decisive fact: the CONFIG model never carries a top-level `services` (its only `services` is
+nested under `linked_worktree`), and this fixture puts one there. `normalmarker` itself is legitimate
+Compose-text vocabulary — `test_ciu_249_modes.py:62` uses it correctly as a service inside a
+rendered document, asserted present at `:270` and absent at `:303` — so the fixture is not naming a
+fictitious service, it is naming a real one in the WRONG DOCUMENT. That is what makes the assertion
+pin a value production can never produce, and why the suite is green while every mode run destroys
+its stack.
+
+**THE HONEST-ORDERING RULE IS UNENCODED.** The sweep is replaced WHOLESALE at `:88`
+(`monkeypatch.setattr(engine, "reconcile_mode_residue", sweep)`), so the pairing in
+`test_a_mode_change_sweeps_the_previous_renders_residue` (`:335`) — `result["status"] == "success"`
+plus `"removed 1 container(s) ..."` plus `document["completed"]` gaining `configure` (`:356`) — is
+asserted against a stub that always reports one removal and never touches Docker. `sweep.removed =
+["app-config-installer-1"]` (`:343`) even names an INSTALLER, the exact job CIU-256 kills. A test
+of this shape cannot distinguish a legitimate residue sweep (a service the PREVIOUS mode declared)
+from the defect (services Compose just created). Two cheap assertions would encode the rule without
+Docker: `selected_services` is non-empty, and the removed set is DISJOINT from the services Compose
+reported healthy.
+
+**LINE NUMBERS HERE ARE ANCHORED, NOT PORTABLE.** All citations above were measured on the file as
+committed at `2f15d48d9` (439 lines; byte-identical to `c37bce965`). While the fix is uncommitted,
+an implementer's worktree shifts every one of them — measured by the ciu owner: the same stub sat at
+`:123`, the same test at `:370`, the same `sweep.removed` at `:382`, in a tree carrying the in-progress
+fix. So a brief must RE-MEASURE these at its own base instead of quoting them, and a report must say
+which tree its numbers came from. The identifiers to re-find are stable: the
+`monkeypatch.setattr(engine, "reconcile_mode_residue", sweep)` line, the test NAME, and the
+`app-config-installer-1` literal — note it appears TWICE (`:289` in a different test and `:343` in
+this one), so a bare grep hit is not the citation.
+
+**`test_ciu_249_modes.py` is the model of what the fix should look like.** It already builds a
+Compose document with a service literally named `normalmarker` and asserts on the RENDER.
+`test_ciu_249_mode_record.py` should derive `selected_services` the same way — from a rendered
+Compose text — instead of inventing a `services` table in the CONFIG model, which is a key that
+model never has.
+
+**The fix must therefore widen this witness to the REAL model shape** (phase entries, no top-level
+`services`), not merely change the call site — otherwise the fabricated field returns.
+
+Verified independently by the peer `vbpub-ciu`, who found it; I re-read the lines and ran the grep.
+
+### Fix (do not re-derive it)
+
+Pass what Compose will actually create. Either parse `rendered_compose` for its service names, or
+reuse the merged view `write_ownership_overlay` already builds (verified line by line:
+`engine.py:2318` builds `parts` from the compose doc plus each `merged_compose_texts` entry, and
+`:2327-2330` unions `part.get("services")` across them — it reads services off the COMPOSE
+DOCUMENTS, never the config model; that is the mechanical answer sitting ~300 lines above the
+wrong one). One helper returning that union, used by BOTH call sites, keeps CIU-256 and CIU-252's
+label requirement in step instead of remembered.
+**Do not fall back to `{}` on a parse failure**: an empty set is precisely the silent
+"remove everything" this defect produced; refuse the transition, per the helper's own "everything
+INDETERMINATE refuses" doctrine.
+
+Acceptance for the fix: a witness that drives the CALL SITE (or asserts the argument is non-empty
+whenever the render has services), plus an integration run of a real `--mode` stack to its receipt.
+
+### SECOND FACET — the doomed run still records the mode as COMPLETED
+
+Measured on a FRESH root (`INSTANCE_ID=5we2n9`, same published bundle, first-ever `ciu up`):
+the sweep fired exactly as above, the one-shot job never ran, the receipt never appeared — and yet
+`stack/.ciu/mode-record.json` says
+
+```json
+{ "completed": { "init": "2026-12-18T13:28:24Z" },
+  "last": { "at": "2026-12-18T13:28:24Z", "mode": "init", "repeat": "refuse" } }
+```
+
+So a run that installed NOTHING leaves a `repeat = "refuse"` mode recorded as completed. The
+operator's remedy (`ciu down`, then re-run) does not clear it — `down` deliberately keeps the
+record — so the next `init` refuses with exit 2 against a site that does not exist. Recovery today
+requires deleting the record by hand, which is exactly the uninstall `ciu down` promises NOT to be.
+
+This is NOT independent of the main defect and needs no separate fix IF the sweep is corrected: the
+record is written after the sweep (`engine.py:3636-3641`), so making the transition a no-op for
+services that were just created restores the honest ordering. It is recorded here because it makes
+the MAIN defect's reproducibility worse than "one failed run" — the second attempt cannot even reach
+Compose, so a triage reader who retries sees a different (and misleading) error than the sweep.
+
+Cause of the misjudgement: `record_success` is called on `docker_result["status"] == "success"`, i.e.
+Compose's own exit status, and the transition is treated as reconciled merely because the sweep
+returned without raising. A sweep that removed services which `docker compose up` had just reported
+healthy is not a reconciliation, and the caller should not be told the mode completed.
+
+### FIXED IN THIS BRANCH (PKG-13) — `685eb85b0`
+
+The sweep is now TOLD what the new render selects, derived from the COMPOSE documents the run hands
+to compose: `rendered_compose` (already scoped by CIU-117) plus every rendered mode overlay — the
+exact `-f` set `compose_file_args` receives. `engine.rendered_service_names` is called at the Step 16
+call site, the last point where that set is complete: earlier would miss an overlay, later would be
+after the containers exist. Nothing there reads the config model.
+
+The union is not a second copy of the ownership fragment's loop: `_compose_merge_parts` /
+`_compose_service_names` were EXTRACTED from `write_ownership_overlay` (which read services off
+the compose documents rather than the config model) and are now used by BOTH call sites, so the services compose
+creates, the services the fragment labels and the services a transition keeps are one set. The
+ownership path keeps its tolerant parse (a non-mapping document costs a label, never a container);
+`strict=True` is what a REMOVAL decision uses.
+
+Everything INDETERMINATE refuses the transition BEFORE any removal, per the helper's own doctrine —
+including an EMPTY selection, which is the value the old expression produced: an unparseable
+document, a document that is not a Compose mapping, a `services` block that is not a mapping, or a
+render that declares no service at all. The refusal names `ciu down`/`ciu clean` as the explicit
+uninstall.
+
+Witnesses (`tests/tests/test_ciu_249_mode_record.py`, `tests/tests/test_ciu_256_mode_selection.py`):
+the fixture now carries the REAL model shape (phase entries, no top-level `services`) and the stack's
+compose carries real services, so the assertion pins the ENGINE's argument instead of an injected
+value; the base+overlay union; the HONEST ORDERING, which was ungated before (a non-empty selection
+whenever the render has services, AND a removed set DISJOINT from the services compose reported
+healthy — modelled without a daemon, because the old recorder could not tell a legitimate removal
+from this defect); the empty render's refusal; and the derivation's own refusals. Both
+controlled-wrong arms go RED: the released call site restored fails five witnesses, and the
+derivation neutered to `set()` fails all four positive ones (removed = `{configurator, installer,
+wordpress}` — every container, the wp-aio symptom).
+
+Acceptance still open: a real `--mode` integration run to its receipt (live Docker, which this
+package did not run), and the recovery of a `mode-record.json` falsified by a 7.30.0 run — now
+documented in `CHANGES.md`'s Adoption/Migration Notes (`ciu clean` clears it; `ciu down` keeps it by
+design).
+

@@ -2285,6 +2285,124 @@ def _labelable_top_level(doc: dict, key: str) -> list[str]:
     return names
 
 
+def _compose_merge_parts(
+    compose_yaml_text: str,
+    merged_compose_texts: Iterable[str] = (),
+    *,
+    strict: bool,
+) -> list[dict]:
+    """The compose DOCUMENTS one stack's render consists of, base render first.
+
+    The ONE place the engine turns compose text into documents: the ownership
+    fragment (S16.9 / CIU-252) and a mode transition's selection (CIU-256)
+    must never disagree about what this stack's render declares.
+
+    *strict=False* (the ownership fragment): a document that is not a Compose
+    mapping contributes nothing and is skipped (the pre-CIU-256 behaviour), and
+    an unparseable one still raises — labelling never repairs a render, and
+    compose refuses such a file at the `up`. A BASE render that is not a
+    mapping yields no parts at all, so nothing is ever labelled from an overlay
+    alone.
+
+    *strict=True* (a mode transition): every such document is INDETERMINATE
+    and raises. Skipping one would only SHRINK the selection, and a short
+    selection removes containers compose has just created (CIU-256).
+    """
+    import yaml as _yaml
+
+    parts: list[dict] = []
+    texts = (compose_yaml_text, *tuple(merged_compose_texts))
+    for index, text in enumerate(texts):
+        which = "the base render" if index == 0 else f"merged compose document #{index}"
+        try:
+            document = _yaml.safe_load(text) or {}
+        except _yaml.YAMLError as exc:
+            if not strict:
+                raise
+            raise ComposeError(
+                f"[CIU-256] cannot parse {which} of this stack's render: {exc}"
+            ) from exc
+        if not isinstance(document, dict):
+            if not strict:
+                if index == 0:
+                    return []
+                continue
+            raise ComposeError(
+                f"[CIU-256] {which} is not a Compose mapping "
+                f"({type(document).__name__}), so the services compose will "
+                "create cannot be read from it"
+            )
+        parts.append(document)
+    return parts
+
+
+def _compose_service_names(parts: Iterable[dict], *, strict: bool) -> set[str]:
+    """The union of the ``services`` blocks of these compose documents.
+
+    *strict* refuses a ``services`` block that is not a mapping instead of
+    skipping it (CIU-256: see :func:`_compose_merge_parts`).
+    """
+    names: set[str] = set()
+    for part in parts:
+        block = part.get("services")
+        if block is None:
+            continue
+        if not isinstance(block, dict):
+            if not strict:
+                continue
+            raise ComposeError(
+                "[CIU-256] a compose document's `services` is not a mapping "
+                f"({type(block).__name__}), so the services compose will create "
+                "cannot be read from it"
+            )
+        names.update(str(name) for name in block)
+    return names
+
+
+def rendered_service_names(
+    compose_yaml_text: str,
+    *,
+    merged_compose_texts: Iterable[str] = (),
+) -> set[str]:
+    """The compose SERVICE names this stack's render selects (CIU-256).
+
+    ``compose up -d`` reconciles exactly the services of the documents it is
+    given: the base render (as CIU-117 scoping and the mode overlays leave it)
+    plus every mode overlay merged as an extra ``-f``. Nothing in the CIU model
+    can answer instead: a CIU stack declares services as PHASE entries
+    (``[deploy.phases.<n>] services``), and the merged configuration carries no
+    top-level ``services`` key, so ``merged.get("services")`` is ALWAYS
+    ``None``. An always-empty selection is what the residue sweep reads as
+    "the new render selects nothing", and it then removes EVERY container of
+    the project — including the ones compose just created (the ciu 7.30.0
+    regression CIU-256).
+
+    Everything INDETERMINATE refuses (``ComposeError``): an unparseable
+    document, a document that is not a compose mapping, a ``services`` block
+    that is not a mapping, and an EMPTY selection. An empty set is the one
+    answer that makes the sweep remove everything, so it is never a fallback
+    on failure: a render declaring no service is a state to report (the
+    refusal names `ciu down`/`ciu clean` as the explicit uninstall), not one to
+    transition through.
+
+    Returns the union across the base render and every merged overlay, which is
+    the same document set :func:`write_ownership_overlay` labels.
+    """
+    names = _compose_service_names(
+        _compose_merge_parts(compose_yaml_text, merged_compose_texts, strict=True),
+        strict=True,
+    )
+    if not names:
+        raise ComposeError(
+            "[CIU-256] the new render declares no compose service, so a mode "
+            "transition cannot tell residue from the whole stack; refusing the "
+            "transition instead of reading it as 'nothing is selected' (which "
+            "removes every container of this project). `ciu down` or "
+            "`ciu clean` uninstalls a stack explicitly."
+        )
+    return names
+
+
 def write_ownership_overlay(
     stack_dir: Path,
     compose_yaml_text: str,
@@ -2309,25 +2427,22 @@ def write_ownership_overlay(
     merged top-level volumes/networks), not just the base one. Compose's own
     merge order keeps this fragment last, so these labels still win over any
     label a mode template carries itself.
+
+    The document set comes from :func:`_compose_merge_parts`, the SAME helper a
+    mode transition reads its services from (CIU-256), so the services Compose
+    creates, the services this fragment labels and the services a transition
+    keeps are one set.
     """
     import yaml as _yaml
 
-    doc = _yaml.safe_load(compose_yaml_text) or {}
-    if not isinstance(doc, dict):
+    parts = _compose_merge_parts(compose_yaml_text, merged_compose_texts, strict=False)
+    if not parts:
         return None
-    parts: list[dict] = [doc]
-    for text in merged_compose_texts:
-        merged = _yaml.safe_load(text) or {}
-        if isinstance(merged, dict):
-            parts.append(merged)
     entries = [f"{key}={value}" for key, value in sorted(labels.items())]
-    services: set[str] = set()
+    services = _compose_service_names(parts, strict=False)
     volumes: set[str] = set()
     networks: set[str] = set()
     for part in parts:
-        block = part.get("services")
-        if isinstance(block, dict):
-            services.update(str(name) for name in block)
         volumes.update(_labelable_top_level(part, "volumes"))
         networks.update(_labelable_top_level(part, "networks"))
     fragment: dict[str, Any] = {}
@@ -2916,7 +3031,17 @@ def main_execution(
         os.environ["REPO_ROOT"] = str(repo_root)
 
         if ciu_context is None and derive_ciu_context:
-            ciu_context = single_stack_ciu_context(repo_root, working_dir)
+            # CIU-221: the `--dir` path resolves the checkout's default
+            # selection ONCE, exactly as profile mode does, and carries the
+            # profile's accumulated topology_overrides into the render below.
+            # An explicit `topology_overrides` argument (profile mode,
+            # CIU-208) is the resolved profile's own answer and is never
+            # overridden by this derivation.
+            ciu_context, derived_topology = single_stack_selection(
+                repo_root, working_dir,
+            )
+            if topology_overrides is None and derived_topology:
+                topology_overrides = derived_topology
 
         # ---- Step 2: render global chain (S3.3) ----
         print("[STEP 2/17] Rendering global configuration...", flush=True)
@@ -3018,6 +3143,10 @@ def main_execution(
         ensure_workspace_network(
             auto_connect=auto_connect_setting,
             verify_managed_instance=True,
+            # CIU-162: a dry run REPORTS the create/attach it would perform and
+            # performs neither. `_prepare_only` (CIU-141) is a real start's
+            # preparation, not a dry run, so it still creates the network.
+            plan_only=dry_run and not _prepare_only,
         )
 
         # ---- Step 4: merge (S3.3) ----
@@ -3609,11 +3738,26 @@ def main_execution(
                 if mode is not None:
                     previous = _last_completed_mode(working_dir)
                     if previous is None or previous["mode"] != mode.name:
+                        # CIU-256: the selection is read off the COMPOSE
+                        # documents this invocation is about to hand to compose
+                        # (`rendered_compose` plus every rendered mode overlay —
+                        # the exact `-f` set below), never off the CIU config
+                        # model: services are PHASE entries there, so
+                        # `merged.get("services")` is always empty, and an
+                        # empty selection removed every container of the
+                        # project (the ciu 7.30.0 regression). The helper
+                        # refuses an indeterminate or empty selection, so a
+                        # sweep always either knows what the new render selects
+                        # or stops the transition.
+                        selected_services = rendered_service_names(
+                            rendered_compose,
+                            merged_compose_texts=mode_overlay_texts,
+                        )
                         removed = reconcile_mode_residue(
                             project=project,
                             repo_root=repo_root,
                             stack_dir=working_dir,
-                            selected_services=(merged.get("services") or {}),
+                            selected_services=selected_services,
                         )
                         if removed:
                             print(
@@ -3668,17 +3812,24 @@ def main_execution(
         _restore_mode_env(mode_env_saved)
 
 
-def single_stack_ciu_context(repo_root: Path, stack_dir: Path) -> dict:
-    """S3.12 facts for a single-stack ``ciu up --dir`` (CIU-205).
+def single_stack_selection(repo_root: Path, stack_dir: Path) -> tuple[dict, dict]:
+    """The S3.12 facts AND the profile's ``topology_overrides`` for ``--dir``.
 
     ``selected_profiles`` comes from the same default resolution as a plain
     ``ciu up`` (``deploy.resolve_profiles`` with no CLI names, which honours
     ``[ciu.instance] service_profiles``); ``deployed_stacks`` is exactly this
-    stack, repo-relative, as for ``ciu dev``. Only the facts are derived: the
-    profile's env/topology overrides and compose profiles are not applied on
-    this path (the ``--dir`` scope of CIU-205 is unchanged). Profile-mode
-    ``ciu up`` does apply the topology override (CIU-208,
-    ``main_execution(topology_overrides=...)``).
+    stack, repo-relative, as for ``ciu dev``.
+
+    The second element is the resolved profile's ACCUMULATED
+    ``topology_overrides`` (S7.4). CIU-221: ``ciu up --dir`` renders the stack
+    from the global chain on disk, so without it the two paths DISAGREE for
+    the same selection. It is returned, never applied here: the caller
+    deep-merges it over the chain THAT render produced, exactly as
+    profile-mode ``ciu up`` does (CIU-208 / ``main_execution(topology_overrides
+    =...)``), so a nested chain layer the profile does not override keeps its
+    value. ``--dir`` still applies no profile ``env_overrides`` or
+    ``compose_profiles`` — that is a separate, deliberately open decision
+    (CIU-221).
     """
     from . import deploy
     from .deploy_pkg import profiles as profiles_pkg
@@ -3688,7 +3839,21 @@ def single_stack_ciu_context(repo_root: Path, stack_dir: Path) -> dict:
     global_config = deploy.load_global_config(root, write_rendered=False)
     profile = deploy.resolve_profiles(global_config, None)
     relative = stack.relative_to(root).as_posix()
-    return profiles_pkg.render_ciu_context(profile, [{"path": relative}])
+    return (
+        profiles_pkg.render_ciu_context(profile, [{"path": relative}]),
+        dict(profile.topology_overrides),
+    )
+
+
+def single_stack_ciu_context(repo_root: Path, stack_dir: Path) -> dict:
+    """The S3.12 ``ciu.*`` facts alone, for a single-stack ``ciu up --dir``.
+
+    A thin wrapper over :func:`single_stack_selection` for callers that need
+    only the template/hook facts. The engine's ``--dir`` path uses the
+    two-value form so it can carry the profile's ``topology_overrides`` too
+    (CIU-221).
+    """
+    return single_stack_selection(repo_root, stack_dir)[0]
 
 
 def prepare_stack(
@@ -3815,6 +3980,7 @@ def run_shipped(
         ensure_workspace_network(
             auto_connect=auto_connect_setting,
             verify_managed_instance=True,
+            plan_only=dry_run,   # CIU-162: a `--shipped` dry run reports only
         )
 
         # ---- DooD preflight (S1.5) before the first daemon bind use ----

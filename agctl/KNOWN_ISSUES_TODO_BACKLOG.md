@@ -1553,7 +1553,12 @@ first lane passed on a head that predated them, which is exactly why the second 
 
 ## AGC-31 — the restart decision names a REGISTRY route id and the executor takes a LAUNCHER tuple
 
-**State:** FIXED in `4e697d4c9` (resolver landed; NOT yet lane-verified) · **Severity:** medium (the
+**State:** FIXED in `4e697d4c9`, and its CODE is on `origin/main` (ancestry-verified 2026-12-18).
+**Measured: no lane was ever bound to that sha** (0 `result.json` across the gate store), so the literal
+clause "lane-verified" is still unmet — but its witness is a MEMBER of the `scripts/controller` suite:
+`tests/test-ctl-restart-check.sh` is registered in `run-suite.sh:74`/`:150` and carries **two named
+`AGC-31` arms**. Certification is therefore the suite's, not a per-sha lane; a lane bound to `4e697d4c9`
+would be a RE-MEASUREMENT, not new evidence. · **Severity:** medium (the
 safe behaviour was already in force: `--apply` failed closed, so nothing was wrongly restarted) ·
 **Owner:** vbpub-agctl · **Links:** `scripts/controller/route-resolve.sh`,
 `scripts/controller/ctl-restart-check.sh`, `scripts/controller/route-relaunch.sh`,
@@ -1648,7 +1653,10 @@ is what would let a subscription route be applied rather than refused).
 
 ## AGC-32 — a subscription route cannot be relaunched into a PANE: no launcher takes an agent directory
 
-**State:** FIXED in `f946c6bdd` (all three links of the join; NOT yet lane-verified) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+**State:** FIXED in `f946c6bdd`, on `origin/main` (ancestry-verified 2026-12-18). One lane IS bound to
+that sha (`f946c6bdd`: **1 PASS** of 2 results), so the earlier "NOT yet lane-verified" clause was
+STALE. Its arms live in `tests/test-ctl-restart-check.sh` (2) and `tests/test-route-relaunch.sh` (1),
+both registered in `run-suite.sh`. · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
 `scripts/controller/route-resolve.sh`, `scripts/controller/pi-ctl-launch.sh`,
 `scripts/controller/pi-ctl-pane.sh`, AGC-31, AGC-20, AGC-6
 
@@ -4282,16 +4290,40 @@ stating which behaviour each test pins.
 
 ## AGC-64 — `pi-impl.sh --report <path>` is CHECKED but never COMMUNICATED: a run that writes a perfect report to the wrong path is stamped `NO-REPORT`
 
-**State:** OPEN (filed 2026-12-17 by vbpub-ciu, measured on two consecutive runs) · **Severity:** medium
+**State:** **BOTH HALVES FIXED** — HALF 1 merged (`28435bf55`, `git merge-base --is-ancestor`
+verified); **HALF 2 fixed in `7a99c3340`, on `origin/main` (ancestry-verified)**. **Severity:**
+medium (the label is what a controller reads first).
+Half 1 (tell the agent the path) is `28435bf55`, ON `origin/main`
+(`git merge-base --is-ancestor` verified), with its witness `0bc408aa8`: the launch now appends
+"Your report MUST be written to exactly this path, creating its directory if needed: $report_path"
+to BOTH `prompt_text` and `continue_prompt` (`pi-impl.sh:1492-1494`), and `test-pi-impl.sh` asserts
+the launched prompt names the exact `--report` path.
+**Half 2 is DONE in `7a99c3340`.** `NO-REPORT` stays in the closed vocabulary (lib.sh's
+`read_run_outcome`, job-status, ctl-status and h-pi-review all parse it), and the `.done`
+record gains an ADDITIVE `REPORT-ELSEWHERE=<paths or none>` line naming what else LOOKS
+like a report — a path, never a verdict. Two defects were found while building it: a
+DELETED entry (` D docs/reports/old.md`) was reported as a candidate (the opposite of
+"exists elsewhere"), and **the first version was eaten by a SUBSHELL** — assigning the
+value inside `classify_run` cannot work, because every caller runs it as
+`$(classify_run "$rc")`; an instrumented run printed the correct path on stderr while the
+record still said `none`. Witnesses: `check_outcome_no_report` asserts line 1 EXACTLY
+plus `REPORT-ELSEWHERE=none`, and `check_outcome_no_report_names_a_committed_one` commits
+a report elsewhere and asserts it is NAMED. `test-pi-impl.sh` PASS locally.
+The historical statement of the defect follows. The label was still a
+bare `echo NO-REPORT` (`:1824`, formerly `:1810`) with no "a report exists elsewhere" discriminator,
+so the two-opposite-states-one-label defect stands. · **Severity:** medium
 (it mislabels a SUCCESSFUL run as a missing report, and the label is what a controller reads first) ·
 **Owner:** vbpub-agctl · **Links:** `scripts/controller/pi-impl.sh:350-352` (accepts and validates the
-path), `:1810` (the existence check that produces the label), `:34` (the `NO-REPORT` definition),
+path), `:1824` (the existence check that produces the label), `:34` (the `NO-REPORT` definition),
+`:1492-1494` (the HALF-1 fix),
 `scripts/controller/pi-impl.sh` (usage text, line 5 and the `--report` paragraph at ~line 42)
 
 **The defect.** `--report` takes an ABSOLUTE path, refuses a relative one (`:351`), and at the end
-stamps `NO-REPORT` when that file is absent (`:1810`). **Nothing ever puts the path into the agent's
-prompt.** Measured: `grep -n report_path` returns 7 hits and not one of them emits the value into any
-prompt or text file — the only non-mutating use is the absolutism check. So the agent learns the
+stamps `NO-REPORT` when that file is absent (`:1824`). **~~Nothing ever puts the path into the agent's
+prompt.~~ SUPERSEDED 2026-12-18 — half 1 landed at `:1492-1494`; read the State line first.** The
+measurement below is the ORIGINAL 2026-12-17 observation and is kept because it is what the fix
+answers. Measured then: `grep -n report_path` returned 7 hits and not one of them emitted the value
+into any prompt or text file — the only non-mutating use was the absolutism check. So the agent learns the
 expected path ONLY from the brief a controller wrote by hand, and if that brief names it RELATIVELY
 (as mine did: `` `reports/PKG-8-report.md` ``, a path relative to an unspecified root) the agent
 chooses its own location — a sane choice inside its worktree — writes a complete, high-quality
@@ -4325,8 +4357,7 @@ durable fix.
 
 ## AGC-65 — the cache TTL a keepalive counts against was not a persisted, per-provider/per-model fact: one hard-coded 110/3300 pair, and no call-timestamp baseline — FIXED-GATING `3f57cdd47`
 
-**State:** FIXED, GATING (`3f57cdd47`, lane `rgw-20261218T104306-p3575414-suite-v1001` PASS; the docs head needs
-its OWN lane because the suite reads `README.md` and `docs/{CONSUMERS,DESIGN-GUIDE,CONFIGURATION}.md` from the tree)
+**State:** FIXED, and the CODE half is lane-verified: `3f57cdd47` PASS `binding: verified` (`rgw-20261218T104306-p3575414-suite-v1001`). **The DOCS head `371ec74ea` is NOT MERGED YET** — it needs its OWN lane because the suite reads `README.md` and `docs/{CONSUMERS,DESIGN-GUIDE,CONFIGURATION}.md` from the tree, and a lane binds ONE sha. The required repair is measured present at `371ec74ea`.
 · **Severity:** medium
 (a keepalive that pings at the wrong age either pays a cold re-read or pays a ping for a cache already
 gone, and every role that forgets to arm its wakeup silently loses the warmth) · **Owner:** vbpub-agctl ·
@@ -4340,6 +4371,46 @@ gone, and every role that forgets to arm its wakeup silently loses the warmth) �
 (`a_rec`: the production record shape),
 `agctl/src/agctl/providers.py:62-65` (`PROVIDER_KEYS`/`ACCOUNT_KEYS`),
 `agctl/src/agctl/config.py:126-145` (`RoleProfile`, the only per-model record that exists and
+
+**IN FLIGHT 2026-12-18 — AND ITS FIRST FIX IS A PRODUCTION DISABLER. Read this before merging anything.**
+The branch `agc65-cache-ttl-20261218` (run `agc65-cache-ttl`, worktree `.worktrees/agc65-cache-ttl`) has
+`fce0789d7` "use per-route observed keepalive ages": all three oracle arms PASS, shellcheck is clean, the
+drift guard is proven to bite — and **the watcher it arms never fires on a real session.** Measured on
+the real transcripts (field names and counts only): 65 files, 24,117 assistant records —
+`requestedModel` on 24,081, `promptCacheRequested` on 24,073, and **`provider` on ZERO.** The shipped
+`analyze()` run in its real call contract gave `provider=unknown` on all six transcripts I sampled, and
+the `handle` guard skips on `$provider == unknown`, so **no route ever arms.** Pre-fix, Claude pinged at
+3300-3540 s (correct) and DeepSeek at the same window (the defect); the fix does not narrow DeepSeek —
+it removes every ping. `api-request-route` is NOT a rescue: 17,336 records in 19 of 65 files, but its
+`provider` values are `customEndpoint`/`unrecorded`/`anthropic` (transport labels, not policy provider
+ids), it carries no `requestId` to join on, and **zero of the 31 claude-model sessions have one at all.**
+**The suite is green because `tests/test-ctl-keepalive.sh:97` `a_rec()` FABRICATES `"provider":"anthropic"`
+— a field no real record carries.** The required repair: join on `requestedModel`; resolve
+`observed[provider][model]` when a provider is genuinely known; accept a model-only match only when
+exactly one provider claims that model (measured: all four real models are claimed by exactly one —
+deepseek -> opendesign, the three claude ids -> anthropic); refuse ambiguity as `unknown`; drop
+`provider` from the armable gate while keeping `requestedModel`/`promptCacheRequested` in it; and **fix
+`a_rec` to emit NO provider so the unknown path is the suite's DEFAULT**, with one explicit-provider arm
+and one two-providers-same-model arm asserting `unknown`. A lane PASS obtained before this repair
+certifies nothing.
+**THE REQUIRED REPAIR HAS NOW LANDED ON THE BRANCH — re-measured 2026-12-18 at `371ec74ea` by reading
+the tree, not the heading.** Each of the five required clauses, verified at `371ec74ea`:
+1. `a_rec()` **no longer fabricates a provider** — `local provider=` empty, emitting `,"provider":"…"`
+   only when an arm passes `$5` explicitly, with a header recording WHY (65 transcripts / 24,117
+   records / provider on none).
+2. The armable gate is now `[[ $requested == unknown || $model == unknown ]]` in
+   `ctl-keepalive.sh:214` — **`provider` is DROPPED from it**, exactly as required, and `$provider`
+   is passed only to `controller_policy_keepalive_window`.
+3. Model-only resolution with an ambiguity refusal lives in `lib.sh` (`controller_policy_keepalive_window`).
+4. An `analyze-fields` arm pins the **7-field** contract (`anchor n ctx after requested model
+   provider`), so a dropped field can no longer shift every later positional read.
+5. An **`ambiguous-model`** arm exists asserting two providers claiming one model resolve `unknown`
+   **and send nothing** — the activity the whole entry exists to prevent, not just the label.
+**So the two previous `BUDGET_EXCEEDED` lanes did not lose a fix: the fix is on
+`agc65-cache-ttl-20261218` at `371ec74ea`, pushed to origin. What is still MISSING is a PASS bound to
+that sha** — the docs lane died at its 90m deadline inside the mutation sweep with `FAIL:` count 0.
+**Do NOT merge on the ancestry argument** (`28a436d22` PASSED @58m is NOT on main either, and
+`371ec74ea` is not docs-only — a test file is code).
 it carries PRICING, not lifetime)
 
 **FIXED 2026-12-18 — what landed, and where the danger actually was.** `3f57cdd47` (branch
@@ -4604,16 +4675,20 @@ pid it did not start.
 **Interim rule:** the observed loop is still running and is NOT ours to kill by pattern. Any
 future report of it should name the pid and its recorded start ticks, and the operator decides.
 
-## AGC-68 — every help EXAMPLES line for `agctl pi` names a subcommand that does not exist, so the three documented invocations all exit 2
+## AGC-68 — seven help examples named a subcommand their verb does not have, or omitted a REQUIRED flag, so all seven exited 2 — FIXED, MERGED `51ac46244`
 
-**State:** OPEN, MEASURED 2026-12-18 while probing a route (`agctl pi check --registry … --json` →
-`rc=2`, `[ERROR] agctl pi: unrecognized arguments: check`) · **Severity:** low (nothing is broken,
-but the only examples a caller is given do not run, and a controller probing account readiness
-follows them because help is the authority it has) · **Owner:** vbpub-agctl · **Links:**
-`agctl/src/agctl/cli.py:1239-1241` (the `examples=` tuple on the `pi` VerbSpec), the `pi` verb's own
-help renderer (examples are printed verbatim, so an example is never executed to check it)
+**State:** FIXED, MERGED `51ac46244` — `agctl/src/agctl/cli.py` carries the corrected examples and
+`agctl/tests/test_help_examples_parse.py` is the witness that keeps them runnable. Merge-head lane
+`rgw-20261218T074522-p1961106-tests-v1001` PASS, `binding: verified`, 1027 passed, coverage 100.00%.
+Six mutant lanes each FAILED on their own sha, proving every guard bites. **Severity:** low
+(nothing was broken, but the only examples a caller is given did not run, and a controller probing
+account readiness follows them because help is the authority it has) · **Owner:** vbpub-agctl ·
+**Links:** `agctl/src/agctl/cli.py` (the `examples=` tuples on the `pi`, `auth` and `resume`
+VerbSpecs), `agctl/tests/test_help_examples_parse.py` (the registry-wide witness), and the shared
+help renderer, which prints examples verbatim, so an example is never executed to check it
 
-**Measured.** All three printed examples fail:
+**Measured.** First measurement, 2026-12-18 while probing a route: all three
+printed `pi` examples fail
 
 ```text
 "agctl pi check"
@@ -4621,10 +4696,18 @@ help renderer (examples are printed verbatim, so an example is never executed to
 "agctl pi check --account pi:openai-codex-github2"
 ```
 
-`agctl pi` takes NO positional subcommand. The working invocation is the bare verb —
-`agctl pi --registry <path> --json` — which returns `{"schema": "agctl-pi-check/1", "accounts":
-[…6 accounts…]}` and is what resolved the route for this session's dispatch
-(`pi:openai-codex-github2` → `status: ready, auth_type: oauth`).
+**Measured WIDER: SEVEN, not three (2026-12-18).** This heading's "three" was a CLAIM. The
+registry-wide parse test below superseded it: the same walk found FOUR more broken examples on TWO
+other verbs — `auth`'s two named `reseed`, which is not a subcommand (`unrecognized arguments:
+reseed`), and `resume`'s two omitted the REQUIRED `--resume REF` (`the following arguments are
+required: --resume`). Population measured on the base `702318f5d`: 65 examples, 38 at the top level
+and 27 behind the five delegated verbs (`context` 10, `job` 8, `status` 3, `state` 6, `skills` 0);
+the SEVEN were the only ones that did not parse, and every delegate example already did.
+
+**For `pi`, specifically.** `agctl pi` takes NO positional subcommand. The working invocation is
+the bare verb — `agctl pi --registry <path> --json` — which returns `{"schema":
+"agctl-pi-check/1", "accounts": […6 accounts…]}` and is what resolved the route for this
+session's dispatch (`pi:openai-codex-github2` → `status: ready, auth_type: oauth`).
 
 **Why this is residue of AGC-8 and not a new feature.** AGC-8 (CLOSED 2026-12-15) built `pi`
 readiness and its entry's own prose cites `agctl pi check --account <account>` as the shape — the
@@ -4636,13 +4719,235 @@ probes readiness FIRST, and the help it is handed fails with `unrecognized argum
 reads exactly like "this verb does not support that" rather than "these examples are wrong". I
 spent three calls on it, including one misread that looked like a probe returning help.
 
-**The fix (one line, but it needs its own witness).** Correct the three examples to the bare verb
-and assert that EVERY example in the verb registry RUNS — a test that parses `examples` out of each
-`VerbSpec` and executes each against `--help`-neutral arguments is the durable form, because the
-defect class is "an example was never executed". That test is worth more than the three edits: it
-catches the next verb whose examples drift too. If a registry-wide execution test is too wide for
-this unit, at minimum pin `pi`'s three examples to a subprocess run asserting `rc != 2`.
+**What this entry advised at filing (superseded by what landed, below).** Correct the three
+examples to the bare verb and assert that EVERY example in the verb registry RUNS — a test that
+parses `examples` out of each `VerbSpec` and executes each against `--help`-neutral arguments. The
+defect class — "an example was never executed" — was right; EXECUTION was the part the landed test
+rejects, because `auth … --apply` writes and an example must never be handed to a handler.
 
-**Not to be done here:** this is NOT a reason to ADD a `check` subcommand. The bare verb works and
-`agctl pi check` appearing in AGC-8's prose is the part that should be corrected, with the entry
-keeping its CLOSED state.
+**The fix that landed (2026-12-18).** The seven examples were corrected to what the verbs actually
+accept — the bare `agctl pi` plus its flags, `agctl auth --from-account … --to-account … [--apply]`,
+and `agctl resume --resume impl-1 --prompt …` — and the durable half is
+`agctl/tests/test_help_examples_parse.py`: it walks EVERY `VerbSpec.examples` in the built registry
+and asserts each one PARSES (`app.parse_args`, which dispatches nothing, so `auth … --apply` can
+never write), with two floors (65 total, 27 reached through delegates) and an equality between what
+the walk collected and what the registry declares. That equality is what keeps the walk from
+quietly dropping the delegated half while every count floor still passes.
+
+**Not to be done here (unchanged):** this is NOT a reason to ADD a `check`, `reseed` or `resume
+<ref>` subcommand — the bare and flag forms work, and adding a subcommand to make stale text true is
+backwards. **Residue, deliberately left:** three module docstrings still describe the forms that do
+not exist — `agctl/src/agctl/cli.py:366` ("`agctl auth reseed`"), `agctl/src/agctl/pi.py:213`
+("`agctl pi check`") and `agctl/src/agctl/reseed.py:3` ("`agctl auth reseed --from-account …`") —
+because this unit's source scope was the seven example strings; correcting prose that no test reads
+is a separate, reviewable edit.
+
+## AGC-69 — a controller role whose governed project lives in ANOTHER repository has no first-class project root: `ctl new` cannot name it and no verb consumes it
+
+**State:** OPEN, MEASURED 2026-12-18 while bootstrapping the `rustdesk` controller role on operator request ·
+**Severity:** medium (the role can be created by writing STATE.md by hand, but nothing records or consumes the governed
+tree, so every reader — `resume-read.sh`, a successor, an implementer's brief — must carry it in prose) ·
+**Owner:** vbpub-agctl · **Links:** `ctl-new.py:26-36` (`repo_root()` requires `scripts/controller/ctl` AND
+`account-home.py` in the directory it names), `ctl-new.py:39-45` (`state_root()`, `--state-dir` verbatim),
+`resume-read.sh:146-148` (`state_dir()`; `RESUME_READ_STATE` wins), `resume-read.sh:59` (`REPO`,
+`RESUME_READ_REPO`), CTL-136 (the gate half), AGC-70 (the account refusal met on the same bootstrap)
+
+**Measured.** The operator asked for a role governing `/workspaces/vbpro/rustdesk-downloader`, an EXTERNAL checkout
+(`volkb79-2/vbpro`), with the controller session rooted in `/workspaces/vbpub` because that is where the kit, the
+harness launchers and the account registry live. Findings:
+- The **STATE root is already decoupled**: `--state-dir` takes any path, and `resume-read.sh` honours
+  `RESUME_READ_STATE`. Verified by the peer (vbpub-agctl) and by reading `state_dir()`.
+- The **governed tree is NOT modelled at all**. `ctl new --repo-root` does not mean the project: `repo_root()` requires
+  the kit's own markers in that directory and refuses any other checkout (`account-home.py is missing from this
+  checkout`). There is no `project_root` key any verb consumes; both backlogs and both `CHANGES.md` were searched and
+  nothing was filed in this space before this entry.
+- Consequence: the role was created by writing STATE.md directly (`resume-read.sh:118-127` makes the file authoritative
+  — it prints `'rustdesk' is not a readable role. To START one, write .controller-state/<role>/STATE.md first`), and
+  the governed root is carried as a `**Governed root:** <abs>` line that nothing reads.
+
+**Wanted.**
+1. A **first-class project-root field** written by `ctl new` (or a documented convention the verb prints), machine-read
+   rather than prose, so a successor and the gate (CTL-136) read the same fact.
+2. A **verb that CONSUMES it** — at minimum a readback (`ctl new`/`ctl status`/`resume-read.sh` printing the governed
+   root with its repository and default branch), so the field is not a decorative line. File the consumer in the same
+   change: a field no code reads is the "config a reader cannot act on" class this backlog keeps recording.
+3. **`ctl new --repo-root` help must stop implying it names the project.** Either rename it to `--kit-root` or say
+   plainly that it is the KIT checkout used for the launch line and refuses any tree without `account-home.py`.
+4. Do NOT "fix" this by copying the kit into the external repo: that creates two drifting kits and defeats the single
+   `scripts/controller/` writer rule.
+
+**Witness:** a fixture external checkout with no kit files; `ctl new <role> --state-dir <tmp> --account <label>`
+records the governed root from an explicit `--project-root` argument; `resume-read.sh <role>` prints the recorded root;
+a second run with a DIFFERENT root for the same role name is refused (one role, one governed tree).
+
+**Interim used in the field (not a fix):** role state written directly into vbpub's `.controller-state/rustdesk/`
+with a `**Governed root:**` fact line; `resume-read.sh rustdesk` reads it correctly from the vbpub checkout.
+
+## AGC-70 — `ctl new --account` cannot launch ANY Open Design label: the login probe returns `unknown` and the launcher treats "cannot be probed" as "not logged in"
+
+**State:** OPEN, MEASURED 2026-12-18 (`ctl new rustdesk --account opendesign:volker` exits 2 on this host) ·
+**Severity:** high (the estate's own first-grade decision is to run Open Design account sessions as Claude; the one verb
+that creates a role refuses every such account) ·
+**Owner:** vbpub-agctl · **Links:** `ctl-new.py:93-99` (`claude_login_state()` returns `"unknown"` for any label whose
+prefix is not `anthropic`), `ctl-new.py:~283` (the refusal `login: unknown; refusing to launch an account whose live login
+is not confirmed`), `account-home.py --list` (`opendesign:volker` has provider `opendesign_volker` and an EMPTY home), AGC-59
+
+**Measured.**
+```
+$ ctl new rustdesk --account opendesign:volker
+ctl new: account 'opendesign:volker' login: unknown; refusing to launch an account whose live login is not confirmed
+(no live identity probe exists for this Open Design gateway account). Current Claude status:
+anthropic:subscription login: unknown; opendesign:github2 login: unknown; opendesign:volker login: unknown.
+```
+`claude_login_state` has exactly two outcomes for a non-`anthropic` label: `unknown`, and the caller refuses anything not
+`logged in`. The operator launches this session with `CLAUDE_OD_ACCOUNT=volker claude-od`, i.e. a real, working Open
+Design gateway account, and the registry prints its legitimate label. So the verb refuses the account the operator is
+actually using, and the only label it would accept by name (`anthropic:subscription`) is not the account in use.
+
+**Why the conflation is the defect, not a missing probe.** "No local reader can prove the gateway accepts this key right
+now" and "this account is not logged in" are DIFFERENT facts, and a tool that cannot express the first renders it as
+the second — the same filter-narrower-than-its-condition class AGC-59 records. A refusal whose message claims
+"not logged in" for an account that is demonstrably working sends the caller looking for a login problem that does not
+exist.
+
+**Wanted.**
+1. A distinct **`unprobed`** state for gateway accounts, **launchable** when the caller acknowledges it explicitly
+   (a flag such as `--allow-unprobed`, or accept `--account` with a printed warning), while `not logged in` (a probed
+   negative) still refuses.
+2. **Never fabricate `logged in`** for an unprobeable route, and do not weaken the `anthropic` probe to achieve the
+   restructure.
+3. The printed launch line records the label (`opendesign:volker`) and the later `ctl`/`resume` paths do not re-probe,
+   so a stale probe cannot lock the session out afterwards (verified: the label is recorded, not re-probed).
+4. **Witness:** a fixture registry with an `opendesign:*` row; assert (a) `ctl new` without the acknowledgement refuses
+   naming `unprobed` (not "not logged in"), (b) with the acknowledgement it creates the role and prints the exact label,
+   (c) an `anthropic:*` row whose probe says `loggedIn: false` still refuses.
+
+## AGC-71 — a capped resume-read slice announces the CUT but not the LOSS: sections past the cap are invisible at the point of use, and nothing above the cut says they exist
+
+**State:** FIXED, MERGED `8a1a7f65e`. Lane `rgw-20261218T134904-p1097687-suite-v1001` PASS, `binding: verified`. ·
+**What landed (branch `agc71-read-geometry-20261218`, 4 commits, `c4d43f67e`..`c2bdf1d82`, 12 files all
+under `scripts/controller/**`, 1747 insertions):**
+1. **ONE cap authority.** `ctl-compact.py`'s `fit_caps`/`effective_caps` is the single implementation of
+   `resume-read.sh`'s arithmetic, and `ctl-hygiene.sh` CALLS it rather than re-deriving it. The
+   pre-fix defects were measured, not guessed: `read_geometry_config`'s regex `^([A-Z_]+)=(\d+)$` has
+   no DIGITS, so `RESUME_READ_CAP_SECTION8=2500` could never match, section8 read as `missing`, `None`
+   poisoned `fit_caps`, and EVERY effective cap came back `None`; and `effective_caps` used a literal
+   `0` where the reader uses `$CAP_DECISION_FILE`, so the sum landed on exactly 28,000, `scale=0`,
+   nothing scaled, and the tool certified a 15,000 B cap for a reader that applies 13,125.
+2. **The MOVE verb** the operator's ruling asked for — `ctl persistence --move plan:<KEY> --move
+   'state:<HEADING TEXT>'`: MOVE a controller-named block WHOLE, planned and applied in ONE call, with
+   the cap ADVISORY so nothing refuses a write on a byte count, and no size heuristic or bulk form.
+   This is "MOVE content out with a verb, never shave bytes by hand" as a tool, not a convention.
+3. **The reader's own notice.** `resume-read.sh`'s head-mode slice now prints what is BELOW the cut
+   (`omitted_names`: the headings and top-level keys the reader does NOT get), because "46 B omitted"
+   tells a reader nothing about whether the missing part matters — which is AGC-71's headline defect.
+4. **`ctl persistence`** reports the read geometry of every persistence file a successor's read slices:
+   bytes, DECLARED and EFFECTIVE cap, share served and bytes omitted.
+
+**Severity:** medium (the marker is honest, so no silent data loss — but a reader who skims the top of a slice sees a
+complete-looking document whose prohibitions or units are entirely below the fold) ·
+**Owner:** vbpub-agctl · **Links:** `resume-read.sh:159-174` (`emit()`, the head-mode branch), `:167` (the TAIL-mode
+top notice that head mode lacks), `.env.controller:391` (`RESUME_READ_TOTAL=28000`), `:397`
+(`RESUME_READ_CAP_PLAN=1500`), AGC-43 (the plan is READ — this is about WHAT of it is read)
+
+**FOLDED 2026-12-18 into a larger unit.** This entry is the READ-path half. The same measurement found the two
+root causes that let a controller believe its persistence is fine: `ctl compact` certifies against the cap it READ rather
+than the cap a successor's reader USES (`scripts/controller/KNOWN_ISSUES_TODO_BACKLOG.md` **CTL-137**), and the notifier
+aimed at persistence mentions `plan.yaml` zero times and resolves a role's STATE to a different file than the reader
+(**CTL-138**). The operator's direction is that the whole thing is ONE unit: the cap is ADVISORY, and prune/archive/move
+happens MECHANICALLY before compaction. Brief: `.controller-state/agctl/briefs/BRIEF-AGC71-read-geometry.md`.
+
+**Caps quoted in this entry are the UNSCALED ones.** The fixture uses a minimal state root with one plan slice, where
+`fit_caps` does not engage and the slice prints `cap 1500 B` (the configured `RESUME_READ_CAP_PLAN`). A REAL topic role
+prints its plan under a scaled cap — measured 2026-12-18 at `cap 1312 B` for both `rustdesk` and `agctl`, because the
+role's total slice caps exceed `RESUME_READ_TOTAL` and every cap is reduced proportionally. Both numbers are correct for
+their own configuration; do not read the fixture's 1500 as stale against your role's 1312.
+
+**Measured (fixture, reproducible).** A role state with a 1573 B `plan.yaml` whose `forbidden:` block begins at byte
+1500. `RESUME_READ_STATE=<fixture> resume-read.sh fixture` prints the narrative, cuts at 1500 B sharing the word
+`something`, and then appends
+`[... TRUNCATED: 73 B omitted after the first 1500 B (cap); read the file for the rest ...]`.
+The `forbidden` lines are **never printed**, and there is **no notice above the cut** — the slice's first line is the
+`== … (1573 B, cap 1500 B) ==` header, then complete-looking prose. A second fixture with 619 B omitted behaved
+identically.
+
+**Why the marker is not enough.** It answers "was this cut?" only for a reader who reaches the end of the slice. The
+consequential fact a plan carries — what is FORBIDDEN, which unit comes next — is exactly what tends to sort last,
+and is invisible to anyone who uses the top of the slice as their briefing. The tool is a filter narrower than its
+condition: it reports the SIZE it lost, never the CONTENT that is below.
+
+**Wanted — pick one, and (b) is strictly better.**
+- (a) Print a truncation notice at the TOP of the slice as well as the bottom, so a skimmer cannot miss that the
+  document continues. This is the symmetry `emit()` already has in TAIL mode (`:167` puts the notice first).
+- (b) Make the head-mode notice NAME the headings it had to cut — the omitted bytes are in hand, so the `##`/top-level
+  keys in them can be listed (`omitted below: "## FORBIDDEN", "## NEXT UNIT"`). This tells the reader what EXISTS
+  below rather than merely that something does.
+
+**Do NOT "fix" it by raising `RESUME_READ_CAP_PLAN`.** `RESUME_READ_TOTAL=28000` is the Bash tool's inlining budget
+and every cap is scaled down to fit it (`fit_caps`). Raising one cap steals bytes from another slice, which is the
+failure the scaling exists to prevent. A larger plan is not the remedy; a plan that says what is below is.
+
+**Doc gap to close with the same change (authoring convention, grepped and documented NOWHERE — not `README.md`, not
+`docs/DESIGN-GUIDE.md`, not the `controller-handover` SKILL.md):** a capped slice keeps its START, so a plan's
+`forbidden` list and its unit boundaries belong at the TOP of the file. Every plan author currently rediscovers this
+by losing a section; the `rustdesk` plan lost U1 and every `forbidden` line in its first draft and was compressed
+1229→fits only because its author noticed the cut.
+
+**Witness:** the fixture above as a test — a plan with a `forbidden` block past `RESUME_READ_CAP_PLAN`; assert the
+slice carries a notice ABOVE the cut (or a list of the omitted headings) and that the `forbidden` content is
+reachable from that notice alone.
+
+## AGC-72 — AGC-68's defect class in the PROSE its witness cannot see: three live sites named a subcommand their verb does not have
+
+**State:** FIXED, gating on a lane PASS (witness `agctl/tests/test_prose_names_no_missing_subcommand.py`
+added and mutation-tested; mutant KILLED) · **Severity:** low (nothing was broken, but a controller
+probing account readiness follows the docstring it is READING, not a `--help` page, and every one of
+these exits 2 on a verb that exists) · **Owner:** vbpub-agctl ·
+**Links:** `agctl/src/agctl/reseed.py` (module docstring), `agctl/src/agctl/cli.py`
+(`auth_reseed_view` docstring), `agctl/src/agctl/pi.py` (`all_accounts` docstring),
+`scripts/controller/ctl-restart-check.sh` (header comment),
+`agctl/tests/test_help_examples_parse.py` (the witness that CANNOT see this), and the new
+`agctl/tests/test_prose_names_no_missing_subcommand.py`
+
+**WHY THIS IS AGC-68's OWN DEFECT AND NOT A NEW ONE.** AGC-68 fixed seven `VerbSpec.examples`
+strings that named subcommands their verbs lacked, and closed with a registry-wide witness that
+every example PARSES. That witness walks `verb.examples` only. **A backticked command inside a
+docstring or a comment is read just as literally** and was left completely unwitnessed — so the
+class survived its own fix, in the one text the fix's witness structurally cannot reach.
+
+**MEASURED on `origin/main` `d311bd827` — three live sites, each a command a reader would copy:**
+| site | text | why it cannot run |
+|---|---|---|
+| `reseed.py` docstring | `agctl auth reseed --from-account <codex> --to-account <pi>` | `auth` IS a real verb; `reseed` is NOT a subcommand — `--from-account`/`--to-account` are its OPTIONS |
+| `cli.py` `auth_reseed_view` | `` `agctl auth reseed`: plan first …`` | same |
+| `pi.py` `all_accounts` | `pi auth check` and `agctl pi check` | `pi` is a TOP-LEVEL verb with **NO** subcommands |
+| `ctl-restart-check.sh:16` | `agctl auth reseed` (a shell comment) | same as the first |
+
+Verified against the REAL registry, not by reading the source: `build_cli()` →
+`'auth' in verbs: True`, `'reseed' in verbs: False`, `auth` has no `delegate`. So the claim
+"auth has no subcommands" is measured; a reader who typed either form got exit 2.
+
+**THE WITNESS — deliberately NARROW, because a broad scan manufactures findings.** It matches only
+a backticked `` `agctl <verb> <word>` `` where `<word>` is not an option (`-…`), not a placeholder
+(`<…>`), not an elision, and **not an ALTERNATION containing `|`**. That last exemption is load-bearing
+and was measured: without it the scan reported `agctl skills install|check|list|uninstall`, which is
+CORRECT as written (all four are real subcommands). **My first draft of the scan produced that false
+positive** — the "a probe's own grid manufactures false negatives" trap in its positive form, recorded
+here so the next reader keeps the exemption. With it, the scan reports **0** on the shipped tree.
+
+**THE WITNESS IS MUTATION-TESTED, and it caught my own bad case.** Reintroducing the original
+`agctl pi check` line makes it FAIL with `src/agctl/pi.py:213: agctl pi check — 'pi' has no
+subcommand 'check' (real: NONE)`; restoring makes it pass. It also caught a defect in my own test
+data first: I had asserted `` `agctl auth reseed …` `` was CLEAN, and it is not — an elision after a
+missing subcommand is still the missing subcommand. The assertion was wrong, not the code, so the
+assertion changed to `` `agctl auth …` ``. A second test feeds the scanner the shapes it exists to
+catch, because **a regex that matches nothing reports every tree clean** — the vacuous-green trap.
+
+**A CORRECTION NOTE MUST NOT SPELL A RUNNABLE WRONG COMMAND.** My first fixes wrote the broken form
+back into the prose while explaining it ("the docstring said `agctl auth reseed`"), which re-created
+the defect the note was fixing — the scan flagged my own notes. Each site now says "appended a
+`reseed` subcommand" instead of reproducing it. That is a rule for future correction notes, not just
+this ticket.
+
+**Related:** AGC-68 (the same class, in `examples` — closed and merged `51ac46244`). Not a
+duplicate: this is the surface AGC-68's witness cannot walk, and its fix is the walk.

@@ -36,8 +36,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from ciu import engine, mode_record  # noqa: E402
 from tests.test_ciu_engine_branch101 import _stub_native_pipeline  # noqa: E402
 
-#: A consumer root that declares a one-time mode, an ordinary one, and a
-#: ``repeat = "allow"`` mode. No ``default_mode``: a bare `up` resolves NO mode.
+#: A consumer root that declares a one-time mode, an ordinary one, a
+#: ``repeat = "allow"`` mode, and one whose own overlay adds a service. No
+#: ``default_mode``: a bare `up` resolves NO mode.
 MODES_GLOBAL = {
     "deploy": {
         "project_name": "proj",
@@ -46,8 +47,36 @@ MODES_GLOBAL = {
             "init": {"compose_templates": [], "repeat": "refuse"},
             "configure": {"compose_templates": []},
             "reset-mode": {"compose_templates": [], "repeat": "allow"},
+            "overlay-mode": {"compose_templates": ["ciu.compose.overlay.yml"]},
         },
     }
+}
+
+#: The stack's base render: the services a bare `up` creates.
+BASE_COMPOSE = "services:\n  wordpress:\n    image: busybox:1.36\n"
+
+#: A mode's own overlay, merged by compose as an extra `-f`.
+MODE_OVERLAY = "services:\n  configurator:\n    image: busybox:1.36\n"
+
+#: The REAL merged CIU configuration model (CIU-256). Services in a CIU stack
+#: are PHASE entries (``[deploy.phases.<n>] services``, a list of
+#: ``{path,name,enabled}`` tables naming STACKS). The model has no top-level
+#: ``services`` key AT ALL, so a fixture that injects one describes a shape the
+#: product can never produce — and certifies whatever the call site does with it.
+MERGED_MODEL = {
+    "deploy": {
+        "project_name": "proj",
+        "environment_tag": "env",
+        "phases": {
+            "phase_1": {
+                "services": [
+                    {"path": "applications/app-config", "name": "app-config",
+                     "enabled": True},
+                ],
+            },
+        },
+    },
+    "ciu": {},
 }
 
 _UNSET = object()
@@ -72,10 +101,16 @@ class _Sweep:
         return list(self.removed)
 
 
-def _pipeline(monkeypatch, tmp_path, *, merged=None) -> tuple[Path, _Sweep]:
-    """A CIU root plus one stack, with every Docker boundary stubbed."""
+def _pipeline(monkeypatch, tmp_path, *, merged=None, compose=BASE_COMPOSE
+              ) -> tuple[Path, _Sweep]:
+    """A CIU root plus one stack, with every Docker boundary stubbed.
+
+    *merged* is the CIU configuration model (``MERGED_MODEL`` by default — the
+    real shape, with no top-level ``services``) and *compose* is the stack's
+    base render text: what Compose is actually given.
+    """
     if merged is None:
-        merged = {"services": {"normalmarker": {}}, "ciu": {}, "deploy": {}}
+        merged = MERGED_MODEL
     _stub_native_pipeline(monkeypatch, merged)
     monkeypatch.setattr(
         engine.config_model, "render_global_chain", lambda *_a, **_k: MODES_GLOBAL,
@@ -83,7 +118,7 @@ def _pipeline(monkeypatch, tmp_path, *, merged=None) -> tuple[Path, _Sweep]:
     (tmp_path / "ciu.global.defaults.toml.j2").write_text("", encoding="utf-8")
     stack = tmp_path / "applications" / "app-config"
     stack.mkdir(parents=True)
-    (stack / "compose.yml").write_text("services: {}\n", encoding="utf-8")
+    (stack / "compose.yml").write_text(compose, encoding="utf-8")
     sweep = _Sweep()
     monkeypatch.setattr(engine, "reconcile_mode_residue", sweep)
     return stack, sweep
@@ -336,7 +371,11 @@ def test_a_mode_change_sweeps_the_previous_renders_residue(monkeypatch, tmp_path
     """THE TRANSITION: a different mode sweeps, then records itself.
 
     The sweep is told the stack's compose project and the services the NEW render
-    selects — the two facts the removal decision is made from.
+    selects — the two facts the removal decision is made from. The selection is
+    read off the RENDER (``wordpress``, the base compose.yml's own service): the
+    fixture's merged model is the real one and carries no top-level ``services``
+    (CIU-256), so a call site that passes the model's ``services`` would hand the
+    sweep an EMPTY set here and fail this assertion.
     """
     stack, sweep = _pipeline(monkeypatch, tmp_path)
     _write_record(stack, last_mode="init", completed={"init": "2020-01-01T00:00:00Z"})
@@ -347,13 +386,168 @@ def test_a_mode_change_sweeps_the_previous_renders_residue(monkeypatch, tmp_path
     assert len(sweep.calls) == 1
     assert sweep.calls[0]["project"] == "project-prod-stack"
     assert Path(sweep.calls[0]["stack_dir"]) == stack.resolve()
-    assert set(sweep.calls[0]["selected_services"]) == {"normalmarker"}
+    assert set(sweep.calls[0]["selected_services"]) == {"wordpress"}
     out = capsys.readouterr().out
     assert "mode transition to 'configure'" in out
     assert "removed 1 container(s) the new render no longer selects" in out
     document = json.loads(mode_record.record_path(stack).read_text(encoding="utf-8"))
     assert document["last"]["mode"] == "configure"
     assert set(document["completed"]) == {"init", "configure"}
+
+
+def test_the_selection_is_the_union_of_the_base_render_and_the_mode_overlay(
+    monkeypatch, tmp_path, capsys
+):
+    """CIU-256: the sweep is told every service compose will CREATE.
+
+    Compose is handed the base render AND the mode's own overlay as separate
+    ``-f`` arguments, so the selection is their union. Reading only the base
+    render would make the overlay's own service (``configurator``) look like
+    residue and remove a container compose had just created — the same class of
+    defect one document later.
+    """
+    stack, sweep = _pipeline(monkeypatch, tmp_path)
+    (stack / "ciu.compose.overlay.yml").write_text(MODE_OVERLAY, encoding="utf-8")
+    _write_record(stack, last_mode="init", completed={"init": "2020-01-01T00:00:00Z"})
+    _compose(monkeypatch)
+    result = _run(stack, tmp_path, mode_name="overlay-mode")
+    assert result["status"] == "success"
+    assert len(sweep.calls) == 1
+    assert set(sweep.calls[0]["selected_services"]) == {"wordpress", "configurator"}
+    assert sweep.calls[0]["selected_services"], "the argument is never empty"
+
+
+def test_a_neutered_selection_is_the_wp_aio_symptom_every_service_removed(
+    monkeypatch, tmp_path, capsys
+):
+    """CONTROLLED WRONG for CIU-256 — the released call site, reproduced.
+
+    ``merged.get("services") or {}`` is ALWAYS ``{}`` against the real model, so
+    the sweep's selection is empty and nothing is residue-free: every container
+    of the project is removed, including the ones compose just created. This arm
+    pins that symptom, and it is what the two witnesses above go RED against when
+    the derivation is neutered — an empty selection is not a harmless empty set.
+    """
+    stack, sweep = _pipeline(monkeypatch, tmp_path)
+    _write_record(stack, last_mode="init", completed={"init": "2020-01-01T00:00:00Z"})
+    monkeypatch.setattr(engine, "rendered_service_names", lambda *_a, **_k: set())
+    sweep.removed = ["app-config-wordpress-1", "app-config-configurator-1"]
+    _compose(monkeypatch)
+    result = _run(stack, tmp_path, mode_name="configure")
+    assert result["status"] == "success"
+    assert len(sweep.calls) == 1
+    assert sweep.calls[0]["selected_services"] == set()
+    out = capsys.readouterr().out
+    assert "removed 2 container(s) the new render no longer selects" in out
+    # And the doomed run still records the mode as COMPLETED: the second facet.
+    assert mode_record.last_mode(stack)["mode"] == "configure"
+
+
+class _SweepProject:
+    """``reconcile_mode_residue`` without a daemon: a MODELLED project.
+
+    The recorder returns whatever the test scripts, which cannot tell a
+    legitimate removal (a service only the PREVIOUS mode declared) from the
+    CIU-256 symptom (a service compose just created and waited healthy).
+
+    This double holds the project's containers instead and applies the helper's
+    own rule to the argument the ENGINE passes: everything the argument does not
+    select is removed. *created* is what compose just reported healthy (the
+    services the fixture's own compose documents declare); *leftover* is the
+    residue a mode transition is FOR. So an assertion about ``removed`` is an
+    assertion about the call site's argument, not about a scripted value.
+    """
+
+    def __init__(self, *, created: set[str], leftover: list[str]):
+        self.created = set(created)
+        self.leftover = list(leftover)
+        self.calls: list[dict] = []
+        self.removed: list[str] = []
+
+    def __call__(self, **kwargs):
+        self.calls.append(dict(kwargs))
+        selected = set(kwargs["selected_services"])
+        self.removed = [
+            name for name in self.created | set(self.leftover)
+            if name not in selected
+        ]
+        return list(self.removed)
+
+
+def _modelled_transition(monkeypatch, tmp_path):
+    """A `--mode overlay-mode` transition over a MODELLED Docker project.
+
+    The stack renders `wordpress` (base) + `configurator` (the mode's own
+    overlay) — what compose creates and waits healthy — and the project still
+    carries `installer`, the previous mode's residue. Returns the stack and the
+    modelled sweep after the transition ran.
+    """
+    stack, _recording = _pipeline(monkeypatch, tmp_path)
+    (stack / "ciu.compose.overlay.yml").write_text(MODE_OVERLAY, encoding="utf-8")
+    _write_record(stack, last_mode="init", completed={"init": "2020-01-01T00:00:00Z"})
+    # What compose creates for THIS render — stated by the fixture's own compose
+    # texts, never derived from the engine under test.
+    sweep = _SweepProject(created={"wordpress", "configurator"}, leftover=["installer"])
+    monkeypatch.setattr(engine, "reconcile_mode_residue", sweep)
+    _compose(monkeypatch)
+    _run(stack, tmp_path, mode_name="overlay-mode")
+    return stack, sweep
+
+
+def test_the_selection_is_never_empty_when_the_render_declares_services(
+    monkeypatch, tmp_path
+):
+    """THE HONEST ORDERING (a) — the selection is NON-EMPTY, and it is the RENDER's.
+
+    An empty selection is what made every mode run destroy its stack: the sweep
+    reads it as "the new render selects nothing", so every container of the
+    project is residue. Before CIU-256 nothing could fail here, because the
+    recorder returned a scripted list no matter what it was told.
+    """
+    _stack, sweep = _modelled_transition(monkeypatch, tmp_path)
+    assert len(sweep.calls) == 1
+    assert set(sweep.calls[0]["selected_services"]) == sweep.created
+    assert sweep.calls[0]["selected_services"]
+
+
+def test_the_sweep_cannot_remove_what_compose_just_reported_healthy(
+    monkeypatch, tmp_path, capsys
+):
+    """THE HONEST ORDERING (b) — removed and "compose reported it healthy" are DISJOINT.
+
+    A run cannot be both a SUCCESS that records its mode COMPLETED and a run
+    whose sweep removed the containers compose had just started and waited
+    healthy (the wp-aio symptom: the init one-shot was killed before its
+    receipt). The residue here is ``installer``, a service only the PREVIOUS
+    mode declared; the retained set is exactly what compose created.
+    """
+    stack, sweep = _modelled_transition(monkeypatch, tmp_path)
+    assert set(sweep.removed).isdisjoint(sweep.created)
+    assert sweep.removed == ["installer"]
+    out = capsys.readouterr().out
+    assert "removed 1 container(s) the new render no longer selects: installer" in out
+    document = json.loads(mode_record.record_path(stack).read_text(encoding="utf-8"))
+    assert document["last"]["mode"] == "overlay-mode"
+
+
+def test_a_render_with_no_service_refuses_the_transition(monkeypatch, tmp_path):
+    """CIU-256: an empty selection is never a fallback — the transition refuses.
+
+    An empty set is the one answer that makes the sweep remove everything, so a
+    render that declares no service stops the transition BEFORE any removal and
+    before the mode is recorded. ``merged.get("services") or {}`` was exactly
+    this value passed silently.
+    """
+    stack, sweep = _pipeline(monkeypatch, tmp_path, compose="services: {}\n")
+    _write_record(stack, last_mode="init", completed={"init": "2020-01-01T00:00:00Z"})
+    _compose(monkeypatch)
+    with pytest.raises(engine.ComposeError) as excinfo:
+        _run(stack, tmp_path, mode_name="configure")
+    message = str(excinfo.value)
+    assert "[CIU-256] the new render declares no compose service" in message
+    assert "`ciu down`" in message and "`ciu clean`" in message
+    assert sweep.calls == []
+    assert mode_record.last_mode(stack)["mode"] == "init"
 
 
 def test_re_running_the_same_mode_does_not_sweep(monkeypatch, tmp_path):

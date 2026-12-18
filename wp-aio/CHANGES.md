@@ -4,6 +4,15 @@
 
 <!-- cmru: release history -->
 
+## [0.1.1] - 2026-12-18
+<!-- cmru: generated -->
+<!-- cmru: source-end=5c2c773933ca52258b118c1cc1ca3351b50c99b5 -->
+
+### Fixed
+- fix(wp-aio): the suite lane generates its CIU identity OFFLINE (CIU-248) (5c2c77393)
+- fix(wp-aio): raise the ciu floor to 7.30.0 -- a vendored ciu must resolve its own root (d97cf207f)
+
+
 ## [0.1.0] - 2026-12-17
 <!-- cmru: generated -->
 <!-- cmru: source-end=5a322f83ca261037fccd4d132d45693f9ad32afc -->
