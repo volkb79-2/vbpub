@@ -29,6 +29,57 @@ configuration. The message names the drifted keys and says
 lines and keeps every other line. An absent `consumer.env` in a checkout is
 not treated as drift. `tls-edge show` reports the same state without failing.
 
+## TLS labels on a consumer router: do not add them
+
+A consumer that joins `TLS_EDGE_NETWORK`, declares the entrypoint named by
+`TLS_EDGE_HTTPS_ENTRYPOINT`, and publishes a `Host()` rule gets a certificate
+for every host in that rule. It must not declare its own TLS configuration.
+
+**A router-level `tls` label replaces the entrypoint's TLS default; it does not
+merge with it.** That entrypoint default is what carries the certificate
+resolver, so setting the label leaves the router with no resolver: the edge
+requests no certificate for the router's hosts, and the `sniStrict` TLS option
+then rejects every handshake for them with `alert 112 unrecognized name`.
+
+```yaml
+# WRONG -- this is what breaks certificate issuance
+labels:
+  traefik.http.routers.<name>.tls: "true"
+  traefik.http.routers.<name>.tls.certresolver: letsencrypt
+```
+
+Adding `tls: "true"` to "fix" a missing certificate therefore causes exactly
+the symptom it is meant to cure. Omit every router-level `tls` key — the plain
+form below is complete:
+
+```yaml
+labels:
+  traefik.enable: "true"
+  traefik.docker.network: "${TLS_EDGE_NETWORK}"
+  traefik.http.routers.<instance-name>.rule: "Host(`site.example`) || Host(`www.site.example`)"
+  traefik.http.routers.<instance-name>.entrypoints: "${TLS_EDGE_HTTPS_ENTRYPOINT}"
+  traefik.http.services.<instance-name>.loadbalancer.server.port: "80"
+```
+
+Two more rules that follow from how the edge discovers routers:
+
+* **Derive `<instance-name>` from the instance's own identity**, never a
+  literal. Two containers declaring the same router name with different
+  configurations make the edge log `ERR HTTP router defined multiple times`
+  and refuse to publish **either** one, so a second instance breaks the first
+  instance's site.
+* **`Host` takes exactly one parameter.** A multi-host rule OR-joins
+  single-parameter `Host()` terms; `Host(`a`, `b`)` is unparseable and the
+  whole router is discarded, every host included.
+
+Diagnostic: when a host's HTTPS fails but plain HTTP still redirects, test
+whether the failure is TLS or routing in one request by sending that host's
+`Host` header over a TLS connection to a name the edge does hold a
+certificate for (`curl -k -H "Host: <affected>" https://<another-edge-host>/`).
+A 200 there means the router is published and working, and the failure is
+certificate issuance — look for a router-level `tls` label before anything
+else.
+
 ## Jitsi Meet web and signaling
 
 The repository's [Jitsi Meet deployment](https://github.com/volkb79-2/vbpub/tree/main/voice-screen-share/jitsi-server)
