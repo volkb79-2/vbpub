@@ -9319,7 +9319,7 @@ after the containers exist. Nothing there reads the config model.
 
 The union is not a second copy of the ownership fragment's loop: `_compose_merge_parts` /
 `_compose_service_names` were EXTRACTED from `write_ownership_overlay` (which read services off
-compose documents at `:2318-2330`) and are now used by BOTH call sites, so the services compose
+the compose documents rather than the config model) and are now used by BOTH call sites, so the services compose
 creates, the services the fragment labels and the services a transition keeps are one set. The
 ownership path keeps its tolerant parse (a non-mapping document costs a label, never a container);
 `strict=True` is what a REMOVAL decision uses.
