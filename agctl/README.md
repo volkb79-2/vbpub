@@ -105,6 +105,9 @@ python3 -m pip install --no-index --find-links . agctl-*.whl cli_extended-*.whl
 agctl estate             # human rows, one per package, with field provenance
 agctl estate --json      # the same rows as agctl-estate/1 JSON
 agctl estate --header    # the compact injected block (merge queue, leases, live runs, ages)
+agctl estate --digest    # the same header, then the four "needs a look" triggers
+agctl watch add --kind gate --selector tests   # subscribe this session to a thing it cares about
+agctl watch list         # every session's subscriptions (a successor reads its predecessor's)
 agctl providers          # the loaded provider registry: service facts and credential readiness
 agctl routes             # the loaded route registry: each route's own model, effort, harnesses
 ```
@@ -239,6 +242,26 @@ while a writer updates its `.live` file. Every line is bounded where it is compo
 plus `+N more`), so the block fits; the 4096-byte cap is a backstop and `[truncated]` is never
 reached on a real estate. `--header` and `--json` are refused together with exit 2: one
 question, one shape of answer.
+
+### A session's monitors are a subscription, and the digest delivers them
+
+`agctl estate --digest` prints the header text UNCHANGED and then one digest section of the four
+triggers a controller must act on: a gate verdict that is not PASS (with `BUDGET_EXCEEDED`
+marked `UNPROVEN` when the lane log shows `0 SURVIVED`/`0 FAIL`), a run that ENDED and nobody
+acted on, a run that STALLED or a tool that HUNG past its threshold, and a launch that is
+unsteerable (`.transport` = `print`) or a tool call that a permission check BLOCKED. Every row
+NAMES the evidence file to open; none restates a verdict as its own authority. Two calls on an
+unchanged estate print byte-identical text, which is the whole point: the controller hook
+(`scripts/controller/hooks/ctx-hooks.py`) runs the collector at most once per
+`estate_batch_seconds` bucket, compares it with its state-dir copy and injects it only when it
+CHANGED — so silence means "nothing changed", and a collector that could not deliver says
+`ESTATE FAILED` instead of being silent.
+
+Monitors are declared ONCE against the session id (`agctl watch add --kind gate|run|lease|launch
+--selector TEXT [--batch-seconds N]`), so a successor reads its predecessor's watches out of
+`MONITORS` in the header instead of inheriting prose. `watch list` is read-only; `add` and
+`remove` write only the caller's own record. The reasoning and the alternatives are in
+[`DESIGN-GUIDE.md`](docs/DESIGN-GUIDE.md#the-digest-is-a-subscription-of-the-session-not-a-watcher).
 
 ## Sources, and what is unverified
 
