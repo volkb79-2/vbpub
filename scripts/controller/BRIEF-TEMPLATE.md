@@ -456,9 +456,11 @@ No per-step reviews. A series is the named batch of related packages (a wave, a
 fix round, a hand-over unit), not each step in it. Each series gets ONE final
 review before its hand-over to the main controller:
 
-- a FRESH Sonnet agent (Claude Agent tool, model `sonnet`): the FIRST launch is
-  a fresh agent, never a fork and never a resumed session, read-only, bound to a
-  head: it reviews the delta since the series' base at that exact sha;
+- a FRESH agent on the STRONGEST model available (the controller's own model
+  class, per `CLAUDE.md` "Model selection": reviewers are not downgraded to a
+  cheaper tier): the FIRST launch is a fresh agent, never a fork and never a
+  resumed session, read-only, bound to a head: it reviews the delta since the
+  series' base at that exact sha;
 - the review brief carries the "Beyond the questions" block below, verbatim;
 - blocking findings: a fix run, then the lanes again, then the SAME reviewer
   re-checks them (`SendMessage` to that session); other findings go to the tool
