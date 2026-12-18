@@ -4018,6 +4018,23 @@ durable record, and a tool that quietly narrows it is the one place in this kit 
 data loss are the same keystroke. Whichever is chosen, the witness is a prune that leaves the removed
 text recoverable from the archive alone, with the unpruned copy deleted first.
 
+**THE PRUNING TEST (operator, 2026-12-18, and it is better than a size test).** *"prune at the right
+time is more important, and always be careful that pruned things are really irrelevant now, that state
+does not contain things to be remembered like a decision/design reasoning... that should be somewhere
+else. ... old decisions that are now in project docs, e.g. design notes and code, also probably need
+no more persistence there. it is a high-level forward-oriented controller decision."*
+
+So the test before pruning any section is NOT its size: **has this fact been relocated to a durable
+home** — a project doc, a SPEC, a design note, code, `DECISIONS.md`, or a HANDOFF block? If yes it
+leaves STATE. If it is a decision or design reasoning that lives NOWHERE else, pruning DESTROYS it.
+STATE is forward-oriented, not a history.
+
+This is where CTL-133 stops being tidiness and becomes data loss: `ctl state prune` removes without
+archiving, so the one prune that matters most — the section whose fact has NOT been relocated — is
+the one it silently eats. **Check each section against a durable home BEFORE pruning, and copy the
+file first regardless.** A role whose plan is not printed by `resume-read.sh` (as AGC-43 records for
+ciu) is the sharpest case: STATE may be the ONLY copy of a forward decision.
+
 **Interim rule:** before `ctl state prune --apply`, copy STATE.md somewhere, or check afterwards that
 the archive grew by the reported byte count. The `replaced:` line printing "removed N B, kept pointer
 M B" is a measurement, not a promise that N B still exists.
