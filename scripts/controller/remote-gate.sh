@@ -536,6 +536,10 @@ wt=''
 # variable (a `die` between here and the acquisition loop still exits through it); `close_slots` itself is
 # defined further down, beside the lock directory it reads, and a trap resolves a function at CALL time.
 held=(); lockfds=(); waited=0
+# Set once inside the first selection pass (the record's started_utc), never restamped by a later
+# pass. Declared here because the script runs under `set -u` and a pass that finds every slot
+# immediately still reads it.
+acq_utc=''
 # shellcheck disable=SC2329 # installed as the EXIT trap below
 cleanup() { [[ -z $wt ]] || git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1 || echo "remote-gate.sh: could not remove $wt" >&2; }
 # shellcheck disable=SC2329 # installed as the EXIT trap below
@@ -721,10 +725,24 @@ close_slots() {
 # instead of believing it.
 
 exec {mfd}>"$lockdir/$host.admit"
-flock -w "$admit_deadline" "$mfd" || die "admission ticket not obtained within ${admit_deadline}s" 75
-# THIS is when the slots are about to be taken, so it is what a holder record's started_utc names.
-acq_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# THE TICKET IS NEVER HELD WHILE WAITING (CTL-62). It used to be taken once, before the whole
+# acquire loop, and dropped only after it -- so a caller that needed a slot it could not get
+# held the ticket across every `sleep 5` for up to `admit_deadline` (7200 s shipped). One heavy
+# lane then blocked EVERY other caller from even choosing slots: anti-starvation became
+# head-of-line blocking, the opposite of what the ticket exists for.
+#
+# It is taken for ONE SELECTION PASS and released before the sleep. The guarantee it exists for
+# is unchanged where it is actually needed -- two callers cannot split a free set between them
+# INSIDE a pass -- and the cost is the one the ticket names: a caller may be beaten to a slot by
+# a batch of lighter ones. That is a wait, which the deadline already bounds and the progress
+# line already reports; a caller blocked behind a ticket it cannot see is not.
+#
+# `flock -u` releases while the descriptor stays open, so a pass costs no open/close churn.
 while (( ${#held[@]} < need )); do
+  flock -w "$admit_deadline" "$mfd" || die "admission ticket not obtained within ${admit_deadline}s" 75
+  # THIS is when the slots are about to be taken, so it is what a holder record's started_utc
+  # names. Set once: a later pass that adds slots must not restamp the run as newer than it is.
+  [[ -n $acq_utc ]] || acq_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   for i in $(seq 1 "$slots"); do
     (( ${#held[@]} >= need )) && break
     [[ " ${held[*]:-} " == *" $i " ]] && continue
@@ -736,11 +754,17 @@ while (( ${#held[@]} < need )); do
       exec {sfd}>&-
     fi
   done
+  # RELEASED BEFORE THE SLEEP, ON EVERY PATH OUT OF THIS PASS. The `break` cases release it
+  # too: leaving the descriptor open would keep the ticket past the loop and back to exactly
+  # the defect this fixes.
+  flock -u "$mfd"
   (( ${#held[@]} >= need )) && break
   (( waited % 300 == 0 )) && echo "remote-gate.sh: need $need of $slots $host slots (weight ${weight} MiB, $cpu_text), holding ${#held[@]}; waiting (${waited}s)" >&2
   (( waited >= admit_deadline )) && die "slots not free after ${waited}s" 75
   sleep 5; waited=$((waited + 5))
 done
+# The descriptor is still open on both exits (the ticket itself is already released); closing it
+# keeps the old invariant that this shell holds no admit descriptor past admission.
 exec {mfd}>&-
 echo "remote-gate.sh: $host slots [${held[*]}] of $slots (weight ${weight} MiB, $cpu_text, unit ${unit} MiB/${unit_cpu} cores), commit $sha, $pdir:$lane" >&2
 
