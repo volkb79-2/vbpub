@@ -1864,6 +1864,24 @@ Six small items, none of which blocks the tool:
 
 **Status:** OPEN (filed 2026-11-24; package P-plat-14b; renumbered from CTL-56 when plat-docs-20261124 merged, because CTL-56 is P-plat-04's).
 
+**Update 2026-12-18 — the ticket clause is CLOSED (`64dca4d45`); the other clauses stand.**
+The ticket is no longer held while waiting: it is taken per SELECTION PASS and `flock -u`'d
+before the sleep and before both `break`s, so one heavy lane can no longer block every other
+caller from choosing slots. Witness `test-remote-gate.sh` holds all four slots and requires
+`flock -n <host>.admit` to be FREE; measured pre-fix (fails in 75 s) and post-fix (passes the
+whole file in 99 s). The witness reads the lock, not a clock — a wall-clock version measured 5 s,
+which is the acquire loop's own `sleep 5` — and slot 4 is held by a sibling `bash -c` because a
+descriptor opened in the forking shell is inherited by the caller and an inherited copy keeps the
+flock.
+**Still open here:** (a) the PSI-only admission rewrite this entry describes as the ticket's
+successor (`CONTROLLER_REMOTE_SLOTS`/`BUDGET_MB` as no-ops, `mem_admit_ok` PSI-only, the
+`remote-gate.sh` header's ticket design retired) — note `remote-gate.py:1033` still admits on
+`MemAvailable`, and the wrapper still takes slots, so admission is NOT PSI-only today; (b) the
+duplicate live-launch clause; (c) the **per-HOME lock over-admit** (AGC-30): two controller homes
+cannot see each other's `<host>.slot*` and can over-admit the same host — that needs a SHARED
+coordination point (a lock directory outside `$CONTROLLER_HOME`, or a host-side arbiter), not a
+bigger ticket.
+
 Wanted: the admit ticket is never held while waiting; admission is memory-PSI-only (programme rule: memory `full` avg10 >= 3 waits), so `CONTROLLER_REMOTE_SLOTS` / `CONTROLLER_REMOTE_BUDGET_MB` become no-ops, `remote-gate.py` `mem_admit_ok` becomes PSI-only, and its host-side `psi_high` / `--wait-psi` check (today memory `some` > 25 or io `full` > 25) moves to memory `full` avg10 >= 3; the anti-starvation ticket design in the `remote-gate.sh` header is retired with it; a second identical live launch (host + project + lane + sha + args digest) is refused with exit 2. P-plat-34a gives the controller run name a PID before the truncatable lane and host fields and stages each runner output privately; only an invocation's own `meta.json` record is published or read, and a refusal without one says `run record: NOT CREATED`. Duplicate live-launch admission remains open.
 
 Source: P-plat-14b plan; observations in runs rgw-assay-first-release-r2-20261124T054814-v1001 (vbpub-assay) and rgw-r0-r1-20261124T060903-v1001 (vbpub-hostobs).
