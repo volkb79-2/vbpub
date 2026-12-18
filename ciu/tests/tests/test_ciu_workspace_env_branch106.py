@@ -35,13 +35,16 @@ def test_physical_root_skips_blank_label_before_accepting_valid_label(
 ) -> None:
     monkeypatch.delenv("PHYSICAL_REPO_ROOT", raising=False)
     monkeypatch.setattr(workspace_env, "_physical_root_from_mountinfo", lambda _root: None)
+    # CIU-257: a label answers only for a root it CONTAINS, so the accepted
+    # label here is an ancestor of repo_root (the blank lines are still skipped
+    # rather than being allowed to end the probe).
     monkeypatch.setattr(
         workspace_env.subprocess,
         "run",
-        lambda *_args, **_kwargs: _result(stdout=f"\n  \n{tmp_path / 'host-repo'}\n"),
+        lambda *_args, **_kwargs: _result(stdout=f"\n  \n{tmp_path}\n"),
     )
 
-    assert workspace_env._detect_physical_repo_root(tmp_path) == (tmp_path / "host-repo").resolve()
+    assert workspace_env._detect_physical_repo_root(tmp_path / "repo") == tmp_path.resolve()
 
 
 def test_host_tmp_inspect_with_blank_mount_source_returns_empty(

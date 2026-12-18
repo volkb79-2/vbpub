@@ -766,7 +766,7 @@ entries.
 | CIU-253 | PKG-5's `/run/lock` ownership check refuses the STANDARD sticky world-writable `/run/lock` (mode 1777, `0o1777 & 0o022 == 0o022`), so every `ciu host enroll` fails on a normal host and the `enroll` lane cannot pass: the lock-directory guard treated world-writable as unsafe without asking whether the sticky bit protects it | High (blocks any ciu release whose gate runs the enroll lane) | FIXED and RELEASED 2026-12-17 in **ciu 7.29.0** (tag `ciu-v7.29.0` -> `4d36883e4`, promoted `679e842bc`; fix `fd6137fb2`, docs `0cf324a0e`); the enroll lane passed inside the release gate (`11 passed, 155 deselected`, verdict PASS) and the fix also ships in that release's `get.py` asset, which is where `installer/enroll.py` lives |
 | CIU-254 | A VENDORED ciu cannot find its own project root: `resolve_env_root` only tries `--root-folder` or a walk ABOVE the caller, and a vendored instance's root is BELOW it — so a consumer bundle invoked as documented (`<root>/bin/wp-aio init`, no `cd`) refuses `[no-ciu-root]` | High for any project that VENDORS ciu in its own root (blocks the documented install command) | FIXED IN THIS BRANCH (2026-12-18); S1.1b's vendored anchor (`<venv>/.ciu-root`, or the install root's unique marker child) sits between the flag and the walk at BOTH resolver sites, stale/inert by rule; READER only — no in-tree installer writes the opt-in marker |
 | CIU-256 | CIU-249 carve (c-ii)'s mode-transition sweep is handed `merged.get("services")`, the CIU **configuration** model, which has no top-level `services` key (services are phase entries: `[deploy.phases.phase_1] services = [{path,name,enabled}]`). It is therefore always empty, so no container passes the `service in selected` filter and the sweep removes **every container of the project — including the ones `docker compose up` created and waited healthy seconds earlier**. A mode run's one-shot job is killed before it writes its receipt, so the caller waits out its full timeout | **High — RELEASED DEFECT**: shipped in ciu 7.30.0 (`e3e4e75db`, contained in tag `ciu-v7.30.0`). Blocks EVERY `--mode` run; `wp-aio` is the only estate project with modes, so no wp-aio instance can complete `init`/`configure` on 7.30.0 | **FIXED-gating** (2026-12-18, `685eb85b0`; filed by the `wp-aio` project controller, measured on a published `wp-aio-v0.1.1` root) |
-| CIU-257 | `_detect_physical_repo_root`'s contract-2 fallback (`docker ps --format '{{.Label "devcontainer.local_folder"}}'`) returns a **same-value-for-every-repo_root** answer, so a NATIVE install at a non-mount path silently adopts ANOTHER project's physical root and identity: `get.py install` at `/srv/wp-aio-instance` (host, uid 0, none of this estate's devcontainers involved) generated `PHYSICAL_REPO_ROOT=/home/vb/volkb79-2/vbpub`, `INSTANCE_ID=cmqemn`, `DOCKER_NETWORK_INTERNAL=vbpub-cmqemn-network` — the vbpub COCKPIT's. The stack's hook bind `/wp-aio:ro` would have pointed at the wrong tree and its network would have collided with a RUNNING stack | **High for any native/standalone install**; silent, and it corrupts identity rather than failing | OPEN (filed 2026-12-18 by the `wp-aio` project controller, measured on the HOST while deploying a prod instance) |
+| CIU-257 | `_detect_physical_repo_root`'s contract-2 fallback (`docker ps --format '{{.Label "devcontainer.local_folder"}}'`) returns a **same-value-for-every-repo_root** answer, so a NATIVE install at a non-mount path silently adopts ANOTHER project's physical root and identity: `get.py install` at `/srv/wp-aio-instance` (host, uid 0, none of this estate's devcontainers involved) generated `PHYSICAL_REPO_ROOT=/home/vb/volkb79-2/vbpub`, `INSTANCE_ID=cmqemn`, `DOCKER_NETWORK_INTERNAL=vbpub-cmqemn-network` — the vbpub COCKPIT's. The stack's hook bind `/wp-aio:ro` would have pointed at the wrong tree and its network would have collided with a RUNNING stack | **High for any native/standalone install**; silent, and it corrupts identity rather than failing | **FIXED-gating** (2026-12-18, `0bd1b13e6`; filed by the `wp-aio` project controller, measured on the HOST while deploying a prod instance) |
 
 
 The approved milestone decisions and serial package order are in
@@ -5563,7 +5563,9 @@ fails with `Missing required environment values ... CONTAINER_UID, DOCKER_GID, D
 
 ## CIU-143 — `ciu check` misses a Compose network that conflicts with CIU's workspace network
 
-**Status:** OPEN. Filed 2026-10-15 from the Topos PWMCP-instance deployment on CIU 7.16.0. Severity Medium. Type: bugfix. Related to S2.8, S8.3, and S13.4a.
+**Status:** **FIXED-gating** (2026-12-18, `f97e1755e`, branch `pkg15-refuse-and-measure`; filed 2026-10-15 from the Topos PWMCP-instance deployment on CIU 7.16.0). Severity Medium. Type: bugfix. Related to S2.8, S8.3, and S13.4a. **Residual, NOT in this package:** oracles 1 and 4 name the SINGLE-STACK path too, and it still runs no static preflight — `ciu check` accepts no `--dir` (its registry options are `--profile`/`--phases`/`--root-folder`/`--live`) and `ciu up --dir` is `engine.main`, which never calls `check_preflight`. That half is registry/adapter surface (a later package owns it); the stage itself is reachable for every profile-mode run, including `ciu up`'s own preflight.
+
+**Resolution (2026-12-18, `f97e1755e`).** A new `network-ownership` stage (`deploy._check_network_ownership`, wired into `_check_stack_config` right after the `compose-render` stage and its YAML parse, so the document is parsed once) reports the contradiction statically and side-effect-free: no hook runs, nothing is written, and Docker is never contacted (an autouse oracle fails the test if `procutil.docker` is called). The compared name is the one CIU itself prepares — `deploy.network_name` when declared, else the generated identity `network` fact, the same `deploy.network_name or facts.get("network")` precedence `ensure_workspace_network` resolves — and the compared field is the network's own rendered `name:`, never its Compose key (an entry without `name:` is created as `<project>_<key>` and cannot collide; flagging it would be a superset refusal). `external: true` (and `external:` as a mapping) is the accepted shape and is never flagged; a distinctly-named Compose-owned network is never flagged either. The finding names the stack, the network key, the Docker name, the source of the compared name (`deploy.network_name` or the generated identity network) and both fixes ("declare `external: true`", "give this Compose-owned network a different name"), and it is exit 2 like every other static stage. Oracles: `tests/tests/test_ciu_143_network_ownership.py` drives the REAL `action_check` for the three required arms (arm 1 fails and names everything, arm 2 `external: true` passes, arm 3 a distinct name passes) plus the negatives that keep it from crying wolf (absent `external` = the same ownership claim, a key-only entry, no `networks:` block, a null network body, a non-mapping `networks:` block, no declared name and no identity fact, and the identity-derived case). Controlled-wrong: disabling the finding turns six arms RED and leaves every negative green, i.e. the negatives do not depend on the finding existing. Profile-mode `ciu up` inherits the refusal through S13.4c's `check_preflight` (CIU-64).
 
 **Observed.** The Topos root sets `deploy.network_name` to its CIU-derived workspace network. Its `pwmcp-instance` stack renders that same name as the Compose `default` network with `external: false`. CIU ensures the workspace network before Compose starts; Compose then rejects the existing network because it lacks Compose's `com.docker.compose.network=default` label. `ciu check` passed, the image was pulled, and `ciu up --dir pwmcp-instance` failed only at `docker compose up` with the network-label error. A preceding plain `ciu up` with an empty default profile also created the workspace network and reported that no stacks were selected, but the direct stack command reproduces the ownership collision on its own.
 
@@ -8289,8 +8291,11 @@ every case `up` either refuses up front or `down` stops it, and the refusal text
 
 ## CIU-247 — A new nested CIU root is invisible to worktrees created before it existed
 
-**Status:** OPEN (filed 2026-12-11). Related: S16 committed-root enumeration, CIU-240 (`worktree
-rm` on nested roots). Severity: Moderate (blocks the branch-first workflow for any new stack).
+**Status:** **FIXED-gating** for the ENUMERATION face (2026-12-18, `fbdc15a96`, SPEC S16.12).
+The **second face** below (a root whose offset is absent from the primary checkout, `[S16.3]`)
+remains OPEN: its refusal now names both remedies, but deploying such a root from the worktree
+is still not supported. Filed 2026-12-11. Related: S16 committed-root enumeration, CIU-240
+(`worktree rm` on nested roots). Severity: Moderate (blocks the branch-first workflow for any new stack).
 
 **Observed** (consumer committed a new ciu root `wordpress-salvage/ciu.global.defaults.toml.j2` on
 branch `wpsalvage-fixture` in an existing worktree, ciu 7.28.0):
@@ -8333,6 +8338,20 @@ CIU derives the primary-worktree root as `main-checkout + offset` and requires i
 project that has no committed presence at that offset in the primary checkout can never deploy from
 any linked worktree — the docstring's worktree model assumes every root exists in the primary tree.
 This is the same design assumption as `root_entries` above.
+
+**Disposition (2026-12-18, `fbdc15a96`).** The staleness had TWO sources, both now gone: (1)
+`_committed_root_entries` enumerated the allocation-time set in the PRIMARY worktree at the record's
+fork-point commit, so a root committed on the LINKED worktree's branch afterwards could never enter
+`root_entries`; (2) that set is persisted at allocation and `_verify_unrecorded_nested_root_runtime`
+trusted it verbatim, while `ensure`'s ready fast path compared the recorded set against the SAME
+primary/fork-point derivation — the two agreed by construction, so `ensure` fast-returned ready and
+re-derived nothing. Now: the judged linked checkout's own HEAD joins the enumeration (offsets computed
+relative to the tree that produced them); runtime verification re-derives MEMBERSHIP from that
+checkout's own committed tree when the recorded set lacks the offset; `ensure` re-derives, prepares
+the newly visible root (its generated facts are written by that run) and persists the new set. S16
+is not weakened — a root the checkout does not commit still refuses, two entries for one offset are
+still ambiguous, and an unreadable checkout is a refusal (all three have witnesses). Remaining: the
+second face's DEPLOY support (below), which the `[S16.3]` refusal now names both remedies for.
 
 **Close when.** A fixture commits a new root on a branch of an existing worktree and brings its
 stack up with `ciu up --dir <stack>` unchanged; a worktree whose branch has no such root keeps
@@ -9165,9 +9184,21 @@ a stale anchor made fatal; the first of two children picked) each turn it red.
 
 ## CIU-255 — a `repeat = "refuse"` refusal is evaluated PER STACK, so a profile-mode `ciu up` can deploy stack 1 and then refuse on stack 2
 
-**Status:** OPEN (filed 2026-12-17 by the PKG-8 implementer while shipping CIU-249 carve (b)):
-low severity, real · Related: CIU-249 carve (b), CIU-141 and CIU-200 (which both collect their
-refusals UP FRONT for exactly this reason)
+**Status:** **FIXED-gating** (2026-12-18, `5909caf0b`, branch `pkg15-refuse-and-measure`; filed
+2026-12-17 by the PKG-8 implementer while shipping CIU-249 carve (b)): low severity, real · Related:
+CIU-249 carve (b), CIU-141 and CIU-200 (which both collect their refusals UP FRONT for exactly this
+reason)
+
+**Resolution (2026-12-18, `5909caf0b`).** `deploy.mode_repeat_refusal_preflight` resolves the mode
+ONCE for the whole selection (from `profile.config`, the root's rendered global config, which is
+where `[deploy.modes.<name>]` is declared) and calls `mode_record.repeat_refusal(<stack>,
+mode.name, mode.repeat)` for EVERY selected stack that the engine would run a mode for — a shipped
+stack is skipped exactly as `run_shipped` skips it — collecting every refusal and raising one
+`ValueError` (exit 2) before the first stack starts. `action_deploy` calls it immediately after the
+selection-facts snapshot and before anything else in the phase loop; `engine.main_execution` keeps
+its own per-stack check unchanged as the second line of defence (that is what makes `ciu up --dir`
+safe). `--dry-run` is refused too, matching the engine's rule (the command itself is the repeat).
+Oracles: `tests/tests/test_ciu_255_mode_refusal_preflight.py` drives the REAL `action_deploy` loop and stubs only the boundary where containers would be created (`_run_stack`): two stacks with the second carrying a completed `repeat = "refuse"` record start NOTHING and exit 2 naming that stack; both stacks are named in one pass when both offend; an unreadable record refuses up front (indeterminate, S10.3 exit 2). Negatives: no completion fact, a completed `repeat = "allow"` mode, a completed DIFFERENT mode, a shipped stack with a record, and a root declaring no modes all deploy every stack. Controlled-wrong: removing the preflight call turns the three oracle arms RED, and the test's own no-preflight arm pins the entry's symptom exactly — stack 1 starts, then the engine's refusal arrives on stack 2. NOT proven here: a real profile-mode `ciu up` with two LIVE stacks on a Docker host; the arm above stubs the per-stack engine boundary, so the host-level acceptance remains to be run.
 
 **Why this is real.** `engine.main_execution` resolves the mode and evaluates the refusal before
 that STACK's first Docker mutation (SPEC S7.12), which is right for `ciu up --dir` but not atomic

@@ -48,15 +48,20 @@ host port**: the host-side edge owns 80/443 and routes the configured domain set
   platform wheels do not match the interpreter.
 - DNS for the name(s) you configure, pointing at this host, and a firewall (host and provider)
   that admits the edge's 80/443.
-- A released `ciu` at or above **7.31.0**. Three separate requirements landed in three releases.
+- A released `ciu` at or above **7.31.1**. Four separate requirements landed in four releases.
   `ciu up --mode` arrived in `7.29.0` (CIU-249 carve (a)); a VENDORED ciu resolving its OWN project
   root arrived in `7.30.0` (CIU-254), and before it the documented `bin/wp-aio init` run from the
   instance root refused `[no-ciu-root]`, because root resolution only looked at `--root-folder` or
-  above the caller's directory while this bundle's CIU root sits below it; and `7.31.0` fixes a
-  defect that made **every** `--mode` run unusable (CIU-256): on `7.30.0` the mode-transition
-  residue sweep removed every container it had just started, so the install job died before
-  writing its receipt and `init` waited out its timeout with the stack gone. A bundle built on an
-  older released ciu installs and then cannot complete `init`; see 7.
+  above the caller's directory while this bundle's CIU root sits below it; `7.31.0` fixes CIU-256,
+  which made **every** `--mode` run unusable (on `7.30.0` the mode-transition residue sweep removed
+  every container it had just started, so the install job died before writing its receipt and
+  `init` waited out its timeout with the stack gone); and `7.31.1` fixes CIU-257, which matters
+  specifically for a NATIVE install like this one. On `7.31.0` a stack at a path the host mount
+  table does not know could adopt **another project's** `PHYSICAL_REPO_ROOT` and `INSTANCE_ID` from
+  a `devcontainer.local_folder` label, so it came up under a borrowed identity and network. On
+  `7.31.1` that label only answers for a root it actually contains. A bundle built on an older
+  released ciu installs and then cannot complete `init`, or completes it under a borrowed
+  identity; see 7.
 
 ## 3. Install
 
@@ -241,7 +246,7 @@ instance was installed with.
   supplies their own WXR export or `.wpress` archive; `stack/imports/` is the gitignored slot for
   it, because the host Docker daemon resolves a bind source from the host filesystem and refuses a
   path it cannot see.
-- **ciu floor.** Releases are built against the latest released `ciu`, and the floor is `7.31.0`.
+- **ciu floor.** Releases are built against the latest released `ciu`, and the floor is `7.31.1`.
   `bootstrap.sh init` and `configure` drive `ciu up --mode`, which arrived with CIU-249 carve (a) in
   `ciu 7.29.0`; on a ciu older than that the install succeeds and `init` stops with
 
@@ -254,8 +259,10 @@ instance was installed with.
   Between `7.29.0` and `7.30.0` the failure is quieter and worse: every container the run starts is
   removed again before the install job can write its receipt (CIU-256), so `init` waits out its
   timeout and leaves no stack, and the run still records the mode as completed — a retry then
-  refuses against a site that does not exist. Install a bundle built against `7.31.0` or later;
-  nothing else changes.
+  refuses against a site that does not exist. `7.31.1` additionally fixes the instance identity a
+  NATIVE install resolves (CIU-257): on `7.31.0` a root outside the host mount table could adopt
+  another project's `PHYSICAL_REPO_ROOT` and `INSTANCE_ID`. Install a bundle built against `7.31.1`
+  or later; nothing else changes.
 - **Unsigned releases.** Integrity rests on the SHA-256 sidecar and the in-bundle manifest, served
   from the same origin as the bundle: that detects corruption, not a compromised publisher.
 - **The gate lane is the repository's.** `run-gate.toml` is shipped so the root declares its gate

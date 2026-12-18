@@ -23,6 +23,120 @@ the technical detail below it.
 
 <!-- cmru: release history -->
 
+## [7.31.1] - 2026-12-18
+<!-- cmru: generated -->
+<!-- cmru: source-end=dddaa0a7a8d81c25bffe3cdf42c890bd715186a1 -->
+
+### Fixed
+- fix(ciu): CIU-143 — `ciu check` reports a Compose network that collides with CIU's own (f97e1755e)
+- fix(ciu): CIU-255 — the one-time-mode refusal is asked UP FRONT for the whole selection (5909caf0b)
+- fix(ciu): CIU-247 — a nested CIU root committed LATER is visible to a worktree that predates it (fbdc15a96)
+- fix(ciu): CIU-257 — a devcontainer-origin label answers only for a root it contains (0bd1b13e6)
+
+### Documentation
+- docs(ciu): CIU-255 and CIU-143 — SPEC, CHANGES and the backlog statuses (0d4ee8246)
+- docs(ciu): WPA-6 CORRECTION -- the tls-label "fix" WAS the bug; only the router name is defective (6ce7a0112)
+- docs(ciu): CIU-257 + CIU-247 -> FIXED-gating, with the diagnosis and the open remainder (6cf2ffed1)
+- docs(wp-aio): file WPA-6 -- the published router has no tls label and a fixed router name (63f55753f)
+- docs(ciu): file CIU-257 -- a native install adopts another project's physical root (7d3932906)
+
+### Testing
+- test(ciu): CIU-247 — drop an unused fixture member from the new witness file (7b8b1b9b8)
+
+<!-- cmru: pending release notes begin -->
+### Fixed
+- **CIU-257 — a native install adopts ANOTHER project's physical root, instance id and network.**
+  `_detect_physical_repo_root`'s contract-2 fallback returned the first non-empty
+  `devcontainer.local_folder` label unconditionally. That label is a
+  same-value-for-every-`repo_root` answer describing the Docker daemon's CONTAINER origin, so a
+  native bundle install at a path the host mount table does not know (measured: `/srv/...`) took
+  another project's repository as `PHYSICAL_REPO_ROOT`, and `_compute_network_name` derived that
+  project's `INSTANCE_ID` and the network name of a stack that was already RUNNING from it. The
+  label is now accepted only when it is a real ANCESTOR of `REPO_ROOT` (a worktree under the
+  checkout the container was created from — the devcontainer case, which keeps working); any other
+  label is REJECTED and reported once, naming `PHYSICAL_REPO_ROOT` as the explicit override, and the
+  identity falls through to `PHYSICAL_REPO_ROOT == REPO_ROOT` (S1.9). SPEC S2.7 now states the
+  precedence exactly. A failed `docker ps` is still no label at all, and its diagnostics are never
+  read as a path.
+- **CIU-247 — a nested CIU root committed later is invisible to a worktree that predates it.**
+  The family record's `root_entries` is the ALLOCATION-TIME enumeration of the PRIMARY worktree at
+  the record's fork point, and the runtime verification trusted it verbatim: a CIU root committed on
+  the worktree's branch afterwards produced `[S16] nested CIU root ... has 0 committed runtime
+  entries; expected exactly one` even with an explicit `--root-folder`, and `ciu worktree ensure`
+  fast-returned ready on the same stale set. The judged linked checkout's own `HEAD` is now part of
+  the enumeration, runtime verification re-derives membership from that checkout's own committed
+  tree when the recorded set has no entry, and `ensure` re-derives (preparing and persisting the
+  newly visible root). S16 is not weakened: a root the checkout does not commit still refuses (now
+  naming both remedies), two entries for one offset are still ambiguous, and an unreadable checkout
+  is a refusal rather than an empty answer. SPEC has a new S16.12. The CIU-247 second face (a root
+  whose offset is absent from the primary checkout, S16.3) is unchanged apart from its refusal now
+  naming both remedies.
+- **CIU-255 — a `repeat = "refuse"` mode refusal is now asked UP FRONT for the whole selection.**
+  `engine.main_execution` evaluates the CIU-249 carve (b) refusal before THAT stack's first Docker
+  mutation, which makes `ciu up --dir` atomic. Profile mode runs one `main_execution` per selected
+  stack, so the same refusal landed AFTER stack 1 had already started: the operator saw a partial
+  run plus a config refusal. `deploy.action_deploy` now resolves the mode ONCE and asks the
+  identical question (`mode_record.repeat_refusal`) for EVERY stack it will deploy — the CIU-200 /
+  CIU-141 preflight shape (`action_clean`'s `reset_refusals` / `one_shot_refusals`) — and refuses
+  (exit 2) before the first one starts, naming every offending stack in one pass. `engine`'s own
+  per-stack check stays as the second line of defence. A shipped stack is skipped by the
+  preflight exactly as the engine skips it. SPEC S7.12 records the rule.
+- **CIU-143 — `ciu check` reports a Compose network that collides with CIU's own network.**
+  `ciu env generate` creates this checkout's workspace network (S2.8) before Compose runs, and that
+  network carries no `com.docker.compose.network` label. A stack that rendered a network with the
+  SAME Docker name while declaring it `external: false` passed `ciu check` and then failed
+  `docker compose up` on the label mismatch — after the image pull. `ciu check` had no ownership
+  notion of the network at all (`grep -c network_name composefile.py` = 0). A new
+  `network-ownership` stage compares the RENDERED document's network `name:` (never the Compose
+  key, which resolves as `<project>_<key>`) against the name CIU itself prepares —
+  `deploy.network_name`, else the generated identity `network` fact, the same precedence the
+  workspace-network step resolves. The finding names the stack, the network key, the Docker name
+  and both fixes; `external: true` and a distinctly-named Compose-owned network stay valid. The
+  stage is static and side-effect-free, so `ciu up`'s own `ciu check` preflight (S13.4c) refuses
+  on it before anything starts (profile mode; see the migration note below for `--dir`). SPEC
+  S13.4a lists the stage.
+#### Adoption / Migration Notes
+
+- **Native / standalone installs need no override any more.** Before this change, a host install at
+  a path outside the mount table silently adopted whichever devcontainer origin the local Docker
+  daemon reported; the workaround was to export `PHYSICAL_REPO_ROOT=<install root>` on EVERY ciu
+  invocation (including the ones `bootstrap.sh` runs). That is no longer necessary: with no
+  override, the install's identity is the install root. If you are shaped like that and you have
+  `PHYSICAL_REPO_ROOT` pinned in a wrapper, you may remove it — a correct pin changes nothing, and
+  a stale one is still caught by mountinfo when mountinfo answers. If your install really IS
+  physically somewhere else, keep the override; the rejection message now names it.
+- **Devcontainer consumers: no action.** A root inside the labelled origin folder (including every
+  linked worktree under that folder) still takes that folder as its physical root. A devcontainer
+  whose mountinfo cannot be read at all, and whose configured origin folder is NOT a path ancestor
+  of the container path, now gets `PHYSICAL_REPO_ROOT == REPO_ROOT` instead of the label; set
+  `PHYSICAL_REPO_ROOT` explicitly if that container's host path matters.
+- **Existing CIU-managed worktrees: no action, one behaviour change to expect only if you act.** A
+  worktree whose branch gains a CIU root now sees it on the next `ciu worktree ensure` (which
+  prepares and records it) and on any runtime verification, without recreating the worktree.
+  Nothing is re-derived on ordinary read-only verbs.
+- **Roots that exist only on a worktree branch (CIU-247 second face) still cannot be deployed**
+  where the primary checkout has no root at that offset: the `[S16.3]` refusal is unchanged in
+  outcome, but it now names the two remedies (land the marker on the primary checkout, or create the
+  worktree from a base that contains it).
+- **CIU-255: no action needed; one behaviour change to expect only if you provision.** A
+  profile-mode `ciu up --mode <one-time>` that reaches a stack whose one-time mode already completed
+  now exits 2 with NOTHING started, instead of deploying the earlier stacks and then refusing. If
+  your automation retried such a run, it no longer needs to clean up a half-deployed stack; the
+  remedy is unchanged (`ciu down` in that checkout before installing again).
+- **CIU-143: ACTION NEEDED if your stack consumes a Compose network under the workspace name.** A
+  stack whose rendered `networks:` entry carries `name: <deploy.network_name>` (or
+  `$DOCKER_NETWORK_INTERNAL`, the same generated fact) WITHOUT `external: true` is now an ERROR in
+  `ciu check` — it was already an error at `docker compose up`, only later and more expensively.
+  Fix either side: declare `external: true` for the CIU workspace network (the usual intent: CIU
+  created it), or give your Compose-owned network a different name. A network declared
+  `external: true`, and a Compose-owned network under any other name, are unaffected. `ciu up` (profile mode)
+  refuses through its own `ciu check` preflight (S13.4c). The SINGLE-STACK `--dir` path is
+  unchanged: `ciu up --dir` runs `engine.main` and no static preflight, and `ciu check` accepts no
+  `--dir` flag, so on that path the collision still surfaces at `docker compose up`. Extending the
+  check to that path is registry/adapter surface and is NOT part of this change (the CIU-143 entry
+  records it as its residual).
+<!-- cmru: pending release notes end -->
+
 ## [7.31.0] - 2026-12-18
 <!-- cmru: generated -->
 <!-- cmru: source-end=eec17cddb4e9b4e534461280017d8bffe256cca7 -->

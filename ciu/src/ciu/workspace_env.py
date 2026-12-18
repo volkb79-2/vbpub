@@ -1040,11 +1040,23 @@ def _detect_physical_repo_root(repo_root: Path, *, offline: bool = False) -> Pat
         # PHYSICAL_REPO_ROOT == REPO_ROOT) is the whole answer for it.
         return repo_root.resolve()
 
-    # Contract 2 fallback (mountinfo yielded nothing): existing
-    # devcontainer-origin behavior. NOTE: this label reflects the CONTAINER's
-    # own origin, not necessarily repo_root — it is a same-value-for-every-
-    # repo_root fallback, kept only for parity with pre-existing behavior
-    # when mountinfo is unavailable (e.g. not readable, non-Linux).
+    # Contract 2 fallback (mountinfo yielded nothing): the devcontainer-origin
+    # label. NOTE: this label reflects the CONTAINER the daemon was asked about,
+    # NOT necessarily repo_root — it is a same-value-for-every-repo_root answer.
+    #
+    # CIU-257: it may therefore answer ONLY for a root it actually CONTAINS. A
+    # native bundle install at a path mountinfo does not know (measured: a
+    # ``get.py install`` under /srv, where /srv is not in the host mount table at
+    # all) used to adopt the COCKPIT's origin folder — another project's
+    # repository — and ``_compute_network_name`` then derived that project's
+    # INSTANCE_ID and the network of a RUNNING stack from it. The one legitimate
+    # case is a root INSIDE the labelled folder (a worktree under the checkout
+    # the container was created from): there the label IS this root's origin.
+    # Anything else falls through to the documented native-host identity (S1.9),
+    # and says so once, because a silent fall-through would trade one silent
+    # corruption for another silence.
+    resolved_root = repo_root.resolve()
+    rejected_label: Path | None = None
     try:
         result = subprocess.run(
             ["docker", "ps", "--format", "{{.Label \"devcontainer.local_folder\"}}"],
@@ -1060,13 +1072,46 @@ def _detect_physical_repo_root(repo_root: Path, *, offline: bool = False) -> Pat
         if result.returncode == 0:
             for line in result.stdout.splitlines():
                 candidate = line.strip()
-                if candidate:
-                    return Path(candidate).resolve()
+                if not candidate:
+                    continue
+                label = Path(candidate).resolve()
+                if _label_describes_repo_root(label, resolved_root):
+                    return label
+                if rejected_label is None:
+                    rejected_label = label
     except FileNotFoundError:
         pass
 
+    if rejected_label is not None:
+        print(
+            f"ciu: REJECTED the devcontainer-origin label {rejected_label} as the "
+            f"physical root for repo_root={resolved_root}: it does not contain "
+            "this root, so it describes the Docker daemon's container origin, "
+            f"not this root's. Using the root itself ({resolved_root}), the "
+            "documented native-host identity (SPEC S1.9). Set "
+            "PHYSICAL_REPO_ROOT explicitly if this root really is physically "
+            "somewhere else.",
+            file=sys.stderr,
+        )
+
     # Contract 2 final fallback / S1.9: on native host PHYSICAL_REPO_ROOT == REPO_ROOT
-    return repo_root.resolve()
+    return resolved_root
+
+
+def _label_describes_repo_root(label: Path, repo_root: Path) -> bool:
+    """True when *label* is a real ancestor of *repo_root* (or the same path).
+
+    CIU-257's single acceptance decision for the ``devcontainer.local_folder``
+    probe: the label is the folder the container was created from, so it can
+    describe THIS root's origin only when this root lies inside it. Both
+    arguments are resolved paths (a symlinked ancestor must compare as it
+    really is, not as it was spelled).
+    """
+    try:
+        repo_root.relative_to(label)
+    except ValueError:
+        return False
+    return True
 
 
 def detect_devcontainer_name() -> str:
