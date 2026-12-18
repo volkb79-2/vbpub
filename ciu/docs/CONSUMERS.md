@@ -2221,6 +2221,44 @@ the caller must provide the correct root explicitly. See
 > is not inside the intended CIU root. Scripts that run inside a checked-out
 > root need no environment setup: the marker walk derives the root directly.
 
+### 19a. Vendoring ciu in your own project root — do NOT touch your bootstrap (CIU-254, S1.1b)
+
+A bundle that installs ciu INSIDE its own root (the installer layout: a private
+venv under `<root>/current/venv`, your project's
+`<root>/stack/ciu.global.defaults.toml.j2`, and the installer's `<root>/stack/ciu`
+stub) no longer has to `cd` before invoking it. The CIU root is a DESCENDANT of
+whatever cwd the user happens to have, so the upward walk can never reach it;
+CIU now reads a **vendored anchor** instead, and that anchor is read by ciu
+itself, which is why your launcher and `bootstrap.sh` stay exactly as they are.
+
+What CIU does for that shape (S1.1b): it finds the INSTALL ROOT from
+`sys.prefix` — the nearest ancestor holding the installer's atomic `current`
+pointer or a `state.json` — and takes the CIU root as that install root itself,
+or as its **unique** immediate child carrying `ciu.global.defaults.toml.j2`. So:
+
+- keep exactly ONE CIU root as a direct child of the install root (a second one
+  makes the anchor ambiguous and it is deliberately not guessed);
+- do not pass `--root-folder` from the wrapper to make this work (it still
+  works if you want it, and it always wins); you do not need it;
+- do not rely on `sys.argv[0]` or on the stub carrying your root: the stub is
+  caller-owned, and CIU never reads a root from it.
+
+If your installer would rather state the root explicitly, write ONE line — the
+absolute CIU root — into `<venv>/.ciu-root` (the venv `sys.prefix` names). CIU
+prefers that marker over the derivation. Nothing in this repository writes one
+today: it is an opt-in, and a marker that is stale, relative, unreadable or
+naming a non-root is ignored silently (it never turns a working case into a
+refusal), with the refusal naming that it was seen and ignored.
+
+What still refuses, unchanged: a PLAIN installed wheel (no marker, no installer
+layout) invoked from a directory with no CIU root above it. That refusal keeps
+its exact text so an operator can diagnose it in one step — and it gains one
+clause naming the ignored anchor when one was present.
+
+> **Relative `--dir` (CIU-228).** `--dir` resolves against your cwd, once,
+> never against `--root-folder`. From `<root>/sub`, `--dir apps/one` names
+> `<root>/sub/apps/one`; use `--dir ../apps/one` to reach the root's stack.
+
 ---
 
 ## 20. Move a hook's secret-shaped `[state]` value onto `persist: "secret"` (S9.4a / S3.4a, CIU-P46, ciu 7.9.0) — BREAKING
