@@ -4,6 +4,7 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+- AGC-66 enables Claude Code with `anthropic` and `openai-compatible` dialects and derives provider dialect validation from the same capability table; shipped route defaults and effort values are unchanged.
 - AGC-61 adds `ctl state prune` for plan-bound, atomic multipart STATE section edits with protected pointers and before/after receipts.
 
 ### Context: `is_sidechain` on every canonical event, and a `context lifetime` verb (AGC-44 residue)
