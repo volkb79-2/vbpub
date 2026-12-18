@@ -66,6 +66,9 @@ CLOSED_PUBLIC_VALUES = {
     "stack",
     "service",
     "workdir",
+    # CIU-226: the defaults-side hook lockdown a consumer types in
+    # `[<root>.required_hooks]`.
+    "required_hooks",
     # provenance closed vocabularies (S17.3/S17.5, CIU-39)
     "vendor-pinned",
     "vendor_images",
@@ -228,6 +231,21 @@ def test_every_closed_public_value_appears_in_the_documents():
     corpus = "\n".join(doc.read_text(encoding="utf-8") for doc in DOCS)
     missing = sorted(v for v in CLOSED_PUBLIC_VALUES if v not in corpus)
     assert missing == []
+
+
+def test_the_documented_required_hooks_example_passes_the_shipped_validator():
+    """A-270 corollary (CIU-226): the paste-able ``required_hooks`` example must
+    not only parse — it must pass the SHIPPED shape validator, so the documents
+    cannot describe a declaration ciu refuses."""
+    consumers = REPO_ROOT / "docs" / "CONSUMERS.md"
+    examples = [b for b in _toml_blocks(consumers) if "required_hooks" in b]
+    assert examples, "CONSUMERS.md must carry a paste-able required_hooks example"
+    for block in examples:
+        parsed = config_model.parse_toml_string(block, "CONSUMERS.md CIU-226")
+        roots = [value for key, value in parsed.items() if key != "state"]
+        assert roots, "the example must declare a stack root table"
+        for root_table in roots:
+            config_model.validate_required_hooks(root_table)
 
 
 def test_the_documented_mode_example_is_a_valid_declaration():
