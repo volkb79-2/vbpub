@@ -37,8 +37,6 @@ PILIVE=${PI_LIVE_SCRIPT:-$SCRIPT_DIR/../pi-live.py}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-pi-test.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
 trap cleanup EXIT
-# DEBUG: keep root when PI_KEEP_ROOT is set
-cleanup() { [[ -n ${PI_KEEP_ROOT:-} ]] && { echo "KEPT ROOT=$ROOT" >&2; return; }; rm -rf "$ROOT"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 if [[ ${PI_IMPL_SCRIPT+x} ]]; then
   if [[ ! -f $PI_IMPL_SCRIPT || ! -r $PI_IMPL_SCRIPT ]]; then

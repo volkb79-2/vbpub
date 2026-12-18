@@ -21,6 +21,37 @@ the technical detail below it.
 
 ## [Unreleased]
 
+<!-- cmru: release history -->
+
+## [7.31.0] - 2026-12-18
+<!-- cmru: generated -->
+<!-- cmru: source-end=eec17cddb4e9b4e534461280017d8bffe256cca7 -->
+
+### Added
+- feat(ciu): clean --dir resets ONE stack, status --dir reports one stack (CIU-242) (c1583577e)
+
+### Fixed
+- fix(ciu): CIU-256 — a mode transition is told what the COMPOSE render selects (685eb85b0)
+- fix(ciu): close the three gate reds the ciu-gate lane found on PKG-12's head (5e60eb33b)
+- fix(ciu): an explicit --dir is an explicit one-stack selection (CIU-246, CIU-231b) (1dbe9d8b3)
+
+### Documentation
+- docs(ciu): CIU-256 — the FIXED note cites the helper, not pre-fix line numbers (6ecf843cb)
+- docs(ciu): CIU-256 — the transition is told the new render's selection; 7.30.0 regression (790e4db01)
+- docs(ciu): CIU-256 -- anchor the line citations and state the portability hazard (763a0c40d)
+- docs(ciu): CIU-256 -- the honest-ordering rule is UNENCODED; record it as an acceptance item (2f15d48d9)
+- docs(ciu): CIU-256 -- tighten the ticket per the ciu owner's precision point (be21dfd09)
+- docs(ciu): CIU-256 -- CORRECT the fabricated-witness claim: the grep hits TWO test files (446706553)
+- docs(ciu): CIU-256 third facet -- a witness that CERTIFIES the defect (c37bce965)
+- docs(ciu): CIU-256 second facet -- the doomed run still records the mode as COMPLETED (569d2087f)
+- docs(ciu): file CIU-256 -- the mode-transition sweep removes the containers it just started (ae39471e8)
+- docs(ciu): one --dir rule stated where a consumer meets it; backlog statuses corrected (944e857fc)
+
+### Testing
+- test(ciu): CIU-256 — the shared parse keeps the ownership path's own refusal (93b73a145)
+- test(ciu): CIU-256 — witnesses that FAIL on the released call site, and the symptom arm (54e5a4c1b)
+
+<!-- cmru: pending release notes begin -->
 ### Fixed
 - fix(ciu): CIU-256 — a mode transition is told what the **Compose** render selects (regression
   introduced in 7.30.0). On 7.30.0, every `ciu up --mode <name>` handed the CIU-249 carve (c-ii)
@@ -42,8 +73,7 @@ the technical detail below it.
   clear it with `ciu clean` (or remove the record file) before re-running the mode. Safe to ignore
   if you use no modes, or never ran one on 7.30.0: the change is confined to a mode transition's
   derivation and to the shared parse behind it.
-
-<!-- cmru: release history -->
+<!-- cmru: pending release notes end -->
 
 ## [7.30.0] - 2026-12-18
 <!-- cmru: generated -->
