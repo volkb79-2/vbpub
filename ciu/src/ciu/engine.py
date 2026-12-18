@@ -2285,6 +2285,123 @@ def _labelable_top_level(doc: dict, key: str) -> list[str]:
     return names
 
 
+def _compose_merge_parts(
+    compose_yaml_text: str,
+    merged_compose_texts: Iterable[str] = (),
+    *,
+    strict: bool,
+) -> list[dict]:
+    """The compose DOCUMENTS one stack's render consists of, base render first.
+
+    The ONE place the engine turns compose text into documents: the ownership
+    fragment (S16.9 / CIU-252) and a mode transition's selection (CIU-256)
+    must never disagree about what this stack's render declares.
+
+    *strict=False* (the ownership fragment): a document that is not a Compose
+    mapping contributes nothing and is skipped — labelling is best-effort and
+    compose itself refuses such a file when the `up` runs — and a BASE render
+    that is not a mapping yields no parts at all, so nothing is ever labelled
+    from an overlay alone.
+
+    *strict=True* (a mode transition): every such document is INDETERMINATE
+    and raises. Skipping one would only SHRINK the selection, and a short
+    selection removes containers compose has just created (CIU-256).
+    """
+    import yaml as _yaml
+
+    parts: list[dict] = []
+    texts = (compose_yaml_text, *tuple(merged_compose_texts))
+    for index, text in enumerate(texts):
+        which = "the base render" if index == 0 else f"merged compose document #{index}"
+        try:
+            document = _yaml.safe_load(text) or {}
+        except _yaml.YAMLError as exc:
+            if not strict:
+                raise
+            raise ComposeError(
+                f"[CIU-256] cannot parse {which} of this stack's render: {exc}"
+            ) from exc
+        if not isinstance(document, dict):
+            if not strict:
+                if index == 0:
+                    return []
+                continue
+            raise ComposeError(
+                f"[CIU-256] {which} is not a Compose mapping "
+                f"({type(document).__name__}), so the services compose will "
+                "create cannot be read from it"
+            )
+        parts.append(document)
+    return parts
+
+
+def _compose_service_names(parts: Iterable[dict], *, strict: bool) -> set[str]:
+    """The union of the ``services`` blocks of these compose documents.
+
+    *strict* refuses a ``services`` block that is not a mapping instead of
+    skipping it (CIU-256: see :func:`_compose_merge_parts`).
+    """
+    names: set[str] = set()
+    for part in parts:
+        block = part.get("services")
+        if block is None:
+            continue
+        if not isinstance(block, dict):
+            if not strict:
+                continue
+            raise ComposeError(
+                "[CIU-256] a compose document's `services` is not a mapping "
+                f"({type(block).__name__}), so the services compose will create "
+                "cannot be read from it"
+            )
+        names.update(str(name) for name in block)
+    return names
+
+
+def rendered_service_names(
+    compose_yaml_text: str,
+    *,
+    merged_compose_texts: Iterable[str] = (),
+) -> set[str]:
+    """The compose SERVICE names this stack's render selects (CIU-256).
+
+    ``compose up -d`` reconciles exactly the services of the documents it is
+    given: the base render (as CIU-117 scoping and the mode overlays leave it)
+    plus every mode overlay merged as an extra ``-f``. Nothing in the CIU model
+    can answer instead: a CIU stack declares services as PHASE entries
+    (``[deploy.phases.<n>] services``), and the merged configuration carries no
+    top-level ``services`` key, so ``merged.get("services")`` is ALWAYS
+    ``None``. An always-empty selection is what the residue sweep reads as
+    "the new render selects nothing", and it then removes EVERY container of
+    the project — including the ones compose just created (the ciu 7.30.0
+    regression CIU-256).
+
+    Everything INDETERMINATE refuses (``ComposeError``): an unparseable
+    document, a document that is not a compose mapping, a ``services`` block
+    that is not a mapping, and an EMPTY selection. An empty set is the one
+    answer that makes the sweep remove everything, so it is never a fallback
+    on failure: a render declaring no service is a state to report (the
+    refusal names `ciu down`/`ciu clean` as the explicit uninstall), not one to
+    transition through.
+
+    Returns the union across the base render and every merged overlay, which is
+    the same document set :func:`write_ownership_overlay` labels.
+    """
+    names = _compose_service_names(
+        _compose_merge_parts(compose_yaml_text, merged_compose_texts, strict=True),
+        strict=True,
+    )
+    if not names:
+        raise ComposeError(
+            "[CIU-256] the new render declares no compose service, so a mode "
+            "transition cannot tell residue from the whole stack; refusing the "
+            "transition instead of reading it as 'nothing is selected' (which "
+            "removes every container of this project). `ciu down` or "
+            "`ciu clean` uninstalls a stack explicitly."
+        )
+    return names
+
+
 def write_ownership_overlay(
     stack_dir: Path,
     compose_yaml_text: str,
@@ -2309,25 +2426,22 @@ def write_ownership_overlay(
     merged top-level volumes/networks), not just the base one. Compose's own
     merge order keeps this fragment last, so these labels still win over any
     label a mode template carries itself.
+
+    The document set comes from :func:`_compose_merge_parts`, the SAME helper a
+    mode transition reads its services from (CIU-256), so the services Compose
+    creates, the services this fragment labels and the services a transition
+    keeps are one set.
     """
     import yaml as _yaml
 
-    doc = _yaml.safe_load(compose_yaml_text) or {}
-    if not isinstance(doc, dict):
+    parts = _compose_merge_parts(compose_yaml_text, merged_compose_texts, strict=False)
+    if not parts:
         return None
-    parts: list[dict] = [doc]
-    for text in merged_compose_texts:
-        merged = _yaml.safe_load(text) or {}
-        if isinstance(merged, dict):
-            parts.append(merged)
     entries = [f"{key}={value}" for key, value in sorted(labels.items())]
-    services: set[str] = set()
+    services = _compose_service_names(parts, strict=False)
     volumes: set[str] = set()
     networks: set[str] = set()
     for part in parts:
-        block = part.get("services")
-        if isinstance(block, dict):
-            services.update(str(name) for name in block)
         volumes.update(_labelable_top_level(part, "volumes"))
         networks.update(_labelable_top_level(part, "networks"))
     fragment: dict[str, Any] = {}
@@ -3623,11 +3737,26 @@ def main_execution(
                 if mode is not None:
                     previous = _last_completed_mode(working_dir)
                     if previous is None or previous["mode"] != mode.name:
+                        # CIU-256: the selection is read off the COMPOSE
+                        # documents this invocation is about to hand to compose
+                        # (`rendered_compose` plus every rendered mode overlay —
+                        # the exact `-f` set below), never off the CIU config
+                        # model: services are PHASE entries there, so
+                        # `merged.get("services")` is always empty, and an
+                        # empty selection removed every container of the
+                        # project (the ciu 7.30.0 regression). The helper
+                        # refuses an indeterminate or empty selection, so a
+                        # sweep always either knows what the new render selects
+                        # or stops the transition.
+                        selected_services = rendered_service_names(
+                            rendered_compose,
+                            merged_compose_texts=mode_overlay_texts,
+                        )
                         removed = reconcile_mode_residue(
                             project=project,
                             repo_root=repo_root,
                             stack_dir=working_dir,
-                            selected_services=(merged.get("services") or {}),
+                            selected_services=selected_services,
                         )
                         if removed:
                             print(
