@@ -9237,19 +9237,30 @@ is what is wrong. Nothing in the suite exercises the engine's own argument.
 
 **And one witness CERTIFIES the defect.** `tests/tests/test_ciu_249_mode_record.py:350` asserts
 `set(sweep.calls[0]["selected_services"]) == {"normalmarker"}` — but `_pipeline`'s default fixture
-(`:80`) INJECTS that key itself:
+(`:78`, not `:80`) INJECTS that key itself:
 
 ```python
 merged = {"services": {"normalmarker": {}}, "ciu": {}, "deploy": {}}
 ```
 
-The real merged model never carries a top-level `services`. `"normalmarker"` occurs ONLY in tests
-(`grep -rn normalmarker` = 5 hits in two files, plus this ticket's own text): in
-`test_ciu_249_mode_record.py:78`/`:350` as the fabricated key, and in `test_ciu_249_modes.py:62`
-as a SERVICE inside a Compose TEXT fixture (`"  normalmarker:\n"`), asserted present at `:270` and
-absent at `:303` — i.e. that file uses the name correctly, as a Compose service in a rendered
-document. So the fixture FABRICATES the shape the call site needs and the assertion pins the
-fabricated value, which is why the suite is green while every mode run destroys its stack.
+The decisive fact: the CONFIG model never carries a top-level `services` (its only `services` is
+nested under `linked_worktree`), and this fixture puts one there. `normalmarker` itself is legitimate
+Compose-text vocabulary — `test_ciu_249_modes.py:62` uses it correctly as a service inside a
+rendered document, asserted present at `:270` and absent at `:303` — so the fixture is not naming a
+fictitious service, it is naming a real one in the WRONG DOCUMENT. That is what makes the assertion
+pin a value production can never produce, and why the suite is green while every mode run destroys
+its stack.
+
+**THE HONEST-ORDERING RULE IS UNENCODED.** The sweep is replaced WHOLESALE at `:88`
+(`monkeypatch.setattr(engine, "reconcile_mode_residue", sweep)`), so the pairing in
+`test_a_mode_change_sweeps_the_previous_renders_residue` — `result["status"] == "success"` plus
+`"removed 1 container(s) ..."` plus `document["completed"]` gaining `configure` — is asserted
+against a stub that always reports one removal and never touches Docker. `sweep.removed =
+["app-config-installer-1"]` (`:344`) even names an INSTALLER, the exact job CIU-256 kills. A test
+of this shape cannot distinguish a legitimate residue sweep (a service the PREVIOUS mode declared)
+from the defect (services Compose just created). Two cheap assertions would encode the rule without
+Docker: `selected_services` is non-empty, and the removed set is DISJOINT from the services Compose
+reported healthy.
 
 **`test_ciu_249_modes.py` is the model of what the fix should look like.** It already builds a
 Compose document with a service literally named `normalmarker` and asserts on the RENDER.
