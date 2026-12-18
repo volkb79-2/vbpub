@@ -3848,3 +3848,47 @@ byte-identical, so a half-applied run reports its own state rather than inviting
 **Not addressed here:** finding 5's OTHER clauses (compute-before-write at `2c60d1171`, minimal
 rotation at `d372b35ba`) were already fixed; findings 6/7/8 (socket/pane/session binding,
 receipts, path containment) belong to a different unit.
+
+## CTL-131 — a test that must FREE a flock cannot hold it in the shell that forks the client, and the leak's real cost is an UNRETURNABLE tool call
+
+**State:** open, MEASURED 2026-12-18 while writing CTL-62's ticket witness (fixed at `64dca4d45` only
+by working around it) · **Severity:** medium (it produced a 90-second rc=124 TIMEOUT and then a hang
+that outlived every kill I sent, and CTL-129 documents the same final shape in a different file) ·
+**Owner:** controller · **Links:** `tests/test-remote-gate.sh:888-905` (the slot-4 sibling hold, the
+workaround that landed), `tests/test-hardening-tools.sh:475-486` (CTL-129's holder),
+`:398-404` (CTL-129's resume-claim holder), `scripts/controller/remote-gate.sh:727` (`exec {mfd}>…`)
+
+**The rule, stated once.** A descriptor opened in a shell is inherited by every child it forks
+AFTERWARDS, and an inherited COPY of a descriptor keeps the flock alive. So this fails:
+
+```bash
+exec {fd}>"$slot"; flock -n "$fd"          # the TEST shell holds the slot
+"$RG" ... "$lane" &                        # the CLIENT being blocked — inherits fd, holds the slot
+client_pid=$!
+# ...assert the client is WAITING...
+exec {fd}>&-                               # closes the TEST's copy; the CLIENT still holds it
+wait "$client_pid"                         # the client can never be admitted: it blocks ITSELF
+```
+Measured: rc=124 after 90 s, and after `kill` the wrapper's own `wait` still did not return, because
+the killed wrapper's child had inherited the same descriptors AND the harness's stdout pipe.
+
+**The fix shape (what landed in test-remote-gate.sh).** Hold the lock in a SIBLING that shares nothing
+with the client: `bash -c 'exec {fd}>"$1"; flock -n "$fd" || exit 1; exec sleep 300' _ "$slot" &` — it
+forks before the client exists, so no descriptor is shared; `kill` that exact pid and the slot is
+genuinely free. The test then `wait`s on the SIBLING and the CLIENT separately, and both return.
+
+**What is NOT fixed and should be, on CTL-129's own reasoning (items 1a/2/3 there):**
+- Every holder in this kit should be launched detached from the caller's pipe (`</dev/null`, `&>/dev/null`
+  or `exec 1>&- 2>&-`), so even a leaked holder cannot make a FINISHED tool call unreturnable. My sibling
+  above still inherits the tool call's stdout — I only survived because I always killed it.
+- A fixture that spawns a holder should RECORD its pid under `$ROOT` and `cleanup` should kill those
+  exact pids (permitted pids it started itself; never a pattern kill).
+- The general witness: a test file that holds ANY lock across a fork must prove both that the client
+  eventually returns and that no holder outlives the script — a snapshot of the pids the script recorded,
+  never a `pgrep`.
+
+**Why this is not merely a test-hygiene note.** The two observed symptoms are what a controller actually
+sees: a lane-level `rc=124` that reads as "the change broke something", and a tool call that never
+returns at all. Neither names the lock, so the diagnosis cost is a whole session's worth of probing — as
+it was here. Worth a shared helper (`hold-lock-outside <file> <seconds>` printing the pid) that every
+test file can use instead of re-deriving this rule.
