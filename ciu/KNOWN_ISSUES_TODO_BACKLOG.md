@@ -9457,3 +9457,85 @@ Acceptance: install a bundle at a non-mount absolute path on a host whose daemon
 devcontainer origin elsewhere, run `ciu env generate` with NO environment overrides, and assert
 the generated identity's `PHYSICAL_REPO_ROOT` is that install root and its `INSTANCE_ID` is
 derived from it (not a sibling project's), with the network name matching the derived id.
+
+## WPA-6 — the published router has no `tls` label and a FIXED router name
+
+**Status:** OPEN (filed 2026-12-18 by the `wp-aio` project controller from a live production
+deployment on this host). **Severity: High** — with the first one, no consumer on a fresh domain
+can ever get a certificate. This is a PRODUCT defect in `wp-aio` (not ciu); filed here because
+`wp-aio/ciu.compose.yml.j2` is a ciu-template file and the ticket touches the ciu-249 mode work
+that publishes it.
+
+Owner note: this belongs to `wp-aio` (my own project) — included here for the mode/edge trace.
+
+### Defect 1 — `websecure` entrypoint with NO `tls=true`, so no certificate is requested
+
+`wp-aio/ciu.compose.yml.j2:142-147` (as shipped in `wp-aio-v0.1.2`):
+
+```yaml
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: "{{ wp_aio.ingress_network }}"
+      traefik.http.routers.wp-aio-web.rule: "{{ host_rule }}"
+      traefik.http.routers.wp-aio-web.entrypoints: "websecure"
+      traefik.http.services.wp-aio-web.loadbalancer.server.port: "80"
+```
+
+There is no `traefik.http.routers.wp-aio-web.tls: "true"`. The live edge's `traefik.yml` comment
+states: *"Certificates are issued automatically for every `Host()` a consumer router declares"* —
+but that only holds when the router carries a TLS block (or a `certResolver`). With entrypoint
+`websecure` and no `tls`, the router never enters the TLS config, so ACME is never asked for these
+names.
+
+Measured on the host after `configure` published `www.metacom-legal.com` + `metacom-legal.com`
+with correct DNS (both A 152.53.179.117):
+
+```text
+curl: (35) TLS connect error: error:0A000458:SSL routines::tlsv1 unrecognized name
+apex HTTP 000 ssl=1
+www  HTTP 000 ssl=1
+```
+
+i.e. traefik has no certificate for those SNI names and refuses the handshake.
+
+### Defect 2 — the router name is a FIXED literal, so instances COLLIDE on a shared edge
+
+Same block: every instance publishes `traefik.http.routers.wp-aio-web.*`. Two instances on one
+edge therefore declare the SAME router name and fight over it. Measured in the edge's access log:
+
+```text
+"RouterName":"wp-aio-web@docker","ServiceAddr":"192.168.80.6:80",
+"RequestHost":"wp-aio.gstammtisch.dchive.de","OriginStatus":200
+```
+
+That is one instance's container address and host, served under the router name my freshly
+configured production instance also declares. Container names are already per-instance
+(`wp-aio-<instance>-wordpress`), so the router/service names should be derived from the same
+identity — e.g. `wp-aio-web-{{ instance_id }}` for both the router and the service.
+
+Note this also means an operator CANNOT run two wp-aio instances on one host and expect each to
+serve its own domain, which contradicts "one instance per root, a second site is a second root".
+
+### Why it was not caught earlier
+
+The pre-existing `cgt2xh`/`nazleb` instances were reached on the host's own name
+(`wp-aio.<PUBLIC_FQDN>`), which the edge had already been serving — so the missing `tls` label
+never blocked anything, and the collision was invisible with one active router name. Both only
+surface when a NEW domain is pointed at the edge, which is exactly what this validation did.
+
+### Fix direction
+
+1. Add `traefik.http.routers.wp-aio-web.tls: "true"` (the edge's default resolver is
+   `letsencrypt`; a `certResolver` can be named explicitly). Accept both domains from the
+   configured set in one router.
+2. Derive router AND service names from the instance identity, not a literal.
+3. Acceptance: a fixture asserting the rendered compose contains a `.tls` label whose value
+   requests a resolver, and that two roots with different `INSTANCE_ID`s render DIFFERENT
+   router/service names. A live check: a fresh domain pointed at an edge answers a valid TLS
+   handshake and the `RouterName` in the log matches this instance.
+
+### Workaround until released
+
+None that keeps the product contract: the `configure` step publishes the label set it ships, and
+hand-editing the rendered compose is overwritten on the next `up`. The stack itself is healthy and
+serves HTTP 200 internally; only public TLS is affected.
