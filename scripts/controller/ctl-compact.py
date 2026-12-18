@@ -933,10 +933,29 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
         raise Refusal(f"cannot read {state}: {error}") from error
     merged = current.rstrip("\n") + "\n\n" + section.rstrip("\n") + "\n"
     cap = read_caps_cache["state"]
+    # ROTATE AGAINST THE CAP THE READER APPLIES, NOT THE ONE THIS FILE DECLARES (CTL-148).
+    #
+    # The section this call writes goes to the END of the file, and the reader serves STATE as a
+    # HEAD slice (`whole_file` -> `emit` mode=head). Between the DECLARED cap (15,000) and the
+    # EFFECTIVE one (13,125, because a 4,000 B DECISIONS.md slice shares the 28,000 B budget through
+    # `fit_caps`) rotation therefore did NOT fire: the file was written whole at, say, 14,000 B, and
+    # the reader cut the BOTTOM off — which is exactly where the new section had just landed. Measured
+    # live on this controller's own STATE.md at 14,732 B: the newest section sat at line 142 of 159
+    # and the reader's omission line named it.
+    #
+    # The reader prints a within-cap file WHOLE (`resume-read.sh:211-213`), so holding the file to the
+    # EFFECTIVE cap is sufficient to make the newest section reachable — no reordering needed, and the
+    # rotation pointer stays at the top where it is served. `read_geometry` already computes this
+    # number and already decides `within_cap` against it; the defect was that this function used the
+    # other one.
+    has_decisions = decisions is not None and os.path.exists(decisions)
+    rotation_cap = effective_cap("state", "topic", has_decisions)
+    if rotation_cap is None:                     # a defaults file missing a key: the declared cap is
+        rotation_cap = cap                       # the only number left, and the geometry reports it
     rotated = 0
     archive_bytes = 0
     decision_note: str | None = None
-    if len(merged.encode()) > cap:
+    if len(merged.encode()) > rotation_cap:
         starts = [match.start() for match in SECTION_RE.finditer(merged)]
         # The newest section is never a candidate for rotation: it is the section this call
         # exists to write. Rotation always removes a PREFIX of whole older sections, which is
@@ -957,7 +976,7 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
         # live file past the cap.
         pointer_text = (
             f"# Sections above this line were rotated to {archive.name} by ctl compact at "
-            f"{now_utc()} (exact text, in order; the live file is capped at {cap} B).\n\n"
+            f"{now_utc()} (exact text, in order; the live file is capped at {rotation_cap} B).\n\n"
         )
         for index in range(len(starts) - 1):          # every section before the newest, OLDEST first
             # Rotation is MINIMAL, because the review names OVER-rotation as the defect: the
@@ -967,7 +986,7 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
             # (Audited 2026-12-18: a descending walk breaks on the largest surviving candidate,
             # which is the largest rotation, and dropped two sections where one sufficed.)
             candidate = starts[index]
-            if len((pointer_text + merged[candidate:]).encode()) <= cap:
+            if len((pointer_text + merged[candidate:]).encode()) <= rotation_cap:
                 keep_from = candidate
                 break
         removed = merged[:keep_from]
@@ -984,7 +1003,7 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
             header = (
                 f"\n\n# Rotated out of {state.name} by ctl compact at {now_utc()} "
                 f"(the exact removed text follows, in order; kept only because a live file must stay "
-                f"under resume-read.sh's {cap} B cap).\n\n"
+                f"under resume-read.sh's {rotation_cap} B cap).\n\n"
             )
             # The archive's existing text is read ONCE and reused for both the write and the size:
             # reading it back after the write (the old shape) made a plan-only call report a size
@@ -1009,7 +1028,7 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
     # The STATE slice is printed by the TOPIC read ONLY (main has no STATE slice, `read_state` is
     # a role's own file), and its effective cap is the one a successor's read of that role gets. A
     # DECISIONS.md beside it spends budget, which is exactly what the reader scales for (T1).
-    has_decisions = decisions is not None and os.path.exists(decisions)
+    # `has_decisions` is computed ONCE, above, because rotation now depends on it (CTL-148).
     geometry = read_geometry(len(merged.encode()), "state", role="topic",
                              has_decisions=has_decisions, path=str(state))
     return {

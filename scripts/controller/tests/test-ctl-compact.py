@@ -518,6 +518,83 @@ def test_rotation_of_events_only_says_nothing_about_decisions(compact, state_dir
     assert result["decision_warning"] is None, result
 
 
+def test_rotation_measures_the_cap_the_READER_APPLIES_not_the_declared_one(compact, state_dir):
+    """CTL-148: the section this call writes lands at the END; the reader serves STATE from the HEAD.
+
+    The two caps are not the same number. `.env.controller` declares STATE 15,000 B, but a role with
+    a DECISIONS.md spends 4,000 B of the shared 28,000 B budget, so `fit_caps` gives the READER
+    13,125 B. Rotation used the DECLARED one, so a live file between 13,125 B and 15,000 B was
+    written whole and the reader then cut its BOTTOM off -- which is exactly where the new section
+    had just been appended. Measured live 2026-12-18: this controller's own STATE.md at 14,732 B
+    with the newest section at line 142 of 159, named in the reader's own omission line.
+
+    The witness must fail on the OLD code and pass on the new: the mutant that swaps `rotation_cap`
+    back to `cap` survives every other test in this file, which is why this one exists.
+    """
+    declared = compact.read_caps_cache["state"]
+    effective = compact.effective_cap("state", "topic", True)      # this role HAS a DECISIONS.md
+    assert effective is not None and effective < declared, (effective, declared)
+
+    decisions = state_dir / "DECISIONS.md"
+    decisions.write_text("## DEC-001 — a binding rule\nstatus: binding\n\nbody\n", encoding="utf-8")
+
+    # THREE size classes, because rotation removes a PREFIX and must be able to stop after ONE:
+    #   small  -- dropped, and after dropping it the rest FITS the EFFECTIVE cap
+    #   large  -- stays, so the merged file lands over the EFFECTIVE cap and under the DECLARED one
+    # Dropping the small one is what makes the file fit what the READER applies. Under the OLD code
+    # (rotation measured the DECLARED cap) the merged file never even exceeded it, so nothing rotated
+    # and the reader's 13,125 B head slice cut the newest section off the bottom.
+    small = "## older section\n\n" + ("O" * 800) + "\n\n"
+    new_section = "## newest section\n\nNEWEST-MARKER\n" + ("N" * 400) + "\n"
+    state = state_dir / "STATE.md"
+    # THE TWO CONDITIONS ARE DIFFERENT SIZES, and that is the whole fixture:
+    #   (a) the WHOLE merged file must exceed the EFFECTIVE cap but not the DECLARED one, so rotation
+    #       has to fire and the old code never fires it;
+    #   (b) the file WITHOUT the droppable section (plus the rotation pointer) must fit UNDER the
+    #       EFFECTIVE cap, or rotation cannot stop after one and `rotated` stays 0.
+    # (b) bounds the rest; (a) is then satisfied by making `small` big enough.
+    rest_target = effective - 700                      # leave room for the ~130 B pointer
+    large = "## old section\n\n" + ("O" * 400) + "\n"
+    rest_overhead = (len(large.rstrip("\n").encode()) + 2
+                     + len(new_section.rstrip("\n").encode()) + 1)
+    filler = 400 + (rest_target - rest_overhead)
+    assert filler > 400, filler
+    large = "## old section\n\n" + ("O" * filler) + "\n"
+    state.write_text(small + large, encoding="utf-8")
+    merged_size = (len((small + large).rstrip("\n").encode()) + 2
+                   + len(new_section.rstrip("\n").encode()) + 1)
+    assert effective < merged_size <= declared, (
+        f"the fixture must sit in the {effective}-{declared} B window; it is {merged_size}"
+    )
+    rest_size = (len(large.rstrip("\n").encode()) + 2
+                 + len(new_section.rstrip("\n").encode()) + 1)
+    assert rest_size + 200 <= effective, (
+        f"the rest after dropping one section must fit {effective} B with the pointer; it is {rest_size}"
+    )
+
+    result = compact.append_state_section(state, new_section, state_dir / "STATE-archive.md",
+                                          decisions=decisions)
+    live = state.read_text(encoding="utf-8")
+
+    assert result["rotated"] == 1, result
+    # THE ASSERTION THAT KILLS THE MUTANT: the live file must fit the cap the READER applies, so the
+    # reader serves it WHOLE and the newest section is reachable. Measured against `effective`, not
+    # `declared` -- against `declared` the old code passes and cuts the section off.
+    assert len(live.encode()) <= effective, (
+        f"the live file is {len(live.encode())} B, over the {effective} B cap the reader applies, so "
+        "the newest section is truncated away by the reader's head slice"
+    )
+    assert "NEWEST-MARKER" in live, "rotation must keep the section this call wrote"
+    # And the DROPPED section went to the archive, in order, rather than being silently dropped.
+    # Rotation removes a PREFIX, so the section that leaves is `small`, the OLDEST one.
+    assert "## older section" in (state_dir / "STATE-archive.md").read_text(encoding="utf-8")
+    assert "## older section" not in live
+    assert "## old section" in live, "rotation was minimal: the section that still fits must stay"
+    # The pointer states the cap that was actually used, so a successor reading the file is not told
+    # a number that does not describe what happened.
+    assert f"capped at {effective} B" in live, live[:400]
+
+
 def test_a_newest_section_past_the_cap_is_written_and_reported_not_refused(compact, state_dir):
     """Rotation removes OLDER sections; it must never be asked to cut the one being written.
 
