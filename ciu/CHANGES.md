@@ -134,6 +134,38 @@ reasoning and the rejected alternatives.
   and whether that is a run-gate DinD sidecar or a host-mode lane is the P-core-11 design
   note's decision, so that command still runs through `cmru tester-gate` and the test pins it.
 
+- fix(ciu): CIU-162 — a DRY RUN now REPORTS the workspace-network step instead of performing it.
+  The step is split into a pure derivation (`workspace_env.plan_workspace_network`) that stats the endpoint and
+  INSPECTS the existing network and membership, then prints `would create docker network X` /
+  `would connect devcontainer Y to network X`; it never issues `docker network create` or
+  `docker network connect`. The join/create step takes `plan_only`, and every dry-run entry point passes it:
+  single-stack `ciu up --dry-run`, `--shipped --dry-run`, and `ciu env generate` — which is also the verb a
+  worktree preparation runs per root, so an unused CONSUMER-STACK network is no longer created either. The
+  real `ciu up` still creates the network and attaches this devcontainer, naming the exact container;
+  `_prepare_only` (CIU-141) is a real start's preparation and is unchanged. An unreachable endpoint is
+  REPORTED (unverified), not refused, because the dry run is a contract. SPEC S2.8e and `docs/CIU.md`
+  "What is read-only, and about what" state the contract.
+- fix(ciu): CIU-165 — `ciu up --dry-run` leaves no operator-owned `vol-*` hostdir for the next real run to
+  refuse with `[S6.3]`. The mechanism is the pre-existing CIU-227 `plan_only` path of
+  `engine.create_hostdirs` (resolve, validate, report `Would create: <path> (<uid>:<gid>, <mode>)`, create
+  nothing; the S6.3 and S6.6 refusals and the S6.2 absolute-physical rewrite still apply) — this package
+  changes no product code here, it WITNESSES that the dry run takes it. The oracle runs two real dry runs,
+  then the REAL Step-8 step and a second real pass, against a control stack that never ran a dry run.
+- fix(ciu): CIU-221 — `ciu up --dir PATH` now carries the resolved profile's ACCUMULATED
+  `topology_overrides` into the per-stack render, so the `--dir` and profile-mode paths agree for the same
+  selection (CIU-208 fixed profile mode only). `engine.single_stack_selection` returns the S3.12 facts AND
+  the override, and the override is deep-merged OVER the topology that stack's own global chain rendered,
+  so a key the profile does not override keeps the chain's value — including a committed chain LAYER
+  between the repo root and the stack. `--dir` still applies no profile `env_overrides` or
+  `compose_profiles`; that half stays deliberately open, stated in SPEC S3.12 item 1 and S7.4.
+- fix(ciu): CIU-216 (ciu half) — `ciu worktree create`'s prepare-only INFO now says what renders
+  `ciu.global.toml`: the file is rendered later by `ciu render` or `ciu up`, and the line keeps naming
+  every socket path it tried plus `DOCKER_HOST`. The entry is SPLIT: `create` stays prepare-only
+  (CIU-161) and adds no refusal, because the early refusal naming the file, the producing command and
+  `DOCKER_HOST=unix:///path/to/docker.sock` belongs to the consumer that needs the file (a run-gate
+  exec-mode lane) as a cross-project request the controller files in that project — named here, not
+  silently dropped. An offline root (S2.8b) gets no endpoint line at all.
+
 ### Adoption / Migration Notes
 - **Action needed if your shell or a tracked file supplies `DOCKER_GID`:** unset it (and
   drop it from any `run-gate.toml`, lane env or script). It is ignored, and CIU derives

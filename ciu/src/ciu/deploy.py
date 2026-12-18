@@ -6775,6 +6775,11 @@ def action_generate_env(
     identity (``up --dry-run`` passes it), ``online`` forces a real Docker
     identity for this host lane. Neither is an ambient variable and neither has
     a default.
+
+    This is the handler of ``ciu env generate`` (and of the identity child
+    worktree preparation runs), so it passes ``report_only=True``: generation
+    is the identity verb and REPORTS the network step it would perform in
+    place of performing it (CIU-162). The real ``ciu up`` creates and attaches.
     """
     info("Generating ciu.env (S2.8 bootstrap)...")
     env_root = resolve_env_root(
@@ -6787,6 +6792,7 @@ def action_generate_env(
         allocation_lock_held=allocation_lock_held,
         offline=offline,
         online=online,
+        report_only=True,
     )
     success(f"Generated {env_path}")
     return 0

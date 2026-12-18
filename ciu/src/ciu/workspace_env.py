@@ -1384,6 +1384,88 @@ def _resolve_own_container_name(configured: str) -> str:
     return actual
 
 
+PLAN_NETWORK_CREATE = "would create docker network"
+PLAN_NETWORK_CONNECT = "would connect devcontainer"
+PLAN_NETWORK_EXISTS = "already exists; would not create it"
+PLAN_NETWORK_ATTACHED = "is already connected to network"
+PLAN_NETWORK_UNVERIFIED = "existing networks not inspected"
+
+
+def plan_workspace_network(
+    network_name: Optional[str] = None,
+    *,
+    auto_connect: bool = True,
+    owner_instance_id: str | None = None,
+) -> None:
+    """CIU-162: REPORT what the S2.8 network step would do; mutate nothing.
+
+    The PURE derivation of :func:`ensure_workspace_network`. It probes the
+    Docker endpoint (read-only) and INSPECTS the networks it would have to
+    create or join, then prints ``would create docker network X`` and
+    ``would connect devcontainer Y to network X`` instead of doing either.
+    ``ciu env generate`` and every ``--dry-run`` run stop here; the real
+    ``ciu up`` performs the create/attach, naming the container it attaches.
+
+    This is a REPORT, not a refusal: an unreachable endpoint is stated (the
+    mutating step would raise), because a dry run has to stay informative
+    (CIU-162's contract). It keeps the one hard check it shares with the
+    mutating step — an empty network name is the S2.2 failure, never a silent
+    no-op — and it never emits a ``docker network create``/``connect`` argv,
+    which is what a later real run must find absent (CIU-165).
+
+    ``owner_instance_id`` keeps the call shape of
+    :func:`ensure_workspace_network`; the owner label belongs to a CREATED
+    network, so a plan never invents one.
+    """
+    resolved = network_name or os.environ.get("DOCKER_NETWORK_INTERNAL", "")
+    if not resolved:
+        raise WorkspaceEnvError("DOCKER_NETWORK_INTERNAL is missing or empty.")
+
+    # CIU-87: the suite gate silences the narration exactly as it silences the
+    # daemon side effect — a plan creates nothing, but the gate's own contract
+    # is "ciu's own suite prints no operator-facing narration".
+    if _test_suite_gate_active():
+        return
+
+    container_name = ""
+    if auto_connect and os.environ.get("ENV_TYPE", "").lower() == "devcontainer":
+        container_name = detect_devcontainer_name()
+
+    if not _docker_available():
+        _log_info(
+            f"{PLAN_NETWORK_CREATE} {resolved} if absent "
+            f"({PLAN_NETWORK_UNVERIFIED}: no reachable Docker endpoint here)"
+        )
+        if container_name:
+            _log_info(f"{PLAN_NETWORK_CONNECT} {container_name} to network {resolved}")
+        return
+
+    inspect = subprocess.run(
+        ["docker", "network", "inspect", resolved],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if inspect.returncode == 0:
+        _log_info(f"docker network {resolved} {PLAN_NETWORK_EXISTS}")
+    else:
+        _log_info(f"{PLAN_NETWORK_CREATE} {resolved}")
+
+    if not container_name:
+        return
+    members = subprocess.run(
+        ["docker", "network", "inspect", resolved, "--format",
+         "{{range .Containers}}{{.Name}} {{end}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if members.returncode == 0 and container_name in members.stdout.split():
+        _log_info(f"devcontainer {container_name} {PLAN_NETWORK_ATTACHED} {resolved}")
+    else:
+        _log_info(f"{PLAN_NETWORK_CONNECT} {container_name} to network {resolved}")
+
+
 def _connect_devcontainer_to_network(network_name: str) -> None:
     """Attach the devcontainer to the named network.
 
@@ -1547,6 +1629,7 @@ def ensure_workspace_network(
     verify_managed_instance: bool = False,
     allow_allocating_instance: bool = False,
     allocation_lock_held: bool = False,
+    plan_only: bool = False,
 ) -> None:
     """Ensure the shared network exists and verify managed startup ownership.
 
@@ -1554,6 +1637,12 @@ def ensure_workspace_network(
     proves its ready record and the live Docker object before the network is
     accepted or the devcontainer is attached. The second proof records the
     object created when no network existed at the first proof.
+
+    ``plan_only`` (CIU-162) replaces the create/attach step with
+    :func:`plan_workspace_network`: the ownership proof still runs (it is
+    read-only and a dry run must report the same refusal a real run would
+    give), and NOTHING is created or joined. ``ciu env generate`` and every
+    ``--dry-run`` run take this branch.
     """
     resolved = network_name or os.environ.get("DOCKER_NETWORK_INTERNAL", "")
     owner = owner_instance_id or os.environ.get("INSTANCE_ID")
@@ -1583,6 +1672,14 @@ def ensure_workspace_network(
     # or attach this devcontainer to it. The second call checkpoints an object
     # created by `_ensure_network_exists` below.
     verify_managed_record()
+    if plan_only:
+        # CIU-162: the report replaces BOTH mutating steps. There is no second
+        # proof to checkpoint when nothing is created, so the plan returns
+        # right here with the filesystem and daemon state unchanged.
+        plan_workspace_network(
+            resolved, auto_connect=auto_connect, owner_instance_id=owner,
+        )
+        return
     _ensure_network_exists(resolved, owner_instance_id=owner)
     verify_managed_record()
     if auto_connect:
@@ -2651,6 +2748,7 @@ def bootstrap_env_init(
     allocation_lock_held: bool = False,
     offline: bool = False,
     online: bool = False,
+    report_only: bool = False,
 ) -> Path:
     """Single bootstrap entry point for --generate-env (S2.8).
 
@@ -2660,12 +2758,21 @@ def bootstrap_env_init(
       3. devcontainer self-attach  — no-op when ENV_TYPE != devcontainer (S1.9)
       4. TLS probe (_check_tls_access) — only when PUBLIC_TLS_* set (S1.9)
 
+    ``report_only`` (CIU-162) is the `ciu env generate` contract: generation
+    is the IDENTITY verb, so it performs the PURE derivation of step 2 — the
+    "would create network X / would connect container Y" report — and neither
+    creates the network nor attaches this devcontainer. The real `ciu up`
+    keeps doing both. Steps 1, 3 and 4 are unchanged: the identity files are
+    the whole point of this verb, and the TLS probe reads a file, never the
+    daemon's state.
+
     ``offline`` (CIU-248) suppresses every Docker DAEMON SIDE EFFECT of steps
     2-4 for this invocation — ``up --dry-run`` passes it, because a validation
     that mutates host state is not a dry run. The root's own
     ``[ciu] offline = true`` declaration has the same effect on every
     invocation, and is detected here so the identity write and the effect
-    suppression can never disagree.
+    suppression can never disagree. An offline root gets no network report
+    either: it would create no network even on a real run.
 
     ``online`` (CIU-248) is the explicit host-lane escape: a root that declares
     offline derives a real Docker identity anyway, because the operator typed
@@ -2702,6 +2809,7 @@ def bootstrap_env_init(
                 verify_managed_instance=True,
                 allow_allocating_instance=allocation_lock_held,
                 allocation_lock_held=allocation_lock_held,
+                plan_only=report_only,
             )
         except ManagedRuntimeVerificationError:
             # A managed checkout with a missing, allocating, drifted, or
