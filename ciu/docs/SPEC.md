@@ -673,7 +673,10 @@ requirements are marked *(withdrawn)*.
      as a plain `ciu up` without `--profile` resolves it (`[ciu.instance]
      service_profiles`, then `CIU_SERVICES_PROFILE`, else the default profile;
      an invalid selection is the same exit-2 error it is there), and
-     `deployed_stacks` is exactly that one stack, as for `ciu dev`. The
+     `deployed_stacks` is exactly that one stack, as for `ciu dev`. An explicit `--dir` is an explicit ONE-stack selection: it selects that stack on
+  EVERY verb (`up`, `down`, `clean`, `status`) and is never refused because the
+  active profile omits it; the profile governs only invocations that name no path
+  (CIU-246 / CIU-242, one rule for all four verbs). The
      resolved profile's ACCUMULATED `topology_overrides` reaches this stack's
      render too: `--dir` renders the stack's own global chain and then
      deep-merges the override over ITS `topology`, exactly as profile mode does
@@ -1396,7 +1399,9 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
   defaults layer between the repo root and the stack) keeps its value
   wherever the profile does not override it. `--dir` still applies no profile
   `env_overrides` or `compose_profiles`. A shipped stack renders no CIU template
-  and is unaffected.
+  and is unaffected. An explicit `--dir` is a one-stack SELECTION, not a profile
+  choice: it is never refused because the active profile omits the stack, and the
+  same spelling stops, cleans and reports that stack (S3.12 clause 1).
 - **S7.5** CLI: `ciu up --profile <name>` (repeatable; comma form also
   accepted: `--profile core,db`); default from `CIU_SERVICES_PROFILE` in
   `ciu.env` (comma-separated ordered list, e.g. `core,db,worker-io`).
