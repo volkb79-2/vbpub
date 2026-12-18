@@ -4219,3 +4219,15 @@ cannot be "anchor harder"; a preamble that quotes the fragment must not become `
 file with NO line-anchored header keeps today's explicit `missing … no '## RESUME HERE #N' heading` diagnostic
 rather than silently printing an older one. **Guard the trap at the tool:** a reader's parse error is the fix, and a
 refusal from `ctl compact` when the found anchor is not at a line start would surface it at WRITE time instead.
+
+**SECOND INSTANCE, same session, measured 2026-12-18 ~13:00Z (the trap re-armed ITSELF while being documented).**
+`ctl compact` had earlier prepended a `#5` block at the plain-substring anchor — which was the PREAMBLE line
+`Newest first. Each block: \`## RESUME HERE #5 (2026-12-18T13:00Z, rustdesk)` — i.e. the prepend literally glued the
+new header onto the preamble sentence. Result: the file held a REAL `#5` block whose header did not begin its line,
+and `resume-read.sh rustdesk` served **`#4`** (`[newest RESUME HERE #4 block, lines 39-76]`) while `#5` sat 33 lines
+above it. So this is not only an authoring error to be avoided: **`ctl compact` itself produces it** whenever the
+preamble contains the anchor fragment, which strengthens the case that the guard belongs at WRITE time. Repair used:
+reflow the preamble to its own line, put the header at column 0, and reword the template so no `## … #<digit>` form
+survives in prose (never wrap a template line — a wrapped continuation can also become a header). After repair the
+reader served `#5` and the numbering was contiguous `#5..#1`. Note the repair must also restore the block's
+EXTENT: the glued header had swallowed the preamble's trailing paragraph INTO the block.
