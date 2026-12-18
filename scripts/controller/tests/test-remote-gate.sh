@@ -868,8 +868,50 @@ if CONTROLLER_REMOTE_SLOT_WAIT_S=0 CONTROLLER_REMOTE_DRYRUN=1 rg gate-a proj big
 contains "$ROOT/busy.out" 'slots not free after 0s' 'busy refusal is explained'
 CONTROLLER_REMOTE_SLOT_WAIT_S=0 CONTROLLER_REMOTE_DRYRUN=1 rg gate-a proj small "$SHA" > "$ROOT/free4.out" 2>&1 || fail 'a 1-slot lane was refused with a slot free'
 contains "$ROOT/free4.out" 'slots [4] of 4' 'the free slot is the one acquired'
+# --- CTL-62: the admit TICKET is never held while WAITING.
+#
+# The defect: the ticket was taken ONCE, before the whole acquire loop, and dropped after it, so a
+# caller that could not get a slot held it across every `sleep 5` for up to the deadline (7200 s
+# shipped). Every other caller was then blocked from even CHOOSING slots: anti-starvation had
+# become head-of-line blocking.
+#
+# THE WITNESS READS THE LOCK, NOT A CLOCK. A wall-clock version of this measured 5 s and looked
+# like a failure, but 5 s is the acquire loop's own `sleep 5` -- the floor of one pass -- so it
+# would have "failed" a correct implementation and could never distinguish the two. `flock -n` is
+# how this kit reads admission everywhere; an mtime is not a reading.
+#
+# Deterministic without racing: hold every slot, then run the waiting caller and simply wait for
+# it to be parked in a pass. `sleep 1` is longer than one full pass (fcntl slots + the pointer
+# writes) and shorter than the 60 s deadline, so at the moment of the check the caller is in its
+# `sleep 5` with the ticket released.
+# ALL FOUR slots, or a 1-slot lane is admitted and there is no wait to observe. Slot 4 is the
+# one the contention block above leaves free on purpose.
+# SLOT 4 IS HELD BY A SIBLING PROCESS, NOT BY THIS SHELL. A descriptor opened here is inherited
+# by every child forked afterwards -- including the waiting caller below -- and an inherited copy
+# keeps the flock: closing it here would leave the child still blocking itself. A sibling opened
+# from its own `bash -c` shares no descriptor with the caller, so killing it really frees slot 4.
+bash -c 'exec {fd}>"$1"; flock -n "$fd" || exit 1; exec sleep 300' _ "$lockdir/gate-a.slot4" &
+slot4_pid=$!
+sleep 1
+kill -0 "$slot4_pid" 2>/dev/null || fail 'test could not hold slot 4'
+# NOT dry-run: a dry run answers immediately and never waits for slots, so it would not exercise
+# the wait this case is about. The fake runner below absorbs the launch once slots are free.
+CONTROLLER_REMOTE_SLOT_WAIT_S=60 rg gate-a proj other "$SHA" > "$ROOT/ticket-wait.out" 2>&1 &
+ticket_pid=$!
+sleep 1
+if ! flock -n "$lockdir/gate-a.admit" true; then
+  fail 'the admit ticket is HELD while a caller waits for slots (CTL-62: anti-starvation is head-of-line blocking)'
+fi
+# ... and the caller really was WAITING at that moment, not already finished or refused.
+kill -0 "$ticket_pid" 2>/dev/null || fail 'the waiting caller had already exited; the check did not observe a wait'
+# Let the parked caller FINISH normally instead of signalling it: it gets slot 4 on its next pass
+# and the fake runner returns at once. A kill here leaves the wrapper's own `wait` racing its child.
+kill "$slot4_pid" 2>/dev/null
+wait "$slot4_pid" 2>/dev/null
+wait "$ticket_pid" || fail "the released caller failed (exit $?)"
+# The contention block's own three slots are released only HERE: the ticket case needs ALL FOUR
+# held (with one free, a 1-slot lane is admitted and there is no wait to observe).
 for slot_fd in "${held_fds[@]}"; do eval "exec $slot_fd>&-"; done
-
 # --- A10/CTL-62: OOM attribution is LANE-LOCAL. The shared slice delta is a WARNING, never
 # proof that THIS lane was the victim: any neighbour in dev-gates.slice can bump it.
 LANE_OOM_LINE="run-gate: lane 'small' verdict ERROR; exit_code 137; reason lane 'small': cgroup resource event during execution (memory.events oom_kill +1; lane verdict forced to ERROR)"
