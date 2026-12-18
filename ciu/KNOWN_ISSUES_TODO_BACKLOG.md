@@ -724,13 +724,13 @@ entries.
 | CIU-216 | `ciu worktree create` renders no `ciu.global.toml` when `DOCKER_HOST` is unset and the socket is at a non-default path | Minor | OPEN 2026-11-13 |
 | CIU-217 | The KSM ELF verifier accepts a program-header table whose declared entry size is zero (`e_phentsize = 0`) | Minor | OPEN 2026-11-13 (strict xfail `test_zero_program_header_entry_size_is_refused` records it) |
 | CIU-218 | `ciu host enroll` cannot install an opt-in forced-command key for the fleet campaign runner | Major | FIXED 2026-11-27 in this branch (CIU-218 fix round 1) |
-| CIU-219 | The packaged ciu skills have no grammar or coverage oracle, so a released verb can be absent from the text a consumer's agent reads | Minor | OPEN 2026-11-15 |
+| CIU-219 | The packaged ciu skills have no grammar or coverage oracle, so a released verb can be absent from the text a consumer's agent reads | Minor | FIXED IN THIS BRANCH (PKG-10, 2026-12-18): `tests/tests/test_ciu219_skill_surface.py` (SPEC S10.9) |
 | CIU-220 | Subprocess output loops wait for pipe EOF and can hang after the child has exited | High for unattended runs | FIXED IN THIS BRANCH (P-core-10) for `run_cmd` + Compose-up; CIU-233 owns the remaining 17 captured sites |
 | CIU-221 | `ciu up --dir` applies no profile `topology_overrides` to the per-stack render, unlike profile-mode `ciu up` after CIU-208 | Medium | OPEN 2026-11-18 |
 | CIU-222 | `ciu up` in a standalone, non-git instance directory (the PWMCP instance a cockpit image ships) aborts at the S16.3 git requirement, and a bare `git init` still fails (no `HEAD`) | Minor | FIXED in branch `ciu-pkg6-s16-git-shape-20261217` (unreleased; option (a), measured possible) |
 | CIU-223 | The four CIU-215 tests leave git auto-maintenance children behind, so assay's R0 subreaper reports a leaked process tree | Major for CIU R2 baselines | FIXED 2026-11-18 (`132f7bebb`; tests only) |
 | CIU-224 | ciu's `SeverityStream` is a private copy of the severity renderer (with the KI-184 defect) instead of cli-extended's shared renderer | Minor | FIXED IN THIS BRANCH (P-core-10) |
-| CIU-225 | ciu's release gate still runs `cmru tester-gate`, which is being retired (cmru KI-191) | Minor | OPEN 2026-11-24 |
+| CIU-225 | ciu's release gate still runs `cmru tester-gate`, which is being retired (cmru KI-191) | Minor | PARTIAL IN THIS BRANCH (PKG-10, 2026-12-18): the coverage gate is `run-gate ciu-gate`; the enroll half stays OPEN (the P-core-11 design note decides its isolated Docker daemon) |
 | CIU-226 | A site override can replace a hook list the defaults require, silently dropping a stack's validator hook | Medium | FIXED IN THIS BRANCH (PKG-9, 2026-12-18); the new `hooks-required` stage (S9.1a) |
 | CIU-227 | `ciu up` (also `--dry-run`) creates hostdirs before the S6.5 precondition check refuses | Medium | FIXED IN THIS BRANCH (P-core-11) |
 | CIU-228 | `ciu up --dir <relative> --root-folder <root>` fails with `[no-ciu-root]`; how a relative `--dir` resolves with `--root-folder` is undefined | Minor | FIXED IN THIS BRANCH (CIU-254 package, 2026-12-18); SPEC S1.1c states the cwd rule and `engine._invocation_path` resolves `--dir` once at parse time; the entry's "joined twice" claim is withdrawn by measurement (no join of `--dir` and `--root-folder` exists) |
@@ -7210,6 +7210,33 @@ nobody documented.
 turn the test red, the refreshed 7.25.1 text passes unchanged, and
 `ciu skills check` still reports the installed copies current.
 
+**Disposition (PKG-10, this branch — FIXED, unreleased, 2026-12-18).**
+`tests/tests/test_ciu219_skill_surface.py` + SPEC S10.9. It reads CODE SPANS ONLY
+(fenced blocks and inline backticks) from both packaged SKILL.md files, resolves
+each `ciu ...` command against `cli_registry.build_cli()` (delegates included, so
+`ciu env print` / `ciu worktree create` are judged by their own group's grammar),
+and refuses any option that verb path does not accept. Coverage requires each
+registered LEAF verb in `ciu-cli` or in a DECLARED `EXEMPTIONS` entry naming the
+skill that covers it — and asserts that skill really documents it, so an entry
+cannot hide drift. Non-vacuity comes first: file identity (the skills are read
+from beside the module that REGISTERED the grammar, with `src` pinned ahead of any
+installed wheel — measured: the cockpit's installed ciu 7.29.1 wheel shadowed
+`src` and the first run "failed" on text that was not in the file), a per-skill
+command COUNT, and a named verb each. Close-when evidence, all three directions
+measured: mutating `--healthcheck` to `--healthchecks` in ciu-cli turns the
+options arm red ONLY; deleting the `ciu provenance` example turns the coverage
+arm red (`ciu provenance: in no skill, not exempted`); registering an
+undocumented, unexempted verb turns the same arm red
+(`ciu shadowprobe: in no skill, not exempted`). The negative arms were also shown
+to DEPEND on the implementation: an out-of-repo plugin neutering the flag
+decision (`flag_is_accepted -> True`) makes the mutated-flag run green again, and
+one neutering the reader (`documented_commands -> []`) reds on the COUNT first.
+The refreshed text passes unchanged after the two human-shaped corrections the
+parser found and could not fix: `ciu health` (retired in 7.20, now
+`ciu status --gate`) is no longer presented as a command, and `ciu skills
+list`/`ciu skills uninstall` (registered, in neither skill) are now documented in
+ciu-cli's environment block. R2 is a later campaign.
+
 ## CIU-220 — subprocess output loops wait for pipe EOF and can hang after the child has exited
 
 **Status:** FIXED IN THIS BRANCH (P-core-10) (filed 2026-11-17, from cmru KI-178); severity: high for unattended runs.
@@ -7332,6 +7359,25 @@ decoration. The cli-extended floor is 0.8.0. Multi-line prefix, colour,
 **Wanted.** `ciu/cmru.toml` runs `run-gate ciu-gate` plus the chosen `enroll` lane. The `enroll` and `ciu-run-os-integration` lanes need an isolated Docker daemon without cmru: a run-gate DinD-sidecar environment, or a host-mode lane on a remote worker with its own daemon. That is decided in the P-core-11 design note.
 
 **Close when.** A ciu release runs without `cmru tester-gate`, and the enroll lane passes on its chosen host. Implementation: P-core-11 (T2).
+
+**Disposition (PKG-10, this branch — PARTIAL, unreleased, 2026-12-18).**
+The COVERAGE half is closed: `ciu/cmru.toml` `[steps.run-tests]` command 0 is now
+`["run-gate", "ciu-gate"]`, the lane `run-gate.toml` declares at
+`[lanes.ciu-gate]` (environment `tester-unified`, assay lane `ciu-gate`, R0+R1+R3
+at the global `--cov-fail-under=100`). Measurement behind it, taken from the
+INSTALLED tools rather than from config: `run-gate --list` (run-gate 25.10.0) lists
+`ciu-gate` as a lane it provides in `tester-unified`, and `cmru --help`
+(cmru 8.2.1) still lists `tester-gate`, so nothing declares a name that cannot
+run. run-gate starts the lane's declared environment itself, so the step no longer
+needs a cmru wrapper, and `scripts/check_run_gate_wheel.py` left THAT command with
+it (it compared the wheel installed inside tester-unified against the checkout, and
+that wheel no longer executes anything here; the enroll command keeps it). The lane
+refuses a dirty tree; a release worktree is clean.
+The ENROLL half stays OPEN and is NAMED IN THE CONFIG, not dropped: command 1 still
+runs `cmru tester-gate --enable-docker`, because the `enroll` lane needs an isolated
+Docker daemon and choosing between a run-gate DinD sidecar and a host-mode lane on
+a remote worker is the P-core-11 design note's decision. No daemon was improvised.
+The gate's verdict on this branch is the controller's, not the package's.
 
 ## CIU-226 — An override can replace a hook list the defaults require
 

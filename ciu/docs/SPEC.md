@@ -2590,6 +2590,23 @@ v1 contract.
   option and constraint) is generated from the registry by `cli-extended surface
   sync` into `docs/cli-surface.json` and the region below; `surface check` fails
   when either is stale or a case is unreviewed (AC-16..AC-18).
+- **S10.9 (the packaged skills are CHECKED against this surface, CIU-219)** The
+  two agent skills this wheel ships (`src/ciu/skills/ciu-cli/SKILL.md` and
+  `src/ciu/skills/ciu-stack/SKILL.md`) are judged by
+  `tests/tests/test_ciu219_skill_surface.py` in both directions, so a consumer's
+  agent can trust them for a reason instead of a promise. **Grammar:** every
+  `ciu ...` command written in a fenced block or an inline code span must resolve
+  to a verb path `cli_registry.build_cli()` registers, and may use only options
+  that path accepts — renaming a documented flag or retiring a documented verb
+  turns that test red. **Coverage:** every registered LEAF verb must appear in
+  `ciu-cli`, or be declared in that module's `EXEMPTIONS` with the packaged skill
+  covering it, and that skill must really document it — a registered verb nobody
+  documents and nobody exempts turns it red. The extractor reads CODE SPANS
+  ONLY, never prose, and asserts file identity, a per-skill command COUNT and a
+  NAMED verb before it judges any coverage, so a glob that read nothing cannot
+  pass. `ciu skills check` still binds the INSTALLED copy to the packaged one;
+  that is a different guarantee (currentness, not correctness), and neither
+  replaces the other.
 
 <!-- cli-extended-surface:start -->
 ## Generated CLI surface and semantic review
@@ -8009,8 +8026,9 @@ evidence-judgment command.
   tester-unified deliberately does not bake an ambient Assay version.
 - **S18.2** *Lane contract.* `assay.toml` declares the `ciu` lane with the
   complete `R0`, `R1`, `R2`, and `R3` ladder: the full suite under pytest-cov
-  with a 100% whole-source line AND branch floor (`run-ciu-tests.py`) as the
-  lane command, inside Assay's isolated snapshot
+  with a 100% whole-source line AND branch floor as the lane command (the same
+  pytest argv `run-ciu-tests.py`'s `pytest_args()` helper defines), inside Assay's
+  isolated snapshot
   (`snapshot_selection = "repository-minus-unsafe-symlinks"`, declaring the
   monorepo's three absolute-target security-fixture symlinks verbatim). The
   full suite runs with `--maxfail=1` (a passing run still exercises every
@@ -8095,6 +8113,18 @@ evidence-judgment command.
   `profile = false` because its nested Docker view cannot inspect the outer
   tester container in the host cgroup tree; CMRU still enforces host placement
   and CPU/memory caps.
+
+- **S18.9** *The release step runs the lane, not a cmru verb (CIU-225).* `ciu/cmru.toml`
+  `[steps.run-tests]` command 0 is `run-gate ciu-gate`: run-gate starts the lane's
+  declared environment (`tester-unified`) itself, so the step needs no `cmru tester-gate`
+  wrapper, and the installed Run-Gate wheel is the executor whose SemVer identity the
+  verdict records. The lane refuses a dirty tree. `scripts/check_run_gate_wheel.py` is
+  therefore NOT part of that command (it compared the wheel installed inside
+  tester-unified against the checkout, and that wheel no longer executes anything there);
+  the enrollment command, which still runs `run-gate` INSIDE the container, keeps it.
+  CIU-225's enrollment half is still open by decision, not by oversight: command 1 still
+  names `cmru tester-gate` until the P-core-11 design note picks the isolated daemon
+  (a run-gate DinD sidecar or a host-mode lane on a remote worker).
 
 ## S19 — Repository scaffolding (`ciu init`)
 
