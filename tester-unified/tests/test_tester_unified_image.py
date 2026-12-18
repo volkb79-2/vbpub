@@ -33,8 +33,8 @@ TESTER_STAGE = "stage-2"
 DOCKERFILE = REPO_ROOT / "tester-unified" / "Dockerfile"
 RUN_GATE_WHEEL_VERSION_HELPER = REPO_ROOT / "tester-unified" / "run-gate-wheel-version.py"
 NYXLOOM_DOCKERFILE = REPO_ROOT / "nyxloom" / "nyxloomd" / "Dockerfile"
-CLI_EXTENDED_WHEEL_URL = "https://github.com/volkb79-2/vbpub/releases/download/cli-extended-v0.8.0/cli_extended-0.8.0-py3-none-any.whl"
-CLI_EXTENDED_WHEEL_SHA256 = "8df21b7e85cf2eddc4a5787688b78eead86ec405d117e30b4bed0c612734f1c1"
+CLI_EXTENDED_WHEEL_URL = "https://github.com/volkb79-2/vbpub/releases/download/cli-extended-v0.8.1/cli_extended-0.8.1-py3-none-any.whl"
+CLI_EXTENDED_WHEEL_SHA256 = "47ee68abf26ba418dde8122db9a87dc1ed1a3e318128c27b75de903f6b51353f"
 CMRU_WHEEL_BUILD_COMMAND = (
     r"/tmp/internal-build-venv/bin/pip wheel[\s\S]*?/src/cmru"
 )
@@ -1609,7 +1609,7 @@ def test_dockerfile_pins_the_released_asset_and_digest_by_default_and_latest_is_
     assert fetcher._check_url(url) == url  # the allowlisted release prefix
     named = fetcher._WHEEL.fullmatch(url.rsplit("/", 1)[-1])
     assert named is not None
-    assert named["version"] == "0.8.0"
+    assert named["version"] == "0.8.1"
     declared = tomllib.loads((REPO_ROOT / "cmru" / "pyproject.toml").read_text("utf-8"))
     (spec,) = [d for d in declared["project"]["dependencies"] if gen.requirement_name(d) == "cli-extended"]
     assert fetcher._at_least(named["version"], spec.replace(" ", "").split(">=")[1])
