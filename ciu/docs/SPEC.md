@@ -323,6 +323,22 @@ requirements are marked *(withdrawn)*.
   relationship is "dry run = the real pipeline minus side effects, render-toml
   = only the TOML render", and neither is renamed.
 
+- **S2.8e** (CIU-162) The network step is SPLIT into a PURE DERIVATION and the
+  JOIN/CREATE. The derivation probes the Docker endpoint and INSPECTS the
+  existing network and membership (all read-only) and reports ``would create
+  docker network X`` / ``would connect devcontainer Y to network X``; it must
+  never issue ``docker network create`` or ``docker network connect``.
+  `ciu env generate` and EVERY `--dry-run` run (single-stack `--dir` and
+  `--shipped` alike) stop at the derivation, so a dry run still REPORTS what a
+  real run would do (a dry run is a contract, not a courtesy) without
+  performing it — including no unused network for a consumer stack, which is
+  what a worktree's per-root `env generate` children used to leave behind. The
+  real `ciu up` keeps creating the network and attaching this devcontainer,
+  naming the exact container. `_prepare_only` (CIU-141) is a real start's
+  preparation and is NOT a dry run: it still creates and attaches. An OFFLINE
+  root (S2.8b) gets no report either, because a real run of it would create
+  nothing.
+
 ## S3 — Configuration model
 
 ### Files and layering

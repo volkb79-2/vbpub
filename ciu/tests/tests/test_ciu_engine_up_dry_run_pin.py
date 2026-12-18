@@ -19,7 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from ciu import engine
 
 
-def _stub_pipeline(monkeypatch: pytest.MonkeyPatch) -> dict:
+def _stub_pipeline(
+    monkeypatch: pytest.MonkeyPatch, *, stub_hostdirs: bool = True,
+) -> dict:
     # Deliberately NO deploy.project_name / deploy.environment_tag anywhere.
     merged = {"demo": {}, "ciu": {}, "deploy": {}}
     monkeypatch.setattr(engine, "check_runtime_dependencies", lambda: None)
@@ -39,7 +41,8 @@ def _stub_pipeline(monkeypatch: pytest.MonkeyPatch) -> dict:
     )
     monkeypatch.setattr(engine, "_check_gitignore", lambda _path: None)
     monkeypatch.setattr(engine, "auto_generate_values", lambda config: config)
-    monkeypatch.setattr(engine, "create_hostdirs", lambda *_args, **_kwargs: None)
+    if stub_hostdirs:
+        monkeypatch.setattr(engine, "create_hostdirs", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(engine, "_dood_preflight", lambda *_args: None)
     monkeypatch.setattr(engine, "to_physical_path", lambda path, **_kwargs: path)
     monkeypatch.setattr(engine.composefile, "render_configfiles", lambda *_args: [])

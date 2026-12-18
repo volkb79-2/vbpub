@@ -3018,6 +3018,10 @@ def main_execution(
         ensure_workspace_network(
             auto_connect=auto_connect_setting,
             verify_managed_instance=True,
+            # CIU-162: a dry run REPORTS the create/attach it would perform and
+            # performs neither. `_prepare_only` (CIU-141) is a real start's
+            # preparation, not a dry run, so it still creates the network.
+            plan_only=dry_run and not _prepare_only,
         )
 
         # ---- Step 4: merge (S3.3) ----
@@ -3815,6 +3819,7 @@ def run_shipped(
         ensure_workspace_network(
             auto_connect=auto_connect_setting,
             verify_managed_instance=True,
+            plan_only=dry_run,   # CIU-162: a `--shipped` dry run reports only
         )
 
         # ---- DooD preflight (S1.5) before the first daemon bind use ----
