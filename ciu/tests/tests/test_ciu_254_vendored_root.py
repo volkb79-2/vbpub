@@ -26,6 +26,7 @@ immediate child is the CIU root.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -319,6 +320,57 @@ def test_criterion4_stale_naming_marker_falls_through_and_is_distinguished(tmp_p
     inside = _run(env, root / "stack", root, "env", "generate")
     assert inside.returncode == 0, inside.stdout[-2000:] + inside.stderr[-2000:]
     assert (root / "stack" / we.ENV_FILE_NAME).is_file()
+
+
+# ---------------------------------------------------------------------------
+# The CONSUMER of both arms — ``resolve_env_root``, what the product calls
+# ---------------------------------------------------------------------------
+
+
+def test_stale_anchor_appends_its_clause_without_damaging_the_refusal(tmp_path, monkeypatch):
+    """The refusal with an anchor PRESENT but unusable, through the resolver.
+
+    ``no_root_refusal_message``'s ``anchor_note`` clause is only reachable through
+    ``resolve_env_root``: the helper tests above pin the NOTE, never the appended
+    clause nor the base sentence it is appended to. Both halves matter, and the
+    second is the NEGATIVE witness — a stale anchor must ADD a clause and never
+    replace, truncate or reword the diagnosis an operator reads.
+    """
+    venv = _plain_venv(tmp_path)
+    retired = tmp_path / "retired-ciu-root"
+    retired.mkdir()
+    (venv / we.VENDORED_ROOT_MARKER).write_text(f"{retired}\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "prefix", str(venv))
+    # A cwd with no CIU root anywhere above it: the walk cannot answer, so the
+    # refusal is the ONLY outcome, and the stale anchor is the only extra fact.
+    unrelated = tmp_path / "an-unrelated-cwd"
+
+    with pytest.raises(we.WorkspaceEnvError) as refused:
+        we.resolve_env_root(unrelated, None, deploy.GLOBAL_CONFIG_DEFAULTS)
+    message = str(refused.value)
+
+    # Half 1: the anchor clause RAN (the line no ``anchor_note=None`` call reaches).
+    for fragment in (
+        f"names {retired}, which is not a CIU root",
+        "A vendored anchor is present but unusable",
+        we.VENDORED_ROOT_MARKER,
+    ):
+        assert re.search(re.escape(fragment), message), (fragment, message)
+
+    # Half 2: the ORIGINAL refusal survives VERBATIM — its prefix, the marker an
+    # operator greps for, and the remedy it names — with the clause appended.
+    # ``start_dir.resolve()`` is what the message interpolates, so assert on that
+    # and not on the raw path (a symlinked TMPDIR would otherwise decide the result).
+    base = (
+        f"[no-ciu-root] no CIU root above {unrelated.resolve()}; expected "
+        f"{deploy.GLOBAL_CONFIG_DEFAULTS}. Use --root-folder PATH for an explicit root."
+    )
+    assert message.startswith(base), (
+        "a stale anchor must not damage the refusal's own sentence"
+    )
+    assert message.startswith(base + " A vendored anchor is present but unusable"), (
+        "the stale clause is APPENDED to the preserved refusal, never substituted"
+    )
 
 
 # ---------------------------------------------------------------------------
