@@ -5949,3 +5949,86 @@ environment dependence, because it is invisible in CI and red locally.
 **Close when.** Both tests pass in a working checkout that has (a) an archived worktree under
 `artifacts/` and (b) a local, gitignored `cmru/ciu.env` present — i.e. the two conditions that
 make them fail today.
+
+---
+
+## KI-252 - the tester-unified image SHIPS the checkout's gitignored local files (4 `ciu.env`, 87 release logs, 20 evidence files)
+
+**Status:** OPEN (2026-12-18). Found while checking whether KI-251's defect 2 was a test artefact.
+**It is not.** Measured inside a real built image, not inferred from the Dockerfile text.
+
+**CORRECTION TO KI-251 DEFECT 2.** KI-251 called it "the worst kind of environment dependence …
+invisible in CI and red locally", which framed it as a TEST defect. The test is **right about
+Docker**: `_copy_source_context_entries` (`tests/test_tester_unified_image.py:2530`) expands a COPY
+source "over entries surviving .dockerignore" and walks the REAL filesystem, which is exactly what
+`docker build` does. What is wrong is the other half — `_expected_context_copy_destinations`
+(`:2367`) filters expected outputs to `_git_tree_context_paths()` (`:2380`, `git ls-tree -r HEAD`),
+i.e. the COMMITTED set. So the check compares "what Docker will copy" against "what git tracks",
+and the gap it reports is a genuine contracted-file-name leak, not a modelling artefact. A
+gitignore-aware expectation would make it green and leave the image leaking. KI-251's defect 2
+should be re-read as a symptom of this ticket, not solved on its own.
+
+**ROOT CAUSE — a whitelist admits a directory WHOLESALE, and `.dockerignore` never consults
+`.gitignore`.** Root `.dockerignore:7-9` is `*` then `!ciu`, `!cmru`, `!assay`, `!topos`,
+`!nyxloom`. `grep -n 'ciu.env' .dockerignore` → **no rule at all**. `Dockerfile:365-369` then does
+`COPY ciu/ cmru/ assay/ topos/ nyxloom/ /src/<name>/`. `Dockerfile:346` removes those trees before
+the COPY, and **nothing removes them afterwards** — so whatever the COPY took stays in the final
+layer.
+
+**MEASURED in `tester-unified:local`** (`docker run --rm --entrypoint=/bin/sh …`), not by reading
+the Dockerfile:
+- `/src/cmru/ciu.env` **PRESENT, 2,125 B** — as are `/src/ciu/ciu.env` 2,310 B, `/src/topos/ciu.env`
+  2,485 B, `/src/nyxloom/ciu.env` 2,574 B. All four are gitignored (`.gitignore:216` `ciu.env`) and
+  generated per host by `ciu env generate`. `assay/ciu.env` is absent only because that checkout
+  happens to have none.
+- `/src/cmru/logs` **87 files** and `/src/cmru/evidence` **20 files** — gitignored by
+  `.gitignore:383` (`**/logs/`) and `:385` (`**/evidence/`), and `.dockerignore` has no rule for
+  either. Their mtimes are the HOST's (logs Oct 27, evidence Sep 26), which proves they were copied
+  rather than produced in-image.
+- **Not** copied, and correctly so: `/src/cmru/build` (50 files) and `/src/cmru/cmru.egg-info`
+  (6 files) carry mtime `Dec 17 12:19` = the image build time. They are `pip wheel` byproducts
+  created inside the image, and `.dockerignore:121` `**/build` + `:123` `**/*.egg-info` already
+  exclude the host copies. Do not "fix" these; check the mtime before calling a directory copied.
+
+**SECRET EXPOSURE — nil today, latent by design.** `cmru/ciu.env` carries the key names
+`PUBLIC_TLS_KEY_PEM` and `PUBLIC_TLS_CRT_PEM`. On this host both values are **empty** (`value_bytes=2`,
+i.e. `""`), and `grep -c -- '-----BEGIN'` is 0 in all four files, so **no key material is in the
+image now**. But `ciu.env` is generated per host, so any machine where those keys are populated
+would bake them into a **published** image. `PUBLIC_IP` (16 B) and `PUBLIC_FQDN` (23 B) are real
+values and are already in it.
+
+**BLAST RADIUS — published clean TODAY, but the NEXT release build would ship it.**
+`tester-unified/cmru.toml` declares `artifacts = ["oci-image"]` and a `[steps.push]`, and
+`scripts/release_image.py:28` targets `ghcr.io/volkb79-2/tester-unified`. I verified the PUBLISHED
+image directly (`docker pull`, then `docker run --rm --entrypoint=/bin/sh`): at
+`ghcr.io/volkb79-2/tester-unified:latest` **all four `ciu.env` are ABSENT and `cmru/logs` +
+`cmru/evidence` are 0 files** — it is clean. The reason is its age, not a guarantee:
+`docker image inspect` says that image was created **2026-12-14T06:48:54Z**, while
+`tester-unified:local` was created **2026-12-17T13:20:04Z**, and `/src/cmru` holds **201 files
+published vs 311 local**. The 110-file difference is precisely the gitignored classes
+(87 logs + 20 evidence + 1 `ciu.env` + 2 more). So the published image simply predates those local
+files: it was built from a checkout where they did not exist. **A release build run from THIS
+checkout today would push them to GHCR.** `build-image.sh:303-309` builds with `"$repo_root"` as
+the context and `release_image.py:113 build()` shells out to exactly that script, so there is no
+second context path that would save it.
+
+The **wheel is clean** — `cmru/pyproject.toml` packages `where = ["src",
+"../libraries/worktree/src"]`, so `/src/cmru/ciu.env` is outside the package tree. This is an
+IMAGE-layer leak only, and it is one release build away from being published.
+`grep -rn 'COPY ciu/ |COPY cmru/ |COPY topos/ |COPY nyxloom/ |COPY assay/ ' --include=Dockerfile`
+finds these five lines and **no other root-context builder**, so the fix is confined to
+`tester-unified/`.
+
+**Fix direction (implementer's choice, both are defensible).** Either exclude the classes in
+`.dockerignore` (`ciu.env`, `**/ciu.env`, `**/logs`, `**/evidence` — note `**/logs` must not be
+global if another root-context build ever needs one), or narrow the five COPYs to what cmru's wheel
+truly needs. Whichever lands, the accounting must become `.dockerignore`-aware on BOTH sides: a
+check that pairs "what survives .dockerignore" with "what is committed" will keep reporting this
+class forever, and one that pairs it with itself will go green while the image still leaks.
+
+**Close when.** `find /src -name ciu.env` is empty alongside `find /src -path '*logs*' -o -path
+'*evidence*'` in a freshly built image, AND the accounting test agrees with a real COPY over the
+same ignore rules — verified by building, not by reading the Dockerfile.
+
+**Not mine to fix:** I am the cmru project controller; `tester-unified/Dockerfile` and
+`.dockerignore` are shipped substrate and go to a job.
