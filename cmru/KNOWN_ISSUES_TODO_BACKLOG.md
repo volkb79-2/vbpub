@@ -5907,3 +5907,45 @@ image records the installed wheel digest in a label a later resolve can read.
 `tester-*` is the SUBSTRATE every project's lanes run on: moving it changes what the whole estate
 tests against, simultaneously, and the peer confirmed nothing stalls on it. That is a deliberate
 step, not a drive-by — and it is not a reason to hand-pin again.
+
+## KI-251 - tester-unified's suite has TWO environment-dependent reds that reproduce on an unmodified HEAD
+
+**Status:** OPEN (2026-12-18). Both found while bumping the cli-extended pin; **neither is caused by
+that change** — proven by running both tests against the unmodified `HEAD` checkout, where they fail
+identically. Filed because a substrate tree's suite must be trusted before it is used to judge a
+substrate change, and at 2 failed / 579 passed it cannot be read as "the pin is bad".
+
+**How the false attribution was avoided.** The full suite reported `2 failed, 579 passed`, exited
+through `| tail` (which masked pytest's status as exit 0), and the pin's own assertions passed when
+run directly. Re-running the two failures with `git show HEAD:...` restored over my working copies
+produced **the same two failures** (101.30s, both deselected the rest). That is the control, and
+without it the honest reading would have been "my pin broke the image".
+
+**Defect 1 — `test_run_gate_host_environment_names_tester_base_and_no_lane_runs_there`.**
+The test globs every `**/run-gate.toml` in the checkout (excluding `.worktrees`, `node_modules`,
+`fixtures`, `.run-gate`) and `tomllib.loads` each one. One archived scratch tree is not valid TOML:
+`artifacts/worktree-archive-20261104/r2-rejudge-source-20261029/run-gate-project/.assay/r2-rejudge-pilot-tmp/test_pipeline_delegates_lane_p0/proj/run-gate.toml`
+raises `TOMLDecodeError: Expected '=' after a key in a key/value pair (at line 1, column 5)`.
+A repository-wide scan walks `artifacts/`, which the exclusion set does not name, so any archived
+fixture left in the checkout turns the lane red for everyone. **The scan is correct in intent and
+under-bounded in scope:** either add `artifacts` to the exclusion set (it holds archived
+worktrees and never a live config) or make the scan report a PARSE failure as its own error
+naming the file, rather than a bare `TOMLDecodeError`. The second is better: a vacuous-pass guard
+exists already, but an unparseable file currently reads as "the config is bad" when the truth is
+"the scan crossed into a scratch tree".
+
+**Defect 2 — `test_dockerfile_copies_every_cmru_wheel_input_before_build`.**
+`ValueError: unaccounted COPY output /src/cmru/ciu.env enters a wheel package tree`. The
+`COPY cmru/ /src/cmru/` instruction (`Dockerfile:366`) copies the whole tree, and `cmru/ciu.env`
+present in the checkout is an **untracked, gitignored** file (`.gitignore:216` `ciu.env`) dated
+2026-06-16. The check enumerates COMMITTED context files, so an ordinary local `ciu.env` — a
+working artifact no one commits — makes the check see an unaccounted output. **This is the real
+defect of the two:** the tree must be judgeable from a working checkout, and a gitignored file
+that exists locally is normal. Either the COPY should be narrowed to the tracked inputs, or the
+accounting must ignore gitignored paths the way it already ignores untracked ones. Right now the
+result depends on whether the developer has run `ciu` in that directory — the worst kind of
+environment dependence, because it is invisible in CI and red locally.
+
+**Close when.** Both tests pass in a working checkout that has (a) an archived worktree under
+`artifacts/` and (b) a local, gitignored `cmru/ciu.env` present — i.e. the two conditions that
+make them fail today.
