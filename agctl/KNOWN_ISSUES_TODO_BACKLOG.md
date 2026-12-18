@@ -4550,16 +4550,18 @@ pid it did not start.
 **Interim rule:** the observed loop is still running and is NOT ours to kill by pattern. Any
 future report of it should name the pid and its recorded start ticks, and the operator decides.
 
-## AGC-68 — every help EXAMPLES line for `agctl pi` names a subcommand that does not exist, so the three documented invocations all exit 2
+## AGC-68 — seven help examples named a subcommand their verb does not have, or omitted a REQUIRED flag, so all seven exited 2 — FIXED-gating
 
-**State:** OPEN, MEASURED 2026-12-18 while probing a route (`agctl pi check --registry … --json` →
-`rc=2`, `[ERROR] agctl pi: unrecognized arguments: check`) · **Severity:** low (nothing is broken,
-but the only examples a caller is given do not run, and a controller probing account readiness
-follows them because help is the authority it has) · **Owner:** vbpub-agctl · **Links:**
-`agctl/src/agctl/cli.py:1239-1241` (the `examples=` tuple on the `pi` VerbSpec), the `pi` verb's own
-help renderer (examples are printed verbatim, so an example is never executed to check it)
+**State:** FIXED-gating — `agctl/src/agctl/cli.py` carries the corrected examples and
+`agctl/tests/test_help_examples_parse.py` is the witness that keeps them runnable · **Severity:** low
+(nothing was broken, but the only examples a caller is given did not run, and a controller probing
+account readiness follows them because help is the authority it has) · **Owner:** vbpub-agctl ·
+**Links:** `agctl/src/agctl/cli.py` (the `examples=` tuples on the `pi`, `auth` and `resume`
+VerbSpecs), `agctl/tests/test_help_examples_parse.py` (the registry-wide witness), and the shared
+help renderer, which prints examples verbatim, so an example is never executed to check it
 
-**Measured.** All three printed examples fail:
+**Measured.** First measurement, 2026-12-18 while probing a route: all three
+printed `pi` examples fail
 
 ```text
 "agctl pi check"
@@ -4567,10 +4569,18 @@ help renderer (examples are printed verbatim, so an example is never executed to
 "agctl pi check --account pi:openai-codex-github2"
 ```
 
-`agctl pi` takes NO positional subcommand. The working invocation is the bare verb —
-`agctl pi --registry <path> --json` — which returns `{"schema": "agctl-pi-check/1", "accounts":
-[…6 accounts…]}` and is what resolved the route for this session's dispatch
-(`pi:openai-codex-github2` → `status: ready, auth_type: oauth`).
+**Measured WIDER: SEVEN, not three (2026-12-18).** This heading's "three" was a CLAIM. The
+registry-wide parse test below superseded it: the same walk found FOUR more broken examples on TWO
+other verbs — `auth`'s two named `reseed`, which is not a subcommand (`unrecognized arguments:
+reseed`), and `resume`'s two omitted the REQUIRED `--resume REF` (`the following arguments are
+required: --resume`). Population measured on the base `702318f5d`: 65 examples, 38 at the top level
+and 27 behind the five delegated verbs (`context` 10, `job` 8, `status` 3, `state` 6, `skills` 0);
+the SEVEN were the only ones that did not parse, and every delegate example already did.
+
+**For `pi`, specifically.** `agctl pi` takes NO positional subcommand. The working invocation is
+the bare verb — `agctl pi --registry <path> --json` — which returns `{"schema":
+"agctl-pi-check/1", "accounts": […6 accounts…]}` and is what resolved the route for this
+session's dispatch (`pi:openai-codex-github2` → `status: ready, auth_type: oauth`).
 
 **Why this is residue of AGC-8 and not a new feature.** AGC-8 (CLOSED 2026-12-15) built `pi`
 readiness and its entry's own prose cites `agctl pi check --account <account>` as the shape — the
@@ -4582,13 +4592,25 @@ probes readiness FIRST, and the help it is handed fails with `unrecognized argum
 reads exactly like "this verb does not support that" rather than "these examples are wrong". I
 spent three calls on it, including one misread that looked like a probe returning help.
 
-**The fix (one line, but it needs its own witness).** Correct the three examples to the bare verb
-and assert that EVERY example in the verb registry RUNS — a test that parses `examples` out of each
-`VerbSpec` and executes each against `--help`-neutral arguments is the durable form, because the
-defect class is "an example was never executed". That test is worth more than the three edits: it
-catches the next verb whose examples drift too. If a registry-wide execution test is too wide for
-this unit, at minimum pin `pi`'s three examples to a subprocess run asserting `rc != 2`.
+**What this entry advised at filing (superseded by what landed, below).** Correct the three
+examples to the bare verb and assert that EVERY example in the verb registry RUNS — a test that
+parses `examples` out of each `VerbSpec` and executes each against `--help`-neutral arguments. The
+defect class — "an example was never executed" — was right; EXECUTION was the part the landed test
+rejects, because `auth … --apply` writes and an example must never be handed to a handler.
 
-**Not to be done here:** this is NOT a reason to ADD a `check` subcommand. The bare verb works and
-`agctl pi check` appearing in AGC-8's prose is the part that should be corrected, with the entry
-keeping its CLOSED state.
+**The fix that landed (2026-12-18).** The seven examples were corrected to what the verbs actually
+accept — the bare `agctl pi` plus its flags, `agctl auth --from-account … --to-account … [--apply]`,
+and `agctl resume --resume impl-1 --prompt …` — and the durable half is
+`agctl/tests/test_help_examples_parse.py`: it walks EVERY `VerbSpec.examples` in the built registry
+and asserts each one PARSES (`app.parse_args`, which dispatches nothing, so `auth … --apply` can
+never write), with two floors (65 total, 27 reached through delegates) and an equality between what
+the walk collected and what the registry declares. That equality is what keeps the walk from
+quietly dropping the delegated half while every count floor still passes.
+
+**Not to be done here (unchanged):** this is NOT a reason to ADD a `check`, `reseed` or `resume
+<ref>` subcommand — the bare and flag forms work, and adding a subcommand to make stale text true is
+backwards. **Residue, deliberately left:** three module docstrings still describe the forms that do
+not exist — `agctl/src/agctl/cli.py:366` ("`agctl auth reseed`"), `agctl/src/agctl/pi.py:213`
+("`agctl pi check`") and `agctl/src/agctl/reseed.py:3` ("`agctl auth reseed --from-account …`") —
+because this unit's source scope was the seven example strings; correcting prose that no test reads
+is a separate, reviewable edit.
