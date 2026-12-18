@@ -22,6 +22,26 @@ the technical detail below it.
 ## [Unreleased]
 
 ### Added
+- feat(ciu): CIU-226 — the DEFAULTS can now lock hook NAMES. `[<root>.required_hooks].<point>`
+  declares the hooks a site override may not remove; `ciu check` refuses a merged config that no
+  longer declares one, naming BOTH the hook and the point, in a new static stage `hooks-required`
+  placed immediately before `hooks-load` (so the declaration is judged before any hook module is
+  imported), and `ciu up` inherits the refusal through its automatic static preflight (S13.4c).
+  Because S3.3 replaces a list wholesale, APPENDING means RESTATING the entry it keeps:
+  `pre_secrets = ["hooks/validate_edge.py", "hooks/extra.py"]`, never the new hook alone. Opt-in
+  and additive: a stack whose defaults declare no `required_hooks` behaves exactly as before.
+  The requirement is read from the MERGED config, so an override that writes
+  `[<root>.required_hooks]` itself re-polices the stack deliberately — the defaults' declaration is
+  an override surface by design, not a silent drop. Merged-config surface note: `required_hooks`
+  now reaches hooks and templates as `<root>.required_hooks`; harmless, since a hook that reads it
+  is reading a list of hook names, which the S4 leak machinery ignores.
+  **Consumer action.** `tls-edge/docs/INSTALL.md` §4 documents the defect as a limit ("an override
+  that empties both lists removes it from `ciu check` and `ciu up`", tracked upstream as CIU-226).
+  That limit is **LIFTED for any stack whose defaults declare `required_hooks`**, and only for
+  those: declare it in `ciu.defaults.toml.j2` (site overrides stay un-templated), per point,
+  listing the hook paths the shipped `[<root>.hooks]` entry also declares, and keep every site
+  override RESTATING that list rather than truncating it. Stacks that declare nothing are
+  unchanged and still carry the old limit.
 - feat(ciu): CIU-249 carve (b) — a stack's MODE is a lifecycle fact. `<stack>/.ciu/mode-record.json`
   records which mode last ran and that it SUCCEEDED (a state file, never a container), so a bare
   `ciu up` reports the recorded mode, and `ciu up --mode <name>` REFUSES (exit 2, naming the
