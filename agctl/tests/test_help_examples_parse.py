@@ -22,6 +22,10 @@ delegates; they all parse, and the floor below is what keeps that true.
 
 ``parse_args`` parses WITHOUT dispatching, so no handler runs. That matters here —
 one of the corrected ``auth`` examples ends in ``--apply``, which writes.
+
+``build_cli()`` runs at import time, so the identity stand-in the distribution metadata
+provides must already be installed: pytest imports ``conftest`` first, and it publishes
+that ``.dist-info``.
 """
 
 from __future__ import annotations
@@ -34,9 +38,9 @@ from cli_extended.parser import UsageError
 # Measured on the base ``702318f5d``: 65 examples in total — 38 on the 14 verb specs
 # the tool registers at the top level (``run`` and ``review`` are two of them), and 27
 # reached only through the five delegated verbs (context 10, job 8, status 3, state 6,
-# skills 0). Both are FLOORS, not equalities, so adding an example needs no edit here —
-# while emptying the registry, or dropping a delegate's whole example set, must fail:
-# that is the blind shape these guards exist to catch.
+# skills 0). The two numbers below are FLOORS, not equalities, so adding an example
+# needs no edit here — while emptying the registry, or dropping a delegate's whole
+# example set, must fail: that is the blind shape these guards exist to catch.
 MIN_EXAMPLES = 65
 MIN_DELEGATED_EXAMPLES = 27
 
@@ -56,7 +60,7 @@ for verb in APP.registered_verbs:
 
 
 def test_the_registry_carries_examples() -> None:
-    """A registry with no examples would make every per-example assertion vacuous."""
+    """Guard against the vacuous pass: the total, the delegated share, and the walk."""
 
     total = sum(len(verb.examples) for verb in APP.registered_verbs) + sum(
         len(inner.examples)
@@ -110,7 +114,9 @@ def test_every_example_parses() -> None:
         except UsageError as error:
             broken.append(f"{name}: does not parse: {example!r} ({error})")
         except SystemExit as error:
-            broken.append(f"{name}: exits instead of parsing: {example!r} (SystemExit {error.code})")
+            broken.append(
+                f"{name}: exits instead of parsing: {example!r} (SystemExit {error.code})"
+            )
     assert not broken, "help examples that are not runnable invocations:\n" + "\n".join(broken)
 
 
