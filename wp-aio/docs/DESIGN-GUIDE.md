@@ -31,6 +31,19 @@ sent that request on to a name with no DNS yet. One set, one rule, one allowlist
 `bootstrap.sh configure` warns that the default host stops routing, and it is
 published again only by a set that names it.
 
+**Never add a router-level `tls` label, in either spelling.** This is the one label mistake that
+has already cost a live site, so it is stated as a rule rather than left to the paragraph below.
+The edge's `websecure` entrypoint carries `tls: {certResolver: <resolver>}`, and that entrypoint
+default is what issues a certificate for each `Host()` a router declares. A router-level `tls`
+block **replaces** that default instead of merging with it, so it drops the resolver: the edge
+requests no certificate for the router's hosts, and its `sniStrict` option then rejects every
+handshake for them with `alert 112 unrecognized name`. Adding `tls: "true"` to "fix" a missing
+certificate is therefore the **cause** of that symptom, not the cure — measured on a live
+instance, where removing only that label had a two-name certificate issued within ~20 s with no
+other change and no edge restart. `tests/test_project.py` enforces this structurally, including
+the sub-key spelling (`...routers.<name>.tls.options`) that a `tls=` text match cannot see. The
+same rule, written for the edge's consumers, is in tls-edge's `docs/CONSUMERS.md`.
+
 Route and certificate are independent facts here, and only route is engineered. With the OR
 form a certificate failure for a second, un-resolvable domain does not kill the router: it
 kept answering on both hosts while ACME errored for the unresolvable one (measured 2026-12-17).
