@@ -984,6 +984,63 @@ importing an unsafe hook, so import-time side effects are skipped too. This is
 an explicit hook-author contract, not an inference from a function name or
 its return value.
 
+## Why the defaults lock hook NAMES (CIU-226)
+
+A stack's hook lists are read from the merged config, so a site override that
+writes `[<root>.hooks] pre_secrets = []` removes the shipped validator, and
+nothing reports it: the validator's own `validate_config` runs *inside* the
+hook the override removed. The stack cannot defend itself, so the defence has
+to come from somewhere the override is not replacing. The defaults name, per
+hook point, the hooks an override may not drop (`[<root>.required_hooks]`),
+and `ciu check` refuses a merged config that no longer declares one — naming
+the hook and the point rather than "a required hook is missing".
+
+Three shapes were weighed.
+
+1. **A lock marker on the hook entry itself** (a table per hook instead of a
+   bare path). Rejected: it makes the hook *list* un-replaceable, so a site
+   could never append its own hook, and it invents marker syntax that S9
+   otherwise does not have.
+2. **List CONCATENATION in S3.3** for hook lists only. Rejected: it changes
+   the merge contract every other list in the tree already relies on, to
+   solve one table's problem, and it would silently make "remove" impossible
+   everywhere a list is merged. Restating the entry is a visible, local
+   answer instead.
+3. **Names per point, in a sibling table of `[<root>.hooks]`** (chosen). A
+   sibling table rather than a key inside the hooks table, because
+   `hooks_runner` iterates that table's point→list values and a mapping among
+   them would be indistinguishable to a reader. Because S3.3 replaces a list
+   wholesale, an appending override must restate the shipped entry — and the
+   restated entry satisfies the requirement, so `APPEND` stays available
+   while `DROP` becomes a refusal.
+
+Two placements follow from where the fact lives, not from convenience.
+Whether a required hook is still *declared* is a merged-config fact, so it is
+judged by a dedicated static stage (`hooks-required`) in `ciu check`, which
+`ciu up` already runs as its preflight (CIU-64/S13.4c) — not by a second
+implementation inside `engine.main_execution`, which would then have to be
+kept in agreement with the first. That stage runs **before any hook module is
+imported**: folded into `hooks-load`, a dropped declaration would be reported
+by the same stage that reports import failures — the `--json` envelope could
+not tell "the declaration was dropped" from "the file is broken" — and the
+requirement is never observable to the loader at all, because it walks only
+the hooks that ARE declared. The table's *shape*
+(unknown point, non-list, duplicate name) is instead validated at engine
+Step 5 beside CIU-215's table, so a malformed declaration refuses on every
+checkout, while the stage reads it defensively and never invents a second
+finding for it.
+
+**Stated boundary.** The requirement is read from the **merged** config, at
+exactly the site the deploy path reads its hook lists, so the check and the
+runtime cannot disagree. The consequence is deliberate: a site override that
+declares `[<root>.required_hooks]` participates in that merge, so it can also
+loosen the requirement it is itself subject to. Reading the requirement from
+the un-merged defaults would need a second render of
+`ciu.defaults.toml.j2`, and the two renders could then disagree about which
+hooks exist — the failure mode this table is meant to prevent. A site that
+edits the declaration is therefore editing policy on purpose, not silently
+dropping a hook.
+
 ## Why CIU owns service identity queries
 
 Names such as Compose project, container, network, internal host, and port are
