@@ -8140,10 +8140,18 @@ evidence-judgment command.
   and CPU/memory caps.
 
 - **S18.9** *The release step runs the lane, not a cmru verb (CIU-225).* `ciu/cmru.toml`
-  `[steps.run-tests]` command 0 is `run-gate ciu-gate`: run-gate starts the lane's
-  declared environment (`tester-unified`) itself, so the step needs no `cmru tester-gate`
-  wrapper, and the installed Run-Gate wheel is the executor whose SemVer identity the
-  verdict records. The lane refuses a dirty tree. `scripts/check_run_gate_wheel.py` is
+  `[steps.run-tests]` command 0 is `run-gate ciu-gate --base origin/main`: run-gate starts
+  the lane's declared environment (`tester-unified`) itself, so the step needs no
+  `cmru tester-gate` wrapper, and the installed Run-Gate wheel is the executor whose
+  SemVer identity the verdict records. The step names the comparison base because the
+  lane DELEGATES it: `run-gate` will not derive one and refuses with `verdict NOT_RUN`,
+  `reason no-base`, exit 3 when the worktree has no upstream to derive it from
+  (`run-gate: lane '<lane>' delegates its comparison base; pass --base REF`). CMRU's isolated
+  release candidate is exactly such a branch, so the release exercised the lane only
+  after this step named a base (PKG-10 residue). The base is the REF `origin/main`, not a
+  SHA: the candidate's own fetch leaves `origin/main` at the commit the candidate was cut
+  from, so the ref follows every later release, while a SHA written here is stale as soon
+  as the next candidate is cut. The lane refuses a dirty tree. `scripts/check_run_gate_wheel.py` is
   therefore NOT part of that command (it compared the wheel installed inside
   tester-unified against the checkout, and that wheel no longer executes anything there);
   the enrollment command, which still runs `run-gate` INSIDE the container, keeps it.

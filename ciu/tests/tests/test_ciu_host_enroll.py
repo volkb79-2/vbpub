@@ -1733,9 +1733,24 @@ class TestRenderedInstaller:
         commands = project["steps"]["run-tests"]["commands"]
         assert len(commands) == 2
         coverage = commands[0]
-        assert coverage["argv"] == ["run-gate", "ciu-gate"], (
+        assert coverage["argv"] == [
+            "run-gate",
+            "ciu-gate",
+            "--base",
+            "origin/main",
+        ], (
             "CIU-225: the coverage gate must run the registered lane; a cmru verb here "
             "is what cmru is retiring (KI-191)"
+        )
+        # PKG-10 residue: the lane DELEGATES its comparison base, and a CMRU release
+        # candidate is a durable branch with NO upstream to derive it from, so run-gate
+        # refused with `reason no-base` (exit 3) until this step named one.
+        base = coverage["argv"][coverage["argv"].index("--base") + 1]
+        assert base == "origin/main"
+        assert not re.fullmatch(r"[0-9a-f]{7,40}", base), (
+            "the base must be a REF, never a SHA: the candidate's own fetch leaves "
+            "`origin/main` at the commit the candidate was cut from, so the ref follows "
+            "every later release while a recorded SHA goes stale"
         )
         assert coverage["cwd"] == "."
         assert "ciu-gate" in run_gate["lanes"], "the named lane must be declared here"
