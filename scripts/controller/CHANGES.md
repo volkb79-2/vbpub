@@ -6,6 +6,26 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Admission ticket is released before the wait, not after it (CTL-62, 2026-12-18)
+- `remote-gate.sh` took the `<host>.admit` ticket ONCE, before the whole acquire loop, and dropped
+  it only after the loop — so a caller that wanted a slot it could not get held the ticket across
+  every `sleep 5` for up to `admit_deadline` (7200 s shipped). One heavy lane then blocked EVERY
+  other caller from even CHOOSING slots: anti-starvation had become head-of-line blocking.
+- The ticket is now taken for ONE SELECTION PASS and `flock -u`'d before the sleep and before both
+  `break` paths out of the pass. The guarantee it exists for is unchanged where it is needed (two
+  callers cannot split a free set between them INSIDE a pass); the cost is the one the ticket
+  always named — a caller may be beaten to a slot by a batch of lighter ones, which is a wait the
+  deadline bounds and the progress line reports.
+- `acq_utc` is declared once at the top (the script runs under `set -u`) and set once inside the
+  first pass, so a later pass that adds a slot cannot restamp the run as newer than it is.
+- WITNESS: `test-remote-gate.sh` holds ALL FOUR slots, launches a waiting caller, and requires
+  `flock -n <host>.admit` to be FREE. Measured both ways — the pre-fix wrapper FAILS it in 75 s,
+  the fixed wrapper passes the whole file in 99 s. The witness reads the LOCK, never a clock: a
+  wall-clock version measured 5 s, which is the acquire loop's own `sleep 5`, so a clock cannot
+  distinguish a held ticket from a correct park. Slot 4 is held by a SIBLING `bash -c`, because a
+  descriptor opened in the test's own shell is inherited by the caller it forks and an inherited
+  copy keeps the flock.
+
 ### `ctl compact` serializes plan-and-apply (A5, 2026-12-18)
 - One `O_CREAT|O_EXCL|O_NOFOLLOW` claim (`<state_dir>/.ctl-compact.claim`, mode 0600) is held
   across BOTH the plan half and the apply half and released in a `finally`, so a second
