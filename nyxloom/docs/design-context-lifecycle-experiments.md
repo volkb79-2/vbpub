@@ -3030,7 +3030,13 @@ feature: the extract is agnostic and summarizes what the transcript already cont
 - Consequence for docs: the git-ignored vbpub root `CLAUDE.md` was corrected by the controller by
   hand to the measured E-020 facts (it is not tracked, so no commit carries that fix).
 
-## E-021 (proposed, not yet run) · voluntary yield + priming brief for pi implementers
+## E-021 (RUN, results in the cohort record below) · voluntary yield + priming brief for pi implementers
+
+**Result, 2026-12-18.** The heading above said "proposed, not yet run". It has run: 101+ `E021`
+ledger lines are in `.controller-state/e021/ledger.log`, and the newest cohort is measured in
+`.controller-state/ciu/reports/pi-lifecycle-analysis-20261218.md`. The protocol text below is kept
+as written (it is the design); the cohort record that supersedes "proposed" is appended at the end
+of this section, so a reader does not act on a stale status.
 
 Operator directive, 2026-11-24 (P-plat-22d0, which amends P-plat-22d). The protocol's operational text is the paste
 block, `.controller-state/platform/briefs/voluntary-yield-block.md` (block v2), and its helper `e021-pi-measure.py`
@@ -3170,3 +3176,36 @@ Add tool support only when the data names the need:
 **Status.** Not run. Block v2 replaces the broadcast v1 (v1 had no per-run re-render, and its secret check printed
 matches). Interim tooling lives in controller state; the native pi parser in jsonl-metrics and the agctl yield support
 are not built.
+
+### Cohort record — PLAN-2, measured 2026-12-18 (supersedes the "Not run" status above)
+
+Seven runs: PKG-6, PKG-7, PKG-8 and their three successors, plus one steered PKG-9. Block v4
+(`scripts/controller/implementer-yield-block.md`, `block_sha=b6fb3ca92d41`), route
+`deepseek-pi-volker` route on the `opendesign` provider, model `deepseek-v4.1-flash-eco`. Full
+analysis:
+`.controller-state/ciu/reports/pi-lifecycle-analysis-20261218.md`.
+
+- **Zero self-compactions in all seven** — verified three ways and independently: `type=compaction`
+  appears in **53 of 843** stored sessions, so the idiom is live and the zero is real, not a blind
+  grep.
+- Three runs yielded voluntarily at **221k / 241k / 230k of a 328k window** (soft 220k, hard 252k).
+  Successors peaked at 137–166k. One run was **steered by its controller at 131k** — a controller
+  action, and it must never enter a yield-rate statistic.
+- The declared `gauge=` is a **conservative bound**: it understates true `usage.totalTokens` in every
+  run (by 0.2–5.9k) and never overstates. An instrument that errs in the safe direction cannot hide
+  a breach behind its own error, so no threshold could have been crossed even by the safe reading.
+- **Orientation:** from-scratch runs took 37–55 calls before the first mutation; successors 7–31.
+  The brief does not remove orientation — briefs cite 1–8 `file:line` refs while each run touches
+  25–48 distinct files.
+- **The dominant measured waste:** all three voluntary yields wrote `§6 Failing tests` as "UNKNOWN
+  NAMES" (the gate verdict keeps only a 65536-B stdout tail, which drops failing names), so every
+  successor paid calls plus one ~9-minute lane to recover them — except PKG-8b, whose controller had
+  already run the local reproduction and named the ten failing tests in its brief. Fix landed in
+  `BRIEF-TEMPLATE.md` §9e: one local reproduction is now a precondition of writing the brief.
+- **The priming brief's heading 2 is a SNAPSHOT, not a live claim.** PKG-7's prime said `HEAD
+  0b494bfaab, git status EMPTY`, true when written and honestly superseded. A successor must re-measure
+  `git rev-parse HEAD` and `git status --porcelain` before acting on it.
+
+**Caveat that must travel with the zero:** the yield policy fired first, every time — which is the
+outcome the policy exists to produce, but it is not the same claim as "we would survive forcible
+compaction". No run in this cohort was ever under compaction pressure.
