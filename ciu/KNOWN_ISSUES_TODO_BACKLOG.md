@@ -9247,3 +9247,30 @@ INDETERMINATE refuses" doctrine.
 Acceptance for the fix: a witness that drives the CALL SITE (or asserts the argument is non-empty
 whenever the render has services), plus an integration run of a real `--mode` stack to its receipt.
 
+### SECOND FACET — the doomed run still records the mode as COMPLETED
+
+Measured on a FRESH root (`INSTANCE_ID=5we2n9`, same published bundle, first-ever `ciu up`):
+the sweep fired exactly as above, the one-shot job never ran, the receipt never appeared — and yet
+`stack/.ciu/mode-record.json` says
+
+```json
+{ "completed": { "init": "2026-12-18T13:28:24Z" },
+  "last": { "at": "2026-12-18T13:28:24Z", "mode": "init", "repeat": "refuse" } }
+```
+
+So a run that installed NOTHING leaves a `repeat = "refuse"` mode recorded as completed. The
+operator's remedy (`ciu down`, then re-run) does not clear it — `down` deliberately keeps the
+record — so the next `init` refuses with exit 2 against a site that does not exist. Recovery today
+requires deleting the record by hand, which is exactly the uninstall `ciu down` promises NOT to be.
+
+This is NOT independent of the main defect and needs no separate fix IF the sweep is corrected: the
+record is written after the sweep (`engine.py:3636-3641`), so making the transition a no-op for
+services that were just created restores the honest ordering. It is recorded here because it makes
+the MAIN defect's reproducibility worse than "one failed run" — the second attempt cannot even reach
+Compose, so a triage reader who retries sees a different (and misleading) error than the sweep.
+
+Cause of the misjudgement: `record_success` is called on `docker_result["status"] == "success"`, i.e.
+Compose's own exit status, and the transition is treated as reconciled merely because the sweep
+returned without raising. A sweep that removed services which `docker compose up` had just reported
+healthy is not a reconciliation, and the caller should not be told the mode completed.
+
