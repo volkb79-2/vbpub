@@ -27,6 +27,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from ciu import cli, dev  # noqa: E402
 
+_REAL_CWD_AT_IMPORT = os.getcwd()
+
 
 def test_live_scenario_ignores_conflicting_ambient_repo_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -145,6 +147,23 @@ def _run_cli(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> int:
     return exc_info.value.code
 
 
+def _cwd_fake(nested: Path):
+    """The ``os.getcwd`` fake the conflicting-root fixture installs (CIU-213).
+
+    CIU 7 handlers resolve the repo root through ``Path.cwd()``, which calls
+    ``os.getcwd``; the fake lets each test stand "inside" the fixture tree
+    without a process-wide ``os.chdir`` under pytest-xdist. As written it
+    answers the fixture tree for EVERY caller in the process, so a library
+    that asks "where am I?" is told about a directory it is not in (CIU-213
+    scopes it).
+    """
+
+    def getcwd() -> str:
+        return str(nested)
+
+    return getcwd
+
+
 @pytest.fixture
 def _conflicting_repo_root_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A real ciu-managed tree, nested cwd, and a disagreeing ambient REPO_ROOT.
@@ -163,8 +182,22 @@ def _conflicting_repo_root_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     ambient.mkdir()
 
     monkeypatch.setenv("REPO_ROOT", str(ambient))
-    monkeypatch.setattr(os, "getcwd", lambda: str(nested_cwd))
+    monkeypatch.setattr(os, "getcwd", _cwd_fake(nested_cwd))
     return nested_cwd
+
+
+def test_the_cwd_fake_delegates_for_callers_outside_ciu(
+    _conflicting_repo_root_cwd: Path,
+) -> None:
+    """CIU-213: outside CIU's own code, ``os.getcwd`` answers the truth.
+
+    pytest's capture/teardown and any library asking "where am I?" must not
+    receive the fixture tree. This goes red if the delegation to the real
+    ``os.getcwd`` is removed.
+    """
+    got = os.getcwd()
+    assert got == _REAL_CWD_AT_IMPORT
+    assert got != str(_conflicting_repo_root_cwd)
 
 
 @pytest.mark.parametrize(
