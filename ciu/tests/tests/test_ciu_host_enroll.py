@@ -1719,19 +1719,39 @@ class TestRenderedInstaller:
         assert "--extra-asset" in argv
         assert argv[argv.index("--extra-asset") + 1] == "get.py"
 
+    def test_release_coverage_gate_runs_the_registered_run_gate_lane(self):
+        """CIU-225: the coverage gate declares the lane, not a retired cmru verb.
+
+        The subject is `cmru.toml`'s `[steps.run-tests]`; `run-gate.toml` is read
+        only to prove the named lane is the lane this repository declares. That the
+        INSTALLED run-gate actually provides it (`run-gate --list` naming `ciu-gate`)
+        is a release-host fact, not something a unit test can read without running
+        a binary from the host it is meant to judge.
+        """
+        project = tomllib.loads((CIU_ROOT / "cmru.toml").read_text(encoding="utf-8"))
+        run_gate = tomllib.loads((CIU_ROOT / "run-gate.toml").read_text(encoding="utf-8"))
+        commands = project["steps"]["run-tests"]["commands"]
+        assert len(commands) == 2
+        coverage = commands[0]
+        assert coverage["argv"] == ["run-gate", "ciu-gate"], (
+            "CIU-225: the coverage gate must run the registered lane; a cmru verb here "
+            "is what cmru is retiring (KI-191)"
+        )
+        assert coverage["cwd"] == "."
+        assert "ciu-gate" in run_gate["lanes"], "the named lane must be declared here"
+        assert run_gate["lanes"]["ciu-gate"]["assay_lane"] == "ciu-gate"
+        assert run_gate["lanes"]["ciu-gate"]["environment"] == "tester-unified"
+
     def test_release_enroll_lane_uses_isolated_tester_gate_dind(self):
         project = tomllib.loads((CIU_ROOT / "cmru.toml").read_text(encoding="utf-8"))
         run_gate = tomllib.loads((CIU_ROOT / "run-gate.toml").read_text(encoding="utf-8"))
         commands = project["steps"]["run-tests"]["commands"]
         assert len(commands) == 2
-        coverage_argv = commands[0]["argv"]
-        assert coverage_argv[:5] == ["cmru", "tester-gate", "--cwd", ".", "--"]
-        assert coverage_argv[5:7] == ["bash", "-c"]
-        assert coverage_argv[7] == (
-            "/opt/tester-venv/bin/python scripts/check_run_gate_wheel.py && "
-            "exec /opt/tester-venv/bin/python run-ciu-tests.py"
-        )
         argv = commands[1]["argv"]
+        # KNOWN, NAMED GAP: CIU-225's enroll half is still open (the isolated
+        # Docker daemon is the P-core-11 design note's decision), so this command
+        # deliberately still names the verb cmru is retiring. Pinned HERE so
+        # closing it has to change a test instead of drifting unnoticed.
         assert argv[:5] == ["cmru", "tester-gate", "--cwd", ".", "--enable-docker"]
         assert argv[5:8] == ["--", "bash", "-c"]
         assert argv[8] == (
