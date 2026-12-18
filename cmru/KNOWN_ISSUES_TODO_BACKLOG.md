@@ -5751,3 +5751,89 @@ mutation run — R2's mutants over `rollout.py` were judged against the implemen
 which do not change. But the first declaration will exercise `_install_local` against the REAL
 `/opt/mdt/venv` for the first time on this host, and a DEGRADED outcome there is a setup error
 to read, never a reason to re-run the campaign.
+
+## KI-249 - a release is SKIPPED when only a VENDORED dependency moved, so a published fix cannot reach the bundle
+
+**Status:** OPEN (2026-12-18), from an operator observation, mechanism confirmed at source and not
+merely reported. Reported by the `wp-aio` controller; filed here so the owner is unambiguous.
+
+**Operator's words (verbatim):** *"cmru should have derived a newer ciu version being available and
+used it — even though code in wp-aio did not change. We vendor ciu and it got a new version!"*
+
+**The observation.** `cmru release wp-aio --dry-run` refused with
+`[INFO] Unchanged, skipping: wp-aio (no commits under wp-aio/ since wp-aio-v0.1.0 @ 2eba5b7f)` at a
+moment when **ciu had just published 7.30.0** (gh: `publishedAt 2026-12-18T11:25:11Z`) and wp-aio
+**vendors the ciu wheel inside its bundle** — so the SHIPPED ARTIFACT had materially changed while
+the project's own paths had not.
+
+**Consequence, and it was severe.** `wp-aio-v0.1.0` shipped ciu 7.29.0. CIU-254 (a vendored ciu
+could not resolve its own project root) made the documented `bin/wp-aio init` fail with
+`[no-ciu-root]`. CIU-254 was **fixed in 7.30.0** and wp-aio could not ship the fix, because nothing
+under `wp-aio/` had changed. The only ways to force the release were to make a meaningless edit, or
+to raise a declaration. Here the floor genuinely needed raising (7.29.0 → 7.30.0), so the commit
+`d97cf207f` was honest — but had the floor already been correct there would have been **no honest
+change to make at all**.
+
+**The mechanism, read at source (do not re-derive).**
+- `version.py:708` — `paths = getattr(proj, "paths", None) or [getattr(proj, "cwd", None) or name]`.
+  When a project declares no `paths`, its INCLUSION set is a path prefix. It is therefore structurally
+  incapable of seeing a boundary that lies outside that prefix.
+- `version.py:644` `detect_changed_projects` decides inclusion solely by commits touching those paths.
+- `version.py:624` `_unchanged_reason`'s own docstring names this exact case: "some OTHER project's
+  commits moved HEAD, this one's own paths didn't change".
+- **`depends_on` is never consulted as a change signal at release-plan time.** The graph is validated
+  for topological order (`config.py:1829-1851`) and level assignment only; `grep depends_on` over
+  `version.py`, `transaction.py` and `cli.py` returns NOTHING. So an edge cmru already KNOWS about
+  never enters the skip decision.
+
+**My judgement on the shape — TWO changes to the proposal as reported.**
+
+1. **The signal must be the RECORDED pin, not "the latest published version".** The reported shape
+   compares against "the dependency's latest published version", and separately worries that a
+   frequently-publishing provider must not force every consumer to release each run. Both concerns
+   dissolve under a better rule, because `cmru` **already has the concept this needs and nobody
+   declares it**: `[project.tool_dependencies]` (`config.py:380` `ToolDependency`, parsed at `:960`),
+   which records `project`, `version`, `path` AND `sha256` for a first-party artifact the project's
+   own tooling consumes, and is **deliberately excluded from `project_order` validation** (S15.2,
+   `dependencies.py`) precisely so pinning cannot create an ordering cycle. Today **no project
+   anywhere declares one** (grep over every `*.toml`: zero).
+   The correct predicate is therefore: **"the declared pin no longer matches the provider's newest
+   release"** — not "newest is greater than newest". Under that predicate a stable provider is
+   silent and a moved one is loud. A `>=` floor compares against a FLOOR, which never moves on
+   publish, so it would stay silent through exactly the incident this item exists to prevent. Floor
+   tells you the release is ALLOWED to build; the pin is what it PRESCRIBES, and only the second
+   can detect a change. The anti-stampede guard falls out for free: probing `ciu` publishes once a
+   release, not hourly; if a provider did publish hourly the correct behaviour is one line naming
+   the drift, not a fleet-wide re-release.
+2. **Do NOT route existing pins through this.** A deliberate pin must keep meaning "release even if
+   the provider moved". The new fact is a distinct concept — the vendored wheel that is FETCHED AT
+   BUILD TIME and is not pinned at all (`wp-aio/tools/bundle_wheels.py` `stage` fetches the newest
+   matching `ciu-v*` by `tag_prefix` with only a `floor`). Declaring that as a tool_dependency would
+   INVARIANTLY break `cmru tool-deps`. The declaration therefore needs its own shape: a vendored,
+   unpinned provider naming the distribution whose version to compare (e.g. via the existing
+   `installer.wheels` entry or a small `vendored` table). This is also the largest cost, and it is
+   honest to say so: recording "what the last bundle vendored so a local probe can compare it"
+   almost certainly needs a small mutation of `VERSION`/`bundle.toml` at build time — an artifact
+   that records which provider version it vendored. That is a REAL change to how vendoring works,
+   not a plan-time hook. Say so in the estimate rather than selling this as a message tweak.
+
+**What is cheap and already present.** `tool-deps` verification and `--refresh` exist
+(`tool_deps.py:481` `refresh_tool_dependency`, "verification never refreshes implicitly").
+`_unchanged_reason` gains a sibling line, e.g. *"vendored ciu moved 7.29.0 -> 7.30.0 since <tag>"*,
+which is a far better operator message than "no commits under X/".
+
+**A gap in the estimate, stated plainly.** The reported premise is that "the released bundle already
+carries `manifest.json`, so the recorded version exists in the artifact". **Measured: it exists only
+IMPLICITLY, in the wheel FILENAME.** `manifest.json` is a files map keyed by path
+(`tools/bundle_contract.py:28-41` requires `wheels/<filename>.whl` with a sha256 and size) — there is
+no provider→version field. So the comparison has a source only by parsing a filename, which is why
+change (2) above costs what it costs.
+
+**Close when.** (1) A project can declare the vendored-unpinned provider it consumes; (2) a moved
+provider produces a plan-time INCLUDE with a line naming old → new and the baseline tag, instead of
+"no commits under X/"; (3) a project whose declared pin still matches stays SILENT (the rider's
+cost this item must not impose); (4) the bug this item came from is reproducible as a fixture: a
+bundle that vendored 7.29.0 plans a release when the provider publishes 7.30.0, with `wp-aio/`
+untouched.
+**Relation to KI-248:** both are "declared machinery nobody declared". KI-248 is a feature switched
+off; KI-249 is a signal that cannot see a boundary. Neither needs a new release mechanism.
