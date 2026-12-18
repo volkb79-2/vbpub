@@ -120,9 +120,6 @@ def later_root_env(tmp_path, monkeypatch, write_instance_facts):
         "judged": judged,
         "new_root": new_root,
         "shared": shared,
-        "root_offsets": lambda _self=0: [
-            entry["offset"] for entry in _entries(shared) if isinstance(entry, dict)
-        ],
     })
 
 
