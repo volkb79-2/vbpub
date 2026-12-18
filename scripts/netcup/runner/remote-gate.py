@@ -37,6 +37,10 @@ from typing import Callable, Optional, Sequence
 
 ALLOWED_HOSTS = ("r1002", "v1001")  # hard allowlist: no other host is ever contacted
 PSI_LIMIT = 25.0
+# The OPERATOR stop line for memory (ruling 2026-11-27, CTL-62): block NEW starts at `full avg60
+# >= 10`. It is a separate constant from PSI_LIMIT on purpose; the two resources were ruled on
+# separately, on different dates, and one shared number would silently re-rule the other.
+MEMORY_PSI_STOP = 10.0
 # AGC-55: the host job writes a heartbeat every JOB_HEARTBEAT_S seconds, and the wrapper reads it as the liveness signal
 # of a run the caller cannot otherwise tell apart from a wedged one (run-gate prints nothing for an hour on a suite
 # lane). One small atomic write per interval; the loop is a child of the job and is killed by its EXIT trap.
@@ -307,8 +311,16 @@ def remote(ctx: Ctx, host: Host, script: str, stdin_path: Optional[str] = None, 
 
 
 def psi_of(ctx: Ctx, host: Host) -> tuple:
-    """(cpu some avg10, memory some avg10, io full avg10). CPU PSI is a stall measure, not utilisation: it only ranks hosts."""
-    r = remote(ctx, host, "{ awk '/^some/ {sub(\"avg10=\",\"\",$2); print $2}' /proc/pressure/cpu /proc/pressure/memory; "
+    """(cpu some avg10, memory FULL avg60, io full avg10). CPU PSI is a stall measure, not utilisation: it only ranks hosts.
+
+    The memory figure is the OPERATOR stop line's own number, not `some avg10` (CTL-62, operator
+    ruling 2026-11-27): admission blocks on memory `full avg60 >= 10`, because avg10 spikes are
+    noise on this host -- the game server is protected by memory.min, so a transient stall costs
+    only our own work. Reading `some avg10` here while the on-host job blocked on `full avg60`
+    would make the controller's choice and the host's refusal disagree about the same question.
+    """
+    r = remote(ctx, host, "{ awk '/^some/ {sub(\"avg10=\",\"\",$2); print $2}' /proc/pressure/cpu; "
+                          "awk '/^full/ {sub(\"avg60=\",\"\",$3); print $3}' /proc/pressure/memory; "
                           "awk '/^full/ {sub(\"avg10=\",\"\",$2); print $2}' /proc/pressure/io; }", timeout=60)
     vals = r.out.split()
     if r.rc != 0 or len(vals) != 3:
@@ -328,12 +340,13 @@ def choose_host(ctx: Ctx, wanted: str) -> Host:
         host = ctx.hosts[name]
         identity(ctx, host)
         cpu, mem, io = psi_of(ctx, host)
-        rows.append(f"{name} mem_some={mem} io_full={io} cpu_some={cpu}")
-        # refusal signals are memory some / io full only (operator 2026-11-04b); CPU PSI just prefers the less busy host
-        if max(mem, io) <= PSI_LIMIT and (best is None or cpu < best[0]):
+        rows.append(f"{name} mem_full_avg60={mem} io_full={io} cpu_some={cpu}")
+        # Refusal signals: memory FULL avg60 >= 10 (operator 2026-11-27, CTL-62) and io full avg10
+        # over PSI_LIMIT (no ruling supersedes that one). CPU PSI only prefers the less busy host.
+        if mem < MEMORY_PSI_STOP and io <= PSI_LIMIT and (best is None or cpu < best[0]):
             best = (cpu, host)
     if best is None:
-        raise GateError(f"refusing: every test host is above {PSI_LIMIT:g} on memory PSI some avg10 or io PSI full avg10 ({'; '.join(rows)}); retry when quiet", 75)
+        raise GateError(f"refusing: every test host is at or above memory PSI full avg60 {MEMORY_PSI_STOP:g}, or above io PSI full avg10 {PSI_LIMIT:g} ({'; '.join(rows)}); retry when quiet", 75)
     ctx.say(f"host auto -> {best[1].name} ({'; '.join(rows)})")
     return best[1]
 
@@ -991,8 +1004,25 @@ SEEN=()
 RG_BIN=
 RG_VER=
 COCKPIT_UP=0
-# stop signals: memory some avg10 and io full avg10 only; CPU PSI is a stall measure, not utilisation (operator 2026-11-04b)
-psi_high() { awk -v lim="$PSI_LIMIT" 'FNR==1 {n++} (n==1 && /^some/) || (n==2 && /^full/) {sub("avg10=","",$2); if ($2+0 > lim) f=1} END {exit !f}' /proc/pressure/memory /proc/pressure/io; }
+# stop signals: memory FULL avg60 and io full avg10; CPU PSI is a stall measure, not utilisation.
+# OPERATOR RULING 2026-11-27 (CTL-62): the memory stop line is `full avg60 >= 10`, which REPLACES
+# the `full avg10 >= 3` this ticket was filed against, and also replaces the older `some avg10`
+# rule it inherited from 2026-11-04b. avg10 spikes are ignored deliberately -- the game server on
+# this host is protected by memory.min, so transient pressure costs only our own work, and acting
+# on a spike refuses work that would have run. io keeps `full avg10` at PSI_LIMIT: no operator
+# ruling supersedes it, and inventing one here would be the unmeasured default this kit refuses.
+psi_high() {
+  awk -v lim="$PSI_LIMIT" '
+    FNR == 1 { file++ }
+    file == 1 && /^full/ {          # /proc/pressure/memory: the OPERATOR stop line, full avg60 >= 10
+      sub("avg60=", "", $3); if ($3 + 0 >= 10) f = 1
+    }
+    file == 2 && /^full/ {          # /proc/pressure/io: unchanged, full avg10 > PSI_LIMIT
+      sub("avg10=", "", $2); if ($2 + 0 > lim) f = 1
+    }
+    END { exit !f }
+  ' /proc/pressure/memory /proc/pressure/io
+}
 # Live memory admission (overcommit and paging are by design, so there is no static ceiling): a lane may start when the host's
 # MemAvailable minus the lane's expected peak still leaves the control-plane floor. The expected peak is capped so that one lane
 # bigger than RAM can always run ALONE (MemTotal - 2 x floor); it then pages by design instead of waiting forever.
