@@ -9253,14 +9253,24 @@ its stack.
 
 **THE HONEST-ORDERING RULE IS UNENCODED.** The sweep is replaced WHOLESALE at `:88`
 (`monkeypatch.setattr(engine, "reconcile_mode_residue", sweep)`), so the pairing in
-`test_a_mode_change_sweeps_the_previous_renders_residue` — `result["status"] == "success"` plus
-`"removed 1 container(s) ..."` plus `document["completed"]` gaining `configure` — is asserted
-against a stub that always reports one removal and never touches Docker. `sweep.removed =
-["app-config-installer-1"]` (`:344`) even names an INSTALLER, the exact job CIU-256 kills. A test
+`test_a_mode_change_sweeps_the_previous_renders_residue` (`:335`) — `result["status"] == "success"`
+plus `"removed 1 container(s) ..."` plus `document["completed"]` gaining `configure` (`:356`) — is
+asserted against a stub that always reports one removal and never touches Docker. `sweep.removed =
+["app-config-installer-1"]` (`:343`) even names an INSTALLER, the exact job CIU-256 kills. A test
 of this shape cannot distinguish a legitimate residue sweep (a service the PREVIOUS mode declared)
 from the defect (services Compose just created). Two cheap assertions would encode the rule without
 Docker: `selected_services` is non-empty, and the removed set is DISJOINT from the services Compose
 reported healthy.
+
+**LINE NUMBERS HERE ARE ANCHORED, NOT PORTABLE.** All citations above were measured on the file as
+committed at `2f15d48d9` (439 lines; byte-identical to `c37bce965`). While the fix is uncommitted,
+an implementer's worktree shifts every one of them — measured by the ciu owner: the same stub sat at
+`:123`, the same test at `:370`, the same `sweep.removed` at `:382`, in a tree carrying the in-progress
+fix. So a brief must RE-MEASURE these at its own base instead of quoting them, and a report must say
+which tree its numbers came from. The identifiers to re-find are stable: the
+`monkeypatch.setattr(engine, "reconcile_mode_residue", sweep)` line, the test NAME, and the
+`app-config-installer-1` literal — note it appears TWICE (`:289` in a different test and `:343` in
+this one), so a bare grep hit is not the citation.
 
 **`test_ciu_249_modes.py` is the model of what the fix should look like.** It already builds a
 Compose document with a service literally named `normalmarker` and asserts on the RENDER.
