@@ -1864,6 +1864,24 @@ Six small items, none of which blocks the tool:
 
 **Status:** OPEN (filed 2026-11-24; package P-plat-14b; renumbered from CTL-56 when plat-docs-20261124 merged, because CTL-56 is P-plat-04's).
 
+**Update 2026-12-18 — the ticket clause is CLOSED (`64dca4d45`); the other clauses stand.**
+The ticket is no longer held while waiting: it is taken per SELECTION PASS and `flock -u`'d
+before the sleep and before both `break`s, so one heavy lane can no longer block every other
+caller from choosing slots. Witness `test-remote-gate.sh` holds all four slots and requires
+`flock -n <host>.admit` to be FREE; measured pre-fix (fails in 75 s) and post-fix (passes the
+whole file in 99 s). The witness reads the lock, not a clock — a wall-clock version measured 5 s,
+which is the acquire loop's own `sleep 5` — and slot 4 is held by a sibling `bash -c` because a
+descriptor opened in the forking shell is inherited by the caller and an inherited copy keeps the
+flock.
+**Still open here:** (a) the PSI-only admission rewrite this entry describes as the ticket's
+successor (`CONTROLLER_REMOTE_SLOTS`/`BUDGET_MB` as no-ops, `mem_admit_ok` PSI-only, the
+`remote-gate.sh` header's ticket design retired) — note `remote-gate.py:1033` still admits on
+`MemAvailable`, and the wrapper still takes slots, so admission is NOT PSI-only today; (b) the
+duplicate live-launch clause; (c) the **per-HOME lock over-admit** (AGC-30): two controller homes
+cannot see each other's `<host>.slot*` and can over-admit the same host — that needs a SHARED
+coordination point (a lock directory outside `$CONTROLLER_HOME`, or a host-side arbiter), not a
+bigger ticket.
+
 Wanted: the admit ticket is never held while waiting; admission is memory-PSI-only (programme rule: memory `full` avg10 >= 3 waits), so `CONTROLLER_REMOTE_SLOTS` / `CONTROLLER_REMOTE_BUDGET_MB` become no-ops, `remote-gate.py` `mem_admit_ok` becomes PSI-only, and its host-side `psi_high` / `--wait-psi` check (today memory `some` > 25 or io `full` > 25) moves to memory `full` avg10 >= 3; the anti-starvation ticket design in the `remote-gate.sh` header is retired with it; a second identical live launch (host + project + lane + sha + args digest) is refused with exit 2. P-plat-34a gives the controller run name a PID before the truncatable lane and host fields and stages each runner output privately; only an invocation's own `meta.json` record is published or read, and a refusal without one says `run record: NOT CREATED`. Duplicate live-launch admission remains open.
 
 Source: P-plat-14b plan; observations in runs rgw-assay-first-release-r2-20261124T054814-v1001 (vbpub-assay) and rgw-r0-r1-20261124T060903-v1001 (vbpub-hostobs).
@@ -3830,3 +3848,229 @@ byte-identical, so a half-applied run reports its own state rather than inviting
 **Not addressed here:** finding 5's OTHER clauses (compute-before-write at `2c60d1171`, minimal
 rotation at `d372b35ba`) were already fixed; findings 6/7/8 (socket/pane/session binding,
 receipts, path containment) belong to a different unit.
+
+## CTL-131 — a test that must FREE a flock cannot hold it in the shell that forks the client, and the leak's real cost is an UNRETURNABLE tool call
+
+**State:** open, MEASURED 2026-12-18 while writing CTL-62's ticket witness (fixed at `64dca4d45` only
+by working around it) · **Severity:** medium (it produced a 90-second rc=124 TIMEOUT and then a hang
+that outlived every kill I sent, and CTL-129 documents the same final shape in a different file) ·
+**Owner:** controller · **Links:** `tests/test-remote-gate.sh:888-905` (the slot-4 sibling hold, the
+workaround that landed), `tests/test-hardening-tools.sh:475-486` (CTL-129's holder),
+`:398-404` (CTL-129's resume-claim holder), `scripts/controller/remote-gate.sh:727` (`exec {mfd}>…`)
+
+**The rule, stated once.** A descriptor opened in a shell is inherited by every child it forks
+AFTERWARDS, and an inherited COPY of a descriptor keeps the flock alive. So this fails:
+
+```bash
+exec {fd}>"$slot"; flock -n "$fd"          # the TEST shell holds the slot
+"$RG" ... "$lane" &                        # the CLIENT being blocked — inherits fd, holds the slot
+client_pid=$!
+# ...assert the client is WAITING...
+exec {fd}>&-                               # closes the TEST's copy; the CLIENT still holds it
+wait "$client_pid"                         # the client can never be admitted: it blocks ITSELF
+```
+Measured: rc=124 after 90 s, and after `kill` the wrapper's own `wait` still did not return, because
+the killed wrapper's child had inherited the same descriptors AND the harness's stdout pipe.
+
+**The fix shape (what landed in test-remote-gate.sh).** Hold the lock in a SIBLING that shares nothing
+with the client: `bash -c 'exec {fd}>"$1"; flock -n "$fd" || exit 1; exec sleep 300' _ "$slot" &` — it
+forks before the client exists, so no descriptor is shared; `kill` that exact pid and the slot is
+genuinely free. The test then `wait`s on the SIBLING and the CLIENT separately, and both return.
+
+**What is NOT fixed and should be, on CTL-129's own reasoning (items 1a/2/3 there):**
+- Every holder in this kit should be launched detached from the caller's pipe (`</dev/null`, `&>/dev/null`
+  or `exec 1>&- 2>&-`), so even a leaked holder cannot make a FINISHED tool call unreturnable. My sibling
+  above still inherits the tool call's stdout — I only survived because I always killed it.
+- A fixture that spawns a holder should RECORD its pid under `$ROOT` and `cleanup` should kill those
+  exact pids (permitted pids it started itself; never a pattern kill).
+- The general witness: a test file that holds ANY lock across a fork must prove both that the client
+  eventually returns and that no holder outlives the script — a snapshot of the pids the script recorded,
+  never a `pgrep`.
+
+**Why this is not merely a test-hygiene note.** The two observed symptoms are what a controller actually
+sees: a lane-level `rc=124` that reads as "the change broke something", and a tool call that never
+returns at all. Neither names the lock, so the diagnosis cost is a whole session's worth of probing — as
+it was here. Worth a shared helper (`hold-lock-outside <file> <seconds>` printing the pid) that every
+test file can use instead of re-deriving this rule.
+
+## CTL-132 — nothing converts "idle AbOVE the compaction threshold" into a compaction for an INTERACTIVE Claude pane; `compact_at_tokens` has exactly ONE consumer and it is pi-only
+
+**State:** open, MEASURED 2026-12-18 on the wp-aio controller's own stop at `[18:53Z ctx 242k]` ·
+**Severity:** medium (a controller session ends a turn at 242k, sits idle, and is never compacted;
+the next turn re-reads the whole 242k cold, and if the session is instead picked up later the cache is
+gone and the operator pays both) · **Owner:** controller · **Links:**
+`context-policy.json` `controller.compact_at_tokens = 150000`, `pi-ctl/core.mjs:47,394` (the ONLY
+code consumer, `triggerSelfCompaction` at `:2044` called from `pi.on("agent_end")` at `:2300-2306`),
+`hooks/ctx-hooks.py:1859-1865` (the `stop` mode — prints a note and returns 0, never blocks),
+`ctl-keepalive.sh:206` (`ctx >= KEEPALIVE_CTX_MAX` → `skip … "compact instead"`, a SILENT skip),
+`.claude/settings.local.json` (hooks `Stop`/`PostToolUse`/`PreCompact` ARE registered for this repo)
+
+**What was measured, and the honest shape of the gap.** The operator asked: a session stopped at
+242k — was that not a good moment to compact, does the harness offer idle compaction, and why did the
+controller not self-compact? Answers, each checked rather than assumed:
+1. **`compact_at_tokens=150000` is honoured by exactly one code path, and it is pi.** `grep` over the
+   whole repo finds three files naming it: the policy file, a design doc, and `pi-ctl/core.mjs`. In
+   `core.mjs` the trigger is `pi.on("agent_end")` → `triggerSelfCompaction` → `ctx.compact(...)`, i.e.
+   the PI harness compacts ITSELF at `agent_end` when its own `getContextUsage` exceeds the threshold.
+   That is a working mechanical implementation — but it belongs to `pi-ctl`, so it does not exist for
+   an interactive Claude Code pane.
+2. **The Claude-side `Stop` hook runs and does NOT act.** `ctx-hooks.py`'s `stop` mode emits
+   `{"systemMessage": "[HH:MMZ ctx Nk]"}` and returns 0. It has the fill in hand at exactly the moment
+   the session goes idle (`[18:53Z ctx 242k]` is that message) and can neither block nor compact.
+   A `systemMessage` is not shown to a session that has stopped.
+3. **The keepalive treats above-threshold as "leave it alone".** `ctl-keepalive.sh:206` does
+   `skip "$name" "$sid" "context $ctx >= $KEEPALIVE_CTX_MAX: compact instead"` — it declines to keep a
+   warm cache, which is correct (a ping near the ceiling is waste), but the "compact instead" is a log
+   string. Nothing compacts.
+4. **The harness DOES have idle compaction, and it is THRESHOLD-gated, not
+   opportunity-gated — this is now MEASURED, not assumed (corrected 2026-12-18 after
+   the research pass; the sentence filed an hour earlier said "not established").**
+   Harness 2.1.347 carries an `idleCompaction` setting (defaults **true**, offset
+   ~104027052: "stop Claude Code from compacting a long conversation while the session
+   is idle, or before your first message when you resume one whose prompt cache has
+   expired"), and it demos itself in our OWN transcripts: two auto compactions with NO
+   new user turn between turn end and boundary, ~55 min after the last turn
+   (3300.6 s and 3107.3 s), each followed by the continuation message
+   (`~/.claude/projects/-workspaces-vbpub/8a5b6d1c-*.jsonl:101510`,
+   `30cb3a5f-*.jsonl:2269`). So "the harness never idles-compacts" is FALSE.
+   **But the measured trigger is the WINDOW, not the stop:** 580 boundaries scanned, every
+   2.1.347 auto boundary sits at preTokens **266,691-267,825** (~300k minus a ~33k
+   buffer), and **no idle compaction ever fired below its trigger**. At 242k of 300k
+   nothing was due, which is why that session was not compacted and why no machinery
+   could have made it — **the harness's idle compaction cannot be turned into an
+   opportunity trigger, only a decision (or a forced turn) can.**
+   The three numbers must not be collapsed: `compact_at_tokens` **150k** (policy, pi-only,
+   `pi-ctl/core.mjs:47`), `inform_tokens` **200k** (where the CLAUDE ladder first says
+   "plan a voluntary stop" — the Claude side has NO compaction threshold at all), and
+   the harness's ~267k effective window trigger. **Policy says 150k, Claude hears 200k,
+   the harness acts at 267k.**
+   Also measured, and it sharpens the "was the agent at fault" half: the 200k URGE DID
+   fire (`9bc98e6b-*.jsonl:16712`, 18:19Z) — 34 minutes before the stop — so the agent
+   was told ONCE and continued. That part is agent adherence; the 150k-vs-200k split
+   is the tooling gap.
+
+**Wanted (mechanically, in the controller kit, not in a brief).** The missing link is a single one:
+`Stop` → "is the fill over `compact_at_tokens`?" → cause a compaction (or an operator-visible alert)
+instead of only printing a note. Concretely, in rough order of preference — the first two are the
+decisions this entry wants, and they are the controller's call, not an implementer's:
+1. **Extend the `Stop` hook to ACT** — and the MEASURED lever is `{"decision":"block","reason":…}`,
+   not a bare `systemMessage`. A Stop block makes the harness append `Stop hook feedback:` and give
+   the session ONE more turn (measured in this estate:
+   `nyxloom/docs/design/ctlstat/EXPERIMENT-compaction-steering-2026-11.md:87`). At fill >= the idle
+   hint, emit it ONCE, guarded twice: on the harness's own `stop_hook_active` (which `stop` does
+   NOT currently read — grep: absent) and on a per-session flag file (the experiment used one).
+   Below the hint, keep today's `systemMessage`.
+   **Two costs that must be stated:** a block FORCES another model turn (the agent may spend 20k
+   learning nothing), and an unguarded block loops. It must never compress or touch the pane
+   itself. **Use a NEW key** (e.g. `idle_compact_hint_tokens`), never pi's `compact_at_tokens`:
+   the two harnesses have different economics and one key for both is how a ladder drifts.
+2. **Make the keepalive's `"compact instead"` a verb**: the script already decides the session should be
+   compacted and already owns the pane-id/lock machinery. The blocking rule is absolute and already
+   documented: never compact a pane holding unsent operator text (the reason `ctl compact` refuses at
+   its PREFLIGHT). Any automated path must go through that same preflight, not around it.
+3. **Cover the interactive Claude class in whatever owns the trigger**, so pi-ctl and Claude agree from
+   ONE policy value rather than pi having a working path and Claude having none.
+**Do not build** a fourth ladder or a second threshold file for this. The policy file is already
+the owner; the defect is that ONE harness (pi) reads a compaction threshold and the other (Claude)
+has none. And **do not build an idle-compaction daemon**: every route to it (`compact-resume.sh`,
+`ctl compact`) either types into a live pane or writes a handover payload over the live session's
+own state files, and both already refuse a draft/dialog for exactly that reason
+(`ctl-compact.py:237-268`, `resume-lib.sh:202`). There is no verb that compacts a pane without a
+payload, and inventing one over a live handover is worse than the gap. **The honest limit: idle
+compaction is the operator's decision, or one forced turn via fix 1.**
+
+**Interim rule (BINDING, and it is what actually cost this session):** a controller turn that ends while
+`[stop] ctx >= 150k` is a turn that should have handed to `ctl compact`. An agent that ended without
+compacting did not "forget an instruction" — there was no instruction and no mechanism; the `Stop` note
+told it the number in a message it never sees. The mechanical fix is what removes the dependence on
+agents remembering.
+
+**Related, and deliberately not merged into this entry:** AGC-65 (the cache TTL is not persisted per
+provider/model, so a keepalive cannot know how long warmth lasts) and CTL-62's remaining per-HOME
+admission clauses. Three separate defects in the same "the mechanical owner is missing" family.
+
+## CTL-133 — `ctl state prune` DELETES the sections it removes and never archives them, while `ctl compact` does: one verb preserves by default, the other destroys by default
+
+**State:** open, MEASURED 2026-12-18 on my own state file · **Severity:** medium (a verb whose name
+says "prune" reads as housekeeping, and a caller who trusts it loses the exact text with no recovery
+short of an unpruned copy) · **Owner:** controller · **Links:** `ctl-state-prune.py:1-8` (the docstring
+names removal, atomicity, selectors — and never mentions an archive), `ctl-compact.py` (whose rotation
+DOES write `STATE-archive.md` with the exact text, which is why two verbs with the same effect on a
+state file behave differently)
+
+**Measured.** Pruned four superseded sections from `.controller-state/agctl/STATE.md` to get under
+the 15,000 B cap: `before 18307 B, 11 sections` → `after 11604 B, 8 sections`.
+`grep -c '02:45Z' .controller-state/agctl/STATE-archive.md` → **0**. The four sections were gone
+from the tree entirely. I recovered them only because I had made a `/tmp/STATE-before-prune.md`
+copy first, then appended **5519 B** back into the archive by hand.
+
+**Why this is a defect and not a design note.** The two users of this verb are the same caller: an
+agent at a context boundary, under pressure, doing housekeeping. `ctl compact` rotates and PRESERVES
+(the archive is the whole point of its A5 work — "the archive holds exactly what was rotated out" is
+one of its own CHECK items). `ctl state prune` removes and DESTROYS. Nothing in its help text says
+so, and the verb is *more* dangerous precisely because pruning feels like the safe, smaller action.
+
+**Wanted.** Either (a) prune writes the removed sections to `STATE-archive.md` with the same exact-text
+marker `ctl compact` uses, making both verbs preserve by default; or (b) if destroying really is the
+intent for some caller, that must be an explicit FLAG (`--drop`, not the default) and the help text
+must say "removes WITHOUT archiving" in the first line. (a) is the right boundary: a state file is the
+durable record, and a tool that quietly narrows it is the one place in this kit where housekeeping and
+data loss are the same keystroke. Whichever is chosen, the witness is a prune that leaves the removed
+text recoverable from the archive alone, with the unpruned copy deleted first.
+
+**THE PRUNING TEST (operator, 2026-12-18, and it is better than a size test).** *"prune at the right
+time is more important, and always be careful that pruned things are really irrelevant now, that state
+does not contain things to be remembered like a decision/design reasoning... that should be somewhere
+else. ... old decisions that are now in project docs, e.g. design notes and code, also probably need
+no more persistence there. it is a high-level forward-oriented controller decision."*
+
+So the test before pruning any section is NOT its size: **has this fact been relocated to a durable
+home** — a project doc, a SPEC, a design note, code, `DECISIONS.md`, or a HANDOFF block? If yes it
+leaves STATE. If it is a decision or design reasoning that lives NOWHERE else, pruning DESTROYS it.
+STATE is forward-oriented, not a history.
+
+This is where CTL-133 stops being tidiness and becomes data loss: `ctl state prune` removes without
+archiving, so the one prune that matters most — the section whose fact has NOT been relocated — is
+the one it silently eats. **Check each section against a durable home BEFORE pruning, and copy the
+file first regardless.** A role whose plan is not printed by `resume-read.sh` (as AGC-43 records for
+ciu) is the sharpest case: STATE may be the ONLY copy of a forward decision.
+
+**Interim rule:** before `ctl state prune --apply`, copy STATE.md somewhere, or check afterwards that
+the archive grew by the reported byte count. The `replaced:` line printing "removed N B, kept pointer
+M B" is a measurement, not a promise that N B still exists.
+
+## CTL-134 — `ctl compact` refuses a DUPLICATE handover block byte-for-byte but appends a STATE section unconditionally, so a hand-written section that the compaction also writes lands TWICE
+
+**State:** open, MEASURED 2026-12-18 on my own state file · **Severity:** low-medium (no data loss — worse, silent
+DUPLICATION inside the file a successor reads first under a size cap, so the duplicate displaces real history via
+rotation) · **Owner:** controller · **Links:** `ctl-compact.py:116` (`already_applied_message`, the guard that EXISTS for
+handovers), `ctl-compact.py:529` (`append_state_section`, which has no equivalent)
+
+**Measured.** Compacting at 04:55Z, `.controller-state/agctl/STATE.md` ended up with the heading
+`## 2026-12-18T04:15Z — CTL-62 TICKET FIXED ...` at BOTH line 3 and line 170: `diff` of the two bodies is one
+trailing blank line, i.e. **byte-identical content, 2604 B vs 2603 B**. The file was **14208 B over a 13125 B
+read cap** as a result. Removing the second copy restored it to **11604 B** (`/tmp/STATE-before-dedupe-0458Z.md`).
+
+**Cause — the asymmetry, not the caller.** I had written that 04:15Z section by hand earlier in the session (the
+normal controller practice). The compaction then wrote the SAME text as its `--spec -` STATE element.
+`prepend_handover_block` refuses this case explicitly and by name: *"this payload is ALREADY APPLIED: block #N is
+in the file, byte for byte ... This is NOT a mis-numbered block and NOT a retryable input error"*. `append_state_section`
+has no such check, so the identical text is merged onto the end of the file. The caller did nothing a documented
+workflow forbids — it wrote the state it owns, then compacted; the tool is what duplicated it.
+
+**Why it costs more than clutter.** STATE is read under a **cap**, and rotation is what enforces the cap. A
+duplicate consumes cap space that rotation then reclaims by pushing REAL older sections into the archive — so
+the second copy is not free, it evicts history from the file the next session actually reads. It also reintroduced,
+in a new form, the exact failure class the memory entry "After ANY hand-written HANDOFF block insertion ... grep the
+RESUME HERE sequence" exists to catch: last time I ate a block by anchoring wrong; this time the tool duplicated one.
+
+**The fix (one place, mirror an existing guard).** `append_state_section` should refuse when the section body it
+is about to append is already present byte-for-byte in the current file, naming the same three facts
+`already_applied_message` names (it is already applied; the file's mtime/size as evidence; nothing was written).
+A near-duplicate (a section that merely repeats a heading) must NOT refuse — controllers legitimately append a
+later section with the same title and a new stamp. Byte-for-byte is the right predicate because it is the one the
+handover guard already uses, and the same reasoning applies verbatim.
+
+**Witness to write:** a fixture that (1) hand-writes a STATE section, (2) runs the compact with the identical
+text as its STATE element, (3) asserts a REFUSAL naming "ALREADY APPLIED" and that the file's byte count is
+unchanged; plus (4) a control that a DIFFERENT section with the SAME heading is accepted and appended once.

@@ -4322,3 +4322,253 @@ durable fix.
 `NO-REPORT` outcome is NOT evidence that no report exists. Before concluding anything, check (1)
 `<run>.prime.md`, and (2) the worktree's own recent commits for a committed report. Treat
 `NO-REPORT` as "the wrapper could not find the file", never as "the run produced no report".
+
+## AGC-65 — the cache TTL a keepalive counts against is not a persisted, per-provider/per-model fact: one hard-coded 110/3300 pair, and no call-timestamp baseline
+
+**State:** OPEN (filed 2026-12-18 by the operator, live-session requirement) · **Severity:** medium
+(a keepalive that pings at the wrong age either pays a cold re-read or pays a ping for a cache already
+gone, and every role that forgets to arm its wakeup silently loses the warmth) · **Owner:** vbpub-agctl ·
+**Links:** `scripts/controller/ctl-keepalive.sh:15-22` (`DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110`,
+`DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100`, with a comment that no code path reaches them),
+`:29-31` (`KEEPALIVE_IDLE_MIN=3300`, `KEEPALIVE_IDLE_MAX=3540`, the Claude 1 h pair as PLAIN ASSIGNMENTS),
+`:59-61` (`KEEPALIVE_CTX_MAX` derived from `context-policy.json` — the pattern the TTL should follow),
+`agctl/src/agctl/providers.py:62-65` (`PROVIDER_KEYS`/`ACCOUNT_KEYS`; a TTL key is refused today as
+unknown), `agctl/src/agctl/config.py:126-145` (`RoleProfile`, the only per-model record that exists and
+it carries PRICING, not lifetime)
+
+**The requirement (operator, verbatim intent).** "we need to persist the cache TTL — probably per
+provider and model, counting from the *call* timestamp, not the response. this is relevant to when a
+session does keepalives. agctl [mechanical] support when possible, agents forget to do this right!
+sometimes they dont schedule the wakeup. e.g. opendesign deepseek seems to be still cached (experience
+from last days checking provider logs) after even 3h, a safe cache read would probably be 1h55min. for
+openai i do not know, currently cannot test, empty/unknown values must also be ok."
+
+**Why this is a real defect and not a tidy-up.** Three separate facts, each measured in the tree:
+1. The only TTL numbers we have are TWO literals in `ctl-keepalive.sh`: a Claude family pair assigned
+   to `KEEPALIVE_IDLE_MIN/MAX` (3300/3540 s) and a DeepSeek pair that is *documented but DEAD* —
+   the header says so (`:19-22`). A keepalive therefore counts every session against the Claude 1 h
+   TTL, so a DeepSeek session (cache alive at 3 h per the operator's provider-log observation) is
+   declared dead at 59 min and its keepalive STOPS exactly when it was still worth pinging.
+2. There is no per-provider/per-model storage at all. `providers.toml` refuses any key outside
+   `PROVIDER_KEYS` (`providers.py:62`), so a `cache_ttl_min` cannot even be written today; `RoleProfile`
+   is the nearest per-model record and it is a PRICING profile.
+3. The anchor is measured from the JSONL, so it is a *response* time (or a file mtime), not the CALL
+   time the operator named. A call that took minutes makes the cache older than the anchor says.
+The operator's framing is right: the mechanical support is missing, and "an agent forgot to schedule the
+wakeup" is exactly what a mechanical owner fixes. This is the same class as the pressure ladder owning
+its thresholds in `context-policy.json` so two readers cannot disagree.
+
+**What a fix looks like (boundaries, not a workaround).**
+- ONE owner for the numbers, in the registry the estate already has: a `cache_ttl_min` on the model/
+  route record (provider-level default, per-model override), with **absent = unknown = legal** — an
+  unknown TTL must not refuse a document and must not silently become 60 min. Unknown must be
+  DISTINGUISHABLE from "short": a consumer says "TTL unknown; keepalive not armed for this route" rather
+  than guessing a number.
+- The keepalive reads THAT, keyed by the session's own route (`model=` + provider), instead of its
+  current literal pair. `KEEPALIVE_CTX_MAX` already derives from a policy file; the TTL pair should
+  follow that same shape, not a second hard-coded constant.
+- The baseline is the last REQUEST timestamp of the session, and the safety margin is explicit and
+  bounded (the operator's own figure: a 3 h observed TTL -> ping at ~1 h55 m, not at 3 h). Ping age,
+  not TTL, is what the loop compares against now.
+- A session with NO armed wakeup is the second half of the same finding: whether `ctl-keepalive` can
+  OWN the arming (a planned wakeup/event it schedules itself) or whether a role must be reminded is a
+  design decision for the fix, but today this script is a WAR TOWER: it pings an idle pane and writes
+  nothing that would make a session schedule its own next wakeup.
+
+
+**MEASUREMENT 2026-12-18 (this changes the shape of the fix — read before implementing).** The
+TTL is ALREADY RECORDED, per record, inside the transcript, and it is already per-model. Scanning
+130 Claude session files under `~/.claude/projects/*/*.jsonl` and counting every assistant record
+carrying the field — **170,325 records** — the distribution is:
+
+```text
+('5m', 'deepseek-v4.1-flash-eco')   79,658      ('1h', 'claude-sonnet-5-5')  68,938
+('5m', 'deepseek-v4-pro')                4      ('1h', 'claude-opus-5-5')    21,272
+('5m', 'deepseek-v4-flash')              2      ('1h', 'claude-fable-5-2')      403
+                                                ('1h', 'claude-opus-4-5')        44
+                                                ('1h', 'claude-haiku-5-5')        4
+```
+
+The field names, on a real record (`type: "assistant"`), are **`promptCacheRequested`** (`"5m"` /
+`"1h"`) and **`requestedModel`**, beside `requestRef`, `madeBy`, `effort`, `perTurnEffort`,
+`promptCacheRequested` and `timestamp`. So:
+
+1. **A per-record TTL is a MEASUREMENT, not a guess.** `ctl-keepalive.sh` does not need a new
+   config table to learn a session's TTL — the session's own trace says it. What it needs is to
+   READ the field it already reads past.
+2. **The current global pair is wrong for exactly the class the operator named.** DeepSeek
+   sessions request `5m`; every Claude model requests `1h`. `KEEPALIVE_IDLE_MIN/MAX`
+   (3300/3540) is the `1h` family and is applied to BOTH, so the DeepSeek half is judged against
+   a window it never asked for.
+3. **`promptCacheRequested` is what the caller ASKED FOR, and is a LOWER BOUND — not the lifetime.**
+   The operator's provider-log observation is that opendesign DeepSeek is still cached after ~3 h
+   despite requesting `5m`, and their safe ping age is ~1 h55 m. A fix that pings at
+   `5m` minus epsilon would ping far too often and pay for warmth that was never at risk. So the
+   persisted value must separate two facts that are NOT the same number: `billed/requested` (from
+   the trace) and `observed safe ping age` (empirical, per provider). Neither may be derived from
+   the other, and an absent one is UNKNOWN and legal.
+4. **The anchor is still wrong independently of the TTL.** `analyze` (`ctl-keepalive.sh:77-115`)
+   takes the anchor from `type == "assistant"` — the RESPONSE record, so its timestamp is when the
+   response ARRIVED, not when the request was SENT. The record carrying `promptCacheRequested` is
+   the same record, so on this harness the call time is **not available in the trace**; the honest
+   fix is to say so and use the response time with an explicit, bounded margin, rather than to
+   claim a call timestamp that no field provides. (Verified: `grep -c` for `promptCacheTtl`,
+   `lastMainThreadRequestAt`, `lastMainThreadCacheTtlMs` and `prompt_cache_ttl_reason` across this
+   session's own transcript all return **0** — the harness's process-local TTL bookkeeping is
+   never persisted, so it cannot be read by a helper either.)
+
+**Reviewer note for whoever implements:** dropping `DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110` as
+"dead code" would delete the one number the operator gave us. It is dead as a CONSTANT because no
+control path reads it; it is live as a REQUIREMENT. The fix should turn it into configuration
+keyed by provider/model (or by the observed-lifetime it stands for), never just remove it.
+
+**Not to be done here:** a TTL value for openai-codex must NOT be invented. The operator said it cannot
+be tested now; the correct behaviour is unknown-and-legal until a measurement exists, and the record
+should say which providers are MEASURED and which are unknown.
+
+**Interim rule until this lands:** a keepalive's 3300/3540 s window is a CLAUDE-CLASS assumption. On an
+OpenDesign/DeepSeek controller it under-keeps the cache; nobody should read "the keepalive stopped
+pinging" as "the cache is cold".
+
+## AGC-66 — agctl's code supports `pi` ONLY while the operator declared Claude the first-grade harness: no `claude` adapter row exists, so a route naming it cannot load
+
+**State:** OPEN (filed 2026-12-18 by the operator's ruling, measured against the shipped code) ·
+**Severity:** high (it is the difference between "documented supported" and "actually supported",
+and every consumer that reads the capability table treats Claude as unsupported) · **Owner:**
+vbpub-agctl · **Links:** `agctl/src/agctl/capability.py:36-38` (`HARNESS_DIALECTS` has ONE entry,
+`"pi"`, and its own comment says "the ONE enabled pair set of the Pi-only milestone … Claude Code
+and Codex are added only with their own adapters"), `capability.py:47-56` (`_enabled_pairs` /
+the refusal message), `routes.defaults.toml` (all THREE shipped routes declare
+`harnesses = ["pi"]`), `agctl/docs/HARNESSES.md` §0 (the same fact, stated for consumers)
+
+**The operator's ruling (2026-12-18, verbatim):** "we defined claude as first grade harness to be
+supported — our docs should list canonical feature comparison per harness. gets this synced and
+checked what we miss."
+
+**Measured gap.** `grep` for harness names across `agctl/src` finds `"pi"` twice and `"claude"`
+**zero** times. So:
+- a route declaring `harnesses = ["claude"]` is REFUSED as an unknown harness name, and — worse —
+  a `claude`-shaped route cannot be written at all, so agctl can CONFIGURE only pi launches;
+- `agctl routes` prints a picture in which Claude does not exist, while every controller session
+  in this estate RUNS Claude;
+- `scripts/controller/**` already has both halves (`h-claude-*.sh`, 4 files; `h-pi-*.sh`, 9), so
+  the kit drives both and only the productised half is single-harness. That asymmetry is exactly
+  the "move towards making controller scripts and agctl a single product" work, and this is one of
+  its blocking cells.
+
+**What the fix needs, and what it must NOT become.** A `claude` adapter row is a real
+capability claim per `(harness, api_dialect)` pair, so it needs Claude's own dialect(s) and its
+OWN effort vocabulary (Claude accepts `low|medium|high|xhigh`, not pi's seven including
+`max` — `HARNESSES.md` §2 is the comparison). It must NOT reuse pi's row, and the
+"refuse an unenabled pair, naming the pairs that would be accepted" behaviour
+(`capability.py:47-56`) must keep working for whatever pairs stay unsupported. Witness: a route
+with `harnesses = ["claude"]` LOADS and a launch resolves it; and an unenabled pair still refuses
+BY NAME with the accepted list.
+
+**Not to be done here:** do not flip `routes.defaults.toml`'s three routes to Claude until the
+adapter exists and a launch actually resolves — a default route that cannot load is worse than a
+pi-only default. And do not weaken the capability check to make a route pass.
+
+**Interim rule until this lands:** Claude remains the harness for CONTROLLER sessions (that is
+where `ctl compact`, the handover and the forced-yield ladder live), and PI remains the harness
+for IMPLEMENTERS — because pi's self-compaction is wired (`pi-ctl/core.mjs:2044`) while Claude's
+compaction is a habit plus a forced-yield deny, and it is `agctl/docs/HARNESSES.md` §6 that says
+so. Nothing in agctl may be read as "Claude is unsupported" — it is unsupported *in the route
+registry*, and that is the defect.
+
+## AGC-67 — a verb to ENUMERATE and REAP orphaned children of dead runs, instead of an agent leaving a spin loop behind
+
+**State:** OPEN (filed 2026-12-18 from a live leak observed by `vbpub-ciu`, operator-endorsed) ·
+**Severity:** medium (a leaked child burns CPU and wall clock permanently for the container's life,
+and NOTHING in the estate can see it) · **Owner:** vbpub-agctl · **Links:**
+`docs/design/agctl/DECISION-2026-12-16-monitor-subscriptions.md` (the batched monitor/event design,
+still decision-only — the verb belongs here, not in a second design),
+`scripts/controller/KNOWN_ISSUES_TODO_BACKLOG.md` CTL-129 and CTL-131 (the same defect class),
+`nyxloom/docs/design-context-lifecycle-experiments.md` (E-015/E-020, the transcript-persistence
+facts that make "is my parent alive" answerable)
+
+**The observation (measured by the peer, not inferred).** PID 423979/423980: a `bash` tight loop
+`while [[ ! -e $1 ]]; do sleep 0.01; done` polling a sentinel at
+`/tmp/pytest-of-vscode/pytest-16137/…/child-go` whose DIRECTORY HAD BEEN DELETED, so the file can
+never appear and the loop can never exit. Started 2026-12-17 07:48; at observation **20.8 h old,
+31.5 min CPU at a continuous 2.5%**. It came from some suite's
+`test_an_interrupted_lane_wait` — not ciu's — and it will persist for the container's life.
+
+**The operator's framing (verbatim):** *"might be another use case for future agctl monitor/event
+support to offer this in a correct way via its verbs instead of an agent cause this."*
+
+**Why this is agctl's and not a test-hygiene note.** CTL-129 and CTL-131 already say a test must
+not leak a holder. This entry is the other half: even with every test fixed, an agent, a helper or
+a killed wrapper can leave a child behind, and the estate today has NO verb that can answer three
+questions a human then has to answer by hand:
+1. **which live processes belong to runs that are no longer alive?** (the parent is gone or
+   reparented; the child is not);
+2. **which of those are provably unable to make progress?** (polling a sentinel whose path was
+   deleted is decidable; a wedged socket is not);
+3. **which may I reap?** (the pid-signal rule: only a pid this controller started, never a
+   pattern, never another session's lane).
+A verb answers all three with evidence and prints what it would reap before reaping.
+
+**What the verb must be, and must not be.**
+- A **`agctl monitor`/`agctl reap` verb** (naming to be decided with the monitor-subscription
+  design, not invented here) that owns the WHOLE lifetime: it starts the poll, supervises it, and
+  is responsible for it ending when its parent dies — the "supervised-poll form" the operator
+  asked for. The defect the leak shows is a poll with no owner.
+- It may NEVER kill by pattern. `pgrep`-then-kill is exactly the rule this estate forbids; the
+  verb must compare recorded pid + kernel start ticks (the idiom `ctl-compact.py`'s claim already
+  uses) so a recycled pid cannot be mistaken for the one that leaked.
+- Reaping another session's lane stays forbidden. A verb that cannot tell "mine" from "theirs"
+  must report, never reap — and `controller_home` in the holder records is how it can tell.
+- The undecidable cases must be REPORTED as undecidable, not guessed: "polling a deleted path" is
+  provable, "wedged on a live socket" is not.
+
+**Witness:** a fixture that leaks exactly the observed loop (a sentinel path deleted under a
+sleeping poll), a verb run that LISTS it with the evidence that makes it decidable, a reap that
+removes it, and a second fixture proving the verb REFUSES to reap a live lane's child and a
+pid it did not start.
+
+**Interim rule:** the observed loop is still running and is NOT ours to kill by pattern. Any
+future report of it should name the pid and its recorded start ticks, and the operator decides.
+
+## AGC-68 — every help EXAMPLES line for `agctl pi` names a subcommand that does not exist, so the three documented invocations all exit 2
+
+**State:** OPEN, MEASURED 2026-12-18 while probing a route (`agctl pi check --registry … --json` →
+`rc=2`, `[ERROR] agctl pi: unrecognized arguments: check`) · **Severity:** low (nothing is broken,
+but the only examples a caller is given do not run, and a controller probing account readiness
+follows them because help is the authority it has) · **Owner:** vbpub-agctl · **Links:**
+`agctl/src/agctl/cli.py:1239-1241` (the `examples=` tuple on the `pi` VerbSpec), the `pi` verb's own
+help renderer (examples are printed verbatim, so an example is never executed to check it)
+
+**Measured.** All three printed examples fail:
+
+```text
+"agctl pi check"
+"agctl pi check --json"
+"agctl pi check --account pi:openai-codex-github2"
+```
+
+`agctl pi` takes NO positional subcommand. The working invocation is the bare verb —
+`agctl pi --registry <path> --json` — which returns `{"schema": "agctl-pi-check/1", "accounts":
+[…6 accounts…]}` and is what resolved the route for this session's dispatch
+(`pi:openai-codex-github2` → `status: ready, auth_type: oauth`).
+
+**Why this is residue of AGC-8 and not a new feature.** AGC-8 (CLOSED 2026-12-15) built `pi`
+readiness and its entry's own prose cites `agctl pi check --account <account>` as the shape — the
+examples were written when the verb was planned as a `pi check` SUBCOMMAND and the implemented
+verb is a bare `pi`. So the examples are stale text that the close of AGC-8 did not re-measure.
+
+**Why it costs a caller more than a typo.** The cost is asymmetric: a controller about to dispatch
+probes readiness FIRST, and the help it is handed fails with `unrecognized arguments` — which
+reads exactly like "this verb does not support that" rather than "these examples are wrong". I
+spent three calls on it, including one misread that looked like a probe returning help.
+
+**The fix (one line, but it needs its own witness).** Correct the three examples to the bare verb
+and assert that EVERY example in the verb registry RUNS — a test that parses `examples` out of each
+`VerbSpec` and executes each against `--help`-neutral arguments is the durable form, because the
+defect class is "an example was never executed". That test is worth more than the three edits: it
+catches the next verb whose examples drift too. If a registry-wide execution test is too wide for
+this unit, at minimum pin `pi`'s three examples to a subprocess run asserting `rc != 2`.
+
+**Not to be done here:** this is NOT a reason to ADD a `check` subcommand. The bare verb works and
+`agctl pi check` appearing in AGC-8's prose is the part that should be corrected, with the entry
+keeping its CLOSED state.

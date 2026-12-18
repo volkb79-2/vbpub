@@ -130,9 +130,13 @@ class TestParseArgumentsFlags:
 
 class TestParseArgumentsEdgeCases:
     def test_relative_directory(self):
+        # S1.1 (CIU-228): a relative `--dir` resolves against the invocation's
+        # cwd ONCE, at parse time — never left relative for a later reader that
+        # would measure it against a chdir'd cwd.
         args = parse_arguments(["-d", "./services/postgres"])
 
-        assert args.dir == Path("./services/postgres")
+        assert args.dir == (Path.cwd() / "services" / "postgres").resolve()
+        assert args.dir.is_absolute()
 
     def test_duplicate_flag_last_wins(self):
         args = parse_arguments(["-d", "/tmp", "-d", "/opt"])

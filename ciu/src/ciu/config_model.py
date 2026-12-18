@@ -1389,6 +1389,111 @@ def validate_stack_shape(stack_config: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# CIU-226: [<stack root>.required_hooks] — hook names an override may not drop
+# ---------------------------------------------------------------------------
+
+
+def validate_required_hooks(root_table: Mapping[str, object]) -> None:
+    """Validate ``[<root>.required_hooks]`` (CIU-226); return nothing.
+
+    A stack's hooks are read from the MERGED config, and S3.3's ``deep_merge``
+    REPLACES a list wholesale. So an override that writes
+
+        [<root>.hooks]
+        pre_secrets = []
+
+    silently drops the hook the shipped defaults declare there — including the
+    stack's own ``validate_config`` validator, whose check runs INSIDE that
+    hook. The stack therefore cannot defend itself, and before CIU-226 nothing
+    reported the drop (S9.1a).
+
+    The DEFAULTS now declare, per hook point, the hook NAMES no override may
+    remove:
+
+        [<root>.required_hooks]
+        pre_secrets = ["hooks/validate_edge.py"]
+
+    Declaring NAMES, rather than a lock marker on the hook list itself, is what
+    keeps an override able to APPEND: because S3.3 replaces a list wholesale, an
+    appending override restates the shipped entry and adds its own, and the
+    restated entry satisfies the requirement.
+
+    Shape rules, each refused as ONE collective ``ValueError`` in the sibling
+    style (``validate_user_tables``/``validate_stack_provisioning`` — never a
+    partial verdict): the table's keys are hook points (S9.1's closed set
+    :data:`~ciu.hooks_runner.HOOK_POINTS`), each value is a list of non-empty
+    strings, and no name
+    is repeated within one point. Absence is a complete no-op: a config that
+    never declares ``required_hooks`` behaves exactly as before, so this is
+    opt-in on the defaults side.
+
+    This validates SHAPE only. Whether a required hook is still DECLARED after
+    the merge is a merged-config fact, so it is enforced by `ciu check`'s
+    ``hooks-required`` stage (and therefore by `ciu up`'s automatic static
+    preflight, CIU-64) — the one place that reads the same merged table the
+    deploy path reads, so check and runtime cannot disagree.
+    """
+    # Local import, this file's convention for a cross-module reach used by one
+    # function: S9.1's point vocabulary lives in `hooks_runner`, the module that
+    # actually runs the hooks, so the two can never drift apart.
+    from . import hooks_runner
+
+    if not isinstance(root_table, Mapping):
+        return
+    required = root_table.get("required_hooks")
+    if required is None:
+        return
+
+    if not isinstance(required, Mapping):
+        raise ValueError(
+            "[S9.1a] '<root>.required_hooks' must be a table of hook point -> "
+            f"list of hook names; got {type(required).__name__}."
+        )
+
+    violations: list[str] = []
+    for point, names in required.items():
+        if point not in hooks_runner.HOOK_POINTS:
+            violations.append(
+                f"[S9.1a] required_hooks declares unknown hook point {point!r}; "
+                f"S9.1's points are {', '.join(hooks_runner.HOOK_POINTS)}"
+            )
+            continue
+        if not isinstance(names, list):
+            violations.append(
+                f"[S9.1a] required_hooks.{point} must be a list of hook names, "
+                f"got {type(names).__name__}"
+            )
+            continue
+        seen: set[str] = set()
+        for i, name in enumerate(names):
+            if not isinstance(name, str):
+                violations.append(
+                    f"[S9.1a] required_hooks.{point}[{i}] must be a string, "
+                    f"got {type(name).__name__}"
+                )
+                continue
+            if not name:
+                violations.append(
+                    f"[S9.1a] required_hooks.{point}[{i}] must be a non-empty "
+                    "hook name"
+                )
+                continue
+            if name in seen:
+                violations.append(
+                    f"[S9.1a] required_hooks.{point} repeats the hook name "
+                    f"{name!r}"
+                )
+                continue
+            seen.add(name)
+
+    if violations:
+        raise ValueError(
+            "[ERROR] Stack required_hooks validation failed:\n"
+            + "\n".join(f"  {v}" for v in violations)
+        )
+
+
+# ---------------------------------------------------------------------------
 # CIU-215: [<stack root>.linked_worktree] — opt-in git common-dir mount
 # ---------------------------------------------------------------------------
 

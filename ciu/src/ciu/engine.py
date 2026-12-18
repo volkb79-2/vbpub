@@ -341,6 +341,20 @@ class ComposeError(RuntimeError):
 # ===========================================================================
 
 
+def _invocation_path(raw: str) -> Path:
+    """A PATH argument that resolves against the INVOCATION's cwd, ONCE (S1.1).
+
+    CIU-228: how a RELATIVE ``--dir`` resolves was undefined. It resolves against
+    the cwd — like every other path argument — and it resolves HERE, at parse
+    time, so no later reader can measure the same relative spelling against a
+    different cwd (``main_execution`` chdirs into the stack, and a re-resolved
+    ``--dir`` would name ``<stack>/<stack>``). It is never joined with
+    ``--root-folder``: that flag selects the root, it is not a base for the stack
+    path.
+    """
+    return Path(raw).resolve()
+
+
 def build_argument_parser() -> CiuArgumentParser:
     """Build the parser for the single-stack ``ciu up --dir`` surface."""
     parser = CiuArgumentParser(
@@ -367,7 +381,7 @@ Examples:
 """,
     )
 
-    parser.add_argument("-d", "--dir", type=Path, default=Path.cwd(), metavar="PATH",
+    parser.add_argument("-d", "--dir", type=_invocation_path, default=Path.cwd(), metavar="PATH",
                         help="Working directory containing service files (default: current directory)")
     parser.add_argument("-f", "--file", type=str, default=CIU_COMPOSE_TEMPLATE, metavar="NAME",
                         help=f"Compose template name (default: {CIU_COMPOSE_TEMPLATE})")
@@ -432,7 +446,7 @@ def _build_secrets_subparser() -> argparse.ArgumentParser:
     parser = CiuArgumentParser(prog="ciu secrets",
                                      description="CIU secret lifecycle commands (S4.25)")
     parser.add_argument("action", choices=["list", "reset"], help="list or reset secret store files")
-    parser.add_argument("-d", "--dir", type=Path, default=Path.cwd(), metavar="PATH",
+    parser.add_argument("-d", "--dir", type=_invocation_path, default=Path.cwd(), metavar="PATH",
                         help="Stack directory (default: current directory)")
     parser.add_argument("--root-folder", dest="define_root", type=Path, default=None, metavar="PATH",
                         help="Override repository root directory")
@@ -3019,6 +3033,14 @@ def main_execution(
         linked_worktree = config_model.validate_linked_worktree_table(
             merged.get(root_key, {})
         )
+        # CIU-226: the defaults-side hook-name lockdown (S9.1a) is
+        # SHAPE-validated here, beside CIU-215's table and for the same reason —
+        # a malformed declaration must refuse on every checkout rather than sit
+        # there looking live while the merge silently ignores it. Whether a
+        # required hook is still DECLARED after the merge is a merged-config
+        # fact, enforced by `ciu check`'s `hooks-required` stage (which every
+        # `ciu up` runs as its static preflight, CIU-64), not by shape.
+        config_model.validate_required_hooks(merged.get(root_key, {}))
         # QOL-11: declared layouts/exec-targets/vendor_images are GLOBAL-scope
         # keys under [deploy]/[ciu] — validate against global_config (never
         # stack_config/merged), so a malformed declaration is caught on every
@@ -4198,6 +4220,7 @@ def main(argv: Optional[list] = None) -> int:
             return _exit_code_for(exc)
 
     args = parse_arguments(raw)
+
 
     # CIU-249: a shipped stack renders NO ciu template, so there is no file
     # set for a mode to select. Refuse the combination rather than accept a

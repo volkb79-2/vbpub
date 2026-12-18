@@ -69,15 +69,45 @@ requirements are marked *(withdrawn)*.
 
 ## S1 — Project & path model
 
-- **S1.1** CIU MUST resolve the CIU root from explicit or local facts only:
-  `--root-folder`, given explicitly, ALWAYS wins outright. Otherwise CIU walks
-  up from the invocation directory (`cwd` or `--dir`) to the nearest directory
-  containing `ciu.global.defaults.toml.j2`. A missing marker is a typed
-  refusal naming the marker and the `--root-folder PATH` remedy. Ambient
-  `REPO_ROOT` is an output for child processes and shell exports, never a root
-  selector or fallback. This same rule applies to ordinary, remote, listing,
-  and profile-based branches of a verb; a branch must not silently select a
-  different root because it was reached through `--host` or `--layout`.
+- **S1.1** CIU MUST resolve the CIU root from explicit or local facts only, in
+  exactly this order: **(1)** `--root-folder`, given explicitly, ALWAYS wins
+  outright; **(2)** the VENDORED ANCHOR (S1.1b), for a ciu installed INSIDE a
+  project root; **(3)** a walk UP from the invocation directory (`cwd` or
+  `--dir`) to the nearest directory containing `ciu.global.defaults.toml.j2`;
+  **(4)** a typed refusal naming the marker and the `--root-folder PATH`
+  remedy. Ambient `REPO_ROOT` is an output for child processes and shell
+  exports, never a root selector or fallback. This same rule applies to
+  ordinary, remote, listing, and profile-based branches of a verb; a branch
+  must not silently select a different root because it was reached through
+  `--host` or `--layout`.
+- **S1.1b** (vendored anchor, CIU-254) A ciu installed INSIDE a project root —
+  a consumer bundle's vendored wheel, invoked through its own stub from an
+  arbitrary cwd — KNOWS its project and MUST default to THAT root, because for
+  that shape step 3 is structurally incapable of helping (the root is a
+  DESCENDANT of the caller). One step reads the anchor, and ciu reads it
+  ITSELF; a caller-owned wrapper is never the source. The anchor is:
+  (a) the NAMING marker `<sys.prefix>/.ciu-root`: one line holding the
+  ABSOLUTE path of the CIU root (blank lines and `#` comments ignored; no
+  in-tree installer writes one yet, so it is an opt-in an installer or
+  operator MAY add), or else (b) a DERIVATION from `sys.prefix`, for an install
+  in the installer layout: the nearest ancestor of the running venv that holds
+  an atomic `current` pointer (a symlink) or a `state.json` is the INSTALL
+  ROOT, and the CIU root is that install root itself when it carries the
+  marker, else its UNIQUE immediate non-symlink child that carries it. Two or
+  more marker-bearing children are AMBIGUOUS and are not guessed. An anchor
+  that is absent, unreadable, names a relative path, names a directory that is
+  not a CIU root, or is ambiguous is INERT: it falls through to step 3
+  SILENTLY and never turns a working case into a refusal. Step 4 keeps its
+  shape (the marker name and `--root-folder PATH`) and appends ONE clause when
+  an anchor existed and could not be used, so "no root above" and "the anchor
+  is stale" stay distinguishable. A ciu with no vendor affiliation (a plain
+  installed wheel) has neither marker nor installer layout and keeps today's
+  cwd behaviour exactly.
+- **S1.1c** (relative `--dir`, CIU-228) A RELATIVE `--dir` resolves against the
+  INVOCATION's cwd, ONCE, at parse time (`engine._invocation_path`), exactly
+  like every other path argument. `--root-folder` is a selector for the root
+  and is NEVER a base for the stack path: no join of the two exists, so a
+  root-relative spelling is never reinterpreted against the flag.
 - **S1.1a** CIU may keep adapter functions for local and deploy call sites,
   but they MUST delegate to the same S1.1 contract. There is no ambient-only
   deploy resolver and no cwd fallback that invents a root without the marker.
@@ -560,7 +590,8 @@ requirements are marked *(withdrawn)*.
   key (the stack root key). The only reserved top-level key is `state`.
   Violation = abort listing the offending keys.
 - **S3.6** Stack-scoped sections live **under the root key**:
-  `[<root>.env]`, `[<root>.hooks]`, `[<root>.secrets]`,
+  `[<root>.env]`, `[<root>.hooks]`, `[<root>.required_hooks]`,
+  `[<root>.secrets]`,
   `[<root>.<service>]`, `[<root>.<service>.hostdir]`,
   `[<root>.<service>.secrets]`, `[<root>.<service>.configfile.<name>]`.
   A top-level `[env]` is invalid (v1 docs showed it; v1 code rejected it —
@@ -2259,6 +2290,20 @@ v1 contract.
   stack dir; see S8.3 for placement and rationale). A module provides
   `run(config, ctx) -> dict` (function) or a `Hook` class with that `run`;
   v1's per-point function/class names are withdrawn.
+- **S9.1a** The DEFAULTS MAY declare, per hook point,
+  `[<root>.required_hooks].<point>` = the hook NAMES no site override may
+  remove. Because S3.3 replaces a list wholesale, an override that APPENDS a
+  hook must RESTATE the entry it keeps (`pre_secrets = ["hooks/validate_edge.py",
+  "hooks/extra.py"]` — never `["hooks/extra.py"]` alone, which drops the
+  required one). `ciu check` refuses a merged config that no longer declares
+  one, naming BOTH the hook and the point (stage `hooks-required`, S13.4a) and
+  saying why: the validation the required hook performs runs INSIDE that hook,
+  so a stack whose override removed it cannot defend itself. `ciu up` inherits
+  the refusal through its automatic static preflight (S13.4c). The requirement
+  is read from the MERGED config, exactly as the deploy path reads the hook
+  lists, so the declaration is itself an override surface: a site that writes
+  `[<root>.required_hooks]` is editing policy deliberately, not silently
+  dropping a hook. An absent table is no requirement at all.
 - **S9.2** A listed hook file that does not exist MUST abort (v1 warned and
   continued — withdrawn).
 - **S9.3** Hooks receive the merged config with secret guard objects (S4.21).
@@ -4225,6 +4270,7 @@ Stages, in order, each reusing the same function the real pipeline
 | `governance` | governance table shape and layering (S15.2/S15.10). Resolution only — no cgroup is created and no systemd slice is probed | 2 |
 | `configfile` | per-configfile declaration shape, template file existence, absolute `target`, declared `schema` file existence (S5.1). **Existence only — nothing is rendered** | 2 |
 | `registry` | the two `[registry.*]` values CIU itself reads, plus any consumer-declared `validate_registry` (S13.4b). **Global scope: runs once per run, not once per stack** — its findings are the only ones carrying no `stack` key | 2 |
+| `hooks-required` | (CIU-226, not part of the V8 proposal's own stage numbering) every hook the shipped defaults declare under `[<root>.required_hooks]` is still declared in the merged `[<root>.hooks]` list (S9.1a) — the requirement itself is read from the MERGED config, like the hook lists it checks; each finding names the hook and the point. **Judged before any hook module is imported** — the placement between `registry` and `hooks-load` is deliberate, so a dropped hook cannot suppress a `hooks-load` finding of its own | 2 |
 | `hooks-load` | every declared hook file exists and exports `run` or a `Hook` class with `run` (S9.1/S9.2). Each file is imported **exactly once per run**, and `run` is located but never called | 2 |
 | `hooks-preflight` | each hook's optional `validate_config(config, ctx)` (S9.5) | 2 |
 | `compose-render` | full compose-template render against the S4.21-guarded config, in memory. A template that stringifies a secret aborts here | 2 |
@@ -4251,8 +4297,10 @@ shape is unusable is left untouched for the real pipeline's own Step-8 error
 to name — `ciu check` has no S6 stage.
 
 **Stage coverage:** `ciu check` implements the V8 proposal's stages 1-12,
-plus four stages appended after them that the proposal's own §2.7 table
-predates: `service-registry` (ciu-P22) and, from ciu-P46, `vault-presence`,
+plus five stages that the proposal's own §2.7 table predates:
+`hooks-required` (CIU-226, placed between `registry` and `hooks-load` so the
+declaration is judged before any hook module is imported),
+`service-registry` (ciu-P22) and, from ciu-P46, `vault-presence`,
 `state-secrets` and `migration`. Stage 7 (`registry`) is scoped to what CIU
 actually reads — see S13.4b, which states plainly what it does and does
 **not** check.

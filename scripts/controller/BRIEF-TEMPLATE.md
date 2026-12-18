@@ -236,6 +236,46 @@ A yield writes no report and no reply line, so `.done` reads `OUTCOME=NO-REPORT`
 or `OUTCOME=UNCOMMITTED`. That is expected: the YIELD line wins, and the
 untracked work is the point.
 
+**§6 Failing tests may not say "names unknown".** A yield whose section 6 does not
+NAME the failing tests hands the successor a bill it cannot avoid: the gate verdict
+structurally cannot supply them (the runner keeps a 65536-B stdout tail, and failing
+names are not in it), so the successor re-derives them by running a lane itself.
+
+**Measured 2026-12-18 (PLAN-2 cohort, report
+`.controller-state/ciu/reports/pi-lifecycle-analysis-20261218.md`):** ALL THREE
+voluntary yields wrote section 6 as "UNKNOWN NAMES", and every successor paid extra
+calls plus one full remote-gate lane to recover them — except PKG-8b, whose controller
+had already run the local reproduction and put the ten names in its own brief.
+
+So ONE local reproduction is a PRECONDITION of writing the brief, not an optional
+favour -- where a reproduction is POSSIBLE. The difference between a successor that
+edits and one that first pays ~9 minutes is HAVING THE NAMES, not having run a command.
+
+**NO PYTEST MAY BE ASSUMED OUTSIDE THE TEST CONTAINER (operator, 2026-12-18,
+verbatim):** "no pytest can be assumed present in the environment outside the test
+container. some cheap preflight checks might be good for early and informed results
+before work commences." So never write a pytest command into this section as if the
+cockpit had one: CHECK first, and if the toolchain is absent get the names from
+whatever actually has them (a lane the controller already ran, or the runner's own
+artifacts).
+
+```bash
+# 1. is the toolchain here at all? (cheap, before promising anything)
+cd <worktree> && python3 -m pytest --version >/dev/null 2>&1 && echo HAVE-PYTEST || echo NO-PYTEST
+```
+
+**The durable fix is run-gate's, filed as RG-342:** keep the failing names as a
+STRUCTURED field instead of relying on the 65536-B stdout TAIL. Measured: the
+`=== short test summary info ===` header sat at 97.2% of the tail with 1853 B left,
+the `FAILED <nodeid>` lines had already been cut off the top, and `named=0` on 13
+consecutive ciu-gate FAILs. A bigger cap is the same failure mode, not a fix.
+
+Record the names in section 6 with the file:line of the assertion, from whatever source
+actually had them. If a
+reproduction is genuinely impossible before the boundary (a 20-minute lane, a
+flaky-ordering case), say WHICH command the successor must run first — that is still
+a section 6 a successor can act on, and it is not "unknown".
+
 1. **Check the priming brief for secrets** before re-sending any of it:
    `python3 -I /workspaces/vbpub/.controller-state/platform/briefs/e021-pi-measure.py check-prime "$RUNS/<run>.prime.md"`.
    It prints `PRIME OK` or `PRIME REJECT <reasons>` (names and counts only, never
