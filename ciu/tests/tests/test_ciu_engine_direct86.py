@@ -34,8 +34,8 @@ def test_main_execution_explicit_network_override_reaches_network_boundary(monke
     monkeypatch.setattr(
         engine,
         "ensure_workspace_network",
-        lambda *, auto_connect, verify_managed_instance: observed.append(
-            (auto_connect, verify_managed_instance)
+        lambda *, auto_connect, verify_managed_instance, **kwargs: observed.append(
+            (auto_connect, verify_managed_instance, kwargs.get("plan_only"))
         ),
     )
     monkeypatch.setattr(
@@ -48,4 +48,6 @@ def test_main_execution_explicit_network_override_reaches_network_boundary(monke
     with pytest.raises(RuntimeError, match="stop after network boundary"):
         engine.main_execution(stack, define_root=tmp_path, auto_connect_network=False)
 
-    assert observed == [(False, True)]
+    # CIU-162: a real start (dry_run False, _prepare_only False) plans nothing,
+    # so engine.py:3034's `plan_only=dry_run and not _prepare_only` is False.
+    assert observed == [(False, True, False)]

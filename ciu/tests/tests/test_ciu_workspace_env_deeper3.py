@@ -96,6 +96,12 @@ def test_bootstrap_env_init_reloads_generated_network_then_probes_tls(
     assert kwargs_seen[0]["verify_managed_instance"] is True
     assert kwargs_seen[0]["allocation_lock_held"] is False
     assert kwargs_seen[0]["allow_allocating_instance"] is False
+    # CIU-162: the same partial-assert risk the exact-dict doubles in
+    # test_ciu_workspace_env_branch106.py have — this double swallows any
+    # new kwarg, so name the one the product added. `plan_only` is
+    # `report_only` (workspace_env.py:2812), False unless the caller asks
+    # for the report (workspace_env.py:2751), and this call asks nothing.
+    assert kwargs_seen[0]["plan_only"] is False
 
 
 def test_bootstrap_env_init_generated_identity_beats_inconsistent_caller_network(

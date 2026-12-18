@@ -323,6 +323,22 @@ requirements are marked *(withdrawn)*.
   relationship is "dry run = the real pipeline minus side effects, render-toml
   = only the TOML render", and neither is renamed.
 
+- **S2.8e** (CIU-162) The network step is SPLIT into a PURE DERIVATION and the
+  JOIN/CREATE. The derivation probes the Docker endpoint and INSPECTS the
+  existing network and membership (all read-only) and reports ``would create
+  docker network X`` / ``would connect devcontainer Y to network X``; it must
+  never issue ``docker network create`` or ``docker network connect``.
+  `ciu env generate` and EVERY `--dry-run` run (single-stack `--dir` and
+  `--shipped` alike) stop at the derivation, so a dry run still REPORTS what a
+  real run would do (a dry run is a contract, not a courtesy) without
+  performing it — including no unused network for a consumer stack, which is
+  what a worktree's per-root `env generate` children used to leave behind. The
+  real `ciu up` keeps creating the network and attaching this devcontainer,
+  naming the exact container. `_prepare_only` (CIU-141) is a real start's
+  preparation and is NOT a dry run: it still creates and attaches. An OFFLINE
+  root (S2.8b) gets no report either, because a real run of it would create
+  nothing.
+
 ## S3 — Configuration model
 
 ### Files and layering
@@ -657,10 +673,14 @@ requirements are marked *(withdrawn)*.
      as a plain `ciu up` without `--profile` resolves it (`[ciu.instance]
      service_profiles`, then `CIU_SERVICES_PROFILE`, else the default profile;
      an invalid selection is the same exit-2 error it is there), and
-     `deployed_stacks` is exactly that one stack, as for `ciu dev`. Only the
-     facts are derived: `--dir` still applies no profile `env_overrides`,
-     `compose_profiles` or `topology_overrides` (profile-mode `ciu up` does
-     apply the topology override to every stack's render, S7.4). `--dir
+     `deployed_stacks` is exactly that one stack, as for `ciu dev`. The
+     resolved profile's ACCUMULATED `topology_overrides` reaches this stack's
+     render too: `--dir` renders the stack's own global chain and then
+     deep-merges the override over ITS `topology`, exactly as profile mode does
+     (S7.4 / CIU-208), so keys the profile does not override keep the value
+     that chain produced — including a nested chain layer (CIU-221). `--dir`
+     still applies no profile `env_overrides` or `compose_profiles`; that
+     remains a separate, deliberately open decision. `--dir
      --shipped` renders no CIU template and gets no facts. Outside these renders the two
      fact keys are absent from the context: a template referencing them
      elsewhere fails loudly (Jinja UndefinedError) rather than silently
@@ -1370,7 +1390,12 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
   preflight render, `ciu resolve`, and the per-stack render that starts each
   workload (the stack's own global chain is rendered, then the accumulated
   override is deep-merged over its `topology`, so keys the profile does not
-  override keep that chain's value). A shipped stack renders no CIU template
+  override keep that chain's value). The single-stack `ciu up --dir` path
+  applies the SAME accumulated override over ITS chain (CIU-221), so the two
+  paths agree for the same selection; a nested chain layer (a committed
+  defaults layer between the repo root and the stack) keeps its value
+  wherever the profile does not override it. `--dir` still applies no profile
+  `env_overrides` or `compose_profiles`. A shipped stack renders no CIU template
   and is unaffected.
 - **S7.5** CLI: `ciu up --profile <name>` (repeatable; comma form also
   accepted: `--profile core,db`); default from `CIU_SERVICES_PROFILE` in
