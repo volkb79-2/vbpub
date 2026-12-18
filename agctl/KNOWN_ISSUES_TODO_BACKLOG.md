@@ -4772,7 +4772,26 @@ exist.
 
 ## AGC-71 — a capped resume-read slice announces the CUT but not the LOSS: sections past the cap are invisible at the point of use, and nothing above the cut says they exist
 
-**State:** OPEN, MEASURED 2026-12-18 in a fixture and hit for real while authoring the `rustdesk` role plan ·
+**State:** FIXED, MERGED `8a1a7f65e`. Lane `rgw-20261218T134904-p1097687-suite-v1001` PASS, `binding: verified`. ·
+**What landed (branch `agc71-read-geometry-20261218`, 4 commits, `c4d43f67e`..`c2bdf1d82`, 12 files all
+under `scripts/controller/**`, 1747 insertions):**
+1. **ONE cap authority.** `ctl-compact.py`'s `fit_caps`/`effective_caps` is the single implementation of
+   `resume-read.sh`'s arithmetic, and `ctl-hygiene.sh` CALLS it rather than re-deriving it. The
+   pre-fix defects were measured, not guessed: `read_geometry_config`'s regex `^([A-Z_]+)=(\d+)$` has
+   no DIGITS, so `RESUME_READ_CAP_SECTION8=2500` could never match, section8 read as `missing`, `None`
+   poisoned `fit_caps`, and EVERY effective cap came back `None`; and `effective_caps` used a literal
+   `0` where the reader uses `$CAP_DECISION_FILE`, so the sum landed on exactly 28,000, `scale=0`,
+   nothing scaled, and the tool certified a 15,000 B cap for a reader that applies 13,125.
+2. **The MOVE verb** the operator's ruling asked for — `ctl persistence --move plan:<KEY> --move
+   'state:<HEADING TEXT>'`: MOVE a controller-named block WHOLE, planned and applied in ONE call, with
+   the cap ADVISORY so nothing refuses a write on a byte count, and no size heuristic or bulk form.
+   This is "MOVE content out with a verb, never shave bytes by hand" as a tool, not a convention.
+3. **The reader's own notice.** `resume-read.sh`'s head-mode slice now prints what is BELOW the cut
+   (`omitted_names`: the headings and top-level keys the reader does NOT get), because "46 B omitted"
+   tells a reader nothing about whether the missing part matters — which is AGC-71's headline defect.
+4. **`ctl persistence`** reports the read geometry of every persistence file a successor's read slices:
+   bytes, DECLARED and EFFECTIVE cap, share served and bytes omitted.
+
 **Severity:** medium (the marker is honest, so no silent data loss — but a reader who skims the top of a slice sees a
 complete-looking document whose prohibitions or units are entirely below the fold) ·
 **Owner:** vbpub-agctl · **Links:** `resume-read.sh:159-174` (`emit()`, the head-mode branch), `:167` (the TAIL-mode

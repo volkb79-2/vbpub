@@ -4119,6 +4119,8 @@ slot.
 
 ## CTL-137 — `ctl compact` certifies a payload against the cap it READ, not the cap a successor's reader USES: its `within_cap` is a lie whenever `fit_caps` scaled the role down
 
+`implemented-in:` `c2bdf1d82` (ONE cap authority; the receipt now certifies against the EFFECTIVE cap `fit_caps` produces, not the declared one it read.)
+
 **State:** OPEN, MEASURED 2026-12-18 on the controller's own compaction receipt · **Severity:** high (the verb whose
 one job is to tell a controller "your persistence is inside its cap" reports `true` about a file the successor is
 already reading cut) · **Owner:** controller · **Links:** `ctl-compact.py:183-197` (`read_caps`, three `RESUME_READ_CAP_*`
@@ -4146,6 +4148,8 @@ effective 2625 cap; assert a role with no `DECISIONS.md` (no scaling) still repo
 cannot be "always print the smaller number".
 
 ## CTL-138 — the persistence notifier speaks a different vocabulary than the reader: it reports `plan.yaml` ZERO times, uses a 24576 B whole-file threshold that is not a read cap, and resolves a role's STATE.md to a different FILE than `resume-read.sh`
+
+`implemented-in:` `c2bdf1d82` (the notifier calls the SAME authority (`ctl-hygiene.sh`'s `effective_cap` delegates to it), so it speaks the reader's vocabulary and reports the role's plan.yaml instead of zero times.)
 
 **State:** OPEN, MEASURED 2026-12-18 · **Severity:** high (the only notifier aimed at controller persistence is silent
 about the worst instance and reports a file no successor reads) · **Owner:** controller · **Links:**
@@ -4360,3 +4364,34 @@ header silently skipped), and the operator's ruling that **wrong persistence cau
 — this is that ruling's failure mode realised in the controller's own records rather than in a
 summary file. Not the same as AGC-71: AGC-71 is the transaction, this is that the product of it was
 never durably landed.
+
+### CTL-141 (second addendum, 2026-12-18T14:56Z) — a THIRD instance, and this one was two days of unlanded
+work rather than a hotfix
+
+**Same defect, different author.** The first instance was mine (a hotfix series). The second was an
+implementer's (AGC-65). This one is a branch of **18 commits / 2,068 insertions across 16 files**
+carrying all of AGC-52 — `watch.py`, `watch_cli.py`, 801 lines of new tests, and the digest delivery
+in `ctx-hooks.py` — which measured, on the day I found it:
+
+| check | result |
+|---|---|
+| `git merge-base --is-ancestor 4ed927dbb origin/main` | **NO** |
+| `git branch -r --contains 4ed927dbb` | **EMPTY** |
+| `git ls-remote origin \| grep 4ed927dbb` | **NONE** (0 matches) |
+
+It survived only because two local checkouts held it (`.worktrees/agc52-monitor` at the branch tip
+and `.worktrees/agc52-digest-20261217` at an older commit). Pushed and verified at
+`refs/heads/agc52-monitor-20261216` = `4ed927dbb`.
+
+**The generalisable point the first addendum did not make: the loss risk scales with the SIZE of the
+unlanded work, and nothing about a long-lived branch makes it safer — it makes it bigger.** Three
+instances in one session across three different authors is not three accidents; it is the absence of
+the receipt this ticket proposes. The `ctl` reachability receipt with `detached-only` as a REFUSAL
+would have caught all three at the moment each claimed completion.
+
+**A measurement worth keeping from this instance:** reaching origin is NOT the same as being
+mergeable. `git merge-tree --write-tree origin/main 4ed927dbb` exits 1 with **three conflicting paths**
+— `scripts/controller/hooks/ctx-hooks.py` (main added 201 lines of AGC-41/46/140 work, the branch added
+163 lines of digest delivery, both additive, neither side adoptable wholesale), plus the two
+append-only docs `agctl/CHANGES.md` and `agctl/KNOWN_ISSUES_TODO_BACKLOG.md`. **So this one needs a
+review-and-integrate, not a merge**, and AGC-52 cannot be called landed by a push.
