@@ -290,6 +290,14 @@ def test_internal_allocation_env_generate_reuses_parent_allocation_lock(
             "verify_managed_instance": True,
             "allow_allocating_instance": True,
             "allocation_lock_held": True,
+            # CIU-162: this call is the bootstrap COMPOSE step, not the
+            # `ciu env generate` handler, so it asks for the mutating network
+            # step: `plan_only` is `report_only` (workspace_env.py:2812), whose
+            # default is False (workspace_env.py:2751) and which this call does
+            # not pass. Asserting the derived value keeps the exact-dict
+            # comparison a witness of the real call shape: a double that
+            # silently accepts a new parameter cannot drift from the product.
+            "plan_only": False,
         },
     )]
 
@@ -329,6 +337,10 @@ def test_explicit_env_generate_does_not_accept_an_allocating_record_by_default(
         "verify_managed_instance": True,
         "allow_allocating_instance": False,
         "allocation_lock_held": False,
+        # Same derivation as the lock-reuse test above: `plan_only` is
+        # `report_only` (workspace_env.py:2812), false unless the caller asks
+        # for the report (workspace_env.py:2751).
+        "plan_only": False,
     }]
 
 
