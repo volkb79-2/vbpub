@@ -120,9 +120,11 @@ Idle gaps and the TTL (gaps.py and one extra check):
 
 Why not an AGENTS.md rule (operator): a `ScheduleWakeup` is armed by the model at the end of a turn, at an interval
 the model picks (285 s and 59-60 min were both seen), and is not cancelled when the session becomes active again, so
-wakeups fired on top of later work and each one was a full model turn. The watcher reads the real TTL anchor (the
-last API request, from the JSONL), acts only on measured idleness, derives its ping count from the JSONL (no state to
-lose or reset wrongly), and has its interval and cap as constants in code.
+wakeups fired on top of later work and each one was a full model turn. The watcher selects the newest assistant
+response with usage from the JSONL, reads that record's `requestedModel`, `promptCacheRequested` and (when a record
+carries it at all) `provider`, acts
+only on measured idleness, and derives its ping count from the JSONL (no state to lose or reset wrongly). Its response
+timestamp is not the call timestamp; the route policy reserves a bounded response-anchor margin.
 
 Program: `scripts/controller/ctl-keepalive.sh` (bash, sourcing `resume-lib.sh` for `foot`/`send_text` conventions),
 one process for all panes, started detached (`setsid nohup`) by hand; ctl-doctor reports `keepalive: running|absent`
@@ -131,9 +133,11 @@ and prints the start command, but never starts the watcher; singleton via
 `~/controller/logs/keepalive.log` (one line per decision: UTC time, name, sessionId prefix, action, reason). It
 survives every controller restart because no controller owns it.
 
-Constants: `KEEPALIVE_POLL=60` s; `KEEPALIVE_IDLE_MIN=3300` s; `KEEPALIVE_IDLE_MAX=3540` s; `KEEPALIVE_MAX=3`
-(open question for the operator, default 3); `KEEPALIVE_CTX_MAX=300000`; `KEEPALIVE_NAMES` = `vbpub-main-controller
-vbpub-platform vbpub-core vbpub-assay vbpub-hostobs vbpub-edge vbpub-rollback` (other sessions are never pinged).
+Constants: `KEEPALIVE_POLL=60` s; `KEEPALIVE_MAX=3` (open question for the operator, default 3);
+`KEEPALIVE_CTX_MAX=300000`; `KEEPALIVE_NAMES` = `vbpub-main-controller vbpub-platform vbpub-core vbpub-assay
+vbpub-hostobs vbpub-edge vbpub-rollback` (other sessions are never pinged). The operator's DeepSeek/Open Design
+110/100-minute values remain named provenance in `ctl-keepalive.sh`; the effective window is provider/model policy in
+`context-policy.json`, checked against that provenance by the keepalive test.
 
 Pane -> session mapping (do NOT use `#{pane_title}`):
 - Mechanism: `~/.claude/sessions/<pid>.json`, one file per running Claude Code process, with the fields `pid`,
@@ -157,10 +161,21 @@ Pane -> session mapping (do NOT use `#{pane_title}`):
 
 Per poll, per mapped session:
 
-1. Anchor = timestamp of the newest `api-request` or assistant record in the JSONL (tail read of the last 400 kB, as
-   `ctx.py ctx_size` does). Skip unless `KEEPALIVE_IDLE_MIN <= now - anchor < KEEPALIVE_IDLE_MAX`. After 59 min do
-   nothing: the cache is gone and the next real turn pays anyway. The JSONL mtime is only a fast path ("younger than
-   55 min: skip"); it is never a reset, since metadata records are rewritten without a request.
+1. Anchor = timestamp of the newest assistant record with nonzero usage in the JSONL (tail read of the last 400 kB).
+   This is response-arrival time: the transcript does not persist the API-call timestamp. The same record supplies
+   `requestedModel` and `promptCacheRequested` (requested lower bound), and `provider` where a record carries one -- a
+   real record does not. Requested TTL is never treated as observed lifetime.
+   `controller.keepalive.observed[provider][requestedModel]` supplies the measured
+   `observed_safe_ping_age_seconds`, bounded `response_anchor_margin_seconds` and `window_seconds`. Eligible ages are
+   `[observed_safe_ping_age - response_anchor_margin - window, observed_safe_ping_age - response_anchor_margin)`.
+   That exact lookup is a REFINEMENT: without a provider the route resolves by `requestedModel` only when exactly one
+   provider claims it, and zero or two claimants are `unknown`.
+   Missing route observations, or a missing or ambiguous requested model, log `ttl unknown; keepalive not armed for
+   this route` and send nothing. The Open Design DeepSeek entry has 6900 s observed safe age, 300 s margin and 600 s window,
+   yielding 6000-6600 s (100-110 min); Anthropic's configured 3600/60/240 entries ARE the policy that reproduces the
+   prior 3300-3540 s
+   (55-59 min) window. The JSONL mtime remains a one-sided fast path: because it cannot predate the anchor, it may
+   rule out sessions already older than that route's last eligible age, never sessions that are too young.
 2. Ping count N, stateless:
    - Scan the user-prompt records back from the end of the JSONL. These are `type == "user"` records, not `isMeta`,
      whose content is a string or whose first text block is not a `tool_result`.
@@ -225,11 +240,14 @@ Per poll, per mapped session:
    and starts with `[`, not `/`, `!` or `#`, so it can never be read as a slash command, a bash-mode line or a memory
    note.
 
-Cost: the ping request reads the whole context from cache at 0.1*C and renews the 1-hour TTL (section 1, measured).
-It writes about 100 new tokens at 2x and returns a one-word answer, plus whatever thinking the session's effort adds
-(5x, small). A miss re-creates C minus the shared 27-30k prefix at 2x. At C = 250k a ping costs about 25k
-base-equivalents and a miss about 440k. One ping pays for itself if the session resumes within the hour with
-probability above about 6%, and three pings (75k) are cheaper than one miss.
+Cost: a ping reads the whole context from cache at the provider's cache-read price and renews that provider's cache;
+request TTL is only a lower bound, so the watcher arms only routes with a separate measured safe-age policy. The
+operator-provided Open Design DeepSeek observation still exceeds three hours, with the configured ping window at
+100-110 minutes after reserving the response-time margin. Cache lifetime and economics are provider/model-specific;
+unknown routes are not guessed into the old one-hour window. The ping writes about 100 new tokens at 2x and returns a
+one-word answer, plus whatever thinking the session's effort adds (5x, small). A miss re-creates C minus the shared
+27-30k prefix at 2x. At C = 250k a ping costs about 25k base-equivalents and a miss about 440k; the expected-value
+threshold depends on the route's actual cache-read pricing and lifetime.
 
 Failure modes:
 - The watcher is dead: no pings. That costs money but does no harm, and ctl-doctor shows it.

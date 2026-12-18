@@ -4395,3 +4395,91 @@ mergeable. `git merge-tree --write-tree origin/main 4ed927dbb` exits 1 with **th
 163 lines of digest delivery, both additive, neither side adoptable wholesale), plus the two
 append-only docs `agctl/CHANGES.md` and `agctl/KNOWN_ISSUES_TODO_BACKLOG.md`. **So this one needs a
 review-and-integrate, not a merge**, and AGC-52 cannot be called landed by a push.
+
+## CTL-142 — `ctl persistence` REPORTS a `decisions` slice as over its effective cap and offers NO selector that can move it: the one slice whose overflow is a silent loss is not remediable THROUGH the verb that names it
+
+**CORRECTION 2026-12-18 (this ticket's first draft was WRONG and is corrected here, not deleted).**
+`ctl decisions archive <ID>` **DOES exist** (`ctl:33`, `:204` → `ctl-decisions.py`) and it moves one
+entry whole and losslessly into `DECISIONS-archive.md`. My first draft said "there is no selector
+that can move it" and "the controller has exactly two moves available and both are forbidden" —
+**both statements are false.** The correct, narrower defect is below; the first draft is left
+visible above this paragraph only as the reason the correction exists. **The lesson is the ticket's
+own subject in a smaller form: I measured the slice and the selector I expected, and concluded the
+absence of the verb from the absence of the SELECTOR in ONE tool.**
+
+**The real defect, measured: `ctl persistence` and `ctl decisions` are two disjoint reports over the
+SAME file, and neither knows the other's answer.** `ctl persistence` measures `decisions` in BYTES
+(`5876 B / 3500 effective / 2376 omitted`) and lists it in `over_effective_cap`; `ctl decisions show`
+measures the SAME file in ENTRIES and reports `counts: keep 7, fold-candidate 1, retire 0`. **So a
+controller told "this slice is 2,376 B over" has no fold-candidate-vs-overflow join:** the byte
+report says what does not FIT, the entry report says what the POLICY allows to move, and the
+question a controller actually asks — *"which of the entries that must move are entries I may
+move?"* — is answerable only by holding both outputs side by side. Today the honest answer for this
+file is **nothing may move** (0 retire-class; the one fold-candidate is DEC-008, whose fold is "the
+controller's call" and reduces an entry rather than rotating it), and **no single verb says so.**
+Correction: have `ctl persistence` name, FOR the over-cap `decisions` slice, the disposition counts
+from `ctl decisions` (or delegate the slice's report to it), so one call answers both halves. That
+is the same "one derivation, one reader" rule the estate applies everywhere else.
+
+**Why the byte count alone is dangerous here, and this part of the first draft STANDS:** `DECISIONS.md`
+has no superseding vocabulary — the handover skill says an entry is removed ONLY with an
+`implemented-in` artefact, a revocation or a superseding id, and **age is never a reason** (the verb's
+own help repeats it: *"there is no bulk form and no --retired: a verb that picks which entries move is
+a pruner"*). DEC-001 — *decisions outlive state; the tool triggers, the controller decides* — is the
+doctrine every other rule here derives from, and it sits among the entries a tail cut would drop first.
+**So the correct failure is not "unfixable", it is "the fix is a controller DECISION that no single
+report supports."**
+
+· **Severity:** medium · **Owner:** vbpub-ctl · **Links:** `scripts/controller/ctl-persistence.py`
+(`--move` accepts `plan:<KEY>` and `state:<HEADING TEXT>` only — **by design, not by omission**),
+`scripts/controller/ctl-decisions.py` (`show`/`archive`, the entry-class report),
+`.controller-state/agctl/DECISIONS.md`, CTL-137 (the cap it READS vs the cap the reader USES), CTL-138
+(the `plan.yaml` slice the notifier never reports)
+
+**MEASURED, on the agctl role's own state dir, in ONE call:**
+```
+decisions      5876B declared=4000 effective=3500 omitted=2376 in_cap=False
+handoff_block  2552B declared=3000 effective=2625 omitted=0    in_cap=True
+plan          16746B declared=1500 effective=1312 omitted=15434 in_cap=False
+state         11010B declared=15000 effective=13125 omitted=0  in_cap=True
+```
+`over_effective_cap: ["plan", "decisions"]`. The verb's own `--move` help reads:
+
+> `--move SELECTOR` … `plan:<KEY>` (a top-level plan block) or `state:<HEADING TEXT>` (a `## ` state
+> section). Repeatable; one call applies them all. The controller names, this tool executes
+
+**There is no `decisions:<...>` selector.** So the tool (a) measures the decisions slice, (b) puts it
+in the over-cap list, (c) names no archive for it, and (d) cannot act on it. **`decisions` is the
+worst of the two overflows to leave standing**: `plan.yaml` has `merge_order`/`goal`/`in_flight` arms
+and `ctl compact` appends to `STATE-archive.md`, but a `## DEC-NNN` entry has NO superseding
+vocabulary in this repository — the handover skill says a decision is removed ONLY when it carries an
+`implemented-in` artefact, a revocation or a superseding id, **age is never a reason**. A controller
+who must get under 3,500 B therefore has exactly two moves available and BOTH are forbidden: shave
+bytes by hand (the operator's explicit correction), or delete a binding decision (the skill's
+explicit prohibition).
+
+**Why this is not "the cap is advisory, so ignore it":** it IS advisory — nothing refuses a write —
+and the steering that matters is *what the reader LOSES*. `DECISIONS.md` is read at 60% (3,500 of
+5,876). On this repo's slice order the oldest entries are the ones cut, and `DEC-001` — *"decisions
+outlive state; the tool triggers, the controller decides"* — is the doctrine every other rule here
+derives from. **The read is dropping the FOUNDING decisions while keeping the newest, and the report
+prints the byte count without ever naming which entries were cut.** `omitted_bytes: 2376` is two
+full decisions, unnamed.
+
+**Correction (two parts, and the first is the general one):** a slice a verb REPORTS must be a slice
+it can MOVE. Either
+1. add a selector class — `decisions:<DEC-ID>` and `decisions:status=implemented-in` — that moves a
+   whole `## DEC-NNN` entry with its body into `DECISIONS-archive.md` and leaves a pointer naming the
+   archive and warning that the reader does not read it (the `plan:` pointer already does exactly
+   this, so the pattern and its warning text exist); or
+2. if a decision is deemed unmovable by policy, the report must say so **for that slice** — a
+   `movable: false` field with the reason — so an operator does not read a byte count as an
+   outstanding action. The silent middle is the defect.
+
+**Witness:** on a `DECISIONS.md` over its effective cap, a move of ONE entry via the new selector
+leaves the file smaller, the entry present VERBATIM in the archive, and a pointer in place; and the
+report's `over_effective_cap` no longer lists the slice. A fixture that only asserts the report
+PRINTS the overflow passes on today's code — the report is already correct; it is the follow-through
+that is missing. **The second witness is the one that bites: assert that EVERY slice named in
+`over_effective_cap` is accepted by at least one `--move` selector, or explicitly marked unmovable.**
+That is a property, so the next slice added is covered without a new ticket.

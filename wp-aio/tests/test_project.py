@@ -116,9 +116,9 @@ def _config(public_fqdn: str = "example.test") -> dict[str, Any]:
     return tomllib.loads(_render(DEFAULTS, {"env": {"PUBLIC_FQDN": public_fqdn}}))
 
 
-def _compose() -> dict[str, Any]:
+def _compose(container_prefix: str = "wp-aio-test") -> dict[str, Any]:
     config = _config()["wp_aio"]
-    config["container_prefix"] = "wp-aio-test"
+    config["container_prefix"] = container_prefix
     return yaml.safe_load(_render(COMPOSE, {"wp_aio": config}))
 
 
@@ -131,13 +131,19 @@ def _assert_contract(compose: dict[str, Any]) -> None:
     assert edge_services == ["wordpress"], "only wordpress may join ingress_public"
 
     labels = wordpress.get("labels", {})
-    assert labels.get("traefik.http.routers.wp-aio-web.entrypoints") == "websecure", (
+    # The router and service names are DERIVED from the instance identity, so
+    # the assertion derives them too. A literal here would pass for the one
+    # hard-coded name while every second instance on the edge collided with it,
+    # which is the defect this contract exists to catch.
+    router = f"traefik.http.routers.{wordpress['container_name'].removesuffix('-wordpress')}-web"
+    service = f"traefik.http.services.{wordpress['container_name'].removesuffix('-wordpress')}-web"
+    assert labels.get(f"{router}.entrypoints") == "websecure", (
         "wordpress router entrypoint must be websecure"
     )
-    assert labels.get("traefik.http.routers.wp-aio-web.rule") == "Host(`wp-aio.example.test`)", (
+    assert labels.get(f"{router}.rule") == "Host(`wp-aio.example.test`)", (
         "wordpress router rule must match Host(`wp-aio.example.test`)"
     )
-    assert labels.get("traefik.http.services.wp-aio-web.loadbalancer.server.port") == "80", (
+    assert labels.get(f"{service}.loadbalancer.server.port") == "80", (
         "wordpress router service port must be 80"
     )
     for service in services.values():
@@ -145,6 +151,20 @@ def _assert_contract(compose: dict[str, Any]) -> None:
             pair = f"{key}={value}".lower()
             assert "tls=" not in pair, "TLS is configured by the edge entrypoint"
             assert "certresolver=" not in pair, "certresolver label is forbidden"
+    # The two textual guards above need `tls=` / `certresolver=` in the value
+    # pair, so they miss a router-level `tls` BLOCK spelled as sub-keys
+    # (`...routers.<name>.tls.options`). That form replaces the entrypoint
+    # default carrying the certResolver just as well, and it suppresses
+    # issuance entirely (measured live: alert 112, ACME never attempted). Parse
+    # the key instead of matching its text: `traefik.http.routers.<NAME>.<REST>`.
+    for key in labels:
+        parts = key.split(".")
+        if len(parts) >= 5 and parts[:3] == ["traefik", "http", "routers"]:
+            rest = ".".join(parts[4:])
+            assert not (rest == "tls" or rest.startswith("tls.")), (
+                "a router-level tls block replaces the entrypoint certResolver "
+                f"and suppresses issuance ({key})"
+            )
 
     environment = wordpress.get("environment", {})
     config_extra = str(environment.get("WORDPRESS_CONFIG_EXTRA", ""))
@@ -173,6 +193,42 @@ def _assert_contract(compose: dict[str, Any]) -> None:
 
 def test_rendered_compose_contract() -> None:
     _assert_contract(_compose())
+
+
+def test_two_instances_on_one_edge_render_DIFFERENT_router_names() -> None:
+    """A literal router name is ONE router for every instance on an edge.
+
+    traefik refuses to publish either router when two containers declare the
+    same name with different configurations (`ERR HTTP router defined multiple
+    times`), so a second instance silently breaks the FIRST one's site. This
+    renders two real instances and asserts the names are disjoint; the shipped
+    defect rendered the identical name `wp-aio-web` for both.
+    """
+    first = _compose("wp-aio-a1b2c3")
+    second = _compose("wp-aio-z9y8x7")
+    first_labels = first["services"]["wordpress"]["labels"]
+    second_labels = second["services"]["wordpress"]["labels"]
+    routers = {
+        "first": {k.split(".", 3)[3].split(".")[0] for k in first_labels if k.startswith("traefik.http.routers.")},
+        "second": {k.split(".", 3)[3].split(".")[0] for k in second_labels if k.startswith("traefik.http.routers.")},
+    }
+    services = {
+        "first": {k.split(".", 3)[3].split(".")[0] for k in first_labels if k.startswith("traefik.http.services.")},
+        "second": {k.split(".", 3)[3].split(".")[0] for k in second_labels if k.startswith("traefik.http.services.")},
+    }
+    assert routers["first"] and routers["second"] and services["first"] and services["second"], (
+        "both instances must publish a router and a service"
+    )
+    assert routers["first"].isdisjoint(routers["second"]), (
+        f"two instances declare the SAME traefik router name: {sorted(routers['first'] & routers['second'])}"
+    )
+    assert services["first"].isdisjoint(services["second"]), (
+        f"two instances declare the SAME traefik service name: {sorted(services['first'] & services['second'])}"
+    )
+    # The name is derived from the instance's OWN identity, not the published
+    # host: a site that changes domain must not silently change its router.
+    assert routers["first"] == {"wp-aio-a1b2c3-web"}, routers["first"]
+    assert routers["second"] == {"wp-aio-z9y8x7-web"}, routers["second"]
 
 
 def test_wordpress_service_carries_the_volume_preparation_caps() -> None:
@@ -236,16 +292,27 @@ def test_contract_oracle_rejects_each_forbidden_mutation() -> None:
         "CMD", "php", "-r",
         "mysqli_connect(explode(':', getenv('WORDPRESS_DB_HOST'), 2)[0], getenv('WORDPRESS_DB_USER'), getenv('WORDPRESS_DB_PASSWORD'), getenv('WORDPRESS_DB_NAME'))",
     ]
+    router_label = "traefik.http.routers.wp-aio-test-web"
+    service_label = "traefik.http.services.wp-aio-test-web"
     cases = (
         ("db must not declare ports", lambda c: c["services"]["db"].update(ports=[])),
         ("wordpress must not declare ports", lambda c: c["services"]["wordpress"].update(ports=[])),
         ("only wordpress may join ingress_public", lambda c: c["services"]["db"]["networks"].append("ingress_public")),
-        ("wordpress router entrypoint must be websecure", lambda c: c["services"]["wordpress"]["labels"].update({"traefik.http.routers.wp-aio-web.entrypoints": "web,websecure"})),
-        ("wordpress router entrypoint must be websecure", lambda c: c["services"]["wordpress"]["labels"].update({"traefik.http.routers.wp-aio-web.entrypoints": "web"})),
-        ("wordpress router rule must match Host(`wp-aio.example.test`)", lambda c: c["services"]["wordpress"]["labels"].update({"traefik.http.routers.wp-aio-web.rule": "PathPrefix(`/`)"})),
-        ("wordpress router service port must be 80", lambda c: c["services"]["wordpress"]["labels"].update({"traefik.http.services.wp-aio-web.loadbalancer.server.port": "8080"})),
+        ("wordpress router entrypoint must be websecure", lambda c: c["services"]["wordpress"]["labels"].update({f"{router_label}.entrypoints": "web,websecure"})),
+        ("wordpress router entrypoint must be websecure", lambda c: c["services"]["wordpress"]["labels"].update({f"{router_label}.entrypoints": "web"})),
+        ("wordpress router rule must match Host(`wp-aio.example.test`)", lambda c: c["services"]["wordpress"]["labels"].update({f"{router_label}.rule": "PathPrefix(`/`)"})),
+        ("wordpress router service port must be 80", lambda c: c["services"]["wordpress"]["labels"].update({f"{service_label}.loadbalancer.server.port": "8080"})),
         ("TLS is configured by the edge entrypoint", lambda c: c["services"]["db"].update(labels={"traefik.http.routers.db.tls": "true"})),
-        ("certresolver label is forbidden", lambda c: c["services"]["wordpress"]["labels"].update({"traefik.http.routers.wp-aio-web.certresolver": "le"})),
+        ("certresolver label is forbidden", lambda c: c["services"]["wordpress"]["labels"].update({f"{router_label}.certresolver": "le"})),
+        # `tls: "true"` is caught by the `tls=` guard above; this block form
+        # spells no `tls=` at all, so only the structural check sees it. It is
+        # the same defect: any router-level tls config replaces the default.
+        (
+            "a router-level tls block replaces the entrypoint certResolver and suppresses issuance",
+            lambda c: c["services"]["wordpress"]["labels"].update(
+                {f"{router_label}.tls.options": "default"}
+            ),
+        ),
         ("DISALLOW_FILE_MODS is forbidden", lambda c: c["services"]["wordpress"]["environment"].update({"WORDPRESS_CONFIG_EXTRA": "define('DISALLOW_FILE_EDIT', true); define('DISALLOW_FILE_MODS', true);"})),
         ("wordpress config must define DISALLOW_FILE_EDIT as true", lambda c: c["services"]["wordpress"]["environment"].pop("WORDPRESS_CONFIG_EXTRA")),
         ("wordpress WP_HOME/WP_SITEURL must not use http", lambda c: c["services"]["wordpress"]["environment"].update({"WP_HOME": "http://example.test"})),
