@@ -4,6 +4,11 @@
      EXIT=0 -- and this file is that text verbatim, recovered from the run stream by the controller.
      The NO-REPORT verdict is a defect of the adjudicator, filed as CTL-146. -->
 
+<!-- CONTROLLER PUSHBACK (2026-12-18T21:05Z): see the block at the END of this file for the claims I
+     re-measured against the tree. Two of them bear on the controller's own last commit and one of
+     those is CONFIRMED as a live defect. Do not act on the report's recommendations before reading
+     that block -- three of its starting assumptions are wrong in ways that reverse a priority. -->
+
 # Design review — vbpub controller kit and agctl
 
 **Reviewed revision:** `e06a37f2142d65723969ce410923a825d54b4c9c`  
@@ -877,3 +882,119 @@ These are genuine product choices requiring operator direction.
 - No files were modified. All design findings were deliberately left for implementation after review.
 
 The central design decision is already present in the approved agctl architecture. Completing its ownership transfer would provide substantially more benefit than continuing to improve the separate wrapper implementations.
+---
+
+# CONTROLLER PUSHBACK — every claim below was RE-MEASURED against `e06a37f21`, not accepted
+
+Written 2026-12-18T21:05Z by the controller that dispatched this review. The operator asked for the
+report *and* for pushback. Nothing here is a rejection of the report's direction — its shape is right
+— but four particulars change the order of work, and one is a defect in my own most recent commit.
+
+## CONFIRMED, and it is a defect I introduced: S1 (STATE append vs head read)
+
+**The claim:** `ctl-compact.py:876-884` appends the new STATE section; `resume-read.sh` reads STATE
+from the HEAD; therefore a new section can sit beyond what a successor is served.
+
+**Measured — both halves are exact.**
+- `ctl-compact.py:934` literally: `merged = current.rstrip("\n") + "\n\n" + section.rstrip("\n") + "\n"`
+  — **append at the END.**
+- `resume-read.sh:378` calls `whole_file "$base/STATE.md" "STATE" "$CAP_STATE"` with the default
+  `mode=head`, and `emit()` prints `head -c "$cap"`.
+- **Live proof in my own file:** `/workspaces/vbpub/.controller-state/agctl/STATE.md` was 14732 B
+  against an **effective** cap of 13125 B, and my newest section sat at **line 142 of 159** — i.e.
+  BEYOND the served head. The reader printed
+  `omitted below: "## 2026-12-18T20:57Z — COMPACT AT A CLEAN BOUNDARY..."`.
+- **The cause is a cap mismatch, and it is the sharper form of the finding:** rotation targets the
+  **DECLARED** cap (`read_caps_cache["state"]` = 15000) while the reader applies the **EFFECTIVE**
+  one (13125, because a 4000 B DECISIONS slice shares the 28000 B budget). So there is a **1,875 B
+  window** in which rotation does not fire and the newest section is nevertheless unreachable.
+
+**This is worse than the report says**, because the report describes it as a possibility. It was live,
+in the controller's state, at the moment I filed it — and I had already paid for it once this session,
+rewriting a 20:57Z section whose cause I misdiagnosed as "368 B over cap" when the real mechanism was
+"the section I just wrote landed at the bottom". Priorities: **this outranks any of the reviewer's
+seven steps.** Recommendation adopted: STATE rotation must test the EFFECTIVE cap, and the new section
+must be PREPENDED (or the reader must read the TAIL) so "newest" and "served" are the same region.
+
+## CONFIRMED, and it is MY commit that introduced it: S3 (the opt-in tail)
+
+**The claim:** `RESUME_READ_CAP_BLOCK_EXTRA` adds its tail to the ordinary read when requested, so a
+fully allocated topic read can reach 29,100 B and, with the ~1,700 B of formatting the design
+reserves, breach the ~30,000-character inline limit.
+
+**Measured — the arithmetic is right and the safety argument is incomplete.** The plain-topic caps sum
+to **32,000 B unscaled**, which `fit_caps` already scales to 28,000; the EXTRA adds **1,100** *after*
+`fit_caps`, giving **29,100** content bytes, and headers push it toward 30,000.
+**But the reviewer's stated doubt is the correct doubt:** I did not construct the maximal live read
+either. What I *can* measure is what happened on real roles:
+
+```
+ciu        default= 25575  opt-in= 26691  delta= 1116
+agctl      default= 26236  opt-in= 26236  delta=    0
+platform   default= 14383  opt-in= 14383  delta=    0
+```
+
+So the opt-in is bounded and small in practice, but **nothing guards it**: `test-resume-read.sh:573`
+asserts `TOTAL <= 28500` and the real-read assertions at `:637`/`:641` run **without** the opt-in flag.
+**A knob that can add 1,100 B to a read has no assertion that the resulting read still fits.** That is
+a gap I created, and it is the same class the operator named: *"probably also not force hard limits,
+rather give targets, some overshoot is cheaper than shave iterations"* — but a target with no
+measurement is not a target, it is a hope. **Fix: one assertion that runs the widest role WITH
+`RESUME_READ_BLOCK_EXTRA=1` and holds it to the same bound.** Cheap, and it closes the hole.
+
+## REFUTED IN PART: the report's premise that `ctl compact` is Claude-specific (H3)
+
+**The claim:** `ctl compact` "itself is Claude-specific"; its default helper is `h-claude-compact.sh`
+and its preflight restricts the target to a Claude pane (`ctl-compact.py:68-75`, `655-675`).
+
+**Measured:** the FILE GEOMETRY half is harness-agnostic and already shared — `append_state_section`,
+the handover insertion, the rotation, and the receipt are all applied by `ctl compact` before any
+helper is named. What is Claude-specific is the **RESTART + PRIME** half. **So the finding is right and
+its framing is wrong**, and the difference changes the work: making the context lifecycle uniform is
+**not** "port a Claude verb to three harnesses", it is "split an already-general publication step from
+a harness-specific execution step" — which is exactly the report's own T2/T3 recommendation. Those two
+findings should be merged; as written they look like double the work.
+
+## REFUTED: the caps are described as "unsuitable as the final policy" without the constraint that binds them (S2)
+
+**The claim:** proportional scaling is "semantically unsuitable as the final policy", and adding a
+decision reduces working state.
+
+**Measured:** the coupling is not policy, it is **arithmetic forced by a tool limit.**
+`test-resume-read.sh:573` pins `TOTAL <= 28500` against the Bash tool's ~30,000-character inline limit;
+`.env.controller:403-412` records this and why "raise the handover cap" is not one line (3000→5000
+scales STATE 13125→~10800 and makes the overflow worse). The reviewer *did* find the right remedy
+("storage may exceed that bound; the bounded projection is the constrained object") and it is the one
+the operator's 2026-12-18 decision already adopts. **So the finding is correct and its recommendation
+is already the plan** — what is missing is the mechanical prioritisation (identity → decisions →
+blockers → work → history), which is genuinely new and worth doing.
+
+## THE ONE PLACE I DISAGREE WITH THE DIRECTION
+
+Step 1 proposes "one Python resolver producing a typed launch specification". **Before that lands,
+CTL-147 must be fixed**, because a resolver that faithfully resolves today's registry would faithfully
+resolve `github2` to **whichever provider it happened to read first** — the ambiguity is in the DATA,
+not in the resolver. `providers.defaults.toml` defines account `github2` **twice** (openai-codex at
+`:32-33`, opendesign at `:49-52`), and `codex-impl.sh:309-310` silently picks the opendesign one for
+the route string `deepseek-github2`. A single resolver over an ambiguous registry does not remove the
+ambiguity; it centralises it. **A registry that refuses a bare id owned by two providers is the
+prerequisite, not a detail of the migration.** Measured evidence: the operator's subscription sat at
+90%/98% while my probe of "the github2 account" returned `insufficient_balance` — and the truly
+decisive comparison is that `--probe luna` (same account, `~/.codex2`) returned **ok** at 21:03Z.
+
+## WHAT I ADOPT, IN ORDER (each separately landable, none a bulk redesign)
+
+1. **STATE rotation vs the reader's cap** (S1/CONFIRMED, live) — rotation tests the EFFECTIVE cap;
+   newest section must be the served region. Small, testable, and it repairs a real data-loss path.
+2. **An assertion for the opt-in read** (S3) — one test, widest role, `BLOCK_EXTRA=1`, same bound.
+3. **CTL-147** — provider-qualified account ids, refusal on an ambiguous bare id, and a probe whose
+   receipt names provider + account + model.
+4. **CTL-146** — the adjudicator asks the adapter where its final text lives; a complete review must
+   not exit 6.
+5. Then the report's Steps 1-3 as it orders them, with step 1 gated on 3.
+
+The report's §5 "What NOT to change" is, in my judgement, entirely correct and should be treated as
+binding constraints on any migration: kernel-lock run ownership, strict account identity, explicit
+unknown states, native harness mechanisms, evidence binding, single-call handover submission,
+advisory caps, and Markdown for human knowledge. Its six open questions are genuine operator calls and
+I am not answering them on the operator's behalf.

@@ -4697,6 +4697,16 @@ reported "the github2 subscription is blocked" — **while the subscription was 
 and 98% of its weekly limit** (operator's TUI, pasted 2026-12-18). The block the probe reported was
 real; the *subject* it was attributed to was wrong, and my own probe created that block.
 
+**THE DECISIVE COMPARISON, measured 2026-12-18T21:03Z, one account, two routes:**
+```
+--probe deepseek-github2  -> OpenDesign API-key account -> refused: insufficient_balance
+--probe luna              -> ~/.codex2 = codex:github2  -> ok  (EXIT=0, answer "ok")
+```
+The second probe touches **the same ChatGPT subscription** the operator's TUI showed at 90%/98%
+remaining. So the "blocked" verdict was a statement about a DIFFERENT service than the one the
+operator was looking at, and the route name is why: `deepseek-` names the provider that owns
+`github2` in the *other* registry entry.
+
 **Second, independent defect: the probe's subject is a MODEL, not an ACCOUNT.** `ctl-limits.sh:97`
 writes a fixed "Reply with the single word ok" prompt and launches through a route; the route then
 picks a **model** (`codex-impl.sh:283/289/308 default_model=...`) and an **effort**. A limit is a
