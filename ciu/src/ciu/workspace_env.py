@@ -226,13 +226,157 @@ def _log_warn(message: str, *, stream=None) -> None:
     print(f"[WARN] {message}", file=stream, flush=True)
 
 
+# CIU-254 — a VENDORED ciu finds its OWN project root.
+#
+# A consumer bundle may install ciu INSIDE its project root (a private venv under
+# ``<root>/current/venv``, a shell stub at ``<root>/stack/ciu``, the project's
+# ``ciu.global.defaults.toml.j2`` beside that stub) and invoke it from an
+# arbitrary cwd. For that shape the upward walk can never succeed — the CIU root
+# is a DESCENDANT of the invocation directory — so S1.1 gains ONE step between
+# the explicit ``--root-folder`` flag and the walk: a vendored anchor.
+#
+# Two anchors, tried in this order, and both read by CIU ITSELF (never a
+# caller-owned wrapper):
+#
+#   (1) the NAMING marker ``<venv>/.ciu-root`` — one line, the absolute path of
+#       the CIU root — written by whatever created the vendored venv;
+#   (2) a DERIVATION from ``sys.prefix``. An installer-layout install keeps the
+#       running venv under ``<install root>/current/venv`` beside an atomic
+#       ``current`` pointer and a ``state.json``; the CIU root is then the install
+#       root itself, or the unique immediate child of it that carries the marker.
+#
+# A stale or unreadable anchor is INERT: it falls through to the walk silently,
+# and it never anchors an unaffiliated ciu (a plain installed wheel has neither
+# marker nor installer layout, so ``vendored_anchor_root`` returns ``None, None``
+# and every non-vendored path behaves exactly as before).
+VENDORED_ROOT_MARKER = ".ciu-root"
+
+#: The distinct clause appended to the S1.1 refusal when an anchor was PRESENT but
+#: unusable. Kept apart from the base sentence so a ciu with no anchor at all still
+#: emits the exact refusal text the S1.1 contract names.
+VENDORED_ANCHOR_IGNORED = (
+    "A vendored anchor is present but unusable ({note}); it is ignored, never "
+    "fatal."
+)
+
+
+def _vendored_install_root() -> Optional[Path]:
+    """The install root this ciu's interpreter belongs to, or ``None``.
+
+    Only an INSTALLER-LAYOUT install counts: walking up from ``sys.prefix`` (the
+    venv of the interpreter that is running ciu, so it survives any caller, stub,
+    wrapper or relative invocation) the first ancestor holding an atomic
+    ``current`` pointer or a ``state.json`` is the install root. An ordinary
+    pip/system/dev venv has neither, so it stays unanchored — that is what keeps
+    a plain installed ciu on today's cwd behaviour.
+    """
+    prefix = Path(sys.prefix)
+    current = prefix.parent
+    while True:
+        if (current / "current").is_symlink() or (current / "state.json").is_file():
+            return current
+        if current == current.parent:
+            # Filesystem root reached without an installer layout.
+            return None
+        current = current.parent
+
+
+def _ciu_roots_beneath(install_root: Path, defaults_filename: str) -> list[Path]:
+    """Every immediate child of *install_root* that carries the CIU root marker.
+
+    A symlinked child is skipped: the anchor must name a real directory, and the
+    installer's own ``current`` pointer is not a project.
+    """
+    found: list[Path] = []
+    for child in sorted(install_root.iterdir()):
+        if child.is_symlink() or not child.is_dir():
+            continue
+        if (child / defaults_filename).is_file():
+            found.append(child)
+    return found
+
+
+def vendored_anchor_root(defaults_filename: str) -> tuple[Optional[Path], Optional[str]]:
+    """S1.1 step 2: the CIU root a VENDORED ciu names for itself.
+
+    Returns ``(root, None)`` when an anchor resolves a real CIU root,
+    ``(None, note)`` when an anchor is PRESENT but unusable (so the refusal can
+    distinguish that from "no root above"), and ``(None, None)`` when this ciu
+    carries no vendored anchor at all.
+    """
+    marker = Path(sys.prefix) / VENDORED_ROOT_MARKER
+    if os.path.lexists(marker):
+        if not marker.is_file():
+            return None, f"{marker} is not a regular file"
+        try:
+            text = marker.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return None, f"{marker} is unreadable ({exc})"
+        named = next(
+            (line.strip() for line in text.splitlines()
+             if line.strip() and not line.strip().startswith("#")),
+            None,
+        )
+        if named is None:
+            return None, f"{marker} names no root"
+        named_path = Path(named)
+        if not named_path.is_absolute():
+            return None, f"{marker} names the relative path {named!r}"
+        if not (named_path / defaults_filename).is_file():
+            return None, (
+                f"{marker} names {named_path}, which is not a CIU root: "
+                f"missing {defaults_filename}"
+            )
+        return named_path, None
+
+    install_root = _vendored_install_root()
+    if install_root is None:
+        return None, None
+    if (install_root / defaults_filename).is_file():
+        return install_root, None
+    found = _ciu_roots_beneath(install_root, defaults_filename)
+    if len(found) == 1:
+        return found[0], None
+    if not found:
+        return None, (
+            f"the install root {install_root} holds no CIU root "
+            f"({defaults_filename})"
+        )
+    return None, (
+        f"the install root {install_root} holds {len(found)} CIU roots "
+        f"({', '.join(str(path) for path in found)})"
+    )
+
+
+def no_root_refusal_message(
+    start_dir: Path, defaults_filename: str, anchor_note: Optional[str],
+) -> str:
+    """The S1.1 refusal, its SHAPE preserved (CIU-254).
+
+    The named marker and the ``--root-folder PATH`` remedy are what let a
+    consumer diagnose this in one step, so they are always present; the
+    ``anchor_note`` clause is appended only when a vendored anchor existed and
+    could not be used, so "no root above" and "an anchor is stale" stay
+    distinguishable.
+    """
+    message = (
+        f"[no-ciu-root] no CIU root above {start_dir.resolve()}; expected "
+        f"{defaults_filename}. Use --root-folder PATH for an explicit root."
+    )
+    if anchor_note:
+        message = f"{message} {VENDORED_ANCHOR_IGNORED.format(note=anchor_note)}"
+    return message
+
+
 def resolve_env_root(start_dir: Path, define_root: Optional[Path], defaults_filename: str) -> Path:
     """Resolve the workspace env root directory.
 
-    Order:
+    Order (S1.1, CIU-254):
     1. Explicit --root-folder
-    2. Walk up from start_dir until defaults_filename is found
-    3. Refuse when no committed root marker exists
+    2. Vendored anchor (:func:`vendored_anchor_root`) — an install that belongs
+       to a project defaults to THAT project, not to the caller's cwd
+    3. Walk up from start_dir until defaults_filename is found
+    4. Refuse when no committed root marker exists
     """
     if define_root:
         root = define_root.resolve()
@@ -244,6 +388,10 @@ def resolve_env_root(start_dir: Path, define_root: Optional[Path], defaults_file
             )
         return root
 
+    anchored, anchor_note = vendored_anchor_root(defaults_filename)
+    if anchored is not None:
+        return anchored
+
     current = start_dir.resolve()
     while True:
         if (current / defaults_filename).exists():
@@ -253,8 +401,7 @@ def resolve_env_root(start_dir: Path, define_root: Optional[Path], defaults_file
         current = current.parent
 
     raise WorkspaceEnvError(
-        f"[no-ciu-root] no CIU root above {start_dir.resolve()}; expected "
-        f"{defaults_filename}. Use --root-folder PATH for an explicit root."
+        no_root_refusal_message(start_dir, defaults_filename, anchor_note)
     )
 
 
