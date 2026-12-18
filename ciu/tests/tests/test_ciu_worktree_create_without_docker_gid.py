@@ -66,14 +66,14 @@ class TestSocketDerivation:
     def test_candidates_without_docker_host_are_the_classic_paths(self, monkeypatch):
         monkeypatch.delenv("DOCKER_HOST", raising=False)
         assert workspace_env._docker_socket_candidates() == [
-            "/var/run/docker-host.sock", "/var/run/docker.sock",
+            "/var/run/docker.sock", "/var/run/docker-host.sock",
         ]
 
     @pytest.mark.parametrize("host", ["tcp://10.0.0.1:2375", "unix://", "ssh://h"])
     def test_non_unix_or_empty_docker_host_adds_no_candidate(self, monkeypatch, host):
         monkeypatch.setenv("DOCKER_HOST", host)
         assert workspace_env._docker_socket_candidates() == [
-            "/var/run/docker-host.sock", "/var/run/docker.sock",
+            "/var/run/docker.sock", "/var/run/docker-host.sock",
         ]
 
     def test_unavailable_error_names_paths_and_remedy(self, monkeypatch, no_docker_group):
@@ -83,7 +83,10 @@ class TestSocketDerivation:
             workspace_env._detect_docker_gid()
         text = str(err.value)
         assert "/nonexistent/d.sock" in text
-        assert "DOCKER_HOST=unix://" in text and "DOCKER_GID=<gid>" in text
+        assert "DOCKER_HOST=unix://" in text and "offline = true" in text
+        assert "export DOCKER_GID=" not in text, (
+            "CIU-160 removed the DOCKER_GID input, so the refusal must not advise one"
+        )
         assert isinstance(err.value, workspace_env.WorkspaceEnvError)
 
 
@@ -117,7 +120,11 @@ class TestOptionalGid:
             monkeypatch.setenv(workspace_env.DOCKER_GID_OPTIONAL_ENV, "1")
         out = workspace_env.generate_ciu_env(tmp_path, **kwargs)
         text = out.read_text(encoding="utf-8")
-        assert 'export DOCKER_GID=""' in text
+        assert "DOCKER_GID" not in text, (
+            "CIU-160: the generated ciu.env carries no DOCKER_GID key; the derived "
+            "fact lives in the machine-facts record only"
+        )
+        assert workspace_env.read_generated_machine_facts(tmp_path)["docker_gid"] == ""
         info = [l for l in capsys.readouterr().out.splitlines()
                 if "No Docker group id derivable" in l]
         assert len(info) == 1 and info[0].startswith("[INFO]")

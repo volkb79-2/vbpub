@@ -6473,6 +6473,43 @@ def require_current_primary_facts(repo_root: Path) -> None:
         ) from exc
 
 
+def _report_docker_endpoint_for_preparation(repo_root: Path) -> None:
+    """CIU-239: say, BEFORE any Git work, when the new checkout gets no gid.
+
+    Preparation never REQUIRES the Docker socket (CIU-161: the new checkout's
+    ``ciu env generate`` child runs with ``CIU_PREPARE_WITHOUT_DOCKER_GID=1``), so
+    a missing endpoint yields an empty ``docker_gid`` rather than a failure. What
+    was wrong is the ordering and the wording: the operator learned it only after
+    the checkout and both records existed, from a message that advised exporting
+    ``DOCKER_GID`` — an input CIU-160 removed. This reports the same fact once,
+    BEFORE ``create`` touches the Git family, naming every path tried and both
+    supported escapes. A root that declares ``[ciu] offline = true`` in its own
+    ``ciu.global.defaults.toml.j2`` writes the placeholder instead and needs no
+    socket at all, so it gets no line.
+
+    Refusing here instead would reverse CIU-161's shipped decision ("preparing a
+    worktree must not require the Docker socket"); a later verb that STARTS
+    containers is where the hard, remedy-bearing refusal belongs, and it names
+    the same two escapes.
+    """
+    from .workspace_env import (
+        DockerGidUnavailableError,
+        _detect_docker_gid,
+        offline_declared,
+    )
+
+    if offline_declared(repo_root):
+        return
+    try:
+        _detect_docker_gid()
+    except DockerGidUnavailableError as exc:
+        print(
+            "[INFO] preparing this worktree without a Docker group id: its "
+            f"generated identity will carry an empty docker_gid. {exc}",
+            flush=True,
+        )
+
+
 def _allocation_remedy(exc: Exception, logical_name: str) -> str:
     """Remedy text for a refused allocation whose path is still recorded (CIU-174)."""
     if "already recorded" not in str(exc):
@@ -6554,6 +6591,10 @@ def create(
     if branch is not None and not branch:
         raise WorktreeError("[S16] --branch cannot be empty")
     require_current_primary_facts(repo_root)
+    # CIU-239: the endpoint is a FACT derived here, in the parent, before the
+    # first side effect — so the operator hears it at the start, not after the
+    # checkout and its records exist.
+    _report_docker_endpoint_for_preparation(repo_root)
 
     shared_infra_intent: SharedInfraIntent | None = None
     if (
