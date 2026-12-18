@@ -5280,3 +5280,54 @@ house style.
 Witness: both flags present → **exit 2 naming the conflict**, with the name of the mode that would
 have won. The current code exits 0 and takes the last flag, so a fixture asserting only "--compact
 dispatches compact" passes on today's defect.
+
+### AGC-67 — OPERATOR DECISION RECORDED 2026-12-18: enumerate + opt-in reap, and NOTIFY through the digest
+
+**Operator wording (verbatim):**
+> "2 and/or 3 sound good. consider if our case would be have been prevented by both. consider
+> notifying candidates to controller on our agctl monitor/event notifications as well so controller is
+> made aware of issues and *can* act."
+
+**DECIDED: options 2 AND 3 together, plus digest notification.** The verb is three verbs' worth of
+strictness in one: it ENUMERATES by default (no `--confirm`, no signalling, ever), and signals only
+`--confirm <pid>` per process, and refuses unless the parent is provably dead by the identity the
+estate ALREADY RECORDS (pid + kernel start ticks + boot id from the `.lock`), and the target was
+started by that dead run. **No glob, no pattern, no range, no `--all`.** A `--confirm` that names a
+pid not provably orphaned is refused WITH the reason, so the caller learns which of the three facts
+was missing rather than getting a bare "no".
+
+**WOULD 2+3 HAVE PREVENTED OUR CASE? ANSWERED BY MEASURING IT, NOT BY ARGUING IT. The answer is
+PARTLY, and the gap is the interesting part.**
+
+| what the criterion needs | what our case actually had |
+|---|---|
+| parent provably dead | **the parent WAS gone** (started 2026-12-17 07:48, observed 20.8 h later) — this clause WOULD have matched |
+| parent identity from the lock | **NO.** It came from a suite's `test_an_interrupted_lane_wait`, not from a run-gated lane; there is no `.lock`, no `pid=`, no start ticks on record for its parent |
+| "started by that dead run" | **UNPROVABLE for the same reason** |
+| the target is still running | yes — 20.8 h, 31.5 min CPU at a continuous 2.5% |
+| **the condition is decidable from the PROCESS ITSELF** | **YES, and this is the clause that saves it.** It polls a sentinel under `/tmp/pytest-of-…/pytest-16137/`, and **the directory had been deleted** — so the file can never appear and the loop can never exit. That is provable from the child's own `/proc/<pid>/cmdline` plus a `stat` of the path it polls, requiring no knowledge of its parent at all. |
+
+**So option 2 ALONE (lock identity) would NOT have caught this** — the leak had no lock to compare
+against. **Option 1's proof is what makes it decidable**, and option 3's per-pid confirmation is what
+makes it safe to act. The correction to the ticket's own proposed criteria: **the decidable fact in
+our case is the CHILD's own argument, not the PARENT's identity.** A reap verb that only implements
+options 2 would be a verb that cannot fire on the one leak that motivated it — filed as a defect in
+this same ticket rather than discovered after it shipped.
+
+**AND THE SIXTH TRIGGER, added to the digest at the operator's direction.** `DECISION-2026-12-16-
+monitor-subscriptions.md` §2.4 lists four digest triggers. This leak ran **20.8 h unnoticed**, so
+`agctl watch add` gains a fifth-class trigger: **orphaned-child candidates**, computed by the
+collector (it already walks the estate) and delivered in the SAME batched digest as the pressure
+ladder. **The digest INFORMS; it never reaps.** That is the operator's *"so controller is made aware
+of issues and can act"* — awareness is the deliverable, the decision stays the controller's, and a
+mechanism that killed on its own would be the `pkill`-by-pattern this estate forbids.
+
+**CORRECTION IN MY OWN FILED CRITERIA, stated because it is the ticket's most useful output:** the
+original "Witness" line demanded the verb refuse "a pid it did not start". With the child-argument
+proof, that test is **too strong for the one real case** — no process can prove who started it, and
+our leak's decidable fact lives entirely in the CHILD. The witness must instead assert the
+CHILD-derived proof: a poll target whose DIRECTORY is gone ⇒ reapable; a poll target that EXISTS ⇒
+refused with a reason; and a live lane's child ⇒ refused. **A witness asserting parent identity would
+pass vacuously on exactly the leak that motivated the ticket.**
+
+**Severity raised:** medium → **medium-high** (the "cannot fire on its own motivating case" clause).
