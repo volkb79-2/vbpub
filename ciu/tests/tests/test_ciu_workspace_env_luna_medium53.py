@@ -11,6 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from ciu import workspace_env  # noqa: E402
 
+# CIU-160: ordinary tests pin the DERIVATION to a value; a test that exercises the
+# real derivation puts it back — captured here, before any fixture runs.
+_REAL_DETECT_DOCKER_GID = workspace_env._detect_docker_gid
+
 
 def test_detect_env_type_defaults_to_native_without_markers(monkeypatch) -> None:
     """A host without CI/container markers gets the complete native contract."""
@@ -43,6 +47,7 @@ def test_detect_docker_gid_uses_the_client_default_socket(monkeypatch) -> None:
     """
     monkeypatch.delenv("DOCKER_GID", raising=False)
     monkeypatch.delenv("DOCKER_HOST", raising=False)
+    monkeypatch.setattr(workspace_env, "_detect_docker_gid", _REAL_DETECT_DOCKER_GID)
     default_socket = Path("/var/run/docker.sock")
     relay_socket = Path("/var/run/docker-host.sock")
 

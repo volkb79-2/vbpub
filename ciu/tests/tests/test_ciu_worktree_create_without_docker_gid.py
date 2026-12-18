@@ -27,6 +27,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from ciu import worktree, workspace_env  # noqa: E402
 from test_ciu_worktree import fake_generate_env, tmp_repo  # noqa: E402,F401
 
+# CIU-160: ordinary tests pin the DERIVATION to a value; a test that exercises the
+# real derivation puts it back — captured here, before any fixture runs.
+_REAL_DETECT_DOCKER_GID = workspace_env._detect_docker_gid
+
 
 def _git(args, cwd):
     return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
@@ -34,8 +38,10 @@ def _git(args, cwd):
 
 @pytest.fixture
 def no_docker_group(monkeypatch):
+    """No derived gid is available: no socket, no group, and the real derivation."""
     monkeypatch.delenv("DOCKER_GID", raising=False)
     monkeypatch.delenv(workspace_env.DOCKER_GID_OPTIONAL_ENV, raising=False)
+    monkeypatch.setattr(workspace_env, "_detect_docker_gid", _REAL_DETECT_DOCKER_GID)
 
     def missing(_name):
         raise KeyError("docker")
@@ -46,6 +52,7 @@ def no_docker_group(monkeypatch):
 class TestSocketDerivation:
     def test_docker_host_unix_socket_is_probed_first(self, monkeypatch):
         monkeypatch.delenv("DOCKER_GID", raising=False)
+        monkeypatch.setattr(workspace_env, "_detect_docker_gid", _REAL_DETECT_DOCKER_GID)
         monkeypatch.setenv("DOCKER_HOST", "unix:///run/docker-api/docker.sock")
         relay = Path("/run/docker-api/docker.sock")
         real_exists = Path.exists
