@@ -4738,7 +4738,9 @@ account AND the model.
 
 ## CTL-148 — ctl compact APPENDS the STATE section and resume-read reads the HEAD, so the newest state can be UNREACHABLE; rotation tests a different cap than the reader applies
 
-**State: OPEN — CONFIRMED LIVE 2026-12-18T21:05Z; found by an external design review, reproduced by me.**
+**State: FIXED (`43a17468f`, not yet lane-verified) — CONFIRMED LIVE 2026-12-18T21:05Z; found by an
+external design review, reproduced by me. Both witnesses are MUTANT-PROVEN (the first attempt's
+witness was vacuous: reverting the fix passed all 85 tests in the file).**
 
 **Two mechanisms, one failure.** `ctl-compact.py:934` writes
 `merged = current.rstrip("\n") + "\n\n" + section.rstrip("\n") + "\n"` — **the new section goes to the
@@ -4783,3 +4785,73 @@ would notice if a future role's shape pushed it past the tool's ~30000 limit.
 one; the reader's output must contain the NEWEST section's marker. Today it does not. (b) One
 assertion that runs the widest role WITH `RESUME_READ_BLOCK_EXTRA=1` and holds the output to
 `TOTAL + 1500`. Both are mutants that must die.
+
+## CTL-149 — the four identity axes (service/provider, account, model, harness) are CONFLATED in the registries, and a HARNESS NAME is used as a PROVIDER id; the labels read as accounts but encode a harness
+
+**State: OPEN — the operator raised it 2026-12-18; every clause below is measured in the tree at
+`88c047186`. This SUPERSEDES CTL-147's scope** (CTL-147 stays as the concrete probe symptom).
+
+**The operator's formulation, which the tree confirms:** *"codex:github2 is also wrong because the
+service/provider is openai, not codex. codex is a HARNESS! and volker vs github2 describes the ACCOUNT
+at a service. needs thorough refactor to strict logic boundaries of service/provider vs account vs
+model vs harness. we need unified declaration and usage."*
+
+**MEASURED — the four axes exist, and the registries mix them:**
+
+| Axis | Legal values today | Where declared |
+|---|---|---|
+| **harness** | `pi`, `claude`, `codex` | `capability.py:38` `HARNESS_DIALECTS` |
+| **provider** (the service) | `openai-codex`, `opendesign` | `providers.defaults.toml:18,35` |
+| **account** | `github2`, `volker`, `subscription`, `opendesign-*` | `accounts.defaults.toml:22,29,...` |
+| **model** | `gpt-6-luna`, `gpt-6.2-sol`, `deepseek-v4.1-flash-eco` | `routes.defaults.toml` per route |
+| **effort** | `minimal`…`max` | `capability.py` closed vocabulary |
+
+1. **A HARNESS NAME IS A PROVIDER ID.** `providers.defaults.toml:18` declares
+   `id = "openai-codex"`. `codex` is a **harness** (one of three). The service is OpenAI. So the id
+   names the *client* where the *server* belongs — the operator's exact objection, in the file.
+2. **ONE ACCOUNT ID UNDER TWO PROVIDERS.** `github2` is `openai-codex`'s account (`:31`) **and**
+   `opendesign`'s (`:49`); likewise `volker` (`:26`, `:44`). An account id is only unique *within* a
+   provider, but nothing in the registry or the route syntax says so.
+3. **THE LABELS ENCODE A HARNESS, NOT AN ACCOUNT.** `accounts.defaults.toml` has **9** labels, and
+   their prefixes are **4 different axes**: `codex`×4, `pi`×2, `opendesign`×2, `anthropic`×1.
+   `codex:github2` (provider openai-codex, seen through the codex harness) and
+   `pi:openai-codex-github2` (the SAME provider+account, through the pi harness) are **the same
+   subscription counted twice**, but the labels read as two accounts. Meanwhile `opendesign:github2`
+   uses the **provider** as the prefix — so the label prefix means harness in four rows and provider
+   in two. **One field, three meanings.**
+4. **`codex:opendesign-github2` is self-contradictory:** prefix `codex` (harness), suffix
+   `opendesign-github2` (provider-qualified account) — the same fact stated on two axes at once.
+5. **The route string does the same thing.** `deepseek-github2` = prefix `deepseek` (**not a
+   provider** — the provider is `opendesign`), suffix `github2` (an account id that also exists under
+   `openai-codex`). That is why `ctl-limits.sh --probe deepseek-github2` reported an **OpenDesign
+   API-key balance** while the operator was reading a **ChatGPT subscription** at 90%/98% (CTL-147).
+
+**Why this matters beyond tidiness:** every consumer that wants "the github2 subscription" has to
+know which of two providers and which of two harnesses is meant, and today that knowledge lives in
+**route strings, shell case arms, and an untracked host file.**
+`codex-impl.sh:275-318` re-implements the route→home/model table in Bash; `h-codex-review.sh:60-64`
+picks `sol` and then a home; `.env.controller.local:43` decides which account `sol` actually gets.
+`agctl` reads registries that do not say what the shell case arms assume. **Four places, one fact.**
+
+**FIX SHAPE (the operator asked for "unified declaration and usage", and this is the prerequisite for
+the review's Step 1 "one resolver" — which must not land first):**
+1. **Four separate vocabularies, never one field.** `harness`, `provider`, `account` (scoped to a
+   provider), `model` (scoped to a provider), with `effort` a closed set on the model/route.
+2. **Rename the provider** `openai-codex` → the SERVICE (`openai`, or `openai-chatgpt` to distinguish
+   the subscription plane from the API-key plane), and **`opendesign` stays a provider**. The harness
+   is `codex`. A provider id may never be a harness id, and a test should refuse one.
+3. **Account ids are PROVIDER-SCOPED**: `provider + account` is the key (`openai/github2`,
+   `opendesign/github2`). A bare `github2` in config must be a **REFUSAL** when two providers own it,
+   not a silent pick — that is the CTL-147 witness.
+4. **Labels become `provider/account`** (or `provider/account@harness` when a harness is genuinely
+   part of the identity), never a harness prefix on an account fact. Migration: keep reading the old
+   labels with a WARNING for one release, exactly as the registries already do for a legacy layer.
+5. **One declaration consumed by every consumer.** The shell case arms in `codex-impl.sh`,
+   `h-codex-*.sh`, `route-resolve.sh` must resolve through the registry (or a rendered projection of
+   it) rather than re-deriving the table; a test asserts the Bash-resolved home/model/effort equals
+   the registry's for every route.
+
+**This is a real refactor with a migration, not a rename.** It is worth doing BECAUSE the operator
+intends to replace the Bash with `agctl` (DEC-008): the axes are the vocabulary that replacement has
+to be built on, and every day the shell arms and the registries disagree is a day a route can mean
+two things. Recommended as the FIRST item after CTL-148, and as the gate for the review's Steps 1-3.
