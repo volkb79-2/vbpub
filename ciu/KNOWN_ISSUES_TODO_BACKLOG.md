@@ -766,7 +766,7 @@ entries.
 | CIU-253 | PKG-5's `/run/lock` ownership check refuses the STANDARD sticky world-writable `/run/lock` (mode 1777, `0o1777 & 0o022 == 0o022`), so every `ciu host enroll` fails on a normal host and the `enroll` lane cannot pass: the lock-directory guard treated world-writable as unsafe without asking whether the sticky bit protects it | High (blocks any ciu release whose gate runs the enroll lane) | FIXED and RELEASED 2026-12-17 in **ciu 7.29.0** (tag `ciu-v7.29.0` -> `4d36883e4`, promoted `679e842bc`; fix `fd6137fb2`, docs `0cf324a0e`); the enroll lane passed inside the release gate (`11 passed, 155 deselected`, verdict PASS) and the fix also ships in that release's `get.py` asset, which is where `installer/enroll.py` lives |
 | CIU-254 | A VENDORED ciu cannot find its own project root: `resolve_env_root` only tries `--root-folder` or a walk ABOVE the caller, and a vendored instance's root is BELOW it — so a consumer bundle invoked as documented (`<root>/bin/wp-aio init`, no `cd`) refuses `[no-ciu-root]` | High for any project that VENDORS ciu in its own root (blocks the documented install command) | FIXED IN THIS BRANCH (2026-12-18); S1.1b's vendored anchor (`<venv>/.ciu-root`, or the install root's unique marker child) sits between the flag and the walk at BOTH resolver sites, stale/inert by rule; READER only — no in-tree installer writes the opt-in marker |
 | CIU-256 | CIU-249 carve (c-ii)'s mode-transition sweep is handed `merged.get("services")`, the CIU **configuration** model, which has no top-level `services` key (services are phase entries: `[deploy.phases.phase_1] services = [{path,name,enabled}]`). It is therefore always empty, so no container passes the `service in selected` filter and the sweep removes **every container of the project — including the ones `docker compose up` created and waited healthy seconds earlier**. A mode run's one-shot job is killed before it writes its receipt, so the caller waits out its full timeout | **High — RELEASED DEFECT**: shipped in ciu 7.30.0 (`e3e4e75db`, contained in tag `ciu-v7.30.0`). Blocks EVERY `--mode` run; `wp-aio` is the only estate project with modes, so no wp-aio instance can complete `init`/`configure` on 7.30.0 | **FIXED-gating** (2026-12-18, `685eb85b0`; filed by the `wp-aio` project controller, measured on a published `wp-aio-v0.1.1` root) |
-| CIU-257 | `_detect_physical_repo_root`'s contract-2 fallback (`docker ps --format '{{.Label "devcontainer.local_folder"}}'`) returns a **same-value-for-every-repo_root** answer, so a NATIVE install at a non-mount path silently adopts ANOTHER project's physical root and identity: `get.py install` at `/srv/wp-aio-instance` (host, uid 0, none of this estate's devcontainers involved) generated `PHYSICAL_REPO_ROOT=/home/vb/volkb79-2/vbpub`, `INSTANCE_ID=cmqemn`, `DOCKER_NETWORK_INTERNAL=vbpub-cmqemn-network` — the vbpub COCKPIT's. The stack's hook bind `/wp-aio:ro` would have pointed at the wrong tree and its network would have collided with a RUNNING stack | **High for any native/standalone install**; silent, and it corrupts identity rather than failing | OPEN (filed 2026-12-18 by the `wp-aio` project controller, measured on the HOST while deploying a prod instance) |
+| CIU-257 | `_detect_physical_repo_root`'s contract-2 fallback (`docker ps --format '{{.Label "devcontainer.local_folder"}}'`) returns a **same-value-for-every-repo_root** answer, so a NATIVE install at a non-mount path silently adopts ANOTHER project's physical root and identity: `get.py install` at `/srv/wp-aio-instance` (host, uid 0, none of this estate's devcontainers involved) generated `PHYSICAL_REPO_ROOT=/home/vb/volkb79-2/vbpub`, `INSTANCE_ID=cmqemn`, `DOCKER_NETWORK_INTERNAL=vbpub-cmqemn-network` — the vbpub COCKPIT's. The stack's hook bind `/wp-aio:ro` would have pointed at the wrong tree and its network would have collided with a RUNNING stack | **High for any native/standalone install**; silent, and it corrupts identity rather than failing | **FIXED-gating** (2026-12-18, `0bd1b13e6`; filed by the `wp-aio` project controller, measured on the HOST while deploying a prod instance) |
 
 
 The approved milestone decisions and serial package order are in
@@ -8289,8 +8289,11 @@ every case `up` either refuses up front or `down` stops it, and the refusal text
 
 ## CIU-247 — A new nested CIU root is invisible to worktrees created before it existed
 
-**Status:** OPEN (filed 2026-12-11). Related: S16 committed-root enumeration, CIU-240 (`worktree
-rm` on nested roots). Severity: Moderate (blocks the branch-first workflow for any new stack).
+**Status:** **FIXED-gating** for the ENUMERATION face (2026-12-18, `fbdc15a96`, SPEC S16.12).
+The **second face** below (a root whose offset is absent from the primary checkout, `[S16.3]`)
+remains OPEN: its refusal now names both remedies, but deploying such a root from the worktree
+is still not supported. Filed 2026-12-11. Related: S16 committed-root enumeration, CIU-240
+(`worktree rm` on nested roots). Severity: Moderate (blocks the branch-first workflow for any new stack).
 
 **Observed** (consumer committed a new ciu root `wordpress-salvage/ciu.global.defaults.toml.j2` on
 branch `wpsalvage-fixture` in an existing worktree, ciu 7.28.0):
@@ -8333,6 +8336,20 @@ CIU derives the primary-worktree root as `main-checkout + offset` and requires i
 project that has no committed presence at that offset in the primary checkout can never deploy from
 any linked worktree — the docstring's worktree model assumes every root exists in the primary tree.
 This is the same design assumption as `root_entries` above.
+
+**Disposition (2026-12-18, `fbdc15a96`).** The staleness had TWO sources, both now gone: (1)
+`_committed_root_entries` enumerated the allocation-time set in the PRIMARY worktree at the record's
+fork-point commit, so a root committed on the LINKED worktree's branch afterwards could never enter
+`root_entries`; (2) that set is persisted at allocation and `_verify_unrecorded_nested_root_runtime`
+trusted it verbatim, while `ensure`'s ready fast path compared the recorded set against the SAME
+primary/fork-point derivation — the two agreed by construction, so `ensure` fast-returned ready and
+re-derived nothing. Now: the judged linked checkout's own HEAD joins the enumeration (offsets computed
+relative to the tree that produced them); runtime verification re-derives MEMBERSHIP from that
+checkout's own committed tree when the recorded set lacks the offset; `ensure` re-derives, prepares
+the newly visible root (its generated facts are written by that run) and persists the new set. S16
+is not weakened — a root the checkout does not commit still refuses, two entries for one offset are
+still ambiguous, and an unreadable checkout is a refusal (all three have witnesses). Remaining: the
+second face's DEPLOY support (below), which the `[S16.3]` refusal now names both remedies for.
 
 **Close when.** A fixture commits a new root on a branch of an existing worktree and brings its
 stack up with `ciu up --dir <stack>` unchanged; a worktree whose branch has no such root keeps
