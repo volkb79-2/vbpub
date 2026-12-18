@@ -3892,3 +3892,67 @@ sees: a lane-level `rc=124` that reads as "the change broke something", and a to
 returns at all. Neither names the lock, so the diagnosis cost is a whole session's worth of probing — as
 it was here. Worth a shared helper (`hold-lock-outside <file> <seconds>` printing the pid) that every
 test file can use instead of re-deriving this rule.
+
+## CTL-132 — nothing converts "idle AbOVE the compaction threshold" into a compaction for an INTERACTIVE Claude pane; `compact_at_tokens` has exactly ONE consumer and it is pi-only
+
+**State:** open, MEASURED 2026-12-18 on the wp-aio controller's own stop at `[18:53Z ctx 242k]` ·
+**Severity:** medium (a controller session ends a turn at 242k, sits idle, and is never compacted;
+the next turn re-reads the whole 242k cold, and if the session is instead picked up later the cache is
+gone and the operator pays both) · **Owner:** controller · **Links:**
+`context-policy.json` `controller.compact_at_tokens = 150000`, `pi-ctl/core.mjs:47,394` (the ONLY
+code consumer, `triggerSelfCompaction` at `:2044` called from `pi.on("agent_end")` at `:2300-2306`),
+`hooks/ctx-hooks.py:1859-1865` (the `stop` mode — prints a note and returns 0, never blocks),
+`ctl-keepalive.sh:206` (`ctx >= KEEPALIVE_CTX_MAX` → `skip … "compact instead"`, a SILENT skip),
+`.claude/settings.local.json` (hooks `Stop`/`PostToolUse`/`PreCompact` ARE registered for this repo)
+
+**What was measured, and the honest shape of the gap.** The operator asked: a session stopped at
+242k — was that not a good moment to compact, does the harness offer idle compaction, and why did the
+controller not self-compact? Answers, each checked rather than assumed:
+1. **`compact_at_tokens=150000` is honoured by exactly one code path, and it is pi.** `grep` over the
+   whole repo finds three files naming it: the policy file, a design doc, and `pi-ctl/core.mjs`. In
+   `core.mjs` the trigger is `pi.on("agent_end")` → `triggerSelfCompaction` → `ctx.compact(...)`, i.e.
+   the PI harness compacts ITSELF at `agent_end` when its own `getContextUsage` exceeds the threshold.
+   That is a working mechanical implementation — but it belongs to `pi-ctl`, so it does not exist for
+   an interactive Claude Code pane.
+2. **The Claude-side `Stop` hook runs and does NOT act.** `ctx-hooks.py`'s `stop` mode emits
+   `{"systemMessage": "[HH:MMZ ctx Nk]"}` and returns 0. It has the fill in hand at exactly the moment
+   the session goes idle (`[18:53Z ctx 242k]` is that message) and can neither block nor compact.
+   A `systemMessage` is not shown to a session that has stopped.
+3. **The keepalive treats above-threshold as "leave it alone".** `ctl-keepalive.sh:206` does
+   `skip "$name" "$sid" "context $ctx >= $KEEPALIVE_CTX_MAX: compact instead"` — it declines to keep a
+   warm cache, which is correct (a ping near the ceiling is waste), but the "compact instead" is a log
+   string. Nothing compacts.
+4. **The harness reads `autoCompactWindow` at process start**, and this repo's settings carry
+   `modelSettings.deepseek-v4.1-flash-eco.autoCompactWindow = 300000` with `--autocompact <auto|tokens>`
+   available on the CLI (`claude --help`). Whether the harness auto-compacts an IDLE session with no
+   further turn is NOT established here and must not be assumed: the observed session stopped at 242k,
+   well below 300k, and was never compacted, which is consistent with either "no idle trigger" or
+   "below its own window". The 300k harness window and the 150k `compact_at_tokens` are DIFFERENT
+   numbers serving different purposes (AGENTS.md:962 says the pressure ladder deliberately does not
+   read `autoCompactWindow`); a fix must not collapse them.
+
+**Wanted (mechanically, in the controller kit, not in a brief).** The missing link is a single one:
+`Stop` → "is the fill over `compact_at_tokens`?" → cause a compaction (or an operator-visible alert)
+instead of only printing a note. Concretely, in rough order of preference — the first two are the
+decisions this entry wants, and they are the controller's call, not an implementer's:
+1. **Extend the `Stop` hook to ACT**: at fill >= `compact_at_tokens`, emit the hook output that asks
+   for a compact (or write a durable "compaction due" marker that `ctl keepalive`/`ctl compact` picks up),
+   so an idle session past the threshold is compacted without a human. `stop` already has `fill`.
+2. **Make the keepalive's `"compact instead"` a verb**: the script already decides the session should be
+   compacted and already owns the pane-id/lock machinery. The blocking rule is absolute and already
+   documented: never compact a pane holding unsent operator text (the reason `ctl compact` refuses at
+   its PREFLIGHT). Any automated path must go through that same preflight, not around it.
+3. **Cover the interactive Claude class in whatever owns the trigger**, so pi-ctl and Claude agree from
+   ONE policy value rather than pi having a working path and Claude having none.
+**Do not build** a fourth ladder or a second threshold file for this. `compact_at_tokens` is already
+the owner; the defect is that one harness reads it and the other does not.
+
+**Interim rule (BINDING, and it is what actually cost this session):** a controller turn that ends while
+`[stop] ctx >= 150k` is a turn that should have handed to `ctl compact`. An agent that ended without
+compacting did not "forget an instruction" — there was no instruction and no mechanism; the `Stop` note
+told it the number in a message it never sees. The mechanical fix is what removes the dependence on
+agents remembering.
+
+**Related, and deliberately not merged into this entry:** AGC-65 (the cache TTL is not persisted per
+provider/model, so a keepalive cannot know how long warmth lasts) and CTL-62's remaining per-HOME
+admission clauses. Three separate defects in the same "the mechanical owner is missing" family.
