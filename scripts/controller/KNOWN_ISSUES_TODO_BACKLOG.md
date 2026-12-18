@@ -4483,3 +4483,52 @@ PRINTS the overflow passes on today's code — the report is already correct; it
 that is missing. **The second witness is the one that bites: assert that EVERY slice named in
 `over_effective_cap` is accepted by at least one `--move` selector, or explicitly marked unmovable.**
 That is a property, so the next slice added is covered without a new ticket.
+
+## CTL-143 — "raise the handover cap" CANNOT be done alone: the per-file caps are coupled to a BASH-INLINING budget, and the opt-in that solves it needs a witness the fixture cannot currently provide
+
+**State:** OPEN, MEASURED 2026-12-18 against `d2bc0769e` · **Severity:** medium (a documented
+recommendation that would make the overflow WORSE for every role if implemented literally) ·
+**Owner:** vbpub-ctl · **Links:** `scripts/controller/.env.controller:391` (`RESUME_READ_TOTAL`),
+`scripts/controller/resume-read.sh` (`fit_caps`), `scripts/controller/tests/test-resume-read.sh:544`
+(`TOTAL <= 28500`), the operator's 2026-12-18 caps proposal, AGC-71
+
+**The proposal was: handover 2,625 → ~5,000 B, STATE 13,125 → ~16,000 B, TOTAL 28,000 → ~34,000.** The
+first half is measured as impossible AS WRITTEN, and the measurement is arithmetic on code that
+exists rather than an opinion:
+- The Bash tool persists output above roughly 30,000 characters, so ONE call must stay under it.
+  `test-resume-read.sh:544` pins **`TOTAL <= 28500`** and 28,000 + ~1,500 B of markers measured on
+  2026-12-16 = 29,500. **Available headroom is 500 B, not 6,000.**
+- The plain-topic shape's caps sum to **exactly** `RESUME_READ_TOTAL` (3000+1500+3000+1200+2500+1500
+  +300+15000 = 28,000). A DECISIONS.md adds 4,000 on top, so `fit_caps` scales by 4000/32000 → BLOCK
+  **2625**, STATE **13125**. **That 2625/13125 is not a policy choice; it is the arithmetic of the
+  coupling.**
+- Therefore raising BLOCK to 5,000 with TOTAL held at 28,500 leaves 23,500 to share among every other
+  slice: STATE falls to about **10,800**, so a role with DECISIONS.md overflows STATE *sooner* than
+  it does today. Measured on real files 2026-12-18: agctl STATE 12,570, wp-aio 14,922, ciu 12,934.
+
+**The shape that CAN be both ways, and it is now implemented** (uncommitted, see below): the DECLARED
+cap keeps its value and stays IN `fit_caps`, so a default read is byte-identical; a sibling knob
+`RESUME_READ_CAP_BLOCK_EXTRA` is deliberately NOT in `fit_caps` and is inert unless the caller sets
+`RESUME_READ_BLOCK_EXTRA=1`, when the reader prints the tail the cap cut while the header still states
+the declared cap. **Measured:** default 25,835 B / 0 extra lines; opt-in 27,066 B (+1,231 = the 1,100
+knob plus two marker lines); knob set with no flag → byte-identical to default. The operator's own
+batching point is why this is cheap: the opt-in is a SECOND `resume-read.sh` call that a successor can
+BATCH with every other read, so it costs a read of a FILE, not another round trip.
+
+**THE OPEN HALF — the witness, and the reason this is a ticket rather than a commit.** The 200 B / 400 B
+fixture cannot exercise the opt-in because **the fixture's handover block fits 200 B**, so the branch
+that prints the tail never runs. A witness that SKIPS when the condition is absent was written first
+and then rejected by this estate's own rule (an untested branch is the thing the witness exists to
+stop), so the work is preserved as stash `5ccbdb3cae` with the reader change verified by direct
+measurement and by `test-resume-read.sh` passing on the unchanged fixture.
+
+**Correction needed, not a bigger fixture:** the existing assertion at `test-resume-read.sh:103`
+pins the block header to **`lines 6-9`**, so growing the fixture block shifts that number and the
+witness must be re-anchored on the block's SIZE rather than its line span. That is the one edit the
+next attempt should make first; trying to grow the block without it turned an unrelated assertion red
+(observed).
+
+**Witness to add:** one role whose handover block is over its cap, asserting (a) the default read has
+no extra and is byte-identical with the knob set or absent, (b) the opt-in prints a tail, (c) the extra
+is bounded by the knob, and (d) with the block WITHIN its cap the opt-in prints nothing (the vacuous
+direction).
