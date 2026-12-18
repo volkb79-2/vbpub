@@ -4074,3 +4074,45 @@ handover guard already uses, and the same reasoning applies verbatim.
 **Witness to write:** a fixture that (1) hand-writes a STATE section, (2) runs the compact with the identical
 text as its STATE element, (3) asserts a REFUSAL naming "ALREADY APPLIED" and that the file's byte count is
 unchanged; plus (4) a control that a DIFFERENT section with the SAME heading is accepted and appended once.
+
+## CTL-136 — `remote-gate.sh` cannot gate a project whose checkout is NOT this repository, so a controller role governing an external tree has no lane
+
+**State:** OPEN, MEASURED 2026-12-18 while bootstrapping the `rustdesk` controller role ·
+**Severity:** high (a whole class of role — a project in another checkout — cannot have its work gated at all, and the
+first thing a reader will try looks like it worked) ·
+**Owner:** controller · **Links:** `remote-gate.sh:299` (`project dir must be relative to the repo root and stay inside
+it`), `remote-gate.sh:326` (`$repo` = the kit checkout), `remote-gate.sh:877` (`git -C "$repo" worktree add --detach
+"$wt" "$sha"`), AGC-69 (the role-bootstrap half of the same use case), CTL-135 (NOT this entry — `8027a867f` used
+CTL-135 for a BRIEF-TEMPLATE rule without a backlog row; the next reader grepping CTL-135 finds two unrelated things)
+
+**ID note.** This is CTL-136, not CTL-135: the last FILED row is CTL-134, and CTL-135 is already a label in the tree
+(`scripts/controller/BRIEF-TEMPLATE.md:24`, "CHECK THE BASE CONTAINS EVERY FILE THE BRIEF NAMES (CTL-135)"), filed by
+commit `8027a867f` as a rule rather than a backlog row. Do not reuse 135 for this.
+
+**Measured.** The operator started a controller role whose governed tree is `/workspaces/vbpro/rustdesk-downloader`, a
+separate repository (`volkb79-2/vbpro`). Nothing in that tree is a vbpub project and it has no `run-gate.toml`.
+`remote-gate.sh <host> <project-dir> <lane> <sha>` refuses at line 299 for any `project-dir` that is absolute or contains
+`..`, and line 326 resolves `$repo` to the KIT checkout, so line 877 creates the throwaway gate worktree in the kit's
+repository, not the project's. There is therefore no argument shape today that gates an external checkout: the refusal
+is in code, not convention.
+
+**Wanted (the smallest honest shape; a design decision, not a one-line fix).** A separate `--project-root <abs>` that
+names a repository the kit may create a worktree in and whose `run-gate.toml` supplies the lane, while every existing rule
+stays intact:
+1. **Absolute roots are REQUIRED for this path and still refused for the default relative path**, so nothing that works
+   today changes behaviour.
+2. The **claim key stays `(project_dir, lane)`** with `project_dir` recorded as the ABSOLUTE root, so two different
+   projects (or a project and a same-named path elsewhere) cannot collide in admission.
+3. The **repo lock and worktree add/remove rules apply to THAT repository**; `CONTROLLER_REPO` stays the kit checkout.
+4. Do NOT key a lane by an absolute path while still gating the kit's tree — that looks like it gated the project and
+   is worse than the current refusal.
+
+**Interim (recorded so a successor does not re-invent it).** Until this verb exists, an external-tree unit is evidenced
+by an ACCEPTANCE RUN in that tree's own worktree (the project's own suite and a live bring-up), not by a registered lane.
+Vendoring the external tree into vbpub to get a lane today is REJECTED for this role (DEC-001: a mirror drifts from a
+live deployment tree).
+
+**Witness to write:** a fixture repo outside the kit checkout with its own `run-gate.toml`; assert `--project-root` gates
+THAT head (the run's `.wt`/meta records the external sha and the external repo path), that a relative `project-dir` still
+refuses an absolute root, and that two projects with the same lane name and different roots do not share an admission
+slot.

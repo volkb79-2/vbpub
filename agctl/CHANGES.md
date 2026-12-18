@@ -4,6 +4,7 @@ All notable changes to `agctl` are recorded here.
 
 ## [Unreleased]
 
+- AGC-68 corrects SEVEN help examples that could never run — `pi`'s three named a `check` subcommand the verb does not have, `auth`'s two named `reseed`, and `resume`'s two omitted the REQUIRED `--resume REF` — and adds `agctl/tests/test_help_examples_parse.py`, which parses EVERY example in the built registry (the 27 behind the five delegated verbs included) and floors both the total and the delegated share, so an emptied or shrunken registry cannot pass vacuously.
 - AGC-66 enables Claude Code with `anthropic` and `openai-compatible` dialects and derives provider dialect validation from the same capability table; shipped route defaults and effort values are unchanged.
 - AGC-61 adds `ctl state prune` for plan-bound, atomic multipart STATE section edits with protected pointers and before/after receipts.
 

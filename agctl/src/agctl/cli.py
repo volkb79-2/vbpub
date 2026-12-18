@@ -1106,8 +1106,8 @@ def build_cli(cli_identity: CliIdentity | None = None):
             "nothing",
             group="EXPLORATION",
             examples=(
-                "agctl resume impl-1 --prompt continue.md --cached-answer cached",
-                "agctl resume impl-1 --prompt continue.md --cached-answer unavailable "
+                "agctl resume --resume impl-1 --prompt continue.md --cached-answer cached",
+                "agctl resume --resume impl-1 --prompt continue.md --cached-answer unavailable "
                 "--cold-resume-allowed --cold-prompt restart.md",
             ),
             include_progress=False,
@@ -1191,8 +1191,8 @@ def build_cli(cli_identity: CliIdentity | None = None):
             "--apply only",
             group="EXPLORATION",
             examples=(
-                "agctl auth reseed --from-account codex:github2 --to-account pi:github2",
-                "agctl auth reseed --from-account codex:github2 --to-account pi:github2 --apply",
+                "agctl auth --from-account codex:github2 --to-account pi:github2",
+                "agctl auth --from-account codex:github2 --to-account pi:github2 --apply",
             ),
             include_progress=False,
             options=(
@@ -1236,9 +1236,9 @@ def build_cli(cli_identity: CliIdentity | None = None):
             "ready / invalid / not-configured / not-ready-other / unreachable (read-only)",
             group="EXPLORATION",
             examples=(
-                "agctl pi check",
-                "agctl pi check --json",
-                "agctl pi check --account pi:openai-codex-github2",
+                "agctl pi",
+                "agctl pi --json",
+                "agctl pi --account pi:openai-codex-github2",
             ),
             include_progress=False,
             options=(
