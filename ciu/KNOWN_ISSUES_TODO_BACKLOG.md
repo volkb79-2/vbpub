@@ -7124,7 +7124,8 @@ test.
 
 ## CIU-216 — `ciu worktree create` renders no `ciu.global.toml` when `DOCKER_HOST` is unset and the Docker socket is at a non-default path
 
-**Status:** OPEN (filed 2026-11-13; 2026-11-18 analysis: `ciu worktree create` without `--up` is prepare-only by design and never renders `ciu.global.toml` (CIU-161, `worktree.py` `_docker_network_exists`: "preparing a checkout does not need Docker"; with no Docker socket creation deliberately continues with an INFO instead of failing); only `ciu up` / `render` (`create --up`, `worktree up`) write it. The defect is therefore late and unnamed: the consumer that needs the rendered file (a run-gate exec-mode lane) fails on infrastructure without naming the missing file or the command that produces it; reshaped 2026-11-18 from "create must render it"); severity: minor, unclear late failure. Found in netcup-api-filter on CIU 7.25.0 (a clean environment with `env -i`, socket at a non-default path). Not re-reproduced on 7.25.1.
+**Status:** PARTIAL (filed 2026-11-13; its run-gate half is filed as **RG-343**
+in `run-gate-project/KNOWN_ISSUES_TODO_BACKLOG.md` and is not re-filed here; 2026-11-18 analysis: `ciu worktree create` without `--up` is prepare-only by design and never renders `ciu.global.toml` (CIU-161, `worktree.py` `_docker_network_exists`: "preparing a checkout does not need Docker"; with no Docker socket creation deliberately continues with an INFO instead of failing); only `ciu up` / `render` (`create --up`, `worktree up`) write it. The defect is therefore late and unnamed: the consumer that needs the rendered file (a run-gate exec-mode lane) fails on infrastructure without naming the missing file or the command that produces it; reshaped 2026-11-18 from "create must render it"); severity: minor, unclear late failure. Found in netcup-api-filter on CIU 7.25.0 (a clean environment with `env -i`, socket at a non-default path). Not re-reproduced on 7.25.1.
 
 **Observed.** `ciu worktree create` finished and created the checkout and its identity file, but the worktree had no `ciu.global.toml`, so run-gate lanes for it failed on infrastructure instead of on the code. Setting `DOCKER_HOST` to the socket, or copying a sibling's rendered file, restored it. The command printed no error.
 
@@ -7232,9 +7233,13 @@ No live host action is part of CIU-218.
 
 ## CIU-219 — the packaged ciu skills have no grammar or coverage oracle
 
-**Status:** OPEN (filed 2026-11-15 during the estate-wide skills refresh);
-severity: minor (documentation drift, no product behaviour). Contrast CMRU
-KI-171, which has the grammar half of this oracle and lacks the coverage half.
+**Status:** FIXED and merged (filed 2026-11-15 during the estate-wide skills
+refresh); severity: minor (documentation drift, no product behaviour). Fixed by
+`tests/tests/test_ciu219_skill_surface.py` (commit `ba03f3a13`): the grammar
+oracle (every documented command resolves to a registered verb path and uses
+only that path's options) and the coverage oracle (every registered leaf verb is
+documented or exempted with a NAMED covering skill), each witnessed failing in
+both directions against the packaged skills.
 
 **Observed.** `ciu skills install|check` bind the INSTALLED copy to the packaged
 one (`cli_extended.skills`), and that is all that is verified. No test parses the
@@ -7311,7 +7316,9 @@ supplies the close-when holder and guard evidence.
 
 ## CIU-221 — `ciu up --dir` applies no profile `topology_overrides` to the per-stack render
 
-**Status:** OPEN (filed 2026-11-18); severity: Medium. Split from CIU-208 and CIU-205: CIU-205 deliberately derived only the S3.12 selection facts for `ciu up --dir`, and the CIU-208 fix covers profile-mode `ciu up` only. CIU-208 is fixed on main (fix commit `8d8dd2ed3`, merged as `66db19734`), unreleased.
+**Status:** FIXED and merged (filed 2026-11-18; fix `4c4df0cd6` in
+`tests/tests/test_ciu_221_dir_topology_overrides.py`, SPEC S7.4 updated);
+severity: Medium. Split from CIU-208 and CIU-205: CIU-205 deliberately derived only the S3.12 selection facts for `ciu up --dir`, and the CIU-208 fix covers profile-mode `ciu up` only. CIU-208 is fixed on main (fix commit `8d8dd2ed3`, merged as `66db19734`), unreleased.
 
 **Observed.** `engine.single_stack_ciu_context` (`ciu/src/ciu/engine.py`, CIU-205) resolves the checkout's default selection and returns only the `ciu` facts (`selected_profiles`, `deployed_stacks`); its docstring says the profile's env/topology overrides and compose profiles are not applied. `ciu up --dir PATH` therefore renders the stack from the global chain on disk, so a template reading `topology.services.<name>.<key>` receives the disk-chain value even when the checkout's selected profile overrides it. Profile-mode `ciu up` carries the accumulated override into `engine.main_execution` after the CIU-208 fix (new `topology_overrides` parameter, deep-merged over the rendered chain's `topology`), but the `--dir` path passes none, so the two paths now disagree for the same selection. The limit is currently documented, not refused: `ciu/docs/SPEC.md` S3.12 item 1 says `--dir` "still applies no profile `env_overrides`, `compose_profiles` or `topology_overrides`" (the parenthetical there now points to S7.4 for the profile-mode behaviour).
 
@@ -7415,7 +7422,13 @@ decoration. The cli-extended floor is 0.8.0. Multi-line prefix, colour,
 
 ## CIU-225 — ciu's release gate still runs `cmru tester-gate`
 
-**Status:** OPEN (filed 2026-11-24); severity: Minor.
+**Status:** PARTIAL (filed 2026-11-24); severity: Minor. **Fixed half:** `ciu/cmru.toml`'s
+`[steps.run-tests]` coverage command is `run-gate ciu-gate --base origin/main`, the
+lane this repository declares, instead of `cmru tester-gate` + `run-ciu-tests.py`.
+**Open half, named and pinned:** the isolated `enroll` lane still runs through
+`cmru tester-gate` (needs a run-gate DinD sidecar or a host-mode lane, the P-core-11
+design note's decision), so a ciu release does NOT yet run entirely without that
+retired verb.
 
 **Observed.** `ciu/cmru.toml` runs the release gate through `cmru tester-gate`. cmru is retiring that verb (cmru KI-191): deprecated in the next cmru minor, removed in the next major with KI-182, and frozen until then.
 
@@ -7541,7 +7554,8 @@ precondition its foreign ownership now requires before the first directory exist
 
 ## CIU-228 — a relative `--dir` with `--root-folder` fails with `[no-ciu-root]`
 
-**Status:** OPEN (filed 2026-11-24, from vbpub-edge; judged a bug, not a vss limit); severity: Minor.
+**Status:** FIXED and merged (filed 2026-11-24, from vbpub-edge; fix `b08a8e06d`
+plus SPEC S1.1c, whose rule the CIU-254 package completed); severity: Minor.
 
 **Observed.** `ciu up --dir voice-screen-share/fluxer-server --root-folder <checkout>` fails with `[no-ciu-root]`; the root and `--dir` appear to be joined twice. `--dir` alone, from the checkout root, works. SPEC S1.1 says an explicit `--root-folder` wins and that the walk starts at "cwd or --dir". It does not define how a RELATIVE `--dir` resolves when `--root-folder` is given (relative to the cwd, or to the root).
 
