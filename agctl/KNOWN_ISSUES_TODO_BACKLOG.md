@@ -4282,16 +4282,26 @@ stating which behaviour each test pins.
 
 ## AGC-64 — `pi-impl.sh --report <path>` is CHECKED but never COMMUNICATED: a run that writes a perfect report to the wrong path is stamped `NO-REPORT`
 
-**State:** OPEN (filed 2026-12-17 by vbpub-ciu, measured on two consecutive runs) · **Severity:** medium
+**State:** HALF 1 FIXED AND MERGED, **HALF 2 OPEN** — re-measured 2026-12-18 on `origin/main` by
+ancestry, not from this heading. Half 1 (tell the agent the path) is `28435bf55`, ON `origin/main`
+(`git merge-base --is-ancestor` verified), with its witness `0bc408aa8`: the launch now appends
+"Your report MUST be written to exactly this path, creating its directory if needed: $report_path"
+to BOTH `prompt_text` and `continue_prompt` (`pi-impl.sh:1492-1494`), and `test-pi-impl.sh` asserts
+the launched prompt names the exact `--report` path. **Half 2 is NOT done:** the label is still a
+bare `echo NO-REPORT` (`:1824`, formerly `:1810`) with no "a report exists elsewhere" discriminator,
+so the two-opposite-states-one-label defect stands. · **Severity:** medium
 (it mislabels a SUCCESSFUL run as a missing report, and the label is what a controller reads first) ·
 **Owner:** vbpub-agctl · **Links:** `scripts/controller/pi-impl.sh:350-352` (accepts and validates the
-path), `:1810` (the existence check that produces the label), `:34` (the `NO-REPORT` definition),
+path), `:1824` (the existence check that produces the label), `:34` (the `NO-REPORT` definition),
+`:1492-1494` (the HALF-1 fix),
 `scripts/controller/pi-impl.sh` (usage text, line 5 and the `--report` paragraph at ~line 42)
 
 **The defect.** `--report` takes an ABSOLUTE path, refuses a relative one (`:351`), and at the end
-stamps `NO-REPORT` when that file is absent (`:1810`). **Nothing ever puts the path into the agent's
-prompt.** Measured: `grep -n report_path` returns 7 hits and not one of them emits the value into any
-prompt or text file — the only non-mutating use is the absolutism check. So the agent learns the
+stamps `NO-REPORT` when that file is absent (`:1824`). **~~Nothing ever puts the path into the agent's
+prompt.~~ SUPERSEDED 2026-12-18 — half 1 landed at `:1492-1494`; read the State line first.** The
+measurement below is the ORIGINAL 2026-12-17 observation and is kept because it is what the fix
+answers. Measured then: `grep -n report_path` returned 7 hits and not one of them emitted the value
+into any prompt or text file — the only non-mutating use was the absolutism check. So the agent learns the
 expected path ONLY from the brief a controller wrote by hand, and if that brief names it RELATIVELY
 (as mine did: `` `reports/PKG-8-report.md` ``, a path relative to an unspecified root) the agent
 chooses its own location — a sane choice inside its worktree — writes a complete, high-quality
