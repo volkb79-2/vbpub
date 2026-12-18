@@ -124,7 +124,7 @@ def test_normal_mode_publishes_the_site() -> None:
     """Witness for the next test: the mode branch really does remove a surface."""
     wordpress = _compose("normal")["services"]["wordpress"]
     assert wordpress["labels"]["traefik.enable"] == "true"
-    assert wordpress["labels"]["traefik.http.routers.wp-aio-web.rule"] == "Host(`wp-aio.example.test`)"
+    assert wordpress["labels"]["traefik.http.routers.wp-aio-test-web.rule"] == "Host(`wp-aio.example.test`)"
     assert wordpress["networks"] == ["private", "ingress_public"]
 
 
@@ -134,7 +134,7 @@ def test_normal_mode_publishes_the_site() -> None:
 
 
 def _rule(compose: dict[str, Any]) -> str:
-    return compose["services"]["wordpress"]["labels"]["traefik.http.routers.wp-aio-web.rule"]
+    return compose["services"]["wordpress"]["labels"]["traefik.http.routers.wp-aio-test-web.rule"]
 
 
 def test_multi_host_rule_is_valid_traefik_grammar() -> None:
