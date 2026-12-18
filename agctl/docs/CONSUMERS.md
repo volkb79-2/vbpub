@@ -6,6 +6,17 @@ each rule is in [`DESIGN-GUIDE.md`](DESIGN-GUIDE.md); the context formulas are i
 [`README.md`](../README.md). The launch registry contract is
 `docs/design/agctl/DESIGN.md` §5.
 
+**Start here for the two docs that are CANONICAL and must not be restated:**
+
+- [`HARNESSES.md`](HARNESSES.md) — the feature comparison per harness (Claude Code vs pi):
+  launch, gates, context pressure, compaction, the prompt cache. It states a gap you must know
+  before planning pi work: **the shipped code supports `pi` only**
+  (`agctl/src/agctl/capability.py:36`), while Claude is the estate's first-grade harness by
+  operator decision. All three shipped routes declare `harnesses = ["pi"]`.
+- [`CONTROLLER-PRIMER.md`](CONTROLLER-PRIMER.md) — the canonical prompt an operator pastes to
+  bring a fresh controller session into its role. General by design (no project, package or sha):
+  it tells the session which slices to read, what the toolkit is for, and which rules bind.
+
 ## 1. Where the files are read from (do nothing for a first run)
 
 The three shipped defaults are **package data**, so a fresh install already works: create no
