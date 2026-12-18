@@ -33,28 +33,36 @@ def test_detect_env_type_defaults_to_native_without_markers(monkeypatch) -> None
         }
 
 
-def test_detect_docker_gid_uses_existing_first_socket(monkeypatch) -> None:
-    """Without an explicit GID, the first existing Docker socket supplies it."""
+def test_detect_docker_gid_uses_the_client_default_socket(monkeypatch) -> None:
+    """Without DOCKER_HOST the Docker client's own default socket wins (CIU-160).
+
+    The classic order is the socket a plain client talks to first
+    (``/var/run/docker.sock``), then the ``docker-host.sock`` relay mount — so a
+    host with both derives the group of the endpoint the client would actually
+    use, not of a relay it may not mount.
+    """
     monkeypatch.delenv("DOCKER_GID", raising=False)
-    monkeypatch.delenv("DOCKER_HOST", raising=False)  # CIU-161: probed first when set
-    first_socket = Path("/var/run/docker-host.sock")
-    second_socket = Path("/var/run/docker.sock")
+    monkeypatch.delenv("DOCKER_HOST", raising=False)
+    default_socket = Path("/var/run/docker.sock")
+    relay_socket = Path("/var/run/docker-host.sock")
+
+    assert workspace_env._docker_socket_candidates() == [
+        str(default_socket), str(relay_socket),
+    ]
 
     real_exists = Path.exists
 
-    def first_socket_exists(path: Path) -> bool:
-        if path == first_socket:
+    def both_exist(path: Path) -> bool:
+        if path in (default_socket, relay_socket):
             return True
-        if path == second_socket:
-            return False
         return real_exists(path)
 
     def controlled_stat(path: Path, *args, **kwargs):
-        assert path == first_socket
+        assert path == default_socket, "the client default socket is probed first"
         return SimpleNamespace(st_gid=24680)
 
     with (
-        patch.object(Path, "exists", first_socket_exists),
+        patch.object(Path, "exists", both_exist),
         patch.object(Path, "stat", controlled_stat),
     ):
         assert workspace_env._detect_docker_gid() == "24680"

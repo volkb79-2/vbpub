@@ -355,13 +355,16 @@ def test_generate_ciu_env_detects_the_declaration_when_the_caller_does_not(
 
     With no candidate socket and no `docker` group, the placeholder can only
     come from the DECLARATION (without detection the gid derivation raises),
-    and it has to land in BOTH destinations, because the machine-facts record is
-    what later seeds the environment.
+    and it has to land in the machine-facts record, because that record is what
+    later seeds the environment (CIU-160 removed the ``ciu.env`` export of
+    ``DOCKER_GID``; that file is no longer one of the destinations).
     """
     root = _write_root(tmp_path, offline=True)
 
     env_path = we.generate_ciu_env(root)
 
-    assert we.parse_workspace_env(env_path)["DOCKER_GID"] == we.OFFLINE_GID_PLACEHOLDER
+    assert "DOCKER_GID" not in we.parse_workspace_env(env_path), (
+        "CIU-160: the ciu.env writer emits no DOCKER_GID key"
+    )
     assert we.read_generated_machine_facts(root)["docker_gid"] == we.OFFLINE_GID_PLACEHOLDER
     assert _daemon_calls(no_docker_socket) == []
