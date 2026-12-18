@@ -10,9 +10,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import procutil
 from .cli_utils import CiuArgumentParser, cli_error, get_cli_version
 from .config_constants import GLOBAL_CONFIG_DEFAULTS, WORKSPACE_ENV
-from . import procutil
 
 def _resolve_repo_root_cli(define_root: Path | str | None, start_dir: Path) -> Path:
     """Resolve the repo root for a CLI verb, or exit cleanly on refusal (S1.1).
