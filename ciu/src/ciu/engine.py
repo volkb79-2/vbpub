@@ -2916,7 +2916,17 @@ def main_execution(
         os.environ["REPO_ROOT"] = str(repo_root)
 
         if ciu_context is None and derive_ciu_context:
-            ciu_context = single_stack_ciu_context(repo_root, working_dir)
+            # CIU-221: the `--dir` path resolves the checkout's default
+            # selection ONCE, exactly as profile mode does, and carries the
+            # profile's accumulated topology_overrides into the render below.
+            # An explicit `topology_overrides` argument (profile mode,
+            # CIU-208) is the resolved profile's own answer and is never
+            # overridden by this derivation.
+            ciu_context, derived_topology = single_stack_selection(
+                repo_root, working_dir,
+            )
+            if topology_overrides is None and derived_topology:
+                topology_overrides = derived_topology
 
         # ---- Step 2: render global chain (S3.3) ----
         print("[STEP 2/17] Rendering global configuration...", flush=True)
@@ -3672,17 +3682,24 @@ def main_execution(
         _restore_mode_env(mode_env_saved)
 
 
-def single_stack_ciu_context(repo_root: Path, stack_dir: Path) -> dict:
-    """S3.12 facts for a single-stack ``ciu up --dir`` (CIU-205).
+def single_stack_selection(repo_root: Path, stack_dir: Path) -> tuple[dict, dict]:
+    """The S3.12 facts AND the profile's ``topology_overrides`` for ``--dir``.
 
     ``selected_profiles`` comes from the same default resolution as a plain
     ``ciu up`` (``deploy.resolve_profiles`` with no CLI names, which honours
     ``[ciu.instance] service_profiles``); ``deployed_stacks`` is exactly this
-    stack, repo-relative, as for ``ciu dev``. Only the facts are derived: the
-    profile's env/topology overrides and compose profiles are not applied on
-    this path (the ``--dir`` scope of CIU-205 is unchanged). Profile-mode
-    ``ciu up`` does apply the topology override (CIU-208,
-    ``main_execution(topology_overrides=...)``).
+    stack, repo-relative, as for ``ciu dev``.
+
+    The second element is the resolved profile's ACCUMULATED
+    ``topology_overrides`` (S7.4). CIU-221: ``ciu up --dir`` renders the stack
+    from the global chain on disk, so without it the two paths DISAGREE for
+    the same selection. It is returned, never applied here: the caller
+    deep-merges it over the chain THAT render produced, exactly as
+    profile-mode ``ciu up`` does (CIU-208 / ``main_execution(topology_overrides
+    =...)``), so a nested chain layer the profile does not override keeps its
+    value. ``--dir`` still applies no profile ``env_overrides`` or
+    ``compose_profiles`` — that is a separate, deliberately open decision
+    (CIU-221).
     """
     from . import deploy
     from .deploy_pkg import profiles as profiles_pkg
@@ -3692,7 +3709,21 @@ def single_stack_ciu_context(repo_root: Path, stack_dir: Path) -> dict:
     global_config = deploy.load_global_config(root, write_rendered=False)
     profile = deploy.resolve_profiles(global_config, None)
     relative = stack.relative_to(root).as_posix()
-    return profiles_pkg.render_ciu_context(profile, [{"path": relative}])
+    return (
+        profiles_pkg.render_ciu_context(profile, [{"path": relative}]),
+        dict(profile.topology_overrides),
+    )
+
+
+def single_stack_ciu_context(repo_root: Path, stack_dir: Path) -> dict:
+    """The S3.12 ``ciu.*`` facts alone, for a single-stack ``ciu up --dir``.
+
+    A thin wrapper over :func:`single_stack_selection` for callers that need
+    only the template/hook facts. The engine's ``--dir`` path uses the
+    two-value form so it can carry the profile's ``topology_overrides`` too
+    (CIU-221).
+    """
+    return single_stack_selection(repo_root, stack_dir)[0]
 
 
 def prepare_stack(
