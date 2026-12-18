@@ -12,6 +12,7 @@ import tomllib
 
 import pytest
 
+from agctl import capability as ag_capability
 from agctl import config as ag_config
 from agctl import providers as ag_providers
 
@@ -83,6 +84,34 @@ def test_a_document_declaring_no_provider_is_an_empty_registry(tmp_path):
     registry = ag_providers.load(_write(tmp_path, "schema_version = 2\n"))
 
     assert registry.providers == {}
+
+
+def test_provider_dialects_are_the_capability_dialect_vocabulary():
+    expected = frozenset({"openai-codex", "openai-compatible", "anthropic"})
+    pair_dialects = frozenset(
+        dialect
+        for dialects in ag_capability.HARNESS_DIALECTS.values()
+        for dialect in dialects
+    )
+
+    assert pair_dialects == expected
+    assert ag_capability.DIALECT_NAMES == expected
+    assert ag_providers.DIALECTS is ag_capability.DIALECT_NAMES
+    assert ag_providers.DIALECTS == expected
+
+
+def test_anthropic_provider_dialect_loads_from_a_real_registry_file(tmp_path):
+    text = """
+schema_version = 2
+
+[[provider]]
+id = "anthropic"
+kind = "anthropic-subscription"
+api_dialect = "anthropic"
+"""
+    registry = ag_providers.load(_write(tmp_path, text))
+
+    assert registry.providers["anthropic"].api_dialect == "anthropic"
 
 
 def test_an_absent_registry_file_refuses_naming_the_path(tmp_path):
@@ -220,8 +249,7 @@ api_dialect = "anthropic-messages"
     message = str(raised.value)
     assert str(tmp_path / "providers.toml") in message
     assert "dark" in message
-    assert "openai-codex" in message
-    assert "openai-compatible" in message
+    assert "the valid dialects are: anthropic, openai-codex, openai-compatible" in message
 
 
 @pytest.mark.parametrize("effort", ["maximum", "HIGH", "lo"])

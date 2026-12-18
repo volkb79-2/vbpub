@@ -138,10 +138,12 @@ Both files are `schema_version = 2`, an **array of tables**. Every entry names i
   configuration error naming the file, the version found and the arrays to write instead. It
   is never auto-migrated: a silent rewrite would turn a deliberate operator decision into an
   invisible edit.
-- **Capability is checked per `(harness, api_dialect)` pair.** Only the pairs an adapter really
-  exercises are enabled — `pi` with `openai-codex` and `pi` with `openai-compatible` in this
-  milestone. Claude Code and Codex have no enabled pair yet, so a route listing them is
-  refused with the accepted pairs named. Protocol compatibility alone proves nothing.
+- **Capability is checked per `(harness, api_dialect)` pair.** Pi is enabled with
+  `openai-codex` and `openai-compatible`; Claude Code is enabled with `anthropic` and
+  `openai-compatible`; Codex has no enabled pair yet. Refusals name the rejected pair and all
+  accepted pairs. The [harness matrix](docs/HARNESSES.md#1-launch-and-drive-a-session) lists the
+  closed vocabulary; the [design guide](docs/DESIGN-GUIDE.md#the-capability-table-refuses-instead-of-trusting-configuration-design-52)
+  explains why compatibility is not inferred from protocol names.
 - **No id needs quoting, ever.** Entries are array elements, and an `id` is a value rather
   than a dotted table key, so TOML has nothing to split — the retired rule that a dotted id
   had to be quoted (`[provider."gpt-6.2-sol"]`, because `[provider.gpt-6.2-sol]` splits into
