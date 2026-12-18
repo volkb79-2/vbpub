@@ -21,6 +21,58 @@ the technical detail below it.
 
 ## [Unreleased]
 
+### Fixed
+- **CIU-257 — a native install adopts ANOTHER project's physical root, instance id and network.**
+  `_detect_physical_repo_root`'s contract-2 fallback returned the first non-empty
+  `devcontainer.local_folder` label unconditionally. That label is a
+  same-value-for-every-`repo_root` answer describing the Docker daemon's CONTAINER origin, so a
+  native bundle install at a path the host mount table does not know (measured: `/srv/...`) took
+  another project's repository as `PHYSICAL_REPO_ROOT`, and `_compute_network_name` derived that
+  project's `INSTANCE_ID` and the network name of a stack that was already RUNNING from it. The
+  label is now accepted only when it is a real ANCESTOR of `REPO_ROOT` (a worktree under the
+  checkout the container was created from — the devcontainer case, which keeps working); any other
+  label is REJECTED and reported once, naming `PHYSICAL_REPO_ROOT` as the explicit override, and the
+  identity falls through to `PHYSICAL_REPO_ROOT == REPO_ROOT` (S1.9). SPEC S2.7 now states the
+  precedence exactly. A failed `docker ps` is still no label at all, and its diagnostics are never
+  read as a path.
+- **CIU-247 — a nested CIU root committed later is invisible to a worktree that predates it.**
+  The family record's `root_entries` is the ALLOCATION-TIME enumeration of the PRIMARY worktree at
+  the record's fork point, and the runtime verification trusted it verbatim: a CIU root committed on
+  the worktree's branch afterwards produced `[S16] nested CIU root ... has 0 committed runtime
+  entries; expected exactly one` even with an explicit `--root-folder`, and `ciu worktree ensure`
+  fast-returned ready on the same stale set. The judged linked checkout's own `HEAD` is now part of
+  the enumeration, runtime verification re-derives membership from that checkout's own committed
+  tree when the recorded set has no entry, and `ensure` re-derives (preparing and persisting the
+  newly visible root). S16 is not weakened: a root the checkout does not commit still refuses (now
+  naming both remedies), two entries for one offset are still ambiguous, and an unreadable checkout
+  is a refusal rather than an empty answer. SPEC has a new S16.12. The CIU-247 second face (a root
+  whose offset is absent from the primary checkout, S16.3) is unchanged apart from its refusal now
+  naming both remedies.
+
+#### Adoption / Migration Notes
+
+- **Native / standalone installs need no override any more.** Before this change, a host install at
+  a path outside the mount table silently adopted whichever devcontainer origin the local Docker
+  daemon reported; the workaround was to export `PHYSICAL_REPO_ROOT=<install root>` on EVERY ciu
+  invocation (including the ones `bootstrap.sh` runs). That is no longer necessary: with no
+  override, the install's identity is the install root. If you are shaped like that and you have
+  `PHYSICAL_REPO_ROOT` pinned in a wrapper, you may remove it — a correct pin changes nothing, and
+  a stale one is still caught by mountinfo when mountinfo answers. If your install really IS
+  physically somewhere else, keep the override; the rejection message now names it.
+- **Devcontainer consumers: no action.** A root inside the labelled origin folder (including every
+  linked worktree under that folder) still takes that folder as its physical root. A devcontainer
+  whose mountinfo cannot be read at all, and whose configured origin folder is NOT a path ancestor
+  of the container path, now gets `PHYSICAL_REPO_ROOT == REPO_ROOT` instead of the label; set
+  `PHYSICAL_REPO_ROOT` explicitly if that container's host path matters.
+- **Existing CIU-managed worktrees: no action, one behaviour change to expect only if you act.** A
+  worktree whose branch gains a CIU root now sees it on the next `ciu worktree ensure` (which
+  prepares and records it) and on any runtime verification, without recreating the worktree.
+  Nothing is re-derived on ordinary read-only verbs.
+- **Roots that exist only on a worktree branch (CIU-247 second face) still cannot be deployed**
+  where the primary checkout has no root at that offset: the `[S16.3]` refusal is unchanged in
+  outcome, but it now names the two remedies (land the marker on the primary checkout, or create the
+  worktree from a base that contains it).
+
 <!-- cmru: release history -->
 
 ## [7.31.0] - 2026-12-18
