@@ -4116,3 +4116,64 @@ live deployment tree).
 THAT head (the run's `.wt`/meta records the external sha and the external repo path), that a relative `project-dir` still
 refuses an absolute root, and that two projects with the same lane name and different roots do not share an admission
 slot.
+
+## CTL-137 — `ctl compact` certifies a payload against the cap it READ, not the cap a successor's reader USES: its `within_cap` is a lie whenever `fit_caps` scaled the role down
+
+**State:** OPEN, MEASURED 2026-12-18 on the controller's own compaction receipt · **Severity:** high (the verb whose
+one job is to tell a controller "your persistence is inside its cap" reports `true` about a file the successor is
+already reading cut) · **Owner:** controller · **Links:** `ctl-compact.py:183-197` (`read_caps`, three `RESUME_READ_CAP_*`
+keys and no knowledge of scaling), `ctl-compact.py:524-525` and `:550` (the `cap`/`within_cap` receipts),
+`resume-read.sh:102-112` (`fit_caps`), `.env.controller:391` (`RESUME_READ_TOTAL=28000`)
+
+**Measured.** The 10:52Z compaction reported `state: {bytes: 11618, cap: 15000, within_cap: true}` and a handover block
+`within_cap: true` at 2975 B under `cap: 3000`. Running the reader on the same files immediately after printed
+`STATE.md (11618 B, cap 13125 B)` and `newest RESUME HERE #132 block, lines 1-36 (2975 B, cap 2625 B)` — so the block was
+**350 B past the reader's cap while the verb certified it inside its own**. A role WITH a `DECISIONS.md` prints nine
+slices whose declared caps sum to 32000; `fit_caps` computes `scale = 4000` against `RESUME_READ_TOTAL=28000` and yields
+STATE 13125, PLAN 1312, DECISIONS 3500, BLOCK 2625, UPDATES 1050, SUCCESSOR 1312, PRIME 2625, HEADINGS 262, SECTION8 2187.
+
+**Cause.** Two cap vocabularies, one of them wrong. `read_caps()` reads the CONFIGURED caps as written; the reader applies
+`fit_caps` to them first. A tool that reports against the configured number is correct only for a role whose caps sum
+inside the budget (the plain topic with no `DECISIONS.md`) and wrong for every role that has one — which is most.
+
+**Why it matters more than a notice.** This is the tool that the operator's pre-compaction decision depends on. A
+controller asks it whether its state is fine, is told yes, and compacts; the successor then reads a fraction. The
+compaction receipt is the one place the truth belongs.
+
+**Witness to write:** compact a payload on a role with a `DECISIONS.md` and assert the receipt's `cap` equals the number
+`resume-read.sh` PRINTS for the same file; assert a 2975 B block under a configured 3000 is reported OUTSIDE its
+effective 2625 cap; assert a role with no `DECISIONS.md` (no scaling) still reports the configured caps, so the fix
+cannot be "always print the smaller number".
+
+## CTL-138 — the persistence notifier speaks a different vocabulary than the reader: it reports `plan.yaml` ZERO times, uses a 24576 B whole-file threshold that is not a read cap, and resolves a role's STATE.md to a different FILE than `resume-read.sh`
+
+**State:** OPEN, MEASURED 2026-12-18 · **Severity:** high (the only notifier aimed at controller persistence is silent
+about the worst instance and reports a file no successor reads) · **Owner:** controller · **Links:**
+`ctl-hygiene.sh:156-158` (`handoff_rules` file list), `:170-171` (H2's `24576`), `:75-77` (D1's own rationale),
+`resume-read.sh:133-145` (`session_dir`), `:282-300` (`read_topic`)
+
+**Measured, three ways.**
+1. `grep -c 'plan.yaml' ctl-hygiene.sh` = **0**. The reader truncates `plan.yaml` hardest: `agctl` 16,746 B under cap
+   1312 (**92%** invisible), `ciu` 35,437 B (**96%**), `wp-aio` 15,380 B (**91%**), `truenas` 8,716 B (**84%**).
+2. H2 fires at a literal **24576 B**. STATE is read at 13125 B, so a 13,000 B STATE passes H2 and is 900 B over its
+   real cap; a 40 kB HANDOFF is reported while only 2625 B of it is ever read. D1's threshold was fixed to READ
+   `RESUME_READ_CAP_DECISION_FILE` from `.env.controller` for exactly this reason; STATE and PLAN were not.
+3. Hygiene and the reader name ONE path and read TWO files. For `cmru` (session row `1b51f133-...`), hygiene reports
+   `.controller-state/cmru/STATE.md` at **144,558 B** (mtime 2026-12-10) while the reader prints
+   `.controller-state/sessions/1b51f133-.../STATE.md` at **14,565 B** (2026-12-17). So the report describes a file no
+   successor reads and says nothing about the one that is. H1/H2 enumerate `<state>/<role>/STATE.md` directly and never
+   consult `session_dir()`.
+
+**Why it matters.** D1's own comment (`:75-77`) says it reports a share against the reader's cap "because reporting a
+file as fine when every successor read already truncates it is the defect D1 exists to catch". The rule that comment
+describes was written, then scoped to `DECISIONS.md` only. The same defect sits unfixed in the two files the reader cuts
+hardest.
+
+**Fix shape (do not build a second reader).** One cap authority shared with the reader (see CTL-137), and the notifier
+reports PLAN / STATE / newest-block geometry for every derived role under the reader's own resolution. H1/H2 stay —
+they report different true facts (block count, whole-file size) — but their wording must not imply they are read caps.
+
+**Witness to write:** a role with a `plan.yaml` over its effective cap produces a finding naming plan.yaml (today the
+file is mentioned zero times); a role with a session row whose session STATE differs from its central STATE makes the
+notifier and the reader name the SAME path; a STATE of 13,000 B under a 15000 configured cap on a role that scales to
+13125 produces a finding, while the same file on an unscaled role stays quiet.
