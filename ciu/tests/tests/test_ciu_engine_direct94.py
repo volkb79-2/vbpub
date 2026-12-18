@@ -57,8 +57,8 @@ def test_shipped_override_uses_scoped_project_guard_and_returns_interrupted(monk
     monkeypatch.setattr(
         engine,
         "ensure_workspace_network",
-        lambda *, auto_connect, verify_managed_instance: observed.setdefault(
-            "network", (auto_connect, verify_managed_instance)
+        lambda *, auto_connect, verify_managed_instance, **kwargs: observed.setdefault(
+            "network", (auto_connect, verify_managed_instance, kwargs.get("plan_only"))
         ),
     )
     monkeypatch.setattr(engine.composefile, "compose_process_env", lambda *_args, **_kwargs: {})
@@ -78,7 +78,10 @@ def test_shipped_override_uses_scoped_project_guard_and_returns_interrupted(monk
     )
 
     assert observed == {
-        "network": (False, True),
+        # CIU-162: `run_shipped` is a real (non-dry) run -- `dry_run` defaults to
+        # False and this test does not pass it -- so engine.py:3850's
+        # `plan_only=dry_run` is False.
+        "network": (False, True, False),
         "guard": (stack.resolve(), "project-prod-stack"),
     }
     assert result["status"] == "interrupted"
