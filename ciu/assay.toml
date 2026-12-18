@@ -45,7 +45,7 @@ argv = [
 # get.py drift guard and render tests (test_ciu_host_enroll.py, test_getpy_enroll.py)
 # can import cmru and FAIL, not skip, when it is missing. cli-extended is NOT on the
 # path (AC-25): the tester image installs the released wheel, which is what ciu
-# declares (`cli-extended>=0.8.0`) and what the lane must test against. The CLI
+# declares (`cli-extended>=0.8.1`) and what the lane must test against. The CLI
 # resolves its version from a stand-in dist-info that tests/conftest.py provides
 # (the image installs cli-extended but not ciu). Coverage stays scoped to ciu
 # (--cov=ciu above; source_roots = ["src"] below).

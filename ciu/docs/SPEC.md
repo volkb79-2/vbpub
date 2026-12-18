@@ -2056,7 +2056,7 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
     **This branch is a NAMED WORKAROUND with a removal condition:** it is
     deleted in a later package once a released `cli-extended` installs the
     caller's signal handler inside the worker (CLI-EXT-51) and that release is
-    what CIU's gate image and `cli-extended>=0.8.0` floor carry. Until then the
+    what CIU's gate image and `cli-extended>=0.8.1` floor carry. Until then the
     reap is REQUIRED evidence, not a leftover.
 - **S8.2** The compose process environment is exactly: `os.environ`
   (facts seeded from the generated TOML tables, never from `ciu.env`) + `PWD` +
