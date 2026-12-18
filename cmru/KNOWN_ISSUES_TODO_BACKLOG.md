@@ -5837,3 +5837,73 @@ bundle that vendored 7.29.0 plans a release when the provider publishes 7.30.0, 
 untouched.
 **Relation to KI-248:** both are "declared machinery nobody declared". KI-248 is a feature switched
 off; KI-249 is a signal that cannot see a boundary. Neither needs a new release mechanism.
+
+## KI-250 - the tester-* images hand-pin their own tools by Dockerfile URL, and cmru can resolve only OCI tags, not wheels
+
+**Status:** OPEN (2026-12-18), from OPERATOR DIRECTION relayed by `vbpub-ciu`. Partially built —
+this item records precisely what exists, what does not, and the one missing seam.
+
+**Operator's words (verbatim):** *"all our `tester-*` images should move to cmru managed images. as
+they are our own tools, no 14 day window. so a dev build of a container would take the latest
+cli-extended (release or dev build), a release build (which gets pushed to github) takes the latest
+released cli-extended. so no manual pinning of versions, cmru resovles all. might be better to hand
+off / coordinate with `vbpub-cmru`. of course our test containers should always use our latest
+tools. special rules could be confoigured in project-spoeicifc cmru config."*
+
+**The live symptom.** `tester-unified/Dockerfile:274` pins
+`ARG CLI_EXTENDED_WHEEL_URL=…/cli-extended-v0.8.0/cli_extended-0.8.0-py3-none-any.whl`. cli-extended
+**0.8.1** is released (digest `47ee68abf26ba418…`, verified against its `release.json`), and 0.8.1
+carries CLI-EXT-51 (`procio._SignalScope` now takes over only a DEFAULT disposition, so a caller's
+own SIGTERM/SIGHUP handler survives a captured read). Every lane therefore tests the OLD signal
+behaviour and CLI-EXT-51 is **untestable in lanes** until the image moves. `tester-unified:local` on
+this host is 33 h old, i.e. built before 0.8.1 existed — measured, not inferred from the tag name.
+
+**WHAT ALREADY EXISTS — do not rebuild this (three of the four requirements are largely built).**
+1. **Zero 14-day window for our own tools: BUILT.** `[versions.targets."oci.<x>".oci] internal = true`
+   derives a zero age window from the internal fact (`versions.py:641`, and the `internal` field at
+   `:151`). `tester-unified/cmru.toml:63-88` already uses it for `oci.tester-base`, with a committed
+   `resolved` block carrying tag + digest, `age_window_days = 0`.
+2. **"Release takes released only, dev may take released OR dev": ALREADY ENFORCED.**
+   `resolved_regime ∈ {"dev-build", "released"}` (`versions.py:855-858`), and `cli.py:8573-8600`
+   refuses an internal pin selected under the `dev-build` regime for a release build, naming the
+   exception precisely: "the internal pin was selected in the dev-build regime and does not prove a
+   released artifact". The operator's escape hatch exists as `--allow-dev-versions`
+   (`cli.py:10092`), which prints each exception rather than silently accepting it.
+3. **Per-project special rules: BUILT** — `[versions.targets]` is per project, and each tester
+   project has its own `cmru.toml` (verified: all four carry `cmru.toml` AND `Dockerfile`).
+4. `tester-unified/build-image.sh` already has `pinned | latest | local` resolve modes for
+   cli-extended, with `latest`/`local` requiring the wheel's 64-hex digest, verified against the
+   image label `org.vbpub.cli-extended.wheel-sha256` and re-read after the build.
+
+**WHAT IS GENUINELY MISSING — the one seam, and it is not a config flip.**
+- **The resolver resolves OCI tag+digest, and NOTHING ELSE.** `resolved.sources.oci` carries
+  `tag`/`digest`/`released_at`; there is no wheel-release source kind, and
+  `grep -rn 'cli_extended' tester-unified/scripts/*.py` returns NOTHING. So no path exists from a
+  resolved *wheel version* to the Dockerfile's `CLI_EXTENDED_WHEEL_URL` / `_SHA256` build args.
+  A `[versions.targets]` entry for the cli-extended WHEEL (GitHub-Release source) plus a
+  `release_image.py` hand-off is new work — the same class as KI-242's "dev builds have no
+  distribution channel", which is its dependency.
+- **`pinned` is the DEFAULT** (`build-image.sh:122`), so the hand-edited URL is the path of least
+  resistance. The fix is to make a resolved source the default and keep `pinned` as the explicit
+  escape, not the other way round.
+- **The image build must RECORD what it installed** so a later release build can compare. The
+  wheel-sha256 image label already exists for `latest`/`local`; the same label should be set for a
+  resolved-source build, and that label is the comparison point.
+
+**Related, and blocking the operator's full intent:** KI-242 (dev builds have no distribution
+channel — nothing publishes a `-dev-<sha>` wheel for an internal host to pull). Requirement "a dev
+build of a container would take the latest cli-extended (release or dev build)" cannot be satisfied
+for the *dev* half until KI-242 lands; the *release* half can.
+
+**Close when.** (1) `[versions.targets]` can name a published WHEEL release as a source and store a
+digest-resolved `resolved` block; (2) `release_image.py` passes the resolved URL+digest to the
+Dockerfile's build args with no hand-edited URL in the Dockerfile; (3) a release build refuses a
+`dev-build`-regime pin (already true) and a dev build may take either (needs KI-242); (4) the built
+image records the installed wheel digest in a label a later resolve can read.
+
+**Interim, and it is DELIBERATE not to take it now.** A local re-tag is possible today:
+`tester-unified/build-image.sh --cli-extended-resolve local --cli-extended-wheel-sha256
+47ee68abf26ba418dde8122db9a87dc1ed1a3e318128c27b75de903f6b51353f`. It is NOT taken yet because
+`tester-*` is the SUBSTRATE every project's lanes run on: moving it changes what the whole estate
+tests against, simultaneously, and the peer confirmed nothing stalls on it. That is a deliberate
+step, not a drive-by — and it is not a reason to hand-pin again.
