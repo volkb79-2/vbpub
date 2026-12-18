@@ -368,11 +368,15 @@ helper "$SCRIPT_DIR/../clear-resume.sh" no-such-target "$D/prompt.txt" "$D/log"
 [[ $RC -eq 2 ]] || fail "L5: unresolvable target exit $RC (want 2)"; [[ $(sent_keys) -eq 0 ]] || fail "L5: keys were sent"
 contains "$D/log" "ERROR cannot resolve no-such-target" "L5: refusal logged"
 
-# 8. constants: the cap default (3) and the DeepSeek / Open Design numbers are named in the script header
+# 8. the cap stays a script constant; the retained DeepSeek source values must agree with the policy window.
 grep -q '^KEEPALIVE_MAX=3 ' "$KA" || fail "KEEPALIVE_MAX is 3, one named constant"
 [[ $(grep -c '^KEEPALIVE_MAX=' "$KA") -eq 1 ]] || fail "KEEPALIVE_MAX is defined once"
-grep -q '^DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110$' "$KA" || fail "DeepSeek / Open Design cache TTL constant"
-grep -q '^DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100$' "$KA" || fail "DeepSeek / Open Design keep-alive constant"
+grep -q '^DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110$' "$KA" || fail "DeepSeek / Open Design cache TTL provenance"
+grep -q '^DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100$' "$KA" || fail "DeepSeek / Open Design keep-alive provenance"
+policy_values=$(KEEPALIVE_SOURCE_ONLY=1 bash -c 'set -uo pipefail; source "$1"; printf "%s %s " "$DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN" "$DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN"; controller_policy_keepalive_window opendesign deepseek-v4.1-flash-eco' _ "$KA") \
+  || fail "DeepSeek / Open Design policy reader failed"
+read -r keepalive_at_ttl_min cache_ttl_min policy_start policy_end <<<"$policy_values"
+[[ $policy_start == $((keepalive_at_ttl_min * 60)) && $policy_end == $((cache_ttl_min * 60)) ]] || fail "DeepSeek policy window $policy_start-$policy_end disagrees with source values $keepalive_at_ttl_min/$cache_ttl_min min"
 
 # 9. AGC-65: requested cache TTL is a floor; the measured provider/model age owns the ping window.
 # The known-model arm checks both sides of that window as one witness; the unknown arm is distinct and legal.
