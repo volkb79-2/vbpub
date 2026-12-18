@@ -94,7 +94,7 @@ CAP_BLOCK=${RESUME_READ_CAP_BLOCK:?RESUME_READ_CAP_BLOCK is not set: it comes fr
 # NEVER passed through fit_caps: it is printed only when RESUME_READ_BLOCK_EXTRA=1, so a role's
 # default read is byte-identical to before this existed. An absent knob is 0 (no extra), not a
 # failure -- this is the one place an absent default is the SAFE direction.
-CAP_BLOCK_EXTRA=${RESUME_READ_CAP_BLOCK_EXTRA:-0}
+CAP_BLOCK_EXTRA=${RESUME_READ_CAP_BLOCK_EXTRA:?RESUME_READ_CAP_BLOCK_EXTRA is not set: it comes from scripts/controller/.env.controller}
 [[ $CAP_BLOCK_EXTRA =~ ^[0-9]+$ ]] || CAP_BLOCK_EXTRA=0
 CAP_UPDATES=${RESUME_READ_CAP_UPDATES:?RESUME_READ_CAP_UPDATES is not set: it comes from scripts/controller/.env.controller}
 CAP_SECTION8=${RESUME_READ_CAP_SECTION8:?RESUME_READ_CAP_SECTION8 is not set: it comes from scripts/controller/.env.controller}
@@ -228,8 +228,8 @@ emit() {
     # role's default read. Nothing is invented: these are the bytes already in the file.
     if [[ ${RESUME_READ_BLOCK_EXTRA:-} == 1 && $extra == 1 ]]; then
       printf '[... EXTRA (opt-in): the %s B after the cap, from the same file ...]\n' "$((bytes - cap))"
-      tail -c +"$((cap + 1))" -- "$TMP" | head -c "${CAP_BLOCK_EXTRA:-0}"
-      printf '\n[... EXTRA ended: at most %s B beyond the %s B cap ...]\n' "${CAP_BLOCK_EXTRA:-0}" "$cap"
+      tail -c +"$((cap + 1))" -- "$TMP" | head -c "$CAP_BLOCK_EXTRA"
+      printf '\n[... EXTRA ended: at most %s B beyond the %s B cap ...]\n' "$CAP_BLOCK_EXTRA" "$cap"
     fi
   fi
 }
