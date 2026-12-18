@@ -4,6 +4,14 @@
 
 <!-- cmru: release history -->
 
+## [0.1.2] - 2026-12-18
+<!-- cmru: generated -->
+<!-- cmru: source-end=b785d4924c3e02683a05effc0699c863ab20de76 -->
+
+### Fixed
+- fix(wp-aio): raise the ciu floor to 7.31.0 -- CIU-256 made every --mode run unusable (b785d4924)
+
+
 ## [0.1.1] - 2026-12-18
 <!-- cmru: generated -->
 <!-- cmru: source-end=5c2c773933ca52258b118c1cc1ca3351b50c99b5 -->

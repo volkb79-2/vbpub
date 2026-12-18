@@ -147,6 +147,7 @@ review that replaces per-step reviews.
   where the read-only one does not start.
 - Review a change on a separate route and against the exact final commit. The
   review must critique the design as well as list defects. There is no per-step
-  review: one fresh Sonnet review per series, before the hand-over to main
+  review: one fresh review per series on the STRONGEST model available (never a
+  fork, never a cheaper tier), before the hand-over to main
   (`BRIEF-TEMPLATE.md` 9i); `pi-review.sh` stays available for a review the
   main or topic controller orders.
