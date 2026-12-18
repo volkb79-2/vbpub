@@ -85,7 +85,16 @@ the configured domain set.
 |---|---|---|---|---|
 | `init` | `bootstrap.sh init` | no | `hooks/init_wordpress.sh`, or `hooks/restore_wordpress.sh` for `--restore` | `stack/.ciu/wp-aio/run/init.receipt` |
 | `configure` | `bootstrap.sh configure` | no (the wrapper runs a normal `ciu up` after an ok receipt) | `hooks/configure_wordpress.sh` | `stack/.ciu/wp-aio/run/configure.receipt` |
-| `normal` | `bootstrap.sh up`, or a plain `ciu up` | yes | none | — |
+| `normal` | `bootstrap.sh up` | yes | none | — |
+
+**A plain `ciu up` is NOT equivalent to `bootstrap.sh up` once a domain set is configured**, and
+the mode table above said it was. `bootstrap.sh up` reads the applied set from
+`stack/.ciu/wp-aio/run/domains.env`, exports it as `wp_aio.public_hosts`, and refuses to publish
+when the `configure` receipt behind that record is not `ok`. A bare `ciu up` supplies neither, so
+the template falls back to the single default host (`wp-aio.<PUBLIC_FQDN>`) and the configured set
+stops being published — measured on a live instance, where a bare `ciu up --deploy` silently
+reverted a site from its two configured domains to the default host. Reach the steady state through
+`bootstrap.sh up`; use a bare `ciu up` only while no set is configured.
 
 ## How the hooks interact
 
