@@ -4939,3 +4939,42 @@ readers are witnessed against a relative value.
 carrying an override, then asserts both readers name the SAME absolute directory — and that a
 non-default value is reported, not guessed.
 
+## AGC-74 — `CLAUDE_JOB_EFFORT`/`CLAUDE_REVIEW_EFFORT` are configured, required with `:?`, and reach NO launch: the only effect is a word written into the `.route` record (REVIEW-2026-12-14 IMPORTANT #2)
+
+**State:** OPEN, MEASURED 2026-12-18 at `21444fff6` · **Severity:** medium (two operator-facing config
+keys are DEAD, and worse, they are *required* — an unset one aborts the launch — so the operator
+believes they steer reasoning effort while they only label the record; the record then certifies an
+effort the run never used) · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/h-claude-job.sh:196` (the ONLY occurrence: a `printf` into `$out/$name.route`),
+`h-claude-review.sh:45` (`export CLAUDE_JOB_EFFORT=${CLAUDE_REVIEW_EFFORT:?...}` — aliases one dead
+key to the other), `.env.controller:247-248` (`=default`), `docs/reviews/REVIEW-2026-12-14-holistic.md`
+IMPORTANT "Configuration and evidence readers" #2, AGC-45, AGC-73 (same review, same tier)
+
+**Measured, not read from the report.** Across `scripts/controller/`, `effort` occurs in
+`h-claude-job.sh` **exactly once** — at `:196`, inside
+
+```
+printf 'harness=claude route=%s account=%s model=%s effort=%s role=%s\n' ... "${CLAUDE_JOB_EFFORT:?...}" ... > "$out/$name.route"
+```
+
+**Nothing exports it, nothing passes it to the harness, and `--effort` is not among the launch argv.**
+The same holds in `h-pi-job.sh` (no `effort` passthrough either). So the value's single observable
+effect is a field in a record file that a reader will reasonably read as evidence of how the run was
+launched.
+
+**Why this is a defect and not a documentation gap.** A config key guarded by `:?` is a *contract*: it
+says "this must be set, or the launch is wrong". Here the guard is satisfied by a value the launch
+then ignores. A reader auditing `.route` sees `effort=xhigh` and concludes the run used xhigh
+reasoning; the harness used its own default. **The record and the behaviour disagree, and the record
+is the thing we kept.**
+
+**Wanted.** Either (a) pass the effort through to the launcher (and witness that argv carries it), or
+(b) remove the key and the record field, so nothing claims an effort that was never applied. A third
+option — keep the field, rename it to say it is recorded-but-not-applied — is worse than either: it
+keeps a config knob that does nothing and a false field in a record.
+
+**Witness (either branch):** with `CLAUDE_JOB_EFFORT=xhigh`, assert the launched argv/env CONTAINS
+xhigh (option a); or assert `.env.controller` no longer declares it and `.route` no longer carries it
+(option b). A witness that asserts only the `.route` TEXT passes on today's defect and is therefore
+the wrong witness.
+
