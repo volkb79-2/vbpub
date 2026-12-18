@@ -79,9 +79,14 @@ def _thread_child_pids(worker: threading.Thread) -> tuple[int, ...]:
         return ()
     try:
         with open(f"/proc/self/task/{tid}/children", "rb") as handle:
-            return tuple(int(word) for word in handle.read().split())
-    except (OSError, ValueError):
+            raw = handle.read()
+    except OSError:
         return ()
+    # Parsed OUTSIDE the try on purpose: a kernel file whose words are not
+    # decimal pids is a fact this process cannot interpret, and reporting THAT
+    # as "no children" would be the absence-for-emptiness error — an unreadable
+    # file means "gone", a malformed one must not.
+    return tuple(int(word) for word in raw.split())
 
 
 def _group_is_alive(group: int) -> bool:

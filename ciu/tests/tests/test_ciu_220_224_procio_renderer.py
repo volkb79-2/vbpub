@@ -9,11 +9,13 @@ import select
 import signal
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -424,6 +426,77 @@ def test_an_interrupted_capture_leaves_no_child(
     # child behind (the suite's estate policy guard fails a test that does).
     for pid in written[2:]:
         _reap_pid(int(pid), signal_first=False)
+
+
+def test_thread_child_pids_is_empty_for_a_worker_it_cannot_name():
+    """A worker with no tid, or whose tid's own /proc entry is gone, yields ()."""
+    assert procutil._thread_child_pids(SimpleNamespace(native_id=None)) == ()
+    assert procutil._thread_child_pids(SimpleNamespace(native_id=2 ** 22 + 7)) == ()
+
+
+def test_a_group_memberless_by_measurement_is_reported_gone_not_signalled():
+    """An EMPTY group is a fact both helpers answer, and neither signals anything.
+
+    The child runs in its own session (so its own pid IS its group id), is
+    waited for, and is therefore an empty group by measurement — not by a
+    guess about a pid number.
+    """
+    child = subprocess.Popen(["sh", "-c", "exit 0"], start_new_session=True)
+    child.wait()
+
+    assert procutil._group_is_alive(child.pid) is False
+    assert procutil._signal_group(child.pid, signal.SIGTERM) is False
+
+
+@pytest.mark.requires_contained_cgroup
+@pytest.mark.estate_allow(
+    "short-timeout",
+    reason="the reap grace is a deadlock failsafe; the pidfd poll decides the assertion",
+    backlog="CIU-234",
+)
+def test_the_reap_discovers_a_group_the_join_loop_had_not_recorded(tmp_path):
+    """The interrupt can arrive before the first join poll: discover, then kill.
+
+    ``groups`` starts EMPTY (nothing was recorded), and it also carries one
+    group measured gone, so the escalation loop is asked both questions: a
+    discovered live group is signalled, a remembered dead one is not.
+    """
+    pid_file = tmp_path / "leader-pid"
+    executable = _write_executable(
+        tmp_path / "group-child",
+        'printf "%s\\n" "$$" > "$PID_FILE"\n'
+        'exec sleep 600',
+    )
+    env = dict(os.environ)
+    env["PID_FILE"] = str(pid_file)
+    spawned: list[subprocess.Popen] = []
+
+    def worker_body():
+        spawned.append(
+            subprocess.Popen([str(executable)], env=env, start_new_session=True)
+        )
+        spawned[0].wait()
+
+    gone = subprocess.Popen(["sh", "-c", "exit 0"], start_new_session=True)
+    gone.wait()
+
+    worker = threading.Thread(target=worker_body)
+    worker.start()
+    deadline = time.monotonic() + _TERMINATION_HANDLER_TIMEOUT_SECONDS
+    while not pid_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    try:
+        leader = int(pid_file.read_text(encoding="utf-8").strip())
+        procutil._terminate_the_interrupted_capture_group(worker, {gone.pid})
+        assert _reap_pid(leader, signal_first=False) is False, (
+            "the discovered group survived the reap"
+        )
+    finally:
+        worker.join(_TERMINATION_HANDLER_TIMEOUT_SECONDS)
+        if worker.is_alive():  # a witnesses-only cleanup, never the happy path
+            spawned[0].kill()
+            worker.join(_TERMINATION_HANDLER_TIMEOUT_SECONDS)
+    assert worker.is_alive() is False
 
 
 def test_malformed_utf8_in_streamed_output_is_replacement_text_and_success(
