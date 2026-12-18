@@ -1821,6 +1821,24 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
     S16.9) is REPORTED and left running. Everything indeterminate refuses the
     run: a listing that cannot be read, a partial ID, an inspect that does not
     identify exactly the listed container, or a removal that fails.
+  * *The sweep is TOLD what the NEW render selects (CIU-256).* The selection
+    is read off the COMPOSE documents this invocation hands to compose — the
+    base render plus every rendered mode overlay merged as an extra `-f` — and
+    never off the CIU configuration model: services in a CIU stack are
+    `[deploy.phases.<n>] services` entries naming STACKS, and the model
+    carries no top-level `services` key at all, so a selection taken from it is
+    ALWAYS empty. An empty selection is not "nothing to reconcile": the sweep
+    reads it as "the new render selects nothing" and removes EVERY container
+    of the project, including the ones compose just created — the ciu 7.30.0
+    regression CIU-256, which stopped every `--mode` run from completing. The
+    derived set is the SAME document set the ownership fragment labels (S16.9,
+    CIU-252), computed by one parse for both. The selection is INDETERMINATE —
+    and REFUSES the transition, before any removal — for an unparseable
+    document, a document that is not a Compose mapping, a `services` block that
+    is not a mapping, and a render that declares no service at all: the refusal
+    names `ciu down`/`ciu clean` as the explicit uninstall. A transition that
+    cannot prove what it left behind must not report that it reconciled, and a
+    transition that cannot prove what it KEEPS must not remove anything.
   **The decided shape (operator, 2026-12-17).** RECONCILE is the GENERAL rule;
   a DENY applies ONLY to repeating an already-completed `repeat = "refuse"`
   mode. Reconcile is a SUPERSET of "refuse while the stack is running": it does
