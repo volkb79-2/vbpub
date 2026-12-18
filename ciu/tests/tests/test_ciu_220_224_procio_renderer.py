@@ -315,6 +315,79 @@ def test_run_cmd_timeout_reaps_the_child_group_and_lingering_grandchild(
     with pytest.raises(ProcessLookupError):
         os.killpg(leader_pid, 0)
 
+
+_TERMINATION_HANDLER_TIMEOUT_SECONDS = 10
+
+
+class _InterruptedByTheChildsSignal(Exception):
+    """A caller's own SIGTERM handler that raises instead of merely recording it."""
+
+
+@pytest.mark.requires_contained_cgroup
+@pytest.mark.estate_allow(
+    "short-timeout",
+    reason="the command timeout is a deadlock failsafe; the child's own signal decides the assertion",
+    backlog="CIU-234",
+)
+@pytest.mark.parametrize("reap_the_group", [True, False])
+def test_an_interrupted_capture_leaves_no_child(tmp_path, monkeypatch, reap_the_group):
+    """CIU-234: a main-thread interrupt must not outlive the child being captured.
+
+    The raising handler is the shape a caller can take; the child signals it
+    while ``run_cmd`` waits in the helper thread's ``worker.join()``. The
+    controlled-wrong arm (``reap_the_group=False``) disables the reap and asserts
+    CIU-234's exact symptom: the child group is STILL ALIVE after the interrupt
+    has propagated, so a green witness cannot be green for the wrong reason.
+    """
+    pid_file = tmp_path / "pids"
+    executable = _write_executable(
+        tmp_path / "interrupted-child",
+        'printf "%s\\n" "$$" > "$PID_FILE"\n'
+        '/bin/sleep 600 &\n'
+        'grandchild=$!\n'
+        'printf "%s\\n" "$grandchild" >> "$PID_FILE"\n'
+        'kill -s TERM "$PPID"\n'
+        'wait',
+    )
+    env = dict(os.environ)
+    env["PID_FILE"] = str(pid_file)
+
+    def interrupt(_signum, _frame):
+        raise _InterruptedByTheChildsSignal("the caller's own SIGTERM handler raised")
+
+    if not reap_the_group:
+        monkeypatch.setattr(
+            procutil, "_terminate_the_interrupted_capture_child", lambda _worker: None
+        )
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        with pytest.raises(_InterruptedByTheChildsSignal):
+            run_cmd(
+                [str(executable)], timeout=_TERMINATION_HANDLER_TIMEOUT_SECONDS, env=env
+            )
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+    leader_pid, grandchild_pid = (
+        int(value) for value in pid_file.read_text(encoding="utf-8").splitlines()
+    )
+
+    if reap_the_group:
+        assert _reap_pid(grandchild_pid, signal_first=False) is False  # already gone
+        with pytest.raises(ProcessLookupError):
+            os.killpg(leader_pid, 0)
+    else:
+        try:
+            still_alive = _pidfd_is_alive(grandchild_pid)
+        except ProcessLookupError:
+            still_alive = False
+        assert still_alive, (
+            "controlled-wrong arm: with the reap disabled the child group outlives the "
+            "interrupt, which is exactly CIU-234's symptom"
+        )
+        _reap_pid(leader_pid, signal_first=True)
+        _reap_pid(grandchild_pid, signal_first=True)
+
 def test_malformed_utf8_in_streamed_output_is_replacement_text_and_success(
     tmp_path, monkeypatch
 ):

@@ -14,21 +14,33 @@ Rules
   lines of stderr.
 - ``FileNotFoundError`` (command not found) and ``subprocess.TimeoutExpired``
   propagate to the caller with their established public shapes.
+- An interruption of a captured read (a main-thread ``KeyboardInterrupt``,
+  ``SystemExit`` or a caller handler that raises) terminates the child's process
+  group before it propagates: no capture outlives its child, and no interrupted
+  child outlives its caller (CIU-234).
 """
 from __future__ import annotations
 
 import codecs
 import io
+import os
 import signal
 import subprocess
 import sys
 import threading
+import time
 from typing import IO, Any
 
 from cli_extended import procio
 
 
 _CALLER_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+
+# The interrupted-capture reap (CIU-234) polls the helper thread's /proc children
+# file while the worker is alive; the grace is procio's own term grace, so an
+# interruption kills its child group exactly as procio's timeout path does.
+_INTERRUPTED_CAPTURE_POLL_SECONDS = 0.01
+_INTERRUPTED_CAPTURE_GRACE_SECONDS = procio.DEFAULT_TERM_GRACE_SECONDS
 
 
 def _decode_output(value: bytes | str | None) -> str | None:
@@ -47,8 +59,91 @@ def _caller_has_python_signal_handler() -> bool:
     return any(callable(signal.getsignal(signum)) for signum in _CALLER_SIGNALS)
 
 
+def _thread_child_pids(worker: threading.Thread) -> tuple[int, ...]:
+    """The pids of the helper thread's own children, from Linux ``/proc``.
+
+    The kernel files each child under the THREAD that forked it
+    (``/proc/<pid>/task/<tid>/children``), and the entry appears at fork time —
+    before ``Popen`` returns — so the main thread can see the child that
+    ``procio.run_capture`` is supervising even though ``run_capture`` never hands
+    its ``Popen`` to a caller. An unreadable file (a kernel without it, or a
+    thread that has already exited and whose tid was reused) yields ``()`;
+    callers therefore only read it while :func:`_terminate_the_interrupted_capture_child`
+    has seen ``worker.is_alive()``.
+    """
+    tid = worker.native_id
+    if tid is None:
+        return ()
+    try:
+        with open(f"/proc/self/task/{tid}/children", "rb") as handle:
+            return tuple(int(word) for word in handle.read().split())
+    except (OSError, ValueError):
+        return ()
+
+
+def _signal_group(group: int, signum: int) -> bool:
+    """Signal the process group *group*; ``False`` when it is already gone."""
+    try:
+        os.killpg(group, signum)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _reap_the_helper_threads_child(worker: threading.Thread) -> None:
+    """SIGTERM, then SIGKILL after the grace, the group the worker is capturing.
+
+    Only the signaller, never the reaper: the leader belongs to the worker's own
+    ``Popen``, which reaps it and finishes ``run_capture`` as the pipes reach EOF.
+    Reaping here would make the worker's ``wait`` fail with ``ECHILD``.
+    """
+    signalled = False
+    deadline = time.monotonic() + _INTERRUPTED_CAPTURE_GRACE_SECONDS
+    while worker.is_alive() and time.monotonic() < deadline:
+        for group in _thread_child_pids(worker):
+            signalled = _signal_group(group, signal.SIGTERM) or signalled
+        if signalled:
+            break
+        time.sleep(_INTERRUPTED_CAPTURE_POLL_SECONDS)
+    if signalled:
+        worker.join(_INTERRUPTED_CAPTURE_GRACE_SECONDS)
+    if worker.is_alive():
+        for group in _thread_child_pids(worker):
+            _signal_group(group, signal.SIGKILL)
+        worker.join(_INTERRUPTED_CAPTURE_GRACE_SECONDS)
+
+
+def _terminate_the_interrupted_capture_child(worker: threading.Thread) -> None:
+    """Terminate the group of the child an interrupted helper thread is capturing.
+
+    A captured read is a claim that the child has FINISHED, and an exception
+    leaving :func:`run_cmd` must not leave the child running (CIU-234).
+    ``procio.run_capture`` publishes no ``Popen`` and offers no spawn callback
+    (CLI-EXT-51's surface, which ciu does not own), so the main thread cannot hand
+    the child to ``procio.reap_process_group``; it learns the child from the
+    worker thread's own ``/proc`` children instead and signals that group
+    directly. The child starts in its own session, so its pid IS its group id.
+
+    A second interruption arriving DURING this reap must still leave no orphan,
+    so it kills the group outright and waits before it propagates.
+    """
+    try:
+        _reap_the_helper_threads_child(worker)
+    except BaseException:
+        for group in _thread_child_pids(worker):
+            _signal_group(group, signal.SIGKILL)
+        worker.join(_INTERRUPTED_CAPTURE_GRACE_SECONDS)
+        raise
+
+
 def _run_capture_without_replacing_callers_signals(**kwargs: Any) -> procio.CaptureResult:
-    """Run procio off-main-thread, leaving ciu's forwarding handlers armed (CLI-EXT-51)."""
+    """Run procio off-main-thread, leaving ciu's forwarding handlers armed (CLI-EXT-51).
+
+    A main-thread interrupt (a caller's raising handler, Ctrl-C, or SIGTERM/SIGHUP
+    through ciu's own handler) arrives in ``worker.join()`` while the worker
+    supervises its child; the interrupted branch terminates that child's group,
+    joins the worker and re-raises.
+    """
     outcome: dict[str, Any] = {}
 
     def capture() -> None:
@@ -59,7 +154,11 @@ def _run_capture_without_replacing_callers_signals(**kwargs: Any) -> procio.Capt
 
     worker = threading.Thread(target=capture, name="ciu-run-capture")
     worker.start()
-    worker.join()
+    try:
+        worker.join()
+    except BaseException:
+        _terminate_the_interrupted_capture_child(worker)
+        raise
     exception = outcome.get("exception")
     if exception is not None:
         raise exception
