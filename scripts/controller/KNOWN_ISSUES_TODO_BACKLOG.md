@@ -3956,3 +3956,36 @@ agents remembering.
 **Related, and deliberately not merged into this entry:** AGC-65 (the cache TTL is not persisted per
 provider/model, so a keepalive cannot know how long warmth lasts) and CTL-62's remaining per-HOME
 admission clauses. Three separate defects in the same "the mechanical owner is missing" family.
+
+## CTL-133 — `ctl state prune` DELETES the sections it removes and never archives them, while `ctl compact` does: one verb preserves by default, the other destroys by default
+
+**State:** open, MEASURED 2026-12-18 on my own state file · **Severity:** medium (a verb whose name
+says "prune" reads as housekeeping, and a caller who trusts it loses the exact text with no recovery
+short of an unpruned copy) · **Owner:** controller · **Links:** `ctl-state-prune.py:1-8` (the docstring
+names removal, atomicity, selectors — and never mentions an archive), `ctl-compact.py` (whose rotation
+DOES write `STATE-archive.md` with the exact text, which is why two verbs with the same effect on a
+state file behave differently)
+
+**Measured.** Pruned four superseded sections from `.controller-state/agctl/STATE.md` to get under
+the 15,000 B cap: `before 18307 B, 11 sections` → `after 11604 B, 8 sections`.
+`grep -c '02:45Z' .controller-state/agctl/STATE-archive.md` → **0**. The four sections were gone
+from the tree entirely. I recovered them only because I had made a `/tmp/STATE-before-prune.md`
+copy first, then appended **5519 B** back into the archive by hand.
+
+**Why this is a defect and not a design note.** The two users of this verb are the same caller: an
+agent at a context boundary, under pressure, doing housekeeping. `ctl compact` rotates and PRESERVES
+(the archive is the whole point of its A5 work — "the archive holds exactly what was rotated out" is
+one of its own CHECK items). `ctl state prune` removes and DESTROYS. Nothing in its help text says
+so, and the verb is *more* dangerous precisely because pruning feels like the safe, smaller action.
+
+**Wanted.** Either (a) prune writes the removed sections to `STATE-archive.md` with the same exact-text
+marker `ctl compact` uses, making both verbs preserve by default; or (b) if destroying really is the
+intent for some caller, that must be an explicit FLAG (`--drop`, not the default) and the help text
+must say "removes WITHOUT archiving" in the first line. (a) is the right boundary: a state file is the
+durable record, and a tool that quietly narrows it is the one place in this kit where housekeeping and
+data loss are the same keystroke. Whichever is chosen, the witness is a prune that leaves the removed
+text recoverable from the archive alone, with the unpruned copy deleted first.
+
+**Interim rule:** before `ctl state prune --apply`, copy STATE.md somewhere, or check afterwards that
+the archive grew by the reported byte count. The `replaced:` line printing "removed N B, kept pointer
+M B" is a measurement, not a promise that N B still exists.
