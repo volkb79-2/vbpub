@@ -13,8 +13,10 @@ the receipt - happens here, in this order:
   2. PERSIST    the HANDOFF block (prepended, newest first, superseding the previous one), the
                 STATE section (appended, rotating the oldest sections into the archive when the
                 file would exceed its read cap), the compaction guidance and the resume prompt.
-  3. CHECK      the mechanical facts an agent used to re-verify by hand: the block is inside its
-                read cap, the state total is inside its cap, the archive holds exactly what was
+  3. CHECK      the mechanical facts an agent used to re-verify by hand: the block and the state
+                total against their EFFECTIVE read caps (the ones `resume-read.sh` applies after
+                scaling - REPORTED per file with the share a successor receives, never a refusal),
+                the archive holds exactly what was
                 rotated out, the guidance names a first action, the resume prompt names a file
                 that exists, and no element was written twice.
   4. COMPACT    launch h-claude-compact.sh DETACHED (setsid, never a child of this shell) and
@@ -77,6 +79,105 @@ def now_utc() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
 
 
+STATE_ROOT_NAME = ".controller-state"
+ROLE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def state_root(state_dir: Path) -> Path:
+    """The `.controller-state` directory this path belongs to, or the path itself.
+
+    A controller state directory is the state root, a role directory under it, or a session
+    directory under `sessions/`. The ROOT is the nearest such ancestor, which is where main's plan
+    and the session index live; a fixture or a bare directory with no such ancestor IS its own root.
+    """
+    for candidate in [state_dir, *state_dir.parents]:
+        if candidate.name == STATE_ROOT_NAME:
+            return candidate
+    return state_dir
+
+
+def session_dirs(state_dir: Path) -> dict[str, Path]:
+    """role -> its registered session directory, from `<root>/sessions/index.tsv` (role<TAB>dir).
+
+    The SAME index `resume-read.sh`'s `session_dir()` reads, and the same absolute-or-
+    `sessions/<dir>` rule. One record per role; two tools naming one role's files must not disagree
+    about which file that is (AGC-71/T4).
+    """
+    root = state_root(state_dir)
+    try:
+        lines = (root / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    found: dict[str, Path] = {}
+    for line in lines:
+        role, separator, directory = line.partition("\t")
+        if not separator or not role or not directory:
+            continue
+        path = Path(directory)
+        found[role] = path if path.is_absolute() else root / "sessions" / directory
+    return found
+
+
+def derive_role(state_dir: Path) -> tuple[str, str]:
+    """(role, source) for the read geometry: WHICH role's read will print these files.
+
+    The role decides the CAPS (main prints seven slices, a topic nine, and only a topic spends
+    budget on DECISIONS.md), so the derivation is named in every receipt and a caller can override
+    it with `--role`. Three sources, most specific first: a session index row naming this
+    directory, the state root itself (main), and the directory's own name.
+    """
+    resolved = state_dir.resolve()
+    root = state_root(state_dir)
+    if resolved == root.resolve():
+        return "main", "state-root"
+    for role, directory in session_dirs(state_dir).items():
+        try:
+            if directory.resolve() == resolved:
+                return role, "session-index"
+        except OSError:
+            continue
+    name = state_dir.name
+    if ROLE_NAME_RE.fullmatch(name):
+        return name, "directory-name"
+    return "", "unresolved"
+
+
+def role_base(state_dir: Path, role: str) -> tuple[Path, str]:
+    """(directory, source): the directory whose files `resume-read.sh` PRINTS for this role.
+
+    THE ONE RULE (AGC-71/T4). `read_topic` resolves a role's session directory FIRST and reads the
+    STATE/HANDOFF/DECISIONS there, falling back to `<state>/<role>`; `read_main` reads its own
+    session HANDOFF when one is registered, else the state root. Two tools naming one role's files
+    and reading two different files is the defect this function removes: `ctl-hygiene.sh` measured
+    `.controller-state/cmru/STATE.md` at 144,558 B while the reader printed
+    `.controller-state/sessions/<uuid>/STATE.md` at 14,565 B.
+
+    `state_dir` may be the state root, a role directory or a session directory: the role is
+    resolved against the ROOT the path belongs to, and the returned directory is what the reader
+    would open. The source is named so a report can say WHICH rule decided it.
+    """
+    root = state_root(state_dir)
+    if role == "main":
+        directory = session_dirs(state_dir).get("main")
+        if directory is not None and (directory / "HANDOFF.md").exists():
+            return directory, "session-index"
+        return root, "state-root"
+    if role:
+        directory = session_dirs(state_dir).get(role)
+        if directory is not None and (directory / "STATE.md").exists():
+            return directory, "session-index"
+        return root / role, "role-directory"
+    return state_dir, "state-dir"
+
+
+def plan_file_for(state_dir: Path, role: str) -> Path:
+    """The plan file a role's read prints: main's is `<root>/../plan.yaml`, a role's is
+    `<root>/<role>/plan.yaml` (the derivation `hooks/ctx-hooks.py plan_path` owns, restated here as
+    ONE function for the geometry reporters; it is a PATH, never a parse)."""
+    root = state_root(state_dir)
+    return root.parent / "plan.yaml" if role == "main" else root / role / "plan.yaml"
+
+
 def handover_block_at(text: str, number: int) -> str | None:
     """The RESUME HERE #<number> block in `text`, header line included, as a comparison needs it.
 
@@ -96,6 +197,41 @@ def handover_block_at(text: str, number: int) -> str | None:
             break
         return text[header.start():end].rstrip("\n")
     return None
+
+
+def newest_handoff_block(handoff: Path) -> dict[str, Any]:
+    """The newest `## RESUME HERE #N` block of a handoff file, sliced EXACTLY as `resume-read.sh`
+    slices it: the HIGHEST-numbered header (the later line wins a tie), from that line to the line
+    before the next `## ` heading (any heading ends the block, not only another RESUME one).
+
+    This is the unit a successor's read receives from that file, so it is the unit the read geometry
+    must measure - never the whole file. One implementation, two consumers (`ctl persistence`, and
+    `ctl-hygiene.sh` through this module), because a block measured differently in two places is the
+    disagreement AGC-71/T4 is about.
+    """
+    try:
+        text = handoff.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {"path": str(handoff), "number": None, "bytes": None, "text": None,
+                "lines": None, "reason": "MISSING (no such file)"}
+    except OSError as error:
+        raise Refusal(f"cannot read {handoff}: {error}") from error
+    lines = text.splitlines(keepends=True)
+    headers = [(index, int(match.group(1)))
+               for index, line in enumerate(lines)
+               if (match := RESUME_BLOCK_RE.match(line))]
+    if not headers:
+        return {"path": str(handoff), "number": None, "bytes": None, "text": None,
+                "lines": None, "reason": "no '## RESUME HERE #N' heading"}
+    start, number = max(headers, key=lambda pair: (pair[1], pair[0]))
+    end = len(lines)
+    for index in range(start + 1, len(lines)):
+        if SECTION_RE.match(lines[index]):
+            end = index
+            break
+    block = "".join(lines[start:end])
+    return {"path": str(handoff), "number": number, "bytes": len(block.encode()),
+            "text": block, "lines": f"{start + 1}-{end}", "reason": None}
 
 
 def already_applied_message(handoff: Path, number: int, *, block_bytes: int) -> str:
@@ -180,7 +316,223 @@ KEY_SUFFIXES = {
 }
 
 
+# ── the READER's effective caps: ONE authority every tool calls (AGC-71/T1) ───
+# `resume-read.sh` SCALES every cap down when the slices a role prints would exceed
+# RESUME_READ_TOTAL (its `fit_caps`). Measured 2026-12-18: `ctl compact` certified an 11,618 B STATE
+# against its declared 15,000 B cap while the reader printed that same file at 13,125 B, and a
+# 2,975 B handover block against 3,000 B while the reader printed it at 2,625 B. A receipt naming
+# only the declared cap is a FALSE CERTIFICATION: a successor already reads a smaller file than the
+# verb promised. So the arithmetic lives HERE, once, and every reporter (`ctl compact`,
+# `ctl persistence`, `ctl-hygiene.sh`) asks this module instead of keeping a copy.
+#
+# WHAT IS DELIBERATELY NOT HERE: a newly REQUIRED key. `read_caps` refuses a missing key of the trio
+# it has always needed, and that refusal set does NOT grow: `ctl-relaunch-run.py` and
+# `ctl-state-prune.py` read the same file through it, so demanding a new key would make every
+# relaunch and every prune DIE on a host defaults file that lacks it - the hard boundary the
+# operator forbade for an ADVISORY cap (`ctl-decisions.py` records the same trap). The geometry keys
+# are therefore read NON-REFUSINGLY: absent means None, reported as `unknown` with the missing key
+# named, and NEVER guessed.
+READ_TOTAL_KEY = "RESUME_READ_TOTAL"
+READ_SLICE_KEYS = {
+    "prime": "RESUME_READ_CAP_PRIME",
+    "plan": "RESUME_READ_CAP_PLAN",
+    "block": "RESUME_READ_CAP_BLOCK",
+    "updates": "RESUME_READ_CAP_UPDATES",
+    "section8": "RESUME_READ_CAP_SECTION8",
+    "decisions": "RESUME_READ_CAP_DECISIONS",
+    "git": "RESUME_READ_CAP_GIT",
+    "state": "RESUME_READ_CAP_STATE",
+    "successor": "RESUME_READ_CAP_SUCCESSOR",
+    "headings": "RESUME_READ_CAP_HEADINGS",
+    "decision_file": "RESUME_READ_CAP_DECISION_FILE",
+}
+# The slices each SHAPE of read PRINTS, in resume-read.sh's own order (`read_main`, `read_topic`).
+# `main` is the distinguished coordinator read; every other role is the topic read. The order does
+# not change the arithmetic (the sum and each share are order-free), but it is the reader's order,
+# so a diff of these tuples is a diff of the reader's behaviour.
+MAIN_SLICES = ("prime", "plan", "block", "updates", "section8", "decisions", "git")
+TOPIC_SLICES = ("state", "plan", "block", "updates", "successor", "prime", "headings",
+                "section8", "decision_file")
+
+read_geometry_cache: dict[str, Any] = {}
+
+
+def read_geometry_config(config: Path) -> dict[str, Any]:
+    """The reader's cap keys, with None for any this file does not carry. NEVER refuses a key.
+
+    The parsing rule is `read_caps`'s (`^KEY=digits$`), so the two cannot disagree about what a
+    numeric cap is. A missing key is recorded in `missing` and answers None downstream, which the
+    reports print as `unknown`; that is the only honest answer, because a number invented here
+    would be a cap the reader does not apply.
+    """
+    found: dict[str, int] = {}
+    try:
+        lines = config.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise Refusal(f"cannot read the controller defaults {config}: {error}") from error
+    wanted = {READ_TOTAL_KEY: "total"}
+    wanted.update({key: name for name, key in READ_SLICE_KEYS.items()})
+    for line in lines:
+        match = re.match(r"^([A-Z_]+)=(\d+)$", line.strip())
+        if match and match.group(1) in wanted:
+            found[wanted[match.group(1)]] = int(match.group(2))
+    caps = {name: found.get(name) for name in READ_SLICE_KEYS}
+    missing = [READ_SLICE_KEYS[name] for name in READ_SLICE_KEYS if caps[name] is None]
+    if "total" not in found:
+        missing.insert(0, READ_TOTAL_KEY)
+    return {"path": str(config), "total": found.get("total"), "caps": caps, "missing": missing}
+
+
+def fit_caps(caps: list[int], total: int | None) -> list[int]:
+    """`resume-read.sh`'s `fit_caps` arithmetic, EXACTLY (one implementation, two callers).
+
+    The shell is:
+
+        if TOTAL is all digits AND TOTAL > 0 AND sum > TOTAL:  scale = sum - TOTAL
+        effective = cap - (cap * scale + sum - 1) / sum        (integer division, per cap)
+
+    Three boundary cases the reader has, and this keeps: a TOTAL of 0 DISABLES the scaling (the
+    documented form, `.env.controller:381`), an absent TOTAL is not a scaling decision here (the
+    caller reports `unknown` before reaching this function), and an empty or non-positive sum can
+    never divide by zero. With `0 <= scale < sum` every result stays strictly positive; a NEGATIVE
+    effective cap is not a receipt, it is a defect.
+    """
+    caps_total = sum(caps)
+    if total is None or total <= 0 or caps_total <= 0:
+        return list(caps)
+    scale = caps_total - total if caps_total > total else 0
+    return [cap - (cap * scale + caps_total - 1) // caps_total for cap in caps]
+
+
+def slice_lineup(role: str, has_decisions: bool) -> tuple[str, ...]:
+    """The slices a role's read prints: the reader's own set, minus a decision slice it will not
+    print. A topic WITHOUT a DECISIONS.md still contributes a ZERO decision share to the fit, which
+    is what `read_topic`'s `decision_cap=0` does; a zero changes no byte of any other cap."""
+    names = MAIN_SLICES if role == "main" else TOPIC_SLICES
+    if role == "main" or has_decisions:
+        return tuple(names)
+    return tuple(name for name in names if name != "decision_file")
+
+
+def effective_caps(role: str, has_decisions: bool,
+                   config: dict[str, Any] | None = None) -> dict[str, int | None]:
+    """Every printed slice's EFFECTIVE cap for this role shape, or None where it is unknowable.
+
+    The input the reader uses for the decision slice is the role's own DECISIONS.md EXISTENCE, so it
+    is an argument here and not a guess: a topic with the file spends 4,000 B of the budget and
+    every other cap shrinks proportionally (measured: STATE 15,000 -> 13,125, BLOCK 3,000 -> 2,625).
+    A cap the defaults file does not carry makes the whole set unknown: the reader itself refuses to
+    run without it (`${RESUME_READ_CAP_...:?}`), so a number here would describe a read that cannot
+    happen.
+    """
+    config = read_geometry_cache if config is None else config
+    names = slice_lineup(role, has_decisions)
+    if config.get("total") is None:
+        return {name: None for name in names}
+    caps = config.get("caps") or {}
+    declared = [0 if name == "decision_file" else caps.get(name) for name in names]
+    if any(value is None for value in declared):
+        return {name: None for name in names}
+    fitted = fit_caps([int(value) for value in declared], config["total"])
+    return dict(zip(names, fitted))
+
+
+def effective_cap(slice_name: str, role: str, has_decisions: bool,
+                  config: dict[str, Any] | None = None) -> int | None:
+    """The EFFECTIVE cap for ONE named slice of ONE named role: the number the reader applies."""
+    config = read_geometry_cache if config is None else config
+    return effective_caps(role, has_decisions, config).get(slice_name)
+
+
+def read_geometry(bytes_count: int, slice_name: str, *, role: str, has_decisions: bool,
+                  path: str = "", config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One persistence file's read geometry: BOTH caps, and the share a successor receives.
+
+    Reporting only the declared cap hides that an effective one exists; reporting only the effective
+    one hides that the file was configured for the other. So BOTH are always named, and `within_cap`
+    is decided against the EFFECTIVE cap - the one the reader honours - never the declared one.
+    `over_declared_cap`/`over_effective_cap` are FACTS, never a reason to refuse anything.
+    """
+    config = read_geometry_cache if config is None else config
+    caps = config.get("caps") or {}
+    declared = caps.get(slice_name)
+    effective = effective_cap(slice_name, role, has_decisions, config)
+    geometry: dict[str, Any] = {
+        "slice": slice_name,
+        "path": path,
+        "bytes": bytes_count,
+        "declared_cap": declared,
+        "effective_cap": effective,
+        "served_bytes": None,
+        "omitted_bytes": None,
+        "served_percent": None,
+        "over_declared_cap": None,
+        "over_effective_cap": None,
+        "within_cap": None,
+        "cap_reason": None,
+    }
+    if effective is None:
+        if config.get("total") is None:
+            geometry["cap_reason"] = (
+                f"cannot compute the EFFECTIVE cap: {READ_TOTAL_KEY} is absent from "
+                f"{config.get('path', 'the defaults file')} and resume-read.sh refuses to run "
+                "without it, so no successor read exists to report against")
+        else:
+            key = READ_SLICE_KEYS.get(slice_name, slice_name)
+            geometry["cap_reason"] = (
+                f"cannot compute the EFFECTIVE cap: {key} is absent from "
+                f"{config.get('path', 'the defaults file')} and resume-read.sh refuses to run "
+                "without it; no number is invented here")
+        return geometry
+    served = min(bytes_count, effective)
+    geometry.update({
+        "served_bytes": served,
+        "omitted_bytes": max(0, bytes_count - effective),
+        "served_percent": ((served * 100 + bytes_count // 2) // bytes_count) if bytes_count else 100,
+        "over_declared_cap": declared is not None and bytes_count > declared,
+        "over_effective_cap": bytes_count > effective,
+        "within_cap": bytes_count <= effective,
+    })
+    return geometry
+
+
+def geometry_report(role: str, has_decisions: bool, entries: list[tuple[str, str, str, int]],
+                    config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The pre-compaction read geometry for every persistence file, in ONE object.
+
+    `entries` is (label, path, slice, bytes). The labels are the verb's own vocabulary (`plan`,
+    `state`, `handoff_block`, `decisions`), so a caller reads the same names in every report. The
+    three summary lists name what a controller must LOOK AT: files past their effective cap, files
+    INSIDE their declared cap but OUTSIDE the effective one (the silent-invisibility case the
+    2026-12-18 receipt measured), and slices whose cap cannot be computed at all.
+    """
+    config = read_geometry_cache if config is None else config
+    report: dict[str, Any] = {"role": role, "shape": "main" if role == "main" else "topic",
+                             "total": config.get("total"), "files": {}}
+    over: list[str] = []
+    inside_declared: list[str] = []
+    unknown: list[str] = []
+    for label, path, slice_name, bytes_count in entries:
+        geometry = read_geometry(bytes_count, slice_name, role=role,
+                                 has_decisions=has_decisions, path=path, config=config)
+        report["files"][label] = geometry
+        if geometry["effective_cap"] is None:
+            unknown.append(label)
+        elif geometry["over_effective_cap"]:
+            over.append(label)
+            if not geometry["over_declared_cap"]:
+                inside_declared.append(label)
+    report["over_effective_cap"] = over
+    report["inside_declared_outside_effective"] = inside_declared
+    report["unknown_caps"] = unknown
+    return report
+
+
 def read_caps(config: Path) -> dict[str, int]:
+    """The keys `ctl compact` / `ctl relaunch-run` / `ctl state prune` REQUIRE. This set does not
+    grow (see the geometry section above for why): a key added to it would make those verbs die on
+    a host defaults file that lacks it, which for an ADVISORY cap is the hard boundary the operator
+    forbade. Geometry is read through `read_geometry_config`, which never refuses a key."""
     wanted = set(CAP_KEYS) | set(CADENCE_KEYS)
     found: dict[str, int] = {}
     try:
@@ -463,7 +815,9 @@ def decision_dispositions(state_dir: Path, defaults: Path) -> dict[str, Any]:
     return decisions.report(state_dir / "DECISIONS.md", cap, cap_note=cap_note)
 
 
-def prepend_handover_block(handoff: Path, block: str, *, write: bool = True) -> dict[str, Any]:
+def prepend_handover_block(handoff: Path, block: str, *, write: bool = True,
+                           role: str = "topic", has_decisions: bool = False,
+                           config: dict[str, Any] | None = None) -> dict[str, Any]:
     """Insert a new RESUME HERE block at the top, and say which one it superseded.
 
     HANDOFF.md is "an orientation, not the record"; the newest block is what a successor reads
@@ -515,14 +869,26 @@ def prepend_handover_block(handoff: Path, block: str, *, write: bool = True) -> 
     # the whole HANDOFF file made a normal handoff (a dozen superseded blocks, ~32 kB) impossible to
     # compact at all, so the verb could not be used on the file it exists to maintain.
     block_bytes = len(block.encode())
+    # BOTH caps, because a receipt that names only one hides the other (AGC-71/T1): `cap` stays the
+    # DECLARED cap existing callers read, `effective_cap` is what the READER applies, and
+    # `within_cap` is decided against the EFFECTIVE one - the declared cap certifies nothing.
+    # ADVISORY: no byte count here may refuse a write (DEC-001/DEC-002).
+    geometry = read_geometry(block_bytes, "block", role=role, has_decisions=has_decisions,
+                             path=str(handoff), config=config)
+    declared = read_caps_cache["block"]
     return {
         "path": str(handoff),
         "superseded": highest or None,
         "written": number,
         "bytes": len(merged.encode()),
         "block_bytes": block_bytes,
-        "cap": read_caps_cache["block"],
-        "within_cap": block_bytes <= read_caps_cache["block"],
+        "cap": declared,
+        "effective_cap": geometry["effective_cap"],
+        "within_cap": geometry["within_cap"],
+        "within_declared_cap": block_bytes <= declared,
+        "served_bytes": geometry["served_bytes"],
+        "omitted_bytes": geometry["omitted_bytes"],
+        "geometry": geometry,
     }
 
 
@@ -536,9 +902,10 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
     rotation can never discard the section just written.
 
     `write=False` plans the result and writes NOTHING. `ctl compact` calls it that way first, for
-    every element, and only then applies each plan (A5): the refusals below are decided from the
-    inputs and a rotation, so they used to fire AFTER the handover block had already been written
-    — a partial run whose new block number made the retry impossible.
+    every element, and only then applies each plan (A5): a refusal decided from the inputs and a
+    rotation would otherwise fire AFTER the handover block had already been written — a partial run
+    whose new block number made the retry impossible. The CAP is not such a refusal any more: it is
+    ADVISORY (`over_effective_cap`), because the operator forbade a hard boundary on a byte count.
     """
     try:
         current = state.read_text(encoding="utf-8")
@@ -550,6 +917,7 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
     cap = read_caps_cache["state"]
     rotated = 0
     archive_bytes = 0
+    decision_note: str | None = None
     if len(merged.encode()) > cap:
         starts = [match.start() for match in SECTION_RE.finditer(merged)]
         # The newest section is never a candidate for rotation: it is the section this call
@@ -584,49 +952,65 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
             if len((pointer_text + merged[candidate:]).encode()) <= cap:
                 keep_from = candidate
                 break
-        smallest = len((pointer_text + merged[newest:]).encode())
-        if keep_from == newest and smallest > cap:
-            raise Refusal(
-                f"{state} would exceed its {cap} B read cap and the NEWEST section plus the "
-                f"rotation pointer is {smallest} B; refusing to truncate it - split that "
-                "section or raise RESUME_READ_CAP_STATE",
-            )
         removed = merged[:keep_from]
         kept = merged[keep_from:]
-        if not removed.strip():
-            raise Refusal(f"cannot reduce {state} below {cap} B without discarding a section")
-        header = (
-            f"\n\n# Rotated out of {state.name} by ctl compact at {now_utc()} "
-            f"(the exact removed text follows, in order; kept only because a live file must stay "
-            f"under resume-read.sh's {cap} B cap).\n\n"
-        )
-        # The archive's existing text is read ONCE and reused for both the write and the size:
-        # reading it back after the write (the old shape) made a plan-only call report a size
-        # that depended on a write it did not perform.
-        archive_current = archive.read_text(encoding="utf-8") if archive.exists() else ""
-        archive_new = archive_current + header + removed
-        # The SAME text that was measured above, never a second construction of it: a check
-        # against one string and a write of another is exactly the defect this fix removes.
-        merged = pointer_text + kept
-        rotated = 1
-        archive_bytes = len(archive_new.encode())
-        if write:
-            archive.parent.mkdir(parents=True, exist_ok=True)
-            write_atomic(archive, archive_new)
+        # NOTHING HERE REFUSES ON A BYTE COUNT (AGC-71/T2; DEC-001/DEC-002). The cap is ADVISORY: a
+        # state that cannot be reduced (a single newest section larger than the cap) is WRITTEN
+        # ANYWAY, and the receipt names it over the cap. Until 2026-12-18 this raised - refusing to
+        # record a controller's state because of a number the operator explicitly made advisory,
+        # which left a controller keeping NOTHING rather than keeping more than a cap.
+        #
+        # Only a REAL rotation (a prefix of OLDER sections leaving) is performed: with no older
+        # section to move, the plain append stands and `rotated` stays 0.
+        if keep_from != newest and removed.strip():
+            header = (
+                f"\n\n# Rotated out of {state.name} by ctl compact at {now_utc()} "
+                f"(the exact removed text follows, in order; kept only because a live file must stay "
+                f"under resume-read.sh's {cap} B cap).\n\n"
+            )
+            # The archive's existing text is read ONCE and reused for both the write and the size:
+            # reading it back after the write (the old shape) made a plan-only call report a size
+            # that depended on a write it did not perform.
+            archive_current = archive.read_text(encoding="utf-8") if archive.exists() else ""
+            archive_new = archive_current + header + removed
+            # The SAME text that was measured above, never a second construction of it: a check
+            # against one string and a write of another is exactly the defect this fix removes.
+            merged = pointer_text + kept
+            rotated = 1
+            archive_bytes = len(archive_new.encode())
+            if write:
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                write_atomic(archive, archive_new)
+            # A rotated section is GONE from a successor's read, so a decision it declares belongs
+            # in the decision file FIRST. A report, never a refusal: the controller judges.
+            decision_note = decision_warning(removed, decisions)
+        else:
+            decision_note = None
     if write:
         write_atomic(state, merged)
+    # The STATE slice is printed by the TOPIC read ONLY (main has no STATE slice, `read_state` is
+    # a role's own file), and its effective cap is the one a successor's read of that role gets. A
+    # DECISIONS.md beside it spends budget, which is exactly what the reader scales for (T1).
+    has_decisions = decisions is not None and os.path.exists(decisions)
+    geometry = read_geometry(len(merged.encode()), "state", role="topic",
+                             has_decisions=has_decisions, path=str(state))
     return {
         "path": str(state),
         "bytes": len(merged.encode()),
         "cap": cap,
-        "within_cap": len(merged.encode()) <= cap,
+        "effective_cap": geometry["effective_cap"],
+        "within_cap": geometry["within_cap"],
+        "within_declared_cap": len(merged.encode()) <= cap,
+        "served_bytes": geometry["served_bytes"],
+        "omitted_bytes": geometry["omitted_bytes"],
+        "over_effective_cap": geometry["over_effective_cap"],
+        "geometry": geometry,
         "rotated": rotated,
         "archive": str(archive) if rotated else None,
         "archive_bytes": archive_bytes,
         # DECISION-decisions-vs-state-20261214.md: a section rotated out is gone from a successor's
         # read, so if it declares a decision the controller must move it to the decision file FIRST.
-        # A report, never a refusal: the controller judges, the tool only names what leaves.
-        "decision_warning": decision_warning(removed, decisions) if rotated else None,
+        "decision_warning": decision_note,
     }
 
 
@@ -1041,18 +1425,25 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # file, while the claim exists to stop a second PLANNER from reading a tree this run is halfway
     # through applying. A refusal inside this block raises through `finally`, so the claim is gone
     # and the state dir is exactly as it was -- the retry then finds the same block number free.
+    # WHICH ROLE'S READ will print these files decides every EFFECTIVE cap (AGC-71/T1): `main`
+    # prints seven slices, a topic nine plus the decision file when it exists. `--role` wins;
+    # otherwise `derive_role` names its source in the receipt, so a caller can see whether the
+    # geometry it is reading describes the reader that will actually open these files.
+    role, role_source = (args.role, "--role") if args.role else derive_role(state_dir)
+    decisions_path = state_dir / "DECISIONS.md"
+    has_decisions = os.path.exists(decisions_path)
+
     with claimed(state_dir):
-        handover = prepend_handover_block(handoff, block, write=False)
-        state_result = append_state_section(state, section_text, archive, state_dir / "DECISIONS.md",
+        handover = prepend_handover_block(handoff, block, write=False, role=role,
+                                          has_decisions=has_decisions)
+        state_result = append_state_section(state, section_text, archive, decisions_path,
                                             write=False)
-        if not handover["within_cap"]:
-            raise Refusal(
-                f"the new handover block is {handover['block_bytes']} B, past the {handover['cap']} B "
-                "block read cap; shorten the BLOCK (resume-read.sh truncates it and a successor loses "
-                "the tail). The file's total size does not matter: only the newest block is read."
-            )
-        if not state_result["within_cap"]:
-            raise Refusal(f"STATE.md is {state_result['bytes']} B past its {state_result['cap']} B cap")
+        # THE CAP IS ADVISORY AND THESE TWO REFUSALS ARE GONE (AGC-71/T2, operator 2026-12-18).
+        # Until this unit `ctl compact` turned an over-cap block or STATE into exit 2, i.e. it left a
+        # controller UNABLE TO KEEP ITS OWN HISTORY over a number the operator explicitly made
+        # advisory (DEC-001/DEC-002). What replaces them is a REPORT: both caps per file, the share
+        # a successor receives, and the file NAMED when it is over its effective cap. The disposition
+        # the operator asked for is a MOVE (`ctl persistence --move`), never a refusal.
 
         # Step 2c: THE DECISION DISPOSITIONS (AGC-60), computed HERE in the planning half and reported
         # in the receipt. Why this boundary: the operator named it ("the right time to do
@@ -1066,8 +1457,8 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         decision_report = decision_dispositions(state_dir, Path(args.defaults))
 
         # Step 2b: APPLY. Re-planning (write=True) recomputes from the same inputs it just validated.
-        handover = prepend_handover_block(handoff, block)
-        state_result = append_state_section(state, section_text, archive, state_dir / "DECISIONS.md")
+        handover = prepend_handover_block(handoff, block, role=role, has_decisions=has_decisions)
+        state_result = append_state_section(state, section_text, archive, decisions_path)
         # A BARE run writes no guidance file at all: the helper is told, by the EMPTY path, to type
         # `/compact` and nothing after it. Writing an empty file would work too, but it leaves a
         # nothing-file on disk that a later reader would have to interpret.
@@ -1093,6 +1484,33 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         else:
             reported["handover_block"] = handover_block
         checks = file_report(reported, prompt_path, in_memory)
+
+        # THE PRE-COMPACTION READ GEOMETRY (AGC-71/T2.3): per file, the DECLARED and the EFFECTIVE
+        # cap and the share a successor receives, with every over-cap file NAMED. This is the
+        # planning half the operator asked for - the moment the most information is present to
+        # decide what moves - and it is a REPORT: `ctl persistence` is the verb that performs the
+        # move the controller names. The plan and the decision file are reported because they are
+        # persistence the successor's read TRUNCATES, even though this verb does not write them.
+        plan_path = plan_file_for(state_dir, role)
+        geometry_entries: list[tuple[str, str, str, int]] = [
+            ("handoff_block", str(handoff), "block", handover["block_bytes"]),
+            ("state", str(state), "state", state_result["bytes"]),
+        ]
+        absent: list[str] = []
+        try:
+            if plan_path.is_file():
+                geometry_entries.append(("plan", str(plan_path), "plan",
+                                         len(plan_path.read_bytes())))
+            else:
+                absent.append(str(plan_path))
+            if role != "main" and has_decisions:
+                geometry_entries.append(("decisions", str(decisions_path), "decision_file",
+                                         len(decisions_path.read_bytes())))
+        except OSError as error:
+            raise Refusal(f"cannot read a persistence file for its read geometry: {error}") from error
+        read_geometry_report = geometry_report(role, has_decisions, geometry_entries)
+        read_geometry_report["role_source"] = role_source
+        read_geometry_report["absent_files"] = absent
 
     # Step 4: the detached helper. setsid, so closing this harness cannot take it down with it.
     # The helper's EXISTENCE was decided in step 1aa, before the first write (AGC-62b), so there is
@@ -1154,6 +1572,11 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
         # truncated, so what leaves the file has to be chosen at the moment the session still knows
         # what retired — which is this one. `ctl decisions archive <ID>` performs the choice.
         "decision_dispositions": decision_report,
+        # The read geometry (AGC-71): the caps a successor's read ACTUALLY applies, per file. The
+        # summary names the files past their effective cap and the ones INSIDE their declared cap
+        # but OUTSIDE the effective one - the silent-invisibility case `within_cap` used to certify
+        # as fine. Nothing here refuses a write.
+        "read_geometry": read_geometry_report,
         "helper": {"script": str(helper), "pid": process.pid, "log": str(log),
                    "command": command},
         "session_id": environment["COMPACT_RESUME_SESSION_ID"] or None,
@@ -1203,6 +1626,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--state-text", metavar="PATH",
                         help="a file whose text becomes the new STATE section "
                              "(four-file form; refused together with --spec)")
+    parser.add_argument("--role", default="", metavar="NAME",
+                        help="the role whose READ will print these files (default: derived - a "
+                             "session-index row naming this directory, the state root itself as "
+                             "main, else the directory's own name; the receipt names the source). "
+                             "It decides the EFFECTIVE caps: main prints seven slices, a topic "
+                             "nine plus DECISIONS.md when it exists")
     parser.add_argument("--session-id", default="", metavar="UUID",
                         help="expected compaction receipt session id (default: CLAUDE_CODE_SESSION_ID)")
     parser.add_argument("--defaults", default=str(SCRIPT_DIR / ".env.controller"), metavar="PATH",
@@ -1213,9 +1642,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    global read_caps_cache
+    global read_caps_cache, read_geometry_cache
     try:
         read_caps_cache = read_caps(Path(args.defaults))
+        read_geometry_cache = read_geometry_config(Path(args.defaults))
         result = compact(args)
     except Refusal as error:
         print(f"ctl compact: {error}", file=sys.stderr)

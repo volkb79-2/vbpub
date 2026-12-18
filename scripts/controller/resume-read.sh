@@ -11,7 +11,11 @@ set -u
 # ONE call after a restart or compaction: prints exactly the slices of the state files a restarted
 # controller session needs (not whole files), each under a header
 #   == <path> [<slice>] (<bytes> B, cap <cap> B) ==
-# and truncated at its cap with a visible marker. A slice that cannot be printed keeps the same
+# and truncated at its cap with a visible marker at BOTH ends: the bottom marker says how many bytes
+# were dropped, and a truncated HEAD slice also announces the loss at the TOP, naming the headings/keys
+# the reader does NOT get (AGC-71; a head slice keeps its START, so without the top notice the first
+# screen reads as a complete document). A slice that is within its cap is printed unchanged. A slice
+# that cannot be printed keeps the same
 # header and says why in the slice word instead of the size: MISSING (no such file),
 # SKIPPED ... (a rule suppressed it), none (the file is absent by design, as a role's plan),
 # unreadable (the file exists and cannot be read), unavailable (a derivation that had to run
@@ -46,6 +50,11 @@ set -u
 # scaled down, proportionally and in whole bytes, when the number of slices a role prints times their
 # caps would exceed it (a slice that is printed under its cap keeps its bytes, so the output is at
 # most the budget plus the headers). Setting it to 0 disables the scaling (the caps apply as written).
+# THIS ARITHMETIC IS MIRRORED, ONCE, in `ctl-compact.py` (`fit_caps` / `effective_cap`), because
+# `ctl compact`, `ctl persistence` and `ctl-hygiene.sh` must report the cap a successor's read
+# ACTUALLY applies - not the declared one (AGC-71/D1: a receipt certified a 2,975 B block against
+# 3,000 B while this script printed that block at 2,625 B). This script stays the RUNTIME authority and
+# a test pins the two against one role's real geometry.
 # Truncation keeps the start of a slice, except for the tail slices (section 8, update lines), which
 # keep the newest end. A cap cuts bytes, so a multi-byte character at the cut can be split.
 
@@ -155,9 +164,34 @@ state_dir() {
 TMP=$(mktemp "${TMPDIR:-/tmp}/resume-read.XXXXXX") || exit 1
 trap 'rm -f -- "$TMP"' EXIT
 
+# omitted_names <cap>: the headings and top-level keys the reader does NOT get, as a short list.
+# "46 B omitted" tells a reader nothing about whether the missing part matters; a plan whose whole
+# operative body (goal:/in_flight:/ready:/later:) begins past the cut is the measured case (a 16,746 B
+# plan.yaml under a 1,312 B cap showed only front matter). Naming the headings is the fact that
+# makes the loss actionable. Bounded to five, and each shortened, so the notice stays one line; it is
+# a HEADER line and it is NOT counted against the slice's cap.
+omitted_names() {
+  local cap=$1
+  tail -c "+$((cap + 1))" -- "$TMP" | awk '
+    /^## / { wanted = 1 }
+    /^[A-Za-z_][A-Za-z0-9_.-]*[[:space:]]*:/ { wanted = 1 }
+    wanted && ++count <= 5 {
+      line = length($0) > 48 ? substr($0, 1, 47) "..." : $0
+      gsub(/[[:space:]]+$/, "", line)
+      out = out (count > 1 ? ", " : "") "\"" line "\""
+    }
+    END { printf "%s", out }'
+}
+
 # emit <path> <slice> <cap> <head|tail>: the slice text is in $TMP; print header, text, truncation marker.
+#
+# A HEAD SLICE ANNOUNCES ITS LOSS AT THE TOP AS WELL AS THE BOTTOM (AGC-71). The bottom marker alone
+# is honest only to a reader who reaches the bottom, and a slice's first screen is exactly what a
+# skimming successor uses as its briefing: the measured case lost a plan's entire operative body
+# below a cut that looked like a complete front-matter document. A slice WITHIN its cap prints
+# exactly what it always did (header, then the text, nothing else).
 emit() {
-  local path=$1 slice=$2 cap=$3 mode=${4:-head} bytes
+  local path=$1 slice=$2 cap=$3 mode=${4:-head} bytes pct names
   bytes=$(wc -c < "$TMP")
   bytes=${bytes//[[:space:]]/}
   printf '== %s [%s] (%s B, cap %s B) ==\n' "$path" "$slice" "$bytes" "$cap"
@@ -168,6 +202,10 @@ emit() {
     tail -c "$cap" -- "$TMP"
     echo
   else
+    pct=$(( (cap * 100 + bytes / 2) / bytes ))
+    names=$(omitted_names "$cap")
+    printf '[... TRUNCATED: only the first %s B of this %s B slice are shown below (%s%%); the rest of this file is NOT shown%s -- read the file for it ...]\n' \
+      "$cap" "$bytes" "$pct" "${names:+ (omitted below: $names)}"
     head -c "$cap" -- "$TMP"
     printf '\n[... TRUNCATED: %s B omitted after the first %s B (cap); read the file for the rest ...]\n' "$((bytes - cap))" "$cap"
   fi
