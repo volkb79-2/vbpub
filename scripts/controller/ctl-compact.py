@@ -36,6 +36,7 @@ not ready (busy, not a Claude pane, or a draft in the input line) - NOTHING was 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
@@ -808,9 +809,19 @@ def resolve_write_targets(state_dir: Path, names: dict[str, str]) -> dict[str, P
             )
         resolved[field_name] = target
     # Distinctness: one resolved path may own one element only.
+    claim_target = (state_dir / CLAIM_NAME).resolve()
     owners: dict[Path, str] = {}
     for field_name in WRITE_TARGETS:
         target = resolved[field_name]
+        # THE CLAIM IS NOT A WRITE TARGET (A5). Naming it as one would write element text into the
+        # file the guard holds, and the guard's own `finally` unlink would then delete that element.
+        # Refused here, with the other target rules, so it cannot depend on a live tmux server.
+        if target == claim_target:
+            raise Refusal(
+                f"--{field_name} {names[field_name]!r} resolves to {target}, which is this verb's "
+                f"own claim file ({CLAIM_NAME}) while it runs; it is not a write target, and "
+                "writing it would break the one guard against a concurrent run"
+            )
         if target in owners:
             raise Refusal(
                 f"--{owners[target]} and --{field_name} both resolve to {target}; writing them "
@@ -819,6 +830,90 @@ def resolve_write_targets(state_dir: Path, names: dict[str, str]) -> dict[str, P
             )
         owners[target] = field_name
     return resolved
+
+
+# ── the state-dir claim (A5: serialize updates to the state directory) ───────
+# A claim FILE, not a held lock: `O_CREAT|O_EXCL` means at most one creator succeeds, and the
+# winner's text names its pid so a second caller can say WHO is ahead. `O_NOFOLLOW` is why this
+# lives beside `resolve_write_targets`: a symlink planted at the name would make this create (and
+# later `unlink`) the LINK, not a file inside the state dir. Dot-prefixed so `resume-read.sh`'s
+# glob never reads it as a slot, and unlinked in `finally` so an ordinary refusal leaves the state
+# directory as it was -- no leftover claim for the next run to trip on.
+CLAIM_NAME = ".ctl-compact.claim"
+
+
+def claim_owner(pid: int) -> str:
+    """`<pid> <kernel start ticks>`, or `<pid> -` when `/proc` cannot identify it.
+
+    The second field is the whole point: a pid alone is not an identity, and a dead holder's pid
+    gets recycled. `/proc/<pid>/stat` carries starttime at field 22 (the 20th after `(comm)`).
+    """
+    try:
+        ticks = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[-1].split()[19]
+    except (OSError, IndexError):
+        ticks = "-"
+    return f"{pid} {ticks}"
+
+
+def holder_is_live(text: str) -> bool:
+    """Is the claim's holder STILL that same process? A dead one must not lock the dir out forever.
+
+    The IDENTITY is the FIRST line only -- `<pid> <start ticks>`; `claimed_at` follows it and is
+    not part of the comparison. False for an empty claim, a non-numeric or 0 pid, a pid `/proc`
+    does not answer for, and a pid whose start ticks differ (a RECYCLED one). Those all mean the
+    holder is gone, and a claim left by a killed helper is RECLAIMABLE -- otherwise one kill would
+    make the state dir uncompactable, which is worse than the race this prevents.
+    """
+    pid, _, ticks = text.split("\n", 1)[0].strip().partition(" ")
+    return (pid.isdigit() and pid != "0"
+            and claim_owner(int(pid)).partition(" ")[2] == ticks)
+
+
+@contextlib.contextmanager
+def claimed(state_dir: Path):
+    """One claim file held across plan-and-apply, released in `finally` (A5's serialization clause).
+
+    `compact()` computes every final artefact before applying it, so an unserialized second run
+    could plan against a tree the first is halfway through applying: it would then read a block
+    number, or write one, that the first is about to use. The window is claimed from before the
+    first read of an element until the last write. Not a transaction: no pending files, no journal,
+    no rollback. Two `write_atomic` renames are individually atomic and the pair is NOT -- a kill
+    between them is the documented residual limit, left as one rather than engineered away.
+    """
+    claim = state_dir / CLAIM_NAME
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    try:
+        descriptor = os.open(claim, flags, 0o600)
+    except FileExistsError:
+        text = claim.read_text(encoding="utf-8") if claim.exists() else ""
+        if holder_is_live(text):
+            raise Refusal(
+                f"another `ctl compact` holds {claim} ({text.split(' ', 1)[0]}); it is planning or "
+                "applying this state directory now. Its claim covers the whole operation, so wait "
+                "for it and re-run: a second writer would spend a block number the first is about to use"
+            )
+        # A DEAD HOLDER'S CLAIM IS RECLAIMED, never obeyed: the retry below replaces it, and if two
+        # callers do that at once exactly one `O_EXCL` create wins and the loser refuses again.
+        try:
+            claim.unlink()
+        except OSError:
+            pass
+        try:
+            descriptor = os.open(claim, flags, 0o600)
+        except OSError as error:
+            raise Refusal(f"cannot take the state-dir claim {claim}: {error}; nothing was written"
+                          ) from error
+    except OSError as error:
+        raise Refusal(f"cannot take the state-dir claim {claim}: {error}; nothing was written") from error
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(f"{claim_owner(os.getpid())}\nclaimed_at={now_utc()}\n")
+        yield claim
+    finally:
+        try:
+            claim.unlink()   # best effort: a raise here would REPLACE the refusal that got us here
+        except OSError:
+            pass
 
 
 def compact(args: argparse.Namespace) -> dict[str, Any]:
@@ -939,57 +1034,65 @@ def compact(args: argparse.Namespace) -> dict[str, Any]:
     # a rotation, so writing the handover first and then refusing on STATE was a partial run: the new
     # block number made the caller's retry fail the "next block must be #N+1" check. Planned first,
     # applied second, so a refusal leaves the tree exactly as it was found.
-    handover = prepend_handover_block(handoff, block, write=False)
-    state_result = append_state_section(state, section_text, archive, state_dir / "DECISIONS.md",
-                                        write=False)
-    if not handover["within_cap"]:
-        raise Refusal(
-            f"the new handover block is {handover['block_bytes']} B, past the {handover['cap']} B "
-            "block read cap; shorten the BLOCK (resume-read.sh truncates it and a successor loses "
-            "the tail). The file's total size does not matter: only the newest block is read."
-        )
-    if not state_result["within_cap"]:
-        raise Refusal(f"STATE.md is {state_result['bytes']} B past its {state_result['cap']} B cap")
+    #
+    # THE CLAIM WRAPS PLAN AND APPLY TOGETHER (A5's serialization clause). It is taken after every
+    # refusal that is decidable WITHOUT the state dir (which is why the pane and helper checks above
+    # precede it) and released before the launch: the helper is detached and writes only its own log
+    # file, while the claim exists to stop a second PLANNER from reading a tree this run is halfway
+    # through applying. A refusal inside this block raises through `finally`, so the claim is gone
+    # and the state dir is exactly as it was -- the retry then finds the same block number free.
+    with claimed(state_dir):
+        handover = prepend_handover_block(handoff, block, write=False)
+        state_result = append_state_section(state, section_text, archive, state_dir / "DECISIONS.md",
+                                            write=False)
+        if not handover["within_cap"]:
+            raise Refusal(
+                f"the new handover block is {handover['block_bytes']} B, past the {handover['cap']} B "
+                "block read cap; shorten the BLOCK (resume-read.sh truncates it and a successor loses "
+                "the tail). The file's total size does not matter: only the newest block is read."
+            )
+        if not state_result["within_cap"]:
+            raise Refusal(f"STATE.md is {state_result['bytes']} B past its {state_result['cap']} B cap")
 
-    # Step 2c: THE DECISION DISPOSITIONS (AGC-60), computed HERE in the planning half and reported
-    # in the receipt. Why this boundary: the operator named it ("the right time to do
-    # controller-based archiving/pruning/moving things from persistence files is pre-compaction, the
-    # most information is present to decide"). `ctl compact` already fires there, and DECISIONS.md is
-    # the one persistence file this tool deliberately refuses to rotate — so it is the one file with
-    # no lifecycle at all, and the surface belongs beside the rotation that refuses it.
-    # Every refusal above is already decided, so this report costs no refusal and cannot move the
-    # point at which a caller is turned away; it reads only, and `write=False` semantics hold by
-    # construction because `decision_dispositions` has no write path.
-    decision_report = decision_dispositions(state_dir, Path(args.defaults))
+        # Step 2c: THE DECISION DISPOSITIONS (AGC-60), computed HERE in the planning half and reported
+        # in the receipt. Why this boundary: the operator named it ("the right time to do
+        # controller-based archiving/pruning/moving things from persistence files is pre-compaction, the
+        # most information is present to decide"). `ctl compact` already fires there, and DECISIONS.md is
+        # the one persistence file this tool deliberately refuses to rotate — so it is the one file with
+        # no lifecycle at all, and the surface belongs beside the rotation that refuses it.
+        # Every refusal above is already decided, so this report costs no refusal and cannot move the
+        # point at which a caller is turned away; it reads only, and `write=False` semantics hold by
+        # construction because `decision_dispositions` has no write path.
+        decision_report = decision_dispositions(state_dir, Path(args.defaults))
 
-    # Step 2b: APPLY. Re-planning (write=True) recomputes from the same inputs it just validated.
-    handover = prepend_handover_block(handoff, block)
-    state_result = append_state_section(state, section_text, archive, state_dir / "DECISIONS.md")
-    # A BARE run writes no guidance file at all: the helper is told, by the EMPTY path, to type
-    # `/compact` and nothing after it. Writing an empty file would work too, but it leaves a
-    # nothing-file on disk that a later reader would have to interpret.
-    if guidance_mode == "typed":
-        write_atomic(guidance, guidance_text.rstrip("\n") + "\n")
-    write_atomic(prompt_path, prompt_text.rstrip("\n") + "\n")
+        # Step 2b: APPLY. Re-planning (write=True) recomputes from the same inputs it just validated.
+        handover = prepend_handover_block(handoff, block)
+        state_result = append_state_section(state, section_text, archive, state_dir / "DECISIONS.md")
+        # A BARE run writes no guidance file at all: the helper is told, by the EMPTY path, to type
+        # `/compact` and nothing after it. Writing an empty file would work too, but it leaves a
+        # nothing-file on disk that a later reader would have to interpret.
+        if guidance_mode == "typed":
+            write_atomic(guidance, guidance_text.rstrip("\n") + "\n")
+        write_atomic(prompt_path, prompt_text.rstrip("\n") + "\n")
 
-    # Step 3: checks over what was just written (sizes and the bytes on disk). The CONTENT refusals
-    # were decided in step 1b and the CAP refusals in step 2, both before the first write, so nothing
-    # here can refuse for a reason the caller could have been told before a byte changed. The
-    # cap checks that used to sit here were dead once step 2 planned them: the same predicate, one
-    # deciding site.
-    # Only elements that EXIST are reported: in bare mode there is no guidance file, and listing
-    # a path that was deliberately not written would be a false receipt.
-    reported: dict[str, Path] = {"resume_prompt": prompt_path}
-    if guidance_mode == "typed":
-        reported["guidance"] = guidance
-    in_memory: dict[str, tuple[str, str]] = {}
-    if spec_source is not None:
-        # The handover text came from the payload: no element file holds it, so it is reported by
-        # source. A four-file run named its own input file, which is re-read exactly as before.
-        in_memory["handover_block"] = (spec_source, block)
-    else:
-        reported["handover_block"] = handover_block
-    checks = file_report(reported, prompt_path, in_memory)
+        # Step 3: checks over what was just written (sizes and the bytes on disk). The CONTENT refusals
+        # were decided in step 1b and the CAP refusals in step 2, both before the first write, so nothing
+        # here can refuse for a reason the caller could have been told before a byte changed. The
+        # cap checks that used to sit here were dead once step 2 planned them: the same predicate, one
+        # deciding site.
+        # Only elements that EXIST are reported: in bare mode there is no guidance file, and listing
+        # a path that was deliberately not written would be a false receipt.
+        reported: dict[str, Path] = {"resume_prompt": prompt_path}
+        if guidance_mode == "typed":
+            reported["guidance"] = guidance
+        in_memory: dict[str, tuple[str, str]] = {}
+        if spec_source is not None:
+            # The handover text came from the payload: no element file holds it, so it is reported by
+            # source. A four-file run named its own input file, which is re-read exactly as before.
+            in_memory["handover_block"] = (spec_source, block)
+        else:
+            reported["handover_block"] = handover_block
+        checks = file_report(reported, prompt_path, in_memory)
 
     # Step 4: the detached helper. setsid, so closing this harness cannot take it down with it.
     # The helper's EXISTENCE was decided in step 1aa, before the first write (AGC-62b), so there is

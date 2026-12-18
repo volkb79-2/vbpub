@@ -1512,3 +1512,118 @@ def test_a_defaults_file_without_the_decision_cap_cannot_block_a_compaction(
     assert dispositions["cap"] is None and dispositions["within_cap"] is None, dispositions
     assert "RESUME_READ_CAP_DECISION_FILE" in dispositions["cap_note"], dispositions
     assert dispositions["retire_ids"] == ["DEC-002"], dispositions
+
+
+# ── A5, the residue that outlived the ordering fix: SERIALIZATION ─────────────
+# `2c60d1171` made every refusal decidable before any write; `d372b35ba` fixed the rotation. What
+# neither of them added is mutual exclusion: two `ctl compact` runs on one state dir both planned
+# against the same tree and both applied, so the second spent a block number the first had not
+# written yet. One `O_CREAT|O_EXCL` claim, held across plan-and-apply and released in `finally`.
+def _outcomes(compact, state_dir: Path) -> dict[str, str]:
+    """Every regular file in the state dir by NAME and CONTENT: a refusal must leave it unmoved."""
+    return {path.name: path.read_text(encoding="utf-8")
+            for path in sorted(state_dir.iterdir()) if path.is_file()}
+
+
+def test_an_unidentifiable_holder_is_not_live(compact):
+    """`holder_is_live` is False -- never a guess -- for every holder it cannot identify.
+
+    An empty claim, a non-numeric pid, pid 0, a pid `/proc` does not answer for, and a pid whose
+    start ticks differ (a RECYCLED one) all mean the holder is gone, so its claim is reclaimable.
+    The other answer (any text counts as live) is the permanent lockout this guards against.
+    """
+    live = compact.claim_owner(os.getpid())
+    assert compact.holder_is_live(live)
+    for dead in ("", "claimed_at=whenever\n", "not-a-pid 1", "0 0", f"{2 ** 22} 1", f"{os.getpid()} 1"):
+        assert not compact.holder_is_live(dead), dead
+
+
+def test_the_claim_records_the_holder_and_is_released_on_the_way_out(compact, state_dir):
+    """The happy path, in full: the claim NAMES this process while held and is gone afterwards.
+
+    Without this witness the refusal tests would pass on a `claimed()` that never wrote its owner,
+    and a claim that emptied itself reads identically to a correct one on the refusal path.
+    """
+    claim = state_dir / compact.CLAIM_NAME
+    with compact.claimed(state_dir) as held:
+        assert held.read_text(encoding="utf-8").startswith(compact.claim_owner(os.getpid()))
+        # While held, the claim READS AS LIVE: a second `claimed()` refuses rather than supersedes.
+        with pytest.raises(compact.Refusal, match="another `ctl compact` holds"):
+            with compact.claimed(state_dir):
+                pass
+    assert not claim.exists(), "the claim outlived its holder's release"
+
+
+def test_a_held_claim_refuses_loudly_with_the_holder_pid(compact, state_dir):
+    """A second `ctl compact` on a claimed state dir REFUSES; it does not plan against a moving tree.
+
+    The holder is a real process here (this test's own pid, with its own start ticks), so the claim
+    cannot be mistaken for a dead holder's -- the whole point of the second field. The refusal must
+    name the holder's pid: "something holds it" is a fact a caller cannot act on.
+    """
+    claim = state_dir / compact.CLAIM_NAME
+    claim.write_text(compact.claim_owner(os.getpid()) + "\nclaimed_at=now\n", encoding="utf-8")
+    with pytest.raises(compact.Refusal) as raised:
+        with compact.claimed(state_dir):
+            pass
+    assert str(os.getpid()) in str(raised.value), str(raised.value)
+    assert "another `ctl compact` holds" in str(raised.value), str(raised.value)
+    # The holder's claim is NOT the second caller's to remove: a refusal that unlinked it would
+    # release the first run's guard and let a third plan against a tree still being applied.
+    assert claim.exists(), "the refused caller removed the holder's claim"
+
+
+def test_a_claim_whose_holder_is_gone_is_superseded_by_the_next_caller(compact, state_dir):
+    """A killed holder must not make the state dir uncompactable FOREVER.
+
+    Pid 0 is never a holder, so this fixture cannot accidentally name this test's own process; the
+    next caller must RECLAIM it rather than refuse, and must then own it itself.
+    """
+    claim = state_dir / compact.CLAIM_NAME
+    claim.write_text("0 0\nclaimed_at=earlier\n", encoding="utf-8")
+    assert not compact.holder_is_live(claim.read_text(encoding="utf-8"))
+    with compact.claimed(state_dir) as held:
+        assert held.read_text(encoding="utf-8").startswith(compact.claim_owner(os.getpid()))
+    assert not claim.exists(), "the claim outlived its holder's release"
+
+
+def test_the_claim_file_cannot_be_named_as_a_write_target(compact, state_dir):
+    """The guard must not be writable by the thing it guards.
+
+    Naming `--log .ctl-compact.claim` would let a run write element text into the claim, and the
+    claim's own `finally` unlink would then delete that element. A refusal here names the file.
+    """
+    with pytest.raises(compact.Refusal, match="not a write target"):
+        compact.resolve_write_targets(state_dir, _names(log=compact.CLAIM_NAME))
+
+
+def test_a_refusal_changes_zero_bytes_and_frees_the_block_number(compact, state_dir, monkeypatch):
+    """END-TO-END A5: a cap refusal leaves the state dir byte-identical, claim included.
+
+    `test_a_state_refusal_leaves_the_handoff_untouched` pins the HANDOFF half only, and it predates
+    the claim: a refusal that left the claim behind would still trip every later run. This one
+    compares the WHOLE directory (the claim file included) and then proves the retry works -- the
+    block number the refusal must not consume is still #4, so the corrected second run lands it.
+    """
+    spec = _spec_file(state_dir, _PAYLOAD.format(compact=COMPACT))
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    argv = _decisions_argv(state_dir, spec)
+    # A STATE section past the cap is refused in the PLANNING half: the oldest refusal the ordering
+    # fix deliberately keeps refusing, which is what makes it the right witness. Its own file name,
+    # because `_spec_file` always writes `spec.md` and the retry below must read the FITTING payload.
+    oversized = state_dir / "oversized-spec.md"
+    oversized.write_text(_PAYLOAD.format(compact=COMPACT).replace("B\n", "B" * 200000 + "\n"),
+                         encoding="utf-8")
+    before = _outcomes(compact, state_dir)
+    with pytest.raises(compact.Refusal, match="NEWEST section plus the rotation pointer"):
+        compact.compact(compact.build_parser().parse_args(
+            argv[:argv.index("--spec") + 1] + [str(oversized)]))
+    assert _outcomes(compact, state_dir) == before, "a refusal changed the state directory"
+    assert "## RESUME HERE #3" in (state_dir / "HANDOFF.md").read_text(encoding="utf-8")
+    # AND THE RETRY: the same state dir, a payload that fits, lands block #4. If the refusal had
+    # consumed #4, this call would refuse on "the next block must be #5".
+    _compacting(compact, monkeypatch)
+    report = compact.compact(compact.build_parser().parse_args(argv))
+    assert report["handover"]["written"] == 4, report["handover"]
+    assert not (state_dir / compact.CLAIM_NAME).exists(), "a completed run left its claim behind"
+
