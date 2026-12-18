@@ -4290,12 +4290,26 @@ stating which behaviour each test pins.
 
 ## AGC-64 — `pi-impl.sh --report <path>` is CHECKED but never COMMUNICATED: a run that writes a perfect report to the wrong path is stamped `NO-REPORT`
 
-**State:** HALF 1 FIXED AND MERGED, **HALF 2 OPEN** — re-measured 2026-12-18 on `origin/main` by
-ancestry, not from this heading. Half 1 (tell the agent the path) is `28435bf55`, ON `origin/main`
+**State:** **BOTH HALVES FIXED** — HALF 1 merged (`28435bf55`, `git merge-base --is-ancestor`
+verified); **HALF 2 fixed in `7a99c3340`, on `origin/main` (ancestry-verified)**. **Severity:**
+medium (the label is what a controller reads first).
+Half 1 (tell the agent the path) is `28435bf55`, ON `origin/main`
 (`git merge-base --is-ancestor` verified), with its witness `0bc408aa8`: the launch now appends
 "Your report MUST be written to exactly this path, creating its directory if needed: $report_path"
 to BOTH `prompt_text` and `continue_prompt` (`pi-impl.sh:1492-1494`), and `test-pi-impl.sh` asserts
-the launched prompt names the exact `--report` path. **Half 2 is NOT done:** the label is still a
+the launched prompt names the exact `--report` path.
+**Half 2 is DONE in `7a99c3340`.** `NO-REPORT` stays in the closed vocabulary (lib.sh's
+`read_run_outcome`, job-status, ctl-status and h-pi-review all parse it), and the `.done`
+record gains an ADDITIVE `REPORT-ELSEWHERE=<paths or none>` line naming what else LOOKS
+like a report — a path, never a verdict. Two defects were found while building it: a
+DELETED entry (` D docs/reports/old.md`) was reported as a candidate (the opposite of
+"exists elsewhere"), and **the first version was eaten by a SUBSHELL** — assigning the
+value inside `classify_run` cannot work, because every caller runs it as
+`$(classify_run "$rc")`; an instrumented run printed the correct path on stderr while the
+record still said `none`. Witnesses: `check_outcome_no_report` asserts line 1 EXACTLY
+plus `REPORT-ELSEWHERE=none`, and `check_outcome_no_report_names_a_committed_one` commits
+a report elsewhere and asserts it is NAMED. `test-pi-impl.sh` PASS locally.
+The historical statement of the defect follows. The label was still a
 bare `echo NO-REPORT` (`:1824`, formerly `:1810`) with no "a report exists elsewhere" discriminator,
 so the two-opposite-states-one-label defect stands. · **Severity:** medium
 (it mislabels a SUCCESSFUL run as a missing report, and the label is what a controller reads first) ·
