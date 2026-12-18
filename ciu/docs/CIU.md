@@ -406,7 +406,9 @@ ca_bundle  = "ASK_FILE:files/demo-ca.pem"
 # Inline-table form with options:
 db_pass = { directive = "ASK_VAULT:demo/db_password", mode = "0444", uid = 999 }
 
-# expose_env: opt-in escape hatch for images with no *_FILE support [S4.19]
+# expose_env: exports the value to the COMPOSE PROCESS env, for the stack's
+# own ${...} interpolation only — never into a container [S4.19]. An image
+# with no *_FILE support needs the wrapper pattern instead [S4.18].
 legacy_pass = { directive = "ASK_VAULT:demo/legacy", expose_env = "LEGACY_PASS" }
 
 # produced_by: ASK_VAULT only — names the profile whose deployment
@@ -414,8 +416,25 @@ legacy_pass = { directive = "ASK_VAULT:demo/legacy", expose_env = "LEGACY_PASS" 
 bootstrap_token = { directive = "ASK_VAULT:authentik/bootstrap_token", produced_by = "identity" }
 ```
 
+The only consumer an `expose_env` secret has is the stack's own compose
+template, which interpolates the name [S4.19]:
+
+```yaml
+# ciu.compose.yml.j2 — this interpolation is what puts the value into a
+# container; CIU itself injects no container environment variable.
+services:
+  legacy_app:
+    environment:
+      - LEGACY_PASS=${LEGACY_PASS}
+```
+
 `expose_env` is per-secret, opt-in, and discouraged — CIU logs a notice for
-each exposed secret. It is invalid on `ASK_FILE`. `produced_by` is valid on
+each exposed secret. The value is exported into the environment CIU runs
+`docker compose` with; nothing else reads it, and neither the secret's table
+nor the service that declares it selects a target — the template does. An
+image with no `*_FILE` support is served by the wrapper pattern [S4.18],
+which reads `/run/secrets/<name>` inside the container; `expose_env` is not a
+substitute for it. It is invalid on `ASK_FILE`. `produced_by` is valid on
 `ASK_VAULT` only; `consumed_by = "hook"` marks a hook-read secret (S4.20).
 
 Secret names follow `[a-z][a-z0-9_]*` and must be unique across all `secrets`
