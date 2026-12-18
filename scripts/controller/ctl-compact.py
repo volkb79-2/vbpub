@@ -556,15 +556,38 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
         # what makes the live file and the archive each readable on their own.
         newest = starts[-1]
         keep_from = newest
-        for index in range(len(starts) - 2, -1, -1):   # every section before the newest
+        # THE MEASUREMENT IS WHAT GETS WRITTEN, OR IT IS NOT A MEASUREMENT (REVIEW-2026-12-14
+        # holistic A5, reproduced 2026-12-18). The old test built `merged[:c] + merged[c:]`, which
+        # is `merged` again: every candidate was tested at the WHOLE FILE's length, so inside this
+        # block the condition was always false and the loop could only ever fall through to the
+        # `keep_from == newest` refusal. Rotation was therefore all-or-nothing -- one superseded
+        # section staying when three belonged to the archive -- and the pointer prepended below was
+        # never counted, so a rotation could still land over the cap.
+        #
+        # The size actually written is `pointer + merged[candidate:]`, and the pointer's length is
+        # known here, so the test is on exactly that text. `pointer_text` is built from the same
+        # values the real pointer uses; a later change to its wording must not silently enlarge the
+        # live file past the cap.
+        pointer_text = (
+            f"# Sections above this line were rotated to {archive.name} by ctl compact at "
+            f"{now_utc()} (exact text, in order; the live file is capped at {cap} B).\n\n"
+        )
+        for index in range(len(starts) - 1):          # every section before the newest, OLDEST first
+            # Rotation is MINIMAL, because the review names OVER-rotation as the defect: the
+            # live file must keep as much history as the cap allows. `keep_from = starts[index]`
+            # rotates away everything before that section, so the SMALLEST index that fits is the
+            # smallest rotation -- hence the ascending walk and the break on the FIRST fit.
+            # (Audited 2026-12-18: a descending walk breaks on the largest surviving candidate,
+            # which is the largest rotation, and dropped two sections where one sufficed.)
             candidate = starts[index]
-            if len((merged[:candidate].rstrip("\n") + "\n\n" + merged[candidate:]).encode()) <= cap:
+            if len((pointer_text + merged[candidate:]).encode()) <= cap:
                 keep_from = candidate
                 break
-        if keep_from == newest and len(merged[keep_from:].encode()) > cap:
+        smallest = len((pointer_text + merged[newest:]).encode())
+        if keep_from == newest and smallest > cap:
             raise Refusal(
-                f"{state} would exceed its {cap} B read cap and the NEWEST section alone is "
-                f"{len(merged[keep_from:].encode())} B; refusing to truncate it - split that "
+                f"{state} would exceed its {cap} B read cap and the NEWEST section plus the "
+                f"rotation pointer is {smallest} B; refusing to truncate it - split that "
                 "section or raise RESUME_READ_CAP_STATE",
             )
         removed = merged[:keep_from]
@@ -581,11 +604,9 @@ def append_state_section(state: Path, section: str, archive: Path, decisions: Pa
         # that depended on a write it did not perform.
         archive_current = archive.read_text(encoding="utf-8") if archive.exists() else ""
         archive_new = archive_current + header + removed
-        pointer = (
-            f"# Sections above this line were rotated to {archive.name} by ctl compact at "
-            f"{now_utc()} (exact text, in order; the live file is capped at {cap} B).\n\n"
-        )
-        merged = pointer + kept
+        # The SAME text that was measured above, never a second construction of it: a check
+        # against one string and a write of another is exactly the defect this fix removes.
+        merged = pointer_text + kept
         rotated = 1
         archive_bytes = len(archive_new.encode())
         if write:
