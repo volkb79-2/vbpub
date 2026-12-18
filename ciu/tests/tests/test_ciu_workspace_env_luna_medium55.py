@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from ciu import workspace_env  # noqa: E402
+from ciu import procutil, workspace_env  # noqa: E402
 
 
 def test_tls_probe_warns_for_each_docker_inaccessible_path(
@@ -23,8 +23,8 @@ def test_tls_probe_warns_for_each_docker_inaccessible_path(
     monkeypatch.setenv("DOCKER_GID", "1000")
     monkeypatch.setattr(workspace_env, "_docker_available", lambda: True)
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
+        procutil,
+        "run_cmd",
         lambda *_args, **_kwargs: subprocess.CompletedProcess(
             [], 1, "", "permission denied"
         ),

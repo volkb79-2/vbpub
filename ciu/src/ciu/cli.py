@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import procutil
 from .cli_utils import CiuArgumentParser, cli_error, get_cli_version
 from .config_constants import GLOBAL_CONFIG_DEFAULTS, WORKSPACE_ENV
 
@@ -808,6 +809,11 @@ def _status(rest: list[str]) -> int:
         return 2
 
 
+# A Buildx preview that does not answer within this bound is reported as a
+# FAILED completed process, so `_bake`'s existing refusal path names the bound.
+_BAKE_PREVIEW_TIMEOUT_SECONDS = 60.0
+
+
 def _bake(rest: list[str]) -> int:
     """Handle `ciu bake [targets ...] [--no-cache]` / `ciu bake --profile
     NAME [--no-cache]` (CIU-QOL-7).
@@ -936,12 +942,18 @@ def _bake(rest: list[str]) -> int:
         )
 
         targets_for_print = targets or ["all"]
+        preview_argv = ["docker", "buildx", "bake", *targets_for_print, "--print"]
         try:
-            preview = subprocess.run(
-                ["docker", "buildx", "bake", *targets_for_print, "--print"],
-                capture_output=True,
-                text=True,
-                check=False,
+            preview = procutil.run_cmd(
+                preview_argv, timeout=_BAKE_PREVIEW_TIMEOUT_SECONDS
+            )
+        except subprocess.TimeoutExpired:
+            preview = subprocess.CompletedProcess(
+                preview_argv,
+                1,
+                "",
+                "docker buildx bake --print did not answer within "
+                f"{_BAKE_PREVIEW_TIMEOUT_SECONDS:g}s",
             )
         except OSError as exc:
             print(

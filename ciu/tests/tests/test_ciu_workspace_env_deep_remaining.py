@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from ciu import workspace_env  # noqa: E402
+from ciu import procutil, workspace_env  # noqa: E402
 
 
 def _result(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
@@ -40,7 +40,7 @@ class TestDevcontainerNetworkAttachment:
             calls.append(argv)
             return _result(stdout="other ciu-cockpit ")
 
-        monkeypatch.setattr(workspace_env.subprocess, "run", fake_run)
+        monkeypatch.setattr(procutil, "run_cmd", fake_run)
 
         workspace_env._connect_devcontainer_to_network("ciu-internal")
 
@@ -64,7 +64,7 @@ class TestDevcontainerNetworkAttachment:
                 return _result(stdout="other ")
             return _result()
 
-        monkeypatch.setattr(workspace_env.subprocess, "run", fake_run)
+        monkeypatch.setattr(procutil, "run_cmd", fake_run)
 
         workspace_env._connect_devcontainer_to_network("ciu-internal")
 
@@ -89,7 +89,7 @@ class TestDevcontainerNetworkAttachment:
                 return _result(stdout="")
             return _result(returncode=1, stderr="permission denied")
 
-        monkeypatch.setattr(workspace_env.subprocess, "run", fake_run)
+        monkeypatch.setattr(procutil, "run_cmd", fake_run)
 
         workspace_env._connect_devcontainer_to_network("ciu-internal")
 
@@ -117,8 +117,8 @@ class TestDevcontainerNetworkAttachment:
             monkeypatch.setenv(key, value)
         monkeypatch.setattr(workspace_env, "_docker_available", lambda: False)
         monkeypatch.setattr(
-            workspace_env.subprocess,
-            "run",
+            procutil,
+            "run_cmd",
             lambda *_args, **_kwargs: pytest.fail("unavailable prerequisites must not invoke Docker"),
         )
 
