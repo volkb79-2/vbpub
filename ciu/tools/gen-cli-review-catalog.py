@@ -42,6 +42,22 @@ RATIONALE = {
     "constraint-conflict": "Two options a declared Conflicts rule forbids together are refused before any handler runs.",
 }
 
+# Rows a reviewer curated beyond what the exporter can derive, keyed by canonical flag.
+# Regeneration REWRITES the whole catalog, so an override that is not carried here
+# is silently replaced by the generic form -- CIU-249's `--mode` row was lost that
+# way once (its `--mode` declares no `choices`: a ROOT declares them in
+# `[deploy.modes.<name>]`, so the generic argument token is `x`, not a real mode).
+VALUE_OVERRIDES = {
+    "--mode": "init",
+}
+RATIONALE_OVERRIDES = {
+    "option:route:entrypoint:ciu/up/--mode": (
+        "CIU-249: the named mode is accepted in exactly this spelling (no prefix "
+        "abbreviation). It selects WHICH compose file set a stack renders (SPEC S7.12); "
+        "behaviour behind it is pinned in tests/tests/test_ciu_249_modes.py."
+    ),
+}
+
 
 def _q(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
@@ -75,6 +91,9 @@ def main() -> int:
             return []
         if choice is not None:
             return [choice]
+        curated = VALUE_OVERRIDES.get(action.get("canonical") or "")
+        if curated is not None:
+            return [curated]
         if action.get("choices"):
             return [str(action["choices"][0])]
         kind = (action.get("type") or {}).get("callable", "")
@@ -198,7 +217,7 @@ def main() -> int:
             'state = "active"',
             f'decision = "{"refuse" if refused else "accept"}"',
             f"reviewed_signature = {_q(candidate['signature'])}",
-            f"rationale = {_q(RATIONALE[kind])}",
+            f"rationale = {_q(RATIONALE_OVERRIDES.get(shape.get('option_id') or '', RATIONALE[kind]))}",
             f"invocation = {json.dumps(argv, ensure_ascii=False)}",
             f"expected_exit_status = {status}",
             'expected_stdout_contains = ""',

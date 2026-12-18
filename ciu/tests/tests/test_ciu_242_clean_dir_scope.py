@@ -281,6 +281,86 @@ def test_clean_dir_help_names_the_option_and_the_rule():
     assert "reset ONE stack directory, selected explicitly" in usage
 
 
+def test_clean_dir_cli_dispatch_reaches_the_scoped_teardown(repo, monkeypatch):
+    """The spelling a consumer types reaches `clean_stack`, scoped by `--dir`.
+
+    R4's post-condition, driven through the verb itself (the dispatch block
+    above `clean_stack` is what a consumer spells, so it is exercised here
+    rather than bypassed): A's containers and volumes go, B's are untouched,
+    and the per-stack reset names A only.
+    """
+    root, reset_calls = repo
+    daemon = _daemon(monkeypatch)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["ciu", "clean", "--dir", str(root / STACK_A), "--root-folder", str(root)],
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 0
+    assert daemon.containers == {PROJECT_B: HOSTED[PROJECT_B]}
+    assert daemon.volumes == {f"{PROJECT_B}-app-data": PROJECT_B}
+    assert reset_calls == [(root / STACK_A).resolve()]
+
+
+def test_clean_dir_cli_dispatch_carries_the_dry_run_flag(repo, monkeypatch, capsys):
+    """`--dry-run` reaches the scoped teardown, which then plans and removes nothing."""
+    root, reset_calls = repo
+    daemon = _daemon(monkeypatch)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["ciu", "clean", "--dir", str(root / STACK_A), "--root-folder", str(root),
+         "--dry-run"],
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 0
+    assert reset_calls == []
+    assert daemon.containers == HOSTED and daemon.volumes == VOLUMES
+    assert f"containers to remove (1): {HOSTED[PROJECT_A]}" in capsys.readouterr().out
+
+
+def test_clean_dir_cli_dispatch_maps_the_s10_refusal_to_exit_2(repo, monkeypatch, capsys):
+    """A path outside the root is the shared `[S10]` refusal, never a traceback."""
+    root, _reset_calls = repo
+    monkeypatch.setattr(
+        deploy.procutil, "docker",
+        lambda *_a, **_kw: pytest.fail("an outside path must refuse before Docker"),
+    )
+    monkeypatch.setattr(
+        sys, "argv",
+        ["ciu", "clean", "--dir", str(root.parent), "--root-folder", str(root)],
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 2
+    assert "[S10]" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("raised, code", [
+    pytest.param(OSError("daemon socket gone"), 1, id="oserror"),
+    pytest.param(RuntimeError("compose failed"), 1, id="runtimeerror"),
+])
+def test_clean_dir_cli_dispatch_maps_a_teardown_failure_to_exit_1(
+    repo, monkeypatch, capsys, raised, code
+):
+    """The scoped teardown's own failures keep their exit status through the seam."""
+    root, _reset_calls = repo
+
+    def clean_stack(*_a, **_kw):
+        raise raised
+
+    monkeypatch.setattr(deploy, "clean_stack", clean_stack)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["ciu", "clean", "--dir", str(root / STACK_A), "--root-folder", str(root)],
+    )
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == code
+    assert f"[ERROR] {raised}" in capsys.readouterr().err
+
+
 # --- R3: `status --dir` without `--gate` is the same REPORT, one stack ---------
 
 
@@ -423,3 +503,26 @@ def test_the_unscoped_clean_still_targets_the_shared_network_and_sweeps(
     assert targets == ["shared-net", f"{PROJECT_A}_default"]
     assert keeps == {}
     assert swept == [[PROJECT_A]]
+
+
+def test_a_scoped_clean_without_a_workspace_network_keeps_nothing(tmp_path, monkeypatch):
+    """`stack_scoped` keeps the workspace network only when this checkout HAS one.
+
+    A root whose identity facts name no network keeps nothing and names nothing,
+    and still targets only the one stack's own networks.
+    """
+    monkeypatch.setattr(deploy, "_workspace_identity_network", lambda _root: "")
+    monkeypatch.setattr(deploy, "_is_worktree_instance", lambda _root: False)
+    daemon = NetworkDaemon()
+    monkeypatch.setattr(deploy.procutil, "docker", daemon)
+    monkeypatch.setattr(
+        deploy, "_tagged_project_networks",
+        lambda *_a, **_kw: pytest.fail("a scoped clean must not sweep other stacks' networks"),
+    )
+    targets, keeps, errors, identity = deploy._clean_network_targets(
+        tmp_path, GLOBAL, [PROJECT_A], tagged=True, stack_scoped=True,
+    )
+    assert identity == ""
+    assert targets == [f"{PROJECT_A}_default"]
+    assert keeps == {}
+    assert errors == []
