@@ -489,6 +489,25 @@ def _explicit_stack_entry(repo_root: Path, selector: str) -> dict:
     }
 
 
+def single_stack_selection(
+    repo_root: Path, selector: str, profile: profiles_pkg.Profile,
+) -> list[dict]:
+    """The ONE-entry selection an explicit ``--dir`` names (CIU-242, R1).
+
+    Shared by ``clean --dir`` and the ``status --dir`` report so the three
+    ``--dir`` verbs cannot disagree about what ``--dir`` selects: they all
+    resolve it here, through the same ``[S10]`` refusal for a path outside the
+    root that ``down --dir`` uses.
+    """
+    repo_root = Path(repo_root).resolve()
+    return _resolve_identity_stack_paths(
+        repo_root,
+        build_selection(profile),
+        _explicit_stack_relative(repo_root, selector),
+        explicit=True,
+    )
+
+
 def _resolve_identity_stack_paths(
     repo_root: Path, selection: list[dict], selector: str | None, *,
     explicit: bool = False,
@@ -5396,6 +5415,39 @@ def action_status(
     return 0
 
 
+def _teardown_containers(
+    config: dict,
+    stack_projects: list[str],
+    *,
+    tagged: bool,
+    name_owner: Optional[_CleanOwner],
+    stack_scoped: bool,
+    skipped: Optional[list[tuple[str, str]]] = None,
+) -> list[str]:
+    """The containers ONE teardown pass may remove, enumerated exactly.
+
+    CIU-242 (R4): a full clean starts from the S7.8 ``{project}-{env}-*`` name
+    prefix when the deploy tags are set (S6.4). That is correct for a
+    selection-wide clean and WRONG for ``clean --dir``: the prefix is shared by
+    every stack of this checkout, so a scoped clean would reach a sibling's
+    containers. With *stack_scoped* the pass is the exact compose-project
+    enumeration — the CIU-46 path a tags-absent selection already takes — and
+    CIU-193 ownership filtering still applies through *name_owner*, because a
+    tagged compose project name is shared by every checkout with the same deploy
+    tags (R2: widening what is selectable never widens what may be removed).
+
+    Raises ValueError on daemon failure: indeterminate never folds into
+    "nothing to remove" (review B3).
+    """
+    if tagged and not stack_scoped:
+        return _matching_containers(
+            config, all_states=True, owner=name_owner, skipped=skipped,
+        )
+    return _stack_project_containers(
+        stack_projects, owner=name_owner, skipped=skipped,
+    )
+
+
 def _stack_project_containers(
     stack_projects: list[str],
     *,
@@ -6031,6 +6083,7 @@ def _clean_network_targets(
     stack_projects: list[str],
     *,
     tagged: bool,
+    stack_scoped: bool = False,
 ) -> tuple[list[str], dict[str, str], list[str], str]:
     """The identity-scoped networks a clean targets (S6.4a / CIU-43 / CIU-171).
 
@@ -6051,7 +6104,16 @@ def _clean_network_targets(
         errors.append(f"workspace identity network unresolvable (S6.4a): {exc}")
         identity_network = ""
     keep_networks: dict[str, str] = {}
-    if identity_network and not is_instance:
+    if stack_scoped:
+        # CIU-242 (R4): the workspace identity network belongs to the CHECKOUT,
+        # not to one stack — the siblings a scoped clean leaves standing are
+        # still attached to it, so it is kept and named.
+        if identity_network:
+            keep_networks[identity_network] = (
+                "workspace network of this checkout (a scoped clean leaves the "
+                "other stacks alone)"
+            )
+    elif identity_network and not is_instance:
         # CIU-171: the main workspace keeps its network only while something (the
         # devcontainer) is actually attached to it; a standalone or pushed bundle
         # has no residence to keep it for.
@@ -6074,7 +6136,9 @@ def _clean_network_targets(
         # CIU-171: a stack deployed outside the profile selection (`up --dir`, a
         # pushed bundle) owns compose networks the selection never names; the
         # tagged S7.8 prefix finds them the same way it finds its containers.
-        if tagged:
+        # A SCOPED clean must not sweep them: those networks belong to the
+        # stacks it is deliberately leaving alone (CIU-242, R4).
+        if tagged and not stack_scoped:
             sweep, sweep_kept = _tagged_project_networks(repo_root, config, stack_projects)
             for net in sweep:
                 if net not in target_networks and net not in keep_networks:
@@ -6095,6 +6159,7 @@ def _print_clean_plan(
     tagged: bool,
     owner: Optional[_CleanOwner],
     name_owner: Optional[_CleanOwner],
+    stack_scoped: bool = False,
 ) -> int:
     """Print what ``clean`` will remove and what it will leave (CIU-191).
 
@@ -6114,24 +6179,24 @@ def _print_clean_plan(
             f"root {owner.repo_root or '(unknown)'}"
         )
     try:
-        if tagged:
-            containers = _matching_containers(
-                config, all_states=True, owner=name_owner, skipped=skipped,
-            )
-        else:
-            containers = _stack_project_containers(stack_projects)
+        containers = _teardown_containers(
+            config, stack_projects,
+            tagged=tagged, name_owner=name_owner, stack_scoped=stack_scoped,
+            skipped=skipped,
+        )
     except ValueError as exc:
         error(f"plan: container enumeration failed: {exc}")
         containers, rc = [], 1
     try:
         volumes = _project_volumes_to_remove(
             config, stack_projects=stack_projects, owner=name_owner, skipped=skipped,
+            name_pass=not stack_scoped,
         )
     except ValueError as exc:
         error(f"plan: volume enumeration failed: {exc}")
         volumes, rc = [], 1
     targets, keeps, errors, identity_network = _clean_network_targets(
-        repo_root, config, stack_projects, tagged=tagged,
+        repo_root, config, stack_projects, tagged=tagged, stack_scoped=stack_scoped,
     )
     for message in errors:
         error(f"plan: {message}")
@@ -6262,6 +6327,53 @@ def _clean_global_only_root(
     return rc
 
 
+def clean_stack(
+    repo_root: Path,
+    selector: str,
+    *,
+    profiles: list[str] | None = None,
+    ignore_errors: bool = False,
+    protected_ack: bool = False,
+    dry_run: bool = False,
+) -> int:
+    """``ciu clean --dir PATH``: reset exactly ONE explicitly named stack.
+
+    CIU-242 (R4): the post-condition is a single-stack reset — that stack's
+    containers, volumes, ``vol-*`` hostdirs and rendered artifacts are removed
+    exactly as a full clean would remove them, and its SIBLINGS keep their
+    containers and volumes, so a second ``up --dir`` of the same stack starts
+    from scratch while the sibling keeps running.
+
+    The selection is :func:`single_stack_selection` — the same one-entry
+    selection ``down --dir`` stops and ``status --dir`` reports — and every
+    destructive pass is told it is scoped (:func:`action_clean`'s
+    ``stack_scoped``), because two of them are selection-sweeping by design and
+    would otherwise reach the siblings.
+    """
+    repo_root = Path(repo_root).resolve()
+    relative_stack = _explicit_stack_relative(repo_root, selector)
+    global_config = load_global_config(repo_root)
+    profile = resolve_profiles(global_config, profiles)
+    selection = single_stack_selection(repo_root, relative_stack, profile)
+    if not dry_run:
+        # CIU-105, the same gate the project-wide form applies. A `--dry-run`
+        # removes nothing, so the protected-instance refusal has nothing to guard
+        # (the same rule `--clean --dry-run` already follows).
+        refusal = _refuse_if_protected(
+            profile.config,
+            argparse.Namespace(i_understand_this_is_protected=protected_ack),
+            "clean",
+        )
+        if refusal is not None:
+            return refusal
+    return action_clean(
+        repo_root, profile, selection,
+        ignore_errors=ignore_errors,
+        plan_only=dry_run,
+        stack_scoped=True,
+    )
+
+
 def action_clean(
     repo_root: Path,
     profile: profiles_pkg.Profile,
@@ -6270,8 +6382,19 @@ def action_clean(
     ignore_errors: bool,
     vanilla: bool = False,
     plan_only: bool = False,
+    stack_scoped: bool = False,
 ) -> int:
     """--clean: stop+remove containers, remove project volumes + networks, reset.
+
+    *stack_scoped* (CIU-242, R4) is ``ciu clean --dir``: the SELECTION is one
+    explicitly named stack, so every pass must stay inside it. That is more than
+    a smaller ``selection`` list, because two of the passes are selection-SWEEPING
+    by design — the S7.8 ``{project}-{env}-*`` name prefix (containers, step 1;
+    volumes, step 3) and the CIU-171 tagged network sweep both reach every stack
+    of THIS checkout. A scoped clean replaces them with the exact compose-project
+    passes for the one stack, keeps the workspace identity network (siblings are
+    still attached to it), and leaves the workspace lease and the CIU-205
+    selection record alone — both describe the whole checkout, not one stack.
 
     Lean reimplementation of v1 cleanup (S6.4 semantics, COMPOSE_PROFILES='*'
     for down-with-profiles instead of v1's hardcoded 'full,pgadmin'):
@@ -6316,7 +6439,8 @@ def action_clean(
     """
     root_path = Path(repo_root).resolve()
     if (
-        (root_path / GLOBAL_CONFIG_DEFAULTS).is_file()
+        not stack_scoped
+        and (root_path / GLOBAL_CONFIG_DEFAULTS).is_file()
         and not _root_has_cleanable_stack(root_path)
     ):
         return _clean_global_only_root(
@@ -6399,7 +6523,7 @@ def action_clean(
         # caller's pre-confirmation step, e.g. `ciu worktree rm`).
         plan_rc = _print_clean_plan(
             repo_root, config, stack_projects,
-            tagged=tagged, owner=owner, name_owner=name_owner,
+            tagged=tagged, owner=owner, name_owner=name_owner, stack_scoped=stack_scoped,
         )
         for message in reset_refusals:
             error(f"plan: clean would refuse to reset {message}")
@@ -6421,12 +6545,11 @@ def action_clean(
     # so enumerate by the compose project label instead (CIU-46); a daemon
     # failure here fails the clean but does not abort the remaining passes.
     try:
-        if tagged:
-            containers = _matching_containers(
-                config, all_states=True, owner=name_owner, skipped=skipped,
-            )
-        else:
-            containers = _stack_project_containers(stack_projects)
+        containers = _teardown_containers(
+            config, stack_projects,
+            tagged=tagged, name_owner=name_owner, stack_scoped=stack_scoped,
+            skipped=skipped,
+        )
     except ValueError as exc:
         error(f"container enumeration failed (S6.4a): {exc}")
         rc = 1
@@ -6480,6 +6603,7 @@ def action_clean(
     try:
         survivors = _remove_project_volumes(
             config, stack_projects=stack_projects, owner=name_owner, skipped=skipped,
+            name_pass=not stack_scoped,
         )
     except (ValueError, FileNotFoundError) as exc:
         # Indeterminate volume state fails the clean (review B3): never fold
@@ -6493,7 +6617,7 @@ def action_clean(
     # identity network comes from THIS workspace's own generated identity facts; the per-stack
     # ``<compose-project>_default`` networks come from the S8.7 project names.
     target_networks, keep_networks, network_errors, identity_network = _clean_network_targets(
-        repo_root, config, stack_projects, tagged=tagged,
+        repo_root, config, stack_projects, tagged=tagged, stack_scoped=stack_scoped,
     )
     for message in network_errors:
         error(message)
@@ -6526,15 +6650,14 @@ def action_clean(
     # own typed result instead of escaping as an exception.
     untagged_unverifiable = False
     try:
-        if tagged:
-            remaining_containers = _matching_containers(
-                config, all_states=True, owner=name_owner,
-            )
-        else:
-            # CIU-46: a tags-absent selection's containers carry the
-            # workspace-identity project, not the S7.8 name prefix —
-            # enumerate by label.
-            remaining_containers = _stack_project_containers(stack_projects)
+        # CIU-46: a tags-absent selection's containers carry the
+        # workspace-identity project, not the S7.8 name prefix — enumerate by
+        # label. A stack-scoped clean (R4) always takes that exact pass, so a
+        # sibling stack's containers are never a candidate.
+        remaining_containers = _teardown_containers(
+            config, stack_projects,
+            tagged=tagged, name_owner=name_owner, stack_scoped=stack_scoped,
+        )
     except ValueError as exc:
         if tagged:
             # Tagged path keeps its pre-CIU-46 degradation: docker gone
@@ -6599,7 +6722,7 @@ def action_clean(
     # be standing is the whole signal a future reap reads, and erasing it on a
     # failed teardown would manufacture "unowned" out of "we don't know".
     # A checkout with no instance record (PRIMARY/unmanaged) is untouched.
-    if rc == 0:
+    if rc == 0 and not stack_scoped:
         try:
             worktree_pkg.release_own_lease(repo_root)
         except worktree_pkg.WorktreeError as exc:
@@ -6730,9 +6853,16 @@ def _project_volumes_to_remove(
     stack_projects: Optional[list[str]] = None,
     owner: Optional[_CleanOwner] = None,
     skipped: Optional[list[tuple[str, str]]] = None,
+    name_pass: bool = True,
 ) -> list[str]:
-    """The volumes a clean would remove: name pass plus compose-label pass."""
-    vols = _list_project_volumes(config, owner=owner, skipped=skipped)
+    """The volumes a clean would remove: name pass plus compose-label pass.
+
+    *name_pass* False (CIU-242's ``clean --dir``) drops the S7.8
+    ``{project}-{env}-*`` name pass, which matches every stack of this checkout
+    and would delete a sibling's named volumes; the exact per-project label pass
+    for the scoped selection remains (R4).
+    """
+    vols = _list_project_volumes(config, owner=owner, skipped=skipped) if name_pass else []
     if stack_projects:
         # A label-pass failure is indeterminate (B3): surface it so clean
         # fails closed instead of reporting success over unverified volumes.
@@ -6747,6 +6877,7 @@ def _remove_project_volumes(
     stack_projects: Optional[list[str]] = None,
     owner: Optional[_CleanOwner] = None,
     skipped: Optional[list[tuple[str, str]]] = None,
+    name_pass: bool = True,
 ) -> list[str]:
     """Remove project volumes (name pass + optional compose-label pass).
 
@@ -6757,9 +6888,12 @@ def _remove_project_volumes(
     *stack_projects* (CIU-43) adds the per-stack compose-label enumeration that
     catches bare-project-prefix named volumes; ``None`` preserves the old
     name-pass-only behavior for callers without selection context.
+    *name_pass* is forwarded to :func:`_project_volumes_to_remove`; False keeps
+    the removal inside the scoped selection (CIU-242, R4).
     """
     vols = _project_volumes_to_remove(
         config, stack_projects=stack_projects, owner=owner, skipped=skipped,
+        name_pass=name_pass,
     )
     if not vols:
         return []
@@ -6771,6 +6905,7 @@ def _remove_project_volumes(
     # container). Survivors are reported as an error by action_clean.
     return _project_volumes_to_remove(
         config, stack_projects=stack_projects, owner=owner, skipped=skipped,
+        name_pass=name_pass,
     )
 
 
