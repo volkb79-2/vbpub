@@ -236,14 +236,14 @@ did not agree with; it now reads the policy through `controller_policy_threshold
 And `CONTROLLER_GATE_SLOTS`/`RUN_GATE_PROFILE` stay OUT of this file, as the list
 above says: both are read through a named accessor in `lib.sh` instead.
 
-## `context-policy.json` (pi implementer context signals)
+## `context-policy.json` (controller and pi policy)
 
 Committed beside `pi-impl.sh`, not under `$CONTROLLER_HOME`. The extension
 reads it at every implementer launch. A missing or unreadable file refuses the
 launch. `pi-impl.sh` validates the two THRESHOLDS (`soft_tokens`/`hard_tokens`
 when `E021_SOFT`/`E021_HARD` are unset) before the claim, and its rendered
-block uses those values; the rest of the policy is checked only inside pi: an
-invalid other field or a bad variable fails the run there, it ends `ERROR`, the
+block uses those values; pi-only fields are checked inside pi: an
+invalid pi field or bad variable fails that run there, it ends `ERROR`, the
 reason is in `<run>.err`, and the run name is used up (`CONTROLLER_RUN_FORCE=1`
 retires its records). No text in `texts.how` may name `{how}`.
 
@@ -256,6 +256,25 @@ retires its records). No text in `texts.how` may name `{how}`.
 | `hard_grace_calls` | Tool calls that still run after the forced yield begins; default `8`. |
 | `hard_max_blocked` | Blocked calls tolerated after the grace before the run is ended; default `8`. |
 | `texts` | The note texts. Fields: `{used} {window} {soft} {hard} {left} {run} {prime} {how}`. `blocked` and `blocked_repeat` must start with `[context] Blocked`, which `pi-impl.sh` reads to classify `CONTEXT-BLOCKED`. |
+
+`controller.keepalive.observed` is keyed by exact provider and `requestedModel`.
+Each entry supplies `observed_safe_ping_age_seconds`,
+`response_anchor_margin_seconds` and `window_seconds`; eligible response ages
+are `[observed age - margin - window, observed age - margin)`. A real assistant
+record carries NO `provider` field, so the reader looks up that exact entry only
+when the record names a provider, and otherwise resolves by `requestedModel`
+with exactly ONE provider claiming that model; zero claimants and two claimants
+are both `unknown` (ambiguity is refused, never guessed) and the watcher does
+not arm. The transcript's `promptCacheRequested` remains a separate requested
+lower bound and is never
+used as the observed age. The measured Open Design DeepSeek entry is 6900 s
+safe age minus 300 s response margin with a 600 s window (6000-6600 s, 100-110
+minutes). Anthropic model entries use 3600/60/240 s: configured policy whose
+numbers currently preserve the prior 3300-3540 s window, not a constant the
+script holds. Missing provider/model observations stay `unknown` and do not
+fall back to a one-hour window. The script retains the operator's named
+110/100-minute DeepSeek values as provenance, and the controller suite asserts
+that the policy-derived endpoints agree.
 
 ## `hosts.local.json`
 
