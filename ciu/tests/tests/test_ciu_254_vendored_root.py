@@ -326,6 +326,13 @@ def test_criterion4_stale_naming_marker_falls_through_and_is_distinguished(tmp_p
 # ---------------------------------------------------------------------------
 
 
+def test_resolve_ciu_root_also_consults_the_anchor(tmp_path, monkeypatch):
+    """The OTHER resolver of the same order (deploy/dev -> render/up/down/status)."""
+    root, venv, stack = _bundled_root(tmp_path)
+    monkeypatch.setattr(sys, "prefix", str(venv))
+    assert resolve_ciu_root(tmp_path / "an-unrelated-cwd") == stack
+
+
 def test_anchor_resolves_the_unique_marker_child_not_the_current_pointer(tmp_path, monkeypatch):
     """With exactly one marker-bearing child, the anchor IS that child."""
     root, venv, stack = _bundled_root(tmp_path)
@@ -373,6 +380,18 @@ def test_naming_marker_content_states(tmp_path, monkeypatch, content, expected_n
     else:
         assert anchored is None
         assert expected_note in note
+
+
+def test_naming_marker_naming_a_non_root_is_inert_and_says_why(tmp_path, monkeypatch):
+    """The stale arm IN-PROCESS: the gate's coverage counts this branch, the CLI cannot."""
+    _root, venv = _install_root(tmp_path)
+    retired = tmp_path / "retired-ciu-root"
+    retired.mkdir()
+    (venv / we.VENDORED_ROOT_MARKER).write_text(f"{retired}\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "prefix", str(venv))
+    anchored, note = we.vendored_anchor_root(deploy.GLOBAL_CONFIG_DEFAULTS)
+    assert anchored is None
+    assert f"names {retired}, which is not a CIU root" in note
 
 
 def test_naming_marker_that_is_not_a_regular_file_is_inert(tmp_path, monkeypatch):
