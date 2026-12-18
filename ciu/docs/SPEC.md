@@ -188,12 +188,26 @@ requirements are marked *(withdrawn)*.
   | Key | Detection (when not pre-set) |
   |---|---|
   | `REPO_ROOT` | resolved per S1.1 |
-  | `PHYSICAL_REPO_ROOT` | env override; else per-repo longest-prefix match of `REPO_ROOT` in `/proc/self/mountinfo` (correct for multi-repo devcontainers, 2026-07-15); else `devcontainer.local_folder` label via `docker ps` (container-origin fallback); native host: `= REPO_ROOT` |
+  | `PHYSICAL_REPO_ROOT` | env override; else per-repo longest-prefix match of `REPO_ROOT` in `/proc/self/mountinfo` (correct for multi-repo devcontainers, 2026-07-15); else the `devcontainer.local_folder` label via `docker ps`, ACCEPTED ONLY WHEN IT IS A REAL ANCESTOR OF `REPO_ROOT` (a label that does not contain this root describes the daemon's CONTAINER origin, never this root's, and is REJECTED with one report naming `PHYSICAL_REPO_ROOT` as the explicit override, CIU-257); native host: `= REPO_ROOT` (S1.9) |
   | `DOCKER_GID` | `stat` of the EFFECTIVE Docker endpoint and nothing else (CIU-160): the path in `DOCKER_HOST` when it is a `unix://` URI, else `/var/run/docker.sock`, else `/var/run/docker-host.sock`. It is NOT an input: an exported `DOCKER_GID` is ignored (and named in one WARNING when it disagrees), and a `docker` group NAME is never consulted. No endpoint ⇒ a refusal naming every path tried |
   | `CONTAINER_UID` / `CONTAINER_GID` | current user UID / `DOCKER_GID` |
   | `DOCKER_NETWORK_INTERNAL` | `<repo-name>-<instance-id>-network` (instance-id = path hash) |
   | `ENV_TYPE` | `devcontainer` \| `native` \| `github-actions` (v1's `bare-metal` and post-create's `local` unify as `native`) |
   | `PUBLIC_IP`/`PUBLIC_FQDN`/`PUBLIC_TLS_*` | config → ipify → reverse DNS → `localhost` fallback (S2.3 gates whether required) |
+
+  **`PHYSICAL_REPO_ROOT` precedence is exact and total (CIU-257).** In order:
+  (1) a pre-set `PHYSICAL_REPO_ROOT` that is consistent with this root's
+  mountinfo answer; (2) this root's own `/proc/self/mountinfo` bind-mount
+  source; (3) the `devcontainer.local_folder` label **iff that label is a real
+  ancestor of `REPO_ROOT`** — the single case where the container's origin
+  folder legitimately contains this root (a worktree under the checkout the
+  container was created from); (4) otherwise **`PHYSICAL_REPO_ROOT ==
+  REPO_ROOT`** (S1.9, the native-host identity). Step 3 never answers for a
+  root it does not contain, and its rejection is reported once, naming
+  `PHYSICAL_REPO_ROOT` as the override: a same-value-for-every-root label once
+  made a native install adopt another project's repository, instance id and
+  network, silently. A failed `docker ps` (non-zero status, or no docker
+  binary) is no label at all, and its diagnostics are never read as a path.
 
   **Derived identity has one source.** During generation each identity value
   (`REPO_NAME`, `INSTANCE_ID`, `DOCKER_NETWORK_INTERNAL`) is derived from this
@@ -1810,6 +1824,18 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
     are exempt — they run no install and exist to inspect a stack, including
     one already installed; every other path refuses, `--dry-run` included,
     because the command itself is the repeat.
+  * *Profile mode asks it UP FRONT for the whole selection (CIU-255).*
+    `deploy.action_deploy` resolves the mode ONCE and evaluates the same
+    refusal for EVERY stack it will deploy
+    (`deploy.mode_repeat_refusal_preflight`) before the FIRST one starts,
+    refusing (exit 2) and naming every offending stack in one pass. This is
+    the CIU-200 / CIU-141 precedent (`action_clean`'s `reset_refusals` /
+    `one_shot_refusals`): a refusal found only when the per-stack loop
+    reaches that stack leaves the earlier stacks already started, which is
+    not atomic. The engine's own per-stack check STAYS as the second line of
+    defence, which is what keeps a single-stack `--dir` run safe; a shipped
+    stack is skipped by the preflight exactly as the engine skips it (no CIU
+    template, so no mode selects it).
   * *The transition* (carve (c-ii)) runs on a mode CHANGE — the resolved mode
     differs from the recorded one, or no record exists yet, so a stack
     deployed before this shipment has its residue cleared once. Right after a
@@ -2671,7 +2697,7 @@ The manifest records registered syntax. The review catalog owns expected behavio
 | Surface ID | Route kind | Invocation path | Invocation mode | Nested commands | Help summary | Description | Group | Behavior | Confirmation | Synopsis/usage overrides | Delegated metadata | Parser settings | Parser callback | Opaque fields | Parser completeness |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | route:entrypoint:ciu/bake | invocation | bake | command route; parser handles remaining tokens |  | Thin wrapper over `docker buildx bake --load`. No targets and no --profile bakes `all`; --profile resolves the targets exactly as `ciu up --profile` would deploy them. --profile and explicit targets are mutually exclusive. [mutating; potentially expensive] | Thin wrapper over `docker buildx bake --load`. No targets and no --profile bakes `all`; --profile resolves the targets exactly as `ciu up --profile` would deploy them. --profile and explicit targets are mutually exclusive. | MODIFICATION | mutating, potentially expensive | false | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; bake: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/bake/--ksm.action", "option:route:entrypoint:ciu/bake/--log-prefix-time-short.action", "option:route:entrypoint:ciu/bake/--no-ksm.action"] | complete |
-| route:entrypoint:ciu/check | invocation | check | command route; parser handles remaining tokens |  | Validate the whole config pipeline across the selection (no deploy, S13.4a): stack shape, secret grammar, the requires/provides graph, governance, hooks, the guarded compose render, the leak scan, vault-presence, state-secrets and migration stages. Entirely in memory: no hostdir, secret, rendered file or hook run(). | Validate the whole config pipeline across the selection (no deploy, S13.4a): stack shape, secret grammar, the requires/provides graph, governance, hooks, the guarded compose render, the leak scan, vault-presence, state-secrets and migration stages. Entirely in memory: no hostdir, secret, rendered file or hook run(). | EXPLORATION |  | false | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; check: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/check/--ksm.action", "option:route:entrypoint:ciu/check/--log-prefix-time-short.action", "option:route:entrypoint:ciu/check/--no-ksm.action"] | complete |
+| route:entrypoint:ciu/check | invocation | check | command route; parser handles remaining tokens |  | Validate the whole config pipeline across the selection (no deploy, S13.4a): stack shape, secret grammar, the requires/provides graph, governance, hooks, the guarded compose render, network ownership, the leak scan, vault-presence, state-secrets and migration stages. Entirely in memory: no hostdir, secret, rendered file or hook run(). | Validate the whole config pipeline across the selection (no deploy, S13.4a): stack shape, secret grammar, the requires/provides graph, governance, hooks, the guarded compose render, network ownership, the leak scan, vault-presence, state-secrets and migration stages. Entirely in memory: no hostdir, secret, rendered file or hook run(). | EXPLORATION |  | false | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; check: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/check/--ksm.action", "option:route:entrypoint:ciu/check/--log-prefix-time-short.action", "option:route:entrypoint:ciu/check/--no-ksm.action"] | complete |
 | route:entrypoint:ciu/clean | invocation | clean | command route; parser handles remaining tokens |  | Tear down completely: remove ALL project containers, `docker compose down -v --remove-orphans`, project volumes, vol-* hostdirs and rendered artifacts. The post-clean invariant (S6.4) is enforced: zero project containers AND zero project volumes remain. [mutating; dry-run; potentially expensive] | Tear down completely: remove ALL project containers, `docker compose down -v --remove-orphans`, project volumes, vol-* hostdirs and rendered artifacts. The post-clean invariant (S6.4) is enforced: zero project containers AND zero project volumes remain. | MAINTENANCE | mutating, dry-run, potentially expensive | true | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; clean: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/clean/--ksm.action", "option:route:entrypoint:ciu/clean/--log-prefix-time-short.action", "option:route:entrypoint:ciu/clean/--no-ksm.action"] | complete |
 | route:entrypoint:ciu/dev | invocation | dev | command route; parser handles remaining tokens |  | Run the stack's [<root>.dev] dev-loop profile (S5a): ordered prebuild steps, then the long-running command with the source bind-mounted. For HMR dev servers and contract-coupled pre-build chains. [mutating; potentially expensive] | Run the stack's [<root>.dev] dev-loop profile (S5a): ordered prebuild steps, then the long-running command with the source bind-mounted. For HMR dev servers and contract-coupled pre-build chains. | MODIFICATION | mutating, potentially expensive | false | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; dev: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/dev/--ksm.action", "option:route:entrypoint:ciu/dev/--log-prefix-time-short.action", "option:route:entrypoint:ciu/dev/--no-ksm.action"] | complete |
 | route:entrypoint:ciu/diagnose | invocation | diagnose | command route; parser handles remaining tokens |  | Read-only scan of CIU-labelled containers: Docker state, OOM and exit evidence, restart counts, health history, memory/swap configuration and bounded recent logs correlated with known failure signatures. | Read-only scan of CIU-labelled containers: Docker state, OOM and exit evidence, restart counts, health history, memory/swap configuration and bounded recent logs correlated with known failure signatures. | EXPLORATION |  | false | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; diagnose: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/diagnose/--ksm.action", "option:route:entrypoint:ciu/diagnose/--log-prefix-time-short.action", "option:route:entrypoint:ciu/diagnose/--no-ksm.action"] | complete |
@@ -4346,6 +4372,7 @@ Stages, in order, each reusing the same function the real pipeline
 | `hooks-load` | every declared hook file exists and exports `run` or a `Hook` class with `run` (S9.1/S9.2). Each file is imported **exactly once per run**, and `run` is located but never called | 2 |
 | `hooks-preflight` | each hook's optional `validate_config(config, ctx)` (S9.5) | 2 |
 | `compose-render` | full compose-template render against the S4.21-guarded config, in memory. A template that stringifies a secret aborts here | 2 |
+| `network-ownership` | (CIU-143) a network this stack RENDERS whose own `name:` equals the network CIU itself prepares (S2.8) — `deploy.network_name`, else the generated identity `network`, the SAME precedence the workspace-network step resolves — while the stack does not declare it `external: true`. CIU creates that network before Compose starts and it carries no `com.docker.compose.network` label, so Compose would try to own a network it did not create and reject the stack at `docker compose up`, after the pull. The Compose KEY is never compared: an entry without `name:` is created as `<project>_<key>` and cannot collide. `external: true` (the accepted shape) and a distinctly-named Compose-owned network stay VALID. Decided from the rendered document alone — no Docker call, the same side-effect-free contract as every other stage | 2 |
 | `leak-scan` | S4.22 scan of the rendered text. **Structurally vacuous at check time** — nothing was materialized, so there are no values to search for; the barrier that actually bites here is S4.21's guard in `compose-render` | 2 |
 | `consumption` | declared-vs-consumed secret cross-check (S4.20). An undeclared reference is a failure; a declared-but-unconsumed secret is a **warning**, matching the real pipeline's own Step-14 behaviour — and the check cannot see the S5 configfile consumption channel without rendering | 2 (undeclared) / warn (unconsumed) |
 | `service-registry` | (ciu-P22, not part of the V8 proposal's own stage numbering — appended last) `[service.*]` identity registry (S3.14) two-directional consistency lint against the selected profile/phase's actual deployment (S3.15). **Registry-declaration-gated**: skipped entirely when `[service.*]` is absent/empty | warn only, both directions |
@@ -4369,10 +4396,10 @@ shape is unusable is left untouched for the real pipeline's own Step-8 error
 to name — `ciu check` has no S6 stage.
 
 **Stage coverage:** `ciu check` implements the V8 proposal's stages 1-12,
-plus five stages that the proposal's own §2.7 table predates:
-`hooks-required` (CIU-226, placed between `registry` and `hooks-load` so the
-declaration is judged before any hook module is imported),
-`service-registry` (ciu-P22) and, from ciu-P46, `vault-presence`,
+plus six stages that the proposal's own §2.7 table predates:
+`network-ownership` (CIU-143), `hooks-required` (CIU-226, placed between
+`registry` and `hooks-load` so the declaration is judged before any hook module
+is imported), `service-registry` (ciu-P22) and, from ciu-P46, `vault-presence`,
 `state-secrets` and `migration`. Stage 7 (`registry`) is scoped to what CIU
 actually reads — see S13.4b, which states plainly what it does and does
 **not** check.
@@ -7829,6 +7856,47 @@ uncertain.
 `adopt` with no overlay flags records known `null` intent and preserves any
 pre-existing operator overlay. If adopt flags would create an overlay where
 one already exists, adoption refuses before writing either lifecycle record.
+
+### S16.12 — Committed-root enumeration, including a root committed LATER (CIU-247)
+
+A shared checkout's family record carries `root_entries`: one prepared identity
+row per CIU root committed at this checkout's Git top-level. It is a **cache of
+one enumeration, not the authority on membership.**
+
+**Where the set comes from.** Allocation enumerates committed CIU roots in the
+PRIMARY worktree at the record's fork-point commit, and that set is the
+allocation's required minimum (a moved primary HEAD is still refused, CIU-107).
+When the record's selected CIU root lives inside its own *linked* checkout, that
+checkout **is the tree being judged**, and its own `HEAD` is enumerated too:
+a root committed on that branch after the worktree was created exists nowhere
+else, so the primary tree can never carry it. Offsets are computed relative to
+the tree that produced them.
+
+**Runtime verification re-derives membership.** A root offset with no recorded
+entry proves itself by membership of its own checkout's committed tree
+(re-derived from that checkout's own `HEAD`) plus the generated-facts identity
+comparison; the recorded entry, when present, is still compared exactly
+(instance id, network, `state = ready`). S16 is not weakened:
+- a root that this checkout does **not** commit still refuses
+  (`... has 0 committed runtime entries; expected exactly one`), and the
+  refusal names both remedies — commit the marker on the branch (or create the
+  worktree from a base that already contains it) and run `ciu worktree ensure
+  NAME`, which re-derives the set;
+- two recorded entries for one offset are ambiguous and still refuse, naming the
+  re-derivation remedy;
+- an unreadable checkout is a refusal, never "there is no root here".
+
+**`ensure` re-derives instead of fast-returning ready.** The ready fast path
+(`_ready_roots_are_complete`) compares the persisted `root_entries` against the
+same enumeration, so a root the tree now carries but the record lacks makes the
+record incomplete: `ensure` repairs it in place, PREPARES the newly visible root
+(its generated facts are written by that run) and persists the new set.
+
+**Remainder (open, CIU-247 second face).** A CIU root whose offset is absent
+from the primary checkout has no primary CIU root at all, and the `[S16.3]`
+derived-primary-root refusal names both remedies rather than deriving one from
+the worktree; deploying such a root is still not supported by the primary-root
+derivation path (CIU-176's image-map comparison walks it).
 
 ## S17 — Image provenance
 

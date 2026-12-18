@@ -57,6 +57,7 @@ from . import diagnose
 from . import engine
 from . import governance as governance_mod
 from . import hosts as hosts_pkg
+from . import mode_record
 from . import procutil
 from . import selection_record
 from . import warn_policy
@@ -3004,6 +3005,52 @@ def _own_root_empty_selection_remedy(
     )
 
 
+def mode_repeat_refusal_preflight(
+    repo_root: Path,
+    profile: profiles_pkg.Profile,
+    selection: list[dict],
+    *,
+    mode_name: Optional[str],
+) -> None:
+    """CIU-255 — refuse a completed one-time mode BEFORE this run's first stack starts.
+
+    ``engine.main_execution`` evaluates the same refusal (S7.12) before THAT
+    stack's own first Docker mutation, which is what makes ``ciu up --dir``
+    safe. Profile mode runs one ``main_execution`` per selected stack, so that
+    per-stack placement lets stack 1 start and THEN refuse on stack 2, leaving
+    the operator a partial run plus a config refusal. This is the CIU-200 /
+    CIU-141 shape applied to the CIU-249 question: ask it for EVERY stack that
+    will be deployed first, then refuse before the first one starts.
+
+    The mode is resolved ONCE for the whole selection, from the root's own
+    rendered global config (``[deploy.modes.<name>]`` is a root declaration).
+    A shipped stack renders no CIU template, so no mode selects it and no mode
+    is repeated there — the engine says the same thing per stack.
+
+    The refusal names every offending stack, so a multi-stack run reports the
+    whole set in one pass instead of one stack per retry. ``--dry-run`` is
+    refused too: the command itself is the repeat (the engine's rule).
+    ``engine.main_execution`` KEEPS its check as the second line of defence.
+    """
+    mode = config_model.resolve_mode(profile.config, mode_name)
+    if mode is None:
+        return
+    refusals: list[str] = []
+    for entry in selection:
+        if phases_pkg.service_shipped(entry["service"]):
+            continue
+        reason = mode_record.repeat_refusal(
+            (repo_root / entry["path"]).resolve(), mode.name, mode.repeat,
+        )
+        if reason is not None:
+            refusals.append(f"{entry['path']}: {reason}")
+    if refusals:
+        raise ValueError(
+            "[CIU-255] deploy refuses before the first stack starts, so nothing "
+            "was deployed:\n" + "\n".join(refusals)
+        )
+
+
 def action_deploy(
     repo_root: Path,
     profile: profiles_pkg.Profile,
@@ -3042,6 +3089,11 @@ def action_deploy(
     ``None`` means "no flag": each stack's render applies the root's declared
     ``[deploy] default_mode``. Resolution and the unknown-mode refusal happen
     in ``main_execution``, before any Docker mutation.
+
+    CIU-255: the completed one-time mode refusal is evaluated for the WHOLE
+    selection first (:func:`mode_repeat_refusal_preflight`), so profile mode
+    cannot deploy stack 1 and then refuse on stack 2. The engine's own per-stack
+    check stays as the second line of defence.
     """
     info("=" * 60)
     info(f"DEPLOY: profile={profile.name or '(default/all)'}  dry_run={dry_run}")
@@ -3072,6 +3124,12 @@ def action_deploy(
     # S3.12 / CIU-44: one selection-facts snapshot for every render/hook of
     # this deploy — the FULL selected set, not per-stack slices.
     ciu_ctx = profiles_pkg.render_ciu_context(profile, selection)
+    # CIU-255: ask the one-time-mode question for EVERY selected stack BEFORE
+    # the first one starts. The per-stack engine check below is the second
+    # line of defence; this is what keeps profile mode atomic.
+    mode_repeat_refusal_preflight(
+        repo_root, profile, selection, mode_name=mode_name,
+    )
     # CIU-67: the GATE's budget, not `[deploy.health].timeout` (that key is
     # one probe attempt's duration). None here means "derive per container".
     default_timeout_s = resolve_gate_timeout_s(profile.config)
@@ -3482,6 +3540,7 @@ CHECK_STAGES: tuple[str, ...] = (
     "hooks-load",
     "hooks-preflight",
     "compose-render",
+    "network-ownership",
     "leak-scan",
     "consumption",
     "service-registry",
@@ -4143,6 +4202,74 @@ def _check_hooks_for_stack(
                     report.fail("hooks-preflight", message, stack=rel, hook=str(raw))
 
 
+def _check_network_ownership(
+    document: object, merged: dict, identity: dict
+) -> list[str]:
+    """CIU-143 — networks this stack RENDERS under the name CIU already owns.
+
+    ``ciu env generate`` creates the workspace network (S2.8) BEFORE Compose
+    runs, and it carries no ``com.docker.compose.network`` label of its own. A
+    stack that gives a network the SAME Docker name while declaring it
+    ``external: false`` (or omitting ``external`` entirely, which is the same
+    ownership claim) asks Compose to own a network it did not create, and
+    Compose rejects exactly that at ``docker compose up`` — after the pull. So
+    the contradiction is decidable from the rendered document alone: this stage
+    reports it, and ``ciu up``'s own ``ciu check`` preflight (S13.4c) refuses
+    on it before anything starts.
+
+    The comparison is the network's OWN ``name:``, never its Compose key: an
+    entry without ``name`` is created as ``<project>_<key>``, which cannot
+    collide with the workspace network. A network declared ``external: true``
+    (or ``external:`` with a mapping) is the ACCEPTED shape — CIU declares it,
+    Compose never creates it — so it is never flagged, and neither is a
+    Compose-owned network under a distinct name.
+
+    The compared name is the one CIU itself guarantees before Compose starts:
+    ``deploy.network_name`` when the root declares it, else the generated
+    ``network`` fact in the workspace identity — the same
+    ``deploy.network_name or facts.get("network")`` precedence
+    :func:`ensure_workspace_network` resolves. A root that has neither has
+    nothing for Compose to collide with, and the stage says nothing.
+
+    Side-effect-free by construction: the document is already parsed by this
+    stage's caller, and nothing here contacts Docker.
+    """
+    deploy_cfg = merged.get("deploy")
+    declared = deploy_cfg.get("network_name") if isinstance(deploy_cfg, dict) else None
+    if not isinstance(declared, str) or not declared:
+        identity_network = identity.get("network") if isinstance(identity, dict) else None
+        declared = identity_network if isinstance(identity_network, str) else None
+        source = "this workspace's generated identity network"
+    else:
+        source = "this root's deploy.network_name"
+    if not declared:
+        return []
+    if not isinstance(document, dict):
+        return []
+    networks = document.get("networks")
+    if not isinstance(networks, dict):
+        return []
+    findings: list[str] = []
+    for key, body in networks.items():
+        if isinstance(body, dict) and body.get("external"):
+            continue  # declared, not created: the accepted shape (S2.6/S16.9)
+        rendered_name = body.get("name") if isinstance(body, dict) else None
+        if rendered_name != declared:
+            continue
+        findings.append(
+            f"[CIU-143] Compose network {str(key)!r} renders the Docker name "
+            f"{declared!r}, which is {source}, while the stack declares it "
+            f"without `external: true`. CIU creates that "
+            "network before Compose starts (S2.8) and it carries no "
+            "`com.docker.compose.network` label, so Compose would try to own a "
+            "network it did not create and reject this stack at "
+            "`docker compose up`. Fix either side: declare `external: true` for "
+            "the CIU workspace network, or give this Compose-owned network a "
+            "different name."
+        )
+    return findings
+
+
 def _check_stack_config(
     *,
     rel: str,
@@ -4359,11 +4486,12 @@ def _check_stack_config(
             stack=rel,
         )
 
+    document: object | None = None
     if rendered_compose is not None:
         import yaml
 
         try:
-            yaml.safe_load(rendered_compose)
+            document = yaml.safe_load(rendered_compose)
         except yaml.YAMLError:
             # Keep malformed YAML on the established per-stack validation
             # path below. In particular, validate_consumption records it as a
@@ -4378,6 +4506,15 @@ def _check_stack_config(
             except (RuntimeError, ValueError) as exc:
                 report.fail("compose-render", f"[CIU-117] {exc}", stack=rel)
                 rendered_compose = None
+
+    # ---- stage 10b: network ownership (CIU-143, S2.8 / S13.4a) ----
+    # Decided from the RENDERED document, so the finding names the Docker name
+    # the stack actually asks for. `document is None` means unparseable YAML:
+    # the consumption stage below reports that, and a second finding for one
+    # root cause would bury which one to fix.
+    if document is not None:
+        for finding in _check_network_ownership(document, merged, identity):
+            report.fail("network-ownership", finding, stack=rel)
 
     # ---- stages 8 + 9: hooks load + validate_config preflight (S9) ----
     _check_hooks_for_stack(
