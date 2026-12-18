@@ -4177,3 +4177,45 @@ they report different true facts (block count, whole-file size) — but their wo
 file is mentioned zero times); a role with a session row whose session STATE differs from its central STATE makes the
 notifier and the reader name the SAME path; a STATE of 13,000 B under a 15000 configured cap on a role that scales to
 13125 produces a finding, while the same file on an unscaled role stays quiet.
+
+## CTL-139 — a handover block whose header does not BEGIN its line is silently invisible: `resume-read.sh` serves an OLDER block, and nothing warns
+
+**State:** OPEN, MEASURED 2026-12-18 by the `rustdesk` project controller on its own handover · **Severity:** medium
+(latent, but silent and self-reinforcing when hit: a controller resumes from SUPERSEDED state believing it resumed
+from the newest, and unlike AGC-71 there is not even a truncation marker) · **Owner:** controller · **Links:**
+`resume-read.sh:212` (the selector), `resume-read.sh:214-216` (number + block extent), `resume-read.sh:207-217`
+(`resume_block`), `ctl-compact.py:54` (`RESUME_BLOCK_RE`), `ctl-compact.py:504-507` (the prepend anchor)
+
+**Measured.** A `HANDOFF.md` written with the preamble sentence `Newest first. Each block: \`` immediately followed on
+the SAME line by the `## RESUME HERE #3 (…)` header was served as `#2`: `resume-read.sh rustdesk` printed
+`[newest RESUME HERE #2 block, lines 43-73]`. The `#3` block was 2,514 B of correct, newer state sitting 40 lines
+above it, and the reader reported nothing about it.
+
+**Cause.** `resume-read.sh:212` selects with `grep -nE '^## RESUME HERE #[0-9]+'` — anchored at the line start. A
+header preceded by any text on its line is not a candidate, so the selector falls back to the highest N it CAN see.
+The failure is silent by construction: `capped()`/`emit()` only report a CAP, and this block is never selected to be
+capped in the first place. This is the same family as AGC-71 (a cut announces the cut) but strictly worse, because
+AGC-71 at least prints `TRUNCATED`; here the wrong block looks entirely healthy.
+
+**How it happens (the mechanism, traced).** Two components disagree about what the anchor string means.
+`ctl-compact.py:504-507` prepends a new block with `anchor = "## RESUME HERE #"` and `current.find(anchor)` — a
+PLAIN substring search with NO line anchor — while `resume-read.sh:212` requires the header to BEGIN the line with a
+digit following. So if a preamble DESCRIBES the block format and puts the literal fragment `## RESUME HERE #N (<UTC>,
+…)` in it, `ctl compact` positions every subsequent block ABOVE that blurby line forever. The reader then sees only the
+line-anchored REAL blocks, and the newest one it can see is whichever block last preceded the preamble. Insertion
+pushes the misleading line DOWN the file but never out of the zone, so the error is **self-reinforcing across
+compactions** rather than a one-off authoring mistake. (Confirmed to be a latent estate trap, not an active incident:
+a sweep of `.controller-state/*/HANDOFF.md` found `rustdesk` is the ONLY file whose preamble contains the anchor
+string — `c5` and `debian-rollback` mention `'RESUME HERE #N'` but never the `## … #<digit>` form, so their substr
+position is 0 or a real block and they are safe.)
+
+**Why it matters.** The readback is the ONLY continuity mechanism for a controller. Serving the wrong block does not
+degrade quality, it reverts the successor to older facts while presenting them as current — and `#N is newest` is
+exactly what the selector is supposed to trust.
+
+**Witness to write:** a `HANDOFF.md` whose `#3` header shares a line with preceding prose must make
+`resume-read.sh` print `#3` (or refuse), never `#2`; a block preceded by a blank line must still work, so the fix
+cannot be "anchor harder"; a preamble that quotes the fragment must not become `ctl compact`'s prepend point; and a
+file with NO line-anchored header keeps today's explicit `missing … no '## RESUME HERE #N' heading` diagnostic
+rather than silently printing an older one. **Guard the trap at the tool:** a reader's parse error is the fix, and a
+refusal from `ctl compact` when the found anchor is not at a line start would surface it at WRITE time instead.
