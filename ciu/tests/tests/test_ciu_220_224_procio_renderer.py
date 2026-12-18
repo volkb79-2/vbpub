@@ -145,8 +145,8 @@ def test_cli_extended_floor_carries_the_shared_renderer_and_procio():
     # The floor VALUE is pyproject's policy (CLI-EXT-51 raised it to 0.8.1);
     # this oracle judges the property — the declared floor is at least the
     # release that carries the shared renderer and procio. A literal here
-    # (`"cli-extended>=0.8.0"`) went stale the moment the floor moved and
-    # turned the whole lane red on a correct tree.
+    # went stale the moment the floor moved and turned the whole lane red on a
+    # correct tree.
     floors = [
         dep for dep in dependencies
         if dep.split(">=")[0].split("[")[0] == "cli-extended"
