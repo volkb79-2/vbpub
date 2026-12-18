@@ -4428,3 +4428,57 @@ for IMPLEMENTERS — because pi's self-compaction is wired (`pi-ctl/core.mjs:204
 compaction is a habit plus a forced-yield deny, and it is `agctl/docs/HARNESSES.md` §6 that says
 so. Nothing in agctl may be read as "Claude is unsupported" — it is unsupported *in the route
 registry*, and that is the defect.
+
+## AGC-67 — a verb to ENUMERATE and REAP orphaned children of dead runs, instead of an agent leaving a spin loop behind
+
+**State:** OPEN (filed 2026-12-18 from a live leak observed by `vbpub-ciu`, operator-endorsed) ·
+**Severity:** medium (a leaked child burns CPU and wall clock permanently for the container's life,
+and NOTHING in the estate can see it) · **Owner:** vbpub-agctl · **Links:**
+`docs/design/agctl/DECISION-2026-12-16-monitor-subscriptions.md` (the batched monitor/event design,
+still decision-only — the verb belongs here, not in a second design),
+`scripts/controller/KNOWN_ISSUES_TODO_BACKLOG.md` CTL-129 and CTL-131 (the same defect class),
+`nyxloom/docs/design-context-lifecycle-experiments.md` (E-015/E-020, the transcript-persistence
+facts that make "is my parent alive" answerable)
+
+**The observation (measured by the peer, not inferred).** PID 423979/423980: a `bash` tight loop
+`while [[ ! -e $1 ]]; do sleep 0.01; done` polling a sentinel at
+`/tmp/pytest-of-vscode/pytest-16137/…/child-go` whose DIRECTORY HAD BEEN DELETED, so the file can
+never appear and the loop can never exit. Started 2026-12-17 07:48; at observation **20.8 h old,
+31.5 min CPU at a continuous 2.5%**. It came from some suite's
+`test_an_interrupted_lane_wait` — not ciu's — and it will persist for the container's life.
+
+**The operator's framing (verbatim):** *"might be another use case for future agctl monitor/event
+support to offer this in a correct way via its verbs instead of an agent cause this."*
+
+**Why this is agctl's and not a test-hygiene note.** CTL-129 and CTL-131 already say a test must
+not leak a holder. This entry is the other half: even with every test fixed, an agent, a helper or
+a killed wrapper can leave a child behind, and the estate today has NO verb that can answer three
+questions a human then has to answer by hand:
+1. **which live processes belong to runs that are no longer alive?** (the parent is gone or
+   reparented; the child is not);
+2. **which of those are provably unable to make progress?** (polling a sentinel whose path was
+   deleted is decidable; a wedged socket is not);
+3. **which may I reap?** (the pid-signal rule: only a pid this controller started, never a
+   pattern, never another session's lane).
+A verb answers all three with evidence and prints what it would reap before reaping.
+
+**What the verb must be, and must not be.**
+- A **`agctl monitor`/`agctl reap` verb** (naming to be decided with the monitor-subscription
+  design, not invented here) that owns the WHOLE lifetime: it starts the poll, supervises it, and
+  is responsible for it ending when its parent dies — the "supervised-poll form" the operator
+  asked for. The defect the leak shows is a poll with no owner.
+- It may NEVER kill by pattern. `pgrep`-then-kill is exactly the rule this estate forbids; the
+  verb must compare recorded pid + kernel start ticks (the idiom `ctl-compact.py`'s claim already
+  uses) so a recycled pid cannot be mistaken for the one that leaked.
+- Reaping another session's lane stays forbidden. A verb that cannot tell "mine" from "theirs"
+  must report, never reap — and `controller_home` in the holder records is how it can tell.
+- The undecidable cases must be REPORTED as undecidable, not guessed: "polling a deleted path" is
+  provable, "wedged on a live socket" is not.
+
+**Witness:** a fixture that leaks exactly the observed loop (a sentinel path deleted under a
+sleeping poll), a verb run that LISTS it with the evidence that makes it decidable, a reap that
+removes it, and a second fixture proving the verb REFUSES to reap a live lane's child and a
+pid it did not start.
+
+**Interim rule:** the observed loop is still running and is NOT ours to kill by pattern. Any
+future report of it should name the pid and its recorded start ticks, and the operator decides.
