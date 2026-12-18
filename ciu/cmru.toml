@@ -105,8 +105,15 @@ commands = [
   # scripts/check_run_gate_wheel.py moved out of this step with it, because it
   # compared the wheel installed INSIDE tester-unified against this checkout, and
   # that wheel no longer executes anything here. The lane refuses a dirty tree.
+  # The lane DELEGATES its comparison base: run-gate will not derive one, so this
+  # step must name it. It names the REF `origin/main`, because CMRU's isolated
+  # release candidate is a durable branch with NO upstream to infer a base from,
+  # and the candidate's own fetch leaves `origin/main` at the commit it was cut
+  # from (measured: 90e446b59 on the 20261218_094204 candidate, whose HEAD was the
+  # prepare commit a565231f9). The ref follows every later release; a SHA written
+  # here would be stale as soon as the next candidate is cut.
   { label = "CIU: tester-unified coverage gate", argv = [
-    "run-gate", "ciu-gate",
+    "run-gate", "ciu-gate", "--base", "origin/main",
   ], cwd = "." },
   # CIU-131: run the registered lane inside tester-unified with CMRU's isolated
   # nested daemon. No host Docker socket or cockpit pytest process is involved.
