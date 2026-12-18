@@ -4484,9 +4484,10 @@ that is missing. **The second witness is the one that bites: assert that EVERY s
 `over_effective_cap` is accepted by at least one `--move` selector, or explicitly marked unmovable.**
 That is a property, so the next slice added is covered without a new ticket.
 
-## CTL-143 — "raise the handover cap" CANNOT be done alone: the per-file caps are coupled to a BASH-INLINING budget, and the opt-in that solves it needs a witness the fixture cannot currently provide
+## CTL-143 — "raise the handover cap" CANNOT be done alone: the per-file caps are coupled to a BASH-INLINING budget, so the opt-in that solves it is a SIBLING knob, never a bigger cap
 
-**State:** OPEN, MEASURED 2026-12-18 against `d2bc0769e` · **Severity:** medium (a documented
+**State:** FIRST HALF FIXED on branch `agc-bothways-20261218` (`b86da9953`), witness MUTANT-PROVEN,
+not yet merged · MEASURED 2026-12-18 against `d2bc0769e` · **Severity:** medium (a documented
 recommendation that would make the overflow WORSE for every role if implemented literally) ·
 **Owner:** vbpub-ctl · **Links:** `scripts/controller/.env.controller:391` (`RESUME_READ_TOTAL`),
 `scripts/controller/resume-read.sh` (`fit_caps`), `scripts/controller/tests/test-resume-read.sh:544`
@@ -4515,7 +4516,7 @@ knob plus two marker lines); knob set with no flag → byte-identical to default
 batching point is why this is cheap: the opt-in is a SECOND `resume-read.sh` call that a successor can
 BATCH with every other read, so it costs a read of a FILE, not another round trip.
 
-**THE OPEN HALF — the witness, and the reason this is a ticket rather than a commit.** The 200 B / 400 B
+**THE OPEN HALF — CLOSED 2026-12-18, and the first attempt's prescription was WRONG (mine).** The 200 B / 400 B
 fixture cannot exercise the opt-in because **the fixture's handover block fits 200 B**, so the branch
 that prints the tail never runs. A witness that SKIPS when the condition is absent was written first
 and then rejected by this estate's own rule (an untested branch is the thing the witness exists to
@@ -4532,3 +4533,16 @@ next attempt should make first; trying to grow the block without it turned an un
 no extra and is byte-identical with the knob set or absent, (b) the opt-in prints a tail, (c) the extra
 is bounded by the knob, and (d) with the block WITHIN its cap the opt-in prints nothing (the vacuous
 direction).
+
+**RESOLVED 2026-12-18, `b86da9953` — and the correction above was NOT the right correction.** The
+witness never needed a bigger fixture: `rr main RESUME_READ_CAP_BLOCK=40` already existed at
+`test-resume-read.sh:470` and truncates the EXISTING block by shrinking the CAP. Growing the file was
+the wrong lever, so no re-anchoring of `:103` was needed at all — the test passes untouched. All four
+assertions are in, plus a fifth: all ten failed in the mutant run (reader reverted → "the opt-in
+prints the tail the cap cut (missing: BODY-LINE-TWO)") and all pass restored.
+**The real-world payoff, measured on the actual tree rather than on a fixture:** `ciu`'s newest block
+is **2,844 B against a 2,625 B cap**, so its successor was reading a truncated version; the opt-in
+recovers the 219 B cut, which is a load-bearing sentence (`CIU-256 … is still NOT proven, said
+plainly`). `agctl` and `platform`/`wp-aio`/`rustdesk` blocks fit their caps and correctly gain nothing,
+which is the vacuous direction confirmed on production data. Default read byte-identical: agctl
+23,091 B before and after.
