@@ -152,6 +152,48 @@ capture_functions() { # $1 = sanitized real capture; prints "<pane_state rc> <bo
     printf "%s %s %s\n" "$pane" "$box" "$dialog"
   ' _ "$KA" "$1"
 }
+# 0. analyze's output contract: SEVEN fields, in order anchor n ctx after requested model provider.
+# WHY THIS ARM IS FIRST, before every scenario that can hard-fail: `fail` ends the whole file on the spot, and a
+# mutant that drops the requested-TTL field shifts the positional read for EVERY later arm (requested=model,
+# model=provider, provider=empty), so `scenario happy` would abort the file with an unrelated "happy path call
+# sequence" before any later assertion could name the missing field. This arm needs no watcher run, so it can be
+# the very first one. Do not move it back next to its ACTION arms: as a diagnostic it must not be pre-emptable.
+oracle_failures=0
+scenario analyze-fields 3400 'I' 'ROK'
+analyze_out=$(KEEPALIVE_SOURCE_ONLY=1 bash -c 'set -uo pipefail; source "$1"; analyze "$2"' _ "$KA" "$J") \
+  || fail "analyze failed on the fixture record"
+read -r -a analyze_fields <<<"$analyze_out"
+analyze_failures=0
+if [[ ${#analyze_fields[@]} -ne 7 ]]; then
+  echo "FAIL: AGC65_ANALYZE_CONTRACT: analyze must print 7 fields (anchor n ctx after requested model provider), got ${#analyze_fields[@]}: $analyze_out"
+  analyze_failures=1
+fi
+if [[ ${analyze_fields[4]:-} != 1h ]]; then
+  echo "FAIL: AGC65_ANALYZE_CONTRACT: field 5 must be the requested cache TTL from promptCacheRequested, got '${analyze_fields[4]:-}'"
+  analyze_failures=1
+fi
+if [[ ${analyze_fields[5]:-} != claude-sonnet-5-5 ]]; then
+  echo "FAIL: AGC65_ANALYZE_CONTRACT: field 6 must be requestedModel, got '${analyze_fields[5]:-}'"
+  analyze_failures=1
+fi
+if [[ ${analyze_fields[6]:-} != unknown ]]; then
+  echo "FAIL: AGC65_ANALYZE_CONTRACT: field 7 must be the record's provider (unknown when it carries none), got '${analyze_fields[6]:-}'"
+  analyze_failures=1
+fi
+if (( analyze_failures )); then
+  echo 'FAIL: AGC65_ANALYZE_CONTRACT: the output contract is broken, and every later arm reads these positions, so this file stops here rather than failing on a shifted read'
+  exit 1
+fi
+echo 'PASS AGC65_ANALYZE_CONTRACT'
+# ... and the same shape carries a provider when the record does.
+scenario analyze-fields-provider 3400 'I' 'ROK' claude-sonnet-5-5 1h opendesign
+analyze_out=$(KEEPALIVE_SOURCE_ONLY=1 bash -c 'set -uo pipefail; source "$1"; analyze "$2"' _ "$KA" "$J") \
+  || fail "analyze failed on the explicit-provider fixture record"
+read -r -a analyze_fields <<<"$analyze_out"
+if [[ ${#analyze_fields[@]} -eq 7 && ${analyze_fields[6]} == opendesign ]]; then echo 'PASS AGC65_ANALYZE_PROVIDER'; else
+  echo "FAIL: AGC65_ANALYZE_PROVIDER: field 7 must carry the record's provider (7 fields, opendesign expected), got ${#analyze_fields[@]} field(s): $analyze_out"
+  oracle_failures=$((oracle_failures + 1))
+fi
 # 1. the happy path; the text has no digit; the log line; the pid file is gone; Enter only after the read-back
 scenario happy 3400 "I" "ROK"
 run; [[ $RC -eq 0 ]] || fail "happy path exit $RC"
@@ -388,8 +430,8 @@ read -r keepalive_at_ttl_min cache_ttl_min policy_start policy_end <<<"$policy_v
 [[ $policy_start == $((keepalive_at_ttl_min * 60)) && $policy_end == $((cache_ttl_min * 60)) ]] || fail "DeepSeek policy window $policy_start-$policy_end disagrees with source values $keepalive_at_ttl_min/$cache_ttl_min min"
 
 # 9. AGC-65: requested cache TTL is a floor; the measured provider/model age owns the ping window, and every
-# arm below runs the PRODUCTION shape (a_rec with no provider) unless it passes one explicitly.
-oracle_failures=0
+# arm below runs the PRODUCTION shape (a_rec with no provider) unless it passes one explicitly. `oracle_failures`
+# was initialized by the analyze-contract arm at the top of this file, which runs before any `fail`-able scenario.
 known_window_failures=0
 scenario deepseek-too-early 3400 'I' 'ROK' deepseek-v4.1-flash-eco 5m
 run
@@ -456,40 +498,6 @@ else
     echo 'FAIL: AGC65_AMBIGUOUS_MODEL: an ambiguous route must send nothing and log the unknown route'
     oracle_failures=$((oracle_failures + 1))
   else echo 'PASS AGC65_AMBIGUOUS_MODEL'; fi
-fi
-# 9e. analyze's output contract: SEVEN fields, in order anchor n ctx after requested model provider. A mutant that
-# drops the requested-TTL field shifts the positional read (requested=model, model=provider, provider=empty) and the
-# armable gate would skip as "ttl unknown" for the wrong reason, so this arm must name the absent field.
-scenario analyze-fields 3400 'I' 'ROK'
-analyze_out=$(KEEPALIVE_SOURCE_ONLY=1 bash -c 'set -uo pipefail; source "$1"; analyze "$2"' _ "$KA" "$J") \
-  || fail "analyze failed on the fixture record"
-read -r -a analyze_fields <<<"$analyze_out"
-analyze_failures=0
-if [[ ${#analyze_fields[@]} -ne 7 ]]; then
-  echo "FAIL: AGC65_ANALYZE_CONTRACT: analyze must print 7 fields (anchor n ctx after requested model provider), got ${#analyze_fields[@]}: $analyze_out"
-  analyze_failures=1
-fi
-if [[ ${analyze_fields[4]:-} != 1h ]]; then
-  echo "FAIL: AGC65_ANALYZE_CONTRACT: field 5 must be the requested cache TTL from promptCacheRequested, got '${analyze_fields[4]:-}'"
-  analyze_failures=1
-fi
-if [[ ${analyze_fields[5]:-} != claude-sonnet-5-5 ]]; then
-  echo "FAIL: AGC65_ANALYZE_CONTRACT: field 6 must be requestedModel, got '${analyze_fields[5]:-}'"
-  analyze_failures=1
-fi
-if [[ ${analyze_fields[6]:-} != unknown ]]; then
-  echo "FAIL: AGC65_ANALYZE_CONTRACT: field 7 must be the record's provider (unknown when it carries none), got '${analyze_fields[6]:-}'"
-  analyze_failures=1
-fi
-if (( analyze_failures )); then oracle_failures=$((oracle_failures + 1)); else echo 'PASS AGC65_ANALYZE_CONTRACT'; fi
-# ... and the same shape carries a provider when the record does.
-scenario analyze-fields-provider 3400 'I' 'ROK' claude-sonnet-5-5 1h opendesign
-analyze_out=$(KEEPALIVE_SOURCE_ONLY=1 bash -c 'set -uo pipefail; source "$1"; analyze "$2"' _ "$KA" "$J") \
-  || fail "analyze failed on the explicit-provider fixture record"
-read -r -a analyze_fields <<<"$analyze_out"
-if [[ ${#analyze_fields[@]} -eq 7 && ${analyze_fields[6]} == opendesign ]]; then echo 'PASS AGC65_ANALYZE_PROVIDER'; else
-  echo "FAIL: AGC65_ANALYZE_PROVIDER: field 7 must carry the record's provider (7 fields, opendesign expected), got ${#analyze_fields[@]} field(s): $analyze_out"
-  oracle_failures=$((oracle_failures + 1))
 fi
 # 9f. the Claude control stays: a providerless 1h record pings inside its configured range.
 scenario claude-control 3400 'I' 'ROK' claude-sonnet-5-5 1h
