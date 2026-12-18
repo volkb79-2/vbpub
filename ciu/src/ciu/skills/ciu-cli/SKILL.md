@@ -69,7 +69,7 @@ ciu up --dry-run                           # render + validate, do not call Dock
 ciu down [--profile NAME]                  # stop stack, PRESERVE volumes
 ciu clean --yes                            # remove containers + volumes + rendered artifacts
 ciu status [--profile NAME] [--json]       # per-stack compose project, containers, health (read-only)
-ciu status --gate [--profile NAME]         # health gate (exit status is the verdict; replaced the retired `health` verb)
+ciu status --gate [--profile NAME]         # health gate (exit status is the verdict; `status --gate` replaced the retired `health` verb)
 ciu status --preflight [--strict]          # probe images for missing healthcheck tools
 ciu diagnose [--project NAME] [--logs N] [--json]   # explain common failures (read-only)
 ```

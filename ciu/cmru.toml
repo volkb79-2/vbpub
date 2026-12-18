@@ -101,10 +101,10 @@ commands = [
   # declared environment itself (tester-unified), so this step needs no cmru
   # wrapper: the installed Run-Gate wheel IS the executor, and its verdict records
   # that wheel's SemVer identity. The lane is the R0+R1+R3 release gate at the
-  # global `--cov-fail-under=100` (assay.toml `[lanes.ciu-gate]`); `scripts/
-  # check_run_gate_wheel.py` moved out of this step with it, because it compared
-  # the wheel installed INSIDE tester-unified against this checkout and that wheel
-  # no longer executes anything here. The lane refuses a dirty tree.
+  # global `--cov-fail-under=100` (assay.toml `[lanes.ciu-gate]`).
+  # scripts/check_run_gate_wheel.py moved out of this step with it, because it
+  # compared the wheel installed INSIDE tester-unified against this checkout, and
+  # that wheel no longer executes anything here. The lane refuses a dirty tree.
   { label = "CIU: tester-unified coverage gate", argv = [
     "run-gate", "ciu-gate",
   ], cwd = "." },
