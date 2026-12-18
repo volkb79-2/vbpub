@@ -6,6 +6,31 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### REVIEW-2026-12-14 units 5-7: compaction and restart (2026-12-18)
+- **`ctl compact`'s STATE rotation measured the wrong text.** The candidate test built
+  `merged[:candidate] + merged[candidate:]`, which is `merged` again — the slice cancels — so every
+  section before the newest was sized at the WHOLE file's length and no candidate could ever
+  qualify: rotation was all-or-nothing, and the pointer prepended afterwards was never counted, so
+  a "rotated" live file could land back over the cap it had just been measured against. It now
+  measures `pointer + merged[candidate:]` (the text actually written, built once and reused) and
+  walks candidates OLDEST-FIRST, because the review's named defect is OVER-rotation.
+- **`ctl-session-dir.sh` refused the honest first session of a fresh checkout.** Containment was
+  already measured on the resolved path, but `realpath -e` fails on components that do not exist
+  yet — and this script's own `mkdir -p` is what creates the sessions root — while the root
+  fallback used the caller's SPELLING, which is the textual comparison the check exists to
+  replace. Both sides resolve with `-m` now. `--id a/b` is refused by name: it joins to
+  `sessions/a/b`, INSIDE the root, so containment cannot see it. Dangling leaf symlinks are still
+  refused by name; resolvable ones are measured by their TARGET.
+- **An unconfirmed `/clear` typed the successor prompt anyway.** `h-claude-new.sh` sent `/clear`,
+  polled for the cleared marker, and on failure printed `WARN` and typed the long successor
+  prompt into whatever state the pane was really in — on a failed clear, the OLD conversation, so
+  a brief written to replace that context was pasted into it. It now exits 8 and sends nothing;
+  re-running it is a plain retry. Exit 8 is new (7 is the per-pane lock) and the header's exit
+  map says so.
+  The Pi path is deliberately UNCHANGED and is not the same defect: `pi_fallback` defaults on and
+  types the prompt on give-up (exit 9) because CTL-113 measured the opposite outcome — refusing
+  there left a pane dead and forced the operator to hand-write the prompt. A prompt may be
+  refused where the pane stays recoverable.
 ### The decision file gets the life cycle STATE already has, fired at pre-compaction (AGC-60, 2026-12-17)
 - `ctl decisions` is the verb that EXECUTES a disposition the controller picked. `ctl decisions --state-dir DIR`
   prints the disposition report for one live `DECISIONS.md` and writes nothing: per entry, `retire` (it retired
