@@ -1,9 +1,10 @@
 """The capability table and the closed effort vocabulary (DESIGN §5.2, §5.4).
 
-The table is code-owned and closed: a `(harness, api_dialect)` pair that no adapter has
-exercised is refused at load, and a refusal always names the pairs that ARE enabled, so a
-reader is never left with "not allowed" and no way forward. The effort vocabulary is the
-one Pi accepts (`pi --help`, pi 1.8.0), and it is owned by this module alone.
+The table is code-owned and closed: a `(harness, api_dialect)` pair not enabled for that
+harness is refused at load, and a refusal always names the pairs that ARE enabled, so a reader
+is never left with "not allowed" and no way forward. Pi and Claude Code have explicit rows;
+the effort vocabulary is the one Pi accepts (`pi --help`, pi 1.8.0), and it is owned by this
+module alone.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from agctl import config as ag_config
 
 
 def test_the_two_pi_pairs_of_the_milestone_are_enabled():
-    # DESIGN §5.2 rows 1 and 2: the only enabled pairs in the Pi-only milestone.
+    # DESIGN §5.2: both Pi pairs remain enabled alongside Claude's separate row.
     assert ag_capability.check("pi", "openai-codex") is None
     assert ag_capability.check("pi", "openai-compatible") is None
     assert ag_capability.HARNESS_DIALECTS["pi"] == frozenset(
@@ -26,14 +27,14 @@ def test_the_two_pi_pairs_of_the_milestone_are_enabled():
 @pytest.mark.parametrize(
     ("harness", "dialect"),
     [
-        # Claude Code and Codex have no enabled pair until their adapters exist, even though
-        # the protocol would be compatible: protocol compatibility is not an exercised adapter.
+        # `claude-code` is not the supported spelling, and Codex has no enabled adapter row.
         ("codex", "openai-codex"),
         ("codex", "openai-compatible"),
         ("claude-code", "openai-codex"),
         ("claude-code", "anthropic-messages"),
         # A dialect nobody declares, against a harness that is otherwise enabled.
         ("pi", "anthropic-messages"),
+        ("claude", "openai-codex"),
         # A harness nobody declares, against a dialect that is otherwise enabled.
         ("some-harness", "openai-codex"),
     ],
@@ -45,7 +46,12 @@ def test_every_unenabled_pair_is_refused(harness, dialect):
     assert (refusal.harness, refusal.dialect) == (harness, dialect)
     # A refusal that lists nothing is a dead end: the valid pairs are always named, and they
     # are the ones the table actually enables.
-    assert refusal.valid == ("pi/openai-codex", "pi/openai-compatible")
+    assert refusal.valid == (
+        "claude/anthropic",
+        "claude/openai-compatible",
+        "pi/openai-codex",
+        "pi/openai-compatible",
+    )
 
 
 @pytest.mark.parametrize(
@@ -62,6 +68,8 @@ def test_require_refuses_with_the_pair_and_the_enabled_pairs(harness, dialect, n
 
     message = str(raised.value)
     assert named in message
+    assert "claude/anthropic" in message
+    assert "claude/openai-compatible" in message
     assert "pi/openai-codex" in message
     assert "pi/openai-compatible" in message
     # The refusal is a configuration refusal (exit 2), never a runtime failure.
@@ -72,11 +80,14 @@ def test_require_passes_an_enabled_pair():
     # `None` means enabled, and require() must not raise for it.
     assert ag_capability.require("pi", "openai-codex") is None
     assert ag_capability.require("pi", "openai-compatible") is None
+    assert ag_capability.require("claude", "anthropic") is None
+    assert ag_capability.require("claude", "openai-compatible") is None
 
 
 def test_claude_anthropic_pair_is_enabled():
     assert ag_capability.check("claude", "anthropic") is None
     assert ag_capability.require("claude", "anthropic") is None
+    assert ag_capability.check("claude", "openai-compatible") is None
 
 
 def test_require_refuses_pi_anthropic_with_the_full_enabled_pair_list():
@@ -84,9 +95,22 @@ def test_require_refuses_pi_anthropic_with_the_full_enabled_pair_list():
         ag_capability.require("pi", "anthropic")
 
     assert (
-        "the enabled pairs are: pi/openai-codex, pi/openai-compatible"
+        "the enabled pairs are: claude/anthropic, claude/openai-compatible, "
+        "pi/openai-codex, pi/openai-compatible"
         in str(raised.value)
     )
+
+
+def test_the_dialect_names_are_the_literal_projection_of_enabled_pairs():
+    expected = frozenset({"openai-codex", "openai-compatible", "anthropic"})
+    pair_dialects = frozenset(
+        dialect
+        for dialects in ag_capability.HARNESS_DIALECTS.values()
+        for dialect in dialects
+    )
+
+    assert pair_dialects == expected
+    assert ag_capability.DIALECT_NAMES == expected
 
 
 def test_the_effort_vocabulary_is_the_seven_values_pi_accepts():

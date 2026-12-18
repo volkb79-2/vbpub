@@ -86,7 +86,7 @@ def test_a_document_declaring_no_provider_is_an_empty_registry(tmp_path):
     assert registry.providers == {}
 
 
-def test_provider_dialects_match_the_enabled_harness_pair_vocabulary():
+def test_provider_dialects_are_the_capability_dialect_vocabulary():
     expected = frozenset({"openai-codex", "openai-compatible", "anthropic"})
     pair_dialects = frozenset(
         dialect
@@ -95,6 +95,8 @@ def test_provider_dialects_match_the_enabled_harness_pair_vocabulary():
     )
 
     assert pair_dialects == expected
+    assert ag_capability.DIALECT_NAMES == expected
+    assert ag_providers.DIALECTS is ag_capability.DIALECT_NAMES
     assert ag_providers.DIALECTS == expected
 
 
@@ -247,8 +249,7 @@ api_dialect = "anthropic-messages"
     message = str(raised.value)
     assert str(tmp_path / "providers.toml") in message
     assert "dark" in message
-    assert "openai-codex" in message
-    assert "openai-compatible" in message
+    assert "the valid dialects are: anthropic, openai-codex, openai-compatible" in message
 
 
 @pytest.mark.parametrize("effort", ["maximum", "HIGH", "lo"])
