@@ -10,28 +10,32 @@ Measured 2026-12-18 on harness `claude` 2.1.347 and `pi` 1.8.0. Every cell carri
 evidence as a `file:line` or an offset in the installed binary. `MEASURED` = observed in the
 installed harness or a real transcript; `INFERRED` = read from strings/code, not executed.
 
-## 0. The estate's standing decision, and the gap it exposes
+## 0. The estate's standing decision, and the gap that prompted this change
 
 **Operator decision (2026-12-18, verbatim):** "we defined claude as first grade harness to be
 supported". Claude Code is the harness the operator talks to, the one every controller session
 runs in, and the one that must not be second-class.
 
-**What the shipped code actually supports is `pi` alone:**
+**What the shipped code supports now is Pi and Claude Code; Codex still has no enabled pair:**
 
 ```python
-# agctl/src/agctl/capability.py:36-38
+# agctl/src/agctl/capability.py:36-49
 HARNESS_DIALECTS: Mapping[str, frozenset[str]] = {
     "pi": frozenset({"openai-codex", "openai-compatible"}),
+    "claude": frozenset({"anthropic", "openai-compatible"}),
 }
+DIALECT_NAMES: frozenset[str] = frozenset(
+    dialect
+    for dialects in HARNESS_DIALECTS.values()
+    for dialect in dialects
+)
 ```
 
-with its own comment: *"The ONE enabled pair set of the Pi-only milestone … Claude Code and
-Codex are added only with their own adapters."* So agctl can CONFIGURE a route for pi and
-REFUSE `"claude"` as an unknown harness. `/workspaces/vbpub/scripts/controller/**` is a
-different story: it has both halves (`h-claude-*.sh`, 4 files, and `h-pi-*.sh`, 9 files),
-and it is the half that actually drives Claude. **The documented first-grade
-harness and the code's only supported harness are different — that is the gap this doc exists
-to make visible.**
+The old Pi-only comment and refusal are gone. The `accounts` registry already knew `claude`;
+this row closes the mismatch by allowing Claude routes with its declared dialects, while
+`codex` remains unsupported. `/workspaces/vbpub/scripts/controller/**` still has its own
+adapter halves (`h-claude-*.sh` and `h-pi-*.sh`); this change updates agctl's route capability
+validation and does not change those launchers or the shipped default route.
 
 ## 1. Launch and drive a session
 
@@ -41,6 +45,7 @@ to make visible.**
 | send a prompt into a running session | yes, tmux `send-keys` | yes, `pi-ctl-send.sh` (RPC) | `h-pi-send.sh` |
 | resume a prior session | yes, `--resume` / `/clear`+prime | yes, `resume <thread>` | `h-claude-new.sh`, `pi-rpc-driver.py` |
 | headless one-shot | yes, `claude -p` | yes, `pi -p` | `docs/design/ctlstat/HARNESS-COMPACTION-CHECKLIST.md:39-40` |
+| provider dialect pairs loadable by agctl | `claude/anthropic`, `claude/openai-compatible` (INFERRED) | `pi/openai-codex`, `pi/openai-compatible` (INFERRED) | `agctl/src/agctl/capability.py:36-49`; `agctl/src/agctl/providers.py:50,60` |
 | a WRAPPER records the run | yes, `h-claude-job.sh`, `h-claude-review.sh` | yes, `h-pi-job.sh`, `h-pi-review.sh` | — |
 
 ## 2. Context pressure, the yield, and compaction — the cells that differ most
@@ -138,16 +143,17 @@ fact, a last-REQUEST timestamp, and unknown distinguishable from short.
 ## 6. What this table decides for open questions
 
 - **Should an implementer still run through pi until Claude is first-grade in agctl?** Look at
-  §1-§2: pi's advantages are its own compaction threshold and in-process `ctx.compact`, and
-  its limits are that agctl can configure only pi routes. Claude's advantages are that it is
+  §1-§2: pi's advantages are its own compaction threshold and in-process `ctx.compact`. agctl
+  can now configure both Pi and Claude routes (with the dialect pairs in §0); Codex has no
+  enabled pair. Claude's advantages are that it is
   the harness the operator talks to, it has `ctl compact`, and it is the one with a documented
   compaction HABIT rather than an automatic one. **For an IMPLEMENTER, pi remains the right
   harness today** — not because Claude is worse, but because pi's self-compaction is wired and
   Claude's is a habit plus a forced-yield deny, and an implementer that must not be interrupted
   is better served by the harness that acts itself. A controller stays on Claude because the
   handover IS its product.
-- **The blocking work is `agctl/src/agctl/capability.py:36`**: until `"claude"` has its own
-  adapter row, any tool that reads that table treats Claude as unsupported. That is a code
-  change with a witness, not a documentation change — file it under agctl, and until it lands,
-  do not write a route with `harnesses = ["claude"]` expecting it to load.
+- **AGC-66 closes the Claude route-capability blocker.** The capability row and derived
+  dialect names let a route load with `harnesses = ["claude"]` when its provider declares
+  `anthropic` or `openai-compatible`; `openai-codex` remains unsupported for Claude, and Codex
+  still has no enabled row. The shipped route defaults are unchanged.
 </content>

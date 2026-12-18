@@ -114,12 +114,22 @@ documentation is cheaper than re-deriving the operator's intent per route.
 
 "Which services can this harness even speak to" is a property of the **pair**, not of the
 route and not of the provider. A route listing `harnesses = [...]` is a claim; the table
-decides whether the claim is possible, at load, naming the accepted pairs. Only pairs an
-adapter actually exercised are enabled, because protocol compatibility alone proves nothing:
-an `openai-completions`-shaped endpoint that accepts a request is not evidence that a
-harness's stream parser, resume handling and outcome classifier work against that provider.
+decides whether the claim is possible, at load, naming the accepted pairs. The one
+`HARNESS_DIALECTS` table in `capability.py` owns these claims: Pi accepts `openai-codex` and
+`openai-compatible`, Claude Code accepts `anthropic` and `openai-compatible`, and Codex has no
+enabled pair in this milestone. Protocol compatibility alone proves nothing: an
+`openai-completions`-shaped endpoint that accepts a request is not evidence that a harness's
+stream parser, resume handling and outcome classifier work against that provider.
 
-Rejected alternative: trusting config and letting a bad pair fail at launch. That converts a
+Provider validation needs the dialect names used by at least one pair, so `DIALECT_NAMES` is
+derived from `HARNESS_DIALECTS` rather than maintained as a second literal. This is the boundary
+that prevents a supported pair from being rejected by provider loading. Route loading still
+checks the specific `(harness, provider.api_dialect)` pair; a provider's protocol is not a blanket
+capability for every harness. The effort vocabulary is independent and is not widened by this
+change. The [harness matrix](HARNESSES.md#1-launch-and-drive-a-session) records both surfaces.
+
+Rejected alternatives: duplicating the dialect list would let provider validation drift from
+the pair claims; trusting route configuration and letting a bad pair fail at launch converts a
 synchronous, cheap refusal into a run that burns quota to discover the mismatch.
 
 ## Credentials: inherited environment first, optional file second (DESIGN §5.1)

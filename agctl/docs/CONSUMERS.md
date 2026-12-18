@@ -124,7 +124,10 @@ harnesses = ["pi"]
 ```
 
 Each route is its own `[[route]]` element with a unique `id`; `model` is a value, so a
-`gpt-6.2-sol`-shaped name needs no quoting either.
+`gpt-6.2-sol`-shaped name needs no quoting either. A route may name `claude` when its provider
+declares `anthropic` or `openai-compatible`; `claude` with `openai-codex` is still refused.
+See the [harness matrix](HARNESSES.md#1-launch-and-drive-a-session) for the complete accepted
+pairs and the separate effort policy.
 
 ## 4. Inspect what loaded
 
@@ -191,7 +194,7 @@ Each is exit 2, synchronous, and names the file and field:
 | you wrote | the refusal names |
 |---|---|
 | a route without `effort` | the route id and the missing `effort` field |
-| `api_dialect = "anthropic-messages"` | the provider id and the two valid dialects |
+| `api_dialect = "anthropic-messages"` | the provider id and the three valid dialects: `anthropic`, `openai-codex`, `openai-compatible` |
 | `harnesses = ["codex"]` | the refused `(harness, dialect)` pair and the enabled pairs |
 | `provider = "nope"` on a route | the route id and the unresolved provider |
 | a key absent from the environment and the file | the variable name and the file (never the value) |
