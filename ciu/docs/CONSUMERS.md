@@ -1449,6 +1449,62 @@ puts it back. `ciu clean --vanilla` removes it deliberately (that is a full
 reset); plain `ciu clean` preserves it. `ciu migrate --check` reports a
 `.gitignore` missing either entry.
 
+## 11c. Use a root without Docker, and without a cockpit (CIU-160, CIU-248)
+
+`DOCKER_GID` is no longer something you provide. It is the group of the Docker
+socket **this command will talk to**: the path in `DOCKER_HOST` when it is a
+`unix://` URI, else `/var/run/docker.sock`, else `/var/run/docker-host.sock`.
+There is nothing to export, nothing to copy from another host, and no `docker`
+group name is resolved — so a plain Debian host, a CI runner, or a devcontainer
+that is not the mdt cockpit all work without `mdt-docker` and without a cockpit.
+
+```bash
+# The gid follows the socket (docker's own default path here):
+DOCKER_HOST=unix:///var/run/docker.sock ciu env generate
+grep -n '^docker_gid' ciu.instance.generated.toml   # the derived value, recorded
+```
+
+`ciu.env` no longer carries the key, and `ciu env print` stops exporting it. A
+shell that needs the number for its own `docker run` reads it from the socket it
+mounts instead:
+
+```bash
+DOCKER_SOCK=${DOCKER_HOST#unix://}
+DOCKER_SOCK=${DOCKER_SOCK:-/var/run/docker.sock}
+GID=$(stat -c '%g' "$DOCKER_SOCK")
+```
+
+If an old `ciu.env` still exports `DOCKER_GID`, the value is **ignored** — one
+`[WARN] [CIU-160] … is IGNORED` on stderr says so when it disagrees.
+
+**A root that only renders and validates needs no socket at all.** Declare it in
+the root's own committed defaults, and `ciu env generate`, `ciu check` and
+`ciu up --dry-run` all work with no Docker anywhere:
+
+```toml
+# ciu.global.defaults.toml.j2
+[ciu]
+offline = true
+```
+
+That is the supported answer to the fresh-root trap: `.gitignore` ignores
+`ciu.env`, yet `ciu check` refuses a root with no identity — and generating that
+identity no longer needs Docker unless the root will start containers. A verb
+that DOES start containers refuses the `offline` placeholder and names
+`ciu env generate --online` (on a host that reaches a socket). The same
+declaration is what an offline gate lane needs (see
+[§12](#12-the-implementation-gate-assay-backed-s18)): no ambient variable and no
+host-specific gid in a tracked file.
+
+**Refusals you may meet, and what each one means:**
+
+| Refusal | What to do |
+|---|---|
+| `DOCKER_GID not found: no Docker socket exists at …` (three paths listed) | Point `DOCKER_HOST` at the socket this environment uses, or declare `[ciu] offline = true` if the root never starts a container |
+| `DOCKER_GID not found: … cannot be examined (PermissionError …)` | The path was found but your process may not `stat` it — fix the socket directory's permissions/mount, not the gid |
+| `[WARN] [CIU-160] DOCKER_GID=… is IGNORED` | You still export the removed input; unset it and re-`eval "$(ciu env print)"` from a fresh generate |
+| `[INFO] preparing this worktree without a Docker group id` | `ciu worktree create` prepared a checkout whose `docker_gid` is empty. Harmless for a render-only root; a later `ciu up` there refuses and names the same two escapes |
+
 ## 12. The implementation gate (Assay-backed, S18)
 
 CIU's implementation lane is judged by Assay installed from the **selected

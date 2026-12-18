@@ -193,8 +193,10 @@ LEGACY_ENV_EXPORT_WARNING = (
     "[S3.1c] {path} is a LEGACY WRITE-ONLY export as of ciu 7.7.0: CIU itself "
     "no longer reads it — instance identity now comes only from the "
     f"[{GENERATED_FACTS_TABLE}] table in {INSTANCE_GENERATED_FACTS}. "
-    "The key set is unchanged, so a shell or tool that `source`s it still "
-    "works this release; switch it to `eval \"$(ciu env print)\"` — a future "
+    "It carries the same keys EXCEPT DOCKER_GID, which CIU-160 removed with no "
+    "alias (the gid is derived from the Docker endpoint this process uses), so "
+    "a shell or tool that `source`s it still works this release unless it "
+    "typed that key; switch it to `eval \"$(ciu env print)\"` — a future "
     "release stops writing the file."
 )
 

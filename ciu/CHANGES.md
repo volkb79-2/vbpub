@@ -42,7 +42,24 @@ and the `init` → `configure` → `up` adoption flow impossible. SPEC S7.12 and
 `docs/CONSUMERS.md` §29 carry the rule and the four-flow table; `docs/DESIGN-GUIDE.md` carries the
 reasoning and the rejected alternatives.
 
+### Removed
+- **BREAKING (input removal, no alias):** `DOCKER_GID` is no longer an input and
+  `ciu.env` no longer exports it (CIU-160). The Docker group id is a property of the
+  Docker ENDPOINT, so it is derived on demand by `stat` of the socket this command will
+  actually talk to — the `unix://` path in `DOCKER_HOST`, else `/var/run/docker.sock`,
+  else `/var/run/docker-host.sock`. The `getgrnam("docker")` fallback is gone too (inside
+  an image that name can mean another group). An exported `DOCKER_GID` is ignored (one
+  `[WARN] [CIU-160] … is IGNORED` on stderr when it disagrees) and `ciu env print` stops
+  emitting it; the derived value reaches children and templates through
+  `[ciu.instance.machine] docker_gid`, so `deploy.env.shared.DOCKER_GID` and hostdir
+  ownership are unchanged.
+
 ### Fixed
+- fix(ciu): CIU-239 — `ciu worktree create` reports the missing Docker endpoint BEFORE it
+  touches the Git family, and names the two supported escapes (`DOCKER_HOST=unix://…`,
+  `[ciu] offline = true`). Preparation still never requires the socket (CIU-161): a root
+  that needs no gid completes with an empty `docker_gid`, and a refusal at that call site
+  leaves no worktree directory, no branch and no record.
 - fix(ciu): CIU-252 — the S16.9 ownership record is found by ONE root-independent rule, and the
   ownership fragment covers the MERGED service set. A deep CIU root below its Git top-level (the
   `wp-aio` shape) is labelled again, and a mode's own service carries the label, so `ciu down` in
@@ -57,6 +74,16 @@ reasoning and the rejected alternatives.
   that cannot be enforced still refuses loudly.
 
 ### Adoption / Migration Notes
+- **Action needed if your shell or a tracked file supplies `DOCKER_GID`:** unset it (and
+  drop it from any `run-gate.toml`, lane env or script). It is ignored, and CIU derives
+  the gid from the socket. `ciu.env` no longer carries the key, so a script that typed
+  `${DOCKER_GID}` should `stat` the socket it mounts (CONSUMERS §11c). A root that only
+  renders and validates should declare `[ciu] offline = true` instead of supplying a gid
+  at all (CIU-248; see CONSUMERS §11c and DESIGN-GUIDE "Why the Docker group id is
+  DERIVED from the endpoint").
+- **Safe to ignore:** the derived `docker_gid` still lands in
+  `[ciu.instance.machine]` and still renders `deploy.env.shared.DOCKER_GID`, so hostdir
+  and secret ownership are unchanged.
 - **No action needed** for a checkout with a record at its own CIU root and a Git family: the
   lookup and the label order are unchanged for that shape.
 - **Modes now have a lifecycle.** If you already declared `[deploy.modes]`: a bare `ciu up` now
