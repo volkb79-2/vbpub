@@ -110,6 +110,7 @@ together.
 | CTL-127 | the forced-yield hook derives a role's own plan path from `CTX_ROLE`/`PI_CTL_NAME`, but `ctl new`'s Claude launch line exported neither, so a Claude project controller resolved to `main` and its permitted plan file stayed `<state>/../plan.yaml` (AGC-43) | Minor | FIXED 2026-12-16 (`6f187a4cc`) |
 | CTL-128 | two netcup mutants are judged through a pytest NODE-ID selection with no `--cli-case-partial`, so cli-extended's CLI-case guard aborts collection (exit 4, "no tests ran") before the killing test executes; `expect_killed` accepts any non-zero status, so both are recorded KILLED by a collection error, not by the assertion | Medium | OPEN 2026-12-16 |
 | CTL-129 | `test-hardening-tools.sh` leaks its backgrounded lock holders: when the fixture dir vanishes mid-block the script's `fail`→`exit` cannot run its EXIT trap while those jobs are alive, so they park forever in `wait_for_partner` on a deleted FIFO — a later test file then HANGS, reads as "the change broke the suite", and burns the run; three instances measured, one three days old | Medium | FIXED 2026-12-16 (`8fe2c13db`, on main) |
+| CTL-130 | `ctl compact`'s multi-file apply is not crash-atomic: one claim file serializes plan-and-apply (A5), but a process killed between two `write_atomic` renames can leave the later element unwritten while the earlier one landed. Known limit, recorded rather than engineered away — a refusal changes zero bytes, which is the guarantee the review asked for | Minor | KNOWN LIMIT 2026-12-18 |
 
 ---
 
@@ -3805,3 +3806,27 @@ main). The hook's permitted roots were NOT widened. Witnesses: `test-ctl-new.sh`
 order (state, state, role, argv) and that the constructed pane command carries the role;
 `test-claude-window.sh` asserts the role reaches the launched command and that a role-less launch passes none
 (that file ran in NO lane before this change, so `tests/run-suite.sh` now runs it).
+
+## CTL-130 — `ctl compact`'s multi-file apply is not crash-atomic, by design
+
+**State.** A5's serialization clause landed 2026-12-18: one `O_CREAT|O_EXCL` claim file
+(`.ctl-compact.claim`) is held across plan-and-apply and released in `finally`, so a second
+`ctl compact` on the same state dir refuses loudly with the holder's pid instead of planning
+against a tree the first is halfway through applying. A claim whose holder is gone (no `/proc`
+entry, or a recycled start time) is reclaimed by the next caller rather than obeyed, so one kill
+cannot make a state dir uncompactable.
+
+**The limit, stated rather than engineered away.** The plan half is exact-once: every artefact is
+computed and every refusal decided before the first byte changes, so a REFUSAL changes zero bytes
+and frees the block number it would have consumed. The APPLY half is four `write_atomic` renames
+(archive, STATE, guidance, prompt), each atomic on its own. A process killed BETWEEN two renames
+leaves the later element unwritten while the earlier one landed. There is no journal, no pending
+file and no replay: a rollback subsystem is 50 lines of machinery for a window that wall-clock
+reasoning says is vanishingly small, and the operator's standing rule is "keep simple: known
+issue / by design is fine". The recovery is the one this tool already documents: the files that
+landed are the recovery, and a re-run is refused as ALREADY APPLIED only when the block is
+byte-identical, so a half-applied run reports its own state rather than inviting a renumber.
+
+**Not addressed here:** finding 5's OTHER clauses (compute-before-write at `2c60d1171`, minimal
+rotation at `d372b35ba`) were already fixed; findings 6/7/8 (socket/pane/session binding,
+receipts, path containment) belong to a different unit.
