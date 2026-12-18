@@ -91,7 +91,7 @@ grep -q 'pid=[0-9]* started_epoch=[0-9]*' "$ROOT/runs/ok.lock" \
 # PREVIOUS run's OUTCOME as this run's while it is live.
 printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$ROOT/runs/stale.done"
 printf 'r\n' > "$ROOT/report-stale"
-CJ_REPORT=$ROOT/report-stale rc=$(run_case stale CJ_WRITE_REPORT=$ROOT/report-stale CJ_CLAUDE_SLEEP=3 CJ_EXIT=0) &
+CJ_REPORT=$ROOT/report-stale rc=$(run_case stale CJ_WRITE_REPORT="$ROOT/report-stale" CJ_CLAUDE_SLEEP=3 CJ_EXIT=0) &
 stale_launch=$!
 sleep 1
 if [[ -e $ROOT/runs/stale.done ]] && grep -q 'OUTCOME=SUCCESS' "$ROOT/runs/stale.done" 2>/dev/null; then

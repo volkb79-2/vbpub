@@ -498,9 +498,14 @@ mutant("scripts/controller/job-check.sh", "job-check-gate-binding.sh",
 mutant("scripts/controller/job-check.sh", "job-check-gate-final-verdict.sh",
        'passed = final_verdict == "PASS"', 'passed = final_verdict in ("PASS", "FAIL")')
 # A1: `--lane` restricts the verdict to that lane; without it any lane's line decides.
+# RE-TARGETED 2026-12-18: the BLOCKING 1 shard fix replaced `same_lane` with the
+# `lane_forms` split (full lane vs its shard form vs neither), so the old anchor no
+# longer existed and the lane reported `expected one mutation target, found 0`.
+# The MEANING is unchanged: remove the lane filter entirely, so ANY lane's verdict
+# line decides -- which is the defect this mutant exists to prove is caught.
 mutant("scripts/controller/job-check.sh", "job-check-gate-lane-binding.sh",
-       "    verdicts = [(n, v) for (n, v) in verdicts if same_lane(n)]",
-       "    pass  # lane filter removed: any lane's verdict line decides")
+       '        return ""\n\n    full = [(n, v) for (n, v) in verdicts if lane_forms(n) == "full"]',
+       '        return ""\n    full = []  # lane filter removed: any lane\'s verdict line decides\n    _unused = (')
 # A1: a header naming ANOTHER project dir is not this project's evidence.
 mutant("scripts/controller/job-check.sh", "job-check-gate-project-binding.sh",
        'passed = passed and project_state != "other"', 'passed = passed  # project mismatch tolerated')
