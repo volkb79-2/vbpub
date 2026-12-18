@@ -74,6 +74,21 @@ def test_require_passes_an_enabled_pair():
     assert ag_capability.require("pi", "openai-compatible") is None
 
 
+def test_claude_anthropic_pair_is_enabled():
+    assert ag_capability.check("claude", "anthropic") is None
+    assert ag_capability.require("claude", "anthropic") is None
+
+
+def test_require_refuses_pi_anthropic_with_the_full_enabled_pair_list():
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_capability.require("pi", "anthropic")
+
+    assert (
+        "the enabled pairs are: pi/openai-codex, pi/openai-compatible"
+        in str(raised.value)
+    )
+
+
 def test_the_effort_vocabulary_is_the_seven_values_pi_accepts():
     assert ag_capability.ALL_EFFORTS == (
         "off",
