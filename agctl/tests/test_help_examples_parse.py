@@ -87,6 +87,13 @@ def test_the_registry_carries_examples() -> None:
             f"delegate verb {verb.name!r} registers no sub-verbs, so the delegated half "
             "of this walk would contribute nothing"
         )
+    # The walk and the registry must account for the SAME population. Without this,
+    # a walk that quietly stopped reaching delegates (or reached a shrunken registry)
+    # would leave the layers above green while its per-example tests asserted nothing.
+    assert len(CASES) == total, (
+        f"the walk collected {len(CASES)} examples while the registry carries {total}: "
+        "an example the registry declares is not being parsed by any test"
+    )
 
 
 def test_every_example_parses() -> None:
