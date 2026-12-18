@@ -225,6 +225,7 @@ SPEC §9.
 | RG-336 | `resolve_inflight`'s adopt/collect path does not hand its record to `run_record["_inflight"]`, so `recorded: true` would not be stamped if a marked record ever reached it | Minor | OPEN 2026-11-29 (RG-s1 review; unreachable today) |
 | RG-337 | a retained container its consumer `docker rename`s is not found by the reconcile's name lookup, so a `recorded: true` record is cleared while the container survives under the recorded full id | Minor | OPEN 2026-11-29 (RG-s1 review r2) |
 | RG-342 | a FAIL verdict names the failure COUNT but not the failing TESTS: the 65,536-B stdout TAIL is consumed by traceback bodies, so `FAILED <nodeid>` lines are cut while `===== N failed =====` survives; plus a host-side preflight is wanted (pytest is NOT assumed outside the test container) | Major | OPEN 2026-12-18 |
+| RG-343 | an exec-mode lane in a checkout with NO rendered `ciu.global.toml` fails LATE as "infrastructure" instead of refusing early, naming the absent file, the command that produces it (`ciu render` / `ciu up`) and, where the endpoint is also missing, `DOCKER_HOST=unix://…` | Minor | OPEN 2026-12-18 |
 ---
 
 ## RG-1 — conjunction lanes silently drop `--worktree` and `--allow-dirty`
@@ -10657,3 +10658,43 @@ that genuinely block, with exit status preserved as advisory unless the operator
 that ships it; README/CONSUMERS for the preflight verb.
 
 Source: vbpub-ciu controller (2026-12-18), measured on the PLAN-2 cohort's own retained verdicts.
+
+## RG-343 — an exec-mode lane refuses LATE when the checkout has no rendered `ciu.global.toml`
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** CIU-216 (ciu's own backlog; the
+entry this was split out of)
+
+Filed by the `ciu` project controller as the cross-project half of **CIU-216**. The two halves were
+split deliberately, and the split is recorded in CIU-216's own `Disposition (PKG-11 …)` paragraph:
+`ciu` ships what a prepare-only `ciu worktree create` can honestly say, and the consumer that
+**needs** the rendered file owns the refusal.
+
+**What ciu already ships (PKG-11, merged `90e446b59`).** `ciu worktree create` stays prepare-only
+(CIU-161). Its existing INFO, `worktree._report_docker_endpoint_for_preparation`
+(`ciu/src/ciu/worktree.py:6476`), now states that `ciu.global.toml` is rendered later by `ciu render`
+or `ciu up`, and keeps naming every socket path it tried plus `DOCKER_HOST`. `create` adds **no**
+refusal. An offline root (S2.8b) gets no endpoint line at all. Pinned by
+`ciu/tests/tests/test_ciu_216_create_info_names_the_renderer.py`.
+
+**What belongs here, and is NOT in ciu.** The consumer that reads the rendered file — a run-gate
+exec-mode lane — currently fails on **infrastructure, late, without naming its cause**. It should
+refuse **early**, in one message, naming:
+
+1. the absent file (`ciu.global.toml`) and the absolute path it looked for;
+2. the command that produces it (`ciu render`, or `ciu up`);
+3. where the endpoint is also missing (`DOCKER_HOST` unset and no default socket), the endpoint
+   itself and the remedy spelling `DOCKER_HOST=unix:///path/to/docker.sock`;
+4. that this is a PREPARATION gap, not a failure of the code under test — so a lane verdict must not
+   read as a product FAIL.
+
+**Measured context.** Found in `netcup-api-filter` on CIU 7.25.0 under `env -i` with the socket at a
+non-default path; setting `DOCKER_HOST`, or copying a sibling's rendered file, restored the lane.
+Not re-reproduced on 7.25.1.
+
+**Close when.** A lane run in a freshly created worktree with no `ciu.global.toml` ends with that
+refusal rather than a late infrastructure failure, and a test pins the message under a clean
+environment (`DOCKER_HOST` unset, socket at a non-default path); the negative half is that a
+checkout WITH the rendered file and a reachable endpoint behaves exactly as today.
+
+Source: vbpub-ciu controller (2026-12-18), filing the run-gate half of CIU-216 after PKG-11 shipped
+ciu's half.
