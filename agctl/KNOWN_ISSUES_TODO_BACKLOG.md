@@ -4727,3 +4727,46 @@ exist.
 4. **Witness:** a fixture registry with an `opendesign:*` row; assert (a) `ctl new` without the acknowledgement refuses
    naming `unprobed` (not "not logged in"), (b) with the acknowledgement it creates the role and prints the exact label,
    (c) an `anthropic:*` row whose probe says `loggedIn: false` still refuses.
+
+## AGC-71 — a capped resume-read slice announces the CUT but not the LOSS: sections past the cap are invisible at the point of use, and nothing above the cut says they exist
+
+**State:** OPEN, MEASURED 2026-12-18 in a fixture and hit for real while authoring the `rustdesk` role plan ·
+**Severity:** medium (the marker is honest, so no silent data loss — but a reader who skims the top of a slice sees a
+complete-looking document whose prohibitions or units are entirely below the fold) ·
+**Owner:** vbpub-agctl · **Links:** `resume-read.sh:159-174` (`emit()`, the head-mode branch), `:167` (the TAIL-mode
+top notice that head mode lacks), `.env.controller:391` (`RESUME_READ_TOTAL=28000`), `:397`
+(`RESUME_READ_CAP_PLAN=1500`), AGC-43 (the plan is READ — this is about WHAT of it is read)
+
+**Measured (fixture, reproducible).** A role state with a 1573 B `plan.yaml` whose `forbidden:` block begins at byte
+1500. `RESUME_READ_STATE=<fixture> resume-read.sh fixture` prints the narrative, cuts at 1500 B sharing the word
+`something`, and then appends
+`[... TRUNCATED: 73 B omitted after the first 1500 B (cap); read the file for the rest ...]`.
+The `forbidden` lines are **never printed**, and there is **no notice above the cut** — the slice's first line is the
+`== … (1573 B, cap 1500 B) ==` header, then complete-looking prose. A second fixture with 619 B omitted behaved
+identically.
+
+**Why the marker is not enough.** It answers "was this cut?" only for a reader who reaches the end of the slice. The
+consequential fact a plan carries — what is FORBIDDEN, which unit comes next — is exactly what tends to sort last,
+and is invisible to anyone who uses the top of the slice as their briefing. The tool is a filter narrower than its
+condition: it reports the SIZE it lost, never the CONTENT that is below.
+
+**Wanted — pick one, and (b) is strictly better.**
+- (a) Print a truncation notice at the TOP of the slice as well as the bottom, so a skimmer cannot miss that the
+  document continues. This is the symmetry `emit()` already has in TAIL mode (`:167` puts the notice first).
+- (b) Make the head-mode notice NAME the headings it had to cut — the omitted bytes are in hand, so the `##`/top-level
+  keys in them can be listed (`omitted below: "## FORBIDDEN", "## NEXT UNIT"`). This tells the reader what EXISTS
+  below rather than merely that something does.
+
+**Do NOT "fix" it by raising `RESUME_READ_CAP_PLAN`.** `RESUME_READ_TOTAL=28000` is the Bash tool's inlining budget
+and every cap is scaled down to fit it (`fit_caps`). Raising one cap steals bytes from another slice, which is the
+failure the scaling exists to prevent. A larger plan is not the remedy; a plan that says what is below is.
+
+**Doc gap to close with the same change (authoring convention, grepped and documented NOWHERE — not `README.md`, not
+`docs/DESIGN-GUIDE.md`, not the `controller-handover` SKILL.md):** a capped slice keeps its START, so a plan's
+`forbidden` list and its unit boundaries belong at the TOP of the file. Every plan author currently rediscovers this
+by losing a section; the `rustdesk` plan lost U1 and every `forbidden` line in its first draft and was compressed
+1229→fits only because its author noticed the cut.
+
+**Witness:** the fixture above as a test — a plan with a `forbidden` block past `RESUME_READ_CAP_PLAN`; assert the
+slice carries a notice ABOVE the cut (or a list of the omitted headings) and that the `forbidden` content is
+reachable from that notice alone.
