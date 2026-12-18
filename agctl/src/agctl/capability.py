@@ -73,7 +73,9 @@ def _enabled_pairs() -> tuple[str, ...]:
 def check(harness: str, dialect: str) -> Refusal | None:
     """`None` when the pair is enabled, otherwise the refusal describing it."""
 
-    return None
+    if dialect in HARNESS_DIALECTS.get(harness, frozenset()):
+        return None
+    return Refusal(harness=harness, dialect=dialect, valid=_enabled_pairs())
 
 
 def require(harness: str, dialect: str) -> None:
