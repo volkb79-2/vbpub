@@ -163,7 +163,26 @@ case $verb in
   restart)
     mode='' args=()
     for arg in "$@"; do
-      case $arg in --compact|--new) mode=${arg#--} ;; *) args+=("$arg") ;; esac
+      case $arg in
+        --compact|--new)
+          # AGC-80: the two modes differ in whether background jobs survive, and a loop that
+          # OVERWRITES `mode` makes the last flag win silently -- `--compact --new` reads as
+          # "compact THEN new" and does the opposite of what it says. The rest of this case arm
+          # refuses conflicting input three times, so silently accepting it here was the exception.
+          if [[ -n $mode && $mode != "${arg#--}" ]]; then
+            # Name BOTH, and name what the discarded one would have done: a refusal that only says
+            # "conflict" leaves the caller guessing which half of their intent was thrown away.
+            if [[ ${arg#--} == new ]]; then
+              refuse "restart was given --$mode AND --new; they are mutually exclusive" \
+                'a repeated flag is harmless, but --new would silently have won and DISCARDED the background jobs --compact keeps'
+            else
+              refuse "restart was given --$mode AND --compact; they are mutually exclusive" \
+                'a repeated flag is harmless, but --compact would silently have won and KEPT the background jobs --new discards'
+            fi
+          fi
+          mode=${arg#--} ;;
+        *) args+=("$arg") ;;
+      esac
     done
     [[ -n $mode ]] || refuse 'restart needs --compact (keep background jobs) or --new (clean slate)' \
       'pi: ctl restart -H pi --compact <pane> <guidance> <prompt> <log>'

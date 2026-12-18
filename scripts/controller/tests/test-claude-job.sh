@@ -76,7 +76,16 @@ run_case() { # $1 name; rest = env assignments for the fake
 
 # --- success: exit 0, SUCCESS, a report present, a clean tree
 report=$ROOT/report-ok; printf 'r\n' > "$report"
-CJ_REPORT=$report rc=$(run_case ok CJ_WRITE_REPORT="$report" CJ_EXIT=0)
+# AGC-76: the `ok` case is the REAL end-to-end launch, so it is also the case whose
+# CHILD ARGV must be asserted. The fake records its argv only when CJ_ASSERT_PRINT is
+# set (it has no other channel), so this case names a file for it and the assertion
+# below reads that file. Before AGC-76 this assertion grepped `ok.jsonl` -- the
+# harness's STDOUT stream, which the wrapper redirects the child's output into and
+# which therefore can never contain the launcher's own flags -- and ended in
+# `|| true`, so a launcher that dropped `--output-format stream-json` left the suite
+# green. Both the SEAM and the SILENCER were wrong, which is the whole of AGC-76.
+ok_argv=$ROOT/ok.argv
+CJ_REPORT=$report rc=$(run_case ok CJ_ASSERT_PRINT="$ok_argv" CJ_WRITE_REPORT="$report" CJ_EXIT=0)
 [[ $rc == 0 ]] || fail "success exit was $rc"
 grep -q 'OUTCOME=SUCCESS' "$ROOT/runs/ok.done" || fail "success did not record SUCCESS: $(cat "$ROOT/runs/ok.done")"
 grep -q 'hello from the fake' "$ROOT/runs/ok.last.txt" || fail "last.txt is not the assistant text"
@@ -99,8 +108,13 @@ if [[ -e $ROOT/runs/stale.done ]] && grep -q 'OUTCOME=SUCCESS' "$ROOT/runs/stale
   kill -0 "$stale_launch" 2>/dev/null && fail 'a stale .done was still readable while the run was LIVE'
 fi
 wait $stale_launch 2>/dev/null || true
-# The child argv must ask for the machine stream, NOT a human one.
-grep -q -- '--output-format stream-json' "$ROOT/runs/ok.jsonl" 2>/dev/null || true
+# The child argv must ask for the machine stream, NOT a human one. (AGC-76: no
+# `|| true`, no `2>/dev/null` -- an assertion with a silencer is not an assertion.)
+grep -q -- '--output-format stream-json' "$ok_argv" \
+  || fail "the child argv does not ask for the machine stream: $(cat "$ok_argv" 2>/dev/null || echo '<no argv recorded>')"
+if grep -q -- '--output-format text' "$ok_argv"; then
+  fail "the child argv asks for a HUMAN stream: $(cat "$ok_argv" 2>/dev/null)"
+fi
 
 # --- no-report: exit 0 but the report is absent -> 4 and NO-REPORT
 CJ_REPORT=$ROOT/report-missing rc=$(run_case noreport CJ_EXIT=0)
