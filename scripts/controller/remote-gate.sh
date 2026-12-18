@@ -449,9 +449,9 @@ pid_start=$(awk '{ sub(/^.*\) /, ""); print $20 }' "/proc/$$/stat" 2>/dev/null) 
 # means DEAD only when the claim came from THIS namespace, and a foreign pid stays UNKNOWN (which reads as LIVE).
 pid_ns=$(readlink /proc/self/ns/pid 2>/dev/null) || pid_ns=
 boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) || boot_id=
-duplicate=$("$py" - "$claims_dir" "$pdir" "$lane" "$name" "$pid_ns" "$boot_id" <<'PYDUP'
+duplicate=$("$py" - "$claims_dir" "$pdir" "$lane" "$sha" "$name" "$pid_ns" "$boot_id" <<'PYDUP'
 import json, os, sys
-claims, pdir, lane, own, my_ns, my_boot = sys.argv[1:7]
+claims, pdir, lane, own_sha, own, my_ns, my_boot = sys.argv[1:8]
 
 def owner(claim):
     """True alive, False provably dead, None cannot be resolved from here (never a silent 'dead').
@@ -486,7 +486,17 @@ for entry in sorted(os.listdir(claims)):
         continue
     if not isinstance(claim, dict) or claim.get("name") in (None, own):
         continue
+    # THE COMMIT IS PART OF THE IDENTITY (CTL-62). The key used to be (project_dir, lane) only, so a
+    # run gate-different COMMITS of the same lane -- routine, and keyed apart by the slot locks,
+    # which is why both can be admitted in the first place -- refused each other with exit 79 and
+    # named a run the caller was not duplicating. run-gate's own in-flight record keys on
+    # (project_dir, lane) because ONE worktree holds one checkout; this wrapper must key on what
+    # makes two launches the SAME launch, and the commit is what the lane is judged on.
+    # A `?` sha (a claim written before this field was readable) is NOT treated as equal: it can
+    # never prove a duplicate, and refusing a launch on a guessed key is the defect being removed.
     if claim.get("project_dir") != pdir or claim.get("lane") != lane:
+        continue
+    if own_sha and claim.get("sha") != own_sha:
         continue
     if claim.get("finished_utc"):
         continue     # a finished run blocks nobody: re-running one lane is routine
