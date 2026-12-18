@@ -4978,3 +4978,40 @@ xhigh (option a); or assert `.env.controller` no longer declares it and `.route`
 (option b). A witness that asserts only the `.route` TEXT passes on today's defect and is therefore
 the wrong witness.
 
+## AGC-75 — three ambient settings make a value's PRESENCE mean the opposite of what its spelling says, and each is silent (REVIEW-2026-12-14 IMPORTANT #3)
+
+**State:** OPEN, MEASURED 2026-12-18 at `d3de53ad1` · **Severity:** high (`CONTROLLER_REMOTE_DRYRUN=0`
+is the operator writing "do not dry-run" and getting "dry-run, nothing sent, exit 0" — a gate that
+reports success having sent nothing; the other two disable a guard and a live sidecar without a word)
+· **Owner:** vbpub-agctl · **Links:** `scripts/controller/remote-gate.sh:846` (`[[ -n
+${CONTROLLER_REMOTE_DRYRUN:-} ]]`), `:880` (`CONTROLLER_REMOTE_GATE_PY`), `h-pi-job.sh:1896`
+(`[[ ${PI_LIVE:?...} == 1 ]]`), `docs/reviews/REVIEW-2026-12-14-holistic.md` IMPORTANT #3, AGC-74
+
+**MEASURED — all three stand at `d3de53ad1`, each read at its own site:**
+
+| setting | site | how it decides | what `0`/a typo does |
+|---|---|---|---|
+| `CONTROLLER_REMOTE_DRYRUN` | `remote-gate.sh:846` | `[[ -n ${VAR:-} ]]` — **NONEMPTY** | `=0` reads as "yes, dry run"; it prints the argv, **sends nothing, `exit 0`** |
+| `CONTROLLER_REMOTE_GATE_PY` | `remote-gate.sh:880` | assigned, then used in place of the runner **snapshot** | the configured runner is bypassed with no notice |
+| `PI_LIVE` | `h-pi-job.sh:1896` | `[[ ${PI_LIVE:?…} == 1 ]]` — **exact string `1`** | `true`/`yes`/`01`/typo all silently DISABLE the sidecar |
+
+**The unifying defect, and why one ticket covers three sites.** In each case the *spelling* of the
+variable suggests a boolean or a path, and the *implementation* uses a different test — nonempty, or
+exact equality with one literal. The operator cannot predict which, nothing warns, and the observable
+result is either a silent no-op or a false success. Fixing one site leaves the class alive, which is
+exactly how AGC-28 recurred in three files.
+
+**The specific hazard worth naming.** `CONTROLLER_REMOTE_DRYRUN=0` returning **exit 0 after sending
+nothing** is the AGC-40 shape in a different place: a caller reads success for work that never
+happened. A dry run is legitimate; a *silently inverted* one is not.
+
+**Wanted.** One decision per variable, written where it is read: either a strict boolean parser that
+REFUSES anything not in `{0,1,true,false,""}` (and says which value it refused), or a presence-only
+flag RENAMED to say so (`_ENABLE`/`_PRESENT`). `PI_LIVE` should accept the strict boolean set or refuse;
+`CONTROLLER_REMOTE_GATE_PY` should ANNOUNCE that it bypasses the snapshot, since a bypass that is not
+reported is indistinguishable from a snapshot that was used.
+
+**Witness:** for each variable, a fixture that sets the misleading value (`DRYRUN=0`, `PI_LIVE=true`)
+and asserts the tool REFUSES it (exit 2 with the refused value named) rather than proceeding. On today's
+code all three proceed, so any witness that merely asserts "the feature is off" passes vacuously.
+
