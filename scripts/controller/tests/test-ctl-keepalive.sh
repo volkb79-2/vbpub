@@ -375,21 +375,31 @@ grep -q '^DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110$' "$KA" || fail "DeepSeek / Open
 grep -q '^DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100$' "$KA" || fail "DeepSeek / Open Design keep-alive constant"
 
 # 9. AGC-65: requested cache TTL is a floor; the measured provider/model age owns the ping window.
-# These three behavioral arms intentionally run independently so the base red names both wrong windows.
+# The known-model arm checks both sides of that window as one witness; the unknown arm is distinct and legal.
 oracle_failures=0
-oracle_case() { # <name> <should-ping 0|1> <scenario> <age> <model> <requested> <provider>
-  local test_name=$1 should_ping=$2 case_name=$3 age=$4 model=$5 requested=$6 provider=$7
-  scenario "$case_name" "$age" 'I' 'ROK' "$model" "$requested" "$provider"
-  run
-  if (( should_ping )); then
-    if called 'send-keys %1 Enter'; then echo "PASS $test_name"; else echo "FAIL: $test_name: expected measured-age keepalive ping"; oracle_failures=$((oracle_failures + 1)); fi
-  else
-    if called 'send-keys %1 -l'; then echo "FAIL: $test_name: requested TTL was mistaken for the observed ping age"; oracle_failures=$((oracle_failures + 1)); else echo "PASS $test_name"; fi
-  fi
-}
-oracle_case AGC65_DEEPSEEK_NOT_EARLY 0 deepseek-too-early 3400 deepseek-v4.1-flash-eco 5m opendesign
-oracle_case AGC65_DEEPSEEK_MEASURED_WINDOW 1 deepseek-measured-window 6500 deepseek-v4.1-flash-eco 5m opendesign
-oracle_case AGC65_CLAUDE_CONTROL 1 claude-control 3400 claude-sonnet-5-5 1h anthropic
+known_window_failures=0
+scenario deepseek-too-early 3400 'I' 'ROK' deepseek-v4.1-flash-eco 5m opendesign
+run
+if called 'send-keys %1 -l'; then
+  echo '  observed window must not ping at 3400 s just because the 1h route would'
+  known_window_failures=1
+fi
+scenario deepseek-measured-window 6500 'I' 'ROK' deepseek-v4.1-flash-eco 5m opendesign
+run
+if ! called 'send-keys %1 Enter'; then
+  echo '  observed window must ping at 6500 s although 5m alone would call it expired'
+  known_window_failures=1
+fi
+if (( known_window_failures )); then echo 'FAIL: AGC65_KNOWN_MODEL_WINDOW'; oracle_failures=$((oracle_failures + 1)); else echo 'PASS AGC65_KNOWN_MODEL_WINDOW'; fi
+scenario unknown-route 3400 'I' 'ROK' unmeasured-model 5m unmeasured-provider
+run
+if called 'send-keys %1 -l' || ! logged 'skip ttl unknown; keepalive not armed for this route'; then
+  echo 'FAIL: AGC65_UNKNOWN_ROUTE: unknown age must be logged distinctly and send nothing'
+  oracle_failures=$((oracle_failures + 1))
+else echo 'PASS AGC65_UNKNOWN_ROUTE'; fi
+scenario claude-control 3400 'I' 'ROK' claude-sonnet-5-5 1h anthropic
+run
+called 'send-keys %1 Enter' && echo 'PASS AGC65_CLAUDE_CONTROL' || { echo 'FAIL: AGC65_CLAUDE_CONTROL: 1h route regressed'; oracle_failures=$((oracle_failures + 1)); }
 (( oracle_failures == 0 )) || exit 1
 
 echo 'PASS ctl-keepalive'
