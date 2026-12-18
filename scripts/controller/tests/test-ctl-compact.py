@@ -280,7 +280,45 @@ def test_state_rotation_moves_whole_sections_and_writes_a_pointer(compact, state
     # "first section" also occurs in the pointer sentence the rotation leaves behind, so the
     # assertion is on the section HEADING, not on the phrase appearing anywhere.
     assert "## first section" not in live, "a rotated section must leave the live file"
-    assert "## second section" not in live
+    # `second section` is NOT asserted absent any more. The pre-fix loop measured the whole file
+    # for every candidate, so it accepted none and dropped BOTH; the fix is minimal rotation
+    # (REVIEW finding 5's defect is OVER-rotation), which drops only the oldest when that already
+    # fits. This fixture's second section fits beside the new one, so keeping it is correct and
+    # the assertion moved to `test_rotation_removes_only_as_many_sections_as_the_cap_requires`.
+    assert len(live.encode()) <= compact.read_caps_cache["state"], (
+        "minimal rotation must still honour the cap it measured"
+    )
+
+
+def test_rotation_removes_only_as_many_sections_as_the_cap_requires(compact, state_dir):
+    """A5's "unsound rotation" clause, reproduced 2026-12-18.
+
+    The old candidate test built `merged[:c] + merged[c:]`, which is `merged` again, so every
+    candidate was measured at the WHOLE FILE's length and the loop could never accept one: it
+    always fell through and dropped EVERY older section. Measured on the pre-fix code, this fixture
+    kept 0 of 3 sections when dropping the FIRST alone was enough. A successor then had to open the
+    archive to read state it could still have been shown.
+
+    The pointer's own length is part of what the live file holds, so it is part of the test; the
+    pre-fix code prepended it AFTER measuring and never counted it at all.
+    """
+    cap = compact.read_caps_cache["state"]
+    old = [f"## old section {index}\n\n" + (chr(ord("a") + index) * 4200) for index in range(3)]
+    (state_dir / "STATE.md").write_text("\n\n".join(old) + "\n\n", encoding="utf-8")
+    section = "## newest section\n\n" + ("N" * 3000) + "\n"
+    result = compact.append_state_section(state_dir / "STATE.md", section, state_dir / "STATE-archive.md")
+    live = (state_dir / "STATE.md").read_text(encoding="utf-8")
+
+    assert result["rotated"] == 1, result
+    assert len(live.encode()) <= cap, "the live file must honour the cap it was measured against"
+    assert "## newest section" in live, "rotation may never discard the section this call wrote"
+    # Dropping the oldest ONE is what the cap requires; the two that still fit must stay.
+    assert "## old section 0" not in live
+    assert "## old section 1" in live and "## old section 2" in live, (
+        "rotation is minimal: the pre-fix code dropped all three"
+    )
+    archived = (state_dir / "STATE-archive.md").read_text(encoding="utf-8")
+    assert "## old section 0" in archived and "old section 1" not in archived
 
 
 def test_pane_state_separates_own_turn_from_a_draft_or_dialog():
@@ -376,7 +414,7 @@ def test_a_newest_section_that_alone_exceeds_the_cap_is_refused(compact, state_d
     """
     archive = state_dir / "STATE-archive.md"
     oversized = "## too big\n\n" + ("C" * 200000) + "\n"
-    with pytest.raises(compact.Refusal, match="NEWEST section alone"):
+    with pytest.raises(compact.Refusal, match="NEWEST section plus the rotation pointer"):
         compact.append_state_section(state_dir / "STATE.md", oversized, archive)
 
 
@@ -433,7 +471,7 @@ def test_a_state_refusal_leaves_the_handoff_untouched(compact, state_dir, monkey
         "--prompt-text", str(prompt_file), "--state-text", str(section_file),
         "--defaults", str(DEFAULTS),
     ])
-    with pytest.raises(compact.Refusal, match="NEWEST section alone"):
+    with pytest.raises(compact.Refusal, match="NEWEST section plus the rotation pointer"):
         compact.compact(args)
     assert handoff.read_bytes() == before, 'the handoff gained a block before STATE refused'
     assert not archive.exists(), 'the archive was written before STATE refused'
