@@ -636,7 +636,7 @@ entries.
 | CIU-108 | No CIU declaration for container nice/renice priority | Medium | OPEN |
 | CIU-109 | `ciu profiles` writes generated config during a read-only listing | Medium | FIXED 2026-10-04 |
 | CIU-110 | Governance applies implicit I/O and resource defaults | Medium | FIXED 2026-09-27 |
-| CIU-111 | io.cost benchmark source and ownership remain undecided | Medium | OPEN — design question |
+| CIU-111 | io.cost benchmark source and ownership remain undecided | Medium | DECIDED 2026-12-18 — OUT OF SCOPE for ciu; `iogovmon` owns the host, `mdt-cockpit` owns `dev-*` slices |
 | CIU-112 | Rootless managed worktree teardown and removal | Medium | FIXED 2026-10-04 by CIU-126 |
 | CIU-113 | Consumer recipe for a project-owned inspection stack | Low | OPEN — documentation candidate |
 | CIU-114 | CLI grammar/help/wizard extension | Low | ADOPTED and released in CIU 7.21.0; follow-up parser and confirmation wiring remains |
@@ -4615,6 +4615,34 @@ if we should allow pointing in our config to a official io.cost benchmark file.
 so far we relied on cgroups (and io limits) being set up on the host (see `modern-debian-tools-python-debug/host-setup`)
 but it could be worth to allow ciu to do things itself. ciu will also get a optional daemon which might be the right way to 
 proceed with this integration.
+
+**OPERATOR DECISION (2026-12-18): OUT OF SCOPE for ciu, for now.** Verbatim: "CIU-111: io limits
+are out of scope for ciu for now. host is adapted by iogovmon, mdt-cockpit manages `dev-*` slices
+including io limits and weights if any."
+
+So the ownership boundary is settled and ciu holds no io-governance mandate:
+- **`iogovmon`** adapts the HOST (the `io.cost` model, the benchmark, the host-wide knobs).
+- **`mdt-cockpit`** manages the `dev-*` SLICES, `io` limits and weights included.
+- **ciu** does not set, derive, benchmark or police io limits; it is a consumer of a slice that
+  already carries them.
+
+**Why this item looked bigger than it was.** The tree does carry an io-baseline path (`run_iops_baseline`
+writes `RIOPS_MAX`, `read_iops_baseline` parses it, `derive_read_iops` takes **2/3** of it with
+`FALLBACK_READ_IOPS = 200` when absent, and `workspace_env.generate_ciu_env` writes the result into the
+instance env as a cgroup **read_iops** cap). Measured 2026-12-18: that cap is the one that stops a ciu
+stack saturating a co-tenant's disk. It is a CONVENIENCE for a host with no slice-level io policy,
+not ciu's mandate — and on a host where mdt-cockpit owns the slice, a ciu-computed cap is a second
+writer of the same limit, which is the hazard, not the safety.
+
+**Disposition: keep the shipped behaviour, change nothing.** Setting `RIOPS_MAX` keeps working for a
+host without slice governance; nothing derives it automatically. The two design options this entry
+weighed (external-canonical benchmark file, or ciu running the benchmark itself) are BOTH declined
+with the decision above, and the optional ciu daemon is not the vehicle either. Re-open only if
+`iogovmon`/`mdt-cockpit` ask ciu to consume their numbers — in which case the deliverable on ciu's
+side is a documented INPUT, not a benchmark runner.
+
+Index disposition: OPEN → decided/out-of-scope; it is no longer an open design question and needs no
+package, no test change and no release note.
 
 ## CIU-112
 
