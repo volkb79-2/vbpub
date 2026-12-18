@@ -37,6 +37,7 @@ ALL_EFFORTS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 # narrow that adapter capability.
 HARNESS_DIALECTS: Mapping[str, frozenset[str]] = {
     "pi": frozenset({"openai-codex", "openai-compatible"}),
+    "claude": frozenset({"anthropic", "openai-compatible"}),
 }
 
 # Provider validation needs the dialect half of the same claims. Derive it here so a new
