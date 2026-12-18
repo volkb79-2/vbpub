@@ -590,7 +590,8 @@ requirements are marked *(withdrawn)*.
   key (the stack root key). The only reserved top-level key is `state`.
   Violation = abort listing the offending keys.
 - **S3.6** Stack-scoped sections live **under the root key**:
-  `[<root>.env]`, `[<root>.hooks]`, `[<root>.secrets]`,
+  `[<root>.env]`, `[<root>.hooks]`, `[<root>.required_hooks]`,
+  `[<root>.secrets]`,
   `[<root>.<service>]`, `[<root>.<service>.hostdir]`,
   `[<root>.<service>.secrets]`, `[<root>.<service>.configfile.<name>]`.
   A top-level `[env]` is invalid (v1 docs showed it; v1 code rejected it —
@@ -2289,6 +2290,20 @@ v1 contract.
   stack dir; see S8.3 for placement and rationale). A module provides
   `run(config, ctx) -> dict` (function) or a `Hook` class with that `run`;
   v1's per-point function/class names are withdrawn.
+- **S9.1a** The DEFAULTS MAY declare, per hook point,
+  `[<root>.required_hooks].<point>` = the hook NAMES no site override may
+  remove. Because S3.3 replaces a list wholesale, an override that APPENDS a
+  hook must RESTATE the entry it keeps (`pre_secrets = ["hooks/validate_edge.py",
+  "hooks/extra.py"]` — never `["hooks/extra.py"]` alone, which drops the
+  required one). `ciu check` refuses a merged config that no longer declares
+  one, naming BOTH the hook and the point (stage `hooks-required`, S13.4a) and
+  saying why: the validation the required hook performs runs INSIDE that hook,
+  so a stack whose override removed it cannot defend itself. `ciu up` inherits
+  the refusal through its automatic static preflight (S13.4c). The requirement
+  is read from the MERGED config, exactly as the deploy path reads the hook
+  lists, so the declaration is itself an override surface: a site that writes
+  `[<root>.required_hooks]` is editing policy deliberately, not silently
+  dropping a hook. An absent table is no requirement at all.
 - **S9.2** A listed hook file that does not exist MUST abort (v1 warned and
   continued — withdrawn).
 - **S9.3** Hooks receive the merged config with secret guard objects (S4.21).
@@ -4255,6 +4270,7 @@ Stages, in order, each reusing the same function the real pipeline
 | `governance` | governance table shape and layering (S15.2/S15.10). Resolution only — no cgroup is created and no systemd slice is probed | 2 |
 | `configfile` | per-configfile declaration shape, template file existence, absolute `target`, declared `schema` file existence (S5.1). **Existence only — nothing is rendered** | 2 |
 | `registry` | the two `[registry.*]` values CIU itself reads, plus any consumer-declared `validate_registry` (S13.4b). **Global scope: runs once per run, not once per stack** — its findings are the only ones carrying no `stack` key | 2 |
+| `hooks-required` | (CIU-226, not part of the V8 proposal's own stage numbering) every hook the shipped defaults declare under `[<root>.required_hooks]` is still declared in the merged `[<root>.hooks]` list (S9.1a) — the requirement itself is read from the MERGED config, like the hook lists it checks; each finding names the hook and the point. **Judged before any hook module is imported** — the placement between `registry` and `hooks-load` is deliberate, so a dropped hook cannot suppress a `hooks-load` finding of its own | 2 |
 | `hooks-load` | every declared hook file exists and exports `run` or a `Hook` class with `run` (S9.1/S9.2). Each file is imported **exactly once per run**, and `run` is located but never called | 2 |
 | `hooks-preflight` | each hook's optional `validate_config(config, ctx)` (S9.5) | 2 |
 | `compose-render` | full compose-template render against the S4.21-guarded config, in memory. A template that stringifies a secret aborts here | 2 |
@@ -4281,8 +4297,10 @@ shape is unusable is left untouched for the real pipeline's own Step-8 error
 to name — `ciu check` has no S6 stage.
 
 **Stage coverage:** `ciu check` implements the V8 proposal's stages 1-12,
-plus four stages appended after them that the proposal's own §2.7 table
-predates: `service-registry` (ciu-P22) and, from ciu-P46, `vault-presence`,
+plus five stages that the proposal's own §2.7 table predates:
+`hooks-required` (CIU-226, placed between `registry` and `hooks-load` so the
+declaration is judged before any hook module is imported),
+`service-registry` (ciu-P22) and, from ciu-P46, `vault-presence`,
 `state-secrets` and `migration`. Stage 7 (`registry`) is scoped to what CIU
 actually reads — see S13.4b, which states plainly what it does and does
 **not** check.

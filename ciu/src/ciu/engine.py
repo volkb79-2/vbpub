@@ -3033,6 +3033,14 @@ def main_execution(
         linked_worktree = config_model.validate_linked_worktree_table(
             merged.get(root_key, {})
         )
+        # CIU-226: the defaults-side hook-name lockdown (S9.1a) is
+        # SHAPE-validated here, beside CIU-215's table and for the same reason —
+        # a malformed declaration must refuse on every checkout rather than sit
+        # there looking live while the merge silently ignores it. Whether a
+        # required hook is still DECLARED after the merge is a merged-config
+        # fact, enforced by `ciu check`'s `hooks-required` stage (which every
+        # `ciu up` runs as its static preflight, CIU-64), not by shape.
+        config_model.validate_required_hooks(merged.get(root_key, {}))
         # QOL-11: declared layouts/exec-targets/vendor_images are GLOBAL-scope
         # keys under [deploy]/[ciu] — validate against global_config (never
         # stack_config/merged), so a malformed declaration is caught on every

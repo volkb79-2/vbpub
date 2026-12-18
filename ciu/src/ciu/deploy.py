@@ -3372,6 +3372,7 @@ CHECK_STAGES: tuple[str, ...] = (
     "governance",
     "configfile",
     "registry",
+    "hooks-required",
     "hooks-load",
     "hooks-preflight",
     "compose-render",
@@ -3836,6 +3837,67 @@ def _load_hook_for_check_cached(
     return entry
 
 
+def _check_required_hooks(
+    *,
+    rel: str,
+    root_key: str,
+    merged: dict,
+    report: _CheckReport,
+) -> None:
+    """Stage ``hooks-required`` (S9.1a, CIU-226) — a required hook the MERGED
+    config no longer declares.
+
+    The defaults declare ``[<root>.required_hooks].<point>`` = the hook NAMES no
+    override may remove. *merged* is read here exactly as the deploy path reads
+    it (:func:`engine._hooks_for` / :func:`hooks_runner.run_hooks` take
+    ``merged.get(root_key, {}).get("hooks", {}).get(point, [])``), so the check
+    and the runtime cannot disagree about which hooks a stack actually has.
+
+    Why this is a whole stage of its own: the requirement is precisely the
+    thing the hook would otherwise defend, so the refusal cannot live inside a
+    hook's ``validate_config`` — an override that drops the hook drops the
+    check with it (the CIU-226 defect). It is a static finding here, so it
+    blocks both ``ciu check`` and every ``ciu up`` (S13.4c's automatic preflight).
+
+    Each finding names the HOOK and its POINT, because "required hook missing"
+    tells the operator nothing they can act on. A malformed ``required_hooks``
+    table is NOT re-reported here: ``validate_required_hooks`` already lands it
+    on the ``shape`` stage (one root cause, one finding), and this stage reads
+    defensively so a bad declaration can never turn into a traceback.
+    """
+    root_table = merged.get(root_key)
+    if not isinstance(root_table, dict):
+        return
+    required = root_table.get("required_hooks")
+    if not isinstance(required, dict):
+        return
+    hooks_table = root_table.get("hooks")
+    declared_by_point = hooks_table if isinstance(hooks_table, dict) else {}
+
+    for point, names in required.items():
+        if not isinstance(names, list):
+            continue
+        declared = declared_by_point.get(point)
+        declared_names = [str(entry) for entry in declared] if isinstance(declared, list) else []
+        for name in names:
+            if not isinstance(name, str) or not name:
+                continue
+            if name in declared_names:
+                continue
+            report.fail(
+                "hooks-required",
+                f"[S9.1a] required hook {name!r} for point {point!r} is not "
+                f"declared in the merged '{root_key}.hooks.{point}' list: the "
+                "shipped defaults require it, so an override may append to that "
+                "list but must keep this entry (S3.3 replaces a list wholesale, "
+                f"so an override that sets '{point}' restates every hook it "
+                "keeps). `ciu check` refuses the drop here because the stack's "
+                "own validator runs INSIDE that hook",
+                stack=rel,
+                hook=name,
+            )
+
+
 def _check_hooks_for_stack(
     *,
     rel: str,
@@ -3851,6 +3913,12 @@ def _check_hooks_for_stack(
     cache: dict[Path, tuple[Any, str | None]],
 ) -> None:
     """Stages 8 + 9 — load every declared hook, then call its optional preflight.
+
+    CIU-226 (``hooks-required``) runs FIRST, on the same merged root table this
+    stage reads its hook lists from: a hook the defaults require but the MERGED
+    config no longer declares is refused before anything is imported, so an
+    override cannot drop the very hook whose ``validate_config`` this stage
+    would otherwise run.
 
     Stage 8 (hooks-load): every path under ``[<root>.hooks].<point>`` is
     resolved against *stack_dir* exactly as :func:`hooks_runner.run_hooks`
@@ -3869,6 +3937,9 @@ def _check_hooks_for_stack(
     failure so one broken hook cannot abort the rest of the run.
     """
     from . import hooks_runner
+
+    # ---- stage `hooks-required` (S9.1a, CIU-226) ----
+    _check_required_hooks(rel=rel, root_key=root_key, merged=merged, report=report)
 
     hooks_table = merged.get(root_key, {}).get("hooks")
     if not isinstance(hooks_table, dict):
@@ -3979,7 +4050,9 @@ def _check_stack_config(
     report: _CheckReport,
     cache: dict[Path, tuple[Any, str | None]],
 ) -> None:
-    """Walk V8 §2.7 stages 2, 3, 5, 6, 8-12 for ONE stack, in memory only.
+    """Walk V8 §2.7 stages 2, 3, 5, 6, 8-12 for ONE stack, in memory only,
+    plus CIU-226's ``hooks-required`` stage (S9.1a), which walks the same merged
+    root table stage 8 reads its hook lists from.
 
     Stage 7 (registry) is absent here BY SCOPE, not by omission: it is a
     global-config stage that runs once in :func:`action_check` — see the
@@ -4078,6 +4151,15 @@ def _check_stack_config(
     # same values at render; `ciu check` reports it without rendering).
     try:
         config_model.validate_linked_worktree_table(merged.get(root_key, {}))
+    except ValueError as exc:
+        report.fail("shape", str(exc), stack=rel)
+
+    # CIU-226: `[<root>.required_hooks]`'s SHAPE, on the same `shape` stage its
+    # CIU-215 sibling uses (an engine Step-5 refusal too). Whether a required
+    # hook is still DECLARED after the merge is not shape — that is stage
+    # `hooks-required`, which reads the merged hook lists below.
+    try:
+        config_model.validate_required_hooks(merged.get(root_key, {}))
     except ValueError as exc:
         report.fail("shape", str(exc), stack=rel)
 
@@ -4344,7 +4426,8 @@ def action_check(
     §2.7 stages 1-6 and 8-12: render (already done by the caller), stack shape
     (S3.5/S3.7), secret directive grammar/placement (S4), the provisioning
     graph lint (unchanged from this action's original behaviour), governance
-    shape (S15.2), configfile template/schema existence (S5), hook loading
+    shape (S15.2), configfile template/schema existence (S5), the
+    required-hook lockdown (S9.1a, CIU-226), hook loading
     (S9.1/S9.2), the optional ``validate_config`` hook preflight (S9.5), the
     guarded compose render (S4.21), the leak scan (S4.22), and the
     declared-vs-consumed secret cross-check (S4.20), plus — ONCE per run, at
