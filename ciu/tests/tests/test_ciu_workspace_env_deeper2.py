@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from ciu import workspace_env  # noqa: E402
+from ciu import procutil, workspace_env  # noqa: E402
 
 
 def _result(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
@@ -41,13 +41,13 @@ def test_docker_available_requires_binary_and_successful_info(
 ) -> None:
     """A Docker binary that cannot talk to its daemon is not availability."""
     monkeypatch.setattr(workspace_env.shutil, "which", lambda _name: "/usr/bin/docker")
-    monkeypatch.setattr(workspace_env.subprocess, "run", lambda *_args, **_kwargs: _result(returncode=1))
+    monkeypatch.setattr(procutil, "run_cmd", lambda *_args, **_kwargs: _result(returncode=1))
     assert workspace_env._docker_available() is False
 
     monkeypatch.setattr(workspace_env.shutil, "which", lambda _name: None)
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
+        procutil,
+        "run_cmd",
         lambda *_args, **_kwargs: pytest.fail("no binary must not invoke docker"),
     )
     assert workspace_env._docker_available() is False
@@ -61,8 +61,8 @@ def test_network_existing_is_not_recreated_and_empty_name_is_rejected(
     monkeypatch.setattr(workspace_env, "_docker_available", lambda: True)
     calls: list[list[str]] = []
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
+        procutil,
+        "run_cmd",
         lambda argv, **_kwargs: calls.append(argv) or _result(),
     )
 
@@ -79,8 +79,8 @@ def test_network_unavailable_fails_before_inspecting_daemon(
     """Network creation reports unavailable Docker rather than shelling out anyway."""
     monkeypatch.setattr(workspace_env, "_docker_available", lambda: False)
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
+        procutil,
+        "run_cmd",
         lambda *_args, **_kwargs: pytest.fail("unavailable Docker must not be called"),
     )
 
@@ -119,8 +119,8 @@ def test_tls_probe_fallbacks_do_not_run_privileged_test_containers(
     docker_available = warning != "Docker not available; skipping TLS accessibility checks."
     monkeypatch.setattr(workspace_env, "_docker_available", lambda: docker_available)
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
+        procutil,
+        "run_cmd",
         lambda *_args, **_kwargs: pytest.fail("fallback path must not launch a test container"),
     )
 

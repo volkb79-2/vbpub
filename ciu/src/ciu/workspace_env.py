@@ -1058,11 +1058,8 @@ def _detect_physical_repo_root(repo_root: Path, *, offline: bool = False) -> Pat
     resolved_root = repo_root.resolve()
     rejected_label: Path | None = None
     try:
-        result = subprocess.run(
-            ["docker", "ps", "--format", "{{.Label \"devcontainer.local_folder\"}}"],
-            capture_output=True,
-            text=True,
-            check=False,
+        result = _docker_query(
+            ["ps", "--format", "{{.Label \"devcontainer.local_folder\"}}"]
         )
         # A failed ``docker ps`` cannot establish a physical-root identity.
         # Docker may still put diagnostics (or incomplete template output) on
@@ -1153,12 +1150,9 @@ def _detect_host_mdt_tmp() -> str:
     container = detect_devcontainer_name()
     if container:
         try:
-            result = subprocess.run(
-                ["docker", "inspect", container, "--format",
-                 '{{ range .Mounts }}{{ if eq .Destination "/tmp" }}{{ .Source }}{{ end }}{{ end }}'],
-                capture_output=True,
-                text=True,
-                check=False,
+            result = _docker_query(
+                ["inspect", container, "--format",
+                 '{{ range .Mounts }}{{ if eq .Destination "/tmp" }}{{ .Source }}{{ end }}{{ end }}']
             )
             # An inspect failure has no trustworthy mount value, even if a
             # wrapper happened to emit text on stdout.
@@ -1284,16 +1278,34 @@ def _test_suite_gate_active() -> bool:
     return os.environ.get(CIU_TEST_SUITE_ENV, "") == "1"
 
 
+# A Docker query that does not answer within this bound is reported as a FAILED
+# completed process (CIU-233): the pipe is drained by `procutil.run_cmd`, so the
+# call cannot outlive a descendant that holds it open, and each call site's own
+# "the probe failed" path names the bound instead of raising or hanging.
+_DOCKER_QUERY_TIMEOUT_SECONDS = 30.0
+# `docker run alpine` in the TLS probe may have to PULL the image first.
+_DOCKER_RUN_PROBE_TIMEOUT_SECONDS = 300.0
+
+
+def _docker_query(
+    args: list[str], *, timeout: float = _DOCKER_QUERY_TIMEOUT_SECONDS
+) -> subprocess.CompletedProcess:
+    """Run one bounded ``docker`` query; silence is a FAILED result, never a raise."""
+    from . import procutil
+
+    argv = ["docker", *args]
+    try:
+        return procutil.run_cmd(argv, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            argv, 1, "", f"docker did not answer within {timeout:g}s"
+        )
+
+
 def _docker_available() -> bool:
     if not shutil.which("docker"):
         return False
-    result = subprocess.run(
-        ["docker", "info"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return result.returncode == 0
+    return _docker_query(["info"]).returncode == 0
 
 
 _NETWORK_POOL_EXHAUSTED_MARKERS = (
@@ -1342,26 +1354,16 @@ def _ensure_network_exists(
     if not _docker_available():
         raise WorkspaceEnvError("Docker not available; cannot create network.")
 
-    inspect = subprocess.run(
-        ["docker", "network", "inspect", network_name],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    inspect = _docker_query(["network", "inspect", network_name])
     if inspect.returncode == 0:
         return
 
     _log_info(f"Creating docker network: {network_name}")
-    argv = ["docker", "network", "create"]
+    argv = ["network", "create"]
     if owner_instance_id:
         argv.extend(["--label", f"{NETWORK_OWNER_LABEL}={owner_instance_id}"])
     argv.append(network_name)
-    create = subprocess.run(
-        argv,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    create = _docker_query(argv)
     if create.returncode != 0:
         detail = (create.stderr or "").strip()
         raise WorkspaceEnvError(
@@ -1403,12 +1405,7 @@ def _resolve_own_container_name(configured: str) -> str:
     own_id = _own_container_id()
     if not own_id:
         return configured
-    result = subprocess.run(
-        ["docker", "inspect", own_id, "--format", "{{.Name}}"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = _docker_query(["inspect", own_id, "--format", "{{.Name}}"])
     actual = result.stdout.strip().lstrip("/") if result.returncode == 0 else ""
     if not actual:
         detail = (result.stderr or "").strip() or "no container name returned"
@@ -1485,12 +1482,7 @@ def plan_workspace_network(
             _log_info(f"{PLAN_NETWORK_CONNECT} {container_name} to network {resolved}")
         return
 
-    inspect = subprocess.run(
-        ["docker", "network", "inspect", resolved],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    inspect = _docker_query(["network", "inspect", resolved])
     if inspect.returncode == 0:
         _log_info(f"docker network {resolved} {PLAN_NETWORK_EXISTS}")
     else:
@@ -1498,12 +1490,9 @@ def plan_workspace_network(
 
     if not container_name:
         return
-    members = subprocess.run(
-        ["docker", "network", "inspect", resolved, "--format",
-         "{{range .Containers}}{{.Name}} {{end}}"],
-        capture_output=True,
-        text=True,
-        check=False,
+    members = _docker_query(
+        ["network", "inspect", resolved, "--format",
+         "{{range .Containers}}{{.Name}} {{end}}"]
     )
     if members.returncode == 0 and container_name in members.stdout.split():
         _log_info(f"devcontainer {container_name} {PLAN_NETWORK_ATTACHED} {resolved}")
@@ -1536,22 +1525,15 @@ def _connect_devcontainer_to_network(network_name: str) -> None:
         return
 
     container_name = _resolve_own_container_name(container_name)
-    inspect = subprocess.run(
-        ["docker", "network", "inspect", network_name, "--format", "{{range .Containers}}{{.Name}} {{end}}"],
-        capture_output=True,
-        text=True,
-        check=False,
+    inspect = _docker_query(
+        ["network", "inspect", network_name, "--format",
+         "{{range .Containers}}{{.Name}} {{end}}"]
     )
     if inspect.returncode == 0 and container_name in inspect.stdout.split():
         return
 
     _log_info(f"Connecting devcontainer {container_name} to {network_name}")
-    connect = subprocess.run(
-        ["docker", "network", "connect", network_name, container_name],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    connect = _docker_query(["network", "connect", network_name, container_name])
     if connect.returncode != 0:
         _log_warn(
             f"Failed to connect devcontainer to {network_name}: {connect.stderr.strip()}"
@@ -1580,9 +1562,8 @@ def _check_tls_access() -> None:
         return
 
     for label, path in (("certificate", cert_path), ("private key", key_path)):
-        test = subprocess.run(
+        test = _docker_query(
             [
-                "docker",
                 "run",
                 "--rm",
                 "-v",
@@ -1594,9 +1575,7 @@ def _check_tls_access() -> None:
                 "-c",
                 f"test -r {shlex.quote(path)}",
             ],
-            capture_output=True,
-            text=True,
-            check=False,
+            timeout=_DOCKER_RUN_PROBE_TIMEOUT_SECONDS,
         )
         if test.returncode != 0:
             _log_warn(f"TLS {label} not accessible to Docker: {path}")

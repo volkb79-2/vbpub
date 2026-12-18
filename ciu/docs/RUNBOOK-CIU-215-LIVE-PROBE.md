@@ -167,7 +167,7 @@ git -C "$VBPUB" merge-base --is-ancestor c64c2ffd8 HEAD && echo "has-q90"      #
 #    CIU_SRC_ROOT="$VBPUB/.worktrees/ciu215-probe-src"
 CIU_SRC_ROOT="${CIU_SRC_ROOT:-$VBPUB}"
 
-# 2. the interpreter must have ciu's dependencies (Jinja2, PyYAML, tomli_w, cli-extended>=0.5.0)
+# 2. the interpreter must have ciu's dependencies (Jinja2, PyYAML, tomli_w, cli-extended>=0.8.0)
 export PYTHONPATH="$CIU_SRC_ROOT/ciu/src:$CIU_SRC_ROOT/libraries/cli-extended/src${PYTHONPATH:+:$PYTHONPATH}"
 python3 -c 'import ciu, cli_extended, jinja2, yaml, tomli_w; print(ciu.__file__)'
 #    PASS: prints <CIU_SRC_ROOT>/ciu/src/ciu/__init__.py  (any other path = the installed ciu: fix PYTHONPATH)

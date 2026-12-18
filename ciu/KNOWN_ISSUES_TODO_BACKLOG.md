@@ -751,8 +751,8 @@ entries.
 | CIU-230 | The S6.5 root helper has no default cgroup parent, and its refusal (`CGROUP_PARENT_DEV_INTERACTIVE` required) gives no remedy | Medium | FIXED IN THIS BRANCH (P-core-11) |
 | CIU-231 | (a) `ciu up` with no `--dir` inside a stack dir of a multi-stack root used to be a silent rc-0 no-op; (b) `ciu down --dir <stack>` from the root refuses `[no-ciu-root]`, and `down --dir .` from a stack dir selects no stack | Medium | FIXED IN THIS BRANCH (P-core-11) for (a); (b) remains open |
 | CIU-232 | procio's signal scope replaced the foreground one-shot's SIGTERM/SIGHUP forwarding handlers during `run_cmd` | Minor | FIXED IN THIS BRANCH (P-core-10 fix round 1) |
-| CIU-233 | Seventeen deferred direct `subprocess.run(capture_output=True)` sites still have no bounded post-exit drain | Minor | OPEN 2026-11-24 (P-core-10 review) |
-| CIU-234 | `procutil.run_cmd`'s helper-thread branch leaves the child running when a main-thread `KeyboardInterrupt` or `SystemExit` interrupts `worker.join()` | Minor | OPEN 2026-11-24 (P-core-10 review r2, M2) |
+| CIU-233 | Nineteen deferred direct `subprocess.run(capture_output=True)` sites had no bounded post-exit drain (the ticket's "seventeen" was stale; the CIU-220 guard's own inventory is authoritative) | Minor | **FIXED-gating** (2026-12-18, `13f4a996d`+`dee2a38ab`+`c435e1297`; filed 2026-11-24 from the P-core-10 review) |
+| CIU-234 | `procutil.run_cmd`'s helper-thread branch leaves the child running when a main-thread `KeyboardInterrupt` or `SystemExit` interrupts `worker.join()` | Minor | **FIXED-gating** (2026-12-18, `ce6899847`+`1ac6412e1`; filed 2026-11-24 from the P-core-10 review r2, finding M2) |
 | CIU-235 | The CIU R2 lane's 5m per-candidate wall budget was shorter than the full suite, so an unkillable mutant was reported `BUDGET_EXCEEDED` and the lane could never report a survivor (now `budget_per_candidate = "auto"`, derived from the run's own baseline; liveness ends idle stalls only, and the working-candidate bound is the interim until Assay P4) | Major for CIU R2 evidence | FIXED IN THIS BRANCH (P-core-11 r2fix) |
 | CIU-236 | Restricted-mode enrollment lacks a real-sshd acceptance test; `TestEnrollAgainstRealSystem` covers only ordinary enrollment | Minor | OPEN 2026-11-28 |
 | CIU-237 | CIU's authorized_keys lock cannot serialize changes made by target-side writers that do not take the lock | Medium | FIXED IN THIS BRANCH (PKG-5, 2026-12-16); boundary stated in SPEC S14.7, CONSUMERS and CHANGES (lost update named), doc-oracle test + lock-held test |
@@ -7730,23 +7730,41 @@ rule for a relative `--dir` given together with `--root-folder`.
 
 ## CIU-233 — deferred captured subprocess readers still lack a bounded drain
 
-**Status:** OPEN 2026-11-24 (P-core-10 review); severity: Minor.
+**Status:** **FIXED-gating** (2026-12-18, `13f4a996d`, `dee2a38ab`, `c435e1297`, branch `ciu-pkg16-captured-child-20261218`; filed 2026-11-24 from the P-core-10 review). Severity was Minor.
 
-**Observed.** P-core-10 converted `procutil.run_cmd(capture=True)` and Compose-up, but deferred 17 direct `subprocess.run(capture_output=True)` sites: the workspace-environment Docker probes, `docker run`, and Git reads in `cli.py::_bake`, `diagnose.py`, `host_enroll.py`, `workspace.py`, `worktree.py`, and `workspace_env.py`. A descendant that keeps stdout or stderr open can still block those captures after the command exits; the CIU-220 guard now lists every such site and points each unbounded reason here.
+**Observed.** P-core-10 converted `procutil.run_cmd(capture=True)` and Compose-up, but deferred the direct `subprocess.run(capture_output=True)` sites: the workspace-environment Docker probes, `docker run`, and Git reads in `cli.py::_bake`, `diagnose.py`, `host_enroll.py`, `workspace.py`, `worktree.py`, and `workspace_env.py`. A descendant that keeps stdout or stderr open can still block those captures after the command exits.
 
-**Wanted.** Migrate each captured site to `procutil.run_cmd`/`procio.run_capture`, or retain an explicit exception with a separately justified non-pipe contract; preserve caller-visible output, timeout, and error precedence. Two stale floor statements remain outside this item's allowed files: `ciu/assay.toml:45` and `ciu/docs/RUNBOOK-CIU-215-LIVE-PROBE.md:170` still say `cli-extended>=0.5.0`, and both move to 0.8.0 with this item.
+**The ticket's "17" was stale; the real owned count was 19.** The authoritative inventory is not a grep but the CIU-220 guard (`tests/tests/test_ciu_220_224_procio_renderer.py`, `test_every_remaining_direct_subprocess_call_is_an_explicit_exception`, asserting set EQUALITY in both directions): `_UNBOUNDED_EXCEPTIONS` held 30 entries, of which exactly 19 said "bounded-drain migration is owned by CIU-233" and 11 legitimately have no pipe to drain (inherited terminal stdio, or the long-lived `procutil.popen` primitive). The 11 were never in this item's scope and were not migrated.
 
-**Close when.** No unbounded captured reader remains, or every remaining exception names a non-pipe or bounded reason, and the stale floor statements agree with `pyproject.toml`.
+**Resolution, per site.** All 19 migrated to `procutil.run_cmd` with a real bound, preserving caller-visible output, timeout and error precedence:
+- `diagnose.py::_run` (30 s) — a query that does not answer is a FAILED `CompletedProcess` naming the bound, so `_inspect`'s existing `RuntimeError` (and `ciu diagnose`'s exit 2) says why.
+- `workspace.py::discover_committed_roots`, `_tracked_blob` (30 s, one `_git_read` helper) — a failed history read names the bound in the existing `CiuWorkspaceError`.
+- `workspace.py::_validate_committed_marker` (30 s, `run_cmd(binary=True)`) — **kept on the byte-preserving path on purpose**: it refuses a NUL byte and non-UTF-8 content, and text mode's replacement decoding would silently convert that hard refusal into acceptance. This is also the only witness of `run_cmd`'s `binary` branch, which a sibling change had added uncovered.
+- `host_enroll.py::_run` (30 s) — raises its own `EnrollError` on expiry rather than inventing a success-shaped result: its callers already have that refusal channel, and a fabricated exit code would mis-prescribe a remedy.
+- `worktree.py::_git` (60 s, user checkouts) and `_run_cleanup_child`'s JSON arm (600 s, it may wrap a whole `ciu clean`) — a FAILED `CompletedProcess` naming the bound, which those callers already consume as data.
+- `cli.py::_bake`'s `docker buildx bake --print` preview (60 s) — a FAILED `CompletedProcess`, so the existing `returncode != 0` path prints the bound and exits 1.
+- `workspace_env.py`'s eleven probes through one module-local `_docker_query` (30 s; 300 s for `_check_tls_access`'s `docker run alpine`, which may have to pull the image).
+`run_cmd`'s upstream signature was NOT edited (`libraries/cli-extended` is out of scope for this package).
+
+**The guard is the acceptance instrument.** No entry in `_UNBOUNDED_EXCEPTIONS` names "bounded-drain migration is owned by CIU-233" any more, and the remaining 11 each state a non-pipe reason (inherited terminal stdio, or the `popen` primitive). The guard test itself was not weakened, skipped or xfailed.
+
+**Stale floor statements, both fixed here.** `ciu/assay.toml` said `cli-extended>=0.5.0` in its comment block and `ciu/docs/RUNBOOK-CIU-215-LIVE-PROBE.md` said the same in its interpreter note; both now say `>=0.8.0`, agreeing with `ciu/pyproject.toml:24`.
+
+**Close when.** No unbounded captured reader remains, or every remaining exception names a non-pipe or bounded reason, and the stale floor statements agree with `pyproject.toml`. — All three conditions hold.
 
 ## CIU-234 — the helper-thread branch of `run_cmd` leaves its child running on a main-thread interrupt
 
-**Status:** OPEN (filed 2026-11-24, from the P-core-10 round-2 review, finding M2); severity: Minor, latent.
+**Status:** FIXED-gating 2026-12-18 (PKG-16) at `ce6899847` (fix + witness) and `1ac6412e1` (review fix: record the group while it runs); severity was Minor, latent.
 
 **Observed.** When a caller has a Python SIGTERM/SIGHUP handler installed, `procutil.run_cmd` runs `procio.run_capture` in a joined helper thread (`ciu/src/ciu/procutil.py:55-62`, CIU-232). If a `KeyboardInterrupt` or `SystemExit` is raised in the main thread while it waits in `worker.join()` (`procutil.py:61`), the exception leaves `run_cmd` and the helper thread plus its child keep running. With the default `timeout=None` nothing reaps them, so ciu hangs at exit until the docker command ends. The code before CIU-232 killed the child in that case.
 
-**Not reachable today.** `oneshot.py`'s handler never raises and traps SIGINT too, so the foreground one-shot cannot hit it; no other caller installs a raising handler around a captured `run_cmd`.
+**Reproduced, so not latent (2026-12-18).** On installed ciu 7.31.1 the premise that would make this moot is FALSE: cli-extended 0.8.0 is installed and `_SignalScope.__enter__` still skips only `SIG_IGN`, so a caller's own handler is replaced and the helper-thread branch is live. A Python SIGTERM handler that RAISES, a child `sh -c 'printf $$ > pidfile; sleep 300'`, and a main-thread interrupt ~1.2 s in measured `RAISED Interrupt SIG15`, `CHILD_STILL_ALIVE 602396`, `CHILD_GROUP_ALIVE 602396`.
 
-**Wanted.** In the helper-thread branch, catch `BaseException` around `worker.join()`, terminate the child's process group through procio's own reap path, join the worker, then re-raise; one real-child test with a handler that raises. Moot once CLI-EXT-51 is released and the branch is removed.
+**The ticket's literal "wanted" was not implementable, and the reason is recorded.** `procio.run_capture` returns only a `CaptureResult` — never the `Popen` — and offers no spawn callback, so the main thread cannot hand the child to `procio.reap_process_group`, and delivering the exception into `run_capture`'s own `except BaseException` arm would need an upstream signature change in `libraries/cli-extended` (out of scope). What shipped is the achievable contract: the main thread records each child's process group while the worker runs — read from `/proc/self/task/<tid>/children`, whose entry appears at fork, before `Popen` returns — and on a `BaseException` from the join SIGTERMs every recorded group, waits procio's own term grace, SIGKILLs only groups that still hold a member, joins the worker, and re-raises. A second interruption during the reap kills the group outright before propagating. The witness has four arms (`reap_the_group` x `leader_exits`), two of them controlled-wrong (with the reap disabled the child group is still alive after the interrupt propagated, which is this item's exact symptom), and its oracle polls a pidfd rather than `os.killpg(pid, 0)`, because a killed grandchild remains a group MEMBER as a zombie.
+
+**Known residual (honest limit).** Nothing is discovered if a child both forked AND fully exited within one 10 ms poll of the join loop and the interrupt arrives after that: the group was never recorded.
+
+**Removal condition (unchanged: this item's own second close condition).** This branch is a named workaround for CLI-EXT-51. Once a released cli-extended installs the caller's handler inside the worker, the helper-thread branch and this `/proc` reap are DELETED in a separate package with its own witnesses. A patch release of cli-extended does not by itself close this item: the reap stays required evidence against the 0.8.0 gate image until the branch is deleted. SPEC S8.1b states the removal condition.
 
 **Close when.** The branch reaps its child on a main-thread interrupt with a pinning test, or CLI-EXT-51 is released and the helper-thread branch is deleted.
 

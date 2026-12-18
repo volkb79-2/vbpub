@@ -17,6 +17,7 @@ import queue
 import shutil
 import stat
 import subprocess
+from subprocess import TimeoutExpired
 import sys
 import threading
 from contextlib import contextmanager, nullcontext
@@ -4844,7 +4845,7 @@ class TestPermissionRemovalRetry:
             calls.append((argv, kwargs))
             return subprocess.CompletedProcess(argv, 0, "clean progress\n", "warning\n")
 
-        monkeypatch.setattr(worktree.subprocess, "run", fake_run)
+        monkeypatch.setattr(worktree.procutil, "run_cmd", fake_run)
 
         assert worktree._run_cleanup_child(
             ["ciu", "clean"], cwd=tmp_path, env={}, json_output=True
@@ -4855,15 +4856,30 @@ class TestPermissionRemovalRetry:
         assert captured.err == "clean progress\nwarning\n"
         assert calls == [(
             ["ciu", "clean"],
-            {"cwd": str(tmp_path), "env": {}, "text": True, "capture_output": True,
-             "check": False},
+            {"cwd": str(tmp_path), "env": {},
+             "timeout": worktree._CLEANUP_CHILD_TIMEOUT_SECONDS},
         )]
+
+    def test_json_cleanup_child_reports_an_unanswered_child_as_a_failed_bound(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        def timed_out(argv, **_kwargs):
+            raise TimeoutExpired(argv, worktree._CLEANUP_CHILD_TIMEOUT_SECONDS)
+
+        monkeypatch.setattr(worktree.procutil, "run_cmd", timed_out)
+
+        assert worktree._run_cleanup_child(
+            ["ciu", "clean"], cwd=tmp_path, env={}, json_output=True
+        ) == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "did not answer within 600s" in captured.err
 
     def test_json_cleanup_child_handles_children_with_no_output(
         self, tmp_path, monkeypatch, capsys
     ):
         monkeypatch.setattr(
-            worktree.subprocess, "run",
+            worktree.procutil, "run_cmd",
             lambda argv, **_kwargs: subprocess.CompletedProcess(argv, 0, "", ""),
         )
 
@@ -9851,3 +9867,20 @@ class TestCiu201SurvivorClosure:
         assert document["resumed"] is True
         assert document["branch"]["tip"] == tip
         assert not target.exists()
+
+
+def test_git_adapter_reports_an_unanswered_query_as_a_failed_probe(
+    tmp_path, monkeypatch
+):
+    """A Git adapter read that never answers is data, not a traceback."""
+
+    def timed_out(argv, **kwargs):
+        raise TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(worktree.procutil, "run_cmd", timed_out)
+
+    result = worktree._git(["rev-parse", "HEAD"], tmp_path)
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert result.stderr == "git did not answer within 60s"

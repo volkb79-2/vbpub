@@ -8,6 +8,7 @@ import subprocess
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from . import procutil
 from .cli_utils import cli_error
 
 
@@ -28,8 +29,22 @@ _LOG_RULES = (
 )
 
 
+# A Docker query that does not answer within this bound is reported as a FAILED
+# completed process, so every caller's existing failure path names the bound
+# instead of raising a traceback out of a read-only diagnostic verb.
+_DOCKER_QUERY_TIMEOUT_SECONDS = 30.0
+
+
 def _run(argv: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, text=True, capture_output=True, check=False)
+    try:
+        return procutil.run_cmd(argv, timeout=_DOCKER_QUERY_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            argv,
+            1,
+            "",
+            f"docker did not answer within {_DOCKER_QUERY_TIMEOUT_SECONDS:g}s",
+        )
 
 
 def _inspect(project: str | None) -> list[dict[str, Any]]:

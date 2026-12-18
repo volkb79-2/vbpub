@@ -1373,11 +1373,21 @@ def generated_worktree_name(prefix: str, feature: str, *, now: datetime | None =
     return f"{prefix}-{stamp}-{feature}"
 
 
+# A Git adapter read that does not answer within this bound is reported as a
+# FAILED completed process, so every caller's existing refusal path names it.
+_GIT_TIMEOUT_SECONDS = 60.0
+# The JSON cleanup arm's child may be a whole `ciu clean`; it is bounded but
+# generously, because it must outlive a real cleanup rather than a read.
+_CLEANUP_CHILD_TIMEOUT_SECONDS = 600.0
+
+
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
+    argv = ["git", *args]
     try:
-        return subprocess.run(
-            ["git", *args], cwd=str(cwd),
-            capture_output=True, text=True, check=False,
+        return procutil.run_cmd(argv, cwd=str(cwd), timeout=_GIT_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            argv, 1, "", f"git did not answer within {_GIT_TIMEOUT_SECONDS:g}s"
         )
     except OSError as exc:  # pragma: no cover - git absent is environmental
         raise WorktreeError(f"[S16] could not run git: {exc}") from exc
@@ -2231,9 +2241,18 @@ def _run_cleanup_child(
     """Run a cleanup child while preserving the single-document JSON stdout contract."""
     if not json_output:
         return subprocess.run(argv, cwd=str(cwd), env=env, check=False).returncode
-    result = subprocess.run(
-        argv, cwd=str(cwd), env=env, text=True, capture_output=True, check=False
-    )
+    try:
+        result = procutil.run_cmd(
+            argv, cwd=str(cwd), env=env, timeout=_CLEANUP_CHILD_TIMEOUT_SECONDS
+        )
+    except subprocess.TimeoutExpired:
+        result = subprocess.CompletedProcess(
+            argv,
+            1,
+            "",
+            "the JSON cleanup child did not answer within "
+            f"{_CLEANUP_CHILD_TIMEOUT_SECONDS:g}s",
+        )
     if result.stdout:
         sys.stderr.write(result.stdout)
     if result.stderr:

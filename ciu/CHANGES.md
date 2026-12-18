@@ -95,6 +95,37 @@ the technical detail below it.
   stage is static and side-effect-free, so `ciu up`'s own `ciu check` preflight (S13.4c) refuses
   on it before anything starts (profile mode; see the migration note below for `--dir`). SPEC
   S13.4a lists the stage.
+- **CIU-233 — every captured read is now bounded and drains after the child exits.**
+  The last nineteen direct `subprocess.run(capture_output=True)` queries (diagnose's Docker
+  probes, `host_enroll._run`, `workspace`'s committed-root Git reads, `worktree._git` and the
+  JSON cleanup arm, `cli._bake`'s Buildx preview, and `workspace_env`'s eleven Docker probes)
+  ran with no bound at all: a child that exited while a DESCENDANT still held either pipe kept
+  the capture open forever, and the CLI hung with no diagnosis. Every one of them now goes
+  through `procutil.run_cmd` (equivalently `procio.run_capture`) with a real timeout, whose
+  finite post-exit drain is the guarantee S8.1b already states for converted boundaries. A
+  query that does not answer within its bound is reported as a FAILED `CompletedProcess` whose
+  stderr names the bound — except `host_enroll._run`, which raises its own `EnrollError`, because
+  its callers already have that refusal channel and a fabricated exit code would advise the
+  wrong remedy. `_validate_committed_marker` keeps judging BYTES through the new
+  `run_cmd(binary=True)`: a NUL byte or invalid UTF-8 stays a hard refusal, never replacement
+  text. The CIU-220 guard's `_UNBOUNDED_EXCEPTIONS` retains only sites with no pipe to drain
+  (inherited terminal stdio, and the `procutil.popen` primitive), and no entry names
+  "bounded-drain migration is owned by CIU-233" any more.
+- **CIU-234 — an interrupt of a captured read no longer leaves its child running.**
+  When the caller has its own Python SIGTERM/SIGHUP handler, `run_cmd` captures in a joined
+  helper thread (CIU-232); a main-thread interrupt arrived in `worker.join()` while the worker
+  still supervised its child, so the exception left `run_cmd` and the child group kept running —
+  measured on installed ciu 7.31.1 (`CHILD_STILL_ALIVE`, `CHILD_GROUP_ALIVE`) with
+  cli-extended 0.8.0, whose `_SignalScope.__enter__` still installs handlers on the main thread
+  only. `run_cmd` now records the supervised child's process group while the worker runs (from
+  the worker thread's `/proc/self/task/<tid>/children`), and on a `BaseException` from the join
+  SIGTERMs every recorded group, waits the same term grace procio uses, SIGKILLs only groups
+  that still have a member, joins the worker, and re-raises. The witness has four arms, two of
+  them controlled-wrong. This branch is a NAMED WORKAROUND, not a permanent feature: it is
+  deleted in a later package once a released cli-extended installs the caller's handler inside
+  the worker (CLI-EXT-51); the reap stays required evidence against the 0.8.0 gate image until
+  then. SPEC S8.1b states the removal condition.
+
 #### Adoption / Migration Notes
 
 - **Native / standalone installs need no override any more.** Before this change, a host install at
@@ -135,6 +166,19 @@ the technical detail below it.
   `--dir` flag, so on that path the collision still surfaces at `docker compose up`. Extending the
   check to that path is registry/adapter surface and is NOT part of this change (the CIU-143 entry
   records it as its residual).
+- **CIU-233: no action needed; one behaviour change to expect only if you depended on a hang.**
+  A Docker or Git read that never answers used to hang the CLI indefinitely; it now fails after a
+  bound (30 s for Docker/Git queries, 60 s for the Buildx preview, 600 s for a JSON cleanup child,
+  300 s for the `docker run alpine` TLS probe) and says so. `ciu diagnose` reports the bound in
+  its exit-2 message instead of hanging, and `ciu bake` exits 1 with a stderr line. Note that
+  `workspace_env._docker_available()` reads a `docker info` that does not answer within 30 s as
+  an unreachable endpoint, so the "no reachable Docker endpoint here" plan lines and the
+  "Docker not available" refusal are what you will see. Nothing changes for a Docker/daemon
+  that answers normally.
+- **CIU-234: no action needed.** Interrupting a captured read (Ctrl-C, or your own SIGTERM
+  handler raising) now also terminates the read's child group before the interrupt propagates.
+  Your own SIGTERM/SIGHUP handler is still honoured (CIU-232), and a CIU process can no longer
+  be left with an orphan docker/git child behind an interrupted capture.
 <!-- cmru: pending release notes end -->
 
 ## [7.31.0] - 2026-12-18
