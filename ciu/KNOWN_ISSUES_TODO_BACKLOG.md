@@ -9243,10 +9243,22 @@ is what is wrong. Nothing in the suite exercises the engine's own argument.
 merged = {"services": {"normalmarker": {}}, "ciu": {}, "deploy": {}}
 ```
 
-The real merged model never carries a top-level `services`, and `"normalmarker"` is a service name
-that exists in no Compose document. So the fixture FABRICATES the shape the call site needs and the
-assertion pins the fabricated value, which is why the suite is green while every mode run destroys
-its stack. Verifying the peer `vbpub-ciu`, who found this independently.
+The real merged model never carries a top-level `services`. `"normalmarker"` occurs ONLY in tests
+(`grep -rn normalmarker` = 5 hits in two files, plus this ticket's own text): in
+`test_ciu_249_mode_record.py:78`/`:350` as the fabricated key, and in `test_ciu_249_modes.py:62`
+as a SERVICE inside a Compose TEXT fixture (`"  normalmarker:\n"`), asserted present at `:270` and
+absent at `:303` — i.e. that file uses the name correctly, as a Compose service in a rendered
+document. So the fixture FABRICATES the shape the call site needs and the assertion pins the
+fabricated value, which is why the suite is green while every mode run destroys its stack.
+
+**One correction to that: `test_ciu_249_modes.py` is the model of what the fix should look like.**
+It already builds a Compose document with a service literally named `normalmarker` and asserts on
+the RENDER. `test_ciu_249_mode_record.py` should derive `selected_services` the same way —
+from a rendered Compose text — instead of inventing a `services` table in the CONFIG model, which
+is a key the model never has.
+
+Verified independently by the peer `vbpub-ciu`, who found it; I re-read the lines and ran the
+grep.
 
 **The fix must therefore widen this witness to the REAL model shape** (phase entries, no top-level
 `services`), not merely change the call site — otherwise the fabricated field returns.
