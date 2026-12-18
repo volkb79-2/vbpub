@@ -399,7 +399,12 @@ if called 'send-keys %1 -l' || ! logged 'skip ttl unknown; keepalive not armed f
 else echo 'PASS AGC65_UNKNOWN_ROUTE'; fi
 scenario claude-control 3400 'I' 'ROK' claude-sonnet-5-5 1h anthropic
 run
-called 'send-keys %1 Enter' && echo 'PASS AGC65_CLAUDE_CONTROL' || { echo 'FAIL: AGC65_CLAUDE_CONTROL: 1h route regressed'; oracle_failures=$((oracle_failures + 1)); }
+if called 'send-keys %1 Enter'; then
+  echo 'PASS AGC65_CLAUDE_CONTROL'
+else
+  echo 'FAIL: AGC65_CLAUDE_CONTROL: 1h route regressed'
+  oracle_failures=$((oracle_failures + 1))
+fi
 (( oracle_failures == 0 )) || exit 1
 
 echo 'PASS ctl-keepalive'
