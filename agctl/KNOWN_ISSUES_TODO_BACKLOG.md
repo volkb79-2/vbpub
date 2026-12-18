@@ -1553,7 +1553,12 @@ first lane passed on a head that predated them, which is exactly why the second 
 
 ## AGC-31 — the restart decision names a REGISTRY route id and the executor takes a LAUNCHER tuple
 
-**State:** FIXED in `4e697d4c9` (resolver landed; NOT yet lane-verified) · **Severity:** medium (the
+**State:** FIXED in `4e697d4c9`, and its CODE is on `origin/main` (ancestry-verified 2026-12-18).
+**Measured: no lane was ever bound to that sha** (0 `result.json` across the gate store), so the literal
+clause "lane-verified" is still unmet — but its witness is a MEMBER of the `scripts/controller` suite:
+`tests/test-ctl-restart-check.sh` is registered in `run-suite.sh:74`/`:150` and carries **two named
+`AGC-31` arms**. Certification is therefore the suite's, not a per-sha lane; a lane bound to `4e697d4c9`
+would be a RE-MEASUREMENT, not new evidence. · **Severity:** medium (the
 safe behaviour was already in force: `--apply` failed closed, so nothing was wrongly restarted) ·
 **Owner:** vbpub-agctl · **Links:** `scripts/controller/route-resolve.sh`,
 `scripts/controller/ctl-restart-check.sh`, `scripts/controller/route-relaunch.sh`,
@@ -1648,7 +1653,10 @@ is what would let a subscription route be applied rather than refused).
 
 ## AGC-32 — a subscription route cannot be relaunched into a PANE: no launcher takes an agent directory
 
-**State:** FIXED in `f946c6bdd` (all three links of the join; NOT yet lane-verified) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+**State:** FIXED in `f946c6bdd`, on `origin/main` (ancestry-verified 2026-12-18). One lane IS bound to
+that sha (`f946c6bdd`: **1 PASS** of 2 results), so the earlier "NOT yet lane-verified" clause was
+STALE. Its arms live in `tests/test-ctl-restart-check.sh` (2) and `tests/test-route-relaunch.sh` (1),
+both registered in `run-suite.sh`. · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
 `scripts/controller/route-resolve.sh`, `scripts/controller/pi-ctl-launch.sh`,
 `scripts/controller/pi-ctl-pane.sh`, AGC-31, AGC-20, AGC-6
 
