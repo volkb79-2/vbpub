@@ -21,6 +21,30 @@ subtasks that are the agent's yield boundaries, and a start priming list.
 - Files that must remain untouched.
 - Absolute report and review-report paths.
 
+**CHECK THE BASE CONTAINS EVERY FILE THE BRIEF NAMES, before the brief is written (CTL-135).**
+A lane-certified head is not the same as a head that contains the predecessor work. Measured
+2026-12-18: a brief declared base `64dca4d45` — the head whose suite lane was certified PASS —
+and told the agent to edit `agctl/docs/HARNESSES.md` and to flip `AGC-66`'s heading. Both were
+committed AFTER that base (`31d9883ca`, `1e1c021ab`; 34 commits separated the two), so the agent
+could not see either file. It then wrote a 2479-B stub of a document that is 11189 B on main —
+a REPLACEMENT, not an edit — and the heading step was simply undoable, inviting a duplicate entry
+in a file the merge would conflict on. One command per named file makes this free:
+
+```bash
+# from the repository root, for the declared base
+sha=<base>; for f in <every file the brief names>; do
+  git cat-file -e "$sha:$f" 2>/dev/null && echo "OK   $f" || echo "ABSENT AT BASE  $f"
+done
+# and for prose the brief tells the agent to UPDATE (not whole files), check the text itself:
+git show "$sha:$f" | grep -c '<the heading or sentence the brief names>'   # 0 = the step is undoable
+```
+
+A file that is ABSENT AT BASE has three honest resolutions, and the brief must state which:
+raise the base to a commit that has it; have the brief carry the canonical text itself; or
+declare the step SKIPPED with the reason and the commits that supersede the base, so the
+controller finishes it after the merge. What is NOT allowed is the brief asking an agent to
+"update" something it cannot see — the agent either invents a replacement or duplicates.
+
 ## 3. Context to read first
 
 Name the exact repository documents, sections, code seams, and reports. Give
