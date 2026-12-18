@@ -45,10 +45,12 @@ sys.path.insert(0, str(SOURCE_ROOT))
 
 from ciu import cli_registry  # noqa: E402  (after the path pin, on purpose)
 
-#: Where the packaged skills really are: beside the module that REGISTERED this
-#: grammar, so the test can never compare one checkout's text with another's
-#: grammar.
-SKILLS_ROOT = Path(cli_registry.__file__).resolve().parent / "skills"
+#: The SHIPPED text this test judges: THIS checkout's packaged skills. It is pinned
+#: to ``SOURCE_ROOT`` rather than to ``cli_registry.__file__`` on purpose — a run
+#: that imported an installed wheel must not compare that wheel's grammar with that
+#: wheel's text and pass as a self-consistent WRONG tree. The non-vacuity test
+#: asserts the grammar module really came from ``SOURCE_ROOT``.
+SKILLS_ROOT = SOURCE_ROOT / "ciu" / "skills"
 
 #: The two skills ciu ships (``ciu skills install`` writes both).
 SKILL_NAMES = ("ciu-cli", "ciu-stack")
@@ -271,23 +273,21 @@ def _documented_paths(grammar: "Grammar", found: list[Documented]) -> set[tuple[
 def test_both_skills_are_read_and_non_vacuous(skills, commands):
     """Count, identity and a named verb FIRST: an empty glob or a wrong file cannot pass."""
     assert set(skills) == set(SKILL_NAMES)
-    assert SKILLS_ROOT == Path(cli_registry.__file__).resolve().parent / "skills"
     # The grammar and the text came from the SAME tree: this checkout, not a wheel.
-    assert Path(cli_registry.__file__).resolve().is_relative_to(SOURCE_ROOT), cli_registry.__file__
-    assert SKILLS_ROOT.is_relative_to(SOURCE_ROOT), SKILLS_ROOT
-    assert SKILLS_ROOT.name == "skills"
+    assert Path(cli_registry.__file__).resolve().is_relative_to(SOURCE_ROOT), (
+        f"the grammar was imported from {cli_registry.__file__}, not {SOURCE_ROOT}; "
+        "run with PYTHONPATH=src (the lane's own env) so the checkout is judged"
+    )
+    assert SKILLS_ROOT == SOURCE_ROOT / "ciu" / "skills"
+    assert SKILLS_ROOT.is_dir(), SKILLS_ROOT
     for name, text in skills.items():
         assert f"name: {name}" in text, name
     # COUNTS, not a bare `>= 1`: deleting a document cannot pass silently.
     assert len(commands["ciu-cli"]) >= 60, len(commands["ciu-cli"])
     assert len(commands["ciu-stack"]) >= 20, len(commands["ciu-stack"])
     # a NAMED verb in each skill, the one a consumer reaches for first
-    assert bases(commands["ciu-cli"]) & {("up",)}
-    assert ("worktree", "create") in bases(commands["ciu-stack"])
-
-
-def bases(found: list[Documented]) -> set[tuple[str, ...]]:
-    return {item.tokens[:2] for item in found}
+    assert "up" in {item.tokens[0] for item in commands["ciu-cli"]}
+    assert any(item.tokens[:2] == ("worktree", "create") for item in commands["ciu-stack"])
 
 
 # ---- arm 1: the documented grammar ------------------------------------------

@@ -62,6 +62,20 @@ and the `init` → `configure` → `up` adoption flow impossible. SPEC S7.12 and
 `docs/CONSUMERS.md` §29 carry the rule and the four-flow table; `docs/DESIGN-GUIDE.md` carries the
 reasoning and the rejected alternatives.
 
+- test(ciu): CIU-219 — the packaged skills are now CHECKED against the registered grammar
+  (SPEC S10.9), so a released verb can no longer be absent from the text an agent reads.
+  `tests/tests/test_ciu219_skill_surface.py` parses every `ciu ...` command in
+  `src/ciu/skills/ciu-cli/SKILL.md` and `src/ciu/skills/ciu-stack/SKILL.md` (fenced blocks and
+  inline code spans only — prose is not argv) against `cli_registry.build_cli()`, and requires
+  every registered leaf verb to appear in `ciu-cli` or be declared in `EXEMPTIONS` with the
+  packaged skill that covers it (and that skill must really document it). Both directions are
+  witnessed, and the test asserts file identity, a per-skill command COUNT and a named verb
+  before it judges coverage, so an empty read cannot pass. Two shipped-text defects it found are
+  corrected: `ciu health` was presented as a command although that verb was retired in 7.20 (it
+  is `ciu status --gate`), and `ciu skills list`/`ciu skills uninstall` were registered but
+  appeared in neither skill. `ciu skills check` still binds the INSTALLED copy to the packaged
+  one: currentness, not correctness, and neither replaces the other.
+
 ### Removed
 - **BREAKING (input removal, no alias):** `DOCKER_GID` is no longer an input and
   `ciu.env` no longer exports it (CIU-160). The Docker group id is a property of the
@@ -119,19 +133,6 @@ reasoning and the rejected alternatives.
   stays OPEN, named, not silently dropped:** the `enroll` lane needs an isolated Docker daemon
   and whether that is a run-gate DinD sidecar or a host-mode lane is the P-core-11 design
   note's decision, so that command still runs through `cmru tester-gate` and the test pins it.
-- test(ciu): CIU-219 — the packaged skills are now CHECKED against the registered grammar
-  (SPEC S10.9), so a released verb can no longer be absent from the text an agent reads.
-  `tests/tests/test_ciu219_skill_surface.py` parses every `ciu ...` command in
-  `src/ciu/skills/ciu-cli/SKILL.md` and `src/ciu/skills/ciu-stack/SKILL.md` (fenced blocks and
-  inline code spans only — prose is not argv) against `cli_registry.build_cli()`, and requires
-  every registered leaf verb to appear in `ciu-cli` or be declared in `EXEMPTIONS` with the
-  packaged skill that covers it (and that skill must really document it). Both directions are
-  witnessed, and the test asserts file identity, a per-skill command COUNT and a named verb
-  before it judges coverage, so an empty read cannot pass. Two shipped-text defects it found are
-  corrected: `ciu health` was presented as a command although that verb was retired in 7.20 (it
-  is `ciu status --gate`), and `ciu skills list`/`ciu skills uninstall` were registered but
-  appeared in neither skill. `ciu skills check` still binds the INSTALLED copy to the packaged
-  one: currentness, not correctness, and neither replaces the other.
 
 ### Adoption / Migration Notes
 - **Action needed if your shell or a tracked file supplies `DOCKER_GID`:** unset it (and
