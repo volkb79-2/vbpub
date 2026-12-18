@@ -672,10 +672,10 @@ entries.
 | CIU-159 | Worktree create/rm should snapshot and delete the project's declared CoW paths | — | OPEN |
 | CIU-160 | Derive `docker_gid` from the effective Docker socket and remove the `DOCKER_GID` input/export | — | FIXED IN THIS BRANCH (PKG-7, 2026-12-17); gid `stat`ed from the effective socket (no group name, no export), `getgrnam("docker")` gone, no alias, refusal names every path + both escapes; test + live probe |
 | CIU-161 | Worktree create fails multi-root preparation on a missing Docker gid and ignores `--branch` | — | FIXED 2026-11-05 |
-| CIU-162 | `ciu env generate` creates unused consumer networks; `ciu up --dry-run` creates a network and attaches the devcontainer | — | OPEN |
+| CIU-162 | `ciu env generate` creates unused consumer networks; `ciu up --dry-run` creates a network and attaches the devcontainer | — | FIXED IN THIS BRANCH (PKG-11, 2026-12-18): the network step is split and a dry run REPORTS it (`workspace_env.plan_workspace_network`, SPEC S2.8e); `env generate`, including a worktree's preparation children, creates no unused consumer-stack network; `tests/tests/test_ciu_162_165_dry_run_purity.py`; live consumer-stack probe not run |
 | CIU-163 | A standalone CIU root that is not a git repository cannot generate its environment or deploy | — | FIXED in branch `ciu-pkg6-s16-git-shape-20261217` (unreleased; the Git-derived facts are recorded as ABSENT) |
 | CIU-164 | The S6.5 root-helper preflight blocks hostdir creation in a devcontainer | — | FIXED 2026-11-05 |
-| CIU-165 | A dry run creates operator-owned hostdirs that break the next real run | — | OPEN |
+| CIU-165 | A dry run creates operator-owned hostdirs that break the next real run | — | FIXED IN THIS BRANCH (PKG-11, 2026-12-18): the dry run takes CIU-227's pre-existing `plan_only` `create_hostdirs` path (witnessed, no code change); `tests/tests/test_ciu_162_165_dry_run_purity.py` |
 | CIU-166 | Moving between a worktree and the primary changes identity, names and volumes without a supported way to preserve them | — | OPEN |
 | CIU-167 | A new CIU root present only in a linked worktree fails the unconditionally derived primary-root budget probe | — | FIXED in branch `ciu-pkg6-s16-git-shape-20261217` (unreleased; operator decision 2026-12-17, option (a): absent policy = no cap, no lock) |
 | CIU-168 | Remote verbs require generated local machine facts and a committed control checkout | — | FIXED 2026-11-05 |
@@ -721,12 +721,12 @@ entries.
 | CIU-213 | Tests must scope process-wide `os.*` syscall fakes to the descriptor or path under test | Not rated in the entry | OPEN 2026-11-12 (the observed hazards are fixed on the pytest 9.2 audit branch) |
 | CIU-214 | `ciu down --dir PATH` rejects flags that `ciu down --help` lists (`--yes`, `--phases`, `--i-understand-this-is-protected`) | Minor | FIXED 2026-11-18 (`6776a1a0f`, verified an ancestor of origin/main 2026-12-17) |
 | CIU-215 | Linked-worktree exec runners rendered by CIU 7 lack the git common-dir mount, so every assay lane fails with GIT_FAILED | Major | FIXED 2026-11-18 in ciu 7.26.0 (opt-in `[<stack>.linked_worktree] git_common_dir`; live probe passed, see the entry) |
-| CIU-216 | `ciu worktree create` renders no `ciu.global.toml` when `DOCKER_HOST` is unset and the socket is at a non-default path | Minor | OPEN 2026-11-13 |
+| CIU-216 | `ciu worktree create` renders no `ciu.global.toml` when `DOCKER_HOST` is unset and the socket is at a non-default path | Minor | PARTIAL IN THIS BRANCH (PKG-11, 2026-12-18): the ciu half is the prepare-only INFO naming `ciu render`/`ciu up` (`tests/tests/test_ciu_216_create_info_names_the_renderer.py`); the early refusal is a cross-project request in run-gate-project (vbpub-core) |
 | CIU-217 | The KSM ELF verifier accepts a program-header table whose declared entry size is zero (`e_phentsize = 0`) | Minor | OPEN 2026-11-13 (strict xfail `test_zero_program_header_entry_size_is_refused` records it) |
 | CIU-218 | `ciu host enroll` cannot install an opt-in forced-command key for the fleet campaign runner | Major | FIXED 2026-11-27 in this branch (CIU-218 fix round 1) |
 | CIU-219 | The packaged ciu skills have no grammar or coverage oracle, so a released verb can be absent from the text a consumer's agent reads | Minor | FIXED IN THIS BRANCH (PKG-10, 2026-12-18): `tests/tests/test_ciu219_skill_surface.py` (SPEC S10.9) |
 | CIU-220 | Subprocess output loops wait for pipe EOF and can hang after the child has exited | High for unattended runs | FIXED IN THIS BRANCH (P-core-10) for `run_cmd` + Compose-up; CIU-233 owns the remaining 17 captured sites |
-| CIU-221 | `ciu up --dir` applies no profile `topology_overrides` to the per-stack render, unlike profile-mode `ciu up` after CIU-208 | Medium | OPEN 2026-11-18 |
+| CIU-221 | `ciu up --dir` applies no profile `topology_overrides` to the per-stack render, unlike profile-mode `ciu up` after CIU-208 | Medium | FIXED IN THIS BRANCH (PKG-11, 2026-12-18): `up --dir` carries the profile's accumulated `topology_overrides` over its own chain (SPEC S3.12 item 1, S7.4); `tests/tests/test_ciu_221_dir_topology_overrides.py`; `env_overrides`/`compose_profiles` stay open |
 | CIU-222 | `ciu up` in a standalone, non-git instance directory (the PWMCP instance a cockpit image ships) aborts at the S16.3 git requirement, and a bare `git init` still fails (no `HEAD`) | Minor | FIXED in branch `ciu-pkg6-s16-git-shape-20261217` (unreleased; option (a), measured possible) |
 | CIU-223 | The four CIU-215 tests leave git auto-maintenance children behind, so assay's R0 subreaper reports a leaked process tree | Major for CIU R2 baselines | FIXED 2026-11-18 (`132f7bebb`; tests only) |
 | CIU-224 | ciu's `SeverityStream` is a private copy of the severity renderer (with the KI-184 defect) instead of cli-extended's shared renderer | Minor | FIXED IN THIS BRANCH (P-core-10) |
@@ -5985,6 +5985,29 @@ shows up in later cleanup, and a name collision across checkouts is the class be
 **Amendment (2026-11-24, from vbpub-edge, tls-edge/vss acceptance on r1002, ciu 7.26.0).** `ciu env generate` on a native host also creates unused networks for consumer stacks (`jitsi-server-8t8og4-863dot-network`, `fluxer-server-8t8og4-yjhhex-network`). They remain after `ciu down`. The close test should cover a consumer stack's network, not only the devcontainer attachment.
 
 **Amendment (2026-11-26, ciu 7.28.0).** `ciu env generate` still creates unused networks for consumer stacks. This reproduces the same side effect. Source: `/workspaces/vbpub/.controller-state/edge/reports/P-edge-11b-400-report.md`, sections 7 and 12 (V2). The close test must confirm that `env generate` creates no unused consumer-stack networks.
+
+**Disposition (PKG-11, this branch — FIXED, unreleased).**
+The step is SPLIT as the entry's Design asks. `workspace_env.plan_workspace_network`
+(`ciu/src/ciu/workspace_env.py:1394`) is the pure derivation: it stats the endpoint and INSPECTS
+the existing network and membership, prints `PLAN_NETWORK_CREATE` / `PLAN_NETWORK_CONNECT`
+(defined :1387-1388), and issues no `docker network create` or `docker network connect`.
+`ensure_workspace_network(plan_only=...)` (:1624) stops at it (:1675), and every dry-run
+entry point passes `plan_only`: `engine.py:3028` (single-stack `--dir --dry-run`) and
+`engine.py:3850` (the shipped path). `ciu env generate` — and the per-root `env generate` a
+worktree preparation runs (`worktree.py:2168` and `:2174`) — takes
+`bootstrap_env_init(report_only=True)` (`workspace_env.py:2745`, called :2811 from
+`deploy.py:6790` with `report_only=True`), so it creates no unused
+CONSUMER-STACK network either. The real `ciu up` still creates the network and attaches this
+devcontainer, naming the exact container; `_prepare_only` (CIU-141) is a real start's preparation
+and is unchanged. SPEC S2.8e and `docs/CIU.md` "What is read-only, and about what" state the
+contract. Oracle: `tests/tests/test_ciu_162_165_dry_run_purity.py` records zero mutating calls on
+the fake client for `env generate` and `up --dry-run`, and the real-run positive still requires
+them. **Limit, stated rather than papered over:** the 2026-11-26 amendment asks the close test to
+confirm `env generate` leaves no unused CONSUMER-STACK network. That is covered STRUCTURALLY (the
+verb now takes the plan-only path, including its worktree-preparation children), but the original
+live vss/edge host case was NOT re-run; a live before/after `docker network ls` probe belongs to
+the controller, not this package.
+
 ## CIU-163 — a standalone CIU root that is not a git repository cannot run `ciu env generate` or `ciu up`
 
 **Status: OPEN (filed 2026-11-04, found while packaging tls-edge as a get.py instance).**
@@ -6106,6 +6129,17 @@ real run.
 **Acceptance criteria.** After `ciu up --dry-run` the project directory contains no new `vol-*` entries; a second dry-run and then a real run behave the same as a run without the first.
 
 **Related.** CIU-162 (other dry-run side effects).
+
+**Disposition (PKG-11, this branch — FIXED, unreleased).**
+The behaviour is the pre-existing CIU-227 `plan_only` path of `engine.create_hostdirs`
+(`ciu/src/ciu/engine.py:884`, called :3118 with `plan_only=dry_run and not _prepare_only`): resolve, validate, report
+`Would create: <path> (<uid>:<gid>, <mode>)`, create nothing; the S6.3/S6.6 refusals and the S6.2
+absolute-physical rewrite still apply. This package changes no product code here — it WITNESSES
+that the dry run takes it, which is what the entry's Acceptance criteria asks: the oracle
+(`tests/tests/test_ciu_162_165_dry_run_purity.py`) runs two real `ciu up --dry-run` passes, then
+the REAL Step-8 step and a second real pass, against a control stack that never ran a dry run;
+no `vol-*` entry appears, and the real run does not refuse. `docs/CIU.md` lists hostdir creation
+among what a dry run does not do.
 
 ## CIU-166 — moving a project from a worktree to the primary checkout changes its instance id, project name and named volumes, with no way to keep them
 
@@ -7098,6 +7132,21 @@ test.
 
 **Close when.** A lane run in a freshly created worktree that has no `ciu.global.toml` ends with a refusal naming the file and the producing command (not a late infrastructure failure), and a test pins that message under a clean environment (`DOCKER_HOST` unset, socket at a non-default path). Which project (run-gate or ciu) owns the refusal is to be decided when this is carved.
 
+**Disposition (PKG-11, this branch — SPLIT; the ciu half FIXED, unreleased; the run-gate half is NOT in this package).**
+The entry's Close-when leaves ownership open; the decision is to SPLIT it. The ciu half is
+`worktree._report_docker_endpoint_for_preparation` (`ciu/src/ciu/worktree.py:6476`): the
+prepare-only INFO now says `ciu.global.toml` is rendered later by `ciu render` or `ciu up`, and it
+keeps naming every socket path it tried plus `DOCKER_HOST`. `create` stays prepare-only (CIU-161)
+and adds NO refusal, because a refusal naming the file, the producing command and
+`DOCKER_HOST=unix:///path/to/docker.sock` belongs to the consumer that needs the file. An offline
+root (S2.8b) gets no endpoint line at all. Oracle:
+`tests/tests/test_ciu_216_create_info_names_the_renderer.py` pins the sentence, the socket paths,
+`DOCKER_HOST`, the offline negative and that `create` still needs no Docker.
+The run-gate half — the early refusal naming the missing file and the producing command — is NOT
+in this package: it belongs to `run-gate-project/` (vbpub-core) as a cross-project request the
+controller files there, named here rather than silently dropped. CIU-216 therefore does not close
+on this branch alone; its Close-when still needs that lane-run refusal, so this entry is PARTIAL.
+
 ## CIU-217 — KSM ELF verifier accepts a zero-sized program-header entry declaration
 
 **Status:** FIXED (2026-11-18, `7b9bbd337` on branch `ciu-20261118_045219-wt-bugs-20261118`; `_dt_needed_count` refuses a program-header table with `e_phentsize` below 56 when `e_phnum` is non-zero; the xfail is removed and undersized-entry oracles added); severity: minor, fail-open artifact verification.
@@ -7269,6 +7318,20 @@ supplies the close-when holder and guard evidence.
 **Wanted.** The `--dir` path carries the resolved profile's `topology_overrides` into the per-stack render exactly like profile mode: the same accumulated override, deep-merged over the topology of the chain that stack renders, so keys the profile does not override keep that chain's value. Whether `--dir` should also apply `env_overrides` and `compose_profiles` is a separate decision and is not part of this entry; SPEC S3.12 item 1 and S7.4 are updated to state whichever contract results.
 
 **Close when.** A test with the CIU-208 fixture (`ciu/tests/tests/test_ciu_208_profile_topology_overrides.py`) driven through `ciu up --dir` renders the profile-overridden value, and a controlled-wrong implementation that passes no override on the `--dir` path renders the disk-chain value and fails the oracle; a nested-global-chain layer stays effective; and SPEC S3.12 no longer says `--dir` applies no `topology_overrides`.
+
+**Disposition (PKG-11, this branch — FIXED, unreleased).**
+`engine.single_stack_selection` (`ciu/src/ciu/engine.py:3685`) now returns the S3.12 facts AND the
+resolved profile's ACCUMULATED `topology_overrides`; `single_stack_ciu_context` (:3718) stays the
+facts-only wrapper, and the engine call site (:2925) passes the override into the per-stack
+render, deep-merged OVER the topology that stack's own global chain rendered — so a key the
+profile does not override keeps the chain's value, including a committed chain LAYER between the
+repo root and the stack. An explicit `topology_overrides` argument still wins. SPEC S3.12 item 1
+and S7.4 now state the contract instead of the "applies no `topology_overrides`" limit.
+Oracle: `tests/tests/test_ciu_221_dir_topology_overrides.py` drives the CIU-208 fixture through
+`ciu up --dir`: the render shows the profile-overridden value, the no-profile control shows the
+disk-chain value, and a nested layer stays effective. The `env_overrides` / `compose_profiles`
+half is DELIBERATELY still open and is stated as open in SPEC S3.12 item 1 and S7.4; the entry
+declares it a separate decision.
 
 ## CIU-222 — `ciu up` in a standalone, non-git instance directory aborts at the S16.3 git requirement
 
