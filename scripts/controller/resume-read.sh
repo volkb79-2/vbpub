@@ -170,16 +170,23 @@ trap 'rm -f -- "$TMP"' EXIT
 # plan.yaml under a 1,312 B cap showed only front matter). Naming the headings is the fact that
 # makes the loss actionable. Bounded to five, and each shortened, so the notice stays one line; it is
 # a HEADER line and it is NOT counted against the slice's cap.
+#
+# A LINE IS NAMED ONLY IF IT IS STRUCTURE. The first shape matched any `key:` line and then set a
+# sticky flag, so every line after it -- including BODY text that happened to carry a colon -- was
+# echoed verbatim into a header ABOVE the cut: the notice leaked the very content the cap exists to
+# withhold (measured 2026-12-18, `BODY-SECRET-BELOW-CUT` printed in the notice). So each name is
+# decided on its OWN line, with no stickiness, and a line that is neither a `## ` heading nor a
+# column-0 key is never printed.
 omitted_names() {
   local cap=$1
   tail -c "+$((cap + 1))" -- "$TMP" | awk '
-    /^## / { wanted = 1 }
-    /^[A-Za-z_][A-Za-z0-9_.-]*[[:space:]]*:/ { wanted = 1 }
-    wanted && ++count <= 5 {
-      line = length($0) > 48 ? substr($0, 1, 47) "..." : $0
+    function name(line) {
+      line = length(line) > 48 ? substr(line, 1, 47) "..." : line
       gsub(/[[:space:]]+$/, "", line)
       out = out (count > 1 ? ", " : "") "\"" line "\""
     }
+    /^## / { if (++count <= 5) name($0); next }
+    /^[A-Za-z_][A-Za-z0-9_.-]*[[:space:]]*:/ { if (++count <= 5) name($0); next }
     END { printf "%s", out }'
 }
 
