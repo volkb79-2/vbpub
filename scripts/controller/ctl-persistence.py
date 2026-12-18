@@ -413,6 +413,10 @@ def main(argv: list[str] | None = None) -> int:
             "role_source": role_source,
             "plan_only": bool(args.plan_only),
             "read_geometry": report,
+            # AFTER the move, beside the geometry BEFORE it: the CONSEQUENCE of the move is the
+            # point of the move, so it is a top-level fact of the receipt and not something a
+            # caller has to dig out of the nested report. (Same shape as the hoists below.)
+            "after_files": report.get("after_files"),
             # The NAMES a controller must look at, in the same vocabulary the compact receipt uses.
             "over_effective_cap": report["over_effective_cap"],
             "inside_declared_outside_effective": report["inside_declared_outside_effective"],

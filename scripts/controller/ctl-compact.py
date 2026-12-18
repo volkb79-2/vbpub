@@ -437,7 +437,18 @@ def effective_caps(role: str, has_decisions: bool,
     if config.get("total") is None:
         return {name: None for name in names}
     caps = config.get("caps") or {}
-    declared = [0 if name == "decision_file" else caps.get(name) for name in names]
+    # The decision share is the DECISION_FILE cap when this role prints a decision slice, and a
+    # literal 0 when it does not -- exactly `read_topic`'s `decision_cap=0` (resume-read.sh:353-354):
+    #
+    #     local decision_cap=0
+    #     [[ -e $base/DECISIONS.md ]] && decision_cap=$CAP_DECISION_FILE
+    #
+    # A 0 here for a role that DOES have the file was the whole defect: the sum came to exactly
+    # RESUME_READ_TOTAL (28,000), so scale=0 and NO slice was scaled -- effective STATE 15,000 while
+    # the reader printed 13,125. That is precisely the disagreement this authority exists to end.
+    # `slice_lineup` already encodes which roles print the slice, so `names` is the honest test.
+    decision_cap = int(caps.get("decision_file") or 0) if "decision_file" in names else 0
+    declared = [decision_cap if name == "decision_file" else caps.get(name) for name in names]
     if any(value is None for value in declared):
         return {name: None for name in names}
     fitted = fit_caps([int(value) for value in declared], config["total"])

@@ -269,7 +269,11 @@ has 'D2 state/agctl/DECISIONS.md#DEC-001: still binding, no date' 'an undated bi
   printf '## DEC-002 — implemented in the reader\nstatus: binding\nimplemented-in: scripts/controller/ctl\n'
   n_bytes $((read_cap + 1000)); } > "$S/agctl/DECISIONS.md"
 hyg
-has "D1 state/agctl/DECISIONS.md: [0-9]+ B live decisions \\(threshold [0-9]+ B, effective .* cap for this role; retire-class entries present \\(DEC-002\\): 'ctl decisions archive <ID>" \
+# D1 now states the SERVED share as well as the size (AGC-71/T3): an entry past the effective cap is
+# not merely "large", a measured slice of it is unreachable by every successor read. The clause sits
+# between the size and the threshold in the tool's own wording, so the assertion matches it rather
+# than pretending the older "live decisions (threshold" shape still exists.
+has "D1 state/agctl/DECISIONS.md: [0-9]+ B live decisions; .* NOT served \\(threshold [0-9]+ B, effective .* cap for this role; retire-class entries present \\(DEC-002\\): 'ctl decisions archive <ID>" \
   'a retired entry names the verb and the id it can rotate'
 lacks 'D1 .*age is never a reason' 'a retired entry is not described as merely old'
 # ... and D1 REPORTS that entry without acting on it: no archive appears and the file keeps its bytes.
