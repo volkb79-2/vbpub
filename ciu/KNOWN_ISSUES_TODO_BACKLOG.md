@@ -731,7 +731,7 @@ entries.
 | CIU-223 | The four CIU-215 tests leave git auto-maintenance children behind, so assay's R0 subreaper reports a leaked process tree | Major for CIU R2 baselines | FIXED 2026-11-18 (`132f7bebb`; tests only) |
 | CIU-224 | ciu's `SeverityStream` is a private copy of the severity renderer (with the KI-184 defect) instead of cli-extended's shared renderer | Minor | FIXED IN THIS BRANCH (P-core-10) |
 | CIU-225 | ciu's release gate still runs `cmru tester-gate`, which is being retired (cmru KI-191) | Minor | OPEN 2026-11-24 |
-| CIU-226 | A site override can replace a hook list the defaults require, silently dropping a stack's validator hook | Medium | OPEN 2026-11-24 |
+| CIU-226 | A site override can replace a hook list the defaults require, silently dropping a stack's validator hook | Medium | FIXED IN THIS BRANCH (PKG-9, 2026-12-18); the new `hooks-required` stage (S9.1a) |
 | CIU-227 | `ciu up` (also `--dry-run`) creates hostdirs before the S6.5 precondition check refuses | Medium | FIXED IN THIS BRANCH (P-core-11) |
 | CIU-228 | `ciu up --dir <relative> --root-folder <root>` fails with `[no-ciu-root]`; how a relative `--dir` resolves with `--root-folder` is undefined | Minor | OPEN 2026-11-24 |
 | CIU-229 | `ciu worktree rm`: a spurious first-attempt refusal, sibling roots without a generated identity refused, `--dry-run` reporting merged branches as kept-unmerged | Minor | FIXED IN THIS BRANCH (PKG-2, 2026-12-16); `__pycache__`/cache allowance plus the changed path named, one record-less refusal, mergedness against the configured upstream |
@@ -7335,13 +7335,17 @@ decoration. The cli-extended floor is 0.8.0. Multi-line prefix, colour,
 
 ## CIU-226 — An override can replace a hook list the defaults require
 
-**Status:** OPEN (filed 2026-11-24, from vbpub-edge, routed by the main controller); severity: Medium.
+**Status:** FIXED IN THIS BRANCH (PKG-9, 2026-12-18) (filed 2026-11-24, from vbpub-edge, routed by the main controller); severity: Medium.
 
 **Observed.** CIU reads hook declarations from the merged config (`src/ciu/engine.py:2773-2774`, `src/ciu/deploy.py:3710-3718`). A site override that sets `[<root>.hooks] pre_secrets = []` and `pre_compose = []` therefore drops a stack's required validator hook from `ciu check` and `ciu up`, and nothing reports it. The stack cannot defend itself, because the check runs inside the hook the override removes. Found by the tls-edge P-edge-02 round-2 review (finding A). tls-edge documents the limit in `docs/INSTALL.md` §4.
 
 **Wanted.** A defaults-side `required_hooks` list, or a lock marker on a hook entry, that an override cannot remove. `ciu check` refuses an override that drops one.
 
 **Close when.** A test whose override empties a required hook list is refused by `ciu check` with a message naming the hook, while an override that appends a hook still works.
+
+**Fix (done, PKG-9).** The defaults declare `[<root>.required_hooks].<point>` — hook NAMES per point, read from the SAME merged root table the deploy path reads its hook lists from (`engine._hooks_for`, `hooks_runner.run_hooks`), so check and runtime cannot disagree. The drop is a static finding in a new `hooks-required` stage (`deploy.CHECK_STAGES`, inserted between `registry` and `hooks-load`), so it blocks `ciu check` and every `ciu up` through S13.4c's existing preflight; the stage runs before any hook module is imported, so an override cannot suppress a `hooks-load` finding of its own. The table's SHAPE is validated at engine Step 5 (`config_model.validate_required_hooks`, behind the `[S9.1a]` tag) beside CIU-215's table, while a malformed declaration lands on the `shape` stage once and the required stage reads defensively rather than inventing a second finding. Names rather than a lock marker on the hook entry are what keeps APPEND working: an appending override restates the shipped entry (S3.3 replaces lists), and the restated entry satisfies the requirement.
+
+**Evidence (three-direction oracle, `tests/tests/test_ciu226_required_hooks.py`).** Each direction runs the shipped loader (`config_model.render_stack`) and asserts the real `ciu check` exit code and message, never the code: (1) an emptying override is refused with a finding naming `hooks/validate.py`, the point `pre_secrets`, the stack, and the `[S9.1a]` tag, and it is the ONLY failed stage; (2) an appending override exits 0 with an empty `hooks-required` finding list; (3) the SAME emptying override over defaults that declare no `required_hooks` exits 0 — that arm is what proves a DECLARED rule rather than a blanket one, so a blanket refusal of empty hook lists (which would break every existing stack) cannot pass this oracle. Shape witnesses cover a non-table value, a non-list value, an unknown point, a non-string member, an empty member, a duplicate name within one point, the one-collective-ValueError pass, absence, `{}`, and the valid case; the engine Step-5 wiring has its own witness in `tests/tests/test_ciu226_step5_wiring.py`. `tests/tests/test_ciu_provisioning.py::test_check_stage7_is_between_configfile_and_hooks_load` pins `registry → hooks-required → hooks-load`.
 
 ## CIU-227 — `ciu up` creates hostdirs before the S6.5 precondition check refuses
 
