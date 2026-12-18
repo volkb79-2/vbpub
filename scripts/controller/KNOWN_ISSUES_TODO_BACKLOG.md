@@ -4038,3 +4038,39 @@ ciu) is the sharpest case: STATE may be the ONLY copy of a forward decision.
 **Interim rule:** before `ctl state prune --apply`, copy STATE.md somewhere, or check afterwards that
 the archive grew by the reported byte count. The `replaced:` line printing "removed N B, kept pointer
 M B" is a measurement, not a promise that N B still exists.
+
+## CTL-134 — `ctl compact` refuses a DUPLICATE handover block byte-for-byte but appends a STATE section unconditionally, so a hand-written section that the compaction also writes lands TWICE
+
+**State:** open, MEASURED 2026-12-18 on my own state file · **Severity:** low-medium (no data loss — worse, silent
+DUPLICATION inside the file a successor reads first under a size cap, so the duplicate displaces real history via
+rotation) · **Owner:** controller · **Links:** `ctl-compact.py:116` (`already_applied_message`, the guard that EXISTS for
+handovers), `ctl-compact.py:529` (`append_state_section`, which has no equivalent)
+
+**Measured.** Compacting at 04:55Z, `.controller-state/agctl/STATE.md` ended up with the heading
+`## 2026-12-18T04:15Z — CTL-62 TICKET FIXED ...` at BOTH line 3 and line 170: `diff` of the two bodies is one
+trailing blank line, i.e. **byte-identical content, 2604 B vs 2603 B**. The file was **14208 B over a 13125 B
+read cap** as a result. Removing the second copy restored it to **11604 B** (`/tmp/STATE-before-dedupe-0458Z.md`).
+
+**Cause — the asymmetry, not the caller.** I had written that 04:15Z section by hand earlier in the session (the
+normal controller practice). The compaction then wrote the SAME text as its `--spec -` STATE element.
+`prepend_handover_block` refuses this case explicitly and by name: *"this payload is ALREADY APPLIED: block #N is
+in the file, byte for byte ... This is NOT a mis-numbered block and NOT a retryable input error"*. `append_state_section`
+has no such check, so the identical text is merged onto the end of the file. The caller did nothing a documented
+workflow forbids — it wrote the state it owns, then compacted; the tool is what duplicated it.
+
+**Why it costs more than clutter.** STATE is read under a **cap**, and rotation is what enforces the cap. A
+duplicate consumes cap space that rotation then reclaims by pushing REAL older sections into the archive — so
+the second copy is not free, it evicts history from the file the next session actually reads. It also reintroduced,
+in a new form, the exact failure class the memory entry "After ANY hand-written HANDOFF block insertion ... grep the
+RESUME HERE sequence" exists to catch: last time I ate a block by anchoring wrong; this time the tool duplicated one.
+
+**The fix (one place, mirror an existing guard).** `append_state_section` should refuse when the section body it
+is about to append is already present byte-for-byte in the current file, naming the same three facts
+`already_applied_message` names (it is already applied; the file's mtime/size as evidence; nothing was written).
+A near-duplicate (a section that merely repeats a heading) must NOT refuse — controllers legitimately append a
+later section with the same title and a new stamp. Byte-for-byte is the right predicate because it is the one the
+handover guard already uses, and the same reasoning applies verbatim.
+
+**Witness to write:** a fixture that (1) hand-writes a STATE section, (2) runs the compact with the identical
+text as its STATE element, (3) asserts a REFUSAL naming "ALREADY APPLIED" and that the file's byte count is
+unchanged; plus (4) a control that a DIFFERENT section with the SAME heading is accepted and appended once.
