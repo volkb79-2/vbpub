@@ -4899,3 +4899,43 @@ this ticket.
 
 **Related:** AGC-68 (the same class, in `examples` — closed and merged `51ac46244`). Not a
 duplicate: this is the surface AGC-68's witness cannot walk, and its fix is the walk.
+
+## AGC-73 — Bash and Python resolve the SAME configuration to DIFFERENT directories, so one launch can be visible to `agctl` and invisible to the controller (REVIEW-2026-12-14 IMPORTANT #1)
+
+**State:** OPEN, MEASURED 2026-12-18 against the tree at `5b4ff4ffa` (not read from the review) ·
+**Severity:** high (two readers disagree about WHERE THE STATE IS: a working launch can disappear from
+one view and appear beside another estate's history in the other, and neither errors) · **Owner:**
+vbpub-agctl · **Links:** `agctl/src/agctl/config.py:556-566` (`expand(config, base)` with
+`base = Path.cwd()`), `:52` (`RUNS_VAR`), `scripts/controller/lib.sh:531-533` (resolves against
+`CONTROLLER_HOME`), `ctl-status.sh:98` (**already fixed** by AGC-48 — it honours the override),
+`docs/reviews/REVIEW-2026-12-14-holistic.md` IMPORTANT "Configuration and evidence readers" #1, AGC-45
+
+**This is the one IMPORTANT-tier finding I measured as still live.** The review's own text and its
+disposition were never tracked as a ticket, so AGC-30's "all ten BLOCKING fixed" said nothing about
+this tier and nothing noticed it standing.
+
+**MEASURED AT `5b4ff4ffa` — three clauses, each independently checked:**
+| clause | state |
+|---|---|
+| `config.py` loads `.env.controller.local` | **NO** — `grep` for the name in `config.py` returns nothing |
+| relative `CONTROLLER_RUNS_DIR`: Python vs Bash | **DIVERGE** — `config.py:565` `expand(configured, base)` where `base = Path.cwd()`; `lib.sh:533` `$CONTROLLER_HOME/$CONTROLLER_RUNS_DIR` |
+| `ctl-status.sh` honours the override | **FIXED** — `:98` `runs_dir=${CONTROLLER_RUNS_DIR:-$CONTROLLER_HOME/runs}` (AGC-48) |
+
+So the review is TWO-THIRDS accurate as written and its headline clause is still true exactly as
+stated. That matters because the sub-clause was repaired and the entry could easily be read as closed.
+
+**Why it is not a style issue.** `Path.cwd()` is the PROCESS's directory, so `agctl runs` and
+`ctl-status.sh` opened from different directories, with a byte-identical `.env.controller.local`,
+resolve `CONTROLLER_RUNS_DIR=runs-new` to two different absolute paths — and **nothing reports the
+disagreement**. The estate view then shows an empty history with no error, which is
+indistinguishable from "no runs yet".
+
+**Wanted (from the review, verbatim):** *"Resolve the paths once and make every consumer use the
+returned paths."* Concretely: one resolver owns the base rule, `config.py` reads the same local
+override file the shell does (`--defaults`/layer discovery already exists at `:325-345`), and both
+readers are witnessed against a relative value.
+
+**Witness:** a fixture that sets a RELATIVE `CONTROLLER_RUNS_DIR` plus a `.env.controller.local`
+carrying an override, then asserts both readers name the SAME absolute directory — and that a
+non-default value is reported, not guessed.
+
