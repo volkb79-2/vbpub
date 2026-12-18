@@ -142,7 +142,18 @@ def test_cli_extended_floor_carries_the_shared_renderer_and_procio():
     pyproject = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))
 
     dependencies = pyproject["project"]["dependencies"]
-    assert "cli-extended>=0.8.0" in dependencies
+    # The floor VALUE is pyproject's policy (CLI-EXT-51 raised it to 0.8.1);
+    # this oracle judges the property — the declared floor is at least the
+    # release that carries the shared renderer and procio. A literal here
+    # (`"cli-extended>=0.8.0"`) went stale the moment the floor moved and
+    # turned the whole lane red on a correct tree.
+    floors = [
+        dep for dep in dependencies
+        if dep.split(">=")[0].split("[")[0] == "cli-extended"
+    ]
+    assert floors, "cli-extended is a real wheel dependency (CX-D1), never vendored"
+    minimum = tuple(int(part) for part in floors[0].split(">=")[1].split("."))
+    assert minimum >= (0, 8, 0), floors[0]
     assert LineStreamRenderer is not None
     assert callable(run_capture) and callable(run_streaming)
     assert engine.COMPOSE_UP_NO_PROGRESS_SECONDS == 1800
