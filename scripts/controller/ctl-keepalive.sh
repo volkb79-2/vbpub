@@ -17,7 +17,9 @@ set -u
 # keepalive.pid, locks/keepalive.lock. Skips are logged on change only.
 #
 # Requested promptCacheRequested is a lower bound from the selected assistant record, not the observed lifetime.
-# Provider/model observed ages and bounded response-anchor margins live in context-policy.json; missing routes are unknown.
+# Provider/model observed ages and bounded response-anchor margins live in context-policy.json. A REAL assistant record
+# carries no `provider` field, so the route resolves by `requestedModel` when exactly one provider claims that model;
+# an unclaimed or multiply-claimed model is unknown and nothing is pinged (never a guessed window).
 # NOTE (DeepSeek / Open Design): retain the operator's 110/100-minute values as provenance. The current policy's
 # measured 115-minute safe age, 5-minute response margin and 10-minute window derive the same 110/100-minute range;
 # test-ctl-keepalive.sh asserts the source values and policy arithmetic agree.
@@ -205,7 +207,11 @@ handle() {
   [[ $info == none ]] && { skip "$name" "$sid" "no-anchor"; return; }
   read -r anchor n ctx after requested model provider <<<"$info"
   # requested is the transcript's lower-bound TTL; observed age comes only from the provider/model policy.
-  if [[ $requested == unknown || $model == unknown || $provider == unknown ]]; then
+  # `provider` is deliberately NOT part of this gate: a real assistant record carries none (measured: 65 transcripts,
+  # 24,117 records, provider on none), so requiring it armed NOTHING in production. `requestedModel` and
+  # `promptCacheRequested` stay because their absence is a real gap; lib.sh resolves model-only only when exactly
+  # one provider claims that model, and turns an unclaimed or ambiguous model into unknown.
+  if [[ $requested == unknown || $model == unknown ]]; then
     skip "$name" "$sid" "ttl unknown; keepalive not armed for this route"; return
   fi
   window=$(controller_policy_keepalive_window "$provider" "$model") || { skip "$name" "$sid" "keepalive-policy-invalid"; return; }
