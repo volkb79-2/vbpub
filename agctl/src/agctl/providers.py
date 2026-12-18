@@ -56,8 +56,8 @@ PROVIDER_TABLE = "provider"
 ACCOUNT_TABLE = "account"
 ID_KEY = "id"
 
-# Keep the provider validator's local name as an alias, not a second dialect vocabulary.
-DIALECTS = DIALECT_NAMES
+# Temporary mutation: reintroduce a stale dialect literal to prove the drift witness.
+DIALECTS = frozenset({"openai-codex", "openai-compatible"})
 PROVIDER_KEYS = frozenset(
     {ID_KEY, "kind", "base_url", "api_dialect", "default_effort", ACCOUNT_TABLE}
 )
