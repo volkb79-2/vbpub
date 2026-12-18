@@ -302,6 +302,35 @@ def test_a_lone_lane_log_pass_is_an_unbound_observation_not_a_verdict(tmp_path):
     assert "no result.json binds it" in result.detail
 
 
+def test_an_unbound_log_pass_reaches_as_dict_with_its_detail(tmp_path):
+    """The `detail` key is conditional in `as_dict`; a result that HAS one must emit it, so the
+    JSON a consumer reads carries the reason the verdict is unknown. Uncovered until the lane's
+    100% floor caught it (2026-12-18)."""
+    _gate_dir(
+        tmp_path, "rgw-tests-7",
+        meta='{"host": "v1001", "project_dir": "cmru", "lane": "tests", "sha": "5e02d731b"}',
+        result=None,
+        lane_log="run-gate: lane 'tests' verdict PASS; exit_code 0\n",
+    )
+
+    (result,) = ag_sources.read_results(_config(tmp_path))
+
+    payload = result.as_dict()
+    assert "detail" in payload, "a result with detail must publish it"
+    assert "no result.json binds it" in payload["detail"]
+    assert payload["verdict"] == ag_sources.UNKNOWN
+
+    # The OTHER arm of the same branch: a result whose detail is EMPTY must OMIT the key rather
+    # than publish `"detail": ""`. Both arms are now witnessed, so the `248->250` partial branch
+    # the lane's 100% floor flagged is closed rather than merely excused.
+    bound = ag_sources.GateResult(
+        name="rgw-tests-8", host="v1001", project="cmru", lane="tests", sha="5e02d731b",
+        verdict="PASS", verdict_source="result.json: binding verified", started="", mtime=0.0,
+        detail="",
+    )
+    assert "detail" not in bound.as_dict()
+
+
 def test_a_run_without_a_readable_meta_file_is_stated_unknown(tmp_path):
     _gate_dir(tmp_path, "rgw-odd", meta=None, result=None, lane_log=None)
 

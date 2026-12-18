@@ -355,20 +355,20 @@ def scan_results(config) -> GateScan:
             #
             # The log observation is NOT discarded -- the review keeps it visible with its own
             # provenance and an unknown verdict rather than inventing one either way.
+            # A BOUND record never reaches here: the `bound and recorded` arm above consumed it,
+            # so `bound` is always False in this branch. The line that used to re-test it was
+            # dead code (the lane's own 100% coverage floor found it, 2026-12-18).
             verdict = recorded
-            if bound:
-                verdict_source = f"{RESULT_JSON}: binding verified"
-            else:
-                # Say WHY the record is not bound, only when the record itself carries a binding
-                # field saying something other than `verified`. A record with NO binding field (the
-                # older shape) is a plain recorder record; labelling it `binding None` would invent
-                # a fact about a field that is absent.
-                stated = result.get("binding")
-                verdict_source = (
-                    f"{RESULT_JSON}: binding {stated!r}"
-                    if isinstance(stated, str) and stated != "verified"
-                    else RESULT_JSON
-                )
+            # Say WHY the record is not bound, only when the record itself carries a binding
+            # field saying something other than `verified`. A record with NO binding field (the
+            # older shape) is a plain recorder record; labelling it `binding None` would invent
+            # a fact about a field that is absent.
+            stated = result.get("binding")
+            verdict_source = (
+                f"{RESULT_JSON}: binding {stated!r}"
+                if isinstance(stated, str) and stated != "verified"
+                else RESULT_JSON
+            )
             if line is not None:
                 detail = (detail + "; " if detail else "") + f"{LANE_LOG} says {line.strip()!r} (provenance only, not a verdict)"
         if not verdict:
