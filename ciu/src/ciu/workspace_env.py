@@ -53,9 +53,11 @@ OFFLINE_SECTION = "ciu"
 OFFLINE_KEY_PATTERN = re.compile(
     r"^\s*offline\s*=\s*true\s*(?:#.*)?$", re.IGNORECASE
 )
-# The DOCKER_GID an offline root writes: it keeps the S2.2 key present and
-# non-empty while being recognisably NOT a gid. A value copied out of an
-# offline checkout into a real one is REFUSED by the runtime verbs
+# The docker_gid an offline root writes: it keeps the generated machine-facts
+# record's ``docker_gid`` present and non-empty while being recognisably NOT a
+# gid (CIU-160 removed the ``ciu.env`` export of this key; the machine-facts
+# record is what later seeds the environment). A value copied out of an offline
+# checkout into a real one is REFUSED by the runtime verbs
 # (``refuse_offline_gid``) instead of silently mounting a socket as some
 # unrelated group (CIU-248's measured footgun).
 OFFLINE_GID_PLACEHOLDER = "offline"
@@ -191,8 +193,10 @@ LEGACY_ENV_EXPORT_WARNING = (
     "[S3.1c] {path} is a LEGACY WRITE-ONLY export as of ciu 7.7.0: CIU itself "
     "no longer reads it — instance identity now comes only from the "
     f"[{GENERATED_FACTS_TABLE}] table in {INSTANCE_GENERATED_FACTS}. "
-    "The key set is unchanged, so a shell or tool that `source`s it still "
-    "works this release; switch it to `eval \"$(ciu env print)\"` — a future "
+    "It carries the same keys EXCEPT DOCKER_GID, which CIU-160 removed with no "
+    "alias (the gid is derived from the Docker endpoint this process uses), so "
+    "a shell or tool that `source`s it still works this release unless it "
+    "typed that key; switch it to `eval \"$(ciu env print)\"` — a future "
     "release stops writing the file."
 )
 
@@ -362,7 +366,8 @@ def refuse_offline_gid(verb: str = "ciu up") -> None:
         "ciu.global.defaults.toml.j2 (CIU-248): offline identity is for "
         "rendering and validating, never for starting containers. "
         "Remedy: on a host that reaches a Docker socket, run "
-        "`ciu env generate --online` (or export DOCKER_GID=<gid>) and re-run."
+        "`ciu env generate --online` and re-run. `DOCKER_GID` is not an input "
+        "(CIU-160): the gid is derived from the socket this environment uses."
     )
 
 
@@ -377,13 +382,16 @@ def ensure_workspace_env(required_keys: Iterable[str]) -> None:
         missing_str = ", ".join(missing)
         hint = ""
         if "DOCKER_GID" in missing:
-            # CIU-161: a checkout prepared without a Docker socket carries an
-            # empty DOCKER_GID, and plain regeneration only fixes it once the
-            # group is derivable.
+            # CIU-161/CIU-160: a checkout prepared without a Docker socket
+            # carries an empty docker_gid, and plain regeneration only fixes it
+            # once the endpoint is derivable.
             hint = (
                 " DOCKER_GID is empty because no Docker socket was derivable "
-                "when the checkout was prepared: set DOCKER_HOST=unix:///path/to/"
-                "docker.sock (or export DOCKER_GID=<gid>) first."
+                "when the checkout was prepared (the gid is a property of the "
+                "Docker endpoint, never an exported input): set "
+                "DOCKER_HOST=unix:///path/to/docker.sock, or declare "
+                "`[ciu] offline = true` for a root that only renders, then "
+                "regenerate."
             )
         raise WorkspaceEnvError(
             "Missing required workspace environment variables: "
@@ -621,44 +629,85 @@ class DockerGidUnavailableError(WorkspaceEnvError):
 def _docker_socket_candidates() -> list[str]:
     """Socket paths to ``stat`` for the Docker group, most specific first.
 
-    The socket the Docker client actually uses (``DOCKER_HOST=unix://...``, e.g.
-    a devcontainer's relay socket) comes first; then the two classic paths.
+    The ENDPOINT this process will actually talk to decides the group id
+    (CIU-160): ``DOCKER_HOST`` when it is a ``unix://`` URI (e.g. a
+    devcontainer's relay socket), else the Docker client's own default
+    ``/var/run/docker.sock``, else the ``/var/run/docker-host.sock`` relay
+    mount (the old second probe). No candidate is machine- or cockpit-specific.
     """
     candidates: list[str] = []
     host = os.environ.get("DOCKER_HOST", "")
     if host.startswith("unix://") and len(host) > len("unix://"):
         candidates.append(host[len("unix://"):])
-    candidates.extend(("/var/run/docker-host.sock", "/var/run/docker.sock"))
+    candidates.extend(("/var/run/docker.sock", "/var/run/docker-host.sock"))
     return candidates
 
 
-def _detect_docker_gid() -> str:
-    docker_gid = os.environ.get("DOCKER_GID", "")
-    # S2.5: '0' is a valid value — do not reject on falsy check
-    if docker_gid is not None and docker_gid != "":
-        return docker_gid
+def _docker_gid_remedy() -> str:
+    """The two supported escapes for a root with no derivable Docker group id.
 
+    Named by name in every refusal below (CIU-239): an operator must not be
+    told to export something, because there is no ``DOCKER_GID`` input any more.
+    """
+    return (
+        "Remedy: set DOCKER_HOST=unix:///path/to/docker.sock to the socket this "
+        "environment uses (the group id is read from it), or, for a root whose "
+        "lane only renders and validates, declare `offline = true` in the "
+        "`[ciu]` table of its own ciu.global.defaults.toml.j2 (CIU-248)."
+    )
+
+
+def _detect_docker_gid() -> str:
+    """The Docker group id, DERIVED by ``stat`` of the effective socket (CIU-160).
+
+    The gid is a property of the ENDPOINT, not of this host's ``/etc/group``:
+    two endpoints may legitimately belong to different groups, and the only one
+    that matters is the socket this client will use. So there is no
+    ``DOCKER_GID`` INPUT — an exported value is ignored, and named in one
+    WARNING when it disagrees with the derived one, so a stale export cannot
+    silently win — and no ``getgrnam("docker")`` fallback, because inside an
+    image that name can mean another gid entirely.
+
+    Raises :class:`DockerGidUnavailableError` naming every path it tried and
+    both supported escapes when no endpoint resolves.
+    """
     candidates = _docker_socket_candidates()
     for socket_path in candidates:
-        if Path(socket_path).exists():
-            return str(Path(socket_path).stat().st_gid)
+        try:
+            if not Path(socket_path).exists():
+                continue
+            derived = str(Path(socket_path).stat().st_gid)
+        except OSError as exc:
+            raise DockerGidUnavailableError(
+                f"DOCKER_GID not found: the Docker socket at {socket_path} was "
+                f"selected as this environment's endpoint but cannot be "
+                f"examined ({exc}). " + _docker_gid_remedy()
+            ) from exc
+        ambient = os.environ.get("DOCKER_GID", "")
+        if ambient and ambient != derived:
+            _log_warn(
+                f"[CIU-160] DOCKER_GID={ambient} is IGNORED: the Docker group id "
+                f"is derived from the effective endpoint, {socket_path} -> {derived}. "
+                "Remove the exported value (or the stale `ciu.env` it came from).",
+                # A diagnostic, on stderr: this derivation also runs as the
+                # preflight of a verb whose stdout may be a single JSON
+                # document (`ciu worktree ... --json`) or an empty "silent"
+                # contract, so stdout is not a channel a notice may use.
+                stream=sys.stderr,
+            )
+        return derived
 
-    try:
-        import grp
-
-        return str(grp.getgrnam("docker").gr_gid)
-    except KeyError:
-        raise DockerGidUnavailableError(
-            "DOCKER_GID not found: no Docker socket exists at "
-            f"{', '.join(candidates)} and there is no `docker` group. "
-            "Remedy: set DOCKER_HOST=unix:///path/to/docker.sock to the socket "
-            "this environment uses (its group is read from it), or export "
-            "DOCKER_GID=<gid>. A root whose lane only renders and validates "
-            "needs neither: declare `offline = true` in the `[ciu]` table of its "
-            "own ciu.global.defaults.toml.j2 (CIU-248). A root that STARTS "
-            "containers needs a socket, and on a host that has one "
-            "`ciu env generate --online` derives the gid for such a root."
-        )
+    raise DockerGidUnavailableError(
+        "DOCKER_GID not found: no Docker socket exists at "
+        f"{', '.join(candidates)}. The group id is a property of the Docker "
+        "ENDPOINT (CIU-160), so it is read from the socket this client uses "
+        "-- `DOCKER_HOST` when it is a unix:// URI, else /var/run/docker.sock, "
+        "else /var/run/docker-host.sock -- and never from a `docker` group "
+        "name or an exported DOCKER_GID (CIU-160 removed both). "
+        + _docker_gid_remedy() +
+        " A root that STARTS containers needs a socket, and on a host that has "
+        "one `ciu env generate --online` derives the gid for such a root."
+    )
 
 
 def _detect_governance_read_iops() -> tuple[str, str]:
@@ -2327,7 +2376,12 @@ def generate_ciu_env(
             ("CONTAINER_UID", container_uid, "UID used for container user mapping"),
             ("CONTAINER_GID", container_gid, "GID used for container user mapping"),
             ("DOCKER_UID", docker_uid, "UID for Docker socket access (defaults to USER_UID)"),
-            ("DOCKER_GID", docker_gid, "Docker group GID for host volume permissions"),
+            # CIU-160: no DOCKER_GID export. The gid is a property of the Docker
+            # ENDPOINT and is derived on demand by `stat` of the socket the
+            # client uses (workspace_env._detect_docker_gid); an exported value
+            # was a machine fact wrong on every other host, and there is no
+            # alias. The generated machine-facts record still carries the
+            # derived `docker_gid`, which is what seeds a child environment.
             ("DEVCONTAINER_NAME", detect_devcontainer_name(), "Detected devcontainer name (if applicable)"),
         ],
     ))

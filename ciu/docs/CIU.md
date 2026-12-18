@@ -671,7 +671,7 @@ Always-required keys [S2.2]:
 | `PHYSICAL_REPO_ROOT` | pre-set env (only if consistent with mountinfo, or mountinfo absent) → per-repo longest-prefix match of `REPO_ROOT` in `/proc/self/mountinfo` → `devcontainer.local_folder` label via `docker ps` (container-origin fallback) → native: `= REPO_ROOT` |
 | `DOCKER_NETWORK_INTERNAL` | `<repo-name>-<instance-id>-network` |
 | `CONTAINER_UID` / `CONTAINER_GID` | current user UID / `DOCKER_GID` |
-| `DOCKER_GID` | `stat /var/run/docker-host.sock`; fallback `getent group docker` |
+| `DOCKER_GID` | `stat` of the effective Docker endpoint (CIU-160): `DOCKER_HOST` when it is a `unix://` URI, else `/var/run/docker.sock`, else `/var/run/docker-host.sock`. Never an exported input, never a `docker` group name |
 
 `PUBLIC_FQDN` and `PUBLIC_TLS_*` are required **only** when
 `ciu.require_fqdn` / `ciu.require_certs` is true (both default false) [S2.3].

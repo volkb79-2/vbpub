@@ -299,8 +299,13 @@ def auto_generate_values(config: dict, *, repo_root: Path | None = None) -> dict
 
     if _unset(container_uid) or _unset(docker_gid):
         raise ValueError(
-            "[ERROR] Missing required deploy.env.shared values for hostdir ownership. "
-            "Ensure CONTAINER_UID and DOCKER_GID are set via ciu.env."
+            "[ERROR] Missing required deploy.env.shared values for hostdir "
+            "ownership. Ensure this checkout's generated records carry "
+            "CONTAINER_UID and DOCKER_GID: run `ciu env generate` here. "
+            "DOCKER_GID is DERIVED from the Docker endpoint (`DOCKER_HOST` when "
+            "it is a unix:// URI, else /var/run/docker.sock, else "
+            "/var/run/docker-host.sock; CIU-160) — it is never an exported input, "
+            "and a root that only renders declares `[ciu] offline = true`."
         )
 
     config["auto_generated"]["uid"] = container_uid
@@ -919,8 +924,10 @@ def create_hostdirs(
 
     if default_uid is None or default_gid is None:
         raise ValueError(
-            "CONTAINER_UID/DOCKER_GID not found in config - "
-            "ensure ciu.env is loaded before running CIU"
+            "CONTAINER_UID/DOCKER_GID not found in config - the generated "
+            "records of this checkout are not loaded; run `ciu env generate` "
+            "here first (DOCKER_GID is derived from the Docker endpoint, "
+            "CIU-160, never an exported input)"
         )
 
     print(f"[INFO] Scanning for volume directories (UID:{default_uid}, GID:{default_gid})...", flush=True)

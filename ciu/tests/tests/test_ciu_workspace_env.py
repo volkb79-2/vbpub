@@ -561,6 +561,13 @@ def test_env_print_emits_export_lines_and_nothing_else(
         assert line.split("=", 1)[1].startswith("'")
         assert line.endswith("'")
     for key in workspace_env.REQUIRED_KEYS_CORE:
+        if key == "DOCKER_GID":
+            # CIU-160: the writer emits no DOCKER_GID, so `env print` (which
+            # prints exactly the written file) cannot emit one either. The
+            # derived fact is seeded into a CIU child from the machine-facts
+            # record, not from this shell stream.
+            assert not any(line.startswith(f"export {key}=") for line in lines)
+            continue
         assert any(line.startswith(f"export {key}=") for line in lines)
 
 

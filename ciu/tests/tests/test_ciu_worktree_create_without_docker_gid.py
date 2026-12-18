@@ -27,6 +27,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from ciu import worktree, workspace_env  # noqa: E402
 from test_ciu_worktree import fake_generate_env, tmp_repo  # noqa: E402,F401
 
+# CIU-160: ordinary tests pin the DERIVATION to a value; a test that exercises the
+# real derivation puts it back — captured here, before any fixture runs.
+_REAL_DETECT_DOCKER_GID = workspace_env._detect_docker_gid
+
 
 def _git(args, cwd):
     return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
@@ -34,8 +38,10 @@ def _git(args, cwd):
 
 @pytest.fixture
 def no_docker_group(monkeypatch):
+    """No derived gid is available: no socket, no group, and the real derivation."""
     monkeypatch.delenv("DOCKER_GID", raising=False)
     monkeypatch.delenv(workspace_env.DOCKER_GID_OPTIONAL_ENV, raising=False)
+    monkeypatch.setattr(workspace_env, "_detect_docker_gid", _REAL_DETECT_DOCKER_GID)
 
     def missing(_name):
         raise KeyError("docker")
@@ -46,6 +52,7 @@ def no_docker_group(monkeypatch):
 class TestSocketDerivation:
     def test_docker_host_unix_socket_is_probed_first(self, monkeypatch):
         monkeypatch.delenv("DOCKER_GID", raising=False)
+        monkeypatch.setattr(workspace_env, "_detect_docker_gid", _REAL_DETECT_DOCKER_GID)
         monkeypatch.setenv("DOCKER_HOST", "unix:///run/docker-api/docker.sock")
         relay = Path("/run/docker-api/docker.sock")
         real_exists = Path.exists
@@ -66,14 +73,14 @@ class TestSocketDerivation:
     def test_candidates_without_docker_host_are_the_classic_paths(self, monkeypatch):
         monkeypatch.delenv("DOCKER_HOST", raising=False)
         assert workspace_env._docker_socket_candidates() == [
-            "/var/run/docker-host.sock", "/var/run/docker.sock",
+            "/var/run/docker.sock", "/var/run/docker-host.sock",
         ]
 
     @pytest.mark.parametrize("host", ["tcp://10.0.0.1:2375", "unix://", "ssh://h"])
     def test_non_unix_or_empty_docker_host_adds_no_candidate(self, monkeypatch, host):
         monkeypatch.setenv("DOCKER_HOST", host)
         assert workspace_env._docker_socket_candidates() == [
-            "/var/run/docker-host.sock", "/var/run/docker.sock",
+            "/var/run/docker.sock", "/var/run/docker-host.sock",
         ]
 
     def test_unavailable_error_names_paths_and_remedy(self, monkeypatch, no_docker_group):
@@ -83,7 +90,10 @@ class TestSocketDerivation:
             workspace_env._detect_docker_gid()
         text = str(err.value)
         assert "/nonexistent/d.sock" in text
-        assert "DOCKER_HOST=unix://" in text and "DOCKER_GID=<gid>" in text
+        assert "DOCKER_HOST=unix://" in text and "offline = true" in text
+        assert "export DOCKER_GID=" not in text, (
+            "CIU-160 removed the DOCKER_GID input, so the refusal must not advise one"
+        )
         assert isinstance(err.value, workspace_env.WorkspaceEnvError)
 
 
@@ -117,7 +127,11 @@ class TestOptionalGid:
             monkeypatch.setenv(workspace_env.DOCKER_GID_OPTIONAL_ENV, "1")
         out = workspace_env.generate_ciu_env(tmp_path, **kwargs)
         text = out.read_text(encoding="utf-8")
-        assert 'export DOCKER_GID=""' in text
+        assert "DOCKER_GID" not in text, (
+            "CIU-160: the generated ciu.env carries no DOCKER_GID key; the derived "
+            "fact lives in the machine-facts record only"
+        )
+        assert workspace_env.read_generated_machine_facts(tmp_path)["docker_gid"] == ""
         info = [l for l in capsys.readouterr().out.splitlines()
                 if "No Docker group id derivable" in l]
         assert len(info) == 1 and info[0].startswith("[INFO]")
