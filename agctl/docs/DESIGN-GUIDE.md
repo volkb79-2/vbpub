@@ -214,6 +214,49 @@ remains the only authority on whether an actual launch succeeds. Readiness, mode
 stated resets are reported with source and observation time; a figure without a reader is
 `unknown`, never inferred from an old local record.
 
+## The digest is a subscription of the SESSION, not a watcher
+
+A controller's monitors used to be prose: a gate verdict, a run that ended and nobody acted on,
+a stalled run, a blocked tool call — each had to be POLLED, and each died with the context
+window. Three pieces already existed and nothing JOINED them: `estate.py::render_header` is
+deterministic by construction (fixed order, bucketed ages, no moving timestamp), so an unchanged
+estate prints byte-identical text; the `PostToolUse` hook already injects bounded
+`additionalContext` on every tool call; and `jobs.py` is a registry that outlives a session.
+
+The join is `agctl estate --digest` plus a record of what the session cares about, and the
+delivery happens on the hook that exists. What that buys is the claim the whole design rests on:
+**silence means nothing changed** — not "nobody looked".
+
+Rejected alternatives:
+
+- **A detached watcher per session** needs a delivery path anyway, adds a process per session,
+  and a fixed poll re-reports the same FAIL every minute: noise, not signal.
+- **A `watch` verb the controller runs** is polling again, and a busy controller forgets — it
+  fails exactly when it matters.
+- **Per-event delivery** taxes every turn for one fact. The bucket (`estate_batch_seconds`, a
+  `controller`-block integer in `scripts/controller/context-policy.json`, overridable per caller
+  with `CTX_ESTATE_BATCH_SECONDS`) is what makes a gate finishing, a branch merging and a lease
+  freeing in the same minute ONE digest.
+- **A second format** for the digest: it is the SAME `render_header` text plus its section, so
+  the two readers cannot drift.
+
+Two consequences are binding rather than nice:
+
+- **Silence must be earned.** An unchanged estate is silent, so a collector that cannot run,
+  exits non-zero, prints nothing, or times out would be indistinguishable from a dead watcher.
+  The hook prints `ESTATE FAILED: <bounded reason>` once per distinct failure instead.
+- **The hook runs on every tool call**, so the collector result is CACHED in
+  `<state>/hooks/estate-<session>-<who>.json` and refreshed at most once per bucket; the first
+  successful collection records a silent BASELINE, so "silent" always has a collected fact
+  behind it. A blocked tool call is recorded by `PreToolUse` as ONE content-free line (tool and
+  a bounded reason, never the call's arguments) and reported in the next digest; nothing in the
+  hook ever auto-approves it.
+
+**Status:** steps 1-5 of `docs/design/agctl/DECISION-2026-12-16-monitor-subscriptions.md` are
+implemented; no controller session has yet run with the hook wired (that is a live-host fact,
+not a gate one).
+
+
 ## Context economics uses explicit cold starts and finite boundaries
 
 `agctl context analyze|advise|replay` reads scenario JSON or normalized event JSONL named by the

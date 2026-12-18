@@ -1,7 +1,8 @@
 """The ``agctl`` command line: a thin cli-extended shell over the read-only readers.
 
-Every verb here is a READER. Nothing in this module opens a source for writing, takes a lock,
-or reaches a host or the network (DESIGN sections 4a and 8 1d).
+Every verb here is a READER except the caller-owned writes DEC-007 names: `state emit`,
+`job register|event` and `watch add|remove` rewrite only the caller's own record, and they
+reach no host and the network nowhere (DESIGN sections 4a, 1f and 8 1d).
 """
 
 from __future__ import annotations
@@ -952,8 +953,8 @@ def build_cli(cli_identity: CliIdentity | None = None):
         resolved_identity,
         prog=PROG,
         description="Read controller and estate state, or analyze explicit context inputs. "
-        "Read-only EXCEPT `state emit` and `job register|event`, which append to "
-        "the caller's own state directory (DEC-007); it takes no lock and reaches no host.",
+        "Read-only EXCEPT `state emit`, `job register|event` and `watch add|remove`, which "
+        "append to the caller's own state directory or record (DEC-007); it reaches no host.",
         getting_started=("agctl estate", "agctl estate --json", "agctl context analyze --help"),
         logging_logger=PROG,
         unexpected_exceptions="report",
@@ -973,6 +974,15 @@ def build_cli(cli_identity: CliIdentity | None = None):
                     "print the compact injected estate header instead of the rows: merge candidates, held "
                     "leases, live runs and handover ages, with bucketed ages so an unchanged estate prints "
                     "identical text (hard cap 4096 bytes)",
+                    group="OUTPUT CONTROL",
+                    parser_kwargs={"action": "store_true"},
+                ),
+                OptionSpec(
+                    ("--digest",),
+                    "print the header UNCHANGED plus the batched digest section: the four triggers "
+                    "(not-PASS gates, ended runs, stalled/hung runs, unsteerable launches and blocked calls) "
+                    "as rows, each naming its evidence file; two calls on an unchanged estate print "
+                    "byte-identical text (AGC-52)",
                     group="OUTPUT CONTROL",
                     parser_kwargs={"action": "store_true"},
                 ),
@@ -1505,6 +1515,16 @@ def build_cli(cli_identity: CliIdentity | None = None):
             "job",
             description="register background jobs and stream their events across sessions (mutating)",
             delegate=build_job_cli(resolved_identity),
+        )
+    )
+    from .watch_cli import build_watch_cli
+
+    registry.register(
+        VerbSpec(
+            "watch",
+            description="declare what this session watches, in one keyed record, for the batched digest "
+            "(add/remove write the caller's own record; list is read-only)",
+            delegate=build_watch_cli(resolved_identity),
         )
     )
     from .status_cli import build_status_cli
