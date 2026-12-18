@@ -188,12 +188,26 @@ requirements are marked *(withdrawn)*.
   | Key | Detection (when not pre-set) |
   |---|---|
   | `REPO_ROOT` | resolved per S1.1 |
-  | `PHYSICAL_REPO_ROOT` | env override; else per-repo longest-prefix match of `REPO_ROOT` in `/proc/self/mountinfo` (correct for multi-repo devcontainers, 2026-07-15); else `devcontainer.local_folder` label via `docker ps` (container-origin fallback); native host: `= REPO_ROOT` |
+  | `PHYSICAL_REPO_ROOT` | env override; else per-repo longest-prefix match of `REPO_ROOT` in `/proc/self/mountinfo` (correct for multi-repo devcontainers, 2026-07-15); else the `devcontainer.local_folder` label via `docker ps`, ACCEPTED ONLY WHEN IT IS A REAL ANCESTOR OF `REPO_ROOT` (a label that does not contain this root describes the daemon's CONTAINER origin, never this root's, and is REJECTED with one report naming `PHYSICAL_REPO_ROOT` as the explicit override, CIU-257); native host: `= REPO_ROOT` (S1.9) |
   | `DOCKER_GID` | `stat` of the EFFECTIVE Docker endpoint and nothing else (CIU-160): the path in `DOCKER_HOST` when it is a `unix://` URI, else `/var/run/docker.sock`, else `/var/run/docker-host.sock`. It is NOT an input: an exported `DOCKER_GID` is ignored (and named in one WARNING when it disagrees), and a `docker` group NAME is never consulted. No endpoint ⇒ a refusal naming every path tried |
   | `CONTAINER_UID` / `CONTAINER_GID` | current user UID / `DOCKER_GID` |
   | `DOCKER_NETWORK_INTERNAL` | `<repo-name>-<instance-id>-network` (instance-id = path hash) |
   | `ENV_TYPE` | `devcontainer` \| `native` \| `github-actions` (v1's `bare-metal` and post-create's `local` unify as `native`) |
   | `PUBLIC_IP`/`PUBLIC_FQDN`/`PUBLIC_TLS_*` | config → ipify → reverse DNS → `localhost` fallback (S2.3 gates whether required) |
+
+  **`PHYSICAL_REPO_ROOT` precedence is exact and total (CIU-257).** In order:
+  (1) a pre-set `PHYSICAL_REPO_ROOT` that is consistent with this root's
+  mountinfo answer; (2) this root's own `/proc/self/mountinfo` bind-mount
+  source; (3) the `devcontainer.local_folder` label **iff that label is a real
+  ancestor of `REPO_ROOT`** — the single case where the container's origin
+  folder legitimately contains this root (a worktree under the checkout the
+  container was created from); (4) otherwise **`PHYSICAL_REPO_ROOT ==
+  REPO_ROOT`** (S1.9, the native-host identity). Step 3 never answers for a
+  root it does not contain, and its rejection is reported once, naming
+  `PHYSICAL_REPO_ROOT` as the override: a same-value-for-every-root label once
+  made a native install adopt another project's repository, instance id and
+  network, silently. A failed `docker ps` (non-zero status, or no docker
+  binary) is no label at all, and its diagnostics are never read as a path.
 
   **Derived identity has one source.** During generation each identity value
   (`REPO_NAME`, `INSTANCE_ID`, `DOCKER_NETWORK_INTERNAL`) is derived from this
@@ -7829,6 +7843,47 @@ uncertain.
 `adopt` with no overlay flags records known `null` intent and preserves any
 pre-existing operator overlay. If adopt flags would create an overlay where
 one already exists, adoption refuses before writing either lifecycle record.
+
+### S16.12 — Committed-root enumeration, including a root committed LATER (CIU-247)
+
+A shared checkout's family record carries `root_entries`: one prepared identity
+row per CIU root committed at this checkout's Git top-level. It is a **cache of
+one enumeration, not the authority on membership.**
+
+**Where the set comes from.** Allocation enumerates committed CIU roots in the
+PRIMARY worktree at the record's fork-point commit, and that set is the
+allocation's required minimum (a moved primary HEAD is still refused, CIU-107).
+When the record's selected CIU root lives inside its own *linked* checkout, that
+checkout **is the tree being judged**, and its own `HEAD` is enumerated too:
+a root committed on that branch after the worktree was created exists nowhere
+else, so the primary tree can never carry it. Offsets are computed relative to
+the tree that produced them.
+
+**Runtime verification re-derives membership.** A root offset with no recorded
+entry proves itself by membership of its own checkout's committed tree
+(re-derived from that checkout's own `HEAD`) plus the generated-facts identity
+comparison; the recorded entry, when present, is still compared exactly
+(instance id, network, `state = ready`). S16 is not weakened:
+- a root that this checkout does **not** commit still refuses
+  (`... has 0 committed runtime entries; expected exactly one`), and the
+  refusal names both remedies — commit the marker on the branch (or create the
+  worktree from a base that already contains it) and run `ciu worktree ensure
+  NAME`, which re-derives the set;
+- two recorded entries for one offset are ambiguous and still refuse, naming the
+  re-derivation remedy;
+- an unreadable checkout is a refusal, never "there is no root here".
+
+**`ensure` re-derives instead of fast-returning ready.** The ready fast path
+(`_ready_roots_are_complete`) compares the persisted `root_entries` against the
+same enumeration, so a root the tree now carries but the record lacks makes the
+record incomplete: `ensure` repairs it in place, PREPARES the newly visible root
+(its generated facts are written by that run) and persists the new set.
+
+**Remainder (open, CIU-247 second face).** A CIU root whose offset is absent
+from the primary checkout has no primary CIU root at all, and the `[S16.3]`
+derived-primary-root refusal names both remedies rather than deriving one from
+the worktree; deploying such a root is still not supported by the primary-root
+derivation path (CIU-176's image-map comparison walks it).
 
 ## S17 — Image provenance
 

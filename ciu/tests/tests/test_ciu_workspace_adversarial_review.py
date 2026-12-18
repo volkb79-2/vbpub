@@ -559,6 +559,13 @@ def _create_setup(monkeypatch, tmp_path, *, roots, materialize=True, failure=Non
         workspace_lock=lambda _common_dir: nullcontext(),
     )
     monkeypatch.setattr(worktree, "_allocation_lock", lambda _root: nullcontext())
+    # CIU-247: this fake checkout carries no Git repository, so the judged
+    # checkout's own HEAD cannot be enumerated; the allocation set is the
+    # whole answer here (real-git fixtures in test_ciu_worktree.py and
+    # test_ciu_247_nested_root_later_commit.py exercise that path).
+    monkeypatch.setattr(
+        worktree, "_own_checkout_committed_roots", lambda *_args: None
+    )
     monkeypatch.setattr(worktree, "_ciu_root_offset", lambda _root: Path("."))
     monkeypatch.setattr(worktree, "primary_worktree_root", lambda _root: primary)
     monkeypatch.setattr(worktree, "find_instance_record", lambda *_args, **_kwargs: None)
