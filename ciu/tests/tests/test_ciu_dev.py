@@ -147,19 +147,38 @@ def _run_cli(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> int:
     return exc_info.value.code
 
 
+def _ciu_own_code_calls_getcwd() -> bool:
+    """Whether CIU's own code is on the stack of the current ``os.getcwd`` call.
+
+    Frame 0 is this helper and frame 1 the fake that asked; the walk starts at
+    the fake's caller (``pathlib.Path.cwd``) and continues up through the CIU
+    handler that requested it.
+    """
+    frame = sys._getframe(2)
+    while frame is not None:
+        name = frame.f_globals.get("__name__", "")
+        if name == "ciu" or name.startswith("ciu."):
+            return True
+        frame = frame.f_back
+    return False
+
+
 def _cwd_fake(nested: Path):
     """The ``os.getcwd`` fake the conflicting-root fixture installs (CIU-213).
 
     CIU 7 handlers resolve the repo root through ``Path.cwd()``, which calls
     ``os.getcwd``; the fake lets each test stand "inside" the fixture tree
-    without a process-wide ``os.chdir`` under pytest-xdist. As written it
-    answers the fixture tree for EVERY caller in the process, so a library
-    that asks "where am I?" is told about a directory it is not in (CIU-213
-    scopes it).
+    without a process-wide ``os.chdir`` under pytest-xdist. CIU-213: it answers
+    the fixture tree ONLY for a call made from CIU's own code and delegates
+    every other caller to the real ``os.getcwd``, so pytest's capture/teardown
+    and any library asking "where am I?" still get the truth.
     """
+    real_getcwd = os.getcwd
 
     def getcwd() -> str:
-        return str(nested)
+        if _ciu_own_code_calls_getcwd():
+            return str(nested)
+        return real_getcwd()
 
     return getcwd
 

@@ -1209,13 +1209,17 @@ def _interrupting_replace(target: Path):
     """The ``os.replace`` fake a writer test installs (CIU-213).
 
     ``write_host_row`` renames a temp file onto *target*; this fake shows what
-    happens when that rename is interrupted. As written it raises for EVERY
-    caller in the process, so pytest's own capture/teardown and any unrelated
-    rename also get the synthetic failure (CIU-213 scopes it).
+    happens when that rename is interrupted. CIU-213: it affects ONLY the
+    destination under test and delegates every other rename to the real
+    ``os.replace``, so pytest's capture/teardown and any parallel machinery
+    renaming a file while it is installed still work.
     """
+    real_replace = os.replace
 
-    def boom(_src, _dst):
-        raise OSError("interrupted")
+    def boom(src, dst):
+        if Path(dst) == target:
+            raise OSError("interrupted")
+        return real_replace(src, dst)
 
     return boom
 
