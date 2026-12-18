@@ -299,3 +299,22 @@ def test_a_non_table_hooks_value_still_refuses_a_missing_required_hook(tmp_path,
     finding = _stage(doc, "hooks-required")["findings"][0]
     assert finding["hook"] == "hooks/validate.py"
     assert "'pre_secrets'" in finding["message"]
+
+
+def test_the_required_stage_is_a_no_op_when_the_root_table_is_not_a_table():
+    """The stage reads ``merged.get(root_key)`` defensively.
+
+    A stack whose root key is not a table is already refused at stage 2 (S3.5)
+    and `continue`d there, so `ciu check` never reaches this stage with such a
+    merged config. The guard is therefore pinned here, at its own contract:
+    given one anyway it records nothing — no traceback and, above all, no
+    invented `hooks-required` finding for hook lists the config does not have.
+    """
+    report = deploy._CheckReport()
+    deploy._check_required_hooks(
+        rel="applications/app",
+        root_key="app_stack",
+        merged={"app_stack": "not-a-table"},
+        report=report,
+    )
+    assert report._stages["hooks-required"]["findings"] == []
