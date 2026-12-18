@@ -337,16 +337,18 @@ n_bytes 1500 > "$S/agctl/plan.yaml"
 hyg; has 'P1 state/agctl/plan\.yaml: .*INSIDE its declared 1500 B cap.*NOT served' \
   'a plan inside its declared cap but outside the effective one is named'
 # P2: STATE.md against the cap the reader applies (main has no STATE slice, so no main finding).
-n_bytes 14000 > "$S/agctl/STATE.md"
-hyg; has 'P2 state/agctl/STATE\.md: .*> effective cap 13125 B' \
+# The SCOPE is the assertion, not the number: the numbers move whenever STATE and BLOCK are
+# re-split (they are ONE budget), so a literal here fails for a reason that is not this defect.
+n_bytes 12500 > "$S/agctl/STATE.md"
+hyg; has 'P2 state/agctl/STATE\.md: .*> effective cap [0-9]+ B' \
   'STATE is measured against the EFFECTIVE cap, not a 24,576 B literal'
-n_bytes 13000 > "$S/agctl/STATE.md"
+n_bytes 12000 > "$S/agctl/STATE.md"
 hyg; lacks 'P2' 'a STATE inside its effective cap is silent'
 # P3: the NEWEST HANDOFF block, never the whole file.
-{ printf '## RESUME HERE #1\n'; n_bytes 3000; } > "$S/agctl/HANDOFF.md"
-hyg; has 'P3 state/agctl/HANDOFF\.md: .*newest RESUME HERE #1 block.*> effective cap 2625 B' \
-  'the newest HANDOFF block (2,625 B effective), never the whole file (3,000 B declared), is measured'
-{ printf '## RESUME HERE #1\n'; n_bytes 2000; } > "$S/agctl/HANDOFF.md"
+{ printf '## RESUME HERE #1\n'; n_bytes 3600; } > "$S/agctl/HANDOFF.md"
+hyg; has 'P3 state/agctl/HANDOFF\.md: .*newest RESUME HERE #1 block.*> effective cap [0-9]+ B' \
+  'the newest HANDOFF block (effective), never the whole file (declared), is measured'
+{ printf '## RESUME HERE #1\n'; n_bytes 3300; } > "$S/agctl/HANDOFF.md"
 hyg; lacks 'P3' 'a HANDOFF block inside its cap is silent'
 # MAIN's D1 threshold is the DECLARED decision cap, named AS DECLARED (its read slices
 # operator-decisions.md, not DECISIONS.md). It must NOT be reported as "unknown": `read_caps` carries
@@ -367,7 +369,7 @@ printf 'cmru\tsess-cmru\n' > "$S/sessions/index.tsv"
 n_bytes 200 > "$S/cmru/STATE.md"                 # central: frozen durable history, not what is read
 n_bytes 20000 > "$S/sessions/sess-cmru/STATE.md" # session: what every successor actually receives
 hyg
-has 'P2 state/sessions/sess-cmru/STATE\.md: .*> effective cap 15000 B' \
+has 'P2 state/sessions/sess-cmru/STATE\.md: .*> effective cap [0-9]+ B' \
   'hygiene measures the session STATE the reader prints'
 lacks 'P2 state/cmru/STATE\.md' 'hygiene does not report the central STATE nobody reads'
 # AND THE SAME PATH: compare the path of hygiene's finding with the path the reader prints.

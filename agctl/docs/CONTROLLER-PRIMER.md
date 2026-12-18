@@ -78,6 +78,23 @@ states a gap you must know before planning pi work: agctl's CODE supports `pi` o
 - **`HANDOFF.md`** blocks are `## RESUME HERE #N (<UTC>, <role>)`, newest first; the newest block
   has its own cap. `resume-read.sh` picks the highest N — so insert at the TOP and keep the
   numbering CONTIGUOUS.
+  **The cap is a TARGET, not a limit** (operator 2026-12-18). Over it is served by the
+  `RESUME_READ_BLOCK_EXTRA=1` opt-in, and the block is IMMUTABLE once written — so a successor pays
+  a second READ, never a rewrite. Never shave bytes to reach it: measure the split instead.
+  **WRITE IT FORWARD-ORIENTED.** The one thing a block cannot delegate is ORIENTATION, because the
+  successor arrives with none. Spend the bytes on what saves it calls:
+  1. **THE NEXT ACTION, imperative and exact** — the command, the path, the identifier. Not "continue
+     the work".
+  2. **WHERE THE TRUTH LIVES, as a read order** — "read X, then Y" with the reason each is worth the
+     call. A successor that has to search pays for the search twice.
+  3. **WHAT IS IN FLIGHT** — every running job, lane, worktree and its identifier + how to check it
+     (the exact file or verb), so nothing is silently lost across the compaction.
+  4. **DO-NOT lines** — the traps this window paid for, stated as prohibitions with their reason.
+  5. **The decisions that bind and are NOT in the ticket or DECISIONS.md**, quoting the operator
+     VERBATIM where the words were contested.
+  A block that names only what HAPPENED is a history; a block that names the next ACTION and the
+  orienting reads is a handover. Prefer pointers to durable files over copies of them — a copy drifts,
+  and the successor cannot tell which one is authoritative.
 - **`DECISIONS.md`** carries rules that still bind, as `## DEC-NNN` with a
   `status: binding|implemented-in|revoked|superseded-by` line. STATE rotates; DECISIONS does not.
   Where an operator's words are contested, quote them VERBATIM.

@@ -116,7 +116,7 @@ def test_fit_caps_reproduces_the_readers_measured_arithmetic(compact):
     assert sum(declared) == 32000, declared
     fitted = dict(zip(compact.TOPIC_SLICES, compact.fit_caps(declared, config["total"])))
     assert fitted == {
-        "state": 13125, "plan": 1312, "block": 2625, "updates": 1050, "successor": 1312,
+        "state": 12250, "plan": 1312, "block": 3500, "updates": 1050, "successor": 1312,
         "prime": 2625, "headings": 262, "section8": 2187, "decision_file": 3500,
     }, fitted
 
@@ -127,12 +127,12 @@ def test_effective_caps_names_the_shape_the_reader_prints(compact):
     printed the smaller number would break both."""
     config = compact.read_geometry_config(DEFAULTS)
     with_decisions = compact.effective_caps("agctl", True, config)
-    assert with_decisions["state"] == 13125 and with_decisions["block"] == 2625
+    assert with_decisions["state"] == 12250 and with_decisions["block"] == 3500
     without = compact.effective_caps("agctl", False, config)
-    assert without["state"] == 15000 and without["block"] == 3000
+    assert without["state"] == 14000 and without["block"] == 4000
     assert "decision_file" not in without
     main = compact.effective_caps("main", False, config)
-    assert main["block"] == 3000 and main["plan"] == 1500 and "state" not in main
+    assert main["block"] == 4000 and main["plan"] == 1500 and "state" not in main
 
 
 def test_the_refusal_set_does_not_grow_with_the_geometry_keys(compact, tmp_path):
@@ -154,32 +154,33 @@ def test_the_refusal_set_does_not_grow_with_the_geometry_keys(compact, tmp_path)
 
 
 def test_the_block_receipt_reports_both_caps_and_the_effective_one_decides(compact, state_dir):
-    """D1's measured false certification, reproduced: a 2,975 B block was reported `within_cap`
-    against its declared 3,000 B while the reader printed it at 2,625 B. A receipt that names only
-    the declared cap hides that the other exists; the one that decides `within_cap` is the one the
-    reader applies."""
-    block = "## RESUME HERE #4 (2026-12-16T00:00Z, x) SUPERSEDES #3\n\n" + ("b" * 2900) + "\n"
+    """D1's measured false certification, reproduced: a block INSIDE its declared cap but OUTSIDE
+    the reader's effective one was reported `within_cap`, certifying a slice the reader cuts. A
+    receipt that names only the declared cap hides that the other exists; the one that decides
+    `within_cap` is the one the reader applies. (The numbers moved with the 2026-12-18 raise of
+    BLOCK 3000 -> 4000, paid for by STATE; the SHAPE of the defect is unchanged.)"""
+    block = "## RESUME HERE #4 (2026-12-16T00:00Z, x) SUPERSEDES #3\n\n" + ("b" * 3800) + "\n"
     result = compact.prepend_handover_block(state_dir / "HANDOFF.md", block,
                                             role="agctl", has_decisions=True)
-    assert result["cap"] == 3000
-    assert result["effective_cap"] == 2625
-    assert 2625 < result["block_bytes"] <= 3000, result
+    assert result["cap"] == 4000
+    assert result["effective_cap"] == 3500
+    assert 3500 < result["block_bytes"] <= 4000, result
     assert result["within_declared_cap"] is True
     assert result["within_cap"] is False, \
         "the receipt certified the block against a cap the reader does not apply"
 
 
 def test_the_state_receipt_reports_both_caps_and_never_refuses(compact, state_dir):
-    """D1's STATE half, and T2's advisory cap: a state INSIDE its declared 15,000 B cap but
-    OUTSIDE the reader's 13,125 B one is WRITTEN and REPORTED, never refused."""
+    """D1's STATE half, and T2's advisory cap: a state INSIDE its declared cap but OUTSIDE the
+    reader's effective one is WRITTEN and REPORTED, never refused."""
     decisions = state_dir / "DECISIONS.md"
     decisions.write_text("## DEC-001 - a rule\nstatus: binding\n", encoding="utf-8")
     archive = state_dir / "STATE-archive.md"
     state = state_dir / "STATE.md"
-    padding = "C" * 13000
+    padding = "C" * 12200
     result = compact.append_state_section(state, "## newest\n\n" + padding + "\n", archive, decisions)
-    assert result["bytes"] <= 15000, result
-    assert result["cap"] == 15000 and result["effective_cap"] == 13125, result
+    assert result["bytes"] <= 14000, result
+    assert result["cap"] == 14000 and result["effective_cap"] == 12250, result
     assert result["within_declared_cap"] is True and result["within_cap"] is False, result
     assert result["over_effective_cap"] is True, result
     assert padding in state.read_text(encoding="utf-8"), "the section was cut instead of written"
@@ -191,13 +192,13 @@ def test_the_geometry_report_names_over_effective_and_inside_declared(compact):
     silent-invisibility case."""
     config = compact.read_geometry_config(DEFAULTS)
     report = compact.geometry_report("agctl", True, [
-        ("handoff_block", "/h", "block", 2975),
+        ("handoff_block", "/h", "block", 3800),
         ("state", "/s", "state", 11618),
         ("plan", "/p", "plan", 16746),
         ("decisions", "/d", "decision_file", 3900),
     ], config)
-    assert report["files"]["handoff_block"]["effective_cap"] == 2625
-    assert report["files"]["state"]["effective_cap"] == 13125
+    assert report["files"]["handoff_block"]["effective_cap"] == 3500
+    assert report["files"]["state"]["effective_cap"] == 12250
     assert report["files"]["plan"]["effective_cap"] == 1312
     assert report["over_effective_cap"] == ["handoff_block", "plan", "decisions"], report
     assert report["inside_declared_outside_effective"] == ["handoff_block", "decisions"], report
