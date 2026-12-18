@@ -1818,6 +1818,44 @@ Rules worth knowing before you write one:
 - Your hook file is imported **exactly once** per `ciu check` run, even when
   it is declared at several hook points or by several stacks.
 
+### Keep the hook your defaults require (`required_hooks`, S9.1a)
+
+Your stack's hooks are read from the **merged** config, and an override
+replaces a list wholesale (`S3.3`). So a site that writes
+`[<root>.hooks] pre_secrets = []` drops the validator the shipped defaults
+declare — and the validator cannot report it, because its check runs inside
+the hook that was removed. The **defaults** close that hole by naming, per hook
+point, the hooks no override may remove:
+
+```toml
+# ciu.defaults.toml.j2 — the SHIPPED side declares what may not be removed
+[infra.required_hooks]
+pre_secrets = ["hooks/validate_edge.py"]
+
+[infra.hooks]
+pre_secrets = ["hooks/validate_edge.py"]
+```
+
+`ciu check` then refuses any merged config whose `[<root>.hooks]` list no longer
+contains one of those names, naming the hook and the point in the
+`hooks-required` stage; `ciu up` inherits the refusal through its own static
+preflight (S13.4c). Declare nothing and nothing changes — the table is opt-in
+on the defaults side.
+
+To **append** a hook, restate the whole list rather than truncating it — that
+is the same wholesale-replace rule, seen from the site's side:
+
+```toml
+# ciu.toml.j2 — the SITE override (plain TOML, never templated)
+[infra.hooks]
+pre_secrets = ["hooks/validate_edge.py", "hooks/site_extra.py"]
+```
+
+`["hooks/site_extra.py"]` on its own would be refused, and the refusal says
+which entry to keep. The requirement is read from the merged config, so an
+override that declares `[infra.required_hooks]` itself is deliberately
+re-policing the stack, not silently dropping a hook.
+
 ### The `--json` envelope
 
 ```console
@@ -1918,7 +1956,9 @@ Two things worth knowing before you wire it up:
 - **The copy is inert until you declare it.** `ciu init` writes the file; it
   does not add `[<root>.hooks].post_compose = ["./hooks/post_compose_db.py"]`
   to your stack's `ciu.defaults.toml.j2` — add that yourself, the same way
-  any other hook is declared (S9.1).
+  any other hook is declared (S9.1). If the defaults keep a validator in
+  `[<root>.required_hooks]`, that declaration is where its name belongs too
+  (see §14 above); a site override appends by restating the whole list.
 - **An unknown template name refuses before anything is written**, naming
   the bad name and the available list (exit 2); so does `--hooks` given with
   no `--stacks` to copy into. Like every other `ciu init` output file, a copy
