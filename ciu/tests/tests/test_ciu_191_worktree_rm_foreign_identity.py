@@ -342,7 +342,10 @@ def test_untagged_plan_uses_the_compose_label_container_listing(monkeypatch, tmp
     daemon = SharedDaemon()
     monkeypatch.setattr(deploy.procutil, "docker", daemon)
     monkeypatch.setattr(deploy, "_stack_compose_projects", lambda *a, **k: ["naf-wt0002"])
-    monkeypatch.setattr(deploy, "_stack_project_containers", lambda projects: ["naf-wt0002-api-1"])
+    monkeypatch.setattr(
+        deploy, "_stack_project_containers",
+        lambda projects, **_kwargs: ["naf-wt0002-api-1"],
+    )
     monkeypatch.setattr(deploy, "_known_stack_projects", lambda *a, **k: [])
     monkeypatch.setattr(deploy, "render_selected_stacks", lambda *a, **k: {})
     assert deploy.action_clean(
