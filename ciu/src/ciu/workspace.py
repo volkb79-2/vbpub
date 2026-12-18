@@ -17,7 +17,34 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
+from . import procutil
 from .config_constants import GLOBAL_CONFIG_DEFAULTS
+
+
+# A Git read that does not answer within this bound is reported as a FAILED
+# ``CompletedProcess``, so each caller's existing refusal path names the bound.
+_GIT_READ_TIMEOUT_SECONDS = 30.0
+
+
+def _git_read(
+    argv: list[str], *, cwd: Path, binary: bool = False
+) -> subprocess.CompletedProcess:
+    """Read one Git fact under a bound, always as data, never a traceback.
+
+    ``binary=True`` is the byte-preserving path: the committed-marker grammar
+    judges BYTES (a NUL byte or invalid UTF-8 is a fact to refuse), so decoding
+    it would turn a hard refusal into acceptance.
+    """
+
+    try:
+        return procutil.run_cmd(
+            argv, cwd=str(cwd), timeout=_GIT_READ_TIMEOUT_SECONDS, binary=binary
+        )
+    except subprocess.TimeoutExpired:
+        message = f"git did not answer within {_GIT_READ_TIMEOUT_SECONDS:g}s"
+        if binary:
+            return subprocess.CompletedProcess(argv, 1, b"", message.encode("utf-8"))
+        return subprocess.CompletedProcess(argv, 1, "", message)
 
 
 def _shared():
@@ -214,12 +241,8 @@ def discover_committed_roots(
     """
 
     root = Path(git_root).resolve()
-    result = subprocess.run(
-        ["git", "ls-tree", "-r", "--name-only", base, "--"],
-        cwd=root,
-        text=True,
-        capture_output=True,
-        check=False,
+    result = _git_read(
+        ["git", "ls-tree", "-r", "--name-only", base, "--"], cwd=root
     )
     if result.returncode:
         raise CiuWorkspaceError(
@@ -238,12 +261,8 @@ def discover_committed_roots(
 
 
 def _tracked_blob(root: Path, base: str, relative: str) -> bool:
-    result = subprocess.run(
-        ["git", "cat-file", "-t", f"{base}:{relative}"],
-        cwd=root,
-        text=True,
-        capture_output=True,
-        check=False,
+    result = _git_read(
+        ["git", "cat-file", "-t", f"{base}:{relative}"], cwd=root
     )
     return result.returncode == 0 and result.stdout.strip() == "blob"
 
@@ -261,12 +280,8 @@ def _validate_committed_marker(root: Path, base: str, relative: str) -> None:
     later, after allocation; discovery must refuse a malformed committed blob
     before creating any linked checkout.
     """
-    result = subprocess.run(
-        ["git", "show", f"{base}:{relative}"],
-        cwd=root,
-        text=False,
-        capture_output=True,
-        check=False,
+    result = _git_read(
+        ["git", "show", f"{base}:{relative}"], cwd=root, binary=True
     )
     if result.returncode:
         raise CiuWorkspaceError(
