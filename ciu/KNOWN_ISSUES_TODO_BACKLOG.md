@@ -7425,7 +7425,7 @@ decoration. The cli-extended floor is 0.8.0. Multi-line prefix, colour,
 
 **Disposition (PKG-10, this branch — PARTIAL, unreleased, 2026-12-18).**
 The COVERAGE half is closed: `ciu/cmru.toml` `[steps.run-tests]` command 0 is now
-`["run-gate", "ciu-gate"]`, the lane `run-gate.toml` declares at
+`["run-gate", "ciu-gate", "--base", "origin/main"]`, the lane `run-gate.toml` declares at
 `[lanes.ciu-gate]` (environment `tester-unified`, assay lane `ciu-gate`, R0+R1+R3
 at the global `--cov-fail-under=100`). Measurement behind it, taken from the
 INSTALLED tools rather than from config: `run-gate --list` (run-gate 25.10.0) lists
@@ -7436,6 +7436,14 @@ needs a cmru wrapper, and `scripts/check_run_gate_wheel.py` left THAT command wi
 it (it compared the wheel installed inside tester-unified against the checkout, and
 that wheel no longer executes anything here; the enroll command keeps it). The lane
 refuses a dirty tree; a release worktree is clean.
+The comparison BASE is PKG-10 residue, measured live on 2026-12-18: the lane DELEGATES
+its base (`run-gate` will not derive one), and CMRU's isolated release candidate is a
+durable branch with NO upstream, so `cmru release ciu` failed its `run-tests` step with
+`lane 'ciu-gate' verdict NOT_RUN; reason no-base`, exit 3. The step therefore also names
+`--base origin/main` — a REF, not a SHA: the candidate's own fetch leaves `origin/main` at
+the commit the candidate was cut from, while a recorded SHA goes stale at the next
+candidate. The pinned argv test (`tests/tests/test_ciu_host_enroll.py`) and SPEC S18.9
+carry the same claim.
 The ENROLL half stays OPEN and is NAMED IN THE CONFIG, not dropped: command 1 still
 runs `cmru tester-gate --enable-docker`, because the `enroll` lane needs an isolated
 Docker daemon and choosing between a run-gate DinD sidecar and a host-mode lane on
