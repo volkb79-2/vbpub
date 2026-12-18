@@ -1480,6 +1480,19 @@ rules_text=''
 IFS= read -r -d '' rules_text < "$rules_file" || :
 printf -v prompt_text '%s\n%s' "$prompt_text" "$rules_text"
 printf -v continue_prompt '%s\n%s' "$continue_prompt" "$rules_text"
+# THE EXPECTED REPORT PATH IS TOLD TO THE AGENT, NOT ONLY CHECKED AFTERWARDS (AGC-64).
+# `--report` was validated (absolute, `:351`) and then checked for existence at the end (`:1810`),
+# but its value never reached any prompt: the agent learned the path ONLY from the caller's
+# hand-written brief, and a brief that names it RELATIVELY leaves the agent to choose its own
+# location inside the worktree -- write a complete report there and get stamped `NO-REPORT`
+# because the wrapper looked where it alone knew to look. Measured 2026-12-17 on two consecutive
+# runs by vbpub-ciu. It goes HERE, after the rule paragraph and before the yield block, so the
+# first launch AND the EMPTY-COMPLETION continuation carry it (both are built from these two
+# variables), and so does a review, whose report is equally checked at the end.
+if [[ -n $report_path ]]; then
+  printf -v prompt_text '%s\n%s' "$prompt_text" "Your report MUST be written to exactly this path, creating its directory if needed: $report_path"
+  printf -v continue_prompt '%s\n%s' "$continue_prompt" "Your report MUST be written to exactly this path, creating its directory if needed: $report_path"
+fi
 # The voluntary-YIELD block goes LAST in every implementer prompt, after the rule
 # paragraph: the rule paragraph forbids experiments and kills, and the yield
 # block tells the agent when to stop and what to write when it does. Both
