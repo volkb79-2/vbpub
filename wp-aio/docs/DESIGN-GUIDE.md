@@ -141,6 +141,25 @@ refuses rather than half-writing a site. The template carries no default for it:
 makes the job refuse, so a rendering harness that predates the option can never invent a number
 that disagrees with the shipped config.
 
+## Why the site must not be reachable before it is installed
+
+On a fresh volume the hostname serves `/wp-admin/install.php`, and WordPress makes the visitor who
+completes that form its administrator. Whoever reaches the site first therefore owns it, and a
+public host is claimed within minutes of resolving. **The stack must not be reachable until a site
+exists.** This hazard is the reason `init` publishes nothing (see the next section for the
+mechanism), not a side effect of it.
+
+An install that fails or never runs leaves no route to the site, so the failure is **closed, not
+open**: there is nothing to claim because there is nothing to reach.
+
+An edge guard was considered and rejected. `basicAuth` or an IP allowlist on the edge's router
+would not need a code change here, but it fails on three counts: it keeps a second credential in
+the edge's own configuration, it protects the installer *form* rather than the ability to become
+the administrator (so any bypass of the guard re-opens the takeover), and it would have to be
+switched off again afterwards by a step the edge does not own and cannot verify. The guard belongs
+where the fact is — in whether a route exists at all — so no credential and no timed exception is
+needed.
+
 ## Why the modes are an overlay plus a one-shot job
 
 `[deploy.modes.*]` (CIU-249 carve (a)) chooses a *template set*, so a mode can add a Compose service but cannot remove one and cannot remove a label: Compose merges labels and service lists instead of replacing them. "Publish nothing during `init`" therefore cannot be done from the overlay — the mode branch lives in `ciu.compose.yml.j2`, where **only** `ciu.mode.name == 'normal'` publishes: `init` and `configure` both render `wordpress` with **no** traefik label and **without** the ingress network. `configure` is private for the same reason as `init` — a publication issued before its one-shot has proved the cutover exposes an uninstalled or half-rewritten site — so `bootstrap.sh configure` runs the normal `ciu up` only after the configure receipt says `ok`. An unlabeled container that still joined the ingress network would be at the mercy of the edge's `exposedByDefault` setting, which is not ours to control.
