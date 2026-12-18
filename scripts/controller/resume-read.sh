@@ -90,6 +90,12 @@ CAP_PRIME=${RESUME_READ_CAP_PRIME:?RESUME_READ_CAP_PRIME is not set: it comes fr
 # derivation lives in the hook (see the header) and this script only asks it for the path.
 CAP_PLAN=${RESUME_READ_CAP_PLAN:?RESUME_READ_CAP_PLAN is not set: it comes from scripts/controller/.env.controller}
 CAP_BLOCK=${RESUME_READ_CAP_BLOCK:?RESUME_READ_CAP_BLOCK is not set: it comes from scripts/controller/.env.controller}
+# The OPT-IN headroom for a handover block (operator 2026-12-18, "both ways"). A SIBLING of the cap,
+# NEVER passed through fit_caps: it is printed only when RESUME_READ_BLOCK_EXTRA=1, so a role's
+# default read is byte-identical to before this existed. An absent knob is 0 (no extra), not a
+# failure -- this is the one place an absent default is the SAFE direction.
+CAP_BLOCK_EXTRA=${RESUME_READ_CAP_BLOCK_EXTRA:?RESUME_READ_CAP_BLOCK_EXTRA is not set: it comes from scripts/controller/.env.controller}
+[[ $CAP_BLOCK_EXTRA =~ ^[0-9]+$ ]] || CAP_BLOCK_EXTRA=0
 CAP_UPDATES=${RESUME_READ_CAP_UPDATES:?RESUME_READ_CAP_UPDATES is not set: it comes from scripts/controller/.env.controller}
 CAP_SECTION8=${RESUME_READ_CAP_SECTION8:?RESUME_READ_CAP_SECTION8 is not set: it comes from scripts/controller/.env.controller}
 CAP_DECISIONS=${RESUME_READ_CAP_DECISIONS:?RESUME_READ_CAP_DECISIONS is not set: it comes from scripts/controller/.env.controller}
@@ -198,7 +204,7 @@ omitted_names() {
 # below a cut that looked like a complete front-matter document. A slice WITHIN its cap prints
 # exactly what it always did (header, then the text, nothing else).
 emit() {
-  local path=$1 slice=$2 cap=$3 mode=${4:-head} bytes pct names
+  local path=$1 slice=$2 cap=$3 mode=${4:-head} extra=${5:-0} bytes pct names
   bytes=$(wc -c < "$TMP")
   bytes=${bytes//[[:space:]]/}
   printf '== %s [%s] (%s B, cap %s B) ==\n' "$path" "$slice" "$bytes" "$cap"
@@ -215,6 +221,16 @@ emit() {
       "$cap" "$bytes" "$pct" "${names:+ (omitted below: $names)}"
     head -c "$cap" -- "$TMP"
     printf '\n[... TRUNCATED: %s B omitted after the first %s B (cap); read the file for the rest ...]\n' "$((bytes - cap))" "$cap"
+    # BOTH WAYS (operator 2026-12-18): when the caller asked for the fuller handover read, print the
+    # tail this cap cut INSTEAD no -- the header line above still states the declared cap, so the
+    # judgement a successor reads is unchanged and only the accommodation is added. Bounded by the
+    # EXTRA knob (a sibling of the cap, deliberately NOT in fit_caps), so this can never grow a
+    # role's default read. Nothing is invented: these are the bytes already in the file.
+    if [[ ${RESUME_READ_BLOCK_EXTRA:-} == 1 && $extra == 1 ]]; then
+      printf '[... EXTRA (opt-in): the %s B after the cap, from the same file ...]\n' "$((bytes - cap))"
+      tail -c +"$((cap + 1))" -- "$TMP" | head -c "$CAP_BLOCK_EXTRA"
+      printf '\n[... EXTRA ended: at most %s B beyond the %s B cap ...]\n' "$CAP_BLOCK_EXTRA" "$cap"
+    fi
   fi
 }
 
@@ -259,7 +275,9 @@ resume_block() {
   number=$(sed -n "${start}p" -- "$file" | sed -E 's/^## RESUME HERE #([0-9]+).*/\1/')
   end=$(awk -v s="$start" 'NR > s && /^## / { print NR - 1; found = 1; exit } END { if (!found) print NR }' "$file")
   sed -n "${start},${end}p" -- "$file" > "$TMP"
-  emit "$file" "newest RESUME HERE #$number block, lines $start-$end" "$CAP_BLOCK"
+  # the 5th arg marks THIS slice eligible for the opt-in headroom (the 2nd arg is a LABEL, not a
+  # kind -- an earlier condition matched on the label and therefore never fired)
+  emit "$file" "newest RESUME HERE #$number block, lines $start-$end" "$CAP_BLOCK" head 1
   awk -v s="$start" -v e="$end" -v n="$number" \
     'NR >= s && NR <= e { next } $0 ~ ("^\\(#" n "[ )]") { print }' "$file" > "$TMP"
   if [[ -s $TMP ]]; then emit "$file" "update lines (#$number ...)" "$CAP_UPDATES" tail
