@@ -5563,7 +5563,9 @@ fails with `Missing required environment values ... CONTAINER_UID, DOCKER_GID, D
 
 ## CIU-143 — `ciu check` misses a Compose network that conflicts with CIU's workspace network
 
-**Status:** OPEN. Filed 2026-10-15 from the Topos PWMCP-instance deployment on CIU 7.16.0. Severity Medium. Type: bugfix. Related to S2.8, S8.3, and S13.4a.
+**Status:** **FIXED-gating** (2026-12-18, `f97e1755e`, branch `pkg15-refuse-and-measure`; filed 2026-10-15 from the Topos PWMCP-instance deployment on CIU 7.16.0). Severity Medium. Type: bugfix. Related to S2.8, S8.3, and S13.4a. **Residual, NOT in this package:** oracles 1 and 4 name the SINGLE-STACK path too, and it still runs no static preflight — `ciu check` accepts no `--dir` (its registry options are `--profile`/`--phases`/`--root-folder`/`--live`) and `ciu up --dir` is `engine.main`, which never calls `check_preflight`. That half is registry/adapter surface (a later package owns it); the stage itself is reachable for every profile-mode run, including `ciu up`'s own preflight.
+
+**Resolution (2026-12-18, `f97e1755e`).** A new `network-ownership` stage (`deploy._check_network_ownership`, wired into `_check_stack_config` right after the `compose-render` stage and its YAML parse, so the document is parsed once) reports the contradiction statically and side-effect-free: no hook runs, nothing is written, and Docker is never contacted (an autouse oracle fails the test if `procutil.docker` is called). The compared name is the one CIU itself prepares — `deploy.network_name` when declared, else the generated identity `network` fact, the same `deploy.network_name or facts.get("network")` precedence `ensure_workspace_network` resolves — and the compared field is the network's own rendered `name:`, never its Compose key (an entry without `name:` is created as `<project>_<key>` and cannot collide; flagging it would be a superset refusal). `external: true` (and `external:` as a mapping) is the accepted shape and is never flagged; a distinctly-named Compose-owned network is never flagged either. The finding names the stack, the network key, the Docker name, the source of the compared name (`deploy.network_name` or the generated identity network) and both fixes ("declare `external: true`", "give this Compose-owned network a different name"), and it is exit 2 like every other static stage. Oracles: `tests/tests/test_ciu_143_network_ownership.py` drives the REAL `action_check` for the three required arms (arm 1 fails and names everything, arm 2 `external: true` passes, arm 3 a distinct name passes) plus the negatives that keep it from crying wolf (absent `external` = the same ownership claim, a key-only entry, no `networks:` block, a null network body, a non-mapping `networks:` block, no declared name and no identity fact, and the identity-derived case). Controlled-wrong: disabling the finding turns six arms RED and leaves every negative green, i.e. the negatives do not depend on the finding existing. Profile-mode `ciu up` inherits the refusal through S13.4c's `check_preflight` (CIU-64).
 
 **Observed.** The Topos root sets `deploy.network_name` to its CIU-derived workspace network. Its `pwmcp-instance` stack renders that same name as the Compose `default` network with `external: false`. CIU ensures the workspace network before Compose starts; Compose then rejects the existing network because it lacks Compose's `com.docker.compose.network=default` label. `ciu check` passed, the image was pulled, and `ciu up --dir pwmcp-instance` failed only at `docker compose up` with the network-label error. A preceding plain `ciu up` with an empty default profile also created the workspace network and reported that no stacks were selected, but the direct stack command reproduces the ownership collision on its own.
 
@@ -9182,9 +9184,21 @@ a stale anchor made fatal; the first of two children picked) each turn it red.
 
 ## CIU-255 — a `repeat = "refuse"` refusal is evaluated PER STACK, so a profile-mode `ciu up` can deploy stack 1 and then refuse on stack 2
 
-**Status:** OPEN (filed 2026-12-17 by the PKG-8 implementer while shipping CIU-249 carve (b)):
-low severity, real · Related: CIU-249 carve (b), CIU-141 and CIU-200 (which both collect their
-refusals UP FRONT for exactly this reason)
+**Status:** **FIXED-gating** (2026-12-18, `5909caf0b`, branch `pkg15-refuse-and-measure`; filed
+2026-12-17 by the PKG-8 implementer while shipping CIU-249 carve (b)): low severity, real · Related:
+CIU-249 carve (b), CIU-141 and CIU-200 (which both collect their refusals UP FRONT for exactly this
+reason)
+
+**Resolution (2026-12-18, `5909caf0b`).** `deploy.mode_repeat_refusal_preflight` resolves the mode
+ONCE for the whole selection (from `profile.config`, the root's rendered global config, which is
+where `[deploy.modes.<name>]` is declared) and calls `mode_record.repeat_refusal(<stack>,
+mode.name, mode.repeat)` for EVERY selected stack that the engine would run a mode for — a shipped
+stack is skipped exactly as `run_shipped` skips it — collecting every refusal and raising one
+`ValueError` (exit 2) before the first stack starts. `action_deploy` calls it immediately after the
+selection-facts snapshot and before anything else in the phase loop; `engine.main_execution` keeps
+its own per-stack check unchanged as the second line of defence (that is what makes `ciu up --dir`
+safe). `--dry-run` is refused too, matching the engine's rule (the command itself is the repeat).
+Oracles: `tests/tests/test_ciu_255_mode_refusal_preflight.py` drives the REAL `action_deploy` loop and stubs only the boundary where containers would be created (`_run_stack`): two stacks with the second carrying a completed `repeat = "refuse"` record start NOTHING and exit 2 naming that stack; both stacks are named in one pass when both offend; an unreadable record refuses up front (indeterminate, S10.3 exit 2). Negatives: no completion fact, a completed `repeat = "allow"` mode, a completed DIFFERENT mode, a shipped stack with a record, and a root declaring no modes all deploy every stack. Controlled-wrong: removing the preflight call turns the three oracle arms RED, and the test's own no-preflight arm pins the entry's symptom exactly — stack 1 starts, then the engine's refusal arrives on stack 2. NOT proven here: a real profile-mode `ciu up` with two LIVE stacks on a Docker host; the arm above stubs the per-stack engine boundary, so the host-level acceptance remains to be run.
 
 **Why this is real.** `engine.main_execution` resolves the mode and evaluates the refusal before
 that STACK's first Docker mutation (SPEC S7.12), which is right for `ciu up --dir` but not atomic
