@@ -4803,3 +4803,58 @@ by losing a section; the `rustdesk` plan lost U1 and every `forbidden` line in i
 **Witness:** the fixture above as a test — a plan with a `forbidden` block past `RESUME_READ_CAP_PLAN`; assert the
 slice carries a notice ABOVE the cut (or a list of the omitted headings) and that the `forbidden` content is
 reachable from that notice alone.
+
+## AGC-72 — AGC-68's defect class in the PROSE its witness cannot see: three live sites named a subcommand their verb does not have
+
+**State:** FIXED, gating on a lane PASS (witness `agctl/tests/test_prose_names_no_missing_subcommand.py`
+added and mutation-tested; mutant KILLED) · **Severity:** low (nothing was broken, but a controller
+probing account readiness follows the docstring it is READING, not a `--help` page, and every one of
+these exits 2 on a verb that exists) · **Owner:** vbpub-agctl ·
+**Links:** `agctl/src/agctl/reseed.py` (module docstring), `agctl/src/agctl/cli.py`
+(`auth_reseed_view` docstring), `agctl/src/agctl/pi.py` (`all_accounts` docstring),
+`scripts/controller/ctl-restart-check.sh` (header comment),
+`agctl/tests/test_help_examples_parse.py` (the witness that CANNOT see this), and the new
+`agctl/tests/test_prose_names_no_missing_subcommand.py`
+
+**WHY THIS IS AGC-68's OWN DEFECT AND NOT A NEW ONE.** AGC-68 fixed seven `VerbSpec.examples`
+strings that named subcommands their verbs lacked, and closed with a registry-wide witness that
+every example PARSES. That witness walks `verb.examples` only. **A backticked command inside a
+docstring or a comment is read just as literally** and was left completely unwitnessed — so the
+class survived its own fix, in the one text the fix's witness structurally cannot reach.
+
+**MEASURED on `origin/main` `d311bd827` — three live sites, each a command a reader would copy:**
+| site | text | why it cannot run |
+|---|---|---|
+| `reseed.py` docstring | `agctl auth reseed --from-account <codex> --to-account <pi>` | `auth` IS a real verb; `reseed` is NOT a subcommand — `--from-account`/`--to-account` are its OPTIONS |
+| `cli.py` `auth_reseed_view` | `` `agctl auth reseed`: plan first …`` | same |
+| `pi.py` `all_accounts` | `pi auth check` and `agctl pi check` | `pi` is a TOP-LEVEL verb with **NO** subcommands |
+| `ctl-restart-check.sh:16` | `agctl auth reseed` (a shell comment) | same as the first |
+
+Verified against the REAL registry, not by reading the source: `build_cli()` →
+`'auth' in verbs: True`, `'reseed' in verbs: False`, `auth` has no `delegate`. So the claim
+"auth has no subcommands" is measured; a reader who typed either form got exit 2.
+
+**THE WITNESS — deliberately NARROW, because a broad scan manufactures findings.** It matches only
+a backticked `` `agctl <verb> <word>` `` where `<word>` is not an option (`-…`), not a placeholder
+(`<…>`), not an elision, and **not an ALTERNATION containing `|`**. That last exemption is load-bearing
+and was measured: without it the scan reported `agctl skills install|check|list|uninstall`, which is
+CORRECT as written (all four are real subcommands). **My first draft of the scan produced that false
+positive** — the "a probe's own grid manufactures false negatives" trap in its positive form, recorded
+here so the next reader keeps the exemption. With it, the scan reports **0** on the shipped tree.
+
+**THE WITNESS IS MUTATION-TESTED, and it caught my own bad case.** Reintroducing the original
+`agctl pi check` line makes it FAIL with `src/agctl/pi.py:213: agctl pi check — 'pi' has no
+subcommand 'check' (real: NONE)`; restoring makes it pass. It also caught a defect in my own test
+data first: I had asserted `` `agctl auth reseed …` `` was CLEAN, and it is not — an elision after a
+missing subcommand is still the missing subcommand. The assertion was wrong, not the code, so the
+assertion changed to `` `agctl auth …` ``. A second test feeds the scanner the shapes it exists to
+catch, because **a regex that matches nothing reports every tree clean** — the vacuous-green trap.
+
+**A CORRECTION NOTE MUST NOT SPELL A RUNNABLE WRONG COMMAND.** My first fixes wrote the broken form
+back into the prose while explaining it ("the docstring said `agctl auth reseed`"), which re-created
+the defect the note was fixing — the scan flagged my own notes. Each site now says "appended a
+`reseed` subcommand" instead of reproducing it. That is a rule for future correction notes, not just
+this ticket.
+
+**Related:** AGC-68 (the same class, in `examples` — closed and merged `51ac46244`). Not a
+duplicate: this is the surface AGC-68's witness cannot walk, and its fix is the walk.
