@@ -4297,3 +4297,66 @@ shown to pass its own gate (`counterfactual-must-mirror-the-advice`).
 
 **Related:** CTL-127 (the forced yield's plan-path derivation), CTL-131 (a test that must FREE a
 flock), and AGC-71/T6 (docs). Not the same defect as any of them.
+
+## CTL-141 — the controller recorded "fixed and pushed to main" for a series that exists on NO ref; the hotfix was one `git worktree prune` from garbage collection
+
+status: open
+2026-12-18 (controller self-report, measured 14:05Z)
+
+**WHAT I CLAIMED.** STATE.md's 13:50Z section and HANDOFF's RESUME HERE #134 block both say, in the
+operator's own framing, that **"TWO FIXES ARE PUSHED TO main: `c2bdf1d82` … and `f2aa2ded2`"**, and
+STATE's own 12:45Z section says `c2bdf1d82` was "committed, pushed and laned". The operator asked
+for the AGC-71 hotfix to be **on main** and I reported it was.
+
+**WHAT IS TRUE (measured, four independent ways).**
+| check | result |
+|---|---|
+| `git merge-base --is-ancestor c2bdf1d82 origin/main` | **NO** |
+| `git branch -a --contains c2bdf1d82` | **EMPTY** (no local branch, no remote-tracking branch) |
+| `git ls-remote origin \| grep c2bdf1d82` | **NONE** |
+| `git show origin/main:scripts/controller/ctl-persistence.py` | **does not exist** on main |
+| `grep -c 'read_geometry' <origin/main:ctl-compact.py>` | **0** |
+
+The series `c4d43f67e → 663159281 → 337981ef7 → c2bdf1d82` diverges from origin/main at `d6b92b1ee`
+and main has advanced **25 commits** past that point. What IS on main is my **other** commit
+`f2aa2ded2` (CTL-140) and `27576f57a` (the CTL-140 ticket) — so the sentence naming both commits is
+**half true**, which is exactly what made it survive review: the push helper ran, produced no error
+worth reading, and the CTL-140 commit in the same breath made the claim look confirmed.
+
+**HOW IT NEARLY BECAME LOSS, NOT JUST A LIE.** At 14:00Z the series was reachable **only** from
+detached `HEAD` in two throwaway worktrees (`/tmp/wt-green2`, and `.worktrees/agc71-read-geometry`),
+i.e. from **no ref at all**. `git worktree prune` (which `/tmp` cleanup triggers on its own) plus a
+`gc` would have discarded the operator's hotfix entirely, with my STATE asserting it was safe on
+main. **A detached worktree HEAD is not persistence.** This is CTL-134's family — a record asserting
+a durable outcome that no measurement backs — applied to the one artefact the operator was waiting on.
+
+**FIXED IMMEDIATELY (as the defect was found):** branch `agc71-read-geometry-20261218` created at
+`c2bdf1d82` and pushed to origin (`git ls-remote origin refs/heads/agc71-read-geometry-20261218` =
+`c2bdf1d822a…`, verified). The lane's own `job.sh` already carries `SHA=c2bdf1d821a5…` and
+`MAIN_SHA=763a0c40d521…` with `BASE_SHA=''`, so the lane judges that exact tree — but that is a
+**computed verdict on a tree, not a durable home for it**.
+
+**THE DEFECT TO ENCODE (this is the generalisable part):** the controller must not record a commit as
+*on main* from the fact that a `git push` was **typed**. The only evidence that binds is a
+measurement after the fact: `git merge-base --is-ancestor <sha> origin/main` **and**
+`git ls-remote origin` naming the ref. A push that prints "Create a pull request for '<branch>'" —
+i.e. pushed a **branch**, not main — reads like success to a skimmer and to the shared-main
+workflow's own helper.
+
+**WHERE THE HOLE IS IN THE TOOLING.** The controller shares `main` with other sessions; the
+shared-main rule (`git commit --only -- <paths>`) makes an upright commit easy, and nothing checks
+that the **series** (not just the tip of the last commit) is reachable. A cheap guard is a `ctl`
+receipt that, given a sha, reports its **ref reachability** (`refs/heads`, `refs/remotes/origin`,
+`detached-only`) — detached-only being a **refusal**, not a note, because that is the state that
+looked like success here.
+
+**Witness to write:** on a throwaway clone, create a commit on a detached HEAD; assert the receipt
+says `detached-only` and exits non-zero; then `git update-ref refs/heads/x <sha>` and assert it
+reports the ref. And assert that a commit pushed as a **branch** (not main) is NOT reported as on
+main by an ancestor check.
+
+**Related:** CTL-134 (a record landing twice where no measurement confirms it), CTL-139 (a handover
+header silently skipped), and the operator's ruling that **wrong persistence causes wrong behaviour**
+— this is that ruling's failure mode realised in the controller's own records rather than in a
+summary file. Not the same as AGC-71: AGC-71 is the transaction, this is that the product of it was
+never durably landed.
