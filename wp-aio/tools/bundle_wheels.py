@@ -62,7 +62,14 @@ FIRST_PARTY = frozenset({"ciu", "cli-extended"})
 # bundle builds but the stack cannot install, so `stage` refuses it here rather
 # than after a quieter failure on the operator's host. Kept in step with the
 # header comment of requirements-bundle.txt by tests/test_release_contract.py.
-CIU_MODE_FLOOR = "7.29.0"
+#
+# 7.30.0 (not 7.29.0): a VENDORED ciu must resolve ITS OWN project root
+# (CIU-254). Until 7.30.0 a bundle installed as documented -- `bin/wp-aio init`
+# from the instance root, no `cd` -- refused `[no-ciu-root]`, because root
+# resolution only looked at `--root-folder` or ABOVE the caller while the
+# vendored root sits BELOW it. `wp-aio-v0.1.0` shipped 7.29.0 and hit exactly
+# that failure on a fresh host, which is why the floor moved with this release.
+CIU_MODE_FLOOR = "7.30.0"
 MIN_AGE_DAYS = 14
 PLATFORMS = (
     "manylinux2014_x86_64",
@@ -167,9 +174,13 @@ def render_requirements(resolved: Mapping[str, tuple[str, str]]) -> str:
         f"# Sources: ciu/pyproject.toml and libraries/cli-extended/pyproject.toml.",
         f"# Resolved for CPython 3.13 x86_64 glibc with a {MIN_AGE_DAYS}-day upload buffer.",
         f"# ciu >={CIU_MODE_FLOOR} is REQUIRED: bootstrap.sh drives `ciu up --mode init`",
-        "# and `ciu up --mode configure` (CIU-249 carve (a), commit 52606c4f6). A ciu",
-        "# below that floor has no --mode flag, so a bundle built on it installs and",
-        "# then cannot install WordPress. tools/bundle_wheels.py stage refuses it.",
+        "# and `ciu up --mode configure` (CIU-249 carve (a), commit 52606c4f6), and a",
+        "# VENDORED ciu must resolve its own root (CIU-254, 7.30.0). A ciu below that",
+        "# floor installs and then cannot complete `init`. tools/bundle_wheels.py",
+        "# stage refuses it.",
+        "# The ciu wheel itself carries NO freshness buffer: it is a first-party tool of",
+        "# this estate, fetched as the latest `ciu-v*` release. The 14-day buffer above",
+        "# applies only to the third-party PyPI closure below.",
         *[
             f"{resolved[canonical][0]}=={resolved[canonical][1]}"
             for canonical in sorted(resolved)

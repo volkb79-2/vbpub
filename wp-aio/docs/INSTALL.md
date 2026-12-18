@@ -48,9 +48,13 @@ host port**: the host-side edge owns 80/443 and routes the configured domain set
   platform wheels do not match the interpreter.
 - DNS for the name(s) you configure, pointing at this host, and a firewall (host and provider)
   that admits the edge's 80/443.
-- A released `ciu` that carries `ciu up --mode` (**> 7.28.0**; the first release with it is
-  `7.29.0`, CIU-249 carve (a)). `bootstrap.sh init` and `configure` are CIU modes, so a
-  bundle built on an older released ciu installs but cannot install WordPress; see 7.
+- A released `ciu` at or above **7.30.0**. Two separate requirements landed in two releases:
+  `ciu up --mode` arrived in `7.29.0` (CIU-249 carve (a)), and a VENDORED ciu resolving its OWN
+  project root arrived in `7.30.0` (CIU-254). The second one matters here: before 7.30.0, running
+  the documented `bin/wp-aio init` from the instance root refused `[no-ciu-root]`, because root
+  resolution only looked at `--root-folder` or above the caller's directory while this bundle's
+  CIU root sits below it. A bundle built on an older released ciu installs and then cannot
+  complete `init`; see 7.
 
 ## 3. Install
 
