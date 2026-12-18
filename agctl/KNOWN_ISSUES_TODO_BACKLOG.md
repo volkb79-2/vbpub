@@ -4647,3 +4647,83 @@ not exist — `agctl/src/agctl/cli.py:366` ("`agctl auth reseed`"), `agctl/src/a
 ("`agctl pi check`") and `agctl/src/agctl/reseed.py:3` ("`agctl auth reseed --from-account …`") —
 because this unit's source scope was the seven example strings; correcting prose that no test reads
 is a separate, reviewable edit.
+
+## AGC-69 — a controller role whose governed project lives in ANOTHER repository has no first-class project root: `ctl new` cannot name it and no verb consumes it
+
+**State:** OPEN, MEASURED 2026-12-18 while bootstrapping the `rustdesk` controller role on operator request ·
+**Severity:** medium (the role can be created by writing STATE.md by hand, but nothing records or consumes the governed
+tree, so every reader — `resume-read.sh`, a successor, an implementer's brief — must carry it in prose) ·
+**Owner:** vbpub-agctl · **Links:** `ctl-new.py:26-36` (`repo_root()` requires `scripts/controller/ctl` AND
+`account-home.py` in the directory it names), `ctl-new.py:39-45` (`state_root()`, `--state-dir` verbatim),
+`resume-read.sh:146-148` (`state_dir()`; `RESUME_READ_STATE` wins), `resume-read.sh:59` (`REPO`,
+`RESUME_READ_REPO`), CTL-136 (the gate half), AGC-70 (the account refusal met on the same bootstrap)
+
+**Measured.** The operator asked for a role governing `/workspaces/vbpro/rustdesk-downloader`, an EXTERNAL checkout
+(`volkb79-2/vbpro`), with the controller session rooted in `/workspaces/vbpub` because that is where the kit, the
+harness launchers and the account registry live. Findings:
+- The **STATE root is already decoupled**: `--state-dir` takes any path, and `resume-read.sh` honours
+  `RESUME_READ_STATE`. Verified by the peer (vbpub-agctl) and by reading `state_dir()`.
+- The **governed tree is NOT modelled at all**. `ctl new --repo-root` does not mean the project: `repo_root()` requires
+  the kit's own markers in that directory and refuses any other checkout (`account-home.py is missing from this
+  checkout`). There is no `project_root` key any verb consumes; both backlogs and both `CHANGES.md` were searched and
+  nothing was filed in this space before this entry.
+- Consequence: the role was created by writing STATE.md directly (`resume-read.sh:118-127` makes the file authoritative
+  — it prints `'rustdesk' is not a readable role. To START one, write .controller-state/<role>/STATE.md first`), and
+  the governed root is carried as a `**Governed root:** <abs>` line that nothing reads.
+
+**Wanted.**
+1. A **first-class project-root field** written by `ctl new` (or a documented convention the verb prints), machine-read
+   rather than prose, so a successor and the gate (CTL-136) read the same fact.
+2. A **verb that CONSUMES it** — at minimum a readback (`ctl new`/`ctl status`/`resume-read.sh` printing the governed
+   root with its repository and default branch), so the field is not a decorative line. File the consumer in the same
+   change: a field no code reads is the "config a reader cannot act on" class this backlog keeps recording.
+3. **`ctl new --repo-root` help must stop implying it names the project.** Either rename it to `--kit-root` or say
+   plainly that it is the KIT checkout used for the launch line and refuses any tree without `account-home.py`.
+4. Do NOT "fix" this by copying the kit into the external repo: that creates two drifting kits and defeats the single
+   `scripts/controller/` writer rule.
+
+**Witness:** a fixture external checkout with no kit files; `ctl new <role> --state-dir <tmp> --account <label>`
+records the governed root from an explicit `--project-root` argument; `resume-read.sh <role>` prints the recorded root;
+a second run with a DIFFERENT root for the same role name is refused (one role, one governed tree).
+
+**Interim used in the field (not a fix):** role state written directly into vbpub's `.controller-state/rustdesk/`
+with a `**Governed root:**` fact line; `resume-read.sh rustdesk` reads it correctly from the vbpub checkout.
+
+## AGC-70 — `ctl new --account` cannot launch ANY Open Design label: the login probe returns `unknown` and the launcher treats "cannot be probed" as "not logged in"
+
+**State:** OPEN, MEASURED 2026-12-18 (`ctl new rustdesk --account opendesign:volker` exits 2 on this host) ·
+**Severity:** high (the estate's own first-grade decision is to run Open Design account sessions as Claude; the one verb
+that creates a role refuses every such account) ·
+**Owner:** vbpub-agctl · **Links:** `ctl-new.py:93-99` (`claude_login_state()` returns `"unknown"` for any label whose
+prefix is not `anthropic`), `ctl-new.py:~283` (the refusal `login: unknown; refusing to launch an account whose live login
+is not confirmed`), `account-home.py --list` (`opendesign:volker` has provider `opendesign_volker` and an EMPTY home), AGC-59
+
+**Measured.**
+```
+$ ctl new rustdesk --account opendesign:volker
+ctl new: account 'opendesign:volker' login: unknown; refusing to launch an account whose live login is not confirmed
+(no live identity probe exists for this Open Design gateway account). Current Claude status:
+anthropic:subscription login: unknown; opendesign:github2 login: unknown; opendesign:volker login: unknown.
+```
+`claude_login_state` has exactly two outcomes for a non-`anthropic` label: `unknown`, and the caller refuses anything not
+`logged in`. The operator launches this session with `CLAUDE_OD_ACCOUNT=volker claude-od`, i.e. a real, working Open
+Design gateway account, and the registry prints its legitimate label. So the verb refuses the account the operator is
+actually using, and the only label it would accept by name (`anthropic:subscription`) is not the account in use.
+
+**Why the conflation is the defect, not a missing probe.** "No local reader can prove the gateway accepts this key right
+now" and "this account is not logged in" are DIFFERENT facts, and a tool that cannot express the first renders it as
+the second — the same filter-narrower-than-its-condition class AGC-59 records. A refusal whose message claims
+"not logged in" for an account that is demonstrably working sends the caller looking for a login problem that does not
+exist.
+
+**Wanted.**
+1. A distinct **`unprobed`** state for gateway accounts, **launchable** when the caller acknowledges it explicitly
+   (a flag such as `--allow-unprobed`, or accept `--account` with a printed warning), while `not logged in` (a probed
+   negative) still refuses.
+2. **Never fabricate `logged in`** for an unprobeable route, and do not weaken the `anthropic` probe to achieve the
+   restructure.
+3. The printed launch line records the label (`opendesign:volker`) and the later `ctl`/`resume` paths do not re-probe,
+   so a stale probe cannot lock the session out afterwards (verified: the label is recorded, not re-probed).
+4. **Witness:** a fixture registry with an `opendesign:*` row; assert (a) `ctl new` without the acknowledgement refuses
+   naming `unprobed` (not "not logged in"), (b) with the acknowledgement it creates the role and prints the exact label,
+   (c) an `anthropic:*` row whose probe says `loggedIn: false` still refuses.
