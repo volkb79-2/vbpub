@@ -4119,6 +4119,8 @@ slot.
 
 ## CTL-137 — `ctl compact` certifies a payload against the cap it READ, not the cap a successor's reader USES: its `within_cap` is a lie whenever `fit_caps` scaled the role down
 
+`implemented-in:` `c2bdf1d82` (ONE cap authority; the receipt now certifies against the EFFECTIVE cap `fit_caps` produces, not the declared one it read.)
+
 **State:** OPEN, MEASURED 2026-12-18 on the controller's own compaction receipt · **Severity:** high (the verb whose
 one job is to tell a controller "your persistence is inside its cap" reports `true` about a file the successor is
 already reading cut) · **Owner:** controller · **Links:** `ctl-compact.py:183-197` (`read_caps`, three `RESUME_READ_CAP_*`
@@ -4146,6 +4148,8 @@ effective 2625 cap; assert a role with no `DECISIONS.md` (no scaling) still repo
 cannot be "always print the smaller number".
 
 ## CTL-138 — the persistence notifier speaks a different vocabulary than the reader: it reports `plan.yaml` ZERO times, uses a 24576 B whole-file threshold that is not a read cap, and resolves a role's STATE.md to a different FILE than `resume-read.sh`
+
+`implemented-in:` `c2bdf1d82` (the notifier calls the SAME authority (`ctl-hygiene.sh`'s `effective_cap` delegates to it), so it speaks the reader's vocabulary and reports the role's plan.yaml instead of zero times.)
 
 **State:** OPEN, MEASURED 2026-12-18 · **Severity:** high (the only notifier aimed at controller persistence is silent
 about the worst instance and reports a file no successor reads) · **Owner:** controller · **Links:**
