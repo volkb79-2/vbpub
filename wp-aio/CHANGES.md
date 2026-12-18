@@ -4,6 +4,18 @@
 
 <!-- cmru: release history -->
 
+## [0.1.3] - 2026-12-18
+<!-- cmru: generated -->
+<!-- cmru: source-end=a3f00b0f14ff6cca92c9e5c869aaf4e70f204f92 -->
+
+### Fixed
+- fix(wp-aio): derive the edge router name per instance, and forbid a router-level tls label (0d1a62a54)
+
+### Documentation
+- docs(wp-aio): a consumer quickstart, the credential map, a fuller restore walkthrough, and a developer guide (a3f00b0f1)
+- docs(wp-aio): a plain `ciu up` is NOT the steady-state publish once a domain set is configured (df4d1b9ef)
+
+
 ## [0.1.2] - 2026-12-18
 <!-- cmru: generated -->
 <!-- cmru: source-end=b785d4924c3e02683a05effc0699c863ab20de76 -->
