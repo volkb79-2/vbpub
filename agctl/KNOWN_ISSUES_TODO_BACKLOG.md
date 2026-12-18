@@ -4375,6 +4375,53 @@ its thresholds in `context-policy.json` so two readers cannot disagree.
   design decision for the fix, but today this script is a WAR TOWER: it pings an idle pane and writes
   nothing that would make a session schedule its own next wakeup.
 
+
+**MEASUREMENT 2026-12-18 (this changes the shape of the fix — read before implementing).** The
+TTL is ALREADY RECORDED, per record, inside the transcript, and it is already per-model. Scanning
+130 Claude session files under `~/.claude/projects/*/*.jsonl` and counting every assistant record
+carrying the field — **170,325 records** — the distribution is:
+
+```text
+('5m', 'deepseek-v4.1-flash-eco')   79,658      ('1h', 'claude-sonnet-5-5')  68,938
+('5m', 'deepseek-v4-pro')                4      ('1h', 'claude-opus-5-5')    21,272
+('5m', 'deepseek-v4-flash')              2      ('1h', 'claude-fable-5-2')      403
+                                                ('1h', 'claude-opus-4-5')        44
+                                                ('1h', 'claude-haiku-5-5')        4
+```
+
+The field names, on a real record (`type: "assistant"`), are **`promptCacheRequested`** (`"5m"` /
+`"1h"`) and **`requestedModel`**, beside `requestRef`, `madeBy`, `effort`, `perTurnEffort`,
+`promptCacheRequested` and `timestamp`. So:
+
+1. **A per-record TTL is a MEASUREMENT, not a guess.** `ctl-keepalive.sh` does not need a new
+   config table to learn a session's TTL — the session's own trace says it. What it needs is to
+   READ the field it already reads past.
+2. **The current global pair is wrong for exactly the class the operator named.** DeepSeek
+   sessions request `5m`; every Claude model requests `1h`. `KEEPALIVE_IDLE_MIN/MAX`
+   (3300/3540) is the `1h` family and is applied to BOTH, so the DeepSeek half is judged against
+   a window it never asked for.
+3. **`promptCacheRequested` is what the caller ASKED FOR, and is a LOWER BOUND — not the lifetime.**
+   The operator's provider-log observation is that opendesign DeepSeek is still cached after ~3 h
+   despite requesting `5m`, and their safe ping age is ~1 h55 m. A fix that pings at
+   `5m` minus epsilon would ping far too often and pay for warmth that was never at risk. So the
+   persisted value must separate two facts that are NOT the same number: `billed/requested` (from
+   the trace) and `observed safe ping age` (empirical, per provider). Neither may be derived from
+   the other, and an absent one is UNKNOWN and legal.
+4. **The anchor is still wrong independently of the TTL.** `analyze` (`ctl-keepalive.sh:77-115`)
+   takes the anchor from `type == "assistant"` — the RESPONSE record, so its timestamp is when the
+   response ARRIVED, not when the request was SENT. The record carrying `promptCacheRequested` is
+   the same record, so on this harness the call time is **not available in the trace**; the honest
+   fix is to say so and use the response time with an explicit, bounded margin, rather than to
+   claim a call timestamp that no field provides. (Verified: `grep -c` for `promptCacheTtl`,
+   `lastMainThreadRequestAt`, `lastMainThreadCacheTtlMs` and `prompt_cache_ttl_reason` across this
+   session's own transcript all return **0** — the harness's process-local TTL bookkeeping is
+   never persisted, so it cannot be read by a helper either.)
+
+**Reviewer note for whoever implements:** dropping `DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110` as
+"dead code" would delete the one number the operator gave us. It is dead as a CONSTANT because no
+control path reads it; it is live as a REQUIREMENT. The fix should turn it into configuration
+keyed by provider/model (or by the observed-lifetime it stands for), never just remove it.
+
 **Not to be done here:** a TTL value for openai-codex must NOT be invented. The operator said it cannot
 be tested now; the correct behaviour is unknown-and-legal until a measurement exists, and the record
 should say which providers are MEASURED and which are unknown.
