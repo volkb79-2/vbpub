@@ -470,6 +470,35 @@ contains "$O" 'TRUNCATED: the first' 'the tail cut is marked visibly'
 rr main RESUME_READ_CAP_BLOCK=40 RESUME_READ_CAP_UPDATES=30
 contains "$O" "RESUME HERE #2 block" 'a capped block keeps its header'
 contains "$O" 'TRUNCATED' 'a capped block is marked'
+# --- BOTH WAYS (operator 2026-12-18): the handover block may be read FULLER on request ------------
+# The declared cap keeps its value and stays in `fit_caps`; a SIBLING knob (`CAP_BLOCK_EXTRA`) is
+# deliberately NOT in `fit_caps`, so it can never grow any role's default read. It is printed only
+# when the caller also sets `RESUME_READ_BLOCK_EXTRA=1`. The fixture is truncated by SHRINKING the
+# cap, not by growing the file: the existing fixture block then overflows for real, which is what
+# makes this a witness rather than a skip. (The first attempt at this witness grew the fixture and
+# broke the `lines 6-9` header assertion at :103 -- CTL-143.)
+rr main RESUME_READ_CAP_BLOCK=40 RESUME_READ_CAP_UPDATES=30
+cp -- "$O" "$ROOT/extra-off"
+not_contains "$O" '[... EXTRA' 'the opt-in tail is printed WITHOUT the opt-in flag'
+not_contains "$O" 'BODY-LINE-TWO' 'the capped block is cut exactly where the cap says'
+# the knob ALONE is inert: setting it without the flag is byte-identical to the default read
+rr main RESUME_READ_CAP_BLOCK=40 RESUME_READ_CAP_UPDATES=30 RESUME_READ_CAP_BLOCK_EXTRA=400
+cmp -s "$O" "$ROOT/extra-off" || fail 'an EXTRA knob with no opt-in flag changed the default read'
+# the opt-in prints the bytes the cap cut, and the DECLARED cap it was judged against still shows
+rr main RESUME_READ_CAP_BLOCK=40 RESUME_READ_CAP_UPDATES=30 RESUME_READ_BLOCK_EXTRA=1 RESUME_READ_CAP_BLOCK_EXTRA=400
+contains "$O" 'cap 40 B' 'the opt-in read still states the declared cap'
+contains "$O" 'BODY-LINE-TWO' 'the opt-in prints the tail the cap cut'
+contains "$O" '[... EXTRA ended: at most 400 B beyond the 40 B cap ...]' 'the opt-in states its own bound'
+contains "$O" 'TRUNCATED' 'the opt-in keeps the truncation notice, so the cut is still visible'
+not_contains "$O" 'LATER-SECTION-MARKER' 'the opt-in stops at the block, never at the file'
+# the tail is BOUNDED by the sibling knob, not by whatever the file happens to hold
+rr main RESUME_READ_CAP_BLOCK=40 RESUME_READ_CAP_UPDATES=30 RESUME_READ_BLOCK_EXTRA=1 RESUME_READ_CAP_BLOCK_EXTRA=30
+contains "$O" '[... EXTRA (opt-in)' 'a small bound still prints the extra markers'
+not_contains "$O" 'BODY-LINE-TWO' 'the extra tail is cut at the sibling knob, not at the file end'
+# a slice that does NOT overflow gains no extra: the flag is eligible per-SLICE, and a condition on
+# the slice LABEL would never fire (the label is text, not a kind -- measured defect)
+rr main RESUME_READ_CAP_BLOCK=100000 RESUME_READ_BLOCK_EXTRA=1 RESUME_READ_CAP_BLOCK_EXTRA=400 RESUME_READ_TOTAL=0
+not_contains "$O" '[... EXTRA' 'a within-cap block grows no opt-in tail'
 rr main RESUME_READ_CAP_PRIME=100000
 [[ $(grep -c 'TAILPART' "$O") == 1 ]] || fail 'a slice under its cap is not printed whole'
 # The caps are CONFIGURATION, so a host sets them in controller.local.env instead
