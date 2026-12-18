@@ -512,11 +512,17 @@ PY
 controller_policy_keepalive_window() {
   # $1/$2 = provider and requestedModel from the same assistant record.
   # Returns `<first eligible age> <last eligible age>`, or `unknown` when the
-  # exact route has no empirical policy. Malformed policy is an error, never a
-  # guessed default. The response timestamp margin is deducted from the
-  # observed safe age before deriving the window.
+  # route has no empirical policy. A REAL assistant record carries NO `provider`
+  # field (measured: 65 transcripts, 24,117 assistant records, provider on none),
+  # so an absent provider (`unknown` or empty) is the production shape and does
+  # not refuse the route: the model then resolves ONLY when exactly one provider
+  # claims it, and an unclaimed or multiply-claimed model stays `unknown`. A
+  # provider that IS present is looked up exactly and never falls back to the
+  # model-only rule. Malformed policy is an error, never a guessed default. The
+  # response timestamp margin is deducted from the observed safe age before
+  # deriving the window.
   local provider=${1-} model=${2-} policy_file window
-  if [[ -z $provider || -z $model ]]; then printf 'unknown\n'; return 0; fi
+  if [[ -z $model ]]; then printf 'unknown\n'; return 0; fi
   policy_file=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/context-policy.json
   window=$(python3 -I - "$policy_file" "$provider" "$model" <<'PY'
 import json
@@ -535,13 +541,21 @@ keepalive = controller.get("keepalive") if isinstance(controller, dict) else Non
 observed = keepalive.get("observed") if isinstance(keepalive, dict) else None
 if not isinstance(observed, dict):
     raise SystemExit(f"{path}: controller.keepalive.observed must be an object")
-provider_rows = observed.get(provider)
-if provider_rows is None:
-    print("unknown")
-    raise SystemExit(0)
-if not isinstance(provider_rows, dict):
-    raise SystemExit(f"{path}: controller.keepalive.observed.{provider} must be an object")
-entry = provider_rows.get(model)
+for name, rows in observed.items():
+    if not isinstance(rows, dict):
+        raise SystemExit(f"{path}: controller.keepalive.observed.{name} must be an object")
+if provider not in ("", "unknown"):
+    # An exact route: a provider the record names is never widened to a model-only guess.
+    entry = observed[provider].get(model) if provider in observed else None
+else:
+    # The production shape: no provider on the record. Accept the model only when ONE provider
+    # claims it; zero claimants or a second claimant is unknown, never a guessed window.
+    claimants = [name for name in observed if observed[name].get(model) is not None]
+    if len(claimants) != 1:
+        print("unknown")
+        raise SystemExit(0)
+    provider = claimants[0]
+    entry = observed[provider][model]
 if entry is None:
     print("unknown")
     raise SystemExit(0)
