@@ -1264,3 +1264,35 @@ narrow:
 - **No lifecycle, no release.** The controller kit is validation tooling, not a
   release lane (see "Keep validation in the registered gate"), so the script is
   a script with a shell test and no packaging.
+
+## Keepalive age uses the observed route policy
+
+`promptCacheRequested` records what the caller asked for and is only a lower bound on cache lifetime. It is not a safe
+ping age: a `5m` request can still be cached hours later. The keepalive therefore keeps the transcript's requested
+value separate from `context-policy.json`'s empirical `observed_safe_ping_age_seconds`, keyed by provider and
+`requestedModel`.
+
+**A real assistant record carries no `provider` field**, and that is a measured fact, not a guess: across 65 transcripts
+and 24,117 assistant records, `requestedModel` appears on 24,081, `promptCacheRequested` on 24,073 and `provider` on
+NONE. The provider is therefore a REFINEMENT, never a requirement. When the record names one, the policy looks up that
+exact `observed[provider][model]`. When it does not, the route resolves by `requestedModel` alone -- and only because
+exactly one provider claims that model (`deepseek-v4.1-flash-eco` -> opendesign; `claude-sonnet-5-5`, `claude-opus-5-5`
+and `claude-haiku-5-5` -> anthropic). Zero claimants and two claimants both mean `unknown`, logged as
+`ttl unknown; keepalive not armed for this route`, so ambiguity is refused rather than guessed, and a named provider
+never falls back to the model-only rule. The suite's default assistant fixture emits no provider either: a fixture that
+FABRICATED the field made an earlier version of this policy look green while it armed nothing in production. Rejected:
+requiring the provider field the transcript never writes (that is what disabled the watcher on the branch that first
+added this policy, rather than on `main`, which is uniformly wrong the other way -- one window for every route), and
+joining on `api-request-route` records, which carry transport labels but no `requestId` and are absent from every
+claude-model session.
+
+The selected assistant record's timestamp is response-arrival time, not call time; the transcript has no persisted
+call timestamp. The policy reserves a bounded `response_anchor_margin_seconds` and then opens a configured
+`window_seconds` before the observed safe age. Open Design DeepSeek is configured at 6900 s observed safe age, 300 s
+margin and 600 s window, so the eligible response age is 6000-6600 s (100-110 min). Anthropic's model entries are
+configured policy whose numbers currently preserve the PRIOR 3300-3540 s (55-59 min) range: 3600 s observed age, 60 s
+margin and 240 s width. They are configuration, not a legacy constant the code still holds -- the script no longer
+contains one. The named 110/100-minute DeepSeek values remain in
+`ctl-keepalive.sh` as operator provenance; the suite asserts that the
+policy-derived endpoints still match them. Rejected: deriving the ping age from the requested TTL, inventing a call
+timestamp, or silently applying one provider's age to an unmeasured route.

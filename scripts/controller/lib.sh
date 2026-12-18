@@ -509,6 +509,78 @@ PY
   printf '%s\n' "$value"
 }
 
+controller_policy_keepalive_window() {
+  # $1/$2 = provider and requestedModel from the same assistant record.
+  # Returns `<first eligible age> <last eligible age>`, or `unknown` when the
+  # route has no empirical policy. A REAL assistant record carries NO `provider`
+  # field (measured: 65 transcripts, 24,117 assistant records, provider on none),
+  # so an absent provider (`unknown` or empty) is the production shape and does
+  # not refuse the route: the model then resolves ONLY when exactly one provider
+  # claims it, and an unclaimed or multiply-claimed model stays `unknown`. A
+  # provider that IS present is looked up exactly and never falls back to the
+  # model-only rule. Malformed policy is an error, never a guessed default. The
+  # response timestamp margin is deducted from the observed safe age before
+  # deriving the window.
+  local provider=${1-} model=${2-} policy_file window
+  if [[ -z $model ]]; then printf 'unknown\n'; return 0; fi
+  policy_file=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/context-policy.json
+  window=$(python3 -I - "$policy_file" "$provider" "$model" <<'PY'
+import json
+import sys
+
+path, provider, model = sys.argv[1:4]
+try:
+    with open(path, encoding="utf-8") as source:
+        policy = json.load(source)
+except OSError as error:
+    raise SystemExit(f"cannot read {path}: {error}")
+except json.JSONDecodeError as error:
+    raise SystemExit(f"{path} is not valid JSON: {error}")
+controller = policy.get("controller")
+keepalive = controller.get("keepalive") if isinstance(controller, dict) else None
+observed = keepalive.get("observed") if isinstance(keepalive, dict) else None
+if not isinstance(observed, dict):
+    raise SystemExit(f"{path}: controller.keepalive.observed must be an object")
+for name, rows in observed.items():
+    if not isinstance(rows, dict):
+        raise SystemExit(f"{path}: controller.keepalive.observed.{name} must be an object")
+if provider not in ("", "unknown"):
+    # An exact route: a provider the record names is never widened to a model-only guess.
+    entry = observed[provider].get(model) if provider in observed else None
+else:
+    # The production shape: no provider on the record. Accept the model only when ONE provider
+    # claims it; zero claimants or a second claimant is unknown, never a guessed window.
+    claimants = [name for name in observed if observed[name].get(model) is not None]
+    if len(claimants) != 1:
+        print("unknown")
+        raise SystemExit(0)
+    provider = claimants[0]
+    entry = observed[provider][model]
+if entry is None:
+    print("unknown")
+    raise SystemExit(0)
+if not isinstance(entry, dict):
+    raise SystemExit(f"{path}: controller.keepalive.observed.{provider}.{model} must be an object")
+values = (entry.get("observed_safe_ping_age_seconds"),
+          entry.get("response_anchor_margin_seconds"),
+          entry.get("window_seconds"))
+if any(type(value) is not int or value < 0 or value > 999999999 for value in values):
+    raise SystemExit(f"{path}: controller.keepalive.observed.{provider}.{model} has invalid age values")
+safe_age, response_margin, width = values
+last_age = safe_age - response_margin
+first_age = last_age - width
+if safe_age <= 0 or response_margin >= safe_age or width <= 0 or first_age <= 0:
+    raise SystemExit(f"{path}: controller.keepalive.observed.{provider}.{model} has an unusable ping window")
+print(first_age, last_age)
+PY
+) || return 1
+  [[ $window == unknown || $window =~ ^[0-9]{1,9}[[:space:]][0-9]{1,9}$ ]] || {
+    printf '%s: invalid keepalive policy result for %s/%s: %s\n' "$policy_file" "$provider" "$model" "$window" >&2
+    return 1
+  }
+  printf '%s\n' "$window"
+}
+
 controller_init() {
   : "${HOME:?HOME must be set}"
   CONTROLLER_HOME=${CONTROLLER_HOME:-"$HOME/controller"}

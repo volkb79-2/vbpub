@@ -4355,13 +4355,23 @@ durable fix.
 `<run>.prime.md`, and (2) the worktree's own recent commits for a committed report. Treat
 `NO-REPORT` as "the wrapper could not find the file", never as "the run produced no report".
 
-## AGC-65 — the cache TTL a keepalive counts against is not a persisted, per-provider/per-model fact: one hard-coded 110/3300 pair, and no call-timestamp baseline
+## AGC-65 — the cache TTL a keepalive counts against was not a persisted, per-provider/per-model fact: one hard-coded 110/3300 pair, and no call-timestamp baseline — FIXED-GATING `3f57cdd47`
 
-**State:** FIXED. **NOT MERGED YET — gating on a lane PASS bound to `371ec74ea`** (branch
-`agc65-cache-ttl-20261218`, pushed to origin; the required repair is measured present, see below) ·
-**Severity:** medium
+**State:** FIXED, and the CODE half is lane-verified: `3f57cdd47` PASS `binding: verified` (`rgw-20261218T104306-p3575414-suite-v1001`). **The DOCS head `371ec74ea` is NOT MERGED YET** — it needs its OWN lane because the suite reads `README.md` and `docs/{CONSUMERS,DESIGN-GUIDE,CONFIGURATION}.md` from the tree, and a lane binds ONE sha. The required repair is measured present at `371ec74ea`.
+· **Severity:** medium
 (a keepalive that pings at the wrong age either pays a cold re-read or pays a ping for a cache already
 gone, and every role that forgets to arm its wakeup silently loses the warmth) · **Owner:** vbpub-agctl ·
+**Links:** `scripts/controller/ctl-keepalive.sh:26-27` (`DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110` and
+`DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100`, kept as PROVENANCE the suite asserts the policy against),
+`:63` (`KEEPALIVE_CTX_MAX` derived from `context-policy.json` — the pattern the TTL now follows),
+`:80` (`analyze`: the selected assistant record supplies `requestedModel`/`promptCacheRequested`),
+`:198` (`handle`: the armable gate), `scripts/controller/lib.sh:512`
+(`controller_policy_keepalive_window`), `scripts/controller/context-policy.json:27-29`
+(`controller.keepalive.observed[provider][model]`), `scripts/controller/tests/test-ctl-keepalive.sh:101`
+(`a_rec`: the production record shape),
+`agctl/src/agctl/providers.py:62-65` (`PROVIDER_KEYS`/`ACCOUNT_KEYS`),
+`agctl/src/agctl/config.py:126-145` (`RoleProfile`, the only per-model record that exists and
+
 **IN FLIGHT 2026-12-18 — AND ITS FIRST FIX IS A PRODUCTION DISABLER. Read this before merging anything.**
 The branch `agc65-cache-ttl-20261218` (run `agc65-cache-ttl`, worktree `.worktrees/agc65-cache-ttl`) has
 `fce0789d7` "use per-route observed keepalive ages": all three oracle arms PASS, shellcheck is clean, the
@@ -4401,13 +4411,53 @@ the tree, not the heading.** Each of the five required clauses, verified at `371
 that sha** — the docs lane died at its 90m deadline inside the mutation sweep with `FAIL:` count 0.
 **Do NOT merge on the ancestry argument** (`28a436d22` PASSED @58m is NOT on main either, and
 `371ec74ea` is not docs-only — a test file is code).
-**Links:** `scripts/controller/ctl-keepalive.sh:15-22` (`DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110`,
-`DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100`, with a comment that no code path reaches them),
-`:29-31` (`KEEPALIVE_IDLE_MIN=3300`, `KEEPALIVE_IDLE_MAX=3540`, the Claude 1 h pair as PLAIN ASSIGNMENTS),
-`:59-61` (`KEEPALIVE_CTX_MAX` derived from `context-policy.json` — the pattern the TTL should follow),
-`agctl/src/agctl/providers.py:62-65` (`PROVIDER_KEYS`/`ACCOUNT_KEYS`; a TTL key is refused today as
-unknown), `agctl/src/agctl/config.py:126-145` (`RoleProfile`, the only per-model record that exists and
 it carries PRICING, not lifetime)
+
+**FIXED 2026-12-18 — what landed, and where the danger actually was.** `3f57cdd47` (branch
+`agc65-cache-ttl-20261218`, worktree `.worktrees/agc65-cache-ttl`), lane
+`rgw-20261218T104306-p3575414-suite-v1001` PASS on that exact sha. The fix: `analyze` still reads the selected
+assistant record's `promptCacheRequested` as the caller's LOWER BOUND; `controller_policy_keepalive_window`
+resolves the exact `observed[provider][model]` when the record names a provider, and otherwise by
+`requestedModel` ALONE only when exactly one provider claims that model — zero claimants and multiple
+claimants are both `unknown`, so ambiguity is refused rather than guessed, and a named provider is never
+widened to a model-only guess; `handle` drops `provider` from the armable gate while keeping
+`requestedModel`/`promptCacheRequested`, whose absence IS a real gap; the policy stays structurally keyed by
+provider and model; the operator's 110/100-minute values stay in the script as provenance.
+
+**Where that danger was, stated exactly (earlier text in this entry implied it was live on `main`).**
+`origin/main` is UNIFORMLY WRONG the other way, and that is the ORIGINAL defect: its `analyze()` returns FOUR
+fields (`anchor n ctx after`), it has no `controller_policy_keepalive_window` and no
+`observed_safe_ping_age`, and its `handle()` arms on elapsed time between `KEEPALIVE_IDLE_MIN` and
+`KEEPALIVE_IDLE_MAX` — one Claude-scale window for EVERY route, DeepSeek included. The estate-wide DEAD
+watcher existed ONLY on this branch, at `fce0789d7`, the first version of the fix: `provider` sits on ZERO of
+24,117 real assistant records, so that version's `$provider == unknown` gate armed nothing at all. It did not
+narrow DeepSeek; it removed every ping, which is worse than the defect it replaced.
+
+**Why the suite was still green on the dead version.** `tests/test-ctl-keepalive.sh` `a_rec` FABRICATED
+`"provider":"anthropic"` — a field no real record carries — so the fixture judged the fixture, not the
+subject; all three oracle arms and all three mutants were measured against a shard production cannot reach.
+`a_rec` now emits the production shape and the whole suite exercises the providerless path by default, plus an
+explicit-provider arm, a known-provider-exact-miss arm and an ambiguity arm built from a copied policy in which
+two providers claim one model.
+
+**Measurements the fix rests on** (controller-run; field names and counts only): 65 transcripts, 24,117
+assistant records — `requestedModel` on 24,081, `promptCacheRequested` on 24,073, `provider` on NONE; all four
+real models claimed by exactly one provider (`deepseek-v4.1-flash-eco` -> opendesign; `claude-sonnet-5-5`,
+`claude-opus-5-5`, `claude-haiku-5-5` -> anthropic). `api-request-route` REJECTED as a join source: 17,336
+records in 19 of 65 files, its `provider` values are transport labels (`customEndpoint`/`unrecorded`/
+`anthropic`) rather than policy ids, it carries no `requestId` to join on, and zero of the 31 claude-model
+sessions has one.
+
+**R2 mutation accounting on the repaired head (each a lane bound to that mutant's own sha; ALL THREE KILLED).**
+- `a332918f4` — `analyze` drops the requested-TTL field. FAIL, first failing line
+  `AGC65_ANALYZE_CONTRACT: field 5 must be the requested cache TTL from promptCacheRequested`, and NO
+  `happy path call sequence` line: the contract arm now runs FIRST and stops the file itself
+  (`rgw-20261218T102856-p3458314-suite-v1001`).
+- `135a2b926` — the resolved window is discarded for the old 3300-3540 pair. FAIL
+  `AGC65_KNOWN_MODEL_WINDOW` (`rgw-20261218T114944-p4167385-suite-v1001`).
+- `a320532b0` — an unknown route falls back to 3300-3540. FAIL `AGC65_UNKNOWN_ROUTE`, plus
+  `AGC65_PROVIDER_EXACT_MISS` and `AGC65_AMBIGUOUS_MODEL` (`rgw-20261218T122314-p330192-suite-v1001`).
+The mutation commits live only on the throwaway branch `agc65-mut-20261218` and are never merged.
 
 **The requirement (operator, verbatim intent).** "we need to persist the cache TTL — probably per
 provider and model, counting from the *call* timestamp, not the response. this is relevant to when a
@@ -4499,9 +4549,11 @@ keyed by provider/model (or by the observed-lifetime it stands for), never just 
 be tested now; the correct behaviour is unknown-and-legal until a measurement exists, and the record
 should say which providers are MEASURED and which are unknown.
 
-**Interim rule until this lands:** a keepalive's 3300/3540 s window is a CLAUDE-CLASS assumption. On an
-OpenDesign/DeepSeek controller it under-keeps the cache; nobody should read "the keepalive stopped
-pinging" as "the cache is cold".
+**Interim rule that this fix supersedes:** before it landed, a keepalive's 3300/3540 s window was a
+CLAUDE-CLASS assumption, so on an OpenDesign/DeepSeek controller it under-kept the cache. A route with no
+observation is now refused and logged (`ttl unknown; keepalive not armed for this route`) instead of being
+guessed into that window; "the keepalive did not ping" must still be read as "this route has no measured
+policy or the pane was busy", never as "the cache is cold".
 
 ## AGC-66 — agctl's code supports `pi` ONLY while the operator declared Claude the first-grade harness: no `claude` adapter row exists — FIXED, MERGED `a94deabc7`
 
