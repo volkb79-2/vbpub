@@ -639,6 +639,56 @@ bytes=$(wc -c < "$O")
 # This fixture truncates five of the platform slices at their caps, so it is the near-worst case the
 # header/marker allowance above is measured against.
 [[ ${bytes//[[:space:]]/} -le $((TOTAL + 1500)) ]] || fail "the platform read is $bytes B, over the output budget ($TOTAL B) plus its headers"
+# ── THE OPT-IN READ IS ALSO A READ, and it must fit the SAME budget (CTL-148/S3) ─────────────
+# `RESUME_READ_CAP_BLOCK_EXTRA` is applied AFTER `fit_caps`, so it is the one allowance in this
+# reader that is not scaled -- and NOTHING measured a read with it on. Measured 2026-12-18: the
+# widest topic read reaches 29,100 content bytes before the ~1,500 B of headers and markers, which
+# is inside the tool's ~30,000 limit by only ~400 B. A future cap change could spend that margin
+# silently, so the flag now has its own bound rather than an argument about it.
+rr platform
+cp -- "$O" "$ROOT/optin-off"
+# The flag must actually PRINT a tail, which needs the block CUT -- and the BOUND can only bite when
+# every other slice is at its cap too. An earlier version of this witness asserted the bound against
+# `platform`'s tiny fixture and MUTATING the shipped EXTRA to 9000 still PASSED: nothing was cut, so
+# the tail never printed and the read never approached the limit. This fixture saturates every slice.
+{ printf '## RESUME HERE #13 (opt-in fixture)\n'; printf 'OPT-IN-BLOCK-%s\n' $(seq 1 900); } \
+  > "$STATE/platform/HANDOFF.md"
+python3 -I - "$STATE/platform/STATE.md" "$STATE/platform/DECISIONS.md" \
+  "$STATE/platform/plan.yaml" "$PROG/PROGRAM.md" "$STATE/handovers/vbpub-platform-successor.md" <<'PY'
+import sys, pathlib
+state, decisions, plan, program, successor = (pathlib.Path(arg) for arg in sys.argv[1:6])
+state.write_text('## Now\n' + ''.join(f'sl-{i}-' + 'a' * 40 + '\n' for i in range(2000)))
+decisions.write_text('## DEC-001\nstatus: binding\n\n' + 'D' * 8000 + '\n')
+plan.write_text('updated: x\nrole: platform\n' + ''.join(f'pk-{i}: v\n' for i in range(900)))
+program.write_text('## 1. a\n## 2. b\n## 3. c\n' + ''.join(f'p8-{i}\n' for i in range(2000)))
+successor.write_text('S' * 4000 + '\n')
+PY
+rr platform RESUME_READ_BLOCK_EXTRA=1
+[[ $RC == 0 ]] || fail "an opt-in read failed: $RC"
+contains "$O" '[... EXTRA (opt-in)' 'the widest opt-in read actually exercises the tail'
+bytes=$(wc -c < "$O")
+# MEASURED at this exact shape 2026-12-18: 28,286 B with the shipped 1,100 B EXTRA, and 30,770 B
+# with a 9,000 B one -- which is over the tool's ~30,000 limit. So this bound distinguishes a
+# reasonable EXTRA from one that silently breaks the single-output contract.
+[[ ${bytes//[[:space:]]/} -le $((TOTAL + 1500)) ]] || fail "the WIDEST opt-in read is $bytes B, over the output budget ($TOTAL B) plus its headers"
+bytes=$(wc -c < "$O")
+[[ ${bytes//[[:space:]]/} -le $((TOTAL + 1500)) ]] || fail "the OPT-IN read is $bytes B, over the output budget ($TOTAL B) plus its headers -- the EXTRA allowance is not free"
+# The tail prints ONLY where the block was actually cut (the both-ways witnesses at :488-500 prove
+# that direction). Here the point is the BOUND: the widest read must still fit the budget with the
+# flag ON, which nothing measured before.
+contains "$O" '[STATE]' 'the opt-in read still prints its slices'
+# UNDO THE SATURATION. The DECISIONS-absence assertions further down run on this same role, and a
+# DECISIONS.md left here would make them report a slice that is present by FIXTURE, not by defect.
+rm -f "$STATE/platform/DECISIONS.md"
+# PROGRAM.md must be RESTORED, not merely left saturated: the next assertions require its
+# `## 8.` heading (a section-8 slice with no heading reports MISSING, which read as a DECISIONS
+# defect -- that misdiagnosis is why this restore is explicit rather than assumed).
+{
+  printf '# Programme\n## 0. Why\nZERO-BODY\n## 1. Binding\nONE-BODY\n## 2. Process\nTWO-BODY\n## 3. Topics\nTHREE-BODY\n## 4. Sub-controllers\nFOUR-BODY\n'
+  printf '## 8. State log (newest last)\n'
+  for n in $(seq 1 60); do printf 'S8-LINE-%d\n' "$n"; done
+  printf '## 9. After\nNINE-MARKER\n'
+} > "$PROG/PROGRAM.md"
 # the one-line STATE.md warning: it names the real size and the cap the owner has to fit
 [[ $(grep -c 'WARN STATE.md is' "$O") == 1 ]] || fail 'an oversized STATE.md does not get exactly one WARN line'
 grep -E '^WARN STATE\.md is [0-9]+ B, cap [0-9]+ B: shorten it' "$O" > /dev/null \
