@@ -4338,6 +4338,27 @@ durable fix.
 **State:** OPEN (filed 2026-12-18 by the operator, live-session requirement) · **Severity:** medium
 (a keepalive that pings at the wrong age either pays a cold re-read or pays a ping for a cache already
 gone, and every role that forgets to arm its wakeup silently loses the warmth) · **Owner:** vbpub-agctl ·
+**IN FLIGHT 2026-12-18 — AND ITS FIRST FIX IS A PRODUCTION DISABLER. Read this before merging anything.**
+The branch `agc65-cache-ttl-20261218` (run `agc65-cache-ttl`, worktree `.worktrees/agc65-cache-ttl`) has
+`fce0789d7` "use per-route observed keepalive ages": all three oracle arms PASS, shellcheck is clean, the
+drift guard is proven to bite — and **the watcher it arms never fires on a real session.** Measured on
+the real transcripts (field names and counts only): 65 files, 24,117 assistant records —
+`requestedModel` on 24,081, `promptCacheRequested` on 24,073, and **`provider` on ZERO.** The shipped
+`analyze()` run in its real call contract gave `provider=unknown` on all six transcripts I sampled, and
+the `handle` guard skips on `$provider == unknown`, so **no route ever arms.** Pre-fix, Claude pinged at
+3300-3540 s (correct) and DeepSeek at the same window (the defect); the fix does not narrow DeepSeek —
+it removes every ping. `api-request-route` is NOT a rescue: 17,336 records in 19 of 65 files, but its
+`provider` values are `customEndpoint`/`unrecorded`/`anthropic` (transport labels, not policy provider
+ids), it carries no `requestId` to join on, and **zero of the 31 claude-model sessions have one at all.**
+**The suite is green because `tests/test-ctl-keepalive.sh:97` `a_rec()` FABRICATES `"provider":"anthropic"`
+— a field no real record carries.** The required repair: join on `requestedModel`; resolve
+`observed[provider][model]` when a provider is genuinely known; accept a model-only match only when
+exactly one provider claims that model (measured: all four real models are claimed by exactly one —
+deepseek -> opendesign, the three claude ids -> anthropic); refuse ambiguity as `unknown`; drop
+`provider` from the armable gate while keeping `requestedModel`/`promptCacheRequested` in it; and **fix
+`a_rec` to emit NO provider so the unknown path is the suite's DEFAULT**, with one explicit-provider arm
+and one two-providers-same-model arm asserting `unknown`. A lane PASS obtained before this repair
+certifies nothing.
 **Links:** `scripts/controller/ctl-keepalive.sh:15-22` (`DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110`,
 `DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100`, with a comment that no code path reaches them),
 `:29-31` (`KEEPALIVE_IDLE_MIN=3300`, `KEEPALIVE_IDLE_MAX=3540`, the Claude 1 h pair as PLAIN ASSIGNMENTS),
