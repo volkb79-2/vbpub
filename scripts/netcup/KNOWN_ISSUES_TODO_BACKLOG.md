@@ -2316,3 +2316,75 @@ new basis. Do not raise the budget first — it would hide the hang.
 (`7 failed, 1939 passed in 657.26s`); AGC-54 head `597ac2633` -> `rgw-20261217T044803-p3964404-suite-v1001`
 (`BUDGET_EXCEEDED`, killed at 96 %). Both lane logs are under
 `artifacts/release-program-20261027/logs/`.
+
+## NC-82 — the `reason` a caller sees for a `BUDGET_EXCEEDED` run is a KSM memory line, because the last non-`run-gate:` line is telemetry printed AFTER the budget line
+
+status: open
+2026-12-18 (vbpub-agctl controller, measured on live runs)
+
+**THE OBSERVED.** Every `BUDGET_EXCEEDED` `result.json` this controller produced carries a `reason`
+that says nothing about the budget:
+
+```
+"reason": "ksm: merging_pages=1219 (4.76 MiB) source=host pages_sharing delta, host-wide best effort"
+```
+
+Read again with the verdict stripped away, that sentence describes **memory sharing on the host**. It
+does not name a budget, a duration, a lanes' cost, or the fact that the run was KILLED at a deadline.
+A reader who did not capture the lane log is told the wrong thing about why the run stopped, and the
+one reader who most needs the explanation — the controller deciding whether to re-lane — is exactly
+the one reading `result.json`.
+
+**THE CAUSE (one function, one line).** `scripts/netcup/runner/remote-gate.py` `reason_of:1447-1467`.
+Its `diag` arm takes the **last** stripped line of `lane.log` that does not start with `run-gate:` or
+`+ `:
+
+```python
+diag = [x.strip() for x in lane_log.splitlines()
+        if x.strip() and not x.startswith("run-gate:") and not x.startswith("+ ")]
+if diag and (not parts or diag[-1] not in parts[0]):
+    parts.append(diag[-1])
+```
+
+`run-gate` prints the KSM telemetry at **cleanup**, which happens **after** it announces the budget
+exhaustion. On the wire the tail is:
+
+```
+ksm: merging_pages=1219 (4.76 MiB) source=host pages_sharing delta, host-wide best effort
+run-gate: lane budget exceeded; assay state is resumable
+run-gate: lane 'suite' verdict BUDGET_EXCEEDED; exit_code 137; log /tmp/run-gate/lanes/suite/…
+```
+
+Two facts follow, and the second is the structural one:
+1. The only `run-gate:` lines about the budget are **skipped** by the `not x.startswith("run-gate:")`
+   filter, so the useful sentence is excluded by construction.
+2. `REASON_RE` (`:1423`) matches `verdict [A-Z_]+;( exit_code \d+;)? reason ([^;\n]+)` — a `reason`
+   field the `BUDGET_EXCEEDED` verdict line **does not carry**, so `parts` starts empty and the
+   telemetry line becomes the whole answer.
+
+**IT IS NOT SILENT ABOUT TELEMETRY — IT IS SILENT ABOUT THE VERDICT.** `reason_of`'s own docstring
+promises "the lane script's own last diagnostic line". A cleanup telemetry line is not a diagnostic,
+and `reason_of` has no way to tell them apart: it knows the PREFIX, not the ROLE of each line.
+
+**REPRODUCTION (no host needed):** feed `reason_of` a lane log whose tail is the three lines above and
+assert the result is the KSM sentence. It is today. A live witness already exists twice over:
+`rgw-20261216T072917-p3533257-suite-v1001/result.json` and
+`rgw-20261218T124209-p497176-suite-v1001/result.json` (the one that cost this controller a re-lane).
+
+**THE FIX TO CONSIDER (not decided here):** teach `reason_of` the ROLE of a line rather than only its
+prefix — a small ordered list of "this line explains the verdict" predicates, tried BEFORE the
+free-text `diag` fallback, with the KSM/telemetry shapes explicitly in the "never the reason" set.
+The closed-set-of-known-shapes approach is right here precisely because `run-gate` OWNS the emitter;
+this is not parsing a third party's prose. Whatever the shape, a test must pin the exact three-line
+tail above as its fixture, because that tail is what a real lane produces.
+
+**WHY THIS IS THE RUNNER'S TICKET, NOT `run-gate`'s.** `run-gate` (the released cockpit tool)
+**prints** the right facts — "lane budget exceeded; assay state is resumable" is on the wire and is
+correct. The information is destroyed by the **collector** that chooses one line from the log, and
+that collector is `scripts/netcup/runner/remote-gate.py` in this repo. Filed here after checking
+`/opt/mdt/venv` does not contain `reason_of` at all. If `run-gate` is fixed instead, the fix is to
+stop printing telemetry after the verdict — but the runner would still pick the wrong line from any
+other lane that prints a trailer, so the collector is the defect.
+
+**Related:** RG-342 (a FAIL verdict names the count, not the failing tests — same family: the record
+is less informative than the log it summarises). Not NC-80/NC-81.

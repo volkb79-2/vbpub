@@ -63,6 +63,25 @@ accept a flat `ciu -d <stack> …` form: use `ciu up --dir <stack>` for a
 single-stack engine run. `ciu render` renders the global chain and stacks
 selected by the active/explicit profile; it deliberately has no `--dir` flag.
 
+**What is read-only, and about what** (CIU-162 / S2.8e):
+
+- `ciu env generate` — writes only this checkout's identity records
+  (`ciu.env`, `ciu.instance.generated.toml`) plus the rendered config. It does
+  NOT create the Docker network and does NOT attach this devcontainer; it
+  reports `would create docker network …` / `would connect devcontainer …`.
+- `ciu env print` — prints the already-written `ciu.env`; generates nothing.
+- `ciu up --dry-run` — no Docker daemon mutation: no network create, no
+  devcontainer attach, no hostdir creation (S6.3 plan-only), no `compose up`.
+  It still VALIDATES and renders, and `pre_compose` hooks run for real unless
+  they are skipped or opt in as `DRY_RUN_SAFE` (S9.6) — a hook is the one
+  extension point a dry run cannot make pure. The dry run still REPORTS what
+  the real run would create and attach.
+- `ciu check` — validates in memory: no hostdir, secret, rendered file or hook
+  run (S13.4a). `ciu diagnose` — read-only diagnosis (S10.5).
+
+The real `ciu up` is the verb that creates the network and attaches the
+devcontainer, naming the exact container.
+
 ### Common public options
 
 | Command | Relevant options |

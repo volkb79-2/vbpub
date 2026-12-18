@@ -6505,7 +6505,14 @@ def _report_docker_endpoint_for_preparation(repo_root: Path) -> None:
     except DockerGidUnavailableError as exc:
         print(
             "[INFO] preparing this worktree without a Docker group id: its "
-            f"generated identity will carry an empty docker_gid. {exc}",
+            f"generated identity will carry an empty docker_gid. {exc} "
+            "This checkout has no rendered ciu.global.toml: `ciu worktree "
+            "create` is prepare-only (CIU-161) and renders NO ciu template, "
+            "so `ciu render` or `ciu up` renders it later — and both need the "
+            "reachable Docker endpoint named above (set DOCKER_HOST to this "
+            "environment's socket first). A consumer that reads the file "
+            "before either has run is reading an ABSENT file, not a "
+            "misdirected CIU.",
             flush=True,
         )
 

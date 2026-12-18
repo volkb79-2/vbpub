@@ -4074,3 +4074,324 @@ handover guard already uses, and the same reasoning applies verbatim.
 **Witness to write:** a fixture that (1) hand-writes a STATE section, (2) runs the compact with the identical
 text as its STATE element, (3) asserts a REFUSAL naming "ALREADY APPLIED" and that the file's byte count is
 unchanged; plus (4) a control that a DIFFERENT section with the SAME heading is accepted and appended once.
+
+## CTL-136 — `remote-gate.sh` cannot gate a project whose checkout is NOT this repository, so a controller role governing an external tree has no lane
+
+**State:** OPEN, MEASURED 2026-12-18 while bootstrapping the `rustdesk` controller role ·
+**Severity:** high (a whole class of role — a project in another checkout — cannot have its work gated at all, and the
+first thing a reader will try looks like it worked) ·
+**Owner:** controller · **Links:** `remote-gate.sh:299` (`project dir must be relative to the repo root and stay inside
+it`), `remote-gate.sh:326` (`$repo` = the kit checkout), `remote-gate.sh:877` (`git -C "$repo" worktree add --detach
+"$wt" "$sha"`), AGC-69 (the role-bootstrap half of the same use case), CTL-135 (NOT this entry — `8027a867f` used
+CTL-135 for a BRIEF-TEMPLATE rule without a backlog row; the next reader grepping CTL-135 finds two unrelated things)
+
+**ID note.** This is CTL-136, not CTL-135: the last FILED row is CTL-134, and CTL-135 is already a label in the tree
+(`scripts/controller/BRIEF-TEMPLATE.md:24`, "CHECK THE BASE CONTAINS EVERY FILE THE BRIEF NAMES (CTL-135)"), filed by
+commit `8027a867f` as a rule rather than a backlog row. Do not reuse 135 for this.
+
+**Measured.** The operator started a controller role whose governed tree is `/workspaces/vbpro/rustdesk-downloader`, a
+separate repository (`volkb79-2/vbpro`). Nothing in that tree is a vbpub project and it has no `run-gate.toml`.
+`remote-gate.sh <host> <project-dir> <lane> <sha>` refuses at line 299 for any `project-dir` that is absolute or contains
+`..`, and line 326 resolves `$repo` to the KIT checkout, so line 877 creates the throwaway gate worktree in the kit's
+repository, not the project's. There is therefore no argument shape today that gates an external checkout: the refusal
+is in code, not convention.
+
+**Wanted (the smallest honest shape; a design decision, not a one-line fix).** A separate `--project-root <abs>` that
+names a repository the kit may create a worktree in and whose `run-gate.toml` supplies the lane, while every existing rule
+stays intact:
+1. **Absolute roots are REQUIRED for this path and still refused for the default relative path**, so nothing that works
+   today changes behaviour.
+2. The **claim key stays `(project_dir, lane)`** with `project_dir` recorded as the ABSOLUTE root, so two different
+   projects (or a project and a same-named path elsewhere) cannot collide in admission.
+3. The **repo lock and worktree add/remove rules apply to THAT repository**; `CONTROLLER_REPO` stays the kit checkout.
+4. Do NOT key a lane by an absolute path while still gating the kit's tree — that looks like it gated the project and
+   is worse than the current refusal.
+
+**Interim (recorded so a successor does not re-invent it).** Until this verb exists, an external-tree unit is evidenced
+by an ACCEPTANCE RUN in that tree's own worktree (the project's own suite and a live bring-up), not by a registered lane.
+Vendoring the external tree into vbpub to get a lane today is REJECTED for this role (DEC-001: a mirror drifts from a
+live deployment tree).
+
+**Witness to write:** a fixture repo outside the kit checkout with its own `run-gate.toml`; assert `--project-root` gates
+THAT head (the run's `.wt`/meta records the external sha and the external repo path), that a relative `project-dir` still
+refuses an absolute root, and that two projects with the same lane name and different roots do not share an admission
+slot.
+
+## CTL-137 — `ctl compact` certifies a payload against the cap it READ, not the cap a successor's reader USES: its `within_cap` is a lie whenever `fit_caps` scaled the role down
+
+`implemented-in:` `c2bdf1d82` (ONE cap authority; the receipt now certifies against the EFFECTIVE cap `fit_caps` produces, not the declared one it read.)
+
+**State:** OPEN, MEASURED 2026-12-18 on the controller's own compaction receipt · **Severity:** high (the verb whose
+one job is to tell a controller "your persistence is inside its cap" reports `true` about a file the successor is
+already reading cut) · **Owner:** controller · **Links:** `ctl-compact.py:183-197` (`read_caps`, three `RESUME_READ_CAP_*`
+keys and no knowledge of scaling), `ctl-compact.py:524-525` and `:550` (the `cap`/`within_cap` receipts),
+`resume-read.sh:102-112` (`fit_caps`), `.env.controller:391` (`RESUME_READ_TOTAL=28000`)
+
+**Measured.** The 10:52Z compaction reported `state: {bytes: 11618, cap: 15000, within_cap: true}` and a handover block
+`within_cap: true` at 2975 B under `cap: 3000`. Running the reader on the same files immediately after printed
+`STATE.md (11618 B, cap 13125 B)` and `newest RESUME HERE #132 block, lines 1-36 (2975 B, cap 2625 B)` — so the block was
+**350 B past the reader's cap while the verb certified it inside its own**. A role WITH a `DECISIONS.md` prints nine
+slices whose declared caps sum to 32000; `fit_caps` computes `scale = 4000` against `RESUME_READ_TOTAL=28000` and yields
+STATE 13125, PLAN 1312, DECISIONS 3500, BLOCK 2625, UPDATES 1050, SUCCESSOR 1312, PRIME 2625, HEADINGS 262, SECTION8 2187.
+
+**Cause.** Two cap vocabularies, one of them wrong. `read_caps()` reads the CONFIGURED caps as written; the reader applies
+`fit_caps` to them first. A tool that reports against the configured number is correct only for a role whose caps sum
+inside the budget (the plain topic with no `DECISIONS.md`) and wrong for every role that has one — which is most.
+
+**Why it matters more than a notice.** This is the tool that the operator's pre-compaction decision depends on. A
+controller asks it whether its state is fine, is told yes, and compacts; the successor then reads a fraction. The
+compaction receipt is the one place the truth belongs.
+
+**Witness to write:** compact a payload on a role with a `DECISIONS.md` and assert the receipt's `cap` equals the number
+`resume-read.sh` PRINTS for the same file; assert a 2975 B block under a configured 3000 is reported OUTSIDE its
+effective 2625 cap; assert a role with no `DECISIONS.md` (no scaling) still reports the configured caps, so the fix
+cannot be "always print the smaller number".
+
+## CTL-138 — the persistence notifier speaks a different vocabulary than the reader: it reports `plan.yaml` ZERO times, uses a 24576 B whole-file threshold that is not a read cap, and resolves a role's STATE.md to a different FILE than `resume-read.sh`
+
+`implemented-in:` `c2bdf1d82` (the notifier calls the SAME authority (`ctl-hygiene.sh`'s `effective_cap` delegates to it), so it speaks the reader's vocabulary and reports the role's plan.yaml instead of zero times.)
+
+**State:** OPEN, MEASURED 2026-12-18 · **Severity:** high (the only notifier aimed at controller persistence is silent
+about the worst instance and reports a file no successor reads) · **Owner:** controller · **Links:**
+`ctl-hygiene.sh:156-158` (`handoff_rules` file list), `:170-171` (H2's `24576`), `:75-77` (D1's own rationale),
+`resume-read.sh:133-145` (`session_dir`), `:282-300` (`read_topic`)
+
+**Measured, three ways.**
+1. `grep -c 'plan.yaml' ctl-hygiene.sh` = **0**. The reader truncates `plan.yaml` hardest: `agctl` 16,746 B under cap
+   1312 (**92%** invisible), `ciu` 35,437 B (**96%**), `wp-aio` 15,380 B (**91%**), `truenas` 8,716 B (**84%**).
+2. H2 fires at a literal **24576 B**. STATE is read at 13125 B, so a 13,000 B STATE passes H2 and is 900 B over its
+   real cap; a 40 kB HANDOFF is reported while only 2625 B of it is ever read. D1's threshold was fixed to READ
+   `RESUME_READ_CAP_DECISION_FILE` from `.env.controller` for exactly this reason; STATE and PLAN were not.
+3. Hygiene and the reader name ONE path and read TWO files. For `cmru` (session row `1b51f133-...`), hygiene reports
+   `.controller-state/cmru/STATE.md` at **144,558 B** (mtime 2026-12-10) while the reader prints
+   `.controller-state/sessions/1b51f133-.../STATE.md` at **14,565 B** (2026-12-17). So the report describes a file no
+   successor reads and says nothing about the one that is. H1/H2 enumerate `<state>/<role>/STATE.md` directly and never
+   consult `session_dir()`.
+
+**Why it matters.** D1's own comment (`:75-77`) says it reports a share against the reader's cap "because reporting a
+file as fine when every successor read already truncates it is the defect D1 exists to catch". The rule that comment
+describes was written, then scoped to `DECISIONS.md` only. The same defect sits unfixed in the two files the reader cuts
+hardest.
+
+**Fix shape (do not build a second reader).** One cap authority shared with the reader (see CTL-137), and the notifier
+reports PLAN / STATE / newest-block geometry for every derived role under the reader's own resolution. H1/H2 stay —
+they report different true facts (block count, whole-file size) — but their wording must not imply they are read caps.
+
+**Witness to write:** a role with a `plan.yaml` over its effective cap produces a finding naming plan.yaml (today the
+file is mentioned zero times); a role with a session row whose session STATE differs from its central STATE makes the
+notifier and the reader name the SAME path; a STATE of 13,000 B under a 15000 configured cap on a role that scales to
+13125 produces a finding, while the same file on an unscaled role stays quiet.
+
+## CTL-139 — a handover block whose header does not BEGIN its line is silently invisible: `resume-read.sh` serves an OLDER block, and nothing warns
+
+**State:** OPEN, MEASURED 2026-12-18 by the `rustdesk` project controller on its own handover · **Severity:** medium
+(latent, but silent and self-reinforcing when hit: a controller resumes from SUPERSEDED state believing it resumed
+from the newest, and unlike AGC-71 there is not even a truncation marker) · **Owner:** controller · **Links:**
+`resume-read.sh:212` (the selector), `resume-read.sh:214-216` (number + block extent), `resume-read.sh:207-217`
+(`resume_block`), `ctl-compact.py:54` (`RESUME_BLOCK_RE`), `ctl-compact.py:504-507` (the prepend anchor)
+
+**Measured.** A `HANDOFF.md` written with the preamble sentence `Newest first. Each block: \`` immediately followed on
+the SAME line by the `## RESUME HERE #3 (…)` header was served as `#2`: `resume-read.sh rustdesk` printed
+`[newest RESUME HERE #2 block, lines 43-73]`. The `#3` block was 2,514 B of correct, newer state sitting 40 lines
+above it, and the reader reported nothing about it.
+
+**Cause.** `resume-read.sh:212` selects with `grep -nE '^## RESUME HERE #[0-9]+'` — anchored at the line start. A
+header preceded by any text on its line is not a candidate, so the selector falls back to the highest N it CAN see.
+The failure is silent by construction: `capped()`/`emit()` only report a CAP, and this block is never selected to be
+capped in the first place. This is the same family as AGC-71 (a cut announces the cut) but strictly worse, because
+AGC-71 at least prints `TRUNCATED`; here the wrong block looks entirely healthy.
+
+**How it happens (the mechanism, traced).** Two components disagree about what the anchor string means.
+`ctl-compact.py:504-507` prepends a new block with `anchor = "## RESUME HERE #"` and `current.find(anchor)` — a
+PLAIN substring search with NO line anchor — while `resume-read.sh:212` requires the header to BEGIN the line with a
+digit following. So if a preamble DESCRIBES the block format and puts the literal fragment `## RESUME HERE #N (<UTC>,
+…)` in it, `ctl compact` positions every subsequent block ABOVE that blurby line forever. The reader then sees only the
+line-anchored REAL blocks, and the newest one it can see is whichever block last preceded the preamble. Insertion
+pushes the misleading line DOWN the file but never out of the zone, so the error is **self-reinforcing across
+compactions** rather than a one-off authoring mistake. (Confirmed to be a latent estate trap, not an active incident:
+a sweep of `.controller-state/*/HANDOFF.md` found `rustdesk` is the ONLY file whose preamble contains the anchor
+string — `c5` and `debian-rollback` mention `'RESUME HERE #N'` but never the `## … #<digit>` form, so their substr
+position is 0 or a real block and they are safe.)
+
+**Why it matters.** The readback is the ONLY continuity mechanism for a controller. Serving the wrong block does not
+degrade quality, it reverts the successor to older facts while presenting them as current — and `#N is newest` is
+exactly what the selector is supposed to trust.
+
+**Witness to write:** a `HANDOFF.md` whose `#3` header shares a line with preceding prose must make
+`resume-read.sh` print `#3` (or refuse), never `#2`; a block preceded by a blank line must still work, so the fix
+cannot be "anchor harder"; a preamble that quotes the fragment must not become `ctl compact`'s prepend point; and a
+file with NO line-anchored header keeps today's explicit `missing … no '## RESUME HERE #N' heading` diagnostic
+rather than silently printing an older one. **Guard the trap at the tool:** a reader's parse error is the fix, and a
+refusal from `ctl compact` when the found anchor is not at a line start would surface it at WRITE time instead.
+
+**SECOND INSTANCE, same session, measured 2026-12-18 ~13:00Z (the trap re-armed ITSELF while being documented).**
+`ctl compact` had earlier prepended a `#5` block at the plain-substring anchor — which was the PREAMBLE line
+`Newest first. Each block: \`## RESUME HERE #5 (2026-12-18T13:00Z, rustdesk)` — i.e. the prepend literally glued the
+new header onto the preamble sentence. Result: the file held a REAL `#5` block whose header did not begin its line,
+and `resume-read.sh rustdesk` served **`#4`** (`[newest RESUME HERE #4 block, lines 39-76]`) while `#5` sat 33 lines
+above it. So this is not only an authoring error to be avoided: **`ctl compact` itself produces it** whenever the
+preamble contains the anchor fragment, which strengthens the case that the guard belongs at WRITE time. Repair used:
+reflow the preamble to its own line, put the header at column 0, and reword the template so no `## … #<digit>` form
+survives in prose (never wrap a template line — a wrapped continuation can also become a header). After repair the
+reader served `#5` and the numbering was contiguous `#5..#1`. Note the repair must also restore the block's
+EXTENT: the glued header had swallowed the preamble's trailing paragraph INTO the block.
+
+## CTL-140 — the forced-yield message reads as if the agent must CREATE the two "output" files, and an agent that believes it loses the compaction
+
+**State:** OPEN (found 2026-12-18, operator-reported; I reproduced the mechanism and measured it)
+
+**The operator's report, verbatim:** *"another antipattern, controller cannot compact as needed to due
+hard limit when it needs a override - it found a workaround that should not have been necessary."* They
+pasted a wp-aio controller's transcript: a session past 300k context, denied by the forced yield, that
+
+1. tried to `Write(/tmp/wpa-prompt26.txt)` — **denied** (the forced yield permits only Write/Edit
+   under the state dir, the role's own plan file, and the scratchpad dir);
+2. tried `Write(.controller-state/wp-aio/compact-prompt.txt)` — succeeded only on the **second**
+   attempt ("Couldn't write file", then a Read, then it worked);
+3. read STATE again to build a payload, then `Write(/tmp/wpa-state-readback.md)` — **denied again**;
+4. finally gave up on the verb and wrote the handover **by hand** ("Writes are restricted to the
+   state dir. Writing my compact inputs there") plus a HANDOFF block via Update, and ended the turn
+   **without ever running `ctl compact`** — no helper launched, no resume prompt written, so the
+   successor's re-priming depended on a hand-written file.
+
+**MEASURED 2026-12-18 — the message is the defect, NOT the verb.** I tested the deny predicate
+directly (`ctx-hooks.py: is_handover_call` / `launch_ok`) against the two commands the message
+actually prints:
+
+| printed form | passes its own deny? |
+|---|---|
+| the FALLBACK `setsid nohup .../compact-resume.sh "$TMUX_PANE" …` | **True** |
+| `ctl compact --pane … --guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC' …` | **True** |
+
+and, decisively, **`ctl compact --spec` does NOT read those two files at all**: with an EMPTY state
+dir it passed every file check and reached the pane preflight
+(`ctl compact: pane %1 runs 'zsh', not a Claude Code session`). `ctl-compact.py:1076` **writes**
+`prompt_path` from the payload; the names are OUTPUT targets, never inputs.
+
+So an agent needs to run **one** command and create **zero** files. The message nevertheless:
+- lists "`=== GUIDANCE ===`" and "`=== PROMPT ===`" as payload *sections* (correct) but then shows
+  `--guidance compact-guidance.txt --prompt compact-prompt.txt` inline, which reads as "you must
+  supply these two files";
+- never says those two names are **written by the verb**, are relative to `--state-dir`, and need
+  not exist beforehand;
+- never says **where the scratchpad dir is**, while telling the agent "Write/Edit under your
+  scratchpad dir" passes. An agent that does not know the path guesses `/tmp` — which is denied —
+  and concludes it cannot build a payload at all.
+
+**WHY IT MATTERS BEYOND ONE WASTED TURN:** the forced yield is the LAST safety valve before a hard
+context limit. The session it fires in is by definition the one that cannot afford exploration. A
+message that sends it hunting for file permissions it never needed turns the valve into the failure
+it exists to prevent — and the observed outcome (a hand-written handover, no `ctl compact`, no
+launched helper) is exactly the "half-written handover" the message's own sentence warns about.
+
+**THE FIX (message and one dest line; no behaviour change):**
+1. State plainly that `--guidance`/`--prompt` are **names the verb writes**, relative to
+   `--state-dir`, and that **nothing needs to exist beforehand**; the payload on STDIN is the only
+   input.
+2. Print the **scratchpad dir** if the harness supplied one (`hook["scratchpad_dir"]`), or say that
+   no payload file is needed at all — which is the normal case, since `--spec -` reads STDIN.
+3. Make the SPEC line copy-pasteable **as printed** (it currently ends `<<'SPEC'` with the body to be
+   appended by the agent, which is fine, but the paragraph must say "append these four sections,
+   then the line SPEC — do not create any file").
+
+**Witness to write:** drive `is_handover_call` with a `Bash` call carrying the message's OWN printed
+`ctl compact --spec -` form and assert True; then a `Write` to `/tmp/x` and assert False; and a
+`Write` into `hook["scratchpad_dir"]` and assert True. A message that recommends a command must be
+shown to pass its own gate (`counterfactual-must-mirror-the-advice`).
+
+**Related:** CTL-127 (the forced yield's plan-path derivation), CTL-131 (a test that must FREE a
+flock), and AGC-71/T6 (docs). Not the same defect as any of them.
+
+## CTL-141 — the controller recorded "fixed and pushed to main" for a series that exists on NO ref; the hotfix was one `git worktree prune` from garbage collection
+
+status: open
+2026-12-18 (controller self-report, measured 14:05Z)
+
+**WHAT I CLAIMED.** STATE.md's 13:50Z section and HANDOFF's RESUME HERE #134 block both say, in the
+operator's own framing, that **"TWO FIXES ARE PUSHED TO main: `c2bdf1d82` … and `f2aa2ded2`"**, and
+STATE's own 12:45Z section says `c2bdf1d82` was "committed, pushed and laned". The operator asked
+for the AGC-71 hotfix to be **on main** and I reported it was.
+
+**WHAT IS TRUE (measured, four independent ways).**
+| check | result |
+|---|---|
+| `git merge-base --is-ancestor c2bdf1d82 origin/main` | **NO** |
+| `git branch -a --contains c2bdf1d82` | **EMPTY** (no local branch, no remote-tracking branch) |
+| `git ls-remote origin \| grep c2bdf1d82` | **NONE** |
+| `git show origin/main:scripts/controller/ctl-persistence.py` | **does not exist** on main |
+| `grep -c 'read_geometry' <origin/main:ctl-compact.py>` | **0** |
+
+The series `c4d43f67e → 663159281 → 337981ef7 → c2bdf1d82` diverges from origin/main at `d6b92b1ee`
+and main has advanced **25 commits** past that point. What IS on main is my **other** commit
+`f2aa2ded2` (CTL-140) and `27576f57a` (the CTL-140 ticket) — so the sentence naming both commits is
+**half true**, which is exactly what made it survive review: the push helper ran, produced no error
+worth reading, and the CTL-140 commit in the same breath made the claim look confirmed.
+
+**HOW IT NEARLY BECAME LOSS, NOT JUST A LIE.** At 14:00Z the series was reachable **only** from
+detached `HEAD` in two throwaway worktrees (`/tmp/wt-green2`, and `.worktrees/agc71-read-geometry`),
+i.e. from **no ref at all**. `git worktree prune` (which `/tmp` cleanup triggers on its own) plus a
+`gc` would have discarded the operator's hotfix entirely, with my STATE asserting it was safe on
+main. **A detached worktree HEAD is not persistence.** This is CTL-134's family — a record asserting
+a durable outcome that no measurement backs — applied to the one artefact the operator was waiting on.
+
+**FIXED IMMEDIATELY (as the defect was found):** branch `agc71-read-geometry-20261218` created at
+`c2bdf1d82` and pushed to origin (`git ls-remote origin refs/heads/agc71-read-geometry-20261218` =
+`c2bdf1d822a…`, verified). The lane's own `job.sh` already carries `SHA=c2bdf1d821a5…` and
+`MAIN_SHA=763a0c40d521…` with `BASE_SHA=''`, so the lane judges that exact tree — but that is a
+**computed verdict on a tree, not a durable home for it**.
+
+**THE DEFECT TO ENCODE (this is the generalisable part):** the controller must not record a commit as
+*on main* from the fact that a `git push` was **typed**. The only evidence that binds is a
+measurement after the fact: `git merge-base --is-ancestor <sha> origin/main` **and**
+`git ls-remote origin` naming the ref. A push that prints "Create a pull request for '<branch>'" —
+i.e. pushed a **branch**, not main — reads like success to a skimmer and to the shared-main
+workflow's own helper.
+
+**WHERE THE HOLE IS IN THE TOOLING.** The controller shares `main` with other sessions; the
+shared-main rule (`git commit --only -- <paths>`) makes an upright commit easy, and nothing checks
+that the **series** (not just the tip of the last commit) is reachable. A cheap guard is a `ctl`
+receipt that, given a sha, reports its **ref reachability** (`refs/heads`, `refs/remotes/origin`,
+`detached-only`) — detached-only being a **refusal**, not a note, because that is the state that
+looked like success here.
+
+**Witness to write:** on a throwaway clone, create a commit on a detached HEAD; assert the receipt
+says `detached-only` and exits non-zero; then `git update-ref refs/heads/x <sha>` and assert it
+reports the ref. And assert that a commit pushed as a **branch** (not main) is NOT reported as on
+main by an ancestor check.
+
+**Related:** CTL-134 (a record landing twice where no measurement confirms it), CTL-139 (a handover
+header silently skipped), and the operator's ruling that **wrong persistence causes wrong behaviour**
+— this is that ruling's failure mode realised in the controller's own records rather than in a
+summary file. Not the same as AGC-71: AGC-71 is the transaction, this is that the product of it was
+never durably landed.
+
+### CTL-141 (second addendum, 2026-12-18T14:56Z) — a THIRD instance, and this one was two days of unlanded
+work rather than a hotfix
+
+**Same defect, different author.** The first instance was mine (a hotfix series). The second was an
+implementer's (AGC-65). This one is a branch of **18 commits / 2,068 insertions across 16 files**
+carrying all of AGC-52 — `watch.py`, `watch_cli.py`, 801 lines of new tests, and the digest delivery
+in `ctx-hooks.py` — which measured, on the day I found it:
+
+| check | result |
+|---|---|
+| `git merge-base --is-ancestor 4ed927dbb origin/main` | **NO** |
+| `git branch -r --contains 4ed927dbb` | **EMPTY** |
+| `git ls-remote origin \| grep 4ed927dbb` | **NONE** (0 matches) |
+
+It survived only because two local checkouts held it (`.worktrees/agc52-monitor` at the branch tip
+and `.worktrees/agc52-digest-20261217` at an older commit). Pushed and verified at
+`refs/heads/agc52-monitor-20261216` = `4ed927dbb`.
+
+**The generalisable point the first addendum did not make: the loss risk scales with the SIZE of the
+unlanded work, and nothing about a long-lived branch makes it safer — it makes it bigger.** Three
+instances in one session across three different authors is not three accidents; it is the absence of
+the receipt this ticket proposes. The `ctl` reachability receipt with `detached-only` as a REFUSAL
+would have caught all three at the moment each claimed completion.
+
+**A measurement worth keeping from this instance:** reaching origin is NOT the same as being
+mergeable. `git merge-tree --write-tree origin/main 4ed927dbb` exits 1 with **three conflicting paths**
+— `scripts/controller/hooks/ctx-hooks.py` (main added 201 lines of AGC-41/46/140 work, the branch added
+163 lines of digest delivery, both additive, neither side adoptable wholesale), plus the two
+append-only docs `agctl/CHANGES.md` and `agctl/KNOWN_ISSUES_TODO_BACKLOG.md`. **So this one needs a
+review-and-integrate, not a merge**, and AGC-52 cannot be called landed by a push.

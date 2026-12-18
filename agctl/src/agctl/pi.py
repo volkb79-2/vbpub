@@ -208,11 +208,14 @@ def all_accounts(
     env: Mapping[str, str],
     run: Callable[[list[str], Mapping[str, str]], tuple[int, str]] | None = None,
 ) -> list[Readiness]:
-    """Every declared account that a `pi auth check` can answer about.
+    """Every declared account that this check can answer about.
 
-    A non-pi account is skipped rather than refused, so `agctl pi check` reports the Pi
+    A non-pi account is skipped rather than refused, so `agctl pi` reports the Pi
     fleet instead of failing on the first Claude account a registry happens to declare.
     Naming it explicitly with `--account` DOES refuse (see `check`).
+
+    (Both this line and the former wording above appended a `check` subcommand until
+    2026-12-18. `pi` is a TOP-LEVEL verb with no subcommands, so those spellings exit 2.)
     """
 
     rows: list[Readiness] = []

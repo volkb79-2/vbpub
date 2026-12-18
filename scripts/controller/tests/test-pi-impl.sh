@@ -37,6 +37,8 @@ PILIVE=${PI_LIVE_SCRIPT:-$SCRIPT_DIR/../pi-live.py}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-pi-test.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
 trap cleanup EXIT
+# DEBUG: keep root when PI_KEEP_ROOT is set
+cleanup() { [[ -n ${PI_KEEP_ROOT:-} ]] && { echo "KEPT ROOT=$ROOT" >&2; return; }; rm -rf "$ROOT"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 if [[ ${PI_IMPL_SCRIPT+x} ]]; then
   if [[ ! -f $PI_IMPL_SCRIPT || ! -r $PI_IMPL_SCRIPT ]]; then
@@ -898,13 +900,48 @@ SH
 }
 
 check_outcome_no_report() {
-  local before after
+  local before after done_file
   before=$(pi_invocations)
   wait_launch_sequence outcome-no-report deepseek-pi-volker pi-success --report "$ROOT/missing-report.md"
   after=$(pi_invocations)
   [[ $(( after - before )) == 1 ]] || fail 'a missing report was continued instead of reported'
-  [[ $(cat "$CONTROLLER_ROOT/runs/outcome-no-report.done") == 'EXIT=0 OUTCOME=NO-REPORT' ]] \
-    || fail 'a finish without the expected report is not NO-REPORT'
+  done_file=$CONTROLLER_ROOT/runs/outcome-no-report.done
+  # AGC-64 HALF 2: line 1 keeps its historical shape EXACTLY (every consumer
+  # parses it, and lib.sh reads to whitespace), so this assertion is unchanged in
+  # meaning and now matched as a LINE rather than as the whole file -- the extra
+  # lines are the discriminator that stops `NO-REPORT` meaning two things.
+  [[ $(head -n 1 "$done_file") == 'EXIT=0 OUTCOME=NO-REPORT' ]] \
+    || fail "a finish without the expected report is not NO-REPORT: $(head -n 1 "$done_file")"
+  # And the discriminator must be PRESENT and must say the truth of this case:
+  # the expected path is absent and the tree is CLEAN, so nothing looks like a
+  # report elsewhere. A record that omitted the line would let a reader still
+  # conclude "no report exists", which is the state this fix exists to end.
+  [[ $(sed -n '2p' "$done_file") == 'REPORT-ELSEWHERE=none' ]] \
+    || fail "NO-REPORT did not record WHERE ELSE a report might be: $(cat "$done_file")"
+}
+
+# The other half of the same fact, and the one the ticket exists for: a run that
+# COMMITTED its report elsewhere must have that path NAMED in the record, so a
+# controller reading `NO-REPORT` cannot conclude "no report exists".
+# It is committed, not left dirty, on purpose: a dirty report elsewhere is
+# classified UNCOMMITTED before the report check is reached, so only a COMMIT
+# reaches the NO-REPORT branch with evidence on disk.
+check_outcome_no_report_names_a_committed_one() {
+  local done_file
+  mkdir -p "$WORKTREE/docs/reports"
+  printf 'the real report\n' > "$WORKTREE/docs/reports/ELSEWHERE.md"
+  git -C "$WORKTREE" add docs/reports/ELSEWHERE.md
+  git -C "$WORKTREE" commit -qm 'report filed in the wrong place'
+  wait_launch_sequence outcome-no-report-committed deepseek-pi-volker pi-success \
+    --report "$ROOT/missing-report.md"
+  done_file=$CONTROLLER_ROOT/runs/outcome-no-report-committed.done
+  [[ $(head -n 1 "$done_file") == 'EXIT=0 OUTCOME=NO-REPORT' ]] \
+    || fail "a committed-elsewhere report was not NO-REPORT: $(head -n 1 "$done_file")"
+  contains "$done_file" 'docs/reports/ELSEWHERE.md' \
+    'NO-REPORT did not NAME the report that exists elsewhere, so the label still reads as "no report exists"'
+  git -C "$WORKTREE" reset -q --hard HEAD~1
+  rm -rf "$WORKTREE/docs"
+  clean_worktree
 }
 
 check_outcome_empty_retry_bounded() {
@@ -5330,6 +5367,7 @@ check_outcome_no_retry_other_classes
 check_outcome_uncommitted
 check_outcome_git_unreadable
 check_outcome_no_report
+check_outcome_no_report_names_a_committed_one
 check_outcome_empty_retry_bounded
 check_retry_streams_into_run
 check_live_snapshot

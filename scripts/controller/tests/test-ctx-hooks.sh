@@ -1192,7 +1192,7 @@ import json, sys
 out = json.load(open(sys.argv[1], encoding="utf-8"))["hookSpecificOutput"]
 assert out["hookEventName"] == "PreToolUse" and out["permissionDecision"] == "deny", out
 text = out["permissionDecisionReason"]
-for needle in ("FORCED YIELD", "300k", "5-call grace", "write the handover", "scripts/controller/compact-resume.sh",
+for needle in ("FORCED YIELD", "300k", "5-call grace", "COMPOSE the handover TEXT", "scripts/controller/compact-resume.sh",
                "DETACHED", "end the turn"):
     assert needle in text, (needle, text)
 PY
@@ -1300,11 +1300,37 @@ for launch in \
 done
 # the deny reason carries a copy-paste template with the state dir in it (H1)
 pt "$ROOT/pt-hi.jsonl" s1 Bash '{"command":"ls"}'
-is_denied_with "$LAUNCH_SCRIPT" "$PT/compact-guidance.txt" "under the state dir" "ONE call" \
+is_denied_with "$LAUNCH_SCRIPT" "$PT/compact-guidance.txt" "under the state dir" "ONE payload" \
   || fail 'the deny reason does not carry the launch template of H1'
 contains "$ROOT/pt.out" "ctl compact --pane" 'the deny reason names the ATOMIC verb, not only the superseded helper'
 contains "$ROOT/pt.out" "--spec -" 'the deny reason carries the ONE-call form'
 contains "$ROOT/pt.out" "FALLBACK" 'the deny reason keeps the helper as the FALLBACK, not as the instruction'
+# --- CTL-140: a message that RECOMMENDS a command must be shown to pass its OWN gate ---------------
+# Operator-reported 2026-12-18: a wp-aio controller at 314k context was denied, tried to build the
+# payload in /tmp (denied), then wrote the handover BY HAND and ended the turn with NO `ctl compact`
+# and NO helper launched. The message was the defect: it printed `--guidance … --prompt …` inline, so
+# it read as "supply these two files", and it told the agent its scratchpad dir passes WITHOUT saying
+# where that is. An agent that does not know the path guesses /tmp -- which is denied.
+#
+# The counterfactual discipline (`counterfactual-must-mirror-the-advice`): take the command the
+# message PRINTS and drive it through the same allow-list the message's own deny uses. If the advice
+# cannot pass the gate, the advice is wrong no matter how reasonable it reads.
+contains "$ROOT/pt.out" 'are bare file names' 'the verb writes them, not the agent'
+contains "$ROOT/pt.out" 'nothing needs to exist beforehand' 'the two names are OUTPUT targets'
+contains "$ROOT/pt.out" 'you create NO file' 'the payload is STDIN; the agent writes no file'
+contains "$ROOT/pt.out" 'DO NOT WRITE' 'the compose-the-text instruction contradicts a file write'
+contains "$ROOT/pt.out" 'REPLACED and anything you leave' 'STATE is replaced whole, so omission is loss'
+contains "$ROOT/pt.out" 'NEXT number' 'a re-applied block number is refused; the message says so'
+# The scratchpad is NAMED when the harness supplies it, so the permission is usable.
+scratch_pt() { # scratch_pt [scratchpad json value]: deny reason in $ROOT/pt.out for a denied call
+  local sc=${1:-'"'"$ROOT/scratch"'"'}
+  printf '%s' '{"session_id":"s1","transcript_path":"'"$ROOT/pt-hi.jsonl"'","cwd":"'"$ROOT"'","scratchpad_dir":'"$sc"',"tool_name":"Bash","tool_input":{"command":"ls"}}' \
+    | python3 "$HOOKS" pre-tool-use --state-dir "$PT" > "$ROOT/pt.out" 2>&1
+}
+scratch_pt
+contains "$ROOT/pt.out" "$ROOT/scratch" 'the deny reason NAMES the scratchpad dir it grants'
+scratch_pt 'null'
+contains "$ROOT/pt.out" 'NOT supplied by this harness' 'a harness without a scratchpad is told it needs none'
 # shellcheck disable=SC2016
 for bad in \
   "$LAUNCH_SCRIPT %13 g p l; rm -rf /x" \
@@ -1363,6 +1389,11 @@ is_allowed_command 'a --spec file on STDIN' "$verb_spec < $PT/spec.md"
 is_allowed_command 'a QUOTED heredoc whose body is a handover' "$verb_spec <<'SPEC'"$'\n'"=== HANDOVER ==="$'\n'"$HB"$'\n''SPEC'
 is_allowed_command 'setsid nohup with one trailing & on its own line' "setsid nohup $verb_spec <<'SPEC'"$'\n''body'$'\n''SPEC'$'\n''&'
 is_allowed_command 'the ctl-compact.py backend spelled directly' "$COMPACT_VERB-compact.py --pane %13 --state-dir $PT --spec -"
+# CTL-140, the counterfactual: the message's OWN printed verb, in the form a real handover uses, must
+# pass the allow-list that the message's deny applies. If it did not, the advice would be refused by
+# the gate that gives the advice -- and the agent is left to invent a workaround at 300k context.
+is_allowed_command 'the PRINTED --spec - form, with NO pre-created output files' \
+  "$verb_spec <<'SPEC'"$'\n''=== HANDOVER ==='$'\n'"$HB"$'\n''=== GUIDANCE ==='$'\n'''$'\n''=== PROMPT ==='$'\n''FIRST ACTION: x'$'\n''=== STATE ==='$'\n''s'$'\n''SPEC'
 # `ctl` takes GLOBAL flags BEFORE the verb (`ctl -H claude compact …` is in ctl's own usage line),
 # so the allow-list must skip them to the verb word rather than require the verb in position 1: a
 # deny that also refuses a legitimate spelling of the command it exists to permit protects nothing.

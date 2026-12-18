@@ -49,7 +49,12 @@ def test_generate_env_resolves_root_then_announces_created_path(monkeypatch, tmp
         # `offline`, `online`) and this action forwards its own to the
         # initializer. Recording them keeps the stub from absorbing a DROPPED
         # keyword: the wiring is what this test is about, so it asserts which
-        # names reach the initializer.
+        # names reach the initializer. CIU-162 added `report_only` to the same
+        # seam, and generation is the IDENTITY verb, so `env generate`
+        # forwards `report_only=True` (deploy.py:6795); the initializer takes
+        # that keyword-only parameter (workspace_env.py:2751) and derives the
+        # network report from it instead of creating the network
+        # (workspace_env.py:2812, `plan_only=report_only`).
         forwarded.append(kwargs)
         return env_path if value == root else None
 
@@ -59,6 +64,12 @@ def test_generate_env_resolves_root_then_announces_created_path(monkeypatch, tmp
     assert deploy.action_generate_env(tmp_path / "defined", tmp_path / "hint") == 0
     assert calls == [(tmp_path / "hint", tmp_path / "defined")]
     assert forwarded == [
-        {"allocation_lock_held": False, "offline": False, "online": False}
+        {
+            "allocation_lock_held": False,
+            "offline": False,
+            "online": False,
+            # CIU-162: this test is the witness for the report-only contract.
+            "report_only": True,
+        }
     ]
     assert f"Generated {env_path}" in capsys.readouterr().out

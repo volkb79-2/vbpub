@@ -1084,6 +1084,8 @@ $ ciu clean --yes                   # in a managed worktree instance
 [INFO] Removed 2 network(s): myapp-abc123-network, myapp-dev-vault_default
 [SUCCESS] clean complete
 $ docker network ls | grep myapp-abc123   # → nothing; zero identity objects remain
+$ ciu clean --dir apps/vault --yes   # ONE stack: its containers/volumes/rendered files;
+                                     #        the sibling stacks keep their containers and volumes
 
 $ ciu clean --yes                   # in the MAIN workspace (no instance record)
 [INFO] kept: myapp-abc123-network (workspace network of the main workspace (devcontainer residence))
@@ -1615,6 +1617,7 @@ tester-unified DinD setup. See
 ## 13. Read the per-stack status report (`ciu status --json`, S7.10, CIU-QOL-6)
 
 ```console
+$ ciu status --dir apps/vault --json    # ONE explicitly selected stack, same report shape
 $ ciu status --profile core --json
 {
   "schema_version": 1,
@@ -2494,6 +2497,11 @@ generated from that registration and `docs/cli-surface.json` + SPEC S10.8 export
 - Diagnostics lead with `[ERROR] …`, then the headline and usage; help screens start with the headline.
 - `ciu doctor [--check NAME] [--json]` verifies the environment; `ciu skills install|check|list|uninstall`
   manages the agent skills the wheel ships (re-run `install` after every upgrade).
+- One selection rule for `--dir` (CIU-246 / CIU-242): **an explicit `--dir` selects that one
+  stack on every verb** (`up`, `down`, `clean`, `status`), and is never refused because the active
+  profile omits it. The profile governs only invocations that name no path — so the `--dir` that
+  started a stack is also the `--dir` that stops it, cleans it and reports it. What may be
+  REMOVED is unchanged: teardown is still ownership-filtered (CIU-193).
 - Install order: `cli-extended` (a released wheel, published on GitHub Releases only) before `ciu`
   (`--no-index --find-links` or `--no-deps`); `get.py` already hoists it.
 

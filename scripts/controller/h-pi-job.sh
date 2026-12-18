@@ -1785,6 +1785,45 @@ PY
 
 # Report the last outcome class. $1 is the pi exit status; the remaining
 # classification facts come from inspect_run.
+# AGC-64 HALF 2: where else a report LOOKS like it exists, when the expected
+# path is absent. Two sources, both already on disk and neither a guess:
+#   (1) the worktree's changed/untracked files whose path reads as a report
+#       (`*/reports/*.md` or any *.md under a reports dir) -- from the porcelain
+#       output the caller already has, so this costs no extra git call;
+#   (2) the run's own commits ahead of its upstream, since a run that committed
+#       its report leaves nothing in `git status`.
+# Prints ONE space-separated list of paths, or nothing. It NEVER decides that one
+# of them IS the report: that is the controller's call, and a wrapper that guessed
+# would be inventing the very claim this label exists to stop inventing.
+report_looking_files() {
+  local wt=$1 status=$2 f base
+  {
+    printf '%s\n' "$status" | while IFS= read -r f; do
+      [[ -n $f ]] || continue
+      # A DELETED entry is not a report that exists elsewhere: `D` in either
+      # column means the file is GONE, and naming it would invert the fact this
+      # line is written to carry. Measured while unit-testing this: without the
+      # guard, ` D docs/reports/old.md` was reported as a candidate.
+      [[ ${f:0:2} == *D* ]] && continue
+      f=${f:3}                      # strip the two status columns and the space
+      [[ $f == *reports/*.md || $f == *report*.md ]] && printf '%s\n' "$f"
+    done
+    # (2) commits this run made that its BASE does not have, since a run that
+    # COMMITTED its report leaves nothing in `git status`. `@{upstream}` is not
+    # used: a gate worktree is typically detached, where it resolves to nothing
+    # and the source would silently contribute no evidence. The base is resolved
+    # ONCE, preferring the tracked upstream and falling back to origin/main --
+    # the base this kit's own fixtures and worktrees carry.
+    base=$(git -C "$wt" --no-optional-locks rev-parse --verify --quiet '@{u}' 2>/dev/null) \
+      || base=$(git -C "$wt" --no-optional-locks rev-parse --verify --quiet 'origin/main' 2>/dev/null) \
+      || base=''
+    if [[ -n $base ]]; then
+      git -C "$wt" --no-optional-locks log --name-only --pretty=format: \
+          "$base..HEAD" 2>/dev/null | grep -E 'report' || true
+    fi
+  } | sort -u
+}
+
 classify_run() {
   local rc=$1
   if [[ $stop_reason == error && $usage_limited == 1 ]]; then
@@ -1821,6 +1860,22 @@ classify_run() {
   elif [[ -n $worktree_state ]]; then
     echo UNCOMMITTED
   elif [[ -n $report_path && ! -f $report_path ]]; then
+    # AGC-64 HALF 2 (CTL-…): the LABEL stays in the closed vocabulary (`NO-REPORT`
+    # is parsed downstream -- lib.sh's read_run_outcome, job-status, ctl-status,
+    # h-pi-review -- so renaming it would break every consumer), but the bare echo
+    # made `NO-REPORT` mean two OPPOSITE states at once: "the run produced no
+    # report", and "the run produced a report the wrapper looked for in the wrong
+    # place". Measured 2026-12-17 on two consecutive runs: both ended
+    # `EXIT=0 OUTCOME=NO-REPORT` having written complete reports elsewhere.
+    # The discriminator is already ON DISK, so it is consulted here rather than
+    # turned into a brief-side convention a later controller forgets. The second
+    # line is ADDITIVE (the first line keeps its historical shape, which every
+    # parser reads with `%%[[:space:]]*`), and names only FACTS -- a path, never a
+    # verdict: the controller still decides whether what it finds is the report.
+    # The discriminator is computed by the CALLER, not here: every caller does
+    # `outcome=$(classify_run "$rc")`, and a command substitution runs in a
+    # SUBSHELL, so a global assigned here is discarded -- measured live, the
+    # function computed the right path and the record still said `none`.
     echo NO-REPORT
   else
     echo SUCCESS
@@ -1948,6 +2003,17 @@ fi
 printf '{"ev":"outcome","exit":%s,"outcome":"%s","retries":%s}\n' \
   "$rc" "$outcome" "$attempt" >> "$out/$name.events"
 printf 'EXIT=%s OUTCOME=%s\n' "$rc" "$outcome" > "$out/$name.done"
+# AGC-64 HALF 2: `NO-REPORT` alone cannot be told from "a report exists elsewhere",
+# so when that is the label the record names what else LOOKS like one. Additive:
+# line 1 keeps its historical shape, which every parser reads to whitespace.
+if [[ $outcome == NO-REPORT ]]; then
+  # Computed HERE, in the caller's own shell. Assigning it inside classify_run
+  # does not work: every caller runs it in a command substitution, whose
+  # SUBSHELL discards the assignment -- measured live, the function printed the
+  # right path on stderr and the record still said `none`.
+  report_elsewhere=$(report_looking_files "$worktree" "${worktree_state:-}") || report_elsewhere=''
+  printf 'REPORT-ELSEWHERE=%s\n' "${report_elsewhere:-none}" >> "$out/$name.done"
+fi
 if (( attempt > 0 )); then printf 'RETRIES=%s\n' "$attempt" >> "$out/$name.done"; fi
 live_stop
 exit "$rc"
