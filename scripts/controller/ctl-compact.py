@@ -355,6 +355,13 @@ TOPIC_SLICES = ("state", "plan", "block", "updates", "successor", "prime", "head
                 "section8", "decision_file")
 
 read_geometry_cache: dict[str, Any] = {}
+# ONE pattern for a numeric cap line, shared by BOTH readers of `.env.controller` (`read_caps` and
+# `read_geometry_config`), so they cannot drift about what a numeric key is. `[A-Z0-9_]` and NOT
+# `[A-Z_]`: `.env.controller` carries `RESUME_READ_CAP_SECTION8`, and a class without digits made that
+# key unmatchable -- so section8 answered None, None poisoned `fit_caps`, and EVERY effective cap in
+# every receipt was None (measured 2026-12-18, GREEN lane rgw-20261218T115425). `read_caps` never
+# requested a key containing a digit before, so the limitation was latent rather than pre-existing.
+CAP_LINE_RE = re.compile(r"^([A-Z0-9_]+)=(\d+)$")
 
 
 def read_geometry_config(config: Path) -> dict[str, Any]:
@@ -373,7 +380,7 @@ def read_geometry_config(config: Path) -> dict[str, Any]:
     wanted = {READ_TOTAL_KEY: "total"}
     wanted.update({key: name for name, key in READ_SLICE_KEYS.items()})
     for line in lines:
-        match = re.match(r"^([A-Z_]+)=(\d+)$", line.strip())
+        match = CAP_LINE_RE.match(line.strip())
         if match and match.group(1) in wanted:
             found[wanted[match.group(1)]] = int(match.group(2))
     caps = {name: found.get(name) for name in READ_SLICE_KEYS}
@@ -540,7 +547,7 @@ def read_caps(config: Path) -> dict[str, int]:
     except OSError as error:
         raise Refusal(f"cannot read the controller defaults {config}: {error}") from error
     for line in lines:
-        match = re.match(r"^([A-Z_]+)=(\d+)$", line.strip())
+        match = CAP_LINE_RE.match(line.strip())
         if match and match.group(1) in wanted:
             found[match.group(1)] = int(match.group(2))
     missing = sorted(wanted - set(found))
