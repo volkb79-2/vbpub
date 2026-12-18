@@ -9251,23 +9251,26 @@ absent at `:303` — i.e. that file uses the name correctly, as a Compose servic
 document. So the fixture FABRICATES the shape the call site needs and the assertion pins the
 fabricated value, which is why the suite is green while every mode run destroys its stack.
 
-**One correction to that: `test_ciu_249_modes.py` is the model of what the fix should look like.**
-It already builds a Compose document with a service literally named `normalmarker` and asserts on
-the RENDER. `test_ciu_249_mode_record.py` should derive `selected_services` the same way —
-from a rendered Compose text — instead of inventing a `services` table in the CONFIG model, which
-is a key the model never has.
-
-Verified independently by the peer `vbpub-ciu`, who found it; I re-read the lines and ran the
-grep.
+**`test_ciu_249_modes.py` is the model of what the fix should look like.** It already builds a
+Compose document with a service literally named `normalmarker` and asserts on the RENDER.
+`test_ciu_249_mode_record.py` should derive `selected_services` the same way — from a rendered
+Compose text — instead of inventing a `services` table in the CONFIG model, which is a key that
+model never has.
 
 **The fix must therefore widen this witness to the REAL model shape** (phase entries, no top-level
 `services`), not merely change the call site — otherwise the fabricated field returns.
 
+Verified independently by the peer `vbpub-ciu`, who found it; I re-read the lines and ran the grep.
+
 ### Fix (do not re-derive it)
 
 Pass what Compose will actually create. Either parse `rendered_compose` for its service names, or
-reuse the merged view `write_ownership_overlay` already builds (`engine.py:2318-2322` unions the
-service names across `rendered_compose` plus `mode_overlay_texts`) — one function could return both.
+reuse the merged view `write_ownership_overlay` already builds (verified line by line:
+`engine.py:2318` builds `parts` from the compose doc plus each `merged_compose_texts` entry, and
+`:2327-2330` unions `part.get("services")` across them — it reads services off the COMPOSE
+DOCUMENTS, never the config model; that is the mechanical answer sitting ~300 lines above the
+wrong one). One helper returning that union, used by BOTH call sites, keeps CIU-256 and CIU-252's
+label requirement in step instead of remembered.
 **Do not fall back to `{}` on a parse failure**: an empty set is precisely the silent
 "remove everything" this defect produced; refuse the transition, per the helper's own "everything
 INDETERMINATE refuses" doctrine.
