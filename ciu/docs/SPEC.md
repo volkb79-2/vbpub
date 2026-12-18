@@ -2024,6 +2024,40 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
   an error naming the limit, last line and pre-signal process tree.
   `run_cmd(capture=False)` remains an inherited-terminal exception: it has
   no output pipe, and a new session would break terminal job control.
+
+  **The captured-child contract (CIU-233 / CIU-234).** A captured read is a
+  claim that the child has FINISHED, in both directions:
+
+  - **No capture outlives its child.** A capture is bounded AND drains after the
+    child exits, so a descendant that inherits either pipe cannot hold the
+    capture open past the bound (the infinite read CIU-233 names). Every
+    captured call therefore passes a real `timeout`, and every site in CIU's
+    own source is either a `run_cmd`/`procio.run_capture` caller or a
+    declared exception in the CIU-220 guard (`_UNBOUNDED_EXCEPTIONS` — only
+    sites with NO pipe to drain: inherited terminal stdio, and the
+    `procutil.popen` primitive). A capture that does not answer within its
+    bound is reported as a FAILED `CompletedProcess` whose stderr names the
+    bound, so the site's existing failure path says why; a site whose callers
+    already have a typed refusal MAY raise it instead (host enrollment's
+    `EnrollError`), never a fabricated success-shaped exit code.
+    `run_cmd(binary=True)` is the byte-preserving arm for a caller that judges
+    BYTES (the committed-root marker grammar: a NUL byte or invalid UTF-8 is a
+    fact to REFUSE, and decoding it would turn that refusal into acceptance).
+  - **No interrupted child outlives its caller.** When the caller has its own
+    Python SIGTERM/SIGHUP handler, `run_cmd` captures in a joined helper thread
+    (CIU-232) instead of letting `procio`'s `_SignalScope` replace that handler —
+    `_SignalScope.__enter__` installs handlers on the MAIN thread only, so
+    inside a worker nothing is installed and `run_capture`'s own exception arm
+    can never reap. `run_cmd` therefore records the supervised child's process
+    group while the worker runs, and on a `BaseException` from the join it
+    SIGTERMs every recorded group, waits procio's own term grace, SIGKILLs only
+    groups that still hold a member, joins the worker, and re-raises. The
+    caller sees exactly the exception it would have seen, and no orphan.
+    **This branch is a NAMED WORKAROUND with a removal condition:** it is
+    deleted in a later package once a released `cli-extended` installs the
+    caller's signal handler inside the worker (CLI-EXT-51) and that release is
+    what CIU's gate image and `cli-extended>=0.8.0` floor carry. Until then the
+    reap is REQUIRED evidence, not a leftover.
 - **S8.2** The compose process environment is exactly: `os.environ`
   (facts seeded from the generated TOML tables, never from `ciu.env`) + `PWD` +
   `COMPOSE_PROFILES`
