@@ -1,8 +1,10 @@
 """Re-seed a Pi account's `auth.json` from its Codex home, refusing an unusable source.
 
-AGC-8's third bullet: `agctl auth reseed --from-account <codex-label> --to-account
+AGC-8's third bullet: `agctl auth --from-account <codex-label> --to-account
 <pi-label>` ports `scripts/controller/pi-auth-reseed.py` — dry-run first, and no token
-on stdout.
+on stdout. (`reseed` is NOT a subcommand: `auth` is a top-level verb whose options are
+`--from-account`/`--to-account`. The former wording here appended `reseed` to that verb
+until 2026-12-18 and would have exited 2 if typed.)
 
 Why the copy exists at all (`scripts/controller/pi-auth-reseed.py`'s own header states it):
 the pi agent directory deliberately holds its OWN `auth.json`, a separate file from the

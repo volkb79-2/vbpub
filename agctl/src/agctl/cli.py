@@ -363,7 +363,13 @@ def render_routes(payload: Mapping[str, Any]) -> str:
 
 
 def auth_reseed_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
-    """`agctl auth reseed`: plan first, and write ONLY when `--apply` is passed.
+    """`agctl auth`: plan first, and write ONLY when `--apply` is passed.
+
+    There is no `reseed` subcommand — `auth` is a TOP-LEVEL verb and
+    `--from-account`/`--to-account` are its options. The former wording here
+    appended `reseed` to the verb until 2026-12-18, and a reader who copied it
+    got exit 2 from a verb that exists: AGC-68's own defect class, in prose its
+    example-parsing witness cannot see.
 
     Dry-run is the default because the write replaces a live credential: the script's own
     contract is `[--dry-run]`, and inverting that default would make an accidental flag
