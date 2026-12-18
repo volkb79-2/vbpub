@@ -1553,7 +1553,8 @@ the check* (S2.8a):
   happened to exist, so the same root would render differently in the offline
   lane and on the host — the property "these bytes are what this root is"
   would be false. Writing a recognisable placeholder (`offline`) instead keeps
-  S2.2's required key present, makes the render byte-identical either way, and
+  the value S2.2's `DOCKER_GID` is seeded from non-empty, makes the render
+  byte-identical either way, and
   turns the old `DOCKER_GID=0` hazard into a loud refusal: a runtime verb will
   not consume it, and the refusal names `ciu env generate --online`.
 - **Every validation keeps running.** The network CREATE is skipped; the empty
@@ -1566,3 +1567,65 @@ The accepted cost, stated rather than hidden: an offline root cannot `ciu up`,
 so a project that needs both lanes regenerates its host-lane identity with
 `--online` (an explicit flag, not a default). The alternative — two roots, or a
 host-specific gid in the lane — is what CIU-248 measured and rejected.
+
+## Why the Docker group id is DERIVED from the endpoint (CIU-160)
+
+**The invariant: the group id is a property of the ENDPOINT, not of this host's
+`/etc/group`.** Two endpoints may legitimately belong to different groups — the
+mdt cockpit's relay socket is `mdt-docker` (2751) while a plain Debian host's
+`/var/run/docker.sock` is usually `docker` (994) — and the only one that matters
+is the socket the client this process drives will actually use.
+
+Three shapes were weighed.
+
+1. **An environment input (`DOCKER_GID=<n>`) — the pre-CIU-160 state.**
+   Rejected: it is a machine fact typed by hand, wrong on every other host
+   (the estate had already been burned by lanes carrying `DOCKER_GID=0`, and by
+   a cockpit value pasted into a tracked `run-gate.toml`), and it made the tool's
+   own advice self-defeating — a root that never starts a container could not
+   create its identity without a number nothing had measured.
+2. **A group NAME (`getgrnam("docker")`).** Rejected: inside an image that name
+   can mean another gid entirely, and it answers a question about the host's
+   group database rather than about the socket in front of the process.
+3. **`stat` of the effective socket, on demand.** Adopted: the path in
+   `DOCKER_HOST` when it is a `unix://` URI (the relay case), else the Docker
+   client's own default `/var/run/docker.sock`, else
+   `/var/run/docker-host.sock`. No constant, no per-host configuration, and the
+   answer is the group the client will meet.
+
+The operator's acceptance criterion is what `2751` would have broken: the tools
+must keep working for a user who does **not** use the mdt cockpit. Nothing in the
+derivation names a cockpit, a group name or a fixed number, so a plain host, a CI
+runner and a non-mdt devcontainer all derive from their own socket.
+
+Removal has **no alias**, deliberately. An exported `DOCKER_GID` is ignored, and
+named in one `[WARN]` on **stderr** when it disagrees with the derived value, so
+a stale export (or a stale `ciu.env`) cannot silently win — it is not merged, not
+preferred, and not accepted as an escape. (`stderr` because this derivation also
+runs as `ciu worktree create`'s preflight, where stdout may be one JSON document
+or an empty "silent" contract.) The `ciu.env` export goes with it: a number in a
+gitignored file follows a checkout to another host. The value is not lost —
+`ciu env generate` writes `docker_gid` into `[ciu.instance.machine]` and every
+child/template environment is seeded from that record, so
+`deploy.env.shared.DOCKER_GID` still renders and hostdir ownership (S6.3) is
+unchanged.
+
+**Refusing is the last resort, and it is specific.** With no socket at any of the
+three paths the derivation raises `DockerGidUnavailableError` naming every path
+tried plus both supported escapes: `DOCKER_HOST=unix://<socket>` (its group is
+then read from it) or `[ciu] offline = true` in the root's own
+`ciu.global.defaults.toml.j2` (CIU-248). A socket that exists but cannot be
+`stat`ed names the path and the OS error rather than hiding behind "no socket".
+
+**`ciu worktree create` needed no new refusal (CIU-239).** CIU-161 had already
+decided that preparing a worktree must not require the Docker socket, so the new
+checkout's `ciu env generate` runs with `CIU_PREPARE_WITHOUT_DOCKER_GID=1` and
+writes an empty `docker_gid` instead of failing. What CIU-239 measured was ORDER
+and WORDING: the operator learned it only after the checkout and both records
+existed, from advice to export the input CIU-160 removes. `create` now derives
+the endpoint in the PARENT, before it touches the Git family, so the report is
+printed first and a refusal at that call site leaves no directory, no branch and
+no record. Refusing there instead would reverse CIU-161's decision (a CI runner
+or plain host creating a worktree for a root whose lanes never start a
+container); the hard, remedy-bearing refusal belongs to a verb that STARTS
+containers, and it names the same two escapes.

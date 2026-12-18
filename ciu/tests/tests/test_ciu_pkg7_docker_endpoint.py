@@ -300,6 +300,30 @@ class TestWorktreeCreate:
         assert "preparing this worktree without a Docker group id" in capsys.readouterr().out
         assert record.state == "ready"
 
+    def test_an_offline_root_gets_no_endpoint_report_at_all(
+        self, tmp_repo, fake_generate_env, monkeypatch, capsys
+    ):
+        """A root that declares `[ciu] offline = true` needs no socket (CIU-248).
+
+        The preflight must not even ask: the declaration is read as text from
+        the root's own committed defaults, before any derivation. Otherwise an
+        offline lane would still print a Docker remedy it does not need.
+        """
+        (tmp_repo / "ciu.global.defaults.toml.j2").write_text(
+            "[ciu]\noffline = true\n", encoding="utf-8"
+        )
+        assert _git(["commit", "-am", "offline"], tmp_repo).returncode == 0
+        monkeypatch.setattr(
+            workspace_env, "_docker_socket_candidates",
+            lambda: ["/nonexistent-ciu-248/docker.sock"],
+        )
+
+        record = worktree.create(tmp_repo, "offline-248", branch="offline-248")
+
+        captured = capsys.readouterr()
+        assert "without a Docker group id" not in captured.out + captured.err
+        assert record.state == "ready"
+
     def test_the_endpoint_check_runs_before_the_git_family_touches_anything_NEGATIVE(
         self, tmp_repo, fake_generate_env, monkeypatch
     ):

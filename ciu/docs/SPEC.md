@@ -159,7 +159,7 @@ requirements are marked *(withdrawn)*.
   |---|---|
   | `REPO_ROOT` | resolved per S1.1 |
   | `PHYSICAL_REPO_ROOT` | env override; else per-repo longest-prefix match of `REPO_ROOT` in `/proc/self/mountinfo` (correct for multi-repo devcontainers, 2026-07-15); else `devcontainer.local_folder` label via `docker ps` (container-origin fallback); native host: `= REPO_ROOT` |
-  | `DOCKER_GID` | `stat` of `/var/run/docker-host.sock` or `/var/run/docker.sock`, else `getent group docker` |
+  | `DOCKER_GID` | `stat` of the EFFECTIVE Docker endpoint and nothing else (CIU-160): the path in `DOCKER_HOST` when it is a `unix://` URI, else `/var/run/docker.sock`, else `/var/run/docker-host.sock`. It is NOT an input: an exported `DOCKER_GID` is ignored (and named in one WARNING when it disagrees), and a `docker` group NAME is never consulted. No endpoint ⇒ a refusal naming every path tried |
   | `CONTAINER_UID` / `CONTAINER_GID` | current user UID / `DOCKER_GID` |
   | `DOCKER_NETWORK_INTERNAL` | `<repo-name>-<instance-id>-network` (instance-id = path hash) |
   | `ENV_TYPE` | `devcontainer` \| `native` \| `github-actions` (v1's `bare-metal` and post-create's `local` unify as `native`) |
@@ -260,9 +260,11 @@ requirements are marked *(withdrawn)*.
 
   Under it, S2.8's three Docker touchpoints split from the checks they gate:
 
-  1. **No gid is required.** `DOCKER_GID` is written as the reserved
-     placeholder `offline` — the S2.2 key stays present and non-empty, but
-     NOTHING is derived from a socket, so the identity and every render that
+  1. **No gid is required.** The generated machine-facts record's
+     `docker_gid` (the value S2.2's `DOCKER_GID` is seeded from) is written as
+     the reserved placeholder `offline` — a present, non-empty fact that is
+     recognisably NOT a gid, and `ciu.env` carries no such key at all
+     (S2.7, CIU-160) — but NOTHING is derived from a socket, so the identity and every render that
      interpolates it are byte-identical whether or not a socket exists. A
      copied record therefore cannot carry a wrong gid into a mount; a verb that
      starts containers REFUSES the placeholder and names
@@ -421,8 +423,13 @@ requirements are marked *(withdrawn)*.
      including the ambient values a verb itself runs with, which clause 2a
      makes derived state rather than input.
   2. **`ciu.env` is a legacy export, and never an internal source of facts.**
-     `ciu env generate` MUST keep writing it, with an unchanged key set and
-     format, from the same in-memory values as the generated document. No CIU
+     `ciu env generate` MUST keep writing it, from the same in-memory values as
+     the generated document, with the SAME FORMAT and the same key set EXCEPT
+     `DOCKER_GID` (CIU-160): the Docker group id is a property of the endpoint
+     this process uses, derived on demand by `stat` of the socket, so it is
+     never persisted as an export and there is no alias for it. A child
+     process's `DOCKER_GID` comes from `[ciu.instance.machine] docker_gid`.
+     No CIU
      code path may read it or seed `os.environ` from it. `ciu env` and
      `ciu env print` hand its contents to a SHELL, which is its only consumer.
      Machine facts (`CONTAINER_UID`, `DOCKER_GID`, `ENV_TYPE`, `PUBLIC_IP`,
