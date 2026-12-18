@@ -69,7 +69,7 @@ ciu up --dry-run                           # render + validate, do not call Dock
 ciu down [--profile NAME]                  # stop stack, PRESERVE volumes
 ciu clean --yes                            # remove containers + volumes + rendered artifacts
 ciu status [--profile NAME] [--json]       # per-stack compose project, containers, health (read-only)
-ciu status --gate [--profile NAME]         # health gate (exit status is the verdict; replaces `ciu health`)
+ciu status --gate [--profile NAME]         # health gate (exit status is the verdict; replaced the retired `health` verb)
 ciu status --preflight [--strict]          # probe images for missing healthcheck tools
 ciu diagnose [--project NAME] [--logs N] [--json]   # explain common failures (read-only)
 ```
@@ -186,6 +186,8 @@ overrides or compose profiles. An invalid default profile, or a set
 ```bash
 ciu doctor [--check NAME] [--json]     # docker, compose, buildx, git, ssh tools, CIU root, skills
 ciu skills check                       # exit 1 unless the installed skills match this ciu
+ciu skills list [--json]               # what this ciu ships, and where the installed copies are
+ciu skills uninstall [--dest DIR]      # remove the installed copies only; the packaged ones stay
 ```
 
 ## Worktree / multi-instance lifecycle
