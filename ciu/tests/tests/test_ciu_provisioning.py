@@ -2657,7 +2657,12 @@ def test_check_stage7_is_between_configfile_and_hooks_load():
     from ciu import deploy
     stages = list(deploy.CHECK_STAGES)
     assert stages.index("registry") == stages.index("configfile") + 1
-    assert stages.index("hooks-load") == stages.index("registry") + 1
+    # CIU-226 inserted the `hooks-required` stage between the global registry
+    # stage and the per-stack hook-loading stage: the declaration a hook must
+    # not be dropped from is judged before any hook file is imported, so an
+    # override cannot remove the loader's own findings either.
+    assert stages.index("hooks-required") == stages.index("registry") + 1
+    assert stages.index("hooks-load") == stages.index("hooks-required") + 1
 
 
 def test_check_fails_exit_2_on_a_malformed_registry_table(tmp_path):

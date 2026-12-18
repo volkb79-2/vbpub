@@ -22,6 +22,26 @@ the technical detail below it.
 ## [Unreleased]
 
 ### Added
+- feat(ciu): CIU-226 — the DEFAULTS can now lock hook NAMES. `[<root>.required_hooks].<point>`
+  declares the hooks a site override may not remove; `ciu check` refuses a merged config that no
+  longer declares one, naming BOTH the hook and the point, in a new static stage `hooks-required`
+  placed immediately before `hooks-load` (so the declaration is judged before any hook module is
+  imported), and `ciu up` inherits the refusal through its automatic static preflight (S13.4c).
+  Because S3.3 replaces a list wholesale, APPENDING means RESTATING the entry it keeps:
+  `pre_secrets = ["hooks/validate_edge.py", "hooks/extra.py"]`, never the new hook alone. Opt-in
+  and additive: a stack whose defaults declare no `required_hooks` behaves exactly as before.
+  The requirement is read from the MERGED config, so an override that writes
+  `[<root>.required_hooks]` itself re-polices the stack deliberately — the defaults' declaration is
+  an override surface by design, not a silent drop. Merged-config surface note: `required_hooks`
+  now reaches hooks and templates as `<root>.required_hooks`; harmless, since it carries hook
+  NAMES (paths), which the S4 leak machinery does not treat as secret-shaped.
+  **Consumer action.** `tls-edge/docs/INSTALL.md` §4 documents the defect as a limit ("an override
+  that empties both lists removes it from `ciu check` and `ciu up`", tracked upstream as CIU-226).
+  That limit is **LIFTED for any stack whose defaults declare `required_hooks`**, and only for
+  those: declare it in `ciu.defaults.toml.j2` (site overrides stay un-templated), per point,
+  listing the hook paths the shipped `[<root>.hooks]` entry also declares, and keep every site
+  override RESTATING that list rather than truncating it. Stacks that declare nothing are
+  unchanged and still carry the old limit.
 - feat(ciu): CIU-249 carve (b) — a stack's MODE is a lifecycle fact. `<stack>/.ciu/mode-record.json`
   records which mode last ran and that it SUCCEEDED (a state file, never a container), so a bare
   `ciu up` reports the recorded mode, and `ciu up --mode <name>` REFUSES (exit 2, naming the
@@ -55,6 +75,20 @@ reasoning and the rejected alternatives.
   ownership are unchanged.
 
 ### Fixed
+- fix(ciu): CIU-254 — a VENDORED ciu resolves its OWN project root, so a consumer bundle
+  invoked as documented (`<root>/bin/wp-aio init`, no `cd`) works without changing its
+  `bootstrap.sh`. S1.1 gains one step between `--root-folder` and the upward walk: a vendored
+  anchor read by ciu ITSELF — the opt-in marker `<venv>/.ciu-root`, or a derivation from
+  `sys.prefix` (the installer-layout install root's unique marker-bearing immediate child,
+  e.g. `<root>/stack` beside `<root>/current`). A stale, relative, unreadable or ambiguous
+  anchor is INERT and falls through to the walk silently; a plain installed wheel is never
+  anchored and keeps its exact `[no-ciu-root]` refusal, which gains one clause naming an
+  anchor that was seen and ignored. `workspace.resolve_ciu_root` (the `render`/`up`/`down`/
+  `status` path through `deploy`/`dev`) consults the same anchor, so one order governs both.
+- fix(ciu): CIU-228 — a RELATIVE `--dir` is resolved against the invocation's cwd, ONCE, at
+  parse time (`engine._invocation_path`), and `--root-folder` is never a base for the stack
+  path. S1.1c states the rule; `--dir apps/one` from a subdirectory names `<sub>/apps/one`,
+  not `<root>/apps/one`.
 - fix(ciu): CIU-239 — `ciu worktree create` reports the missing Docker endpoint BEFORE it
   touches the Git family, and names the two supported escapes (`DOCKER_HOST=unix://…`,
   `[ciu] offline = true`). Preparation still never requires the socket (CIU-161): a root

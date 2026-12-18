@@ -224,6 +224,7 @@ SPEC §9.
 | RG-335 | `--retain-lane-container` is accepted with no effect and no message on exec, host and bare-host lanes, which the design lets it be passed to | Minor | OPEN 2026-11-29 (RG-s1 review) |
 | RG-336 | `resolve_inflight`'s adopt/collect path does not hand its record to `run_record["_inflight"]`, so `recorded: true` would not be stamped if a marked record ever reached it | Minor | OPEN 2026-11-29 (RG-s1 review; unreachable today) |
 | RG-337 | a retained container its consumer `docker rename`s is not found by the reconcile's name lookup, so a `recorded: true` record is cleared while the container survives under the recorded full id | Minor | OPEN 2026-11-29 (RG-s1 review r2) |
+| RG-342 | a FAIL verdict names the failure COUNT but not the failing TESTS: the 65,536-B stdout TAIL is consumed by traceback bodies, so `FAILED <nodeid>` lines are cut while `===== N failed =====` survives; plus a host-side preflight is wanted (pytest is NOT assumed outside the test container) | Major | OPEN 2026-12-18 |
 ---
 
 ## RG-1 — conjunction lanes silently drop `--worktree` and `--allow-dirty`
@@ -10602,3 +10603,57 @@ container can still say the re-attach record is kept at its path.
 Read from the code, not demonstrated. **Wanted.** Say that no record exists.
 
 Source: core-rgs2 (RG-s2 review, 2026-11-29).
+
+## RG-342 — a FAIL verdict names the failure COUNT but not the failing TESTS, because the raw stdout tail is consumed by traceback bodies
+
+**State:** open · **Severity:** major · **Owner:** - · **Links:** RG-97 (the same class: a result that
+claims completeness while omitting part of its input)
+
+**Measured, not read** (2026-12-18, vbpub-ciu, from the retained verdict artifacts):
+every `ciu-gate` FAIL under `artifacts/release-program-20261027/logs/rgw-*-ciu-gate-*.verdict-1.json`
+carries a `result_stdout_tail` of **exactly ~65,536 B**, in which the failure COUNT survives
+(`===== 26 failed, …`) but **`FAILED <nodeid>` lines do not: `named=0` on every one**, across 13
+consecutive FAILs with counts of 4, 8, 9, 12, 20 and 26.
+
+**Root cause, measured.** The cap is a TAIL (`result_stdout_tail`, exactly 65,536 B), and pytest's
+verbose traceback bodies fill it. In `rgw-20261216T171416-p1907248` the
+`=== short test summary info ===` header sits at **offset 63,671 of 65,524 — 97.2% into the tail —
+with only 1,853 B left after it**, which was consumed by `SKIPPED` lines. The `FAILED` lines had
+already been cut off the top. The count survives only because it is on the LAST line. A quieter
+suite survives by luck: a `cmru` verdict of the same shape kept all 26 names, so this is
+**size-dependent**, not a blanket behaviour — which is why it was never noticed as a defect.
+
+**Cost, measured in agent runs.** A successor implementer cannot recover the names from the verdict,
+so it pays a local reproduction plus a duplicate full lane: in the ciu PLAN-2 cohort every yielding
+run wrote its handover's `§6 Failing tests` as "UNKNOWN NAMES" and every successor but one then
+spent calls and a ~9-minute lane recovering them. The one that did not was the run whose CONTROLLER
+had already reproduced locally and put the ten names in its brief.
+
+**Required contract.** A verdict must carry the failing-test NAMES as a STRUCTURED field, not only
+inside a byte-capped prose tail. The names are known to run-gate before truncation. Minimum: capture
+and store the `short test summary info` block (and any `FAILED <nodeid>` lines) as its own bounded
+field, keyed per lane, so a consumer never has to parse a tail whose head was discarded. **Do not
+raise the cap**: a bigger blob has the same failure mode at a larger threshold, and the defect here is
+that the resume-critical fact is the part that gets dropped first.
+
+**A PREFLIGHT companion was requested by the operator and belongs in the same entry.** The operator's
+constraint, verbatim: *"no pytest can be assumed present in the environment outside the test
+container. some cheap preflight checks might be good for early and informed results before work
+commences."* So any early-failure surface MUST be preflight-shaped: checks that need only run-gate's
+own dependencies (declared lane resolvable, `run-gate.toml` parseable, toolchain paths present, image
+present, worktree clean, base resolvable, `--check-env`-style scans) — never a `pytest` invocation on
+the host. A host-side `pytest --maxfail=1` is explicitly NOT the answer: pytest lives in the tester
+container. **Wanted:** a `check`-shaped verb (or an existing one extended) that reports these cheap
+facts and their verdict BEFORE a lane is dispatched, so an implementer is informed early instead of
+buying a lane to learn a fixture is broken.
+
+**Oracles.** A FAIL verdict exposes one structured entry per failing nodeid, and the entries agree in
+count with the `===== N failed =====` line. A tail that would drop the names still yields correct
+structured entries (build a synthetic 200 KB traceback). A PASS verdict carries an empty collection,
+not an absent field. The preflight names each precondition it can check and refuses only the ones
+that genuinely block, with exit status preserved as advisory unless the operator opts into refusal.
+
+**Documentation.** SPEC needs the verdict field, its bound and its guarantee; CHANGES on the release
+that ships it; README/CONSUMERS for the preflight verb.
+
+Source: vbpub-ciu controller (2026-12-18), measured on the PLAN-2 cohort's own retained verdicts.
