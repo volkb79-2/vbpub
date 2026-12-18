@@ -18,6 +18,12 @@ sweep's selection is always empty and it removes every container of the project 
 its caller waits out the full timeout. Filed from a real acceptance run of the published
 `wp-aio-v0.1.1` bundle (see the CIU-256 section for the log, the cause and the fix direction).
 
+2026-12-18 — **CIU-256 FIXED IN THIS BRANCH (PKG-13, `685eb85b0`)**: the transition's selection is derived
+from the Compose documents the run hands to compose (base render plus every mode overlay, one parse shared
+with the S16.9 ownership labels), and an indeterminate or empty selection refuses instead of removing
+everything; the real-model-shape fixture and the honest-ordering witnesses land with it. A real `--mode`
+integration run to its receipt is still the acceptance this ticket asked for.
+
 2026-12-17 — **CIU-249 carve (b)/(c) FIXED IN THIS BRANCH (PKG-8)** (mode
 memory, the repeat refusal and the transition's residue ownership ship together; SPEC S7.12,
 `docs/CONSUMERS.md` §29 and `docs/DESIGN-GUIDE.md` carry the rule, the four-flow table and the
@@ -759,7 +765,7 @@ entries.
 | CIU-252 | A mode overlay's own services carry no CIU ownership label, so `ciu down` in a worktree refuses to stop the containers its own `ciu up --mode` started | High for worktree instances using `--mode` | FIXED in branch `ciu-pkg6-s16-git-shape-20261217` (unreleased; both causes: the root-independent record lookup and the merged service set) |
 | CIU-253 | PKG-5's `/run/lock` ownership check refuses the STANDARD sticky world-writable `/run/lock` (mode 1777, `0o1777 & 0o022 == 0o022`), so every `ciu host enroll` fails on a normal host and the `enroll` lane cannot pass: the lock-directory guard treated world-writable as unsafe without asking whether the sticky bit protects it | High (blocks any ciu release whose gate runs the enroll lane) | FIXED and RELEASED 2026-12-17 in **ciu 7.29.0** (tag `ciu-v7.29.0` -> `4d36883e4`, promoted `679e842bc`; fix `fd6137fb2`, docs `0cf324a0e`); the enroll lane passed inside the release gate (`11 passed, 155 deselected`, verdict PASS) and the fix also ships in that release's `get.py` asset, which is where `installer/enroll.py` lives |
 | CIU-254 | A VENDORED ciu cannot find its own project root: `resolve_env_root` only tries `--root-folder` or a walk ABOVE the caller, and a vendored instance's root is BELOW it — so a consumer bundle invoked as documented (`<root>/bin/wp-aio init`, no `cd`) refuses `[no-ciu-root]` | High for any project that VENDORS ciu in its own root (blocks the documented install command) | FIXED IN THIS BRANCH (2026-12-18); S1.1b's vendored anchor (`<venv>/.ciu-root`, or the install root's unique marker child) sits between the flag and the walk at BOTH resolver sites, stale/inert by rule; READER only — no in-tree installer writes the opt-in marker |
-| CIU-256 | CIU-249 carve (c-ii)'s mode-transition sweep is handed `merged.get("services")`, the CIU **configuration** model, which has no top-level `services` key (services are phase entries: `[deploy.phases.phase_1] services = [{path,name,enabled}]`). It is therefore always empty, so no container passes the `service in selected` filter and the sweep removes **every container of the project — including the ones `docker compose up` created and waited healthy seconds earlier**. A mode run's one-shot job is killed before it writes its receipt, so the caller waits out its full timeout | **High — RELEASED DEFECT**: shipped in ciu 7.30.0 (`e3e4e75db`, contained in tag `ciu-v7.30.0`). Blocks EVERY `--mode` run; `wp-aio` is the only estate project with modes, so no wp-aio instance can complete `init`/`configure` on 7.30.0 | OPEN (filed 2026-12-18 by the `wp-aio` project controller, measured on a published `wp-aio-v0.1.1` root) |
+| CIU-256 | CIU-249 carve (c-ii)'s mode-transition sweep is handed `merged.get("services")`, the CIU **configuration** model, which has no top-level `services` key (services are phase entries: `[deploy.phases.phase_1] services = [{path,name,enabled}]`). It is therefore always empty, so no container passes the `service in selected` filter and the sweep removes **every container of the project — including the ones `docker compose up` created and waited healthy seconds earlier**. A mode run's one-shot job is killed before it writes its receipt, so the caller waits out its full timeout | **High — RELEASED DEFECT**: shipped in ciu 7.30.0 (`e3e4e75db`, contained in tag `ciu-v7.30.0`). Blocks EVERY `--mode` run; `wp-aio` is the only estate project with modes, so no wp-aio instance can complete `init`/`configure` on 7.30.0 | **FIXED-gating** (2026-12-18, `685eb85b0`; filed by the `wp-aio` project controller, measured on a published `wp-aio-v0.1.1` root) |
 
 
 The approved milestone decisions and serial package order are in
@@ -9186,7 +9192,8 @@ starts neither stack and exits 2 naming it.
 
 ## CIU-256 — the mode-transition sweep removes the containers `docker compose up` just started
 
-**Status:** OPEN (filed 2026-12-18 by the `wp-aio` project controller). **Severity: High — this is a
+**Status:** **FIXED-gating** (2026-12-18, `685eb85b0`, branch `pkg13-ciu256`; filed 2026-12-18 by the
+`wp-aio` project controller). **Severity: High — this is a
 RELEASED defect**, shipped in **ciu 7.30.0** as CIU-249 carve (c-ii) (`e3e4e75db`, 2026-12-17T21:24Z,
 contained in tag `ciu-v7.30.0`). Full write-up with the measured log and container evidence:
 `.controller-state/wp-aio/reports/ciu-249-c-ii-sweeps-every-service-20261218.md`.
@@ -9301,4 +9308,41 @@ Cause of the misjudgement: `record_success` is called on `docker_result["status"
 Compose's own exit status, and the transition is treated as reconciled merely because the sweep
 returned without raising. A sweep that removed services which `docker compose up` had just reported
 healthy is not a reconciliation, and the caller should not be told the mode completed.
+
+### FIXED IN THIS BRANCH (PKG-13) — `685eb85b0`
+
+The sweep is now TOLD what the new render selects, derived from the COMPOSE documents the run hands
+to compose: `rendered_compose` (already scoped by CIU-117) plus every rendered mode overlay — the
+exact `-f` set `compose_file_args` receives. `engine.rendered_service_names` is called at the Step 16
+call site, the last point where that set is complete: earlier would miss an overlay, later would be
+after the containers exist. Nothing there reads the config model.
+
+The union is not a second copy of the ownership fragment's loop: `_compose_merge_parts` /
+`_compose_service_names` were EXTRACTED from `write_ownership_overlay` (which read services off
+compose documents at `:2318-2330`) and are now used by BOTH call sites, so the services compose
+creates, the services the fragment labels and the services a transition keeps are one set. The
+ownership path keeps its tolerant parse (a non-mapping document costs a label, never a container);
+`strict=True` is what a REMOVAL decision uses.
+
+Everything INDETERMINATE refuses the transition BEFORE any removal, per the helper's own doctrine —
+including an EMPTY selection, which is the value the old expression produced: an unparseable
+document, a document that is not a Compose mapping, a `services` block that is not a mapping, or a
+render that declares no service at all. The refusal names `ciu down`/`ciu clean` as the explicit
+uninstall.
+
+Witnesses (`tests/tests/test_ciu_249_mode_record.py`, `tests/tests/test_ciu_256_mode_selection.py`):
+the fixture now carries the REAL model shape (phase entries, no top-level `services`) and the stack's
+compose carries real services, so the assertion pins the ENGINE's argument instead of an injected
+value; the base+overlay union; the HONEST ORDERING, which was ungated before (a non-empty selection
+whenever the render has services, AND a removed set DISJOINT from the services compose reported
+healthy — modelled without a daemon, because the old recorder could not tell a legitimate removal
+from this defect); the empty render's refusal; and the derivation's own refusals. Both
+controlled-wrong arms go RED: the released call site restored fails five witnesses, and the
+derivation neutered to `set()` fails all four positive ones (removed = `{configurator, installer,
+wordpress}` — every container, the wp-aio symptom).
+
+Acceptance still open: a real `--mode` integration run to its receipt (live Docker, which this
+package did not run), and the recovery of a `mode-record.json` falsified by a 7.30.0 run — now
+documented in `CHANGES.md`'s Adoption/Migration Notes (`ciu clean` clears it; `ciu down` keeps it by
+design).
 

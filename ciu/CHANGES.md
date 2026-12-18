@@ -21,6 +21,28 @@ the technical detail below it.
 
 ## [Unreleased]
 
+### Fixed
+- fix(ciu): CIU-256 — a mode transition is told what the **Compose** render selects (regression
+  introduced in 7.30.0). On 7.30.0, every `ciu up --mode <name>` handed the CIU-249 carve (c-ii)
+  residue sweep the CIU **configuration** model's top-level `services`, a key that model never
+  carries: services in a CIU stack are `[deploy.phases.<n>] services` entries naming stacks. The
+  selection was therefore ALWAYS empty, the sweep read that as "the new render selects nothing" and
+  removed **every container of the project**, including the ones `docker compose up` had just
+  created and waited healthy — so a mode's one-shot init job was killed before it wrote its receipt
+  and the caller waited out its full timeout. The selection is now derived from the compose
+  documents the run hands to compose (the base render plus every rendered mode overlay, the same
+  document set the S16.9/CIU-252 ownership fragment labels, one parse for both), and an
+  **indeterminate or empty** selection refuses the transition before any removal instead of being
+  passed on as `{}` (S7.12 transition; SPEC's carve (c-ii) bullet).
+
+  **Adoption / Migration Notes.** Action needed only if you ran a `--mode` command on ciu 7.30.0
+  against a stack that declares `[deploy.modes.<name>]` (the `wp-aio` bundle did): that run may have
+  left the stack's containers removed and, separately, `.ciu/mode-record.json` claiming the mode
+  COMPLETED even though its install never finished. `ciu down` keeps that record by design, so
+  clear it with `ciu clean` (or remove the record file) before re-running the mode. Safe to ignore
+  if you use no modes, or never ran one on 7.30.0: the change is confined to a mode transition's
+  derivation and to the shared parse behind it.
+
 <!-- cmru: release history -->
 
 ## [7.30.0] - 2026-12-18
