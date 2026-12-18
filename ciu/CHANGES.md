@@ -21,6 +21,29 @@ the technical detail below it.
 
 ## [Unreleased]
 
+<!-- cmru: release history -->
+
+## [7.31.1] - 2026-12-18
+<!-- cmru: generated -->
+<!-- cmru: source-end=dddaa0a7a8d81c25bffe3cdf42c890bd715186a1 -->
+
+### Fixed
+- fix(ciu): CIU-143 — `ciu check` reports a Compose network that collides with CIU's own (f97e1755e)
+- fix(ciu): CIU-255 — the one-time-mode refusal is asked UP FRONT for the whole selection (5909caf0b)
+- fix(ciu): CIU-247 — a nested CIU root committed LATER is visible to a worktree that predates it (fbdc15a96)
+- fix(ciu): CIU-257 — a devcontainer-origin label answers only for a root it contains (0bd1b13e6)
+
+### Documentation
+- docs(ciu): CIU-255 and CIU-143 — SPEC, CHANGES and the backlog statuses (0d4ee8246)
+- docs(ciu): WPA-6 CORRECTION -- the tls-label "fix" WAS the bug; only the router name is defective (6ce7a0112)
+- docs(ciu): CIU-257 + CIU-247 -> FIXED-gating, with the diagnosis and the open remainder (6cf2ffed1)
+- docs(wp-aio): file WPA-6 -- the published router has no tls label and a fixed router name (63f55753f)
+- docs(ciu): file CIU-257 -- a native install adopts another project's physical root (7d3932906)
+
+### Testing
+- test(ciu): CIU-247 — drop an unused fixture member from the new witness file (7b8b1b9b8)
+
+<!-- cmru: pending release notes begin -->
 ### Fixed
 - **CIU-257 — a native install adopts ANOTHER project's physical root, instance id and network.**
   `_detect_physical_repo_root`'s contract-2 fallback returned the first non-empty
@@ -112,8 +135,7 @@ the technical detail below it.
   `--dir` flag, so on that path the collision still surfaces at `docker compose up`. Extending the
   check to that path is registry/adapter surface and is NOT part of this change (the CIU-143 entry
   records it as its residual).
-
-<!-- cmru: release history -->
+<!-- cmru: pending release notes end -->
 
 ## [7.31.0] - 2026-12-18
 <!-- cmru: generated -->
