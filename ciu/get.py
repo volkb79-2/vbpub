@@ -2438,7 +2438,7 @@ def do_status(args: argparse.Namespace) -> None:
             warn(f"health check exited {result.returncode}.")
 
 
-# --- extension: installer/enroll.py sha256=77cbf7fd4a28068625847baf0987e2bb12319e3f03075f8ff084f5803e77e8fc ---
+# --- extension: installer/enroll.py sha256=9e5e8b801ca5f31cfeecc0d4e0c1a1f562c27ac613eb6464133d9889584f4df5 ---
 # ciu-owned host-enrollment fragment (CIU S14.7 / KI-24).
 #
 # This file is RENDER INPUT, not an importable module: cmru's `[project.installer]
@@ -2941,12 +2941,20 @@ def _authorized_keys_lock():
         if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
             fatal(f"CIU authorized_keys lock parent {parent} must be a real directory.",
                   EXIT_CONFIG)
-        if (
-            path == Path("/run/lock/ciu-enroll-authorized-keys.lock")
-            and (info.st_uid != 0 or info.st_mode & 0o022)
+        # CIU-253: the sticky bit is what makes a world-writable lock parent safe
+        # here — other users cannot unlink or replace a file they do not own, and
+        # the lock file itself is re-checked below (single link, owned by the
+        # installer, mode 0600). A standard /run/lock is mode 1777, so a
+        # "not writable" rule alone refused every enrollment. The rule is the
+        # same fact at every depth, so it applies to EVERY ancestor, not only
+        # the immediate parent.
+        if path == Path("/run/lock/ciu-enroll-authorized-keys.lock") and (
+            info.st_uid != 0
+            or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX)
         ):
-            fatal(f"CIU lock directory {parent} must be root-owned and not writable "
-                  "by other users.", EXIT_CONFIG)
+            fatal(f"CIU lock directory {parent} must be root-owned and either not "
+                  "writable by other users or protected by the sticky bit.",
+                  EXIT_CONFIG)
     flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     try:
         fd = os.open(path, flags, 0o600)
@@ -3417,6 +3425,13 @@ def _recover_enroll_state(
         new_lines = _record_line_numbers(records, new_record)
         old_lines = _record_line_numbers(records, old_record) if old_record else []
         if old_record is None and not new_lines:
+            # CIU-238: the crashed first add has neither side in the file. Scan
+            # for unrecorded CIU lines BEFORE clearing this record: clearing
+            # first returns early and lets the install path append beside an
+            # outside writer's unrecorded marker or forced-command shape.
+            recorded_hashes = _recorded_restricted_line_hashes_for_user(entry)
+            _refuse_unrecorded_markers(records, recorded_hashes, authorized)
+            _refuse_unrecorded_restricted_shapes(records, recorded_hashes, authorized)
             _save_enroll_state(entry, name, None)
             return None
         if old_record is not None and len(old_lines) == 1 and not new_lines:

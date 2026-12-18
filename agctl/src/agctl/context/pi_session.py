@@ -99,6 +99,24 @@ def _observed_cost(path: Path, line_number: int, usage: dict[str, Any]) -> int |
     return total
 
 
+def _tool_calls(content: Any) -> int:
+    """Count the ``toolCall`` blocks of one finalized assistant message.
+
+    MEASURED 2026-12-17 on real Pi v3 sessions: only finalized ``toolUse``
+    messages carry ``toolCall`` blocks (19 of 19 such messages had exactly one,
+    and 19 ``toolResult`` messages carried the matching ``toolName``);
+    ``aborted``/``error``/``stop`` messages carried none. A streaming ``pending``
+    message is skipped by this reader before this count, so it never adds a
+    call that its final message also reports.
+    """
+
+    if not isinstance(content, list):
+        return 0
+    return sum(
+        1 for block in content if isinstance(block, dict) and block.get("type") == "toolCall"
+    )
+
+
 def _text_blocks(path: Path, line_number: int, content: Any) -> list[str]:
     if isinstance(content, str):
         return [content]
@@ -121,6 +139,16 @@ def read_pi_session_events(path: str | Path, role: str | None) -> list[dict[str,
     Model identity comes from the last ``model_change`` before the first
     finalized assistant message. A later change to another model is refused
     because observer sessions have one model identity.
+
+    ``is_sidechain`` is **False on every event**: MEASURED 2026-12-17 over 12 real
+    Pi session files (3,433 records) of entry types ``session``, ``model_change``,
+    ``thinking_level_change``, ``message``, ``context_edit``, ``custom_message`` and
+    ``compaction``, no key marks a subagent, a separate chain or a thread: the
+    only parent-like key is ``parentId``, which is the entry-tree link inside ONE
+    session, and a tool call is a ``toolCall`` block on the finalized assistant
+    message with its ``toolResult`` message beside it. Pi therefore records no
+    sidechain boundary to read, and this reader states that rather than guessing a
+    flag: a consumer that partitions on ``is_sidechain`` gets one Pi chain.
     """
 
     source_path = Path(path).expanduser()
@@ -131,7 +159,14 @@ def read_pi_session_events(path: str | Path, role: str | None) -> list[dict[str,
     session_id = _session_header(source_path, records)
     model, first_request = _select_model(source_path, records)
     events: list[dict[str, Any]] = [
-        {"session_id": session_id, "seq": 0, "type": "session_start", "role": role, "model": model}
+        {
+            "session_id": session_id,
+            "seq": 0,
+            "type": "session_start",
+            "role": role,
+            "model": model,
+            "is_sidechain": False,
+        }
     ]
     seq = 1
     for line_number, entry in records[1:]:
@@ -152,7 +187,15 @@ def read_pi_session_events(path: str | Path, role: str | None) -> list[dict[str,
                 for marker_line in block.splitlines():
                     tag = marker_tag(source_path, line_number, marker_line)
                     if tag is not None:
-                        events.append({"session_id": session_id, "seq": seq, "type": "marker", "tag": tag})
+                        events.append(
+                            {
+                                "session_id": session_id,
+                                "seq": seq,
+                                "type": "marker",
+                                "tag": tag,
+                                "is_sidechain": False,
+                            }
+                        )
                         seq += 1
             continue
         if message.get("role") != "assistant":
@@ -178,6 +221,8 @@ def read_pi_session_events(path: str | Path, role: str | None) -> list[dict[str,
             "cache_write": cache_write,
             "output": output,
             "prompt_tokens": fresh + cache_read + cache_write,
+            "tool_calls": _tool_calls(message.get("content")),
+            "is_sidechain": False,
         }
         observed_cost = _observed_cost(source_path, line_number, usage)
         if observed_cost is not None:

@@ -207,7 +207,11 @@ become the coarse fallback for harnesses whose session file cannot be read.
 
 ## AGC-17 — Claude has no job or review entry point, so the framework cannot start it
 
-**State:** implemented-in `57d317fce` (entry point) + `e5318ea29` (role paragraph) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl` (`job`/`review` harness cases), `h-claude-new.sh`, `h-claude-compact.sh`, record §14.3
+**State:** CLOSED 2026-12-17 by measurement — `ctl -H claude job` and `ctl -H claude review` BOTH
+dispatch to the entry points (verified live), and `ctl harness` reports `claude ... job yes review yes`.
+The original defect ("both refuse claude by name") is gone. Built in `57d317fce` (entry point) +
+`e5318ea29` (role paragraph); `test-claude-job.sh` passes, including the detached-tmux-pane leg.
+· **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl` (`job`/`review` harness cases), `h-claude-new.sh`, `h-claude-compact.sh`, record §14.3
 
 **Problem.** Measured 2026-12-13: `ctl job` accepts pi, codex and opencode; `ctl review` accepts pi
 and codex; both **refuse claude by name**. Claude — the most-used harness in this estate — is
@@ -274,7 +278,17 @@ Not an event bus or a pub/sub broker in this version.
 
 ## AGC-19 — cross-harness send/read is pi-only
 
-**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `pi-ctl-send.sh`, `ctl` `send`, record §14.1
+**State:** CLOSED 2026-12-17 by measurement — **`ctl-pane.sh` IS this contract** and it is tested.
+It implements exactly the entry's three wants: `send`/`send-text` paste into a pane, `read` prints
+the visible screen verbatim, `wait-idle` and `exists` round it out; the pane is ALWAYS named
+explicitly ("never inferred from a cursor position"), a missing/dead pane is a LOUD exit 2, and its
+own header states "this is NOT a message bus -- no queue, no retry loop". `ctl pane` dispatches to
+it, and `tests/test-ctl-pane.sh` PASSES ("send/read/wait over a named pane, missing and dead panes
+refused loudly"). **CORRECTION to my own first close note:** I wrote that `ctl`'s help does not
+surface it — measured since, `ctl steer <pane> <file>` EXISTS, dispatches to `ctl-pane.sh`, and its
+own help line says "(AGC-19: the mechanism is the pane, not the harness)". So the SEND half is fully
+exposed. The one real residue is narrow: `read` is not its own `ctl` verb (a caller uses
+`ctl-pane.sh read <pane>` directly). · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `pi-ctl-send.sh`, `ctl` `send`, record §14.1
 
 **Problem.** Session steering works today only for pi (`pi-ctl-send.sh` writes a peer envelope +
 `ctl send`). The worked example the operator cites — self-compaction — is controller→Claude over a
@@ -489,7 +503,13 @@ and not "want 2 done".**
 
 ## AGC-21 — routine operations need agent-written mini scripts; the tool is missing verbs
 
-**State:** open — A5 FIXED 2026-12-14 (`2c60d1171`, plan-then-apply); **A6 CLOSED 2026-12-15**, in
+**State:** PARTIAL — measured 2026-12-17: **THREE of the four listed wants are BUILT** and the
+binding §16.1 "whole self-compact is ONE call" is on the tree (`ctl compact`: pane preflight, all
+elements persisted with in-tool cap checks, one JSON receipt — and it REFUSES loudly, as this
+session's own two rejections proved). `ctl state prune` covers append+rotate with plan-bound
+`--apply`; `ctl decisions archive` covers archive-and-point. **NOT built: "tracked-file edit with
+its own verification"** (apply, prove it landed, prove nothing else moved) — that is the residue.
+A5 FIXED 2026-12-14 (`2c60d1171`, plan-then-apply); **A6 CLOSED 2026-12-15**, in
 TWO parts: the CLAUDE half in `a05ed786d` (the `tmux()` wrapper) and the PI half in `2f5f9e3ae`
 (the proof), judged by `rgw-20261215T033730-p3973595-suite-v1001`:
 **`SUMMARY: PASS checks=651 reported=651 killed=651`**, zero survivors, `binding = verified`. ·
@@ -1533,7 +1553,12 @@ first lane passed on a head that predated them, which is exactly why the second 
 
 ## AGC-31 — the restart decision names a REGISTRY route id and the executor takes a LAUNCHER tuple
 
-**State:** FIXED in `4e697d4c9` (resolver landed; NOT yet lane-verified) · **Severity:** medium (the
+**State:** FIXED in `4e697d4c9`, and its CODE is on `origin/main` (ancestry-verified 2026-12-18).
+**Measured: no lane was ever bound to that sha** (0 `result.json` across the gate store), so the literal
+clause "lane-verified" is still unmet — but its witness is a MEMBER of the `scripts/controller` suite:
+`tests/test-ctl-restart-check.sh` is registered in `run-suite.sh:74`/`:150` and carries **two named
+`AGC-31` arms**. Certification is therefore the suite's, not a per-sha lane; a lane bound to `4e697d4c9`
+would be a RE-MEASUREMENT, not new evidence. · **Severity:** medium (the
 safe behaviour was already in force: `--apply` failed closed, so nothing was wrongly restarted) ·
 **Owner:** vbpub-agctl · **Links:** `scripts/controller/route-resolve.sh`,
 `scripts/controller/ctl-restart-check.sh`, `scripts/controller/route-relaunch.sh`,
@@ -1628,7 +1653,10 @@ is what would let a subscription route be applied rather than refused).
 
 ## AGC-32 — a subscription route cannot be relaunched into a PANE: no launcher takes an agent directory
 
-**State:** FIXED in `f946c6bdd` (all three links of the join; NOT yet lane-verified) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+**State:** FIXED in `f946c6bdd`, on `origin/main` (ancestry-verified 2026-12-18). One lane IS bound to
+that sha (`f946c6bdd`: **1 PASS** of 2 results), so the earlier "NOT yet lane-verified" clause was
+STALE. Its arms live in `tests/test-ctl-restart-check.sh` (2) and `tests/test-route-relaunch.sh` (1),
+both registered in `run-suite.sh`. · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
 `scripts/controller/route-resolve.sh`, `scripts/controller/pi-ctl-launch.sh`,
 `scripts/controller/pi-ctl-pane.sh`, AGC-31, AGC-20, AGC-6
 
@@ -1695,9 +1723,26 @@ first live applied restart onto an `auth_home` route.
 
 ## AGC-33 — a job's prompt hard-codes ONE trailer, so every run signs itself as DeepSeek whatever route it launched on
 
-**State:** open, measured 2026-12-15 · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+**State:** CLOSED 2026-12-17 — `ef33bf0be` is ON `origin/main` (verified by ancestry) and its lane
+**PASSED** (`rgw-20261217T202751-p2649841-suite-v1001`, exit 0, `run-gate.commit=ef33bf0be118b`,
+binding verified, 21:28:02Z). **Wants 1 and 2 are DONE** (the prose names the route, with the table
+and the fail-closed mapping). **Wants 3 and 4 moved to AGC-53** — measured on main: `job-check.sh`
+still takes `route` as a REQUIRED positional (`:34`) and its case at `:96-121` has no
+`openai-codex-*` arm, so a subscription route still cannot be audited without being told its route
+by hand. Originally measured 2026-12-15.
+**Severity:** medium · **Owner:** vbpub-agctl · **Links:**
 `scripts/controller/implementer-prompt-rules.md:7`, `scripts/controller/h-pi-job.sh:1477`, `lib.sh` `review_trailer` (`:1047`),
 `job-check.sh:99-115`, `tests/test-codex-parity.sh:68`
+
+**FIXED 2026-12-17 (`ef33bf0be`) — the INSTRUCTION was the defect, not the mapping.** The prose in
+`implementer-prompt-rules.md` handed every agent ONE fenced DeepSeek literal with the other routes
+merely parenthetical, so a `openai-codex-github2` run signed three commits as `gpt-6-luna` and
+`job-check.sh` scored them `NO/WRONG TRAILER` — while `lib.sh` `review_trailer` had mapped the route
+correctly all along. The rule now names **the route THIS run was launched with**, carries a mapping
+TABLE (github2/volker→deepseek, `…-luna…`→gpt-6-luna, `…-sol…`→gpt-6-sol, Claude route→Claude Code)
+and says "**Do not assume the DeepSeek row.**" Witness in `test-codex-parity.sh` asserts the route is
+named, the literal default is forbidden, every `lib.sh` route appears, and the OLD defect is asserted
+in its own words; the counterfactual fails on the old text. 89-file shellcheck precheck rc=0.
 
 **Problem (measured, not inferred).** A job launched on **`openai-codex-github2`** (`.route` says so) committed three
 times carrying `Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>`, and `job-check.sh` scored them
@@ -1738,9 +1783,23 @@ is wrong. Correct the trailers at cherry-pick time until this is fixed.
 
 ## AGC-34 — `resume-read.sh` gates project roles on a hard-coded TOPICS list, so a new controller cannot exist until someone edits the script
 
-**State:** open, measured 2026-12-15 (operator-reported) · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
-`scripts/controller/resume-read.sh:60` (`TOPICS=`), `:333` (the loop), `project_role()` `:314`, `PI_CTL_NAME` `:316`,
-AGENTS.md "product, not a script tree"
+**State:** **CLOSED — VERIFIED IN THE CODE 2026-12-17, all four wants, not assumed from this heading.
+`TOPICS` is GONE (`grep -c TOPICS` on `origin/main:scripts/controller/resume-read.sh` = **0**), it went
+with AGC-34/35's `ae53b8398`/`1dbb1a8ad`.** Measured 2026-12-15 (operator-reported) · **Severity:** high ·
+**Owner:** vbpub-agctl · **Links:** `scripts/controller/resume-read.sh` (`project_role`,
+`role_names`, `usage`), `PI_CTL_NAME` / `CTX_ROLE`, AGENTS.md "product, not a script tree"
+
+**THE FOUR WANTS, each measured on `origin/main` rather than read from the code's shape:**
+1. The literal is deleted (count 0, above).
+2. `main` is no longer an exclusion from a list, because there IS no list; `read_main` still differs in
+   CONTENT, which is what the entry asked for.
+3. The usage line DERIVES its roles — `usage()` calls `role_names "$state"`, so `--help` cannot advertise
+   a set the program does not enforce.
+4. **The positivity the entry said was still missing now PASSES:** on a fixture, a never-before-seen
+   `fresh-role` with ONLY a `STATE.md` resolves `rc=0`; deleting that file returns `rc=2`. Both halves
+   measured just now, which is the "a new role WORKS with only a STATE.md" case item 4 asked for.
+**The lesson this entry is an example of:** its heading said `open` for two days after the code was fixed,
+and so did AGC-35's and AGC-38's. **A heading saying `open` is not evidence — measure ancestry, not prose.**
 
 **Operator, 2026-12-15, verbatim:** *"its topic isn't in the hard-coded list (platform core assay hostobs edge
 rollback cmru) hard coded list wtf??? we develop a generic solution/product! even having `main` controller is
@@ -1792,7 +1851,39 @@ command, not a recipe) and AGC-36 (`PI_CTL_NAME` and the names the operator aske
 
 ## AGC-35 — starting a new controller is a RECIPE with three undocumented prerequisites, not a verb
 
-**State:** open, measured 2026-12-15 by the operator hitting all three live · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `T6` (AGC-21 §14.2), `ctl start -H claude`, `claude-window.sh`, `resume-read.sh`, `scripts/controller/hooks/ctx-hooks.py`, AGC-22, AGC-34
+**State:** **RECOVERED IN CODE — `ctl new` EXISTS and implements items 1-6; VERIFIED 2026-12-17.
+The ONE remaining gap is the ACCOUNT GATE, and it is an environment/probe limitation, not a missing
+verb.** Measured 2026-12-15 by the operator hitting all three live · **Severity:** high ·
+**Owner:** vbpub-agctl · **Links:** `T6` (AGC-21 §14.2), `ctl start -H claude`, `claude-window.sh`,
+`resume-read.sh`, `scripts/controller/hooks/ctx-hooks.py`, AGC-22, AGC-34, AGC-59
+
+**THE HEADING SAYS `open` AND THE HEADING IS WRONG (same lesson as AGC-38).** `scripts/controller/ctl
+new` implements every numbered item: (1) it refuses a project already on disk; (2) it writes STATE.md
+from a PACKAGED template, `agctl/src/agctl/templates/controller-state.md` (verified to exist and to
+carry the `{{PROJECT}}` marker the code requires); (3) it says in as many words what PRIME a project
+role reads; (4) it resolves accounts fail-closed and NAMES each label's live status; (5) it prints
+one copy-pasteable launch line. Arrived via `ae53b8398` (AGC-34/35) and `6f187a4cc` (AGC-59/CTL-127).
+
+**THE COMPLETED LOOP WAS WITNESSED, which is what item 6 actually asks for.** On a fixture tree,
+the shipped template rendered and written, `resume-read.sh probe-role` then exits **0** and prints
+the skeleton under its own header. That is the loop, not a file write.
+
+**THE ONE REAL GAP: `ctl new` cannot complete in this devcontainer, and the refusal is CORRECT.**
+```
+ctl new: --account is required; current Claude account status: anthropic:subscription login: unknown;
+opendesign:github2 login: unknown; opendesign:volker login: unknown.
+Only a label with login: logged in may be launched.
+```
+and naming a real account does not help:
+```
+ctl new: account 'opendesign:github2' login: unknown; refusing to launch an account whose live login
+is not confirmed (no live identity probe exists for this Open Design gateway account).
+```
+The code says why itself: **there is no live identity probe for the Open Design gateway accounts**,
+so every Claude label is permanently `unknown` and the verb is permanently closed here. **The verb
+therefore cannot be exercised end-to-end on this host — but that is the ACCOUNT probe's absence, not
+AGC-35's.** Do NOT "fix" this by defaulting to an account: the fail-closed gate is the item 4 fix.
+The thing that is missing is a login probe for the `opendesign:` accounts.
 
 **Problem (measured, all three at once).** The operator attempted `role wp-aio` and the published recipe
 failed in three independent ways, each discoverable only by failing:
@@ -1830,7 +1921,70 @@ never got it.
 
 ## AGC-36 — `PI_CTL_NAME` and its family are misnamed for a cross-harness contract, and a Claude pane cannot derive its role at all
 
-**State:** open, measured 2026-12-15 (operator-reported) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `pi-ctl-pane.sh:48,134`, `h-pi-pane.sh:134`, `claude-window.sh` (no export), `resume-read.sh:316`, `lib.sh` `agent_role`, `CTX_HOOK_ROLE` / `AGENT_ROLE` / `PI_RUN_MODE`, `PI_SESSION_DIR` / `CTL_SESSION_DIR` / `RESUME_SESSION_DIR`
+**State:** **BOTH READER AND LAUNCHER FIXED 2026-12-17. The reader (`resume-read.sh` honours
+`CTX_ROLE`) is `822d7af56` -> `25e8cb370`, GATING; the launcher (`--name vbpub-<role>` carries
+the role) is `c07a3359d`, GATING. Item 3's family mapping table is NOTED below. The aliases'
+RETIREMENT releases and a codex starter remain open.** Measured 2026-12-15
+(operator-reported) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+`pi-ctl-pane.sh:48,134`, `h-pi-pane.sh:134`, `claude-window.sh`, `resume-read.sh`,
+`ctx-hooks.py` `resolve_plan_role`, `lib.sh` `agent_role`, `CTX_HOOK_ROLE` / `AGENT_ROLE` /
+`PI_RUN_MODE`, `PI_SESSION_DIR` / `CTL_SESSION_DIR` / `RESUME_SESSION_DIR`
+
+**WHAT THE MEASUREMENT ACTUALLY SHOWED, and it is narrower than this entry first said.**
+`claude-window.sh` DOES carry a cross-harness role — it re-exports `CTX_ROLE` into the pane
+at `:141` — but it only does so when the CALLER already has `CTX_ROLE` set, so a controller
+launched as `claude-window.sh --name vbpub-wp-aio` still carries nothing. The defect that
+made the operator's report true was in the READER: `resume-read.sh` consulted `PI_CTL_NAME`
+only. Measured on the carrier alone:
+
+```
+CTX_ROLE=vbpub-wp-aio  PI_CTL_NAME unset  ->  rc=2   (refused; told to create a dir that will never exist)
+PI_CTL_NAME=vbpub-wp-aio                  ->  rc=0
+```
+
+The hook side was ALREADY correct and read `CTX_ROLE` FIRST (`ctx-hooks.py`
+`resolve_plan_role`: `for source in ("CTX_ROLE", "PI_CTL_NAME")`). `resume-read.sh` was the
+single pi-only reader left, in an estate where a role is cross-harness. **The fix is one
+carrier function, `ctl_role_name()`, used by both `project_role` and `role_names`, so the
+concept has ONE unprefixed spelling and `PI_CTL_NAME` is read as its documented alias.**
+
+**A latent second defect found beside it:** `role_names()` assigned `name` without declaring
+it `local`, so it leaked into every function called afterwards as a global. Declared in the
+fix. This is the third bash-scoping bug this controller has hit (see AGC-41's
+`local a=$1 b=$2 c=$a/$b`), so it is worth a habit: **declare every function-local first.**
+
+**The family mapping (item 3), as measured — counts are references under `scripts/controller/`:**
+
+| concept | name | aliases / legacy spellings | refs |
+|---|---|---|---|
+| the role a PANE was launched under | `CTX_ROLE` | `PI_CTL_NAME` (pi-era spelling) | 65 / — |
+| the role a HOOK/JOB runs as | `AGENT_ROLE` | `PI_RUN_MODE`, `CODEX_RUN_MODE`, `CLAUDE_JOB_ROLE` | 73 |
+| whether the hook may act as a controller | `CTX_HOOK_ROLE` | — | 32 |
+| a role's own session directory | `CTL_SESSION_DIR` | `PI_SESSION_DIR`, `RESUME_SESSION_DIR` | 19 / 25 / 2 |
+
+`AGENT_ROLE`'s alias discipline (read the legacy name, and a launcher that finds both and
+disagrees REFUSES rather than guessing) is the model; `CTX_ROLE` now follows it.
+**Retirement releases are deliberately NOT set here** — naming a release that nothing tracks
+is the way an alias becomes permanent, and this entry's own history is a lesson in claiming a
+state it had not measured.
+
+**STILL OPEN, and each is a mechanism rather than a rename:**
+1. ~~`claude-window.sh --name vbpub-<role>` should SET `CTX_ROLE`~~ — **DONE 2026-12-17
+   (`c07a3359d`, branch `agc36-name-role-20261217`, GATING).** `ctl new` pairs `--name
+   vbpub-<project>` WITH `CTX_ROLE=<project>`, so its own path always worked; the operator typing
+   that name BY HAND got a window title and no role. The launcher now derives the role from that
+   ONE documented shape, with three witnesses that keep it narrow: POSITIVE (the name derives),
+   NEGATIVE (**a plain window name derives NOTHING**, so no arbitrary name can silently claim to be
+   a project controller — the AGC-41 layer-2 misdirection arriving by another door), and
+   PRECEDENCE (an explicit `CTX_ROLE` always WINS over the name, so a launcher that already
+   decided is never overridden). Counterfactual: with only the launcher reverted the test fails
+   printing the old launch command with no `CTX_ROLE` in it at all.
+2. A codex pane starter carrying the same contract (none was measured).
+3. The aliases' retirement, per the discipline above.
+4. The witness item 4 asks for — a claude-window FIXTURE asserting the export — was not
+   built: `claude-window.sh` creates a real tmux window and needs a live harness, so the
+   carrier contract was witnessed directly instead (positive, alias-negative, and a
+   no-STATE.md negative), which is the same contract one layer in from the launcher.
 
 **Operator, 2026-12-15, verbatim:** *"`PI_CTL_NAME consider the name - why is PI in it? reflect on all variable
 names!`"* and *"`claude-window.sh` does not export the role into the pane, so a Claude project controller
@@ -1868,7 +2022,22 @@ cannot derive its role."*
 
 ## AGC-37 — `ctl compact` is atomic INSIDE the tool but its inputs are written by N tool calls, so auto-compaction can fire before the handoff exists
 
-**State:** open, measured 2026-12-15 (operator-reported; this controller's own procedure) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py` (`--handover-block`, `--guidance-text`, `--prompt-text`, `--state-text`), `.claude/skills/controller-handover/SKILL.md`, AGC-21 §16.1, record §16.1
+**State:** CLOSED 2026-12-17 — all four parts verified on the tree, by measurement, not from the
+heading. Measured 2026-12-15 (operator-reported; this controller's own procedure) ·
+**Severity:** high (was) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py`
+(`--spec`), `agctl/src/agctl/skills/controller-handover/SKILL.md`, `scripts/controller/hooks/ctx-hooks.py`
+(`launch_ok`, the pressure note), AGC-21 §16.1, record §16.1
+
+**CLOSED-BY (each measured 2026-12-17 on `origin/main`):** (1) the pressure note NAMES the verb —
+`grep -c 'ctl compact --spec' hooks/ctx-hooks.py` = 5, and the note says the separate writes are
+the defect AGC-37 closed, with `compact-resume.sh` named only as the FALLBACK; (2) the forced-yield
+deny LETS THE VERB THROUGH — `COMPACT_VERB_NAMES = ("ctl", "ctl-compact.py")` (hooks:1389), with the
+old `RESUME_SCRIPT_NAMES` left intact because it names the helper; (3) the shipped SKILL teaches
+`ctl compact --spec` as the ONLY form (`grep -c` = 2, §3a: "This is the ONLY form to use"); (4) the
+four-part fixture asserts the informative/urge/force texts all carry `ctl compact --pane` and
+`--spec -` (`test-ctx-hooks.sh:462-475`). The verb itself plans all elements before the first byte
+(5 `write=False` sites) and this session's own two compactions used the ONE `--spec` call
+(receipt `agctl-compact/1`, rc=0, `block_bytes` 2872 of 3000).
 
 **Operator, 2026-12-15, verbatim:** *"we aimed for atomic compaction, yet i noticed you used several tool calls
 to write state, guidance, ... independantly before compaction itself. so this does not work - with tight
@@ -1929,7 +2098,27 @@ still exposed, so on a tight window, compact EARLY (the tool's whole purpose), n
 
 ## AGC-38 — the pi review RECEIPT path collides with the review MATERIAL directory, so the AGC-30 #4 pending claim never happens
 
-**State:** open, measured 2026-12-15 live · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `pi-review.sh:226` (`REVIEW_MATERIAL_DIR`), `h-pi-review.sh:226` (same), `lib.sh:1463-1467` (`review_receipt_path`), `pi-review.sh:515` / `h-pi-review.sh:515`, AGC-30 #4
+**State:** **ITEMS 1, 2 AND 3 ARE DONE (verified in the code 2026-12-17, not assumed from the
+heading); the ONE remaining item is the documented forgery limit its own r3 note names, which needs
+a different MECHANISM, not a code fix here.** Measured 2026-12-15 live · **Severity:** high ·
+**Owner:** vbpub-agctl · **Links:** `pi-review.sh` (`REVIEW_MATERIAL_DIR`), `h-pi-review.sh` (same),
+`lib.sh` (`review_receipt_path`, `review_receipt_pending`, `review_receipt_owned_by_parent`),
+AGC-30 #4
+
+**RE-VERIFIED 2026-12-17, because a ticket heading saying `open` is not evidence.** The collision is
+GONE: the material directory is `<run>.review-d/` (`pi-review.sh:225` `review_material_path`, and
+`:40` says so in prose), so it no longer shares a name with the `<run>.review` receipt FILE — item 1.
+The claim is FAIL-CLOSED: `:530` is `if ! review_receipt_pending …; then printf 'cannot claim the
+review receipt %s; nothing was launched'; exit 2; fi`, so a wrapper that cannot claim a receipt
+REFUSES rather than launching unclaimed — item 2, and the exact defect the entry was filed for.
+Item 3's witness exists twice over: `tests/test-pi-review.sh:1230` asserts the two paths COEXIST
+(`material=directory receipt=file state=STATE=PENDING`), and `:1236`'s
+`check_a_failed_claim_refuses_the_launch` puts a DIRECTORY at the receipt path and asserts exit 2,
+the naming message, and that no child run records or material were left behind.
+**What is NOT done, and is deliberately not attempted here:** the r3 note's `dirname(BASH_SOURCE[0])`
+forgery. It is a real limit, but it is not closable by a stricter check — the forger IS the child's
+own parent, so it needs a private non-relocatable assertion (a signed token or an inherited fd).
+That is a mechanism change with its own design, not a drive-by in a doc pass.
 
 **2026-12-16 (r3 review, fixes `a42f78ba6`):** two further defects were found and FIXED, and one is
 DELIBERATELY LEFT as a documented limit.
@@ -1985,9 +2174,20 @@ makes a safety mechanism report success while doing nothing — the failure clas
 
 ## AGC-39 — compaction guidance is a redundant 12 KB typed into the prompt, while the hook and the readback already re-prime the session
 
-**State:** open, measured 2026-12-15 (operator-reported) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:**
+**State:** CLOSED 2026-12-17 — all three wants verified on the tree, by measurement. Measured
+2026-12-15 (operator-reported) · **Severity:** medium (was) · **Owner:** vbpub-agctl · **Links:**
 `scripts/controller/h-claude-compact.sh:83-86`, `scripts/controller/ctl-compact.py` (`--guidance-text` required),
 `scripts/controller/hooks/ctx-hooks.py` (`session-start`), `.claude/skills/controller-handover/SKILL.md`, AGC-37, AGC-25's note
+
+**CLOSED-BY (each measured 2026-12-17 on `origin/main`):** (1) `--guidance-text` is OPTIONAL —
+`ctl-compact.py:845` says "THREE are required, not four" and a missing or empty GUIDANCE section
+is explicitly "the bare `/compact`" (`grep -c 'guidance_mode'` = 5); (2) the RECEIPT records which
+form was typed (`guidance_mode = "bare" if not guidance_text.strip() else "typed"` at :877), so a
+reader is TOLD rather than left to infer — this session's own #117 receipt reads `"bare"`; (3) the
+resume prompt is still REQUIRED, as want 2 demanded (the two are not conflated); (4) the shipped
+SKILL states the reason with the entry's own measurement (12,402 B typed against a 119,646 B
+readback) and that typed guidance is the exception, not the default. Note the entry's `Links` line
+says "`--guidance-text` required" — that link text is STALE; the code is what it is.
 
 **Operator, 2026-12-15, verbatim:** *"claude `vbpub-cmru` has just written lots of KB of compact guidance into
 the compact prompt and is now compacting. i think we changed that to just `/compact` and write anything needed
@@ -2142,7 +2342,59 @@ classification of a verdict it already has in hand.
 
 ## AGC-41 — a session that has a role, a state dir and NO handover is told to run the MAIN controller's first action
 
-**State:** open, measured 2026-12-16 by a fresh Claude session started as controller of a new project (`wp-aio`), and independently confirmed here · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `scripts/controller/hooks/ctx-hooks.py` `ROLE_RULE` (:307) and `resolve_handoff()` (:458), `resume-read.sh`, AGC-35, AGC-34, worktree `agc3435-roles-20261216` (`1dbb1a8ad`)
+**State:** **LAYER 2 MERGED `580b916d9`; LAYER 1 MERGED `378250e1e` (gated `2cbc9a2db`, PASS,
+`binding=verified`); ITEM 2 (the prime path) GATING as `b367eeb77`.** See the two sections below
+for the measurements and the limits. Measured 2026-12-16 by a fresh Claude session started as
+controller of a new project (`wp-aio`), and independently confirmed here · **Severity:** high ·
+**Owner:** vbpub-agctl ·
+**Links:** `scripts/controller/hooks/ctx-hooks.py` `ROLE_RULE` and `resolve_handoff()`,
+`resume-read.sh`, AGC-35, AGC-34, AGC-36, worktree `agc3435-roles-20261216` (`1dbb1a8ad`)
+
+**LAYER 1 MERGED (`378250e1e`; commit `4b61853ae`, gate `2cbc9a2db` PASS `binding=verified`).**
+The rule NAMED six roles
+(`platform, core, assay, hostobs, edge, rollback`) while disk DERIVED eleven, and the five it
+omitted were `agctl` (this controller's own role), `ciu`, `cmru`, `truenas` and `wp-aio` — the last
+being the very project whose fresh controller was misdirected. **A rule that reads authoritative
+while naming a third of the truth is worse than one that names nothing, because a reader trusts
+it.** The rule now names no project role at all; the DERIVED line, measured off disk each run, is
+the only authoritative list. The same sentence also carried a `for platform and assay also
+<state>/<topic>/HANDOFF.md` carve-out that `resume-read.sh:286` contradicts in its own words —
+"The file decides; there is no list of which topics have a handoff" — so it was replaced by that
+rule, not deleted. `resume-read.sh:125` already stated the principle the rule broke: "A new
+controller needs no repo edit and no list entry."
+**The witness has BOTH halves, and it needed them:** a NEGATIVE (the stale list and the carve-out
+are absent) plus a POSITIVE (the same fixture still carries the derived line and its fresh role,
+so emptying `ROLE_RULE` wholesale does not pass) plus `the file decides` still present, so the
+negative cannot be satisfied by REMOVING the handover sentence instead of correcting it.
+**Counterfactual:** with only the hook reverted the test fails with
+`FAIL: the static role rule names no project roles (unexpected: platform, core, assay, ...)`.
+
+**ITEM 2 (the prime path) CLOSED IN CODE (`44280c01d`).** `resume-read.sh --prime <role>` emits the
+MISSING/PRESENT list per file, the state-directory contract, doctrine POINTERS and the workflow
+loop, and refuses `main` and traversal-shaped names. **Pointers, not content, and measured:**
+doctrine `.md` per subtree runs into the HUNDREDS (assay 447, nyxloom 436, ciu 188), which is
+exactly the redundant guidance AGC-39 already measured as its own defect. **A real bug in its own
+first version, found by running it:** `local state=$1 role=$2 base=$state/$role` on ONE line
+produced `<state>/--prime/PROMPT.md`, because bash expands EVERY word of a declaration before
+assigning ANY of them, so `$base` read the OUTER `role` — still the literal `--prime`. Split into
+three statements, reason recorded at the site. **Third bash-scoping bug this controller has hit
+(see AGC-36's `role_names`): declare every function-local first.**
+The two packages both edit `resume-read.sh`, and a test-merge proved they COMBINE: the merged file
+runs `test-resume-read.sh` to PASS with the `--prime` case included in its PASS line, so "merge
+cleanly" is not being mistaken for "work together".
+
+**Layer 2 CLOSED — the misdirection is gone.** `resolve_handoff()` returned `<state>/HANDOFF.md`,
+MAIN's, for EVERY session. It now derives the path from the ROLE by the rule `plan_path` ALREADY
+used for the plan (a project role reads `<state>/<role>/HANDOFF.md`, main reads
+`<state>/HANDOFF.md`), and `read_order()` reports an absent project handover as
+`NO HANDOVER YET for <role>`, naming the path, instead of substituting another project's material.
+**The asymmetry WAS the bug:** in one function `plan_path` derived the role and `resolve_handoff`
+ignored it. **Counterfactual:** against the original hook the new witness fails with `unexpected:
+HOSTILE-MAIN-FIRST-ACTION`. A **positive control** (a main session on the same fixture) caught the
+first fixture putting main's marker in a file nothing reads — three green negatives were worth
+nothing until that positive existed. Gated `40ed0190b`, PASS 665/665, 2543 s.
+**Layer 1 and item 2 are BUILT and gating** — `ROLE_RULE`'s literal role list and the
+`resume-read.sh --prime` verb; see the two sections above for the measurements and the limits.
 
 **Problem (measured, two layers, neither covered by AGC-35).** AGC-35 asks for the `new` VERB. That verb
 creates the state dir; it does not address what a session READS once it exists.
@@ -2191,7 +2443,28 @@ never-handed-over session is primed with) rather than a repair.
 
 ## AGC-42 — the doctrine set has no manifest, so "which prompt file is authoritative" is answered by prose
 
-**State:** open, measured 2026-12-16 (a fresh controller asked which of `BRIEF-TEMPLATE.md`,
+**State:** **ITEMS 1 AND 2 MERGED 2026-12-17 as `ac347630e` (gate `rgw-20261217T111112-p2261799`
+PASS 665/665 on `20fa908c3`, `binding=verified`); ITEM 3 (the skills-install gap) still undecided.**
+**The verdict TRANSFERRED, and that was MEASURED twice, not assumed:** the branch merged current
+`origin/main` before the gate finished, so the PRE-merge check
+`git diff --stat 20fa908c3 04241591e -- scripts/controller` was EMPTY (the merge-in touched only
+`agctl/` and `ciu/`), and the POST-merge check `git diff --stat 04241591e ac347630e --
+scripts/controller` was EMPTY as well — the gated bytes and the merged bytes are the same tree.
+Measured 2026-12-16 (a fresh controller asked which of `BRIEF-TEMPLATE.md`,
+
+**WHAT LANDED.** `scripts/controller/doctrine-manifest.yaml` records, per artifact: role(s), the
+workflow step, and `delivery: appended-by-wrapper | written-by-controller` — the distinction that
+decides whether a rule is sent TWICE. Every path was MEASURED from a `SCRIPT_DIR/<name>.md` a wrapper
+really resolves, not copied from prose. `tests/test-doctrine-manifest.py` refuses drift in BOTH
+directions (a wrapper-resolved `.md` missing from the manifest, and a manifest entry claiming to be
+appended that no wrapper appends), and pins the `(mode, role)` selection ORDER — implementer, then
+review, then series-reviewer LAST, because last-matching wins.
+**My own first entry was WRONG and the test caught it:** `review-prompt-rules.md` was listed as
+appended by `h-claude-review.sh`/`codex-review.sh`. Those are ADJUDICATORS that delegate the job to
+`h-claude-job.sh`/`h-codex-job.sh`, and the JOB wrapper selects the rule file. **Counterfactual both
+ways:** renaming a manifest entry fails 4 tests; making a wrapper stop resolving a file fails 2.
+Registered in `run-suite.sh`, which enumerates pytest files EXPLICITLY — an unregistered test file
+there is silently skipped, which would have made the manifest's "it is checked" claim false.
 `impl-run-and-selfcheck-block.md` and `finisher-generic.md` is current) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/README.md` (:150, stale `TOPICS` prose — fixed on `agc3435-roles-20261216`), `scripts/controller/*.md`, `h-pi-job.sh` (which files the wrapper APPENDS), `agctl/src/agctl/skills/controller-handover/SKILL.md`, AGC-41
 
 **Problem (measured).** The prompt instruction files are real and current, but the only index is
@@ -2211,16 +2484,41 @@ have no machine-readable relation to the role/workflow that selects them.
 2. **One test** asserting every `*.md` in `scripts/controller/` that a wrapper names appears in the
    manifest, and every manifest entry exists — the same "two spellings cannot drift" discipline
    `review_trailer` uses.
-3. **The skill-install gap, recorded here because it is the sibling defect:** `agctl skills install`
-   cannot run in this devcontainer (`cli_extended` is not installed), so the installed
-   `~/.agents/skills/controller-handover/SKILL.md` cannot be refreshed by a controller. Measured
-   2026-12-16: the installed copy IS currently in sync with the tracked source; the hazard is that
-   nothing can prove it stays so. Not filed as a separate id yet — decide whether it belongs here
-   or in its own entry before closing this one.
+3. **The skill-install gap — DECIDED 2026-12-17: it BELONGS HERE, and BOTH its premises were
+   MEASURED FALSE.** (a) "`agctl skills install` cannot run in this devcontainer because
+   `cli_extended` is not installed" — it runs: `agctl skills install --dry-run` completes normally
+   and needs no `cli_extended`. (b) "the installed copy IS currently in sync with the tracked
+   source" — it is NOT. Measured by `diff` against `agctl/src/agctl/skills/controller-handover/`:
+
+   | copy | bytes | `ctl compact --spec` | `Append to` |
+   |---|---|---|---|
+   | tracked source | 14162 | 2 | 0 |
+   | `~/.agents/skills/…` | 11913 | **0** | **1** |
+   | `~/.claude/skills/…` | 8864 | **0** | **1** |
+
+   **This is the AGC-37 defect still installed.** Both live copies instruct the reader to
+   "Append to the HANDOFF.md the reader will actually open" and never mention `ctl compact --spec`
+   — i.e. they teach the multi-call path whose failure mode is a session that compacts with no
+   handover at all. A skill that is 2.2 kB behind and says the OPPOSITE of the current rule is
+   worse than a missing one: the session trusts it.
+   The DRY RUN is what surfaced it: `[ERROR] controller-handover -> /home/vscode/.agents/skills:
+   locally modified; refusing to overwrite`, `rerun with --overwrite-modified to replace it`.
+   **So the gap is not "install cannot run"; it is "install cannot DISTINGUISH a hand-edit from a
+   stale install, so the only recovery is a blunt `--overwrite-modified` that would also discard a
+   genuine local edit."** Whether the right answer is a recorded install digest (so staleness is
+   distinguishable from modification) or accepting the blunt override as the documented operator
+   action is NOT decided here — it is a design question for AGC-42's own remaining scope, and
+   inventing an answer would be the prose-deciding-a-mechanism error this entry exists to fix.
+   **What a successor should NOT do:** refresh the copies by hand with a file write. That fixes
+   this host and leaves the next one stale again — the whole point is that the INSTALL is the
+   mechanism.
 
 ## AGC-43 — `plan.yaml` is WRITE-ONLY on the resume path, and the one path the hook permits is MAIN's
 
-**State:** open, REPORTED BY THE OPERATOR 2026-12-16 (*"if you work as controller and should be
+**State:** **CLOSED — MERGED `876c02e62`.** Verified on current main: `grep -c 'PLAN (the plan this role owns)'
+scripts/controller/resume-read.sh` = 1, so every role's `resume-read.sh` prints its OWN plan file at the one path
+the hook's `plan-path` derivation returns; the same run is what a successor sees, so the write-only defect is
+gone in the read direction too. Reported by the operator 2026-12-16 (*"if you work as controller and should be
 long-running with efficient self-compaction you need to persist a plan.yml! what is the logic not
 having a persisted plan? sounds like a design bug, report it."*), measurements by a peer controller
 (`wp-aio`) and each one re-checked here · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
@@ -2274,7 +2572,37 @@ STATE it. AGC-41 (4) is the place.
 
 ## AGC-44 — context telemetry has NO Claude adapter: `advise` reads Pi only, and the controller's own session is the biggest sample we have
 
-**State:** open, operator-directed 2026-12-16 (*"we need parity for claude as well!"*) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `src/agctl/context/pi_session.py` (`read_pi_session_events`, Pi v3 only), `src/agctl/context/verbs.py:148-160` (`--pi-session`), `docs/CONTEXT-ECONOMICS.md`, `scripts/controller/hooks/ctx-hooks.py` (the controller's own `[context]` notes)
+**State:** DONE — wants 1-6 are all landed, and the residue is MERGED `98917633f` (branch
+`agc44-residue-20261217`, commits `4361eb54f` feat + `ff4addd8f` report). **Merged with an
+explicit invariant, because that branch was based on `d3a9a0135` and so predated three
+`scripts/controller` fixes made the same night:** `git diff --stat <merge> <main-pre-merge>
+ -- scripts/controller` is EMPTY, so the controller work is byte-identical and only `agctl/**`
+came from the branch. Verified after the merge: 1014 tests passed (the branch's 1013 plus the
+merged-in controller tests), 100% line+branch re-run by its own `run-gate tests` lane. The adapter landed in `489272aa3` (merged 2026-12-16)
+with wants 2, 3, 5 and 6; **the AGC-44 residue of 2026-12-17 landed wants 1 (`is_sidechain`) and 4
+(`context lifetime`)** (see `CHANGES.md` [Unreleased]). Measured before that residue, kept as the
+record of what was true then: `src/agctl/context/claude_session.py` existed (390-line file,
+`read_claude_session_events` and `read_claude_compactions`) and was WIRED at `verbs.py:162`
+(`--claude-session`); `test_claude_session.py` carried **43** `def test_` entries; `is_sidechain`
+appeared NOWHERE — not in `claude_session.py`, not in `pi_session.py`, not in the tests — so want
+1's "on every event so a lifetime can be scoped" was unmet (and the Pi adapter lacked it too, so
+the parity claim was half-made); want 4's `lifetime` verb was absent (`grep -rn lifetime
+agctl/src/agctl/context/` found only `role_profiles`). **Measured 2026-12-17 after the residue**
+(`run-gate tests`, tester-unified, `PYTHONPATH=src`: **1013 passed, 1 warning, 20 subtests**, 100%
+line+branch): every event from BOTH readers now carries `is_sidechain` and every request carries
+`tool_calls`; `src/agctl/context/lifetime.py` (252 lines) plus `verbs.py:239` `lifetime_view` give
+`agctl context lifetime` emitting `context-lifetime/1`; `test_claude_session.py` carries 48
+`def test_` entries and the new `test_lifetime.py` 13. **Remainder, recorded not closed:** the
+lifetime grouping key's `effort`, `blocks` and `task class` components are the literal `unknown`,
+because no canonical event carries them — Claude does record `effort`/`perTurnEffort` on an
+assistant response (38,038 of 38,051 measured entries) and Pi records `message.thinkingLevel`, but
+neither adapter emits it, and neither harness records the instruction block or task class. Emitting
+`effort` (in both adapters, by one named rule) is what would make that key comparable; until then
+`lifetime` groups by role and model only and says so in its `derivation`. Also noted while
+measuring: `context/transcript.py`'s `AGCTL_STATE` marker patterns have no `session_end` line, so
+neither transcript adapter can emit that ender (only a hand-authored event file can), even though
+`live.MARKERS` and `examples/context/events.jsonl` carry it. Originally operator-directed 2026-12-16
+(*"we need parity for claude as well!"*) · **Severity:** high · **Owner:** vbpub-agctl · **Links:** `src/agctl/context/pi_session.py` (`read_pi_session_events`, Pi v3 only), `src/agctl/context/verbs.py:148-160` (`--pi-session`), `docs/CONTEXT-ECONOMICS.md`, `scripts/controller/hooks/ctx-hooks.py` (the controller's own `[context]` notes)
 
 **Problem.** `agctl context advise` accepts normalized events OR a real Pi transcript, and nothing
 else. Every CONTROLLER session — the longest-lived, highest-context, most valuable thing to
@@ -2306,16 +2634,26 @@ carried out):** `~/.claude/projects/<project>/<sessionId>.jsonl`, one JSON objec
   optimum, then self-compact before auto fires" safe: the auto trigger is 267k, not 95%.
 
 **Wanted.**
-1. `src/agctl/context/claude_session.py` emitting the SAME canonical event dicts as
-   `pi_session.py` (session_start, request with the four token classes, marker, compaction), with
-   `is_sidechain` on every event so a lifetime can be scoped.
+1. **DONE 2026-12-17.** `src/agctl/context/claude_session.py` emits the SAME canonical event
+   dicts as `pi_session.py` (session_start, request with the four token classes, marker,
+   compaction), with `is_sidechain` on every event so a lifetime can be scoped: Claude's own
+   entry flag (absent = main chain, non-boolean refused with its line, a response may not mix
+   chains), and `false` on every Pi event because Pi records no such field (measured over 12 real
+   v3 sessions, 3,433 records). Every request also carries `tool_calls`.
 2. Markers: keep the "user-role text only" rule — it is what both harnesses can carry — and refuse
    a marker found in `thinking`, `tool_result` or a quoted file (the REVIEW.md phase-contract
    section, now at `docs/reviews/REVIEW-2026-12-06-compaction-simulator-v2.md`, is the spec).
 3. Emit a `compaction` canonical event from `compactMetadata`, so the economics can price a REAL
    reset (preTokens/postTokens/durationMs) instead of estimating one.
-4. A `lifetime` verb (or `analyze --profiles`): group events into resume→yield intervals and
-   compare them per `(role, model, effort, blocks, task class)` (decision §4g).
+4. **DONE 2026-12-17** as `agctl context lifetime` (in the existing `context` surface, the
+   smaller change: it takes the same `--events`/`--pi-session`/`--claude-session` inputs as
+   `advise` and needs no config). It groups events into resume→yield intervals per decision §4g —
+   a lifetime ends at `handoff_complete`, `in_place_compaction` or `session_end`, and
+   `preparing_handoff` stays inside it — and reports per interval the four token classes, the
+   tool-call count, `closed`/`closed_by` and the key `(role, model, effort, blocks, task class)`.
+   Chains are keyed by `(session_id, is_sidechain)`, so a subagent's interval is never pooled with
+   its parent's. `role`/`model` come from that chain's own `session_start`; the other three are
+   the literal `unknown` (see the Remainder in State) rather than a substituted guess.
 5. Fixtures from THIS session's shape, with the content stripped: a small .jsonl with usage,
    two markers, one `compactMetadata`. Never commit a real transcript.
 6. Tests on the registered agctl lane; the reader must refuse an unknown entry shape by
@@ -2364,7 +2702,22 @@ own files when it is ready.
 
 ## AGC-46 — the atomic self-compaction verb EXISTS and nothing uses it: the pressure hook still names the old helper, the skill still teaches the four-file ritual, and the forced-yield grace EATS the verb
 
-**State:** open, measured 2026-12-16 by the operator's own observation and re-verified here · **Severity:** high (the atomicity the programme paid for is bypassed by the path the agent is actually told to take) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py` (`--spec`, landed `8cdd9af1b`), `scripts/controller/hooks/ctx-hooks.py:670-690` (the pressure note's `launch` text), `ctx-hooks.py:1241,1269-1328,1471-1505` (`launch_ok`, `force_decision`), `agctl/src/agctl/skills/controller-handover/SKILL.md:59`, AGC-37, AGC-39, AGC-21 §16.1
+**State:** **CLOSED — VERIFIED IN THE CODE 2026-12-17, all four parts and the correction, by MEASUREMENT
+not by this heading. `a971afa94` is on `origin/main` and carries them.** The four wanted parts: (1) the
+pressure note names the ONE-call `ctl compact --spec -` form and keeps the helper only as the FALLBACK
+(`grep -c 'ctl compact --pane'` = 2, both in the INFORM/URGE notes); (2) `launch_ok` accepts the verb
+through `COMPACT_VERB_NAMES = ("ctl", "ctl-compact.py")` (2 occurrences), with the heredoc body treated
+as DATA via `command_before_heredoc_body`; (3) the SKILL teaches the ONE-call form (`grep -c
+'ctl compact --spec'` = 2, and it says the four-file form exists for a caller that cannot pipe); (4) the
+deny text carries the same one-call template. **The CORRECTION at the end of this entry is closed too,
+and it is the half that was only prose before:** the note's printed FALLBACK and the gate now AGREE.
+Measured directly by calling `launch_ok` — `… compact-resume.sh %63 g p log >log 2>&1 &` is **False**
+(the old relative log path, the very defect), the same command with the log INSIDE the state dir is
+**True**, `ctl compact … --spec - < spec.md` is **True**, and `… --spec - ; rm -rf x` is **False**.
+`test-ctx-hooks.sh` PASSes. **The lesson this ticket leaves behind is the one it was filed for:** the
+atomic verb existed and every path the agent was actually instructed to take bypassed it, so a fixed
+tool is not a fixed workflow until the TEXT the agent reads names it.
+· **Severity:** high (the atomicity the programme paid for is bypassed by the path the agent is actually told to take) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py` (`--spec`, landed `8cdd9af1b`), `scripts/controller/hooks/ctx-hooks.py:670-690` (the pressure note's `launch` text), `ctx-hooks.py:1241,1269-1328,1471-1505` (`launch_ok`, `force_decision`), `agctl/src/agctl/skills/controller-handover/SKILL.md:59`, AGC-37, AGC-39, AGC-21 §16.1
 
 **Operator, 2026-12-16, verbatim:** *"i see you updated at least in 3 tool calls HANDOFF.md, STATE.md,
 resume-prompt-… separately, so self-compaction is not yet atomic as intended. check. could a single call to
@@ -2464,7 +2817,12 @@ denials — that mistake is worth recording because it nearly produced a wrong e
 
 ## AGC-47 — `pi-review --implementer-run` cannot resolve the account of a CODEX-SUBSCRIPTION implementer, and a dead subscription route reads as "not ready" only at launch time
 
-**State:** open, measured 2026-12-16 here · **Severity:** medium (a review refused to start; the workaround is a pin the caller must know) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/pi-review.sh:283-337` (the `--implementer-run` account resolution), `h-pi-review.sh:300-337` (same block, duplicated), `pi-impl.sh:1325-1335` (`openai-codex-volker|openai-codex-github2` route → `pi_subscription_subaccount`), `pi-auth-reseed.py`, AGC-33
+**State:** FIXED 2026-12-17 (`b8f042bc1` + witnesses `955cdadee`), gating — originally measured
+2026-12-16 here. **Both defects fixed:** the resolver mirrors `h-pi-job.sh`'s `${route#openai-codex-}`
+derivation BEFORE the thread fallback and reviews on the OTHER subscription, and the refusal now
+distinguishes "this route names neither an Open Design account nor a ChatGPT subscription" from "the
+thread carries no account". `pi-review.sh` is a SYMLINK to `h-pi-review.sh`, so the entry's "same block,
+duplicated" was stale — one file, not two. **Severity:** medium (a review refused to start; the workaround is a pin the caller must know) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/pi-review.sh:283-337` (the `--implementer-run` account resolution), `h-pi-review.sh:300-337` (same block, duplicated), `pi-impl.sh:1325-1335` (`openai-codex-volker|openai-codex-github2` route → `pi_subscription_subaccount`), `pi-auth-reseed.py`, AGC-33
 
 **Problem (measured).** `pi-review.sh <wt> <brief> <run> --implementer-run <impl-run>` resolves the
 implementer's Open Design account by a `case` over the implementer's `.route`, whose arms are ONLY
@@ -2535,10 +2893,30 @@ failure in this tool is a named exit-2/3/4 refusal, and this one is neither.
 
 ## AGC-48 — `controller_init` CREATES a runs directory nothing writes, so a watcher armed on the obvious path watches three-day-old files
 
-**State:** open, MEASURED 2026-12-16 (reported by the `wp-aio` project controller, reproduced and
-CORRECTED here) · **Severity:** high (silent; a monitor armed on the wrong directory looks armed) ·
-**Owner:** vbpub-agctl · **Links:** `scripts/controller/lib.sh:508,513,524-525`, `ctl-doctor.sh:449-455`,
+**State:** FIXED 2026-12-17 (`99e20f9aa`), gating. Expected this item to FAILURE, not merely be
+created — see the second defect below. Originally MEASURED 2026-12-16 (reported by the `wp-aio`
+project controller, reproduced and CORRECTED here) · **Severity:** high (silent; a monitor armed on
+the wrong directory looks armed — and `ctl-status.sh` READ that wrong directory, so the stale
+answer was already shipping) · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/lib.sh:508,513`, `ctl-status.sh:94-98`, `ctl-doctor.sh:449-455`,
 `agctl/README.md:207`, AGC-43 (same class: a derived path with no single source)
+
+**FIXED 2026-12-17, and the item was WORSE than filed: the decoy was being READ.** Two defects, one
+root cause (a derived path with no single source):
+1. `controller_init` created `$CONTROLLER_HOME/runs` unconditionally beside the resolved
+   `CONTROLLER_RUNS_DIR`. Measured in THIS home: the configured dir holds **1,972** current runs, the
+   decoy holds **189** files whose newest is `2026-12-13 13:03`. Now only the LOGS dir and the
+   resolved runs dir are created.
+2. **`ctl-status.sh` read `$CONTROLLER_HOME/runs`** while launches write to `CONTROLLER_RUNS_DIR`, so
+   its "controller runs" section printed **108-hour-old** rows and never a current one. All six
+   readers now pass through ONE `runs_dir=${CONTROLLER_RUNS_DIR:-$CONTROLLER_HOME/runs}`. Verified
+   after the fix on this home: it lists `pkg6-successor` RUNNING 21m ago with its real route and
+   `pkg6-s16`/`ciu253`/`wpa-*` with settled outcomes.
+**Witnesses assert the DIRECTION both ways, so the old behaviour cannot pass:** `test-hardening-tools.sh`
+requires the configured dir to exist AND `$CONTROLLER_HOME/runs` to be absent; `test-ctl-status.sh`
+puts ONE distinct run in each directory so the listing proves WHICH was read (configured present,
+decoy absent). Counterfactuals on the old `lib.sh` and old `ctl-status.sh` each FAIL by name.
+The decoy directory itself is NOT deleted here — existing data is the operator's.
 
 **Problem (reproduced).** `controller_init` resolves `CONTROLLER_RUNS_DIR` and then creates BOTH that
 path and `$CONTROLLER_HOME/runs`, unconditionally — `lib.sh:513`:
@@ -2592,9 +2970,10 @@ not re-derive them):
 
 ## AGC-49 — `remote-gate.sh` tells the caller to "fetch it first" for a ref that is already visible, and cannot resolve a WORKTREE head by branch
 
-**State:** open, MEASURED 2026-12-16 by a pi implementer during its own self-check (run
-`wpa1-scaffold-20261216T074713`, project `wp-aio`) · **Severity:** medium (a false diagnosis the
-implementer spent turns on; the gate itself is correct) · **Owner:** vbpub-agctl · **Links:**
+**State:** FIXED 2026-12-17 (`0b64a36da`), gating — originally MEASURED 2026-12-16 by a pi
+implementer during its own self-check (run `wpa1-scaffold-20261216T074713`, project `wp-aio`).
+**Severity:** medium (was; a false diagnosis the implementer spent turns on — the gate itself was
+correct) · **Owner:** vbpub-agctl · **Links:**
 `scripts/controller/remote-gate.sh:136-138`, `scripts/controller/job-check.sh` usage, `AGENTS.md`
 (worktree protocol)
 
@@ -2620,7 +2999,26 @@ implementer spent turns on; the gate itself is correct) · **Owner:** vbpub-agct
    worktree rules forbid agents from poking at. Passing the sha always works and is what the tool
    demands; the tool's usage line does not say "sha or a ref the MAIN checkout can resolve".
 
-**Wanted (minimum).**
+**FIXED 2026-12-17 — and the fix MEASURED against the premise rather than implementing it as written.**
+The die now separates three arms by **what the string is**, never by a network probe (a refusal path
+must not contact a remote to word itself):
+1. **all-hex with a prefix present but NOT A COMMIT** — names the object and its TYPE
+   (`it is a tree, not a commit`) and says fetching cannot change it. **This is the real "exists here
+   but will not resolve" case:** measured, `git rev-parse` resolves a UNIQUE COMMIT prefix on its own,
+   so a truncated commit sha never reaches this path — a non-commit object does.
+2. **all-hex with no such prefix** — "no object in <repo> carries that prefix", not a fetch.
+3. **a genuine NAME absent locally and on `origin`** — fetch is the remedy, and only here.
+
+**THE ENTRY'S WANT 2/3 PREMISE IS OVERSTATED, measured:** a worktree's branch DOES resolve from the
+MAIN checkout (refs are shared — `git -C .worktrees/<x> symbolic-ref --short HEAD` then
+`git rev-parse --verify <branch>^{commit}` from main succeeds), and a detached head's OBJECT is
+shared too, so the "cannot resolve a worktree head" and "forces `git -C <worktree> rev-parse`"
+claims do not reproduce. `--worktree <path>` is therefore NOT added: it would solve a problem the
+repository does not have. Want 1 — the wrong diagnosis — was the whole defect.
+Witness: `test-remote-gate.sh` drives all three arms, each asserted by its own words with the no-op
+advice asserted ABSENT; counterfactual on the OLD text FAILS by name; 89-file shellcheck rc=0.
+
+**Wanted (minimum, as originally filed — keep for the record).**
 1. Split the die message: **"resolves to no such object"** (typo / truncation — say so, and suggest
    `git -C <worktree> rev-parse HEAD`) vs **"not in the main checkout and not on origin"** (then,
    and only then, `fetch`).
@@ -2633,9 +3031,10 @@ implementer spent turns on; the gate itself is correct) · **Owner:** vbpub-agct
 
 ## AGC-50 — `PI_TRANSPORT=print` is the estate default, so NO run is steerable, the receipt does not record the transport, and the refusal misdiagnoses a healthy run as broken
 
-**State:** open, MEASURED 2026-12-16 by the `wp-aio` project controller on a live run and re-verified
-here · **Severity:** high (silent; a controller cannot tell a healthy run from a dead one, and the
-only verb that could fix it reads as a failure) · **Owner:** vbpub-agctl · **Links:**
+**State:** FIXED 2026-12-17 (`9fa85b011`), gating. Part 1 was already fixed earlier (the shipped
+default is `PI_TRANSPORT=rpc`); parts 2 and 3 were still live and are fixed in that commit. Originally
+MEASURED 2026-12-16 by the `wp-aio` project controller on a live run and re-verified here ·
+**Severity:** high · **Owner:** vbpub-agctl · **Links:**
 `scripts/controller/.env.controller:88` (`PI_TRANSPORT=print`), `pi-impl.sh:1067-1080` (the
 transport contract), `pi-impl.sh:1586-1600` (the receipt writes), `pi-rpc-driver.py:1110-1145` (the
 four refusal states), `pi-run-ctl.sh`, AGC-47
@@ -2878,7 +3277,9 @@ fix for it.
 **Residual (named, not fixed here):** (1) the pi harness's deny path is the `tmux-guard` CLI, not a
 PreToolUse event, so it records no `blocked-call` line yet (the decision names the PreToolUse hook);
 (2) `<state>/hooks/estate-<session>-<who>.json` is not pruned by `prune()` (one small file per
-session/agent, and pruning it would silently re-baseline the digest). · **Originally open**,
+session/agent, and pruning it would silently re-baseline the digest). · **SUPERSEDES the 2026-12-17
+refinement** (which measured `--digest`, the `watch` record and the hook join as MISSING: all three
+are now built, so that reading is historical). · **Originally open**,
 operator-directed 2026-12-16 (*"session should always be started steerable ... `agctl`
 would notice via its event / monitor system inform you as controller at some time ... injects/supplies
 them batched to the agent for more efficiency"*) · **Severity:** high (a controller must poll for what
@@ -2930,7 +3331,14 @@ successor started over.
 
 ## AGC-53 — `job-check.sh` cannot audit the trailer of an `openai-codex-*` run, so the trailer audited is the one the BRIEF asserted
 
-**State:** open, MEASURED 2026-12-16 by the `wp-aio` controller on its own runs and verified here ·
+**State:** FIXED 2026-12-17 (`c4e40c877`), gating — originally MEASURED 2026-12-16 by the `wp-aio`
+controller on its own runs and verified here. **All four wants are built**: (1) the route→trailer
+`case` is no longer the authority — a recorded model is, and `openai-codex-*` is a NAMED refusal
+rather than `unknown route`; (2) BRIEF-TEMPLATE §6 is keyed on the route and states the subscription
+rule; (3) `<run>.model` is recorded at launch (`h-pi-job.sh`) so RECORDED MODEL is compared with the
+COMMIT TRAILER, and `unknown` REFUSES; (4) witnesses assert both directions plus the two refusals,
+and both counterfactuals fail on the old code. **The `.model` record is the durable join this entry
+predicted;** the agent-dir `settings.json` remains the source the launcher reads it from. ·
 **Severity:** high (the trailer is the commit's provenance marker, and the audit checks a value the
 brief chose rather than the model that actually ran) · **Owner:** vbpub-agctl · **Links:**
 `scripts/controller/job-check.sh:95-121` (the route→trailer `case`), `lib.sh:1065` (the `luna`
@@ -3001,14 +3409,33 @@ was told, so the failure is a controller-side contract defect, not an implemente
 
 ## AGC-54 — `remote-gate.sh`'s documented `[-- extra run-gate args...]` cannot deliver a LANE-level flag; the second `--` it needs is undocumented
 
-**State:** open, MEASURED 2026-12-16 by the `vbpub-54` peer session on a real six-shard launch, mechanism
-re-verified HERE against the source · **Severity:** medium (every caller that needs a lane-level flag —
+**State:** FIXED 2026-12-16 (worktree `.worktrees/agc54-dashdash`, agent run `agc54-dashdash-20261216`), MEASURED
+2026-12-16 by the `vbpub-54` peer session on a real six-shard launch, mechanism re-verified HERE against the source
+before the fix · **Severity:** medium (every caller that needs a lane-level flag —
 `--shard K/N` above all — loses a whole multi-shard gate to a 2-second ERROR and cannot tell why from
 the usage line) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/remote-gate.sh:98-110` (the
 `extra` strip loop), `:315` (the single `--` insertion), `:310-314` (`run_args`),
 `scripts/netcup/runner/remote-gate.py:683` (`EXTRA=(@@EXTRA@@)`), `:903`
 (`args+=("${EXTRA[@]}")`), `:1567` (`r.add_argument("extra", nargs="*")`), AGC-49 (same file, same
 "the wrapper's argv contract is not what it looks like" family)
+
+**Fix (wanted 1 + 3, 2026-12-16).** The rendered job now inserts run-gate's end-of-options marker itself —
+`if (( ${#EXTRA[@]} )); then args+=(-- "${EXTRA[@]}"); fi` in `JOB_TEMPLATE`, so `--shard` lands in run-gate's
+`lane_args` (run-gate splits its argv at the FIRST `--`) and never in its option parser. BOTH layers strip a
+caller-supplied leading `--` (`remote-gate.sh`, after its arg loop; `lane_extra()` in the runner, also applied in
+`cmd_run` so `meta.json` records the normalised array), so the ONE-marker form and the old two-marker workaround
+produce the same `EXTRA` and the same argv — a caller who typed the workaround does NOT get a doubled separator.
+Both layers are needed because `remote-gate.sh` is read from its checkout while the runner is snapshotted from
+`CONTROLLER_REMOTE_GATE_PY_REF` (`origin/main`). The usage line now reads `[-- extra lane args]` -- exactly what the
+argv does, every word after `--` being a LANE word -- and the two-marker spelling is documented only as an
+equivalent, not as a requirement.
+`CONTROLLER_REMOTE_DRYRUN=1` prints `remote-gate.sh: EXTRA [<word>]...` and `remote-gate.sh: run-gate argv:
+<lane> [<--base> <sha>] [<--> <extra...>]`, so a wrong pass-through shows before anything is sent. Tests:
+`scripts/controller/tests/test-remote-gate.sh` (both spellings through the wrapper + the three dry-run shapes),
+`scripts/netcup/tests/test_remote_gate_repos.py::test_one_marker_pass_through_delivers_a_lane_flag` (the argv the
+rendered job really passes; its one-marker assertion is false on the pre-fix template). The mutation target of
+`remote-gate-base-after-pass-through.py` was re-spelled to the new template lines (same single property: base placed
+before the pass-through), so the mutant count is unchanged.
 
 **Problem (measured).** The documented pass-through form is
 
@@ -3065,8 +3492,25 @@ state), and `--collect-store` / `--store-max-mib`, which are validated by the wr
 
 ## AGC-55 — gate admission is MEMORY-ONLY, and the in-flight key silently ADOPTS a running lane instead of refusing a second one
 
-**State:** open, MEASURED 2026-12-16 (two independent workers, same day) · **Severity:** high (both
-defects are invisible to the caller and one of them looks like success) · **Owner:** vbpub-agctl +
+**State:** **CLOSED 2026-12-17 by MEASUREMENT — all three wants are on `origin/main`, and the one residue
+is NOT a controller fix.** (1) duplicate refusal: `remote-gate.sh:2d` keys a CLAIM per run (name, host,
+project_dir, lane, commit, owner pid **and that process's START time**), a claim is LIVE while unfinished, a
+**reused pid reads DEAD** because the start time is the identity, and `--adopt` is the explicit opt-in. (2) the
+CPU term: `CONTROLLER_REMOTE_CPUS` → `unit_cpu`, weighed by **MEASURED** demand from `run-gate.footprint.json`
+and **explicitly NOT by declared `resources.cpus`**, citing the peer's 0.3-0.9 vCPU samples and the ~3x cap-sum
+overstatement this entry's own sharpening demanded avoid; a lane with no measurement adds no CPU weight and the
+admission line says so. (3) liveness: `remote-gate-liveness` + `remote-gate-claims`. **AGC-30's surviving #10
+clauses close with this:** the lock is still per-HOME (`$CONTROLLER_HOME/remote-gate-locks`), but a foreign
+home's run is now VISIBLE via the claim and a duplicate is REFUSED, which is what the review's clause was about.
+**RESIDUE (want 3's artefact), and it is run-gate/netcup infrastructure, not `scripts/controller`:**
+`cd scripts/controller && run-gate footprint suite` answers *"no lane has a completed, profiled run in its
+history yet"*, so `lanes: {}` can never fill. Cause measured twice: the `suite` lane declares **no
+`resource_observer`**, and the plugin that writes a profile needs `RUN_GATE_PROFILE_DIR` **and** a mounted
+cgprofile observer socket (`ASSAY_RESOURCE_OBSERVER_SOCKET`) — `grep resource_observer|OBSERVER_SOCKET|PROFILE_DIR
+scripts/netcup/runner/remote-gate.py` returns NOTHING and the wrapper plumbs nothing; remote-gate also runs each
+lane in a THROWAWAY checkout that is deleted, so no profile could reach this store even if measured.
+**Do not "fix" this by inventing a `cpu_cores` value — that is the made-up default the kit refuses.**
+Originally MEASURED 2026-12-16 (two independent workers, same day) · **Severity:** high (was) · **Owner:** vbpub-agctl +
 run-gate · **Links:** `scripts/controller/remote-gate.sh:177-186` (the memory-only weight),
 `scripts/netcup/runner/remote-gate.py` (no CPU admission), `run-gate.root.toml:39` (`cpus = "3"`
 environment cap), `run-gate`'s in-flight record key (`(project_dir, lane)`), AGC-51 (the measurement
@@ -3239,11 +3683,25 @@ and AGC-55's fix list, which this entry supplies the measurement tooling for.
 
 ## AGC-57 — the AGC-50 transport flip broke `test-pi-rpc`, and the failure was hiding because I never ran the suite
 
-**State:** open, MEASURED 2026-16 12:45Z by the first suite gate on main after the flip · **Severity:**
-high (main went RED and I told the operator it was green-until-ungated, which understated it) ·
-**Owner:** vbpub-agctl · **Links:** `scripts/controller/tests/test-pi-rpc.sh:62,1197`,
-`scripts/controller/h-pi-job.sh:1072-1078`, `scripts/controller/.env.controller:94` (the flip),
-`lib.sh:113,299` (L8's rule), AGC-50 (the flip), AGC-51 (the gate that would have caught it)
+**State:** **CLOSED — FIXED AND MERGED as `9fc468477` ("the fixture owns the transport, so a shipped
+default cannot break the suite"); VERIFIED IN THE CODE 2026-12-17, all three wants.** Measured
+2026-16 12:45Z by the first suite gate on main after the flip · **Severity:** high (main went RED and
+I told the operator it was green-until-ungated, which understated it) · **Owner:** vbpub-agctl ·
+**Links:** `scripts/controller/tests/test-pi-rpc.sh`, `scripts/controller/tests/test-controller-config.sh`,
+`scripts/controller/.env.controller:94` (the flip), `lib.sh` (L8's rule), AGC-50 (the flip), AGC-51
+
+**VERIFIED, each want measured on `origin/main` rather than read from the fix's description:**
+1. **The fixture owns the transport.** `test-pi-rpc.sh:92` now runs
+   `sed -i '/^PI_TRANSPORT=/d' "$TEST_CONTROLLER/.env.controller"` and `:93-94` FAILS if a
+   `PI_TRANSPORT` line survives, so a shipped default cannot decide a transport case again.
+2. **The second occurrence is gone too.** `test-controller-config.sh` no longer hard-codes
+   `TRANSPORT=print`; its expectation now reads `TRANSPORT=default`, and the file carries the
+   AGC-57 note at `:44` and `:74-78` explaining why comparing the committed value proves nothing.
+3. **L8 is still asserted directly**, which is the half the entry said must be KEPT:
+   `test-controller-config.sh:185` "An explicitly EMPTY caller value must NOT beat the host file (L8)".
+**The transferable part, unchanged:** a shipped default is a FIXTURE PREMISE, so changing one needs
+the suite, not a probe. `bash -n`, a manual resolution probe and a grep are all things that do not
+run 89 test files. **Fourth stale `open` heading found this way (AGC-34, AGC-35, AGC-38, AGC-57).**
 
 **What happened.** `76bc39d9e` (AGC-50) set `PI_TRANSPORT=rpc` in `.env.controller`. It was NEVER
 gated on any lane. The first suite lane run afterwards — on `f68eb8659`, which contains it — **FAILED
@@ -3299,10 +3757,46 @@ which is exactly the invariant a fixture should own.
 
 ## AGC-58 — the Claude adapter's PROSE names the shapes the corpus does not have, and three report claims are unverifiable
 
-**State:** open, found by the round-3 independent review of the AGC-44 fix (`6e971b1db`) on
-2026-12-16, each item RE-MEASURED against all 64 real transcripts in
-`~/.claude/projects/-workspaces-vbpub` · **Severity:** low (NO shipped behaviour is wrong on any
-real shape; every item here is prose, a test fixture's shape, or an unverifiable report sentence)
+**State:** CLOSED 2026-12-17 — items 1, 2, 3 and 8 FIXED in code/docs with a witness each;
+items 4-7 are REPORT/LIMITATION facts recorded below, not product defects. Found by the round-3
+independent review of the AGC-44 fix (`6e971b1db`) on 2026-12-16, each item RE-MEASURED against
+all 65 real transcripts in `~/.claude/projects/-workspaces-vbpub` (the entry said 64; the corpus
+has 65). · **Severity:** low (NO shipped behaviour was wrong on any real shape; every item was
+prose, a test fixture's shape, or an unverifiable report sentence) · **CLOSED-BY:**
+`src/agctl/context/{claude_session,verbs}.py`, `README.md`, `docs/{DESIGN-GUIDE,CONTEXT-ECONOMICS}.md`,
+`tests/context/test_verbs.py` (agctl suite 976 passed on the tree this was measured).
+
+**What was measured on 2026-12-17, and it CONFIRMED the directions while changing the counts:**
+- **item 1:** the ZERO-FIRST shape is real — **14,256** of **88,091** multi-member groups have
+  first-zero/later-nonzero, and **0** carry the documented N→Z. Fixed in all three prose sites plus
+  the `_group_usage` docstring; the RULE ("first member with non-zero `input_tokens`") was
+  already right and is unchanged.
+- **item 2:** unflagged `<synthetic>` rows are **17 of 98 = 17.3%**, not "about half" (the entry
+  measured 16 of 65 by a different denominator — both agree the old 50% was wrong). 25 files hold
+  a placeholder; 12 of those hold an UNFLAGGED one; 6 of 65 files begin with one. Fixed at
+  `claude_session.py:33` and `DESIGN-GUIDE.md`.
+- **item 3 — the entry's own premise was wrong, and the shipped condition is narrower:** the
+  cold-successor invariant is `not s.rows and r['cache_read']` (`live.py:125`), i.e. a nonzero
+  **cache_read** on the first request, NOT all-zero usage. Measured: **29 of 65 begin warm (refused
+  whole), 22 begin cold (read whole)**. Verified end-to-end: `3d7d6deb` exits **0** with no start
+  point; `0c1522f8` (input 0, cache_read 0) is **refused** with the cold-successor message —
+  so input_tokens==0 is NOT the predictor. README and the module docstring now state the
+  cache_read condition and both counts.
+- **item 8 FIXED (the only code defect):** `_start_point` used `str.isdigit()`, which is True for
+  characters `int()` rejects, so `--start-point '²'` reached a bare
+  `invalid literal for int() with base 10` instead of the option's own message. Now
+  `isdecimal`; witness in `test_verbs.py` asserts the adapter's sentence and that the `int()`
+  message is ABSENT. Counterfactual on the old file FAILS by name; new PASSES. **A second trap
+  found while writing it: the venv's editable `agctl` .pth points at
+  `.worktrees/agc44-fix/agctl/src`, so a bare `pytest` grades ANOTHER tree — the lane passes
+  `PYTHONPATH=src`, which must be used for any local run.**
+
+**Recorded, NOT fixed (each is a report or limitation fact):** item 4 (`0b7364ec` / `adef3ef1` still
+refuse whole-file at their model switch — do not treat them as passing whole reads); item 5
+(`f3ed7304` marker-superset refusal at line 63568 is LIVE, a KNOWN LIMITATION with its file+line); item
+6 (all-zero non-placeholder groups dropped, ~9% undercount, "did no work" NOT established —
+needs the provider's request log; DO NOT guess); item 7 (a start point on a group's zero member
+silently yields no row).
 · **Owner:** vbpub-agctl · **Links:** `src/agctl/context/claude_session.py:34,110-111`,
 `docs/DESIGN-GUIDE.md:209-210`, `docs/CONTEXT-ECONOMICS.md:201-202`,
 `tests/context/test_claude_session.py` (`test_later_zero_usage_block_lines…`),
@@ -3313,8 +3807,7 @@ any commit moves the head past `6e971b1db`, and the gate binds to that sha. Find
 wording decision across three documents plus a test comment, which is past the "small unambiguous
 correction" line — so the controller words it, in the next change that touches these files.
 
-**(1) THE DIRECTIONS ARE DOCUMENTED BACKWARDS, and the test named for the shape encodes one that
-never occurs.** `claude_session.py:110-111`, `DESIGN-GUIDE.md:209-210`,
+**(1) FIXED 2026-12-17 — THE DIRECTIONS WERE DOCUMENTED BACKWARDS.** `claude_session.py:110-111`, `DESIGN-GUIDE.md:209-210`,
 `CONTEXT-ECONOMICS.md:201-202` and the comment on the deepseek-shaped test all say "the first
 line carries the counts and later lines are zero" (N→Z). **Measured across all 64 files: 16,475
 groups are FIRST-ZERO / LATER-NONZERO and 0 are the documented pattern** (thinking block first,
@@ -3324,12 +3817,11 @@ and `test_the_group_request_row_sits_at_the_groups_first_line` happens to encode
 direction (which is why mutant M4 dies). **The prose and the deepseek test's fixture are what are
 wrong, not the code.**
 
-**(2) "about half are not flagged `isApiErrorMessage`" is wrong — it is 25%, not 50%.** Measured
+**(2) FIXED 2026-12-17 — "about half are not flagged `isApiErrorMessage`" was wrong; it is 17%, not 50%.** Measured
 **16 of 65** unflagged, **49** flagged. The skip-both behaviour is right; the number is not.
 (`claude_session.py:34`, DESIGN-GUIDE.)
 
-**(3) "a whole transcript is refused" is OVER-GENERAL — and it is a real usability fact, not a
-nit.** Of 64 files, **10** have a cold first-request row and therefore read end-to-end with NO
+**(3) FIXED 2026-12-17 — "a whole transcript is refused" was OVER-GENERAL (and the predictor is `cache_read`, not input).** Of 64 files, **10** have a cold first-request row and therefore read end-to-end with NO
 start point; two were run through the CLI and returned **exit 0** (`5d827dcc`, `3d7d6deb`).
 The correct claim is "a **warm** transcript is refused; a cold-first transcript reads whole."
 README/CONSUMERS/DESIGN-GUIDE should say that.
@@ -3361,10 +3853,11 @@ refs span zero and nonzero here) **plus** the provider's request log. Do not gue
 Z→N pattern: the group becomes single-zero and is dropped. Callers normally name a `user`/uuid
 boundary, but this is the one way the start point can lose a response without saying so.
 
-**(8) EDGE/COSMETIC — `_start_point` (`verbs.py`) uses `str.isdigit()` then `int()`.** Input `'²'`
-passes `isdigit` and `int()` raises a bare `ValueError`, surfaced as
+**(8) FIXED 2026-12-17 — `_start_point` (`verbs.py`) used `str.isdigit()` then `int()`.** Input `'²'`
+passed `isdigit` and `int()` raised a bare `ValueError`, surfaced as
 `[ERROR] invalid literal for int() with base 10: '²'` (exit 2) instead of the option's own
-message. One-character fix; kept as a finding because it is a user-facing behaviour message.
+message. Now `isdecimal` (exactly "int() will accept it"), with a witness asserting the
+adapter's own sentence and the ABSENCE of the constructor message.
 
 **(9) NOT A FINDING, confirmed fixed — do not re-litigate.** `--start-point LINE|UUID` is correctly
 **1-based**; a uuid resolves to an ENTRY not a group; a warm segment is still refused unwrapped;
@@ -3375,7 +3868,7 @@ The three-way required message, the corrected `--role` message, the two streamin
 
 ## AGC-59 — `ctl new` refuses EVERY project: its account parser rejects the registry's own legitimate rows
 
-**State:** open, found 2026-12-16T15:04Z while creating the `ciu` controller on operator request ·
+**State:** FIXED 2026-12-16 in `6f187a4cc` (all three wants; the workaround below is no longer needed) · found 2026-12-16T15:04Z while creating the `ciu` controller on operator request ·
 **Severity:** high (the documented way to create a controller role does not work at all) ·
 **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-new.py:54-71` (`account_labels`),
 `scripts/controller/account-home.py --list`, `scripts/controller/model-defaults.json`,
@@ -3422,6 +3915,15 @@ narrower than its condition this backlog keeps recording.
 3. Do not "fix" it by making `account-home.py` print a placeholder such as `none`: a sentinel that
    reads as a real provider/home is the class of bug this estate rejects. Absent must stay absent.
 
+**What landed (2026-12-16, `6f187a4cc`).** `account_labels` accepts an empty provider and/or home and
+refuses only (a) an empty label or (b) a field count other than 3, with TWO distinct messages that name
+the line and the rule that broke — one message for two faults cannot tell a reader which one it hit.
+Absence is preserved as absence; `account-home.py --list` still prints `label<TAB>provider<TAB>home`.
+`tests/test-ctl-new.sh` carries a fixture `--list` in the real shape (first row
+`anthropic:subscription<TAB><TAB>`, plus an empty-provider row, an empty-home row, an empty-label row,
+and a two-field row) plus the end-to-end `ctl new` launch on the both-empty row; against `d45cd9490`'s
+source it fails with the field's own message, `... --list returned an invalid row at line 1`.
+
 **Workaround used in the field (not a fix).** The `ciu` role state was created directly from the
 packaged template `agctl/src/agctl/templates/controller-state.md` and `resume-read.sh ciu` reads it
 correctly, so the role exists — but that bypasses `ctl new`, which also prints the launch line and
@@ -3430,8 +3932,21 @@ this entry is fixed.
 
 ## AGC-60 — controller persistence has ONE mechanical cap and no lifecycle: no disposition, no decay rate, and an archive nothing reads
 
-**State:** open, operator-directed 2026-12-16 · **Severity:** high · **Owner:** vbpub-agctl · **Links:**
+**State:** CLOSED 2026-12-17 — the verb is BUILT and verified live; the heading was STALE (the sixth
+such heading this session). Operator-directed 2026-12-16 · **Severity:** high · **Owner:** vbpub-agctl
+· **Links:** `scripts/controller/ctl-decisions.py`, `ctl` (`decisions`), `ctl-state-prune.py` ·
 `scripts/controller/resume-read.sh:322` (`whole_file` on a role's DECISIONS), `:238` + `:278`
+
+**CLOSED-BY (measured 2026-12-17, live against THIS state dir — not read off the heading):** the
+lifecycle verb EXISTS and works. `ctl decisions --state-dir .controller-state/agctl show` prints the
+disposition report — `bytes: 5876, cap: 4000`, `counts: {keep: 7, fold-candidate: 1, retire: 0}` —
+i.e. exactly the three dispositions this entry asked for, and exactly what I had checked by hand
+before finding it. `ctl decisions archive <ID>` rotates ONE named retire-class entry whole and
+losslessly into `DECISIONS-archive.md`. **The bounds hold as demanded:** the cap is ADVISORY
+("a SYMPTOM, not a trigger"), nothing rotates on a byte count, and there is no bulk form — the verb
+does not pick victims, the controller does. The missing PRIMITIVE is therefore supplied for
+DECISIONS, and `ctl-state-prune.py` supplies the same multipart atomic rotation for STATE (AGC-61).
+**The gap this entry described was real when filed; it closed with these two verbs.**
 (`last_sections`/`tail`, main's operator-decisions only), `scripts/controller/.env.controller:402`
 (`RESUME_READ_CAP_DECISION_FILE=4000`), `scripts/controller/ctl-hygiene.sh` D1 (`:232-240`),
 `docs/design/agctl/CONTEXT-ECONOMY.md:322`, `docs/design/agctl/DECISION-decisions-vs-state-20261214.md` §3.4, §4, §5
@@ -3540,3 +4055,835 @@ Three things this settles, and one of them overturns the natural first design:
 
 **Not to be done:** do not add a reader for an archive that only restates live content; do not make
 `ctl-hygiene` edit anything; do not trim a still-binding decision to fit a byte count (DEC-001).
+
+---
+
+## AGC-61 — the product's verb must do MULTIPART EDITS of the persistence files, atomically, with feedback the agent can act on
+
+**State:** CLOSED 2026-12-17 — the verb is BUILT and verified; the heading was STALE. Operator-directed
+2026-12-17 · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-state-prune.py`,
+`ctl` (`state prune`), `scripts/controller/tests/test-ctl-compact.py` (15 `test_prune_*`),
+AGC-60 (the same subsystem, a narrower ask), `ctl-hygiene.sh` D1
+
+**CLOSED-BY (measured 2026-12-17 on the tree, not read off the heading):** `ctl state prune` exists
+(`ctl:189` → `ctl-state-prune.py`, 16,818 B) and implements ALL FOUR wants:
+(1) **multipart in ONE atomic write** — any selector matching zero/many sections refuses the WHOLE
+edit before the first byte (`selectors: list[str]`; the `--plan` receipt is computed first);
+(2) **correctness is the verb's** — refuses to drop the newest section, the rotation pointer line, or
+the only unrecorded binding decision without an explicit `--replace-pointer`;
+(3) **before/after feedback** — I ran it on my OWN STATE.md and got
+`before: 12502 B (cap 15000 B), 7 sections, oldest 2026-12-17T20:30Z` →
+`after: 9942 B, 6 sections, oldest …20:33Z`, `removed: … 2560 B`, `over: 0 B`;
+(4) **plan-bound apply** — `--plan` prints a `sha256:` id and `--apply PLAN_ID` refuses a non-matching
+one (`test_prune_preview_requires_a_matching_plan_id_and_apply_calls_write_atomic_once` asserts
+`write_atomic` is called exactly once). Exit 2 on an unmatched or partly-unmatched selector set.
+Witness: **15 `test_prune_*` behavioural tests pass** (`pytest -k prune`, 15/15) covering zero-match,
+nonregular path, ambiguous marker, newest-section, pointer-line, binding-decision and the atomic
+single-write. The BOUNDS hold: the cap stays ADVISORY (no "prune to fit"; every removal is a caller
+selector), and DECISIONS.md is never edited — `ctl decisions` keeps its one-id-per-call rule.
+
+**Operator, verbatim (2026-12-17), after hand-rolling it in a live session:**
+
+> "i have one more antipattern example for hand-rolled state handling by `vbpub-wp-aio`: … 'STATE is
+> 1772 over. Trimming superseded blocks now, then one-call compaction.' … `python3 - <<'PY'` …
+> `s.index(...)` / `s.index(...)` …
+>
+> our tool should support this, ideally atomic multipart editing, guaranteeing correctness in the
+> file and feedback as needed, e.g. before after size, count of states, oldest, …"
+
+**Problem.** When a STATE file is over its cap, a controller does not have one thing to remove — it
+has *several*: three superseded blocks, a stale run record, an entry whose conclusion moved into a
+doc. So the agent hand-writes a `python3` heredoc that does string-index surgery on the file. That
+path has no guarantees at all, and every guarantee is one the tool already knows how to keep:
+
+* **`s.index(a)` then `s.index(b)` is not an edit, it is a bet.** If `a` is absent, `index` raises and
+  nothing happens — fine. If `a` appears twice (and superseded markers are copied into successor
+  sections routinely), the wrong copy is replaced, silently. If `b` occurs *before* `a`, the slice is
+  empty and the "delete" is a no-op that reports success. Neither failure is loud.
+* **No atomicity across the parts.** Three separate heredoc edits means three windows in which the
+  file is half-pruned, and a later `ctl compact` reading it sees a file that was never a valid state.
+* **No before/after feedback**, so the controller cannot tell a 400 B win from a 4 kB loss without
+  re-listing the file — and the numbers that matter for this decision (live bytes, cap, section
+  count, oldest section, what is still unpromoted) are exactly the ones the tool computes anyway.
+
+**What the verb must be (revised from AGC-60, not replacing it).** AGC-60 fixes the *decision*: the
+trigger is pre-compaction, limits are advisory, the controller decides and the verb executes. AGC-61
+is the *mechanical* half that ask implies — the verb must accept a **list of parts to remove**, not
+one:
+
+1. **MULTIPART, in ONE atomic write.** `ctl state prune --state-dir <dir> <selector>...` (name
+   indicative), where each selector identifies a part the way a controller can actually think about
+   it: by section heading timestamp, by "superseded by", by marker prefix, or by an exact block the
+   caller quotes. All parts are located, ALL are validated, then ONE `write_atomic`. Any selector that
+   does not match exactly once refuses the whole edit **before** the first byte moves — a partial
+   apply is never reachable.
+2. **CORRECTNESS IS THE VERB'S JOB, not the caller's.** Every removal must be provably lossless-or-explicit:
+   a removal that would drop the newest section, the pointer line, or the only copy of a still-binding
+   decision REFUSES unless the caller says which pointer replaces it. The caller names what leaves; the
+   verb proves what remains.
+3. **FEEDBACK, before and after, in the receipt.** Print `before: N B (cap C), S sections, oldest <ts>`
+   then `after: N' B, S' sections, oldest <ts>`, the parts removed with their byte sizes, and whatever
+   is still over. That is the report the controller needs to decide whether a second pass is worth it —
+   and it converts the 1,772-over judgement into data instead of prose.
+4. **DRY RUN BY DEFAULT, or at least unavoidable.** `--plan` prints exactly the same receipt with
+   nothing written, so the destructive form is a re-run of something already seen.
+
+**Bounds (binding, from AGC-60 and DEC-001):** the cap stays ADVISORY and the verb never chooses a
+victim — every removal is a selector the controller supplied, and "you are over by N bytes, so I
+removed the oldest" must remain impossible. A "prune to fit" form is not wanted even as a convenience.
+No archive reader appears on the resume path. Nothing here may delete a still-binding decision; the
+DECISIONS.md case keeps `ctl decisions` (AGC-60) and its one-id-per-call rule.
+
+**Evidence it is worth building, from the operator's own transcript:** the controller's judgement was
+correct ("trimming superseded blocks") and its mechanism was a guess about a file it had just read —
+which is precisely the split DEC-007 names: the session knows WHAT should go, the verb should know
+HOW to make that happen safely. Today the HOW is a heredoc.
+## AGC-62 — re-running `ctl compact` with an already-applied payload is refused by a guard that cannot distinguish "already applied" from "mis-numbered", and opens a retry loop
+
+**State:** **CLOSED — MERGED `ba8b31a14` 2026-12-17 (lane `rgw-20261217T171251-p1092144` PASS `binding=verified` on
+`1bb1837df`; four-step transfer test passed and the post-merge subtree was byte-identical).** Both halves built:
+(a) an already-applied payload refuses as ALREADY APPLIED (a block whose number is present AND whose body is
+byte-identical), naming the file's mtime/size as evidence and saying the number must NOT be changed, while a
+DIFFERENT body at a taken number keeps the old mis-numbering refusal so the new branch hides nothing; (b)
+`helper.is_file()` is now a PRE-WRITE precondition with **exit 2**, since exit 4 is documented as "every file WAS
+written" and a pre-write refusal would make that false. `compaction_helper()` (seam, `COMPACT_HELPER_PATH`) was
+added because the first counterfactual monkeypatched `SCRIPT_DIR` and failed for an unrelated reason.
+**The finding the fix recorded:** the helper-missing witness first fired on the exit code, so the write assertion
+was moved ahead of it -- the primary claim must be able to fail first. · **Severity:** high
+(it destroys context) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py:382-384`
+(the numbering refusal), `:758` (the planning call), `:771` (the apply), `:893-920` (the launch)
+
+**Reported by the wp-aio controller, measured on pane `%53`.** `.controller-state/wp-aio/compact-launch.log`
+records TWO full runs on the same session `9bc98e6b-…`: run 1 at 04:54:39Z with `ctx 257k` → `ctx 42k`
+afterwards (legitimate), and run 2 at 07:40:40Z with **`ctx 41k`** — it compacted 41k that run 1 had
+just freed. The operator spotted it.
+
+**WHAT IS PROVEN, and it is NOT quite the reported mechanism.** The reporter attributed the damage to
+"a guard that fires AFTER the write". I checked that specific claim and it is **wrong**: `compact()` calls
+`prepend_handover_block(..., write=False)` at `:758` (step 2), and its `write_atomic` is at `:771` (step
+2b). Measured directly: a duplicate `#7` block against a HANDOFF already holding `#7` raises the refusal
+and leaves the file byte-identical. **So the numbering guard is correctly on the BEFORE side.** Do not
+"fix" the ordering on the strength of this ticket; it is already right.
+
+**WHAT IS REAL, and worse than a bad message: an already-applied payload cannot be told apart from a
+mis-numbered one, AND the launch is not gated on that answer.** Two separately-measured halves:
+
+(a) **THE MESSAGE INVITES THE WRONG ACTION.** The refusal reads "the block is numbered #7 but … already
+holds up to #7; the next block must be #8". After a successful apply those are indistinguishable, so the
+caller reads it as a retryable input error and "fixes" the number — which is exactly what the reporter
+did, producing run 2. A re-run of the same payload is NOT a retry, and the refusal must say so and name
+WHICH call applied it (the handoff's mtime/utc is the evidence). The absorbing state is knowable from
+content alone: a block whose number is already present AND whose body is byte-identical to the block at
+that number has already been applied.
+
+(b) **A REFUSAL AFTER A WRITE DOES NOT UNDO THE WRITE, AND THE LAUNCH IS NOT LAST.** Measured in the
+code, and it is WORSE than "guard after the launch": `write_atomic` for the guidance and the resume
+prompt sits at `:777-778`, then `raise Refusal("the compaction helper is missing")` at **`:803`** is
+still reachable, and only then does `Popen` run at `:812`. So a run can **write the prompt, refuse
+because the helper is missing, and return non-zero** while the caller was told nothing landed — and the
+reporter's "both the refusal and the launch happened" is consistent with any refusal raised between the
+launch and the return. **The helper launch must be the LAST action of `compact()`, after every write and
+every decidable check**, so "a guard that fires after the write cannot protect the write" is true
+structurally rather than per-guard. Note the ordering bug is INDEPENDENT of the launch: fixing only the
+launch order still leaves a refusal that fired after `:777-778`.
+
+**Consequence for the operator, worth stating plainly:** the classifier "which failures cost the most
+context" is knife-edge — a re-run against a just-compacted pane destroys the work the previous run did.
+
+**Fix sketch (purely mechanical, no new policy):** decide the already-applied case in step 1b/2 from
+CONTENT (same number AND identical body) and refuse it as `already applied at <utc>`, distinctly from
+mis-numbering; move `Popen` to the single last action of the function. Add a witness that a re-run of an
+applied payload writes NOTHING and launches NOTHING (the second half is the one no existing test asserts).
+
+### 2026-12-17T08:22Z — REFINEMENT measured before an implementer is spent: move the **CHECK**, not the launch
+
+Reading the sequence again for (b), the sketch above under-states the fix and would leave half of it in
+place. As written, "move `Popen` to the last action" is **necessary but not sufficient**: `Popen` is
+ALREADY the last write-adjacent action (it is at `:812`), so nothing moves. The problem is a **decidable
+precondition sitting after the write**: `if not helper.is_file(): raise Refusal(...)` at `:803`.
+
+**The two post-write refusals are not the same fault, and only one is already handled honestly:**
+- `:820` — `except OSError` around `Popen` — **SAYS WHAT IS TRUE**: *"cannot launch …; the files are
+  written and are the recovery"* (`exit_code=4`). The write happened, the caller is told, and the
+  written files ARE the recovery. This one is CORRECT as it stands and must not be "fixed".
+- `:803` — `if not helper.is_file(): raise Refusal("the compaction helper is missing")` — **SAYS
+  NOTHING ABOUT THE WRITES THAT ALREADY HAPPENED** at `:777-778`. Same class, inconsistent handling.
+
+**So the correct fix is: `helper.is_file()` becomes a STEP-1 precondition, evaluated beside the other
+caller/environment checks BEFORE the first write, and the post-write `Refusal` is removed rather than
+merely moved.** A missing helper is decidable without touching the state dir — it is exactly the kind of
+check the code's own comment at `:780-784` says must be decided before a byte changes. Keeping the
+`except OSError` where it is preserves the honest message for the one case that genuinely cannot be
+pre-decided.
+**The general rule this instance teaches:** "the launch is last" is the WEAK form; the invariant is
+**every DECIDABLE check precedes the first write, and only a NON-DECIDABLE failure may follow it** —
+and when one does, it must say the writes landed, as `:820` already does.
+
+## AGC-63 — a caller-relative `--prompt` is silently RE-ROOTED under `--state-dir`, and the verb then CREATES the doubled directory
+
+**State:** **CLOSED — MERGED `ebca321ed` 2026-12-17 (re-gated on the COMBINATION `97208dd5d`, lane
+`rgw-20261217T191422-p2071714` PASS `binding=verified`).** Option (A) implemented: any separator in a RELATIVE
+target name is a named refusal that states the given path, the doubled landing place it would have had, the bare
+name that works, and that nothing was written. **Two facts a successor needs:** (1) the recorded decision was
+INTERNALLY INCONSISTENT -- it chose "bare filename only" while requiring
+`test_a_nested_target_inside_the_state_dir_is_allowed` (`sub/helper.log`) to keep passing, and those cannot both
+hold; (A) is the decision, so that test moved with it and its docstring records the reversal. (2) ORDER IS
+LOAD-BEARING: the escape tests run FIRST, so absolute/`..`/symlink keep their pinned messages and only a name that
+does NOT escape reaches the separator refusal. An earlier lane of this branch PASSED on a tree that contained no
+AGC-62 at all and the four-step transfer test REFUSED that merge (`git reset --hard ba8b31a14`). · **Severity:** medium
+(a silent path reinterpretation plus an untracked directory inside a tracked tree) · **Owner:**
+vbpub-agctl · **Links:** `scripts/controller/ctl-compact.py:634` (`state_dir / name`), `:635` (the
+containment test), `:341-357` (`write_atomic`'s `mkdir(parents=True)`), `:610-628` (the docstring that
+says these "are file names within the state dir, not paths")
+
+**Measured, twice over.** The reporter passed `--prompt .controller-state/wp-aio/compact-prompt.txt` from
+the repo cwd. The helper received
+`/workspaces/vbpub/.controller-state/wp-aio/.controller-state/wp-aio/compact-prompt.txt` — the state dir
+joined onto a caller-relative path. **Reproduced here arithmetically:** `Path(state_dir) / name` nests
+that path INSIDE the root, so the containment test at `:635` **passes** (it only rejects escapes), and
+`write_atomic`'s `mkdir(parents=True)` then creates the doubled directory. `ctl` also SILENTLY copied the
+prompt there.
+**So this is a re-rooting defect, not a traversal defect** — the existing guard is doing its job on the
+case it was built for and does not see this one at all.
+
+**Why it matters beyond tidiness:** (a) a caller-supplied path is reinterpreted instead of used verbatim
+or refused, and the user cannot tell from the error or the receipt; (b) a compaction verb writes and
+CREATES a directory inside a tracked state tree as a side effect — the reporter had to remove it by hand
+to get a clean tree. The docstring at `:610-628` already asserts the intended contract ("these names are
+file names within the state dir, not paths"), so the implementation contradicts its own promise.
+
+**Decision needed (this is the part the reporter explicitly asked the controller to settle rather than
+guess):** the contract for these six `*_text`/target names should be ONE of —
+ (A) **bare filename only**: reject any name containing a separator, with the message naming the state
+     dir; simplest, matches the docstring, and no silent reinterpretation is possible; or
+ (B) **file name OR absolute path inside the state dir**: use an absolute path verbatim (still
+     containment-checked), and treat a name containing a separator as a caller error that says which
+     form to pass.
+(A) is the smaller change and removes the whole class; (B) is friendlier for the `--prompt` caller above.
+**Either way the verb must not create directories it was not asked to own**, and a refusal path must
+leave the tree byte-identical.
+
+**Not to be done:** do not widen the containment test to accept escapes; do not silently accept both
+forms "for convenience" (that is how the doubling happened).
+
+### 2026-12-17T08:19Z — DECIDED: **(A) bare filename only**, and option (B) is DROPPED because its stated premise was MEASURED false
+
+**The deciding measurement, taken with `pathlib` on 3.14, not read from the ticket:**
+`Path('/state') / '/abs/p.txt'` is **`/abs/p.txt`** — an absolute name already wins the join, so it
+already arrives at the containment test as an escape and is **already refused today**. Option (B)'s
+whole selling point ("use an absolute path verbatim") therefore describes the CURRENT behaviour, not a
+new one. What (B) would actually add is acceptance of `state_dir-relative/with/a/separator`, which is
+precisely the form that produced the doubling — and the ticket's own "not to be done" line forbids
+accepting it for convenience. **So (B) is not a friendlier variant of (A); it is (A) plus the defect.**
+
+**A second fact that makes (A) bigger than it looks, found after the ticket was written:** the suite
+already has `test_a_nested_target_inside_the_state_dir_is_allowed`
+(`scripts/controller/tests/test-ctl-compact.py:593`), which deliberately permits a nested target and
+its comment says refusing it "would be a new limit the finding never asked for". (A) does not contradict
+that test — `sub/helper.log` is still *relative* and the doubling needs a caller-relative path that
+usually contains the state dir's own name — but it means the refusal must be **"a name containing a
+separator is refused"**, not "a nested target is refused", and `:593` should keep passing unchanged.
+
+**Consequence for the reporter's actual case:** `--prompt .controller-state/wp-aio/prompt.txt` becomes
+a NAMED refusal (exit 2) telling them to pass a bare name. That is a better outcome than either silently
+doubling the directory or quietly reinterpreting their path.
+
+**Still open, and NOT decided here:** whether `write_atomic` should keep `mkdir(parents=True)`. Under
+(A) no caller-named target can contain a separator, so that `mkdir` can only ever create the state dir
+itself — but it is the mechanism that turned a misinterpretation into a TRACKED-TREE SIDE EFFECT, and
+a verb that never legitimately creates a directory should not be able to. Leaving it is defensible;
+removing it is a separate, small, independently-testable change. Do not bundle it into (A) without
+stating which behaviour each test pins.
+
+## AGC-64 — `pi-impl.sh --report <path>` is CHECKED but never COMMUNICATED: a run that writes a perfect report to the wrong path is stamped `NO-REPORT`
+
+**State:** **BOTH HALVES FIXED** — HALF 1 merged (`28435bf55`, `git merge-base --is-ancestor`
+verified); **HALF 2 fixed in `7a99c3340`, on `origin/main` (ancestry-verified)**. **Severity:**
+medium (the label is what a controller reads first).
+Half 1 (tell the agent the path) is `28435bf55`, ON `origin/main`
+(`git merge-base --is-ancestor` verified), with its witness `0bc408aa8`: the launch now appends
+"Your report MUST be written to exactly this path, creating its directory if needed: $report_path"
+to BOTH `prompt_text` and `continue_prompt` (`pi-impl.sh:1492-1494`), and `test-pi-impl.sh` asserts
+the launched prompt names the exact `--report` path.
+**Half 2 is DONE in `7a99c3340`.** `NO-REPORT` stays in the closed vocabulary (lib.sh's
+`read_run_outcome`, job-status, ctl-status and h-pi-review all parse it), and the `.done`
+record gains an ADDITIVE `REPORT-ELSEWHERE=<paths or none>` line naming what else LOOKS
+like a report — a path, never a verdict. Two defects were found while building it: a
+DELETED entry (` D docs/reports/old.md`) was reported as a candidate (the opposite of
+"exists elsewhere"), and **the first version was eaten by a SUBSHELL** — assigning the
+value inside `classify_run` cannot work, because every caller runs it as
+`$(classify_run "$rc")`; an instrumented run printed the correct path on stderr while the
+record still said `none`. Witnesses: `check_outcome_no_report` asserts line 1 EXACTLY
+plus `REPORT-ELSEWHERE=none`, and `check_outcome_no_report_names_a_committed_one` commits
+a report elsewhere and asserts it is NAMED. `test-pi-impl.sh` PASS locally.
+The historical statement of the defect follows. The label was still a
+bare `echo NO-REPORT` (`:1824`, formerly `:1810`) with no "a report exists elsewhere" discriminator,
+so the two-opposite-states-one-label defect stands. · **Severity:** medium
+(it mislabels a SUCCESSFUL run as a missing report, and the label is what a controller reads first) ·
+**Owner:** vbpub-agctl · **Links:** `scripts/controller/pi-impl.sh:350-352` (accepts and validates the
+path), `:1824` (the existence check that produces the label), `:34` (the `NO-REPORT` definition),
+`:1492-1494` (the HALF-1 fix),
+`scripts/controller/pi-impl.sh` (usage text, line 5 and the `--report` paragraph at ~line 42)
+
+**The defect.** `--report` takes an ABSOLUTE path, refuses a relative one (`:351`), and at the end
+stamps `NO-REPORT` when that file is absent (`:1824`). **~~Nothing ever puts the path into the agent's
+prompt.~~ SUPERSEDED 2026-12-18 — half 1 landed at `:1492-1494`; read the State line first.** The
+measurement below is the ORIGINAL 2026-12-17 observation and is kept because it is what the fix
+answers. Measured then: `grep -n report_path` returned 7 hits and not one of them emitted the value
+into any prompt or text file — the only non-mutating use was the absolutism check. So the agent learns the
+expected path ONLY from the brief a controller wrote by hand, and if that brief names it RELATIVELY
+(as mine did: `` `reports/PKG-8-report.md` ``, a path relative to an unspecified root) the agent
+chooses its own location — a sane choice inside its worktree — writes a complete, high-quality
+report, and the wrapper reports `NO-REPORT` because the file is not where it alone knew to look.
+
+**Measured on two consecutive runs on 2026-12-17:** `pkg8-mode-lifecycle-20261217` and
+`pkg8-successor-b-20261217` both ended `EXIT=0 OUTCOME=NO-REPORT`. Both had, in fact, written their
+report — committed to `ciu/reports/PKG-8-report.md` INSIDE the worktree. The second one's report is
+27,160 B, `OUTCOME=SUCCESS`, and corrects five measured facts in its own brief. **The work was
+done; the label was wrong.** A controller who trusted `NO-REPORT` would have re-dispatched a
+finished package.
+
+**Why this is worse than a typo.** `NO-REPORT` is the SAME token the estate uses for a genuine
+E-021 voluntary yield (where a `<run>.prime.md` handover replaces the report). So one label now
+covers two opposite states — "yielded with a handover" and "finished, report filed elsewhere" — and
+neither the label nor the `.done` file distinguishes them. The correct discriminator is already on
+disk and simply is not consulted: the run's own commit log and the worktree.
+
+**The fix belongs in the tool, not in a brief convention.** At minimum the prompt/priming text must
+carry the absolute expected report path VERBATIM, so an agent cannot choose a location by default;
+and when the check at `:1810` fails it should say whether a report-looking file exists elsewhere
+(any `*/reports/*.md` newer than the run start, or the run's own `git log` since its base) so
+`NO-REPORT` can never again be read as "no report exists". A brief-side convention ("always give an
+absolute path") is a workaround a successor controller will eventually forget; the guard is the
+durable fix.
+
+**Interim rule until this lands (BINDING for vbpub-ciu, and recommended estate-wide):** a
+`NO-REPORT` outcome is NOT evidence that no report exists. Before concluding anything, check (1)
+`<run>.prime.md`, and (2) the worktree's own recent commits for a committed report. Treat
+`NO-REPORT` as "the wrapper could not find the file", never as "the run produced no report".
+
+## AGC-65 — the cache TTL a keepalive counts against is not a persisted, per-provider/per-model fact: one hard-coded 110/3300 pair, and no call-timestamp baseline
+
+**State:** FIXED. **NOT MERGED YET — gating on a lane PASS bound to `371ec74ea`** (branch
+`agc65-cache-ttl-20261218`, pushed to origin; the required repair is measured present, see below) ·
+**Severity:** medium
+(a keepalive that pings at the wrong age either pays a cold re-read or pays a ping for a cache already
+gone, and every role that forgets to arm its wakeup silently loses the warmth) · **Owner:** vbpub-agctl ·
+**IN FLIGHT 2026-12-18 — AND ITS FIRST FIX IS A PRODUCTION DISABLER. Read this before merging anything.**
+The branch `agc65-cache-ttl-20261218` (run `agc65-cache-ttl`, worktree `.worktrees/agc65-cache-ttl`) has
+`fce0789d7` "use per-route observed keepalive ages": all three oracle arms PASS, shellcheck is clean, the
+drift guard is proven to bite — and **the watcher it arms never fires on a real session.** Measured on
+the real transcripts (field names and counts only): 65 files, 24,117 assistant records —
+`requestedModel` on 24,081, `promptCacheRequested` on 24,073, and **`provider` on ZERO.** The shipped
+`analyze()` run in its real call contract gave `provider=unknown` on all six transcripts I sampled, and
+the `handle` guard skips on `$provider == unknown`, so **no route ever arms.** Pre-fix, Claude pinged at
+3300-3540 s (correct) and DeepSeek at the same window (the defect); the fix does not narrow DeepSeek —
+it removes every ping. `api-request-route` is NOT a rescue: 17,336 records in 19 of 65 files, but its
+`provider` values are `customEndpoint`/`unrecorded`/`anthropic` (transport labels, not policy provider
+ids), it carries no `requestId` to join on, and **zero of the 31 claude-model sessions have one at all.**
+**The suite is green because `tests/test-ctl-keepalive.sh:97` `a_rec()` FABRICATES `"provider":"anthropic"`
+— a field no real record carries.** The required repair: join on `requestedModel`; resolve
+`observed[provider][model]` when a provider is genuinely known; accept a model-only match only when
+exactly one provider claims that model (measured: all four real models are claimed by exactly one —
+deepseek -> opendesign, the three claude ids -> anthropic); refuse ambiguity as `unknown`; drop
+`provider` from the armable gate while keeping `requestedModel`/`promptCacheRequested` in it; and **fix
+`a_rec` to emit NO provider so the unknown path is the suite's DEFAULT**, with one explicit-provider arm
+and one two-providers-same-model arm asserting `unknown`. A lane PASS obtained before this repair
+certifies nothing.
+**THE REQUIRED REPAIR HAS NOW LANDED ON THE BRANCH — re-measured 2026-12-18 at `371ec74ea` by reading
+the tree, not the heading.** Each of the five required clauses, verified at `371ec74ea`:
+1. `a_rec()` **no longer fabricates a provider** — `local provider=` empty, emitting `,"provider":"…"`
+   only when an arm passes `$5` explicitly, with a header recording WHY (65 transcripts / 24,117
+   records / provider on none).
+2. The armable gate is now `[[ $requested == unknown || $model == unknown ]]` in
+   `ctl-keepalive.sh:214` — **`provider` is DROPPED from it**, exactly as required, and `$provider`
+   is passed only to `controller_policy_keepalive_window`.
+3. Model-only resolution with an ambiguity refusal lives in `lib.sh` (`controller_policy_keepalive_window`).
+4. An `analyze-fields` arm pins the **7-field** contract (`anchor n ctx after requested model
+   provider`), so a dropped field can no longer shift every later positional read.
+5. An **`ambiguous-model`** arm exists asserting two providers claiming one model resolve `unknown`
+   **and send nothing** — the activity the whole entry exists to prevent, not just the label.
+**So the two previous `BUDGET_EXCEEDED` lanes did not lose a fix: the fix is on
+`agc65-cache-ttl-20261218` at `371ec74ea`, pushed to origin. What is still MISSING is a PASS bound to
+that sha** — the docs lane died at its 90m deadline inside the mutation sweep with `FAIL:` count 0.
+**Do NOT merge on the ancestry argument** (`28a436d22` PASSED @58m is NOT on main either, and
+`371ec74ea` is not docs-only — a test file is code).
+**Links:** `scripts/controller/ctl-keepalive.sh:15-22` (`DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110`,
+`DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100`, with a comment that no code path reaches them),
+`:29-31` (`KEEPALIVE_IDLE_MIN=3300`, `KEEPALIVE_IDLE_MAX=3540`, the Claude 1 h pair as PLAIN ASSIGNMENTS),
+`:59-61` (`KEEPALIVE_CTX_MAX` derived from `context-policy.json` — the pattern the TTL should follow),
+`agctl/src/agctl/providers.py:62-65` (`PROVIDER_KEYS`/`ACCOUNT_KEYS`; a TTL key is refused today as
+unknown), `agctl/src/agctl/config.py:126-145` (`RoleProfile`, the only per-model record that exists and
+it carries PRICING, not lifetime)
+
+**The requirement (operator, verbatim intent).** "we need to persist the cache TTL — probably per
+provider and model, counting from the *call* timestamp, not the response. this is relevant to when a
+session does keepalives. agctl [mechanical] support when possible, agents forget to do this right!
+sometimes they dont schedule the wakeup. e.g. opendesign deepseek seems to be still cached (experience
+from last days checking provider logs) after even 3h, a safe cache read would probably be 1h55min. for
+openai i do not know, currently cannot test, empty/unknown values must also be ok."
+
+**Why this is a real defect and not a tidy-up.** Three separate facts, each measured in the tree:
+1. The only TTL numbers we have are TWO literals in `ctl-keepalive.sh`: a Claude family pair assigned
+   to `KEEPALIVE_IDLE_MIN/MAX` (3300/3540 s) and a DeepSeek pair that is *documented but DEAD* —
+   the header says so (`:19-22`). A keepalive therefore counts every session against the Claude 1 h
+   TTL, so a DeepSeek session (cache alive at 3 h per the operator's provider-log observation) is
+   declared dead at 59 min and its keepalive STOPS exactly when it was still worth pinging.
+2. There is no per-provider/per-model storage at all. `providers.toml` refuses any key outside
+   `PROVIDER_KEYS` (`providers.py:62`), so a `cache_ttl_min` cannot even be written today; `RoleProfile`
+   is the nearest per-model record and it is a PRICING profile.
+3. The anchor is measured from the JSONL, so it is a *response* time (or a file mtime), not the CALL
+   time the operator named. A call that took minutes makes the cache older than the anchor says.
+The operator's framing is right: the mechanical support is missing, and "an agent forgot to schedule the
+wakeup" is exactly what a mechanical owner fixes. This is the same class as the pressure ladder owning
+its thresholds in `context-policy.json` so two readers cannot disagree.
+
+**What a fix looks like (boundaries, not a workaround).**
+- ONE owner for the numbers, in the registry the estate already has: a `cache_ttl_min` on the model/
+  route record (provider-level default, per-model override), with **absent = unknown = legal** — an
+  unknown TTL must not refuse a document and must not silently become 60 min. Unknown must be
+  DISTINGUISHABLE from "short": a consumer says "TTL unknown; keepalive not armed for this route" rather
+  than guessing a number.
+- The keepalive reads THAT, keyed by the session's own route (`model=` + provider), instead of its
+  current literal pair. `KEEPALIVE_CTX_MAX` already derives from a policy file; the TTL pair should
+  follow that same shape, not a second hard-coded constant.
+- The baseline is the last REQUEST timestamp of the session, and the safety margin is explicit and
+  bounded (the operator's own figure: a 3 h observed TTL -> ping at ~1 h55 m, not at 3 h). Ping age,
+  not TTL, is what the loop compares against now.
+- A session with NO armed wakeup is the second half of the same finding: whether `ctl-keepalive` can
+  OWN the arming (a planned wakeup/event it schedules itself) or whether a role must be reminded is a
+  design decision for the fix, but today this script is a WAR TOWER: it pings an idle pane and writes
+  nothing that would make a session schedule its own next wakeup.
+
+
+**MEASUREMENT 2026-12-18 (this changes the shape of the fix — read before implementing).** The
+TTL is ALREADY RECORDED, per record, inside the transcript, and it is already per-model. Scanning
+130 Claude session files under `~/.claude/projects/*/*.jsonl` and counting every assistant record
+carrying the field — **170,325 records** — the distribution is:
+
+```text
+('5m', 'deepseek-v4.1-flash-eco')   79,658      ('1h', 'claude-sonnet-5-5')  68,938
+('5m', 'deepseek-v4-pro')                4      ('1h', 'claude-opus-5-5')    21,272
+('5m', 'deepseek-v4-flash')              2      ('1h', 'claude-fable-5-2')      403
+                                                ('1h', 'claude-opus-4-5')        44
+                                                ('1h', 'claude-haiku-5-5')        4
+```
+
+The field names, on a real record (`type: "assistant"`), are **`promptCacheRequested`** (`"5m"` /
+`"1h"`) and **`requestedModel`**, beside `requestRef`, `madeBy`, `effort`, `perTurnEffort`,
+`promptCacheRequested` and `timestamp`. So:
+
+1. **A per-record TTL is a MEASUREMENT, not a guess.** `ctl-keepalive.sh` does not need a new
+   config table to learn a session's TTL — the session's own trace says it. What it needs is to
+   READ the field it already reads past.
+2. **The current global pair is wrong for exactly the class the operator named.** DeepSeek
+   sessions request `5m`; every Claude model requests `1h`. `KEEPALIVE_IDLE_MIN/MAX`
+   (3300/3540) is the `1h` family and is applied to BOTH, so the DeepSeek half is judged against
+   a window it never asked for.
+3. **`promptCacheRequested` is what the caller ASKED FOR, and is a LOWER BOUND — not the lifetime.**
+   The operator's provider-log observation is that opendesign DeepSeek is still cached after ~3 h
+   despite requesting `5m`, and their safe ping age is ~1 h55 m. A fix that pings at
+   `5m` minus epsilon would ping far too often and pay for warmth that was never at risk. So the
+   persisted value must separate two facts that are NOT the same number: `billed/requested` (from
+   the trace) and `observed safe ping age` (empirical, per provider). Neither may be derived from
+   the other, and an absent one is UNKNOWN and legal.
+4. **The anchor is still wrong independently of the TTL.** `analyze` (`ctl-keepalive.sh:77-115`)
+   takes the anchor from `type == "assistant"` — the RESPONSE record, so its timestamp is when the
+   response ARRIVED, not when the request was SENT. The record carrying `promptCacheRequested` is
+   the same record, so on this harness the call time is **not available in the trace**; the honest
+   fix is to say so and use the response time with an explicit, bounded margin, rather than to
+   claim a call timestamp that no field provides. (Verified: `grep -c` for `promptCacheTtl`,
+   `lastMainThreadRequestAt`, `lastMainThreadCacheTtlMs` and `prompt_cache_ttl_reason` across this
+   session's own transcript all return **0** — the harness's process-local TTL bookkeeping is
+   never persisted, so it cannot be read by a helper either.)
+
+**Reviewer note for whoever implements:** dropping `DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110` as
+"dead code" would delete the one number the operator gave us. It is dead as a CONSTANT because no
+control path reads it; it is live as a REQUIREMENT. The fix should turn it into configuration
+keyed by provider/model (or by the observed-lifetime it stands for), never just remove it.
+
+**Not to be done here:** a TTL value for openai-codex must NOT be invented. The operator said it cannot
+be tested now; the correct behaviour is unknown-and-legal until a measurement exists, and the record
+should say which providers are MEASURED and which are unknown.
+
+**Interim rule until this lands:** a keepalive's 3300/3540 s window is a CLAUDE-CLASS assumption. On an
+OpenDesign/DeepSeek controller it under-keeps the cache; nobody should read "the keepalive stopped
+pinging" as "the cache is cold".
+
+## AGC-66 — agctl's code supports `pi` ONLY while the operator declared Claude the first-grade harness: no `claude` adapter row exists — FIXED, MERGED `a94deabc7`
+
+**State:** FIXED and MERGED to origin/main as `a94deabc7` (merge commit, TWO parents `eec12246a`+`5b45cce2e` verified) ·
+  `a5814dc3a` is certified PASS/verified (`rgw-20261218T063133-p1261199-tests-v1001`) and the
+  restore head `fb6baedf5` also PASS/verified; ALL THREE called-for mutants came back FAIL
+  (`70173e682` claude row removed, `740877e44` stale `DIALECTS` literal, `db2df43ab` `check()`
+  accepting everything), so every new guard is proven to bite; and `git diff a5814dc3a HEAD --
+  agctl/src/` is EMPTY. FIXED (filed 2026-12-18 by the
+  operator's ruling, measured against the shipped code) ·
+**Severity:** high (it is the difference between "documented supported" and "actually supported",
+and every consumer that reads the capability table treats Claude as unsupported) · **Owner:**
+vbpub-agctl · **Links:** `agctl/src/agctl/capability.py:36-38` (`HARNESS_DIALECTS` has ONE entry,
+`"pi"`, and its own comment says "the ONE enabled pair set of the Pi-only milestone … Claude Code
+and Codex are added only with their own adapters"), `capability.py:47-56` (`_enabled_pairs` /
+the refusal message), `routes.defaults.toml` (all THREE shipped routes declare
+`harnesses = ["pi"]`), `agctl/docs/HARNESSES.md` §0 (the same fact, stated for consumers)
+
+**The operator's ruling (2026-12-18, verbatim):** "we defined claude as first grade harness to be
+supported — our docs should list canonical feature comparison per harness. gets this synced and
+checked what we miss."
+
+**Measured gap.** `grep` for harness names across `agctl/src` finds `"pi"` twice and `"claude"`
+**zero** times. So:
+- a route declaring `harnesses = ["claude"]` is REFUSED as an unknown harness name, and — worse —
+  a `claude`-shaped route cannot be written at all, so agctl can CONFIGURE only pi launches;
+- `agctl routes` prints a picture in which Claude does not exist, while every controller session
+  in this estate RUNS Claude;
+- `scripts/controller/**` already has both halves (`h-claude-*.sh`, 4 files; `h-pi-*.sh`, 9), so
+  the kit drives both and only the productised half is single-harness. That asymmetry is exactly
+  the "move towards making controller scripts and agctl a single product" work, and this is one of
+  its blocking cells.
+
+**What the fix needs, and what it must NOT become.** A `claude` adapter row is a real
+capability claim per `(harness, api_dialect)` pair, so it needs Claude's own dialect(s) and its
+OWN effort vocabulary (Claude accepts `low|medium|high|xhigh`, not pi's seven including
+`max` — `HARNESSES.md` §2 is the comparison). It must NOT reuse pi's row, and the
+"refuse an unenabled pair, naming the pairs that would be accepted" behaviour
+(`capability.py:47-56`) must keep working for whatever pairs stay unsupported. Witness: a route
+with `harnesses = ["claude"]` LOADS and a launch resolves it; and an unenabled pair still refuses
+BY NAME with the accepted list.
+
+**Two corrections the implementation established, kept from the branch's own report** (the branch
+could not edit THIS entry: AGC-66/65/67/68 are all commits newer than its base `64dca4d45`, so it
+was told to skip the backlog step and the controller folds the text in on main):
+
+1. **Claude did not first appear in `agctl/src` with this fix.** The original entry's grep claim
+   implied it had. `accounts.py:28,69,74` already named `claude` in the credential-file map, the
+   closed harness set and the validation path. The defect was that the capability PAIR table lagged
+   vocabulary the module already had — not that the source tree had never heard of Claude.
+2. **The shipped `providers.defaults.toml` still contains only its existing providers and LOADS.**
+   This work adds no default Anthropic provider record. What remains unresolved and needs an
+   OPERATOR decision: `accounts.defaults.toml:91-96` declares `anthropic:subscription` with
+   `harness = "claude"`, and now that `anthropic` is a legal dialect, NO provider declares
+   `api_dialect = "anthropic"` — whether to add that record is a product decision, not a fix.
+
+**Not to be done here:** do not flip `routes.defaults.toml`'s three routes to Claude until the
+adapter exists and a launch actually resolves — a default route that cannot load is worse than a
+pi-only default. And do not weaken the capability check to make a route pass.
+
+**Interim rule until this lands:** Claude remains the harness for CONTROLLER sessions (that is
+where `ctl compact`, the handover and the forced-yield ladder live), and PI remains the harness
+for IMPLEMENTERS — because pi's self-compaction is wired (`pi-ctl/core.mjs:2044`) while Claude's
+compaction is a habit plus a forced-yield deny, and it is `agctl/docs/HARNESSES.md` §6 that says
+so. Nothing in agctl may be read as "Claude is unsupported" — it is unsupported *in the route
+registry*, and that is the defect.
+
+## AGC-67 — a verb to ENUMERATE and REAP orphaned children of dead runs, instead of an agent leaving a spin loop behind
+
+**State:** OPEN (filed 2026-12-18 from a live leak observed by `vbpub-ciu`, operator-endorsed) ·
+**Severity:** medium (a leaked child burns CPU and wall clock permanently for the container's life,
+and NOTHING in the estate can see it) · **Owner:** vbpub-agctl · **Links:**
+`docs/design/agctl/DECISION-2026-12-16-monitor-subscriptions.md` (the batched monitor/event design,
+still decision-only — the verb belongs here, not in a second design),
+`scripts/controller/KNOWN_ISSUES_TODO_BACKLOG.md` CTL-129 and CTL-131 (the same defect class),
+`nyxloom/docs/design-context-lifecycle-experiments.md` (E-015/E-020, the transcript-persistence
+facts that make "is my parent alive" answerable)
+
+**The observation (measured by the peer, not inferred).** PID 423979/423980: a `bash` tight loop
+`while [[ ! -e $1 ]]; do sleep 0.01; done` polling a sentinel at
+`/tmp/pytest-of-vscode/pytest-16137/…/child-go` whose DIRECTORY HAD BEEN DELETED, so the file can
+never appear and the loop can never exit. Started 2026-12-17 07:48; at observation **20.8 h old,
+31.5 min CPU at a continuous 2.5%**. It came from some suite's
+`test_an_interrupted_lane_wait` — not ciu's — and it will persist for the container's life.
+
+**The operator's framing (verbatim):** *"might be another use case for future agctl monitor/event
+support to offer this in a correct way via its verbs instead of an agent cause this."*
+
+**Why this is agctl's and not a test-hygiene note.** CTL-129 and CTL-131 already say a test must
+not leak a holder. This entry is the other half: even with every test fixed, an agent, a helper or
+a killed wrapper can leave a child behind, and the estate today has NO verb that can answer three
+questions a human then has to answer by hand:
+1. **which live processes belong to runs that are no longer alive?** (the parent is gone or
+   reparented; the child is not);
+2. **which of those are provably unable to make progress?** (polling a sentinel whose path was
+   deleted is decidable; a wedged socket is not);
+3. **which may I reap?** (the pid-signal rule: only a pid this controller started, never a
+   pattern, never another session's lane).
+A verb answers all three with evidence and prints what it would reap before reaping.
+
+**What the verb must be, and must not be.**
+- A **`agctl monitor`/`agctl reap` verb** (naming to be decided with the monitor-subscription
+  design, not invented here) that owns the WHOLE lifetime: it starts the poll, supervises it, and
+  is responsible for it ending when its parent dies — the "supervised-poll form" the operator
+  asked for. The defect the leak shows is a poll with no owner.
+- It may NEVER kill by pattern. `pgrep`-then-kill is exactly the rule this estate forbids; the
+  verb must compare recorded pid + kernel start ticks (the idiom `ctl-compact.py`'s claim already
+  uses) so a recycled pid cannot be mistaken for the one that leaked.
+- Reaping another session's lane stays forbidden. A verb that cannot tell "mine" from "theirs"
+  must report, never reap — and `controller_home` in the holder records is how it can tell.
+- The undecidable cases must be REPORTED as undecidable, not guessed: "polling a deleted path" is
+  provable, "wedged on a live socket" is not.
+
+**Witness:** a fixture that leaks exactly the observed loop (a sentinel path deleted under a
+sleeping poll), a verb run that LISTS it with the evidence that makes it decidable, a reap that
+removes it, and a second fixture proving the verb REFUSES to reap a live lane's child and a
+pid it did not start.
+
+**Interim rule:** the observed loop is still running and is NOT ours to kill by pattern. Any
+future report of it should name the pid and its recorded start ticks, and the operator decides.
+
+## AGC-68 — seven help examples named a subcommand their verb does not have, or omitted a REQUIRED flag, so all seven exited 2 — FIXED, MERGED `51ac46244`
+
+**State:** FIXED, MERGED `51ac46244` — `agctl/src/agctl/cli.py` carries the corrected examples and
+`agctl/tests/test_help_examples_parse.py` is the witness that keeps them runnable. Merge-head lane
+`rgw-20261218T074522-p1961106-tests-v1001` PASS, `binding: verified`, 1027 passed, coverage 100.00%.
+Six mutant lanes each FAILED on their own sha, proving every guard bites. **Severity:** low
+(nothing was broken, but the only examples a caller is given did not run, and a controller probing
+account readiness follows them because help is the authority it has) · **Owner:** vbpub-agctl ·
+**Links:** `agctl/src/agctl/cli.py` (the `examples=` tuples on the `pi`, `auth` and `resume`
+VerbSpecs), `agctl/tests/test_help_examples_parse.py` (the registry-wide witness), and the shared
+help renderer, which prints examples verbatim, so an example is never executed to check it
+
+**Measured.** First measurement, 2026-12-18 while probing a route: all three
+printed `pi` examples fail
+
+```text
+"agctl pi check"
+"agctl pi check --json"
+"agctl pi check --account pi:openai-codex-github2"
+```
+
+**Measured WIDER: SEVEN, not three (2026-12-18).** This heading's "three" was a CLAIM. The
+registry-wide parse test below superseded it: the same walk found FOUR more broken examples on TWO
+other verbs — `auth`'s two named `reseed`, which is not a subcommand (`unrecognized arguments:
+reseed`), and `resume`'s two omitted the REQUIRED `--resume REF` (`the following arguments are
+required: --resume`). Population measured on the base `702318f5d`: 65 examples, 38 at the top level
+and 27 behind the five delegated verbs (`context` 10, `job` 8, `status` 3, `state` 6, `skills` 0);
+the SEVEN were the only ones that did not parse, and every delegate example already did.
+
+**For `pi`, specifically.** `agctl pi` takes NO positional subcommand. The working invocation is
+the bare verb — `agctl pi --registry <path> --json` — which returns `{"schema":
+"agctl-pi-check/1", "accounts": […6 accounts…]}` and is what resolved the route for this
+session's dispatch (`pi:openai-codex-github2` → `status: ready, auth_type: oauth`).
+
+**Why this is residue of AGC-8 and not a new feature.** AGC-8 (CLOSED 2026-12-15) built `pi`
+readiness and its entry's own prose cites `agctl pi check --account <account>` as the shape — the
+examples were written when the verb was planned as a `pi check` SUBCOMMAND and the implemented
+verb is a bare `pi`. So the examples are stale text that the close of AGC-8 did not re-measure.
+
+**Why it costs a caller more than a typo.** The cost is asymmetric: a controller about to dispatch
+probes readiness FIRST, and the help it is handed fails with `unrecognized arguments` — which
+reads exactly like "this verb does not support that" rather than "these examples are wrong". I
+spent three calls on it, including one misread that looked like a probe returning help.
+
+**What this entry advised at filing (superseded by what landed, below).** Correct the three
+examples to the bare verb and assert that EVERY example in the verb registry RUNS — a test that
+parses `examples` out of each `VerbSpec` and executes each against `--help`-neutral arguments. The
+defect class — "an example was never executed" — was right; EXECUTION was the part the landed test
+rejects, because `auth … --apply` writes and an example must never be handed to a handler.
+
+**The fix that landed (2026-12-18).** The seven examples were corrected to what the verbs actually
+accept — the bare `agctl pi` plus its flags, `agctl auth --from-account … --to-account … [--apply]`,
+and `agctl resume --resume impl-1 --prompt …` — and the durable half is
+`agctl/tests/test_help_examples_parse.py`: it walks EVERY `VerbSpec.examples` in the built registry
+and asserts each one PARSES (`app.parse_args`, which dispatches nothing, so `auth … --apply` can
+never write), with two floors (65 total, 27 reached through delegates) and an equality between what
+the walk collected and what the registry declares. That equality is what keeps the walk from
+quietly dropping the delegated half while every count floor still passes.
+
+**Not to be done here (unchanged):** this is NOT a reason to ADD a `check`, `reseed` or `resume
+<ref>` subcommand — the bare and flag forms work, and adding a subcommand to make stale text true is
+backwards. **Residue, deliberately left:** three module docstrings still describe the forms that do
+not exist — `agctl/src/agctl/cli.py:366` ("`agctl auth reseed`"), `agctl/src/agctl/pi.py:213`
+("`agctl pi check`") and `agctl/src/agctl/reseed.py:3` ("`agctl auth reseed --from-account …`") —
+because this unit's source scope was the seven example strings; correcting prose that no test reads
+is a separate, reviewable edit.
+
+## AGC-69 — a controller role whose governed project lives in ANOTHER repository has no first-class project root: `ctl new` cannot name it and no verb consumes it
+
+**State:** OPEN, MEASURED 2026-12-18 while bootstrapping the `rustdesk` controller role on operator request ·
+**Severity:** medium (the role can be created by writing STATE.md by hand, but nothing records or consumes the governed
+tree, so every reader — `resume-read.sh`, a successor, an implementer's brief — must carry it in prose) ·
+**Owner:** vbpub-agctl · **Links:** `ctl-new.py:26-36` (`repo_root()` requires `scripts/controller/ctl` AND
+`account-home.py` in the directory it names), `ctl-new.py:39-45` (`state_root()`, `--state-dir` verbatim),
+`resume-read.sh:146-148` (`state_dir()`; `RESUME_READ_STATE` wins), `resume-read.sh:59` (`REPO`,
+`RESUME_READ_REPO`), CTL-136 (the gate half), AGC-70 (the account refusal met on the same bootstrap)
+
+**Measured.** The operator asked for a role governing `/workspaces/vbpro/rustdesk-downloader`, an EXTERNAL checkout
+(`volkb79-2/vbpro`), with the controller session rooted in `/workspaces/vbpub` because that is where the kit, the
+harness launchers and the account registry live. Findings:
+- The **STATE root is already decoupled**: `--state-dir` takes any path, and `resume-read.sh` honours
+  `RESUME_READ_STATE`. Verified by the peer (vbpub-agctl) and by reading `state_dir()`.
+- The **governed tree is NOT modelled at all**. `ctl new --repo-root` does not mean the project: `repo_root()` requires
+  the kit's own markers in that directory and refuses any other checkout (`account-home.py is missing from this
+  checkout`). There is no `project_root` key any verb consumes; both backlogs and both `CHANGES.md` were searched and
+  nothing was filed in this space before this entry.
+- Consequence: the role was created by writing STATE.md directly (`resume-read.sh:118-127` makes the file authoritative
+  — it prints `'rustdesk' is not a readable role. To START one, write .controller-state/<role>/STATE.md first`), and
+  the governed root is carried as a `**Governed root:** <abs>` line that nothing reads.
+
+**Wanted.**
+1. A **first-class project-root field** written by `ctl new` (or a documented convention the verb prints), machine-read
+   rather than prose, so a successor and the gate (CTL-136) read the same fact.
+2. A **verb that CONSUMES it** — at minimum a readback (`ctl new`/`ctl status`/`resume-read.sh` printing the governed
+   root with its repository and default branch), so the field is not a decorative line. File the consumer in the same
+   change: a field no code reads is the "config a reader cannot act on" class this backlog keeps recording.
+3. **`ctl new --repo-root` help must stop implying it names the project.** Either rename it to `--kit-root` or say
+   plainly that it is the KIT checkout used for the launch line and refuses any tree without `account-home.py`.
+4. Do NOT "fix" this by copying the kit into the external repo: that creates two drifting kits and defeats the single
+   `scripts/controller/` writer rule.
+
+**Witness:** a fixture external checkout with no kit files; `ctl new <role> --state-dir <tmp> --account <label>`
+records the governed root from an explicit `--project-root` argument; `resume-read.sh <role>` prints the recorded root;
+a second run with a DIFFERENT root for the same role name is refused (one role, one governed tree).
+
+**Interim used in the field (not a fix):** role state written directly into vbpub's `.controller-state/rustdesk/`
+with a `**Governed root:**` fact line; `resume-read.sh rustdesk` reads it correctly from the vbpub checkout.
+
+## AGC-70 — `ctl new --account` cannot launch ANY Open Design label: the login probe returns `unknown` and the launcher treats "cannot be probed" as "not logged in"
+
+**State:** OPEN, MEASURED 2026-12-18 (`ctl new rustdesk --account opendesign:volker` exits 2 on this host) ·
+**Severity:** high (the estate's own first-grade decision is to run Open Design account sessions as Claude; the one verb
+that creates a role refuses every such account) ·
+**Owner:** vbpub-agctl · **Links:** `ctl-new.py:93-99` (`claude_login_state()` returns `"unknown"` for any label whose
+prefix is not `anthropic`), `ctl-new.py:~283` (the refusal `login: unknown; refusing to launch an account whose live login
+is not confirmed`), `account-home.py --list` (`opendesign:volker` has provider `opendesign_volker` and an EMPTY home), AGC-59
+
+**Measured.**
+```
+$ ctl new rustdesk --account opendesign:volker
+ctl new: account 'opendesign:volker' login: unknown; refusing to launch an account whose live login is not confirmed
+(no live identity probe exists for this Open Design gateway account). Current Claude status:
+anthropic:subscription login: unknown; opendesign:github2 login: unknown; opendesign:volker login: unknown.
+```
+`claude_login_state` has exactly two outcomes for a non-`anthropic` label: `unknown`, and the caller refuses anything not
+`logged in`. The operator launches this session with `CLAUDE_OD_ACCOUNT=volker claude-od`, i.e. a real, working Open
+Design gateway account, and the registry prints its legitimate label. So the verb refuses the account the operator is
+actually using, and the only label it would accept by name (`anthropic:subscription`) is not the account in use.
+
+**Why the conflation is the defect, not a missing probe.** "No local reader can prove the gateway accepts this key right
+now" and "this account is not logged in" are DIFFERENT facts, and a tool that cannot express the first renders it as
+the second — the same filter-narrower-than-its-condition class AGC-59 records. A refusal whose message claims
+"not logged in" for an account that is demonstrably working sends the caller looking for a login problem that does not
+exist.
+
+**Wanted.**
+1. A distinct **`unprobed`** state for gateway accounts, **launchable** when the caller acknowledges it explicitly
+   (a flag such as `--allow-unprobed`, or accept `--account` with a printed warning), while `not logged in` (a probed
+   negative) still refuses.
+2. **Never fabricate `logged in`** for an unprobeable route, and do not weaken the `anthropic` probe to achieve the
+   restructure.
+3. The printed launch line records the label (`opendesign:volker`) and the later `ctl`/`resume` paths do not re-probe,
+   so a stale probe cannot lock the session out afterwards (verified: the label is recorded, not re-probed).
+4. **Witness:** a fixture registry with an `opendesign:*` row; assert (a) `ctl new` without the acknowledgement refuses
+   naming `unprobed` (not "not logged in"), (b) with the acknowledgement it creates the role and prints the exact label,
+   (c) an `anthropic:*` row whose probe says `loggedIn: false` still refuses.
+
+## AGC-71 — a capped resume-read slice announces the CUT but not the LOSS: sections past the cap are invisible at the point of use, and nothing above the cut says they exist
+
+**State:** OPEN, MEASURED 2026-12-18 in a fixture and hit for real while authoring the `rustdesk` role plan ·
+**Severity:** medium (the marker is honest, so no silent data loss — but a reader who skims the top of a slice sees a
+complete-looking document whose prohibitions or units are entirely below the fold) ·
+**Owner:** vbpub-agctl · **Links:** `resume-read.sh:159-174` (`emit()`, the head-mode branch), `:167` (the TAIL-mode
+top notice that head mode lacks), `.env.controller:391` (`RESUME_READ_TOTAL=28000`), `:397`
+(`RESUME_READ_CAP_PLAN=1500`), AGC-43 (the plan is READ — this is about WHAT of it is read)
+
+**FOLDED 2026-12-18 into a larger unit.** This entry is the READ-path half. The same measurement found the two
+root causes that let a controller believe its persistence is fine: `ctl compact` certifies against the cap it READ rather
+than the cap a successor's reader USES (`scripts/controller/KNOWN_ISSUES_TODO_BACKLOG.md` **CTL-137**), and the notifier
+aimed at persistence mentions `plan.yaml` zero times and resolves a role's STATE to a different file than the reader
+(**CTL-138**). The operator's direction is that the whole thing is ONE unit: the cap is ADVISORY, and prune/archive/move
+happens MECHANICALLY before compaction. Brief: `.controller-state/agctl/briefs/BRIEF-AGC71-read-geometry.md`.
+
+**Caps quoted in this entry are the UNSCALED ones.** The fixture uses a minimal state root with one plan slice, where
+`fit_caps` does not engage and the slice prints `cap 1500 B` (the configured `RESUME_READ_CAP_PLAN`). A REAL topic role
+prints its plan under a scaled cap — measured 2026-12-18 at `cap 1312 B` for both `rustdesk` and `agctl`, because the
+role's total slice caps exceed `RESUME_READ_TOTAL` and every cap is reduced proportionally. Both numbers are correct for
+their own configuration; do not read the fixture's 1500 as stale against your role's 1312.
+
+**Measured (fixture, reproducible).** A role state with a 1573 B `plan.yaml` whose `forbidden:` block begins at byte
+1500. `RESUME_READ_STATE=<fixture> resume-read.sh fixture` prints the narrative, cuts at 1500 B sharing the word
+`something`, and then appends
+`[... TRUNCATED: 73 B omitted after the first 1500 B (cap); read the file for the rest ...]`.
+The `forbidden` lines are **never printed**, and there is **no notice above the cut** — the slice's first line is the
+`== … (1573 B, cap 1500 B) ==` header, then complete-looking prose. A second fixture with 619 B omitted behaved
+identically.
+
+**Why the marker is not enough.** It answers "was this cut?" only for a reader who reaches the end of the slice. The
+consequential fact a plan carries — what is FORBIDDEN, which unit comes next — is exactly what tends to sort last,
+and is invisible to anyone who uses the top of the slice as their briefing. The tool is a filter narrower than its
+condition: it reports the SIZE it lost, never the CONTENT that is below.
+
+**Wanted — pick one, and (b) is strictly better.**
+- (a) Print a truncation notice at the TOP of the slice as well as the bottom, so a skimmer cannot miss that the
+  document continues. This is the symmetry `emit()` already has in TAIL mode (`:167` puts the notice first).
+- (b) Make the head-mode notice NAME the headings it had to cut — the omitted bytes are in hand, so the `##`/top-level
+  keys in them can be listed (`omitted below: "## FORBIDDEN", "## NEXT UNIT"`). This tells the reader what EXISTS
+  below rather than merely that something does.
+
+**Do NOT "fix" it by raising `RESUME_READ_CAP_PLAN`.** `RESUME_READ_TOTAL=28000` is the Bash tool's inlining budget
+and every cap is scaled down to fit it (`fit_caps`). Raising one cap steals bytes from another slice, which is the
+failure the scaling exists to prevent. A larger plan is not the remedy; a plan that says what is below is.
+
+**Doc gap to close with the same change (authoring convention, grepped and documented NOWHERE — not `README.md`, not
+`docs/DESIGN-GUIDE.md`, not the `controller-handover` SKILL.md):** a capped slice keeps its START, so a plan's
+`forbidden` list and its unit boundaries belong at the TOP of the file. Every plan author currently rediscovers this
+by losing a section; the `rustdesk` plan lost U1 and every `forbidden` line in its first draft and was compressed
+1229→fits only because its author noticed the cut.
+
+**Witness:** the fixture above as a test — a plan with a `forbidden` block past `RESUME_READ_CAP_PLAN`; assert the
+slice carries a notice ABOVE the cut (or a list of the omitted headings) and that the `forbidden` content is
+reachable from that notice alone.
+
+## AGC-72 — AGC-68's defect class in the PROSE its witness cannot see: three live sites named a subcommand their verb does not have
+
+**State:** FIXED, gating on a lane PASS (witness `agctl/tests/test_prose_names_no_missing_subcommand.py`
+added and mutation-tested; mutant KILLED) · **Severity:** low (nothing was broken, but a controller
+probing account readiness follows the docstring it is READING, not a `--help` page, and every one of
+these exits 2 on a verb that exists) · **Owner:** vbpub-agctl ·
+**Links:** `agctl/src/agctl/reseed.py` (module docstring), `agctl/src/agctl/cli.py`
+(`auth_reseed_view` docstring), `agctl/src/agctl/pi.py` (`all_accounts` docstring),
+`scripts/controller/ctl-restart-check.sh` (header comment),
+`agctl/tests/test_help_examples_parse.py` (the witness that CANNOT see this), and the new
+`agctl/tests/test_prose_names_no_missing_subcommand.py`
+
+**WHY THIS IS AGC-68's OWN DEFECT AND NOT A NEW ONE.** AGC-68 fixed seven `VerbSpec.examples`
+strings that named subcommands their verbs lacked, and closed with a registry-wide witness that
+every example PARSES. That witness walks `verb.examples` only. **A backticked command inside a
+docstring or a comment is read just as literally** and was left completely unwitnessed — so the
+class survived its own fix, in the one text the fix's witness structurally cannot reach.
+
+**MEASURED on `origin/main` `d311bd827` — three live sites, each a command a reader would copy:**
+| site | text | why it cannot run |
+|---|---|---|
+| `reseed.py` docstring | `agctl auth reseed --from-account <codex> --to-account <pi>` | `auth` IS a real verb; `reseed` is NOT a subcommand — `--from-account`/`--to-account` are its OPTIONS |
+| `cli.py` `auth_reseed_view` | `` `agctl auth reseed`: plan first …`` | same |
+| `pi.py` `all_accounts` | `pi auth check` and `agctl pi check` | `pi` is a TOP-LEVEL verb with **NO** subcommands |
+| `ctl-restart-check.sh:16` | `agctl auth reseed` (a shell comment) | same as the first |
+
+Verified against the REAL registry, not by reading the source: `build_cli()` →
+`'auth' in verbs: True`, `'reseed' in verbs: False`, `auth` has no `delegate`. So the claim
+"auth has no subcommands" is measured; a reader who typed either form got exit 2.
+
+**THE WITNESS — deliberately NARROW, because a broad scan manufactures findings.** It matches only
+a backticked `` `agctl <verb> <word>` `` where `<word>` is not an option (`-…`), not a placeholder
+(`<…>`), not an elision, and **not an ALTERNATION containing `|`**. That last exemption is load-bearing
+and was measured: without it the scan reported `agctl skills install|check|list|uninstall`, which is
+CORRECT as written (all four are real subcommands). **My first draft of the scan produced that false
+positive** — the "a probe's own grid manufactures false negatives" trap in its positive form, recorded
+here so the next reader keeps the exemption. With it, the scan reports **0** on the shipped tree.
+
+**THE WITNESS IS MUTATION-TESTED, and it caught my own bad case.** Reintroducing the original
+`agctl pi check` line makes it FAIL with `src/agctl/pi.py:213: agctl pi check — 'pi' has no
+subcommand 'check' (real: NONE)`; restoring makes it pass. It also caught a defect in my own test
+data first: I had asserted `` `agctl auth reseed …` `` was CLEAN, and it is not — an elision after a
+missing subcommand is still the missing subcommand. The assertion was wrong, not the code, so the
+assertion changed to `` `agctl auth …` ``. A second test feeds the scanner the shapes it exists to
+catch, because **a regex that matches nothing reports every tree clean** — the vacuous-green trap.
+
+**A CORRECTION NOTE MUST NOT SPELL A RUNNABLE WRONG COMMAND.** My first fixes wrote the broken form
+back into the prose while explaining it ("the docstring said `agctl auth reseed`"), which re-created
+the defect the note was fixing — the scan flagged my own notes. Each site now says "appended a
+`reseed` subcommand" instead of reproducing it. That is a rule for future correction notes, not just
+this ticket.
+
+**Related:** AGC-68 (the same class, in `examples` — closed and merged `51ac46244`). Not a
+duplicate: this is the surface AGC-68's witness cannot walk, and its fix is the walk.

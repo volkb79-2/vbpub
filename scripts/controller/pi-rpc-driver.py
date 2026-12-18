@@ -1119,6 +1119,18 @@ def command_send(args: argparse.Namespace) -> int:
             say("%s is a symlink; refusing" % candidate)
             return EXIT_SEND_REFUSED
     if not control.path.is_dir() or not control.open_path.exists():
+        # AGC-50 part 3: a run launched on the PRINT transport has no control directory BY DESIGN,
+        # and the old text ("dead or broken") blamed a run that was alive throughout. The launch now
+        # records its transport, so this refusal can say WHICH case it is instead of collapsing three
+        # distinct states into one sentence that reads as a failure.
+        transport_record = runs_dir / ("%s.transport" % args.run)
+        if transport_record.is_file() and transport_record.read_text(encoding="utf-8",
+                                                                     errors="replace").strip() == "print":
+            say("run %s was launched on the PRINT transport, which has no input channel: steering "
+                "and abort are unavailable for this run by DESIGN, not because it is dead or broken "
+                "(nothing was queued). Relaunch with PI_TRANSPORT=rpc to get a steerable run"
+                % args.run)
+            return EXIT_SEND_REFUSED
         say("run %s has no live control directory (%s); nothing was queued"
             % (args.run, control.path))
         return EXIT_SEND_REFUSED

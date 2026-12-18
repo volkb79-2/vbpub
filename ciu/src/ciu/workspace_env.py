@@ -38,6 +38,30 @@ STANDALONE_ROOT_PATTERN = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
+# --- CIU-248: a consumer root's OFFLINE lane -------------------------------
+# A property of the ROOT, declared in the root's own committed
+# ``ciu.global.defaults.toml.j2``, exactly like ``standalone_root`` above — and
+# read as TEXT for the same reason: ``ciu env generate`` and ``up --dry-run``
+# must decide this BEFORE any config has been rendered.
+#
+# Deliberately NOT an ambient environment variable a lane exports (an ambient
+# switch is how this estate got the ``DOCKER_GID=0`` footgun), and deliberately
+# NOT ``CIU_TEST_SUITE``: SPEC S2.8a reserves that name as "a test-suite signal
+# and nothing else", and setting it in a consumer project would disable the
+# network join of any real provisioning run in that environment.
+OFFLINE_SECTION = "ciu"
+OFFLINE_KEY_PATTERN = re.compile(
+    r"^\s*offline\s*=\s*true\s*(?:#.*)?$", re.IGNORECASE
+)
+# The docker_gid an offline root writes: it keeps the generated machine-facts
+# record's ``docker_gid`` present and non-empty while being recognisably NOT a
+# gid (CIU-160 removed the ``ciu.env`` export of this key; the machine-facts
+# record is what later seeds the environment). A value copied out of an offline
+# checkout into a real one is REFUSED by the runtime verbs
+# (``refuse_offline_gid``) instead of silently mounting a socket as some
+# unrelated group (CIU-248's measured footgun).
+OFFLINE_GID_PLACEHOLDER = "offline"
+
 
 ENV_FILE_NAME = WORKSPACE_ENV
 
@@ -169,8 +193,10 @@ LEGACY_ENV_EXPORT_WARNING = (
     "[S3.1c] {path} is a LEGACY WRITE-ONLY export as of ciu 7.7.0: CIU itself "
     "no longer reads it — instance identity now comes only from the "
     f"[{GENERATED_FACTS_TABLE}] table in {INSTANCE_GENERATED_FACTS}. "
-    "The key set is unchanged, so a shell or tool that `source`s it still "
-    "works this release; switch it to `eval \"$(ciu env print)\"` — a future "
+    "It carries the same keys EXCEPT DOCKER_GID, which CIU-160 removed with no "
+    "alias (the gid is derived from the Docker endpoint this process uses), so "
+    "a shell or tool that `source`s it still works this release unless it "
+    "typed that key; switch it to `eval \"$(ciu env print)\"` — a future "
     "release stops writing the file."
 )
 
@@ -200,13 +226,157 @@ def _log_warn(message: str, *, stream=None) -> None:
     print(f"[WARN] {message}", file=stream, flush=True)
 
 
+# CIU-254 — a VENDORED ciu finds its OWN project root.
+#
+# A consumer bundle may install ciu INSIDE its project root (a private venv under
+# ``<root>/current/venv``, a shell stub at ``<root>/stack/ciu``, the project's
+# ``ciu.global.defaults.toml.j2`` beside that stub) and invoke it from an
+# arbitrary cwd. For that shape the upward walk can never succeed — the CIU root
+# is a DESCENDANT of the invocation directory — so S1.1 gains ONE step between
+# the explicit ``--root-folder`` flag and the walk: a vendored anchor.
+#
+# Two anchors, tried in this order, and both read by CIU ITSELF (never a
+# caller-owned wrapper):
+#
+#   (1) the NAMING marker ``<venv>/.ciu-root`` — one line, the absolute path of
+#       the CIU root — written by whatever created the vendored venv;
+#   (2) a DERIVATION from ``sys.prefix``. An installer-layout install keeps the
+#       running venv under ``<install root>/current/venv`` beside an atomic
+#       ``current`` pointer and a ``state.json``; the CIU root is then the install
+#       root itself, or the unique immediate child of it that carries the marker.
+#
+# A stale or unreadable anchor is INERT: it falls through to the walk silently,
+# and it never anchors an unaffiliated ciu (a plain installed wheel has neither
+# marker nor installer layout, so ``vendored_anchor_root`` returns ``None, None``
+# and every non-vendored path behaves exactly as before).
+VENDORED_ROOT_MARKER = ".ciu-root"
+
+#: The distinct clause appended to the S1.1 refusal when an anchor was PRESENT but
+#: unusable. Kept apart from the base sentence so a ciu with no anchor at all still
+#: emits the exact refusal text the S1.1 contract names.
+VENDORED_ANCHOR_IGNORED = (
+    "A vendored anchor is present but unusable ({note}); it is ignored, never "
+    "fatal."
+)
+
+
+def _vendored_install_root() -> Optional[Path]:
+    """The install root this ciu's interpreter belongs to, or ``None``.
+
+    Only an INSTALLER-LAYOUT install counts: walking up from ``sys.prefix`` (the
+    venv of the interpreter that is running ciu, so it survives any caller, stub,
+    wrapper or relative invocation) the first ancestor holding an atomic
+    ``current`` pointer or a ``state.json`` is the install root. An ordinary
+    pip/system/dev venv has neither, so it stays unanchored — that is what keeps
+    a plain installed ciu on today's cwd behaviour.
+    """
+    prefix = Path(sys.prefix)
+    current = prefix.parent
+    while True:
+        if (current / "current").is_symlink() or (current / "state.json").is_file():
+            return current
+        if current == current.parent:
+            # Filesystem root reached without an installer layout.
+            return None
+        current = current.parent
+
+
+def _ciu_roots_beneath(install_root: Path, defaults_filename: str) -> list[Path]:
+    """Every immediate child of *install_root* that carries the CIU root marker.
+
+    A symlinked child is skipped: the anchor must name a real directory, and the
+    installer's own ``current`` pointer is not a project.
+    """
+    found: list[Path] = []
+    for child in sorted(install_root.iterdir()):
+        if child.is_symlink() or not child.is_dir():
+            continue
+        if (child / defaults_filename).is_file():
+            found.append(child)
+    return found
+
+
+def vendored_anchor_root(defaults_filename: str) -> tuple[Optional[Path], Optional[str]]:
+    """S1.1 step 2: the CIU root a VENDORED ciu names for itself.
+
+    Returns ``(root, None)`` when an anchor resolves a real CIU root,
+    ``(None, note)`` when an anchor is PRESENT but unusable (so the refusal can
+    distinguish that from "no root above"), and ``(None, None)`` when this ciu
+    carries no vendored anchor at all.
+    """
+    marker = Path(sys.prefix) / VENDORED_ROOT_MARKER
+    if os.path.lexists(marker):
+        if not marker.is_file():
+            return None, f"{marker} is not a regular file"
+        try:
+            text = marker.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return None, f"{marker} is unreadable ({exc})"
+        named = next(
+            (line.strip() for line in text.splitlines()
+             if line.strip() and not line.strip().startswith("#")),
+            None,
+        )
+        if named is None:
+            return None, f"{marker} names no root"
+        named_path = Path(named)
+        if not named_path.is_absolute():
+            return None, f"{marker} names the relative path {named!r}"
+        if not (named_path / defaults_filename).is_file():
+            return None, (
+                f"{marker} names {named_path}, which is not a CIU root: "
+                f"missing {defaults_filename}"
+            )
+        return named_path, None
+
+    install_root = _vendored_install_root()
+    if install_root is None:
+        return None, None
+    if (install_root / defaults_filename).is_file():
+        return install_root, None
+    found = _ciu_roots_beneath(install_root, defaults_filename)
+    if len(found) == 1:
+        return found[0], None
+    if not found:
+        return None, (
+            f"the install root {install_root} holds no CIU root "
+            f"({defaults_filename})"
+        )
+    return None, (
+        f"the install root {install_root} holds {len(found)} CIU roots "
+        f"({', '.join(str(path) for path in found)})"
+    )
+
+
+def no_root_refusal_message(
+    start_dir: Path, defaults_filename: str, anchor_note: Optional[str],
+) -> str:
+    """The S1.1 refusal, its SHAPE preserved (CIU-254).
+
+    The named marker and the ``--root-folder PATH`` remedy are what let a
+    consumer diagnose this in one step, so they are always present; the
+    ``anchor_note`` clause is appended only when a vendored anchor existed and
+    could not be used, so "no root above" and "an anchor is stale" stay
+    distinguishable.
+    """
+    message = (
+        f"[no-ciu-root] no CIU root above {start_dir.resolve()}; expected "
+        f"{defaults_filename}. Use --root-folder PATH for an explicit root."
+    )
+    if anchor_note:
+        message = f"{message} {VENDORED_ANCHOR_IGNORED.format(note=anchor_note)}"
+    return message
+
+
 def resolve_env_root(start_dir: Path, define_root: Optional[Path], defaults_filename: str) -> Path:
     """Resolve the workspace env root directory.
 
-    Order:
+    Order (S1.1, CIU-254):
     1. Explicit --root-folder
-    2. Walk up from start_dir until defaults_filename is found
-    3. Refuse when no committed root marker exists
+    2. Vendored anchor (:func:`vendored_anchor_root`) — an install that belongs
+       to a project defaults to THAT project, not to the caller's cwd
+    3. Walk up from start_dir until defaults_filename is found
+    4. Refuse when no committed root marker exists
     """
     if define_root:
         root = define_root.resolve()
@@ -218,6 +388,10 @@ def resolve_env_root(start_dir: Path, define_root: Optional[Path], defaults_file
             )
         return root
 
+    anchored, anchor_note = vendored_anchor_root(defaults_filename)
+    if anchored is not None:
+        return anchored
+
     current = start_dir.resolve()
     while True:
         if (current / defaults_filename).exists():
@@ -227,8 +401,7 @@ def resolve_env_root(start_dir: Path, define_root: Optional[Path], defaults_file
         current = current.parent
 
     raise WorkspaceEnvError(
-        f"[no-ciu-root] no CIU root above {start_dir.resolve()}; expected "
-        f"{defaults_filename}. Use --root-folder PATH for an explicit root."
+        no_root_refusal_message(start_dir, defaults_filename, anchor_note)
     )
 
 
@@ -319,6 +492,32 @@ def load_workspace_env(start_dir: Path, override: bool = False) -> Dict[str, str
     return values
 
 
+def refuse_offline_gid(verb: str = "ciu up") -> None:
+    """Refuse to consume an offline root's placeholder Docker group id (CIU-248).
+
+    ``[ciu] offline = true`` deliberately derives no gid, so the generated
+    record carries ``OFFLINE_GID_PLACEHOLDER``. Rendering and validation consume
+    it harmlessly; a verb that starts containers must not, because
+    ``--user uid:<placeholder>`` would fail inside Docker with an unrelated
+    error, and a record copied into a real workspace would mount a socket under
+    the wrong group. The refusal names the supported escape: regenerate with
+    ``--online`` where a socket is reachable.
+    """
+    if os.environ.get("DOCKER_GID", "") != OFFLINE_GID_PLACEHOLDER:
+        return
+    raise WorkspaceEnvError(
+        f"{verb} starts containers and needs a real Docker group id, but this "
+        f"checkout's identity carries the offline placeholder "
+        f"(DOCKER_GID={OFFLINE_GID_PLACEHOLDER}). It was written because the "
+        "root declares `[ciu] offline = true` in its "
+        "ciu.global.defaults.toml.j2 (CIU-248): offline identity is for "
+        "rendering and validating, never for starting containers. "
+        "Remedy: on a host that reaches a Docker socket, run "
+        "`ciu env generate --online` and re-run. `DOCKER_GID` is not an input "
+        "(CIU-160): the gid is derived from the socket this environment uses."
+    )
+
+
 def ensure_workspace_env(required_keys: Iterable[str]) -> None:
     """Ensure required environment variables are present.
 
@@ -330,13 +529,16 @@ def ensure_workspace_env(required_keys: Iterable[str]) -> None:
         missing_str = ", ".join(missing)
         hint = ""
         if "DOCKER_GID" in missing:
-            # CIU-161: a checkout prepared without a Docker socket carries an
-            # empty DOCKER_GID, and plain regeneration only fixes it once the
-            # group is derivable.
+            # CIU-161/CIU-160: a checkout prepared without a Docker socket
+            # carries an empty docker_gid, and plain regeneration only fixes it
+            # once the endpoint is derivable.
             hint = (
                 " DOCKER_GID is empty because no Docker socket was derivable "
-                "when the checkout was prepared: set DOCKER_HOST=unix:///path/to/"
-                "docker.sock (or export DOCKER_GID=<gid>) first."
+                "when the checkout was prepared (the gid is a property of the "
+                "Docker endpoint, never an exported input): set "
+                "DOCKER_HOST=unix:///path/to/docker.sock, or declare "
+                "`[ciu] offline = true` for a root that only renders, then "
+                "regenerate."
             )
         raise WorkspaceEnvError(
             "Missing required workspace environment variables: "
@@ -366,6 +568,43 @@ def detect_standalone_root(start_dir: Path) -> Optional[Path]:
             break
         current = current.parent
     return None
+
+
+def offline_declared(start_dir: Path) -> bool:
+    """True when the nearest root config declares ``[ciu] offline = true``.
+
+    Walks up from *start_dir* exactly as :func:`detect_standalone_root` does, so
+    a stack directory inside an offline root answers for its root. The key is
+    matched only while inside the ``[ciu]`` table, so an ``offline`` key of some
+    other table cannot turn the mode on by accident.
+
+    The file is read as TEXT, not TOML: this runs before the config chain is
+    rendered (the template still carries ``@@...@@`` scaffold tokens and
+    ``$VAR`` expansions), which is also why ``standalone_root`` is read this
+    way.
+    """
+    current = start_dir.resolve()
+    while True:
+        candidate = current / GLOBAL_CONFIG_DEFAULTS
+        if candidate.exists():
+            try:
+                content = candidate.read_text(encoding="utf-8")
+            except OSError:
+                content = ""
+            section = ""
+            for line in content.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("["):
+                    section = stripped.lstrip("[").split("]")[0].strip()
+                    continue
+                if (
+                    section == OFFLINE_SECTION
+                    and OFFLINE_KEY_PATTERN.match(line)
+                ):
+                    return True
+        if current == current.parent:
+            return False
+        current = current.parent
 
 
 def enforce_standalone_root(start_dir: Path) -> None:
@@ -537,41 +776,85 @@ class DockerGidUnavailableError(WorkspaceEnvError):
 def _docker_socket_candidates() -> list[str]:
     """Socket paths to ``stat`` for the Docker group, most specific first.
 
-    The socket the Docker client actually uses (``DOCKER_HOST=unix://...``, e.g.
-    a devcontainer's relay socket) comes first; then the two classic paths.
+    The ENDPOINT this process will actually talk to decides the group id
+    (CIU-160): ``DOCKER_HOST`` when it is a ``unix://`` URI (e.g. a
+    devcontainer's relay socket), else the Docker client's own default
+    ``/var/run/docker.sock``, else the ``/var/run/docker-host.sock`` relay
+    mount (the old second probe). No candidate is machine- or cockpit-specific.
     """
     candidates: list[str] = []
     host = os.environ.get("DOCKER_HOST", "")
     if host.startswith("unix://") and len(host) > len("unix://"):
         candidates.append(host[len("unix://"):])
-    candidates.extend(("/var/run/docker-host.sock", "/var/run/docker.sock"))
+    candidates.extend(("/var/run/docker.sock", "/var/run/docker-host.sock"))
     return candidates
 
 
-def _detect_docker_gid() -> str:
-    docker_gid = os.environ.get("DOCKER_GID", "")
-    # S2.5: '0' is a valid value — do not reject on falsy check
-    if docker_gid is not None and docker_gid != "":
-        return docker_gid
+def _docker_gid_remedy() -> str:
+    """The two supported escapes for a root with no derivable Docker group id.
 
+    Named by name in every refusal below (CIU-239): an operator must not be
+    told to export something, because there is no ``DOCKER_GID`` input any more.
+    """
+    return (
+        "Remedy: set DOCKER_HOST=unix:///path/to/docker.sock to the socket this "
+        "environment uses (the group id is read from it), or, for a root whose "
+        "lane only renders and validates, declare `offline = true` in the "
+        "`[ciu]` table of its own ciu.global.defaults.toml.j2 (CIU-248)."
+    )
+
+
+def _detect_docker_gid() -> str:
+    """The Docker group id, DERIVED by ``stat`` of the effective socket (CIU-160).
+
+    The gid is a property of the ENDPOINT, not of this host's ``/etc/group``:
+    two endpoints may legitimately belong to different groups, and the only one
+    that matters is the socket this client will use. So there is no
+    ``DOCKER_GID`` INPUT — an exported value is ignored, and named in one
+    WARNING when it disagrees with the derived one, so a stale export cannot
+    silently win — and no ``getgrnam("docker")`` fallback, because inside an
+    image that name can mean another gid entirely.
+
+    Raises :class:`DockerGidUnavailableError` naming every path it tried and
+    both supported escapes when no endpoint resolves.
+    """
     candidates = _docker_socket_candidates()
     for socket_path in candidates:
-        if Path(socket_path).exists():
-            return str(Path(socket_path).stat().st_gid)
+        try:
+            if not Path(socket_path).exists():
+                continue
+            derived = str(Path(socket_path).stat().st_gid)
+        except OSError as exc:
+            raise DockerGidUnavailableError(
+                f"DOCKER_GID not found: the Docker socket at {socket_path} was "
+                f"selected as this environment's endpoint but cannot be "
+                f"examined ({exc}). " + _docker_gid_remedy()
+            ) from exc
+        ambient = os.environ.get("DOCKER_GID", "")
+        if ambient and ambient != derived:
+            _log_warn(
+                f"[CIU-160] DOCKER_GID={ambient} is IGNORED: the Docker group id "
+                f"is derived from the effective endpoint, {socket_path} -> {derived}. "
+                "Remove the exported value (or the stale `ciu.env` it came from).",
+                # A diagnostic, on stderr: this derivation also runs as the
+                # preflight of a verb whose stdout may be a single JSON
+                # document (`ciu worktree ... --json`) or an empty "silent"
+                # contract, so stdout is not a channel a notice may use.
+                stream=sys.stderr,
+            )
+        return derived
 
-    try:
-        import grp
-
-        return str(grp.getgrnam("docker").gr_gid)
-    except KeyError:
-        raise DockerGidUnavailableError(
-            "DOCKER_GID not found: no Docker socket exists at "
-            f"{', '.join(candidates)} and there is no `docker` group. "
-            "Remedy: set DOCKER_HOST=unix:///path/to/docker.sock to the socket "
-            "this environment uses (its group is read from it), or export "
-            "DOCKER_GID=<gid>; a root that does not use Docker needs neither "
-            "(`ciu worktree create` prepares it without)."
-        )
+    raise DockerGidUnavailableError(
+        "DOCKER_GID not found: no Docker socket exists at "
+        f"{', '.join(candidates)}. The group id is a property of the Docker "
+        "ENDPOINT (CIU-160), so it is read from the socket this client uses "
+        "-- `DOCKER_HOST` when it is a unix:// URI, else /var/run/docker.sock, "
+        "else /var/run/docker-host.sock -- and never from a `docker` group "
+        "name or an exported DOCKER_GID (CIU-160 removed both). "
+        + _docker_gid_remedy() +
+        " A root that STARTS containers needs a socket, and on a host that has "
+        "one `ciu env generate --online` derives the gid for such a root."
+    )
 
 
 def _detect_governance_read_iops() -> tuple[str, str]:
@@ -692,7 +975,20 @@ def _physical_root_from_mountinfo(repo_root: Path) -> Optional[Path]:
     return best_root / resolved.relative_to(best_dest)
 
 
-def _detect_physical_repo_root(repo_root: Path) -> Path:
+def _physical_root_for(repo_root: Path, offline: bool) -> Path:
+    """`_detect_physical_repo_root`, told about offline mode only when it is on.
+
+    The keyword reaches the ONE place it changes anything (the Docker daemon
+    fallback probe). Passing it unconditionally would break every existing
+    single-argument stub of this seam for no behavioural gain, so it is passed
+    only for an offline root.
+    """
+    if offline:
+        return _detect_physical_repo_root(repo_root, offline=True)
+    return _detect_physical_repo_root(repo_root)
+
+
+def _detect_physical_repo_root(repo_root: Path, *, offline: bool = False) -> Path:
     """Contract precedence (SPEC.md S2.7): pre-set env (when consistent) ->
     mountinfo -> docker-ps devcontainer-origin label -> identity.
 
@@ -736,6 +1032,13 @@ def _detect_physical_repo_root(repo_root: Path) -> Path:
 
     if via_mountinfo is not None:
         return via_mountinfo
+
+    if offline:
+        # CIU-248: the probe below is a DOCKER DAEMON metadata question ("what
+        # folder was this container created from"), and an offline root derives
+        # nothing from a daemon. The documented final fallback below (native
+        # PHYSICAL_REPO_ROOT == REPO_ROOT) is the whole answer for it.
+        return repo_root.resolve()
 
     # Contract 2 fallback (mountinfo yielded nothing): existing
     # devcontainer-origin behavior. NOTE: this label reflects the CONTAINER's
@@ -1081,6 +1384,88 @@ def _resolve_own_container_name(configured: str) -> str:
     return actual
 
 
+PLAN_NETWORK_CREATE = "would create docker network"
+PLAN_NETWORK_CONNECT = "would connect devcontainer"
+PLAN_NETWORK_EXISTS = "already exists; would not create it"
+PLAN_NETWORK_ATTACHED = "is already connected to network"
+PLAN_NETWORK_UNVERIFIED = "existing networks not inspected"
+
+
+def plan_workspace_network(
+    network_name: Optional[str] = None,
+    *,
+    auto_connect: bool = True,
+    owner_instance_id: str | None = None,
+) -> None:
+    """CIU-162: REPORT what the S2.8 network step would do; mutate nothing.
+
+    The PURE derivation of :func:`ensure_workspace_network`. It probes the
+    Docker endpoint (read-only) and INSPECTS the networks it would have to
+    create or join, then prints ``would create docker network X`` and
+    ``would connect devcontainer Y to network X`` instead of doing either.
+    ``ciu env generate`` and every ``--dry-run`` run stop here; the real
+    ``ciu up`` performs the create/attach, naming the container it attaches.
+
+    This is a REPORT, not a refusal: an unreachable endpoint is stated (the
+    mutating step would raise), because a dry run has to stay informative
+    (CIU-162's contract). It keeps the one hard check it shares with the
+    mutating step — an empty network name is the S2.2 failure, never a silent
+    no-op — and it never emits a ``docker network create``/``connect`` argv,
+    which is what a later real run must find absent (CIU-165).
+
+    ``owner_instance_id`` keeps the call shape of
+    :func:`ensure_workspace_network`; the owner label belongs to a CREATED
+    network, so a plan never invents one.
+    """
+    resolved = network_name or os.environ.get("DOCKER_NETWORK_INTERNAL", "")
+    if not resolved:
+        raise WorkspaceEnvError("DOCKER_NETWORK_INTERNAL is missing or empty.")
+
+    # CIU-87: the suite gate silences the narration exactly as it silences the
+    # daemon side effect — a plan creates nothing, but the gate's own contract
+    # is "ciu's own suite prints no operator-facing narration".
+    if _test_suite_gate_active():
+        return
+
+    container_name = ""
+    if auto_connect and os.environ.get("ENV_TYPE", "").lower() == "devcontainer":
+        container_name = detect_devcontainer_name()
+
+    if not _docker_available():
+        _log_info(
+            f"{PLAN_NETWORK_CREATE} {resolved} if absent "
+            f"({PLAN_NETWORK_UNVERIFIED}: no reachable Docker endpoint here)"
+        )
+        if container_name:
+            _log_info(f"{PLAN_NETWORK_CONNECT} {container_name} to network {resolved}")
+        return
+
+    inspect = subprocess.run(
+        ["docker", "network", "inspect", resolved],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if inspect.returncode == 0:
+        _log_info(f"docker network {resolved} {PLAN_NETWORK_EXISTS}")
+    else:
+        _log_info(f"{PLAN_NETWORK_CREATE} {resolved}")
+
+    if not container_name:
+        return
+    members = subprocess.run(
+        ["docker", "network", "inspect", resolved, "--format",
+         "{{range .Containers}}{{.Name}} {{end}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if members.returncode == 0 and container_name in members.stdout.split():
+        _log_info(f"devcontainer {container_name} {PLAN_NETWORK_ATTACHED} {resolved}")
+    else:
+        _log_info(f"{PLAN_NETWORK_CONNECT} {container_name} to network {resolved}")
+
+
 def _connect_devcontainer_to_network(network_name: str) -> None:
     """Attach the devcontainer to the named network.
 
@@ -1244,6 +1629,7 @@ def ensure_workspace_network(
     verify_managed_instance: bool = False,
     allow_allocating_instance: bool = False,
     allocation_lock_held: bool = False,
+    plan_only: bool = False,
 ) -> None:
     """Ensure the shared network exists and verify managed startup ownership.
 
@@ -1251,6 +1637,12 @@ def ensure_workspace_network(
     proves its ready record and the live Docker object before the network is
     accepted or the devcontainer is attached. The second proof records the
     object created when no network existed at the first proof.
+
+    ``plan_only`` (CIU-162) replaces the create/attach step with
+    :func:`plan_workspace_network`: the ownership proof still runs (it is
+    read-only and a dry run must report the same refusal a real run would
+    give), and NOTHING is created or joined. ``ciu env generate`` and every
+    ``--dry-run`` run take this branch.
     """
     resolved = network_name or os.environ.get("DOCKER_NETWORK_INTERNAL", "")
     owner = owner_instance_id or os.environ.get("INSTANCE_ID")
@@ -1280,6 +1672,14 @@ def ensure_workspace_network(
     # or attach this devcontainer to it. The second call checkpoints an object
     # created by `_ensure_network_exists` below.
     verify_managed_record()
+    if plan_only:
+        # CIU-162: the report replaces BOTH mutating steps. There is no second
+        # proof to checkpoint when nothing is created, so the plan returns
+        # right here with the filesystem and daemon state unchanged.
+        plan_workspace_network(
+            resolved, auto_connect=auto_connect, owner_instance_id=owner,
+        )
+        return
     _ensure_network_exists(resolved, owner_instance_id=owner)
     verify_managed_record()
     if auto_connect:
@@ -2066,6 +2466,7 @@ def generate_ciu_env(
     *,
     notice_stream=None,
     docker_gid_optional: bool = False,
+    offline: Optional[bool] = None,
 ) -> Path:
     """Generate ciu.env with autodetected values.
 
@@ -2073,6 +2474,14 @@ def generate_ciu_env(
     checkout (worktree create/ensure) and never touch Docker: when no Docker
     group id can be derived the key is written empty and one INFO line says
     so, instead of failing. Docker-using verbs keep the hard refusal.
+
+    ``offline`` (CIU-248) is the root's ``[ciu] offline = true`` declaration.
+    ``None`` detects it from *repo_root*; a caller that already knows passes the
+    decision it made, so one invocation cannot consult two answers. Under it
+    NOTHING is derived from Docker: the gid is written as
+    ``OFFLINE_GID_PLACEHOLDER`` because the render must be identical whether or
+    not a socket is reachable, and ``refuse_offline_gid`` keeps a runtime verb
+    from consuming it.
 
     ``notice_stream`` routes the one-release deprecation notice (S3.1c clause
     3). It defaults to stdout, which is right for the verb an operator typed;
@@ -2100,18 +2509,25 @@ def generate_ciu_env(
     output_path = output_path or repo_root / ENV_FILE_NAME
 
     env_flags = _detect_env_type()
-    try:
-        docker_gid = _detect_docker_gid()
-    except DockerGidUnavailableError:
-        if not (docker_gid_optional or os.environ.get(DOCKER_GID_OPTIONAL_ENV) == "1"):
-            raise
-        docker_gid = ""
-        _log_info(
-            "No Docker group id derivable (no Docker socket here); DOCKER_GID is "
-            "left empty. Set DOCKER_HOST=unix:///path/to/docker.sock before a "
-            "Docker-using command such as `ciu up`."
-        )
-    physical_root = _detect_physical_repo_root(repo_root)
+    if offline is None:
+        offline = offline_declared(repo_root)
+    if offline:
+        # CIU-248: derive nothing, so nothing has to be resolvable. The render
+        # stays byte-identical with or without a socket (that is the witness).
+        docker_gid = OFFLINE_GID_PLACEHOLDER
+    else:
+        try:
+            docker_gid = _detect_docker_gid()
+        except DockerGidUnavailableError:
+            if not (docker_gid_optional or os.environ.get(DOCKER_GID_OPTIONAL_ENV) == "1"):
+                raise
+            docker_gid = ""
+            _log_info(
+                "No Docker group id derivable (no Docker socket here); DOCKER_GID is "
+                "left empty. Set DOCKER_HOST=unix:///path/to/docker.sock before a "
+                "Docker-using command such as `ciu up`."
+            )
+    physical_root = _physical_root_for(repo_root, offline)
     host_mdt_tmp = _detect_host_mdt_tmp()
     workspace_id: str | None = None
     root_instance_id: str | None = None
@@ -2122,14 +2538,21 @@ def generate_ciu_env(
         from . import workspace as workspace_adapter
         shared = workspace_adapter._shared()
         git_root, _common, _branch, _head = shared.discover_git_context(repo_root)
-        physical_git_root = _detect_physical_repo_root(git_root)
+        physical_git_root = _physical_root_for(git_root, offline)
         workspace_id = shared.workspace_id_for_path(physical_git_root)
         root_instance_id = shared.workspace_id_for_path(physical_root)
     except Exception as exc:
         # A CIU env can be generated before a Git repository exists in a
         # scaffold. The path-only derivation above is still deterministic; the
         # next Git-backed generation supplies the full workspace/root pair.
-        if git_context_expected:
+        # CIU-163/CIU-222: a fresh `git init` (a repository with no commit, so
+        # `git rev-parse HEAD` fails while every other repository fact answers)
+        # is that same state, and is tolerated for the same reason. A
+        # repository that exists and cannot be read at all stays a loud
+        # [S2.8] refusal.
+        from . import worktree
+
+        if git_context_expected and not worktree.repository_without_commit(repo_root):
             raise WorkspaceEnvError(
                 f"[S2.8] cannot derive the workspace identity from the git checkout "
                 f"at {repo_root}: {exc}. A git checkout needs at least one commit "
@@ -2197,7 +2620,12 @@ def generate_ciu_env(
             ("CONTAINER_UID", container_uid, "UID used for container user mapping"),
             ("CONTAINER_GID", container_gid, "GID used for container user mapping"),
             ("DOCKER_UID", docker_uid, "UID for Docker socket access (defaults to USER_UID)"),
-            ("DOCKER_GID", docker_gid, "Docker group GID for host volume permissions"),
+            # CIU-160: no DOCKER_GID export. The gid is a property of the Docker
+            # ENDPOINT and is derived on demand by `stat` of the socket the
+            # client uses (workspace_env._detect_docker_gid); an exported value
+            # was a machine fact wrong on every other host, and there is no
+            # alias. The generated machine-facts record still carries the
+            # derived `docker_gid`, which is what seeds a child environment.
             ("DEVCONTAINER_NAME", detect_devcontainer_name(), "Detected devcontainer name (if applicable)"),
         ],
     ))
@@ -2318,6 +2746,9 @@ def bootstrap_env_init(
     repo_root: Path,
     *,
     allocation_lock_held: bool = False,
+    offline: bool = False,
+    online: bool = False,
+    report_only: bool = False,
 ) -> Path:
     """Single bootstrap entry point for --generate-env (S2.8).
 
@@ -2327,12 +2758,41 @@ def bootstrap_env_init(
       3. devcontainer self-attach  — no-op when ENV_TYPE != devcontainer (S1.9)
       4. TLS probe (_check_tls_access) — only when PUBLIC_TLS_* set (S1.9)
 
+    ``report_only`` (CIU-162) is the `ciu env generate` contract: generation
+    is the IDENTITY verb, so it performs the PURE derivation of step 2 — the
+    "would create network X / would connect container Y" report — and neither
+    creates the network nor attaches this devcontainer. The real `ciu up`
+    keeps doing both. Steps 1, 3 and 4 are unchanged: the identity files are
+    the whole point of this verb, and the TLS probe reads a file, never the
+    daemon's state.
+
+    ``offline`` (CIU-248) suppresses every Docker DAEMON SIDE EFFECT of steps
+    2-4 for this invocation — ``up --dry-run`` passes it, because a validation
+    that mutates host state is not a dry run. The root's own
+    ``[ciu] offline = true`` declaration has the same effect on every
+    invocation, and is detected here so the identity write and the effect
+    suppression can never disagree. An offline root gets no network report
+    either: it would create no network even on a real run.
+
+    ``online`` (CIU-248) is the explicit host-lane escape: a root that declares
+    offline derives a real Docker identity anyway, because the operator typed
+    that this invocation runs against a socket. It is a per-invocation flag,
+    never an ambient variable and never a default.
+
     generate_ciu_env is kept side-effect-light (write file only) so tests
     remain simple; this function composes the duties.
 
     Returns the path to the generated ciu.env file.
     """
-    env_path = generate_ciu_env(repo_root)
+    # `--online` is the ONE per-invocation override of the root's declaration;
+    # every other invocation lets generate_ciu_env detect it, so the call shape
+    # stays the one every existing caller and stub already uses.
+    offline = False if online else (offline or offline_declared(repo_root))
+    env_path = (
+        generate_ciu_env(repo_root, offline=False)
+        if online
+        else generate_ciu_env(repo_root)
+    )
 
     # Seed every fact from the generated document. `ciu.env` is an export
     # produced for humans and child shells, never an internal input.
@@ -2341,7 +2801,7 @@ def bootstrap_env_init(
     # Step 2+3: network + devcontainer attach (devcontainer attach is a no-op
     # on native/CI per _connect_devcontainer_to_network's ENV_TYPE guard)
     network_name = os.environ.get("DOCKER_NETWORK_INTERNAL", "")
-    if network_name:
+    if network_name and not offline:
         try:
             ensure_workspace_network(
                 network_name,
@@ -2349,6 +2809,7 @@ def bootstrap_env_init(
                 verify_managed_instance=True,
                 allow_allocating_instance=allocation_lock_held,
                 allocation_lock_held=allocation_lock_held,
+                plan_only=report_only,
             )
         except ManagedRuntimeVerificationError:
             # A managed checkout with a missing, allocating, drifted, or
@@ -2360,7 +2821,8 @@ def bootstrap_env_init(
             _log_warn(f"Network setup skipped: {exc}")
 
     # Step 4: TLS probe (no-op when paths not set; degrades to warn on native)
-    _check_tls_access()
+    if not offline:
+        _check_tls_access()
 
     return env_path
 
@@ -2373,6 +2835,7 @@ def bootstrap_workspace_env(
     update_cert_permission: bool,
     required_keys: Iterable[str],
     allow_identity_repair: bool = False,
+    offline: bool = False,
 ) -> Path:
     """Prepare this process's environment for a verb, and validate it.
 
@@ -2389,18 +2852,29 @@ def bootstrap_workspace_env(
     or a caller that opts into runtime-start repair. Read-only callers refuse
     rather than turning absence into a new identity.
 
+    `offline` (CIU-248) suppresses the Docker daemon side effects of the
+    regenerate branch (network create + TLS probe) for THIS invocation; the
+    root's own `[ciu] offline = true` declaration does the same on every
+    invocation. Every validation still runs: the S2.2 required-key check below
+    is untouched, so an empty `DOCKER_NETWORK_INTERNAL` is still a hard failure.
+    Suppress the side effect, never the check.
+
     Returns the resolved env root directory.
     """
     env_root = resolve_env_root(start_dir, define_root, defaults_filename)
     env_path = env_root / ENV_FILE_NAME
+    offline = offline or offline_declared(env_root)
 
     generated = False
     if generate_env or not env_path.exists():
         if not generate_env and not allow_identity_repair:
             raise WorkspaceEnvError(
                 f"[S3.1c] {env_path} is missing. Read-only bootstrap will not "
-                "invent workspace facts; run `ciu env generate` explicitly or "
-                "use a runtime-start command that can derive them."
+                "invent workspace facts; run `ciu env generate` explicitly, or "
+                "use a runtime-start command that can derive them. A root that "
+                "only renders and validates can generate without Docker: "
+                "declare `offline = true` in the `[ciu]` table of its "
+                "ciu.global.defaults.toml.j2 (CIU-248)."
             )
         # The notice goes to stderr here: this regeneration is a side effect of
         # a verb the operator ran for another reason, and `ciu check --json`
@@ -2429,7 +2903,7 @@ def bootstrap_workspace_env(
         # Run post-generate bootstrap steps (network + TLS probe).
         # These degrade to warn/no-op on native host per S1.9.
         network_name = os.environ.get("DOCKER_NETWORK_INTERNAL", "")
-        if network_name:
+        if network_name and not offline:
             try:
                 ensure_workspace_network(
                     network_name,
@@ -2438,7 +2912,8 @@ def bootstrap_workspace_env(
                 )
             except WorkspaceEnvError as exc:
                 _log_warn(f"Network setup skipped: {exc}")
-        _check_tls_access()
+        if not offline:
+            _check_tls_access()
 
     if update_cert_permission:
         public_fqdn = os.environ.get("PUBLIC_FQDN")

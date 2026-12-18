@@ -619,10 +619,36 @@ def _absolute_pythonpath_for_child_processes(monkeypatch: pytest.MonkeyPatch) ->
 def _default_docker_gid(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep ordinary tests independent of the host Docker group and socket.
 
-    Tests of Docker-GID detection clear or set this value themselves, so they
-    continue to exercise each fallback explicitly.
+    CIU-160 split this into two consumers, and an ordinary test must be pinned
+    on BOTH: the environment value (`DOCKER_GID`) is what hostdir and secret
+    ownership, the TLS probe and the compose environment read, and the
+    DERIVATION is what `ciu env generate` calls to compute it. Pinning only the
+    environment value would let generation stat a socket the test host may or
+    may not have — the exact host-dependence this fixture exists to remove.
+
+    The pinned value is this process's OWN group, never an arbitrary
+    "docker-looking" number. Ownership is not just a string here: the hostdir
+    and secret steps chown to `CONTAINER_UID:DOCKER_GID`, and
+    `_hostdir_needs_privileged_ownership` sends anything the process could not
+    set itself to `privileged_fs_op`, the one-shot `alpine` root helper. That
+    helper needs TWO host facts an ordinary test must not depend on — a loaded
+    slice named by `CGROUP_PARENT_DEV_INTERACTIVE` (absent in the registered
+    gate container by design, and CIU-230 gives it no fallback) and a reachable
+    daemon (absent from the gate image) — so a foreign gid turns every ordinary
+    pipeline test into a privileged-chown test. A gid the process owns keeps
+    that chown a no-op, which is what this suite did before CIU-160 removed the
+    environment input.
+
+    Tests of the derivation itself put the real function back with
+    `monkeypatch.setattr(workspace_env, "_detect_docker_gid", _REAL_...)`
+    (each such module captures it at import, before any fixture runs); tests of
+    the detection *contract* clear or set the environment value themselves.
     """
-    monkeypatch.setenv("DOCKER_GID", "999")
+    from ciu import workspace_env
+
+    own_gid = str(os.getgid())
+    monkeypatch.setenv("DOCKER_GID", own_gid)
+    monkeypatch.setattr(workspace_env, "_detect_docker_gid", lambda: own_gid)
 
 
 @pytest.fixture(autouse=True)

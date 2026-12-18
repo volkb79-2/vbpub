@@ -123,7 +123,9 @@ def _shared_record_for_checkout(path: Path):
         # metadata in this path's ancestry and no external Git dir was supplied.
         # A broken .git file, inaccessible repository, or failed Git executable
         # is indeterminate and must not make a managed checkout look unmanaged.
-        if exc.category == "git-error" and not _path_may_have_git_context(path):
+        if exc.category == "git-error" and (
+            not _path_may_have_git_context(path) or repository_without_commit(path)
+        ):
             return None
         raise WorktreeError(
             f"[S16] cannot determine Git-family ownership for {Path(path)}: {exc}"
@@ -161,6 +163,53 @@ def _path_may_have_git_context(path: Path) -> bool:
             current = parent
     except OSError:
         return True
+
+
+def repository_without_commit(path: Path) -> bool:
+    """True when Git finds a repository here but *HEAD* does not resolve.
+
+    A fresh ``git init`` is a perfectly readable repository with zero commits
+    (CIU-163/CIU-222): ``git rev-parse HEAD`` fails while every repository
+    fact CIU needs — git dir, common dir, toplevel — answers. That is an
+    ABSENT commit, not an unreadable repository, and the path-only identity
+    derivation of `ciu env generate` is deterministic in it. Sandbox refs and
+    grafts do not change the answer: without ``HEAD`` there is no commit
+    identity to record either way.
+    """
+    try:
+        head = procutil.run_cmd(
+            ["git", "-C", str(path), "rev-parse", "--verify", "--quiet", "HEAD"],
+        )
+        git_dir = procutil.run_cmd(
+            ["git", "-C", str(path), "rev-parse", "--git-dir"],
+        )
+    except OSError:
+        return False
+    return (
+        head.returncode != 0
+        and git_dir.returncode == 0
+        and bool(git_dir.stdout.strip())
+    )
+
+
+def _git_family_absent(repo_root: Path) -> bool:
+    """True only when the filesystem POSITIVELY shows no Git family here.
+
+    CIU-163/CIU-222: a standalone CIU root that is not a repository has no
+    sibling checkout to coordinate with, so the S16 steps that need a Git
+    common directory (the family allocation lock, the budget slot, the
+    managed-checkout record) are skipped for it. Every INDETERMINATE case —
+    Git metadata somewhere up the ancestry, an external ``GIT_DIR`` selector,
+    an unreadable ``.git``, a failing git executable — stays a loud error:
+    that is the same distinction :func:`_shared_record_for_checkout` already
+    makes, and folding "cannot tell" into "there is none" is how a managed
+    checkout silently loses its lock.
+    """
+    try:
+        _git_common_dir(repo_root)
+    except WorktreeError:
+        return not _path_may_have_git_context(repo_root)
+    return False
 
 
 def is_linked_git_worktree(repo_root: Path) -> bool:
@@ -2686,11 +2735,14 @@ def refork_instance(
 
     Re-record ``fork_point_sha`` after a legitimate rebase so run-gate's
     derived base (R-35a: merge-base must equal the recorded fork point) works
-    again. Refuses a dirty tree, and refuses unless the trunk is an ancestor of
-    HEAD (a diverged branch was not rebased). The record schema is unchanged,
-    so the previous value and the timestamp are reported in the returned
-    document, not persisted. Idempotent: an already-current record is left
-    byte-identical.
+    again. Refuses a dirty tree, and refuses ONLY a genuinely diverged branch —
+    one where neither containment holds. Two states are legitimate (CIU-241):
+    a rebased branch CONTAINS the trunk, and a LANDED branch is CONTAINED in
+    the trunk, which is the ordinary end-of-life state of a merged instance.
+    The recorded value is always ``merge-base(trunk, HEAD)``: the trunk after a
+    rebase, the branch tip after a landing. The record schema is unchanged, so
+    the previous value and the timestamp are reported in the returned document,
+    not persisted. Idempotent: an already-current record is left byte-identical.
     """
     repo_root = Path(repo_root).resolve()
     with _allocation_lock(repo_root):
@@ -2719,12 +2771,41 @@ def refork_instance(
                 f"[CIU-142] {checkout} has uncommitted changes; commit or stash "
                 "them before re-recording the fork point"
             )
-        ancestor = _git(["merge-base", "--is-ancestor", trunk, "HEAD"], checkout)
-        if ancestor.returncode != 0:
+        head = _git(
+            ["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"],
+            checkout,
+        )
+        head_sha = head.stdout.strip() if head.returncode == 0 else ""
+        if not _FULL_SHA_RE.fullmatch(head_sha):
             raise WorktreeError(
-                f"[CIU-142] trunk {trunk!r} is not an ancestor of HEAD in "
-                f"{checkout}: the branch diverged and was not rebased onto it. "
-                "Rebase onto the trunk first, then re-run refork"
+                f"[CIU-142] could not resolve HEAD in {checkout}: "
+                f"{(head.stderr or head.stdout).strip()}"
+            )
+        # Two containments are legitimate: a rebased branch contains the trunk,
+        # and a LANDED branch is contained in the trunk. Only "neither" is a
+        # divergence, so both facts are measured before refusing.
+        trunk_in_branch = _git(
+            ["merge-base", "--is-ancestor", trunk, "HEAD"], checkout
+        ).returncode == 0
+        branch_in_trunk = _git(
+            ["merge-base", "--is-ancestor", "HEAD", trunk], checkout
+        ).returncode == 0
+        if not (trunk_in_branch or branch_in_trunk):
+            trunk_sha = _git(
+                ["rev-parse", "--verify", "--end-of-options", f"{trunk}^{{commit}}"],
+                checkout,
+            ).stdout.strip()
+            trunk_named = (
+                f"{trunk!r} ({trunk_sha})" if _FULL_SHA_RE.fullmatch(trunk_sha)
+                else f"{trunk!r}"
+            )
+            raise WorktreeError(
+                f"[CIU-142] trunk {trunk_named} and HEAD {head_sha} in {checkout} "
+                f"are diverged: {trunk!r} is not an ancestor of HEAD, and HEAD "
+                f"is not an ancestor of {trunk!r}. Neither containment holds, "
+                "so the branch was neither rebased onto nor landed in the "
+                "trunk; rebase it onto the trunk (or merge the trunk into "
+                "it), then re-run refork"
             )
         base = _git(["merge-base", trunk, "HEAD"], checkout)
         new_fork = base.stdout.strip() if base.returncode == 0 else ""
@@ -3204,14 +3285,35 @@ def _format_ignored_state_item(item: dict[str, Any]) -> str:
     )
 
 
-def _ignored_state_changed(
+_IGNORED_RUN_CACHE_NAMES = frozenset({
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+})
+
+
+def _is_run_cache_ignored_entry(display_path: str) -> bool:
+    """True for a cache that CIU's OWN child runs write into a checkout."""
+    return any(part in _IGNORED_RUN_CACHE_NAMES for part in display_path.split("/"))
+
+
+def _ignored_state_changes(
     initial: list[dict[str, Any]],
     latest: list[dict[str, Any]],
     *,
     checkout: Path,
     record: WorktreeInstanceRecord | None,
-) -> bool:
-    """Refuse new or growing ignored state, allowing cleanup to remove data."""
+) -> list[str]:
+    """The ignored entries that changed under the initial inventory (CIU-229).
+
+    `rm` re-reads the inventory after `ciu clean` ran in this same operation,
+    and that child `ciu` process WRITES into the checkout it cleans (interpreter
+    bytecode caches). Those entries are regenerable, CIU-owned, and can hold no
+    user data, so their appearance or growth is not a change a removal must
+    review. Everything else — a new entry, one that BECAME protected, growth,
+    newly unreadable sizing, a newly capped walk — is reported BY PATH, so the
+    refusal names what changed instead of leaving the operator to compare two
+    inventories. Removal-only changes (an entry clean deleted) stay allowed, as
+    does protected state that became unclassified, exactly as before.
+    """
     initial_by_path = {item["path"]: item for item in initial}
     lease_record_path = None
     if record is not None and record.lease is not None:
@@ -3219,24 +3321,37 @@ def _ignored_state_changed(
         # belongs to the checkout; a violated invariant must fail closed here.
         lease_record_path = record.record_path.relative_to(checkout).as_posix()
 
+    changes: list[str] = []
     for item in latest:
+        if _is_run_cache_ignored_entry(item["path"]):
+            continue
         previous = initial_by_path.get(item["path"])
         if previous is None:
-            return True
+            changes.append(f"{item['path']} (new {item['class']} entry)")
+            continue
         if item["class"] == "protected" and previous["class"] != "protected":
-            return True
+            changes.append(f"{item['path']} (became protected)")
+            continue
         if item.get("size_error") and not previous.get("size_error"):
-            return True
+            changes.append(f"{item['path']} (became unreadable)")
+            continue
         if item["file_count"] > previous["file_count"]:
-            return True
+            changes.append(
+                f"{item['path']} ({previous['file_count']} -> "
+                f"{item['file_count']} file(s))"
+            )
+            continue
         is_lease_record = (
             item["path"] == lease_record_path and item["class"] == "regenerable"
         )
         if not is_lease_record and item["bytes"] > previous["bytes"]:
-            return True
+            changes.append(
+                f"{item['path']} ({previous['bytes']} -> {item['bytes']} bytes)"
+            )
+            continue
         if item["capped"] and not previous["capped"]:
-            return True
-    return False
+            changes.append(f"{item['path']} (walk capped)")
+    return changes
 
 
 def _ignored_state_removed_by_clean(
@@ -5567,7 +5682,11 @@ def verify_own_runtime_network(
         raise RuntimeNetworkVerificationError(
             "[S16] internal allocation-lock reuse requires an allocating-record check"
         )
-    lock = nullcontext() if allocation_lock_held else _allocation_lock(ciu_root)
+    lock = (
+        nullcontext()
+        if allocation_lock_held or _git_family_absent(ciu_root)
+        else _allocation_lock(ciu_root)
+    )
     with lock:
         record = read_own_instance_record(ciu_root)
         if record is None:
@@ -6354,6 +6473,50 @@ def require_current_primary_facts(repo_root: Path) -> None:
         ) from exc
 
 
+def _report_docker_endpoint_for_preparation(repo_root: Path) -> None:
+    """CIU-239: say, BEFORE any Git work, when the new checkout gets no gid.
+
+    Preparation never REQUIRES the Docker socket (CIU-161: the new checkout's
+    ``ciu env generate`` child runs with ``CIU_PREPARE_WITHOUT_DOCKER_GID=1``), so
+    a missing endpoint yields an empty ``docker_gid`` rather than a failure. What
+    was wrong is the ordering and the wording: the operator learned it only after
+    the checkout and both records existed, from a message that advised exporting
+    ``DOCKER_GID`` — an input CIU-160 removed. This reports the same fact once,
+    BEFORE ``create`` touches the Git family, naming every path tried and both
+    supported escapes. A root that declares ``[ciu] offline = true`` in its own
+    ``ciu.global.defaults.toml.j2`` writes the placeholder instead and needs no
+    socket at all, so it gets no line.
+
+    Refusing here instead would reverse CIU-161's shipped decision ("preparing a
+    worktree must not require the Docker socket"); a later verb that STARTS
+    containers is where the hard, remedy-bearing refusal belongs, and it names
+    the same two escapes.
+    """
+    from .workspace_env import (
+        DockerGidUnavailableError,
+        _detect_docker_gid,
+        offline_declared,
+    )
+
+    if offline_declared(repo_root):
+        return
+    try:
+        _detect_docker_gid()
+    except DockerGidUnavailableError as exc:
+        print(
+            "[INFO] preparing this worktree without a Docker group id: its "
+            f"generated identity will carry an empty docker_gid. {exc} "
+            "This checkout has no rendered ciu.global.toml: `ciu worktree "
+            "create` is prepare-only (CIU-161) and renders NO ciu template, "
+            "so `ciu render` or `ciu up` renders it later — and both need the "
+            "reachable Docker endpoint named above (set DOCKER_HOST to this "
+            "environment's socket first). A consumer that reads the file "
+            "before either has run is reading an ABSENT file, not a "
+            "misdirected CIU.",
+            flush=True,
+        )
+
+
 def _allocation_remedy(exc: Exception, logical_name: str) -> str:
     """Remedy text for a refused allocation whose path is still recorded (CIU-174)."""
     if "already recorded" not in str(exc):
@@ -6435,6 +6598,10 @@ def create(
     if branch is not None and not branch:
         raise WorktreeError("[S16] --branch cannot be empty")
     require_current_primary_facts(repo_root)
+    # CIU-239: the endpoint is a FACT derived here, in the parent, before the
+    # first side effect — so the operator hears it at the start, not after the
+    # checkout and its records exist.
+    _report_docker_endpoint_for_preparation(repo_root)
 
     shared_infra_intent: SharedInfraIntent | None = None
     if (
@@ -7094,6 +7261,68 @@ def _cleaned_roots_text(entries: list[dict[str, Any]]) -> str:
     return ", ".join(cleaned) if cleaned else "none"
 
 
+def _record_less_identityless_refusal(
+    checkout: Path,
+    ciu_root: Path,
+    sibling_roots: list[Path],
+    *,
+    marker_present: bool,
+    record_less: bool,
+) -> str | None:
+    """CIU-229 item 2: ONE refusal for a checkout CIU never recorded.
+
+    A plain `git worktree add` checkout has no `ciu.worktree-instance.json`, so
+    CIU owns no lifecycle record of it and nothing of its own to clean beyond
+    Git's own removal. It can still carry several committed CIU roots, and when
+    any of them has no readable generated instance identity CIU cannot prove
+    what to clean there. This returns that as ONE message, naming the roots,
+    instead of letting the per-root clean preflight emit one `[S16] ... carries
+    no generated instance identity` refusal per folder. ``None`` means the
+    ordinary per-root path applies (a managed instance, or every root provable).
+    """
+    if not record_less:
+        return None
+    roots = [Path(root) for root in sibling_roots]
+    if marker_present:
+        roots.append(Path(ciu_root))
+    from .workspace_env import (
+        WorkspaceEnvError,
+        outdated_generated_identity,
+        read_instance_identity_env,
+    )
+
+    identityless: list[Path] = []
+    for root in roots:
+        try:
+            # Read-only on both paths: `outdated_generated_identity` checks an
+            # old-format table without repairing it, and the current read does
+            # not migrate either. A repair here would generate an identity for
+            # a checkout that is about to be removed.
+            available = (
+                outdated_generated_identity(root) is not None
+                or bool(read_instance_identity_env(root))
+            )
+        except WorkspaceEnvError:
+            available = False
+        if not available:
+            identityless.append(root)
+    if not identityless:
+        return None
+    return (
+        f"{checkout} is not a CIU-managed worktree instance "
+        f"(no {WORKTREE_INSTANCE_RECORD} record and no shared record), and "
+        f"{len(identityless)} of the {len(roots)} committed CIU root(s) it "
+        "carries have no readable generated instance identity, so CIU cannot "
+        "prove or clean their resources: "
+        f"{_format_changed_paths([str(root) for root in identityless])}. "
+        "Nothing was cleaned and the checkout was not changed. For a plain Git "
+        f"worktree use `git worktree remove {checkout}` (and `git branch -d "
+        "<branch>` for the branch this report's branch plan names); CIU's own "
+        "removal can only add resource cleanup, which needs `ciu env generate` "
+        "in that checkout first."
+    )
+
+
 def _preflight_clean_roots(
     sibling_roots: list[Path],
     selected_root: Path,
@@ -7202,6 +7431,42 @@ def _clean_with_primary_identity(
         ) from exc
 
 
+def _mergedness_refs(repo_root: Path, base: str) -> list[str]:
+    """CIU-229 item 3: the refs that may prove *base*'s mergedness, in order.
+
+    A landed branch is merged into the trunk the operator actually integrates
+    with — the base branch's CONFIGURED upstream, or this repository's
+    ``origin/<base>`` — while a local ``main`` may be many commits behind
+    (exactly the state a ``--dry-run`` after a push leaves behind). The order is
+    fixed and EVERY resolvable candidate is compared, so the report can name the
+    refs that answered instead of guessing which one did.
+    """
+    upstream = _git(
+        [
+            "rev-parse", "--abbrev-ref", "--symbolic-full-name",
+            f"{base}@{{upstream}}",
+        ],
+        repo_root,
+    )
+    candidates: list[str] = []
+    configured = upstream.stdout.strip() if upstream.returncode == 0 else ""
+    if configured:
+        candidates.append(configured)
+    candidates.extend((f"refs/remotes/origin/{base}", f"refs/heads/{base}"))
+    refs: list[str] = []
+    for candidate in candidates:
+        resolved = _git(
+            [
+                "rev-parse", "--verify", "--quiet", "--end-of-options",
+                f"{candidate}^{{commit}}",
+            ],
+            repo_root,
+        )
+        if resolved.returncode == 0 and candidate not in refs:
+            refs.append(candidate)
+    return refs
+
+
 def _branch_removal_plan(
     repo_root: Path,
     wt: WorktreeInfo,
@@ -7255,31 +7520,52 @@ def _branch_removal_plan(
     if base is None:
         return {
             "name": wt.branch, "tip": tip, "outcome": "kept-unmerged",
-            "delete": False, "reason": "no local base branch proves this tip merged",
+            "delete": False, "reason": "no base branch proves this tip merged",
         }
-    if _git(["rev-parse", "--verify", f"refs/heads/{base}"], repo_root).returncode != 0:
+    refs = _mergedness_refs(repo_root, base)
+    checked = ", ".join(refs) if refs else (
+        f"refs/remotes/origin/{base}, refs/heads/{base}"
+    )
+    if not refs:
         return {
             "name": wt.branch, "tip": tip, "outcome": "kept-unmerged",
             "delete": False,
-            "reason": f"recorded base branch {base!r} is unavailable; mergedness is unproven",
+            "reason": (
+                f"base branch {base!r} is unavailable (checked {checked}); "
+                "mergedness is unproven"
+            ),
         }
-    merged = _git(
-        ["merge-base", "--is-ancestor", tip, f"refs/heads/{base}"], repo_root
-    )
-    if merged.returncode == 0:
+    containing: list[str] = []
+    unproven: str | None = None
+    for ref in refs:
+        merged = _git(["merge-base", "--is-ancestor", tip, ref], repo_root)
+        if merged.returncode == 0:
+            containing.append(ref)
+        elif merged.returncode != 1:
+            unproven = (
+                f"could not prove mergedness into {ref}: "
+                f"{(merged.stderr or merged.stdout).strip()}"
+            )
+    if containing:
         return {
             "name": wt.branch, "tip": tip, "outcome": "deleted",
-            "delete": True, "reason": f"tip is contained in base branch {base!r}",
+            "delete": True,
+            "reason": (
+                f"tip is contained in {', '.join(containing)} "
+                f"(base branch {base!r})"
+            ),
         }
-    reason = (
-        f"tip is not contained in base branch {base!r}"
-        if merged.returncode == 1
-        else f"could not prove mergedness into {base!r}: "
-             f"{(merged.stderr or merged.stdout).strip()}"
-    )
+    if unproven is not None:
+        return {
+            "name": wt.branch, "tip": tip, "outcome": "kept-unmerged",
+            "delete": False, "reason": unproven,
+        }
     return {
         "name": wt.branch, "tip": tip, "outcome": "kept-unmerged",
-        "delete": False, "reason": reason,
+        "delete": False,
+        "reason": (
+            f"tip is not contained in base branch {base!r} (compared {checked})"
+        ),
     }
 
 
@@ -7764,6 +8050,9 @@ def _store_removal_checkpoint(
             or current.physical_worktree_path != shared_record.physical_worktree_path
             or current.git_common_dir != shared_record.git_common_dir
             or current.branch != shared_record.branch
+            # CIU-240: this compares two STORED record values (the record did
+            # not change under us), never a record against a live path, so the
+            # creating checkout's tombstone is not a mismatch here.
             or current.source_git_root != shared_record.source_git_root
         ):
             raise WorktreeError(
@@ -7785,6 +8074,102 @@ def _store_removal_checkpoint(
         shared.write_record(replace(current, metadata=metadata))
 
 
+def _source_root_accepted(
+    repo_root: Path, common: Path, invoking_top: Path, recorded: object,
+) -> tuple[bool, str]:
+    """CIU-240: may this recorded ``source_git_root`` be accepted?
+
+    The repository identity is the Git COMMON dir, which every caller compares
+    separately; ``source_git_root`` only records WHICH checkout of that
+    repository ran ``create``. A checkout may be a linked worktree that is
+    later removed, so its recorded path becomes a tombstone while the instance
+    stays this repository's own.
+
+    Accepted: the invoking checkout; any worktree Git still registers for this
+    repository; and a path that no longer exists (a removed linked worktree —
+    the common dir already proves the repository). Refused: a live path that
+    is neither, because CIU cannot tell one repository's checkout from another —
+    and a record or checkpoint that carries no path at all.
+
+    ``recorded`` comes from TWO shapes of the same fact: a
+    ``WorkspaceRecord``/``WorkspaceContext`` holds ``source_git_root`` as a
+    ``Path``, while CIU's removal checkpoint stores it as ``str``. Both are
+    the recorded path; only an absent, empty or otherwise unusable value is a
+    refusal.
+    """
+    try:
+        recorded_text = os.fspath(recorded) if isinstance(
+            recorded, (str, os.PathLike)
+        ) else None
+    except TypeError:
+        recorded_text = None
+    if not isinstance(recorded_text, str) or not recorded_text.strip():
+        return False, "missing (the record carries no creating checkout path)"
+    resolved = Path(recorded_text).resolve(strict=False)
+    invoking = Path(invoking_top).resolve(strict=False)
+    if resolved == invoking:
+        return True, f"the invoking checkout {invoking}"
+    if not resolved.exists():
+        return True, (
+            f"the removed linked worktree {resolved} of this repository "
+            f"(Git common dir {common} matches)"
+        )
+    for worktree in list_worktrees(repo_root):
+        if worktree.path.resolve(strict=False) == resolved:
+            return True, f"the worktree {resolved} of this repository"
+    return False, (
+        f"{resolved}, which exists but is neither the invoking checkout "
+        f"{invoking} nor a worktree of this repository (Git common dir {common})"
+    )
+
+
+def _resourced_shared_record(
+    shared: Any, shared_record: object, invoking_top: Path,
+) -> object:
+    """CIU-240: give a tombstoned creating checkout a live one before removal.
+
+    ``libraries/worktree.remove_workspace`` re-derives the Git facts of the
+    record's ``source_git_root`` and refuses unless that path still resolves to
+    its recorded toplevel; a record whose creating checkout was removed can
+    therefore never be removed through the library. CIU-240 accepts that
+    tombstone because the Git COMMON dir proves the repository, so this re-sources
+    the record — under the workspace lock, and only for the removal this helper
+    serves — to the invoking checkout, which the callers have already verified
+    belongs to the same repository. The removal deletes the record; a live
+    recorded source is left untouched.
+    """
+    source = getattr(shared_record, "source_git_root", None)
+    try:
+        source_text = (
+            os.fspath(source) if isinstance(source, (str, os.PathLike)) else None
+        )
+    except TypeError:
+        source_text = None
+    if not isinstance(source_text, str) or not source_text.strip():
+        return shared_record
+    resolved = Path(source_text).resolve(strict=False)
+    invoking = Path(invoking_top).resolve(strict=False)
+    if resolved == invoking or resolved.exists():
+        return shared_record
+    with shared.workspace_lock(shared_record.git_common_dir):
+        current = shared.read_record(shared_record.record_path)
+        if (
+            current.workspace_id != shared_record.workspace_id
+            or current.worktree_path != shared_record.worktree_path
+            or current.physical_worktree_path != shared_record.physical_worktree_path
+            or current.git_common_dir != shared_record.git_common_dir
+            or current.branch != shared_record.branch
+            or current.source_git_root != shared_record.source_git_root
+        ):
+            raise WorktreeError(
+                "shared worktree identity changed before re-sourcing its removed "
+                "creating checkout"
+            )
+        healed = replace(current, source_git_root=invoking)
+        shared.write_record(healed)
+    return healed
+
+
 def _verify_permission_retry_identity(
     repo_root: Path,
     name: str,
@@ -7796,10 +8181,16 @@ def _verify_permission_retry_identity(
     """Recheck all ownership facts immediately before each privileged target."""
     shared = _shared_worktree()
     family_root, common = shared.discover_git_root(repo_root)
+    record_source_ok, _record_source_detail = _source_root_accepted(
+        repo_root, common, family_root, shared_record.source_git_root,
+    )
+    checkpoint_source_ok, _checkpoint_source_detail = _source_root_accepted(
+        repo_root, common, family_root, checkpoint.get("source_git_root"),
+    )
     if (
-        family_root != shared_record.source_git_root
+        not record_source_ok
         or common != shared_record.git_common_dir
-        or checkpoint.get("source_git_root") != str(family_root)
+        or not checkpoint_source_ok
         or checkpoint.get("git_common_dir") != str(common)
         or checkpoint.get("worktree_path") != str(shared_record.worktree_path)
         or checkpoint.get("physical_worktree_path") != str(shared_record.physical_worktree_path)
@@ -7808,12 +8199,15 @@ def _verify_permission_retry_identity(
     ):
         raise WorktreeError("removal checkpoint no longer identifies this Git target")
     current_shared = shared.find_workspace(common, shared_record.worktree_path)
+    current_source_ok = current_shared is not None and _source_root_accepted(
+        repo_root, common, family_root, current_shared.source_git_root,
+    )[0]
     if current_shared is None or (
         current_shared.workspace_id != shared_record.workspace_id
         or current_shared.worktree_path != shared_record.worktree_path
         or current_shared.physical_worktree_path != shared_record.physical_worktree_path
         or current_shared.branch != shared_record.branch
-        or current_shared.source_git_root != family_root
+        or not current_source_ok
     ):
         raise WorktreeError("shared worktree record is missing or changed")
     checkout = Path(shared_record.worktree_path)
@@ -8033,7 +8427,11 @@ def remove(
             checkpoint.get("version") != 1
             or checkpoint.get("logical_name") != name
             or checkpoint.get("workspace_id") != logical_shared.workspace_id
-            or checkpoint.get("source_git_root") != str(logical_shared.source_git_root)
+            # CIU-240: the checkpoint and the shared record both hold a CREATING
+            # checkout path, which may legitimately differ (a retry may run from
+            # another worktree of the same repository) and may name a removed
+            # linked worktree. Their live acceptance is checked below against
+            # this repository's Git common dir, never by string equality here.
             or checkpoint.get("git_common_dir") != str(logical_shared.git_common_dir)
             or checkpoint.get("worktree_path") != str(logical_shared.worktree_path)
             or checkpoint.get("physical_worktree_path") != str(logical_shared.physical_worktree_path)
@@ -8075,13 +8473,26 @@ def remove(
             raise fail("permission checkpoint is missing checkout or Git-admin identity")
         shared = _shared_worktree()
         family_root, common = shared.discover_git_root(repo_root)
+        record_source_ok, record_source_detail = _source_root_accepted(
+            repo_root, common, family_root, logical_shared.source_git_root,
+        )
+        checkpoint_source_ok, checkpoint_source_detail = _source_root_accepted(
+            repo_root, common, family_root, checkpoint.get("source_git_root"),
+        )
         if (
-            family_root != logical_shared.source_git_root
+            not record_source_ok
+            or not checkpoint_source_ok
             or common != logical_shared.git_common_dir
             or _resolved_gitdir_link(Path(admin_path), admin_link)
             != (path / ".git").resolve(strict=False)
         ):
-            raise fail("permission checkpoint no longer proves the same Git family and checkout")
+            raise fail(
+                "permission checkpoint no longer proves the same Git family and "
+                f"checkout: the recorded source root is {record_source_detail}; "
+                f"the checkpoint's is {checkpoint_source_detail}. Re-register a "
+                "worktree of this repository at that path (`git worktree add "
+                "<path> <branch>`) and re-run; never hand-edit the record"
+            )
         try:
             registrations = shared.list_git_worktrees(repo_root)
         except Exception as exc:
@@ -8493,16 +8904,26 @@ def remove(
             raise fail(
                 f"CIU identity record does not match checkout path/branch for {wt.path}"
             )
-        if shared_record is not None and (
-            shared_record.worktree_path.resolve() != wt.path.resolve()
-            or shared_record.git_common_dir != common
-            or shared_record.branch != git_branch
-            or shared_record.source_git_root != family_root
-        ):
-            raise fail(
-                f"shared worktree record does not match the exact checkout path, "
-                f"Git family, or branch for {wt.path}"
+        if shared_record is not None:
+            source_ok, source_detail = _source_root_accepted(
+                repo_root, common, family_root, shared_record.source_git_root,
             )
+            if (
+                shared_record.worktree_path.resolve() != wt.path.resolve()
+                or shared_record.git_common_dir != common
+                or shared_record.branch != git_branch
+                or not source_ok
+            ):
+                raise fail(
+                    f"shared worktree record does not match the exact checkout "
+                    f"path, Git family, or branch for {wt.path}: the recorded "
+                    f"source root is {source_detail}. A removed linked worktree of "
+                    "this repository is accepted as-is; for a live path CIU will "
+                    "not guess: re-register a worktree of this repository there "
+                    "(`git worktree add <path> <branch>`) or remove this instance "
+                    "from the checkout that created it, and never hand-edit the "
+                    "record"
+                )
         mark("target_resolution", "complete")
     except WorktreeRemovalError:
         raise
@@ -8562,28 +8983,36 @@ def remove(
             )
             dry_marker_present = _ciu_root_marker_present(dry_ciu_root)
             dry_sibling_roots = _sibling_committed_roots(wt.path, dry_ciu_root)
-            _preflight_entries, dry_blockers_extra = _preflight_clean_roots(
-                dry_sibling_roots,
-                dry_ciu_root,
-                include_selected=False,
-                json_output=_json_output,
+            dry_refusal = _record_less_identityless_refusal(
+                wt.path, dry_ciu_root, dry_sibling_roots,
+                marker_present=dry_marker_present,
+                record_less=managed is None and shared_record is None,
             )
-            if dry_marker_present:
-                try:
-                    selected_rc = _clean_in(
-                        dry_ciu_root, yes=False, plan_only=True,
-                        **({"json_output": True} if _json_output else {}),
-                    )
-                except WorktreeError as exc:
-                    dry_blockers_extra.append(
-                        f"cleanup plan unavailable: {exc}"
-                    )
-                else:
-                    if selected_rc != 0:
-                        dry_blockers_extra.append(
-                            f"selected CIU root {dry_ciu_root}: clean preflight "
-                            f"(`ciu clean --dry-run`) failed (exit {selected_rc})"
+            if dry_refusal is not None:
+                dry_blockers_extra = [dry_refusal]
+            else:
+                _preflight_entries, dry_blockers_extra = _preflight_clean_roots(
+                    dry_sibling_roots,
+                    dry_ciu_root,
+                    include_selected=False,
+                    json_output=_json_output,
+                )
+                if dry_marker_present:
+                    try:
+                        selected_rc = _clean_in(
+                            dry_ciu_root, yes=False, plan_only=True,
+                            **({"json_output": True} if _json_output else {}),
                         )
+                    except WorktreeError as exc:
+                        dry_blockers_extra.append(
+                            f"cleanup plan unavailable: {exc}"
+                        )
+                    else:
+                        if selected_rc != 0:
+                            dry_blockers_extra.append(
+                                f"selected CIU root {dry_ciu_root}: clean preflight "
+                                f"(`ciu clean --dry-run`) failed (exit {selected_rc})"
+                            )
         except WorktreeError as exc:
             dry_blockers_extra = [f"clean preflight unavailable: {exc}"]
         details["branch"] = {key: value for key, value in dry_branch.items() if key != "delete"}
@@ -8769,6 +9198,18 @@ def remove(
     except WorktreeError as exc:
         mark("resource_cleanup", "failed-root-discovery")
         raise fail(str(exc)) from exc
+
+    # CIU-229 item 2: a checkout CIU never recorded is refused ONCE here, before
+    # any per-root clean preflight, instead of once for every identity-less
+    # committed root it carries.
+    recordless_refusal = _record_less_identityless_refusal(
+        wt.path, ciu_root, sibling_roots,
+        marker_present=marker_present,
+        record_less=managed is None and shared_record is None,
+    )
+    if recordless_refusal is not None:
+        mark("resource_cleanup", "refused-not-ciu-managed")
+        raise fail(recordless_refusal, phase="resource_cleanup")
 
     preflight_entries: list[dict[str, Any]] = []
     preflight_failures: list[str] = []
@@ -9082,11 +9523,13 @@ def remove(
         details["removed_by_clean"] = _ignored_state_removed_by_clean(
             ignored_state, latest_ignored_state
         )
-        if _ignored_state_changed(
+        ignored_changes = _ignored_state_changes(
             ignored_state, latest_ignored_state, checkout=wt.path, record=managed
-        ):
+        )
+        if ignored_changes:
             raise fail(
-                "ignored state changed since the initial inventory; review the "
+                "ignored state changed since the initial inventory: "
+                f"{_format_changed_paths(ignored_changes)}; review the "
                 "reported inventory and retry"
             )
         try:
@@ -9183,6 +9626,11 @@ def remove(
             _engine_module._make_tree_writable(wt.path)
 
         if shared_record is not None:
+            # CIU-240: a removed creating checkout is this repository's own, but
+            # the library's removal still needs a LIVE source checkout path.
+            shared_record = _resourced_shared_record(
+                shared, shared_record, family_root,
+            )
             shared.remove_workspace(
                 shared_record,
                 cleanup=make_checkout_writable,
@@ -9802,6 +10250,21 @@ def _ciu_root_offset(repo_root: Path) -> Path:
         ) from exc
 
 
+def _derived_primary_ciu_root(repo_root: Path) -> tuple[Path, Path, Path]:
+    """``(primary git worktree, CIU-root offset, derived primary CIU root)``.
+
+    The whole namespace translation, in one place: *repo_root*'s own offset
+    from its Git toplevel, applied verbatim to the registered primary Git
+    worktree. The third element may NOT exist as a directory (CIU-167: a CIU
+    root that lives only in a linked worktree has no primary checkout), and
+    each caller decides what that absence means.
+    """
+    repo_root = Path(repo_root).resolve()
+    offset = _ciu_root_offset(repo_root)
+    primary = primary_worktree_root(repo_root)
+    return primary, offset, primary / offset
+
+
 def primary_ciu_root(repo_root: Path) -> Path:
     """This process's family's PRIMARY CIU configuration root (S16.3).
 
@@ -9812,11 +10275,11 @@ def primary_ciu_root(repo_root: Path) -> Path:
     offset, or an absent derived root, is a loud ``[S16.3]`` failure: silently
     falling back to the git root is exactly the bug this function exists to
     prevent in a monorepo where the CIU marker sits below the git top-level.
+    A caller for which "no primary CIU root" means "no policy" must ask
+    :func:`_derived_primary_ciu_root` and interpret the absence itself —
+    :func:`_primary_worktree_table` is that caller (CIU-167).
     """
-    repo_root = Path(repo_root).resolve()
-    offset = _ciu_root_offset(repo_root)
-    primary = primary_worktree_root(repo_root)
-    candidate = primary / offset
+    primary, offset, candidate = _derived_primary_ciu_root(repo_root)
     if not candidate.is_dir():
         raise WorktreeError(
             f"[S16.3] derived primary CIU root {candidate} (primary "
@@ -9891,9 +10354,28 @@ def _primary_worktree_table(repo_root: Path) -> Any:
     repo_root = Path(repo_root).resolve()
     try:
         _shared_worktree().discover_git_root(repo_root)
-    except WorktreeError:
+    except WorktreeError as exc:
+        # CIU-163/CIU-222: a root with POSITIVELY no Git metadata has no
+        # worktree family, so it has no family policy (see
+        # `resolve_worktree_cap`). An indeterminate Git context — metadata up
+        # the ancestry, an external GIT_DIR, a broken repository — is NOT
+        # "no policy": dropping a configured cap silently is the failure this
+        # distinction exists to prevent.
+        if _path_may_have_git_context(repo_root):
+            raise WorktreeError(
+                f"[S16.3] could not establish the Git family of {repo_root}: {exc}"
+            ) from exc
         return None
-    root = primary_ciu_root(repo_root)
+    _primary, _offset, root = _derived_primary_ciu_root(repo_root)
+    if not root.is_dir():
+        # CIU-167 (operator decision 2026-12-17): an absent derived primary
+        # CIU root means "the primary checkout has no policy for this root" —
+        # the same answer as an absent `ciu.global.defaults.toml.j2` there.
+        # No cap, no lock, no lease TTL. A cap that cannot be enforced is not
+        # dropped silently: `worktree_budget_slot` still refuses loudly for a
+        # non-None cap (an ambient CIU_MAX_CONCURRENT_WORKTREES is honoured by
+        # `resolve_max_concurrent_instances` even against a None table).
+        return None
     try:
         root_global = config_model.render_global_chain(
             root, root, write_rendered=False

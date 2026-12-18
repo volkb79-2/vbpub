@@ -224,6 +224,9 @@ SPEC §9.
 | RG-335 | `--retain-lane-container` is accepted with no effect and no message on exec, host and bare-host lanes, which the design lets it be passed to | Minor | OPEN 2026-11-29 (RG-s1 review) |
 | RG-336 | `resolve_inflight`'s adopt/collect path does not hand its record to `run_record["_inflight"]`, so `recorded: true` would not be stamped if a marked record ever reached it | Minor | OPEN 2026-11-29 (RG-s1 review; unreachable today) |
 | RG-337 | a retained container its consumer `docker rename`s is not found by the reconcile's name lookup, so a `recorded: true` record is cleared while the container survives under the recorded full id | Minor | OPEN 2026-11-29 (RG-s1 review r2) |
+| RG-342 | a FAIL verdict names the failure COUNT but not the failing TESTS: the 65,536-B stdout TAIL is consumed by traceback bodies, so `FAILED <nodeid>` lines are cut while `===== N failed =====` survives; plus a host-side preflight is wanted (pytest is NOT assumed outside the test container) | Major | OPEN 2026-12-18 |
+| RG-343 | an exec-mode lane in a checkout with NO rendered `ciu.global.toml` fails LATE as "infrastructure" instead of refusing early, naming the absent file, the command that produces it (`ciu render` / `ciu up`) and, where the endpoint is also missing, `DOCKER_HOST=unix://…` | Minor | OPEN 2026-12-18 |
+| RG-344 | a `suite` lane's 90m budget is calibrated at concurrency 1 ("slowest measured x 1.6", run-gate.toml:12-13), yet admission has 8 interchangeable slots and no lane CLASS: 27 solo suite lanes on v1001 take 51-64m (median 57), while both long overlapping pairs ran 91m and ended BUDGET_EXCEEDED. `cpu_weight` makes sharing fair, not free, and nothing bounds the sum | Major | OPEN 2026-12-18 |
 ---
 
 ## RG-1 — conjunction lanes silently drop `--worktree` and `--allow-dirty`
@@ -10602,3 +10605,160 @@ container can still say the re-attach record is kept at its path.
 Read from the code, not demonstrated. **Wanted.** Say that no record exists.
 
 Source: core-rgs2 (RG-s2 review, 2026-11-29).
+
+## RG-342 — a FAIL verdict names the failure COUNT but not the failing TESTS, because the raw stdout tail is consumed by traceback bodies
+
+**State:** open · **Severity:** major · **Owner:** - · **Links:** RG-97 (the same class: a result that
+claims completeness while omitting part of its input)
+
+**Measured, not read** (2026-12-18, vbpub-ciu, from the retained verdict artifacts):
+every `ciu-gate` FAIL under `artifacts/release-program-20261027/logs/rgw-*-ciu-gate-*.verdict-1.json`
+carries a `result_stdout_tail` of **exactly ~65,536 B**, in which the failure COUNT survives
+(`===== 26 failed, …`) but **`FAILED <nodeid>` lines do not: `named=0` on every one**, across 13
+consecutive FAILs with counts of 4, 8, 9, 12, 20 and 26.
+
+**Root cause, measured.** The cap is a TAIL (`result_stdout_tail`, exactly 65,536 B), and pytest's
+verbose traceback bodies fill it. In `rgw-20261216T171416-p1907248` the
+`=== short test summary info ===` header sits at **offset 63,671 of 65,524 — 97.2% into the tail —
+with only 1,853 B left after it**, which was consumed by `SKIPPED` lines. The `FAILED` lines had
+already been cut off the top. The count survives only because it is on the LAST line. A quieter
+suite survives by luck: a `cmru` verdict of the same shape kept all 26 names, so this is
+**size-dependent**, not a blanket behaviour — which is why it was never noticed as a defect.
+
+**Cost, measured in agent runs.** A successor implementer cannot recover the names from the verdict,
+so it pays a local reproduction plus a duplicate full lane: in the ciu PLAN-2 cohort every yielding
+run wrote its handover's `§6 Failing tests` as "UNKNOWN NAMES" and every successor but one then
+spent calls and a ~9-minute lane recovering them. The one that did not was the run whose CONTROLLER
+had already reproduced locally and put the ten names in its brief.
+
+**Required contract.** A verdict must carry the failing-test NAMES as a STRUCTURED field, not only
+inside a byte-capped prose tail. The names are known to run-gate before truncation. Minimum: capture
+and store the `short test summary info` block (and any `FAILED <nodeid>` lines) as its own bounded
+field, keyed per lane, so a consumer never has to parse a tail whose head was discarded. **Do not
+raise the cap**: a bigger blob has the same failure mode at a larger threshold, and the defect here is
+that the resume-critical fact is the part that gets dropped first.
+
+**A PREFLIGHT companion was requested by the operator and belongs in the same entry.** The operator's
+constraint, verbatim: *"no pytest can be assumed present in the environment outside the test
+container. some cheap preflight checks might be good for early and informed results before work
+commences."* So any early-failure surface MUST be preflight-shaped: checks that need only run-gate's
+own dependencies (declared lane resolvable, `run-gate.toml` parseable, toolchain paths present, image
+present, worktree clean, base resolvable, `--check-env`-style scans) — never a `pytest` invocation on
+the host. A host-side `pytest --maxfail=1` is explicitly NOT the answer: pytest lives in the tester
+container. **Wanted:** a `check`-shaped verb (or an existing one extended) that reports these cheap
+facts and their verdict BEFORE a lane is dispatched, so an implementer is informed early instead of
+buying a lane to learn a fixture is broken.
+
+**Oracles.** A FAIL verdict exposes one structured entry per failing nodeid, and the entries agree in
+count with the `===== N failed =====` line. A tail that would drop the names still yields correct
+structured entries (build a synthetic 200 KB traceback). A PASS verdict carries an empty collection,
+not an absent field. The preflight names each precondition it can check and refuses only the ones
+that genuinely block, with exit status preserved as advisory unless the operator opts into refusal.
+
+**Documentation.** SPEC needs the verdict field, its bound and its guarantee; CHANGES on the release
+that ships it; README/CONSUMERS for the preflight verb.
+
+Source: vbpub-ciu controller (2026-12-18), measured on the PLAN-2 cohort's own retained verdicts.
+
+## RG-343 — an exec-mode lane refuses LATE when the checkout has no rendered `ciu.global.toml`
+
+**State:** open · **Severity:** minor · **Owner:** - · **Links:** CIU-216 (ciu's own backlog; the
+entry this was split out of)
+
+Filed by the `ciu` project controller as the cross-project half of **CIU-216**. The two halves were
+split deliberately, and the split is recorded in CIU-216's own `Disposition (PKG-11 …)` paragraph:
+`ciu` ships what a prepare-only `ciu worktree create` can honestly say, and the consumer that
+**needs** the rendered file owns the refusal.
+
+**What ciu already ships (PKG-11, merged `90e446b59`).** `ciu worktree create` stays prepare-only
+(CIU-161). Its existing INFO, `worktree._report_docker_endpoint_for_preparation`
+(`ciu/src/ciu/worktree.py:6476`), now states that `ciu.global.toml` is rendered later by `ciu render`
+or `ciu up`, and keeps naming every socket path it tried plus `DOCKER_HOST`. `create` adds **no**
+refusal. An offline root (S2.8b) gets no endpoint line at all. Pinned by
+`ciu/tests/tests/test_ciu_216_create_info_names_the_renderer.py`.
+
+**What belongs here, and is NOT in ciu.** The consumer that reads the rendered file — a run-gate
+exec-mode lane — currently fails on **infrastructure, late, without naming its cause**. It should
+refuse **early**, in one message, naming:
+
+1. the absent file (`ciu.global.toml`) and the absolute path it looked for;
+2. the command that produces it (`ciu render`, or `ciu up`);
+3. where the endpoint is also missing (`DOCKER_HOST` unset and no default socket), the endpoint
+   itself and the remedy spelling `DOCKER_HOST=unix:///path/to/docker.sock`;
+4. that this is a PREPARATION gap, not a failure of the code under test — so a lane verdict must not
+   read as a product FAIL.
+
+**Measured context.** Found in `netcup-api-filter` on CIU 7.25.0 under `env -i` with the socket at a
+non-default path; setting `DOCKER_HOST`, or copying a sibling's rendered file, restored the lane.
+Not re-reproduced on 7.25.1.
+
+**Close when.** A lane run in a freshly created worktree with no `ciu.global.toml` ends with that
+refusal rather than a late infrastructure failure, and a test pins the message under a clean
+environment (`DOCKER_HOST` unset, socket at a non-default path); the negative half is that a
+checkout WITH the rendered file and a reachable endpoint behaves exactly as today.
+
+Source: vbpub-ciu controller (2026-12-18), filing the run-gate half of CIU-216 after PKG-11 shipped
+ciu's half.
+
+## RG-344 — a suite lane's 90m budget is calibrated at concurrency 1, and a SUITE-CLASS lane is admitted concurrently with another SUITE-CLASS lane on the same host, so every overlapping pair costs a full lane run
+
+status: open
+2026-12-18 (vbpub-agctl controller, measured from the live store — 84 suite lanes on v1001)
+
+**THE MEASUREMENT.** Every `suite` lane on v1001 whose start and end I could read, split by how many
+other suite lanes were in flight at its midpoint:
+
+| concurrency | count | durations | verdicts |
+|---|---|---|---|
+| **1** | 27 | **51–64 min** (median 57) | PASS (the 4 FAILs are 1–2 min reds, a different population) |
+| **≥2** | 11 | up to the 90m deadline | **every long one ended `BUDGET_EXCEEDED`** |
+
+The two suites that hit the deadline are the cleanest pair of the whole store:
+- `rgw-20261218T121133-p233295` 12:11→13:42 **91m**, conc≥2, `BUDGET_EXCEEDED`
+- `rgw-20261218T124209-p497176` 12:42→14:13 **91m**, conc≥2, `BUDGET_EXCEEDED`
+
+Both ran **91 minutes** against a **90 minute** budget while a sibling suite was in flight. Their
+sibling-free peers finish in **56–64**. So an overlapping pair needs ~1.4x the solo time and lands
+just past a deadline that has **no headroom for a second tenant**.
+
+**AND THE BUDGET SAYS SO ITSELF.** `scripts/controller/run-gate.toml:12-13` records that the budget
+"is the slowest measured time x 1.6 (about 88 min, rounded up to 90m)", where the slowest measured
+time is a **solo** 55m14s. There is no `x 1.6` left for a co-tenant — the calibration assumes the
+lane has the host.
+
+**THE ADMISSION HOLE.** `run-gate` admits up to **8 slots** per host (`remote-gate.sh status
+--occupancy` lists v1001 slot1..slot8, plus an `admit` ticket) and has **no notion of lane CLASS**.
+Every slot is interchangeable, so two `suite` lanes — the most expensive class the estate runs — take
+two slots and contend on the same cores. `cpu_weight` (the `resources.cpu_weight` RG-45 already
+discusses) makes the sharing **fair**; it cannot make it **free**, and nothing bounds the sum. That
+is exactly the gap RG-80 named for cross-worktree gate containers, one layer up: RG-80 caps *gates*,
+not *lanes within a gate host*.
+
+**THE EVIDENCE IT IS RECURRING, NOT MY LUCK.** It is in this store on **2026-12-17**:
+`rgw-20261217T044803-p3964404` (11m, conc≥2, `BUDGET_EXCEEDED`) and `rgw-20261217T050123-p4014602`
+(11m, conc≥2, `BUDGET_EXCEEDED`) — two more, a day earlier, same shape. This is not a one-window
+artefact and it was happening before this controller touched anything.
+
+**IT IS ALSO MY SCHEDULING ERROR AND I AM RECORDING BOTH HALVES.** On 2026-12-18 I launched the
+AGC-71 re-lane at 13:49 "EXCLUSIVE, slot 1 of 8" and believed that stated the isolation. It did not:
+slots are interchangeable, the occupancy read showed slot2 already HELD by the AGC-65 docs lane
+(since 12:47), and I had checked concurrency by reading result files rather than by asking
+`status --occupancy` before launching. **A slot is not a queue position.** The tool even documents
+the supported way to ask (`remote-gate.sh:18-20`), and I did not use it before dispatch.
+
+**THE FIX TO CONSIDER (not decided here):** admission should know a lane's CLASS and a class's
+measured cost, so a second SUITE-CLASS lane either waits or is admitted with a budget that reflects
+the co-tenant. Two shapes worth measuring before choosing: (a) refuse/wait a second `suite` on a host
+that already has one, and (b) admit it but scale its deadline by the measured overlap factor (~1.42).
+**(b) is a budget change and the operator's standing rule forbids raising the 90m suite budget —
+so this ticket does NOT propose raising it.** The honest reading of the rule is that 90m is correct
+FOR A LANE THAT HAS THE HOST; the defect is admitting a second one. (a) or an explicit
+"co-tenant" admission decision is the direction to evaluate, not a bigger number.
+
+**A controller-side mitigation that needs no code (already binding on me):** before dispatch, ask
+`remote-gate.sh status --occupancy` and do not start a `suite` lane on a host that already lists one
+HELD. That is a discipline fix for today; the ticket is that the tool lets the mistake through.
+
+**Related:** RG-80 (no daemon-wide cap on concurrent gates), RG-45 (host-wide multi-tenant CPU
+contention breaking a vitest lane), RG-68 (budget calibration). NC-82 is the companion defect: when
+this happens the `reason` written says the budget was not the cause.

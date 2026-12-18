@@ -106,6 +106,56 @@ else
   bad "print-export emitted the caller's spelling: $out"
 fi
 
+# --- a FRESH checkout has no sessions root yet (fixed 2026-12-18) -------------------
+# `realpath -e` fails on a directory that does not exist, and this script's own `mkdir -p`
+# is what creates it. The old parent resolution therefore refused the honest FIRST session
+# of a fresh checkout -- the exact case a new controller hits -- while the escape cases
+# still refused. Measured before the fix: the plain-id case below printed
+# "cannot resolve the session dir ... a parent component does not exist".
+FRESH=$ROOT/fresh
+mkdir -p -- "$FRESH/scripts/controller"
+cp -- "$UNDER_TEST" "$FRESH/scripts/controller/ctl-session-dir.sh"
+chmod +x "$FRESH/scripts/controller/ctl-session-dir.sh"
+out=$("$FRESH/scripts/controller/ctl-session-dir.sh" core --id first 2>&1)
+if [[ $out == "$FRESH/.controller-state/sessions/first" && -d $FRESH/.controller-state/sessions/first/compact ]]; then
+  ok 'a fresh checkout with NO sessions root resolves its first session'
+else
+  bad "a fresh checkout could not resolve its first session (got: $(printf '%s' "$out" | tr '\n' ' '))"
+fi
+# and the escape is still caught when the root does not exist either, which is the case
+# the textual test used to wave through
+rc=0
+out=$("$FRESH/scripts/controller/ctl-session-dir.sh" core --id '../../fresh-escape' 2>&1) || rc=$?
+if (( rc == 2 )) && [[ $out == *'is NOT under'* ]] && [[ ! -d $FRESH/fresh-escape ]]; then
+  ok 'a parent-component escape is refused even with no sessions root'
+else
+  bad "a fresh-checkout escape was not refused (rc=$rc, got: $out)"
+fi
+
+# --- a SYMLINKED sessions ROOT accepts an honest child ------------------------------
+# The root and the child must be measured the same way: comparing a RESOLVED child
+# against an UNRESOLVED root refused every session under a benign symlinked root. Both
+# sides are `realpath -m` now, so an honest child passes and lands under the REAL root.
+SYM=$ROOT/symroot
+mkdir -p -- "$SYM/real" "$SYM/repo/scripts/controller" "$SYM/repo/.controller-state"
+cp -- "$UNDER_TEST" "$SYM/repo/scripts/controller/ctl-session-dir.sh"
+chmod +x "$SYM/repo/scripts/controller/ctl-session-dir.sh"
+ln -sfn "$SYM/real" "$SYM/repo/.controller-state/sessions"
+out=$("$SYM/repo/scripts/controller/ctl-session-dir.sh" core --id honest 2>&1)
+if [[ $out == "$SYM/real/honest" && -d $SYM/real/honest/compact ]]; then
+  ok 'a symlinked sessions root accepts an honest child and creates it at the RESOLVED root'
+else
+  bad "a symlinked sessions root refused or misplaced an honest child (got: $(printf '%s' "$out" | tr '\n' ' '))"
+fi
+# ... while a `../` escape THROUGH that symlink is still refused, naming the real root
+rc=0
+out=$("$SYM/repo/scripts/controller/ctl-session-dir.sh" core --id '../../sym-escape' 2>&1) || rc=$?
+if (( rc == 2 )) && [[ $out == *'is NOT under'* && $out == *"$SYM/real"* ]]; then
+  ok 'an escape through the symlinked root is refused against the RESOLVED root'
+else
+  bad "an escape through the symlinked root was not refused against the resolved root (rc=$rc, got: $out)"
+fi
+
 # --- the STATE root override is deployed-only ---------------------------------------
 # Regression witness: before the guard, an ambient override redirected a checkout run
 # silently. The refusal names both the requested and checkout-derived roots.

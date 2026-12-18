@@ -6,6 +6,161 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### Admission ticket is released before the wait, not after it (CTL-62, 2026-12-18)
+- `remote-gate.sh` took the `<host>.admit` ticket ONCE, before the whole acquire loop, and dropped
+  it only after the loop — so a caller that wanted a slot it could not get held the ticket across
+  every `sleep 5` for up to `admit_deadline` (7200 s shipped). One heavy lane then blocked EVERY
+  other caller from even CHOOSING slots: anti-starvation had become head-of-line blocking.
+- The ticket is now taken for ONE SELECTION PASS and `flock -u`'d before the sleep and before both
+  `break` paths out of the pass. The guarantee it exists for is unchanged where it is needed (two
+  callers cannot split a free set between them INSIDE a pass); the cost is the one the ticket
+  always named — a caller may be beaten to a slot by a batch of lighter ones, which is a wait the
+  deadline bounds and the progress line reports.
+- `acq_utc` is declared once at the top (the script runs under `set -u`) and set once inside the
+  first pass, so a later pass that adds a slot cannot restamp the run as newer than it is.
+- WITNESS: `test-remote-gate.sh` holds ALL FOUR slots, launches a waiting caller, and requires
+  `flock -n <host>.admit` to be FREE. Measured both ways — the pre-fix wrapper FAILS it in 75 s,
+  the fixed wrapper passes the whole file in 99 s. The witness reads the LOCK, never a clock: a
+  wall-clock version measured 5 s, which is the acquire loop's own `sleep 5`, so a clock cannot
+  distinguish a held ticket from a correct park. Slot 4 is held by a SIBLING `bash -c`, because a
+  descriptor opened in the test's own shell is inherited by the caller it forks and an inherited
+  copy keeps the flock.
+
+### `ctl compact` serializes plan-and-apply (A5, 2026-12-18)
+- One `O_CREAT|O_EXCL|O_NOFOLLOW` claim (`<state_dir>/.ctl-compact.claim`, mode 0600) is held
+  across BOTH the plan half and the apply half and released in a `finally`, so a second
+  `ctl compact` on the same state dir refuses loudly naming the holder's pid instead of planning
+  against a tree the first is halfway through applying. Measured on the pre-fix code: two
+  concurrent plan-only calls both returned `written == 4` for one HANDOFF.
+- The claim identifies its holder as `<pid> <kernel start ticks>` and the ticks are COMPARED, so
+  an orphan left by a killed process is RECLAIMED by the next caller and a recycled pid cannot
+  impersonate it — one kill can never make a state dir uncompactable. The claim is also refused
+  as a write target (`--log .ctl-compact.claim` would have put element text into the guard, whose
+  own `finally` would then delete it).
+- The launch stays OUTSIDE the claim deliberately: `Popen` starts a detached helper, and holding
+  the claim past it would serialize the helper's whole life rather than this verb's writes.
+- The limit is stated, not engineered away (**CTL-130**): four `write_atomic` renames are each
+  atomic and the SET is not, so a kill between two can leave a later element unwritten. The plan
+  half is exact-once, so a REFUSAL changes zero bytes and frees the block number it would have
+  spent — the guarantee the review asks for. No journal, no pending files, no replay.
+
+### A `--report` path reaches the agent's prompt (AGC-64, 2026-12-18)
+- `--report` was validated (absolute) and then checked for existence at the end, but its value
+  never reached any prompt. An agent that learned the path only from a caller's brief — or not at
+  all, when the brief named it relatively — could write a complete, high-quality report to a sane
+  location and be stamped `NO-REPORT`: a successful run reported as a missing one, which is the
+  label a controller reads first. The path is now stated in the launched prompt and in the
+  empty-completion continuation, and so in a review's.
+### REVIEW-2026-12-14 units 5-7: compaction and restart (2026-12-18)
+- **`ctl compact`'s STATE rotation measured the wrong text.** The candidate test built
+  `merged[:candidate] + merged[candidate:]`, which is `merged` again — the slice cancels — so every
+  section before the newest was sized at the WHOLE file's length and no candidate could ever
+  qualify: rotation was all-or-nothing, and the pointer prepended afterwards was never counted, so
+  a "rotated" live file could land back over the cap it had just been measured against. It now
+  measures `pointer + merged[candidate:]` (the text actually written, built once and reused) and
+  walks candidates OLDEST-FIRST, because the review's named defect is OVER-rotation.
+- **`ctl-session-dir.sh` refused the honest first session of a fresh checkout.** Containment was
+  already measured on the resolved path, but `realpath -e` fails on components that do not exist
+  yet — and this script's own `mkdir -p` is what creates the sessions root — while the root
+  fallback used the caller's SPELLING, which is the textual comparison the check exists to
+  replace. Both sides resolve with `-m` now. `--id a/b` is refused by name: it joins to
+  `sessions/a/b`, INSIDE the root, so containment cannot see it. Dangling leaf symlinks are still
+  refused by name; resolvable ones are measured by their TARGET.
+- **An unconfirmed `/clear` typed the successor prompt anyway.** `h-claude-new.sh` sent `/clear`,
+  polled for the cleared marker, and on failure printed `WARN` and typed the long successor
+  prompt into whatever state the pane was really in — on a failed clear, the OLD conversation, so
+  a brief written to replace that context was pasted into it. It now exits 8 and sends nothing;
+  re-running it is a plain retry. Exit 8 is new (7 is the per-pane lock) and the header's exit
+  map says so.
+  The Pi path is deliberately UNCHANGED and is not the same defect: `pi_fallback` defaults on and
+  types the prompt on give-up (exit 9) because CTL-113 measured the opposite outcome — refusing
+  there left a pane dead and forced the operator to hand-write the prompt. A prompt may be
+  refused where the pane stays recoverable.
+### The decision file gets the life cycle STATE already has, fired at pre-compaction (AGC-60, 2026-12-17)
+- `ctl decisions` is the verb that EXECUTES a disposition the controller picked. `ctl decisions --state-dir DIR`
+  prints the disposition report for one live `DECISIONS.md` and writes nothing: per entry, `retire` (it retired
+  itself by an `implemented-in:`/`revoked:`/`superseded-by:` LINE or a retired `status:`), `fold-candidate` (its
+  body names a TRACKED path that exists, so the durable knowledge may already live in a doc) or `keep`
+  (everything else, INCLUDING every entry that is merely old). `ctl decisions archive <ID>` rotates exactly ONE
+  retire-class entry, whole and losslessly, into `DECISIONS-archive.md`, and leaves ONE pointer line at the top of
+  the live file naming the archive and the ids moved. There is no bulk form and no `--retired`: a verb that picks
+  its own entrants is the pruner this package exists not to build. Every refusal (an unknown id, a duplicated id,
+  a `keep` or fold-candidate entry, the last remaining entry, a name that leaves the state dir) is decided before
+  the first write, so a refusal leaves both files byte-identical.
+- `ctl compact`'s receipt gains `decision_dispositions`: the same report, computed in the PLANNING half
+  (`write=False`) and ADVISORY by construction — it never refuses because of what an entry says, never writes,
+  and the byte cap is a measurement BESIDE the dispositions, never a trigger. The pre-compaction boundary is the
+  host because that is where the information is; a byte cap fires long after the memory of WHICH entry could go
+  has decayed.
+- hygiene D1's message names the DISPOSITION and the verb: with a retire-class entry present it names the id and
+  `ctl decisions archive <ID>`; when the only finding is old entries it says "age is never a reason -- an entry
+  may need folding into a tracked doc, or nothing". D1 stays report-only, and the test asserts that a run leaves
+  the decision file byte-identical and creates no archive.
+- the entry parser is ctl-hygiene.sh's, literal for literal (`ENTRY_HEADING`, `STATUS_LINE`, `KEY_LINE`,
+  `ENTRY_DATE` and the retired-status vocabulary), and a test compares the module's own pattern strings against
+  the shell file so the two cannot drift.
+- `resume-read.sh` gains NO archive reader: `DECISIONS-archive.md` is not printed, so a successor does not pay for
+  closed decisions forever. The live file's pointer is what a reader follows.
+### One `--` is enough, and the dry run shows the argv (2026-12-16, AGC-54)
+- `remote-gate.sh`'s documented pass-through `[-- extra run-gate args]` could not deliver a LANE-level flag: the wrapper
+  inserted the `--` separator once (for `remote-gate.py`'s own arguments) and the rendered job then put the caller's
+  pass-through words straight after the lane word, i.e. in run-gate's OWN option position, so run-gate refused them
+  (`--shard, --merge-shards, … are assay-only; lane 'r2' has kind 'command'`) and a six-shard launch returned
+  `verdict=ERROR exit_code=2` on every shard. The job now inserts run-gate's end-of-options marker itself
+  (`args+=(-- "${EXTRA[@]}")`, `scripts/netcup/runner/remote-gate.py`), and a caller-supplied leading `--` is stripped
+  in BOTH layers (`remote-gate.sh` after its arg loop, `lane_extra()` in the runner) so the one-marker and the older
+  two-marker spellings resolve to the same `EXTRA` array and the same argv. Both layers are needed: this file is run
+  from its checkout, the runner is snapshotted from `origin/main`. The usage line therefore names the pass-through
+  `[-- extra lane args]`: every word after `--` is a LANE word, and run-gate's own options are the named options
+  (`--base`) -- a run-gate option can no longer ride the pass-through, because the wrapper will not duplicate
+  run-gate's option vocabulary to tell the two apart.
+- `CONTROLLER_REMOTE_DRYRUN=1` now prints the resolved pass-through (`remote-gate.sh: EXTRA [<word>]...`) and the argv
+  it produces (`remote-gate.sh: run-gate argv: <lane> [<--base> <sha>] [<--> <extra...>]`), which is the question a dry
+  run is needed for. The comparison base is printed as the commit the runner hands the job.
+- Tests: `tests/test-remote-gate.sh` (both spellings through the wrapper reaching ONE identical pass-through array, and the three
+  dry-run shapes), `scripts/netcup/tests/test_remote_gate_repos.py::test_one_marker_pass_through_delivers_a_lane_flag`
+  (the argv the rendered job really hands run-gate, whose one-marker assertion fails on the old template), and the
+  existing `test_job_places_bundle_base_before_run_gate_pass_through` still kills
+  `remote-gate-base-after-pass-through` (its mutation target was re-spelled to the new template lines).
+
+### `ctl new` accepts the registry's real rows, and the launch carries the role (2026-12-16, AGC-59 + CTL-127)
+- `ctl-new.py account_labels` accepts a `account-home.py --list` row whose provider and/or home is EMPTY:
+  the real first row is `anthropic:subscription<TAB><TAB>`, so requiring every field non-empty refused
+  EVERY `ctl new` call at line 1, before the caller's account was reached, for every project and account.
+  An absent field stays absent (a placeholder such as `none` was rejected); only a row with an empty LABEL
+  or a field count other than three is refused, and the message names the line AND the rule it broke.
+- The printed launch line now exports `CTX_ROLE=<project>`, and `claude-window.sh` forwards it into the
+  pane beside `RESUME_READ_STATE`/`CTX_STATE_DIR`. A Claude project controller launched by `ctl new`
+  therefore resolves its own role, so the forced-yield allow-list permits `<state>/<role>/plan.yaml` instead
+  of main's (AGC-43); the hook's permitted roots are not widened.
+- Witnesses: `tests/test-ctl-new.sh` (a fixture `--list` in the real shape — both-empty first row, one
+  empty-provider row, one empty-home row, plus an empty-label and a two-field malformed row — and the
+  end-to-end launch on the both-empty row) and `tests/test-claude-window.sh` (the role reaches the pane).
+  `test-claude-window.sh` ran in no lane before this change, so `tests/run-suite.sh` now runs it: a
+  witness the lane never runs can regress silently.
+### AGC-55: a lane is now alive, unique and weighed on measured CPU (2026-12-16)
+- `remote-gate.sh` refuses a second launch of the same `(project_dir, lane)` while the first is LIVE: **exit 79**, naming
+the existing run, its owner and the escape. run-gate keys its in-flight record by that pair and a second caller FOLLOWS
+the first one instead of starting its own container, so both stream one live log and the duplicate looked exactly like
+success. The refusal reads a per-run claim in `$CONTROLLER_HOME/remote-gate-claims/<run>.json` whose owner is a
+CONJUNCTION (pid + `/proc/<pid>/stat` start time + pid namespace + boot id): a foreign namespace or boot reads UNKNOWN and
+counts as live (fail-closed), a same-namespace absent or reused pid reads dead, and a finished claim blocks nobody.
+`--adopt` is the explicit opt-in and says which live run it shares. The run's own record identity (the output directory,
+log path, run directory and the pre-existing-record refusal) joined the run name AGC-56 builds before admission, so a
+duplicate is refused without waiting for a slot.
+- Liveness the CALLER can read (the `suite` lane is silent by construction, so silence is not evidence): the host job
+writes `<utc> phase=<phase> pid=<pid>` every 10 s and the wrapper keeps
+`$CONTROLLER_HOME/remote-gate-liveness/<run>.heartbeat` (also `heartbeat` inside the run directory) with one of four
+states — `working`, `stalled` (the same stamp for `CONTROLLER_REMOTE_HEARTBEAT_STALL_READS` consecutive reads),
+`absent`, `unreachable`. A failed read is never reported as a stalled worker, and a stall is counted in READS, not seconds.
+The final log and the stdout `liveness:` line carry the summary and the record path.
+- Admission gained a CPU term weighed on MEASURED demand: the weights table's optional third column, else the project's
+committed `run-gate.footprint.json` at the judged commit (`cpu_cores.avg_median`, falling back to `max`), against
+`CONTROLLER_REMOTE_CPUS`. `resources.cpus` stays unread: it is the shared environment cap and overstates real demand
+about 3x. An unmeasured lane adds no CPU term and the admission line says `cpu unmeasured (...)`.
+- One exit trap does both: it rewrites the claim with `finished_utc`+`rc` and releases AGC-56's holder records through
+`close_slots --release` (the occupancy record stays advisory; the flock stays the truth), then removes the scratch worktree.
+
 ### Admission occupancy is readable, and the record says who holds it (2026-12-16, AGC-56)
 - New read-only verb `remote-gate.sh status --occupancy [host-alias]`, forwarded unchanged by `ctl gate-slots`. Per host it prints `HELD` (with the holder's pid, run, weight, started_utc and controller home when a record exists) or `FREE` per slot, the transient `admit:` ticket line, and a count; with no alias it reads every host in `CONTROLLER_REMOTE_GATE_HOSTS`. It takes each slot's flock with `-n` and drops it at once, so the read is never an admission and never blocks the next lane.
 - The acquisition loop now writes `<host>.slot<N>.holder` beside each slot it takes (one `KEY=value` per line: pid, run, weight, started_utc, host, slot, controller_home) and `close_slots --release` removes it on release, only in the process that owns the slots. The record is advisory; the flock stays the source of truth, and the reader reports `STALE-RECORD` when a record survives a free flock instead of believing it. A slot file it cannot open is `UNREADABLE`, never `HELD`. The run name is now built before admission so the record can name the run.

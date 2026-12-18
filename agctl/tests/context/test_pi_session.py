@@ -49,11 +49,11 @@ def test_synthetic_pi_session_normalizes_header_model_markers_and_exclusive_usag
     events = read_pi_session_events(FIXTURES / "pi-session-v3.jsonl", "implementer")
 
     assert events == [
-        {"session_id": "synthetic-pi-session", "seq": 0, "type": "session_start", "role": "implementer", "model": "synthetic-model"},
-        {"session_id": "synthetic-pi-session", "seq": 1, "type": "marker", "tag": "orientation_read"},
-        {"session_id": "synthetic-pi-session", "seq": 2, "type": "request", "fresh_input": 10, "cache_read": 0, "cache_write": 3, "output": 4, "prompt_tokens": 13},
-        {"session_id": "synthetic-pi-session", "seq": 3, "type": "marker", "tag": "ready"},
-        {"session_id": "synthetic-pi-session", "seq": 4, "type": "request", "fresh_input": 6, "cache_read": 14, "cache_write": 1, "output": 3, "prompt_tokens": 21},
+        {"session_id": "synthetic-pi-session", "seq": 0, "type": "session_start", "role": "implementer", "model": "synthetic-model", "is_sidechain": False},
+        {"session_id": "synthetic-pi-session", "seq": 1, "type": "marker", "tag": "orientation_read", "is_sidechain": False},
+        {"session_id": "synthetic-pi-session", "seq": 2, "type": "request", "fresh_input": 10, "cache_read": 0, "cache_write": 3, "output": 4, "prompt_tokens": 13, "tool_calls": 0, "is_sidechain": False},
+        {"session_id": "synthetic-pi-session", "seq": 3, "type": "marker", "tag": "ready", "is_sidechain": False},
+        {"session_id": "synthetic-pi-session", "seq": 4, "type": "request", "fresh_input": 6, "cache_read": 14, "cache_write": 1, "output": 3, "prompt_tokens": 21, "tool_calls": 0, "is_sidechain": False},
     ]
     # Pi documents reasoning as already included in output; it is not added again.
     assert events[2]["output"] == 4
@@ -202,7 +202,7 @@ def test_malformed_json_reports_line_number(tmp_path):
 def test_unknown_entry_type_is_ignored_and_pending_assistant_is_not_a_request():
     path = FIXTURES / "pi-session-unknown-entry.jsonl"
     assert read_pi_session_events(path, "reviewer") == [
-        {"session_id": "synthetic-unknown-entry", "seq": 0, "type": "session_start", "role": "reviewer", "model": "synthetic-model"}
+        {"session_id": "synthetic-unknown-entry", "seq": 0, "type": "session_start", "role": "reviewer", "model": "synthetic-model", "is_sidechain": False}
     ]
 
 
@@ -346,3 +346,24 @@ def test_user_text_block_requires_text_and_unknown_message_entries_are_ignored(t
 def test_role_whitespace_is_rejected_without_guessing():
     with pytest.raises(ValueError, match="--role requires a non-empty role"):
         read_pi_session_events(FIXTURES / "pi-session-v3.jsonl", " \t ")
+
+
+def test_pi_states_no_sidechain_on_any_event_and_counts_tool_calls(tmp_path):
+    tool_call = {"type": "toolCall", "toolName": "synthetic-tool", "input": {"redacted": True}}
+    tool_use = _assistant(content=[tool_call], stop_reason="toolUse")
+    plain = _assistant(content="Done.", stop_reason="stop")
+    events = read_pi_session_events(_session_file(tmp_path, _header(), _model(), tool_use, plain),
+                                    "implementer")
+
+    requests = [event for event in events if event["type"] == "request"]
+    assert [request["tool_calls"] for request in requests] == [1, 0]
+    # Pi records no sidechain boundary (measured 2026-12-17 over 12 real sessions), so
+    # the reader states False on every event rather than guessing a flag.
+    assert {event["is_sidechain"] for event in events} == {False}
+    assert all("is_sidechain" in event for event in events)
+
+
+def test_pi_fixture_events_all_state_the_single_chain_and_their_tool_call_counts():
+    events = read_pi_session_events(FIXTURES / "pi-session-v3.jsonl", "implementer")
+    assert all(event["is_sidechain"] is False for event in events)
+    assert [event["tool_calls"] for event in events if event["type"] == "request"] == [0, 0]

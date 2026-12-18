@@ -13,7 +13,7 @@
 #
 # **It plans by default and writes only with `--apply`.** A restart is destructive in a way a
 # report is not: it ends a session that may be mid-turn. Every other verb in this kit that writes
-# plans first (`agctl auth reseed`, `ctl compact`), and a limit-driven restart deserves the same
+# plans first (`agctl auth`, `ctl compact`), and a limit-driven restart deserves the same
 # respect -- the operator can see WHAT would happen before it does.
 #
 # **The decisions are NOT re-implemented here.** This script reads the allowance the caller

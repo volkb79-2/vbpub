@@ -1642,6 +1642,43 @@ class TestRenderedInstaller:
         assert "/run/lock/ciu-enroll-authorized-keys.lock" in changes
         assert "CIU-237" in backlog
 
+    def test_ciu237_documents_the_ciu_writer_boundary_and_drops_the_over_promise(self):
+        """CIU-237's close condition, as a grep witness rather than an intention.
+
+        CIU cannot serialize the target account's own writes, so the documents
+        state (i) the lock serializes CIU writers only, (ii) the
+        final-check-to-`os.replace` race and its possible lost update, (iii) the
+        root-owned `/run/lock` host requirement, and (iv) nothing that promises
+        no concurrent change can be lost. The absence assertions are the grep
+        that shows the old over-promise CLAUSE is gone: a changelog that quotes
+        the promise while saying it was removed is not a promise.
+        """
+        spec = re.sub(
+            r"\s+", " ",
+            (CIU_ROOT / "docs" / "SPEC.md").read_text(encoding="utf-8"),
+        )
+        consumers = re.sub(
+            r"\s+", " ",
+            (CIU_ROOT / "docs" / "CONSUMERS.md").read_text(encoding="utf-8"),
+        )
+        changes = re.sub(
+            r"\s+", " ", (CIU_ROOT / "CHANGES.md").read_text(encoding="utf-8"),
+        )
+
+        for document in (spec, consumers):
+            assert "serializes CIU writers only" in document
+            assert "between the final check and atomic replacement can be lost" in document
+            assert "lost update" in document
+            assert "root-owned" in document and "not writable" in document
+            assert "cannot be lost" not in document
+            assert "no concurrent change" not in document
+        for document in (spec, consumers, changes):
+            assert "`/run/lock/ciu-enroll-authorized-keys.lock`" in document
+            # The over-promise was this CLAUSE, so the witness is the clause itself
+            # (a changelog quoting the promise as removed is not a promise).
+            assert "serializes updates and preserves unrelated bytes" not in document
+        assert "serializes CIU's own writes only" in changes
+
     def test_enroll_help_lists_exactly_the_ki24_flag_set(self):
         result = subprocess.run(
             [sys.executable, str(self.GET_PY), "enroll", "--help"],
@@ -1682,19 +1719,54 @@ class TestRenderedInstaller:
         assert "--extra-asset" in argv
         assert argv[argv.index("--extra-asset") + 1] == "get.py"
 
+    def test_release_coverage_gate_runs_the_registered_run_gate_lane(self):
+        """CIU-225: the coverage gate declares the lane, not a retired cmru verb.
+
+        The subject is `cmru.toml`'s `[steps.run-tests]`; `run-gate.toml` is read
+        only to prove the named lane is the lane this repository declares. That the
+        INSTALLED run-gate actually provides it (`run-gate --list` naming `ciu-gate`)
+        is a release-host fact, not something a unit test can read without running
+        a binary from the host it is meant to judge.
+        """
+        project = tomllib.loads((CIU_ROOT / "cmru.toml").read_text(encoding="utf-8"))
+        run_gate = tomllib.loads((CIU_ROOT / "run-gate.toml").read_text(encoding="utf-8"))
+        commands = project["steps"]["run-tests"]["commands"]
+        assert len(commands) == 2
+        coverage = commands[0]
+        assert coverage["argv"] == [
+            "run-gate",
+            "ciu-gate",
+            "--base",
+            "origin/main",
+        ], (
+            "CIU-225: the coverage gate must run the registered lane; a cmru verb here "
+            "is what cmru is retiring (KI-191)"
+        )
+        # PKG-10 residue: the lane DELEGATES its comparison base, and a CMRU release
+        # candidate is a durable branch with NO upstream to derive it from, so run-gate
+        # refused with `reason no-base` (exit 3) until this step named one.
+        base = coverage["argv"][coverage["argv"].index("--base") + 1]
+        assert base == "origin/main"
+        assert not re.fullmatch(r"[0-9a-f]{7,40}", base), (
+            "the base must be a REF, never a SHA: the candidate's own fetch leaves "
+            "`origin/main` at the commit the candidate was cut from, so the ref follows "
+            "every later release while a recorded SHA goes stale"
+        )
+        assert coverage["cwd"] == "."
+        assert "ciu-gate" in run_gate["lanes"], "the named lane must be declared here"
+        assert run_gate["lanes"]["ciu-gate"]["assay_lane"] == "ciu-gate"
+        assert run_gate["lanes"]["ciu-gate"]["environment"] == "tester-unified"
+
     def test_release_enroll_lane_uses_isolated_tester_gate_dind(self):
         project = tomllib.loads((CIU_ROOT / "cmru.toml").read_text(encoding="utf-8"))
         run_gate = tomllib.loads((CIU_ROOT / "run-gate.toml").read_text(encoding="utf-8"))
         commands = project["steps"]["run-tests"]["commands"]
         assert len(commands) == 2
-        coverage_argv = commands[0]["argv"]
-        assert coverage_argv[:5] == ["cmru", "tester-gate", "--cwd", ".", "--"]
-        assert coverage_argv[5:7] == ["bash", "-c"]
-        assert coverage_argv[7] == (
-            "/opt/tester-venv/bin/python scripts/check_run_gate_wheel.py && "
-            "exec /opt/tester-venv/bin/python run-ciu-tests.py"
-        )
         argv = commands[1]["argv"]
+        # KNOWN, NAMED GAP: CIU-225's enroll half is still open (the isolated
+        # Docker daemon is the P-core-11 design note's decision), so this command
+        # deliberately still names the verb cmru is retiring. Pinned HERE so
+        # closing it has to change a test instead of drifting unnoticed.
         assert argv[:5] == ["cmru", "tester-gate", "--cwd", ".", "--enable-docker"]
         assert argv[5:8] == ["--", "bash", "-c"]
         assert argv[8] == (

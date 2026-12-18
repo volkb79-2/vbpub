@@ -58,10 +58,17 @@ CLOSED_PUBLIC_VALUES = {
     "shared_image_tags",
     "--allow-shared-tag",
     "DRY_RUN_SAFE",
+    # CIU-248: the offline declaration a root commits, and the explicit
+    # host-lane flag a consumer types.
+    "offline = true",
+    "--online",
     "requires_worktree_mount",
     "stack",
     "service",
     "workdir",
+    # CIU-226: the defaults-side hook lockdown a consumer types in
+    # `[<root>.required_hooks]`.
+    "required_hooks",
     # provenance closed vocabularies (S17.3/S17.5, CIU-39)
     "vendor-pinned",
     "vendor_images",
@@ -85,6 +92,13 @@ CLOSED_PUBLIC_VALUES = {
     "recovery-required",
     # terminal removal status
     "removed",
+    # named operational modes (CIU-249)
+    "modes",
+    "default_mode",
+    "compose_templates",
+    "repeat",
+    "refuse",
+    "--mode",
     # recovery statuses
     "checkout-incomplete",
     "env-generation-failed",
@@ -219,6 +233,34 @@ def test_every_closed_public_value_appears_in_the_documents():
     assert missing == []
 
 
+def test_the_documented_required_hooks_example_passes_the_shipped_validator():
+    """A-270 corollary (CIU-226): the paste-able ``required_hooks`` example must
+    not only parse — it must pass the SHIPPED shape validator, so the documents
+    cannot describe a declaration ciu refuses."""
+    consumers = REPO_ROOT / "docs" / "CONSUMERS.md"
+    examples = [b for b in _toml_blocks(consumers) if "required_hooks" in b]
+    assert examples, "CONSUMERS.md must carry a paste-able required_hooks example"
+    for block in examples:
+        parsed = config_model.parse_toml_string(block, "CONSUMERS.md CIU-226")
+        roots = [value for key, value in parsed.items() if key != "state"]
+        assert roots, "the example must declare a stack root table"
+        for root_table in roots:
+            config_model.validate_required_hooks(root_table)
+
+
+def test_the_documented_mode_example_is_a_valid_declaration():
+    """A-270 corollary (CIU-249): the paste-able mode example must not only
+    parse — it must pass the SHIPPED mode validator, so the documents cannot
+    describe a declaration ciu refuses."""
+    consumers = REPO_ROOT / "docs" / "CONSUMERS.md"
+    examples = [b for b in _toml_blocks(consumers) if "deploy.modes" in b]
+    assert examples, "CONSUMERS.md must carry a paste-able [deploy.modes] example"
+    for block in examples:
+        parsed = config_model.parse_toml_string(block, "CONSUMERS.md CIU-249")
+        config_model.validate_declared_features(parsed, {})
+        assert config_model.resolve_mode(parsed) is not None
+
+
 def test_new_v7_workflows_are_explained_in_all_three_user_documents():
     readme, design, consumers = (
         doc.read_text(encoding="utf-8") for doc in DOCS
@@ -335,9 +377,10 @@ def test_workspace_identity_spec_keeps_export_and_authority_distinct():
 def test_release_gate_child_env_uses_repo_sources_and_matches_the_assay_lane(
     monkeypatch, tmp_path,
 ):
-    """The release gate (`cmru tester-gate -- run-ciu-tests.py`) runs in an image whose
-    installed cmru predates installer extensions; the pytest child must therefore put the
-    repo's own sources first, resolved from the script (not the cwd), as assay.toml does."""
+    """`run-ciu-tests.py` (the 100% helper for a local or manual full run; CIU-225 moved
+    the RELEASE step onto `run-gate ciu-gate`) must put the repo's own sources first,
+    resolved from the script (not the cwd), as assay.toml does — so an image whose
+    installed cmru predates installer extensions cannot shadow them."""
     monkeypatch.chdir(tmp_path)
     helper = runpy.run_path(str(REPO_ROOT / "run-ciu-tests.py"))
     env = helper["child_env"]({"PYTHONPATH": "/ambient", "KEEP": "1"})

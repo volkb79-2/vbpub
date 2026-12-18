@@ -1,0 +1,11 @@
+{"type":"user","sessionId":"synthetic-lifetime-session","isSidechain":false,"message":{"role":"user","content":"AGCTL_STATE v1 orientation_read"}}
+{"type":"assistant","sessionId":"synthetic-lifetime-session","isSidechain":false,"message":{"id":"lifetime-msg-1","role":"assistant","model":"synthetic-lifetime-model","content":"redacted","usage":{"input_tokens":10,"output_tokens":1}}}
+{"type":"user","sessionId":"synthetic-lifetime-session","isSidechain":false,"message":{"role":"user","content":"AGCTL_STATE v1 ready"}}
+{"type":"file-history-snapshot","sessionId":"synthetic-lifetime-session","snapshot":{"synthetic":true}}
+{"type":"assistant","sessionId":"synthetic-lifetime-session","isSidechain":false,"message":{"id":"lifetime-msg-2","role":"assistant","model":"synthetic-lifetime-model","content":[{"type":"tool_use","name":"synthetic-tool","input":{"redacted":true}},{"type":"tool_use","name":"synthetic-tool","input":{"redacted":true}}],"usage":{"input_tokens":20,"cache_read_input_tokens":10,"cache_creation_input_tokens":0,"output_tokens":2}}}
+{"type":"user","sessionId":"synthetic-lifetime-session","isSidechain":false,"message":{"role":"user","content":"AGCTL_STATE v1 preparing_handoff"}}
+{"type":"user","sessionId":"synthetic-lifetime-session","isSidechain":false,"message":{"role":"user","content":"AGCTL_STATE v1 handoff_complete"}}
+{"type":"assistant","sessionId":"synthetic-lifetime-session","isSidechain":true,"message":{"id":"lifetime-sub-msg-1","role":"assistant","model":"synthetic-lifetime-model","content":[{"type":"tool_use","name":"synthetic-tool","input":{"redacted":true}}],"usage":{"input_tokens":5,"output_tokens":1}}}
+{"type":"user","sessionId":"synthetic-lifetime-session","isSidechain":true,"message":{"role":"user","content":"AGCTL_STATE v1 handoff_complete"}}
+{"type":"assistant","sessionId":"synthetic-lifetime-session","isSidechain":false,"message":{"id":"lifetime-msg-3","role":"assistant","model":"synthetic-lifetime-model","content":"redacted","usage":{"input_tokens":30,"output_tokens":3}}}
+{"type":"user","sessionId":"synthetic-lifetime-session","isSidechain":false,"message":{"role":"user","content":"AGCTL_STATE v1 handoff_complete"}}

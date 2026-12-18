@@ -80,7 +80,16 @@ def _load(name: str, filename: str) -> Any:
     if spec is None or spec.loader is None:
         raise SystemExit(f"ctl-relaunch-run: cannot load {filename}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # REGISTERED BEFORE EXECUTION, as the import machinery itself does: the loaded file may look
+    # itself up in sys.modules while it imports (ctl-compact.py does, under SHARED_MODULE_NAME),
+    # and an empty registry turns that into a KeyError that kills the verb before main().
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        # A failed load is not a module; drop it so the next caller cannot get a partial one.
+        sys.modules.pop(name, None)
+        raise
     return module
 
 

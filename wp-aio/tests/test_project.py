@@ -15,48 +15,95 @@ import yaml
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
-from hooks.validate_public_host import validate_config  # noqa: E402
+from hooks.validate_public_host import run, validate_config  # noqa: E402
 
 DEFAULTS = PROJECT / "ciu.defaults.toml.j2"
 COMPOSE = PROJECT / "ciu.compose.yml.j2"
 GLOBAL = PROJECT / "ciu.global.defaults.toml.j2"
-TRACKED_TEMPLATES = (COMPOSE, DEFAULTS, GLOBAL)
+INIT_OVERLAY = PROJECT / "ciu.compose.init.yml.j2"
+CONFIGURE_OVERLAY = PROJECT / "ciu.compose.configure.yml.j2"
+BOOTSTRAP_ENV = PROJECT / "bootstrap.env"
+HOOKS = tuple(path for path in sorted((PROJECT / "hooks").iterdir()) if path.is_file())
+# Every tracked file a credential could be committed INTO, not just the three
+# the guard was written for: the mode overlays and bootstrap.env are exactly
+# where a "temporary" literal is tempting, and the hooks run the secrets.
+TRACKED_TEMPLATES = (COMPOSE, DEFAULTS, GLOBAL, INIT_OVERLAY, CONFIGURE_OVERLAY, BOOTSTRAP_ENV) + HOOKS
 
 _WP_SALT_NAMES = {
     f"{prefix}_{suffix}"
     for prefix in ("AUTH", "SECURE_AUTH", "LOGGED_IN", "NONCE")
     for suffix in ("KEY", "SALT")
 }
-_ASSIGNMENT = re.compile(r"""(?im)^\s*(?P<name>[A-Za-z0-9_.-]+)\s*[:=]\s*[\"'](?P<value>[^\"']*)[\"']""")
+# TOML, Compose's env mapping, shell `NAME=value` and `export NAME=value` are
+# the four forms a committed secret takes here; the old quoted-TOML-only pattern
+# matched exactly one of them.
+_ASSIGNMENT = re.compile(
+    r"(?im)^[ \t]*(?:export[ \t]+)?(?P<name>[A-Za-z0-9_.][A-Za-z0-9_.-]*)[ \t]*[:=][ \t]*(?P<value>.+)$"
+)
 _DEFINE_SALT = re.compile(
-    r"""define\s*\(\s*['\"](?:AUTH|SECURE_AUTH|LOGGED_IN|NONCE)_(?:KEY|SALT)['\"]\s*,\s*['\"]([^'\"]+)['\"]""",
+    r"define\s*\(\s*['\"](?:AUTH|SECURE_AUTH|LOGGED_IN|NONCE)_(?:KEY|SALT)['\"]\s*,\s*['\"]([^'\"]+)['\"]",
     re.IGNORECASE,
 )
-_DYNAMIC_VALUE = re.compile(r"\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|{{.*?}}")
+_DYNAMIC_VALUE = re.compile(r"\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|\$\([^)]*\)|{{.*?}}")
+
+
+def _is_credential_name(name: str) -> bool:
+    """True for a PASSWORD or a WordPress salt -- and NOT for an account name.
+
+    The shipped account default (`siteowner`) is a policy value the operator
+    overrides, not a credential: flagging it would make the guard refuse the
+    documented configuration while catching nothing.
+    """
+    bare = name.upper().removeprefix("WORDPRESS_")
+    return bare in _WP_SALT_NAMES or bool(re.search(r"(?:PASS|PASSWD|PASSWORD)", bare))
+
+
+# The image runs as root and its entrypoint `tar --owner=33 --group=33` into
+# /var/www/html, then chmods and reads files it no longer owns. Measured on an
+# EMPTY volume with the shipped set: 3715 "Operation not permitted" and 3715
+# "Permission denied", no wp-config, and the container never became healthy;
+# FOWNER alone fixes the chmods and DAC_OVERRIDE is what lets root read the
+# 0600 wp-config. CHOWN creates the copy; the other four are the pre-existing
+# runtime contract.
+_VOLUME_PREPARATION_CAPS = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "NET_BIND_SERVICE", "SETGID", "SETUID")
+_VOLUME_PREPARATION_MESSAGE = (
+    "wordpress must carry CHOWN, DAC_OVERRIDE, FOWNER, NET_BIND_SERVICE, SETGID and SETUID "
+    "so it can prepare a fresh volume"
+)
+
+
+def _literal_secret_lines(text: str) -> list[int]:
+    """1-based line numbers whose assignment is a literal password or salt."""
+    findings: list[int] = []
+    for match in _ASSIGNMENT.finditer(text):
+        name = match.group("name")
+        value = match.group("value").strip()
+        # A TOML inline table (`admin_password = { directive = ... }`) and a
+        # Compose list are declarations, not values.
+        if value.startswith(("{", "[")):
+            continue
+        if _DYNAMIC_VALUE.search(value):
+            continue
+        if _is_credential_name(name):
+            findings.append(text.count("\n", 0, match.start()) + 1)
+    for match in _DEFINE_SALT.finditer(text):
+        if not _DYNAMIC_VALUE.search(match.group(1)):
+            findings.append(text.count("\n", 0, match.start()) + 1)
+    return findings
 
 
 def _literal_secret_findings() -> list[str]:
     findings: list[str] = []
     for path in TRACKED_TEMPLATES:
-        text = path.read_text(encoding="utf-8")
-        for match in _ASSIGNMENT.finditer(text):
-            name = match.group("name").upper().removeprefix("WORDPRESS_")
-            is_salt = name in _WP_SALT_NAMES
-            is_admin_credential = "ADMIN" in name and any(
-                word in name for word in ("PASSWORD", "PASS", "USERNAME", "USER")
-            )
-            if (is_salt or is_admin_credential) and not _DYNAMIC_VALUE.search(match.group("value")):
-                findings.append(f"{path.name}:{text.count(chr(10), 0, match.start()) + 1}")
-        for match in _DEFINE_SALT.finditer(text):
-            if not _DYNAMIC_VALUE.search(match.group(1)):
-                findings.append(f"{path.name}:{text.count(chr(10), 0, match.start()) + 1}")
+        for line in _literal_secret_lines(path.read_text(encoding="utf-8")):
+            findings.append(f"{path.name}:{line}")
     return findings
 
 
 _LITERAL_SECRET_FINDINGS = _literal_secret_findings()
 assert not _LITERAL_SECRET_FINDINGS, (
-    "tracked templates must not contain literal WordPress salts or admin credentials: "
-    + ", ".join(_LITERAL_SECRET_FINDINGS)
+    "tracked templates, bootstrap.env and hooks must not contain literal WordPress passwords "
+    "or salts: " + ", ".join(_LITERAL_SECRET_FINDINGS)
 )
 
 
@@ -110,6 +157,9 @@ def _assert_contract(compose: dict[str, Any]) -> None:
         for key, value in environment.items()
     ), "wordpress WP_HOME/WP_SITEURL must not use http"
 
+    caps = set(wordpress.get("cap_add", []))
+    assert set(_VOLUME_PREPARATION_CAPS) <= caps, _VOLUME_PREPARATION_MESSAGE
+
     health_test = wordpress.get("healthcheck", {}).get("test", [])
     health_script = " ".join(str(part) for part in health_test)
     assert "mysqli_connect(" in health_script and all(
@@ -125,8 +175,56 @@ def test_rendered_compose_contract() -> None:
     _assert_contract(_compose())
 
 
+def test_wordpress_service_carries_the_volume_preparation_caps() -> None:
+    """On a FRESH volume the root entrypoint tar/chmods/reads as a non-owner."""
+    wordpress = _compose()["services"]["wordpress"]
+    assert wordpress["cap_drop"] == ["ALL"]
+    assert set(_VOLUME_PREPARATION_CAPS) <= set(wordpress["cap_add"]), _VOLUME_PREPARATION_MESSAGE
+
+
 def test_tracked_templates_have_no_literal_wordpress_secrets() -> None:
-    assert not _literal_secret_findings(), "tracked templates must not contain literal WordPress salts or admin credentials"
+    assert not _literal_secret_findings(), (
+        "tracked templates, bootstrap.env and hooks must not contain literal "
+        "WordPress passwords or salts"
+    )
+
+
+def test_the_secret_guard_scans_every_tracked_source_that_could_carry_one() -> None:
+    """A guard that reads three files certifies everything else as clean."""
+    expected = {COMPOSE, DEFAULTS, GLOBAL, INIT_OVERLAY, CONFIGURE_OVERLAY, BOOTSTRAP_ENV}
+    assert HOOKS, "the hooks directory is where the secrets are USED, so it must be scanned"
+    missing = sorted(path.name for path in (expected | set(HOOKS)) - set(TRACKED_TEMPLATES))
+    assert missing == [], f"the secret guard does not scan: {missing}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        'WP_AIO_ADMIN_PASSWORD=literal\n',
+        'export WP_AIO_ADMIN_PASSWORD=literal\n',
+        'WP_AIO_DB_PASSWORD: "literal"\n',
+        "admin_password = 'literal'\n",
+        'WORDPRESS_AUTH_KEY="literal"\n',
+        "define('AUTH_KEY', 'literal');\n",
+    ),
+)
+def test_the_secret_guard_recognises_a_literal_credential_in_every_form(text: str) -> None:
+    """A shell/env assignment was invisible to the quoted-TOML-only pattern."""
+    assert _literal_secret_lines(text) == [1], f"the guard missed a literal credential: {text!r}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    (
+        'WP_AIO_ADMIN_USER: "siteowner"\n',
+        "admin_password = { directive = \"GEN_LOCAL:wp_aio/admin_password\", mode = \"0600\" }\n",
+        'WP_AIO_ADMIN_PASSWORD: "${WP_AIO_ADMIN_PASSWORD:?CIU admin secret is required}"\n',
+        '# WP_AIO_ADMIN_PASSWORD=literal in a comment, not an assignment\n',
+    ),
+)
+def test_the_secret_guard_does_not_flag_an_account_name_or_a_reference(text: str) -> None:
+    """A refusal must not fire on a legitimate state: the account is not a credential."""
+    assert _literal_secret_lines(text) == [], f"the guard flagged something legitimate: {text!r}"
 
 
 def test_contract_oracle_rejects_each_forbidden_mutation() -> None:
@@ -152,6 +250,8 @@ def test_contract_oracle_rejects_each_forbidden_mutation() -> None:
         ("wordpress config must define DISALLOW_FILE_EDIT as true", lambda c: c["services"]["wordpress"]["environment"].pop("WORDPRESS_CONFIG_EXTRA")),
         ("wordpress WP_HOME/WP_SITEURL must not use http", lambda c: c["services"]["wordpress"]["environment"].update({"WP_HOME": "http://example.test"})),
         ("wordpress healthcheck must verify database connectivity", lambda c: c["services"]["wordpress"]["healthcheck"].update(test=["CMD", "php", "-r", "exit(0);"])),
+        (_VOLUME_PREPARATION_MESSAGE, lambda c: c["services"]["wordpress"]["cap_add"].remove("DAC_OVERRIDE")),
+        (_VOLUME_PREPARATION_MESSAGE, lambda c: c["services"]["wordpress"]["cap_add"].remove("FOWNER")),
     )
     for message, mutate in cases:
         candidate = copy.deepcopy(baseline)
@@ -180,6 +280,31 @@ def test_public_host_must_be_a_bare_hostname() -> None:
     config = _config()
     config["wp_aio"]["public_host"] = "https://wp-aio.example.test/path"
     assert validate_config(config, None)
+
+
+def test_the_pre_compose_hook_refuses_an_invalid_public_host() -> None:
+    """`run` is what `ciu up` calls; `validate_config` only runs inside `ciu check`.
+
+    A `PUBLIC_FQDN` carrying a port renders ``Host(`wp-aio.example.test:443`)``,
+    a rule traefik cannot parse, and an unparseable rule DISCARDS THE WHOLE
+    ROUTER -- so the site answers 404 on every host while `configure` still
+    writes an ok receipt. Parsing the config is not validating it: the hook must
+    abort `ciu up` before compose rendering.
+    """
+    for bad in ("example.test:443", "https://example.test/path", "two words.example"):
+        with pytest.raises(ValueError) as refused:
+            run({"wp_aio": {"public_host": f"wp-aio.{bad}"}}, None)
+        assert "wp_aio.public_host" in str(refused.value), refused.value
+        assert bad in str(refused.value), (
+            f"the refusal must name the offending value: {refused.value}"
+        )
+    with pytest.raises(ValueError) as refused:
+        run({"wp_aio": {"public_host": "wp-aio.example.test",
+                        "public_hosts": "good.example bad.example:8443"}}, None)
+    assert "public_hosts" in str(refused.value), refused.value
+    # The legitimate state must not be refused: a healthy config passes untouched.
+    assert run({"wp_aio": {"public_host": "wp-aio.example.test",
+                           "public_hosts": "a.example b.example"}}, None) == {}
 
 
 def test_root_marker_is_an_independent_no_certificate_root() -> None:

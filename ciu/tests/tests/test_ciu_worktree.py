@@ -4178,13 +4178,13 @@ class TestStructuredControlDocuments:
         }]
         latest = [{**initial[0], "bytes": 1080}]
 
-        assert worktree._ignored_state_changed(
+        assert worktree._ignored_state_changes(
             initial, latest, checkout=record.git_worktree_path, record=leased
-        ) is False
-        assert worktree._ignored_state_changed(
+        ) == []
+        assert worktree._ignored_state_changes(
             initial, latest, checkout=record.git_worktree_path,
             record=worktree.release_lease(leased),
-        ) is True
+        )
 
     @pytest.mark.parametrize(
         ("initial", "latest", "changed"),
@@ -4223,9 +4223,9 @@ class TestStructuredControlDocuments:
     def test_ignored_inventory_refuses_only_appearance_growth_or_class_change(
         self, tmp_repo, initial, latest, changed
     ):
-        assert worktree._ignored_state_changed(
+        assert bool(worktree._ignored_state_changes(
             initial, latest, checkout=tmp_repo, record=None
-        ) is changed
+        )) is changed
 
     def test_physical_cleanup_owner_uses_resolver_when_facts_are_absent(
         self, tmp_repo, monkeypatch
@@ -5570,7 +5570,7 @@ class TestPermissionRemovalRetry:
         assert str(checkout) in remaining
 
     def test_detached_checkout_offers_paths_without_an_unusable_branch_command(
-        self, tmp_repo, monkeypatch
+        self, tmp_repo, write_instance_facts, monkeypatch
     ):
         ignore = tmp_repo / ".gitignore"
         ignore.write_text(
@@ -5582,6 +5582,14 @@ class TestPermissionRemovalRetry:
         assert _git(
             ["worktree", "add", "--detach", str(checkout), "main"], tmp_repo
         ).returncode == 0
+        # CIU-229 item 2: a record-less checkout whose committed CIU root has no
+        # readable generated identity is refused ONCE before any clean. This test
+        # is about the permission-retry document, so its root carries the
+        # readable identity a provisioned root would have.
+        write_instance_facts(
+            checkout, instance_id="detach1", network="detach1-network",
+            repo_root=str(checkout), physical_repo_root=str(checkout),
+        )
         blocked = checkout / "locked"
         blocked.mkdir()
         (blocked / "payload").touch()
@@ -6879,7 +6887,7 @@ class TestPermissionRemovalRetry:
         assert _git(["show-ref", "--verify", f"refs/heads/{record.branch}"], tmp_repo).returncode != 0
 
     def test_unrecorded_checkout_gets_temporary_durable_removal_evidence(
-        self, tmp_repo, monkeypatch
+        self, tmp_repo, write_instance_facts, monkeypatch
     ):
         from ciu import engine
 
@@ -6894,6 +6902,13 @@ class TestPermissionRemovalRetry:
         assert _git(
             ["worktree", "add", "-b", branch, str(checkout), "main"], tmp_repo
         ).returncode == 0
+        # CIU-229 item 2 refuses a record-less checkout whose committed CIU root
+        # has no readable generated identity before any clean; this test is about
+        # the temporary durable evidence, so its root is identity-readable.
+        write_instance_facts(
+            checkout, instance_id="unrec1", network="unrec1-network",
+            repo_root=str(checkout), physical_repo_root=str(checkout),
+        )
         blocked = checkout / "locked"
         blocked.mkdir()
         (blocked / "payload").write_text("state", encoding="utf-8")
@@ -7086,11 +7101,20 @@ class TestRemovalBranchSafety:
             ["rev-parse", "--verify", f"refs/heads/{record.branch}"], tmp_repo
         ).returncode == 0
 
-    def test_rm_reports_detached_branch_as_skipped(self, tmp_repo, monkeypatch):
+    def test_rm_reports_detached_branch_as_skipped(
+        self, tmp_repo, write_instance_facts, monkeypatch
+    ):
         target = tmp_repo.parent / "detached-remove"
         assert _git(
             ["worktree", "add", "--detach", str(target), "main"], tmp_repo
         ).returncode == 0
+        # CIU-229 item 2 refuses a record-less checkout whose committed CIU root
+        # has no readable generated identity before any clean; this test is about
+        # the detached branch outcome, so its root is identity-readable.
+        write_instance_facts(
+            target, instance_id="detach2", network="detach2-network",
+            repo_root=str(target), physical_repo_root=str(target),
+        )
         exclude = tmp_repo / ".git" / "info" / "exclude"
         exclude.write_text(exclude.read_text(encoding="utf-8") + "\n.assay/\n", encoding="utf-8")
         state = target / ".assay" / "progress.jsonl"
@@ -7317,7 +7341,7 @@ class TestRemovalHelpers:
             tmp_repo, checkout, None, keep_branch=False, delete_branch=False
         )
         assert plan["outcome"] == "kept-unmerged"
-        assert plan["reason"] == "no local base branch proves this tip merged"
+        assert plan["reason"] == "no base branch proves this tip merged"
 
         monkeypatch.setattr(worktree, "_default_branch", lambda *_args: "deleted-base")
         plan = worktree._branch_removal_plan(

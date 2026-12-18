@@ -114,12 +114,22 @@ documentation is cheaper than re-deriving the operator's intent per route.
 
 "Which services can this harness even speak to" is a property of the **pair**, not of the
 route and not of the provider. A route listing `harnesses = [...]` is a claim; the table
-decides whether the claim is possible, at load, naming the accepted pairs. Only pairs an
-adapter actually exercised are enabled, because protocol compatibility alone proves nothing:
-an `openai-completions`-shaped endpoint that accepts a request is not evidence that a
-harness's stream parser, resume handling and outcome classifier work against that provider.
+decides whether the claim is possible, at load, naming the accepted pairs. The one
+`HARNESS_DIALECTS` table in `capability.py` owns these claims: Pi accepts `openai-codex` and
+`openai-compatible`, Claude Code accepts `anthropic` and `openai-compatible`, and Codex has no
+enabled pair in this milestone. Protocol compatibility alone proves nothing: an
+`openai-completions`-shaped endpoint that accepts a request is not evidence that a harness's
+stream parser, resume handling and outcome classifier work against that provider.
 
-Rejected alternative: trusting config and letting a bad pair fail at launch. That converts a
+Provider validation needs the dialect names used by at least one pair, so `DIALECT_NAMES` is
+derived from `HARNESS_DIALECTS` rather than maintained as a second literal. This is the boundary
+that prevents a supported pair from being rejected by provider loading. Route loading still
+checks the specific `(harness, provider.api_dialect)` pair; a provider's protocol is not a blanket
+capability for every harness. The effort vocabulary is independent and is not widened by this
+change. The [harness matrix](HARNESSES.md#1-launch-and-drive-a-session) records both surfaces.
+
+Rejected alternatives: duplicating the dialect list would let provider validation drift from
+the pair claims; trusting route configuration and letting a bad pair fail at launch converts a
 synchronous, cheap refusal into a run that burns quota to discover the mismatch.
 
 ## Credentials: inherited environment first, optional file second (DESIGN §5.1)
@@ -292,10 +302,11 @@ counted per line. The committed fixture used to carry no `message.id` at all, so
 existed for coverage to flag this.
 
 **Placeholders are not model switches.** Claude writes API-error and empty entries with
-`message.model: "<synthetic>"` and zero usage, and about half are not flagged
-`isApiErrorMessage`; 6 of 64 real session files begin with one. Such an entry carries no model
-identity, so it is skipped before the one-model assertion and never prices the session. A real
-model change is still refused: a normalized observer session has one model.
+`message.model: "<synthetic>"` and zero usage, and **17%** are not flagged `isApiErrorMessage`
+(measured 2026-12-17: 17 of 98 such rows across 65 real session files — AGC-58 corrected the old
+"about half"); 6 of those 65 files begin with one. Such an entry carries no model identity, so
+it is skipped before the one-model assertion and never prices the session. A real model change
+is still refused: a normalized observer session has one model.
 
 **A transcript begins warm, so the caller names the segment.** Claude reuses a cached system
 prompt across sessions, so a real transcript's first request is warm (measured `input 2 /
@@ -337,3 +348,76 @@ Advice can report an urgent headroom condition without a calibrated economic mod
 economic recommendation remains advisory. Existing harness policy is the only hard limit.
 Unknown pending input, growth samples, successor cost or cache miss rate carries an explicit
 unavailable reason. No model result writes state, reads a live session, or contacts a provider.
+
+### Sidechain scoping: `is_sidechain` on every event, and where its value comes from
+
+A consumer that compares lifetimes needs to know whether a span belongs to a subagent or to the
+agent that dispatched it, because pooling the two measures a distribution nobody runs. Both
+readers therefore put `is_sidechain` on EVERY canonical event, including `session_start` and
+every marker, not only on requests.
+
+**Claude's value is the entry's own flag, not a heuristic.** MEASURED 2026-12-17 on this host's
+transcripts, keys only: a MAIN transcript carries `isSidechain: false` on its `user`,
+`assistant`, `system` and `attachment` entries and no such key on its filler entries
+(`file-history-snapshot`, `mode`, `api-request`, ...); a SUBAGENT transcript (Claude writes them
+as `<sessionId>/subagents/agent-*.jsonl` beside the session, 984 files here) carries
+`isSidechain: true` on those same four types. Absence therefore means "not sidechain traffic",
+which is the only reading the file supports, and a present value that is not a boolean is
+refused with its line rather than read as truthy. `session_start` takes the flag of the first
+entry in the observed segment that states one, so a subagent transcript's own start says `true`;
+one response may not mix sidechain and main-chain line groups, because that would make one
+request's scoping a guess.
+
+**Pi has no such flag, and the adapter says so.** MEASURED 2026-12-17 over 12 real Pi v3 session
+files (3,433 records): the entry types are `session`, `model_change`, `thinking_level_change`,
+`message`, `context_edit`, `custom_message` and `compaction`, and no key marks a subagent, a
+separate chain or a thread. The only parent-like key is `parentId`, the entry-tree link INSIDE
+one session; a tool call is a `toolCall` block on the finalized assistant message with its
+`toolResult` message beside it. Pi therefore emits `is_sidechain: false` on every event and a
+consumer partitioning on it gets one Pi chain. Reporting `false` here is a measured negative, not
+a default: the reader's docstring carries the same measurement.
+
+Requests also carry `tool_calls`, so an interval's tool count is measured rather than assumed:
+Claude's `tool_use` blocks summed over the response's content-block lines (1 to 11 per response
+measured), Pi's `toolCall` blocks on the finalized assistant message (19 of 19 `toolUse`
+messages carried exactly one, and 19 `toolResult` messages matched them), with a `pending`
+streaming message skipped before the count so it never counts a call twice.
+
+### Lifetimes: grouping events by resume-to-yield interval
+
+The decision record (§4g of `docs/design/agctl/DECISION-2026-12-PRODUCT-SHAPE.md`) makes a
+LIFETIME, not a session, the analysable unit: "the span from a resume (initial or successor)
+through productive work to a self-yield, a self-compaction or a session end", with every
+`AGCTL_STATE` marker a boundary INSIDE it. `agctl context lifetime` implements exactly those
+three enders and nothing else, reusing the vocabulary the adapters already emit:
+`handoff_complete` (a completed self-yield), `in_place_compaction` (a self-compaction) and
+`session_end` (an end).
+
+`preparing_handoff` is deliberately NOT an ender. §4g calls it a boundary inside the lifetime
+and the start of the yielding phase; closing on it as well would report the handoff request as a
+lifetime of its own, which measures a handoff rather than a span of work.
+
+An interval is measured by its REQUESTS, because markers carry no token counts. It opens at a
+chain's first request or its first request after the previous end, and closes at the next ender;
+the ender's own seq becomes the interval's `last_seq`. An ender that arrives before any request
+closes nothing, and consecutive enders (`handoff_complete` then `session_end`) close one interval
+rather than one plus an empty one. An interval still open at the end of the input is reported with
+`closed: false`: a truncated live transcript is a fact about the sample, not an error to hide.
+
+Two smaller choices, and why. The verb takes no `--start-point`: the cold-successor invariant is
+a property of `Observer`, which `advise` needs and this verb does not, so observing a whole
+transcript's segments is legitimate here and asking a caller for a segment would invent a
+requirement. And the verb reads events, never a transcript's raw entries: one boundary concept
+(the marker vocabulary) and one event shape serve both adapters, so a second parser cannot
+disagree with the first about what a request is.
+
+**The grouping key never guesses.** `role` and `model` come from that chain's own
+`session_start`. `effort`, `blocks` and `task class` are reported as the literal `unknown` with
+a stated reason, because the canonical event surface carries none of them: Claude does record
+`effort`/`perTurnEffort` beside a response (38,038 of 38,051 assistant entries in a measured
+sample) and Pi records `message.thinkingLevel`, but neither adapter emits it, and neither harness
+records which instruction block or task class produced a session. Emitting effort is a named
+follow-up; inventing it -- from the model name, a profile default, or the caller's role -- is
+the defect this estate keeps finding, and a comparison keyed on a fabricated effort would pool
+the very distributions §4g says must stay apart. `tool_calls` follows the same rule: the literal
+`unknown` when any request in the interval omits the count (a hand-authored event file can).

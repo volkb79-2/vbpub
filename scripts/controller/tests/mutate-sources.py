@@ -40,8 +40,9 @@ copy_config(controller)
 # ctl-compact.py for the ONE tmux wrapper and the pane classifier). A mutant staged without
 # them cannot even import, so it would be "killed" by every test for the wrong reason -- the
 # staged-mutant lesson from the AGC-20 wiring mutants. They are copied once, beside every
-# mutant that lives in this directory.
-for _sibling in ("ctl-relaunch.py", "ctl-compact.py", "pi-resume-lib.sh", "resume-lib.sh", "lib.sh"):
+# mutant that lives in this directory. ctl-decisions.py joined them for the same reason: ctl-compact.py
+# loads it by path for the decision disposition report (AGC-60).
+for _sibling in ("ctl-relaunch.py", "ctl-compact.py", "ctl-decisions.py", "pi-resume-lib.sh", "resume-lib.sh", "lib.sh"):
     shutil.copy2(repo / "scripts/controller" / _sibling, controller / _sibling)
 
 # A mutant wrapper must be judged on the change it carries, not on a missing
@@ -250,9 +251,12 @@ def pi_review_mutant(name: str, before: str, after: str) -> Path:
     return target
 
 
+# AGC-47 nested the account alternation one level deeper (inside the non-subscription `else`),
+# so the pattern follows the source's indentation. The MUTATION is unchanged: it still swaps the
+# two accounts, which is what a reviewer sharing its implementer's account would look like.
 pi_review_mutant("pi-review-account-inverted",
-       "    volker) review_account=github2 ;;\n    github2) review_account=volker ;;",
-       "    volker) review_account=volker ;;\n    github2) review_account=github2 ;;")
+       "      volker) review_account=github2 ;;\n      github2) review_account=volker ;;",
+       "      volker) review_account=volker ;;\n      github2) review_account=github2 ;;")
 pi_review_mutant("pi-review-head-only",
        '  [[ $TREE_SYMHEAD == "$before_symhead" ]] || changed="${changed:+$changed, }head-branch"',
        '  :')
@@ -494,9 +498,14 @@ mutant("scripts/controller/job-check.sh", "job-check-gate-binding.sh",
 mutant("scripts/controller/job-check.sh", "job-check-gate-final-verdict.sh",
        'passed = final_verdict == "PASS"', 'passed = final_verdict in ("PASS", "FAIL")')
 # A1: `--lane` restricts the verdict to that lane; without it any lane's line decides.
+# RE-TARGETED 2026-12-18: the BLOCKING 1 shard fix replaced `same_lane` with the
+# `lane_forms` split (full lane vs its shard form vs neither), so the old anchor no
+# longer existed and the lane reported `expected one mutation target, found 0`.
+# The MEANING is unchanged: remove the lane filter entirely, so ANY lane's verdict
+# line decides -- which is the defect this mutant exists to prove is caught.
 mutant("scripts/controller/job-check.sh", "job-check-gate-lane-binding.sh",
-       "    verdicts = [(n, v) for (n, v) in verdicts if same_lane(n)]",
-       "    pass  # lane filter removed: any lane's verdict line decides")
+       '        return ""\n\n    full = [(n, v) for (n, v) in verdicts if lane_forms(n) == "full"]',
+       '        return ""\n    full = []  # lane filter removed: any lane\'s verdict line decides\n    _unused = (')
 # A1: a header naming ANOTHER project dir is not this project's evidence.
 mutant("scripts/controller/job-check.sh", "job-check-gate-project-binding.sh",
        'passed = passed and project_state != "other"', 'passed = passed  # project mismatch tolerated')
@@ -748,9 +757,13 @@ mutant("scripts/controller/job-check.sh", "job-check-merge-trailer.sh",
        'commits=$(git -C "$worktree" rev-list --no-merges "$base..HEAD" 2>/dev/null)')
 mutant("scripts/controller/job-check.sh", "job-check-any-claude-trailer.sh",
        'Claude [A-Za-z0-9. ]+', 'Claude NEVER')
+# AGC-53 replaced job-check's route `case` with a delegation to `review_trailer`, so the mutant
+# targets the new route LIST instead of the old label line. Its MEANING is unchanged: a pinned
+# deepseek route (`deepseek-volker`, `deepseek-github2`) must be audited, and a mutant that drops
+# it sends those runs to `unknown route`, which is what the witness has to catch.
 mutant("scripts/controller/job-check.sh", "job-check-deepseek-pinned-routes.sh",
-       '  deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode)\n    trailer_mode=single',
-       '  deepseek|deepseek-pi|opencode)\n    trailer_mode=single')
+       '    luna|sol|claude|deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode)',
+       '    luna|sol|claude|deepseek|deepseek-pi|opencode)')
 account_helper_mutant(
     "codex-deepseek-catalog-safety",
     'not isinstance(model, dict) or model.get("tool_mode") is not None',
@@ -816,8 +829,13 @@ mutant("scripts/controller/codex-impl.sh", "codex-stale-run-resume-mode.sh",
        'if true; then\n  existing=()')
 mutant("scripts/controller/job-check.sh", "job-check-any-sol-trailer.sh",
        '|gpt-6-sol|', '|')
+# AGC-53: the sol route is now audited by the common `trailer_mode=single` assignment that every
+# single-trailer route shares, so the old per-label line is gone. The MEANING is preserved --
+# a single-trailer route must be AUDITED, not skipped -- by turning that assignment into `none`,
+# which makes every such route stop carrying a required trailer.
 mutant("scripts/controller/job-check.sh", "job-check-sol-route-trailer.sh",
-       '  sol)\n    trailer_mode=single', '  sol)\n    trailer_mode=none')
+       '      trailer=$(review_trailer "$audit_route") || { echo "no trailer for route \'$audit_route\'" >&2; exit 2; }\n      trailer_mode=single',
+       '      trailer=$(review_trailer "$audit_route") || { echo "no trailer for route \'$audit_route\'" >&2; exit 2; }\n      trailer_mode=none')
 mutant("scripts/controller/job-check.sh", "job-check-any-multi-trailer.sh",
        'if (( count == 0 )); then', 'if (( count != 1 )); then')
 mutant("scripts/controller/job-check.sh", "job-check-usage-limit-message-flags.sh",
@@ -909,10 +927,12 @@ mutant("scripts/controller/job-status.sh", "job-status-receipt-after-done.sh",
             "not a regular receipt; adjudication state cannot be read)"
         )
         continue""")
+# AGC-48 made this read the CONFIGURED runs dir (`$runs_dir`) instead of the home default, so the
+# pattern follows. The MEANING is unchanged: a receipt must be read even when a `.done` exists.
 mutant("scripts/controller/ctl-status.sh", "ctl-status-receipt-after-done.sh",
-       """    receipt_path=$CONTROLLER_HOME/runs/$name.review""",
-       """    if [[ -f $CONTROLLER_HOME/runs/$name.done ]]; then continue; fi
-    receipt_path=$CONTROLLER_HOME/runs/$name.review""")
+       """    receipt_path=$runs_dir/$name.review""",
+       """    if [[ -f $runs_dir/$name.done ]]; then continue; fi
+    receipt_path=$runs_dir/$name.review""")
 mutant("scripts/controller/job-check.sh", "job-check-receipt-silent.sh",
        """  receipt)
     echo "REVIEW-NOT-ADJUDICATED: the review owner has not published a verdict ($receipt_file: $(review_receipt_state "$receipt_file")); $(head -n 1 "$done_file" 2>/dev/null || echo 'no .done yet') is the CHILD's record, not the review's"
@@ -1230,7 +1250,7 @@ mutant("scripts/netcup/runner/host-sat-queue.sh", "queue-numeric-probe.sh",
 mutant("scripts/controller/ctl-status.sh", "ctl-status-fresh-results.sh",
        'if [[ -f $CONTROLLER_HOME/logs/host-sat-results.tsv ]]; then', 'if true; then')
 mutant("scripts/controller/ctl-status.sh", "ctl-status-pi-route.sh",
-       'route=$(cat "$CONTROLLER_HOME/runs/$name.route" 2>/dev/null || echo unknown)', 'route=unknown')
+       'route=$(cat "$runs_dir/$name.route" 2>/dev/null || echo unknown)', 'route=unknown')
 mutant("scripts/controller/ctl-status.sh", "ctl-status-pi-stall.sh",
        '(( now - mtime > 900 ))', '(( now - mtime > 2147483647 ))')
 mutant("scripts/controller/job-check.sh", "job-check-pi-route.sh",
@@ -2261,10 +2281,14 @@ mutant("scripts/controller/remote-gate.sh", "remote-gate-allow-list.sh",
        '  *" $host "*) ;;', '  *) ;;')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-project-dir-guard.sh",
        '[[ $pdir != /* && $pdir != *..* ]] ||', 'true ||')
+# AGC-55: the round-up is now TWO round-ups (memory MiB and measured CPU cores into whole slots), and both
+# live in the weight heredoc's `emit`. This pins the MEMORY one: flooring it loses the slot a measured peak
+# expects (the witness is a measured 1073 MiB lane, whose 1234 MiB needs two slots and gets one when floored).
 mutant("scripts/controller/remote-gate.sh", "remote-gate-slot-roundup.sh",
-       'need=$(( (weight + unit - 1) / unit ));', 'need=$(( weight / unit ));')
+       '    mem_need = max(1, math.ceil(round(mem / unit, 6)))',
+       '    mem_need = max(1, math.floor(round(mem / unit, 6)))')
 mutant("scripts/controller/remote-gate.sh", "remote-gate-weight-min.sh",
-       '    w = min(cands)', '    w = max(cands)')
+       '    mem = min(cands)', '    mem = max(cands)')
 # A10/CTL-62: the lane-local cgroup oom_kill line is the ONLY OOM attribution; a shared
 # slice delta is a warning. n = the mutant restores the slice-delta attribution o = the
 # lane-local signal is ignored p = any cgroup event (pids.max too) counts as an OOM.
@@ -2351,8 +2375,8 @@ for _name, _before, _after in (
 ):
     mutant("scripts/controller/remote-gate.sh", f"remote-gate-{_name}.sh", _before, _after)
 mutant("scripts/netcup/runner/remote-gate.py", "remote-gate-base-after-pass-through.py",
-       'args=("$LANE")\n[[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")\nargs+=("${EXTRA[@]}")',
-       'args=("$LANE" "${EXTRA[@]}")\n[[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")',
+       'args=("$LANE")\n[[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")\nif (( ${#EXTRA[@]} )); then args+=(-- "${EXTRA[@]}"); fi',
+       'args=("$LANE")\nif (( ${#EXTRA[@]} )); then args+=(-- "${EXTRA[@]}"); fi\n[[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA")',
        runner)
 mutant("scripts/netcup/runner/remote-gate.py", "remote-gate-collect-unbound-pass.py",
        'if verdict == "PASS" and not job_binds_sha(job_log, meta["sha"]):',

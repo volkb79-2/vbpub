@@ -333,6 +333,42 @@ harnesses = ["pi"]
     assert registry.routes["od"].harnesses == ("pi",)
 
 
+def test_a_claude_route_loads_through_the_real_registry(tmp_path):
+    text = """
+schema_version = 2
+
+[[route]]
+id = "claude-od"
+provider = "opendesign"
+account = "volker"
+model = "deepseek-v4.1-flash-eco"
+effort = "high"
+harnesses = ["claude"]
+"""
+    registry = ag_routes.load(_routes(tmp_path, text), _providers(tmp_path))
+
+    assert registry.routes["claude-od"].harnesses == ("claude",)
+
+
+def test_a_claude_route_refuses_an_unsupported_provider_dialect(tmp_path):
+    text = """
+schema_version = 2
+
+[[route]]
+id = "wrong-dialect"
+provider = "openai-codex"
+account = "github2"
+model = "gpt-6-luna"
+effort = "high"
+harnesses = ["claude"]
+"""
+    with pytest.raises(ag_config.ConfigError, match="claude/openai-codex") as raised:
+        ag_routes.load(_routes(tmp_path, text), _providers(tmp_path))
+
+    assert "pi/openai-codex" in str(raised.value)
+    assert "pi/openai-compatible" in str(raised.value)
+
+
 def test_a_document_declaring_no_route_is_an_empty_registry(tmp_path):
     registry = ag_routes.load(_routes(tmp_path, "schema_version = 2\n"), _providers(tmp_path))
 

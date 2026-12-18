@@ -57,7 +57,9 @@ generate_overlay(stack_dir, materialized, configfile_mounts, *, repo_root, physi
 compose_process_env(specs, materialized, *, base, compose_profiles, config, root_key) -> dict
 resolve_env_required(root) -> dict[str, list[str]]
 check_env_required(env_required, env) -> None
-compose_file_args(stack_dir, overlay_path) -> list[str]
+compose_file_args(stack_dir, overlay_path, *, mode_overlays=()) -> list[str]
+mode_overlay_target(template_name) -> str           (CIU-249 mode artifact path)
+write_rendered_mode_overlay(stack_dir, name, text) -> str  (CIU-249)
 """
 
 from __future__ import annotations
@@ -1646,19 +1648,71 @@ def compose_process_env(
 # compose_file_args (S8.1)
 # ---------------------------------------------------------------------------
 
-def compose_file_args(stack_dir: Path | str, overlay_path: Path | str | None) -> list[str]:
+def mode_overlay_target(template_name: str) -> str:
+    """CIU-249 — the stack-relative path a mode override template renders to.
+
+    A mode's declared template is ``<stack>/<name>`` (``.j2`` or a plain
+    compose fragment); its rendered artifact always lands in the stack's own
+    ``.ciu/rendered/`` directory so ``reset_service``'s existing teardown
+    covers it, and only the file NAME is carried over (a mode template kept in
+    a subdirectory still renders into that one directory).
+    """
+    base = PurePosixPath(template_name.replace("\\", "/")).name
+    if base.endswith(".j2"):
+        base = base[:-3]
+    if not base:
+        raise ValueError(
+            f"[CIU-249] mode template name {template_name!r} does not name a "
+            "file (it becomes the rendered overlay's artifact name)."
+        )
+    return f"{MACHINE_DIR}/{RENDERED_SUBDIR}/{base}"
+
+
+def write_rendered_mode_overlay(
+    stack_dir: Path | str, template_name: str, rendered_text: str
+) -> str:
+    """CIU-249 — atomically write one rendered mode overlay; return its ``-f`` path.
+
+    The write is a tmp sibling + ``os.replace`` (S8.4: no partial artifact is
+    ever visible to a concurrent compose invocation, exactly like the base
+    render's own write).
+    """
+    relative = mode_overlay_target(template_name)
+    target = Path(stack_dir) / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(target.name + ".tmp")
+    temporary.write_text(rendered_text, encoding="utf-8")
+    os.replace(temporary, target)
+    return relative
+
+
+def compose_file_args(
+    stack_dir: Path | str,
+    overlay_path: Path | str | None,
+    *,
+    mode_overlays: Iterable[str] = (),
+) -> list[str]:
     """Return the ``-f`` arguments for the compose invocation (S8.1).
 
-    Always ``['-f', 'ciu.compose.yml']``; appends
-    ``['-f', '.ciu/ciu.compose.overlay.yml']`` when *overlay_path* is set
+    Always ``['-f', 'ciu.compose.yml']``; appends one
+    ``['-f', <rendered mode overlay>]`` per entry in *mode_overlays* (CIU-249),
+    then ``['-f', '.ciu/ciu.compose.overlay.yml']`` when *overlay_path* is set
     (i.e. the stack has secrets and/or configfiles, S8.1). Paths are relative —
     the engine runs compose with ``cwd = stack_dir``.
+
+    ORDER IS A CONTRACT: a Compose overlay's own keys win over the files before
+    it. The consumer's mode overlays therefore merge AFTER the base render and
+    BEFORE every CIU-generated fragment, so CIU's materialized secrets,
+    configfiles, governance, ownership labels and gitdir mount are never
+    silently overridden by a mode template.
 
     *stack_dir* is accepted for symmetry with the rest of the API and to allow
     future absolute-path emission; the returned paths are relative by design so
     the overlay merge works regardless of where the daemon resolves them.
     """
     args = ["-f", CIU_COMPOSE_OUTPUT]
+    for overlay in mode_overlays:
+        args += ["-f", overlay]
     if overlay_path is not None:
         args += ["-f", f"{MACHINE_DIR}/{OVERLAY_NAME}"]
     return args

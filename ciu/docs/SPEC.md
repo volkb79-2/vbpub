@@ -69,15 +69,45 @@ requirements are marked *(withdrawn)*.
 
 ## S1 — Project & path model
 
-- **S1.1** CIU MUST resolve the CIU root from explicit or local facts only:
-  `--root-folder`, given explicitly, ALWAYS wins outright. Otherwise CIU walks
-  up from the invocation directory (`cwd` or `--dir`) to the nearest directory
-  containing `ciu.global.defaults.toml.j2`. A missing marker is a typed
-  refusal naming the marker and the `--root-folder PATH` remedy. Ambient
-  `REPO_ROOT` is an output for child processes and shell exports, never a root
-  selector or fallback. This same rule applies to ordinary, remote, listing,
-  and profile-based branches of a verb; a branch must not silently select a
-  different root because it was reached through `--host` or `--layout`.
+- **S1.1** CIU MUST resolve the CIU root from explicit or local facts only, in
+  exactly this order: **(1)** `--root-folder`, given explicitly, ALWAYS wins
+  outright; **(2)** the VENDORED ANCHOR (S1.1b), for a ciu installed INSIDE a
+  project root; **(3)** a walk UP from the invocation directory (`cwd` or
+  `--dir`) to the nearest directory containing `ciu.global.defaults.toml.j2`;
+  **(4)** a typed refusal naming the marker and the `--root-folder PATH`
+  remedy. Ambient `REPO_ROOT` is an output for child processes and shell
+  exports, never a root selector or fallback. This same rule applies to
+  ordinary, remote, listing, and profile-based branches of a verb; a branch
+  must not silently select a different root because it was reached through
+  `--host` or `--layout`.
+- **S1.1b** (vendored anchor, CIU-254) A ciu installed INSIDE a project root —
+  a consumer bundle's vendored wheel, invoked through its own stub from an
+  arbitrary cwd — KNOWS its project and MUST default to THAT root, because for
+  that shape step 3 is structurally incapable of helping (the root is a
+  DESCENDANT of the caller). One step reads the anchor, and ciu reads it
+  ITSELF; a caller-owned wrapper is never the source. The anchor is:
+  (a) the NAMING marker `<sys.prefix>/.ciu-root`: one line holding the
+  ABSOLUTE path of the CIU root (blank lines and `#` comments ignored; no
+  in-tree installer writes one yet, so it is an opt-in an installer or
+  operator MAY add), or else (b) a DERIVATION from `sys.prefix`, for an install
+  in the installer layout: the nearest ancestor of the running venv that holds
+  an atomic `current` pointer (a symlink) or a `state.json` is the INSTALL
+  ROOT, and the CIU root is that install root itself when it carries the
+  marker, else its UNIQUE immediate non-symlink child that carries it. Two or
+  more marker-bearing children are AMBIGUOUS and are not guessed. An anchor
+  that is absent, unreadable, names a relative path, names a directory that is
+  not a CIU root, or is ambiguous is INERT: it falls through to step 3
+  SILENTLY and never turns a working case into a refusal. Step 4 keeps its
+  shape (the marker name and `--root-folder PATH`) and appends ONE clause when
+  an anchor existed and could not be used, so "no root above" and "the anchor
+  is stale" stay distinguishable. A ciu with no vendor affiliation (a plain
+  installed wheel) has neither marker nor installer layout and keeps today's
+  cwd behaviour exactly.
+- **S1.1c** (relative `--dir`, CIU-228) A RELATIVE `--dir` resolves against the
+  INVOCATION's cwd, ONCE, at parse time (`engine._invocation_path`), exactly
+  like every other path argument. `--root-folder` is a selector for the root
+  and is NEVER a base for the stack path: no join of the two exists, so a
+  root-relative spelling is never reinterpreted against the flag.
 - **S1.1a** CIU may keep adapter functions for local and deploy call sites,
   but they MUST delegate to the same S1.1 contract. There is no ambient-only
   deploy resolver and no cwd fallback that invents a root without the marker.
@@ -108,7 +138,10 @@ requirements are marked *(withdrawn)*.
   live in `<repo-root>/.ciu/secrets/`. Humans MUST NOT edit `.ciu/` content.
 - **S1.7** `**/.ciu/` MUST be gitignored. At startup CIU MUST verify via
   `git check-ignore` (when inside a git work tree) that its `.ciu/` paths are
-  ignored, and abort if not.
+  ignored, and abort if not. A root that is NOT inside a git work tree has
+  nothing that could be committed by accident, so the check is SKIPPED there
+  (CIU-163/CIU-222); inside a repository it stays enforced, including a
+  repository with no commit yet.
 - **S1.8** Rendered outputs (`ciu.global.toml`, `ciu.toml`,
   `ciu.compose.yml`) and the auto-created override templates
   (`ciu.global.toml.j2`, `ciu.toml.j2`) are gitignored (see `.gitignored.ciu`).
@@ -156,7 +189,7 @@ requirements are marked *(withdrawn)*.
   |---|---|
   | `REPO_ROOT` | resolved per S1.1 |
   | `PHYSICAL_REPO_ROOT` | env override; else per-repo longest-prefix match of `REPO_ROOT` in `/proc/self/mountinfo` (correct for multi-repo devcontainers, 2026-07-15); else `devcontainer.local_folder` label via `docker ps` (container-origin fallback); native host: `= REPO_ROOT` |
-  | `DOCKER_GID` | `stat` of `/var/run/docker-host.sock` or `/var/run/docker.sock`, else `getent group docker` |
+  | `DOCKER_GID` | `stat` of the EFFECTIVE Docker endpoint and nothing else (CIU-160): the path in `DOCKER_HOST` when it is a `unix://` URI, else `/var/run/docker.sock`, else `/var/run/docker-host.sock`. It is NOT an input: an exported `DOCKER_GID` is ignored (and named in one WARNING when it disagrees), and a `docker` group NAME is never consulted. No endpoint ⇒ a refusal naming every path tried |
   | `CONTAINER_UID` / `CONTAINER_GID` | current user UID / `DOCKER_GID` |
   | `DOCKER_NETWORK_INTERNAL` | `<repo-name>-<instance-id>-network` (instance-id = path hash) |
   | `ENV_TYPE` | `devcontainer` \| `native` \| `github-actions` (v1's `bare-metal` and post-create's `local` unify as `native`) |
@@ -206,6 +239,16 @@ requirements are marked *(withdrawn)*.
   (today's logic is duplicated across `workspace_env.py` and those scripts —
   the script copies are retired).
 
+- **S2.8e** (CIU-163/CIU-222) The Git-derived identity fields are recorded as
+  **absent**, not fatal. A standalone CIU root (`standalone_root = true`) that
+  is no Git repository at all, and a fresh `git init` whose `HEAD` does not
+  resolve yet (a repository with zero commits), both derive the workspace and
+  root ids from the PHYSICAL PATH alone — deterministic, and the same
+  derivation a scaffold used before its first commit. The `[S2.8]` refusal
+  survives where it belongs: a repository that EXISTS but cannot be read
+  (a broken `.git` file, dubious ownership, a failing Git executable) is an
+  unreadable identity and still aborts `ciu env generate`.
+
 - **S2.8a** (CIU-87) The two daemon side effects of S2.8's middle steps —
   creating `DOCKER_NETWORK_INTERNAL` and attaching the devcontainer to it —
   MUST be suppressed when `CIU_TEST_SUITE=1` (exact string match). This is a
@@ -228,6 +271,73 @@ requirements are marked *(withdrawn)*.
   same shape for the same reasons: env-var-only with no dedicated CLI flag,
   exact-value match so ambient shell state cannot weaken the posture by
   accident. It is NOT a new pattern; treat it as one of that set.
+
+- **S2.8b** (CIU-248) A consumer root whose lane only RENDERS and VALIDATES
+  declares that as a property of the root, in the `[ciu]` table of its own
+  committed `ciu.global.defaults.toml.j2`:
+
+  ```toml
+  [ciu]
+  offline = true
+  ```
+
+  The declaration is read as TEXT from that file, for the same reason
+  `standalone_root` (S1.2) is: `ciu env generate` must decide it before any
+  config is rendered, and the template still carries scaffold tokens at that
+  point. It is deliberately NOT an ambient environment variable, and
+  deliberately NOT `CIU_TEST_SUITE` (S2.8a reserves that name and consumer use
+  of it would disarm a real workspace's network join).
+
+  Under it, S2.8's three Docker touchpoints split from the checks they gate:
+
+  1. **No gid is required.** The generated machine-facts record's
+     `docker_gid` (the value S2.2's `DOCKER_GID` is seeded from) is written as
+     the reserved placeholder `offline` — a present, non-empty fact that is
+     recognisably NOT a gid, and `ciu.env` carries no such key at all (S2.7,
+     CIU-160) — but NOTHING is derived from a socket, so the identity and every
+     render that interpolates it are byte-identical whether or not a socket
+     exists. A
+     copied record therefore cannot carry a wrong gid into a mount; a verb that
+     starts containers REFUSES the placeholder and names
+     `ciu env generate --online` (S2.8c).
+  2. **The network create and the devcontainer attach are skipped**, as in
+     S2.8a.
+  3. **The TLS accessibility probe is skipped.**
+
+  EVERY VALIDATION STILL RUNS (S2.8a's own principle): an empty
+  `DOCKER_NETWORK_INTERNAL` is still the S2.2 hard failure, and the S1.9
+  `ENV_TYPE` guard is unchanged. `ciu env generate` itself works offline for
+  such a root, which is what makes an offline lane possible at all.
+
+- **S2.8c** (CIU-248) `--online` is the explicit, per-invocation escape for the
+  HOST lane of a root that declares `offline = true`: `ciu env generate
+  --online` derives a real Docker identity for that invocation. It is a flag,
+  never an ambient variable and never a default. A root that does not declare
+  offline keeps S2.8's required socket, which is the converse the same witness
+  asserts: the declaration, not the environment, changes the behaviour.
+
+- **S2.8d** (CIU-248) `ciu up --dry-run` performs no Docker daemon side effect
+  of S2.8's middle steps, including on the `--generate-env` path: a validation
+  that mutates host state is not a dry run. The pure case remains
+  `--render-toml` (S8.3 step 3), which also writes no runtime state; the
+  relationship is "dry run = the real pipeline minus side effects, render-toml
+  = only the TOML render", and neither is renamed.
+
+- **S2.8e** (CIU-162) The network step is SPLIT into a PURE DERIVATION and the
+  JOIN/CREATE. The derivation probes the Docker endpoint and INSPECTS the
+  existing network and membership (all read-only) and reports ``would create
+  docker network X`` / ``would connect devcontainer Y to network X``; it must
+  never issue ``docker network create`` or ``docker network connect``.
+  `ciu env generate` and EVERY `--dry-run` run (single-stack `--dir` and
+  `--shipped` alike) stop at the derivation, so a dry run still REPORTS what a
+  real run would do (a dry run is a contract, not a courtesy) without
+  performing it — including no unused network for a consumer stack, which is
+  what a worktree's per-root `env generate` children used to leave behind. The
+  real `ciu up` keeps creating the network and attaching this devcontainer,
+  naming the exact container. `_prepare_only` (CIU-141) is a real start's
+  preparation and is NOT a dry run: it still creates and attaches. An OFFLINE
+  root (S2.8b) gets no report either, because a real run of it would create
+  nothing.
 
 ## S3 — Configuration model
 
@@ -360,9 +470,13 @@ requirements are marked *(withdrawn)*.
      including the ambient values a verb itself runs with, which clause 2a
      makes derived state rather than input.
   2. **`ciu.env` is a legacy export, and never an internal source of facts.**
-     `ciu env generate` MUST keep writing it, with an unchanged key set and
-     format, from the same in-memory values as the generated document. No CIU
-     code path may read it or seed `os.environ` from it. `ciu env` and
+     `ciu env generate` MUST keep writing it, from the same in-memory values as
+     the generated document, with the SAME FORMAT and the same key set EXCEPT
+     `DOCKER_GID` (CIU-160): the Docker group id is a property of the endpoint
+     this process uses, derived on demand by `stat` of the socket, so it is
+     never persisted as an export and there is no alias for it. A child
+     process's `DOCKER_GID` comes from `[ciu.instance.machine] docker_gid`.
+     No CIU code path may read it or seed `os.environ` from it. `ciu env` and
      `ciu env print` hand its contents to a SHELL, which is its only consumer.
      Machine facts (`CONTAINER_UID`, `DOCKER_GID`, `ENV_TYPE`, `PUBLIC_IP`,
      `PUBLIC_TLS_*`, `PYTHON_EXECUTABLE`, `HOST_MDT_TMP`, …) live in the exact
@@ -492,7 +606,8 @@ requirements are marked *(withdrawn)*.
   key (the stack root key). The only reserved top-level key is `state`.
   Violation = abort listing the offending keys.
 - **S3.6** Stack-scoped sections live **under the root key**:
-  `[<root>.env]`, `[<root>.hooks]`, `[<root>.secrets]`,
+  `[<root>.env]`, `[<root>.hooks]`, `[<root>.required_hooks]`,
+  `[<root>.secrets]`,
   `[<root>.<service>]`, `[<root>.<service>.hostdir]`,
   `[<root>.<service>.secrets]`, `[<root>.<service>.configfile.<name>]`.
   A top-level `[env]` is invalid (v1 docs showed it; v1 code rejected it —
@@ -558,10 +673,18 @@ requirements are marked *(withdrawn)*.
      as a plain `ciu up` without `--profile` resolves it (`[ciu.instance]
      service_profiles`, then `CIU_SERVICES_PROFILE`, else the default profile;
      an invalid selection is the same exit-2 error it is there), and
-     `deployed_stacks` is exactly that one stack, as for `ciu dev`. Only the
-     facts are derived: `--dir` still applies no profile `env_overrides`,
-     `compose_profiles` or `topology_overrides` (profile-mode `ciu up` does
-     apply the topology override to every stack's render, S7.4). `--dir
+     `deployed_stacks` is exactly that one stack, as for `ciu dev`. An explicit
+     `--dir` is an explicit ONE-stack selection: it selects that stack on EVERY
+     verb (`up`, `down`, `clean`, `status`) and is never refused because the
+     active profile omits it; the profile governs only invocations that name no
+     path (CIU-246 / CIU-242, one rule for all four verbs). The
+     resolved profile's ACCUMULATED `topology_overrides` reaches this stack's
+     render too: `--dir` renders the stack's own global chain and then
+     deep-merges the override over ITS `topology`, exactly as profile mode does
+     (S7.4 / CIU-208), so keys the profile does not override keep the value
+     that chain produced — including a nested chain layer (CIU-221). `--dir`
+     still applies no profile `env_overrides` or `compose_profiles`; that
+     remains a separate, deliberately open decision. `--dir
      --shipped` renders no CIU template and gets no facts. Outside these renders the two
      fact keys are absent from the context: a template referencing them
      elsewhere fails loudly (Jinja UndefinedError) rather than silently
@@ -1271,8 +1394,15 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
   preflight render, `ciu resolve`, and the per-stack render that starts each
   workload (the stack's own global chain is rendered, then the accumulated
   override is deep-merged over its `topology`, so keys the profile does not
-  override keep that chain's value). A shipped stack renders no CIU template
-  and is unaffected.
+  override keep that chain's value). The single-stack `ciu up --dir` path
+  applies the SAME accumulated override over ITS chain (CIU-221), so the two
+  paths agree for the same selection; a nested chain layer (a committed
+  defaults layer between the repo root and the stack) keeps its value
+  wherever the profile does not override it. `--dir` still applies no profile
+  `env_overrides` or `compose_profiles`. A shipped stack renders no CIU template
+  and is unaffected. An explicit `--dir` is a one-stack SELECTION, not a profile
+  choice: it is never refused because the active profile omits the stack, and the
+  same spelling stops, cleans and reports that stack (S3.12 clause 1).
 - **S7.5** CLI: `ciu up --profile <name>` (repeatable; comma form also
   accepted: `--profile core,db`); default from `CIU_SERVICES_PROFILE` in
   `ciu.env` (comma-separated ordered list, e.g. `core,db,worker-io`).
@@ -1631,12 +1761,156 @@ build-tool-agnostically; CIU carries no npm/Vite/uvicorn specifics (CIU-5).
   deliberately keep the declared tags for existing consumers that require
   shared tags.
 
+- **S7.12** *Named operational modes — a mode is WHICH FILES GET RENDERED
+  (CIU-249 carve (a)).* A consumer root MAY declare named modes in its OWN
+  human-owned global config, under `[deploy]` — the table that already owns
+  named deployment parameter sets (S7.4 profiles = which stacks run here, S7.5c
+  layouts = which hosts get which bundles):
+  `[deploy] default_mode = "<name>"` and `[deploy.modes.<name>]` with
+  `compose_templates = ["<stack-relative template>", ...]`,
+  `env_overrides = { K = "V" }` and `repeat = "allow" | "refuse"` (default
+  `"allow"`). The mode name must match `^[A-Za-z0-9_-]+$` (it becomes part of a
+  rendered artifact's file name); `compose_templates` entries must be non-empty
+  paths RELATIVE to each stack's own directory (absolute paths and `..`
+  refuse); tables are strict — an unknown key under `[deploy.modes.<name>]`
+  refuses rather than being silently ignored.
+  `ciu up --mode <name>` selects one on **BOTH** paths (the profile path of
+  `deploy.build_argument_parser` and the single-stack `--dir` path of
+  `engine.main`); `--mode` is refused on an action that renders no compose (it
+  would be silently ignored) and with `--shipped` (a shipped stack renders no
+  CIU template). With no flag the root's declared `default_mode` applies; a
+  root that declares neither renders no mode at all and is byte-identical to
+  pre-CIU-249 behaviour. An unknown name refuses (exit 2) naming every mode
+  the consumer declared.
+  **Resolution is root-wide and happens in the engine, immediately after the
+  global render** — before the selection record, `ensure_workspace_network`
+  and every Docker mutation — so a root-wide `--mode` means one thing for
+  every selected stack, and an unknown name can never start a stack and fail
+  later. `[deploy.profiles]` keeps its own axis unchanged: modes select a file
+  set, profiles select a deployment scope (S7.4's "distinct concepts" rule).
+  A mode's `env_overrides` are applied to the process environment for the
+  duration of the invocation and restored (no permanent mutation, S8.4).
+  **The lifecycle — mode memory, the refusal, the transition (CIU-249 carve
+  (b)/(c)).** `repeat = "refuse"` marks a mode that must NEVER be re-run once
+  it has SUCCEEDED (a one-time install); `"allow"` (the default) is never
+  refused. Three parts, one mechanism:
+  * *The record* (`mode_record.py`) is `<stack>/.ciu/mode-record.json` — one
+    file per STACK, never per root, so two stacks of one checkout never share
+    or race over it. It holds `last` (the most recent completed mode) and
+    `completed` (every mode that completed, by name), and it is written ONLY by
+    a run that SUCCEEDED, after Compose reported success and the transition
+    reconciled. A failed run records nothing and never erases an earlier
+    completion. `.ciu` is already required to be gitignored (S1.7).
+  * *The refusal* (carve (b), the `(c-i)` shape) fires when the consumer's
+    CURRENT declaration is `repeat = "refuse"` AND that mode completed on this
+    stack: exit 2, naming the completed mode, its timestamp, the record path
+    and `ciu down` as the remedy. Both directions of the negative hold: a mode
+    declared `"allow"` is never refused, and a mode that never completed here
+    is never refused. Render-only paths (`--render-toml`, `--print-context`)
+    are exempt — they run no install and exist to inspect a stack, including
+    one already installed; every other path refuses, `--dry-run` included,
+    because the command itself is the repeat.
+  * *The transition* (carve (c-ii)) runs on a mode CHANGE — the resolved mode
+    differs from the recorded one, or no record exists yet, so a stack
+    deployed before this shipment has its residue cleared once. Right after a
+    successful compose start, `up` removes the containers of THIS stack's
+    compose project whose service the new render no longer DECLARES at all,
+    using Docker's own labels: `ciu run` one-shots
+    (`com.docker.compose.oneoff=True`) are never touched, and a container whose
+    labels do not prove this checkout's ownership (the CIU-141/CIU-193 rule,
+    S16.9) is REPORTED and left running. Everything indeterminate refuses the
+    run: a listing that cannot be read, a partial ID, an inspect that does not
+    identify exactly the listed container, or a removal that fails.
+  * *The sweep is TOLD what the NEW render selects (CIU-256).* The selection
+    is read off the COMPOSE documents this invocation hands to compose — the
+    base render plus every rendered mode overlay merged as an extra `-f` — and
+    never off the CIU configuration model: services in a CIU stack are
+    `[deploy.phases.<n>] services` entries naming STACKS, and the model
+    carries no top-level `services` key at all, so a selection taken from it is
+    ALWAYS empty. An empty selection is not "nothing to reconcile": the sweep
+    reads it as "the new render selects nothing" and removes EVERY container
+    of the project, including the ones compose just created — the ciu 7.30.0
+    regression CIU-256, which stopped every `--mode` run from completing. The
+    derived set is the SAME document set the ownership fragment labels (S16.9,
+    CIU-252), computed by one parse for both. The selection is INDETERMINATE —
+    and REFUSES the transition, before any removal — for an unparseable
+    document, a document that is not a Compose mapping, a `services` block that
+    is not a mapping, and a render that declares no service at all: the refusal
+    names `ciu down`/`ciu clean` as the explicit uninstall. A transition that
+    cannot prove what it left behind must not report that it reconciled, and a
+    transition that cannot prove what it KEEPS must not remove anything.
+  **The decided shape (operator, 2026-12-17).** RECONCILE is the GENERAL rule;
+  a DENY applies ONLY to repeating an already-completed `repeat = "refuse"`
+  mode. Reconcile is a SUPERSET of "refuse while the stack is running": it does
+  everything a deny would on a change without requiring a teardown. Adopting
+  the deny generally would make every mode change cost a full stack teardown —
+  and, with `--volumes`, its data — so the adoption flow
+  `--mode init` → `--mode configure` → bare `up` would become impossible: the
+  volume init had just created would have to be destroyed before configure
+  could run. The four flows:
+
+  | flow | shape | why |
+  |---|---|---|
+  | `--mode init` on a root whose init ALREADY SUCCEEDED (`repeat="refuse"`) | REFUSE, naming the completed mode and `ciu down` | a one-time install must never re-run (the wp-aio contract verbatim: "must exit cleanly and must NEVER re-install"); this is the only genuinely non-repeatable operation |
+  | `--mode init` → `--mode configure` → bare `up` on ONE root | RECONCILE | each step is a DIFFERENT mode; denying would force `ciu down --volumes` between steps and destroy the volume the init step created |
+  | switching one long-running mode to another on a live root | RECONCILE | the stack keeps running: the new render's services start, the services the new render no longer selects stop. A deny here would tax every deliberate mode change with a full teardown |
+  | re-running `up` with the SAME mode on a running stack | neither — ordinary reconcile | not a mode transition at all; `up` reconciles as it always did, and no new refusal applies |
+
+  **A bare `ciu up` REPORTS the recorded mode** (one `[INFO]` line naming it and
+  its timestamp) and never reselects it: reselecting a completed `refuse` mode
+  would silently re-run the install the refusal above forbids, and reselecting
+  any other recorded mode would make `up` depend on state instead of config.
+  The declared `[deploy] default_mode` stays the one deterministic answer.
+  **Lifetime:** `ciu down`/`--stop` keep the record — they stop containers, they
+  do not uninstall the stack; `ciu clean` and `ciu up --reset` remove it with
+  the stack's volumes and rendered configuration, because keeping it would
+  refuse a legitimate re-install of a stack that no longer exists. A record
+  that exists and cannot be read is INDETERMINATE: the refusal refuses, while
+  the report and the write warn instead of failing an `up` whose containers
+  already run.
+  **`clean` stays MODE-AGNOSTIC, required both ways.** A mode is a Compose
+  OVERLAY merged as a separate `-f`, so it can change SERVICES but never the
+  compose project (`compose_project_name` = `{project}-{env_tag}-{stack dir
+  basename}`). Clean's volume passes key on exactly that name — the
+  `{project}-{env_tag}-` prefix pass and the CIU-43
+  `label=com.docker.compose.project` pass — so no mode can make anything
+  invisible to clean; and a mode's own services carry the S16.9 ownership
+  labels too (CIU-252), so clean's one-shot guard attributes them instead of
+  refusing them. The transition is not a substitute for clean: with no
+  transition ever run, `clean` alone still removes a mode's volumes (the
+  backstop witness).
+  **Ownership labels cover the MERGED service set (CIU-252).** CIU's generated
+  fragments (secrets, configfiles, governance, ownership labels, the gitdir
+  mount and the container-name ownership guard) are computed from the merged
+  render including a mode's own overlays, and the instance record is found by
+  one root-independent rule, so a container that exists only in a mode's
+  overlay DOES carry the ownership labels and IS name-guarded.
+  **In-template gate:** from the STACK render onward (stack TOML, compose,
+  configfiles and hooks) a resolved mode puts `ciu.mode = { name, repeat }`
+  in the render context, so a base template may branch
+  (`{% if ciu.mode.name == 'init' %}`) without any `{% include %}` — which
+  still has no Jinja loader today (CIU-249 fact 1, out of this package's
+  scope). The GLOBAL config render necessarily happens before resolution
+  (the declaration lives in it), so global templates cannot see a mode; a
+  template that must work with and without one tests
+  `{% if ciu.mode is defined %}`. The mode's `env_overrides` are likewise
+  visible only from the stack render onward.
+
 ## S8 — Compose execution
 
 - **S8.1** Per stack, the compose invocation is
   `docker compose -f ciu.compose.yml -f .ciu/ciu.compose.overlay.yml up -d`
   (the overlay is omitted only when the stack declares no secrets and no
-  configfiles).
+  configfiles). With a resolved mode (S7.12) the chain is
+  `-f ciu.compose.yml -f .ciu/rendered/<mode overlay> ... -f
+  .ciu/ciu.compose.overlay.yml`: the consumer's mode overlays merge AFTER the
+  base render and BEFORE every CIU-generated fragment, so CIU's materialized
+  secrets, configfiles, governance, ownership labels and gitdir mount are
+  never silently overridden by a mode template. A mode's templates are
+  resolved in each stack's own directory and are opt-in per stack: a stack
+  that does not carry one keeps its base render and says so (never a silent
+  no-op). The `up` path still passes no `--remove-orphans`; after a successful
+  mode CHANGE CIU removes this checkout's own residue itself (S7.12).
 
   *Why a separate overlay instead of injecting into the rendered
   `ciu.compose.yml` (informative):* both files are generated, but by
@@ -2065,6 +2339,20 @@ v1 contract.
   stack dir; see S8.3 for placement and rationale). A module provides
   `run(config, ctx) -> dict` (function) or a `Hook` class with that `run`;
   v1's per-point function/class names are withdrawn.
+- **S9.1a** The DEFAULTS MAY declare, per hook point,
+  `[<root>.required_hooks].<point>` = the hook NAMES no site override may
+  remove. Because S3.3 replaces a list wholesale, an override that APPENDS a
+  hook must RESTATE the entry it keeps (`pre_secrets = ["hooks/validate_edge.py",
+  "hooks/extra.py"]` — never `["hooks/extra.py"]` alone, which drops the
+  required one). `ciu check` refuses a merged config that no longer declares
+  one, naming BOTH the hook and the point (stage `hooks-required`, S13.4a) and
+  saying why: the validation the required hook performs runs INSIDE that hook,
+  so a stack whose override removed it cannot defend itself. `ciu up` inherits
+  the refusal through its automatic static preflight (S13.4c). The requirement
+  is read from the MERGED config, exactly as the deploy path reads the hook
+  lists, so the declaration is itself an override surface: a site that writes
+  `[<root>.required_hooks]` is editing policy deliberately, not silently
+  dropping a hook. An absent table is no requirement at all.
 - **S9.2** A listed hook file that does not exist MUST abort (v1 warned and
   continued — withdrawn).
 - **S9.3** Hooks receive the merged config with secret guard objects (S4.21).
@@ -2351,6 +2639,23 @@ v1 contract.
   option and constraint) is generated from the registry by `cli-extended surface
   sync` into `docs/cli-surface.json` and the region below; `surface check` fails
   when either is stale or a case is unreviewed (AC-16..AC-18).
+- **S10.9 (the packaged skills are CHECKED against this surface, CIU-219)** The
+  two agent skills this wheel ships (`src/ciu/skills/ciu-cli/SKILL.md` and
+  `src/ciu/skills/ciu-stack/SKILL.md`) are judged by
+  `tests/tests/test_ciu219_skill_surface.py` in both directions, so a consumer's
+  agent can trust them for a reason instead of a promise. **Grammar:** every
+  `ciu ...` command written in a fenced block or an inline code span must resolve
+  to a verb path `cli_registry.build_cli()` registers, and may use only options
+  that path accepts — renaming a documented flag or retiring a documented verb
+  turns that test red. **Coverage:** every registered LEAF verb must appear in
+  `ciu-cli`, or be declared in that module's `EXEMPTIONS` with the packaged skill
+  covering it, and that skill must really document it — a registered verb nobody
+  documents and nobody exempts turns it red. The extractor reads CODE SPANS
+  ONLY, never prose, and asserts file identity, a per-skill command COUNT and a
+  NAMED verb before it judges any coverage, so a glob that read nothing cannot
+  pass. `ciu skills check` still binds the INSTALLED copy to the packaged one;
+  that is a different guarantee (currentness, not correctness), and neither
+  replaces the other.
 
 <!-- cli-extended-surface:start -->
 ## Generated CLI surface and semantic review
@@ -2403,7 +2708,7 @@ The manifest records registered syntax. The review catalog owns expected behavio
 | route:entrypoint:ciu/skills/list | invocation | skills list | command route; parser handles remaining tokens |  | list packaged skills and their installed state | list packaged skills and their installed state | EXPLORATION |  | false | {} | [{"behavior": [], "confirmation": false, "description": "install, check, or remove this tool's packaged agent skills", "group": "MAINTENANCE", "id": null, "name": "skills", "summary": "install, check, or remove this tool's packaged agent skills", "synopsis": null}] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; skills: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; skills list: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/skills/list/--ksm.action", "option:route:entrypoint:ciu/skills/list/--log-prefix-time-short.action", "option:route:entrypoint:ciu/skills/list/--no-ksm.action"] | complete |
 | route:entrypoint:ciu/skills/uninstall | invocation | skills uninstall | command route; parser handles remaining tokens |  | remove the skills this tool installed [mutating; dry-run] | remove the skills this tool installed | MODIFICATION | mutating, dry-run | false | {} | [{"behavior": [], "confirmation": false, "description": "install, check, or remove this tool's packaged agent skills", "group": "MAINTENANCE", "id": null, "name": "skills", "summary": "install, check, or remove this tool's packaged agent skills", "synopsis": null}] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; skills: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; skills uninstall: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/skills/uninstall/--ksm.action", "option:route:entrypoint:ciu/skills/uninstall/--log-prefix-time-short.action", "option:route:entrypoint:ciu/skills/uninstall/--no-ksm.action"] | complete |
 | route:entrypoint:ciu/ssh | invocation | ssh | command route; parser handles remaining tokens |  | Open an interactive shell or run a command on a remote host; host config is read from .ciu.hosts.toml or ~/.ciu/hosts.toml. Anything after `--` is the remote command and is never parsed as a CIU flag. [mutating; interactive] | Open an interactive shell or run a command on a remote host; host config is read from .ciu.hosts.toml or ~/.ciu/hosts.toml. Anything after `--` is the remote command and is never parsed as a CIU flag. | MIXED OPERATIONS | mutating, interactive | false | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; ssh: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/ssh/--ksm.action", "option:route:entrypoint:ciu/ssh/--log-prefix-time-short.action", "option:route:entrypoint:ciu/ssh/--no-ksm.action"] | complete |
-| route:entrypoint:ciu/status | invocation | status | command route; parser handles remaining tokens |  | Read-only per-stack report: the resolved Compose project, running containers, each container's health and image reference. A stack not yet deployed has an empty container list; an unreachable Docker daemon is a clean error, never a healthy-looking result. --gate runs the S7.7 health gate instead and exits non-zero unless healthy; --preflight probes images for missing healthcheck tools. | Read-only per-stack report: the resolved Compose project, running containers, each container's health and image reference. A stack not yet deployed has an empty container list; an unreachable Docker daemon is a clean error, never a healthy-looking result. --gate runs the S7.7 health gate instead and exits non-zero unless healthy; --preflight probes images for missing healthcheck tools. | EXPLORATION |  | false | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; status: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/status/--ksm.action", "option:route:entrypoint:ciu/status/--log-prefix-time-short.action", "option:route:entrypoint:ciu/status/--no-ksm.action"] | complete |
+| route:entrypoint:ciu/status | invocation | status | command route; parser handles remaining tokens |  | Read-only per-stack report: the resolved Compose project, running containers, each container's health and image reference. A stack not yet deployed has an empty container list; an unreachable Docker daemon is a clean error, never a healthy-looking result. --dir reports ONE explicitly selected stack (the active profile is not consulted); --gate runs the S7.7 health gate instead and exits non-zero unless healthy; --preflight probes images for missing healthcheck tools. | Read-only per-stack report: the resolved Compose project, running containers, each container's health and image reference. A stack not yet deployed has an empty container list; an unreachable Docker daemon is a clean error, never a healthy-looking result. --dir reports ONE explicitly selected stack (the active profile is not consulted); --gate runs the S7.7 health gate instead and exits non-zero unless healthy; --preflight probes images for missing healthcheck tools. | EXPLORATION |  | false | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; status: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/status/--ksm.action", "option:route:entrypoint:ciu/status/--log-prefix-time-short.action", "option:route:entrypoint:ciu/status/--no-ksm.action"] | complete |
 | route:entrypoint:ciu/up | invocation | up | command route; parser handles remaining tokens |  | Render, materialise secrets and start the Docker Compose stack(s): by host profile (default), one stack directory (--dir), a layout (--layout) or a remote host (--host). --dry-run renders and validates but does not call Docker. [mutating; dry-run; potentially expensive] | Render, materialise secrets and start the Docker Compose stack(s): by host profile (default), one stack directory (--dir), a layout (--layout) or a remote host (--host). --dry-run renders and validates but does not call Docker. | MODIFICATION | mutating, dry-run, potentially expensive | true | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; up: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/up/--ksm.action", "option:route:entrypoint:ciu/up/--log-prefix-time-short.action", "option:route:entrypoint:ciu/up/--no-ksm.action"] | complete |
 | route:entrypoint:ciu/worktree | delegate-group | worktree | delegated group; child CLI parses remaining tokens | delegated: route:entrypoint:ciu/worktree/create, route:entrypoint:ciu/worktree/ensure, route:entrypoint:ciu/worktree/adopt, route:entrypoint:ciu/worktree/rm, route:entrypoint:ciu/worktree/list, route:entrypoint:ciu/worktree/inspect, route:entrypoint:ciu/worktree/lease, route:entrypoint:ciu/worktree/refork, route:entrypoint:ciu/worktree/branches, route:entrypoint:ciu/worktree/reap, route:entrypoint:ciu/worktree/up, route:entrypoint:ciu/worktree/exec | Managed worktree instances (S16). [mutating] | Managed worktree instances (S16). | MIXED OPERATIONS | mutating | true | {} | [] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | [] | complete |
 | route:entrypoint:ciu/worktree/adopt | invocation | worktree adopt | command route; parser handles remaining tokens |  | Take ownership of an existing unmanaged linked checkout and prepare every committed CIU root in it. [mutating] | Take ownership of an existing unmanaged linked checkout and prepare every committed CIU root in it. | MODIFICATION | mutating | false | {} | [{"behavior": ["mutating"], "confirmation": true, "description": "Managed worktree instances (S16).", "group": "MIXED OPERATIONS", "id": null, "name": "worktree", "summary": "Managed worktree instances (S16). [mutating]", "synopsis": null}] | <entrypoint>: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; worktree: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no; worktree adopt: allow_abbrev=no, prefix_chars='-', fromfile_prefix_chars=None, negative_number_matcher={'pattern': '-\\.?\\d', 'flags': 32}, has_negative_number_optionals=no, negative_number_matcher_custom=no | false | ["option:route:entrypoint:ciu/worktree/adopt/--ksm.action", "option:route:entrypoint:ciu/worktree/adopt/--log-prefix-time-short.action", "option:route:entrypoint:ciu/worktree/adopt/--no-ksm.action"] | complete |
@@ -2446,6 +2751,7 @@ The manifest records registered syntax. The review catalog owns expected behavio
 | option:route:entrypoint:ciu/clean/--root-folder | option | --root-folder | override the CIU repo root (no parent walking) | {"metavar": "PATH", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["clean"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "SELECTION", "hidden": false} |
 | option:route:entrypoint:ciu/clean/--ignore-errors | option | --ignore-errors | continue past a failing stack (final exit is still 1) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["clean"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "BEHAVIOUR", "hidden": false} |
 | option:route:entrypoint:ciu/clean/--i-understand-this-is-protected | option | --i-understand-this-is-protected | required in addition to --yes against an instance whose [deploy] table declares protected = true (CIU-105) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["clean"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "BEHAVIOUR", "hidden": false} |
+| option:route:entrypoint:ciu/clean/--dir | option | --dir | reset ONE stack directory, selected explicitly (the active profile is not consulted; its siblings keep their containers and volumes) | {"metavar": "PATH", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["clean"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "MODE", "hidden": false} |
 | option:route:entrypoint:ciu/clean/--vanilla | option | --vanilla | ALSO remove this workspace's rendered ciu.global.toml, ciu.env, ciu.global.instance.toml.j2 and ciu.instance.generated.toml (a full reset to freshly-cloned state); only after a successful teardown | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["clean"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "BEHAVIOUR", "hidden": false} |
 | option:route:entrypoint:ciu/clean/--identity | option | --identity | remove resources carrying a retired instance id by exact Compose labels, without loading the old config | {"metavar": "OLD_ID", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["clean"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "IDENTITY", "hidden": false} |
 | option:route:entrypoint:ciu/clean/--expected-checkout | option | --expected-checkout | require the resource owner label to match this absolute CIU root; refuses the selected root's current identity | {"metavar": "PATH", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["clean"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "IDENTITY", "hidden": false} |
@@ -2472,13 +2778,14 @@ The manifest records registered syntax. The review catalog owns expected behavio
 | option:route:entrypoint:ciu/down/--phases | option | --phases | restrict to the given phase numbers | {"metavar": "N,M", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["down"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "SELECTION", "hidden": false} |
 | option:route:entrypoint:ciu/down/--root-folder | option | --root-folder | override the CIU repo root (no parent walking) | {"metavar": "PATH", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["down"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "SELECTION", "hidden": false} |
 | option:route:entrypoint:ciu/down/--i-understand-this-is-protected | option | --i-understand-this-is-protected | required in addition to --yes against an instance whose [deploy] table declares protected = true (CIU-105) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["down"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "BEHAVIOUR", "hidden": false} |
-| option:route:entrypoint:ciu/down/--dir | option | --dir | stop only the selected stack's running Compose project (with --host, the stack inside the pushed bundle) | {"metavar": "PATH", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["down"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "MODE", "hidden": false} |
+| option:route:entrypoint:ciu/down/--dir | option | --dir | stop ONE stack directory, selected explicitly (the active profile is not consulted, so this stops what `up --dir` started; with --host, the stack inside the pushed bundle) | {"metavar": "PATH", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["down"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "MODE", "hidden": false} |
 | option:route:entrypoint:ciu/down/--host | option | --host | run the stop action on a configured remote host | {"metavar": "NAME", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["down"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "MODE", "hidden": false} |
 | option:route:entrypoint:ciu/env/generate/--log-prefix-time-short | option | --log-prefix-time-short | prefix severity lines with local HH:MM:SS timestamps; interactive terminals colour INFO/WARN/ERROR, pipes and logs stay plain | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "ciu.cli_registry._TimePrefixAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["env", "generate"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "OUTPUT CONTROL", "hidden": false} |
 | option:route:entrypoint:ciu/env/generate/--ksm | option | --ksm | inject CIU's KSM shim, THIS run only (never written back to the TOML layer) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "ciu.cli_registry._KsmAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": "ksm-override", "exclusive_required": false} | {"parser_path": ["env", "generate"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "RUN OVERRIDES", "hidden": false} |
 | option:route:entrypoint:ciu/env/generate/--no-ksm | option | --no-ksm | do not inject the KSM shim, THIS run only; PASSTHROUGH: it does NOT disable a KSM an image enables itself (S15.18) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "ciu.cli_registry._KsmAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": "ksm-override", "exclusive_required": false} | {"parser_path": ["env", "generate"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "RUN OVERRIDES", "hidden": false} |
 | option:route:entrypoint:ciu/env/generate/--root-folder | option | --root-folder | override the CIU repo root (no parent walking) | {"metavar": "PATH", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["env", "generate"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "SELECTION", "hidden": false} |
 | option:route:entrypoint:ciu/env/generate/--identity-only | option | --identity-only | write only the identity facts (S3.1b), not the machine facts | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["env", "generate"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "BEHAVIOUR", "hidden": true} |
+| option:route:entrypoint:ciu/env/generate/--online | option | --online | derive a real Docker identity even though this root declares `offline = true` in its [ciu] table (CIU-248 host lane) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["env", "generate"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "BEHAVIOUR", "hidden": false} |
 | option:route:entrypoint:ciu/env/print/--log-prefix-time-short | option | --log-prefix-time-short | prefix severity lines with local HH:MM:SS timestamps; interactive terminals colour INFO/WARN/ERROR, pipes and logs stay plain | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "ciu.cli_registry._TimePrefixAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["env", "print"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "OUTPUT CONTROL", "hidden": false} |
 | option:route:entrypoint:ciu/env/print/--ksm | option | --ksm | inject CIU's KSM shim, THIS run only (never written back to the TOML layer) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "ciu.cli_registry._KsmAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": "ksm-override", "exclusive_required": false} | {"parser_path": ["env", "print"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "RUN OVERRIDES", "hidden": false} |
 | option:route:entrypoint:ciu/env/print/--no-ksm | option | --no-ksm | do not inject the KSM shim, THIS run only; PASSTHROUGH: it does NOT disable a KSM an image enables itself (S15.18) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "ciu.cli_registry._KsmAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": "ksm-override", "exclusive_required": false} | {"parser_path": ["env", "print"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "RUN OVERRIDES", "hidden": false} |
@@ -2641,7 +2948,7 @@ The manifest records registered syntax. The review catalog owns expected behavio
 | option:route:entrypoint:ciu/status/--no-ksm | option | --no-ksm | do not inject the KSM shim, THIS run only; PASSTHROUGH: it does NOT disable a KSM an image enables itself (S15.18) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "ciu.cli_registry._KsmAction", "const": null, "type": null} | false | {"choices": null, "declared_default": {"kind": "suppressed"}, "default": false, "exclusive_group": "ksm-override", "exclusive_required": false} | {"parser_path": ["status"], "placement": {"after_verb": true, "before_verb": true, "single_command_invocation": false}, "scope": "global"} | {"help_group": "RUN OVERRIDES", "hidden": false} |
 | option:route:entrypoint:ciu/status/--profile | option | --profile | restrict to the named host profile (repeatable; default: active profile) | {"metavar": "NAME", "minimum_values": 1} | {"action": "argparse._AppendAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["status"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "SELECTION", "hidden": false} |
 | option:route:entrypoint:ciu/status/--root-folder | option | --root-folder | override the CIU repo root (no parent walking) | {"metavar": "PATH", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["status"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "SELECTION", "hidden": false} |
-| option:route:entrypoint:ciu/status/--dir | option | --dir | (with --gate) gate ONE stack directory (with --host, the stack inside the pushed bundle) | {"metavar": "PATH", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["status"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "SELECTION", "hidden": false} |
+| option:route:entrypoint:ciu/status/--dir | option | --dir | report ONE stack directory instead of the profile selection; with --gate, gate that one stack (with --host, the stack inside the pushed bundle) | {"metavar": "PATH", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["status"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "SELECTION", "hidden": false} |
 | option:route:entrypoint:ciu/status/--gate | option | --gate | run the S7.7 health gate over the selection: the exit status is the verdict (0 healthy, 1 not) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": "status-mode", "exclusive_required": false} | {"parser_path": ["status"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "MODE", "hidden": false} |
 | option:route:entrypoint:ciu/status/--preflight | option | --preflight | probe the rendered compose images for missing healthcheck tools | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": "status-mode", "exclusive_required": false} | {"parser_path": ["status"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "MODE", "hidden": false} |
 | option:route:entrypoint:ciu/status/--strict | option | --strict | (with --preflight) treat missing tools as an error | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["status"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "MODE", "hidden": false} |
@@ -2664,6 +2971,7 @@ The manifest records registered syntax. The review catalog owns expected behavio
 | option:route:entrypoint:ciu/up/--deploy | option | --deploy | run each phase in order (the default action) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["up"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "ACTION", "hidden": false} |
 | option:route:entrypoint:ciu/up/--healthcheck | option | --healthcheck | run the S7.7 health gate (turns itself on when a selected stack declares a healthy/completed requirement) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["up"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "ACTION", "hidden": false} |
 | option:route:entrypoint:ciu/up/--no-preflight | option | --no-preflight | skip host/provisioning preflight checks (break-glass) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["up"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "BEHAVIOUR", "hidden": false} |
+| option:route:entrypoint:ciu/up/--mode | option | --mode | render the named mode this root declares in [deploy.modes.<name>] (CIU-249): its override template(s) merge over each stack's base render as real Compose overlays; without it the declared [deploy] default_mode applies | {"metavar": "NAME", "minimum_values": 1} | {"action": "argparse._StoreAction", "const": null, "type": null} | false | {"choices": null, "declared_default": null, "default": null, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["up"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "MODE", "hidden": false} |
 | option:route:entrypoint:ciu/up/--skip-check | option | --skip-check | skip the `ciu check` static preflight that `ciu up` runs by default (break-glass) | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["up"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "BEHAVIOUR", "hidden": false} |
 | option:route:entrypoint:ciu/up/--render-toml | option | --render-toml | (--dir) stop after rendering TOML | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["up"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "SINGLE STACK", "hidden": false} |
 | option:route:entrypoint:ciu/up/--print-context | option | --print-context | (--dir) print the template context | {"metavar": null, "minimum_values": 0, "nargs": 0} | {"action": "argparse._StoreTrueAction", "const": true, "type": null} | false | {"choices": null, "declared_default": false, "default": false, "exclusive_group": null, "exclusive_required": false} | {"parser_path": ["up"], "placement": {"after_verb": true, "before_verb": false, "single_command_invocation": false}, "scope": "verb-local"} | {"help_group": "SINGLE STACK", "hidden": false} |
@@ -2844,7 +3152,10 @@ The manifest records registered syntax. The review catalog owns expected behavio
   - --identity and --phases cannot be used together: an --identity clean removes a retired id's resources by exact labels and cannot be combined with ordinary clean options
   - --identity and --ignore-errors cannot be used together: an --identity clean removes a retired id's resources by exact labels and cannot be combined with ordinary clean options
   - --identity and --vanilla cannot be used together: an --identity clean removes a retired id's resources by exact labels and cannot be combined with ordinary clean options
+  - --identity and --dir cannot be used together: an --identity clean removes a retired id's resources by exact labels and cannot be combined with ordinary clean options
   - --identity and --i-understand-this-is-protected cannot be used together: an --identity clean removes a retired id's resources by exact labels and cannot be combined with ordinary clean options
+  - --dir and --phases cannot be used together: a one-stack clean selects one stack; --phases narrows a selection
+  - --dir and --vanilla cannot be used together: --vanilla resets the whole workspace, which a one-stack clean leaves alone
 - `route:entrypoint:ciu/graph`:
   - --format and --json cannot be used together: --json selects the JSON format
 - `route:entrypoint:ciu/host/enroll`:
@@ -2874,7 +3185,6 @@ The manifest records registered syntax. The review catalog owns expected behavio
   - --thin requires --host: --thin applies to the --host path
   - --host requires --gate: a remote verdict is the --gate form
   - --phases requires --gate: phases restrict the health gate
-  - --dir requires --gate: --dir selects the stack the health gate checks
   - --json and --gate cannot be used together: the gate's verdict is its exit status
   - --json and --preflight cannot be used together: the preflight report is text
 - `route:entrypoint:ciu/up`:
@@ -2929,13 +3239,17 @@ The invocation is an argv token list passed to the registered CLI, excluding the
 | case:route:entrypoint:ciu/clean/constraint-conflict/3 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/clean/--identity", "option:route:entrypoint:ciu/clean/--phases"], "shape": {"kind": "conflicts", "options": ["--identity", "--phases"], "reason": "an --identity clean removes a retired id's resources by exact labels and cannot be combined with ordinary clean options"}} | REFUSE | clean --identity x --phases x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-constraint-conflict-48daead8] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
 | case:route:entrypoint:ciu/clean/constraint-conflict/4 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/clean/--identity", "option:route:entrypoint:ciu/clean/--ignore-errors"], "shape": {"kind": "conflicts", "options": ["--identity", "--ignore-errors"], "reason": "an --identity clean removes a retired id's resources by exact labels and cannot be combined with ordinary clean options"}} | REFUSE | clean --identity x --ignore-errors | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-constraint-conflict-ef566acd] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
 | case:route:entrypoint:ciu/clean/constraint-conflict/5 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/clean/--identity", "option:route:entrypoint:ciu/clean/--vanilla"], "shape": {"kind": "conflicts", "options": ["--identity", "--vanilla"], "reason": "an --identity clean removes a retired id's resources by exact labels and cannot be combined with ordinary clean options"}} | REFUSE | clean --identity x --vanilla | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-constraint-conflict-8209f0fb] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
-| case:route:entrypoint:ciu/clean/constraint-conflict/6 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/clean/--identity", "option:route:entrypoint:ciu/clean/--i-understand-this-is-protected"], "shape": {"kind": "conflicts", "options": ["--identity", "--i-understand-this-is-protected"], "reason": "an --identity clean removes a retired id's resources by exact labels and cannot be combined with ordinary clean options"}} | REFUSE | clean --identity x --i-understand-this-is-protected | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-constraint-conflict-cee61281] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
+| case:route:entrypoint:ciu/clean/constraint-conflict/6 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/clean/--identity", "option:route:entrypoint:ciu/clean/--dir"], "shape": {"kind": "conflicts", "options": ["--identity", "--dir"], "reason": "an --identity clean removes a retired id's resources by exact labels and cannot be combined with ordinary clean options"}} | REFUSE | clean --identity x --dir x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-constraint-conflict-cee61281] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
+| case:route:entrypoint:ciu/clean/constraint-conflict/7 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/clean/--identity", "option:route:entrypoint:ciu/clean/--i-understand-this-is-protected"], "shape": {"kind": "conflicts", "options": ["--identity", "--i-understand-this-is-protected"], "reason": "an --identity clean removes a retired id's resources by exact labels and cannot be combined with ordinary clean options"}} | REFUSE | clean --identity x --i-understand-this-is-protected | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-constraint-conflict-401bb7eb] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
+| case:route:entrypoint:ciu/clean/constraint-conflict/8 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/clean/--dir", "option:route:entrypoint:ciu/clean/--phases"], "shape": {"kind": "conflicts", "options": ["--dir", "--phases"], "reason": "a one-stack clean selects one stack; --phases narrows a selection"}} | REFUSE | clean --dir x --phases x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-constraint-conflict-2135f24f] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
+| case:route:entrypoint:ciu/clean/constraint-conflict/9 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/clean/--dir", "option:route:entrypoint:ciu/clean/--vanilla"], "shape": {"kind": "conflicts", "options": ["--dir", "--vanilla"], "reason": "--vanilla resets the whole workspace, which a one-stack clean leaves alone"}} | REFUSE | clean --dir x --vanilla | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-constraint-conflict-dd2bd681] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
 | case:route:entrypoint:ciu/clean/constraint-requires/1 | constraint-requires | {"members": ["option:route:entrypoint:ciu/clean/--expected-checkout", "option:route:entrypoint:ciu/clean/--identity"], "shape": {"any_of": ["--identity"], "kind": "requires", "option": "--expected-checkout", "reason": "--expected-checkout qualifies an --identity clean"}} | REFUSE | clean --expected-checkout x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-constraint-requires-ed771b68] | An option used without the option its declared Requires rule names is refused before any handler runs. |
 | case:route:entrypoint:ciu/clean/exclusive-conflict/ksm-override/option:route:entrypoint:ciu/clean/--ksm/option:route:entrypoint:ciu/clean/--no-ksm | exclusive-conflict | {"members": ["option:route:entrypoint:ciu/clean/--ksm", "option:route:entrypoint:ciu/clean/--no-ksm"], "shape": {"group_id": "ksm-override", "options": ["option:route:entrypoint:ciu/clean/--ksm", "option:route:entrypoint:ciu/clean/--no-ksm"]}} | REFUSE | clean --ksm --no-ksm | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-exclusive-conflict-e6375152] | Two members of one exclusive group are refused by the shared parser before any handler runs. |
 | case:route:entrypoint:ciu/clean/exclusive-member/ksm-override/option:route:entrypoint:ciu/clean/--ksm | exclusive-member | {"members": ["option:route:entrypoint:ciu/clean/--ksm"], "shape": {"group_id": "ksm-override", "required": false, "selected_option": "option:route:entrypoint:ciu/clean/--ksm"}} | ACCEPT | clean --ksm | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-exclusive-member-10bf0557] | One member of a mutually exclusive group is accepted alone. |
 | case:route:entrypoint:ciu/clean/exclusive-member/ksm-override/option:route:entrypoint:ciu/clean/--no-ksm | exclusive-member | {"members": ["option:route:entrypoint:ciu/clean/--no-ksm"], "shape": {"group_id": "ksm-override", "required": false, "selected_option": "option:route:entrypoint:ciu/clean/--no-ksm"}} | ACCEPT | clean --no-ksm | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-exclusive-member-4ccb4037] | One member of a mutually exclusive group is accepted alone. |
 | case:route:entrypoint:ciu/clean/minimum | minimum | {"members": ["option:route:entrypoint:ciu/clean/--log-prefix-time-short", "option:route:entrypoint:ciu/clean/--ksm", "option:route:entrypoint:ciu/clean/--no-ksm", "option:route:entrypoint:ciu/clean/--ignore-errors", "option:route:entrypoint:ciu/clean/--i-understand-this-is-protected", "option:route:entrypoint:ciu/clean/--vanilla"], "shape": {"defaulted_options": ["option:route:entrypoint:ciu/clean/--log-prefix-time-short", "option:route:entrypoint:ciu/clean/--ksm", "option:route:entrypoint:ciu/clean/--no-ksm", "option:route:entrypoint:ciu/clean/--ignore-errors", "option:route:entrypoint:ciu/clean/--i-understand-this-is-protected", "option:route:entrypoint:ciu/clean/--vanilla"], "required_argument_values": {}, "required_arguments": [], "required_exclusive_groups": {}, "required_options": []}} | ACCEPT | clean | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-minimum-96ee96f6] | The route's minimum executable syntax is accepted and reaches its handler. |
 | case:route:entrypoint:ciu/clean/option-spelling/option:route:entrypoint:ciu/clean/--debug-raw/--debug-raw | option-spelling | {"members": ["option:route:entrypoint:ciu/clean/--debug-raw"], "shape": {"option_id": "option:route:entrypoint:ciu/clean/--debug-raw", "spelling": "--debug-raw"}} | ACCEPT | clean --debug-raw | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-option-spelling-a41f5a0f] | The option is accepted in exactly this spelling (no prefix abbreviation). |
+| case:route:entrypoint:ciu/clean/option-spelling/option:route:entrypoint:ciu/clean/--dir/--dir | option-spelling | {"members": ["option:route:entrypoint:ciu/clean/--dir"], "shape": {"option_id": "option:route:entrypoint:ciu/clean/--dir", "spelling": "--dir"}} | ACCEPT | clean --dir x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-option-spelling-afca5ee0] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/clean/option-spelling/option:route:entrypoint:ciu/clean/--dry-run/--dry-run | option-spelling | {"members": ["option:route:entrypoint:ciu/clean/--dry-run"], "shape": {"option_id": "option:route:entrypoint:ciu/clean/--dry-run", "spelling": "--dry-run"}} | ACCEPT | clean --dry-run | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-option-spelling-ef1951bf] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/clean/option-spelling/option:route:entrypoint:ciu/clean/--expected-checkout/--expected-checkout | option-spelling | {"members": ["option:route:entrypoint:ciu/clean/--expected-checkout"], "shape": {"option_id": "option:route:entrypoint:ciu/clean/--expected-checkout", "spelling": "--expected-checkout"}} | ACCEPT | clean --expected-checkout x --identity x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-option-spelling-c586efff] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/clean/option-spelling/option:route:entrypoint:ciu/clean/--i-understand-this-is-protected/--i-understand-this-is-protected | option-spelling | {"members": ["option:route:entrypoint:ciu/clean/--i-understand-this-is-protected"], "shape": {"option_id": "option:route:entrypoint:ciu/clean/--i-understand-this-is-protected", "spelling": "--i-understand-this-is-protected"}} | ACCEPT | clean --i-understand-this-is-protected | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[clean-option-spelling-d76c964d] | The option is accepted in exactly this spelling (no prefix abbreviation). |
@@ -3000,12 +3314,13 @@ The invocation is an argv token list passed to the registered CLI, excluding the
 | case:route:entrypoint:ciu/env/generate/exclusive-conflict/ksm-override/option:route:entrypoint:ciu/env/generate/--ksm/option:route:entrypoint:ciu/env/generate/--no-ksm | exclusive-conflict | {"members": ["option:route:entrypoint:ciu/env/generate/--ksm", "option:route:entrypoint:ciu/env/generate/--no-ksm"], "shape": {"group_id": "ksm-override", "options": ["option:route:entrypoint:ciu/env/generate/--ksm", "option:route:entrypoint:ciu/env/generate/--no-ksm"]}} | REFUSE | env generate --ksm --no-ksm | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[env-generate-exclusive-conflict-aa236274] | Two members of one exclusive group are refused by the shared parser before any handler runs. |
 | case:route:entrypoint:ciu/env/generate/exclusive-member/ksm-override/option:route:entrypoint:ciu/env/generate/--ksm | exclusive-member | {"members": ["option:route:entrypoint:ciu/env/generate/--ksm"], "shape": {"group_id": "ksm-override", "required": false, "selected_option": "option:route:entrypoint:ciu/env/generate/--ksm"}} | ACCEPT | env generate --ksm | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[env-generate-exclusive-member-fd22f566] | One member of a mutually exclusive group is accepted alone. |
 | case:route:entrypoint:ciu/env/generate/exclusive-member/ksm-override/option:route:entrypoint:ciu/env/generate/--no-ksm | exclusive-member | {"members": ["option:route:entrypoint:ciu/env/generate/--no-ksm"], "shape": {"group_id": "ksm-override", "required": false, "selected_option": "option:route:entrypoint:ciu/env/generate/--no-ksm"}} | ACCEPT | env generate --no-ksm | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[env-generate-exclusive-member-42c9b663] | One member of a mutually exclusive group is accepted alone. |
-| case:route:entrypoint:ciu/env/generate/minimum | minimum | {"members": ["option:route:entrypoint:ciu/env/generate/--log-prefix-time-short", "option:route:entrypoint:ciu/env/generate/--ksm", "option:route:entrypoint:ciu/env/generate/--no-ksm", "option:route:entrypoint:ciu/env/generate/--identity-only"], "shape": {"defaulted_options": ["option:route:entrypoint:ciu/env/generate/--log-prefix-time-short", "option:route:entrypoint:ciu/env/generate/--ksm", "option:route:entrypoint:ciu/env/generate/--no-ksm", "option:route:entrypoint:ciu/env/generate/--identity-only"], "required_argument_values": {}, "required_arguments": [], "required_exclusive_groups": {}, "required_options": []}} | ACCEPT | env generate | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[env-generate-minimum-3e1e4a16] | The route's minimum executable syntax is accepted and reaches its handler. |
+| case:route:entrypoint:ciu/env/generate/minimum | minimum | {"members": ["option:route:entrypoint:ciu/env/generate/--log-prefix-time-short", "option:route:entrypoint:ciu/env/generate/--ksm", "option:route:entrypoint:ciu/env/generate/--no-ksm", "option:route:entrypoint:ciu/env/generate/--identity-only", "option:route:entrypoint:ciu/env/generate/--online"], "shape": {"defaulted_options": ["option:route:entrypoint:ciu/env/generate/--log-prefix-time-short", "option:route:entrypoint:ciu/env/generate/--ksm", "option:route:entrypoint:ciu/env/generate/--no-ksm", "option:route:entrypoint:ciu/env/generate/--identity-only", "option:route:entrypoint:ciu/env/generate/--online"], "required_argument_values": {}, "required_arguments": [], "required_exclusive_groups": {}, "required_options": []}} | ACCEPT | env generate | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[env-generate-minimum-3e1e4a16] | The route's minimum executable syntax is accepted and reaches its handler. |
 | case:route:entrypoint:ciu/env/generate/option-spelling/option:route:entrypoint:ciu/env/generate/--debug-raw/--debug-raw | option-spelling | {"members": ["option:route:entrypoint:ciu/env/generate/--debug-raw"], "shape": {"option_id": "option:route:entrypoint:ciu/env/generate/--debug-raw", "spelling": "--debug-raw"}} | ACCEPT | env generate --debug-raw | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[env-generate-option-spelling-4da31c36] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/env/generate/option-spelling/option:route:entrypoint:ciu/env/generate/--identity-only/--identity-only | option-spelling | {"members": ["option:route:entrypoint:ciu/env/generate/--identity-only"], "shape": {"option_id": "option:route:entrypoint:ciu/env/generate/--identity-only", "spelling": "--identity-only"}} | ACCEPT | env generate --identity-only | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[env-generate-option-spelling-c6d3f8b5] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/env/generate/option-spelling/option:route:entrypoint:ciu/env/generate/--ksm/--ksm | option-spelling | {"members": ["option:route:entrypoint:ciu/env/generate/--ksm"], "shape": {"option_id": "option:route:entrypoint:ciu/env/generate/--ksm", "spelling": "--ksm"}} | ACCEPT | env generate --ksm | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[env-generate-option-spelling-8ed200c0] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/env/generate/option-spelling/option:route:entrypoint:ciu/env/generate/--log-prefix-time-short/--log-prefix-time-short | option-spelling | {"members": ["option:route:entrypoint:ciu/env/generate/--log-prefix-time-short"], "shape": {"option_id": "option:route:entrypoint:ciu/env/generate/--log-prefix-time-short", "spelling": "--log-prefix-time-short"}} | ACCEPT | env generate --log-prefix-time-short | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[env-generate-option-spelling-3a093160] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/env/generate/option-spelling/option:route:entrypoint:ciu/env/generate/--no-ksm/--no-ksm | option-spelling | {"members": ["option:route:entrypoint:ciu/env/generate/--no-ksm"], "shape": {"option_id": "option:route:entrypoint:ciu/env/generate/--no-ksm", "spelling": "--no-ksm"}} | ACCEPT | env generate --no-ksm | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[env-generate-option-spelling-88d4df66] | The option is accepted in exactly this spelling (no prefix abbreviation). |
+| case:route:entrypoint:ciu/env/generate/option-spelling/option:route:entrypoint:ciu/env/generate/--online/--online | option-spelling | {"members": ["option:route:entrypoint:ciu/env/generate/--online"], "shape": {"option_id": "option:route:entrypoint:ciu/env/generate/--online", "spelling": "--online"}} | ACCEPT | env generate --online | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[env-generate-option-spelling-ec54dcdc] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/env/generate/option-spelling/option:route:entrypoint:ciu/env/generate/--root-folder/--root-folder | option-spelling | {"members": ["option:route:entrypoint:ciu/env/generate/--root-folder"], "shape": {"option_id": "option:route:entrypoint:ciu/env/generate/--root-folder", "spelling": "--root-folder"}} | ACCEPT | env generate --root-folder x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[env-generate-option-spelling-942f90a0] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/env/print/exclusive-conflict/ksm-override/option:route:entrypoint:ciu/env/print/--ksm/option:route:entrypoint:ciu/env/print/--no-ksm | exclusive-conflict | {"members": ["option:route:entrypoint:ciu/env/print/--ksm", "option:route:entrypoint:ciu/env/print/--no-ksm"], "shape": {"group_id": "ksm-override", "options": ["option:route:entrypoint:ciu/env/print/--ksm", "option:route:entrypoint:ciu/env/print/--no-ksm"]}} | REFUSE | env print --ksm --no-ksm | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[env-print-exclusive-conflict-001f5af3] | Two members of one exclusive group are refused by the shared parser before any handler runs. |
 | case:route:entrypoint:ciu/env/print/exclusive-member/ksm-override/option:route:entrypoint:ciu/env/print/--ksm | exclusive-member | {"members": ["option:route:entrypoint:ciu/env/print/--ksm"], "shape": {"group_id": "ksm-override", "required": false, "selected_option": "option:route:entrypoint:ciu/env/print/--ksm"}} | ACCEPT | env print --ksm | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[env-print-exclusive-member-c6f1f031] | One member of a mutually exclusive group is accepted alone. |
@@ -3351,13 +3666,12 @@ The invocation is an argv token list passed to the registered CLI, excluding the
 | case:route:entrypoint:ciu/ssh/option-spelling/option:route:entrypoint:ciu/ssh/--log-prefix-time-short/--log-prefix-time-short | option-spelling | {"members": ["option:route:entrypoint:ciu/ssh/--log-prefix-time-short"], "shape": {"option_id": "option:route:entrypoint:ciu/ssh/--log-prefix-time-short", "spelling": "--log-prefix-time-short"}} | ACCEPT | ssh x --log-prefix-time-short | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[ssh-option-spelling-c18c2be3] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/ssh/option-spelling/option:route:entrypoint:ciu/ssh/--no-ksm/--no-ksm | option-spelling | {"members": ["option:route:entrypoint:ciu/ssh/--no-ksm"], "shape": {"option_id": "option:route:entrypoint:ciu/ssh/--no-ksm", "spelling": "--no-ksm"}} | ACCEPT | ssh x --no-ksm | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[ssh-option-spelling-c37478d7] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/ssh/option-spelling/option:route:entrypoint:ciu/ssh/--root-folder/--root-folder | option-spelling | {"members": ["option:route:entrypoint:ciu/ssh/--root-folder"], "shape": {"option_id": "option:route:entrypoint:ciu/ssh/--root-folder", "spelling": "--root-folder"}} | ACCEPT | ssh x --root-folder x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[ssh-option-spelling-7c864e67] | The option is accepted in exactly this spelling (no prefix abbreviation). |
-| case:route:entrypoint:ciu/status/constraint-conflict/6 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/status/--json", "option:route:entrypoint:ciu/status/--gate"], "shape": {"kind": "conflicts", "options": ["--json", "--gate"], "reason": "the gate's verdict is its exit status"}} | REFUSE | status --json --gate | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-constraint-conflict-5027f86f] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
-| case:route:entrypoint:ciu/status/constraint-conflict/7 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/status/--json", "option:route:entrypoint:ciu/status/--preflight"], "shape": {"kind": "conflicts", "options": ["--json", "--preflight"], "reason": "the preflight report is text"}} | REFUSE | status --json --preflight | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-constraint-conflict-ad601e01] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
+| case:route:entrypoint:ciu/status/constraint-conflict/5 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/status/--json", "option:route:entrypoint:ciu/status/--gate"], "shape": {"kind": "conflicts", "options": ["--json", "--gate"], "reason": "the gate's verdict is its exit status"}} | REFUSE | status --json --gate | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-constraint-conflict-61c22c23] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
+| case:route:entrypoint:ciu/status/constraint-conflict/6 | constraint-conflict | {"members": ["option:route:entrypoint:ciu/status/--json", "option:route:entrypoint:ciu/status/--preflight"], "shape": {"kind": "conflicts", "options": ["--json", "--preflight"], "reason": "the preflight report is text"}} | REFUSE | status --json --preflight | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-constraint-conflict-5027f86f] | Two options a declared Conflicts rule forbids together are refused before any handler runs. |
 | case:route:entrypoint:ciu/status/constraint-requires/1 | constraint-requires | {"members": ["option:route:entrypoint:ciu/status/--strict", "option:route:entrypoint:ciu/status/--preflight"], "shape": {"any_of": ["--preflight"], "kind": "requires", "option": "--strict", "reason": "--strict qualifies --preflight"}} | REFUSE | status --strict | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-constraint-requires-31f0c551] | An option used without the option its declared Requires rule names is refused before any handler runs. |
 | case:route:entrypoint:ciu/status/constraint-requires/2 | constraint-requires | {"members": ["option:route:entrypoint:ciu/status/--thin", "option:route:entrypoint:ciu/status/--host"], "shape": {"any_of": ["--host"], "kind": "requires", "option": "--thin", "reason": "--thin applies to the --host path"}} | REFUSE | status --thin | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-constraint-requires-24aab10a] | An option used without the option its declared Requires rule names is refused before any handler runs. |
 | case:route:entrypoint:ciu/status/constraint-requires/3 | constraint-requires | {"members": ["option:route:entrypoint:ciu/status/--host", "option:route:entrypoint:ciu/status/--gate"], "shape": {"any_of": ["--gate"], "kind": "requires", "option": "--host", "reason": "a remote verdict is the --gate form"}} | REFUSE | status --host x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-constraint-requires-4243ecc9] | An option used without the option its declared Requires rule names is refused before any handler runs. |
 | case:route:entrypoint:ciu/status/constraint-requires/4 | constraint-requires | {"members": ["option:route:entrypoint:ciu/status/--phases", "option:route:entrypoint:ciu/status/--gate"], "shape": {"any_of": ["--gate"], "kind": "requires", "option": "--phases", "reason": "phases restrict the health gate"}} | REFUSE | status --phases x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-constraint-requires-494b4b9d] | An option used without the option its declared Requires rule names is refused before any handler runs. |
-| case:route:entrypoint:ciu/status/constraint-requires/5 | constraint-requires | {"members": ["option:route:entrypoint:ciu/status/--dir", "option:route:entrypoint:ciu/status/--gate"], "shape": {"any_of": ["--gate"], "kind": "requires", "option": "--dir", "reason": "--dir selects the stack the health gate checks"}} | REFUSE | status --dir x | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-constraint-requires-e72344e1] | An option used without the option its declared Requires rule names is refused before any handler runs. |
 | case:route:entrypoint:ciu/status/exclusive-conflict/ksm-override/option:route:entrypoint:ciu/status/--ksm/option:route:entrypoint:ciu/status/--no-ksm | exclusive-conflict | {"members": ["option:route:entrypoint:ciu/status/--ksm", "option:route:entrypoint:ciu/status/--no-ksm"], "shape": {"group_id": "ksm-override", "options": ["option:route:entrypoint:ciu/status/--ksm", "option:route:entrypoint:ciu/status/--no-ksm"]}} | REFUSE | status --ksm --no-ksm | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-exclusive-conflict-5a956af2] | Two members of one exclusive group are refused by the shared parser before any handler runs. |
 | case:route:entrypoint:ciu/status/exclusive-conflict/status-mode/option:route:entrypoint:ciu/status/--gate/option:route:entrypoint:ciu/status/--preflight | exclusive-conflict | {"members": ["option:route:entrypoint:ciu/status/--gate", "option:route:entrypoint:ciu/status/--preflight"], "shape": {"group_id": "status-mode", "options": ["option:route:entrypoint:ciu/status/--gate", "option:route:entrypoint:ciu/status/--preflight"]}} | REFUSE | status --gate --preflight | {"status": 2, "stderr contains": "[ERROR]", "stdout contains": ""} | Refused by the shared parser/constraints before any handler runs; nothing is changed. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-exclusive-conflict-9dbbc529] | Two members of one exclusive group are refused by the shared parser before any handler runs. |
 | case:route:entrypoint:ciu/status/exclusive-member/ksm-override/option:route:entrypoint:ciu/status/--ksm | exclusive-member | {"members": ["option:route:entrypoint:ciu/status/--ksm"], "shape": {"group_id": "ksm-override", "required": false, "selected_option": "option:route:entrypoint:ciu/status/--ksm"}} | ACCEPT | status --ksm | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-exclusive-member-6ffce2ec] | One member of a mutually exclusive group is accepted alone. |
@@ -3366,7 +3680,7 @@ The invocation is an argv token list passed to the registered CLI, excluding the
 | case:route:entrypoint:ciu/status/exclusive-member/status-mode/option:route:entrypoint:ciu/status/--preflight | exclusive-member | {"members": ["option:route:entrypoint:ciu/status/--preflight"], "shape": {"group_id": "status-mode", "required": false, "selected_option": "option:route:entrypoint:ciu/status/--preflight"}} | ACCEPT | status --preflight | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-exclusive-member-8def3264] | One member of a mutually exclusive group is accepted alone. |
 | case:route:entrypoint:ciu/status/minimum | minimum | {"members": ["option:route:entrypoint:ciu/status/--log-prefix-time-short", "option:route:entrypoint:ciu/status/--ksm", "option:route:entrypoint:ciu/status/--no-ksm", "option:route:entrypoint:ciu/status/--gate", "option:route:entrypoint:ciu/status/--preflight", "option:route:entrypoint:ciu/status/--strict", "option:route:entrypoint:ciu/status/--thin"], "shape": {"defaulted_options": ["option:route:entrypoint:ciu/status/--log-prefix-time-short", "option:route:entrypoint:ciu/status/--ksm", "option:route:entrypoint:ciu/status/--no-ksm", "option:route:entrypoint:ciu/status/--gate", "option:route:entrypoint:ciu/status/--preflight", "option:route:entrypoint:ciu/status/--strict", "option:route:entrypoint:ciu/status/--thin"], "required_argument_values": {}, "required_arguments": [], "required_exclusive_groups": {}, "required_options": []}} | ACCEPT | status | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-minimum-45ab618f] | The route's minimum executable syntax is accepted and reaches its handler. |
 | case:route:entrypoint:ciu/status/option-spelling/option:route:entrypoint:ciu/status/--debug-raw/--debug-raw | option-spelling | {"members": ["option:route:entrypoint:ciu/status/--debug-raw"], "shape": {"option_id": "option:route:entrypoint:ciu/status/--debug-raw", "spelling": "--debug-raw"}} | ACCEPT | status --debug-raw | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-option-spelling-5166e966] | The option is accepted in exactly this spelling (no prefix abbreviation). |
-| case:route:entrypoint:ciu/status/option-spelling/option:route:entrypoint:ciu/status/--dir/--dir | option-spelling | {"members": ["option:route:entrypoint:ciu/status/--dir"], "shape": {"option_id": "option:route:entrypoint:ciu/status/--dir", "spelling": "--dir"}} | ACCEPT | status --dir x --gate | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-option-spelling-5eebb036] | The option is accepted in exactly this spelling (no prefix abbreviation). |
+| case:route:entrypoint:ciu/status/option-spelling/option:route:entrypoint:ciu/status/--dir/--dir | option-spelling | {"members": ["option:route:entrypoint:ciu/status/--dir"], "shape": {"option_id": "option:route:entrypoint:ciu/status/--dir", "spelling": "--dir"}} | ACCEPT | status --dir x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-option-spelling-5eebb036] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/status/option-spelling/option:route:entrypoint:ciu/status/--gate/--gate | option-spelling | {"members": ["option:route:entrypoint:ciu/status/--gate"], "shape": {"option_id": "option:route:entrypoint:ciu/status/--gate", "spelling": "--gate"}} | ACCEPT | status --gate | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-option-spelling-ea79786c] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/status/option-spelling/option:route:entrypoint:ciu/status/--host/--host | option-spelling | {"members": ["option:route:entrypoint:ciu/status/--host"], "shape": {"option_id": "option:route:entrypoint:ciu/status/--host", "spelling": "--host"}} | ACCEPT | status --host x --gate | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-option-spelling-35408d46] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/status/option-spelling/option:route:entrypoint:ciu/status/--json/--json | option-spelling | {"members": ["option:route:entrypoint:ciu/status/--json"], "shape": {"option_id": "option:route:entrypoint:ciu/status/--json", "spelling": "--json"}} | ACCEPT | status --json | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[status-option-spelling-1c6e20f2] | The option is accepted in exactly this spelling (no prefix abbreviation). |
@@ -3404,6 +3718,7 @@ The invocation is an argv token list passed to the registered CLI, excluding the
 | case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--ksm/--ksm | option-spelling | {"members": ["option:route:entrypoint:ciu/up/--ksm"], "shape": {"option_id": "option:route:entrypoint:ciu/up/--ksm", "spelling": "--ksm"}} | ACCEPT | up --ksm | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[up-option-spelling-f9c9f4cb] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--layout/--layout | option-spelling | {"members": ["option:route:entrypoint:ciu/up/--layout"], "shape": {"option_id": "option:route:entrypoint:ciu/up/--layout", "spelling": "--layout"}} | ACCEPT | up --layout x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[up-option-spelling-79f53b33] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--log-prefix-time-short/--log-prefix-time-short | option-spelling | {"members": ["option:route:entrypoint:ciu/up/--log-prefix-time-short"], "shape": {"option_id": "option:route:entrypoint:ciu/up/--log-prefix-time-short", "spelling": "--log-prefix-time-short"}} | ACCEPT | up --log-prefix-time-short | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[up-option-spelling-48a88656] | The option is accepted in exactly this spelling (no prefix abbreviation). |
+| case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--mode/--mode | option-spelling | {"members": ["option:route:entrypoint:ciu/up/--mode"], "shape": {"option_id": "option:route:entrypoint:ciu/up/--mode", "spelling": "--mode"}} | ACCEPT | up --mode init | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[up-option-spelling-a042f69d] | CIU-249: the named mode is accepted in exactly this spelling (no prefix abbreviation). It selects WHICH compose file set a stack renders (SPEC S7.12); behaviour behind it is pinned in tests/tests/test_ciu_249_modes.py. |
 | case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--no-ksm/--no-ksm | option-spelling | {"members": ["option:route:entrypoint:ciu/up/--no-ksm"], "shape": {"option_id": "option:route:entrypoint:ciu/up/--no-ksm", "spelling": "--no-ksm"}} | ACCEPT | up --no-ksm | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[up-option-spelling-22993d22] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--no-preflight/--no-preflight | option-spelling | {"members": ["option:route:entrypoint:ciu/up/--no-preflight"], "shape": {"option_id": "option:route:entrypoint:ciu/up/--no-preflight", "spelling": "--no-preflight"}} | ACCEPT | up --no-preflight | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[up-option-spelling-6dc70b94] | The option is accepted in exactly this spelling (no prefix abbreviation). |
 | case:route:entrypoint:ciu/up/option-spelling/option:route:entrypoint:ciu/up/--phases/--phases | option-spelling | {"members": ["option:route:entrypoint:ciu/up/--phases"], "shape": {"option_id": "option:route:entrypoint:ciu/up/--phases", "spelling": "--phases"}} | ACCEPT | up --phases x | {"status": 0, "stderr contains": "", "stdout contains": ""} | Parse-level case: the sandbox records the implementation call and executes nothing. | tests/tests/test_ciu_cli_review_cases.py::test_reviewed_case[up-option-spelling-aa11bc70] | The option is accepted in exactly this spelling (no prefix abbreviation). |
@@ -4027,6 +4342,7 @@ Stages, in order, each reusing the same function the real pipeline
 | `governance` | governance table shape and layering (S15.2/S15.10). Resolution only — no cgroup is created and no systemd slice is probed | 2 |
 | `configfile` | per-configfile declaration shape, template file existence, absolute `target`, declared `schema` file existence (S5.1). **Existence only — nothing is rendered** | 2 |
 | `registry` | the two `[registry.*]` values CIU itself reads, plus any consumer-declared `validate_registry` (S13.4b). **Global scope: runs once per run, not once per stack** — its findings are the only ones carrying no `stack` key | 2 |
+| `hooks-required` | (CIU-226, not part of the V8 proposal's own stage numbering) every hook the shipped defaults declare under `[<root>.required_hooks]` is still declared in the merged `[<root>.hooks]` list (S9.1a) — the requirement itself is read from the MERGED config, like the hook lists it checks; each finding names the hook and the point. **Judged before any hook module is imported** — the placement between `registry` and `hooks-load` is deliberate, so a dropped hook cannot suppress a `hooks-load` finding of its own | 2 |
 | `hooks-load` | every declared hook file exists and exports `run` or a `Hook` class with `run` (S9.1/S9.2). Each file is imported **exactly once per run**, and `run` is located but never called | 2 |
 | `hooks-preflight` | each hook's optional `validate_config(config, ctx)` (S9.5) | 2 |
 | `compose-render` | full compose-template render against the S4.21-guarded config, in memory. A template that stringifies a secret aborts here | 2 |
@@ -4053,8 +4369,10 @@ shape is unusable is left untouched for the real pipeline's own Step-8 error
 to name — `ciu check` has no S6 stage.
 
 **Stage coverage:** `ciu check` implements the V8 proposal's stages 1-12,
-plus four stages appended after them that the proposal's own §2.7 table
-predates: `service-registry` (ciu-P22) and, from ciu-P46, `vault-presence`,
+plus five stages that the proposal's own §2.7 table predates:
+`hooks-required` (CIU-226, placed between `registry` and `hooks-load` so the
+declaration is judged before any hook module is imported),
+`service-registry` (ciu-P22) and, from ciu-P46, `vault-presence`,
 `state-secrets` and `migration`. Stage 7 (`registry`) is scoped to what CIU
 actually reads — see S13.4b, which states plainly what it does and does
 **not** check.
@@ -4693,13 +5011,19 @@ enrollment modes and removal. Lock acquisition uses nonblocking attempts for
 at most 10 seconds, then refuses with the lock path and recovery advice. The
 lock serializes CIU writers only. The root
 installer requires `/run/lock` and its parents to be real, root-owned
-directories not writable by group or other users; the lock file is root-owned
-mode `0600`. Before an atomic replacement, CIU verifies that `authorized_keys`
-is still the same file and has the same bytes as the version read; this check
+directories that are either not writable by group or other users or protected
+by the sticky bit; a world-writable parent without the sticky bit is refused.
+An ordinary `/run/lock` (mode `1777`, sticky and world-writable) is therefore
+ACCEPTED: the sticky bit stops another user from unlinking or replacing a file
+they do not own, and the lock file itself is re-checked after opening. The
+lock file is root-owned mode `0600`. Before an atomic replacement, CIU
+verifies that `authorized_keys` is still the same file and has the same bytes
+as the version read; this check
 is the last step before `os.replace`. The target account owns `.ssh` and may
 write `authorized_keys` without taking CIU's lock. An outside write between
-the final check and atomic replacement can be lost; CIU does not claim to
-prevent that race. A restricted add or rotation persists a `prepared` state
+the final check and atomic replacement can be lost — a possible lost update —
+and CIU does not claim to prevent that race. A restricted add or rotation
+persists a `prepared` state
 record, atomically replaces `authorized_keys`, then persists `committed`;
 recovery checks the exact
 line hashes to determine whether the write happened and refuses ambiguous
@@ -6116,9 +6440,28 @@ adopted checkout during resume.
   because multiple root cleanups are not atomic. Uncommitted changes that
   appeared since the initial inventory are refused BEFORE the first sibling
   clean; the final ignored-state and uncommitted-change recheck after the
-  selected root's clean remains the last guard. A discovered root that resolves
-  outside the checkout (for example a directory swapped for a symlink after the
-  commit) refuses. A checkout with no committed root invokes no guessed cleanup.
+  selected root's clean remains the last guard. That recheck allows
+  interpreter/tool cache entries (`__pycache__`, `.pytest_cache`,
+  `.mypy_cache`, `.ruff_cache`) to appear or grow, because CIU's OWN child
+  `ciu clean` process writes them into the checkout being removed; every other
+  change is refused WITH THE CHANGED PATH NAMED (CIU-229). A discovered root
+  that resolves outside the checkout (for example a directory swapped for a
+  symlink after the commit) refuses. A checkout with no committed root invokes
+  no guessed cleanup.
+  When the checkout carries NO CIU instance record and no shared record either
+  (a plain `git worktree add` checkout), `rm` refuses ONCE — naming the count
+  and the roots — if any committed CIU root it carries has no readable generated
+  instance identity, and names `git worktree remove` as the supported remedy;
+  the per-root clean preflight does not run, so one `rm` reports one refusal
+  rather than one per folder (CIU-229).
+  A recorded `source_git_root` identifies the CHECKOUT that created the
+  instance, never the repository: repository identity is the Git common dir
+  (`rm` compares it separately). `rm` and its retry/recovery comparisons accept
+  a recorded source root that is the invoking checkout, a worktree Git still
+  registers for this repository, or a path that no longer exists (a removed
+  linked worktree of this repository); a LIVE path that is neither is refused
+  with a remedy that re-registers a worktree (`git worktree add <path>
+  <branch>`), never by hand-editing the record (CIU-240).
   **The order is normative.** `ciu down` preserves
   volumes, so it strands `vol-*` dirs owned by image UIDs that an unprivileged
   `rm -rf` cannot delete; and removing the checkout first destroys the rendered
@@ -6428,6 +6771,32 @@ even outside git; `worktree_budget_slot` itself then refuses loudly the
 moment it tries to enumerate worktrees for a cap it cannot actually honour,
 rather than silently treating a real ambient request as "no cap".
 
+**The non-Git root (CIU-163/CIU-222).** The distinction the paragraph above
+relies on is made POSITIVELY from the filesystem, never from a failed Git
+call: a root is a non-Git root only when no `.git` metadata exists anywhere in
+its ancestry and no external `GIT_DIR`/`GIT_WORK_TREE`/`GIT_COMMON_DIR`/
+`GIT_INDEX_FILE` selector is set. That shape has no family to coordinate with,
+so every S16 step that needs a Git common directory is skipped for it — the
+family allocation lock, the budget slot, and the managed-checkout record
+lookup — and `ciu env generate`, `ciu check` and `ciu up --dry-run` run there
+without Git. A repository that exists but cannot answer (a broken `gitdir`
+file, dubious ownership, a failing Git executable) is INDETERMINATE and stays
+a loud `[S16.3]` error: silently reading "cannot tell" as "there is none" is
+how a managed checkout would lose its lock and its cap.
+
+**An absent derived primary CIU root (CIU-167).** `primary_ciu_root` derives
+the primary CIU root by re-applying this process's offset to the registered
+primary Git worktree, and that directory may not exist — a CIU root that
+lives only in a linked worktree, for example a project not yet merged. Every
+reader of the repository-wide POLICY table treats that exactly like an absent
+`ciu.global.defaults.toml.j2` at the primary root: no file policy. An absent
+policy therefore means **no cap, no lock and no lease TTL**, and `ciu up`
+proceeds. Loudness is reserved for a CONFIGURED-but-unenforceable cap: an
+ambient `CIU_MAX_CONCURRENT_WORKTREES` (or a readable policy table) is still
+honoured, and `worktree_budget_slot` still refuses loudly when it cannot
+enumerate the family it was asked to cap. `primary_ciu_root` itself keeps its
+`[S16.3]` refusal for any caller that asked it for THE root.
+
 **The deployment classifier.** Candidates are exclusively the entries in
 `worktree.list_git_worktrees()`; its parser consumes Git's
 `--porcelain -z` inventory and marks the primary without probing `.git` paths.
@@ -6549,7 +6918,10 @@ complete, skipped, offered, refused, failed, forced-clean continuation,
 branch deletion, and branch retention outcomes.
 On a failure before planned branch deletion, branch outcome is `not-deleted`;
 if Git attempted and refused deletion, it is `failed` and the reported tip is
-the pre-cleanup tip.
+the pre-cleanup tip. The merged check compares the base branch's CONFIGURED
+upstream (or `origin/<base>`) as well as the local ref, and its reason names the
+refs it compared, so a stale local `main` does not report a landed branch as
+retained (CIU-229).
 `privileged_retry` is `skipped` on ordinary removals. After a confirmed Git
 permission failure, it records `offered`, `refused-no-blocked-target`,
 `refused-inventory-capped`, `awaiting-consent`, `running`, `failed`, or
@@ -6951,10 +7323,15 @@ policy, not something one shell can quietly shorten.
   derives a worktree's base only while the recorded fork point equals
   `merge-base(trunk, HEAD)`; a rebase spends it and the gate refuses
   `NOT_RUN no-base`. `refork` refuses an unknown or not-`ready` instance, a
-  dirty tree, and a trunk (`--onto`, else the record's `base_branch_ref`, else
-  the repository default branch, else `main`) that is not an ancestor of HEAD
-  (a branch that diverged was not rebased). It then records
-  `merge-base(trunk, HEAD)`; the value is never HEAD. It is idempotent: an
+  dirty tree, and a GENUINELY diverged branch — one where NEITHER containment
+  holds: the trunk (`--onto`, else the record's `base_branch_ref`, else the
+  repository default branch, else `main`) is not contained in HEAD and HEAD is
+  not contained in it (CIU-241). Both legitimate containments are accepted: a
+  rebased branch CONTAINS the trunk, and a LANDED branch is CONTAINED in the
+  trunk, which is the ordinary end-of-life state of a merged instance. The
+  refusal states both containment facts and the two commits. It then records
+  `merge-base(trunk, HEAD)` — the trunk after a rebase, the branch tip after a
+  landing — never a value derived from HEAD alone. It is idempotent: an
   already-current record is not rewritten. Record schema 6 is unchanged, so
   the previous value and a UTC timestamp appear only in the `--json` document
   (operation `refork`, key `refork`), not in the record. `inspect` adds a
@@ -6981,6 +7358,29 @@ checkout's root, which is precisely the input a future destructive verb
 reads. A managed instance whose record names no `instance_id`/
 `physical_repo_root` REFUSES rather than stamping a guess.
 
+**Where the record is found (CIU-252, and CIU-163/CIU-222).** The record that
+makes a checkout a MANAGED instance is looked up by ONE root-INDEPENDENT rule
+— never "at this exact path", and never "the Git top-level", which is a
+git-shaped fact a non-Git root does not have:
+
+1. the explicit CIU root: `--root-folder` when the operator typed one, else
+   the root `resolve_env_root` selected by walking up to the nearest
+   `ciu.global.defaults.toml.j2`;
+2. else a walk UP from it to the nearest ancestor CIU root (one carrying that
+   same marker) that ALSO carries the record;
+3. else the record's OWN location: the nearest ancestor whose record, with
+   `git_worktree_path` + `ciu_root_offset` applied, names THIS root as its own
+   CIU root.
+
+A record found above the CIU root is accepted only when that last proof
+holds: a record describing some other checkout (a nested project inside a
+managed worktree) is never borrowed, and an unreadable record is skipped
+rather than turned into a label. A root that no record describes is a
+PRIMARY/unmanaged checkout and stamps nothing, exactly as before. The record
+LOCATION and the CIU ROOT can differ; the two label VALUES are always read at
+the CIU ROOT, because that is where `ciu env generate` wrote them and where
+`clean`'s owner identity reads them back.
+
 The labels are emitted as a separate compose fragment,
 `<stack>/.ciu/ciu.compose.ownership.yml`, merged as an additional `-f` and
 removed by `reset_service` alongside every other generated artifact. It is
@@ -6988,6 +7388,15 @@ deliberately NOT folded into `ciu.compose.overlay.yml` (S4.17/S8.1): that
 overlay is omitted entirely when a stack has no secrets, configfiles,
 governance or image revisions to wire, and the plainest possible stack's
 containers still have to be attributable.
+
+The fragment covers the **MERGED service set** — the base render plus every
+mode overlay that will be merged after it (CIU-249) — and the merged top-level
+volumes/networks with the same `external: true` exception. Labelling the base
+render alone left a mode's own services unlabelled, which `_owner_verdict`
+then refuses as unattributable, so a container `ciu up --mode` had just
+started could not be stopped by that same checkout's `ciu down` (CIU-252).
+Compose merges this fragment AFTER every mode overlay, so these labels win
+over a label a mode template carries itself.
 
 Two things are deliberately NOT labeled. **A PRIMARY/unmanaged checkout's
 resources** — widening a future destructive verb's field of view to include
@@ -7672,8 +8081,9 @@ evidence-judgment command.
   tester-unified deliberately does not bake an ambient Assay version.
 - **S18.2** *Lane contract.* `assay.toml` declares the `ciu` lane with the
   complete `R0`, `R1`, `R2`, and `R3` ladder: the full suite under pytest-cov
-  with a 100% whole-source line AND branch floor (`run-ciu-tests.py`) as the
-  lane command, inside Assay's isolated snapshot
+  with a 100% whole-source line AND branch floor as the lane command (the same
+  pytest argv `run-ciu-tests.py`'s `pytest_args()` helper defines), inside Assay's
+  isolated snapshot
   (`snapshot_selection = "repository-minus-unsafe-symlinks"`, declaring the
   monorepo's three absolute-target security-fixture symlinks verbatim). The
   full suite runs with `--maxfail=1` (a passing run still exercises every
@@ -7758,6 +8168,26 @@ evidence-judgment command.
   `profile = false` because its nested Docker view cannot inspect the outer
   tester container in the host cgroup tree; CMRU still enforces host placement
   and CPU/memory caps.
+
+- **S18.9** *The release step runs the lane, not a cmru verb (CIU-225).* `ciu/cmru.toml`
+  `[steps.run-tests]` command 0 is `run-gate ciu-gate --base origin/main`: run-gate starts
+  the lane's declared environment (`tester-unified`) itself, so the step needs no
+  `cmru tester-gate` wrapper, and the installed Run-Gate wheel is the executor whose
+  SemVer identity the verdict records. The step names the comparison base because the
+  lane DELEGATES it: `run-gate` will not derive one and refuses with `verdict NOT_RUN`,
+  `reason no-base`, exit 3 when the worktree has no upstream to derive it from
+  (`run-gate: lane '<lane>' delegates its comparison base; pass --base REF`). CMRU's isolated
+  release candidate is exactly such a branch, so the release exercised the lane only
+  after this step named a base (PKG-10 residue). The base is the REF `origin/main`, not a
+  SHA: the candidate's own fetch leaves `origin/main` at the commit the candidate was cut
+  from, so the ref follows every later release, while a SHA written here is stale as soon
+  as the next candidate is cut. The lane refuses a dirty tree. `scripts/check_run_gate_wheel.py` is
+  therefore NOT part of that command (it compared the wheel installed inside
+  tester-unified against the checkout, and that wheel no longer executes anything there);
+  the enrollment command, which still runs `run-gate` INSIDE the container, keeps it.
+  CIU-225's enrollment half is still open by decision, not by oversight: command 1 still
+  names `cmru tester-gate` until the P-core-11 design note picks the isolated daemon
+  (a run-gate DinD sidecar or a host-mode lane on a remote worker).
 
 ## S19 — Repository scaffolding (`ciu init`)
 

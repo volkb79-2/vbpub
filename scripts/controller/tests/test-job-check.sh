@@ -286,6 +286,88 @@ write_gate_log
 if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
   "$SRC" healthy "$REPO" sol > "$ROOT/route-luna-as-sol.out" 2>&1; then fail 'sol route accepted luna trailers'; fi
 contains "$ROOT/route-luna-as-sol.out" 'NO/WRONG TRAILER' 'sol route reports luna trailers as wrong'
+# AGC-53: the RUN's own record decides the trailer, not the caller's claim. `sub-written` is
+# `healthy`'s history (luna trailers) presented as a run that recorded model gpt-6-luna and route
+# openai-codex-github2 -- the route whose model comes from the agent dir, which is exactly the case
+# that used to exit 2 `unknown route`. Both directions are asserted, plus the fail-closed refusal.
+cp "$HOME_ROOT/runs/healthy.jsonl" "$HOME_ROOT/runs/sub-written.jsonl"
+cp "$HOME_ROOT/runs/healthy.done" "$HOME_ROOT/runs/sub-written.done"
+printf 'gpt-6-luna\n' > "$HOME_ROOT/runs/sub-written.model"
+printf 'openai-codex-github2\n' > "$HOME_ROOT/runs/sub-written.route"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" sub-written "$REPO" openai-codex-github2 > "$ROOT/agc53-luna.out" 2>&1 || {
+    cat "$ROOT/agc53-luna.out" >&2
+    fail 'a subscription route whose run recorded model gpt-6-luna must accept the luna trailer'
+  }
+contains "$ROOT/agc53-luna.out" 'trailers OK (all commits incl. merges: openai-codex-github2)' 'the recorded model carries the trailer audit'
+contains "$ROOT/agc53-luna.out" "trailer evidence: run's recorded model 'gpt-6-luna'" 'the audit names the RECORDED model as its evidence'
+not_contains "$ROOT/agc53-luna.out" 'unknown route' 'a subscription route is not an unknown route'
+# AGC-53 residue, measured 2026-12-17 on a REAL run (`agc44-residue-20261217`, `.model`
+# `gpt-6-luna`, `.route` `openai-codex-github2`): with the caller passing `any`, the recorded
+# model was read and mapped correctly and then THROWN AWAY -- the route case ran instead and
+# REFUSED, claiming that model was "not recorded for this run" when it was. `any` asks for a
+# SET, not for the model to be forgotten.
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" sub-written "$REPO" any > "$ROOT/agc53-any.out" 2>&1 || {
+    cat "$ROOT/agc53-any.out" >&2
+    fail 'a run with a RECORDED model must not be refused when the caller asks for the any set'
+  }
+contains "$ROOT/agc53-any.out" 'trailers OK (all commits incl. merges: any)' 'the any set still accepts a recorded model with luna trailers'
+contains "$ROOT/agc53-any.out" "trailer evidence: run's recorded model 'gpt-6-luna'" 'the any set still names the RECORDED model as its evidence'
+not_contains "$ROOT/agc53-any.out" 'is not recorded for this run' 'a run that recorded its model is never told it did not'
+# THE MODEL THE ESTATE ACTUALLY RUNS: `deepseek-v4.1-flash-eco` is the registry's declared model
+# (`agctl/src/agctl/routes.defaults.toml:42`) and PI_MODEL's value, so a map that refuses it fails
+# closed on the COMMONEST run rather than on an unknown one. It is a tier of the same model, so it
+# shares the deepseek trailer -- asserted by rendering the shape, not by restating the literal.
+eco_shape=$(bash -c '. "$1"; trailer_shape_from_model "$2"' _ "$SCRIPT_DIR/../lib.sh" deepseek-v4.1-flash-eco 2>/dev/null) || eco_shape=''
+[[ $eco_shape == deepseek ]] || fail "trailer_shape_from_model refuses the estate's own model deepseek-v4.1-flash-eco (got '$eco_shape')"
+cp "$HOME_ROOT/runs/healthy.jsonl" "$HOME_ROOT/runs/sub-eco.jsonl"
+cp "$HOME_ROOT/runs/healthy.done" "$HOME_ROOT/runs/sub-eco.done"
+printf 'deepseek-v4.1-flash-eco\n' > "$HOME_ROOT/runs/sub-eco.model"
+printf 'openai-codex-github2\n' > "$HOME_ROOT/runs/sub-eco.route"
+if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" sub-eco "$REPO" openai-codex-github2 > "$ROOT/agc53-eco.out" 2>&1; then
+  cat "$ROOT/agc53-eco.out" >&2
+  fail 'the -eco model must be MAPPED (deepseek) and so reject luna trailers, not pass them'
+fi
+contains "$ROOT/agc53-eco.out" 'NO/WRONG TRAILER' 'the -eco tier maps to deepseek and rejects luna trailers'
+not_contains "$ROOT/agc53-eco.out" "no trailer shape is known" 'the -eco tier is MAPPED, not refused as unknown'
+# A run that recorded the DEEPSEEK model while its commits carry luna trailers must FAIL, the
+# inverse of the peer's false pass: the audit compares recorded model against the commit trailer.
+cp "$HOME_ROOT/runs/healthy.jsonl" "$HOME_ROOT/runs/sub-deepseek.jsonl"
+cp "$HOME_ROOT/runs/healthy.done" "$HOME_ROOT/runs/sub-deepseek.done"
+printf 'deepseek-v4.1-flash\n' > "$HOME_ROOT/runs/sub-deepseek.model"
+printf 'openai-codex-github2\n' > "$HOME_ROOT/runs/sub-deepseek.route"
+if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" sub-deepseek "$REPO" openai-codex-github2 > "$ROOT/agc53-deepseek.out" 2>&1; then
+  cat "$ROOT/agc53-deepseek.out" >&2
+  fail 'a run that recorded the deepseek model must not pass on luna trailers'
+fi
+contains "$ROOT/agc53-deepseek.out" 'NO/WRONG TRAILER' 'the recorded model rejects the wrong trailer'
+# An UNKNOWN recorded model is a NAMED refusal, never a silent pass and never a guess.
+cp "$HOME_ROOT/runs/healthy.jsonl" "$HOME_ROOT/runs/sub-unknown.jsonl"
+cp "$HOME_ROOT/runs/healthy.done" "$HOME_ROOT/runs/sub-unknown.done"
+printf 'unknown\n' > "$HOME_ROOT/runs/sub-unknown.model"
+printf 'openai-codex-github2\n' > "$HOME_ROOT/runs/sub-unknown.route"
+if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" sub-unknown "$REPO" openai-codex-github2 > "$ROOT/agc53-unknown.out" 2>&1; then
+  cat "$ROOT/agc53-unknown.out" >&2
+  fail 'an unknown recorded model must refuse rather than pass'
+fi
+contains "$ROOT/agc53-unknown.out" "trailer audit REFUSED: run sub-unknown recorded model 'unknown'" 'an unknown model is a named refusal'
+contains "$ROOT/agc53-unknown.out" 'trailer audit skipped for sub-unknown' 'the skipped audit says why'
+# A run with NO model record on a subscription route refuses, naming the route, instead of
+# blaming the caller with `unknown route` / exiting 2.
+cp "$HOME_ROOT/runs/healthy.jsonl" "$HOME_ROOT/runs/sub-nomodel.jsonl"
+cp "$HOME_ROOT/runs/healthy.done" "$HOME_ROOT/runs/sub-nomodel.done"
+printf 'openai-codex-github2\n' > "$HOME_ROOT/runs/sub-nomodel.route"
+if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" sub-nomodel "$REPO" openai-codex-github2 > "$ROOT/agc53-nomodel.out" 2>&1; then
+  cat "$ROOT/agc53-nomodel.out" >&2
+  fail 'a subscription route with no model record must refuse rather than pass'
+fi
+contains "$ROOT/agc53-nomodel.out" "trailer audit REFUSED: run sub-nomodel is on subscription route 'openai-codex-github2'" 'the refusal names the route and the missing record'
+
 printf "run-gate.commit=%s\nPASS ctl-status\nrun-gate: lane 'suite' verdict PASS; exit_code 0\n" \
   "$(git -C "$REPO" rev-parse HEAD)" > "$CONTROLLER_LOGS_DIR/suite.log"
 printf "run-gate.commit=%s\nPASS ctl-status\nrun-gate: lane 'suite' verdict PASS; exit_code 0\n" \
@@ -468,14 +550,31 @@ if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/m
 fi
 contains "$ROOT/scoped-project-mismatch.out" 'GATE EVIDENCE PROJECT MISMATCH' 'the header project dir must match the requested one'
 
-# run-gate's own shard form belongs to the same lane and stays acceptable.
+# A SHARD is NOT the requested lane's verdict (REVIEW-2026-12-14 holistic, BLOCKING 1).
+# The product marks it itself -- `remote-gate.sh:1038` prints `SHARD PASS (not a full-run
+# PASS)` -- so a one-shard PASS must not certify a deliverable that requires the whole lane.
+# The previous version of this block asserted the OPPOSITE and called it acceptable, which
+# is the defect the review names. It is inverted here, and the refusal is asserted by its
+# OWN message so a silent filter (which would read as "no verdict") cannot pass.
 write_scoped_gate_log 'suite.shard1of2' scripts/controller
 printf "run-gate: lane 'suite.shard2of2' verdict PASS; exit_code 0\n" >> "$CONTROLLER_LOGS_DIR/scoped.log"
-CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
-  "$SRC" healthy "$REPO" luna --lane suite --project-dir scripts/controller > "$ROOT/scoped-shard.out" 2>&1 \
-  || { cat "$ROOT/scoped-shard.out" >&2; fail 'a shard verdict line for the requested lane was rejected'; }
-contains "$ROOT/scoped-shard.out" 'gate evidence:' 'a shard landing names the requested lane'
+if CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" healthy "$REPO" luna --lane suite --project-dir scripts/controller > "$ROOT/scoped-shard.out" 2>&1; then
+  cat "$ROOT/scoped-shard.out" >&2
+  fail 'a shard PASS was accepted as the requested full lane verdict'
+fi
+contains "$ROOT/scoped-shard.out" 'GATE EVIDENCE SHARD ONLY' 'a shard-only PASS is refused by name, not filtered to silence'
+contains "$ROOT/scoped-shard.out" 'suite.shard2of2' 'the refusal names WHICH shard was the only evidence'
 not_contains "$ROOT/scoped-shard.out" 'GATE EVIDENCE PROJECT MISMATCH' 'shard lane naming is not a project mismatch'
+# And a FULL-lane verdict beside a shard still wins: the rejection is of a shard as the ONLY
+# evidence, not of shards existing.
+write_scoped_gate_log suite scripts/controller
+printf "run-gate: lane 'suite.shard1of2' verdict PASS; exit_code 0\n" >> "$CONTROLLER_LOGS_DIR/scoped.log"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO CONTROLLER_BASE_REF=origin/main \
+  "$SRC" healthy "$REPO" luna --lane suite --project-dir scripts/controller > "$ROOT/scoped-fullwins.out" 2>&1 \
+  || { cat "$ROOT/scoped-fullwins.out" >&2; fail 'a full-lane PASS was rejected because a shard line was also present'; }
+contains "$ROOT/scoped-fullwins.out" 'gate evidence:' 'a full-lane PASS with a shard beside it still lands'
+not_contains "$ROOT/scoped-fullwins.out" 'GATE EVIDENCE SHARD ONLY' 'a full-lane PASS is not refused for a shard sharing the log'
 
 # Without --lane/--project-dir the check stays permissive (prototype behaviour).
 write_scoped_gate_log suite scripts/controller

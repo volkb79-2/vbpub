@@ -126,6 +126,12 @@ claude_bin=${CLAUDE_JOB_CLAUDE:-claude}
 # One run name carries one run: a live owner refuses this launch before any file
 # is touched, so a second launch can never overwrite a running run's records.
 controller_run_claim "$name" || exit 2
+# WHO owns the name now (REVIEW-2026-12-14 holistic, BLOCKING 3). The claim takes the
+# kernel lock, but until this call the lock file still carries the PREVIOUS owner's
+# pid, so `job-check` could not tell a live run from a leftover record, and a stale
+# `.done` below stayed readable as the current run's outcome. pi/codex record their
+# identity here (`h-pi-job.sh:1590`, `h-codex-job.sh:531`); this wrapper did not.
+controller_run_record_owner
 
 if ((detach)); then
   # A pane of its own, NOT the controller's: closing the controller must not kill
@@ -176,6 +182,13 @@ elif [[ $rules_text == *'Co-Authored-By:'* ]]; then
   controller_run_release; exit 2
 fi
 printf -v prompt_text '%s\n%s' "$prompt_text" "$rules_text"
+# A STALE `.done` MUST NOT SURVIVE THE TRUNCATION (BLOCKING 3). The three streams are
+# emptied here, but the terminal record was left standing: while this run was live, a
+# reader that had not noticed the new launch read the PREVIOUS run's `OUTCOME` as
+# current. pi removes it at launch (`h-pi-job.sh:1617`); this wrapper did not. Removing
+# it AFTER the claim is safe -- a live owner refuses the claim above, so this name is
+# this invocation's alone from here on.
+rm -f -- "$out/$name.done"
 : > "$out/$name.jsonl"
 : > "$out/$name.err"
 : > "$out/$name.events"
@@ -245,15 +258,32 @@ PY
 outcome=SUCCESS
 if ((rc != 0)); then
   outcome=ERROR
-elif [[ -z $(git -C "$worktree" status --porcelain 2>/dev/null) ]] && [[ -n $report && ! -e $report ]]; then
-  # A clean tree with no report is the NO-REPORT class: the work the caller asked
-  # for is not evidenced. A DIRTY tree with no report is UNCOMMITTED instead --
-  # the agent did work, it just has not landed it.
-  outcome=NO-REPORT
-elif [[ -n $report && ! -e $report ]]; then
-  outcome=NO-REPORT
-elif [[ -n $(git -C "$worktree" status --porcelain 2>/dev/null) ]]; then
-  outcome=UNCOMMITTED
+else
+  # IS THE TREE CLEAN? Ask git and CHECK ITS STATUS (REVIEW-2026-12-14 holistic,
+  # BLOCKING 4: "treats a failed `git status` with empty stdout as clean"). The old
+  # shape read `$(git ... status --porcelain 2>/dev/null)` and treated EMPTY output as
+  # clean -- but a FAILED status also prints nothing on stdout. Measured 2026-12-18:
+  # `git status --porcelain` in a repo whose .git is unreadable exits 128 with empty
+  # stdout, so a broken tree read as CLEAN and the run was classified as if the agent
+  # had left nothing behind. `lib.sh:1361` already gets this right (`|| return 1`).
+  tree_state='unknown'
+  if tree_status=$(git -C "$worktree" --no-optional-locks status --porcelain 2>/dev/null); then
+    if [[ -z $tree_status ]]; then tree_state='clean'; else tree_state='dirty'; fi
+  fi
+  if [[ $tree_state == unknown ]]; then
+    # Cannot tell clean from dirty, so cannot tell NO-REPORT from UNCOMMITTED. Say
+    # so in the record instead of picking one; the exit status stays the child's.
+    outcome=UNKNOWN-TREE
+  elif [[ $tree_state == clean && -n $report && ! -e $report ]]; then
+    # A clean tree with no report is the NO-REPORT class: the work the caller asked
+    # for is not evidenced. A DIRTY tree with no report is UNCOMMITTED instead --
+    # the agent did work, it just has not landed it.
+    outcome=NO-REPORT
+  elif [[ -n $report && ! -e $report ]]; then
+    outcome=NO-REPORT
+  elif [[ $tree_state == dirty ]]; then
+    outcome=UNCOMMITTED
+  fi
 fi
 
 printf 'EXIT=%s OUTCOME=%s HARNESS=claude MODEL=%s ROLE=%s\n' "$rc" "$outcome" "$model" "$role" > "$out/$name.done"

@@ -31,6 +31,14 @@ fi
 out=${CONTROLLER_RUNS_DIR:?CONTROLLER_RUNS_DIR is not configured (see .env.controller)}
 mkdir -p -- "$out" || exit 2
 controller_run_claim "$name" || exit 2
+# WHO owns the name now (REVIEW-2026-12-14 holistic, BLOCKING 3). The claim takes the
+# kernel lock but leaves the previous owner's pid in the lock file, so a reader cannot
+# tell a live run from a leftover record. pi/codex record their identity here
+# (`h-pi-job.sh:1590`, `h-codex-job.sh:531`); this wrapper did not.
+controller_run_record_owner
+# A stale terminal record must not outlive the launch for the same reason as in
+# h-claude-job.sh: a reader would take the PREVIOUS run's OUTCOME as this run's.
+rm -f -- "$out/$name.done"
 
 # The worktree and the route facts, recorded BEFORE the child starts: the record and the
 # run cannot disagree, and job-check.sh can name the tree the run was given.
