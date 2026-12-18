@@ -133,6 +133,16 @@ reasoning and the rejected alternatives.
   stays OPEN, named, not silently dropped:** the `enroll` lane needs an isolated Docker daemon
   and whether that is a run-gate DinD sidecar or a host-mode lane is the P-core-11 design
   note's decision, so that command still runs through `cmru tester-gate` and the test pins it.
+- fix(ciu): PKG-10 residue — ciu's coverage step now NAMES the lane's comparison base.
+  `cmru.toml`'s `[steps.run-tests]` command 0 is `run-gate ciu-gate --base origin/main`. The lane
+  DELEGATES its base (`run-gate` will not derive one) and CMRU's isolated release candidate is a
+  durable branch with NO upstream, so the 2026-12-18 `cmru release ciu` run failed its `run-tests`
+  step with `lane 'ciu-gate' verdict NOT_RUN; reason no-base` (exit 3) — which no hand-run gate
+  reproduces, because a normal checkout has an upstream. The base is the REF `origin/main`, not a
+  SHA: the candidate's own fetch leaves `origin/main` at the commit the candidate was cut from, so
+  the ref follows every later release while a recorded SHA goes stale at the next candidate.
+  **Adoption:** none — release-candidate configuration only; a consumer's own `run-gate` runs are
+  unchanged.
 
 - fix(ciu): CIU-162 — a DRY RUN now REPORTS the workspace-network step instead of performing it.
   The step is split into a pure derivation (`workspace_env.plan_workspace_network`) that stats the endpoint and
