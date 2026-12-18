@@ -670,7 +670,7 @@ entries.
 | CIU-157 | The post-clean recheck refuses a harmless class downgrade | Low | FIXED (2026-11-02) — only escalation refused |
 | CIU-158 | The ignored-state walk has no total limit per checkout | Low | FIXED (2026-11-02) — total limit; remainder protected |
 | CIU-159 | Worktree create/rm should snapshot and delete the project's declared CoW paths | — | OPEN |
-| CIU-160 | Derive `docker_gid` from the effective Docker socket and remove the `DOCKER_GID` input/export | — | OPEN |
+| CIU-160 | Derive `docker_gid` from the effective Docker socket and remove the `DOCKER_GID` input/export | — | FIXED IN THIS BRANCH (PKG-7, 2026-12-17); gid `stat`ed from the effective socket (no group name, no export), `getgrnam("docker")` gone, no alias, refusal names every path + both escapes; test + live probe |
 | CIU-161 | Worktree create fails multi-root preparation on a missing Docker gid and ignores `--branch` | — | FIXED 2026-11-05 |
 | CIU-162 | `ciu env generate` creates unused consumer networks; `ciu up --dry-run` creates a network and attaches the devcontainer | — | OPEN |
 | CIU-163 | A standalone CIU root that is not a git repository cannot generate its environment or deploy | — | FIXED in branch `ciu-pkg6-s16-git-shape-20261217` (unreleased; the Git-derived facts are recorded as ABSENT) |
@@ -744,7 +744,7 @@ entries.
 | CIU-236 | Restricted-mode enrollment lacks a real-sshd acceptance test; `TestEnrollAgainstRealSystem` covers only ordinary enrollment | Minor | OPEN 2026-11-28 |
 | CIU-237 | CIU's authorized_keys lock cannot serialize changes made by target-side writers that do not take the lock | Medium | FIXED IN THIS BRANCH (PKG-5, 2026-12-16); boundary stated in SPEC S14.7, CONSUMERS and CHANGES (lost update named), doc-oracle test + lock-held test |
 | CIU-238 | Retry after a crashed first restricted add skipped the unrecorded-line refusal | Medium | FIXED IN THIS BRANCH (PKG-5, 2026-12-16); both scans run before the prepared-state clear, orphan marker/shape crash witnesses and the other-name guard |
-| CIU-239 | `ciu worktree create` fails at env generation with `DOCKER_GID not found` where the Docker socket is hidden (pi controller sandbox) | Minor | OPEN 2026-11-28 |
+| CIU-239 | `ciu worktree create` fails at env generation with `DOCKER_GID not found` where the Docker socket is hidden (pi controller sandbox) | Minor | FIXED IN THIS BRANCH (PKG-7, 2026-12-17); `create` completes without a gid and reports the endpoint BEFORE any Git work (offline arm CIU-248 verified unchanged); witnesses positive + negative |
 | CIU-240 | `ciu worktree rm` refuses an instance created from inside a linked worktree that is gone | Minor | FIXED IN THIS BRANCH (PKG-2, 2026-12-16); identity by checkout path + common dir + branch, a removed worktree of the same repository accepted |
 | CIU-241 | `ciu worktree refork` refuses a branch that is BEHIND the trunk (fully merged, trunk advanced) and reports it as diverged | Minor | FIXED IN THIS BRANCH (PKG-2, 2026-12-16); both containments accepted, only a genuine divergence refused |
 | CIU-250 | `ciu status` is the ONE verb that never seeds from the root's own `ciu.env`, and its remedy told the operator to regenerate a file that already had every value | Medium | FIXED IN THIS BRANCH (PKG-1) |
@@ -5886,7 +5886,7 @@ from git. No mount-over, no `MDT_*` or other environment path override.
 
 ## CIU-160 — `docker_gid` is derived by `stat` of the effective Docker socket; the `DOCKER_GID` input and the `ciu.env` key are removed
 
-**Status: OPEN (filed 2026-11-04).**
+**Status: FIXED IN THIS BRANCH (PKG-7, `ciu-pkg7-docker-endpoint-20261217`, 2026-12-17).** Filed 2026-11-04. Implemented as designed below, with one design point corrected against the code: the classic default probes `/var/run/docker.sock` (the Docker client's own default) BEFORE the `/var/run/docker-host.sock` relay mount, and the derivation additionally refuses a socket it can find but cannot `stat` (naming the path and the OS error). An exported `DOCKER_GID` is IGNORED with one stderr WARN when it disagrees rather than refused: refusing would break environments where CIU itself has already seeded the derived fact (`[ciu.instance.machine] docker_gid` -> `os.environ`), and this entry's requirement is that a stale value cannot silently WIN — it does not. Tests: `tests/tests/test_ciu_pkg7_docker_endpoint.py` (real AF_UNIX socket, absent-endpoint refusal naming all three paths, no `getgrnam` call, no `ciu.env` key, fact still seeded from the record) plus the updated `test_ciu_worktree_create_without_docker_gid.py`.
 
 **Problem.** `_detect_docker_gid` (`workspace_env.py:511-526`) tries the `DOCKER_GID` environment variable, then `stat` of
 `/var/run/docker{-host,}.sock`, then `getgrnam("docker")`, and raises "DOCKER_GID not found" otherwise. The result is persisted into `ciu.env`
@@ -5927,7 +5927,7 @@ the socket. Unblocks CIU-161 for the cockpit case.
 
 ## CIU-161 — `ciu worktree create` fails multi-root preparation with "DOCKER_GID not found" and ignores the requested `--branch` name
 
-**Status: FIXED 2026-11-05 (branch fix-ciu-161-20261105; CIU-160's full redesign is NOT part of it and stays OPEN).** Cockpit repro: `DOCKER_GID` unset and the relay socket at `/run/docker-api/docker.sock` made `_detect_docker_gid` miss it; the gid is now `stat`ed from `DOCKER_HOST` first. Preparation passes `CIU_PREPARE_WITHOUT_DOCKER_GID=1` to its `ciu env generate` children, so a missing group id downgrades to an empty `DOCKER_GID` + one INFO line, and an absent Docker socket skips the runtime-network uniqueness probe (INFO); Docker-using verbs keep the hard refusal, now with a remedy. `--branch` is honoured exactly (verified live and by test; the reported rename did not reproduce once preparation completes). Failed preparation still leaves the checkout + record, named with `ciu worktree ensure <name>` as the resume (unchanged contract). Residual: `worktree create` still creates the Docker network when a socket exists (CIU-162).
+**Status: FIXED 2026-11-05 (branch fix-ciu-161-20261105; CIU-160's full redesign was NOT part of it; it landed with PKG-7, 2026-12-17).** Cockpit repro: `DOCKER_GID` unset and the relay socket at `/run/docker-api/docker.sock` made `_detect_docker_gid` miss it; the gid is now `stat`ed from `DOCKER_HOST` first. Preparation passes `CIU_PREPARE_WITHOUT_DOCKER_GID=1` to its `ciu env generate` children, so a missing group id downgrades to an empty `DOCKER_GID` + one INFO line, and an absent Docker socket skips the runtime-network uniqueness probe (INFO); Docker-using verbs keep the hard refusal, now with a remedy. `--branch` is honoured exactly (verified live and by test; the reported rename did not reproduce once preparation completes). Failed preparation still leaves the checkout + record, named with `ciu worktree ensure <name>` as the resume (unchanged contract). Residual: `worktree create` still creates the Docker network when a socket exists (CIU-162).
 
 **Observed.**
 
@@ -6173,7 +6173,7 @@ path element of `bundle_dir`; (3) after the bundle arrived, `[S1.7] .../whoami/.
 **Acceptance criteria.** After up + clean in a non-devcontainer bundle, `docker network ls` shows no network whose name carries the project name or the instance id.
 ## CIU-172 — a legacy (schema v1) worktree record whose id differs from the path-derived id refuses every `ciu worktree up` / `ciu up`, and the refusals name no remedy
 
-**Status:** PARTIALLY FIXED 2026-11-05 (branch fix-ciu-161-20261105): both refusals now name `ciu worktree ensure <name>` and `--adopt-existing-network` (test-asserted). STILL OPEN: automatic migration of a v1 record by `ensure`, and the `ciu env generate`-without-`DOCKER_GID` half is covered only by the CIU-161 change for worktree preparation and the clearer CIU-161 refusal text (the CIU-160 socket-derivation redesign stays OPEN). Filed 2026-11-04 from dstdns (P220, worktree `p220-test-runner-ui`; ciu 7.19.0). Severity: P2.
+**Status:** PARTIALLY FIXED 2026-11-05 (branch fix-ciu-161-20261105): both refusals now name `ciu worktree ensure <name>` and `--adopt-existing-network` (test-asserted). STILL OPEN: automatic migration of a v1 record by `ensure`, and the `ciu env generate`-without-`DOCKER_GID` half is covered only by the CIU-161 change for worktree preparation and the clearer CIU-161 refusal text (the CIU-160 socket-derivation redesign was finished later by PKG-7, 2026-12-17). Filed 2026-11-04 from dstdns (P220, worktree `p220-test-runner-ui`; ciu 7.19.0). Severity: P2.
 
 **Observed.** A worktree created on 2026-09-30 carries a schema-v1 record with `runtime.instance_id = f234d8`; a later `ciu env generate` (2026-10-02) wrote `ciu.instance.generated.toml` with the path-derived `20spbc` and created the network `p220-test-runner-ui-20spbc-network`. On 2026-11-04 `ciu worktree up <name>` stopped with `[S16] .../ciu.instance.generated.toml instance_id '20spbc' does not match the selected record's 'f234d8'`, and plain `ciu up` with `generated runtime identity for <root> does not match its managed worktree record`. Neither message names a remedy. `ciu env generate` alone fails without `DOCKER_GID` in the environment (`DOCKER_GID not found`), which a caller shell often lacks. The working recovery was undocumented: `DOCKER_GID=<gid> ciu worktree ensure <name>` (it regenerates the facts and then stops with `recovery-required`: `cannot prove ownership of existing runtime network '...-20spbc-network'`), then `ciu worktree ensure <name> --adopt-existing-network`.
 
@@ -6254,7 +6254,7 @@ record and the remedy (`ciu worktree rm <name>`, and for a record whose path no 
 
 **Fix.** `worktree.require_current_primary_facts(repo_root)`: if the primary CIU root has a generated-facts file that is not current, raise `[CIU-180]` naming the primary root and `cd <primary> && ciu env generate`. Called up front by `worktree.create` and `worktree.ensure` (before any side effect) and by `resolve_primary_image_references` (raised as the ValueError that path already surfaces), so a stale primary is detected at create time, not at STEP 13.
 
-**Related.** CIU-172 (v1 record migration by `ensure`, still OPEN), CIU-166, CIU-160/161 (fixed on fix-ciu-161-20261105), CIU-174. Not yet fixed elsewhere: neither ciu-remote-deploy-20261105 nor ciu-findings-20261105 touches this path.
+**Related.** CIU-172 (v1 record migration by `ensure`, still OPEN), CIU-166, CIU-160/161 (161 fixed on fix-ciu-161-20261105; 160 with PKG-7, 2026-12-17), CIU-174. Not yet fixed elsewhere: neither ciu-remote-deploy-20261105 nor ciu-findings-20261105 touches this path.
 
 ## CIU-181 — `ciu worktree rm` cannot clean up in a devcontainer: the S6.5 root-helper preflight aborts `ciu clean`, and read-only ignored files strand the checkout
 
@@ -7762,7 +7762,7 @@ that names the line and leaves the file unchanged.
 
 ## CIU-239 — `ciu worktree create` fails with `DOCKER_GID not found` where the Docker socket is hidden
 
-**Status:** OPEN (filed 2026-11-28). Related: CIU-160. Severity: Minor.
+**Status:** FIXED IN THIS BRANCH (PKG-7, 2026-12-17), together with CIU-160 as this entry requires. Filed 2026-11-28. Chosen arm: `create` COMPLETES without a gid (CIU-161's shipped decision: preparation must not require the socket), and the ORDER defect is fixed in the parent — `_report_docker_endpoint_for_preparation` derives the endpoint and prints the INFO (paths tried + both escapes) BEFORE any Git side effect, so a refusal at that call site leaves no directory, branch or record (witnesses: `test_ciu_pkg7_docker_endpoint.py::TestWorktreeCreate`). Refusing instead would reverse CIU-161 for every CI runner and plain host whose lanes never start a container. Offline arm (the measured second context) verified unchanged: CIU-248's `[ciu] offline = true` lane already covers it.
 
 **Observed** (hostobs pi controller pilot, reported by the main controller).
 In the cockpit, from a pi bash tool call,
@@ -8195,9 +8195,9 @@ candidate socket and no `docker` group through generate + the STEP-1 bootstrap +
 asserting zero daemon argv, the S2.2 check, byte-identical renders, the placeholder refusal, and
 the converse (no declaration ⇒ a socket is still required). SPEC S2.8b-S2.8d record it; `ciu env
 generate --online` is the explicit per-invocation host-lane escape. The `DOCKER_GID=0` footgun is
-gone: the placeholder is refused by any verb that starts containers. Still open elsewhere: CIU-239
-(its `create` arm) and CIU-160 (derive the gid from the socket and remove the input) were NOT part
-of this package and remain OPEN. Original: OPEN (measured 2026-12-16 by the `wp-aio` project controller) · **Severity:** high for
+gone: the placeholder is refused by any verb that starts containers. Closed since by PKG-7 (2026-12-17): CIU-160
+(derive the gid from the socket and remove the input) and CIU-239 (its `create` arm) were NOT part
+of that package and landed together. Original: OPEN (measured 2026-12-16 by the `wp-aio` project controller) · **Severity:** high for
 `DockerGidUnavailableError` in a hidden-socket sandbox), CIU-160 (derive `docker_gid` from the socket
 and remove the input), CIU-75/S3.1c (identity-source precedence), SPEC S2.8a, S1.9
 
@@ -8320,9 +8320,9 @@ use it.
 
 A new own-root can run `env generate` + `check` + `render` to completion in a container with **no
 Docker socket, no `DOCKER_GID`, no `CIU_TEST_SUITE`**, and a gate lane for such a project needs no
-host-specific value. CIU-239 and CIU-160 should be settled in the same change: 239's `create` arm
-and this entry's `generate`/`dry-run` arms are one behaviour question ("what may ciu do without
-Docker?"), and 160 removes the input this entry is currently forced to fabricate.
+host-specific value. CIU-239 and CIU-160 were settled in the same change (PKG-7, 2026-12-17):
+239's `create` arm and this entry's `generate`/`dry-run` arms are one behaviour question ("what may
+ciu do without Docker?"), and 160 removed the input this entry was forced to fabricate.
 
 ## CIU-249 — `--mode`: a named operational mode is not expressible; the pieces exist but never compose
 

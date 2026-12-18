@@ -71,6 +71,12 @@ def _rendered(stack: Path) -> str:
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     monkeypatch.setenv("CIU_SECRET_LICENSE", "demo")
+    # The `--dir` runs below go far enough into the engine to reach the S1.5
+    # DooD preflight, which probes a live daemon (and needs the `docker` CLI in
+    # the caller's PATH). Nothing in this module is about that preflight: it is
+    # hermetic about Docker side effects, so the probe is skipped here exactly
+    # as `test_ciu_test_repo.py:80` does for the same v2 engine path.
+    monkeypatch.setenv("CIU_SKIP_DOOD_PREFLIGHT", "1")
     monkeypatch.delenv("CIU_SERVICES_PROFILE", raising=False)
     return _build_repo(tmp_path, monkeypatch)
 
