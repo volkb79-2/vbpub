@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from ciu import workspace_env  # noqa: E402
+from ciu import procutil, workspace_env  # noqa: E402
 
 
 def _result(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
@@ -22,8 +22,8 @@ def test_physical_root_uses_repo_fallback_when_docker_labels_are_blank(
     monkeypatch.delenv("PHYSICAL_REPO_ROOT", raising=False)
     monkeypatch.setattr(workspace_env, "_physical_root_from_mountinfo", lambda _root: None)
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
+        procutil,
+        "run_cmd",
         lambda *_args, **_kwargs: _result(stdout="\n  \n"),
     )
 
@@ -39,8 +39,8 @@ def test_physical_root_skips_blank_label_before_accepting_valid_label(
     # label here is an ancestor of repo_root (the blank lines are still skipped
     # rather than being allowed to end the probe).
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
+        procutil,
+        "run_cmd",
         lambda *_args, **_kwargs: _result(stdout=f"\n  \n{tmp_path}\n"),
     )
 
@@ -53,8 +53,8 @@ def test_host_tmp_inspect_with_blank_mount_source_returns_empty(
     monkeypatch.delenv("HOST_MDT_TMP", raising=False)
     monkeypatch.setenv("DEVCONTAINER_NAME", "ciu-cockpit")
     monkeypatch.setattr(
-        workspace_env.subprocess,
-        "run",
+        procutil,
+        "run_cmd",
         lambda *_args, **_kwargs: _result(stdout=" \n\t"),
     )
 
@@ -111,7 +111,7 @@ def test_network_creation_failure_preserves_daemon_diagnostic(
 ) -> None:
     monkeypatch.setattr(workspace_env, "_docker_available", lambda: True)
     responses = iter([_result(returncode=1), _result(returncode=1, stderr="network quota exhausted")])
-    monkeypatch.setattr(workspace_env.subprocess, "run", lambda *_args, **_kwargs: next(responses))
+    monkeypatch.setattr(procutil, "run_cmd", lambda *_args, **_kwargs: next(responses))
 
     with pytest.raises(workspace_env.WorkspaceEnvError, match="network quota exhausted"):
         workspace_env._ensure_network_exists("ciu-network")
@@ -124,7 +124,7 @@ def test_network_creation_succeeds_after_absent_network_check(
     """An absent shared network is created successfully before deployment continues."""
     monkeypatch.setattr(workspace_env, "_docker_available", lambda: True)
     responses = iter([_result(returncode=1), _result(returncode=0)])
-    monkeypatch.setattr(workspace_env.subprocess, "run", lambda *_args, **_kwargs: next(responses))
+    monkeypatch.setattr(procutil, "run_cmd", lambda *_args, **_kwargs: next(responses))
 
     assert workspace_env._ensure_network_exists("ciu-network") is None
 

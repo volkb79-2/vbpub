@@ -31,7 +31,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from ciu import deploy, engine, workspace_env as we  # noqa: E402
+from ciu import deploy, engine, procutil, workspace_env as we  # noqa: E402
 from tests.test_ciu_engine_up_dry_run_pin import _stub_pipeline  # noqa: E402
 from tests.test_ciu_shipped import (  # noqa: E402
     SHIPPED_COMPOSE, SHIPPED_COMPOSE_BODY, _write_env_file,
@@ -100,7 +100,7 @@ class FakeDockerClient:
 @pytest.fixture
 def fake_docker(monkeypatch):
     client = FakeDockerClient(network_exists=False)
-    monkeypatch.setattr(we.subprocess, "run", client.run)
+    monkeypatch.setattr(procutil, "run_cmd", client.run)
     monkeypatch.setattr(we, "_docker_available", lambda: True)
     monkeypatch.setenv("DOCKER_NETWORK_INTERNAL", NETWORK)
     monkeypatch.setenv("ENV_TYPE", "devcontainer")
@@ -184,7 +184,7 @@ def test_the_plan_reports_an_existing_network_and_an_existing_membership(
 ):
     """The read-only branches both `env generate` can legitimately meet."""
     client = FakeDockerClient(network_exists=True)
-    monkeypatch.setattr(we.subprocess, "run", client.run)
+    monkeypatch.setattr(procutil, "run_cmd", client.run)
     monkeypatch.setattr(we, "_docker_available", lambda: True)
     monkeypatch.setenv("ENV_TYPE", "devcontainer")
     monkeypatch.setenv("DEVCONTAINER_NAME", CONTAINER)
@@ -206,7 +206,7 @@ def test_an_unreachable_endpoint_is_reported_without_a_daemon_call(
     monkeypatch.setenv("DEVCONTAINER_NAME", CONTAINER)
     monkeypatch.setattr(we, "_docker_available", lambda: False)
     monkeypatch.setattr(
-        we.subprocess, "run",
+        procutil, "run_cmd",
         lambda argv, *_a, **_k: pytest.fail(f"a dry run reached the daemon: {argv}"),
     )
 
@@ -233,7 +233,7 @@ def test_an_unreachable_endpoint_on_a_native_host_names_no_container(monkeypatch
     monkeypatch.delenv("DEVCONTAINER_NAME", raising=False)
     monkeypatch.setattr(we, "_docker_available", lambda: False)
     monkeypatch.setattr(
-        we.subprocess, "run",
+        procutil, "run_cmd",
         lambda argv, *_a, **_k: pytest.fail(f"a dry run reached the daemon: {argv}"),
     )
 
@@ -288,7 +288,7 @@ def test_the_suite_gate_silences_the_plan_and_reaches_no_daemon(monkeypatch, cap
     into another test's stdout contract), and it needs no Docker client."""
     monkeypatch.setenv("DOCKER_NETWORK_INTERNAL", NETWORK)
     monkeypatch.setattr(
-        we.subprocess, "run",
+        procutil, "run_cmd",
         lambda argv, *_a, **_k: pytest.fail(f"a gated plan reached the daemon: {argv}"),
     )
 
@@ -301,7 +301,7 @@ def test_the_suite_gate_silences_the_plan_and_reaches_no_daemon(monkeypatch, cap
 def test_a_native_run_has_no_attach_line(monkeypatch, capsys):
     """S1.9: `ENV_TYPE != devcontainer` attaches nothing, so a plan names none."""
     client = FakeDockerClient(network_exists=False)
-    monkeypatch.setattr(we.subprocess, "run", client.run)
+    monkeypatch.setattr(procutil, "run_cmd", client.run)
     monkeypatch.setattr(we, "_docker_available", lambda: True)
     monkeypatch.setenv("ENV_TYPE", "native")
 
