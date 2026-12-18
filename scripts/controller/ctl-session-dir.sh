@@ -59,6 +59,28 @@ else
   dir=$REPO/.controller-state/sessions/$id
 fi
 [[ $dir == /* ]] || { printf 'ctl-session-dir: session dir must be absolute: %s\n' "$dir" >&2; exit 2; }
+# AN ID THAT CARRIES A SEPARATOR IS REFUSED AT THE FLAG, not left to the containment
+# check. `--id a/b` used to be refused only because the joined path did not resolve;
+# once resolution stopped caring about existence it produced `sessions/a/b`, which is
+# INSIDE the root and so passes a containment test while being a different directory
+# than any session's --id naming contract allows. The check belongs where the id is
+# read, so a caller gets the message about the argument it actually passed.
+# AN ID WITH A SEPARATOR IS REFUSED BY NAME -- unless the separator only forms `..`
+# components. `--id a/b` joins to `sessions/a/b`, which sits INSIDE the root, so a
+# containment test accepts it while it is not the directory any id names. `../escape`
+# resolves OUT of the root instead, and the containment check below refuses that with
+# the RESOLVED path -- the message an operator can act on, and the one the suite
+# witnesses. Before this, `a/b` was refused only as a side effect of not resolving.
+id_escapes=0
+if [[ -n $id && $id == */* ]]; then
+  for component in ${id//\// }; do
+    [[ $component == .. ]] && id_escapes=1
+  done
+  if (( ! id_escapes )); then
+    printf 'ctl-session-dir: --id %s is not a plain directory name\n' "$id" >&2
+    exit 2
+  fi
+fi
 # CONTAINMENT IS MEASURED ON THE RESOLVED PATH, never on the text (AGC-30 finding 8).
 # A textual prefix test accepts `../` parents and symlinks that point outside the
 # session root while still spelling the right prefix -- so the check would pass and
@@ -66,28 +88,60 @@ fi
 # EXISTS; because this runs BEFORE `mkdir`, the last component legitimately may not
 # exist yet, so a non-resolving tail is resolved against its parent instead.
 sessions_root=$REPO/.controller-state/sessions
-resolved=$(realpath -e -- "$dir" 2>/dev/null) || resolved=''
-if [[ -z $resolved ]]; then
-  # The path does not fully resolve. TWO different situations, and conflating them
-  # was a real defect: (a) the directory is simply NEW, so only the final component
-  # is missing; (b) the final component is a SYMLINK, and `realpath -e` failed
-  # because its TARGET is missing. Treating (b) as (a) would resolve the link name
-  # as a plain leaf and then `mkdir` it, producing a confusing "File exists" from
-  # a path whose containment was never measured. So a symlink is refused by NAME.
-  parent=$(realpath -e -- "${dir%/*}" 2>/dev/null) || parent=''
-  leaf=${dir##*/}
-  leaf_path=${dir%/*}/$leaf
-  if [[ -L $leaf_path ]]; then
+# THE NAME CONTRACT FIRST, ON THE TEXT, BECAUSE IT IS ABOUT NAMES NOT LOCATIONS.
+# A session directory name is ONE plain path component: `a/b` is not a name, it is a
+# path, and resolving it would accept `.../sessions/a/b` as an id. This was checked
+# only inside the `realpath -e` failure branch, so an id containing a slash was
+# refused precisely BECAUSE it did not resolve -- and once the resolution stopped
+# caring about existence (below), it silently became legal (caught by the suite,
+# 2026-12-18). The leaf is the name; its parent is resolved separately.
+# `..` and `.` are NOT refused here: they RESOLVE, so containment catches them and
+# names the directory they resolve to -- a more useful message, and the one the suite
+# witnesses. Only a separator inside the final component (which the id check above
+# already covers) is a name error rather than a location error.
+leaf=${dir##*/}
+[[ -n $leaf && $leaf != */* ]] || {
+  printf 'ctl-session-dir: cannot resolve the session dir %s: the name is not a plain directory name\n' "$dir" >&2
+  exit 2
+}
+leaf_path=${dir%/*}/$leaf
+if [[ -L $leaf_path ]]; then
+  # TWO symlink shapes, and only ONE of them is a refusal here.
+  # (a) the link RESOLVES: its target is a real location, so it is measured like any
+  #     other path -- containment decides, and a link out of the session root is
+  #     refused by the resolved-target message below, which names the escape.
+  # (b) the link DANGLES: there is no location to measure, and treating the link NAME
+  #     as a plain new leaf would `mkdir` it and then fail as "File exists" from a
+  #     directory whose containment was never checked. Refuse by name.
+  if [[ ! -e $(realpath -e -- "$leaf_path" 2>/dev/null) ]]; then
     printf 'ctl-session-dir: session dir %s is a SYMLINK, and its target does not resolve: refusing a directory whose real location cannot be measured\n' "$dir" >&2
     exit 2
   fi
-  [[ -n $parent && -n $leaf && $leaf != */* && $leaf != .. && $leaf != . ]] || {
-    printf 'ctl-session-dir: cannot resolve the session dir %s: a parent component does not exist, or the name is not a plain directory name\n' "$dir" >&2
-    exit 2
-  }
-  resolved=$parent/$leaf
 fi
-root_resolved=$(realpath -e -- "$sessions_root" 2>/dev/null) || root_resolved=$sessions_root
+# RESOLVE WITH `-m`, NEVER WITH `-e`, AND FOR BOTH SIDES. This script's own `mkdir -p`
+# is what creates the sessions root and a session's parents, so on a fresh checkout the
+# whole chain can legitimately be missing: `-e` then refused the honest FIRST session
+# while still refusing the escapes, which is a refusal for the wrong reason. `-m`
+# resolves every component that EXISTS (so a symlinked parent is still followed and
+# still measurable) and accepts a missing tail. The comparison is then
+# resolved-against-resolved whatever the caller spelled and whatever exists yet.
+# A RESOLVABLE leaf symlink is measured by its TARGET, never by its own name: the whole
+# point of the containment check is that the place written to is the place measured.
+# `-L` alone used to refuse it by name, which hid the escape instead of naming it.
+resolved=$(realpath -m -- "$dir" 2>/dev/null) || {
+  printf 'ctl-session-dir: cannot resolve %s; refusing a directory whose containment cannot be measured\n' "$dir" >&2
+  exit 2
+}
+# THE ROOT MUST RESOLVE TOO, AND WITH -m. `-e` fails on a sessions root that does not exist
+# yet, and the old fallback used the caller's SPELLING -- which is exactly the textual test this
+# check exists to replace: a root under a symlinked parent would compare a resolved child against
+# an unresolved root and refuse an honest directory. `-m` resolves every component that can be
+# resolved and accepts a missing tail, so the comparison is resolved-against-resolved on both
+# sides; a root the filesystem cannot even canonicalise is a refusal, not a silent fallback.
+root_resolved=$(realpath -m -- "$sessions_root" 2>/dev/null) || {
+  printf 'ctl-session-dir: cannot resolve the session root %s; refusing a directory whose containment cannot be measured\n' "$sessions_root" >&2
+  exit 2
+}
 case $resolved in "$root_resolved"/?*) ;; *)
   printf 'ctl-session-dir: session dir %s resolves to %s, which is NOT under %s (a parent component or a symlink leaves the session root)\n' "$dir" "$resolved" "$root_resolved" >&2
   exit 2 ;;
