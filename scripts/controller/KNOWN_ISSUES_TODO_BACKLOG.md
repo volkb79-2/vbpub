@@ -4855,3 +4855,62 @@ the review's Step 1 "one resolver" — which must not land first):**
 intends to replace the Bash with `agctl` (DEC-008): the axes are the vocabulary that replacement has
 to be built on, and every day the shell arms and the registries disagree is a day a route can mean
 two things. Recommended as the FIRST item after CTL-148, and as the gate for the review's Steps 1-3.
+
+---
+
+## CTL-149 ADDENDUM — THE OPERATOR ANSWERED THE OPEN DESIGN QUESTIONS, and the answers are BINDING
+
+**State: IN PROGRESS — a 6-subtask implementer series is running (`ctl149-identity-axes`, worktree
+`.worktrees/agc149-20261218`, brief `/tmp/ctl149-brief.md`). The operator's answers below REPLACE
+every "proposal" in the FIX SHAPE above wherever they differ.**
+
+**THE AUTHORITATIVE VOCABULARY (operator, 2026-12-18, verbatim):** *"for the providers we have:
+anthropic / openai / opendesign / openrouter / for accounts (only useful in combination with a
+provider): anthropic:none, openai:[volker,github2], opendesign:[volker,github2],
+openrouter:[volker,github2] / harnesses: claude, pi, codex (while codex probably offers least
+functionality so prefer other harness)"*
+
+**Clarifications the operator gave when asked:**
+- **`anthropic:none` is an EMPTY SET, not an account named "none":** anthropic is listed as a USABLE
+  provider (we ship sample/default configs) but **currently no valid subscription exists**, so it has
+  no accounts; once one exists it "would get a name like `volker`".
+- **`volker`/`github2` are OPERATOR IDENTITIES, not global account ids** — *"i used names as
+  identifiers relating to the email used in the account name. i just needed to differentiate accounts
+  at a provider."* So a bare id is meaningless across providers and the REFUSAL in FIX SHAPE item 3
+  is correct for a different reason than "ambiguity": it identifies an OPERATOR, never an account.
+- **Credential home is PER HARNESS under one account key** — the chosen option: account key
+  `provider/account` carrying `[[account.credential]]` blocks, one per harness. The measured reason
+  is in the tree: one `openai/github2` subscription needs `~/.codex2` for the `codex` harness but
+  `~/.pi-codex-github2` for the `pi` harness, because pi keys `auth.json` by provider id. **The
+  harness is an axis of the CREDENTIAL, not of the identity.** 9 label rows collapse to 6 keys.
+- **openrouter is DECLARED NOW, honestly unready** — it has ZERO credentials on this host
+  (`~/.env.ai` carries only `GEMINI_API_KEY_DEFAULT`, `GEMINI_API_KEY_FREE`,
+  `OPENDESIGN_API_KEY_VOLKER`), so its accounts report the credential-not-ready status, which is the
+  designed separate labelled field, and no route uses it yet.
+- **Sequencing: ONE series, and fold in the RENAMES of variables and scripts to what they actually
+  name, plus CENTRALIZE the config** — *"maybe even have the bash scripts get based on the toml via
+  adapter feeding it?"* That question is answered by precedent: `route-resolve.sh` ALREADY consumes
+  `agctl routes --json` and translates a registry route id into a launcher tuple, so the adapter
+  pattern exists and the other launchers must adopt it instead of re-deriving the table.
+
+**MEASURED IN THE TREE while this series was being written (each one a finding, not a guess):**
+1. **NO CROSS-REGISTRY CHECK EXISTS.** `accounts.defaults.toml` declares
+   `anthropic:subscription` naming provider `anthropic`, which `providers.defaults.toml` **does not
+   declare**, and BOTH files load cleanly. Nothing validates that an account's `provider` exists.
+2. **`openai-codex` IS THREE THINGS AT ONCE:** an agctl provider id; an `api_dialect`
+   (`capability.py:39`, `DIALECTS`); AND **pi's own NATIVE provider token** (`h-pi-job.sh:1435` runs
+   `pi auth check --provider openai-codex`; `pi.py:60` `CODEX_PROVIDER`; every subscription
+   `settings.json` carries `defaultProvider: "openai-codex"`). **The rename must keep that token at
+   the ADAPTER BOUNDARY and must NOT turn it into a registry value** — it is the harness's vocabulary,
+   not the service's.
+3. **THREE LAUNCHER PAIRS ARE BYTE-IDENTICAL** (`cmp -s` verified): `pi-impl.sh` == `h-pi-job.sh`
+   (2019 lines), `codex-impl.sh` == `h-codex-job.sh` (701), `pi-review.sh` == `h-pi-review.sh` (882).
+   Both names are referenced by tests, so this is a rename with a blast radius, not a deletion.
+4. **THE CTL-147 WITNESS IS REPRODUCIBLE IN ONE COMMAND PAIR** (measured 2026-12-18T21:54Z):
+   `--probe deepseek-volker` → **ok**; `--probe deepseek-github2` → **`insufficient_balance`**
+   (OpenDesign, blocked until 2026-12-19T03:54Z); `--probe luna` and `--probe sol`
+   (= `openai/github2`, the ChatGPT subscription) → **ok**. **The SAME account id, on two providers,
+   in OPPOSITE states, in one measurement** — which is the whole ticket in one line.
+5. **`ctl-limits.sh` `normalize_route` (line 62) accepts exactly four literals**
+   (`luna|sol|deepseek-volker|deepseek-github2`). That is WHY CTL-147 could happen: the probe names a
+   ROUTE, never a provider+account+model, so it cannot say which service it asked.
