@@ -123,6 +123,26 @@ def test_the_ownership_fragment_keeps_its_tolerant_parse(tmp_path):
     assert "wordpress:" in document
 
 
+def test_the_ownership_fragment_propagates_an_unparseable_document(tmp_path):
+    """The shared parse did not swallow what the old code did not: a
+    malformed base render still raises.
+
+    ``write_ownership_overlay`` builds an OVERLAY; it never repairs a render, and
+    compose refuses a file it cannot parse when the `up` runs. So this branch is
+    a re-raise, not a skip — the ONE asymmetric case: a document that
+    PARSES but is not a mapping is skipped, a document that does not parse is
+    an error, exactly as before CIU-256.
+    """
+    import yaml
+
+    with pytest.raises(yaml.YAMLError):
+        engine.write_ownership_overlay(
+            tmp_path, "services: [\n", {"ciu.instance": "abc"},
+            merged_compose_texts=[BASE],
+        )
+    assert not (tmp_path / ".ciu").exists()
+
+
 def test_the_ownership_fragment_writes_nothing_from_a_non_mapping_base(tmp_path):
     """A base render that is not a compose document labels nothing at all.
 
