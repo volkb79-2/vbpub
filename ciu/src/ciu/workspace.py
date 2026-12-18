@@ -97,7 +97,15 @@ def resolve_ciu_root(
     *,
     root_folder: Path | str | None = None,
 ) -> Path:
-    """Select the nearest CIU root, never from ambient shell identity."""
+    """Select the nearest CIU root, never from ambient shell identity.
+
+    S1.1's order, as ``workspace_env.resolve_env_root`` states it: explicit
+    ``--root-folder`` > vendored anchor > upward walk > refusal. This adapter
+    serves the ``render``/``up``/``down``/``status`` branches that reach the root
+    through ``deploy.resolve_repo_root``/``dev.resolve_repo_root`` (CIU-254), so it
+    must consult the same anchor: a vendored ciu whose root is BELOW the caller
+    would otherwise still refuse on these verbs while ``env generate`` succeeded.
+    """
 
     start = Path(start_dir).resolve()
     if root_folder is not None:
@@ -108,11 +116,16 @@ def resolve_ciu_root(
                 f"missing {GLOBAL_CONFIG_DEFAULTS}"
             )
         return root
+    # Lazy: ``workspace_env`` imports this module inside its own functions.
+    from .workspace_env import no_root_refusal_message, vendored_anchor_root
+
+    anchored, anchor_note = vendored_anchor_root(GLOBAL_CONFIG_DEFAULTS)
+    if anchored is not None:
+        return anchored
     root = _walk_root(start)
     if root is None:
         raise CiuWorkspaceError(
-            f"[no-ciu-root] no CIU root above {start}; expected "
-            f"{GLOBAL_CONFIG_DEFAULTS}. Use --root-folder PATH for an explicit root."
+            no_root_refusal_message(start, GLOBAL_CONFIG_DEFAULTS, anchor_note)
         )
     return root
 

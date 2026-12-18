@@ -733,7 +733,7 @@ entries.
 | CIU-225 | ciu's release gate still runs `cmru tester-gate`, which is being retired (cmru KI-191) | Minor | OPEN 2026-11-24 |
 | CIU-226 | A site override can replace a hook list the defaults require, silently dropping a stack's validator hook | Medium | OPEN 2026-11-24 |
 | CIU-227 | `ciu up` (also `--dry-run`) creates hostdirs before the S6.5 precondition check refuses | Medium | FIXED IN THIS BRANCH (P-core-11) |
-| CIU-228 | `ciu up --dir <relative> --root-folder <root>` fails with `[no-ciu-root]`; how a relative `--dir` resolves with `--root-folder` is undefined | Minor | OPEN 2026-11-24 |
+| CIU-228 | `ciu up --dir <relative> --root-folder <root>` fails with `[no-ciu-root]`; how a relative `--dir` resolves with `--root-folder` is undefined | Minor | FIXED IN THIS BRANCH (CIU-254 package, 2026-12-18); SPEC S1.1c states the cwd rule and `engine._invocation_path` resolves `--dir` once at parse time; the entry's "joined twice" claim is withdrawn by measurement (no join of `--dir` and `--root-folder` exists) |
 | CIU-229 | `ciu worktree rm`: a spurious first-attempt refusal, sibling roots without a generated identity refused, `--dry-run` reporting merged branches as kept-unmerged | Minor | FIXED IN THIS BRANCH (PKG-2, 2026-12-16); `__pycache__`/cache allowance plus the changed path named, one record-less refusal, mergedness against the configured upstream |
 | CIU-230 | The S6.5 root helper has no default cgroup parent, and its refusal (`CGROUP_PARENT_DEV_INTERACTIVE` required) gives no remedy | Medium | FIXED IN THIS BRANCH (P-core-11) |
 | CIU-231 | (a) `ciu up` with no `--dir` inside a stack dir of a multi-stack root used to be a silent rc-0 no-op; (b) `ciu down --dir <stack>` from the root refuses `[no-ciu-root]`, and `down --dir .` from a stack dir selects no stack | Medium | FIXED IN THIS BRANCH (P-core-11) for (a); (b) remains open |
@@ -751,7 +751,7 @@ entries.
 | CIU-251 | A bare `ciu up` in a `standalone_root` + stack-at-the-root CIU root is a SILENT rc-0 no-op | High | FIXED IN THIS BRANCH (PKG-1) |
 | CIU-252 | A mode overlay's own services carry no CIU ownership label, so `ciu down` in a worktree refuses to stop the containers its own `ciu up --mode` started | High for worktree instances using `--mode` | FIXED in branch `ciu-pkg6-s16-git-shape-20261217` (unreleased; both causes: the root-independent record lookup and the merged service set) |
 | CIU-253 | PKG-5's `/run/lock` ownership check refuses the STANDARD sticky world-writable `/run/lock` (mode 1777, `0o1777 & 0o022 == 0o022`), so every `ciu host enroll` fails on a normal host and the `enroll` lane cannot pass: the lock-directory guard treated world-writable as unsafe without asking whether the sticky bit protects it | High (blocks any ciu release whose gate runs the enroll lane) | FIXED and RELEASED 2026-12-17 in **ciu 7.29.0** (tag `ciu-v7.29.0` -> `4d36883e4`, promoted `679e842bc`; fix `fd6137fb2`, docs `0cf324a0e`); the enroll lane passed inside the release gate (`11 passed, 155 deselected`, verdict PASS) and the fix also ships in that release's `get.py` asset, which is where `installer/enroll.py` lives |
-| CIU-254 | A VENDORED ciu cannot find its own project root: `resolve_env_root` only tries `--root-folder` or a walk ABOVE the caller, and a vendored instance's root is BELOW it — so a consumer bundle invoked as documented (`<root>/bin/wp-aio init`, no `cd`) refuses `[no-ciu-root]` | High for any project that VENDORS ciu in its own root (blocks the documented install command) | OPEN 2026-12-17 |
+| CIU-254 | A VENDORED ciu cannot find its own project root: `resolve_env_root` only tries `--root-folder` or a walk ABOVE the caller, and a vendored instance's root is BELOW it — so a consumer bundle invoked as documented (`<root>/bin/wp-aio init`, no `cd`) refuses `[no-ciu-root]` | High for any project that VENDORS ciu in its own root (blocks the documented install command) | FIXED IN THIS BRANCH (2026-12-18); S1.1b's vendored anchor (`<venv>/.ciu-root`, or the install root's unique marker child) sits between the flag and the walk at BOTH resolver sites, stale/inert by rule; READER only — no in-tree installer writes the opt-in marker |
 
 
 The approved milestone decisions and serial package order are in
@@ -7428,6 +7428,19 @@ precondition its foreign ownership now requires before the first directory exist
 
 **Close when.** Tests cover a relative `--dir` with and without `--root-folder`, from the root and from a subdirectory, and the SPEC states the rule.
 
+**Resolution (2026-12-18, the CIU-254 package).** The rule is now stated: S1.1c says a
+RELATIVE `--dir` resolves against the INVOCATION's cwd, ONCE, like every other path argument,
+and `--root-folder` is a root selector, never a base for the stack path. `engine._invocation_path`
+(`type=` of `-d/--dir` on the `up` parser and the `secrets` subparser) is that one resolution
+site, so `main_execution`'s `os.chdir()` can no longer make a later reader measure the same
+relative spelling against a second cwd. The entry's "joined twice" reading is WITHDRAWN by
+measurement: no join of `--dir` and `--root-folder` exists in `ciu/src/ciu`, and the recorded
+refusal was a `--root-folder` naming a directory that carries no `ciu.global.defaults.toml.j2`.
+Evidence: `tests/tests/test_ciu_228_relative_dir.py` (parse-time resolution — red on the old
+parser; `--dir apps/one` from the root; `../apps/one` from a subdirectory, the SAME stack; and
+from a subdirectory with `--root-folder`, where `apps/one` must name `<sub>/apps/one` and never
+`<root>/apps/one`), plus the updated `test_ciu_cli_parser.py::test_relative_directory`.
+
 ## CIU-229 — `ciu worktree rm` defects seen during the 2026-11-24 worktree cleanup
 
 **Status:** OPEN (filed 2026-11-24, T1/T2 controller observations); severity: Minor.
@@ -8965,6 +8978,40 @@ their side becomes OPTIONAL rather than load-bearing, which is why the fix is fi
 resolution step from the other direction — resolve 228's arithmetic to the SAME order rather than
 patching it separately. CIU-222/CIU-163 (non-git roots) exercise the walk's END, not this new
 anchored start; PKG-6 does not fix this entry.
+
+**Resolution (2026-12-18, this package).** S1.1's order is now FOUR steps —
+`--root-folder` > vendored anchor > upward walk > refusal — and S1.1b carries the anchor's rules.
+The anchor is read at BOTH resolver sites of the same order: `workspace_env.resolve_env_root`
+(`env generate`, engine's single-stack paths) and `workspace.resolve_ciu_root` (the
+`render`/`up`/`down`/`status` branches that reach it through `deploy.resolve_repo_root` /
+`dev.resolve_repo_root`) — the second one is where the consumer's command actually refused,
+which the entry's framing did not say. Anchor (c), "pass the root through the installer stub",
+stays rejected: the stub is caller-owned and CIU never reads a root from it.
+
+**Which anchor, and why (measured).** Candidate (b) as written — "the venv is physically inside
+the project root, so its location IS the anchor" — is MEASURABLY incapable for the consumer's
+shape: on the deployed tree (`/tmp/wpa-root7290/wp-aio-instance`, wp-aio-v0.1.0, measured 2026-12-18)
+`sys.prefix` is `<root>/current/venv` while the marker sits at `<root>/stack/
+ciu.global.defaults.toml.j2`, a SIBLING of `current`; no ancestor of `sys.prefix` (venv,
+`current`, `<root>`, `/tmp`, `/`) carries the marker, so an ancestor walk from the interpreter
+can never find it in any cwd. So the anchor implemented is (b) EXTENDED by the installer's own
+facts plus (a) as an opt-in: from `sys.prefix`, the nearest ancestor holding the installer layout
+(an atomic `current` symlink or `state.json`) is the install root, and the CIU root is that
+install root itself or its UNIQUE immediate marker-bearing child (`<root>/stack`). Nothing
+downward is guessed: two or more children make the anchor inert and the refusal says so.
+
+**No writer for the naming marker ships here.** `<venv>/.ciu-root` is implemented and tested as
+a READER and documented in S1.1b/CONSUMERS as an opt-in; no installer in this repository writes
+it (the installer template for a bundle is cmru's, outside this package's scope). The consumer's
+deploy path therefore works through the DERIVATION, which needs no installer change — the layout
+it reads already exists in the measured tree.
+
+**Evidence.** `tests/tests/test_ciu_254_vendored_root.py` reproduces the measured shape (venv
+under `<root>/current/venv`, stub at `<root>/stack/ciu`, marker at `<root>/stack/`, caller cwd
+outside) and re-asserts that the marker is NOT on `sys.prefix`'s ancestor chain, so the file
+cannot pass on a shape the walk could have solved. The four criteria each carry their negative
+half, and mutations of the implementation (anchor removed; anchor derived from the caller's cwd;
+a stale anchor made fatal; the first of two children picked) each turn it red.
 
 ## CIU-255 — a `repeat = "refuse"` refusal is evaluated PER STACK, so a profile-mode `ciu up` can deploy stack 1 and then refuse on stack 2
 

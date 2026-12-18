@@ -55,6 +55,20 @@ reasoning and the rejected alternatives.
   ownership are unchanged.
 
 ### Fixed
+- fix(ciu): CIU-254 — a VENDORED ciu resolves its OWN project root, so a consumer bundle
+  invoked as documented (`<root>/bin/wp-aio init`, no `cd`) works without changing its
+  `bootstrap.sh`. S1.1 gains one step between `--root-folder` and the upward walk: a vendored
+  anchor read by ciu ITSELF — the opt-in marker `<venv>/.ciu-root`, or a derivation from
+  `sys.prefix` (the installer-layout install root's unique marker-bearing immediate child,
+  e.g. `<root>/stack` beside `<root>/current`). A stale, relative, unreadable or ambiguous
+  anchor is INERT and falls through to the walk silently; a plain installed wheel is never
+  anchored and keeps its exact `[no-ciu-root]` refusal, which gains one clause naming an
+  anchor that was seen and ignored. `workspace.resolve_ciu_root` (the `render`/`up`/`down`/
+  `status` path through `deploy`/`dev`) consults the same anchor, so one order governs both.
+- fix(ciu): CIU-228 — a RELATIVE `--dir` is resolved against the invocation's cwd, ONCE, at
+  parse time (`engine._invocation_path`), and `--root-folder` is never a base for the stack
+  path. S1.1c states the rule; `--dir apps/one` from a subdirectory names `<sub>/apps/one`,
+  not `<root>/apps/one`.
 - fix(ciu): CIU-239 — `ciu worktree create` reports the missing Docker endpoint BEFORE it
   touches the Git family, and names the two supported escapes (`DOCKER_HOST=unix://…`,
   `[ciu] offline = true`). Preparation still never requires the socket (CIU-161): a root
