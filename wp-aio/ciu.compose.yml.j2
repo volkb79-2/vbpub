@@ -138,12 +138,29 @@ services:
     memswap_limit: {{ wp_aio.wordpress.mem_swap_limit }}
     cpus: {{ wp_aio.wordpress.cpus }}
 {% if publishing %}
+# The router AND service names are derived from the per-instance identity
+# (`container_prefix`, already `wp-aio-<instance>`), never a literal. A literal
+# is ONE router name for EVERY instance, and two instances on one edge then
+# make traefik log `ERR HTTP router defined multiple times with different
+# configurations` and REFUSE to publish either of them -- measured 2026-12-18,
+# which took a live site down. Container names were already per-instance; the
+# router had silently not been.
+#
+# There is deliberately NO `tls` label here, and it must not be added. The
+# `websecure` entrypoint this router declares carries
+# `tls: {certResolver: <resolver>}`, and that entrypoint default is what issues
+# a certificate for each `Host()` this rule names. A router-level `tls` block
+# REPLACES the default rather than merging with it, so it drops the resolver:
+# the edge then requests no certificate for these names and its `sniStrict`
+# option answers `alert 112 unrecognized name` on every handshake. Adding
+# `tls: "true"` to "fix" a missing certificate is the CAUSE of that symptom,
+# not the cure (measured 2026-12-18; the contract test forbids such a label).
     labels:
       traefik.enable: "true"
       traefik.docker.network: "{{ wp_aio.ingress_network }}"
-      traefik.http.routers.wp-aio-web.rule: "{{ host_rule }}"
-      traefik.http.routers.wp-aio-web.entrypoints: "websecure"
-      traefik.http.services.wp-aio-web.loadbalancer.server.port: "80"
+      traefik.http.routers.{{ wp_aio.container_prefix }}-web.rule: "{{ host_rule }}"
+      traefik.http.routers.{{ wp_aio.container_prefix }}-web.entrypoints: "websecure"
+      traefik.http.services.{{ wp_aio.container_prefix }}-web.loadbalancer.server.port: "80"
 {% endif %}
     logging:
       driver: json-file
