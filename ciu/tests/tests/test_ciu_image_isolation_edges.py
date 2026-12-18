@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+from subprocess import TimeoutExpired
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -1123,16 +1124,16 @@ def test_bake_cli_reports_preview_failures_and_prefixed_errors(monkeypatch, tmp_
     monkeypatch.setattr(worktree, "resolve_worktree_image_tag_suffix", lambda *_a, **_kw: "id")
     monkeypatch.setattr(deploy, "load_global_config", lambda *_a, **_kw: {})
     monkeypatch.setattr(
-        cli.subprocess,
-        "run",
+        cli.procutil,
+        "run_cmd",
         lambda *_a, **_kw: _result(7, stderr="buildx rejected"),
     )
     assert cli._bake(["app"]) == 7
     assert "buildx rejected" in capsys.readouterr().err
 
     monkeypatch.setattr(
-        cli.subprocess,
-        "run",
+        cli.procutil,
+        "run_cmd",
         lambda *_a, **_kw: _result(stdout="{}"),
     )
     monkeypatch.setattr(
@@ -1172,6 +1173,24 @@ def test_bake_cli_rootless_detection_and_identity_resolution_errors(
     assert "missing image identity" in capsys.readouterr().err
 
 
+def test_bake_cli_reports_an_unanswered_preview_as_a_failed_bound(
+    monkeypatch, tmp_path, capsys
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(dev, "resolve_repo_root", lambda *_a, **_kw: repo)
+    monkeypatch.setattr(worktree, "resolve_worktree_image_tag_suffix", lambda *_a, **_kw: "id")
+    monkeypatch.setattr(deploy, "load_global_config", lambda *_a, **_kw: {})
+
+    def timed_out(argv, **kwargs):
+        raise TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(cli.procutil, "run_cmd", timed_out)
+    monkeypatch.setattr(cli.subprocess, "call", lambda _argv: pytest.fail("must not build"))
+    assert cli._bake(["app"]) == 1
+    assert "did not answer within 60s" in capsys.readouterr().err
+
+
 def test_bake_cli_preview_failure_without_stderr_returns_docker_status(
     monkeypatch, tmp_path, capsys
 ):
@@ -1180,7 +1199,7 @@ def test_bake_cli_preview_failure_without_stderr_returns_docker_status(
     monkeypatch.setattr(dev, "resolve_repo_root", lambda *_a, **_kw: repo)
     monkeypatch.setattr(worktree, "resolve_worktree_image_tag_suffix", lambda *_a, **_kw: "id")
     monkeypatch.setattr(deploy, "load_global_config", lambda *_a, **_kw: {})
-    monkeypatch.setattr(cli.subprocess, "run", lambda *_a, **_kw: _result(9))
+    monkeypatch.setattr(cli.procutil, "run_cmd", lambda *_a, **_kw: _result(9))
     monkeypatch.setattr(cli.subprocess, "call", lambda _argv: pytest.fail("must not build"))
     assert cli._bake(["app"]) == 9
     assert capsys.readouterr().err == ""
@@ -1192,7 +1211,7 @@ def test_bake_cli_skips_primary_map_when_build_plan_has_no_tags(monkeypatch, tmp
     monkeypatch.setattr(dev, "resolve_repo_root", lambda *_a, **_kw: repo)
     monkeypatch.setattr(worktree, "resolve_worktree_image_tag_suffix", lambda *_a, **_kw: "id")
     monkeypatch.setattr(deploy, "load_global_config", lambda *_a, **_kw: {})
-    monkeypatch.setattr(cli.subprocess, "run", lambda *_a, **_kw: _result(stdout='{"target":{"meta":{}}}'))
+    monkeypatch.setattr(cli.procutil, "run_cmd", lambda *_a, **_kw: _result(stdout='{"target":{"meta":{}}}'))
     calls = []
     monkeypatch.setattr(cli.subprocess, "call", lambda argv: calls.append(argv) or 0)
     assert cli._bake(["meta"]) == 0
