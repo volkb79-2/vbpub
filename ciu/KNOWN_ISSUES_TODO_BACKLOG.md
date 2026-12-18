@@ -9458,19 +9458,53 @@ devcontainer origin elsewhere, run `ciu env generate` with NO environment overri
 the generated identity's `PHYSICAL_REPO_ROOT` is that install root and its `INSTANCE_ID` is
 derived from it (not a sibling project's), with the network name matching the derived id.
 
-## WPA-6 — the published router has no `tls` label and a FIXED router name
+## WPA-6 — the published router name is a FIXED literal, so instances COLLIDE on a shared edge
 
 **Status:** OPEN (filed 2026-12-18 by the `wp-aio` project controller from a live production
-deployment on this host). **Severity: High** — with the first one, no consumer on a fresh domain
-can ever get a certificate. This is a PRODUCT defect in `wp-aio` (not ciu); filed here because
-`wp-aio/ciu.compose.yml.j2` is a ciu-template file and the ticket touches the ciu-249 mode work
-that publishes it.
+deployment on this host). **Severity: High** — two instances on one edge make traefik refuse to
+publish EITHER, which took a live site down. This is a PRODUCT defect in `wp-aio` (not ciu);
+filed here because `wp-aio/ciu.compose.yml.j2` is a ciu-template file and the ticket touches the
+ciu-249 mode work that publishes it.
 
 Owner note: this belongs to `wp-aio` (my own project) — included here for the mode/edge trace.
 
-### Defect 1 — `websecure` entrypoint with NO `tls=true`, so no certificate is requested
+### CORRECTION 2026-12-18T17:0xZ — the original "Defect 1" was WRONG and it CAUSED the failure
 
-`wp-aio/ciu.compose.yml.j2:142-147` (as shipped in `wp-aio-v0.1.2`):
+The first version of this ticket claimed a SECOND defect: that the published router declared
+entrypoint `websecure` but never `tls`, so "ACME is never asked for these names", and prescribed
+adding `traefik.http.routers.<n>.tls: "true"`. **Both the diagnosis and the prescription were
+wrong, and applying the prescription CREATED the exact symptom the diagnosis described.**
+
+Measured on the live edge (traefik v3.7, `websecure` = `tls: {certResolver: letsencrypt}`,
+conf.d/options.yml `sniStrict: true`):
+
+| router-level `tls` label | ACME | handshake |
+|---|---|---|
+| ABSENT (as shipped in 0.1.2) | `Obtaining bundled SAN certificate. domains="www.metacom-legal.com, metacom-legal.com"` -> issued in ~20 s | valid cert, SANs both names, `ssl_verify=0` |
+| `tls: "true"` (what I added) | **never attempted** — zero `Obtaining`/`tlsalpn` lines for these names | `SSL alert 112 unrecognized name` |
+
+Mechanism: a router-level `tls` block **REPLACES** the entrypoint's TLS default, and that default
+is what carries `certResolver: letsencrypt`. With the label set the resolver is empty, so traefik
+issued no certificate for these names and `sniStrict: true` then refused the SNI — which is
+`alert 112`. So the label both suppressed issuance and caused the rejection. Removing it had the
+cert issued within ~30 s with no other change and no restart of the edge.
+
+This is exactly what the edge's own `traefik.yml` already says verbatim: *"TLS is enabled here for
+ALL routers on this entrypoint: consumers do not need tls=true or certresolver labels."* I read
+that comment and overrode it on a hypothesis instead of testing it. **The shipped template's TLS
+behaviour is CORRECT — do not add a `tls` label to fix a missing certificate. The fix direction
+below is rewritten accordingly.**
+
+The evidence that misled me: at the time I diagnosed this, our container was ALSO carrying the
+fixed literal router name (Defect 1 below), so traefik refused the router outright and could not
+have issued anything regardless of labels. I attributed the missing cert to a second cause that
+was never isolated. Recorded because a wrong ticket is worse than no ticket: this one shipped a
+prescription that produces the failure it claims to fix.
+
+### Defect 1 (Genuine) — the router name is a FIXED literal, so instances COLLIDE on a shared edge
+
+`wp-aio/ciu.compose.yml.j2` (as shipped in `wp-aio-v0.1.2`) — note this block is CORRECT as
+written, including the absence of a `tls` label (see the correction above):
 
 ```yaml
     labels:
@@ -9480,25 +9514,6 @@ Owner note: this belongs to `wp-aio` (my own project) — included here for the 
       traefik.http.routers.wp-aio-web.entrypoints: "websecure"
       traefik.http.services.wp-aio-web.loadbalancer.server.port: "80"
 ```
-
-There is no `traefik.http.routers.wp-aio-web.tls: "true"`. The live edge's `traefik.yml` comment
-states: *"Certificates are issued automatically for every `Host()` a consumer router declares"* —
-but that only holds when the router carries a TLS block (or a `certResolver`). With entrypoint
-`websecure` and no `tls`, the router never enters the TLS config, so ACME is never asked for these
-names.
-
-Measured on the host after `configure` published `www.metacom-legal.com` + `metacom-legal.com`
-with correct DNS (both A 152.53.179.117):
-
-```text
-curl: (35) TLS connect error: error:0A000458:SSL routines::tlsv1 unrecognized name
-apex HTTP 000 ssl=1
-www  HTTP 000 ssl=1
-```
-
-i.e. traefik has no certificate for those SNI names and refuses the handshake.
-
-### Defect 2 — the router name is a FIXED literal, so instances COLLIDE on a shared edge
 
 Same block: every instance publishes `traefik.http.routers.wp-aio-web.*`. Two instances on one
 edge therefore declare the SAME router name and fight over it. Measured in the edge's access log:
@@ -9518,24 +9533,30 @@ serve its own domain, which contradicts "one instance per root, a second site is
 
 ### Why it was not caught earlier
 
-The pre-existing `cgt2xh`/`nazleb` instances were reached on the host's own name
-(`wp-aio.<PUBLIC_FQDN>`), which the edge had already been serving — so the missing `tls` label
-never blocked anything, and the collision was invisible with one active router name. Both only
-surface when a NEW domain is pointed at the edge, which is exactly what this validation did.
+Every wp-aio instance so far was reached on the host's own name (`wp-aio.<PUBLIC_FQDN>`), and only
+ONE was published at a time — so a duplicated router name was invisible. It only surfaces when a
+NEW domain is pointed at the edge while another instance is still declaring the same router, which
+is exactly what this validation did. There was no fixture asserting that two roots render
+DIFFERENT router names.
 
-### Fix direction
+### Fix direction (rewritten 2026-12-18 — the original step 1 was WRONG)
 
-1. Add `traefik.http.routers.wp-aio-web.tls: "true"` (the edge's default resolver is
-   `letsencrypt`; a `certResolver` can be named explicitly). Accept both domains from the
-   configured set in one router.
-2. Derive router AND service names from the instance identity, not a literal.
-3. Acceptance: a fixture asserting the rendered compose contains a `.tls` label whose value
-   requests a resolver, and that two roots with different `INSTANCE_ID`s render DIFFERENT
-   router/service names. A live check: a fresh domain pointed at an edge answers a valid TLS
-   handshake and the `RouterName` in the log matches this instance.
+1. **DO NOT add a `tls` label.** The shipped block is right; adding `tls: "true"` suppresses ACME
+   issuance AND causes `alert 112` (see the correction above). Do not "fix" a missing certificate
+   this way.
+2. Derive router AND service names from the instance identity, not a literal — the live hotfix
+   uses `{{ wp_aio.container_prefix }}`, which is already per-instance (`wp-aio-<INSTANCE_ID>`).
+   Accept both domains from the configured set in ONE router (the shipped `host_rule` already
+   OR-joins single-parameter `Host()`s, which is required: `Host(a, b)` discards the whole router).
+3. Acceptance: a fixture asserting that two roots with different `INSTANCE_ID`s render DIFFERENT
+   router/service names, and that the rendered label set contains NO router-level `tls` key
+   (the regression guard for the mistake above — a `.tls` label must FAIL the fixture, since its
+   presence is what breaks certificate issuance on this edge). A live check: a fresh domain
+   pointed at an edge answers a valid TLS handshake with SANs covering it, and the `RouterName`
+   in the access log matches THIS instance.
 
 ### Workaround until released
 
-None that keeps the product contract: the `configure` step publishes the label set it ships, and
-hand-editing the rendered compose is overwritten on the next `up`. The stack itself is healthy and
-serves HTTP 200 internally; only public TLS is affected.
+The live `/srv/wp-aio-instance` carries the per-instance naming as a hotfix in ITS OWN
+render-input `stack/ciu.compose.yml.j2` (survives `ciu up`, repo untouched). Shipping that to
+consumers needs the release. The stack is healthy and serves both domains over valid TLS.
