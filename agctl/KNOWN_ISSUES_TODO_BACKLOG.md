@@ -1358,7 +1358,19 @@ it is rendered for the pi/codex context extensions and a Claude job has no equiv
 
 ## AGC-28 — BRIEF-TEMPLATE §9i still orders a Sonnet reviewer, which the template itself and the routing doctrine contradict
 
-**State:** open · **Severity:** low · **Owner:** vbpub-agctl · **Links:** `scripts/controller/BRIEF-TEMPLATE.md:376-390`
+**State:** **FIXED `5b4ff4ffa`, and its lane is OWED AND ALREADY COVERED — measured, not assumed.**
+The fix touched THREE sites, not the one this ticket named: `BRIEF-TEMPLATE.md:459` (the block every
+review brief is copied FROM), `rules.md:150` and `README.md:389` all still ordered *"a FRESH Sonnet
+agent"*, contradicting `CLAUDE.md` (fresh sessions, **never** `subagent_type: "fork"`, strongest
+available). **A partially-fixed doctrine is how this recurs**, so the class was fixed rather than the
+line. `CHANGES.md:584` was left ALONE deliberately — a release note records what shipped, and
+rewriting it would make the changelog lie.
+**Lane status: these files are DEPLOYED and `test-build-deploy-tree.sh` checks their CONTENT, so a
+docs commit to them needs a suite lane. MEASURED 2026-12-18: `git merge-base --is-ancestor 5b4ff4ffa
+04d1c0d1c` = YES and `git diff --stat 5b4ff4ffa 04d1c0d1c -- <the three files>` prints NOTHING —
+byte-identical.** The `suite` lane on `04d1c0d1c` therefore grades exactly this content, and it is the
+lane in flight. **No separate lane is owed; that lane's verdict closes AGC-28.**
+· **Severity:** low · **Owner:** vbpub-agctl · **Links:** `scripts/controller/BRIEF-TEMPLATE.md:376-390`
 (§9i), the same file `:398-403`, `CLAUDE.md` "Model selection", REVIEW-2026-12-14-foldin.md (the "Instructions and
 recovery" IMPORTANT item), AGC-14
 
@@ -4355,9 +4367,19 @@ durable fix.
 `<run>.prime.md`, and (2) the worktree's own recent commits for a committed report. Treat
 `NO-REPORT` as "the wrapper could not find the file", never as "the run produced no report".
 
-## AGC-65 — the cache TTL a keepalive counts against was not a persisted, per-provider/per-model fact: one hard-coded 110/3300 pair, and no call-timestamp baseline — FIXED-GATING `3f57cdd47`
+## AGC-65 — the cache TTL a keepalive counts against was not a persisted, per-provider/per-model fact: one hard-coded 110/3300 pair, and no call-timestamp baseline — **FIXED, MERGED `9e702a967`**
 
-**State:** FIXED, and the CODE half is lane-verified: `3f57cdd47` PASS `binding: verified` (`rgw-20261218T104306-p3575414-suite-v1001`). **The DOCS head `371ec74ea` is NOT MERGED YET** — it needs its OWN lane because the suite reads `README.md` and `docs/{CONSUMERS,DESIGN-GUIDE,CONFIGURATION}.md` from the tree, and a lane binds ONE sha. The required repair is measured present at `371ec74ea`.
+**State:** FIXED and **MERGED** (`9e702a967`, two parents `a29db5335` + `9c08f410c`). The merge commit
+is the graded sha: lane `rgw-20261218T152305-p2060297-suite-v1001` PASS, `exit_code` 0, `binding:
+verified`, 665 checks / 665 reported / 665 killed, 2670 s of the 90 m budget, **sole v1001 holder
+throughout** — so nothing was measured under a co-tenant. The earlier `3f57cdd47` PASS
+(`rgw-20261218T104306-p3575414`) graded the CODE half; the docs head `371ec74ea` is included in
+`9c08f410c`, which is the sha the suite actually read.
+**Why the second lane was necessary and not ceremony:** a lane binds ONE sha. The FIRST attempt at
+laning this branch (`f7613a921`) ended `exit_code` 1 at **reads=3** on `tests/test-pi-impl.sh` — a file
+the branch never touches. It was MY shellcheck defect on main (`fb0711889`). **A lane judging a branch
+can fail on the BASE.** Merging main into the branch first is what makes the graded tree the landed
+tree.
 · **Severity:** medium
 (a keepalive that pings at the wrong age either pays a cold re-read or pays a ping for a cache already
 gone, and every role that forgets to arm its wakeup silently loses the warmth) · **Owner:** vbpub-agctl ·
