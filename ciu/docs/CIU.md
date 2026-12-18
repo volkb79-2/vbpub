@@ -687,7 +687,7 @@ Always-required keys [S2.2]:
 | Key | Detected from |
 |---|---|
 | `REPO_ROOT` | explicit `--root-folder` → nearest `ciu.global.defaults.toml.j2` above the invocation directory; ambient `REPO_ROOT` is never a selector |
-| `PHYSICAL_REPO_ROOT` | pre-set env (only if consistent with mountinfo, or mountinfo absent) → per-repo longest-prefix match of `REPO_ROOT` in `/proc/self/mountinfo` → `devcontainer.local_folder` label via `docker ps` (container-origin fallback) → native: `= REPO_ROOT` |
+| `PHYSICAL_REPO_ROOT` | pre-set env (only if consistent with mountinfo, or mountinfo absent) → per-repo longest-prefix match of `REPO_ROOT` in `/proc/self/mountinfo` → `devcontainer.local_folder` label via `docker ps`, accepted ONLY when that label is a real ancestor of `REPO_ROOT` (CIU-257: other labels describe the daemon's container origin, are rejected once with a report naming `PHYSICAL_REPO_ROOT` as the explicit override) → native: `= REPO_ROOT` |
 | `DOCKER_NETWORK_INTERNAL` | `<repo-name>-<instance-id>-network` |
 | `CONTAINER_UID` / `CONTAINER_GID` | current user UID / `DOCKER_GID` |
 | `DOCKER_GID` | `stat` of the effective Docker endpoint (CIU-160): `DOCKER_HOST` when it is a `unix://` URI, else `/var/run/docker.sock`, else `/var/run/docker-host.sock`. Never an exported input, never a `docker` group name |

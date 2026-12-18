@@ -5552,6 +5552,29 @@ def _verify_and_record_network(
     )
 
 
+def _root_committed_at_own_head(ciu_root: Path) -> bool:
+    """CIU-247: is *ciu_root* a committed CIU root of ITS OWN checkout?
+
+    The membership half of the same gap as :func:`_own_checkout_committed_roots`:
+    the recorded ``root_entries`` are the ALLOCATION-TIME set, so a root
+    committed on the judged worktree's branch afterwards is missing from them
+    even though the tree carries it. An unreadable checkout is a refusal here —
+    only a positive "this checkout does not commit this root" may refuse
+    membership.
+    """
+    from .workspace import CiuWorkspaceError, discover_committed_roots
+
+    try:
+        roots = discover_committed_roots(git_toplevel(ciu_root), base="HEAD")
+    except (WorktreeError, CiuWorkspaceError) as exc:
+        raise RuntimeNetworkVerificationError(
+            f"[S16] could not determine whether {ciu_root} is a committed CIU "
+            f"root of its own checkout: {exc}"
+        ) from exc
+    # `discover_committed_roots` already resolves every root it returns.
+    return ciu_root.resolve() in roots
+
+
 def _verify_unrecorded_nested_root_runtime(
     ciu_root: Path,
     shared_record: object,
@@ -5566,6 +5589,13 @@ def _verify_unrecorded_nested_root_runtime(
     CIU root. A different root offset must prove itself against that entry and
     the runtime family before startup; absence of a per-root record alone does
     not make it unmanaged.
+
+    CIU-247: the entry it must find is the ALLOCATION-TIME set, so a CIU root
+    committed on this worktree's branch AFTERWARDS has none. Such a root
+    proves itself instead by MEMBERSHIP of its own checkout's committed tree
+    (re-derived from that checkout's HEAD) plus the generated-facts identity
+    comparison below. A root the checkout does not commit still refuses, and
+    both refusals name their remedies.
     """
     metadata = shared_record.metadata
     raw_selected_offset = metadata.get("ciu_root_offset")
@@ -5578,9 +5608,9 @@ def _verify_unrecorded_nested_root_runtime(
         raise RuntimeNetworkVerificationError(
             f"[S16] shared CIU checkout has unsafe selected root offset {selected_offset}"
         )
+    logical_name = shared_record.labels.get("ciu.logical_name", "unknown")
     root_offset = _ciu_root_offset(ciu_root)
     if root_offset == selected_offset:
-        logical_name = shared_record.labels.get("ciu.logical_name", "unknown")
         raise RuntimeNetworkVerificationError(
             f"[S16] managed checkout {logical_name!r} at {ciu_root} has no CIU "
             f"instance record; run `ciu worktree ensure {logical_name}` to restore it"
@@ -5597,12 +5627,33 @@ def _verify_unrecorded_nested_root_runtime(
         if isinstance(entry, dict)
         and entry.get("offset") == offset_text
     ]
-    if len(matches) != 1:
+    # CIU-247: both remedies the refusal used to leave unstated.
+    committed_root_absent_remedy = (
+        "Remedy: commit the root marker on this branch (or create the worktree "
+        "from a base that already contains it) and run `ciu worktree ensure "
+        f"{logical_name}`, which re-derives this checkout's committed root set."
+    )
+    if len(matches) > 1:
         raise RuntimeNetworkVerificationError(
             f"[S16] nested CIU root {ciu_root} has {len(matches)} committed "
-            "runtime entries; expected exactly one"
+            "runtime entries; expected exactly one. "
+            "Remedy: remove the duplicate recorded entry by re-deriving the set "
+            f"with `ciu worktree ensure {logical_name}`."
         )
-    entry = matches[0]
+    entry: dict[str, Any] | None = matches[0] if matches else None
+    if entry is None:
+        # CIU-247: `root_entries` is persisted at allocation from the PRIMARY
+        # worktree at the fork point, so a CIU root committed on THIS worktree's
+        # branch afterwards has no entry although the tree being judged carries
+        # it. Membership is re-derived from this checkout's own HEAD before
+        # refusing; a root that is genuinely not committed there still refuses
+        # (S16 is not weakened), now with both remedies named.
+        if not _root_committed_at_own_head(ciu_root):
+            raise RuntimeNetworkVerificationError(
+                f"[S16] nested CIU root {ciu_root} has {len(matches)} committed "
+                "runtime entries; expected exactly one. "
+                + committed_root_absent_remedy
+            )
     try:
         actual_instance_id, actual_network = _runtime_identity(ciu_root)
     except WorktreeError as exc:
@@ -5610,9 +5661,14 @@ def _verify_unrecorded_nested_root_runtime(
     if (
         expected_instance_id != actual_instance_id
         or expected_network != actual_network
-        or entry.get("root_instance_id") != actual_instance_id
-        or entry.get("network") != actual_network
-        or entry.get("state") != "ready"
+        or (
+            entry is not None
+            and (
+                entry.get("root_instance_id") != actual_instance_id
+                or entry.get("network") != actual_network
+                or entry.get("state") != "ready"
+            )
+        )
     ):
         raise RuntimeNetworkVerificationError(
             f"[S16] nested CIU root {ciu_root} runtime identity does not match "
@@ -6003,20 +6059,41 @@ def _committed_root_entries(
     commit = allocation_commit or _allocated_commit_sha(record, workspace_context)
 
     primary = primary_worktree_root(repo_root).resolve()
-    discovered_roots = workspace_adapter.discover_committed_roots(primary, base=commit)
+    # CIU-247: the allocation-time set is enumerated in the PRIMARY worktree at
+    # the record's fork point, and only there. A CIU root committed LATER on the
+    # judged worktree's branch has no marker in that primary tree, so it can
+    # never enter `root_entries` — which is why the runtime verification refused
+    # with "0 committed runtime entries" and why `ensure` re-derived the same
+    # stale set. When the record's selected root lives inside its own linked
+    # checkout, that checkout IS the tree being judged: its own HEAD joins the
+    # allocation set (which stays the required minimum, so CIU-107's
+    # moved-target rule is untouched), and every offset is computed relative to
+    # the tree that produced it.
+    enumeration: list[tuple[Path, str]] = [(primary, commit)]
+    own_checkout = _own_checkout_committed_roots(record, primary)
+    if own_checkout is not None:
+        enumeration.append((own_checkout[0], "HEAD"))
+
     physical_primary = Path(workspace_context.physical_worktree_path)
     specs: list[tuple[Path, Path, object]] = []
-    for discovered in discovered_roots:
-        relative = discovered.relative_to(primary)
-        target_root = (record.git_worktree_path / relative).resolve()
-        if not _ciu_root_marker_present(target_root):
-            raise WorktreeError(
-                f"[S16] committed CIU root marker did not materialize at {target_root}"
+    seen_offsets: set[Path] = set()
+    for enumeration_root, enumeration_base in enumeration:
+        for discovered in workspace_adapter.discover_committed_roots(
+            enumeration_root, base=enumeration_base
+        ):
+            relative = discovered.relative_to(enumeration_root)
+            if relative in seen_offsets:
+                continue
+            seen_offsets.add(relative)
+            target_root = (record.git_worktree_path / relative).resolve()
+            if not _ciu_root_marker_present(target_root):
+                raise WorktreeError(
+                    f"[S16] committed CIU root marker did not materialize at {target_root}"
+                )
+            root_context = workspace_adapter.context_for_root(
+                target_root, physical_git_root=physical_primary
             )
-        root_context = workspace_adapter.context_for_root(
-            target_root, physical_git_root=physical_primary
-        )
-        specs.append((relative, target_root, root_context))
+            specs.append((relative, target_root, root_context))
 
     workspace_adapter.assert_root_identity_distinct(
         [root_context for _relative, _target_root, root_context in specs]
@@ -6078,6 +6155,41 @@ def _committed_root_entries(
                 generic_record = shared.read_record(workspace_context.record_path)
             return root_entries, generic_record.metadata.get("root_entries") == root_entries
     return root_entries, True if persist else None
+
+
+def _own_checkout_committed_roots(
+    record: WorktreeInstanceRecord, primary: Path
+) -> tuple[Path, tuple[Path, ...]] | None:
+    """CIU-247: the JUDGED checkout's own committed CIU roots, when it is one.
+
+    ``(toplevel, committed roots)`` for the checkout this record judges, or
+    ``None`` when that checkout is the primary worktree (there the shared-base
+    rule stays the whole answer: the allocation commit is what that checkout's
+    sibling set means and CIU-107 still refuses a moved primary HEAD), and when
+    the record's selected CIU root lies outside its recorded checkout.
+
+    A checkout whose own HEAD cannot be enumerated is a REFUSAL, never a silent
+    fall-back to the recorded set: "could not look" and "there is nothing there"
+    are different answers, and only the second one may reuse the stale set.
+    """
+    judged = Path(record.git_worktree_path).resolve()
+    if judged == primary:
+        return None
+    try:
+        Path(record.ciu_root).resolve().relative_to(judged)
+    except ValueError:
+        return None
+
+    from .workspace import CiuWorkspaceError, discover_committed_roots
+
+    try:
+        roots = discover_committed_roots(judged, base="HEAD")
+    except CiuWorkspaceError as exc:
+        raise WorktreeError(
+            f"[CIU-247] [S16] could not enumerate the committed CIU roots of the "
+            f"judged checkout {judged} at its own HEAD: {exc}"
+        ) from exc
+    return judged, roots
 
 
 def _write_committed_root_entries(
@@ -10283,7 +10395,12 @@ def primary_ciu_root(repo_root: Path) -> Path:
     if not candidate.is_dir():
         raise WorktreeError(
             f"[S16.3] derived primary CIU root {candidate} (primary "
-            f"worktree {primary} + offset {offset}) does not exist"
+            f"worktree {primary} + offset {offset}) does not exist. CIU "
+            "derives this checkout's primary root as primary-worktree + this "
+            "checkout's CIU-root offset; a root that lives only in a linked "
+            "worktree has no primary checkout (CIU-247). Remedy: land this root "
+            "marker at the same offset on the primary checkout, or create the "
+            "worktree from a base that already contains it."
         )
     return candidate
 
