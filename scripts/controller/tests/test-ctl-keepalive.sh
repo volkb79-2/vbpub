@@ -94,7 +94,7 @@ frame() {
   esac
 }
 iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%S.000Z; }
-a_rec() { printf '{"type":"assistant","timestamp":"%s","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":%s,"cache_creation_input_tokens":0}}}\n' "$(iso "$1")" "${2:-100000}" >>"$J"; }
+a_rec() { printf '{"type":"assistant","timestamp":"%s","provider":"%s","requestedModel":"%s","promptCacheRequested":"%s","message":{"usage":{"input_tokens":5,"cache_read_input_tokens":%s,"cache_creation_input_tokens":0}}}\n' "$(iso "$1")" "${5:-anthropic}" "${3:-claude-sonnet-5-5}" "${4:-1h}" "${2:-100000}" >>"$J"; }
 u_rec() { printf '{"type":"user","timestamp":"%s","message":{"role":"user","content":"%s"}}\n' "$(iso "$1")" "$2" >>"$J"; }
 t_rec() { printf '{"type":"user","timestamp":"%s","message":{"role":"user","content":[{"type":"tool_result","content":"x"}]}}\n' "$(iso "$1")" >>"$J"; }
 s_rec() { printf '{"type":"assistant","isApiErrorMessage":true,"timestamp":"%s","message":{"model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}\n' "$(iso "$1")" >>"$J"; }   # Claude Code's own API-error record
@@ -114,7 +114,7 @@ scenario() {
   D=$ROOT/$1; mkdir -p "$D/frames" "$D/sessions" "$D/projects" "$D/proc" "$D/home"; echo pre >"$D/phase"
   echo "%1 main 120" >"$D/panes.txt"
   mk_session 1001 vbpub-platform "$SID" 'main:@1.%1'
-  u_rec $((T0 - $2 - 60)) 'real prompt'; a_rec $((T0 - $2))
+  u_rec $((T0 - $2 - 60)) 'real prompt'; a_rec $((T0 - $2)) 100000 "${5:-claude-sonnet-5-5}" "${6:-1h}" "${7:-anthropic}"
   local i=0 k a; read -ra a <<<"$3"; for k in "${a[@]}"; do frame "$D" pre $((++i)) "$k"; done
   i=0; read -ra a <<<"$4"; for k in "${a[@]}"; do frame "$D" typed $((++i)) "$k"; done
   touch -d "@$T0" "$J"
@@ -373,5 +373,23 @@ grep -q '^KEEPALIVE_MAX=3 ' "$KA" || fail "KEEPALIVE_MAX is 3, one named constan
 [[ $(grep -c '^KEEPALIVE_MAX=' "$KA") -eq 1 ]] || fail "KEEPALIVE_MAX is defined once"
 grep -q '^DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110$' "$KA" || fail "DeepSeek / Open Design cache TTL constant"
 grep -q '^DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100$' "$KA" || fail "DeepSeek / Open Design keep-alive constant"
+
+# 9. AGC-65: requested cache TTL is a floor; the measured provider/model age owns the ping window.
+# These three behavioral arms intentionally run independently so the base red names both wrong windows.
+oracle_failures=0
+oracle_case() { # <name> <should-ping 0|1> <scenario> <age> <model> <requested> <provider>
+  local test_name=$1 should_ping=$2 case_name=$3 age=$4 model=$5 requested=$6 provider=$7
+  scenario "$case_name" "$age" 'I' 'ROK' "$model" "$requested" "$provider"
+  run
+  if (( should_ping )); then
+    if called 'send-keys %1 Enter'; then echo "PASS $test_name"; else echo "FAIL: $test_name: expected measured-age keepalive ping"; oracle_failures=$((oracle_failures + 1)); fi
+  else
+    if called 'send-keys %1 -l'; then echo "FAIL: $test_name: requested TTL was mistaken for the observed ping age"; oracle_failures=$((oracle_failures + 1)); else echo "PASS $test_name"; fi
+  fi
+}
+oracle_case AGC65_DEEPSEEK_NOT_EARLY 0 deepseek-too-early 3400 deepseek-v4.1-flash-eco 5m opendesign
+oracle_case AGC65_DEEPSEEK_MEASURED_WINDOW 1 deepseek-measured-window 6500 deepseek-v4.1-flash-eco 5m opendesign
+oracle_case AGC65_CLAUDE_CONTROL 1 claude-control 3400 claude-sonnet-5-5 1h anthropic
+(( oracle_failures == 0 )) || exit 1
 
 echo 'PASS ctl-keepalive'
