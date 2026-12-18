@@ -96,14 +96,26 @@ distribution = "ciu"
 [steps.run-tests]
 quiet = true
 commands = [
-  # Both containers validate their own installed Run-Gate wheel against this
-  # checkout because tester-unified:local is a mutable tag shared by worktrees.
+  # CIU-225: the coverage gate runs the project's OWN registered lane (run-gate.toml
+  # `[lanes.ciu-gate]`), not a retired cmru verb. `run-gate` starts the lane's
+  # declared environment itself (tester-unified), so this step needs no cmru
+  # wrapper: the installed Run-Gate wheel IS the executor, and its verdict records
+  # that wheel's SemVer identity. The lane is the R0+R1+R3 release gate at the
+  # global `--cov-fail-under=100` (assay.toml `[lanes.ciu-gate]`); `scripts/
+  # check_run_gate_wheel.py` moved out of this step with it, because it compared
+  # the wheel installed INSIDE tester-unified against this checkout and that wheel
+  # no longer executes anything here. The lane refuses a dirty tree.
   { label = "CIU: tester-unified coverage gate", argv = [
-    "cmru", "tester-gate", "--cwd", ".", "--", "bash", "-c",
-    "/opt/tester-venv/bin/python scripts/check_run_gate_wheel.py && exec /opt/tester-venv/bin/python run-ciu-tests.py",
+    "run-gate", "ciu-gate",
   ], cwd = "." },
   # CIU-131: run the registered lane inside tester-unified with CMRU's isolated
   # nested daemon. No host Docker socket or cockpit pytest process is involved.
+  # KNOWN, NAMED GAP (CIU-225, half open): this command still runs through
+  # `cmru tester-gate`, the verb cmru is retiring (cmru KI-191). The `enroll` lane
+  # needs an isolated Docker daemon, and whether that is a run-gate DinD sidecar or
+  # a host-mode lane on a remote worker is the P-core-11 design note's decision. It
+  # stays declared exactly as measured until that decision exists; the enroll
+  # half of CIU-225 stays OPEN and no daemon is improvised here.
   { label = "CIU: isolated enrollment gate", argv = [
     "cmru", "tester-gate", "--cwd", ".", "--enable-docker", "--", "bash", "-c",
     "/opt/tester-venv/bin/python scripts/check_run_gate_wheel.py && exec /opt/tester-venv/bin/run-gate enroll",
