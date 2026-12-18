@@ -430,13 +430,81 @@ def render_selected_stacks(
     return rendered
 
 
+def _explicit_stack_relative(repo_root: Path, selector: str) -> str:
+    """An explicit ``--dir`` as a repo-relative stack path, or the ``[S10]`` refusal.
+
+    CIU-246/CIU-242 (R1): the ONE place an explicit path is measured against the
+    CIU root, so ``down --dir``, ``clean --dir`` and ``status --dir`` refuse a
+    path outside this root with one identical message instead of three
+    near-copies. The selector may be absolute (a CLI-resolved ``--dir``) or
+    already repo-relative (a direct caller).
+    """
+    repo_root = Path(repo_root).resolve()
+    candidate = Path(selector)
+    candidate = (
+        candidate.resolve() if candidate.is_absolute() else (repo_root / candidate).resolve()
+    )
+    try:
+        return candidate.relative_to(repo_root).as_posix()
+    except ValueError as exc:
+        raise ValueError(
+            f"[S10] --dir {selector!r} must select a stack below CIU root {repo_root}"
+        ) from exc
+
+
+def _explicit_stack_entry(repo_root: Path, selector: str) -> dict:
+    """The ONE-entry selection an explicitly spelled ``--dir`` names (R1).
+
+    CIU-246/CIU-242: an explicit path IS an explicit one-stack selection. The
+    profile is what a BARE invocation deploys; it is not an authority over a
+    path the caller spelled out by hand, so a stack the active profile omits is
+    still selectable — and must therefore also be stoppable, cleanable and
+    reportable.
+
+    The entry is measured on disk, never guessed: a directory holding the
+    committed ``docker-compose.yml`` and no CIU stack defaults is a SHIPPED
+    stack (S8.5), which has no render inputs, and both
+    :func:`resolve_identities` and :func:`action_clean` branch on that flag.
+    """
+    stack_dir = (repo_root / selector).resolve()
+    if not stack_dir.is_dir():
+        raise ValueError(
+            f"[S10] --dir {selector!r} names no stack directory below CIU root "
+            f"{repo_root}: {stack_dir} does not exist"
+        )
+    name = Path(selector).name
+    service: dict = {"path": selector, "name": name, "enabled": True}
+    if not (stack_dir / STACK_CONFIG_DEFAULTS).is_file() and (
+        stack_dir / SHIPPED_COMPOSE
+    ).is_file():
+        service["shipped"] = True
+    return {
+        # A pseudo-phase keeps the entry shape every consumer already reads; one
+        # explicit stack has no declared phase of its own.
+        "phase_num": 0,
+        "phase_key": "explicit",
+        "path": selector,
+        "name": name,
+        "service": service,
+    }
+
+
 def _resolve_identity_stack_paths(
-    repo_root: Path, selection: list[dict], selector: str | None,
+    repo_root: Path, selection: list[dict], selector: str | None, *,
+    explicit: bool = False,
 ) -> list[dict]:
     """Resolve an optional ``ciu resolve --stack`` selector exactly.
 
     A full repo-relative path is preferred. A basename is accepted only when
     it names one selected stack; ambiguous basenames are never guessed.
+
+    *explicit* (CIU-246/CIU-242, R1) says the selector came from an explicit
+    ``--dir``: an exact match still wins — it carries the profile's own
+    ``shipped``/phase facts for that stack — and a path the selection does not
+    list becomes a ONE-entry selection from the stack directory on disk instead
+    of the ``[S18]`` refusal. ``explicit`` False keeps the selection-only
+    contract for the selection-sweeping callers (``ciu resolve --stack``, and a
+    ``--phases``-narrowed teardown), which must keep refusing.
     """
     if selector is None:
         return list(selection)
@@ -452,6 +520,8 @@ def _resolve_identity_stack_paths(
     exact = [entry for entry in selection if entry["path"] == selector]
     if exact:
         return exact
+    if explicit:
+        return [_explicit_stack_entry(repo_root, selector)]
     if "/" not in selector:
         matches = [
             entry for entry in selection
@@ -482,6 +552,7 @@ def resolve_identities(
     render_environ: dict[str, str] | None = None,
     require_closed_image_map: bool = False,
     image_map_only: bool = False,
+    explicit: bool = False,
 ) -> dict:
     """Resolve rendered service identity facts without writing files.
 
@@ -493,6 +564,13 @@ def resolve_identities(
     returned document deliberately groups services by
     repo-relative stack path so duplicate service keys in different stacks
     remain unambiguous.
+
+    ``explicit`` (CIU-246) says ``stack`` came from an explicit ``--dir``, so it
+    is an explicit ONE-stack selection rather than a selector over the profile
+    selection (R1). It is honoured only when no ``--phases`` narrowing was
+    requested: a caller that ALSO typed ``--phases`` asked for a NARROWER
+    teardown, and a narrowed teardown never widens to a stack those phases omit
+    (CIU-214), so that case keeps the ``[S18]`` refusal.
     """
     from . import composefile, image_isolation
     from .config_constants import CIU_COMPOSE_TEMPLATE, SHIPPED_COMPOSE
@@ -512,7 +590,9 @@ def resolve_identities(
         profiles_pkg.reject_groups(global_config)
         profile = resolve_profiles(global_config, profiles, environ=render_environ)
     selection = build_selection(profile) if phases is None else build_selection(profile, phases)
-    selected = _resolve_identity_stack_paths(repo_root, selection, stack)
+    selected = _resolve_identity_stack_paths(
+        repo_root, selection, stack, explicit=explicit and phases is None,
+    )
     ciu_context = profiles_pkg.render_ciu_context(profile, selection)
 
     facts: dict[str, str] = {}
@@ -963,19 +1043,26 @@ def stop_stack(
     ownership labels prove they are this checkout's are stopped (the CIU-191
     rule); the others are named and left running. A checkout with no identity
     (``_clean_owner`` None) keeps the unfiltered behaviour.
+
+    CIU-246 (R1): an EXPLICIT ``--dir`` is an explicit ONE-stack selection, so
+    this form stops what ``up --dir`` started even when the active profile does
+    not list that stack — the spelling that STARTED the stack can now STOP it.
+    CIU-231(b) is the same defect seen from inside the stack: a relative ``--dir``
+    resolves against the invocation's cwd (S1.1, at the CLI parse site), so
+    ``down --dir .`` run in that stack names THAT stack instead of the root.
+    The exemption lives in :func:`resolve_identities`'s ``explicit`` parameter
+    rather than here: WHICH stacks a selection contains is
+    ``_resolve_identity_stack_paths``'s job, and ``clean --dir`` and
+    ``status --dir`` need the same one-entry selection without going through
+    this function. R2 is untouched by it — WHAT is selectable widened; what may
+    be REMOVED is still the CIU-193 ownership-filtered set below.
     """
     repo_root = Path(repo_root).resolve()
-    stack_path = Path(selector)
-    candidate = stack_path.resolve() if stack_path.is_absolute() else (repo_root / stack_path).resolve()
-    try:
-        relative_stack = candidate.relative_to(repo_root).as_posix()
-    except ValueError as exc:
-        raise ValueError(
-            f"[S10] --dir {selector!r} must select a stack below CIU root {repo_root}"
-        ) from exc
+    relative_stack = _explicit_stack_relative(repo_root, selector)
 
     document = resolve_identities(
         repo_root, stack=relative_stack, profiles=profiles, phases=phases,
+        explicit=True,
     )
     identities = document["resolved"]["identities"]
     rows = identities.get(relative_stack)

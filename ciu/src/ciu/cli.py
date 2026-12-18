@@ -2095,8 +2095,13 @@ def _legacy_dispatch(raw: list[str]) -> None:
                 host_cfg, ["down", *remaining], config=config, repo_root=repo_root))
         if _flag_given(rest, "--dir"):
             define_root, rest = _extract_define_root(rest)
+            from .engine import _invocation_path
             parser = CiuArgumentParser(prog="ciu down --dir")
-            parser.add_argument("--dir", metavar="PATH")
+            # CIU-231(b) / S1.1: a relative `--dir` resolves against the
+            # INVOCATION's cwd, at parse time, and never against the root — so
+            # `down --dir .` run inside the stack names THAT stack rather than
+            # the root it sits in.
+            parser.add_argument("--dir", metavar="PATH", type=_invocation_path)
             parser.add_argument("--profile", action="append", default=None, metavar="NAME")
             # CIU-214: the same flags the main form's help lists. `down` never
             # prompts, so --yes changes nothing; --phases narrows the selection
