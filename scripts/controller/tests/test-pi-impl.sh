@@ -809,6 +809,13 @@ check_outcome_success_report() {
     }
   [[ $(cat "$CONTROLLER_ROOT/runs/outcome-success.done") == 'EXIT=0 OUTCOME=SUCCESS' ]] \
     || fail 'a clean finished run with text and its report is not SUCCESS'
+  # THE PATH IS TOLD TO THE AGENT (AGC-64). It used to be validated and then checked at the
+  # end, but never COMMUNICATED: the agent learned it only from the caller's brief, and a brief
+  # naming it relatively left the agent to pick its own location -- write a complete report
+  # there and be stamped NO-REPORT, the label a controller reads first. Measured 2026-12-17 on
+  # two runs. This launch passes --report, so the launched prompt must name that exact path.
+  contains "$PI_PROMPT_LOG" "$report" \
+    'the launched prompt does not name the --report path the wrapper will check'
 }
 
 check_outcome_empty() {
