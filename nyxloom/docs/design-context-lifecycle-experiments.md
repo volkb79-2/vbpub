@@ -3181,7 +3181,7 @@ are not built.
 
 Seven runs: PKG-6, PKG-7, PKG-8 and their three successors, plus one steered PKG-9. Block v4
 (`scripts/controller/implementer-yield-block.md`, `block_sha=b6fb3ca92d41`), route
-`deepseek-pi-volker` route on the `opendesign` provider, model `deepseek-v4.1-flash-eco`. Full
+`deepseek-pi-volker` on the `opendesign` provider, model `deepseek-v4.1-flash-eco`. Full
 analysis:
 `.controller-state/ciu/reports/pi-lifecycle-analysis-20261218.md`.
 
