@@ -49,9 +49,23 @@ controller_config_value_is_expandable() {
   #
   # REFUSED: a heredoc redirect, an inline output redirect, a background `&`, a
   # pipeline outside a substitution, a `;`-separated command list at the top
-  # level. SUBSTITUTIONS are where these live legitimately, so the scan first
-  # BLANKS each `$(...)` and each backtick pair and then looks -- a value like
-  # `CONTROLLER_PROGRAM_DIR=$(git rev-parse --show-toplevel)` must still pass.
+  # level, and -- since REVIEW-2026-12-14 holistic A9 -- ANY command substitution.
+  #
+  # WHY SUBSTITUTIONS ARE NOW REFUSED (A9, measured 2026-12-18). This loader used
+  # to BLANK `$(...)` and backtick pairs before scanning, on the argument that a
+  # value like `CONTROLLER_PROGRAM_DIR=$(git rev-parse --show-toplevel)` must
+  # pass. That argument was never exercised: the COMMITTED default
+  # (`.env.controller`, 387 lines) carries ZERO substitutions, and the one real
+  # host override (`$CONTROLLER_HOME/.env.controller.local`, 45 lines) carries
+  # ZERO. Meanwhile the blanking is what let a READ-ONLY command RUN config text:
+  # `ctl-doctor.sh` calls `controller_init`, whose `eval` executed a host line
+  # containing `$(touch /tmp/canary; echo ran)` -- the file was CREATED, and doctor
+  # still printed "host override parses (assignments only)". A read-only command
+  # that executes its input is the defect A9 names, and "only variable references"
+  # is what this README already promised.
+  #
+  # `$(...)` inside a SINGLE-QUOTED value stays literal text and is deliberately
+  # NOT refused above, because a single-quoted value is never passed to `eval`.
   #
   # Nothing a caller can write here reaches the message: only the file, the
   # line and the key are printed (AGC-30 #9: "report only the file, line and
@@ -59,10 +73,20 @@ controller_config_value_is_expandable() {
   # appear in a read-only command's output.
   local value=$1 file=$2 line_no=$3 key=$4
   local scrubbed=$value
+  # A substitution is refused outright, so this no longer blanks them first.
   # shellcheck disable=SC2016 # the PATTERNS are literal: `$(` and a backtick are what is being matched
-  local sub_re='[$][(][^()]*[)]' tick_re='`[^`]*`'
-  while [[ $scrubbed =~ $sub_re ]]; do scrubbed=${scrubbed//${BASH_REMATCH[0]}/ }; done
-  while [[ $scrubbed =~ $tick_re ]]; do scrubbed=${scrubbed//${BASH_REMATCH[0]}/ }; done
+  local sub_re='[$][(]' tick_re='`'
+  # shellcheck disable=SC2016 # `$(...)` in the MESSAGE is quoted text, not an expansion to perform
+  if [[ $scrubbed =~ $sub_re ]]; then
+    printf 'controller: ERROR: the value of %s on configuration line %s of %s uses command substitution ($(...)); a controller configuration value may use variable references only -- a read-only command must never execute the text it reads\n' \
+      "$key" "$line_no" "$file" >&2
+    return 1
+  fi
+  if [[ $scrubbed =~ $tick_re ]]; then
+    printf 'controller: ERROR: the value of %s on configuration line %s of %s uses backtick command substitution; a controller configuration value may use variable references only -- a read-only command must never execute the text it reads\n' \
+      "$key" "$line_no" "$file" >&2
+    return 1
+  fi
   local shape=''
   # Globs, not `=~`: the patterns here are single CHARACTERS, and a `[\ ]\>`-style
   # regexp class both reads as a bracket expression and gets `shellcheck` into a
@@ -82,8 +106,7 @@ controller_config_value_is_expandable() {
     if [[ $outside == *';'* ]]; then shape='a command list outside a substitution'; fi
   fi
   [[ -z $shape ]] && return 0
-  # shellcheck disable=SC2016 # `$(` is quoted TEXT in the message, not an expansion
-  printf 'controller: ERROR: the value of %s on configuration line %s of %s uses %s; this loader supports only variable references and $(...) / backtick substitution inside a value\n' \
+  printf 'controller: ERROR: the value of %s on configuration line %s of %s uses %s; this loader supports only variable references inside a value\n' \
     "$key" "$line_no" "$file" "$shape" >&2
   return 1
 }
