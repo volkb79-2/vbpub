@@ -86,13 +86,15 @@ def test_a_document_declaring_no_provider_is_an_empty_registry(tmp_path):
     assert registry.providers == {}
 
 
-def test_provider_dialects_match_the_union_of_enabled_harness_pairs():
-    expected = frozenset(
+def test_provider_dialects_match_the_enabled_harness_pair_vocabulary():
+    expected = frozenset({"openai-codex", "openai-compatible", "anthropic"})
+    pair_dialects = frozenset(
         dialect
         for dialects in ag_capability.HARNESS_DIALECTS.values()
         for dialect in dialects
     )
 
+    assert pair_dialects == expected
     assert ag_providers.DIALECTS == expected
 
 
