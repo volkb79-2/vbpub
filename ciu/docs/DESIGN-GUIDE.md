@@ -1020,10 +1020,11 @@ judged by a dedicated static stage (`hooks-required`) in `ciu check`, which
 `ciu up` already runs as its preflight (CIU-64/S13.4c) — not by a second
 implementation inside `engine.main_execution`, which would then have to be
 kept in agreement with the first. That stage runs **before any hook module is
-imported**: folded into `hooks-load`, a dropped hook's refusal would arrive
-from the stage that also reports import failures, the `--json` envelope could
-not tell "the declaration was dropped" from "the file is broken", and the
-check would sit inside the very hook it must judge. The table's *shape*
+imported**: folded into `hooks-load`, a dropped declaration would be reported
+by the same stage that reports import failures — the `--json` envelope could
+not tell "the declaration was dropped" from "the file is broken" — and the
+requirement is never observable to the loader at all, because it walks only
+the hooks that ARE declared. The table's *shape*
 (unknown point, non-list, duplicate name) is instead validated at engine
 Step 5 beside CIU-215's table, so a malformed declaration refuses on every
 checkout, while the stage reads it defensively and never invents a second
@@ -1032,8 +1033,8 @@ finding for it.
 **Stated boundary.** The requirement is read from the **merged** config, at
 exactly the site the deploy path reads its hook lists, so the check and the
 runtime cannot disagree. The consequence is deliberate: a site override that
-declares `[<root>.required_hooks]` participates in that merge and so can
-narrow the requirement it is itself subject to. Reading the requirement from
+declares `[<root>.required_hooks]` participates in that merge, so it can also
+loosen the requirement it is itself subject to. Reading the requirement from
 the un-merged defaults would need a second render of
 `ciu.defaults.toml.j2`, and the two renders could then disagree about which
 hooks exist — the failure mode this table is meant to prevent. A site that

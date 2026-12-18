@@ -33,8 +33,8 @@ the technical detail below it.
   The requirement is read from the MERGED config, so an override that writes
   `[<root>.required_hooks]` itself re-polices the stack deliberately — the defaults' declaration is
   an override surface by design, not a silent drop. Merged-config surface note: `required_hooks`
-  now reaches hooks and templates as `<root>.required_hooks`; harmless, since a hook that reads it
-  is reading a list of hook names, which the S4 leak machinery ignores.
+  now reaches hooks and templates as `<root>.required_hooks`; harmless, since it carries hook
+  NAMES (paths), which the S4 leak machinery does not treat as secret-shaped.
   **Consumer action.** `tls-edge/docs/INSTALL.md` §4 documents the defect as a limit ("an override
   that empties both lists removes it from `ciu check` and `ciu up`", tracked upstream as CIU-226).
   That limit is **LIFTED for any stack whose defaults declare `required_hooks`**, and only for
