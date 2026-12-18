@@ -219,6 +219,34 @@ def test_an_unreachable_endpoint_is_reported_without_a_daemon_call(
 
 
 @pytest.mark.usefixtures("real_network_side_effects")
+def test_an_unreachable_endpoint_on_a_native_host_names_no_container(monkeypatch, capsys):
+    """Reachable state: no Docker endpoint AND nothing to attach (S1.9).
+
+    The other half of ``test_an_unreachable_endpoint_is_reported_without_a_daemon_call``:
+    there ``ENV_TYPE=devcontainer`` gives the plan a container to name, so the
+    "would connect" line is printed. A native host (``ENV_TYPE`` not
+    ``devcontainer``) has no container, so the plan states what it would
+    create and its own unverified-endpoint caveat and stops — it must not
+    invent an attach line for a container that does not exist.
+    """
+    monkeypatch.setenv("ENV_TYPE", "native")
+    monkeypatch.delenv("DEVCONTAINER_NAME", raising=False)
+    monkeypatch.setattr(we, "_docker_available", lambda: False)
+    monkeypatch.setattr(
+        we.subprocess, "run",
+        lambda argv, *_a, **_k: pytest.fail(f"a dry run reached the daemon: {argv}"),
+    )
+
+    we.plan_workspace_network(NETWORK, auto_connect=True)
+
+    out = capsys.readouterr().out
+    assert f"{we.PLAN_NETWORK_CREATE} {NETWORK} if absent" in out
+    assert we.PLAN_NETWORK_UNVERIFIED in out
+    assert we.PLAN_NETWORK_CONNECT not in out
+    assert we.PLAN_NETWORK_EXISTS not in out
+
+
+@pytest.mark.usefixtures("real_network_side_effects")
 def test_a_shipped_dry_run_also_reports_only(tmp_path, monkeypatch, capsys, fake_docker):
     """`--shipped --dry-run` takes the same pure branch (one explicit call site)."""
     for key, value in {
