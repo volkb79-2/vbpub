@@ -33,6 +33,24 @@ silent() { [[ ! -s $ROOT/out ]] || { cat "$ROOT/out" >&2; fail "$1: wanted no fi
 n_bytes() { printf '%*s' "$(( $1 - 1 ))" '' | tr ' ' a; printf '\n'; }
 # n_lines N: N short lines.
 n_lines() { local i; for (( i = 1; i <= $1; i++ )); do printf 'line %s\n' "$i"; done; }
+# authority_cap <SLICE> <ROLE> <DECISIONS:0|1>: the EFFECTIVE cap `ctl-compact.py` computes (AGC-71/T1).
+# The checker must ask the ONE authority, not re-derive a literal: a literal here is exactly the
+# drift D3 records (a 9,000 B constant against a 4,000 B cap).
+authority_cap() {
+  python3 -I - "$SCRIPT_DIR/../ctl-compact.py" "$SCRIPT_DIR/../.env.controller" "$1" "$2" "$3" <<'PY'
+import importlib.util
+import pathlib
+import sys
+
+compact_path, defaults, name, role, decisions = sys.argv[1:6]
+spec = importlib.util.spec_from_file_location("ctl_compact_hygiene_probe", compact_path)
+module = importlib.util.module_from_spec(spec)
+sys.modules["ctl_compact_hygiene_probe"] = module
+spec.loader.exec_module(module)
+config = module.read_geometry_config(pathlib.Path(defaults))
+print(module.effective_cap(name, role, decisions == "1", config))
+PY
+}
 
 # --- a quiet tree and a missing tree are both silent
 new_tree quiet
@@ -103,7 +121,7 @@ for f in hostobs/STATE.md platform/STATE.md rollback/STATE.md edge/STATE.md assa
 # --- H2 size
 new_tree h2
 n_bytes 24576 > "$S/HANDOFF.md"; hyg; lacks 'H2' '24576 B is at the threshold'
-n_bytes 24577 > "$S/HANDOFF.md"; hyg; has 'H2 state/HANDOFF.md: 24577 B \(threshold 24576 B\)' '24577 B is one above'
+n_bytes 24577 > "$S/HANDOFF.md"; hyg; has 'H2 state/HANDOFF.md: 24577 B \(threshold 24576 B under manual maintenance, not a read cap\)' '24577 B is one above'
 n_bytes 24577 > "$S/stray.md"; rm "$S/HANDOFF.md"; hyg; silent 'only the listed files are measured'
 
 # --- S1 stale successor
@@ -218,19 +236,28 @@ has "M1 $T/home/.claude/projects/-workspaces-vbpub/memory/MEMORY.md: 71 lines" '
 # An entry is `## <ID> <title>` (an id like DEC-001: letters, a hyphen, digits), a `status:` line
 # and an `implemented-in:` line. The D rules report over-share and staleness; they never move anything.
 new_tree decisions; mkdir -p "$S/agctl"; : > "$S/agctl/STATE.md"
-# D1's threshold is the READER's cap, not a literal in the checker: a file that every successor read
-# already truncates must not be reported as fine, and 9000 B was 2.25x the 4000 B read cap.
+# D1's threshold is the READER's EFFECTIVE cap, not a literal and not the DECLARED value: a topic
+# with a DECISIONS.md spends the 4,000 B decision share, so every other cap is SCALED down
+# (measured 2026-12-18: DECISION_FILE 4,000 -> 3,500). A file reported fine at 4,000 was already
+# being cut by every successor read -- the defect D1 exists to catch, one level deeper than before.
 read_cap=$(awk -F= '$1 == "RESUME_READ_CAP_DECISION_FILE" { print $2; exit }' "$SCRIPT_DIR/../.env.controller")
 [[ $read_cap =~ ^[0-9]+$ ]] || fail "RESUME_READ_CAP_DECISION_FILE is not a number: $read_cap"
+eff_cap=$(authority_cap decision_file agctl 1)
+[[ $eff_cap =~ ^[0-9]+$ ]] || fail "ctl-compact.py did not answer an effective decision cap: $eff_cap"
+(( eff_cap < read_cap )) || fail "the effective decision cap ($eff_cap) is not below the declared one ($read_cap): scaling is broken"
+# The exact boundary of the EFFECTIVE cap: at cap is quiet, one byte over is a finding. The entry
+# header counts, so the padding is chosen to make the WHOLE file land on the number.
+dec_head=$'## DEC-001 — still binding, no date\nstatus: binding\n'
+dec_head_bytes=$(printf '%s' "$dec_head" | wc -c | tr -d '[:space:]')
 # D1: a live decision file past its share budget, all entries still binding and undated.
-{ printf '## DEC-001 — still binding, no date\nstatus: binding\n'; n_bytes $((read_cap + 2000)); } > "$S/agctl/DECISIONS.md"
+{ printf '%s' "$dec_head"; n_bytes $((eff_cap - dec_head_bytes + 1)); } > "$S/agctl/DECISIONS.md"
 hyg
 has 'D1 state/agctl/DECISIONS.md: [0-9]+ B live decisions' \
-  'a live decision file past its share budget (the reader cap, not a literal)'
-# ... and just under the cap is quiet: the threshold is the READ CUT, not a round number near it.
-{ printf '## DEC-001 — still binding, no date\nstatus: binding\n'; n_bytes $((read_cap - 500)); } > "$S/agctl/DECISIONS.md"
-hyg; lacks 'D1 ' 'a decision file just under the reader cap is quiet'
-{ printf '## DEC-001 — still binding, no date\nstatus: binding\n'; n_bytes $((read_cap + 2000)); } > "$S/agctl/DECISIONS.md"
+  'a live decision file past its share budget (the effective reader cap, not a literal)'
+# ... and at the EFFECTIVE cap is quiet: the threshold is the READ CUT after scaling.
+{ printf '%s' "$dec_head"; n_bytes $((eff_cap - dec_head_bytes)); } > "$S/agctl/DECISIONS.md"
+hyg; lacks 'D1 ' 'a decision file at its effective (scaled) cap is quiet'
+{ printf '%s' "$dec_head"; n_bytes $((read_cap + 2000)); } > "$S/agctl/DECISIONS.md"
 hyg
 has 'D2 state/agctl/DECISIONS.md#DEC-001: still binding, no date' 'an undated binding entry is a question'
 # AGC-60: D1's message names the DISPOSITION and the VERB, and the two causes are different work.
@@ -242,7 +269,11 @@ has 'D2 state/agctl/DECISIONS.md#DEC-001: still binding, no date' 'an undated bi
   printf '## DEC-002 — implemented in the reader\nstatus: binding\nimplemented-in: scripts/controller/ctl\n'
   n_bytes $((read_cap + 1000)); } > "$S/agctl/DECISIONS.md"
 hyg
-has "D1 state/agctl/DECISIONS.md: [0-9]+ B live decisions \\(threshold [0-9]+ B; retire-class entries present \\(DEC-002\\): 'ctl decisions archive <ID>" \
+# D1 now states the SERVED share as well as the size (AGC-71/T3): an entry past the effective cap is
+# not merely "large", a measured slice of it is unreachable by every successor read. The clause sits
+# between the size and the threshold in the tool's own wording, so the assertion matches it rather
+# than pretending the older "live decisions (threshold" shape still exists.
+has "D1 state/agctl/DECISIONS.md: [0-9]+ B live decisions; .* NOT served \\(threshold [0-9]+ B, effective .* cap for this role; retire-class entries present \\(DEC-002\\): 'ctl decisions archive <ID>" \
   'a retired entry names the verb and the id it can rotate'
 lacks 'D1 .*age is never a reason' 'a retired entry is not described as merely old'
 # ... and D1 REPORTS that entry without acting on it: no archive appears and the file keeps its bytes.
@@ -283,5 +314,72 @@ before=$(find "$M" "$S" -printf '%p %T@ %s\n' | sort)
 hyg
 [[ -s $ROOT/out ]] || fail 'the read-only fixture must produce findings'
 [[ $(find "$M" "$S" -printf '%p %T@ %s\n' | sort) == "$before" ]] || fail 'ctl-hygiene.sh must not change, move or create anything it reads'
+
+# --- the READ GEOMETRY of the files a successor's read SLICES (AGC-71/T3, D2/D3) -----------------
+# Before AGC-71 this checker named plan.yaml ZERO times and compared STATE.md against a 24,576 B
+# literal that is not a read cap at all (13,000 B passed while the reader's share was 13,125, and a
+# 40 kB HANDOFF was red while the reader only ever takes its newest block). The P rules speak the
+# READER's vocabulary instead: the bytes, the EFFECTIVE cap, and the share a successor receives.
+new_tree readgeom
+mkdir -p "$S/agctl"; : > "$S/agctl/STATE.md"
+# P1: plan.yaml is REPORTED (it was mentioned zero times before this). main's plan is <state>/../plan.yaml.
+n_bytes 2000 > "$T/plan.yaml"
+hyg; has 'P1 state/\.\./plan\.yaml: .*plan.yaml > effective cap 1500 B.*NOT served' \
+  'a main plan past its read cap is reported'
+# ... and inside its cap it says NOTHING (the notifier is quiet when all is well).
+n_bytes 1200 > "$T/plan.yaml"
+hyg; lacks 'P1' 'a main plan inside its cap is silent'
+# A topic WITH a DECISIONS.md spends the decision share, so its own plan cap SCALES: 1,500 -> 1,312.
+# A 1,500 B plan is INSIDE its declared cap and OUTSIDE the effective one -- the silent case.
+(( $(authority_cap plan agctl 1) == 1312 )) || fail 'the effective plan cap is not 1312: the authority drifted'
+printf '## DEC-001 - a rule\nstatus: binding\n' > "$S/agctl/DECISIONS.md"
+n_bytes 1500 > "$S/agctl/plan.yaml"
+hyg; has 'P1 state/agctl/plan\.yaml: .*INSIDE its declared 1500 B cap.*NOT served' \
+  'a plan inside its declared cap but outside the effective one is named'
+# P2: STATE.md against the cap the reader applies (main has no STATE slice, so no main finding).
+n_bytes 14000 > "$S/agctl/STATE.md"
+hyg; has 'P2 state/agctl/STATE\.md: .*> effective cap 13125 B' \
+  'STATE is measured against the EFFECTIVE cap, not a 24,576 B literal'
+n_bytes 13000 > "$S/agctl/STATE.md"
+hyg; lacks 'P2' 'a STATE inside its effective cap is silent'
+# P3: the NEWEST HANDOFF block, never the whole file.
+{ printf '## RESUME HERE #1\n'; n_bytes 3000; } > "$S/agctl/HANDOFF.md"
+hyg; has 'P3 state/agctl/HANDOFF\.md: .*newest RESUME HERE #1 block.*> effective cap 2625 B' \
+  'the newest HANDOFF block (2,625 B effective), never the whole file (3,000 B declared), is measured'
+{ printf '## RESUME HERE #1\n'; n_bytes 2000; } > "$S/agctl/HANDOFF.md"
+hyg; lacks 'P3' 'a HANDOFF block inside its cap is silent'
+# MAIN's D1 threshold is the DECLARED decision cap, named AS DECLARED (its read slices
+# operator-decisions.md, not DECISIONS.md). It must NOT be reported as "unknown": `read_caps` carries
+# only the required keys, so the value comes from the geometry config.
+n_bytes 5000 > "$S/DECISIONS.md"
+hyg; has 'D1 state/DECISIONS\.md: .*threshold 4000 B, declared cap' \
+  'main D1 uses the declared cap and says so'
+n_bytes 3900 > "$S/DECISIONS.md"
+hyg; lacks 'D1' 'a main decision file inside the declared cap is silent'
+
+# --- T4: hygiene resolves the SAME file the reader prints (AGC-71/D4) ------------------------------
+# The measured defect: hygiene reported `.controller-state/cmru/STATE.md` at 144,558 B while
+# resume-read.sh printed the registered session's 14,565 B STATE.md. Two tools naming one path and
+# reading two files. The session index is the one rule both now resolve through.
+new_tree sessionrow
+mkdir -p "$S/cmru" "$S/sessions/sess-cmru"
+printf 'cmru\tsess-cmru\n' > "$S/sessions/index.tsv"
+n_bytes 200 > "$S/cmru/STATE.md"                 # central: frozen durable history, not what is read
+n_bytes 20000 > "$S/sessions/sess-cmru/STATE.md" # session: what every successor actually receives
+hyg
+has 'P2 state/sessions/sess-cmru/STATE\.md: .*> effective cap 15000 B' \
+  'hygiene measures the session STATE the reader prints'
+lacks 'P2 state/cmru/STATE\.md' 'hygiene does not report the central STATE nobody reads'
+# AND THE SAME PATH: compare the path of hygiene's finding with the path the reader prints.
+resume_out=$ROOT/resume-out
+env RESUME_READ_STATE="$S" RESUME_READ_REPO="$R" bash "$SCRIPT_DIR/../resume-read.sh" cmru \
+  > "$resume_out" 2> "$ROOT/resume-err" \
+  || fail 'resume-read.sh refused a role its own STATE.md registers'
+grep -qF "== $S/sessions/sess-cmru/STATE.md [STATE]" "$resume_out" \
+  || fail 'resume-read.sh did not print the session STATE (hygiene and the reader must name ONE file)'
+hyg_path=$(grep -E '^HYGIENE P2 ' "$ROOT/out" | head -1 | sed -E 's/^HYGIENE P2 ([^:]*): .*/\1/')
+[[ -n $hyg_path ]] || fail 'hygiene named no P2 path to compare against the reader'
+[[ $S/${hyg_path#state/} == "$S/sessions/sess-cmru/STATE.md" ]] \
+  || fail "hygiene ($hyg_path) and the reader ($S/sessions/sess-cmru/STATE.md) name different files"
 
 echo 'PASS ctl-hygiene'
