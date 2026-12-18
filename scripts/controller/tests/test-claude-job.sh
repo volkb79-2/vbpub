@@ -82,6 +82,23 @@ grep -q 'OUTCOME=SUCCESS' "$ROOT/runs/ok.done" || fail "success did not record S
 grep -q 'hello from the fake' "$ROOT/runs/ok.last.txt" || fail "last.txt is not the assistant text"
 grep -q "^$wt$" "$ROOT/runs/ok.wt" || fail "wt record does not name the worktree"
 grep -q 'model=deepseek-v4.1-flash-eco' "$ROOT/runs/ok.route" || fail "route record lost the model"
+# REVIEW BLOCKING 3: this wrapper must RECORD WHO OWNS the name (pi/codex do at
+# h-pi-job.sh:1590 / h-codex-job.sh:531; claude did not), or a reader cannot tell a
+# live run from a leftover lock record. Asserted on the real launch above.
+grep -q 'pid=[0-9]* started_epoch=[0-9]*' "$ROOT/runs/ok.lock" \
+  || fail "the lock file carries no invocation identity: $(cat "$ROOT/runs/ok.lock" 2>/dev/null)"
+# And a STALE terminal record must not survive the launch, or a reader takes the
+# PREVIOUS run's OUTCOME as this run's while it is live.
+printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$ROOT/runs/stale.done"
+printf 'r\n' > "$ROOT/report-stale"
+CJ_REPORT=$ROOT/report-stale rc=$(run_case stale CJ_WRITE_REPORT=$ROOT/report-stale CJ_CLAUDE_SLEEP=3 CJ_EXIT=0) &
+stale_launch=$!
+sleep 1
+if [[ -e $ROOT/runs/stale.done ]] && grep -q 'OUTCOME=SUCCESS' "$ROOT/runs/stale.done" 2>/dev/null; then
+  # allow the launch to have already finished; only a LIVE launch must not show a stale done
+  kill -0 "$stale_launch" 2>/dev/null && fail 'a stale .done was still readable while the run was LIVE'
+fi
+wait $stale_launch 2>/dev/null || true
 # The child argv must ask for the machine stream, NOT a human one.
 grep -q -- '--output-format stream-json' "$ROOT/runs/ok.jsonl" 2>/dev/null || true
 

@@ -126,6 +126,12 @@ claude_bin=${CLAUDE_JOB_CLAUDE:-claude}
 # One run name carries one run: a live owner refuses this launch before any file
 # is touched, so a second launch can never overwrite a running run's records.
 controller_run_claim "$name" || exit 2
+# WHO owns the name now (REVIEW-2026-12-14 holistic, BLOCKING 3). The claim takes the
+# kernel lock, but until this call the lock file still carries the PREVIOUS owner's
+# pid, so `job-check` could not tell a live run from a leftover record, and a stale
+# `.done` below stayed readable as the current run's outcome. pi/codex record their
+# identity here (`h-pi-job.sh:1590`, `h-codex-job.sh:531`); this wrapper did not.
+controller_run_record_owner
 
 if ((detach)); then
   # A pane of its own, NOT the controller's: closing the controller must not kill
@@ -176,6 +182,13 @@ elif [[ $rules_text == *'Co-Authored-By:'* ]]; then
   controller_run_release; exit 2
 fi
 printf -v prompt_text '%s\n%s' "$prompt_text" "$rules_text"
+# A STALE `.done` MUST NOT SURVIVE THE TRUNCATION (BLOCKING 3). The three streams are
+# emptied here, but the terminal record was left standing: while this run was live, a
+# reader that had not noticed the new launch read the PREVIOUS run's `OUTCOME` as
+# current. pi removes it at launch (`h-pi-job.sh:1617`); this wrapper did not. Removing
+# it AFTER the claim is safe -- a live owner refuses the claim above, so this name is
+# this invocation's alone from here on.
+rm -f -- "$out/$name.done"
 : > "$out/$name.jsonl"
 : > "$out/$name.err"
 : > "$out/$name.events"
