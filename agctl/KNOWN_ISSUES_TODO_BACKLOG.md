@@ -4430,9 +4430,15 @@ should say which providers are MEASURED and which are unknown.
 OpenDesign/DeepSeek controller it under-keeps the cache; nobody should read "the keepalive stopped
 pinging" as "the cache is cold".
 
-## AGC-66 — agctl's code supports `pi` ONLY while the operator declared Claude the first-grade harness: no `claude` adapter row exists, so a route naming it cannot load
+## AGC-66 — agctl's code supports `pi` ONLY while the operator declared Claude the first-grade harness: no `claude` adapter row exists — FIXED, gating on merge
 
-**State:** OPEN (filed 2026-12-18 by the operator's ruling, measured against the shipped code) ·
+**State:** FIXED on branch `agc66-claude-adapter-20261218` at `8ec8c3716`, GATING on the merge ·
+  `a5814dc3a` is certified PASS/verified (`rgw-20261218T063133-p1261199-tests-v1001`) and the
+  restore head `fb6baedf5` also PASS/verified; ALL THREE called-for mutants came back FAIL
+  (`70173e682` claude row removed, `740877e44` stale `DIALECTS` literal, `db2df43ab` `check()`
+  accepting everything), so every new guard is proven to bite; and `git diff a5814dc3a HEAD --
+  agctl/src/` is EMPTY. FIXED (filed 2026-12-18 by the
+  operator's ruling, measured against the shipped code) ·
 **Severity:** high (it is the difference between "documented supported" and "actually supported",
 and every consumer that reads the capability table treats Claude as unsupported) · **Owner:**
 vbpub-agctl · **Links:** `agctl/src/agctl/capability.py:36-38` (`HARNESS_DIALECTS` has ONE entry,
@@ -4464,6 +4470,20 @@ OWN effort vocabulary (Claude accepts `low|medium|high|xhigh`, not pi's seven in
 (`capability.py:47-56`) must keep working for whatever pairs stay unsupported. Witness: a route
 with `harnesses = ["claude"]` LOADS and a launch resolves it; and an unenabled pair still refuses
 BY NAME with the accepted list.
+
+**Two corrections the implementation established, kept from the branch's own report** (the branch
+could not edit THIS entry: AGC-66/65/67/68 are all commits newer than its base `64dca4d45`, so it
+was told to skip the backlog step and the controller folds the text in on main):
+
+1. **Claude did not first appear in `agctl/src` with this fix.** The original entry's grep claim
+   implied it had. `accounts.py:28,69,74` already named `claude` in the credential-file map, the
+   closed harness set and the validation path. The defect was that the capability PAIR table lagged
+   vocabulary the module already had — not that the source tree had never heard of Claude.
+2. **The shipped `providers.defaults.toml` still contains only its existing providers and LOADS.**
+   This work adds no default Anthropic provider record. What remains unresolved and needs an
+   OPERATOR decision: `accounts.defaults.toml:91-96` declares `anthropic:subscription` with
+   `harness = "claude"`, and now that `anthropic` is a legal dialect, NO provider declares
+   `api_dialect = "anthropic"` — whether to add that record is a product decision, not a fix.
 
 **Not to be done here:** do not flip `routes.defaults.toml`'s three routes to Claude until the
 adapter exists and a launch actually resolves — a default route that cannot load is worse than a
