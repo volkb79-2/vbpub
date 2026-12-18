@@ -6,6 +6,31 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### `ctl compact` serializes plan-and-apply (A5, 2026-12-18)
+- One `O_CREAT|O_EXCL|O_NOFOLLOW` claim (`<state_dir>/.ctl-compact.claim`, mode 0600) is held
+  across BOTH the plan half and the apply half and released in a `finally`, so a second
+  `ctl compact` on the same state dir refuses loudly naming the holder's pid instead of planning
+  against a tree the first is halfway through applying. Measured on the pre-fix code: two
+  concurrent plan-only calls both returned `written == 4` for one HANDOFF.
+- The claim identifies its holder as `<pid> <kernel start ticks>` and the ticks are COMPARED, so
+  an orphan left by a killed process is RECLAIMED by the next caller and a recycled pid cannot
+  impersonate it — one kill can never make a state dir uncompactable. The claim is also refused
+  as a write target (`--log .ctl-compact.claim` would have put element text into the guard, whose
+  own `finally` would then delete it).
+- The launch stays OUTSIDE the claim deliberately: `Popen` starts a detached helper, and holding
+  the claim past it would serialize the helper's whole life rather than this verb's writes.
+- The limit is stated, not engineered away (**CTL-130**): four `write_atomic` renames are each
+  atomic and the SET is not, so a kill between two can leave a later element unwritten. The plan
+  half is exact-once, so a REFUSAL changes zero bytes and frees the block number it would have
+  spent — the guarantee the review asks for. No journal, no pending files, no replay.
+
+### A `--report` path reaches the agent's prompt (AGC-64, 2026-12-18)
+- `--report` was validated (absolute) and then checked for existence at the end, but its value
+  never reached any prompt. An agent that learned the path only from a caller's brief — or not at
+  all, when the brief named it relatively — could write a complete, high-quality report to a sane
+  location and be stamped `NO-REPORT`: a successful run reported as a missing one, which is the
+  label a controller reads first. The path is now stated in the launched prompt and in the
+  empty-completion continuation, and so in a review's.
 ### REVIEW-2026-12-14 units 5-7: compaction and restart (2026-12-18)
 - **`ctl compact`'s STATE rotation measured the wrong text.** The candidate test built
   `merged[:candidate] + merged[candidate:]`, which is `merged` again — the slice cancels — so every
