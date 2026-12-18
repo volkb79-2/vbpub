@@ -195,6 +195,16 @@ bash "$SCRIPT_DIR/test-ctl-session-dir.sh" || exit $?
 # lines came from running it by hand), and CTL-127's pane-forwarding witness lives there. A
 # witness the lane never runs is a witness that can regress silently.
 bash "$SCRIPT_DIR/test-claude-window.sh" || exit $?
+# AGC-76: the SAME class, one file over. `test-codex-steer.sh` measured four real pane frames
+# (codex 0.169.1, 2026-12-14) against a FAKE tmux -- no server, no codex, no network -- and has
+# been on disk ever since, run by NOTHING. Its PASS line was therefore a line nobody executed.
+bash "$SCRIPT_DIR/test-codex-steer.sh" || exit $?
+# AGC-76 third instance, found by the SET witness below rather than by the review: this test passes
+# and has no exclusion reason, and was also run by nothing.
+bash "$SCRIPT_DIR/test-ctl-new.sh" || exit $?
+# And the SET witness, LAST of this group: it asserts every test file above is executed by this
+# suite or carries a documented exclusion, so the class cannot recur silently.
+bash "$SCRIPT_DIR/test-suite-coverage.sh" || exit $?
 # last, because it scans every file above: a config default this change swept out
 # cannot be reported by a check that ran before the sweep.
 bash "$SCRIPT_DIR/test-ctl.sh" || exit $?
