@@ -9235,6 +9235,22 @@ value they compare against is EMPTY rather than wrong.
 `selected_services=("wordpress", "db")` helper — the helper is right in isolation, the **call site**
 is what is wrong. Nothing in the suite exercises the engine's own argument.
 
+**And one witness CERTIFIES the defect.** `tests/tests/test_ciu_249_mode_record.py:350` asserts
+`set(sweep.calls[0]["selected_services"]) == {"normalmarker"}` — but `_pipeline`'s default fixture
+(`:80`) INJECTS that key itself:
+
+```python
+merged = {"services": {"normalmarker": {}}, "ciu": {}, "deploy": {}}
+```
+
+The real merged model never carries a top-level `services`, and `"normalmarker"` is a service name
+that exists in no Compose document. So the fixture FABRICATES the shape the call site needs and the
+assertion pins the fabricated value, which is why the suite is green while every mode run destroys
+its stack. Verifying the peer `vbpub-ciu`, who found this independently.
+
+**The fix must therefore widen this witness to the REAL model shape** (phase entries, no top-level
+`services`), not merely change the call site — otherwise the fabricated field returns.
+
 ### Fix (do not re-derive it)
 
 Pass what Compose will actually create. Either parse `rendered_compose` for its service names, or
