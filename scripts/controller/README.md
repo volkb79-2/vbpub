@@ -386,7 +386,8 @@ Use this order for each implementation task.
 4. **Review on another route.** Give an independent reviewer the exact commit
    and a read-only review prompt. Do not have an implementer review its own
    change. There is one final review per SERIES (the named batch of related
-   packages), not one per step: a fresh Sonnet agent, read-only, bound to a
+   packages), not one per step: a fresh agent on the strongest model available
+   (never a fork, never a cheaper tier), read-only, bound to a
    head, as `BRIEF-TEMPLATE.md` section 9i states. `pi-review.sh` and
    `codex-review.sh` are for a review that the main or topic controller orders
    IN ADDITION to that series review; only for such an ordered review do the

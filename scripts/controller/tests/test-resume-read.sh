@@ -13,6 +13,23 @@ trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
 not_contains() { ! grep -qF -- "$2" "$1" || fail "$3 (unexpected: $2)"; }
+# authority_cap <SLICE> <ROLE> <DECISIONS:0|1>: the EFFECTIVE cap `ctl-compact.py` computes (AGC-71/T1).
+# `ctl compact` and this reader must never disagree about the number a successor's read applies.
+authority_cap() {
+  python3 -I - "$CONTROLLER_DIR/ctl-compact.py" "$CONTROLLER_DIR/.env.controller" "$1" "$2" "$3" <<'PY'
+import importlib.util
+import pathlib
+import sys
+
+compact_path, defaults, name, role, decisions = sys.argv[1:6]
+spec = importlib.util.spec_from_file_location("ctl_compact_read_probe", compact_path)
+module = importlib.util.module_from_spec(spec)
+sys.modules["ctl_compact_read_probe"] = module
+spec.loader.exec_module(module)
+config = module.read_geometry_config(pathlib.Path(defaults))
+print(module.effective_cap(name, role, decisions == "1", config))
+PY
+}
 
 STATE=$ROOT/state
 PROG=$STATE/PROGRAM-2026-11-24
@@ -419,6 +436,33 @@ contains "$O" "[PRIME] ($size B, cap 50 B) ==" 'the header carries the real size
 contains "$O" 'HEADPART' 'a head slice keeps its start'
 not_contains "$O" 'TAILPART' 'a head slice is cut at the cap'
 contains "$O" "[... TRUNCATED: $((size - 50)) B omitted after the first 50 B (cap)" 'the cut is marked visibly'
+
+# --- 4b. AGC-71/D5: a truncated HEAD slice announces the loss at the TOP, too -------------------------
+# The bottom marker alone is honest only to a reader who reaches it; a slice's first screen is what
+# a skimming successor uses. Measured case: a 16,746 B plan.yaml under a 1,312 B cap showed ONLY the
+# front matter (updated:/role:/main_head:), and everything operative began below a cut that looked
+# like a complete document. So the notice is a HEADER line (it must not eat the cap), and it NAMES
+# what is not shown instead of only counting bytes.
+PLAN_CAP=200
+{ printf 'PLAN-START-'; printf 'y%.0s' $(seq 1 $((PLAN_CAP - 11 - 16))); printf 'CAP-END-SENTINEL'; printf '\ngoal: OPERATIVE-BELOW-CUT\nBODY-SECRET-BELOW-CUT\n'; } > "$ROOT/plan.yaml"
+rr main RESUME_READ_CAP_PLAN=$PLAN_CAP
+notice_line=$(grep -n -m1 -F "TRUNCATED: only the first $PLAN_CAP B" "$O" | cut -d: -f1)
+content_line=$(grep -n -m1 -F 'PLAN-START-' "$O" | cut -d: -f1)
+[[ -n $notice_line && -n $content_line ]] || fail 'the top truncation notice or the plan content is missing'
+(( notice_line < content_line )) || fail 'the truncation notice did not appear above the first content byte'
+contains "$O" 'the rest of this file is NOT shown' 'the top notice says WHAT is not shown, not only how many bytes'
+contains "$O" 'omitted below: "goal: OPERATIVE-BELOW-CUT"' 'the top notice names an operative key that sits below the cut'
+# The notice is a HEADER: the slice still delivers its FULL cap of CONTENT. The sentinel ends at the
+# cap'th byte by construction, so it must print; the body after it must not.
+contains "$O" 'CAP-END-SENTINEL' 'the top notice consumed the cap: the 200th content byte was lost'
+not_contains "$O" 'BODY-SECRET-BELOW-CUT' 'content past the cap leaked below the cut'
+contains "$O" 'B omitted after the first 200 B (cap)' 'the bottom marker stays for a reader who reaches it'
+# A slice WITHIN its cap is byte-identical to today: header, then the whole text, NO notice.
+rr main RESUME_READ_CAP_PLAN=100000 RESUME_READ_TOTAL=0
+not_contains "$O" 'TRUNCATED' 'a slice within its cap grew a notice'
+contains "$O" 'PLAN-START-' 'a within-cap slice keeps its start'
+contains "$O" 'BODY-SECRET-BELOW-CUT' 'a within-cap slice is printed whole'
+
 rr main RESUME_READ_CAP_SECTION8=60
 contains "$O" 'S8-LINE-60' 'a tail slice keeps its newest end'
 not_contains "$O" 'S8-LINE-21' 'a tail slice is cut at the cap'
@@ -436,6 +480,26 @@ printf 'RESUME_READ_CAP_PRIME=50\n' > "$ROOT/host/controller.local.env"
 rr main CONTROLLER_HOME="$ROOT/host"
 contains "$O" "[PRIME] ($size B, cap 50 B) ==" 'a cap from controller.local.env is applied'
 not_contains "$O" 'TAILPART' 'the host-configured cap cuts the slice'
+
+# --- 5. programme directory override, exit 2, read-only ----------------------------------------------
+# --- 4c. AGC-71/T1: the cap `ctl compact` reports is the cap this reader PRINTS ----------------------
+# The receipt used to report the DECLARED cap (an 11,618 B STATE "within" 15,000 B) while this reader
+# printed that same file at 13,125 B. ONE arithmetic, two callers; here they are held against one
+# another on a role that HAS a DECISIONS.md (the scaling case), and on one that does not.
+printf '## DEC-001 - a rule\nstatus: binding\n' > "$STATE/platform/DECISIONS.md"
+rr platform
+printed=$(grep -m1 -oE '\[STATE\] \([0-9]+ B, cap [0-9]+ B\)' "$O" | grep -oE 'cap [0-9]+ B' | grep -oE '[0-9]+')
+expected=$(authority_cap state platform 1)
+[[ -n $printed && $printed == "$expected" ]] \
+  || fail "ctl compact's effective STATE cap ($expected) is not the cap the reader printed ($printed)"
+# Without a DECISIONS.md the decision share is not spent and nothing scales: the fix is not "always
+# print the smaller number".
+rm -f "$STATE/platform/DECISIONS.md"
+rr platform
+printed=$(grep -m1 -oE '\[STATE\] \([0-9]+ B, cap [0-9]+ B\)' "$O" | grep -oE 'cap [0-9]+ B' | grep -oE '[0-9]+')
+expected=$(authority_cap state platform 0)
+[[ $printed == "$expected" && $printed == 15000 ]] \
+  || fail "an absent DECISIONS.md must not scale the STATE cap: printed=$printed expected=$expected"
 
 # --- 5. programme directory override, exit 2, read-only ----------------------------------------------
 mkdir -p "$STATE/PROGRAM-OTHER"

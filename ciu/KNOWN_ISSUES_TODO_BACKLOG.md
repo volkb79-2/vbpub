@@ -766,6 +766,7 @@ entries.
 | CIU-253 | PKG-5's `/run/lock` ownership check refuses the STANDARD sticky world-writable `/run/lock` (mode 1777, `0o1777 & 0o022 == 0o022`), so every `ciu host enroll` fails on a normal host and the `enroll` lane cannot pass: the lock-directory guard treated world-writable as unsafe without asking whether the sticky bit protects it | High (blocks any ciu release whose gate runs the enroll lane) | FIXED and RELEASED 2026-12-17 in **ciu 7.29.0** (tag `ciu-v7.29.0` -> `4d36883e4`, promoted `679e842bc`; fix `fd6137fb2`, docs `0cf324a0e`); the enroll lane passed inside the release gate (`11 passed, 155 deselected`, verdict PASS) and the fix also ships in that release's `get.py` asset, which is where `installer/enroll.py` lives |
 | CIU-254 | A VENDORED ciu cannot find its own project root: `resolve_env_root` only tries `--root-folder` or a walk ABOVE the caller, and a vendored instance's root is BELOW it — so a consumer bundle invoked as documented (`<root>/bin/wp-aio init`, no `cd`) refuses `[no-ciu-root]` | High for any project that VENDORS ciu in its own root (blocks the documented install command) | FIXED IN THIS BRANCH (2026-12-18); S1.1b's vendored anchor (`<venv>/.ciu-root`, or the install root's unique marker child) sits between the flag and the walk at BOTH resolver sites, stale/inert by rule; READER only — no in-tree installer writes the opt-in marker |
 | CIU-256 | CIU-249 carve (c-ii)'s mode-transition sweep is handed `merged.get("services")`, the CIU **configuration** model, which has no top-level `services` key (services are phase entries: `[deploy.phases.phase_1] services = [{path,name,enabled}]`). It is therefore always empty, so no container passes the `service in selected` filter and the sweep removes **every container of the project — including the ones `docker compose up` created and waited healthy seconds earlier**. A mode run's one-shot job is killed before it writes its receipt, so the caller waits out its full timeout | **High — RELEASED DEFECT**: shipped in ciu 7.30.0 (`e3e4e75db`, contained in tag `ciu-v7.30.0`). Blocks EVERY `--mode` run; `wp-aio` is the only estate project with modes, so no wp-aio instance can complete `init`/`configure` on 7.30.0 | **FIXED-gating** (2026-12-18, `685eb85b0`; filed by the `wp-aio` project controller, measured on a published `wp-aio-v0.1.1` root) |
+| CIU-257 | `_detect_physical_repo_root`'s contract-2 fallback (`docker ps --format '{{.Label "devcontainer.local_folder"}}'`) returns a **same-value-for-every-repo_root** answer, so a NATIVE install at a non-mount path silently adopts ANOTHER project's physical root and identity: `get.py install` at `/srv/wp-aio-instance` (host, uid 0, none of this estate's devcontainers involved) generated `PHYSICAL_REPO_ROOT=/home/vb/volkb79-2/vbpub`, `INSTANCE_ID=cmqemn`, `DOCKER_NETWORK_INTERNAL=vbpub-cmqemn-network` — the vbpub COCKPIT's. The stack's hook bind `/wp-aio:ro` would have pointed at the wrong tree and its network would have collided with a RUNNING stack | **High for any native/standalone install**; silent, and it corrupts identity rather than failing | OPEN (filed 2026-12-18 by the `wp-aio` project controller, measured on the HOST while deploying a prod instance) |
 
 
 The approved milestone decisions and serial package order are in
@@ -9370,3 +9371,171 @@ package did not run), and the recovery of a `mode-record.json` falsified by a 7.
 documented in `CHANGES.md`'s Adoption/Migration Notes (`ciu clean` clears it; `ciu down` keeps it by
 design).
 
+
+## CIU-257 — a NATIVE install adopts ANOTHER project's physical root and identity
+
+**Status:** OPEN (filed 2026-12-18 by the `wp-aio` project controller, measured on the HOST).
+**Severity: High for any native/standalone install** — it is silent and it corrupts identity
+instead of failing.
+
+### Measured
+
+A documented install, run natively on the host from `/srv/wp-aio-instance`
+(`python3 get.py install --version wp-aio-v0.1.2 --variant py313`, uid 0, system scope),
+then the documented `cd /srv/wp-aio-instance/stack && ./ciu env generate`, wrote:
+
+```
+REPO_ROOT="/srv/wp-aio-instance/stack"
+PHYSICAL_REPO_ROOT="/home/vb/volkb79-2/vbpub"      <- ANOTHER project's repo
+INSTANCE_ID="cmqemn"                                <- the vbpub COCKPIT's instance
+DOCKER_NETWORK_INTERNAL="vbpub-cmqemn-network"      <- a RUNNING stack's network
+```
+
+Left alone this points the stack's hook bind (`{{ physical_root }}:/wp-aio:ro`) at the vbpub
+source tree instead of the instance, and puts the new stack on the network of a stack that is
+already up. Detection was by reading `ciu.env` immediately after `env generate`, before any
+container started.
+
+### Cause
+
+`/srv` is not in the host's mount table (`grep /srv /proc/self/mountinfo` matches only
+`/srv/mdt-cockpit-cow` and `/srv/devcontainers-cow`), so `_physical_root_from_mountinfo` yields
+`None` for `/srv/wp-aio-instance/stack`. `_detect_physical_repo_root` then takes its contract-2
+fallback:
+
+```python
+result = subprocess.run(
+    ["docker", "ps", "--format", "{{.Label \"devcontainer.local_folder\"}}"], ...)
+```
+
+That label describes **this container's origin, not `repo_root`** — the function's own docstring
+says so: *"it is a same-value-for-every-repo_root fallback"*. On this host it returns
+`/home/vb/volkb79-2/vbpub`, the folder the vbpub devcontainer was started from, and it returns
+that for ANY `repo_root` asked about. The subsequent `_compute_network_name(physical_root)` then
+derives the instance id and network FROM that wrong path, so the corruption propagates.
+
+The comment above the fallback calls it *"existing devcontainer-origin behavior, kept only for
+parity with pre-existing behavior when mountinfo is unavailable"* — i.e. it was knowingly
+approximate, and a native install is precisely the case where it is wrong.
+
+### Why it matters beyond this one install
+
+The estate's own contract says a standalone root must run where it is placed: a bundle install
+(`get.py`) is the supported consumer path, and it must work *out of the box wherever it is
+placed*. Today it silently adopts the identity of whichever devcontainer the Docker daemon
+happens to report last. Two consequences:
+
+1. **Cross-project contamination on shared hosts.** Any host running both a devcontainer and a
+   native install leaks the devcontainer's path into the native root.
+2. **Network collisions.** `_compute_network_name` derives `DOCKER_NETWORK_INTERNAL` from that
+   path, so a native install can be told to use a network another stack already owns.
+
+### Workaround used (and its limits)
+
+An explicit `PHYSICAL_REPO_ROOT=/srv/wp-aio-instance/stack` wins whenever mountinfo yields
+nothing (SPEC S2.7: *"absent it we have no basis to override the explicit env"*), so pinning it
+per invocation is a correct workaround, and it corrected the identity here
+(`INSTANCE_ID=m4s002`, `stack-m4s002-network`). But it must be passed on EVERY ciu invocation
+that derives or reads identity, including the ones `bootstrap.sh` runs, so it is not a fix an
+ordinary operator should have to discover.
+
+### Fix direction
+
+The fallback must not answer for a `repo_root` it cannot speak about. Options, in preference
+order:
+
+1. **Use the mountinfo answer or refuse**: when mountinfo yields nothing AND the daemon's
+   devcontainer label is not an ancestor of `repo_root`, return `repo_root` itself (the
+   documented native-host identity, SPEC S1.9: *"on native host PHYSICAL_REPO_ROOT ==
+   REPO_ROOT"*). The label's only legitimate use is when it IS this `repo_root`'s ancestor.
+2. Keep the label probe but constrain it: accept it only if it is a real ancestor of `repo_root`
+   (a container whose origin folder contains this root), else fall through to (1).
+3. If neither can be established, FAIL with a message naming `PHYSICAL_REPO_ROOT` as the
+   override — never silently adopt a path from another project.
+
+Acceptance: install a bundle at a non-mount absolute path on a host whose daemon reports a
+devcontainer origin elsewhere, run `ciu env generate` with NO environment overrides, and assert
+the generated identity's `PHYSICAL_REPO_ROOT` is that install root and its `INSTANCE_ID` is
+derived from it (not a sibling project's), with the network name matching the derived id.
+
+## WPA-6 — the published router has no `tls` label and a FIXED router name
+
+**Status:** OPEN (filed 2026-12-18 by the `wp-aio` project controller from a live production
+deployment on this host). **Severity: High** — with the first one, no consumer on a fresh domain
+can ever get a certificate. This is a PRODUCT defect in `wp-aio` (not ciu); filed here because
+`wp-aio/ciu.compose.yml.j2` is a ciu-template file and the ticket touches the ciu-249 mode work
+that publishes it.
+
+Owner note: this belongs to `wp-aio` (my own project) — included here for the mode/edge trace.
+
+### Defect 1 — `websecure` entrypoint with NO `tls=true`, so no certificate is requested
+
+`wp-aio/ciu.compose.yml.j2:142-147` (as shipped in `wp-aio-v0.1.2`):
+
+```yaml
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: "{{ wp_aio.ingress_network }}"
+      traefik.http.routers.wp-aio-web.rule: "{{ host_rule }}"
+      traefik.http.routers.wp-aio-web.entrypoints: "websecure"
+      traefik.http.services.wp-aio-web.loadbalancer.server.port: "80"
+```
+
+There is no `traefik.http.routers.wp-aio-web.tls: "true"`. The live edge's `traefik.yml` comment
+states: *"Certificates are issued automatically for every `Host()` a consumer router declares"* —
+but that only holds when the router carries a TLS block (or a `certResolver`). With entrypoint
+`websecure` and no `tls`, the router never enters the TLS config, so ACME is never asked for these
+names.
+
+Measured on the host after `configure` published `www.metacom-legal.com` + `metacom-legal.com`
+with correct DNS (both A 152.53.179.117):
+
+```text
+curl: (35) TLS connect error: error:0A000458:SSL routines::tlsv1 unrecognized name
+apex HTTP 000 ssl=1
+www  HTTP 000 ssl=1
+```
+
+i.e. traefik has no certificate for those SNI names and refuses the handshake.
+
+### Defect 2 — the router name is a FIXED literal, so instances COLLIDE on a shared edge
+
+Same block: every instance publishes `traefik.http.routers.wp-aio-web.*`. Two instances on one
+edge therefore declare the SAME router name and fight over it. Measured in the edge's access log:
+
+```text
+"RouterName":"wp-aio-web@docker","ServiceAddr":"192.168.80.6:80",
+"RequestHost":"wp-aio.gstammtisch.dchive.de","OriginStatus":200
+```
+
+That is one instance's container address and host, served under the router name my freshly
+configured production instance also declares. Container names are already per-instance
+(`wp-aio-<instance>-wordpress`), so the router/service names should be derived from the same
+identity — e.g. `wp-aio-web-{{ instance_id }}` for both the router and the service.
+
+Note this also means an operator CANNOT run two wp-aio instances on one host and expect each to
+serve its own domain, which contradicts "one instance per root, a second site is a second root".
+
+### Why it was not caught earlier
+
+The pre-existing `cgt2xh`/`nazleb` instances were reached on the host's own name
+(`wp-aio.<PUBLIC_FQDN>`), which the edge had already been serving — so the missing `tls` label
+never blocked anything, and the collision was invisible with one active router name. Both only
+surface when a NEW domain is pointed at the edge, which is exactly what this validation did.
+
+### Fix direction
+
+1. Add `traefik.http.routers.wp-aio-web.tls: "true"` (the edge's default resolver is
+   `letsencrypt`; a `certResolver` can be named explicitly). Accept both domains from the
+   configured set in one router.
+2. Derive router AND service names from the instance identity, not a literal.
+3. Acceptance: a fixture asserting the rendered compose contains a `.tls` label whose value
+   requests a resolver, and that two roots with different `INSTANCE_ID`s render DIFFERENT
+   router/service names. A live check: a fresh domain pointed at an edge answers a valid TLS
+   handshake and the `RouterName` in the log matches this instance.
+
+### Workaround until released
+
+None that keeps the product contract: the `configure` step publishes the label set it ships, and
+hand-editing the rendered compose is overwritten on the next `up`. The stack itself is healthy and
+serves HTTP 200 internally; only public TLS is affected.

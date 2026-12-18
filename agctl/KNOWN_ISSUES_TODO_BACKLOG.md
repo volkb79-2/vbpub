@@ -4779,7 +4779,26 @@ exist.
 
 ## AGC-71 — a capped resume-read slice announces the CUT but not the LOSS: sections past the cap are invisible at the point of use, and nothing above the cut says they exist
 
-**State:** OPEN, MEASURED 2026-12-18 in a fixture and hit for real while authoring the `rustdesk` role plan ·
+**State:** FIXED, MERGED `8a1a7f65e`. Lane `rgw-20261218T134904-p1097687-suite-v1001` PASS, `binding: verified`. ·
+**What landed (branch `agc71-read-geometry-20261218`, 4 commits, `c4d43f67e`..`c2bdf1d82`, 12 files all
+under `scripts/controller/**`, 1747 insertions):**
+1. **ONE cap authority.** `ctl-compact.py`'s `fit_caps`/`effective_caps` is the single implementation of
+   `resume-read.sh`'s arithmetic, and `ctl-hygiene.sh` CALLS it rather than re-deriving it. The
+   pre-fix defects were measured, not guessed: `read_geometry_config`'s regex `^([A-Z_]+)=(\d+)$` has
+   no DIGITS, so `RESUME_READ_CAP_SECTION8=2500` could never match, section8 read as `missing`, `None`
+   poisoned `fit_caps`, and EVERY effective cap came back `None`; and `effective_caps` used a literal
+   `0` where the reader uses `$CAP_DECISION_FILE`, so the sum landed on exactly 28,000, `scale=0`,
+   nothing scaled, and the tool certified a 15,000 B cap for a reader that applies 13,125.
+2. **The MOVE verb** the operator's ruling asked for — `ctl persistence --move plan:<KEY> --move
+   'state:<HEADING TEXT>'`: MOVE a controller-named block WHOLE, planned and applied in ONE call, with
+   the cap ADVISORY so nothing refuses a write on a byte count, and no size heuristic or bulk form.
+   This is "MOVE content out with a verb, never shave bytes by hand" as a tool, not a convention.
+3. **The reader's own notice.** `resume-read.sh`'s head-mode slice now prints what is BELOW the cut
+   (`omitted_names`: the headings and top-level keys the reader does NOT get), because "46 B omitted"
+   tells a reader nothing about whether the missing part matters — which is AGC-71's headline defect.
+4. **`ctl persistence`** reports the read geometry of every persistence file a successor's read slices:
+   bytes, DECLARED and EFFECTIVE cap, share served and bytes omitted.
+
 **Severity:** medium (the marker is honest, so no silent data loss — but a reader who skims the top of a slice sees a
 complete-looking document whose prohibitions or units are entirely below the fold) ·
 **Owner:** vbpub-agctl · **Links:** `resume-read.sh:159-174` (`emit()`, the head-mode branch), `:167` (the TAIL-mode
@@ -4887,3 +4906,310 @@ this ticket.
 
 **Related:** AGC-68 (the same class, in `examples` — closed and merged `51ac46244`). Not a
 duplicate: this is the surface AGC-68's witness cannot walk, and its fix is the walk.
+
+## AGC-73 — Bash and Python resolve the SAME configuration to DIFFERENT directories, so one launch can be visible to `agctl` and invisible to the controller (REVIEW-2026-12-14 IMPORTANT #1)
+
+**State:** OPEN, MEASURED 2026-12-18 against the tree at `5b4ff4ffa` (not read from the review) ·
+**Severity:** high (two readers disagree about WHERE THE STATE IS: a working launch can disappear from
+one view and appear beside another estate's history in the other, and neither errors) · **Owner:**
+vbpub-agctl · **Links:** `agctl/src/agctl/config.py:556-566` (`expand(config, base)` with
+`base = Path.cwd()`), `:52` (`RUNS_VAR`), `scripts/controller/lib.sh:531-533` (resolves against
+`CONTROLLER_HOME`), `ctl-status.sh:98` (**already fixed** by AGC-48 — it honours the override),
+`docs/reviews/REVIEW-2026-12-14-holistic.md` IMPORTANT "Configuration and evidence readers" #1, AGC-45
+
+**This is the one IMPORTANT-tier finding I measured as still live.** The review's own text and its
+disposition were never tracked as a ticket, so AGC-30's "all ten BLOCKING fixed" said nothing about
+this tier and nothing noticed it standing.
+
+**MEASURED AT `5b4ff4ffa` — three clauses, each independently checked:**
+| clause | state |
+|---|---|
+| `config.py` loads `.env.controller.local` | **NO** — `grep` for the name in `config.py` returns nothing |
+| relative `CONTROLLER_RUNS_DIR`: Python vs Bash | **DIVERGE** — `config.py:565` `expand(configured, base)` where `base = Path.cwd()`; `lib.sh:533` `$CONTROLLER_HOME/$CONTROLLER_RUNS_DIR` |
+| `ctl-status.sh` honours the override | **FIXED** — `:98` `runs_dir=${CONTROLLER_RUNS_DIR:-$CONTROLLER_HOME/runs}` (AGC-48) |
+
+So the review is TWO-THIRDS accurate as written and its headline clause is still true exactly as
+stated. That matters because the sub-clause was repaired and the entry could easily be read as closed.
+
+**Why it is not a style issue.** `Path.cwd()` is the PROCESS's directory, so `agctl runs` and
+`ctl-status.sh` opened from different directories, with a byte-identical `.env.controller.local`,
+resolve `CONTROLLER_RUNS_DIR=runs-new` to two different absolute paths — and **nothing reports the
+disagreement**. The estate view then shows an empty history with no error, which is
+indistinguishable from "no runs yet".
+
+**Wanted (from the review, verbatim):** *"Resolve the paths once and make every consumer use the
+returned paths."* Concretely: one resolver owns the base rule, `config.py` reads the same local
+override file the shell does (`--defaults`/layer discovery already exists at `:325-345`), and both
+readers are witnessed against a relative value.
+
+**Witness:** a fixture that sets a RELATIVE `CONTROLLER_RUNS_DIR` plus a `.env.controller.local`
+carrying an override, then asserts both readers name the SAME absolute directory — and that a
+non-default value is reported, not guessed.
+
+## AGC-74 — `CLAUDE_JOB_EFFORT`/`CLAUDE_REVIEW_EFFORT` are configured, required with `:?`, and reach NO launch: the only effect is a word written into the `.route` record (REVIEW-2026-12-14 IMPORTANT #2)
+
+**State:** OPEN, MEASURED 2026-12-18 at `21444fff6` · **Severity:** medium (two operator-facing config
+keys are DEAD, and worse, they are *required* — an unset one aborts the launch — so the operator
+believes they steer reasoning effort while they only label the record; the record then certifies an
+effort the run never used) · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/h-claude-job.sh:196` (the ONLY occurrence: a `printf` into `$out/$name.route`),
+`h-claude-review.sh:45` (`export CLAUDE_JOB_EFFORT=${CLAUDE_REVIEW_EFFORT:?...}` — aliases one dead
+key to the other), `.env.controller:247-248` (`=default`), `docs/reviews/REVIEW-2026-12-14-holistic.md`
+IMPORTANT "Configuration and evidence readers" #2, AGC-45, AGC-73 (same review, same tier)
+
+**Measured, not read from the report.** Across `scripts/controller/`, `effort` occurs in
+`h-claude-job.sh` **exactly once** — at `:196`, inside
+
+```
+printf 'harness=claude route=%s account=%s model=%s effort=%s role=%s\n' ... "${CLAUDE_JOB_EFFORT:?...}" ... > "$out/$name.route"
+```
+
+**Nothing exports it, nothing passes it to the harness, and `--effort` is not among the launch argv.**
+The same holds in `h-pi-job.sh` (no `effort` passthrough either). So the value's single observable
+effect is a field in a record file that a reader will reasonably read as evidence of how the run was
+launched.
+
+**Why this is a defect and not a documentation gap.** A config key guarded by `:?` is a *contract*: it
+says "this must be set, or the launch is wrong". Here the guard is satisfied by a value the launch
+then ignores. A reader auditing `.route` sees `effort=xhigh` and concludes the run used xhigh
+reasoning; the harness used its own default. **The record and the behaviour disagree, and the record
+is the thing we kept.**
+
+**Wanted.** Either (a) pass the effort through to the launcher (and witness that argv carries it), or
+(b) remove the key and the record field, so nothing claims an effort that was never applied. A third
+option — keep the field, rename it to say it is recorded-but-not-applied — is worse than either: it
+keeps a config knob that does nothing and a false field in a record.
+
+**Witness (either branch):** with `CLAUDE_JOB_EFFORT=xhigh`, assert the launched argv/env CONTAINS
+xhigh (option a); or assert `.env.controller` no longer declares it and `.route` no longer carries it
+(option b). A witness that asserts only the `.route` TEXT passes on today's defect and is therefore
+the wrong witness.
+
+## AGC-75 — three ambient settings make a value's PRESENCE mean the opposite of what its spelling says, and each is silent (REVIEW-2026-12-14 IMPORTANT #3)
+
+**State:** OPEN, MEASURED 2026-12-18 at `d3de53ad1` · **Severity:** high (`CONTROLLER_REMOTE_DRYRUN=0`
+is the operator writing "do not dry-run" and getting "dry-run, nothing sent, exit 0" — a gate that
+reports success having sent nothing; the other two disable a guard and a live sidecar without a word)
+· **Owner:** vbpub-agctl · **Links:** `scripts/controller/remote-gate.sh:846` (`[[ -n
+${CONTROLLER_REMOTE_DRYRUN:-} ]]`), `:880` (`CONTROLLER_REMOTE_GATE_PY`), `h-pi-job.sh:1896`
+(`[[ ${PI_LIVE:?...} == 1 ]]`), `docs/reviews/REVIEW-2026-12-14-holistic.md` IMPORTANT #3, AGC-74
+
+**MEASURED — all three stand at `d3de53ad1`, each read at its own site:**
+
+| setting | site | how it decides | what `0`/a typo does |
+|---|---|---|---|
+| `CONTROLLER_REMOTE_DRYRUN` | `remote-gate.sh:846` | `[[ -n ${VAR:-} ]]` — **NONEMPTY** | `=0` reads as "yes, dry run"; it prints the argv, **sends nothing, `exit 0`** |
+| `CONTROLLER_REMOTE_GATE_PY` | `remote-gate.sh:880` | assigned, then used in place of the runner **snapshot** | the configured runner is bypassed with no notice |
+| `PI_LIVE` | `h-pi-job.sh:1896` | `[[ ${PI_LIVE:?…} == 1 ]]` — **exact string `1`** | `true`/`yes`/`01`/typo all silently DISABLE the sidecar |
+
+**The unifying defect, and why one ticket covers three sites.** In each case the *spelling* of the
+variable suggests a boolean or a path, and the *implementation* uses a different test — nonempty, or
+exact equality with one literal. The operator cannot predict which, nothing warns, and the observable
+result is either a silent no-op or a false success. Fixing one site leaves the class alive, which is
+exactly how AGC-28 recurred in three files.
+
+**The specific hazard worth naming.** `CONTROLLER_REMOTE_DRYRUN=0` returning **exit 0 after sending
+nothing** is the AGC-40 shape in a different place: a caller reads success for work that never
+happened. A dry run is legitimate; a *silently inverted* one is not.
+
+**Wanted.** One decision per variable, written where it is read: either a strict boolean parser that
+REFUSES anything not in `{0,1,true,false,""}` (and says which value it refused), or a presence-only
+flag RENAMED to say so (`_ENABLE`/`_PRESENT`). `PI_LIVE` should accept the strict boolean set or refuse;
+`CONTROLLER_REMOTE_GATE_PY` should ANNOUNCE that it bypasses the snapshot, since a bypass that is not
+reported is indistinguishable from a snapshot that was used.
+
+**Witness:** for each variable, a fixture that sets the misleading value (`DRYRUN=0`, `PI_LIVE=true`)
+and asserts the tool REFUSES it (exit 2 with the refused value named) rather than proceeding. On today's
+code all three proceed, so any witness that merely asserts "the feature is off" passes vacuously.
+
+
+## AGC-76 — two witnesses exist in the tree and neither can fail: one ends `|| true`, the other runs in NO lane (REVIEW-2026-12-14 IMPORTANT, "the suite can pass without running them")
+
+**State:** OPEN, MEASURED 2026-12-18 against `dd51d96a1` (each clause read from the file, not from
+the review — and the review's OWN example was already half-stale) · **Severity:** high (the suite's
+green is the only evidence a fix landed; a witness that cannot fail does not strengthen it, it
+LAUNDERS it) · **Owner:** vbpub-agctl · **Links:** `scripts/controller/tests/test-claude-job.sh:103`,
+`scripts/controller/tests/test-codex-steer.sh`, `scripts/controller/tests/run-suite.sh:60-106`,
+`scripts/controller/tests/run-suite.sh:194-197`, `docs/reviews/REVIEW-2026-12-14-holistic.md` IMPORTANT
+"the suite can pass without running the witnesses for two public pane operations"
+
+**Clause 1 — `test-claude-job.sh:103` asserts nothing. MEASURED, LIVE.**
+```bash
+# The child argv must ask for the machine stream, NOT a human one.
+grep -q -- '--output-format stream-json' "$ROOT/runs/ok.jsonl" 2>/dev/null || true
+```
+The comment claims the child argv "must" ask for the machine stream, and the command cannot fail:
+`|| true` makes the exit status unconditionally 0, and `2>/dev/null` hides a missing file. Two
+suppressions on a five-word assertion. **A future edit that drops `--output-format stream-json`
+from the launcher leaves this suite GREEN.**
+Witness: the same `grep -q` **without** `|| true` and **without** `2>/dev/null`, against the fake
+launcher's captured argv (the file already does this correctly for the prompt text at `:135-140`
+via `CJ_ASSERT_PRINT` — the pattern to copy is IN this file).
+
+**Clause 2 — `test-codex-steer.sh` runs in NO lane. MEASURED, LIVE.**
+`grep -n 'test-codex-steer'` over `tests/run-suite.sh` and `run-gate.toml` returns **nothing**; the
+file is on disk (4,702 B, 2026-12-14) and prints its own PASS line at `:124`. **It has never been
+wired into any lane**, so "PASS codex-steer" is a line nobody runs.
+**The review's own sibling claim is STALE and is the reason this needed re-measurement:**
+`test-claude-window.sh` **WAS** added, at `run-suite.sh:197`, with a comment at `:194` recording
+that it "ran in NO lane until 2026-12-16". So the review named two witnesses and the tree has fixed
+one. **A ticket that lists two and fixes neither would have looked complete.**
+
+Witness: the suite's own argument-list assertion — `test-entrypoints.sh` or a `run-suite.sh`
+self-check that every `tests/test-*.sh` on disk appears in the suite OR is registered in a
+documented exclusion list with a reason. Today the file set and the invocation list are two
+independent literals and nothing compares them. **Cover the SET, not this one file**, or the next
+added witness repeats the class.
+
+---
+
+## AGC-77 — the prompt states a boundary the shipped default DISABLES, and three documents describe defaults the estate does not ship
+
+**State:** OPEN, MEASURED 2026-12-18 against `dd51d96a1` · **Severity:** high (an agent reasons about
+its own blast radius from a false premise: it believes it cannot signal the host, while the switch
+that would make that true ships OFF) · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/implementer-prompt-rules.md:1`, `scripts/controller/README.md:208`,
+`scripts/controller/.env.controller:70`, `:83`, `scripts/controller/h-pi-job.sh:280`,
+`scripts/controller/h-pi-pane.sh:153`, `AGENTS.md:1174`, `scripts/controller/docs/CONFIGURATION.md:251`,
+`docs/reviews/REVIEW-2026-12-14-holistic.md` IMPORTANT #6 and #8
+
+**Clause 1 — the PID-namespace sentence is UNCONDITIONAL. MEASURED, LIVE.** This is IMPORTANT #6's
+second half and it is stated in the FIRST LINE of the file every implementer prompt appends:
+```
+Pi implementer bash and user `!`/`!!` commands run in a fresh user namespace and private
+PID namespace while the tracked guard files are unchanged.
+```
+`grep -c 'PI_CTL_PIDNS' implementer-prompt-rules.md` = **0**. No conditional, no "when enabled".
+Meanwhile `.env.controller:83` ships **`PI_CTL_PIDNS=off`** and every launcher validates it:
+`h-pi-job.sh:280` `${PI_CTL_PIDNS:?...}`, `:283` `*) ERROR … use on or off`, and
+`h-pi-pane.sh:153-154` prints on the OFF arm **`pi-ctl-pane: PI_CTL_PIDNS=off, model bash runs
+WITHOUT the bwrap namespace`** — **the launcher knows and says so; the RULE FILE, which is what
+reaches the agent, says the opposite.** The launcher's warning goes to stderr of the controller;
+the rule file goes into the prompt. **The agent is told the boundary exists precisely where the
+estate disables it.**
+Correction direction: render the effective value INTO the appended rules at launch (the launcher
+already computes `pidns_mode` at `:280` and could compose the sentence), or state the sentence
+conditionally and require the caller to include the switch's value. **Do not fix by flipping the
+default** — that is an operator decision (CTL-65 is the record that isolation is not
+tamper-resistant either way).
+
+**Clause 2 — `AGENTS.md` says a pi controller's thinking defaults to `max`; `.env.controller` ships
+`high`. MEASURED, LIVE.** `AGENTS.md:1174`: *"The defaults are provider `opendesign_volker` …,
+thinking `max` …"*. `.env.controller:69-70`: *"`high` is the estate default: `max` costs more per
+turn with no recorded reason to prefer it for a controller."* `PI_CTL_THINKING=high`.
+**The doc and the shipped value both changed, in opposite directions, and the comment explaining
+WHY `high` wins lives only in the file the operator reads.** Same class as AGC-74: the estate
+carries a decision in a comment and the doctrine says the old thing.
+
+**Clause 3 — `CONFIGURATION.md:251` still prints `hard_tokens` = `250000`; the policy ships
+`252000`.** MEASURED: `jq -r .hard_tokens context-policy.json` = `252000`; the table row says
+`250000 here`. The adjacent row (`:250`, `soft_tokens`) is **correct** at `220000`, and
+`CONFIGURATION.md:231-233` records the `120000/250000` → `220000/252000` correction — so the file
+explains the drift in prose and still carries the stale literal in its table. **This is the review's
+IMPORTANT #6 evaluated honestly: its headline, "AGENTS.md:918 soft 120000 hard 250000", is STALE —
+`AGENTS.md:937-938` now states 220000/252000 and disclaims itself. The live residue is the
+CONFIGURATION.md table, 2,000 tokens off.**
+
+Witness: a check that `CONFIGURATION.md`'s `soft_tokens`/`hard_tokens` rows equal
+`context-policy.json` (the file that owns them). It would have caught clause 3 today and would have
+caught the 120000/250000 residue before it was hand-fixed.
+
+---
+
+## AGC-78 — run-name equality is treated as run IDENTITY: an ACTIVE run is reported ENDED because a same-named legacy `.done` is read first
+
+**State:** OPEN, MEASURED 2026-12-18 against `dd51d96a1` · **Severity:** high (the estate view
+reports a LIVE run as finished, so a controller believes a lane is gone and may re-dispatch the same
+name or merge on the strength of an earlier run's outcome) · **Owner:** vbpub-agctl · **Links:**
+`agctl/src/agctl/estate.py:235-250` (`:246` the ended-first return), `agctl/src/agctl/runs.py:104`,
+`:416`, `docs/reviews/REVIEW-2026-12-14-holistic.md` IMPORTANT "Run-name equality is treated as run
+identity"
+
+**Clause 1 — `_run_status` returns `ENDED` BEFORE it looks at the live lock. MEASURED verbatim at
+`estate.py:246`:**
+```python
+if record.state() == ag_runs.ENDED:
+    return ag_runs.ENDED
+lock = record.path("lock")
+```
+`record` is the MERGED record, and `runs.py:104` states the resolution rule plainly: *"Each
+extension resolves on its own: the first configured directory that holds a file of …"* — so the
+`done` that satisfies `state()` and the `lock` two lines later **need not come from the same
+directory, nor from the same launch.** A run whose configured-dir `.lock` says a wrapper is alive
+and whose legacy-dir `.done` says an earlier launch of the SAME NAME ended is reported **ENDED**.
+**The lock is not stale; it is never read.** This is not a guess about ordering — the early return
+is the first statement in the function.
+Correction: decide liveness **once**, from the lock, and label an ended-while-locked record as the
+contradiction it is rather than picking the first field that answers.
+
+**Clause 2 — the merge is per-extension and there is no invocation identity to key on. MEASURED:
+`runs.py:19` itself says "when a registry record and a legacy flat file exist for one name, the
+registry's values win: a run cannot have two routes", while `:104` and `:416` resolve each
+extension independently.** A per-extension rule is correct only if every extension carries the same
+launch id, and a legacy flat file has none. `RunRecord` identity is the NAME. **The estate has an
+invocation id for the lock (`pid=` / `started_epoch=` / kernel start ticks — AGC-*'s lock identity
+work) and the merge does not compare it.**
+Witness: a fixture that writes `<name>.done` in the legacy directory and a LIVE `<name>.lock` in
+the configured directory, then asserts the status is **not** `ENDED`. On today's code it is `ENDED`,
+so a fixture asserting only "the configured dir is read" passes vacuously.
+
+---
+
+## AGC-79 — the job registry writes the SNAPSHOT before the registration EVENT, and an unknown id is success-with-nothing in one mode and a refusal in the other
+
+**State:** OPEN, MEASURED 2026-12-18 against `dd51d96a1` · **Severity:** medium (the two artefacts
+can disagree after an interruption, and a subscriber can be told a job completed while `job list`
+still says started) · **Owner:** vbpub-agctl · **Links:** `agctl/src/agctl/jobs.py:181`
+(`_write_record` then `_append_event`, same function `_register_locked`), `agctl/src/agctl/jobs_cli.py:89`,
+`docs/reviews/REVIEW-2026-12-14-holistic.md` IMPORTANT "The job registry has two sources of truth"
+
+**Clause 1 — MEASURED in `_register_locked`, which is the ONLY registrar (`register` delegates to
+it): the snapshot is materialized FIRST, then the event appended.**
+```python
+_write_record(record_path, record)
+event = {...}
+_append_event(event_path, event)
+```
+An interruption between the two leaves a job **registered in the snapshot with no registration
+event** — the snapshot is the source `job list` reads, the event is the source `follow` reads, and
+neither can reconstruct the other. The review also claims the reverse ordering at line 181 for
+other events (`appends other events before replacing the snapshot`), so **the two paths use
+OPPOSITE orders**; that is the finding, not either ordering alone. One order cannot be right for
+both unless one artefact is derived from the other.
+Correction: make the EVENT the log and the SNAPSHOT a derived projection rebuilt from it, or
+commit both under one rename.
+
+**Clause 2 — `follow` DOES validate identity; the review's "a foreign event with a terminal word
+can stop a subscription" is OVERSTATED. MEASURED: `follow` calls `_validate_id(job_id)` at `:292`
+and `_read_record` at `:294` before reading events, so an unknown id is REFUSED.** What stands is
+the asymmetry the review also names: `jobs_cli.py:89` in **snapshot** mode returns success and an
+empty stream for an unknown id, while `--follow` refuses it. **Same id, same reader, opposite
+verdicts by flag.** That is the live clause, and it is the one a script hits.
+Witness: one invocation of each mode with a well-formed but unknown id, asserting the SAME exit
+status and the same stderr; and a fixture that truncates between snapshot and event and asserts
+`job list` and `follow` agree about whether the job exists.
+
+---
+
+## AGC-80 — `ctl restart` accepts `--compact` and `--new` together and silently lets the LAST one win
+
+**State:** OPEN, MEASURED 2026-12-18 against `dd51d96a1` · **Severity:** medium (the two modes
+differ in whether background jobs survive; the operator's choice is discarded without a word, and
+`--compact --new` reads as "compact THEN new") · **Owner:** vbpub-agctl · **Links:**
+`scripts/controller/ctl:165-168`, `docs/reviews/REVIEW-2026-12-14-holistic.md` IMPORTANT "ctl verbs
+and the pass-through contract"
+
+**MEASURED, LIVE:**
+```bash
+for arg in "$@"; do
+  case $arg in --compact|--new) mode=${arg#--} ;; *) args+=("$arg") ;; esac
+done
+```
+Each flag **overwrites** `mode`; there is no refusal and no warning. `ctl restart -H claude
+--compact p %3 g p l --new` runs **`clear-resume.sh`** (clean slate, jobs lost) because `--new`
+came last — and prints nothing about discarding `--compact`. The rest of `ctl` refuses conflicting
+input (`refuse()` is used three times in this same case arm), so this is the exception, not the
+house style.
+Witness: both flags present → **exit 2 naming the conflict**, with the name of the mode that would
+have won. The current code exits 0 and takes the last flag, so a fixture asserting only "--compact
+dispatches compact" passes on today's defect.

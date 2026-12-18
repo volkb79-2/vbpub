@@ -69,7 +69,17 @@ FIRST_PARTY = frozenset({"ciu", "cli-extended"})
 # resolution only looked at `--root-folder` or ABOVE the caller while the
 # vendored root sits BELOW it. `wp-aio-v0.1.0` shipped 7.29.0 and hit exactly
 # that failure on a fresh host, which is why the floor moved with this release.
-CIU_MODE_FLOOR = "7.30.0"
+#
+# 7.31.0 (not 7.30.0): CIU-256. A `--mode` run on 7.30.0 starts the stack, then
+# the CIU-249 residue sweep removes EVERY container it just started, because the
+# sweep was handed the CONFIG model (which has no top-level `services`) instead
+# of the rendered Compose documents. The one-shot job dies before writing its
+# receipt, so `init` waits out its full timeout and the stack is gone; the run
+# ALSO records the mode as completed, so a retry refuses against a site that
+# does not exist. This is not a hardening nicety: on 7.30.0 NO mode run can
+# complete, so a bundle built on it cannot install at all. `CIU_254`'s anchor
+# and `CIU_256`'s sweep are two separate reasons for the same floor.
+CIU_MODE_FLOOR = "7.31.0"
 MIN_AGE_DAYS = 14
 PLATFORMS = (
     "manylinux2014_x86_64",
@@ -175,9 +185,12 @@ def render_requirements(resolved: Mapping[str, tuple[str, str]]) -> str:
         f"# Resolved for CPython 3.13 x86_64 glibc with a {MIN_AGE_DAYS}-day upload buffer.",
         f"# ciu >={CIU_MODE_FLOOR} is REQUIRED: bootstrap.sh drives `ciu up --mode init`",
         "# and `ciu up --mode configure` (CIU-249 carve (a), commit 52606c4f6), and a",
-        "# VENDORED ciu must resolve its own root (CIU-254, 7.30.0). A ciu below that",
-        "# floor installs and then cannot complete `init`. tools/bundle_wheels.py",
-        "# stage refuses it.",
+        "# VENDORED ciu must resolve its own root (CIU-254, shipped in 7.30.0). Both of",
+        "# those are met at 7.30.0. The floor is 7.31.0 for CIU-256: on 7.30.0 a `--mode`",
+        "# run's residue sweep removes EVERY container it just started, so the one-shot",
+        "# job dies before writing its receipt and `init` waits out its timeout with the",
+        "# stack gone. Below that floor a bundle installs and then cannot complete",
+        "# `init`. tools/bundle_wheels.py stage refuses it.",
         "# The ciu wheel itself carries NO freshness buffer: it is a first-party tool of",
         "# this estate, fetched as the latest `ciu-v*` release. The 14-day buffer above",
         "# applies only to the third-party PyPI closure below.",
