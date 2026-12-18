@@ -128,6 +128,11 @@ trailer_mode=''
 trailer=''
 trailer_pattern=''
 trailer_shape=''
+# The allowed-set pattern for `any`, defined ONCE. `mutate-sources.py` targets each anchor
+# exactly once and refuses a source where its text occurs twice; two copies (one per
+# branch) orphaned `job-check-any-claude-trailer.sh` and `job-check-any-sol-trailer.sh`
+# with `expected one mutation target, found 2` -- measured 2026-12-18.
+trailer_pattern_any='Co-Authored-By: (Codex (gpt-6-luna|gpt-6-sol|deepseek-v4.1-flash)|Claude [A-Za-z0-9. ]+) <noreply@(openai|anthropic)\.com>'
 trailer_source_note='caller route (the run records neither .model nor .route)'
 if [[ $trailer_source == model ]]; then
   if trailer_shape=$(trailer_shape_from_model "$recorded_model"); then
@@ -164,7 +169,7 @@ if [[ -z $trailer_mode && -n $trailer ]]; then
   case $route in
     any)
       trailer_mode=allowed_set
-      trailer_pattern='Co-Authored-By: (Codex (gpt-6-luna|gpt-6-sol|deepseek-v4.1-flash)|Claude [A-Za-z0-9. ]+) <noreply@(openai|anthropic)\.com>' ;;
+      trailer_pattern=$trailer_pattern_any ;;
     none) trailer_mode=none ;;
     *) echo "job-check: recorded model '$recorded_model' maps to '$trailer_shape', but the caller asked for '$route'; pass any|none or the matching single route" >&2; exit 2 ;;
   esac
@@ -188,7 +193,7 @@ if [[ -z $trailer_mode ]]; then
       ;;
     any)
       trailer_mode=allowed_set
-      trailer_pattern='Co-Authored-By: (Codex (gpt-6-luna|gpt-6-sol|deepseek-v4.1-flash)|Claude [A-Za-z0-9. ]+) <noreply@(openai|anthropic)\.com>'
+      trailer_pattern=$trailer_pattern_any
       ;;
     none)
       trailer_mode=none
