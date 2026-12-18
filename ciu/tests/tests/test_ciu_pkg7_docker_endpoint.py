@@ -80,8 +80,9 @@ class TestDerivedFromTheEffectiveSocket:
         """A plain install with no mdt-docker group and no cockpit (operator criterion).
 
         The socket is real and its group is the kernel's, so a hard-coded 2751
-        fails this assertion on any host where 2751 is not this file's group; the
-        group NAME lookup is never made, which is the negative half.
+        fails here on every host whose temporary directory is not group 2751
+        (the gate's is not); the `stat`-override case below kills any constant
+        outright. The group NAME lookup is never made — the negative half.
         """
         sock_path = _bound_socket(tmp_path / "docker.sock")
         monkeypatch.setenv("DOCKER_HOST", f"unix://{sock_path}")
@@ -100,8 +101,10 @@ class TestDerivedFromTheEffectiveSocket:
         sock_path = _bound_socket(tmp_path / "docker.sock")
         monkeypatch.setenv("DOCKER_HOST", f"unix://{sock_path}")
         real_stat = Path.stat
+        statted: list[str] = []
 
         def controlled_stat(path, *args, **kwargs):
+            statted.append(str(path))
             if str(path) == str(sock_path):
                 return SimpleNamespace(st_gid=12345)
             return real_stat(path, *args, **kwargs)
@@ -109,7 +112,7 @@ class TestDerivedFromTheEffectiveSocket:
         monkeypatch.setattr(Path, "stat", controlled_stat)
 
         assert workspace_env._detect_docker_gid() == "12345"
-        assert str(sock_path.stat().st_gid) == "12345"
+        assert statted == [str(sock_path)], "the answer is the ENDPOINT's own file"
 
     def test_docker_host_wins_then_the_client_default_then_the_relay(self, tmp_path, monkeypatch):
         sock_path = _bound_socket(tmp_path / "relay.sock")
