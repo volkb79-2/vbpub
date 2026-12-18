@@ -21,6 +21,75 @@ the technical detail below it.
 
 ## [Unreleased]
 
+<!-- cmru: release history -->
+
+## [7.30.0] - 2026-12-18
+<!-- cmru: generated -->
+<!-- cmru: source-end=d6b92b1eee4fb77d7eb94f56c553b704ec4f90ee -->
+
+### Added
+- feat(ciu): CIU-226 defaults-side `required_hooks`, refused by `ciu check` (S9.1a) (f968bd89c)
+- feat(ciu): CIU-249 carve (b)/(c) — a stack's mode is a lifecycle fact, and a transition owns its residue (e3e4e75db)
+- feat(ciu): S16 identity is root-independent — ownership lookup, merged labels, non-git roots, absent-cap policy (116c37155)
+
+### Fixed
+- fix(ciu): CIU-216 — the prepare-only INFO names what renders ciu.global.toml (b21d991ec)
+- fix(ciu): CIU-221 — `ciu up --dir` carries its profile's topology_overrides (4c4df0cd6)
+- fix(ciu): CIU-162 — a dry run REPORTS the network step, it does not do it (and CIU-165's hostdirs) (c0f6c73cf)
+- fix(ciu): CIU-225 — the coverage gate runs the registered run-gate lane (0b54f96fb)
+- fix(ciu): CIU-228 — a relative `--dir` resolves against the cwd, ONCE (S1.1) (b08a8e06d)
+- fix(ciu): CIU-254 — a vendored ciu resolves its OWN project root (S1.1 anchor step) (d74c7900a)
+- fix(ciu): CIU-160 the Docker gid is derived from the endpoint, never exported (ad7ad40bc)
+- fix(ciu): self-review — resolve the new annotation and correct a stale file:line (40598434b)
+
+### Changed
+- ciu(cmru): the release gate names its comparison base (origin/main) (3992225c8)
+- ciu tests: declare CIU-162's two network-plan inspects in the procio contract (434b12f19)
+- ciu tests: absorb plan_only in the two strict network doubles, both files (b0f763fed)
+- ciu tests: name plan_only in the two partial-assert doubles as well (47cb3485d)
+- ciu tests: witness the no-endpoint AND no-attach half of the network plan (79157c513)
+- ciu tests: admit the new plan_only kwarg in the two bootstrap_env_init doubles (ad12ba94a)
+- chore(ciu): revert the temporary diagnostic lane argv (35401d167)
+- chore(ciu): TEMPORARY diagnostic lane argv — name the 2 gate failures (3892ca513)
+
+### Documentation
+- docs(ciu): record why the coverage step now names its comparison base (26611b7b3)
+- docs(ciu): PKG-11 — record CIU-162, CIU-165, CIU-221 and CIU-216 (split) (d1ba10c0d)
+- docs(ciu): PKG-10 self-review fixes (comment, phrasing, seat, test seams) (a5a2c6911)
+- docs(ciu): PKG-10 — CIU-219/CIU-225 disposition, and what the skills now guarantee (424f94111)
+- docs(ciu): self-review fixes for the required_hooks prose (PKG-9) (e9167fea0)
+- docs(ciu): required_hooks user docs + the closed-value contract (PKG-9, SUBTASK 3) (828b2463b)
+- docs(ciu): CIU-226 changelog entry and backlog close (PKG-9, SUBTASK 2) (f12b5569a)
+- docs(ciu): S9.1a — the required_hooks contract (PKG-9, SUBTASK 1) (3fbdc6e30)
+- docs(ciu): CIU-254/CIU-228 — S1.1's four-step order, the vendored anchor, the --dir rule (a95f2b51a)
+- docs(ciu): PKG-7 report -- CIU-160/CIU-239 delivered, gate PASS at 9d090d59f (2e3a90855)
+- docs(ciu): tidy SPEC wraps; sharpen the derivation witnesses (e58434d03)
+- docs(ciu): CIU-160/CIU-239 — endpoint-derived gid documented, input removal stated (abafa1e25)
+- docs(ciu): PKG-8 report — three causes for the ten red tests, the vacuous pin, the gate (6849e82e5)
+- docs(ciu): CIU-249 — the rule, the four-flow table and the reasoning for the decided shape (2582eb6c2)
+- docs(ciu): file CIU-254 -- a VENDORED ciu cannot find its own project root (192a496e4)
+- docs(ciu): CIU-253 is FIXED and RELEASED in 7.29.0, not merely "in the candidate" (42c79ee16)
+
+### Testing
+- test(ciu): make env generate's report_only a stated witness (CIU-162) (0cc489f12)
+- test(ciu): CIU-219 — the shipped skills are checked against the registered grammar (ba03f3a13)
+- test(ciu): shape witness for the non-table root guard (PKG-9, SUBTASK 4) (1c63f65bb)
+- test(ciu): the engine Step-5 witness for required_hooks (PKG-9, SUBTASK 4) (e0dbec2c7)
+- test(ciu): CIU-254 — cover the refusal's appended anchor clause, and its NEGATIVE (f904c0fbd)
+- test(ciu): CIU-254 — cover the CONSUMER's anchored return, not only the helper (03e75d34f)
+- test(ciu): CIU-254 — cover the anchor's arms IN-PROCESS (the gate counts only these) (8cca9ad9e)
+- test(ciu): pin the derived gid to the process's own group, not "999" (9d090d59f)
+- test(ciu): CIU-205 `--dir` suite skips the S1.5 DooD preflight probe (04b6511ba)
+- test(ciu): pin the DERIVED gid, not the removed input, for host-independent tests (0b494bfaa)
+- test(ciu): self-review — correct the file:line pointers in the new test docstrings (dc90ffb05)
+- test(ciu): read the scripted volume on every docker call, not once at closure creation (d29d85790)
+- test(ciu): make the ownership-count pin able to fail (09c60ac2e)
+- test(ciu): correct the ownership-warning needles to the product's actual words (ee216ec68)
+- test(ciu): script the failed-container-listing fake on stderr, where docker reports it (ee0561e44)
+- test(ciu): widen the shared pipeline double to accept keyword arguments (6a568b827)
+- test(ciu): fix the two PKG-6 witnesses that failed on their own assumptions (78b42a2c9)
+
+<!-- cmru: pending release notes begin -->
 ### Added
 - feat(ciu): CIU-226 — the DEFAULTS can now lock hook NAMES. `[<root>.required_hooks].<point>`
   declares the hooks a site override may not remove; `ciu check` refuses a merged config that no
@@ -212,8 +281,7 @@ reasoning and the rejected alternatives.
   at `[S16.3] derived primary CIU root ... does not exist` when the primary checkout has no such
   root. That is the absent-policy case: no cap applies until the root exists in the primary
   checkout too.
-
-<!-- cmru: release history -->
+<!-- cmru: pending release notes end -->
 
 ## [7.29.0] - 2026-12-17
 <!-- cmru: generated -->
