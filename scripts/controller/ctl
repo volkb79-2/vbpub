@@ -34,6 +34,18 @@
 #                                  DECISIONS-archive.md and leave a pointer naming it. The
 #                                  CONTROLLER picks the id; there is no bulk form and no --retired.
 #                                  `ctl compact` reports the same dispositions in its receipt.
+#   persistence                    the pre-compaction READ GEOMETRY of every persistence file a
+#                                  successor's read slices (plan.yaml, STATE.md, the NEWEST handoff
+#                                  block, DECISIONS.md): bytes, the DECLARED and the EFFECTIVE cap,
+#                                  the share served and the bytes omitted. Report only, and the cap
+#                                  is ADVISORY: nothing here refuses a write on a byte count.
+#   persistence --move plan:<KEY> --move 'state:<HEADING TEXT>'
+#                                  MOVE a controller-named block WHOLE into an archive beside the
+#                                  file and leave a pointer that names it, in ONE call, planned and
+#                                  applied as one operation. The CONTROLLER picks what leaves - there
+#                                  is no size heuristic and no bulk form (`--plan-only` previews).
+#                                  STATE moves append to STATE-archive.md, the file `ctl compact`
+#                                  rotates into; a plan move archives beside the plan file.
 #   relaunch                       record a request for THIS session to be replaced on a
 #                                  new route (AGC-26): a marker, never an exit or a launch
 #   relaunch-run <marker>          the DETACHED helper that CARRIES the request out (idle
@@ -190,6 +202,7 @@ case $verb in
       *) refuse "unknown state operation: ${subverb:-<missing>}" 'use: ctl state prune --help' ;;
     esac ;;
   decisions) run ctl-decisions.py "$@" ;;
+  persistence) run ctl-persistence.py "$@" ;;
   relaunch)
     # AGC-26: records a REQUEST for this session to be replaced on a new route. It exits
     # nothing and launches nothing (the helper does that, from the marker), so it is safe to
