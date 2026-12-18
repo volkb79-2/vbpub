@@ -4735,3 +4735,51 @@ depend on a host file.
 `codex:github2`; a registry carrying two `github2` accounts under different providers must either refuse the bare
 route or resolve to a qualified id, and a test must assert the receipt names the provider AND the
 account AND the model.
+
+## CTL-148 — ctl compact APPENDS the STATE section and resume-read reads the HEAD, so the newest state can be UNREACHABLE; rotation tests a different cap than the reader applies
+
+**State: OPEN — CONFIRMED LIVE 2026-12-18T21:05Z; found by an external design review, reproduced by me.**
+
+**Two mechanisms, one failure.** `ctl-compact.py:934` writes
+`merged = current.rstrip("\n") + "\n\n" + section.rstrip("\n") + "\n"` — **the new section goes to the
+END.** `resume-read.sh:378` calls `whole_file "$base/STATE.md" "STATE" "$CAP_STATE"`, and
+`whole_file` (`:240`) calls `emit` with the default **`mode=head`**, which prints `head -c "$cap"`.
+**Newest-written and newest-served are opposite ends of the file.**
+
+**Why it is LIVE rather than theoretical: the two caps disagree.** `append_state_section` rotates
+against `cap = read_caps_cache["state"]` — the **DECLARED** cap (**15000**, `.env.controller:419`).
+The reader applies the **EFFECTIVE** cap (**13125**), because a 4000 B `DECISIONS.md` slice shares the
+28000 B budget through `fit_caps`. `read_geometry` already computes BOTH and already says
+`within_cap` is decided against the EFFECTIVE one (`ctl-compact.py:465-472`) — **`append_state_section`
+does not use that value.** So between **13125 B and 15000 B** rotation does not fire, the file is
+written in full, and the reader cuts the newest section off the bottom.
+
+**Measured on the controller's own file** (`/workspaces/vbpub/.controller-state/agctl/STATE.md`):
+14732 B against effective 13125; the newest section (`20:57Z`) sat at **line 142 of 159**, and the
+reader's own omission line named it: `omitted below: "## 2026-12-18T20:57Z — COMPACT AT A CLEAN
+BOU..."`. The controller had already written a section whose cause it misdiagnosed as "368 B over
+cap" — the real mechanism was "what I just wrote landed at the bottom".
+
+**Fix shape — two decisions, and the second is not symmetric.**
+1. **Rotation must test the EFFECTIVE cap.** `append_state_section` already receives the geometry;
+   it must rotate against `effective_cap`, not `read_caps_cache["state"]`.
+2. **The newest section must be in the served region.** Two candidates, and they are NOT equivalent:
+   (a) make `whole_file` accept a mode and read STATE with `tail` — but the file's TOP LINE is the
+   rotation POINTER (`# Sections above this line were rotated to ...`, `ctl-compact.py:958-961`),
+   which a tail read would DROP, losing the one line that tells a successor older history exists;
+   (b) PREPEND new sections (as HANDOFF already does at `ctl-compact.py:929-982`), so head IS newest
+   — but then the pointer line must move below the newest section or be emitted separately.
+   **(b) is the recommendation: one ordering discipline for both files is worth more than preserving
+   the append habit**, and the reader's head slice then always carries the newest state.
+   Whichever is chosen, the pointer must still reach the successor.
+
+**Also in this class, from the same review (S3): the opt-in tail is unguarded.** `RESUME_READ_CAP_BLOCK_EXTRA`
+adds **1100 B AFTER `fit_caps`**, so the widest topic read reaches **29100 content bytes** against
+`test-resume-read.sh:573`'s `TOTAL <= 28500`. Measured on real roles the delta is 1116 B (ciu), 0
+(agctl), 0 (platform) — bounded in practice, **but no assertion runs a read WITH the flag**, so nothing
+would notice if a future role's shape pushed it past the tool's ~30000 limit.
+
+**Witness.** (a) Write STATE sections until the file crosses the effective cap but not the declared
+one; the reader's output must contain the NEWEST section's marker. Today it does not. (b) One
+assertion that runs the widest role WITH `RESUME_READ_BLOCK_EXTRA=1` and holds the output to
+`TOTAL + 1500`. Both are mutants that must die.
