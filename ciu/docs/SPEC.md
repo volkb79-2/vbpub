@@ -263,9 +263,10 @@ requirements are marked *(withdrawn)*.
   1. **No gid is required.** The generated machine-facts record's
      `docker_gid` (the value S2.2's `DOCKER_GID` is seeded from) is written as
      the reserved placeholder `offline` — a present, non-empty fact that is
-     recognisably NOT a gid, and `ciu.env` carries no such key at all
-     (S2.7, CIU-160) — but NOTHING is derived from a socket, so the identity and every render that
-     interpolates it are byte-identical whether or not a socket exists. A
+     recognisably NOT a gid, and `ciu.env` carries no such key at all (S2.7,
+     CIU-160) — but NOTHING is derived from a socket, so the identity and every
+     render that interpolates it are byte-identical whether or not a socket
+     exists. A
      copied record therefore cannot carry a wrong gid into a mount; a verb that
      starts containers REFUSES the placeholder and names
      `ciu env generate --online` (S2.8c).
@@ -429,8 +430,7 @@ requirements are marked *(withdrawn)*.
      this process uses, derived on demand by `stat` of the socket, so it is
      never persisted as an export and there is no alias for it. A child
      process's `DOCKER_GID` comes from `[ciu.instance.machine] docker_gid`.
-     No CIU
-     code path may read it or seed `os.environ` from it. `ciu env` and
+     No CIU code path may read it or seed `os.environ` from it. `ciu env` and
      `ciu env print` hand its contents to a SHELL, which is its only consumer.
      Machine facts (`CONTAINER_UID`, `DOCKER_GID`, `ENV_TYPE`, `PUBLIC_IP`,
      `PUBLIC_TLS_*`, `PYTHON_EXECUTABLE`, `HOST_MDT_TMP`, …) live in the exact
