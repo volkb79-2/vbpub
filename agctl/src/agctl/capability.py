@@ -2,18 +2,19 @@
 
 Rules this module keeps:
 
-* **A pair is enabled only when an adapter exercised it.** Protocol compatibility alone proves
-  nothing: an `openai-codex`-shaped endpoint that accepts a request is not evidence that a
-  harness's stream parser, resume handling and outcome classifier work against that provider.
-  In the Pi-only milestone exactly two pairs are enabled, and Claude Code and Codex have none
-  until their adapters exist.
+* **An enabled pair is a capability claim, not a protocol-name guess.** An
+  `openai-codex`-shaped endpoint accepting a request is not evidence that a harness's stream
+  parser, resume handling and outcome classifier work against that provider. Pi and Claude Code
+  are first-grade harnesses; Codex has no enabled pair in this milestone. Claude's Anthropic
+  pair remains a capability even though the subscription account is not used in current practice.
 * **A refusal always names the way forward.** Every refusal lists the pairs that ARE enabled,
   so a reader is never told "not allowed" and left with nothing to write instead.
 * **The effort set is closed and code-owned** (DESIGN §5.4 source 1: `pi --help`, pi 1.8.0).
   An unsupported value is a loud refusal, never ignored and never silently clamped; a provider
   dialect may narrow this set later, it may never widen it.
-* **This module owns the vocabulary.** `ALL_EFFORTS` and `check_effort` live here, once, so no
-  other module can drift into a second copy of the same seven values.
+* **This module owns the vocabularies.** `HARNESS_DIALECTS` is the one enabled-pair table,
+  and `DIALECT_NAMES` is derived from it. `ALL_EFFORTS` and `check_effort` also live here, once,
+  so consumers cannot drift into second copies of either vocabulary.
 
 A refusal is a `ConfigError` (`.config`), never a second error type: it is a configuration
 fact, exit 2, and cli-extended reads `exit_code` off the exception it was given.
@@ -31,11 +32,21 @@ from .config import ConfigError
 # that every model serves all seven.
 ALL_EFFORTS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 
-# The ONE enabled pair set of the Pi-only milestone (DESIGN §5.2 rows 1 and 2). Claude Code
-# and Codex are added only with their own adapters.
+# The one capability claim per supported harness (DESIGN §5.2). Claude Code accepts both its
+# native Anthropic protocol and OpenAI-compatible services; today's account usage does not
+# narrow that adapter capability.
 HARNESS_DIALECTS: Mapping[str, frozenset[str]] = {
     "pi": frozenset({"openai-codex", "openai-compatible"}),
+    "claude": frozenset({"anthropic", "openai-compatible"}),
 }
+
+# Provider validation needs the dialect half of the same claims. Derive it here so a new
+# harness/dialect pair cannot be enabled in one table and rejected by a second literal.
+DIALECT_NAMES: frozenset[str] = frozenset(
+    dialect
+    for dialects in HARNESS_DIALECTS.values()
+    for dialect in dialects
+)
 
 
 @dataclass(frozen=True)
