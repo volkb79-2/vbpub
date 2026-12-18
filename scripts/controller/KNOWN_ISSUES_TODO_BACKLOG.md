@@ -4631,3 +4631,97 @@ prune correctly.
 either `RESUME_READ_CAP_STATE` or a documented scaling note. Today the two disagree by 1,875 B and
 nothing compares them (the same class CTL-137 fixed for receipts and CTL-138 for the notifier — this
 is the third reader of that one number).
+
+## CTL-146 — a Codex review with a COMPLETE report in its stream is classified REVIEW-NO-REPORT and exits 6, because the adjudicator looks for the text in the one place the harness never writes it
+
+**State: OPEN — measured 2026-12-18 on the `sol` route, reproduced exactly.**
+
+**The defect, in one line.** `review_adjudicate` (`lib.sh:1969-1982`) decides there is no report by
+testing `[[ ! -s $CONTROLLER_RUNS_DIR/<name>.last.txt ]]`. On the Codex route the reviewer's
+**complete** answer was an `agent_message` item in the run stream and `.last.txt` was **empty**;
+`read_run_outcome` had already classified the run `NO-REPORT` (`codex-impl.sh` writes that class for
+any exit-0 run with no `--report`, which is correct — a review is not given one), and `NO-REPORT` is
+in the FAILURE list at `lib.sh:1970`, so the wrapper returns **6 REVIEW-NOT-SETTLED** and the
+monitor reports "exited with NO report file".
+
+**The evidence (review `rev-design-holistic-20261218`).** `.done` = `EXIT=0 OUTCOME=NO-REPORT`;
+`turn.completed` present with `output_tokens=14325`; the review text was **47,380 characters** in
+`item.type == "agent_message"` at `item_43`. **The review succeeded completely and the adjudicator
+said it failed.** The report was recovered by the controller and published as
+`agctl/docs/reviews/REVIEW-2026-12-18-design-architecture.md`.
+
+**Why the class was set (and why it is not the reviewer's fault).** The brief told the reviewer to
+make no tree edits and return text in the stream. `codex-impl.sh` cannot see an `agent_message` as a
+report — it looks for a `--report` file. So `NO-REPORT` is *honest about the file* and *wrong about
+the run*: the name states a fact about one artefact while a consumer reads it as a verdict on the
+work.
+
+**Two independent defects, and the second is the one that costs a run:**
+1. `.last.txt` is not where a Codex review's text goes, but `lib.sh:1978` treats it as the only
+   place it can be. The container of the answer and the test for the answer disagree.
+2. `NO-REPORT` is in the failure-class list *even when the harness settled successfully with text
+   in its stream*, so a clean review exits 6 — a **false failure**, which is worse than a missed
+   success because the operator sees "the review died".
+
+**Fix shape.** The adjudicator must ask the ADAPTER where its final text lives, not assume
+`.last.txt`: `codex-impl.sh` should record the last `agent_message` (it already parses the stream for
+`CODE-EXIT`/`NO-REPORT`) into the `.last.txt` (or a `.final.txt`) it owns, and `review_adjudicate`
+should read that one path via the same one implementation. A class name should also stop conflating
+"no report FILE" with "no review TEXT": rename to `NO-TEXT`/`NO-FILE` or keep `NO-REPORT` but test
+the text.
+
+**Witness.** A fixture whose child writes a non-empty `agent_message` to its stream and no report
+file must adjudicate **clean** (exit 0). Today that fixture returns 6. A mutant of the new read
+survives against the old one and must be killed.
+
+**Not to be confused with:** the two `github2` accounts (CTL-147, below). This ticket is the
+adjudicator's report discovery; that one is the probe's provider/account conflation.
+
+## CTL-147 — `--probe deepseek-github2` probes the OPENDESIGN account, and TWO accounts share the id `github2`, so a limit probe cannot say which service it tested
+
+**State: OPEN — measured 2026-12-18; the operator raised it and was right on every point.**
+
+**The naming defect.** `providers.defaults.toml` defines `github2` **twice**: `:32-33` as
+`openai-codex` (`auth_home = ~/.pi-codex-github2`, the ChatGPT subscription) and `:49-52` as
+`opendesign` (`key_var = OPENDESIGN_API_KEY_GITHUB2`, an API-key service). **One account id, two
+providers.** `model-defaults.json` disambiguates them as `codex:github2` and `opendesign:github2`;
+the shell route table has no such qualifier.
+
+**What the route string actually selects.** `codex-impl.sh:309-310` maps
+`deepseek-volker|deepseek-github2` to `od_account=${route#deepseek-}` and the OpenDesign arm —
+so **`deepseek-github2` is the OPENDESIGN account**. The prefix names a *provider* (`deepseek`) and
+the suffix names an *account id* that exists under **two different providers**, and the pair
+selects a third thing: the opendesign one. Measured consequence: `ctl-limits.sh --probe
+deepseek-github2` returned `insufficient_balance` (an OpenDesign API-key balance) and the controller
+reported "the github2 subscription is blocked" — **while the subscription was at 90% of its 5h limit
+and 98% of its weekly limit** (operator's TUI, pasted 2026-12-18). The block the probe reported was
+real; the *subject* it was attributed to was wrong, and my own probe created that block.
+
+**Second, independent defect: the probe's subject is a MODEL, not an ACCOUNT.** `ctl-limits.sh:97`
+writes a fixed "Reply with the single word ok" prompt and launches through a route; the route then
+picks a **model** (`codex-impl.sh:283/289/308 default_model=...`) and an **effort**. A limit is a
+property of (provider, account[, plan]); a model is merely the means of asking. Today the model is
+implicit in the route, so the probe cannot test an account independently of the model it happens to
+default to — and if that model is not in the account's entitled set the probe would report a
+MODEL refusal as an ACCOUNT limit. (Operator's own framing: *"testing provider limits in
+independent of the model, although you might need to chose a model for a test 'reply ok' call."*)
+
+**Third: `sol` is ALSO github2, and only an untracked host file says so.** `h-codex-review.sh:64`
+sets `CODEX_HOME_OVERRIDE=${CODEX_HOME_REVIEW:-$HOME/.codex}`. The script default `~/.codex` is
+`codex:volker` (**free plan, Luna only**); `.env.controller.local:43` (host-owned, untracked)
+overrides it to `~/.codex2` = `codex:github2` (**plus plan, full catalog**). So route `sol`'s
+correctness **depends on a file that is not in the repo**, which is the AGC-73 class. A fresh host
+with no override silently runs sol reviews on the free account and gets model refusals.
+
+**Fix shape.** (1) Give every account a provider-qualified id in the shell layer too (`codex:github2`,
+`opendesign:github2`) or refuse an ambiguous bare id — the resolver should error on a value that
+names two providers. (2) `ctl-limits.sh --probe` should take the SUBJECT as
+`<provider>[.<account>]` and choose a model only to satisfy the "reply ok" call, recording both the
+subject and the model it used, so the receipt states what was tested. (3) Make the `sol` account a
+tracked default (or ship an override that names `~/.codex2` explicitly) so correctness does not
+depend on a host file.
+
+**Witness.** A probe receipt for the opendesign subject must not be readable as a statement about
+`codex:github2`; a registry carrying two `github2` accounts under different providers must either refuse the bare
+route or resolve to a qualified id, and a test must assert the receipt names the provider AND the
+account AND the model.
