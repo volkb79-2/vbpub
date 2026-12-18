@@ -527,8 +527,12 @@ rm -f "$STATE/platform/DECISIONS.md"
 rr platform
 printed=$(grep -m1 -oE '\[STATE\] \([0-9]+ B, cap [0-9]+ B\)' "$O" | grep -oE 'cap [0-9]+ B' | grep -oE '[0-9]+')
 expected=$(authority_cap state platform 0)
-[[ $printed == "$expected" && $printed == 15000 ]] \
-  || fail "an absent DECISIONS.md must not scale the STATE cap: printed=$printed expected=$expected"
+state_declared=$(awk -F= '$1 == "RESUME_READ_CAP_STATE" { print $2; exit }' "$CONTROLLER_DIR/.env.controller")
+# The committed default, not a literal: STATE and BLOCK are one budget (the plain topic shape sums
+# to exactly the total so nothing scales), so raising BLOCK lowers STATE and a pinned number here
+# would fail for a reason that is not the defect this check exists for.
+[[ $printed == "$expected" && $printed == "$state_declared" ]] \
+  || fail "an absent DECISIONS.md must not scale the STATE cap: printed=$printed expected=$expected declared=$state_declared"
 
 # --- 5. programme directory override, exit 2, read-only ----------------------------------------------
 mkdir -p "$STATE/PROGRAM-OTHER"

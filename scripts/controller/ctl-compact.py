@@ -1652,7 +1652,14 @@ def build_parser() -> argparse.ArgumentParser:
                              "atomic against auto-compaction, so it is the form to use")
     parser.add_argument("--handover-block", metavar="PATH",
                         help="a file holding the '## RESUME HERE #N' block to prepend "
-                             "(four-file form; refused together with --spec)")
+                             "(four-file form; refused together with --spec). WRITE IT "
+                             "FORWARD-ORIENTED: the cap is a TARGET (a block over it is served by "
+                             "RESUME_READ_BLOCK_EXTRA=1, never refused), and the block is immutable "
+                             "once written, so spend the bytes on (1) the NEXT ACTION imperative and "
+                             "exact, (2) a READ ORDER naming which file answers which question, "
+                             "(3) every in-flight job/lane/worktree with its identifier and the "
+                             "file or verb that checks it, (4) DO-NOT lines with their reason. A "
+                             "block naming only what happened is a history, not a handover")
     parser.add_argument("--guidance-text", metavar="PATH",
                         help="a file whose text becomes the /compact guidance; OPTIONAL -- absent "
                              "or empty means a BARE `/compact`, which is the normal path (AGC-39). "
