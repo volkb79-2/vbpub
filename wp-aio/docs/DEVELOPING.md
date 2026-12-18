@@ -166,9 +166,12 @@ transaction; it publishes one bundle per interpreter plus the `.sha256` sidecars
 and `get.py`. Before releasing, the suite must pass and the release contract
 test must be green.
 
-The floor is `>= 7.31.0`. Lowering it is not a cosmetic change: `7.30.0` cannot
+The floor is `>= 7.31.1`. Lowering it is not a cosmetic change: `7.30.0` cannot
 complete **any** `--mode` run at all (CIU-256), so a bundle below that floor
-installs and then fails every `init`.
+installs and then fails every `init`; and `7.31.0` lets a NATIVE install adopt
+another project's `PHYSICAL_REPO_ROOT`/`INSTANCE_ID` from a
+`devcontainer.local_folder` label (CIU-257), which is the deployment shape
+`get.py install` produces.
 
 ## Before you change behaviour
 
