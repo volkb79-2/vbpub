@@ -4482,3 +4482,46 @@ pid it did not start.
 
 **Interim rule:** the observed loop is still running and is NOT ours to kill by pattern. Any
 future report of it should name the pid and its recorded start ticks, and the operator decides.
+
+## AGC-68 — every help EXAMPLES line for `agctl pi` names a subcommand that does not exist, so the three documented invocations all exit 2
+
+**State:** OPEN, MEASURED 2026-12-18 while probing a route (`agctl pi check --registry … --json` →
+`rc=2`, `[ERROR] agctl pi: unrecognized arguments: check`) · **Severity:** low (nothing is broken,
+but the only examples a caller is given do not run, and a controller probing account readiness
+follows them because help is the authority it has) · **Owner:** vbpub-agctl · **Links:**
+`agctl/src/agctl/cli.py:1239-1241` (the `examples=` tuple on the `pi` VerbSpec), the `pi` verb's own
+help renderer (examples are printed verbatim, so an example is never executed to check it)
+
+**Measured.** All three printed examples fail:
+
+```text
+"agctl pi check"
+"agctl pi check --json"
+"agctl pi check --account pi:openai-codex-github2"
+```
+
+`agctl pi` takes NO positional subcommand. The working invocation is the bare verb —
+`agctl pi --registry <path> --json` — which returns `{"schema": "agctl-pi-check/1", "accounts":
+[…6 accounts…]}` and is what resolved the route for this session's dispatch
+(`pi:openai-codex-github2` → `status: ready, auth_type: oauth`).
+
+**Why this is residue of AGC-8 and not a new feature.** AGC-8 (CLOSED 2026-12-15) built `pi`
+readiness and its entry's own prose cites `agctl pi check --account <account>` as the shape — the
+examples were written when the verb was planned as a `pi check` SUBCOMMAND and the implemented
+verb is a bare `pi`. So the examples are stale text that the close of AGC-8 did not re-measure.
+
+**Why it costs a caller more than a typo.** The cost is asymmetric: a controller about to dispatch
+probes readiness FIRST, and the help it is handed fails with `unrecognized arguments` — which
+reads exactly like "this verb does not support that" rather than "these examples are wrong". I
+spent three calls on it, including one misread that looked like a probe returning help.
+
+**The fix (one line, but it needs its own witness).** Correct the three examples to the bare verb
+and assert that EVERY example in the verb registry RUNS — a test that parses `examples` out of each
+`VerbSpec` and executes each against `--help`-neutral arguments is the durable form, because the
+defect class is "an example was never executed". That test is worth more than the three edits: it
+catches the next verb whose examples drift too. If a registry-wide execution test is too wide for
+this unit, at minimum pin `pi`'s three examples to a subprocess run asserting `rc != 2`.
+
+**Not to be done here:** this is NOT a reason to ADD a `check` subcommand. The bare verb works and
+`agctl pi check` appearing in AGC-8's prose is the part that should be corrected, with the entry
+keeping its CLOSED state.
