@@ -57,6 +57,7 @@ from . import diagnose
 from . import engine
 from . import governance as governance_mod
 from . import hosts as hosts_pkg
+from . import mode_record
 from . import procutil
 from . import selection_record
 from . import warn_policy
@@ -3004,6 +3005,52 @@ def _own_root_empty_selection_remedy(
     )
 
 
+def mode_repeat_refusal_preflight(
+    repo_root: Path,
+    profile: profiles_pkg.Profile,
+    selection: list[dict],
+    *,
+    mode_name: Optional[str],
+) -> None:
+    """CIU-255 — refuse a completed one-time mode BEFORE this run's first stack starts.
+
+    ``engine.main_execution`` evaluates the same refusal (S7.12) before THAT
+    stack's own first Docker mutation, which is what makes ``ciu up --dir``
+    safe. Profile mode runs one ``main_execution`` per selected stack, so that
+    per-stack placement lets stack 1 start and THEN refuse on stack 2, leaving
+    the operator a partial run plus a config refusal. This is the CIU-200 /
+    CIU-141 shape applied to the CIU-249 question: ask it for EVERY stack that
+    will be deployed first, then refuse before the first one starts.
+
+    The mode is resolved ONCE for the whole selection, from the root's own
+    rendered global config (``[deploy.modes.<name>]`` is a root declaration).
+    A shipped stack renders no CIU template, so no mode selects it and no mode
+    is repeated there — the engine says the same thing per stack.
+
+    The refusal names every offending stack, so a multi-stack run reports the
+    whole set in one pass instead of one stack per retry. ``--dry-run`` is
+    refused too: the command itself is the repeat (the engine's rule).
+    ``engine.main_execution`` KEEPS its check as the second line of defence.
+    """
+    mode = config_model.resolve_mode(profile.config, mode_name)
+    if mode is None:
+        return
+    refusals: list[str] = []
+    for entry in selection:
+        if phases_pkg.service_shipped(entry["service"]):
+            continue
+        reason = mode_record.repeat_refusal(
+            (repo_root / entry["path"]).resolve(), mode.name, mode.repeat,
+        )
+        if reason is not None:
+            refusals.append(f"{entry['path']}: {reason}")
+    if refusals:
+        raise ValueError(
+            "[CIU-255] deploy refuses before the first stack starts, so nothing "
+            "was deployed:\n" + "\n".join(refusals)
+        )
+
+
 def action_deploy(
     repo_root: Path,
     profile: profiles_pkg.Profile,
@@ -3042,6 +3089,11 @@ def action_deploy(
     ``None`` means "no flag": each stack's render applies the root's declared
     ``[deploy] default_mode``. Resolution and the unknown-mode refusal happen
     in ``main_execution``, before any Docker mutation.
+
+    CIU-255: the completed one-time mode refusal is evaluated for the WHOLE
+    selection first (:func:`mode_repeat_refusal_preflight`), so profile mode
+    cannot deploy stack 1 and then refuse on stack 2. The engine's own per-stack
+    check stays as the second line of defence.
     """
     info("=" * 60)
     info(f"DEPLOY: profile={profile.name or '(default/all)'}  dry_run={dry_run}")
@@ -3072,6 +3124,12 @@ def action_deploy(
     # S3.12 / CIU-44: one selection-facts snapshot for every render/hook of
     # this deploy — the FULL selected set, not per-stack slices.
     ciu_ctx = profiles_pkg.render_ciu_context(profile, selection)
+    # CIU-255: ask the one-time-mode question for EVERY selected stack BEFORE
+    # the first one starts. The per-stack engine check below is the second
+    # line of defence; this is what keeps profile mode atomic.
+    mode_repeat_refusal_preflight(
+        repo_root, profile, selection, mode_name=mode_name,
+    )
     # CIU-67: the GATE's budget, not `[deploy.health].timeout` (that key is
     # one probe attempt's duration). None here means "derive per container".
     default_timeout_s = resolve_gate_timeout_s(profile.config)
