@@ -1224,6 +1224,31 @@ contains "$ROOT/dup-adopt.out" "remote-gate.sh: --adopt: a run for proj:plain is
 wait "$first_pid" || fail 'the first run failed after its release'
 first_pid=
 contains "$ROOT/dup-first.out" 'verdict:  run-gate: lane' 'the first run still reports its own verdict'
+# A DIFFERENT COMMIT IS NOT A DUPLICATE (CTL-62). Gating two commits of one lane at the same time is
+# routine and the slot locks admit both, so refusing the second made the wrapper contradict its own
+# admission: it named a run the caller was not duplicating, and the caller had to --adopt past a
+# refusal that should never have fired. On the pre-fix code this exits 79.
+reset_logs; rm -f "$ROOT/release2"; mkfifo "$ROOT/ready2"
+# SHA is the FIRST commit (captured before the fixture's second commit), so the OTHER commit
+# in this repo is HEAD. Both exist and neither is an ancestor-only trick.
+OTHER_SHA=$(git -C "$ROOT/repo" rev-parse HEAD)
+if [[ $OTHER_SHA == "$SHA" ]]; then
+  skip 'a different-commit duplicate case (the fixture repo has only one commit)'
+else
+  OOM_STEP=0 FAKE_RG_RC=0 RG_READY_FIFO=$ROOT/ready2 RG_RELEASE_FILE=$ROOT/release2 RG_DONE_FIFO=$ROOT/done2 \
+    rg gate-a proj plain "$SHA" > "$ROOT/dup-sha-first.out" 2>&1 &
+  second_pid=$!
+  IFS= read -r other_runner < "$ROOT/ready2" || fail 'the sha fixture run never announced itself'
+  [[ -n $other_runner ]] || fail 'the sha fixture run announced no pid'
+  other_rc=0
+  OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj plain "$OTHER_SHA" > "$ROOT/dup-other-sha.out" 2>&1 || other_rc=$?
+  [[ $other_rc == 0 ]] || fail "a different commit of a LIVE lane exited $other_rc, expected 0 (not a duplicate)"
+  not_contains "$ROOT/dup-other-sha.out" 'REFUSED' 'a different commit must not be refused as a duplicate'
+  : > "$ROOT/release2"
+  wait "$second_pid" || fail 'the sha fixture run failed after its release'
+  second_pid=
+fi
+
 # A FINISHED run blocks nobody: re-running the same lane in the same worktree is routine.
 reset_logs
 OOM_STEP=0 FAKE_RG_RC=0 rg gate-a proj plain "$SHA" > "$ROOT/dup-after.out" 2>&1 || fail 'a re-run after a finished run was refused'
