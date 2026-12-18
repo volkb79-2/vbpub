@@ -79,7 +79,20 @@ FIRST_PARTY = frozenset({"ciu", "cli-extended"})
 # does not exist. This is not a hardening nicety: on 7.30.0 NO mode run can
 # complete, so a bundle built on it cannot install at all. `CIU_254`'s anchor
 # and `CIU_256`'s sweep are two separate reasons for the same floor.
-CIU_MODE_FLOOR = "7.31.0"
+#
+# 7.31.1 (not 7.31.0): CIU-257, filed from THIS project's native host install.
+# `_detect_physical_repo_root`'s contract-2 fallback returned the first non-empty
+# `devcontainer.local_folder` label unconditionally, so a native install at a
+# path the host mount table did not know adopted ANOTHER project's physical
+# root, INSTANCE_ID and network. Measured on the live instance: a stack at
+# /srv/wp-aio-instance resolved PHYSICAL_REPO_ROOT=/home/vb/volkb79-2/vbpub and
+# INSTANCE_ID=cmqemn, i.e. its identity belonged to a different repository. On
+# 7.31.1 the label answers only for a root it actually contains, and every other
+# label is rejected with PHYSICAL_REPO_ROOT named as the explicit override.
+# A NATIVE install (`get.py install` outside a devcontainer) is the shipped
+# entrypoint, so this floor is the difference between a correct instance
+# identity and a silently borrowed one.
+CIU_MODE_FLOOR = "7.31.1"
 MIN_AGE_DAYS = 14
 PLATFORMS = (
     "manylinux2014_x86_64",
@@ -189,8 +202,11 @@ def render_requirements(resolved: Mapping[str, tuple[str, str]]) -> str:
         "# those are met at 7.30.0. The floor is 7.31.0 for CIU-256: on 7.30.0 a `--mode`",
         "# run's residue sweep removes EVERY container it just started, so the one-shot",
         "# job dies before writing its receipt and `init` waits out its timeout with the",
-        "# stack gone. Below that floor a bundle installs and then cannot complete",
-        "# `init`. tools/bundle_wheels.py stage refuses it.",
+        "# stack gone. The floor moved to 7.31.1 for CIU-257: on 7.31.0 a NATIVE install",
+        "# at a path the host mount table does not know borrowed another project's",
+        "# PHYSICAL_REPO_ROOT and INSTANCE_ID. Below the floor a bundle installs and then",
+        "# cannot complete `init`, or completes it under a borrowed identity.",
+        "# tools/bundle_wheels.py stage refuses it.",
         "# The ciu wheel itself carries NO freshness buffer: it is a first-party tool of",
         "# this estate, fetched as the latest `ciu-v*` release. The 14-day buffer above",
         "# applies only to the third-party PyPI closure below.",
