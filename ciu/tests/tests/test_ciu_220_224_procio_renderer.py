@@ -519,18 +519,14 @@ def test_compose_watchdog_maps_to_error_and_prints_the_pre_signal_process_tree(
     assert f"  {report.tree_lines[0]}\n" in console
 
 _UNBOUNDED_EXCEPTIONS = {
-    ("cli.py", "_bake", "subprocess.run", 0): "Buildx --print preview is an unbounded captured query; bounded-drain migration is owned by CIU-233.",
     ("cli.py", "_bake", "subprocess.call", 0): "Buildx's real build inherits terminal stdio, so there is no output pipe to drain.",
     ("dev.py", "run_dev", "subprocess.call", 0): "The HMR loop inherits terminal stdio so interactive input and output stay attached.",
-    ("host_enroll.py", "_run", "subprocess.run", 0): "Host enrollment has unbounded captured probes; bounded-drain migration is owned by CIU-233.",
     ("transport_ssh.py", "_ssh_exec_subprocess", "subprocess.run", 0): "SSH execution inherits terminal stdio so prompts and Ctrl-C stay attached.",
     ("transport_ssh.py", "_ssh_probe_subprocess", "subprocess.Popen", 0): "Popen has no timeout argument; this SSH probe streams empty stdin under an absolute deadline and enforces a combined output cap.",
     ("transport_ssh.py", "ssh_sync", "subprocess.run", 0): "rsync inherits terminal stdio for progress and terminal signal delivery.",
     ("transport_ssh.py", "scp_file", "subprocess.run", 0): "scp inherits terminal stdio for progress and terminal signal delivery.",
-    ("worktree.py", "_git", "subprocess.run", 0): "The worktree Git adapter is an unbounded captured query; bounded-drain migration is owned by CIU-233.",
     ("worktree.py", "_generate_env_in", "subprocess.run", 0): "Env generation inherits terminal stdio to preserve the child verb's I/O contract.",
     ("worktree.py", "_run_cleanup_child", "subprocess.run", 0): "Non-JSON cleanup inherits terminal stdio so the child owns its visible output.",
-    ("worktree.py", "_run_cleanup_child", "subprocess.run", 1): "JSON cleanup has an unbounded capture; bounded-drain migration is owned by CIU-233.",
     ("worktree.py", "_run_child", "subprocess.run", 0): "Worktree start inherits terminal stdio to preserve the child's signal and output contract.",
     ("workspace_env.py", "_detect_physical_repo_root", "subprocess.run", 0): "Physical-root detection is an unbounded Docker capture; bounded-drain migration is owned by CIU-233.",
     ("workspace_env.py", "_detect_host_mdt_tmp", "subprocess.run", 0): "Host temp-path detection is an unbounded Docker capture; bounded-drain migration is owned by CIU-233.",

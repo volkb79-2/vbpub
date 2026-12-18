@@ -39,6 +39,8 @@ from pathlib import Path
 from .hosts import load_hosts, resolve_hosts_file, write_host_row
 from .secrets.materialize import host_secret_store
 
+from . import procutil
+
 #: ciu's own release coordinates — the SAME values as this repo's `cmru.toml`
 #: `[github]` / `[project].prefix`, which is what cmru bakes into the rendered
 #: `get.py`. They are constants OF the ciu package, deliberately not read from
@@ -256,9 +258,22 @@ def _validated_fleetd_command(
     return agent_path, group, policy_path
 
 
-def _run(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
-    """``subprocess.run`` with captured text output (never shell=True)."""
-    return subprocess.run(argv, capture_output=True, text=True, **kwargs)
+# Every enrollment probe runs under a bound: an unanswered probe is this
+# module's own refusal, because its callers already have that channel and a
+# success-shaped result would let them advise the wrong remedy.
+_ENROLL_COMMAND_TIMEOUT_SECONDS = 30.0
+
+
+def _run(
+    argv: list[str], *, timeout: float = _ENROLL_COMMAND_TIMEOUT_SECONDS
+) -> subprocess.CompletedProcess:
+    """Run *argv* under a bound and capture its text output (never shell=True)."""
+    try:
+        return procutil.run_cmd(argv, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise EnrollError(
+            f"[S14.7] `{argv[0]}` did not answer within {timeout:g}s"
+        ) from exc
 
 
 def generate_key_pair(repo_root: Path, name: str, comment: str) -> tuple[Path, Path]:

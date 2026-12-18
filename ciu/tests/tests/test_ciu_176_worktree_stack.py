@@ -73,7 +73,7 @@ class TestPrimaryWithoutGeneratedFacts:
         monkeypatch.setattr(worktree, "primary_ciu_root", lambda _root: primary)
         monkeypatch.setattr(deploy, "load_global_config", lambda *_a, **_kw: {})
         monkeypatch.setattr(
-            cli.subprocess, "run",
+            cli.procutil, "run_cmd",
             lambda *_a, **_kw: subprocess.CompletedProcess([], 0, "{}", ""),
         )
         monkeypatch.setattr(image_isolation, "bake_scoped_tags", lambda *_a, **_kw: {"app:dev-id"})

@@ -30,6 +30,7 @@ import shutil
 import stat
 import struct
 import subprocess
+from subprocess import TimeoutExpired
 import sys
 import tomllib
 from pathlib import Path
@@ -505,6 +506,16 @@ class TestKeyGenerationFailures:
             lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "boom"),
         )
         with pytest.raises(EnrollError, match=r"\[S14.7\] ssh-keygen failed"):
+            host_enroll.generate_key_pair(repo, "rs1002", "ciu@a:b")
+
+    def test_an_unanswered_probe_is_this_modules_own_refusal(
+        self, repo, monkeypatch
+    ):
+        def timed_out(argv, *, timeout):
+            raise TimeoutExpired(argv, timeout)
+
+        monkeypatch.setattr(host_enroll.procutil, "run_cmd", timed_out)
+        with pytest.raises(EnrollError, match=r"did not answer within 30s"):
             host_enroll.generate_key_pair(repo, "rs1002", "ciu@a:b")
 
     def test_ssh_keygen_failure_with_no_stderr_still_names_the_exit(
