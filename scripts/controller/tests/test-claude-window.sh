@@ -71,6 +71,10 @@ export CW_ARGV=$ROOT/argv CW_SETOPT=$ROOT/setopt
 export CW_CLAUDE_ARGV=$ROOT/claude.argv CW_CLAUDOD_ARGV=$ROOT/claudod.argv CW_CLAUDOD_ACCOUNT=$ROOT/claudod.account
 
 run() { # rest = verb argv; CW_ACCOUNT overrides the default label for one call
+  # CTL-127: the ROLE the caller was given must reach the pane beside the state values. An
+  # UNSET role passes NOTHING (never `CTX_ROLE=`, which the hook would read as no role at all).
+  local -a role_env=()
+  [[ -n ${CW_ROLE-} ]] && role_env=("CTX_ROLE=$CW_ROLE")
   : > "$CW_ARGV"; : > "$CW_SETOPT"; rm -f "$ROOT"/claude*.argv "$ROOT"/claudod.account
   env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" \
     CTL_ACCOUNT_WINDOW_CLAUDE="${CW_ACCOUNT:-anthropic:subscription}" CTL_CLAUDE_WINDOW_READY_SECONDS=5 \
@@ -78,6 +82,7 @@ run() { # rest = verb argv; CW_ACCOUNT overrides the default label for one call
     CW_CLAUDE_ARGV="$CW_CLAUDE_ARGV" CW_CLAUDOD_ARGV="$CW_CLAUDOD_ARGV" \
     CW_CLAUDOD_ACCOUNT="$CW_CLAUDOD_ACCOUNT" \
     CW_SESSION_RC="${CW_SESSION_RC:-0}" CW_DEAD="${CW_DEAD:-0}" CW_READY="${CW_READY:-1}" \
+    "${role_env[@]}" \
     bash "$CONTROLLER_DIR/claude-window.sh" --cwd "$ROOT/cwd" "$@"
 }
 has() { local w=$1; shift; local a; for a in "$@"; do [[ $a == "$w" ]] && return 0; done; return 1; }
@@ -114,6 +119,7 @@ cmd=$(pane_command)
 [[ $cmd != *"'--new'"* ]] || fail "claude was started with a flag it does not have: $cmd"
 [[ $cmd != *claude-od* ]] || fail 'claude-od ran for the subscription account'
 [[ $cmd == *'-u CLAUDE_CODE_SESSION_ID'* ]] || fail 'the caller session id was not stripped from the new window'
+[[ $cmd != *CTX_ROLE=* ]] || fail 'a pane launched with no role was still handed CTX_ROLE'
 
 # 2. Resume an id: claude --resume <id>, and no --new either.
 out=$(run --resume 1b51f133-6891-457d-a531-323b611404ef 2>"$ROOT/err2"); rc=$?
@@ -150,4 +156,35 @@ if env -i HOME="$ROOT/home" PATH="$BIN:/usr/bin:/bin" \
 fi
 has new-window "$(tr '\0' '\n' < "$CW_ARGV")" && fail 'a window was created although not inside tmux'
 
-echo "PASS claude-window: detached window + remain-on-exit, resume vs new, account route, death reported"
+# 6. CTL-127: `ctl new` prints CTX_ROLE=<project>; this launcher must FORWARD it into the pane
+#    env, so the SessionStart/forced-yield hook derives the role's OWN plan path (AGC-43).
+# (CW_DEAD=0: a prefix assignment on a FUNCTION call persists in this shell, so case 4's
+# CW_DEAD=1 would otherwise leak into this case and read a healthy pane as a death.)
+CW_ROLE=agctl CW_DEAD=0 out=$(run --name agctl 2>"$ROOT/err6"); rc=$?
+[[ $rc -eq 0 ]] || fail "role launch exited $rc: $(cat "$ROOT/err6")"
+cmd=$(pane_command)
+[[ $cmd == *"CTX_ROLE=agctl"* ]] || fail "the role did not reach the pane env: $cmd"
+
+# 7. AGC-36 item 1: `--name vbpub-<role>` IS the operator stating a role by hand. Case 6 shows an
+#    UNSET role passing nothing; the gap was that a name with the role's own documented shape still
+#    carried no role, so a Claude pane could not derive it (measured: that pane refused, while the
+#    pi path resolved). `vbpub-` is exactly the spelling `ctl new` pairs with CTX_ROLE.
+CW_ROLE= CW_DEAD=0 out=$(run --name vbpub-wp-aio 2>"$ROOT/err7"); rc=$?
+[[ $rc -eq 0 ]] || fail "vbpub-name launch exited $rc: $(cat "$ROOT/err7")"
+cmd=$(pane_command)
+[[ $cmd == *"CTX_ROLE=wp-aio"* ]] || fail "a --name vbpub-<role> carried no role into the pane: $cmd"
+# NEGATIVE half, and the one that keeps this narrow: a name WITHOUT the documented prefix must
+# still carry NO role. Otherwise every pane ever named would silently claim to be a project
+# controller -- which is the misdirection AGC-41 layer 2 removed, arriving by another door.
+CW_ROLE= CW_DEAD=0 out=$(run --name plain-window 2>"$ROOT/err8"); rc=$?
+[[ $rc -eq 0 ]] || fail "plain-name launch exited $rc: $(cat "$ROOT/err8")"
+cmd=$(pane_command)
+[[ $cmd != *"CTX_ROLE="* ]] || fail "a plain window name invented a role: $cmd"
+# And the PRECEDENCE half: an explicit CTX_ROLE always WINS over the name, so a launcher that
+# already decided is never overridden by a --name someone happened to pass.
+CW_ROLE=agctl CW_DEAD=0 out=$(run --name vbpub-something-else 2>"$ROOT/err9"); rc=$?
+[[ $rc -eq 0 ]] || fail "precedence launch exited $rc: $(cat "$ROOT/err9")"
+cmd=$(pane_command)
+[[ $cmd == *"CTX_ROLE=agctl"* ]] || fail "the --name overrode an explicit CTX_ROLE: $cmd"
+
+echo "PASS claude-window: detached window + remain-on-exit, resume vs new, account route, role forwarded, name-derived role, death reported"

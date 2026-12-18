@@ -173,14 +173,22 @@ def _stub_native_pipeline(monkeypatch: pytest.MonkeyPatch, merged: dict) -> None
     monkeypatch.setattr(engine, "create_hostdirs", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(engine, "_dood_preflight", lambda *_args: None)
     monkeypatch.setattr(engine, "to_physical_path", lambda path, **_kwargs: path)
-    monkeypatch.setattr(engine.composefile, "render_configfiles", lambda *_args: [])
+    # engine.py's Step 12 call passes ``ciu_context=`` when a mode is selected
+    # (CIU-249's mode-record tests are the first single-stack callers to select
+    # one), so the double must accept keywords, not only positionals.
+    monkeypatch.setattr(
+        engine.composefile, "render_configfiles", lambda *_args, **_kwargs: []
+    )
     monkeypatch.setattr(engine.composefile, "guard_config", lambda config, _specs: config)
     monkeypatch.setattr(engine.composefile, "validate_consumption", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(engine.governance, "resolve_stack_governance", lambda *_args: None)
     monkeypatch.setattr(engine.composefile, "redact_config", lambda config, _specs: config)
     monkeypatch.setattr(engine.composefile, "generate_overlay", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(engine.composefile, "compose_process_env", lambda *_args, **_kwargs: {})
-    monkeypatch.setattr(engine.composefile, "compose_file_args", lambda *_args: ["-f", "compose.yml"])
+    monkeypatch.setattr(
+        engine.composefile, "compose_file_args",
+        lambda *_args, **_kwargs: ["-f", "compose.yml"],
+    )
     monkeypatch.setattr(engine, "compose_project_name", lambda *_args: "project-prod-stack")
     monkeypatch.setattr(engine, "guard_legacy_compose_project", lambda *_args: None)
 

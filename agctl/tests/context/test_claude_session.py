@@ -65,14 +65,14 @@ def test_clean_claude_session_emits_exact_canonical_events_and_compaction_measur
     assert assistant_lines == 4
     events = read_claude_session_events(path, " implementer ")
     assert events == [
-        {"session_id": "synthetic-claude-session", "seq": 0, "type": "session_start", "role": "implementer", "model": "synthetic-claude-model"},
-        {"session_id": "synthetic-claude-session", "seq": 1, "type": "marker", "tag": "orientation_read"},
-        {"session_id": "synthetic-claude-session", "seq": 2, "type": "request", "fresh_input": 2, "cache_read": 26577, "cache_write": 27094, "output": 5, "prompt_tokens": 53673},
-        {"session_id": "synthetic-claude-session", "seq": 3, "type": "marker", "tag": "orientation_read"},
-        {"session_id": "synthetic-claude-session", "seq": 4, "type": "request", "fresh_input": 30, "cache_read": 0, "cache_write": 0, "output": 3, "prompt_tokens": 30},
-        {"session_id": "synthetic-claude-session", "seq": 5, "type": "marker", "tag": "ready"},
-        {"session_id": "synthetic-claude-session", "seq": 6, "type": "request", "fresh_input": 200, "cache_read": 10, "cache_write": 2, "output": 11, "prompt_tokens": 212},
-        {"session_id": "synthetic-claude-session", "seq": 7, "type": "marker", "tag": "in_place_compaction"},
+        {"session_id": "synthetic-claude-session", "seq": 0, "type": "session_start", "role": "implementer", "model": "synthetic-claude-model", "is_sidechain": False},
+        {"session_id": "synthetic-claude-session", "seq": 1, "type": "marker", "tag": "orientation_read", "is_sidechain": False},
+        {"session_id": "synthetic-claude-session", "seq": 2, "type": "request", "fresh_input": 2, "cache_read": 26577, "cache_write": 27094, "output": 5, "prompt_tokens": 53673, "tool_calls": 0, "is_sidechain": False},
+        {"session_id": "synthetic-claude-session", "seq": 3, "type": "marker", "tag": "orientation_read", "is_sidechain": False},
+        {"session_id": "synthetic-claude-session", "seq": 4, "type": "request", "fresh_input": 30, "cache_read": 0, "cache_write": 0, "output": 3, "prompt_tokens": 30, "tool_calls": 0, "is_sidechain": False},
+        {"session_id": "synthetic-claude-session", "seq": 5, "type": "marker", "tag": "ready", "is_sidechain": False},
+        {"session_id": "synthetic-claude-session", "seq": 6, "type": "request", "fresh_input": 200, "cache_read": 10, "cache_write": 2, "output": 11, "prompt_tokens": 212, "tool_calls": 0, "is_sidechain": False},
+        {"session_id": "synthetic-claude-session", "seq": 7, "type": "marker", "tag": "in_place_compaction", "is_sidechain": False},
     ]
     assert sum(event["type"] == "request" for event in events) == 3
     assert read_claude_compactions(path) == [
@@ -121,7 +121,8 @@ def test_later_zero_usage_block_lines_use_the_first_members_usage(tmp_path):
     assert [event["type"] for event in events] == ["session_start", "request"]
     assert events[1] == {
         "session_id": "synthetic-session", "seq": 1, "type": "request", "fresh_input": 10,
-        "cache_read": 5, "cache_write": 1, "output": 9, "prompt_tokens": 16,
+        "cache_read": 5, "cache_write": 1, "output": 9, "prompt_tokens": 16, "tool_calls": 0,
+        "is_sidechain": False,
     }
 
 
@@ -251,8 +252,8 @@ def test_marker_in_a_user_tool_result_block_is_refused(tmp_path):
 def test_stripped_fixture_uses_redacted_content_and_normalizes_four_usage_classes():
     events = read_claude_session_events(FIXTURES / "claude-session-stripped.jsonl", "reviewer")
     assert events == [
-        {"session_id": "synthetic-claude-stripped", "seq": 0, "type": "session_start", "role": "reviewer", "model": "synthetic-claude-model"},
-        {"session_id": "synthetic-claude-stripped", "seq": 1, "type": "request", "fresh_input": 12, "cache_read": 8, "cache_write": 0, "output": 2, "prompt_tokens": 20},
+        {"session_id": "synthetic-claude-stripped", "seq": 0, "type": "session_start", "role": "reviewer", "model": "synthetic-claude-model", "is_sidechain": False},
+        {"session_id": "synthetic-claude-stripped", "seq": 1, "type": "request", "fresh_input": 12, "cache_read": 8, "cache_write": 0, "output": 2, "prompt_tokens": 20, "tool_calls": 0, "is_sidechain": False},
     ]
 
 
@@ -581,3 +582,56 @@ def test_advise_transcript_flags_are_mutually_exclusive():
          "--claude-session", str(fixture), "--role", "reviewer"]
     )
     assert status == 2 and "not allowed with argument" in error
+
+
+def test_every_canonical_event_states_its_sidechain_and_only_the_subagent_says_true():
+    # Both directions, not merely the presence of a key: the subagent's request
+    # and its marker are True, the main chain's session_start, markers and
+    # requests are False. A key hardcoded to one value fails here.
+    events = read_claude_session_events(FIXTURES / "claude-session-lifetimes.jsonl", "controller")
+    assert events[0]["is_sidechain"] is False
+    assert [event["seq"] for event in events if event["is_sidechain"] is True] == [7, 8]
+    assert [event["seq"] for event in events if event["is_sidechain"] is False] == [
+        0, 1, 2, 3, 4, 5, 6, 9, 10
+    ]
+    # On EVERY event type the reader emits, not only on requests.
+    assert {event["type"] for event in events} == {"session_start", "request", "marker"}
+    assert all("is_sidechain" in event for event in events)
+
+
+def test_a_subagent_transcript_states_the_sidechain_on_its_own_session_start(tmp_path):
+    entry = _assistant(usage=_usage())
+    entry["isSidechain"] = True
+    events = read_claude_session_events(_session_file(tmp_path, entry), "reviewer")
+    assert events[0]["is_sidechain"] is True and events[1]["is_sidechain"] is True
+
+
+def test_one_response_must_not_mix_sidechain_and_main_chain_lines(tmp_path):
+    first = _assistant(usage=_usage(), message_id="msg-1")
+    first["isSidechain"] = False
+    second = _assistant(usage=_usage(), message_id="msg-1")
+    second["isSidechain"] = True
+    with pytest.raises(ValueError, match=r"claude\.jsonl:line 2: response id:msg-1 mixes"):
+        read_claude_session_events(_session_file(tmp_path, first, second), "reviewer")
+
+
+@pytest.mark.parametrize("bad", [1, 0, "true", None])
+def test_a_non_boolean_isSidechain_is_refused(tmp_path, bad):
+    entry = _assistant(usage=_usage())
+    entry["isSidechain"] = bad
+    with pytest.raises(ValueError, match=r"claude\.jsonl:line 1: isSidechain must be a boolean"):
+        read_claude_session_events(_session_file(tmp_path, entry), "reviewer")
+
+
+def test_tool_calls_are_summed_across_one_responses_content_block_lines(tmp_path):
+    # One response written as two block lines; the tool calls belong to the
+    # response, so they are counted over the group, not per line.
+    first = _assistant(usage=_usage(), message_id="msg-1",
+                       content=[{"type": "tool_use", "name": "synthetic-tool", "input": {}}])
+    second = _assistant(usage=_usage(), message_id="msg-1",
+                        content=[{"type": "tool_use", "name": "synthetic-tool", "input": {}},
+                                 {"type": "tool_use", "name": "synthetic-tool", "input": {}}])
+    events = read_claude_session_events(_session_file(tmp_path, first, second), "reviewer")
+
+    assert events[1]["tool_calls"] == 3
+    assert events[1]["is_sidechain"] is False

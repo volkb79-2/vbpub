@@ -35,8 +35,8 @@ about 530 lines including the moved host-side scripts; `dev_profile.py` is alrea
 Python) is ported with the fleetd host agent — the reason is its design target, not a
 line budget.
 
-`ctl` is the operator entry point (verbs only: `new start resume restart job review
-send status config accounts models doctor harness`), `ctl-<noun>.sh` are tools and
+`ctl` is the operator entry point (verbs include `new start resume restart job review
+compact state send status config accounts models doctor harness`), `ctl-<noun>` backends are tools and
 `h-<harness>-<role>.sh` are the harness-bound launchers; for the A3 SAFE-ALIAS set
 they are symlinks to the existing scripts, and for the MIGRATION set (impl/review
 launchers, the claude resume helpers) the h- name is now the REAL script while the
@@ -149,6 +149,16 @@ naming them: the real state lives in the main checkout. What is state and what i
 
 `resume-read.sh <role>`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). `main` selects the distinguished coordinator slices; a project role is derived from a readable regular `<state-root>/<role>/STATE.md` (symlinks are refused). The output has a budget (`RESUME_READ_TOTAL`, default 28000 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
 
+## Prune selected STATE sections
+
+`ctl state prune --state-dir DIR --plan SELECTOR...` prints the before/after
+receipt and writes nothing. To apply, repeat the same selectors and any pointer
+options with `--apply sha256:<plan-id>` copied from that receipt. The cap is
+advisory and the caller names every section; the verb never chooses a victim.
+Selectors and pointer replacement rules are documented in the
+[design guide](docs/DESIGN-GUIDE.md#planned-multipart-state-pruning), with a
+[copyable example](docs/CONSUMERS.md#prune-state-sections).
+
 Every project-role slice includes its `HANDOFF.md` — the newest `## RESUME HERE #N` block or a
 `MISSING` header — because the file decides, not a list of role names; a hard-coded handoff list
 silently dropped a project trove's file. "Newest" means the **highest-numbered** block, so a
@@ -168,7 +178,10 @@ project role.
 
 `ctl new <project> --account <registered-label>` creates the shipped STATE
 skeleton and prints a copy-pasteable Claude launch only when live login is
-confirmed. Anthropic labels are checked with `claude auth status --json` in the
+confirmed. The launch line exports the state root for the reader and the hook
+AND `CTX_ROLE=<project>`: `claude-window.sh` forwards the role into the pane, so
+the SessionStart/forced-yield hook permits that role's OWN
+`<state>/<role>/plan.yaml` rather than main's. Anthropic labels are checked with `claude auth status --json` in the
 registered config home. Open Design gateway labels report `login: unknown` and
 are refused because no live identity probe exists; registration and local key
 readiness are not authentication. See the
@@ -1557,15 +1570,26 @@ cannot be read is not waited on: exit 75 at once, `not admitted (memory PSI unre
 ## Run one lane on a remote gate worker
 
 ```bash
-scripts/controller/remote-gate.sh <host-alias> <project-dir> <lane> <commit-or-branch> [--base <ref>] [-- extra run-gate args]
+scripts/controller/remote-gate.sh <host-alias> <project-dir> <lane> <commit-or-branch> [--base <ref>] [--adopt] [-- extra lane args]
 ```
+
+The `[-- extra lane args]` pass-through is the LANE's argv and needs ONE `--`: the rendered host job inserts
+run-gate's own end-of-options marker in front of those words, so `... -- --shard 2/8` delivers `--shard` to the
+LANE's command flags (`accepts_args` lanes) instead of to run-gate's option parser. The older two-marker spelling
+(`... -- --base X -- --shard 2/8`) means exactly the same thing — every leading `--` in the pass-through is stripped
+by the wrapper and again by the runner — so both resolve to the same `EXTRA` array and the same argv (AGC-54); see
+[why the separator belongs to the job](docs/DESIGN-GUIDE.md#why-the-pass-through-separator-belongs-to-the-rendered-job-not-to-the-caller).
+Every word after `--` is a lane word; run-gate's own options are the named options here (`--base`).
+`CONTROLLER_REMOTE_DRYRUN=1` prints that array and the argv (`remote-gate.sh: EXTRA [...]`,
+`remote-gate.sh: run-gate argv: <...>`) so a wrong pass-through is visible without a launch.
 
 `remote-gate.sh` is the guard-checked, commit-pinned, slot-admitted wrapper
 around `scripts/netcup/runner/remote-gate.py`. It resolves the commit in the
 controller checkout, runs the provider identity check from the host table,
-admits the lane by weight into k of N flock slots (declared
-`resources.memory`, measured peak from `remote-gate-weights.tsv`, else one
-slot), builds a throwaway detached worktree under `CONTROLLER_HOME`, runs the
+admits the lane by weight into k of N flock slots on TWO resources (memory:
+declared `resources.memory`, measured peak from `remote-gate-weights.tsv`, else
+one slot; CPU: measured demand, see below), builds a throwaway detached worktree
+under `CONTROLLER_HOME`, runs the
 lane and writes `$CONTROLLER_LOGS_DIR/<run>.log` with a binding line
 `run-gate.commit=<sha>` plus the copied verdict JSON files. A created run record
 succeeds only when this invocation pinned a PASS for its lane (or exact shard)
@@ -1576,7 +1600,9 @@ records return the runner's non-zero code, or 1 if it returned zero, with three
 exceptions applied BEFORE that rule: lane-local OOM is 76, an unbound PASS is 3,
 and a verified unknown-lane refusal is 2. Exit codes also include 2 for usage/refusal, 3
 for identity or transport failure, an unbound PASS, or no run record despite rc
-0, 75 for slots or PSI busy, and 76 `INCONCLUSIVE-OOM` **only** with lane-local
+0, 75 for slots or PSI busy, 79 for a LIVE run already holding this
+`(project_dir, lane)` in this controller (pass `--adopt` to launch anyway),
+and 76 `INCONCLUSIVE-OOM` **only** with lane-local
 anchored evidence **and a nonzero runner status** — an ERROR verdict whose own
 line carries both `cgroup resource event during execution` and
 `memory.events oom_kill +`, with the runner having exited nonzero (at rc 0 that
@@ -1593,6 +1619,53 @@ Every setting
 is a `CONTROLLER_REMOTE_*` variable in
 [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md); `CONTROLLER_REMOTE_GATE_HOSTS`
 is required. The weights sample is `remote-gate-weights.tsv.example`.
+
+Admission weighs MEASURED CPU demand, never the declared cap. The CPU term
+comes from the optional third column of the weights table, else the project's
+committed `run-gate.footprint.json` at the resolved commit
+(`lanes.<lane>.cpu_cores.avg_median`, falling back to the named `max`), weighed
+against `CONTROLLER_REMOTE_CPUS` (the host's own core count, refused when it
+cannot hold one core per slot); the slot count is `max(memory, cpu)`.
+`resources.cpus` is never read: it is the environment cap every lane shares and
+it overstates real demand about 3x, so weighing it would over-serialise a
+campaign. A lane with no measurement adds no CPU term and the admission line
+SAYS so (`cpu unmeasured (...: memory decides; record it with run-gate
+footprint <lane> --write)`), never a silent zero. See the [design
+rationale](docs/DESIGN-GUIDE.md#why-admission-weighs-measured-cpu-and-why-a-duplicate-is-refused).
+
+**A second launch of the same lane in the same project directory is REFUSED,
+not adopted.** run-gate keys its in-flight record by `(project_dir, lane)` and
+a second caller FOLLOWS the first one there instead of starting its own
+container, so both callers stream one live log and the duplicate looks exactly
+like success. Before admission the wrapper writes a claim
+(`$CONTROLLER_HOME/remote-gate-claims/<run>.json`: host, project directory,
+lane, commit, owner pid and that process's start time, its pid namespace, the
+boot id, and `finished_utc`+`rc` once it ends) and refuses with **exit 79** when
+another claim for the same `(project_dir, lane)` is LIVE, naming the run, its
+owner and the escape. A claim is live while it has no `finished_utc` and its
+owner either provably still runs or CANNOT be resolved from here: a pid from
+another pid namespace or another boot reads UNKNOWN and counts as live
+(fail-closed — calling it dead would certify a death nobody observed), a
+same-namespace absent pid or a reused pid number reads dead and blocks nobody,
+and a finished claim blocks nobody, because re-running one lane is routine.
+`--adopt` launches anyway and says which live run it shares.
+
+**Liveness is a worker heartbeat, not lane output.** The controller `suite`
+lane prints nothing for an idle half hour by construction (RG-326), so silence
+is not evidence of a wedge. The host job writes `<utc> phase=<phase> pid=<pid>`
+into the run's `heartbeat` every 10 s, and the wrapper reads it every
+`CONTROLLER_REMOTE_HEARTBEAT_S` while it runs, keeping a record in
+`$CONTROLLER_HOME/remote-gate-liveness/<run>.heartbeat` (copied into the run
+directory as `heartbeat` while it runs and once more after). Its `state` is one
+of `working` (the stamp advanced), `stalled` (the SAME stamp for
+`CONTROLLER_REMOTE_HEARTBEAT_STALL_READS` consecutive reads, one stderr line per
+`STALL_READS` unchanged reads), `absent` (no heartbeat written yet) and
+`unreachable` (the read itself failed — a different fact from a dead worker, and
+never reported as stalled). Stall is counted in READS, never in seconds. The
+final log and the stdout `liveness:` line print the summary
+(`worker heartbeat present (phase lane, working), unchanged for 0 of 4 read(s)`)
+and the record path.
+
 Run names have the form `rgw-<UTC-second>-p<PID>-<lane>-<host>`, truncated to
 60 characters after the PID so same-second launches remain distinct. The
 runner writes directly into the public reader directory,

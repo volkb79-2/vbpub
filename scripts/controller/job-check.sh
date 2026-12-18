@@ -48,6 +48,32 @@ while (( $# )); do
   esac
 done
 [[ $run =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $run != *..* ]] || { echo "invalid run name" >&2; exit 2; }
+# THE RUN DECIDES ITS OWN TRAILER, not the caller (AGC-33 want 3, AGC-53). `route` is still a
+# required argument, but it is now a PROVENANCE NOTE for a run that records neither a model nor a
+# route shape, and a CHECK against the run's own records otherwise: a caller who passes the
+# friendlier vocabulary (`deepseek-pi-github2` for a run that launched `openai-codex-github2`) gets
+# the run's answer, not theirs. The records are read beside the other name-owned files.
+#   * `<run>.model`   -- the model THIS launch selected (AGC-53). Best evidence: it maps through
+#     `trailer_shape_from_model` onto `review_trailer`, so RECORDED MODEL is compared with the
+#     COMMIT TRAILER. `unknown` or an unmapped model REFUSES the trailer audit by name.
+#   * `<run>.route`   -- absent a a model record (runs launched before it existed). A
+#     subscription route refuses here too, because its model is the agent dir's fact, not the route's.
+#   * neither record   -- the caller's route is the only evidence left, and the audit says so.
+trailer_source='caller'
+run_model_file=$CONTROLLER_RUNS_DIR/$run.model
+run_route_file=$CONTROLLER_RUNS_DIR/$run.route
+if [[ -r $run_model_file ]]; then
+  recorded_model=$(head -n 1 "$run_model_file" 2>/dev/null | tr -d '\r')
+  trailer_source='model'
+else
+  recorded_model=''
+fi
+if [[ -r $run_route_file ]]; then
+  recorded_route=$(head -n 1 "$run_route_file" 2>/dev/null | tr -d '\r')
+else
+  recorded_route=''
+fi
+
 probe_run_lock() {
   # $1 the run name's lock file. Sets lock_state to `held` (a wrapper holds the
   # name right now), `free` (nobody does) or `unknown` (the file cannot be
@@ -93,33 +119,88 @@ PY
 }
 
 red=0
-case $route in
-  luna)
-    trailer_mode=single
-    trailer='Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>'
-    ;;
-  sol)
-    trailer_mode=single
-    trailer='Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>'
-    ;;
-  deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode)
-    trailer_mode=single
-    trailer='Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>'
-    ;;
-  claude)
-    trailer_mode=single
-    trailer='Co-Authored-By: Claude Code <noreply@anthropic.com>'
-    ;;
-  any)
-    trailer_mode=allowed_set
-    trailer_pattern='Co-Authored-By: (Codex (gpt-6-luna|gpt-6-sol|deepseek-v4.1-flash)|Claude [A-Za-z0-9. ]+) <noreply@(openai|anthropic)\.com>'
-    ;;
-  none)
-    trailer_mode=none
-    trailer=''
-    ;;
-  *) echo "unknown route: $route" >&2; exit 2 ;;
-esac
+# WHICH trailer this run must carry, decided by the RUN's own record when it has one (AGC-33 want 3,
+# AGC-53). A recorded model is mapped through `lib.sh`'s `trailer_shape_from_model` and its shape
+# rendered by `review_trailer`, so the audit compares RECORDED MODEL with the COMMIT TRAILER instead
+# of restating a value the caller (or the brief) chose. `any` and `none` remain caller-controlled:
+# they say "accept this set" or "audit nothing", which is not a claim about which model ran.
+trailer_mode=''
+trailer=''
+trailer_pattern=''
+trailer_shape=''
+# The allowed-set pattern for `any`, defined ONCE. `mutate-sources.py` targets each anchor
+# exactly once and refuses a source where its text occurs twice; two copies (one per
+# branch) orphaned `job-check-any-claude-trailer.sh` and `job-check-any-sol-trailer.sh`
+# with `expected one mutation target, found 2` -- measured 2026-12-18.
+trailer_pattern_any='Co-Authored-By: (Codex (gpt-6-luna|gpt-6-sol|deepseek-v4.1-flash)|Claude [A-Za-z0-9. ]+) <noreply@(openai|anthropic)\.com>'
+trailer_source_note='caller route (the run records neither .model nor .route)'
+if [[ $trailer_source == model ]]; then
+  if trailer_shape=$(trailer_shape_from_model "$recorded_model"); then
+    trailer=$(review_trailer "$trailer_shape") || { echo "no trailer for shape '$trailer_shape'" >&2; exit 2; }
+    case $route in
+      any|none)
+        # The caller asked for a SET or for nothing. A model record cannot be used to check a set
+        # (the set legitimately contains other trailers) and must not be used to check `none`,
+        # so the designation stays the caller's. BUT the MAPPED evidence has to survive: the block
+        # below falls through to the route case, and without the two lines here it read
+        # `audit_route=openai-codex-github2` and REFUSED a run whose model it had just mapped --
+        # claiming that model "is not recorded for this run" when it was. Measured 2026-12-17:
+        # `job-check.sh <run> <wt> any` refused a run whose `.model` said `gpt-6-luna`.
+        trailer_mode='' ;;
+      *) trailer_mode=single; trailer_source_note="run's recorded model '$recorded_model'" ;;
+    esac
+  elif [[ $route == any || $route == none ]]; then
+    :  # an unknown model does not override an explicit set/none request
+  else
+    # A model this map does not know, or an `unknown` record. The audit cannot honestly name a
+    # trailer, so it names WHICH and refuses instead of guessing (AGC-53's fail-closed rule).
+    echo "trailer audit REFUSED: run $run recorded model '$recorded_model' at launch, and no trailer shape is known for it -- refusing rather than guessing a trailer the run may not justify (AGC-53)" >&2
+    trailer_mode=refused
+    red=1
+  fi
+fi
+if [[ -z $trailer_mode && -n $trailer ]]; then
+  # The run RECORDED a model and it MAPPED, and the caller asked for a set (`any`) or for nothing
+  # (`none`). That is not a failure to identify the model -- the identification SUCCEEDED above and
+  # `$trailer` holds its answer. Fall through to the caller's own mode, never to the route case,
+  # because the route case would refuse `openai-codex-*` on the false premise that the model is
+  # unknown. `$trailer` is then the run's evidence and the caller's set/none still governs.
+  trailer_source_note="run's recorded model '$recorded_model' -> $trailer_shape (audited against the caller's '$route' mode)"
+  case $route in
+    any)
+      trailer_mode=allowed_set
+      trailer_pattern=$trailer_pattern_any ;;
+    none) trailer_mode=none ;;
+    *) echo "job-check: recorded model '$recorded_model' maps to '$trailer_shape', but the caller asked for '$route'; pass any|none or the matching single route" >&2; exit 2 ;;
+  esac
+fi
+if [[ -z $trailer_mode ]]; then
+  # NO model record, or one this map does not know. A run that recorded a ROUTE still gets audited,
+  # but a subscription route cannot be: its model is the AGENT DIR's fact, not the route's, so
+  # `openai-codex-*` refuses by name here rather than exiting `unknown route` (which reads as
+  # "this route does not exist").
+  audit_route=${recorded_route:-$route}
+  [[ $trailer_source == model ]] || [[ -z $recorded_route ]] || trailer_source_note="run's recorded route '$recorded_route'"
+  case $audit_route in
+    luna|sol|claude|deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode)
+      trailer=$(review_trailer "$audit_route") || { echo "no trailer for route '$audit_route'" >&2; exit 2; }
+      trailer_mode=single
+      ;;
+    openai-codex-*)
+      echo "trailer audit REFUSED: run $run is on subscription route '$audit_route', whose model comes from the agent dir's settings.json and is not recorded for this run -- job-check cannot name the trailer that route implies, so it refuses rather than auditing the one the BRIEF asserted (AGC-53)" >&2
+      trailer_mode=refused
+      red=1
+      ;;
+    any)
+      trailer_mode=allowed_set
+      trailer_pattern=$trailer_pattern_any
+      ;;
+    none)
+      trailer_mode=none
+      ;;
+    *) echo "unknown route: $audit_route" >&2; exit 2 ;;
+  esac
+fi
 run_file=$CONTROLLER_RUNS_DIR/$run.jsonl
 done_file=$CONTROLLER_RUNS_DIR/$run.done
 receipt_file=$CONTROLLER_RUNS_DIR/$run.review
@@ -518,7 +599,11 @@ else
   if [[ -n $(git -C "$worktree" status --short 2>/dev/null) ]]; then
     echo 'DIRTY WORKTREE:'; git -C "$worktree" status --short | head -5; red=1
   fi
-  if [[ $trailer_mode != none && $ahead != unknown ]]; then
+  if [[ $trailer_mode == refused ]]; then
+    # The refusal was announced above; the audit is skipped on purpose and `red` is already 1. Saying
+    # so here keeps the transcript honest about WHY no trailer lines follow.
+    echo "trailer audit skipped for $run: the run cannot be mapped to one trailer (see the refusal above)"
+  elif [[ $trailer_mode != none && $ahead != unknown ]]; then
     commits=$(git -C "$worktree" rev-list "$base..HEAD" 2>/dev/null) || { echo "COMMIT RANGE UNREADABLE: $base..HEAD"; commits=''; red=1; }
     bad=0
     while IFS= read -r commit; do
@@ -540,7 +625,10 @@ else
         bad=1
       fi
     done <<< "$commits"
-    if (( bad == 0 )); then echo "trailers OK (all commits incl. merges: $route)"; else red=1; fi
+    if (( bad == 0 )); then
+      echo "trailers OK (all commits incl. merges: $route)"
+      echo "trailer evidence: $trailer_source_note"
+    else red=1; fi
   fi
   if [[ $ahead =~ ^[0-9]+$ ]] && (( ahead > 0 )); then
     gate_log=''
@@ -564,19 +652,49 @@ bound = bool(re.search(
 ))
 # A1: bind the LANE, not "some lane". Each line is (lane, verdict). When the caller
 # names a lane, only that lane's own verdict line may decide; another lane's PASS at
-# the same commit is a different claim. run-gate's shard form (`<lane>.shardKofN`)
-# belongs to the same lane and stays acceptable.
+# the same commit is a different claim.
+#
+# A SHARD is NOT that lane's verdict (REVIEW-2026-12-14 holistic, BLOCKING 1). The
+# product says so itself: `remote-gate.sh:1038` prints `SHARD PASS (not a full-run
+# PASS; ...)` and `:979` sets that marker only when the lane name is `<lane>.shardKofN`.
+# Accepting a shard here let a one-shard PASS certify a deliverable that requires the
+# WHOLE lane. A shard verdict is therefore REJECTED by name, with its own message, rather
+# than filtered out silently -- a silent filter would read as "no verdict" and let the
+# reader think the lane simply had not run.
 verdicts = re.findall(
     r"(?im)^\s*run-gate:\s*lane\s+'([^']*)'[^\r\n]*\bverdict\s+([A-Z][A-Z_]*)\b",
     text,
 )
+shard_seen = ""
 if want_lane:
-    def same_lane(name):
-        return name == want_lane or re.fullmatch(
-            re.escape(want_lane) + r"\.shard[0-9]+of[0-9]+", name) is not None
-    verdicts = [(n, v) for (n, v) in verdicts if same_lane(n)]
+    def lane_forms(name):
+        """'full' for the requested lane itself, 'shard' for its shard form, '' otherwise."""
+        if name == want_lane:
+            return "full"
+        if re.fullmatch(re.escape(want_lane) + r"\.shard[0-9]+of[0-9]+", name) is not None:
+            return "shard"
+        return ""
+
+    full = [(n, v) for (n, v) in verdicts if lane_forms(n) == "full"]
+    if full:
+        verdicts = full
+    else:
+        # No full-lane verdict. Say so explicitly when the only same-lane evidence is a
+        # shard, and refuse: a shard covers one slice of the work.
+        shard_ones = [(n, v) for (n, v) in verdicts if lane_forms(n) == "shard"]
+        if shard_ones:
+            shard_seen = shard_ones[-1][0]
+        verdicts = shard_ones
 final_verdict = verdicts[-1][1].upper() if verdicts else ""
 passed = final_verdict == "PASS"
+if shard_seen and final_verdict == "PASS":
+    # The only same-lane PASS is a SHARD's. It covers one slice, so it cannot certify the
+    # deliverable; the product itself calls it `SHARD PASS (not a full-run PASS)`.
+    print(
+        f"GATE EVIDENCE SHARD ONLY: the only PASS for lane {want_lane} is "
+        f"{shard_seen}, a shard of it, which is not a full-run PASS"
+    )
+    passed = False
 # A1: the project dir is a fact only when the log names it. Two published shapes carry
 # it -- the wrapper header `lane=<project-dir>:<lane>` and run-gate's own docker argv
 # label `run-gate.project=<name>`. Neither is universal, so an ABSENT project is

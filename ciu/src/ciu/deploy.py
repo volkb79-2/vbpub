@@ -70,6 +70,7 @@ from .config_constants import (
     GLOBAL_CONFIG_INSTANCE_OVERRIDES,
     GLOBAL_CONFIG_RENDERED,
     INSTANCE_GENERATED_FACTS,
+    CIU_COMPOSE_OUTPUT,
     SHIPPED_COMPOSE,
     STACK_CONFIG_DEFAULTS,
     STACK_CONFIG_RENDERED,
@@ -90,6 +91,7 @@ from .workspace_env import (
     WorkspaceEnvError,
     bootstrap_env_init,
     bootstrap_workspace_env,
+    refuse_offline_gid,
     enforce_standalone_root,
     ensure_workspace_network,
     generated_facts_path,
@@ -394,6 +396,31 @@ def render_selected_stacks(
         if phases_pkg.service_shipped(entry["service"]):
             continue
         stack_dir = (repo_root / rel).resolve()
+        # CIU-244: a stack directory that carries only the GENERATED files has
+        # nothing to re-render, and `render_stack` would fail with a bare
+        # `FileNotFoundError` naming one filename. Name the situation instead:
+        # this is what a converted compose stack looks like when only the
+        # renders were kept, and it goes stale silently because every later
+        # verb reads those renders as if they were source.
+        if not (stack_dir / STACK_CONFIG_DEFAULTS).is_file():
+            generated = sorted(
+                name
+                for name in (STACK_CONFIG_RENDERED, CIU_COMPOSE_OUTPUT)
+                if (stack_dir / name).is_file()
+            )
+            if generated:
+                raise ValueError(
+                    f"[CIU-244] selected stack {rel!r} is a RENDERED-ONLY stack "
+                    f"directory: it holds {', '.join(generated)} (GENERATED "
+                    "outputs) and no "
+                    f"{STACK_CONFIG_DEFAULTS} (the committed SOURCE template "
+                    "that every render reads). Renders are gitignored and are "
+                    "rewritten from source on every run, so this stack cannot "
+                    "be re-rendered and would go stale. Add the source files: "
+                    f"{STACK_CONFIG_DEFAULTS} (required) and, if you want a "
+                    "compose render at all, the compose template beside it; "
+                    "then delete the stale renders and run `ciu check --dir .`."
+                )
         rendered[rel] = config_model.render_stack(
             stack_dir,
             global_config=profile.config,
@@ -403,13 +430,100 @@ def render_selected_stacks(
     return rendered
 
 
+def _explicit_stack_relative(repo_root: Path, selector: str) -> str:
+    """An explicit ``--dir`` as a repo-relative stack path, or the ``[S10]`` refusal.
+
+    CIU-246/CIU-242 (R1): the ONE place an explicit path is measured against the
+    CIU root, so ``down --dir``, ``clean --dir`` and ``status --dir`` refuse a
+    path outside this root with one identical message instead of three
+    near-copies. The selector may be absolute (a CLI-resolved ``--dir``) or
+    already repo-relative (a direct caller).
+    """
+    repo_root = Path(repo_root).resolve()
+    candidate = Path(selector)
+    candidate = (
+        candidate.resolve() if candidate.is_absolute() else (repo_root / candidate).resolve()
+    )
+    try:
+        return candidate.relative_to(repo_root).as_posix()
+    except ValueError as exc:
+        raise ValueError(
+            f"[S10] --dir {selector!r} must select a stack below CIU root {repo_root}"
+        ) from exc
+
+
+def _explicit_stack_entry(repo_root: Path, selector: str) -> dict:
+    """The ONE-entry selection an explicitly spelled ``--dir`` names (R1).
+
+    CIU-246/CIU-242: an explicit path IS an explicit one-stack selection. The
+    profile is what a BARE invocation deploys; it is not an authority over a
+    path the caller spelled out by hand, so a stack the active profile omits is
+    still selectable — and must therefore also be stoppable, cleanable and
+    reportable.
+
+    The entry is measured on disk, never guessed: a directory holding the
+    committed ``docker-compose.yml`` and no CIU stack defaults is a SHIPPED
+    stack (S8.5), which has no render inputs, and both
+    :func:`resolve_identities` and :func:`action_clean` branch on that flag.
+    """
+    stack_dir = (repo_root / selector).resolve()
+    if not stack_dir.is_dir():
+        raise ValueError(
+            f"[S10] --dir {selector!r} names no stack directory below CIU root "
+            f"{repo_root}: {stack_dir} does not exist"
+        )
+    name = Path(selector).name
+    service: dict = {"path": selector, "name": name, "enabled": True}
+    if not (stack_dir / STACK_CONFIG_DEFAULTS).is_file() and (
+        stack_dir / SHIPPED_COMPOSE
+    ).is_file():
+        service["shipped"] = True
+    return {
+        # A pseudo-phase keeps the entry shape every consumer already reads; one
+        # explicit stack has no declared phase of its own.
+        "phase_num": 0,
+        "phase_key": "explicit",
+        "path": selector,
+        "name": name,
+        "service": service,
+    }
+
+
+def single_stack_selection(
+    repo_root: Path, selector: str, profile: profiles_pkg.Profile,
+) -> list[dict]:
+    """The ONE-entry selection an explicit ``--dir`` names (CIU-242, R1).
+
+    Shared by ``clean --dir`` and the ``status --dir`` report so the three
+    ``--dir`` verbs cannot disagree about what ``--dir`` selects: they all
+    resolve it here, through the same ``[S10]`` refusal for a path outside the
+    root that ``down --dir`` uses.
+    """
+    repo_root = Path(repo_root).resolve()
+    return _resolve_identity_stack_paths(
+        repo_root,
+        build_selection(profile),
+        _explicit_stack_relative(repo_root, selector),
+        explicit=True,
+    )
+
+
 def _resolve_identity_stack_paths(
-    repo_root: Path, selection: list[dict], selector: str | None,
+    repo_root: Path, selection: list[dict], selector: str | None, *,
+    explicit: bool = False,
 ) -> list[dict]:
     """Resolve an optional ``ciu resolve --stack`` selector exactly.
 
     A full repo-relative path is preferred. A basename is accepted only when
     it names one selected stack; ambiguous basenames are never guessed.
+
+    *explicit* (CIU-246/CIU-242, R1) says the selector came from an explicit
+    ``--dir``: an exact match still wins — it carries the profile's own
+    ``shipped``/phase facts for that stack — and a path the selection does not
+    list becomes a ONE-entry selection from the stack directory on disk instead
+    of the ``[S18]`` refusal. ``explicit`` False keeps the selection-only
+    contract for the selection-sweeping callers (``ciu resolve --stack``, and a
+    ``--phases``-narrowed teardown), which must keep refusing.
     """
     if selector is None:
         return list(selection)
@@ -425,6 +539,8 @@ def _resolve_identity_stack_paths(
     exact = [entry for entry in selection if entry["path"] == selector]
     if exact:
         return exact
+    if explicit:
+        return [_explicit_stack_entry(repo_root, selector)]
     if "/" not in selector:
         matches = [
             entry for entry in selection
@@ -455,6 +571,7 @@ def resolve_identities(
     render_environ: dict[str, str] | None = None,
     require_closed_image_map: bool = False,
     image_map_only: bool = False,
+    explicit: bool = False,
 ) -> dict:
     """Resolve rendered service identity facts without writing files.
 
@@ -466,6 +583,13 @@ def resolve_identities(
     returned document deliberately groups services by
     repo-relative stack path so duplicate service keys in different stacks
     remain unambiguous.
+
+    ``explicit`` (CIU-246) says ``stack`` came from an explicit ``--dir``, so it
+    is an explicit ONE-stack selection rather than a selector over the profile
+    selection (R1). It is honoured only when no ``--phases`` narrowing was
+    requested: a caller that ALSO typed ``--phases`` asked for a NARROWER
+    teardown, and a narrowed teardown never widens to a stack those phases omit
+    (CIU-214), so that case keeps the ``[S18]`` refusal.
     """
     from . import composefile, image_isolation
     from .config_constants import CIU_COMPOSE_TEMPLATE, SHIPPED_COMPOSE
@@ -485,7 +609,9 @@ def resolve_identities(
         profiles_pkg.reject_groups(global_config)
         profile = resolve_profiles(global_config, profiles, environ=render_environ)
     selection = build_selection(profile) if phases is None else build_selection(profile, phases)
-    selected = _resolve_identity_stack_paths(repo_root, selection, stack)
+    selected = _resolve_identity_stack_paths(
+        repo_root, selection, stack, explicit=explicit and phases is None,
+    )
     ciu_context = profiles_pkg.render_ciu_context(profile, selection)
 
     facts: dict[str, str] = {}
@@ -936,19 +1062,26 @@ def stop_stack(
     ownership labels prove they are this checkout's are stopped (the CIU-191
     rule); the others are named and left running. A checkout with no identity
     (``_clean_owner`` None) keeps the unfiltered behaviour.
+
+    CIU-246 (R1): an EXPLICIT ``--dir`` is an explicit ONE-stack selection, so
+    this form stops what ``up --dir`` started even when the active profile does
+    not list that stack — the spelling that STARTED the stack can now STOP it.
+    CIU-231(b) is the same defect seen from inside the stack: a relative ``--dir``
+    resolves against the invocation's cwd (S1.1, at the CLI parse site), so
+    ``down --dir .`` run in that stack names THAT stack instead of the root.
+    The exemption lives in :func:`resolve_identities`'s ``explicit`` parameter
+    rather than here: WHICH stacks a selection contains is
+    ``_resolve_identity_stack_paths``'s job, and ``clean --dir`` and
+    ``status --dir`` need the same one-entry selection without going through
+    this function. R2 is untouched by it — WHAT is selectable widened; what may
+    be REMOVED is still the CIU-193 ownership-filtered set below.
     """
     repo_root = Path(repo_root).resolve()
-    stack_path = Path(selector)
-    candidate = stack_path.resolve() if stack_path.is_absolute() else (repo_root / stack_path).resolve()
-    try:
-        relative_stack = candidate.relative_to(repo_root).as_posix()
-    except ValueError as exc:
-        raise ValueError(
-            f"[S10] --dir {selector!r} must select a stack below CIU root {repo_root}"
-        ) from exc
+    relative_stack = _explicit_stack_relative(repo_root, selector)
 
     document = resolve_identities(
         repo_root, stack=relative_stack, profiles=profiles, phases=phases,
+        explicit=True,
     )
     identities = document["resolved"]["identities"]
     rows = identities.get(relative_stack)
@@ -2876,6 +3009,7 @@ def action_deploy(
     profile: profiles_pkg.Profile,
     selection: list[dict],
     *,
+    mode_name: Optional[str] = None,
     dry_run: bool,
     ignore_errors: bool,
     health_after_phase: bool,
@@ -2902,6 +3036,12 @@ def action_deploy(
     a REFUSAL too (rc 2, ``OWN_ROOT_EMPTY_SELECTION_TOKEN``, the ``--dir .``
     remedy). It used to be the rc-0 no-op, which reported success for a deploy
     that did nothing. Every other empty selection keeps the no-op.
+
+    *mode_name* (CIU-249 carve (a)) is the ``--mode`` the invocation named,
+    threaded to every stack's render (``_run_stack`` -> ``main_execution``).
+    ``None`` means "no flag": each stack's render applies the root's declared
+    ``[deploy] default_mode``. Resolution and the unknown-mode refusal happen
+    in ``main_execution``, before any Docker mutation.
     """
     info("=" * 60)
     info(f"DEPLOY: profile={profile.name or '(default/all)'}  dry_run={dry_run}")
@@ -3029,6 +3169,7 @@ def action_deploy(
                 stack_dir,
                 env=svc_env,
                 compose_profiles=compose_profiles,
+                mode_name=mode_name,
                 dry_run=dry_run,
                 update_cert_permission=update_cert_permission,
                 shipped=shipped,
@@ -3096,6 +3237,7 @@ def _run_stack(
     *,
     env: dict,
     compose_profiles: list[str],
+    mode_name: Optional[str] = None,
     dry_run: bool,
     update_cert_permission: bool,
     shipped: bool = False,
@@ -3109,6 +3251,12 @@ def _run_stack(
     ``topology_overrides``, handed to the engine so the stack render applies
     the same ``topology.*`` values preflight and ``ciu resolve`` report. A
     shipped stack renders nothing and receives none.
+
+    *mode_name* (CIU-249 carve (a)): the ``--mode`` the invocation named,
+    resolved by the engine against this root's ``[deploy.modes.<name>]``
+    declaration on every NON-shipped render. A shipped stack renders no CIU
+    template, so a mode has nothing to select there — it says so instead of
+    silently ignoring the flag.
 
     The engine restores cwd and never mutates env (S8.4). Profile env_overrides
     reach the compose process via *env*: we apply them to os.environ-derived
@@ -3129,6 +3277,14 @@ def _run_stack(
             os.environ[k] = v
     try:
         if shipped:
+            if mode_name is not None:
+                # CIU-249: a shipped stack renders no ciu template, so the mode
+                # has no file set to select. Announce it per stack rather than
+                # let a root-wide `--mode` silently skip this one.
+                warn(
+                    f"[CIU-249] mode '{mode_name}' does not apply to shipped "
+                    f"stack {stack_dir}: it renders no CIU template"
+                )
             result = engine.run_shipped(
                 working_dir=stack_dir,
                 dry_run=dry_run,
@@ -3142,6 +3298,7 @@ def _run_stack(
             )
             result = engine.main_execution(
                 working_dir=stack_dir,
+                mode_name=mode_name,
                 dry_run=dry_run,
                 yes=True,
                 update_cert_permission=update_cert_permission,
@@ -3321,6 +3478,7 @@ CHECK_STAGES: tuple[str, ...] = (
     "governance",
     "configfile",
     "registry",
+    "hooks-required",
     "hooks-load",
     "hooks-preflight",
     "compose-render",
@@ -3785,6 +3943,67 @@ def _load_hook_for_check_cached(
     return entry
 
 
+def _check_required_hooks(
+    *,
+    rel: str,
+    root_key: str,
+    merged: dict,
+    report: _CheckReport,
+) -> None:
+    """Stage ``hooks-required`` (S9.1a, CIU-226) — a required hook the MERGED
+    config no longer declares.
+
+    The defaults declare ``[<root>.required_hooks].<point>`` = the hook NAMES no
+    override may remove. *merged* is read here exactly as the deploy path reads
+    it (:func:`engine._hooks_for` / :func:`hooks_runner.run_hooks` take
+    ``merged.get(root_key, {}).get("hooks", {}).get(point, [])``), so the check
+    and the runtime cannot disagree about which hooks a stack actually has.
+
+    Why this is a whole stage of its own: the requirement is precisely the
+    thing the hook would otherwise defend, so the refusal cannot live inside a
+    hook's ``validate_config`` — an override that drops the hook drops the
+    check with it (the CIU-226 defect). It is a static finding here, so it
+    blocks both ``ciu check`` and every ``ciu up`` (S13.4c's automatic preflight).
+
+    Each finding names the HOOK and its POINT, because "required hook missing"
+    tells the operator nothing they can act on. A malformed ``required_hooks``
+    table is NOT re-reported here: ``validate_required_hooks`` already lands it
+    on the ``shape`` stage (one root cause, one finding), and this stage reads
+    defensively so a bad declaration can never turn into a traceback.
+    """
+    root_table = merged.get(root_key)
+    if not isinstance(root_table, dict):
+        return
+    required = root_table.get("required_hooks")
+    if not isinstance(required, dict):
+        return
+    hooks_table = root_table.get("hooks")
+    declared_by_point = hooks_table if isinstance(hooks_table, dict) else {}
+
+    for point, names in required.items():
+        if not isinstance(names, list):
+            continue
+        declared = declared_by_point.get(point)
+        declared_names = [str(entry) for entry in declared] if isinstance(declared, list) else []
+        for name in names:
+            if not isinstance(name, str) or not name:
+                continue
+            if name in declared_names:
+                continue
+            report.fail(
+                "hooks-required",
+                f"[S9.1a] required hook {name!r} for point {point!r} is not "
+                f"declared in the merged '{root_key}.hooks.{point}' list: the "
+                "shipped defaults require it, so an override may append to that "
+                "list but must keep this entry (S3.3 replaces a list wholesale, "
+                f"so an override that sets '{point}' restates every hook it "
+                "keeps). `ciu check` refuses the drop here because the stack's "
+                "own validator runs INSIDE that hook",
+                stack=rel,
+                hook=name,
+            )
+
+
 def _check_hooks_for_stack(
     *,
     rel: str,
@@ -3800,6 +4019,12 @@ def _check_hooks_for_stack(
     cache: dict[Path, tuple[Any, str | None]],
 ) -> None:
     """Stages 8 + 9 — load every declared hook, then call its optional preflight.
+
+    CIU-226 (``hooks-required``) runs FIRST, on the same merged root table this
+    stage reads its hook lists from: a hook the defaults require but the MERGED
+    config no longer declares is refused before anything is imported, so an
+    override cannot drop the very hook whose ``validate_config`` this stage
+    would otherwise run.
 
     Stage 8 (hooks-load): every path under ``[<root>.hooks].<point>`` is
     resolved against *stack_dir* exactly as :func:`hooks_runner.run_hooks`
@@ -3818,6 +4043,9 @@ def _check_hooks_for_stack(
     failure so one broken hook cannot abort the rest of the run.
     """
     from . import hooks_runner
+
+    # ---- stage `hooks-required` (S9.1a, CIU-226) ----
+    _check_required_hooks(rel=rel, root_key=root_key, merged=merged, report=report)
 
     hooks_table = merged.get(root_key, {}).get("hooks")
     if not isinstance(hooks_table, dict):
@@ -3928,7 +4156,9 @@ def _check_stack_config(
     report: _CheckReport,
     cache: dict[Path, tuple[Any, str | None]],
 ) -> None:
-    """Walk V8 §2.7 stages 2, 3, 5, 6, 8-12 for ONE stack, in memory only.
+    """Walk V8 §2.7 stages 2, 3, 5, 6, 8-12 for ONE stack, in memory only,
+    plus CIU-226's ``hooks-required`` stage (S9.1a), which walks the same merged
+    root table stage 8 reads its hook lists from.
 
     Stage 7 (registry) is absent here BY SCOPE, not by omission: it is a
     global-config stage that runs once in :func:`action_check` — see the
@@ -4027,6 +4257,15 @@ def _check_stack_config(
     # same values at render; `ciu check` reports it without rendering).
     try:
         config_model.validate_linked_worktree_table(merged.get(root_key, {}))
+    except ValueError as exc:
+        report.fail("shape", str(exc), stack=rel)
+
+    # CIU-226: `[<root>.required_hooks]`'s SHAPE, on the same `shape` stage its
+    # CIU-215 sibling uses (an engine Step-5 refusal too). Whether a required
+    # hook is still DECLARED after the merge is not shape — that is stage
+    # `hooks-required`, which reads the merged hook lists below.
+    try:
+        config_model.validate_required_hooks(merged.get(root_key, {}))
     except ValueError as exc:
         report.fail("shape", str(exc), stack=rel)
 
@@ -4293,7 +4532,8 @@ def action_check(
     §2.7 stages 1-6 and 8-12: render (already done by the caller), stack shape
     (S3.5/S3.7), secret directive grammar/placement (S4), the provisioning
     graph lint (unchanged from this action's original behaviour), governance
-    shape (S15.2), configfile template/schema existence (S5), hook loading
+    shape (S15.2), configfile template/schema existence (S5), the
+    required-hook lockdown (S9.1a, CIU-226), hook loading
     (S9.1/S9.2), the optional ``validate_config`` hook preflight (S9.5), the
     guarded compose render (S4.21), the leak scan (S4.22), and the
     declared-vs-consumed secret cross-check (S4.20), plus — ONCE per run, at
@@ -5175,6 +5415,39 @@ def action_status(
     return 0
 
 
+def _teardown_containers(
+    config: dict,
+    stack_projects: list[str],
+    *,
+    tagged: bool,
+    name_owner: Optional[_CleanOwner],
+    stack_scoped: bool,
+    skipped: Optional[list[tuple[str, str]]] = None,
+) -> list[str]:
+    """The containers ONE teardown pass may remove, enumerated exactly.
+
+    CIU-242 (R4): a full clean starts from the S7.8 ``{project}-{env}-*`` name
+    prefix when the deploy tags are set (S6.4). That is correct for a
+    selection-wide clean and WRONG for ``clean --dir``: the prefix is shared by
+    every stack of this checkout, so a scoped clean would reach a sibling's
+    containers. With *stack_scoped* the pass is the exact compose-project
+    enumeration — the CIU-46 path a tags-absent selection already takes — and
+    CIU-193 ownership filtering still applies through *name_owner*, because a
+    tagged compose project name is shared by every checkout with the same deploy
+    tags (R2: widening what is selectable never widens what may be removed).
+
+    Raises ValueError on daemon failure: indeterminate never folds into
+    "nothing to remove" (review B3).
+    """
+    if tagged and not stack_scoped:
+        return _matching_containers(
+            config, all_states=True, owner=name_owner, skipped=skipped,
+        )
+    return _stack_project_containers(
+        stack_projects, owner=name_owner, skipped=skipped,
+    )
+
+
 def _stack_project_containers(
     stack_projects: list[str],
     *,
@@ -5810,6 +6083,7 @@ def _clean_network_targets(
     stack_projects: list[str],
     *,
     tagged: bool,
+    stack_scoped: bool = False,
 ) -> tuple[list[str], dict[str, str], list[str], str]:
     """The identity-scoped networks a clean targets (S6.4a / CIU-43 / CIU-171).
 
@@ -5830,7 +6104,16 @@ def _clean_network_targets(
         errors.append(f"workspace identity network unresolvable (S6.4a): {exc}")
         identity_network = ""
     keep_networks: dict[str, str] = {}
-    if identity_network and not is_instance:
+    if stack_scoped:
+        # CIU-242 (R4): the workspace identity network belongs to the CHECKOUT,
+        # not to one stack — the siblings a scoped clean leaves standing are
+        # still attached to it, so it is kept and named.
+        if identity_network:
+            keep_networks[identity_network] = (
+                "workspace network of this checkout (a scoped clean leaves the "
+                "other stacks alone)"
+            )
+    elif identity_network and not is_instance:
         # CIU-171: the main workspace keeps its network only while something (the
         # devcontainer) is actually attached to it; a standalone or pushed bundle
         # has no residence to keep it for.
@@ -5853,7 +6136,9 @@ def _clean_network_targets(
         # CIU-171: a stack deployed outside the profile selection (`up --dir`, a
         # pushed bundle) owns compose networks the selection never names; the
         # tagged S7.8 prefix finds them the same way it finds its containers.
-        if tagged:
+        # A SCOPED clean must not sweep them: those networks belong to the
+        # stacks it is deliberately leaving alone (CIU-242, R4).
+        if tagged and not stack_scoped:
             sweep, sweep_kept = _tagged_project_networks(repo_root, config, stack_projects)
             for net in sweep:
                 if net not in target_networks and net not in keep_networks:
@@ -5874,6 +6159,7 @@ def _print_clean_plan(
     tagged: bool,
     owner: Optional[_CleanOwner],
     name_owner: Optional[_CleanOwner],
+    stack_scoped: bool = False,
 ) -> int:
     """Print what ``clean`` will remove and what it will leave (CIU-191).
 
@@ -5893,24 +6179,24 @@ def _print_clean_plan(
             f"root {owner.repo_root or '(unknown)'}"
         )
     try:
-        if tagged:
-            containers = _matching_containers(
-                config, all_states=True, owner=name_owner, skipped=skipped,
-            )
-        else:
-            containers = _stack_project_containers(stack_projects)
+        containers = _teardown_containers(
+            config, stack_projects,
+            tagged=tagged, name_owner=name_owner, stack_scoped=stack_scoped,
+            skipped=skipped,
+        )
     except ValueError as exc:
         error(f"plan: container enumeration failed: {exc}")
         containers, rc = [], 1
     try:
         volumes = _project_volumes_to_remove(
             config, stack_projects=stack_projects, owner=name_owner, skipped=skipped,
+            name_pass=not stack_scoped,
         )
     except ValueError as exc:
         error(f"plan: volume enumeration failed: {exc}")
         volumes, rc = [], 1
     targets, keeps, errors, identity_network = _clean_network_targets(
-        repo_root, config, stack_projects, tagged=tagged,
+        repo_root, config, stack_projects, tagged=tagged, stack_scoped=stack_scoped,
     )
     for message in errors:
         error(f"plan: {message}")
@@ -6041,6 +6327,53 @@ def _clean_global_only_root(
     return rc
 
 
+def clean_stack(
+    repo_root: Path,
+    selector: str,
+    *,
+    profiles: list[str] | None = None,
+    ignore_errors: bool = False,
+    protected_ack: bool = False,
+    dry_run: bool = False,
+) -> int:
+    """``ciu clean --dir PATH``: reset exactly ONE explicitly named stack.
+
+    CIU-242 (R4): the post-condition is a single-stack reset — that stack's
+    containers, volumes, ``vol-*`` hostdirs and rendered artifacts are removed
+    exactly as a full clean would remove them, and its SIBLINGS keep their
+    containers and volumes, so a second ``up --dir`` of the same stack starts
+    from scratch while the sibling keeps running.
+
+    The selection is :func:`single_stack_selection` — the same one-entry
+    selection ``down --dir`` stops and ``status --dir`` reports — and every
+    destructive pass is told it is scoped (:func:`action_clean`'s
+    ``stack_scoped``), because two of them are selection-sweeping by design and
+    would otherwise reach the siblings.
+    """
+    repo_root = Path(repo_root).resolve()
+    relative_stack = _explicit_stack_relative(repo_root, selector)
+    global_config = load_global_config(repo_root)
+    profile = resolve_profiles(global_config, profiles)
+    selection = single_stack_selection(repo_root, relative_stack, profile)
+    if not dry_run:
+        # CIU-105, the same gate the project-wide form applies. A `--dry-run`
+        # removes nothing, so the protected-instance refusal has nothing to guard
+        # (the same rule `--clean --dry-run` already follows).
+        refusal = _refuse_if_protected(
+            profile.config,
+            argparse.Namespace(i_understand_this_is_protected=protected_ack),
+            "clean",
+        )
+        if refusal is not None:
+            return refusal
+    return action_clean(
+        repo_root, profile, selection,
+        ignore_errors=ignore_errors,
+        plan_only=dry_run,
+        stack_scoped=True,
+    )
+
+
 def action_clean(
     repo_root: Path,
     profile: profiles_pkg.Profile,
@@ -6049,8 +6382,19 @@ def action_clean(
     ignore_errors: bool,
     vanilla: bool = False,
     plan_only: bool = False,
+    stack_scoped: bool = False,
 ) -> int:
     """--clean: stop+remove containers, remove project volumes + networks, reset.
+
+    *stack_scoped* (CIU-242, R4) is ``ciu clean --dir``: the SELECTION is one
+    explicitly named stack, so every pass must stay inside it. That is more than
+    a smaller ``selection`` list, because two of the passes are selection-SWEEPING
+    by design — the S7.8 ``{project}-{env}-*`` name prefix (containers, step 1;
+    volumes, step 3) and the CIU-171 tagged network sweep both reach every stack
+    of THIS checkout. A scoped clean replaces them with the exact compose-project
+    passes for the one stack, keeps the workspace identity network (siblings are
+    still attached to it), and leaves the workspace lease and the CIU-205
+    selection record alone — both describe the whole checkout, not one stack.
 
     Lean reimplementation of v1 cleanup (S6.4 semantics, COMPOSE_PROFILES='*'
     for down-with-profiles instead of v1's hardcoded 'full,pgadmin'):
@@ -6095,7 +6439,8 @@ def action_clean(
     """
     root_path = Path(repo_root).resolve()
     if (
-        (root_path / GLOBAL_CONFIG_DEFAULTS).is_file()
+        not stack_scoped
+        and (root_path / GLOBAL_CONFIG_DEFAULTS).is_file()
         and not _root_has_cleanable_stack(root_path)
     ):
         return _clean_global_only_root(
@@ -6178,7 +6523,7 @@ def action_clean(
         # caller's pre-confirmation step, e.g. `ciu worktree rm`).
         plan_rc = _print_clean_plan(
             repo_root, config, stack_projects,
-            tagged=tagged, owner=owner, name_owner=name_owner,
+            tagged=tagged, owner=owner, name_owner=name_owner, stack_scoped=stack_scoped,
         )
         for message in reset_refusals:
             error(f"plan: clean would refuse to reset {message}")
@@ -6200,12 +6545,11 @@ def action_clean(
     # so enumerate by the compose project label instead (CIU-46); a daemon
     # failure here fails the clean but does not abort the remaining passes.
     try:
-        if tagged:
-            containers = _matching_containers(
-                config, all_states=True, owner=name_owner, skipped=skipped,
-            )
-        else:
-            containers = _stack_project_containers(stack_projects)
+        containers = _teardown_containers(
+            config, stack_projects,
+            tagged=tagged, name_owner=name_owner, stack_scoped=stack_scoped,
+            skipped=skipped,
+        )
     except ValueError as exc:
         error(f"container enumeration failed (S6.4a): {exc}")
         rc = 1
@@ -6259,6 +6603,7 @@ def action_clean(
     try:
         survivors = _remove_project_volumes(
             config, stack_projects=stack_projects, owner=name_owner, skipped=skipped,
+            name_pass=not stack_scoped,
         )
     except (ValueError, FileNotFoundError) as exc:
         # Indeterminate volume state fails the clean (review B3): never fold
@@ -6272,7 +6617,7 @@ def action_clean(
     # identity network comes from THIS workspace's own generated identity facts; the per-stack
     # ``<compose-project>_default`` networks come from the S8.7 project names.
     target_networks, keep_networks, network_errors, identity_network = _clean_network_targets(
-        repo_root, config, stack_projects, tagged=tagged,
+        repo_root, config, stack_projects, tagged=tagged, stack_scoped=stack_scoped,
     )
     for message in network_errors:
         error(message)
@@ -6305,15 +6650,14 @@ def action_clean(
     # own typed result instead of escaping as an exception.
     untagged_unverifiable = False
     try:
-        if tagged:
-            remaining_containers = _matching_containers(
-                config, all_states=True, owner=name_owner,
-            )
-        else:
-            # CIU-46: a tags-absent selection's containers carry the
-            # workspace-identity project, not the S7.8 name prefix —
-            # enumerate by label.
-            remaining_containers = _stack_project_containers(stack_projects)
+        # CIU-46: a tags-absent selection's containers carry the
+        # workspace-identity project, not the S7.8 name prefix — enumerate by
+        # label. A stack-scoped clean (R4) always takes that exact pass, so a
+        # sibling stack's containers are never a candidate.
+        remaining_containers = _teardown_containers(
+            config, stack_projects,
+            tagged=tagged, name_owner=name_owner, stack_scoped=stack_scoped,
+        )
     except ValueError as exc:
         if tagged:
             # Tagged path keeps its pre-CIU-46 degradation: docker gone
@@ -6378,7 +6722,7 @@ def action_clean(
     # be standing is the whole signal a future reap reads, and erasing it on a
     # failed teardown would manufacture "unowned" out of "we don't know".
     # A checkout with no instance record (PRIMARY/unmanaged) is untouched.
-    if rc == 0:
+    if rc == 0 and not stack_scoped:
         try:
             worktree_pkg.release_own_lease(repo_root)
         except worktree_pkg.WorktreeError as exc:
@@ -6509,9 +6853,16 @@ def _project_volumes_to_remove(
     stack_projects: Optional[list[str]] = None,
     owner: Optional[_CleanOwner] = None,
     skipped: Optional[list[tuple[str, str]]] = None,
+    name_pass: bool = True,
 ) -> list[str]:
-    """The volumes a clean would remove: name pass plus compose-label pass."""
-    vols = _list_project_volumes(config, owner=owner, skipped=skipped)
+    """The volumes a clean would remove: name pass plus compose-label pass.
+
+    *name_pass* False (CIU-242's ``clean --dir``) drops the S7.8
+    ``{project}-{env}-*`` name pass, which matches every stack of this checkout
+    and would delete a sibling's named volumes; the exact per-project label pass
+    for the scoped selection remains (R4).
+    """
+    vols = _list_project_volumes(config, owner=owner, skipped=skipped) if name_pass else []
     if stack_projects:
         # A label-pass failure is indeterminate (B3): surface it so clean
         # fails closed instead of reporting success over unverified volumes.
@@ -6526,6 +6877,7 @@ def _remove_project_volumes(
     stack_projects: Optional[list[str]] = None,
     owner: Optional[_CleanOwner] = None,
     skipped: Optional[list[tuple[str, str]]] = None,
+    name_pass: bool = True,
 ) -> list[str]:
     """Remove project volumes (name pass + optional compose-label pass).
 
@@ -6536,9 +6888,12 @@ def _remove_project_volumes(
     *stack_projects* (CIU-43) adds the per-stack compose-label enumeration that
     catches bare-project-prefix named volumes; ``None`` preserves the old
     name-pass-only behavior for callers without selection context.
+    *name_pass* is forwarded to :func:`_project_volumes_to_remove`; False keeps
+    the removal inside the scoped selection (CIU-242, R4).
     """
     vols = _project_volumes_to_remove(
         config, stack_projects=stack_projects, owner=owner, skipped=skipped,
+        name_pass=name_pass,
     )
     if not vols:
         return []
@@ -6550,6 +6905,7 @@ def _remove_project_volumes(
     # container). Survivors are reported as an error by action_clean.
     return _project_volumes_to_remove(
         config, stack_projects=stack_projects, owner=owner, skipped=skipped,
+        name_pass=name_pass,
     )
 
 
@@ -6631,18 +6987,34 @@ def action_generate_env(
     dir_hint: Path,
     *,
     allocation_lock_held: bool = False,
+    offline: bool = False,
+    online: bool = False,
 ) -> int:
-    """--generate-env: the single bootstrap entry point (S2.8). Returns exit code."""
+    """--generate-env: the single bootstrap entry point (S2.8). Returns exit code.
+
+    ``offline``/``online`` (CIU-248) are per-invocation overrides of the root's
+    own ``[ciu] offline = true`` declaration: ``offline`` forces the offline
+    identity (``up --dry-run`` passes it), ``online`` forces a real Docker
+    identity for this host lane. Neither is an ambient variable and neither has
+    a default.
+
+    This is the handler of ``ciu env generate`` (and of the identity child
+    worktree preparation runs), so it passes ``report_only=True``: generation
+    is the identity verb and REPORTS the network step it would perform in
+    place of performing it (CIU-162). The real ``ciu up`` creates and attaches.
+    """
     info("Generating ciu.env (S2.8 bootstrap)...")
     env_root = resolve_env_root(
         start_dir=dir_hint,
         define_root=define_root,
         defaults_filename=GLOBAL_CONFIG_DEFAULTS,
     )
-    env_path = (
-        bootstrap_env_init(env_root, allocation_lock_held=True)
-        if allocation_lock_held
-        else bootstrap_env_init(env_root)
+    env_path = bootstrap_env_init(
+        env_root,
+        allocation_lock_held=allocation_lock_held,
+        offline=offline,
+        online=online,
+        report_only=True,
     )
     success(f"Generated {env_path}")
     return 0
@@ -6726,6 +7098,12 @@ Examples:
                              "accepted: --profile core,db). "
                              "Default: env CIU_SERVICES_PROFILE (Seam 4 / S7.5)."
                          ))
+    control.add_argument("--mode", default=None, metavar="NAME",
+                         help="Render the named mode this root declares in "
+                              "[deploy.modes.<name>] (CIU-249): its override "
+                              "template(s) merge over each stack's base render as "
+                              "real Compose overlays. Without this flag the root's "
+                              "declared [deploy] default_mode applies")
     control.add_argument("--phases", default=None, metavar="N,M",
                          help="Comma-separated phase numbers to restrict to (e.g. 1,2)")
     control.add_argument("-y", "--yes", action="store_true",
@@ -6881,6 +7259,7 @@ def _run(args: argparse.Namespace, raw: list[str]) -> int:
         generate_env=False,
         update_cert_permission=args.update_cert_permission,
         required_keys=REQUIRED_KEYS_CORE,
+        offline=args.dry_run,
     )
 
     # S1.2 — enforce from the INVOCATION dir (cwd), NOT the resolved repo_root.
@@ -6928,8 +7307,26 @@ def _run(args: argparse.Namespace, raw: list[str]) -> int:
     if not actions:
         actions = ["deploy"]
         _run_info("No action specified; defaulting to --deploy")
+
+    # CIU-249: --mode selects WHICH FILES a stack RENDERS, so it is meaningful
+    # only where a stack actually renders. Any other action combination would
+    # accept the flag and silently ignore it, which is a masked default rather
+    # than a safety net — refuse instead, before any work runs.
+    mode_name = getattr(args, "mode", None)
+    if mode_name is not None and "deploy" not in actions:
+        error(
+            "[CIU-249] --mode selects the compose file set a stack renders, so "
+            f"it applies to a deploy; this invocation runs {', '.join(actions)}"
+        )
+        return 2
     rc = 0
     deploy_needs_preflight = any(a in ("deploy",) for a in actions)
+    if deploy_needs_preflight and not args.dry_run:
+        # CIU-248: an offline root's identity carries the placeholder Docker
+        # group id. Refuse BEFORE the workspace network create below, so a
+        # deploy attempt neither mutates the host nor fails later with an
+        # unrelated Docker error; renders, graph and check stay unaffected.
+        refuse_offline_gid()
     if deploy_needs_preflight:
         # CIU-205: refuse a selection that conflicts with this checkout's
         # opt-in selection record before any render or Docker mutation; the
@@ -7096,6 +7493,7 @@ def _run(args: argparse.Namespace, raw: list[str]) -> int:
                 repo_root,
                 profile,
                 selection,
+                mode_name=mode_name,
                 dry_run=args.dry_run,
                 ignore_errors=args.ignore_errors,
                 health_after_phase=health_after_phase,

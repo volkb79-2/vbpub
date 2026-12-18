@@ -37,6 +37,8 @@ PILIVE=${PI_LIVE_SCRIPT:-$SCRIPT_DIR/../pi-live.py}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-pi-test.XXXXXX")
 cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
 trap cleanup EXIT
+# DEBUG: keep root when PI_KEEP_ROOT is set
+cleanup() { [[ -n ${PI_KEEP_ROOT:-} ]] && { echo "KEPT ROOT=$ROOT" >&2; return; }; rm -rf "$ROOT"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 if [[ ${PI_IMPL_SCRIPT+x} ]]; then
   if [[ ! -f $PI_IMPL_SCRIPT || ! -r $PI_IMPL_SCRIPT ]]; then
@@ -809,6 +811,13 @@ check_outcome_success_report() {
     }
   [[ $(cat "$CONTROLLER_ROOT/runs/outcome-success.done") == 'EXIT=0 OUTCOME=SUCCESS' ]] \
     || fail 'a clean finished run with text and its report is not SUCCESS'
+  # THE PATH IS TOLD TO THE AGENT (AGC-64). It used to be validated and then checked at the
+  # end, but never COMMUNICATED: the agent learned it only from the caller's brief, and a brief
+  # naming it relatively left the agent to pick its own location -- write a complete report
+  # there and be stamped NO-REPORT, the label a controller reads first. Measured 2026-12-17 on
+  # two runs. This launch passes --report, so the launched prompt must name that exact path.
+  contains "$PI_PROMPT_LOG" "$report" \
+    'the launched prompt does not name the --report path the wrapper will check'
 }
 
 check_outcome_empty() {
@@ -891,13 +900,48 @@ SH
 }
 
 check_outcome_no_report() {
-  local before after
+  local before after done_file
   before=$(pi_invocations)
   wait_launch_sequence outcome-no-report deepseek-pi-volker pi-success --report "$ROOT/missing-report.md"
   after=$(pi_invocations)
   [[ $(( after - before )) == 1 ]] || fail 'a missing report was continued instead of reported'
-  [[ $(cat "$CONTROLLER_ROOT/runs/outcome-no-report.done") == 'EXIT=0 OUTCOME=NO-REPORT' ]] \
-    || fail 'a finish without the expected report is not NO-REPORT'
+  done_file=$CONTROLLER_ROOT/runs/outcome-no-report.done
+  # AGC-64 HALF 2: line 1 keeps its historical shape EXACTLY (every consumer
+  # parses it, and lib.sh reads to whitespace), so this assertion is unchanged in
+  # meaning and now matched as a LINE rather than as the whole file -- the extra
+  # lines are the discriminator that stops `NO-REPORT` meaning two things.
+  [[ $(head -n 1 "$done_file") == 'EXIT=0 OUTCOME=NO-REPORT' ]] \
+    || fail "a finish without the expected report is not NO-REPORT: $(head -n 1 "$done_file")"
+  # And the discriminator must be PRESENT and must say the truth of this case:
+  # the expected path is absent and the tree is CLEAN, so nothing looks like a
+  # report elsewhere. A record that omitted the line would let a reader still
+  # conclude "no report exists", which is the state this fix exists to end.
+  [[ $(sed -n '2p' "$done_file") == 'REPORT-ELSEWHERE=none' ]] \
+    || fail "NO-REPORT did not record WHERE ELSE a report might be: $(cat "$done_file")"
+}
+
+# The other half of the same fact, and the one the ticket exists for: a run that
+# COMMITTED its report elsewhere must have that path NAMED in the record, so a
+# controller reading `NO-REPORT` cannot conclude "no report exists".
+# It is committed, not left dirty, on purpose: a dirty report elsewhere is
+# classified UNCOMMITTED before the report check is reached, so only a COMMIT
+# reaches the NO-REPORT branch with evidence on disk.
+check_outcome_no_report_names_a_committed_one() {
+  local done_file
+  mkdir -p "$WORKTREE/docs/reports"
+  printf 'the real report\n' > "$WORKTREE/docs/reports/ELSEWHERE.md"
+  git -C "$WORKTREE" add docs/reports/ELSEWHERE.md
+  git -C "$WORKTREE" commit -qm 'report filed in the wrong place'
+  wait_launch_sequence outcome-no-report-committed deepseek-pi-volker pi-success \
+    --report "$ROOT/missing-report.md"
+  done_file=$CONTROLLER_ROOT/runs/outcome-no-report-committed.done
+  [[ $(head -n 1 "$done_file") == 'EXIT=0 OUTCOME=NO-REPORT' ]] \
+    || fail "a committed-elsewhere report was not NO-REPORT: $(head -n 1 "$done_file")"
+  contains "$done_file" 'docs/reports/ELSEWHERE.md' \
+    'NO-REPORT did not NAME the report that exists elsewhere, so the label still reads as "no report exists"'
+  git -C "$WORKTREE" reset -q --hard HEAD~1
+  rm -rf "$WORKTREE/docs"
+  clean_worktree
 }
 
 check_outcome_empty_retry_bounded() {
@@ -2428,6 +2472,25 @@ check_series_role_paragraph() {
     || fail 'a series reviewer does not run under pi review mode'
   [[ $(cat "$CONTROLLER_ROOT/runs/series-role.role") == series-reviewer ]] \
     || fail 'the canonical role is not recorded, so a resume would collapse it to reviewer'
+  # AGC-50 part 2: steerability is a fact of the LAUNCH, so the run must record WHICH transport it
+  # used. The old receipt set had no such file, so a reader could only infer it from global config --
+  # wrong for any run another controller launched under a different env.
+  [[ -r $CONTROLLER_ROOT/runs/series-role.transport ]] \
+    || fail 'the launch did not record its transport, so steerability cannot be recovered from the run'
+  # This file exports PI_TRANSPORT=print at the top (its fake `pi` speaks only the print stream), so
+  # the record must say `print` -- the assertion reads the file's OWN contract, not an assumption.
+  [[ $(cat "$CONTROLLER_ROOT/runs/series-role.transport") == print ]] \
+    || fail "the recorded transport is $(cat "$CONTROLLER_ROOT/runs/series-role.transport"), not the print the launch used"
+  # AGC-53: the MODEL the launch selected is likewise a fact of the RUN, and it is the only honest
+  # join to the trailer a commit must carry -- route and model are different vocabularies
+  # (`openai-codex-github2` runs `gpt-6-luna`). The witness is the value the test's OWN fixture
+  # configures (`controller.local.env` above) and that `assert_review_argv` already pins on the real
+  # argv, so the record is compared against a measured value, not a shell variable that the
+  # environment may have moved.
+  [[ -r $CONTROLLER_ROOT/runs/series-role.model ]] \
+    || fail 'the launch did not record its model, so job-check cannot audit the trailer the model justifies'
+  [[ $(cat "$CONTROLLER_ROOT/runs/series-role.model") == deepseek-v4.1-flash-eco ]] \
+    || fail "the recorded model is $(cat "$CONTROLLER_ROOT/runs/series-role.model"), not the configured deepseek-v4.1-flash-eco the launch used"
 }
 
 # The mode value is a closed vocabulary: a typo must be refused, not read as
@@ -4948,6 +5011,17 @@ PY
         'README states that the yield block reads no run file for its context figure'
       contains "$BRIEF_SOURCE" 'deliberately does NOT' \
         'brief template states the block names no gauge file'
+      # AGC-53 want 2: the trailer table is keyed on the ROUTE, and it states that a subscription
+      # route follows its MODEL rather than its route name. Without these three, a briefer re-derives
+      # "openai-codex-* -> deepseek" from the route name and instructs a trailer the model cannot justify -- the exact defect the peer measured on 7 commits.
+      contains "$BRIEF_SOURCE" 'the ROUTE the' \
+        'brief template keys the trailer table on the route, not a model label'
+      contains "$BRIEF_SOURCE" "ChatGPT subscription (\`openai-codex-github2\`, \`openai-codex-volker\`)" \
+        'brief template has a subscription-route row'
+      contains "$BRIEF_SOURCE" 'A subscription route''s trailer follows its MODEL' \
+        'brief template states that a subscription route follows its MODEL, not its route name'
+      not_contains "$BRIEF_SOURCE" '| Codex Luna |' \
+        'the trailer table is no longer keyed on bare model labels'
       contains "$README_SOURCE" 'BRIEF-TEMPLATE.md' 'README points a briefer at the pi brief procedure'
       contains "$DESIGN_SOURCE" 'Why every pi prompt carries a rule paragraph, and where enforcement applies' \
         'design guide explains the appended rule paragraphs'
@@ -5293,6 +5367,7 @@ check_outcome_no_retry_other_classes
 check_outcome_uncommitted
 check_outcome_git_unreadable
 check_outcome_no_report
+check_outcome_no_report_names_a_committed_one
 check_outcome_empty_retry_bounded
 check_retry_streams_into_run
 check_live_snapshot

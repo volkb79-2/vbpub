@@ -456,6 +456,14 @@ contains() { # $1 file, $2 needle, $3 description
     fail "$3"
   fi
 }
+not_contains() { # $1 file, $2 needle, $3 description -- the ABSENCE half of a two-way assertion
+  if grep -qF -- "$2" "$1"; then
+    printf -- '--- %s (UNEXPECTED match for %s) ---\n' "${1#"$ROOT"/}" "$2" >&2
+    head -c 4000 -- "$1" >&2 || :
+    printf '\n' >&2
+    fail "$3"
+  fi
+}
 absent() { ! grep -qF -- "$2" "$1" || fail "$3 (unexpected: $2 in ${1#"$ROOT"/})"; }
 
 # The rpc cases exercise the implementer shell WITH the PID-namespace wrapper; the
@@ -1141,6 +1149,26 @@ rc=0
 ctl_cmd "$ROOT/dead.send.out" --from tester dead-driver state || rc=$?
 [[ $rc == 2 ]] || fail "send-refusals: a run with no live driver was not refused with exit 2 (got $rc)"
 contains "$CTL_OUT" 'driver' 'send-refusals: the refusal does not name the missing driver'
+# AGC-50 part 3: a run launched on the PRINT transport has no control directory BY DESIGN. The old
+# text ("no live control directory") read as "dead or broken" and blamed an alive run, collapsing
+# three distinct states into one sentence. With the launch's `.transport` recorded, the refusal must
+# say WHICH case it is. Asserted both ways: the print run gets the transport sentence and NOT the
+# dead-run one, and an unrecorded run still gets the dead-run one.
+printf 'print\n' > "$RUNS/print-transport.transport"
+rc=0
+ctl_cmd "$ROOT/print.send.out" --from tester print-transport state || rc=$?
+[[ $rc == 2 ]] || fail "send-refusals: a print-transport run was not refused with exit 2 (got $rc)"
+contains "$ROOT/print.send.out" 'launched on the PRINT transport' \
+  'send-refusals: a print-transport run is named as unsteerable BY DESIGN'
+contains "$ROOT/print.send.out" 'not because it is dead or broken' \
+  'send-refusals: the print-transport refusal explicitly refuses to blame the run'
+not_contains "$ROOT/print.send.out" 'no live control directory' \
+  'send-refusals: an alive print-transport run must not be reported as a dead one'
+rc=0
+ctl_cmd "$ROOT/no-transport.send.out" --from tester unrecorded-run state || rc=$?
+[[ $rc == 2 ]] || fail "send-refusals: an unrecorded run was not refused (got $rc)"
+contains "$ROOT/no-transport.send.out" 'no live control directory' \
+  'send-refusals: a run with NO transport record still gets the dead-run message'
 
 # A command nobody answers keeps `send` polling until its budget. L6: the
 # message says what is TRUE -- the file is still in the inbox, so it is still

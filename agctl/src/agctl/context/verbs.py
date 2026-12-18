@@ -136,11 +136,17 @@ def _advice_inputs(
 
 
 def _start_point(value: str | None) -> int | str | None:
-    """Read ``--start-point`` as a 1-based line number when it is all digits."""
+    """Read ``--start-point`` as a 1-based line number when it is DECIMAL digits.
+
+    ``str.isdigit`` is the wrong predicate: it is True for characters ``int`` cannot read,
+    so a caller who passes a superscript (``'²'``) or another Unicode digit reached a bare
+    ``int()`` ValueError, surfaced as ``invalid literal for int() with base 10`` instead of
+    this option's own message (AGC-58 item 8). ``isdecimal`` is exactly "int() will accept it".
+    """
 
     if value is None:
         return None
-    return int(value) if value.isdigit() else value
+    return int(value) if value.isdecimal() else value
 
 
 def advise_view(
@@ -227,6 +233,37 @@ def advise_view(
     runtime.output.primary(
         report if runtime.json_mode else json.dumps(report, indent=2, allow_nan=False)
     )
+    return 0
+
+
+def lifetime_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
+    """Group events into per-chain resume-to-yield lifetimes (decision §4g)."""
+
+    from .claude_session import read_claude_session_events
+    from .lifetime import group_lifetimes, load_events, render_lifetimes
+    from .pi_session import read_pi_session_events
+
+    source = args.claude_session or args.pi_session or args.events
+    try:
+        if args.claude_session is not None:
+            if args.role is None:
+                raise ValueError(f"{args.claude_session}: --role is required with --claude-session")
+            events = read_claude_session_events(args.claude_session, args.role)
+        elif args.pi_session is not None:
+            if args.role is None:
+                raise ValueError(f"{args.pi_session}: --role is required with --pi-session")
+            events = read_pi_session_events(args.pi_session, args.role)
+        else:
+            events = load_events(args.events)
+        try:
+            report = group_lifetimes(events)
+        except ValueError as error:
+            # The grouping refusal names a session and seq; the FILE is this
+            # verb's own input, so it is named here rather than assumed.
+            raise ValueError(f"{source}: {error}") from error
+    except (OSError, TypeError, ValueError) as error:
+        raise CliFailure(str(error), exit_code=2) from error
+    runtime.output.primary(report if runtime.json_mode else render_lifetimes(report))
     return 0
 
 
@@ -453,6 +490,52 @@ def build_context_cli(parent_identity: CliIdentity):
                 ),
             ),
             handler=hint_view,
+        )
+    )
+    registry.register(
+        VerbSpec(
+            "lifetime",
+            description="group events into resume-to-yield lifetimes, one per session chain (read-only)",
+            group="EXPLORATION",
+            examples=(
+                "agctl context lifetime --events examples/context/events.jsonl --json",
+                "agctl context lifetime --pi-session /path/to/session.jsonl --role implementer --json",
+                "agctl context lifetime --claude-session /path/to/session.jsonl --role controller --json",
+            ),
+            include_progress=False,
+            options=(
+                OptionSpec(
+                    ("--events",),
+                    "normalized session event JSONL (each event states its is_sidechain)",
+                    group="INPUT",
+                    metavar="FILE",
+                    mutually_exclusive_group="lifetime_input",
+                    mutually_exclusive_required=True,
+                ),
+                OptionSpec(
+                    ("--pi-session",),
+                    "Pi version 3 session JSONL (supply --role)",
+                    group="INPUT",
+                    metavar="FILE",
+                    mutually_exclusive_group="lifetime_input",
+                    mutually_exclusive_required=True,
+                ),
+                OptionSpec(
+                    ("--claude-session",),
+                    "Claude Code JSONL transcript (supply --role)",
+                    group="INPUT",
+                    metavar="FILE",
+                    mutually_exclusive_group="lifetime_input",
+                    mutually_exclusive_required=True,
+                ),
+                OptionSpec(
+                    ("--role",),
+                    "required role for --pi-session or --claude-session; never inferred from prompts",
+                    group="INPUT",
+                    metavar="ROLE",
+                ),
+            ),
+            handler=lifetime_view,
         )
     )
     registry.register(

@@ -489,3 +489,24 @@ def test_hint_refuses_a_percent_that_crosses_the_output_reserve(tmp_path, monkey
 
     assert status == 2 and stdout == ""
     assert "above the usable window" in stderr
+
+
+def test_a_superscript_start_point_reaches_the_options_own_message(context_examples,
+                                                                  isolated_controller_home):
+    """AGC-58 item 8: ``str.isdigit`` accepts characters ``int`` cannot read.
+
+    A caller passing a Unicode digit the ``int`` constructor rejects (``'²'``) used to reach a
+    bare ``int()`` ValueError, surfaced as ``invalid literal for int() with base 10`` -- a
+    message about Python's constructor, not about ``--start-point``. The predicate is now
+    ``isdecimal`` (exactly "int() will accept it"), so the value travels to the adapter as a
+    uuid and the refusal is the adapter's own sentence.
+    """
+
+    fixture = Path(__file__).parent / "fixtures" / "claude-session-clean.jsonl"
+    common = ["context", "advise", "--config", str(context_examples / "advice.json"),
+              "--claude-session", str(fixture), "--role", "reviewer"]
+    status, stdout, stderr = _run(_app(), [*common, "--start-point", "²"])
+
+    assert status == 2 and stdout == ""
+    assert "matches no entry in the transcript" in stderr
+    assert "invalid literal for int()" not in stderr

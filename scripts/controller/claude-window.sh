@@ -135,6 +135,23 @@ launch_command=$pane_command
 pane_env=()
 [[ -v RESUME_READ_STATE ]] && pane_env+=("RESUME_READ_STATE=$RESUME_READ_STATE")
 [[ -v CTX_STATE_DIR ]] && pane_env+=("CTX_STATE_DIR=$CTX_STATE_DIR")
+# The ROLE is decided by the verb that launched the pane (`ctl new` prints CTX_ROLE), never
+# inferred: the hook derives the role's OWN plan path from it, and a pane that carries no role
+# resolves to main and may only write main's plan (CTL-127, AGC-43).
+# AGC-36 item 1: `--name vbpub-<role>` is how an operator states a role BY HAND (that is exactly
+# the spelling `ctl new` emits), so it must carry the role too. Without this the pane got a window
+# TITLE that said wp-aio and NO role at all, and resume-read.sh then refused it (measured: a
+# Claude pane launched this way could not derive its role while a pi pane could). The derivation
+# is deliberately NARROW: only the documented `vbpub-<plain-role>` shape names a role, and an
+# explicit CTX_ROLE always WINS over it -- so this can never override a launcher that decided.
+if [[ ! -v CTX_ROLE ]]; then
+  case $name in
+    vbpub-[A-Za-z0-9]*)
+      _role=${name#vbpub-}
+      [[ ! $_role =~ [^A-Za-z0-9._-] ]] && pane_env+=("CTX_ROLE=$_role") ;;
+  esac
+fi
+[[ -v CTX_ROLE ]] && pane_env+=("CTX_ROLE=$CTX_ROLE")
 pane_command="env $env_unset"
 for assignment in "${pane_env[@]}"; do pane_command+=" $(shell_quote "$assignment")"; done
 pane_command+=" $launch_command"

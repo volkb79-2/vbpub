@@ -206,43 +206,35 @@ WT=$adj_wt
 # job-check.sh), and the wrappers' comments claimed they READ job-check's -- they
 # did not. Only job-check's copy was exercised, so a drift there would have made
 # every wrapper's `reviewer_commits_foreign` accept or refuse the wrong commits.
-# This check reads job-check.sh's `single` trailer for each route and compares it
-# with the helper, so the two cannot silently disagree.
+#
+# AGC-53 REMOVED job-check's third copy: it now renders each route's trailer through
+# `review_trailer`, so there is ONE spelling and no agreement to keep. The old check
+# parsed job-check's own `case`, which no longer exists -- asserting source text would
+# now pin where a string LIVES rather than whether the join works. So this asserts the
+# stronger fact instead: job-check DELEGATES to the helper, for the audit path.
 job_check=$SCRIPT_DIR/../job-check.sh
-[[ -r $job_check ]] || fail 'job-check.sh is missing, so the agreement cannot be checked'
-single_trailer() {
-  # $1 route. Prints job-check.sh's `trailer` for a `trailer_mode=single` route
-  # whose case-label list names this route. The label may be an alternation
-  # (`deepseek|deepseek-volker|...`), so the label line is split rather than
-  # prefix-matched: a prefix test would miss every route in such a list.
-  awk -v route="$1" '
-    /^case \$route in/ { in_case = 1; next }
-    in_case && /^esac/ { in_case = 0; next }
-    in_case && /^  luna\)|^  .*[a-z|]\)$/ {
-      label = $1
-      sub(/\)$/, "", label)
-      n = split(label, parts, "|")
-      matched = 0
-      for (i = 1; i <= n; i++) if (parts[i] == route) matched = 1
-      if (matched) { in_route = 1; next }
-    }
-    in_route && /trailer_mode=single/ { single = 1 }
-    in_route && single && /trailer=\x27/ {
-      line = $0
-      sub(/^[ \t]*trailer=\x27/, "", line)
-      sub(/\x27$/, "", line)
-      print line
-      exit
-    }
-  ' "$job_check"
-}
+[[ -r $job_check ]] || fail 'job-check.sh is missing, so the delegation cannot be checked'
+grep -qF -- "review_trailer \"\$audit_route\"" "$job_check" \
+  || fail 'job-check.sh does not render its route trailer through review_trailer, so the two spellings can drift again'
 
-for route in luna sol claude deepseek-volker deepseek-pi-github2; do
-  want=$(single_trailer "$route")
-  [[ -n $want ]] || fail "job-check.sh names no single trailer for route $route"
+# Every single-trailer route must render its EXACT trailer, not merely something non-empty.
+# `[[ -n $got ]]` was too weak: a drifted arm still renders a string, so the
+# `review-trailer-drift` mutant (an extra `claude)` line printing the wrong address) survived
+# it, and the lane caught that. The expected text is stated here, one row per route, so a
+# drift in ANY arm changes a value this test compares -- which is the property the mutant
+# probe exists to prove.
+while IFS='|' read -r route want; do
   got=$(review_trailer "$route") || fail "review_trailer refused route $route, which job-check knows"
-  [[ $got == "$want" ]] || fail "review_trailer($route) is '$got' but job-check.sh says '$want'"
-done
+  [[ $got == "$want" ]] || fail "review_trailer($route) is '$got', not '$want'"
+done <<'ROWS'
+luna|Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>
+sol|Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>
+claude|Co-Authored-By: Claude Code <noreply@anthropic.com>
+deepseek|Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>
+deepseek-volker|Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>
+deepseek-pi-github2|Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>
+opencode|Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>
+ROWS
 # A refusal is asserted POSITIVELY: `review_trailer any && fail ...` only fires when the
 # caller SUCCEEDS, so a wrongly-refusing function would leave the line as a bare `&&` and
 # it passed by falling through. `if` reaches `fail` on both branches.

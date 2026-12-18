@@ -58,6 +58,11 @@ frame() {
   local f; f=$(printf '%s/frames/%s.%03d' "$1" "$2" "$3")
   case $4 in
     I) box '❯\xc2\xa0' >"$f" ;;                                           # idle, empty (NBSP after the marker)
+    # C: idle AND the footer carries `ctx ?`, the marker `/clear` leaves behind. `I` alone is idle
+    # WITHOUT it, and since 8795613ac an unconfirmed clear makes clear-resume.sh exit 8 instead of
+    # warning and typing the prompt -- so a case that means to exercise what happens AFTER a
+    # confirmed clear must show the confirmation.
+    C) box '❯\xc2\xa0' '  ctx ?' >"$f" ;;
     G) box '❯\xc2\xa0\e[2mrun the tests\e[0m' >"$f" ;;                    # idle, dim prompt suggestion = empty
     T) box '❯ half typed' >"$f" ;;                                        # the operator is typing
     O) { printf '❯ older prompt\nreply\n'; box '❯\xc2\xa0'; } >"$f" ;;    # older non-empty row in the scrollback, live row empty
@@ -323,7 +328,12 @@ scenario lockhelp2 3400 "I I I I I I I I I I I I" "I"; echo "prompt" >"$D/prompt
 hold "$D/home/locks/%1.lock" 2
 helper "$SCRIPT_DIR/../compact-resume.sh" main "$D/guide.txt" "$D/prompt.txt" "$D/log"; wait "$HOLD"
 [[ $RC -eq 7 ]] || fail "R2-3: compact-resume on the session-name target must exit 7 while %1 is locked, got $RC"
-scenario helpok 3400 "I I I I I I I I I I I I" "I"; echo "prompt" >"$D/prompt.txt"; mkdir -p "$D/home/locks"
+# The LAST pre frame is the post-`/clear` state: clear_tries is 1 in this helper fixture, so the
+# helper reads one frame after typing /clear, while the stub is still in the `pre` phase (the phase
+# only flips to `typed` when the stub sees a `send-keys -l`, which is the RESUME PROMPT, not /clear).
+# Without the marker here the helper correctly refuses (exit 8) and never reaches the pane-resolution
+# assertion this case exists for.
+scenario helpok 3400 "C C C C C C C C C C C C" "C"; echo "prompt" >"$D/prompt.txt"; mkdir -p "$D/home/locks"
 helper "$SCRIPT_DIR/../clear-resume.sh" main "$D/prompt.txt" "$D/log"
 [[ $RC -eq 0 ]] || { cat "$D/log" >&2; fail "clear-resume with a free lock exit $RC"; }
 called 'send-keys %1 /clear Enter' || { calls >&2; fail "the helper must send to the resolved pane id %1, not the session name"; }

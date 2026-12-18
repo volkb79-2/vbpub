@@ -28,19 +28,33 @@ agctl context advise --config examples/context/advice-pi.json \
 agctl context advise --config examples/context/advice-pi.json \
   --claude-session tests/context/fixtures/claude-session-clean.jsonl --role implementer \
   --start-point 4 --json
+agctl context lifetime --claude-session \
+  tests/context/fixtures/claude-session-lifetimes.jsonl --role controller --json
 agctl context replay --config examples/context/replay.json --json
 ```
 
 Claude Code writes one line per content block of one response and repeats that response's
-usage on each line, so the adapter emits one request per `message.id`; a Claude transcript also
-begins warm, so `--start-point LINE|UUID` selects the observed segment and a whole transcript is
-refused with that remedy. Placeholder `<synthetic>` entries are not model switches.
+usage on each line, so the adapter emits one request per `message.id`. A transcript that begins
+**warm** — its first real request carries a nonzero `cache_read_input_tokens`, the reused cached
+prefix — is refused whole and told to pass `--start-point LINE|UUID`; a transcript that begins
+**cold** (cache_read 0 on that first real line) reads end-to-end with no start point. Measured
+2026-12-17: 29 of 65 real transcripts begin warm and 22 begin cold, so "a whole transcript is
+refused" was too general. Placeholder `<synthetic>` entries are not model switches.
 
 `analyze` accepts one scenario or a `{"scenarios": [...]}` batch and emits
 `compaction-batch/1` with nested `compaction-simulation/1` results. `advise` reads normalized
 event JSONL, a version-3 Pi session, or a Claude Code session; transcript inputs require `--role`
 and explicit economic assumptions. Each request row states its fresh, cache-read,
 cache-write (including an explicit zero) and output counts. It emits `compaction-advice/1`.
+`lifetime` reads the same three inputs with no configuration and emits `context-lifetime/1`: a
+**lifetime** is the decision record's resume-to-yield interval (decision §4g) -- one chain's
+requests between two `(session_id, is_sidechain)` grouping boundaries, ending at
+`handoff_complete`, `in_place_compaction` or `session_end`. Each interval reports its four token
+classes, its tool-call count, whether it is closed and by which marker, and the grouping key
+`(role, model, effort, blocks, task class)`; a component the canonical events do not carry is
+the literal `unknown` with its reason in the report's `derivation`, never a substituted guess.
+A subagent's interval is reported separately from its parent's, because the chain is keyed by
+`is_sidechain` as well as `session_id`.
 `replay` compares finite boundary policies and emits `compaction-boundary-replay/1`. An
 infeasible forecast has `feasible: false`, `cost_usd: null` and a reason; an unavailable input
 has `null` plus a status reason or an `urgency: "unavailable"` explanation. Missing price,
@@ -68,7 +82,11 @@ later model switches. Claude also requires `--role`, maps its four usage classes
 canonical events, emits one request per `message.id` group, skips `<synthetic>` placeholders,
 checks one `sessionId` and one model within the segment selected by `--start-point`, and reports
 `compactMetadata` measurements separately while emitting the existing `in_place_compaction`
-marker. A Pi `cost.total` with `totalFromProvider: false` is absent, never free. The example commands above use only synthetic
+marker. Every canonical event carries `is_sidechain`: Claude's own entry flag, read as `false`
+when an entry states none; Pi records no sidechain boundary at all, so its reader states
+`false` and says so. Every request also carries `tool_calls` (Claude's `tool_use` blocks over
+the response group; Pi's `toolCall` blocks on the finalized message). A Pi `cost.total` with
+`totalFromProvider: false` is absent, never free. The example commands above use only synthetic
 fixtures.
 
 ## Install
@@ -123,10 +141,12 @@ Both files are `schema_version = 2`, an **array of tables**. Every entry names i
   configuration error naming the file, the version found and the arrays to write instead. It
   is never auto-migrated: a silent rewrite would turn a deliberate operator decision into an
   invisible edit.
-- **Capability is checked per `(harness, api_dialect)` pair.** Only the pairs an adapter really
-  exercises are enabled — `pi` with `openai-codex` and `pi` with `openai-compatible` in this
-  milestone. Claude Code and Codex have no enabled pair yet, so a route listing them is
-  refused with the accepted pairs named. Protocol compatibility alone proves nothing.
+- **Capability is checked per `(harness, api_dialect)` pair.** Pi is enabled with
+  `openai-codex` and `openai-compatible`; Claude Code is enabled with `anthropic` and
+  `openai-compatible`; Codex has no enabled pair yet. Refusals name the rejected pair and all
+  accepted pairs. The [harness matrix](docs/HARNESSES.md#1-launch-and-drive-a-session) lists the
+  closed vocabulary; the [design guide](docs/DESIGN-GUIDE.md#the-capability-table-refuses-instead-of-trusting-configuration-design-52)
+  explains why compatibility is not inferred from protocol names.
 - **No id needs quoting, ever.** Entries are array elements, and an `id` is a value rather
   than a dotted table key, so TOML has nothing to split — the retired rule that a dotted id
   had to be quoted (`[provider."gpt-6.2-sol"]`, because `[provider.gpt-6.2-sol]` splits into

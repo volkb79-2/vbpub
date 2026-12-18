@@ -434,6 +434,8 @@ _UNBOUNDED_EXCEPTIONS = {
     ("workspace_env.py", "_connect_devcontainer_to_network", "subprocess.run", 0): "Network membership inspection is an unbounded Docker capture; bounded-drain migration is owned by CIU-233.",
     ("workspace_env.py", "_connect_devcontainer_to_network", "subprocess.run", 1): "Network connection is an unbounded Docker capture; bounded-drain migration is owned by CIU-233.",
     ("workspace_env.py", "_check_tls_access", "subprocess.run", 0): "TLS access checks are unbounded Docker captures; bounded-drain migration is owned by CIU-233.",
+    ("workspace_env.py", "plan_workspace_network", "subprocess.run", 0): "Deciding whether the planned network already exists is an unbounded Docker network inspect; bounded-drain migration is owned by CIU-233.",
+    ("workspace_env.py", "plan_workspace_network", "subprocess.run", 1): "Listing the planned network's attached container names is an unbounded Docker network inspect; bounded-drain migration is owned by CIU-233.",
     ("workspace_env.py", "update_cert_permissions", "subprocess.run", 0): "Certificate updates inherit terminal stdio so the privileged child reports directly.",
     ("procutil.py", "popen", "subprocess.Popen", 0): "The long-lived run primitive exposes its streams to the caller; only procutil.run_cmd captures.",
 }

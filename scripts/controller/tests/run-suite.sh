@@ -108,7 +108,7 @@ files=(
   "$queue_test"
 )
 for file in "${files[@]}"; do bash -n "$file" || exit $?; done
-for file in "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/../pi-pidns-bash" "$SCRIPT_DIR/../pi-rpc-driver.py" "$SCRIPT_DIR/../pi-auth-reseed.py" "$SCRIPT_DIR/test_dev.py" "$SCRIPT_DIR/../ctl-compact.py" "$SCRIPT_DIR/mutate-sources.py"; do
+for file in "$SCRIPT_DIR/../dev_profile.py" "$SCRIPT_DIR/../pi-pidns-bash" "$SCRIPT_DIR/../pi-rpc-driver.py" "$SCRIPT_DIR/../pi-auth-reseed.py" "$SCRIPT_DIR/test_dev.py" "$SCRIPT_DIR/../ctl-compact.py" "$SCRIPT_DIR/../ctl-decisions.py" "$SCRIPT_DIR/../ctl-state-prune.py" "$SCRIPT_DIR/mutate-sources.py"; do
   python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$file" || exit $?
 done
 for file in "$SCRIPT_DIR/../pi-ctl/core.mjs" "$SCRIPT_DIR/../pi-ctl/extension.mjs" "$SCRIPT_DIR/../pi-ctl/bridge.mjs" "$SCRIPT_DIR/../pi-ctl/test-core.mjs" "$SCRIPT_DIR/../pi-ctx-extension.js" "$SCRIPT_DIR/../pi-ctx-note-extension.js" "$SCRIPT_DIR/test-pi-ctx.mjs" "$SCRIPT_DIR/test-pi-ctx-note.mjs"; do
@@ -125,6 +125,14 @@ fi
 # `ctl compact` is the one verb that writes a successor's history, so its mechanical half is
 # judged on every run, next to the other pure-reader checks.
 "$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-compact.py" || exit $?
+# ctl decisions' own half: the disposition report, the one-entry rotation and the refusals that
+# leave both files byte-identical. Registered beside ctl compact's, because the two surfaces judge
+# the same guarantee from opposite sides (the report must not act, the verb must not guess).
+"$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test-ctl-decisions.py" || exit $?
+# The doctrine manifest (AGC-42): "which prompt file is authoritative" must be a lookup, not a
+# reading. It is a pure file-consistency check over the wrappers, so it costs almost nothing and
+# catches a wrapper that starts appending a file nobody declared -- the drift README prose had.
+"$TESTER_VENV/bin/python" -m pytest -q -p no:cacheprovider "$SCRIPT_DIR/test-doctrine-manifest.py" || exit $?
 # The RPC transport runs right after the generic dev tool: it is the newest pi
 # start path, and a broken driver would otherwise show up only after the long
 # suites of the other tools have already run.
@@ -179,6 +187,10 @@ bash "$SCRIPT_DIR/test-ctl-keepalive.sh" || exit $?
 # config defaults reached a lane that failed on them months of edits later.
 bash "$SCRIPT_DIR/test-ctl-pane.sh" || exit $?
 bash "$SCRIPT_DIR/test-ctl-session-dir.sh" || exit $?
+# For the same reason: `test-claude-window.sh` ran in NO lane until 2026-12-16 (its only PASS
+# lines came from running it by hand), and CTL-127's pane-forwarding witness lives there. A
+# witness the lane never runs is a witness that can regress silently.
+bash "$SCRIPT_DIR/test-claude-window.sh" || exit $?
 # last, because it scans every file above: a config default this change swept out
 # cannot be reported by a check that ran before the sweep.
 bash "$SCRIPT_DIR/test-ctl.sh" || exit $?

@@ -6,6 +6,17 @@ each rule is in [`DESIGN-GUIDE.md`](DESIGN-GUIDE.md); the context formulas are i
 [`README.md`](../README.md). The launch registry contract is
 `docs/design/agctl/DESIGN.md` §5.
 
+**Start here for the two docs that are CANONICAL and must not be restated:**
+
+- [`HARNESSES.md`](HARNESSES.md) — the feature comparison per harness (Claude Code vs pi):
+  launch, gates, context pressure, compaction, the prompt cache. It states a gap you must know
+  before planning pi work: **the shipped code supports `pi` only**
+  (`agctl/src/agctl/capability.py:36`), while Claude is the estate's first-grade harness by
+  operator decision. All three shipped routes declare `harnesses = ["pi"]`.
+- [`CONTROLLER-PRIMER.md`](CONTROLLER-PRIMER.md) — the canonical prompt an operator pastes to
+  bring a fresh controller session into its role. General by design (no project, package or sha):
+  it tells the session which slices to read, what the toolkit is for, and which rules bind.
+
 ## 1. Where the files are read from (do nothing for a first run)
 
 The three shipped defaults are **package data**, so a fresh install already works: create no
@@ -113,7 +124,10 @@ harnesses = ["pi"]
 ```
 
 Each route is its own `[[route]]` element with a unique `id`; `model` is a value, so a
-`gpt-6.2-sol`-shaped name needs no quoting either.
+`gpt-6.2-sol`-shaped name needs no quoting either. A route may name `claude` when its provider
+declares `anthropic` or `openai-compatible`; `claude` with `openai-codex` is still refused.
+See the [harness matrix](HARNESSES.md#1-launch-and-drive-a-session) for the complete accepted
+pairs and the separate effort policy.
 
 ## 4. Inspect what loaded
 
@@ -180,7 +194,7 @@ Each is exit 2, synchronous, and names the file and field:
 | you wrote | the refusal names |
 |---|---|
 | a route without `effort` | the route id and the missing `effort` field |
-| `api_dialect = "anthropic-messages"` | the provider id and the two valid dialects |
+| `api_dialect = "anthropic-messages"` | the provider id and the three valid dialects: `anthropic`, `openai-codex`, `openai-compatible` |
 | `harnesses = ["codex"]` | the refused `(harness, dialect)` pair and the enabled pairs |
 | `provider = "nope"` on a route | the route id and the unresolved provider |
 | a key absent from the environment and the file | the variable name and the file (never the value) |
@@ -335,7 +349,7 @@ explicit `write_fraction`; a positive `write_fraction` requires `cache_write`. T
 invalid numbers and invalid enums refuse at load with exit 2 and a message naming the file,
 table and key. If `[[role_profile]]` is absent, no model profile is assumed.
 
-Run the three verbs against the committed reference inputs:
+Run the verbs against the committed reference inputs:
 
 ```bash
 agctl context analyze --scenario examples/context/scenarios.json --json
@@ -350,15 +364,37 @@ AGCTL_TOML=examples/context/agctl-context.toml agctl context advise \
   --config examples/context/advice-profile.json \
   --events examples/context/events.jsonl --session impl-live --profile impl-example --json
 agctl context replay --config examples/context/replay.json --json
+agctl context lifetime --claude-session \
+  tests/context/fixtures/claude-session-lifetimes.jsonl --role controller
+agctl context lifetime --events examples/context/events.jsonl --json
 ```
+
+`context lifetime` needs no configuration and emits `context-lifetime/1`. It reports one row
+per resume-to-yield interval (decision §4g), keyed by `(role, model, effort, blocks, task
+class)`; an interval that belongs to a subagent is its own row. The committed Claude fixture,
+which carries one subagent request between two main-chain intervals, prints:
+
+```text
+synthetic-lifetime-session sidechain=no: interval 1 seq 2-6 closed by handoff_complete; 2 requests, tool_calls 2; fresh 30 cache_read 10 cache_write 0 output 3; role=controller model=synthetic-lifetime-model effort=unknown blocks=unknown task_class=unknown
+synthetic-lifetime-session sidechain=no: interval 2 seq 9-10 closed by handoff_complete; 1 requests, tool_calls 0; fresh 30 cache_read 0 cache_write 0 output 3; role=controller model=synthetic-lifetime-model effort=unknown blocks=unknown task_class=unknown
+synthetic-lifetime-session sidechain=yes: interval 3 seq 7-8 closed by handoff_complete; 1 requests, tool_calls 1; fresh 5 cache_read 0 cache_write 0 output 1; role=unknown model=unknown effort=unknown blocks=unknown task_class=unknown
+```
+
+The subagent row says `sidechain=yes` and is not pooled with the parent's rows. Its
+`role`/`model` are `unknown` because a sidechain interleaved into a main-chain transcript has
+no `session_start` of its own -- the parent's identity is not borrowed for it. `effort`,
+`blocks` and `task_class` are `unknown` for every row today, with the reason in the JSON
+report's `derivation`: neither adapter emits them, so the verb states what it cannot derive
+instead of substituting a guess. `tool_calls` is `unknown` in `examples/context/events.jsonl`
+because that reference file states no tool-call counts; the transcript adapters always do.
 
 Without `--profile`, advice JSON must include `pricing`, `context_window` and `output_reserve`;
 `history_miss_fraction` must be supplied unless measured `new_tail_tokens` make it identifiable.
 With `--profile`, profile values fill only fields omitted by the advice JSON. JSON values take
 precedence. The event session's role and model must match the selected profile. Every command
 supports agctl's global `--json`: `analyze` emits `compaction-batch/1` with nested
-`compaction-simulation/1`, `advise` emits `compaction-advice/1`, and `replay` emits
-`compaction-boundary-replay/1`. An unknown observation is `null` with a reason; an infeasible
+`compaction-simulation/1`, `advise` emits `compaction-advice/1`, `replay` emits
+`compaction-boundary-replay/1`, and `lifetime` emits `context-lifetime/1`. An unknown observation is `null` with a reason; an infeasible
 forecast has `feasible: false`, `cost_usd: null` and a reason. Advice never changes hard harness
 policy.
 

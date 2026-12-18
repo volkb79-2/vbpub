@@ -39,6 +39,10 @@ validate_user_tables(merged)     -> None           (S3.13)
 VALID_SERVICE_TYPES              frozenset[str]   (S3.14 — closed [service.<name>].type vocabulary)
 validate_service_registry(merged, repo_root) -> None  (S3.14)
 validate_stack_shape(stack_config) -> str          (S3.5 + S3.7)
+MODE_REPEAT_VALUES               tuple[str, ...]   (CIU-249 — closed mode ``repeat`` vocabulary)
+ModeSpec                                          (CIU-249 — one resolved [deploy.modes.<name>])
+validate_modes(global_cfg)       -> None           (CIU-249)
+resolve_mode(global_cfg, requested=None) -> ModeSpec | None   (CIU-249)
 """
 
 from __future__ import annotations
@@ -47,8 +51,8 @@ import os
 import re
 import shlex
 import tomllib
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
 from typing import Mapping
 
 from .config_constants import (
@@ -1385,6 +1389,111 @@ def validate_stack_shape(stack_config: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# CIU-226: [<stack root>.required_hooks] — hook names an override may not drop
+# ---------------------------------------------------------------------------
+
+
+def validate_required_hooks(root_table: Mapping[str, object]) -> None:
+    """Validate ``[<root>.required_hooks]`` (CIU-226); return nothing.
+
+    A stack's hooks are read from the MERGED config, and S3.3's ``deep_merge``
+    REPLACES a list wholesale. So an override that writes
+
+        [<root>.hooks]
+        pre_secrets = []
+
+    silently drops the hook the shipped defaults declare there — including the
+    stack's own ``validate_config`` validator, whose check runs INSIDE that
+    hook. The stack therefore cannot defend itself, and before CIU-226 nothing
+    reported the drop (S9.1a).
+
+    The DEFAULTS now declare, per hook point, the hook NAMES no override may
+    remove:
+
+        [<root>.required_hooks]
+        pre_secrets = ["hooks/validate_edge.py"]
+
+    Declaring NAMES, rather than a lock marker on the hook list itself, is what
+    keeps an override able to APPEND: because S3.3 replaces a list wholesale, an
+    appending override restates the shipped entry and adds its own, and the
+    restated entry satisfies the requirement.
+
+    Shape rules, each refused as ONE collective ``ValueError`` in the sibling
+    style (``validate_user_tables``/``validate_stack_provisioning`` — never a
+    partial verdict): the table's keys are hook points (S9.1's closed set
+    :data:`~ciu.hooks_runner.HOOK_POINTS`), each value is a list of non-empty
+    strings, and no name
+    is repeated within one point. Absence is a complete no-op: a config that
+    never declares ``required_hooks`` behaves exactly as before, so this is
+    opt-in on the defaults side.
+
+    This validates SHAPE only. Whether a required hook is still DECLARED after
+    the merge is a merged-config fact, so it is enforced by `ciu check`'s
+    ``hooks-required`` stage (and therefore by `ciu up`'s automatic static
+    preflight, CIU-64) — the one place that reads the same merged table the
+    deploy path reads, so check and runtime cannot disagree.
+    """
+    # Local import, this file's convention for a cross-module reach used by one
+    # function: S9.1's point vocabulary lives in `hooks_runner`, the module that
+    # actually runs the hooks, so the two can never drift apart.
+    from . import hooks_runner
+
+    if not isinstance(root_table, Mapping):
+        return
+    required = root_table.get("required_hooks")
+    if required is None:
+        return
+
+    if not isinstance(required, Mapping):
+        raise ValueError(
+            "[S9.1a] '<root>.required_hooks' must be a table of hook point -> "
+            f"list of hook names; got {type(required).__name__}."
+        )
+
+    violations: list[str] = []
+    for point, names in required.items():
+        if point not in hooks_runner.HOOK_POINTS:
+            violations.append(
+                f"[S9.1a] required_hooks declares unknown hook point {point!r}; "
+                f"S9.1's points are {', '.join(hooks_runner.HOOK_POINTS)}"
+            )
+            continue
+        if not isinstance(names, list):
+            violations.append(
+                f"[S9.1a] required_hooks.{point} must be a list of hook names, "
+                f"got {type(names).__name__}"
+            )
+            continue
+        seen: set[str] = set()
+        for i, name in enumerate(names):
+            if not isinstance(name, str):
+                violations.append(
+                    f"[S9.1a] required_hooks.{point}[{i}] must be a string, "
+                    f"got {type(name).__name__}"
+                )
+                continue
+            if not name:
+                violations.append(
+                    f"[S9.1a] required_hooks.{point}[{i}] must be a non-empty "
+                    "hook name"
+                )
+                continue
+            if name in seen:
+                violations.append(
+                    f"[S9.1a] required_hooks.{point} repeats the hook name "
+                    f"{name!r}"
+                )
+                continue
+            seen.add(name)
+
+    if violations:
+        raise ValueError(
+            "[ERROR] Stack required_hooks validation failed:\n"
+            + "\n".join(f"  {v}" for v in violations)
+        )
+
+
+# ---------------------------------------------------------------------------
 # CIU-215: [<stack root>.linked_worktree] — opt-in git common-dir mount
 # ---------------------------------------------------------------------------
 
@@ -1690,3 +1799,247 @@ def validate_declared_features(global_cfg: dict, hosts_cfg: dict) -> None:
                     f"[S17.5] [deploy.provenance] vendor_images[{i}] must be a "
                     f"non-empty string, got {item!r}."
                 )
+
+    # Step 4 (CIU-249): every declared [deploy.modes.<name>] and the declared
+    # [deploy] default_mode. A malformed mode table is a root-wide defect, so
+    # it refuses here — on every render path — rather than only when a
+    # `--mode` invocation happens to reach the broken stack.
+    validate_modes(global_cfg)
+
+
+# ---------------------------------------------------------------------------
+# CIU-249 — named operational modes ([deploy.modes.<name>])
+# ---------------------------------------------------------------------------
+#
+# The operator's design decision (2026-12-16): a mode is WHICH FILES GET
+# RENDERED, and it must not require ciu to know anything about a consumer's
+# domain. The consumer declares the named modes in its OWN committed global
+# config, under ``[deploy]`` — the table that already owns named sets of
+# deployment parameters (``[deploy.profiles.<name>]`` = which stacks run on
+# this host, ``[deploy.layouts.<name>]`` = which hosts get which bundles).
+# A mode is the third named set: which compose template set a stack renders.
+# Keeping it under ``[deploy]`` (rather than under a stack root key) is
+# deliberate: ONE ``--mode`` flag applies to every selected stack of the
+# invocation, so the declaration must be root-wide, exactly like profiles.
+# ``[deploy.profiles]`` keeps its own axis untouched — modes are a DIFFERENT
+# axis (CIU-249's "Do not overload").
+#
+# A mode declares no domain knowledge, only mechanism:
+#   compose_templates = ["ciu.compose.init.yml.j2", ...]
+#       Override templates resolved in EACH deployed stack's own directory,
+#       rendered with the same guarded context as the base template, and merged
+#       after it as REAL Compose overlays (the ``-f`` chain
+#       ``composefile.compose_file_args`` builds). Opt-in per stack: a stack
+#       that does not have one is announced and keeps its base render.
+#   env_overrides = { KEY = "VALUE" }
+#       Same shape as S7.4's profile ``env_overrides``; applied to the process
+#       environment for the duration of the invocation (saved and restored).
+#   repeat = "allow" | "refuse"        (default "allow")
+#       The precondition axis: "this mode must not be entered again after it
+#       has succeeded". Carve (a) DECLARES, validates and exposes it (as
+#       ``ciu.mode.repeat`` to templates and hooks); enforcing it needs the
+#       mode memory of CIU-249 carve (b), which is a separate package.
+#   [deploy] default_mode = "<name>"
+#       The mode a bare ``ciu up`` renders. Absent (with no modes declared at
+#       all) keeps every existing root's render byte-identical.
+
+#: CIU-249 — the two ``repeat`` values, named once so the enforcement
+#: (`ciu.mode_record.repeat_refusal`) and the declaration cannot drift apart.
+MODE_ALLOW = "allow"
+MODE_REFUSE = "refuse"
+
+#: CIU-249 — the closed ``repeat`` vocabulary a mode may declare.
+MODE_REPEAT_VALUES: tuple[str, ...] = (MODE_ALLOW, MODE_REFUSE)
+
+#: CIU-249 — what an absent ``repeat`` means: entering the mode again is fine.
+MODE_DEFAULT_REPEAT = MODE_ALLOW
+
+#: CIU-249 — the only keys accepted inside ``[deploy.modes.<name>]``. Strict
+#: on purpose: a typo'd key that ciu silently ignored would be a mode that
+#: does nothing while its declaration claims otherwise.
+_MODE_ALLOWED_KEYS: frozenset[str] = frozenset(
+    {"compose_templates", "env_overrides", "repeat"}
+)
+
+
+@dataclass
+class ModeSpec:
+    """One consumer-declared mode, resolved (CIU-249 carve (a)).
+
+    ``name`` is the declared ``[deploy.modes.<name>]`` key; ``compose_templates``
+    is the ordered override-template list (relative to each stack's own
+    directory); ``env_overrides`` is the mode's environment; ``repeat`` is the
+    declared precondition (see :data:`MODE_REPEAT_VALUES`).
+    """
+
+    name: str
+    compose_templates: tuple[str, ...] = ()
+    env_overrides: dict[str, str] = field(default_factory=dict)
+    repeat: str = MODE_DEFAULT_REPEAT
+
+    def render_context(self) -> dict:
+        """The ``ciu.mode`` fact a compose template (or hook) may branch on.
+
+        Always the same two keys, so the sanctioned idiom
+        ``{% if ciu.mode.name == 'init' %}`` is legal in any render that has
+        a mode, and ``repeat`` is readable by a template that wants to describe
+        the precondition carve (b) will enforce.
+        """
+        return {"name": self.name, "repeat": self.repeat}
+
+
+def _mode_names(modes: dict) -> str:
+    """The declared mode names, quoted and sorted — for refusal messages."""
+    return ", ".join(f"'{name}'" for name in sorted(modes)) or "(none)"
+
+
+def _validate_mode_template_name(mode_name: str, template: str) -> None:
+    """A mode's template name is a stack-relative file name, never an escape."""
+    if not template:
+        raise ValueError(
+            f"[CIU-249] [deploy.modes.{mode_name}] compose_templates entries "
+            "must be non-empty relative template file names."
+        )
+    candidate = PurePosixPath(template.replace("\\", "/"))
+    if candidate.is_absolute() or ".." in candidate.parts:
+        raise ValueError(
+            f"[CIU-249] [deploy.modes.{mode_name}] compose_templates entry "
+            f"{template!r} must be a path RELATIVE to the stack directory "
+            "(absolute paths and '..' are refused)."
+        )
+
+
+def _validate_mode_table(mode_name: str, table: object) -> ModeSpec:
+    """Validate one ``[deploy.modes.<name>]`` table and return its spec."""
+    if not isinstance(table, dict):
+        raise ValueError(
+            f"[CIU-249] [deploy.modes.{mode_name}] must be a table; got "
+            f"{type(table).__name__}."
+        )
+    unknown = sorted(key for key in table if key not in _MODE_ALLOWED_KEYS)
+    if unknown:
+        raise ValueError(
+            f"[CIU-249] unknown key(s) under [deploy.modes.{mode_name}]: "
+            + ", ".join(repr(key) for key in unknown)
+            + ". Allowed keys: "
+            + ", ".join(sorted(_MODE_ALLOWED_KEYS))
+            + "."
+        )
+
+    raw_templates = table.get("compose_templates", [])
+    if not isinstance(raw_templates, list) or not all(
+        isinstance(item, str) for item in raw_templates
+    ):
+        raise ValueError(
+            f"[CIU-249] [deploy.modes.{mode_name}] compose_templates must be a "
+            f"list of relative template file names; got {raw_templates!r}."
+        )
+    for item in raw_templates:
+        _validate_mode_template_name(mode_name, item)
+
+    raw_env = table.get("env_overrides", {})
+    if not isinstance(raw_env, dict):
+        raise ValueError(
+            f"[CIU-249] [deploy.modes.{mode_name}] env_overrides must be a table "
+            f"of KEY = \"VALUE\" strings; got {type(raw_env).__name__}."
+        )
+    env: dict[str, str] = {}
+    for key, value in raw_env.items():
+        if not isinstance(value, str):
+            raise ValueError(
+                f"[CIU-249] [deploy.modes.{mode_name}] env_overrides.{key} must "
+                f"be a string; got {value!r}."
+            )
+        env[key] = value
+
+    repeat = table.get("repeat", MODE_DEFAULT_REPEAT)
+    if repeat not in MODE_REPEAT_VALUES:
+        raise ValueError(
+            f"[CIU-249] [deploy.modes.{mode_name}] repeat must be one of "
+            + " | ".join(repr(v) for v in MODE_REPEAT_VALUES)
+            + f"; got {repeat!r}."
+        )
+
+    return ModeSpec(
+        name=mode_name,
+        compose_templates=tuple(raw_templates),
+        env_overrides=env,
+        repeat=repeat,
+    )
+
+
+def validate_modes(global_cfg: dict) -> None:
+    """Validate every declared ``[deploy.modes.<name>]`` and ``default_mode``.
+
+    Called from :func:`validate_declared_features`, so a malformed declaration
+    refuses on EVERY render path (QOL-11's reasoning: a globally-declared
+    defect is a defect whether or not this invocation uses the mode). An
+    absent ``[deploy.modes]`` table with no ``default_mode`` is a complete
+    no-op — a root that declares no modes renders exactly as it did before
+    CIU-249.
+    """
+    deploy_cfg = global_cfg.get("deploy")
+    if not isinstance(deploy_cfg, dict):
+        return
+
+    modes = deploy_cfg.get("modes")
+    default_mode = deploy_cfg.get("default_mode")
+    if modes is None:
+        if default_mode is not None:
+            raise ValueError(
+                f"[CIU-249] [deploy] default_mode = {default_mode!r} names no "
+                "declared mode: this root declares no [deploy.modes] table at all."
+            )
+        return
+    if not isinstance(modes, dict):
+        raise ValueError(
+            "[CIU-249] [deploy.modes] must be a table of named modes; got "
+            f"{type(modes).__name__}."
+        )
+
+    for name, table in modes.items():
+        if not _USER_TABLE_NAME_RE.fullmatch(name):
+            raise ValueError(
+                f"[CIU-249] mode name {name!r} must match "
+                f"'{_USER_TABLE_NAME_RE.pattern}' (it becomes part of a rendered "
+                "artifact's file name)."
+            )
+        _validate_mode_table(name, table)
+
+    if default_mode is not None and (
+        not isinstance(default_mode, str) or default_mode not in modes
+    ):
+        raise ValueError(
+            f"[CIU-249] [deploy] default_mode = {default_mode!r} names no "
+            f"declared mode; declared modes: {_mode_names(modes)}."
+        )
+
+
+def resolve_mode(global_cfg: dict, requested: str | None = None) -> ModeSpec | None:
+    """Resolve the mode an invocation renders (CIU-249 carve (a)).
+
+    *requested* is the ``--mode`` value. ``None`` means "no flag": the
+    consumer's declared ``[deploy] default_mode`` applies, and when it declares
+    none either, the invocation renders NO mode (today's base-only behaviour —
+    a root that declares no modes sees zero change).
+
+    An unknown name raises a ``ValueError`` (S10.3 exit 2) naming the modes
+    the consumer declared, rather than silently rendering the base file.
+    """
+    deploy_cfg = global_cfg.get("deploy")
+    if not isinstance(deploy_cfg, dict):
+        deploy_cfg = {}
+    modes = deploy_cfg.get("modes") or {}
+    if not isinstance(modes, dict):
+        modes = {}
+
+    if requested is None:
+        requested = deploy_cfg.get("default_mode")
+        if requested is None:
+            return None
+    if requested not in modes:
+        raise ValueError(
+            f"[CIU-249] unknown mode {requested!r}; this root declares modes: "
+            f"{_mode_names(modes)}."
+        )
+    return _validate_mode_table(requested, modes[requested])

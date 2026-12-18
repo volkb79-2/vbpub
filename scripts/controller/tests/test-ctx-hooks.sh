@@ -472,14 +472,23 @@ assert "Context pressure is rising" in ctl_low and "from 200k on, plan a volunta
 assert "compact-resume.sh" not in ctl_low and "FORCED" not in ctl_low and "STOP voluntarily" not in ctl_low, ctl_low
 # 200k INFORM: a voluntary stop for compaction at the next semantic boundary, not yet forced
 assert "[controller] Past 200k:" in ctl_inform and "reach a voluntary stop for compaction" in ctl_inform, ctl_inform
-assert "good compaction point" in ctl_inform and "compact-resume.sh DETACHED on your own pane" in ctl_inform, ctl_inform
+assert "good compaction point" in ctl_inform and "ctl compact --pane" in ctl_inform, ctl_inform
 assert "FORCED" not in ctl_inform and "second reminder" not in ctl_inform, ctl_inform
 # 250k: the same reminder with a stronger urge, and it names the forced yield
 assert "[controller] Past 250k (second reminder, more urgent)" in ctl_urge and "STOP voluntarily" in ctl_urge, ctl_urge
-assert "At 300k a yield is FORCED" in ctl_urge and "compact-resume.sh DETACHED" in ctl_urge, ctl_urge
+assert "At 300k a yield is FORCED" in ctl_urge and "ctl compact --pane" in ctl_urge, ctl_urge
 # 300k: the forced yield, with the grace and what is still allowed
 assert "FORCED YIELD: past 300k. 5 more tool calls pass, then every tool call is DENIED" in ctl_force, ctl_force
-assert "compact-resume launch" in ctl_force and "Write/Edit under the state directory" in ctl_force, ctl_force
+assert "the `ctl compact` call" in ctl_force and "Write/Edit under the state directory" in ctl_force, ctl_force
+# AGC-46: THE WITNESS. The note a session READS at 200k+ must name the ATOMIC verb and its ONE-call
+# form, and must NOT instruct the old helper launch: the path an agent follows is the path the note
+# prints, and the note that printed `launch scripts/controller/compact-resume.sh` produced four
+# separate writes (measured twice by the operator). The helper stays named only as the FALLBACK.
+for text in (ctl_inform, ctl_urge, ctl_force):
+    assert "ctl compact --pane" in text and "--spec -" in text, text
+    assert "ONE call" in text, text
+    assert "launch scripts/controller/compact-resume.sh" not in text, text
+assert "FALLBACK" in ctl_inform and "compact-resume.sh" in ctl_inform, ctl_inform
 # the removed 500k/650k ceilings and the old wording are gone from every controller note
 for text in (ctl_low, ctl_inform, ctl_urge, ctl_force):
     assert "500k" not in text and "650k" not in text and "ceiling" not in text and "set READY" not in text, text
@@ -555,7 +564,8 @@ notes 199999 claude-opus-5-5
 not_contains 'voluntary stop for compaction at the next' 'one token below 200000 is still the low wording' "$ROOT/n.out"
 notes 200000 claude-opus-5-5
 contains "$ROOT/n.out" 'reach a voluntary stop for compaction at the next semantic boundary' 'exactly 200000 INFORMs the controller'
-contains "$ROOT/n.out" 'compact-resume.sh DETACHED' 'the INFORM note names the detached launch'
+contains "$ROOT/n.out" 'ctl compact --pane' 'the INFORM note names the atomic verb in its ONE-call form'
+not_contains 'launch scripts/controller/compact-resume.sh' 'the INFORM note does not instruct the old helper launch' "$ROOT/n.out"
 not_contains 'FORCED' 'the INFORM note does not force' "$ROOT/n.out"
 notes 249999 claude-opus-5-5
 not_contains 'more urgent' 'one token below 250000 is the first reminder' "$ROOT/n.out"
@@ -710,7 +720,12 @@ not_contains 'OLD-LIST-MARKER' 'an older block is never used' "$ROOT/ro.out"
 not_contains 'RESTART-SECTION-MARKER' 'the list ends where the next section starts' "$ROOT/ro.out"
 not_contains 'PROGRESS-last' 'no plan item id is hard-coded in the hook' "$ROOT/ro.out"
 # A new project role is added to the hook guidance from the same on-disk STATE.md predicate
-# resume-read uses; no edit to ROLE_RULE's static sub-controller list is needed.
+# resume-read uses. AGC-41 layer 1: the STATIC rule names no project role any more -- it used to
+# enumerate (platform, core, assay, hostobs, edge, rollback), which is 6 of the 11 roles on disk
+# and reads authoritative while omitting most of them (and omitted agctl, ciu, cmru, truenas,
+# wp-aio). It also said "for platform and assay also .../HANDOFF.md", which resume-read.sh:286
+# contradicts in its own words: "The file decides; there is no list of which topics have a
+# handoff." The only authoritative list left is the DERIVED one, which is measured off disk.
 DERIVED_STATE=$ROOT/state-derived
 mkdir -p "$DERIVED_STATE/brand-new"
 printf 'STATE-BRAND-NEW\n' > "$DERIVED_STATE/brand-new/STATE.md"
@@ -719,6 +734,21 @@ contains "$ROOT/derived-role.out" 'DERIVED PROJECT CONTROLLER roles (from on-dis
   'the hook emits its derived project-controller guidance'
 contains "$ROOT/derived-role.out" 'brand-new (vbpub-brand-new)' 'a fresh STATE.md role appears in the derived guidance'
 contains "$ROOT/derived-role.out" 'resume-read.sh <role>' 'the derived controller is told its first read command'
+# AGC-41 layer 1 witness, NEGATIVE half: the STATIC rule must name no project role. Each of these
+# was in the old literal list (or in its "for platform and assay" clause) and every one of them is
+# now spoken only by the DERIVED line, which is measured off disk. Asserting the names are ABSENT
+# from the static rule is what fails against the old text; asserting the derived line exists would
+# pass against it too, because the derived line was already there beside the stale list.
+not_contains 'platform, core, assay, hostobs, edge, rollback' 'the static role rule names no project roles' \
+  "$ROOT/derived-role.out"
+not_contains 'for platform and assay also' 'the static role rule carries no platform/assay handoff carve-out' \
+  "$ROOT/derived-role.out"
+# POSITIVE half, and the one that makes the negative mean something: the SAME run must still carry
+# the derived line and the fresh role. Without this, emptying ROLE_RULE entirely would pass.
+contains "$ROOT/derived-role.out" 'brand-new (vbpub-brand-new)' 'the derived line is the one that names roles'
+# The handover clause must now be stated as the FILE's rule, not a platform/assay list, or the
+# negative above would be satisfied by deleting the guidance instead of correcting it.
+contains "$ROOT/derived-role.out" 'the file decides' 'the static rule states the file-decides rule for HANDOFF slices'
 mkdir -p "$ROOT/outside-role"
 printf 'STATE-OUTSIDE-ROLE\n' > "$ROOT/outside-role/STATE.md"
 ln -s "$ROOT/outside-role" "$DERIVED_STATE/linked-role"
@@ -746,6 +776,32 @@ contains "$ROOT/walk.out" 'WALKUP-MARKER' 'the state directory is found above a 
 CTX_HANDOFF_FILE="$ROOT/state-ro/HANDOFF.md" run "$ROOT/envh.out" session-start "$MAIN_JSON" \
   --state-dir "$ROOT/state-ro2" --extract "$BIN/fake-extract"
 contains "$ROOT/envh.out" 'NEW-LIST-MARKER-ONE' 'CTX_HANDOFF_FILE points the hook at another handover file'
+
+# AGC-41: a session with a ROLE, a state dir and NO handover must be told "no handover yet", and
+# must NEVER be handed the MAIN controller's first action. The fixture is the shape of the real
+# failure (measured 2026-12-16): main's handover carried a hostile FIRST ACTION, and a fresh
+# project controller was told to run it -- another project's gate work.
+# NOTE which file is "main's": for the MAIN role the hook reads `<state>/HANDOFF.md` (the central
+# one), so that is where the hostile main marker goes. Putting it in `<state>/main/HANDOFF.md`
+# would have made the negative assertions pass for the WRONG reason -- the file was never read
+# by anyone. (Measured: the first version of this fixture did exactly that, and the positive
+# control below is what caught it.)
+RO2_STATE=$ROOT/state-agc41
+mkdir -p "$RO2_STATE/brand-new"
+printf '## 2026-12-16T00:00Z — brand-new state\n' > "$RO2_STATE/brand-new/STATE.md"
+printf '## RESUME HERE #2\nFIRST ACTION: HOSTILE-MAIN-FIRST-ACTION isolate another project gate\nREAD FIRST: MAIN-ONLY-MARKER\n' \
+  > "$RO2_STATE/HANDOFF.md"
+# role given as a pi managed-pane alias, which is how a project controller is really named
+CTX_ROLE='' PI_CTL_NAME='vbpub-brand-new' run "$ROOT/agc41.out" session-start "$MAIN_JSON" \
+  --state-dir "$RO2_STATE" --extract "$BIN/fake-extract"
+not_contains 'HOSTILE-MAIN-FIRST-ACTION' 'a project role is not handed MAIN first-action' "$ROOT/agc41.out"
+not_contains 'MAIN-ONLY-MARKER' 'nor main handover READ FIRST list' "$ROOT/agc41.out"
+contains "$ROOT/agc41.out" 'NO HANDOVER YET for brand-new' 'the absence is REPORTED, not substituted'
+contains "$ROOT/agc41.out" "$RO2_STATE/brand-new/HANDOFF.md" 'the report NAMES this role handover path'
+# and the SAME fixture for a main session still reads main material, so the fix did not just silence it
+CTX_ROLE='main' PI_CTL_NAME='' run "$ROOT/agc41-main.out" session-start "$MAIN_JSON" \
+  --state-dir "$RO2_STATE" --extract "$BIN/fake-extract"
+contains "$ROOT/agc41-main.out" 'HOSTILE-MAIN-FIRST-ACTION' 'a main session DOES get main handover first action'
 
 # 10d3. PreCompact tells the summariser how old the handover is and what merged since.
 GREPO=$ROOT/grepo
@@ -1214,7 +1270,7 @@ contains "$FAKE_EXTRACT_LOG" '--tail-prose-tokens 7000' \
 [[ ! -e $ROOT/elsewhere/.controller-state ]] || fail 'the hook wrote under the cwd'
 
 # 18. pre-tool-use, the forced yield: 5 grace calls from 300k, then every call is denied except the
-#     handover itself (Write/Edit under the state dir or plan.yaml, the compact-resume launch).
+#     handover itself (Write/Edit under the state dir or plan.yaml, the atomic `ctl compact` call).
 PT=$ROOT/state-pt
 mkdir -p "$PT"
 python3 "$ROOT/mk.py" "$ROOT/pt-hi.jsonl" 300000
@@ -1231,7 +1287,7 @@ import json, sys
 out = json.load(open(sys.argv[1], encoding="utf-8"))["hookSpecificOutput"]
 assert out["hookEventName"] == "PreToolUse" and out["permissionDecision"] == "deny", out
 text = out["permissionDecisionReason"]
-for needle in ("FORCED YIELD", "300k", "5-call grace", "write the handover", "scripts/controller/compact-resume.sh",
+for needle in ("FORCED YIELD", "300k", "5-call grace", "COMPOSE the handover TEXT", "scripts/controller/compact-resume.sh",
                "DETACHED", "end the turn"):
     assert needle in text, (needle, text)
 PY
@@ -1339,8 +1395,37 @@ for launch in \
 done
 # the deny reason carries a copy-paste template with the state dir in it (H1)
 pt "$ROOT/pt-hi.jsonl" s1 Bash '{"command":"ls"}'
-is_denied_with "$LAUNCH_SCRIPT" "$PT/compact-guidance.txt" "under the state dir" "ONE bare command" \
+is_denied_with "$LAUNCH_SCRIPT" "$PT/compact-guidance.txt" "under the state dir" "ONE payload" \
   || fail 'the deny reason does not carry the launch template of H1'
+contains "$ROOT/pt.out" "ctl compact --pane" 'the deny reason names the ATOMIC verb, not only the superseded helper'
+contains "$ROOT/pt.out" "--spec -" 'the deny reason carries the ONE-call form'
+contains "$ROOT/pt.out" "FALLBACK" 'the deny reason keeps the helper as the FALLBACK, not as the instruction'
+# --- CTL-140: a message that RECOMMENDS a command must be shown to pass its OWN gate ---------------
+# Operator-reported 2026-12-18: a wp-aio controller at 314k context was denied, tried to build the
+# payload in /tmp (denied), then wrote the handover BY HAND and ended the turn with NO `ctl compact`
+# and NO helper launched. The message was the defect: it printed `--guidance … --prompt …` inline, so
+# it read as "supply these two files", and it told the agent its scratchpad dir passes WITHOUT saying
+# where that is. An agent that does not know the path guesses /tmp -- which is denied.
+#
+# The counterfactual discipline (`counterfactual-must-mirror-the-advice`): take the command the
+# message PRINTS and drive it through the same allow-list the message's own deny uses. If the advice
+# cannot pass the gate, the advice is wrong no matter how reasonable it reads.
+contains "$ROOT/pt.out" 'are bare file names' 'the verb writes them, not the agent'
+contains "$ROOT/pt.out" 'nothing needs to exist beforehand' 'the two names are OUTPUT targets'
+contains "$ROOT/pt.out" 'you create NO file' 'the payload is STDIN; the agent writes no file'
+contains "$ROOT/pt.out" 'DO NOT WRITE' 'the compose-the-text instruction contradicts a file write'
+contains "$ROOT/pt.out" 'REPLACED and anything you leave' 'STATE is replaced whole, so omission is loss'
+contains "$ROOT/pt.out" 'NEXT number' 'a re-applied block number is refused; the message says so'
+# The scratchpad is NAMED when the harness supplies it, so the permission is usable.
+scratch_pt() { # scratch_pt [scratchpad json value]: deny reason in $ROOT/pt.out for a denied call
+  local sc=${1:-'"'"$ROOT/scratch"'"'}
+  printf '%s' '{"session_id":"s1","transcript_path":"'"$ROOT/pt-hi.jsonl"'","cwd":"'"$ROOT"'","scratchpad_dir":'"$sc"',"tool_name":"Bash","tool_input":{"command":"ls"}}' \
+    | python3 "$HOOKS" pre-tool-use --state-dir "$PT" > "$ROOT/pt.out" 2>&1
+}
+scratch_pt
+contains "$ROOT/pt.out" "$ROOT/scratch" 'the deny reason NAMES the scratchpad dir it grants'
+scratch_pt 'null'
+contains "$ROOT/pt.out" 'NOT supplied by this harness' 'a harness without a scratchpad is told it needs none'
 # shellcheck disable=SC2016
 for bad in \
   "$LAUNCH_SCRIPT %13 g p l; rm -rf /x" \
@@ -1368,6 +1453,58 @@ for chained in \
   pt "$ROOT/pt-hi.jsonl" s1 Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$chained")"
   is_denied || fail "a lone '&' chained a second command past the allow-list: $chained"
 done
+# 18c. THE ATOMIC VERB AT THE FORCED YIELD (AGC-46). The pressure note and the deny reason both
+#      instruct `ctl compact --spec`; if that call were refused while the FIVE-CALL ritual it replaces
+#      (four Writes + the old helper) stayed allowed, the allow-list would invert the intent it exists
+#      for. The verb's payload is a HEREDOC and its body is a handover -- markdown that quotes shell
+#      commands, so it carries `;`, `|`, `$(...)` and backticks -- and the body is DATA: scanning it
+#      as command text would deny the call for its own CONTENT.
+COMPACT_VERB=$(python3 - "$HOOKS" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("ctx_hooks", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(Path(module.controller_dir()) / "ctl")
+PY
+)
+is_allowed_command() { # is_allowed_command <label> <command>
+  pt "$ROOT/pt-hi.jsonl" s1 Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$2")"
+  is_allowed || fail "the atomic verb was DENIED at the forced yield ($1): $2"
+}
+is_denied_command() { # is_denied_command <label> <command>: a deny, never allowed
+  pt "$ROOT/pt-hi.jsonl" s1 Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$2")"
+  is_denied || fail "a Bash call the allow-list must refuse was allowed ($1): $2"
+}
+# A handover body as a real one looks: a control operator, a pipe, a substitution and a backtick.
+# shellcheck disable=SC2016 # FIXTURE text on purpose: a real handover quotes these, unexpanded.
+HB='## RESUME HERE #4'$'\n''run `date -u`; git log | head -3; $(id)'
+verb_spec="$COMPACT_VERB compact --pane %13 --state-dir $PT --guidance compact-guidance.txt --prompt compact-prompt.txt --spec -"
+is_allowed_command 'a --spec file on STDIN' "$verb_spec < $PT/spec.md"
+is_allowed_command 'a QUOTED heredoc whose body is a handover' "$verb_spec <<'SPEC'"$'\n'"=== HANDOVER ==="$'\n'"$HB"$'\n''SPEC'
+is_allowed_command 'setsid nohup with one trailing & on its own line' "setsid nohup $verb_spec <<'SPEC'"$'\n''body'$'\n''SPEC'$'\n''&'
+is_allowed_command 'the ctl-compact.py backend spelled directly' "$COMPACT_VERB-compact.py --pane %13 --state-dir $PT --spec -"
+# CTL-140, the counterfactual: the message's OWN printed verb, in the form a real handover uses, must
+# pass the allow-list that the message's deny applies. If it did not, the advice would be refused by
+# the gate that gives the advice -- and the agent is left to invent a workaround at 300k context.
+is_allowed_command 'the PRINTED --spec - form, with NO pre-created output files' \
+  "$verb_spec <<'SPEC'"$'\n''=== HANDOVER ==='$'\n'"$HB"$'\n''=== GUIDANCE ==='$'\n'''$'\n''=== PROMPT ==='$'\n''FIRST ACTION: x'$'\n''=== STATE ==='$'\n''s'$'\n''SPEC'
+# `ctl` takes GLOBAL flags BEFORE the verb (`ctl -H claude compact …` is in ctl's own usage line),
+# so the allow-list must skip them to the verb word rather than require the verb in position 1: a
+# deny that also refuses a legitimate spelling of the command it exists to permit protects nothing.
+is_allowed_command 'the -H spelling of the verb' "$COMPACT_VERB -H claude compact --pane %13 --state-dir $PT --guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'"$'\n''body'$'\n''SPEC'
+is_allowed_command 'the -r spelling of the verb' "$COMPACT_VERB -r implementer compact --pane %13 --state-dir $PT --spec -"
+is_allowed_command 'a -- separator before the verb' "$COMPACT_VERB -- compact --pane %13 --state-dir $PT --spec -"
+# The other direction, and the one that matters most: what the hook STEERS AWAY FROM. A raw Bash
+# heredoc write of the handover (four of these were the observed ritual) is DENIED, and the same
+# content through the verb is ALLOWED. A chained command and a non-compact verb stay refused.
+is_denied_command 'a raw Bash heredoc write of HANDOFF.md' "cat >> $PT/HANDOFF.md <<'EOF'"$'\n'"$HB"$'\n''EOF'
+is_denied_command 'a second command chained after the verb' "$verb_spec < $PT/spec.md ; rm -rf $ROOT/victim"
+is_denied_command 'a non-compact ctl verb' "$COMPACT_VERB restart -H claude --compact"
+is_denied_command 'a non-compact ctl verb behind a GLOBAL flag' "$COMPACT_VERB -H claude restart --compact"
+is_denied_command 'ctl help, which is a flag not a verb' "$COMPACT_VERB --help"
+is_denied_command 'an UNQUOTED heredoc whose body expands' "$verb_spec <<SPEC"$'\n'"\$(id)"$'\n''SPEC'
+is_denied_command 'an unterminated heredoc' "$verb_spec <<'SPEC'"$'\n''no terminator'
 # The H1 allow-list: what an interactive controller really needs once the grace is used. Read is a
 # READ-ONLY pass (the harness refuses an Edit of a file this conversation did not Read, and
 # resume-read.sh prints HANDOFF.md through a Bash call, so no Read is registered for it).

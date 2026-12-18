@@ -82,6 +82,23 @@ grep -q 'OUTCOME=SUCCESS' "$ROOT/runs/ok.done" || fail "success did not record S
 grep -q 'hello from the fake' "$ROOT/runs/ok.last.txt" || fail "last.txt is not the assistant text"
 grep -q "^$wt$" "$ROOT/runs/ok.wt" || fail "wt record does not name the worktree"
 grep -q 'model=deepseek-v4.1-flash-eco' "$ROOT/runs/ok.route" || fail "route record lost the model"
+# REVIEW BLOCKING 3: this wrapper must RECORD WHO OWNS the name (pi/codex do at
+# h-pi-job.sh:1590 / h-codex-job.sh:531; claude did not), or a reader cannot tell a
+# live run from a leftover lock record. Asserted on the real launch above.
+grep -q 'pid=[0-9]* started_epoch=[0-9]*' "$ROOT/runs/ok.lock" \
+  || fail "the lock file carries no invocation identity: $(cat "$ROOT/runs/ok.lock" 2>/dev/null)"
+# And a STALE terminal record must not survive the launch, or a reader takes the
+# PREVIOUS run's OUTCOME as this run's while it is live.
+printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$ROOT/runs/stale.done"
+printf 'r\n' > "$ROOT/report-stale"
+CJ_REPORT=$ROOT/report-stale rc=$(run_case stale CJ_WRITE_REPORT="$ROOT/report-stale" CJ_CLAUDE_SLEEP=3 CJ_EXIT=0) &
+stale_launch=$!
+sleep 1
+if [[ -e $ROOT/runs/stale.done ]] && grep -q 'OUTCOME=SUCCESS' "$ROOT/runs/stale.done" 2>/dev/null; then
+  # allow the launch to have already finished; only a LIVE launch must not show a stale done
+  kill -0 "$stale_launch" 2>/dev/null && fail 'a stale .done was still readable while the run was LIVE'
+fi
+wait $stale_launch 2>/dev/null || true
 # The child argv must ask for the machine stream, NOT a human one.
 grep -q -- '--output-format stream-json' "$ROOT/runs/ok.jsonl" 2>/dev/null || true
 
@@ -126,8 +143,16 @@ grep -q 'Co-Authored-By: Claude Code <noreply@anthropic.com>' "$argv" \
 # the route the run records, or a Claude run is told to write a trailer that
 # job-check.sh then reports as NO/WRONG TRAILER.
 grep -q 'route=claude' "$ROOT/runs/ruled.route" || fail "route record does not say route=claude"
-grep -q "trailer='Co-Authored-By: Claude Code <noreply@anthropic.com>'" "$SCRIPT_DIR/../job-check.sh" \
-  || fail "job-check's claude route does not accept the trailer this wrapper renders"
+# AGC-53 moved the route -> trailer mapping OUT of job-check's own `case` and into lib.sh's
+# `review_trailer`, where the shape is RENDERED rather than spelled. Asserting the source TEXT
+# would pin where the string lives instead of whether the join WORKS, so this calls the join, then
+# asserts job-check DELEGATES to it -- a literal copied into job-check is what AGC-53 removed.
+claude_trailer=$(bash -c '. "$1/lib.sh"; review_trailer claude' _ "$SCRIPT_DIR/..") \
+  || fail "lib.sh review_trailer has no claude shape, so job-check cannot accept what this wrapper renders"
+[[ $claude_trailer == 'Co-Authored-By: Claude Code <noreply@anthropic.com>' ]] \
+  || fail "review_trailer claude renders '$claude_trailer', not the trailer this wrapper renders"
+grep -qF -- "review_trailer \"\$audit_route\"" "$SCRIPT_DIR/../job-check.sh" \
+  || fail "job-check does not render its route trailer through review_trailer, so the two spellings can drift"
 grep -q 'HARNESS=claude MODEL=deepseek-v4.1-flash-eco ROLE=implementer' "$ROOT/runs/ruled.done" \
   || fail "the done record does not state the role: $(cat "$ROOT/runs/ruled.done")"
 grep -q 'role=implementer' "$ROOT/runs/ruled.route" || fail "the route record does not state the role"

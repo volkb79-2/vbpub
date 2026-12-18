@@ -1,19 +1,34 @@
 Never kill by pattern: no `pkill`, no `killall`, no `pgrep`-then-kill, no shell loop over `/proc`, and no signal to a group, a negative pid or any pid you did not start. Pi implementer bash and user `!`/`!!` commands run in a fresh user namespace and private PID namespace while the tracked guard files are unchanged. `/proc` remains the host procfs, so the shell can see outer PIDs; the PID namespace prevents the current command from signaling those processes by PID. Namespace PID 1 is `bwrap`, so `kill -0 1` succeeds by design. A `trap` changes only the shell's local signal handling. This guard prevents accidental signal commands through the current launch path; it is not tamper-resistant because a same-user agent can edit the tracked extension, wrapper, worker, or launcher and change how a later command starts (CTL-65). This isolation does not authorize signal experiments in the devcontainer. Signal and TERM-trap tests (`kill`, `trap`, `wait`, process and signal behaviour) run ONLY inside a capped container with a private PID namespace, against the exact PIDs that the test spawned and recorded itself; this devcontainer is shared with live controller and production sessions, and a pattern kill here ends other people's work. Run no shell experiment in the devcontainer to try out signal, trap, wait or process behaviour: reason from the code and the bash manual, and let the gate container prove it. If a task appears to need a signal outside such a container, stop and report that instead of experimenting.
 
 **Every commit you make must carry exactly ONE provenance trailer**, as the LAST line of the
-message, matching the route this run was launched with:
+message, naming **the route THIS run was launched with** -- not a literal copied from here. The
+mapping is the authority, and `scripts/controller/lib.sh` `review_trailer` implements it:
 
-```
-Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>
-```
+| route or model | trailer |
+|---|---|
+| `gpt-6-luna` (any `…-luna…` route) | `Co-Authored-By: Codex gpt-6-luna <noreply@openai.com>` |
+| `gpt-6-sol` (any `…-sol…` route) | `Co-Authored-By: Codex gpt-6-sol <noreply@openai.com>` |
+| `deepseek*` or `opencode` | `Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>` |
+| a Claude route | `Co-Authored-By: Claude Code <noreply@anthropic.com>` |
+| `openai-codex-github2`, `openai-codex-volker` (ChatGPT subscription) | **the trailer of the MODEL, never of the route name** — see the row below this table |
 
-(`Codex gpt-6-luna ...` or `Codex gpt-6-sol ...` for those routes.) `scripts/controller/job-check.sh`
-verifies this mechanically for EVERY commit in `base..HEAD` and reports `NO/WRONG TRAILER` plus a
-`JOB-CHECK: RED FLAGS` verdict when it is absent. A missing trailer is not a defect in your work,
-but it makes the run's provenance unverifiable after the fact, and it is checked before the work
-is merged: add it AS you commit, because a trailer added in a later commit does not attach to the
-earlier ones. (Measured 2026-12-05: the whole `agctl` P01 branch, 40 commits, carried none,
-because nothing instructed it -- this paragraph is the instruction that was missing.)
+**A ChatGPT subscription route (`openai-codex-github2`, `openai-codex-volker`) does NOT have its
+own trailer.** Its model comes from that account's agent dir (`~/.pi-codex-<account>/settings.json`
+`defaultModel`), which is `gpt-6-luna` for both accounts as measured on 2026-12-17 (AGC-53) — so a
+subscription run signs with the **Luna** trailer. Read your run's own `.model` record, which the
+launcher writes beside `.route`, `.mode` and `.transport`; do **not** infer the trailer from the
+`github2`/`volker` account name, and do not copy the DeepSeek row onto it.
+
+**Do not assume the DeepSeek row.** If your `.route` file or your brief says a `luna` or `sol`
+route, the trailer is that model's: a run launched on `openai-codex-github2` once committed three
+times carrying the `gpt-6-luna` trailer and `job-check.sh` scored every one `NO/WRONG TRAILER`
+(AGC-33). `scripts/controller/job-check.sh` verifies this mechanically for EVERY commit in
+`base..HEAD` and reports `NO/WRONG TRAILER` plus a `JOB-CHECK: RED FLAGS` verdict when it is
+absent or wrong. A missing or mismatched trailer is not a defect in your work, but it makes the
+run's provenance unverifiable after the fact, and it is checked before the work is merged: add it
+AS you commit, because a trailer added in a later commit does not attach to the earlier ones.
+(Measured 2026-12-05: the whole `agctl` P01 branch, 40 commits, carried none, because nothing
+instructed it -- this paragraph is the instruction that was missing.)
 
 Before you report DONE, review your own change as a reviewer would. Read
 `git diff <base>..HEAD` as a whole (not the pieces you wrote), and answer these for every hunk: does

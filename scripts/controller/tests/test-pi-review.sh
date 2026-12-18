@@ -1479,6 +1479,56 @@ check_other_account_for_codex_github2() {
     || fail 'a Codex deepseek-github2 implementation was not reviewed on volker'
 }
 
+# AGC-47: a ChatGPT-SUBSCRIPTION implementer names its account in its own `.route`, exactly as
+# `h-pi-job.sh` derives it. Before this, both of these fell to the thread fallback -- a lookup that
+# CANNOT succeed for a subscription route -- and refused with "no Open Design account is recorded"
+# about a record that names it plainly. The reviewer is the OTHER subscription.
+printf 'openai-codex-volker\n' > "$RUNS/impl-sub-volker.route"
+printf 'openai-codex-github2\n' > "$RUNS/impl-sub-github2.route"
+# The launch these witnesses reach is a real subscription launch, so each subscription's agent
+# dir must be seeded exactly as test-pi-impl seeds it: an `auth.json` (presence is what the
+# launcher checks) and a `settings.json` naming the model the run should record.
+for sub in volker github2; do
+  mkdir -p "$HOME_ROOT/.pi-codex-$sub"
+  printf '{"openai-codex":{"type":"oauth","access":"x","refresh":"y","expires":0,"accountId":"acct"}}\n' \
+    > "$HOME_ROOT/.pi-codex-$sub/auth.json"
+  printf '{"defaultModel":"gpt-6-luna","defaultProvider":"openai-codex","defaultThinkingLevel":"xhigh"}\n' \
+    > "$HOME_ROOT/.pi-codex-$sub/settings.json"
+done
+
+check_other_subscription_for_sub_volker() {
+  local rc=0
+  launch rev-sub-volker none --implementer-run impl-sub-volker || rc=$?
+  (( rc == 0 )) || { cat "$ROOT/rev-sub-volker.launch.log" >&2; fail "an openai-codex-volker implementer exited $rc, expected a review on github2"; }
+  [[ $(cat "$RUNS/rev-sub-volker.route") == openai-codex-github2 ]] \
+    || fail "an openai-codex-volker implementation was not reviewed on the github2 subscription"
+  contains "$ROOT/rev-sub-volker.launch.log" "reviewing on the other subscription 'openai-codex-github2'" \
+    'the wrapper SAYS it chose the other subscription rather than consulting a thread map'
+  lacks "$ROOT/rev-sub-volker.launch.log" 'no Open Design account is recorded' \
+    'a subscription route is not refused as a missing Open Design account'
+}
+
+check_other_subscription_for_sub_github2() {
+  local rc=0
+  launch rev-sub-github2 none --implementer-run impl-sub-github2 || rc=$?
+  (( rc == 0 )) || { cat "$ROOT/rev-sub-github2.launch.log" >&2; fail "an openai-codex-github2 implementer exited $rc, expected a review on volker"; }
+  [[ $(cat "$RUNS/rev-sub-github2.route") == openai-codex-volker ]] \
+    || fail "an openai-codex-github2 implementation was not reviewed on the volker subscription"
+}
+
+# The non-subscription refusal must now say what is TRUE: a route naming neither an Open Design
+# account nor a subscription is a different fact from a thread that carries none (AGC-47 defect 2).
+check_nonaccount_route_message_says_which() {
+  local before rc=0
+  before=$(pi_invocations)
+  launch refused-luna-msg none --implementer-run impl-luna || rc=$?
+  (( rc == 2 )) || fail "a route naming no account exited $rc, expected 2"
+  contains "$ROOT/refused-luna-msg.launch.log" \
+    'this route names neither an Open Design account nor a ChatGPT subscription' \
+    'the refusal distinguishes a route that names no account from a thread that carries none'
+  [[ $(pi_invocations) == "$before" ]] || fail 'a review started on a route naming no account'
+}
+
 # A lookup that FAILED is not a lookup that found nothing: an unreadable account
 # state refuses with the failure wording, never with "no account is recorded".
 check_lookup_failed_branch() {
@@ -1626,6 +1676,9 @@ check_default_thinking_without_local_env
 check_other_account_from_thread
 check_other_account_for_codex_volker
 check_other_account_for_codex_github2
+check_other_subscription_for_sub_volker
+check_other_subscription_for_sub_github2
+check_nonaccount_route_message_says_which
 check_lookup_failed_branch
 check_account_pin_stderr_note
 check_pi_rc_passthrough

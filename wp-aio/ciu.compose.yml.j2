@@ -1,5 +1,37 @@
 # One generic WordPress site. The database is private; only wordpress joins
 # the external ingress network where the host-side edge discovers its labels.
+#
+# CIU-249: `ciu.mode` is the deployment's operational mode. ONLY the steady
+# state (`normal`) publishes. `init` renders the SAME stack with NO edge surface
+# at all — no label and no ingress network — so the installer cannot be claimed
+# from the internet, and `configure` is just as private: it rewrites a database
+# and installs a drop-in, and a publication issued before its one-shot has
+# proved itself exposes an uninstalled or half-rewritten site. `bootstrap.sh
+# configure` publishes afterwards with the normal `ciu up`. A render with no
+# mode (a root declaring none, or an offline `ciu check` of a mode-less root) is
+# the steady state, exactly as before.
+{% set mode_name = ciu.mode.name if (ciu is defined and ciu.mode is defined) else 'normal' %}
+{% set publishing = mode_name == 'normal' %}
+# The published host set. A CONFIGURED set (`bootstrap.sh configure`/`up`
+# supplies `wp_aio.public_hosts`) REPLACES the stack's default host rather than
+# extending it: the edge rule and the runtime allowlist are then the same fact,
+# so a Host the router publishes is exactly a Host the drop-in derives URLs for.
+# Publishing both would leave the still-resolving default host redirecting the
+# admin to a new domain whose DNS may not exist yet. With no configured set the
+# default host alone is published, exactly as before.
+{% set declared_hosts = wp_aio.public_hosts if wp_aio.public_hosts is defined else '' %}
+{% set declared = [] %}
+{% for entry in declared_hosts.replace(',', ' ').split() %}
+{% if entry and entry not in declared %}{% set _ = declared.append(entry) %}{% endif %}
+{% endfor %}
+# Traefik's `Host` takes EXACTLY ONE parameter, and a rule it cannot parse
+# DISCARDS THE WHOLE ROUTER: `Host(`a`, `b`)` 404s every domain, the canonical
+# one included (measured 2026-12-17). A multi-domain set therefore OR-joins
+# single-parameter Hosts and a single domain stays exactly `Host(`x`)`.
+{% set hosts_all = declared if declared else [wp_aio.public_host] %}
+{% set terms = [] %}
+{% for host in hosts_all %}{% set _ = terms.append("Host(`" ~ host ~ "`)") %}{% endfor %}
+{% set host_rule = terms | join(" || ") %}
 services:
   db:
     image: {{ wp_aio.db.image }}
@@ -54,7 +86,15 @@ services:
     cap_drop:
       - ALL
     cap_add:
+      # The image runs as root and its entrypoint `tar --owner=33 --group=33`
+      # into /var/www/html: root chowns the copy away from itself, so it needs
+      # FOWNER to chmod it and DAC_OVERRIDE to read the 0600 wp-config it no
+      # longer owns. Measured on an EMPTY volume: without these the entrypoint
+      # logs 3715 EPERM, no wp-config is written and the container never turns
+      # healthy (docs/DESIGN-GUIDE.md).
       - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
       - NET_BIND_SERVICE
       - SETGID
       - SETUID
@@ -88,17 +128,23 @@ services:
       retries: {{ wp_aio.health.retries }}
       start_period: {{ wp_aio.health.start_period }}
     networks:
+{% if publishing %}
       - private
       - ingress_public
+{% else %}
+      - private
+{% endif %}
     mem_limit: {{ wp_aio.wordpress.mem_limit }}
     memswap_limit: {{ wp_aio.wordpress.mem_swap_limit }}
     cpus: {{ wp_aio.wordpress.cpus }}
+{% if publishing %}
     labels:
       traefik.enable: "true"
       traefik.docker.network: "{{ wp_aio.ingress_network }}"
-      traefik.http.routers.wp-aio-web.rule: "Host(`{{ wp_aio.public_host }}`)"
+      traefik.http.routers.wp-aio-web.rule: "{{ host_rule }}"
       traefik.http.routers.wp-aio-web.entrypoints: "websecure"
       traefik.http.services.wp-aio-web.loadbalancer.server.port: "80"
+{% endif %}
     logging:
       driver: json-file
       options:
@@ -116,3 +162,12 @@ networks:
   ingress_public:
     external: true
     name: {{ wp_aio.ingress_network }}
+{% if mode_name == 'init' %}
+  # The import job installs `wordpress-importer`, which the pinned cli image does
+  # not bundle. `private` is internal, so the registry is unreachable from there.
+  # Project-owned and NOT internal: egress for the job without an installer that
+  # can reach the database joining the edge's shared network. Declared only for
+  # `init`, the one mode whose job downloads anything.
+  bootstrap_egress:
+    driver: bridge
+{% endif %}

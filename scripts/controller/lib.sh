@@ -49,9 +49,23 @@ controller_config_value_is_expandable() {
   #
   # REFUSED: a heredoc redirect, an inline output redirect, a background `&`, a
   # pipeline outside a substitution, a `;`-separated command list at the top
-  # level. SUBSTITUTIONS are where these live legitimately, so the scan first
-  # BLANKS each `$(...)` and each backtick pair and then looks -- a value like
-  # `CONTROLLER_PROGRAM_DIR=$(git rev-parse --show-toplevel)` must still pass.
+  # level, and -- since REVIEW-2026-12-14 holistic A9 -- ANY command substitution.
+  #
+  # WHY SUBSTITUTIONS ARE NOW REFUSED (A9, measured 2026-12-18). This loader used
+  # to BLANK `$(...)` and backtick pairs before scanning, on the argument that a
+  # value like `CONTROLLER_PROGRAM_DIR=$(git rev-parse --show-toplevel)` must
+  # pass. That argument was never exercised: the COMMITTED default
+  # (`.env.controller`, 387 lines) carries ZERO substitutions, and the one real
+  # host override (`$CONTROLLER_HOME/.env.controller.local`, 45 lines) carries
+  # ZERO. Meanwhile the blanking is what let a READ-ONLY command RUN config text:
+  # `ctl-doctor.sh` calls `controller_init`, whose `eval` executed a host line
+  # containing `$(touch /tmp/canary; echo ran)` -- the file was CREATED, and doctor
+  # still printed "host override parses (assignments only)". A read-only command
+  # that executes its input is the defect A9 names, and "only variable references"
+  # is what this README already promised.
+  #
+  # `$(...)` inside a SINGLE-QUOTED value stays literal text and is deliberately
+  # NOT refused above, because a single-quoted value is never passed to `eval`.
   #
   # Nothing a caller can write here reaches the message: only the file, the
   # line and the key are printed (AGC-30 #9: "report only the file, line and
@@ -59,10 +73,20 @@ controller_config_value_is_expandable() {
   # appear in a read-only command's output.
   local value=$1 file=$2 line_no=$3 key=$4
   local scrubbed=$value
+  # A substitution is refused outright, so this no longer blanks them first.
   # shellcheck disable=SC2016 # the PATTERNS are literal: `$(` and a backtick are what is being matched
-  local sub_re='[$][(][^()]*[)]' tick_re='`[^`]*`'
-  while [[ $scrubbed =~ $sub_re ]]; do scrubbed=${scrubbed//${BASH_REMATCH[0]}/ }; done
-  while [[ $scrubbed =~ $tick_re ]]; do scrubbed=${scrubbed//${BASH_REMATCH[0]}/ }; done
+  local sub_re='[$][(]' tick_re='`'
+  # shellcheck disable=SC2016 # `$(...)` in the MESSAGE is quoted text, not an expansion to perform
+  if [[ $scrubbed =~ $sub_re ]]; then
+    printf 'controller: ERROR: the value of %s on configuration line %s of %s uses command substitution ($(...)); a controller configuration value may use variable references only -- a read-only command must never execute the text it reads\n' \
+      "$key" "$line_no" "$file" >&2
+    return 1
+  fi
+  if [[ $scrubbed =~ $tick_re ]]; then
+    printf 'controller: ERROR: the value of %s on configuration line %s of %s uses backtick command substitution; a controller configuration value may use variable references only -- a read-only command must never execute the text it reads\n' \
+      "$key" "$line_no" "$file" >&2
+    return 1
+  fi
   local shape=''
   # Globs, not `=~`: the patterns here are single CHARACTERS, and a `[\ ]\>`-style
   # regexp class both reads as a bracket expression and gets `shellcheck` into a
@@ -82,8 +106,7 @@ controller_config_value_is_expandable() {
     if [[ $outside == *';'* ]]; then shape='a command list outside a substitution'; fi
   fi
   [[ -z $shape ]] && return 0
-  # shellcheck disable=SC2016 # `$(` is quoted TEXT in the message, not an expansion
-  printf 'controller: ERROR: the value of %s on configuration line %s of %s uses %s; this loader supports only variable references and $(...) / backtick substitution inside a value\n' \
+  printf 'controller: ERROR: the value of %s on configuration line %s of %s uses %s; this loader supports only variable references inside a value\n' \
     "$key" "$line_no" "$file" "$shape" >&2
   return 1
 }
@@ -510,7 +533,12 @@ controller_init() {
   [[ $CONTROLLER_RUNS_DIR == /* ]] || CONTROLLER_RUNS_DIR=$CONTROLLER_HOME/$CONTROLLER_RUNS_DIR
   CONTROLLER_LOGS_DIR_CONFIGURED=$CONTROLLER_LOGS_DIR
   CONTROLLER_RUNS_DIR_CONFIGURED=$CONTROLLER_RUNS_DIR
-  [[ -n ${CONTROLLER_INIT_READONLY:-} ]] || mkdir -p -- "$CONTROLLER_LOGS_DIR" "$CONTROLLER_HOME/runs" "$CONTROLLER_RUNS_DIR"
+  # AGC-48: create the LOGS dir and the RESOLVED runs dir, and NOTHING else. `$CONTROLLER_HOME/runs`
+  # used to be created here unconditionally, so a home whose CONTROLLER_RUNS_DIR points elsewhere got
+  # a DECOY directory that no launch ever wrote to -- and a watcher armed on the obvious path watched
+  # three-day-old `.done` markers while 1,972 current runs lived in the configured dir. A directory
+  # this function does not write to must not be created by it.
+  [[ -n ${CONTROLLER_INIT_READONLY:-} ]] || mkdir -p -- "$CONTROLLER_LOGS_DIR" "$CONTROLLER_RUNS_DIR"
   controller_init_resolve CONTROLLER_LOGS_DIR
   controller_init_resolve CONTROLLER_RUNS_DIR
   local script_dir
@@ -1066,6 +1094,39 @@ review_trailer() {
     claude) printf 'Co-Authored-By: Claude Code <noreply@anthropic.com>' ;;
     deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode)
       printf 'Co-Authored-By: Codex deepseek-v4.1-flash <noreply@openai.com>' ;;
+    *) return 1 ;;
+  esac
+}
+
+# `trailer_shape_from_model` is the MODEL -> trailer-shape join (AGC-53). The run, not the route, is
+# the durable identity: route and model are two vocabularies with no join (`openai-codex-github2`
+# runs `gpt-6-luna`), so a route-keyed trailer map ships a FALSE fact and a later model change in
+# the agent dir would invalidate it silently. `h-pi-job.sh` records the model it actually launched
+# with; this maps that recorded model onto `review_trailer`'s shapes, and returns 1 -- a REFUSAL,
+# never a guess -- for a model it does not know.
+trailer_shape_from_model() {
+  case $1 in
+    gpt-6-luna) printf 'luna' ;;
+    gpt-6-sol) printf 'sol' ;;
+    # `-eco` is a TIER of the same DeepSeek model, not a different one: the registry declares
+    # `deepseek-v4.1-flash-eco` as the route's model (`agctl/src/agctl/routes.defaults.toml:42`) and
+    # it is PI_MODEL's value in `.env.controller:51,121`, so it is the ESTATE DEFAULT. Refusing it
+    # made the audit fail closed on the commonest run in the estate rather than on an unknown.
+    deepseek-v4.1-flash|deepseek-v4.1-flash-eco) printf 'deepseek' ;;
+    ''|unknown) return 1 ;;
+    *) return 1 ;;
+  esac
+}
+
+# `trailer_shape_from_route` is the ROUTE -> trailer-shape join, kept ONLY for a run that recorded
+# no `.model` (launched before the record existed; AGC-50's `.transport` is the pattern). It answers
+# the shape the ROUTE implies for the single-trailer routes, and refuses on `openai-codex-*` because
+# that route's model is the AGENT DIR's fact, not the route's -- a caller with no recorded model
+# cannot audit a subscription route honestly, and saying so beats inventing a trailer (AGC-53).
+trailer_shape_from_route() {
+  case $1 in
+    luna|sol|claude|deepseek|deepseek-volker|deepseek-github2|deepseek-pi|deepseek-pi-volker|deepseek-pi-github2|opencode)
+      printf '%s' "$1" ;;
     *) return 1 ;;
   esac
 }
