@@ -4360,3 +4360,34 @@ header silently skipped), and the operator's ruling that **wrong persistence cau
 — this is that ruling's failure mode realised in the controller's own records rather than in a
 summary file. Not the same as AGC-71: AGC-71 is the transaction, this is that the product of it was
 never durably landed.
+
+### CTL-141 (second addendum, 2026-12-18T14:56Z) — a THIRD instance, and this one was two days of unlanded
+work rather than a hotfix
+
+**Same defect, different author.** The first instance was mine (a hotfix series). The second was an
+implementer's (AGC-65). This one is a branch of **18 commits / 2,068 insertions across 16 files**
+carrying all of AGC-52 — `watch.py`, `watch_cli.py`, 801 lines of new tests, and the digest delivery
+in `ctx-hooks.py` — which measured, on the day I found it:
+
+| check | result |
+|---|---|
+| `git merge-base --is-ancestor 4ed927dbb origin/main` | **NO** |
+| `git branch -r --contains 4ed927dbb` | **EMPTY** |
+| `git ls-remote origin \| grep 4ed927dbb` | **NONE** (0 matches) |
+
+It survived only because two local checkouts held it (`.worktrees/agc52-monitor` at the branch tip
+and `.worktrees/agc52-digest-20261217` at an older commit). Pushed and verified at
+`refs/heads/agc52-monitor-20261216` = `4ed927dbb`.
+
+**The generalisable point the first addendum did not make: the loss risk scales with the SIZE of the
+unlanded work, and nothing about a long-lived branch makes it safer — it makes it bigger.** Three
+instances in one session across three different authors is not three accidents; it is the absence of
+the receipt this ticket proposes. The `ctl` reachability receipt with `detached-only` as a REFUSAL
+would have caught all three at the moment each claimed completion.
+
+**A measurement worth keeping from this instance:** reaching origin is NOT the same as being
+mergeable. `git merge-tree --write-tree origin/main 4ed927dbb` exits 1 with **three conflicting paths**
+— `scripts/controller/hooks/ctx-hooks.py` (main added 201 lines of AGC-41/46/140 work, the branch added
+163 lines of digest delivery, both additive, neither side adoptable wholesale), plus the two
+append-only docs `agctl/CHANGES.md` and `agctl/KNOWN_ISSUES_TODO_BACKLOG.md`. **So this one needs a
+review-and-integrate, not a merge**, and AGC-52 cannot be called landed by a push.
