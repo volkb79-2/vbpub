@@ -4382,3 +4382,49 @@ should say which providers are MEASURED and which are unknown.
 **Interim rule until this lands:** a keepalive's 3300/3540 s window is a CLAUDE-CLASS assumption. On an
 OpenDesign/DeepSeek controller it under-keeps the cache; nobody should read "the keepalive stopped
 pinging" as "the cache is cold".
+
+## AGC-66 — agctl's code supports `pi` ONLY while the operator declared Claude the first-grade harness: no `claude` adapter row exists, so a route naming it cannot load
+
+**State:** OPEN (filed 2026-12-18 by the operator's ruling, measured against the shipped code) ·
+**Severity:** high (it is the difference between "documented supported" and "actually supported",
+and every consumer that reads the capability table treats Claude as unsupported) · **Owner:**
+vbpub-agctl · **Links:** `agctl/src/agctl/capability.py:36-38` (`HARNESS_DIALECTS` has ONE entry,
+`"pi"`, and its own comment says "the ONE enabled pair set of the Pi-only milestone … Claude Code
+and Codex are added only with their own adapters"), `capability.py:47-56` (`_enabled_pairs` /
+the refusal message), `routes.defaults.toml` (all THREE shipped routes declare
+`harnesses = ["pi"]`), `agctl/docs/HARNESSES.md` §0 (the same fact, stated for consumers)
+
+**The operator's ruling (2026-12-18, verbatim):** "we defined claude as first grade harness to be
+supported — our docs should list canonical feature comparison per harness. gets this synced and
+checked what we miss."
+
+**Measured gap.** `grep` for harness names across `agctl/src` finds `"pi"` twice and `"claude"`
+**zero** times. So:
+- a route declaring `harnesses = ["claude"]` is REFUSED as an unknown harness name, and — worse —
+  a `claude`-shaped route cannot be written at all, so agctl can CONFIGURE only pi launches;
+- `agctl routes` prints a picture in which Claude does not exist, while every controller session
+  in this estate RUNS Claude;
+- `scripts/controller/**` already has both halves (`h-claude-*.sh`, 4 files; `h-pi-*.sh`, 9), so
+  the kit drives both and only the productised half is single-harness. That asymmetry is exactly
+  the "move towards making controller scripts and agctl a single product" work, and this is one of
+  its blocking cells.
+
+**What the fix needs, and what it must NOT become.** A `claude` adapter row is a real
+capability claim per `(harness, api_dialect)` pair, so it needs Claude's own dialect(s) and its
+OWN effort vocabulary (Claude accepts `low|medium|high|xhigh`, not pi's seven including
+`max` — `HARNESSES.md` §2 is the comparison). It must NOT reuse pi's row, and the
+"refuse an unenabled pair, naming the pairs that would be accepted" behaviour
+(`capability.py:47-56`) must keep working for whatever pairs stay unsupported. Witness: a route
+with `harnesses = ["claude"]` LOADS and a launch resolves it; and an unenabled pair still refuses
+BY NAME with the accepted list.
+
+**Not to be done here:** do not flip `routes.defaults.toml`'s three routes to Claude until the
+adapter exists and a launch actually resolves — a default route that cannot load is worse than a
+pi-only default. And do not weaken the capability check to make a route pass.
+
+**Interim rule until this lands:** Claude remains the harness for CONTROLLER sessions (that is
+where `ctl compact`, the handover and the forced-yield ladder live), and PI remains the harness
+for IMPLEMENTERS — because pi's self-compaction is wired (`pi-ctl/core.mjs:2044`) while Claude's
+compaction is a habit plus a forced-yield deny, and it is `agctl/docs/HARNESSES.md` §6 that says
+so. Nothing in agctl may be read as "Claude is unsupported" — it is unsupported *in the route
+registry*, and that is the defect.
