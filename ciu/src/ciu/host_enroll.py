@@ -36,10 +36,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+from . import procutil
 from .hosts import load_hosts, resolve_hosts_file, write_host_row
 from .secrets.materialize import host_secret_store
-
-from . import procutil
 
 #: ciu's own release coordinates — the SAME values as this repo's `cmru.toml`
 #: `[github]` / `[project].prefix`, which is what cmru bakes into the rendered

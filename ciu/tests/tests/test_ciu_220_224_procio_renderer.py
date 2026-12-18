@@ -458,6 +458,20 @@ def test_run_cmd_keeps_text_input_and_replacement_decoding():
     assert procutil._decode_output(None) is None
 
 
+def test_run_cmd_binary_returns_the_childs_exact_bytes():
+    """`binary=True` is the arm a caller that judges BYTES must take.
+
+    The text arm is what the committed-root marker grammar refuses to be
+    subject to: a NUL byte survives a decode but invalid UTF-8 becomes U+FFFD,
+    which would turn that grammar's hard refusal into acceptance.
+    """
+    result = run_cmd(["sh", "-c", "printf 'a\\000b\\377'"], binary=True)
+
+    assert result.stdout == b"a\x00b\xff"
+    assert isinstance(result.stderr, bytes)
+    assert run_cmd(["sh", "-c", "printf 'a\\000b\\377'"]).stdout == "a\x00b\ufffd"
+
+
 @pytest.mark.requires_contained_cgroup
 @pytest.mark.estate_allow(
     "short-timeout",
