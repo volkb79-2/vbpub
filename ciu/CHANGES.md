@@ -39,8 +39,8 @@ the technical detail below it.
   (PKG-18).** `a0ae35adc` raised `pyproject.toml`'s floor for CLI-EXT-51 and left
   `ciu/assay.toml`, `docs/SPEC.md` (S14.8's named-workaround removal condition)
   and `docs/RUNBOOK-CIU-215-LIVE-PROBE.md` saying `>=0.8.0`; all three now say
-  `>=0.8.1`, and `grep -rn 'cli-extended>=0.8.0' ciu/` is clean outside
-  CIU-220's historical "Wanted" quote (deliberately not rewritten).
+  `>=0.8.1`; after this, searching the tree for the retired `cli-extended` floor
+  (`0.8.0`) finds nothing outside CIU-220's historical "Wanted" quote (deliberately not rewritten).
 
 ### Testing
 - **CIU-213 — the last two process-wide `os.*` test fakes are scoped and
