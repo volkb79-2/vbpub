@@ -8320,18 +8320,19 @@ the missing source to be discovered later.
 **Disposition (PKG-18, 2026-12-18): FIXED, docs only.** `docs/CIU.md:409-411` no
 longer calls `expose_env` "an escape hatch for images with no `*_FILE` support";
 the comment now says the value is exported to the COMPOSE PROCESS env for the
-stack's own `${...}` interpolation only, and names S4.18's wrapper pattern as
-the different mechanism an image without `*_FILE` support needs. The
-`expose_env` paragraph at `docs/CIU.md:431-438` states that the only consumer
-is the stack's own compose template, that CIU injects no container environment
-variable and that neither the secret's table nor its service selects a target;
-a `services.legacy_app` example at `:422-429` now shows the
-`LEGACY_PASS=${LEGACY_PASS}` interpolation the example secret exists for, so
-the chapter DOs something instead of describing a mechanism a reader cannot
-place. `:453` (the consumption ladder's correctly-worded last resort),
+stack's own `${...}` interpolation, that CIU never injects it into a container,
+and names S4.18's wrapper pattern as the different mechanism an image without
+`*_FILE` support needs. The `expose_env` paragraph at `docs/CIU.md:431-438`
+states that the only consumer is the stack's own compose template, that CIU
+injects no container environment variable and that neither the secret's table
+nor its service selects a target; a `services.legacy_app` example at `:422-429`
+now shows the `LEGACY_PASS=${LEGACY_PASS}` interpolation the example secret
+exists for, so the chapter shows a consumer instead of describing a mechanism a
+reader cannot place. `:453` (the consumption ladder's correctly-worded last resort),
 `docs/MIGRATION-V2.md:146`, `docs/CONFIG.md:1208` and `docs/FEATURES.md:25`
 already stated the truth and are unchanged; `composefile.py` (S4.19-conformant)
-and every `SPEC.md` statement of S4.19 are unchanged.
+and every `SPEC.md` statement of S4.19 is unchanged (this package's
+only `SPEC.md` edit is the `cli-extended` floor literal in S14.8(i), not S4.19).
 
 **Observed.** `docs/CIU.md:390-400` introduces `expose_env` as an "opt-in escape hatch for images
 with no `*_FILE` support" and shows it on a root-level secret with no template reference, which
