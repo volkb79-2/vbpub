@@ -406,9 +406,9 @@ ca_bundle  = "ASK_FILE:files/demo-ca.pem"
 # Inline-table form with options:
 db_pass = { directive = "ASK_VAULT:demo/db_password", mode = "0444", uid = 999 }
 
-# expose_env: exports the value to the COMPOSE PROCESS env, for the stack's
-# own ${...} interpolation only — never into a container [S4.19]. An image
-# with no *_FILE support needs the wrapper pattern instead [S4.18].
+# expose_env: exports the value to the COMPOSE PROCESS env for the stack's
+# own ${...} interpolation [S4.19]; CIU never injects it into a container.
+# An image with no *_FILE support needs the wrapper pattern instead [S4.18].
 legacy_pass = { directive = "ASK_VAULT:demo/legacy", expose_env = "LEGACY_PASS" }
 
 # produced_by: ASK_VAULT only — names the profile whose deployment
