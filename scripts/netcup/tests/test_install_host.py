@@ -539,6 +539,61 @@ def test_file_driven_install_409_uses_the_shared_attempt_bound_guidance(
     )
 
 
+@pytest.mark.parametrize(
+    ("status", "message", "body"),
+    [
+        (409, "Server is locked", json.dumps({"code": "server.other.error"})),
+        (400, "Bad request", json.dumps({"code": "server.lock.error"})),
+    ],
+    ids=["409-other-code", "400-lock-code"],
+)
+def test_file_driven_errors_outside_the_lock_refusal_use_the_generic_failure_message(
+    install_host_mod, tmp_path, monkeypatch, capsys, fake_client,
+    status, message, body,
+):
+    state_dir = tmp_path / "bootstrap"
+    state_dir.mkdir()
+    bundle = _debian_v2_bundle(install_host_mod, monkeypatch, state_dir)
+    config = {
+        "serverId": 42,
+        "hostname": "target.example",
+        "imageFlavourId": 128,
+        "diskName": "vda",
+        "sshKeyIds": [1],
+        "customScript": bundle["customScript"],
+        "completionMarker": bundle["completionMarker"],
+        "attemptToken": bundle["attemptToken"],
+    }
+    config_path = tmp_path / "target.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    monitor_calls = []
+    error = install_host_mod.HTTPStatusError(status, message, body)
+
+    run = run_install_host(
+        install_host_mod,
+        [
+            "install", "--config", str(config_path), "--yes",
+            "--no-attach-custom-script",
+        ],
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        capsys=capsys,
+        fake_client=fake_client,
+        scenario="file",
+        monitor_calls=monitor_calls,
+        post_error=error,
+    )
+
+    assert run.status == 1
+    assert install_host_mod._http_failure_message(error) in run.err
+    assert ATTEMPT_BOUND_409_GUIDANCE not in run.err
+    assert monitor_calls == []
+    assert not any(
+        call[0] == "get" and call[1] == "/api/v1/tasks"
+        for call in run.calls
+    )
+
+
 def test_readme_attempt_token_example_passes_the_consumer_validator(install_host_mod):
     readme = Path(__file__).resolve().parents[1] / "README.md"
     text = readme.read_text(encoding="utf-8")
