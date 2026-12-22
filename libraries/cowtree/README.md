@@ -17,7 +17,10 @@ an external owner with `external_ref`; cowtree never reaps external runs.
 Default `gc` scans only the configured CoW area's runs. It does not discover
 plain-mode runs; it logs an INFO line directing operators to `cowtree gc
 --scan DIR`, where `DIR` contains those runs. See the [GC and ownership
-rules](DESIGN-GUIDE.md#ownership-and-identity).
+rules](DESIGN-GUIDE.md#ownership-and-identity). A standard `survey` lists those same
+runs; an empty `runs` list means the runs directory is genuinely absent. If it
+exists but cannot be inspected, `survey` fails with `backend` (exit 6) naming
+the path and the OS error instead of reporting an area with no runs.
 The retained workspace plan is [COW-PLAN-OPUS-2026-10-30.md](docs/COW-PLAN-OPUS-2026-10-30.md).
 
 ## CLI exit statuses
