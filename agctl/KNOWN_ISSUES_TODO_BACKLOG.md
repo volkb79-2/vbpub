@@ -5338,3 +5338,49 @@ refused with a reason; and a live lane's child ⇒ refused. **A witness assertin
 pass vacuously on exactly the leak that motivated the ticket.**
 
 **Severity raised:** medium → **medium-high** (the "cannot fire on its own motivating case" clause).
+
+## AGC-81 — `ctl compact` reads an IDE linked-file artifact as a half-typed draft and refuses to compact
+
+**Status:** OPEN (filed 2026-12-22 by vbpub-truenas, at the operator's direction); Should-fix.
+
+`ctl-compact.py:594` treats the prompt line as a draft whenever it matches
+
+```python
+DRAFT_RE = re.compile(r"^[│>❯]\s+[^\s?│❯].*$")
+```
+
+When the operator has a file open in VS Code, the harness renders a linked-file marker at the prompt
+(`[⧉ In Untitled-2]`, `[⧉ 1 line selected]`). That line is `❯` + space + a non-space, non-`?` character, so
+it **matches** the draft pattern. Measured with the shipped regex, on the real footer strings:
+
+```
+'❯ [⧉ 1 line selected]' -> draft: True      <-- harness chrome, not a draft
+'❯'                    -> draft: False
+'❯ hello'              -> draft: True      <-- a real draft
+```
+
+Consequence: `:614` sets `draft=True`, `:624`'s `idle_clean = … and not draft` therefore fails, and the verb
+refuses with `pane %69 is not ready for compaction: busy (esc to interrupt); refusing to type into a running
+turn`. **Self-compaction becomes impossible for any operator with a file open in the IDE — the normal case**
+— and the refusal names the wrong cause: it says "busy" when the actual reason is a false draft.
+
+Reported by the operator after a real refusal: *"the input area was idle, just the harness in VS Code auto-linked
+an open file like `[⧉ In Untitled-2]` in the start. this might be a backlog for agctl (ignore/remove linked
+file)"*.
+
+**Two independent false signals, both worth a separate look:**
+
+1. The **draft** match above (harness chrome vs typed text).
+2. `BUSY_MARKERS` (`:578`) includes the bare phrase `"esc to interrupt"`. The captured footer also carried
+   `← 10 agents`, so a footer line that merely *displays* an interrupt hint or an agent count may satisfy the
+   busy test with no generating turn at all. The marker should require the generating-state form, not the
+   phrase anywhere.
+
+**Witness (the shape a fix must satisfy):** with the input line genuinely empty and an IDE-linked-file marker
+present, `ctl compact` must COMPACT (or report the reason as something other than busy); with real text typed,
+it must still refuse, naming `draft`; and a footer carrying only the agent/selection counters must not read as
+busy. A test that only asserts "refuses when busy" is already satisfied by the defect and would pass vacuously.
+
+**Why it matters beyond comfort:** this verb is the controller's own context-lifecycle mechanism, and the case
+it exists for — a controller compacting its OWN pane — is exactly the case an IDE-linked file disables. The
+workaround costs the controller a hand-off to the operator at a fixed byte threshold.

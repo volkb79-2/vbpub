@@ -506,7 +506,7 @@ def _impl_disk_image_import(client: Any, args: argparse.Namespace, runtime: Any,
                 "was interrupted. The update may have completed; inspect and confirm the boot order."
             )
         raise CliFailure(
-            f"{detail} Do not start VM {args.vm_id}; see scripts/truenas/docs/CONSUMERS.md for recovery steps.",
+            f"{detail} Do not start VM {args.vm_id}; see truenas/unchained/docs/CONSUMERS.md for recovery steps.",
             exit_code=130,
         ) from exc
     except CliFailure as exc:
@@ -527,7 +527,7 @@ def _impl_disk_image_import(client: Any, args: argparse.Namespace, runtime: Any,
                 f"{device['id']}; the device's boot order is unknown and ZFS volume {zvol_name} is preserved."
             )
         raise CliFailure(
-            f"{detail} Do not start VM {args.vm_id}; see scripts/truenas/docs/CONSUMERS.md for recovery steps: "
+            f"{detail} Do not start VM {args.vm_id}; see truenas/unchained/docs/CONSUMERS.md for recovery steps: "
             f"{exc.message}"
         ) from exc
     return _emit(

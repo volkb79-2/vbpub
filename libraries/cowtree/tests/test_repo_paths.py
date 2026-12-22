@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import os
 import subprocess
 import sys
@@ -8,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from cowtree import repo_paths
-from cowtree.errors import BackendFailed, PathRefused, RepoPathsInvalid, RootInvalid, UsageError
+from cowtree.errors import BackendFailed, InspectionFailed, PathRefused, RepoPathsInvalid, RootInvalid, UsageError
 from cowtree.repo_paths import (
     PathEntry,
     Resolved,
@@ -431,15 +432,32 @@ def test_resolving_performs_no_write_and_never_calls_detect(tmp_path, monkeypatc
     assert not (area / ".cowtree").exists()
 
 
-def test_a_permission_error_while_looking_gives_the_plain_path_not_an_error(tmp_path):
+class FailingRootOps(FakeOps):
+    """Fake ops whose ``stat`` of the area root fails with the given OS error number."""
+
+    def __init__(self, number, **kwargs):
+        super().__init__(filesystem="btrfs", **kwargs)
+        self.number = number
+
+    def stat(self, path, *, dir_fd=None, follow_symlinks=True):
+        raise OSError(self.number, os.strerror(self.number))
+
+
+@pytest.mark.parametrize("number", [errno.EACCES, errno.EIO, errno.ESTALE])
+def test_an_inspection_error_on_the_root_raises_instead_of_answering_plain(tmp_path, number):
+    # MDT_COW_ROOT is set, yet stat-ing it fails: "cannot look" must not be reported as "no CoW configured".
     loaded = load_repo_paths(write_repo(tmp_path))
     area = tmp_path / "area"
     (area / "myrepo" / "downloads" / "iso").mkdir(parents=True)
-    got = loaded.resolve("iso", environ={"MDT_COW_ROOT": str(area)}, ops=DeniedOps(filesystem="btrfs"))
-    assert got == Resolved(loaded.root / "downloads/iso", "plain", "iso", None)
+    with pytest.raises(InspectionFailed, match="MDT_COW_ROOT") as caught:
+        loaded.resolve("iso", environ={"MDT_COW_ROOT": str(area)}, ops=FailingRootOps(number))
+    error = caught.value
+    assert error.code == "inspection" and error.errno == number
+    assert str(area) in str(error)
+    assert error.__cause__ is not None and error.__cause__.errno == number
 
 
-def test_an_os_error_while_checking_the_subvolume_inode_gives_plain(tmp_path, monkeypatch):
+def test_an_inspection_error_on_the_subvolume_inode_raises_and_names_the_paths(tmp_path, monkeypatch):
     loaded = load_repo_paths(write_repo(tmp_path))
     area, environ, ops = btrfs_area(tmp_path)
     target = area / "myrepo" / "downloads" / "iso"
@@ -448,31 +466,71 @@ def test_an_os_error_while_checking_the_subvolume_inode_gives_plain(tmp_path, mo
 
     def lstat_with_denied_target(path, *args, **kwargs):
         if os.fspath(path) == str(target):
-            raise PermissionError(13, "denied")
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
         return real_lstat(path, *args, **kwargs)
 
-    monkeypatch.setattr(repo_paths.os, "lstat", lstat_with_denied_target)
-    got = loaded.resolve("iso", environ=environ, ops=ops)
+    with monkeypatch.context() as patched:
+        patched.setattr(repo_paths.os, "lstat", lstat_with_denied_target)
+        with pytest.raises(InspectionFailed, match="subvolume inode") as caught:
+            loaded.resolve("iso", environ=environ, ops=ops)
+    message = str(caught.value)
+    assert str(target) in message and str(area) in message and "MDT_COW_ROOT" in message
+    assert caught.value.errno == errno.EACCES
+    assert caught.value.__cause__ is not None and caught.value.__cause__.errno == errno.EACCES
+
+
+def test_a_vanished_target_between_the_two_reads_is_a_confirmed_absence(tmp_path, monkeypatch):
+    loaded = load_repo_paths(write_repo(tmp_path))
+    area, environ, ops = btrfs_area(tmp_path)
+    target = area / "myrepo" / "downloads" / "iso"
+    target.mkdir(parents=True)
+    real_stat = os.stat
+
+    def stat_then_vanish(path, *args, **kwargs):
+        info = real_stat(path, *args, **kwargs)
+        if os.fspath(path) == str(target):
+            target.rmdir()  # the later inode read finds ENOENT: that is a confirmed absence, not a failure
+        return info
+
+    with monkeypatch.context() as patched:
+        patched.setattr(repo_paths.os, "stat", stat_then_vanish)
+        got = loaded.resolve("iso", environ=environ, ops=ops)
     assert got == Resolved(loaded.root / "downloads/iso", "plain", "iso", None)
 
 
-def test_survey_marks_a_denied_root_or_target_unreadable(tmp_path, monkeypatch):
+def test_survey_reports_a_denied_root_and_an_unreadable_target_with_the_os_error(tmp_path, monkeypatch):
+    # The other-uid case: the root cannot be entered, so neither the root nor its declared targets can be looked at.
     loaded = load_repo_paths(
-        write_repo(tmp_path, text='schema = 1\nrepo = "myrepo"\n[paths.iso]\nrepo = "downloads/iso"\ncow = "downloads/iso"\n')
+        write_repo(
+            tmp_path,
+            text='schema = 1\nrepo = "myrepo"\n'
+            '[paths.iso]\nrepo = "downloads/iso"\ncow = "downloads/iso"\n'
+            '[paths.vm-images]\nrepo = "downloads/vm-images"\ncow = "downloads/vm-images"\n',
+        )
     )
     area, environ, _ops = btrfs_area(tmp_path)
     target = area / "myrepo" / "downloads" / "iso"
+    absent = area / "myrepo" / "downloads" / "vm-images"
     target.mkdir(parents=True)
     real_lstat = os.lstat
 
     def lstat_denied_target(path, *args, **kwargs):
         if os.fspath(path) == str(target):
-            raise PermissionError(13, "denied")
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
         return real_lstat(path, *args, **kwargs)
 
     monkeypatch.setattr(repo_paths.os, "lstat", lstat_denied_target)
     report = loaded.survey_cow_paths(environ=environ, ops=DeniedOps(filesystem="btrfs"))
-    assert report["entries"] == [{"name": "iso", "path": str(target), "status": "unreadable"}]
+    assert report["entries"] == [
+        {
+            "name": "iso",
+            "path": str(target),
+            "status": "unreadable",
+            "error": f"{errno.errorcode[errno.EACCES]} ({errno.EACCES}): {os.strerror(errno.EACCES)}",
+        },
+        {"name": "vm-images", "path": str(absent), "status": "missing"},
+    ]
+    assert "MDT_COW_ROOT" in report["root_error"] and str(area) in report["root_error"]
     assert report["plain_hazards"] == 0
 
 
@@ -544,7 +602,7 @@ def test_a_symlinked_root_is_refused_by_resolve_exactly_as_detect_refuses_it(tmp
         loaded.provision("iso", environ=environ, ops=ops, btrfs=FakeBtrfs().tools())
 
 
-def test_an_os_error_on_the_folder_below_the_root_gives_plain_as_another_uid_would_see(tmp_path, monkeypatch):
+def test_an_inspection_error_on_the_folder_below_the_root_raises_and_names_the_entry(tmp_path, monkeypatch):
     # Another uid can stat the area root but not enter it: the stat of <root>/<repo>/<cow> fails with EACCES.
     loaded = load_repo_paths(write_repo(tmp_path))
     area, environ, ops = btrfs_area(tmp_path)
@@ -554,13 +612,33 @@ def test_an_os_error_on_the_folder_below_the_root_gives_plain_as_another_uid_wou
 
     def stat_denied_below_the_root(path, *args, **kwargs):
         if str(path) == str(target):
-            raise PermissionError(13, "denied")
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
         return real_stat(path, *args, **kwargs)
 
     _mark_subvolume_roots(monkeypatch, target)
     assert loaded.resolve("iso", environ=environ, ops=ops).mode == "cow"
     with monkeypatch.context() as patched:
         patched.setattr(repo_paths.os, "stat", stat_denied_below_the_root)
+        with pytest.raises(InspectionFailed, match="the CoW target for 'iso'") as caught:
+            loaded.resolve("iso", environ=environ, ops=ops)
+    assert str(target) in str(caught.value) and str(area) in str(caught.value)
+
+
+@pytest.mark.parametrize("number", [errno.ENOENT, errno.ENOTDIR])
+def test_a_confirmed_absent_target_stays_the_plain_path(tmp_path, monkeypatch, number):
+    # A target that is not provisioned yet is a legitimate plain state: only an inability to look is an error.
+    loaded = load_repo_paths(write_repo(tmp_path))
+    area, environ, ops = btrfs_area(tmp_path)
+    target = area / "myrepo" / "downloads" / "iso"
+    real_stat = os.stat
+
+    def stat_absent_target(path, *args, **kwargs):
+        if os.fspath(path) == str(target):
+            raise OSError(number, os.strerror(number))
+        return real_stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(repo_paths.os, "stat", stat_absent_target)
         got = loaded.resolve("iso", environ=environ, ops=ops)
     assert got == Resolved(loaded.root / "downloads/iso", "plain", "iso", None)
 
