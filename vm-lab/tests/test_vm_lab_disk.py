@@ -92,10 +92,11 @@ class FakeHost:
         if argv[:2] == ["docker", "run"]:
             raise RunnerError("stop after capturing the run argv")
         if argv[:2] == ["docker", "inspect"]:
+            name = argv[argv.index("--type") + 2]
             return SimpleNamespace(
                 returncode=1,
                 stdout="",
-                stderr=f"Error response from daemon: No such object: {argv[2]}",
+                stderr=f"Error response from daemon: No such object: {name}",
             )
         if argv[:3] == ["docker", "ps", "-q"]:
             wanted = argv[argv.index("--filter") + 1] if "--filter" in argv else ""
