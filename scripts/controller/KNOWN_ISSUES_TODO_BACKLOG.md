@@ -5041,6 +5041,43 @@ test that only asserts "refuses when busy" is already satisfied by the defect an
 at `.controller-state/platform/smoke/evidence-20261128-ctl80/frame-ide-chip.ansi` (Claude Code 2.1.332)
 that is worth reusing rather than re-capturing.
 
+## CTL-153 — `ctl persistence --move` leaves a 175 B POINTER STUB that costs the new section its tail, and there is no verb to release it
+
+**Status:** OPEN 2026-22-12, filed by vbpub-agctl while troubleshooting something else. Severity: Low,
+but it grows monotonically — every compaction adds a permanent stub.
+
+**The measurement:** after a series of legitimate `ctl persistence --move` calls, this role's STATE.md
+carried **22 sections totalling 9,714 B, of which 21 were pointer stubs costing 3,669 B (38%)**. The
+stubs said almost nothing:
+
+> `Pointer: moved to STATE-archive.md by ctl persistence at <UTC> (<N> B, exact text there; resume-read.sh does not read that archive - open it for this section)`
+
+**The consequence, and why it is not merely untidy:** the stub is PERMANENT, so the cost compounds. Each
+`--move` makes the file smaller by the body and larger by 175 B forever, and a controller that compacts
+often ends with an almost-fully-stubbed STATE whose real content is a handful of recent sections. In the
+instance measured, the live file was 12,551 B against an effective cap of 12,250 B, so **301 B of the
+OLDEST stubs — the least informative bytes in the file — were cut from the reader's view by the head
+slice.** The newest section is at the head and stays served, so nothing important was lost THIS time;
+the defect is that the file cannot keep up as moves accumulate.
+
+**No verb releases a stub.** `ctl persistence` has `--move` and `--plan-only`; re-issuing the same
+`--move` is a no-op (`already moved`), so the stub is not removed by repeating the call. A controller
+therefore has exactly one way to shed a stub: hand-editing the file, which is the operation the tool
+exists to replace.
+
+**Fix shape (not implementation):**
+1. A `--release`/`--drop` disposition that REMOVES an existing pointer stub (the body is already in the
+   archive, so this is a pure delete of one line plus its heading).
+2. Or, better, `--move` writing a ONE-LINE pointer without its own `## <UTC> — <long title>` heading
+   (the heading duplicates the archive's own heading, which is the same text), which would cut the
+   cost from ~175 B to a few bytes and cap the growth.
+3. The archive already carries the exact text and the timestamp, so a stub need not restate either.
+
+**Witness a fix must satisfy:** a state dir with three moved sections must, after releasing them,
+(1) contain no pointer lines, (2) still have every body present in `STATE-archive.md`, and (3) leave a
+`ctl persistence --plan-only` report that is CLEAN. A fix that only shrinks the stub text would pass a
+byte count and still grow forever, so the witness must check the ABSENCE of stubs, not their size.
+
 ## CTL-152 — `pi-run-ctl state` returns `status: "done"` when the run is ALIVE; one word, two subjects
 
 **Status:** OPEN 2026-12-22; filed by vbpub-truenas. Severity: Low-to-Medium — it is a defect in the CONSUMER'S

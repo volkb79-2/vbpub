@@ -5425,6 +5425,33 @@ harness by the documented path and prove (i) the detached run still steers from 
 tracked agent's fate is DETERMINED rather than assumed, and (iii) an exhausted route is detected before
 launch, naming the route it switched to.
 
+**MECHANICS MEASURED 2026-12-22, for whoever writes the restart path (a claim was stated too broadly and
+corrected by measurement — the correction is the usable form):**
+
+- **A `setsid nohup … &` inside an `&&` chain does NOT block its parent.** `true && setsid nohup sleep 30 &`
+  returns the invoking shell to the NEXT LINE with a free `wchan`. A first report claimed this shape left
+  the parent in `do_wait`; that is false as stated.
+- **A `wait` blocks in `do_wait`.** `… & ; wait` gives `wchan=do_wait` on the parent whether or not
+  the child was `setsid`'d. `wait` waits on a PID, not on a terminal.
+- **`SID == PID` proves a child escaped the SESSION. It does NOT prove the parent stopped waiting.** The
+  parent's `wchan` is the test; `do_wait` means a `wait` is outstanding SOMEWHERE in that shell. The
+  actionable instruction is "find the `wait`", never "restructure the `&&` chain".
+- **WHAT IS NOT ESTABLISHED, stated plainly so a later reader does not infer it:** a `wait` explains
+  every case we could CONSTRUCT, but it does **not** account for the live instance that prompted this
+  note. In that one the parent was in `do_wait` and **the `wait` was never located** — the run was
+  released by killing the exact server pid, not by finding the culprit. So "find the `wait`" is
+  guidance, not a diagnosis, and the cause of that instance remains **UNATTRIBUTED**. Two further
+  control results narrow it: backgrounding the WHOLE `&&` chain with the foreground continuing does
+  NOT block (`wchan=anon_pipe_read`, free), and `bash -c 'X & echo next; exit 0'` returns immediately,
+  so Bash does not implicitly wait for background children at exit. **Do not record this instance as
+  understood.**
+- **A `timeout` wrapping a BACKGROUNDED server is a BLOCKED-BUT-ALIVE state that neither `.done` nor
+  `pi-run-ctl state` expresses.** Measured on L2: `status: done`, `steer: {"status":"queued"}`, run
+  neither over nor reachable. Released by killing the exact server pid (the wrapper then left `do_wait`,
+  `tool_in_flight` went to `None`, and the steer became deliverable). **A restart path must have a
+  documented recovery for this state; it is currently an improvisation, and killing by pid is exactly
+  the operation the no-kill discipline makes hazardous.**
+
 ## AGC-83 — self-compaction has no "harness restart after compaction" mode: it always executes the resume
 
 **Status:** OPEN (filed 2026-12-22 by vbpub-truenas, at the operator's direction); Should-fix.
