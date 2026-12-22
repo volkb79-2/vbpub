@@ -46,6 +46,21 @@ case $1 in
       printf '{"session_id":"%s","timestamp":"stub","write_id":%s}\n' "${STUB_SESSION_ID:-stub-session}" "$k" \
         >"$COMPACT_RESUME_RECEIPT_DIR/${STUB_RECEIPT_PANE:-%9}.json"
     fi ;;
+  load-buffer)
+    # load-buffer -b <name> [--] (<file>|-) : a FILE is copied verbatim, `-` is STDIN. Store by
+    # buffer name so the pasted bytes are provable against the file (CTL-154).
+    b= file=''
+    while [[ $# -gt 0 ]]; do case $1 in -b) b=$2; shift 2 ;; --) shift ;; -) file=-; shift ;; *) file=$1; shift ;; esac; done
+    if [[ $file == - ]]; then cat >"$s/buffer.$b"; else cp -- "$file" "$s/buffer.$b"; fi
+    echo "load-buffer resume-paste" >>"$s/calls.log" ;;
+  paste-buffer)
+    # paste-buffer -b <name> -t <pane> -p : record the paste, its bracketed flag, and the bytes.
+    b=; t=; pflag=0
+    while [[ $# -gt 0 ]]; do case $1 in -b) b=$2; shift 2 ;; -t) t=$2; shift 2 ;; -p) pflag=1; shift ;; *) shift ;; esac; done
+    echo "paste-buffer resume-paste $t bracketed=$pflag" >>"$s/calls.log"
+    cp -- "$s/buffer.$b" "$s/pasted" 2>/dev/null || true ;;
+  delete-buffer)
+    echo "delete-buffer resume-paste" >>"$s/calls.log" ;;
   send-keys)
     # send-keys -t <pane> -l [--] <text> | -t <pane> Enter
     # Like tmux, a text that starts with "-" is parsed as flags (exit 1) unless "--" precedes it.
@@ -101,7 +116,10 @@ scenario() {
   printf 'Keep the handover path.\n"quoted" $HOME `tick` -dash\nlast line\n' >"$D/guidance.txt"
   printf '/compact Keep the handover path. "quoted" $HOME `tick` -dash last line' >"$D/expected-start.txt"
   printf -- '- Resume: read the handover.\n$HOME `tick`\nline three\n' >"$D/prompt.txt"
-  printf -- '- Resume: read the handover.\n$HOME `tick`\nline three' >"$D/expected-resume.txt"
+  # CTL-154: the prompt is delivered BYTE FOR BYTE from the file (send_paste), so the expectation
+  # IS the file -- including its trailing newline. The old fixture stripped it because the old send
+  # was `$(cat)`, whose command substitution does exactly that.
+  cp -- "$D/prompt.txt" "$D/expected-resume.txt"
 }
 # run <args...>: the script under the stub, short polls; sets RC
 run() {
@@ -111,6 +129,11 @@ run() {
     COMPACT_RESUME_FINAL_WAIT=0.01 COMPACT_RESUME_SETTLE=0.01 bash "$SCRIPT" "$@" </dev/null 2>"$D/stderr"; RC=$?
 }
 calls() { cat -- "$D/calls.log" 2>/dev/null; }
+# CTL-154: the resume prompt is delivered as ONE bracketed paste, so what the pane RECEIVED is the
+# stub's `$D/pasted` (the staged buffer's bytes), not a concatenation of literal `sent.*` chunks.
+# This copies the pasted bytes where the old assertions looked for the prompt, so a scenario asserts
+# the prompt by comparing the SAME file name it always did. Every scenario's prompt send now lands here.
+resume_pasted() { [[ -f $D/pasted ]] && cat -- "$D/pasted"; }
 
 # A6: a socket named by CONTROLLER_TMUX_SOCKET must reach tmux as `-S <path>`, and an unset seam must pass
 # NOTHING extra. Both directions are needed: without the second, a wrapper that always added an empty
@@ -136,10 +159,18 @@ scenario happy "B I I I" "I K K I I I"
 run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
 [[ $RC -eq 0 ]] || fail "happy path exit $RC"
 want=$( { echo "has-session %9"; rep 5 "capture start"; echo "send-keys %9 -l <text 1>"; echo "send-keys %9 -l <text 2>"; echo "send-keys %9 Enter"
-          rep 10 "capture compact"; echo "send-keys %9 -l <text 3>"; echo "send-keys %9 Enter"; echo "capture compact"; } )
+          rep 10 "capture compact"
+          # CTL-154: the resume prompt is ONE bracketed paste (load -> paste -p -> delete) then Enter,
+          # not a literal line.
+          echo "load-buffer resume-paste"; echo "paste-buffer resume-paste %9 bracketed=1"
+          echo "delete-buffer resume-paste"; echo "send-keys %9 Enter"; echo "capture compact"; } )
 [[ $(calls) == "$want" ]] || { calls >&2; fail "happy path call sequence"; }
 cmp -s "$D/sent-start" "$D/expected-start.txt" || fail "/compact line was not sent exactly"
-cmp -s "$D/sent-compact" "$D/expected-resume.txt" || fail "resume prompt was not sent exactly"
+# CTL-154 WITNESS: the prompt the pane RECEIVED is the file BYTE FOR BYTE, embedded newlines and all.
+# The old `send_text "$(cat …)"` typed one literal line, so `sent-compact` held `line1line2line3`;
+# this asserts the pasted bytes equal the file with its real breaks.
+cmp -s "$D/pasted" "$D/prompt.txt" || { od -c "$D/pasted" >&2; fail "the resume prompt was not pasted byte-for-byte (CTL-154: glued lines)"; }
+grep -q $'\n' "$D/pasted" || fail "the pasted resume prompt carries NO newline: the units are glued (CTL-154)"
 cmp -s "$D/sent.1" <(printf '/compact ') || fail "the command prefix was not a separate first send"
 contains "$D/log" "pane idle, input empty; footer before: ctx 442k" "idle logged with the footer"
 contains "$D/log" "compaction receipt observed:" "compaction receipt logged"
@@ -153,14 +184,16 @@ contains "$D/log" "resume prompt sent; footer:" "final footer logged"
 scenario bare-guidance "I" "I K K I I I"
 run '%9' "" "$D/prompt.txt" "$D/log"
 [[ $RC -eq 0 ]] || fail "bare guidance exit $RC"
-# `sent.N` is a GLOBAL counter over all sends, so the RESUME PROMPT must be sent.2 in a bare run:
-# if a guidance chunk had been typed it would have taken that slot and pushed the prompt to 3.
+# `sent.N` is a GLOBAL counter over the LITERAL sends, so the RESUME PROMPT (a paste now) takes NO
+# `sent.*` slot: `sent.1` is the `/compact ` prefix and nothing between it and the paste may be typed.
 want=$( { echo "has-session %9"; rep 4 "capture start"; echo "send-keys %9 -l <text 1>"; echo "send-keys %9 Enter"
-          rep 10 "capture compact"; echo "send-keys %9 -l <text 2>"; echo "send-keys %9 Enter"; echo "capture compact"; } )
+          rep 10 "capture compact"; echo "load-buffer resume-paste"
+          echo "paste-buffer resume-paste %9 bracketed=1"; echo "delete-buffer resume-paste"
+          echo "send-keys %9 Enter"; echo "capture compact"; } )
 [[ $(calls) == "$want" ]] || { calls >&2; fail "bare /compact call sequence (an empty guidance must send NO second chunk)"; }
 cmp -s "$D/sent.1" <(printf '/compact ') || fail "bare /compact: the command prefix was not the only first send"
-[[ ! -e $D/sent.3 ]] || fail "bare /compact: THREE sends -- something was typed between the command and the prompt"
-cmp -s "$D/sent.2" "$D/expected-resume.txt" || fail "bare /compact: the resume prompt did not land in slot 2"
+[[ ! -e $D/sent.2 ]] || fail "bare /compact: a guidance chunk was typed (sent.2 exists) between the command and the prompt"
+cmp -s "$D/pasted" "$D/prompt.txt" || fail "bare /compact: the resume prompt (pasted bytes) was not sent exactly"
 # A path that EXISTS but cannot be read is still an ERROR, not an omission: absence is honoured,
 # a failure is not.
 mkdir -p "$ROOT/unreadable-guidance"; printf 'x\n' > "$ROOT/unreadable-guidance/g.txt"
@@ -178,7 +211,7 @@ chmod 644 "$ROOT/unreadable-guidance/g.txt" 2>/dev/null || :
 scenario instant-receipt "I" "I I I I"
 COMPACT_RESUME_START_TRIES=3 run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
 [[ $RC -eq 0 ]] || fail "instant receipt exit $RC"
-cmp -s "$D/sent-compact" "$D/expected-resume.txt" || fail "instant receipt: resume prompt not sent"
+cmp -s "$D/pasted" "$D/expected-resume.txt" || fail "instant receipt: resume prompt not sent"
 
 # A busy compaction remains eligible for a receipt after the 60-poll confirmation window.
 delay_frames=
@@ -187,14 +220,14 @@ scenario delayed-receipt "I" "$delay_frames I I I I I"
 STUB_RECEIPT_AT=62 run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
 [[ $RC -eq 0 ]] || fail "delayed receipt exit $RC"
 [[ $(calls | grep -c '^capture compact') -gt 60 ]] || fail "receipt wait stopped before poll 61"
-cmp -s "$D/sent-compact" "$D/expected-resume.txt" || fail "delayed receipt: resume prompt not sent"
+cmp -s "$D/pasted" "$D/expected-resume.txt" || fail "delayed receipt: resume prompt not sent"
 
 # 2. Idle blips (fewer than 3 in a row) do not count as idle, before the /compact or during it.
 scenario blips "I B I I B I I I" "K I I K I I K I I I"
 run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
 [[ $RC -eq 0 ]] || fail "idle blips exit $RC"
 [[ $(calls | grep -c '^capture compact') -eq 15 ]] || { calls >&2; fail "blips: compact captures (start 1 + wait 9 + done footer + 3 checks + final footer)"; }
-cmp -s "$D/sent-compact" "$D/expected-resume.txt" || fail "blips: resume prompt not sent"
+cmp -s "$D/pasted" "$D/expected-resume.txt" || fail "blips: resume prompt not sent"
 
 # 3. Never idle (continuously busy): exit 3, nothing sent.
 scenario busy "B" "I"
@@ -248,7 +281,7 @@ scenario matching-session-receipt "I" "I I I I"
 COMPACT_RESUME_SESSION_ID=target-session STUB_SESSION_ID=target-session COMPACT_RESUME_START_TRIES=3 \
   run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
 [[ $RC -eq 0 ]] || fail "matching session receipt exit $RC"
-cmp -s "$D/sent-compact" "$D/expected-resume.txt" || fail "matching session receipt: resume prompt not sent"
+cmp -s "$D/pasted" "$D/expected-resume.txt" || fail "matching session receipt: resume prompt not sent"
 scenario self-launch-foreign-session "I" "I"
 TMUX_PANE=%9 CLAUDE_CODE_SESSION_ID=self-session STUB_SESSION_ID=foreign-session COMPACT_RESUME_START_TRIES=3 \
   run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
@@ -289,9 +322,8 @@ printf 'resume;' >"$D/expected-resume.txt"
 COMPACT_RESUME_START_TRIES=3 run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
 [[ $RC -eq 0 ]] || fail "semicolon text exit $RC"
 cmp -s "$D/sent-start" "$D/expected-start.txt" || fail "semicolon-only guidance was dropped"
-cmp -s "$D/sent-compact" "$D/expected-resume.txt" || fail "prompt-ending semicolon was dropped"
+cmp -s "$D/pasted" "$D/expected-resume.txt" || fail "prompt-ending semicolon was dropped"
 cmp -s "$D/raw.2" <(printf '\\;') || fail "semicolon-only chunk was not escaped for tmux"
-cmp -s "$D/raw.3" <(printf 'resume\\;') || fail "prompt-ending semicolon was not escaped for tmux"
 # A literal backslash before the semicolon survives tmux's final-two-character handling.
 scenario escaped-semicolon "I" "K K I I I"
 printf 'literal\\;' >"$D/guidance.txt"
@@ -317,7 +349,7 @@ scenario empty-guidance "I" "K K I I I"
 : >"$D/guidance.txt"
 COMPACT_RESUME_START_TRIES=3 run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
 [[ $RC -eq 0 ]] || fail "empty guidance exit $RC"
-[[ $(calls | grep -c '^send-keys') -eq 4 ]] || fail "empty guidance must send bare command, Enter, prompt and Enter"
+[[ $(calls | grep -c '^send-keys') -eq 3 ]] || fail "empty guidance must send bare command, one Enter and (paste then) one Enter"
 cmp -s "$D/sent.1" <(printf '/compact ') || fail "empty guidance did not send bare /compact"
 
 # 5b. A failing send-keys exits 6, is not logged as sent and nothing more is sent (the happy path types a
@@ -356,7 +388,8 @@ scenario typing "T T I I I" "I K K I T I I T T I I I"
 run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
 [[ $RC -eq 0 ]] || fail "typing exit $RC"
 want=$( { echo "has-session %9"; rep 6 "capture start"; echo "send-keys %9 -l <text 1>"; echo "send-keys %9 -l <text 2>"; echo "send-keys %9 Enter"
-          rep 12 "capture compact"; echo "send-keys %9 -l <text 3>"; echo "send-keys %9 Enter"; echo "capture compact"; } )
+          rep 12 "capture compact"; echo "load-buffer resume-paste"; echo "paste-buffer resume-paste %9 bracketed=1"
+          echo "delete-buffer resume-paste"; echo "send-keys %9 Enter"; echo "capture compact"; } )
 [[ $(calls) == "$want" ]] || { calls >&2; fail "typing: nothing may be sent before the input row is empty"; }
 scenario scroll "S" "K I I I"
 COMPACT_RESUME_START_TRIES=3 run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
@@ -410,7 +443,7 @@ COMPACT_RESUME_START_TRIES=3 run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
 [[ $RC -eq 0 ]] || fail "idle agents panel exit $RC"
 [[ $(calls | grep -c '^capture start') -eq 4 ]] || fail "idle agents panel: expected 3 idle checks + the footer"
 cmp -s "$D/sent-start" "$D/expected-start.txt" || fail "idle agents panel: the /compact line was not sent exactly"
-cmp -s "$D/sent-compact" "$D/expected-resume.txt" || fail "idle agents panel: the resume prompt was not sent exactly"
+cmp -s "$D/pasted" "$D/expected-resume.txt" || fail "idle agents panel: the resume prompt was not sent exactly"
 
 # 5i. M2: a pane the helper cannot POSITIVELY recognise as an idle prompt box is never typed into. These four are the
 #     PIN the review found missing (they already read busy at 4708ed03e): delete the `st == 2` refusal in pane_state, or
@@ -450,7 +483,7 @@ COMPACT_RESUME_START_TRIES=3 run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
 [[ $RC -eq 0 ]] || fail "H1: the live main pane's labelled top rule must read ready (exit $RC)"
 [[ $(calls | grep -c '^capture start') -eq 4 ]] || fail "H1: expected 3 idle checks + the footer on the labelled box"
 cmp -s "$D/sent-start" "$D/expected-start.txt" || fail "H1: the /compact line was not sent exactly on the labelled box"
-cmp -s "$D/sent-compact" "$D/expected-resume.txt" || fail "H1: the resume prompt was not sent exactly on the labelled box"
+cmp -s "$D/pasted" "$D/expected-resume.txt" || fail "H1: the resume prompt was not sent exactly on the labelled box"
 scenario h1-busy "H1B" "I"
 COMPACT_RESUME_IDLE_TRIES=5 run '%9' "$D/guidance.txt" "$D/prompt.txt" "$D/log"
 [[ $RC -eq 3 ]] || fail "H1 busy: exit $RC (want 3, the labelled box is busy)"

@@ -5193,7 +5193,8 @@ trust this signal", and both were answered today by `/proc` inspection rather th
 
 ## CTL-154 — the generated resume prompt GLUES text: a separator is lost between two units of the prompt
 
-**State: OPEN — operator caught it 2026-12-22 ("i noticed a few times"). FILED, NOT FIXED.**
+**State: FIXED on `main` 2026-12-22 (witness mutation-proven; see ROOT CAUSE below). Was OPEN — operator
+caught it 2026-12-22 ("i noticed a few times").**
 **The operator's words, verbatim:** *"i noticed a few times that space/delimitation is missing the the resume
 prompt, e.g. i see `FIRST ACTION, in ONE call: cd /workspaces/vbpub/scripts/controller && ./resume-read.sh
 agctlIt prints STATE (newest section authoritative) and HANDOFF's #153 block.Then: ...` - maybe because you
@@ -5235,3 +5236,41 @@ surface, and "the successor obeyed a glued instruction" has no second chance.
 **Witness a fix must satisfy:** a capture of the real delivery showing a separator preserved between the two
 units named above, taken from the path actually in use — and a statement of whether the earlier sightings
 were the same path or a different one.
+
+### ROOT CAUSE AND FIX — both questions ANSWERED by measurement, 2026-12-22
+
+**Path (c), the controller's own compact helper — and the loss is at DELIVERY, not the display.** Two
+controls settle it, neither of them a re-read of source:
+
+| artefact | newlines in it | what it shows |
+|---|---|---|
+| `/tmp/prompt-149.txt` (the controller AUTHORED, 2026-12-18) | **present** (`cat -A`) | the prompt was written multi-line |
+| delivered message, raw session JSONL `f3ed8304…` L124974 (`agctlIt`) | **0** | the pane received it GLUED |
+| the operator's OWN paste into this session (L6) | **43** | the JSONL keeps newlines when they are delivered |
+
+So this is NOT the readback re-render and NOT `bounded_line` (the two suspects the first half of this
+entry named): the stored message had **zero** newlines because the helper typed it as one literal line.
+
+**The exact line.** `h-claude-compact.sh` (symlinked as `compact-resume.sh`) sent the prompt with
+`send_text "$(cat -- "$prompt_file")"`. `send_text` → `send_chunks` types the text as ONE literal line
+in ≤400-char chunks; a newline inside it is not a line break to the receiving composer. The GUIDANCE path
+already knew this and flattens `\n`→space explicitly (`guidance=${guidance//$'\n'/ }`, AGC-39); the
+PROMPT path was never given the equivalent, so its own breaks vanished. `$(cat)` also strips trailing
+newlines, which is why the delivered tail read `…done).` with no reset.
+
+**The fix (Track 1, on `main`, with the witness that FAILS before it).**
+- `resume-lib.sh` gains `send_paste <FILE>`: ONE bracketed paste via `load-buffer` → `paste-buffer -p`
+  → `delete-buffer` → Enter, the SAME idiom `ctl-pane.sh cmd_send_text` already uses for multi-line
+  steers. It takes a FILE PATH, not text, because `send_paste "$(cat f)"` would re-introduce the
+  command-substitution stripping (measured: 53 vs 54 bytes with one trailing newline). It still refuses
+  invalid UTF-8 before staging, preserving the contract the chunker used to enforce (test: invalid-prompt
+  exit 6).
+- `h-claude-compact.sh` sends the prompt through `send_paste "$prompt_file"`, and the guidance comment now
+  says the two sends are deliberately DIFFERENT.
+- `test-compact-resume.sh` asserts the pane received the prompt **byte for byte** (`cmp` of the pasted
+  bytes vs the file), and the stub records `load-buffer`/`paste-buffer` so a glue regression is visible.
+
+**Witness, mutation-proven.** Reverting the one line to `send_text "$(cat …)"` makes the new test FAIL
+(`happy path call sequence`); restoring it makes it PASS. The pi helper is deliberately NOT changed: pi's
+editor DROPS a literal LF (measured), so `pi_send_text` keeps its flatten-to-one-line — the two harnesses
+have different composers and must not share this fix.
