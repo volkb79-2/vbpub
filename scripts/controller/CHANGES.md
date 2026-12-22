@@ -6,6 +6,24 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### The resume-read caps are TARGETS, and the handover block gained its forward-oriented standard (2026-12-18)
+- **Operator rule, now doctrine and not just a comment:** every `RESUME_READ_CAP_*` is a TARGET. Nothing
+  refuses a write on a byte count; a slice over its cap is printed with the cut announced (AGC-71), never
+  rejected. Do not shave bytes by hand — MOVE content out with `ctl persistence --move`, or re-measure the
+  split (`fit_caps` redistributes a FIXED `RESUME_READ_TOTAL`, so raising one cap lowers another).
+- `RESUME_READ_CAP_BLOCK` **3000 -> 4000**, paid for by `RESUME_READ_CAP_STATE` **15000 -> 14000**. The plain
+  topic shape still sums to exactly 28000, so nothing scales; a topic WITH a DECISIONS.md prints block
+  `2625 -> 3500` and state `13125 -> 12250`. The trade is right because STATE is the slice a successor can
+  ROTATE while the handover block is IMMUTABLE once written. **A first attempt that raised BLOCK alone left
+  the no-DECISIONS shape at 29000 and made every plain read silently scale — `test-resume-read.sh` caught it.**
+- The handover block's authoring standard is now stated where a writer looks (`ctl-compact.py
+  --handover-block` help) and in `agctl/docs/CONTROLLER-PRIMER.md` §3: name the NEXT ACTION exactly, give a
+  READ ORDER, list every in-flight identifier with the file or verb that checks it, and state DO-NOT lines
+  with their reason. A block naming only what HAPPENED is a history, not a handover.
+- Four test suites had pinned the old cap values by literal; they now derive them from `.env.controller` (the
+  one place a default may live) or assert the `> effective cap N B` shape, because STATE and BLOCK are ONE
+  budget and a literal fails for a reason unrelated to the defect each check guards.
+
 ### Keepalive resolves a providerless real record by its unique model (AGC-65, 2026-12-18)
 - `controller_policy_keepalive_window` (`lib.sh:512`) resolves the exact `observed[provider][model]` when the
   record names a provider, and otherwise resolves by `requestedModel` ALONE only when exactly one provider claims

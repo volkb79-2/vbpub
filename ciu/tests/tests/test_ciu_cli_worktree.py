@@ -384,18 +384,54 @@ class TestWorktreeRmDispatch:
         assert "discarded uncommitted change: untracked.txt" in output
         assert "phase resource_cleanup: complete" in output
 
-    @pytest.mark.parametrize("adopt", [False, True])
-    def test_dry_run_prints_the_plan_and_forwards_the_flag(self, monkeypatch, capsys, adopt):
+    @pytest.mark.parametrize(
+        ("adopt", "clean_plan", "expected"),
+        [
+            (False, None, None),
+            (
+                True,
+                {
+                    "status": "pending", "instance_id": "abc123",
+                    "primary_ciu_root": "/tmp/repo", "expected_checkout": "/tmp/wt",
+                    "command": (
+                        "ciu clean --root-folder /tmp/repo --identity abc123 "
+                        "--expected-checkout /tmp/wt --yes"
+                    ),
+                },
+                "would clean by identity first: ciu clean --root-folder /tmp/repo "
+                "--identity abc123 --expected-checkout /tmp/wt --yes",
+            ),
+            (
+                True,
+                {
+                    "status": "refused",
+                    "reason": (
+                        "the shared record for 'feature' does not prove a managed "
+                        "CIU instance owns this leftover; CIU cannot verify "
+                        "resources to clean"
+                    ),
+                },
+                "would stop before removal: the shared record for 'feature' does "
+                "not prove a managed CIU instance",
+            ),
+        ],
+    )
+    def test_dry_run_prints_the_plan_and_forwards_the_flag(
+        self, monkeypatch, capsys, adopt, clean_plan, expected,
+    ):
         seen = {}
 
         def fake_remove(repo_root, name, **kwargs):
             seen.update(kwargs)
-            return {
+            document = {
                 "status": "dry-run", "removed_path": "/tmp/wt", "adopt_leftover": adopt,
                 "branch": {"name": "feature", "outcome": "kept-unmerged"},
                 "blockers": ["uncommitted changes (a.txt); pass --discard-changes feature"],
                 "leaks": [{"path": "/tmp/wt/vol-x", "reason": "foreign"}],
             }
+            if clean_plan is not None:
+                document["resource_cleanup"] = clean_plan
+            return document
 
         monkeypatch.setattr(wt_mod, "remove_document", fake_remove)
         assert cli._worktree(["rm", "feature", "--dry-run"]) == 0
@@ -404,6 +440,8 @@ class TestWorktreeRmDispatch:
         assert ("adopt and finish leftover" if adopt else "would remove") in out or "remove /tmp/wt" in out
         assert "would be refused: uncommitted changes" in out
         assert "would leave behind: /tmp/wt/vol-x (foreign)" in out
+        if expected is not None:
+            assert expected in out
         assert "nothing was changed" in out
 
 
