@@ -129,9 +129,10 @@ def test_materialization_replaces_the_ast_assignment_despite_a_matching_comment(
         shlex.quote(launcher), shlex.quote(launcher_with_comment), 1
     )
 
-    # This is the reviewer's trap: only the comment matches the old string,
-    # while the real AST assignment has equivalent spacing.
-    assert custom_script_with_comment.count(anchor_assignment) == 1
+    # This is the reviewer's trap: only the comment matches the old launcher
+    # string, while the real AST assignment has equivalent spacing. The shell
+    # command representation escapes the Python quotes around both values.
+    assert launcher_with_comment.count(anchor_assignment) == 1
     assert customscript_attempt_contract(custom_script_with_comment)[1] == (
         bundle["attemptToken"]
     )
