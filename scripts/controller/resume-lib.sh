@@ -240,3 +240,31 @@ send_text() { # literal text, a pause, then Enter
   sleep "$type_pause"
   tmux send-keys -t "$pane" Enter || { say "ERROR send-keys failed (Enter)"; exit 6; }
 }
+send_paste() { # a FILE's own bytes (its line breaks included), as ONE bracketed paste, then Enter
+  # `send_chunks` types ONE literal line: a newline in its text is not a line break on
+  # the receiving side, so the prompt arrived glued (`agctlIt`, `block.Then:` -- CTL-154).
+  # Bracketed paste keeps a multi-line document as ONE paste (the composer receives its
+  # own newlines, not an Enter per line), then Enter submits once. The idiom -- a
+  # PRIVATE buffer name, `load-buffer`, `paste-buffer -p`, delete, Enter -- is copied
+  # from `ctl-pane.sh` `cmd_send_text` and must stay ONE place.
+  #
+  # It takes a FILE PATH, not a text argument, on purpose: `send_paste "$(cat file)"`
+  # would run through a command substitution, which STRIPS trailing newlines, and the
+  # here-string it forces back on adds a DIFFERENT number -- so the staged bytes would
+  # diverge from the file by its tail (measured: 53 vs 54 with one trailing newline).
+  # `load-buffer` reads the file itself, once, byte for byte.
+  local file=$1 buffer="resume-paste-$$"
+  [[ -r $file ]] || { say "ERROR resume prompt unreadable: $file"; exit 2; }
+  # Keep the UTF-8 contract the chunker enforced: a file that is not valid UTF-8 must fail BEFORE
+  # anything is staged, not paste mojibake. Measured on the old path -- this case existed and was
+  # green there; dropping it would silently lose the guarantee.
+  perl -0777 -ne 'utf8::decode($_) or die "invalid UTF-8\n"' -- "$file" 2>/dev/null \
+    || { say "ERROR UTF-8 chunker failed"; exit 6; }
+  tmux load-buffer -b "$buffer" -- "$file" || { say "ERROR could not stage $file for $pane"; exit 6; }
+  tmux paste-buffer -b "$buffer" -t "$pane" -p || {
+    tmux delete-buffer -b "$buffer" >/dev/null 2>&1 || true
+    say "ERROR paste-buffer failed"; exit 6; }
+  tmux delete-buffer -b "$buffer" >/dev/null 2>&1 || true
+  sleep "$type_pause"
+  tmux send-keys -t "$pane" Enter || { say "ERROR send-keys failed (Enter)"; exit 6; }
+}
