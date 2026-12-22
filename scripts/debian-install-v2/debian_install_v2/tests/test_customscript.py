@@ -116,7 +116,11 @@ def test_materialization_replaces_the_ast_assignment_despite_a_matching_comment(
     bundle = build_customscript_bundle(Config())
     _environment, launcher = _launcher_from_command(bundle["customScript"])
     anchor_assignment = f"attempt_token = {bundle['attemptToken']!r}"
-    launcher_with_comment = launcher.replace(
+    compact_assignment = f"attempt_token={bundle['attemptToken']!r}"
+    launcher_with_compact_assignment = launcher.replace(
+        anchor_assignment, compact_assignment, 1
+    )
+    launcher_with_comment = launcher_with_compact_assignment.replace(
         "import glob, json, os, sys\n",
         f"import glob, json, os, sys\n# {anchor_assignment}\n",
         1,
@@ -125,7 +129,12 @@ def test_materialization_replaces_the_ast_assignment_despite_a_matching_comment(
         shlex.quote(launcher), shlex.quote(launcher_with_comment), 1
     )
 
-    assert custom_script_with_comment.count(anchor_assignment) == 2
+    # This is the reviewer's trap: only the comment matches the old string,
+    # while the real AST assignment has equivalent spacing.
+    assert custom_script_with_comment.count(anchor_assignment) == 1
+    assert customscript_attempt_contract(custom_script_with_comment)[1] == (
+        bundle["attemptToken"]
+    )
     rewritten, marker, token = materialize_customscript_attempt(
         custom_script_with_comment,
         attempt_token="a" * 32,
