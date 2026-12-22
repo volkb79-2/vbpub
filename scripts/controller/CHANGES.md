@@ -6,6 +6,30 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### `ctl persistence --release`: a pointer stub is now removable by a VERB (CTL-153, 2026-12-22)
+- `--move` leaves a 175 B pointer stub in the live file, and the body it points at is already in the
+  archive. There was **no verb that removed the stub**, so a controller that compacted often accumulated
+  them: this role reached **21 stubs costing 3,607 B of a 22,338 B STATE (16%)**, with all 78 bodies sitting
+  in `STATE-archive.md`. The only way to shed one was to hand-edit the file — the operation this verb exists
+  to replace.
+- `--release` removes every stub whose body is **PROVABLY in the archive**, matched on the heading TEXT the
+  archive's own move header declares (the positive control). A stub whose body the archive does not name is
+  a **REFUSAL that names the section** — removing it would delete the only route to text that exists nowhere
+  else, and *what STATE keeps is the controller's judgement* (`docs/design/agctl/
+  DECISION-2026-12-22-state-is-judgement-not-quota.md`, point 2: mechanical only where provable).
+- Plan-then-apply holds: every stub is decided before the first byte changes, so a refusal releases nothing.
+  `--plan-only` reports the state the call WOULD leave. `--release` may share a call with `--move`, so a
+  section can be moved and an older stub shed in one claim.
+- **Applied live, lossless:** this role's STATE went **11,909 -> 5,733 B**. Verified INDEPENDENTLY of the
+  tool's own receipt: all 21 headings still have archive bodies, all 3 live sections survived byte-identically.
+- **Seven mutants killed**, each by an assertion that fails for its own reason: release-writes-nothing,
+  release-skips-the-positive-control, unprovable-stub-tolerated, preview-writes, release-eats-live-sections,
+  preview-geometry-reads-the-old-file, remaining-measured-on-unreleased-text.
+- **A test that spells a CAP is a test of the defaults file.** CTL-153's four pre-existing siblings failed on
+  clean `main` because they hardcoded `13,125`/`15,000` after the caps moved to `12,250`/`14,000`; they now
+  read `effective_state_cap()` from the one place the arithmetic lives, so a legitimate retune cannot break
+  the suite again.
+
 ### The resume-read caps are TARGETS, and the handover block gained its forward-oriented standard (2026-12-18)
 - **Operator rule, now doctrine and not just a comment:** every `RESUME_READ_CAP_*` is a TARGET. Nothing
   refuses a write on a byte count; a slice over its cap is printed with the cut announced (AGC-71), never
