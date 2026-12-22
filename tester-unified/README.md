@@ -254,7 +254,9 @@ Image contents worth knowing (KI-52 / BG-05, 2026-10):
   `src:../libraries/worktree/src` on `PYTHONPATH`; cli_extended always comes from
   the installed, digest-verified wheel (released or explicit local bootstrap).
   The repo-root `.dockerignore` whitelists exactly the
-  inputs used by the image build. CMRU is built as an internal wheel from the
+  inputs used by the image build, and excludes the checkout state Git ignores — a project's local
+  `ciu.env`, `logs/` and `evidence/` — so a build never carries the caller's own working files into
+  `/src/<project>` (KI-252). CMRU is built as an internal wheel from the
   copied repository source and installed into `/opt/tester-venv`. See the
   [design rationale](docs/DESIGN-GUIDE.md#the-installed-run-gate-cli) and
   [consumer command](docs/CONSUMERS.md#invoking-run-gate-from-a-cmru-step).
