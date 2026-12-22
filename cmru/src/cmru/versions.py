@@ -174,6 +174,9 @@ class TargetResult:
                     "age_source": candidate.age_source,
                     **({"tag": candidate.tag} if candidate.tag else {}),
                     **({"digest": candidate.digest} if candidate.digest else {}),
+                    **({"asset": candidate.asset} if candidate.asset else {}),
+                    **({"url": candidate.url} if candidate.url else {}),
+                    **({"sha256": candidate.sha256} if candidate.sha256 else {}),
                 }
                 for source_type, candidate in sorted(self.sources.items())
             },
@@ -623,8 +626,17 @@ def _target_sources(target: Mapping[str, object]) -> dict[str, Mapping[str, str]
     return {
         source_type: value
         for source_type, value in target.items()
-        if source_type in {"npm", "pypi", "go", "oci"} and isinstance(value, dict)
+        if source_type in {"npm", "pypi", "go", "oci", "github-release"}
+        and isinstance(value, dict)
     }
+
+
+def _declares_internal(sources: Mapping[str, object]) -> bool:
+    """Whether any source table of this target declares the zero age window (KI-229/KI-250)."""
+    return any(
+        isinstance(sources.get(kind), dict) and sources[kind].get("internal", False)
+        for kind in ("oci", "github-release")
+    )
 
 
 def _target_age_window(target: Mapping[str, object], default: int) -> int:
@@ -637,8 +649,7 @@ def _target_age_window(target: Mapping[str, object], default: int) -> int:
     """
     value = target.get("age_window_days")
     if value is None:
-        oci = target.get("oci")
-        if isinstance(oci, dict) and oci.get("internal", False):
+        if _declares_internal(_target_sources(target)):
             return 0
         return default
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
@@ -867,7 +878,7 @@ def _resolve_target(
     no_minimum_age = age_window_days == 0
     cutoff = resolved_at if no_minimum_age else resolved_at - timedelta(days=age_window_days)
     oci_source = source_tables.get("oci")
-    internal = bool(oci_source.get("internal", False)) if isinstance(oci_source, dict) else False
+    internal = _declares_internal(source_tables)
     # Recorded ONLY for a DECLARED OPT-OUT. Recording the digest is the default and is
     # implied by an `.oci` table that does not say `digest = false`; emitting
     # `record_digest: true` for every semver OCI target would churn every committed record
@@ -992,11 +1003,13 @@ def _resolve_target(
         pools: dict[str, dict[str, Candidate]] = {}
         declined: list[DeclinedCandidate] = []
         for source_type, source in source_tables.items():
-            # A single-source OCI target needs only the newest age-eligible tag,
-            # so let the scan stop there instead of fetching every tag's
-            # manifests (Docker Hub meters each manifest GET).
+            # A single-source OCI or release target needs only the newest
+            # age-eligible version, so let the scan stop there instead of fetching
+            # every tag's manifests (Docker Hub meters each manifest GET) or every
+            # release's wheel
             scan_args = (
-                (cutoff,) if source_type == "oci" and len(source_tables) == 1 and target.get("mode") == "single"
+                (cutoff,) if source_type in {"oci", "github-release"}
+                and len(source_tables) == 1 and target.get("mode") == "single"
                 else ()
             )
             records = candidates(source_type, source, constraint, *scan_args)
@@ -1138,6 +1151,9 @@ def _result_record(result: TargetResult) -> dict[str, object]:
                 "age_source": candidate.age_source,
                 "tag": candidate.tag,
                 "digest": candidate.digest,
+                **({"asset": candidate.asset} if candidate.asset else {}),
+                **({"url": candidate.url} if candidate.url else {}),
+                **({"sha256": candidate.sha256} if candidate.sha256 else {}),
             }
             for source_type, candidate in result.sources.items()
         },
@@ -1170,6 +1186,7 @@ def _result_from_record(record: Mapping[str, Any]) -> TargetResult:
             source_type: Candidate(
                 version=item["version"], released_at=_parse_timestamp(item["released_at"]),
                 age_source=item["age_source"], tag=item["tag"], digest=item["digest"],
+                asset=item.get("asset"), url=item.get("url"), sha256=item.get("sha256"),
             )
             for source_type, item in record["sources"].items()
         },
@@ -1919,6 +1936,9 @@ def _template_artifacts(
                     "age_source": item.age_source,
                     "tag": item.tag,
                     "digest": item.digest,
+                    **({"asset": item.asset} if item.asset else {}),
+                    **({"url": item.url} if item.url else {}),
+                    **({"sha256": item.sha256} if item.sha256 else {}),
                 }
                 for source_type, item in sorted(result.sources.items())
             },
