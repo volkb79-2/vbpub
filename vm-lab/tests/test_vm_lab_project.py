@@ -450,3 +450,16 @@ def test_the_user_documents_carry_the_install_forms_and_the_path_recipes():
     for document in (readme, consumers, design):
         assert "VM_LAB_ADMISSION_LOCK_DIR" in document and "--lock-dir" in document
     assert "scripts/vm-lab" not in readme + consumers + design
+
+
+def test_the_user_documents_carry_the_status_directory_refusal():
+    readme = (PROJECT / "README.md").read_text()
+    consumers = (PROJECT / "docs" / "CONSUMERS.md").read_text()
+    design = (PROJECT / "docs" / "DESIGN-GUIDE.md").read_text()
+    phrases = (
+        (readme, "a path that is missing or not a directory, or one that belongs to another guest"),
+        (consumers, "a path that is missing or not a directory, or one that belongs to another guest"),
+        (design, "refusing a missing path, a path that is not a directory, or another guest's directory"),
+    )
+    for document, phrase in phrases:
+        assert phrase in " ".join(document.split()).lower(), phrase

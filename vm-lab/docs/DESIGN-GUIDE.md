@@ -125,8 +125,10 @@ takes it. TrueNAS keeps its older default of `artifacts/vm-lab/<name>` beside
 
 The directory is not merely a caller-chosen output location: `status` resolves
 the supplied path and requires the container's identity label to match the
-identity computed from that resolved path, refusing a missing directory or
-another guest's directory with `RunnerError` before emitting any status JSON.
+identity computed from that resolved path. It then refuses unless that path is
+still a directory, before reading any disk field, refusing a missing path, a
+path that is not a directory, or another guest's directory with `RunnerError`
+before emitting any status JSON.
 The lifecycle verbs `stop`, `terminate-paused`, `force-stop` and `quit` make
 that check when the container is running; an already-stopped container returns
 early instead.

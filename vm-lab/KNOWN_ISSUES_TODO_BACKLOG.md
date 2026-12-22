@@ -292,3 +292,29 @@ rather than treated as an urgent runtime defect. The fix direction is to move
 the identity check before the not-running early return, or perform the identity
 check in both the running and stopped branches, with boundary tests for all
 four verbs.
+
+## VML-BL-38 — `status` follows disk symlinks and hides disk-inspection errors
+
+**State:** OPEN (filed 2026-12-22 from the round-4 review) · **Severity:** medium · **Owner:** rollback · **Links:** vm-lab/src/vm_lab/core.py (`describe_state_disk`, `cmd_status`), vm-lab/tests/test_vm_lab_disk.py
+
+This is **pre-existing at base `ae320a297`**, not introduced by
+VML-BL-31/36/37. `describe_state_disk` (`core.py:2928-2931`) tests
+`disk.raw` and `disk-overlay.qcow2` with `Path.is_file()`, which follows
+symlinks and cannot distinguish "absent" from "could not be inspected".
+Measured case 1: a matching state directory containing
+`disk.raw -> ../foreign/disk.raw` makes `status` exit 0 and report the owned
+symlink path as `disk_file`; reading that path yields the foreign guest's
+bytes. Measured case 2: a matching state directory with mode `000` and a raw
+disk inside makes `status` exit 0 with no disk fields instead of reporting
+that the disk could not be inspected.
+
+The other disk verbs already reject symlinks in `cmd_disk_promote`
+(`core.py:3258`), `validate_raw_disk_for_snapshot` (`core.py:3415`) and
+`validate_raw_disk_for_restore` (`core.py:3496`); `status` should follow that
+precedent. The round-4 directory check does not cover this case because the
+state directory itself remains a matching directory.
+
+**Fix direction.** Inspect each disk entry without following symlinks, and
+distinguish a missing entry from a `stat` failure: reject a symlink and report
+an uninspectable disk explicitly rather than silently emitting no disk fields.
+Add boundary tests for both measured cases.
