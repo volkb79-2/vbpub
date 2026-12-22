@@ -6,6 +6,32 @@ no separate version number, so entries are grouped by the work that landed.
 
 ## [Unreleased]
 
+### `ctl handoff`: prepend ONE handover block WITHOUT compacting (CTL-157, 2026-12-22)
+- **The gap:** `ctl compact --spec` was the only atomic handover form and it does EVERYTHING -- block +
+  STATE rotation + resume prompt + pane compaction. A controller wanting to write a block and NOT compact
+  had no verb, so it hand-assembled the file. The `ciu` peer's exact one-liner (`tail -n +2` through a `>`)
+  chopped `#57`'s header with a dead `head -1` variable, **twice in one session, silently** -- the file
+  stays valid markdown, only the numbering is wrong, and the handoff has no second chance.
+- `ctl handoff --block-file <PATH>` **reuses `prepend_handover_block` verbatim** (it already inserts at the
+  top preserving the file, refuses a skipped/repeated number, refuses an already-applied payload with its
+  evidence, and writes atomically). The verb adds NOTHING to that logic; it only makes it **reachable
+  without compacting**. `--check` reports the ENUMERATED sequence and refuses a hole or a duplicate;
+  `--plan-only` previews.
+- **THE GATE ENUMERATES, IT DOES NOT COUNT** -- `#58 #56 #55` is three headings and a hole. The receipt
+  echoes the enumerated numbers so a caller sees the numbering it produced.
+- **A design flaw the verb found in its own gate, on this role's real HANDOFF:** first run refused with
+  `missing [1..18, 28, 41, 42, 44, 46, 62]` -- but handoffs are ROTATED, so a live file legitimately starts
+  at `#19`. Counting `1..highest` called archived history damage and would have refused every healthy file
+  in the estate. The window is now **LOWEST-present..highest**; the same run reports only the six REAL
+  holes (28, 41, 42, 44, 46, 62).
+- **The `tail -n +2` baseline is a FAILING test**, and its first draft was wrong in a way worth keeping: a
+  handoff WITH a `# handoff` preamble makes `tail -n +2` HARMLESS (it drops the preamble). The peer's file
+  began with a BLOCK HEADER, where line 1 carries the header AND its marker -- so #N vanishes whole while
+  `grep -c` still says 3. Both fixtures exist now.
+- **Six mutants killed.** One needed its own new test: hard-coding `contiguous: True` SURVIVED, because the
+  verb refuses to write a holed file, so every successful receipt is contiguous anyway. A flag nothing can
+  falsify is decoration; the falsifying path is a PRE-EXISTING hole whose next number is still highest+1.
+
 ### STATE is served by the direction the FILE declares, and says which end it served (CTL-156, 2026-12-22)
 - **The defect was a DISAGREEMENT ABOUT DIRECTION, not a size.** `ctl compact`'s `append_state_section`
   writes the newest section at the END; `resume-read.sh` served STATE as a HEAD slice. Over cap a successor
