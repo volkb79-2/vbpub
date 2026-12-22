@@ -462,7 +462,7 @@ def test_the_user_documents_carry_the_status_directory_refusal():
         (
             design,
             "missing paths, paths that are not directories, unreadable or permission-denied "
-            "directories, changed pathnames, or another guest's directory",
+            "directories, or another guest's directory",
         ),
     )
     for document, phrase in phrases:

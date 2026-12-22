@@ -130,14 +130,14 @@ lookup, is the object used for disk discovery: identity matching is followed by
 a `(st_dev, st_ino)` binding check between the pathname and `fstat`, disk entries
 are inspected with `os.stat(..., dir_fd=...)`, and the binding is checked again
 before disk fields enter the result. A concurrent replacement therefore cannot
-redirect identity validation and disk inspection to different directories.
-Missing paths, paths that are not directories, unreadable or permission-denied
-directories, changed pathnames, or another guest's directory are refused with
-`RunnerError` before emitting any status JSON; an unreadable directory reports
-`cannot inspect state directory …`. A mismatch names both the supplied and
-resolved paths. `O_NOFOLLOW` applies only to the state-directory component; it
-does not change VML-BL-38's separate handling of a disk-entry symlink inside a
-legitimate state directory.
+redirect identity validation and disk inspection to different directories, and
+a changed binding detected at either check is refused. Missing paths, paths
+that are not directories, unreadable or permission-denied directories, or
+another guest's directory are refused with `RunnerError` before emitting any
+status JSON; an unreadable directory reports `cannot inspect state directory
+…`. A mismatch names both the supplied and resolved paths. `O_NOFOLLOW` applies
+only to the state-directory component; it does not change VML-BL-38's separate
+handling of a disk-entry symlink inside a legitimate state directory.
 The lifecycle verbs `stop`, `terminate-paused`, `force-stop` and `quit` make
 that check only while the container is running; an already-stopped container
 takes its early return instead.
