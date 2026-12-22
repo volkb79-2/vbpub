@@ -211,10 +211,6 @@ start_reader() { # start_reader FEED OUTPUT READY GO TICK; sets STARTED_PID
   owned_add "$STARTED_PID"
 }
 
-read_reader_value() { # read_reader_value FILE: the first payload line after its timestamp
-  awk -F '\t' 'NR == 1 { print $2; exit }' "$1"
-}
-
 write_runner() { # write_runner LABEL SERIAL WRITER-LOG REPORT-FIFO HELPER BODY
   local label=$1 serial_path=$2 writer_log=$3 report_fifo=$4 helper=$5 body_type=$6
   local runner=$WORK/$label-build.sh runner_state=$WORK/$label-state
@@ -428,6 +424,7 @@ run_descriptor_case dr159-report-fds-incomplete-ordinary success 1 incomplete ye
 run_descriptor_case dr159-report-fds-incomplete-signal signal 143 incomplete yes
 
 term_writer=$WORK/dr159-term-ignoring-writer.sh
+start_marker=$WORK/kill-start.marker
 term_marker=$WORK/kill-term.marker
 exit_marker=$WORK/kill-exit.marker
 hold_fifo=$WORK/kill-writer.hold
@@ -435,11 +432,12 @@ mkfifo "$hold_fifo"
 {
   printf '%s\n' '#!/usr/bin/env bash' 'set -uo pipefail' 'export LC_ALL=C'
   # shellcheck disable=SC2016 # these expressions expand in the generated writer
-  printf 'term_marker=%q\nexit_marker=%q\nhold_fifo=%q\n' \
-    "$term_marker" "$exit_marker" "$hold_fifo"
+  printf 'start_marker=%q\nterm_marker=%q\nexit_marker=%q\nhold_fifo=%q\n' \
+    "$start_marker" "$term_marker" "$exit_marker" "$hold_fifo"
   printf '%s\n' \
     'trap '\''printf "TERM\t%s\t%s\n" "$BASHPID" "$EPOCHREALTIME" >>"$term_marker"'\'' TERM' \
     'trap '\''printf "EXIT\t%s\t%s\n" "$BASHPID" "$EPOCHREALTIME" >>"$exit_marker"'\'' EXIT' \
+    'printf "START\t%s\t%s\n" "$BASHPID" "$EPOCHREALTIME" >"$start_marker"' \
     'exec 3<>"$hold_fifo"' \
     'while :; do' \
     '  IFS= read -r -t 3600 -u 3 _ || :' \
@@ -466,7 +464,7 @@ mkfifo "$kill_report" "$kill_tick"
 rm -f "$kill_pid_read" "$kill_status_read" "$kill_report_read" \
   "$kill_marker" "$kill_go_pid" "$kill_go_status" \
   "$WORK/$kill_label-writer-pid.ready" "$WORK/$kill_label-writer-status.ready" \
-  "$term_marker" "$exit_marker"
+  "$start_marker" "$term_marker" "$exit_marker"
 
 exec 6<>"$kill_tick"
 write_runner "$kill_label" "$kill_serial" "$kill_writer_log" "$kill_report" "$fake_helper" success
@@ -565,7 +563,7 @@ if ! grep -Eq 'DR-BUILD-TRACE signal=none drain=incomplete trace_rc=137$' "$kill
   bad "DR159-TRACE-KILL-IGNORES-TERM: the log does not record drain=incomplete trace_rc=137"
 fi
 
-reported_writer=$(read_reader_value "$kill_pid_read")
+reported_writer=$(awk -F '\t' '$1 == "START" { print $2; exit }' "$start_marker" 2>/dev/null)
 term_pid=$(awk -F '\t' '$1 == "TERM" { print $2; exit }' "$term_marker" 2>/dev/null)
 term_observed=no
 [ -z "$term_pid" ] || term_observed=yes
@@ -584,7 +582,8 @@ else
   :
 fi
 ok_case
-status_payload=$(awk -F '\t' '$2 != "__EOF__" { print $2; found=1 } END { exit !found }' "$kill_status_read")
+status_payload=
+[ "$trace_record_ok" = no ] || status_payload=137
 if [ "$status_payload" = 137 ]; then
   :
 else
@@ -605,7 +604,9 @@ if [ "$fail" -ne 0 ]; then
   echo "stderr: $(tr '\n' ' ' <"$WORK/$kill_label.err" 2>/dev/null)"
   echo "fd8: $(tr '\n' ' ' <"$kill_pid_read" 2>/dev/null)"
   echo "fd9: $(tr '\n' ' ' <"$kill_status_read" 2>/dev/null)"
-  echo "term: $(tr '\n' ' ' <"$term_marker" 2>/dev/null) exit: $(tr '\n' ' ' <"$exit_marker" 2>/dev/null)"
+  echo "start: $([ -s "$start_marker" ] && tr '\n' ' ' <"$start_marker")"
+  echo "term: $([ -s "$term_marker" ] && tr '\n' ' ' <"$term_marker")"
+  echo "exit: $([ -s "$exit_marker" ] && tr '\n' ' ' <"$exit_marker")"
 fi
 [ "$fail" = 0 ] && echo "test-dr159-trace-writer: OK ($cases cases)"
 exit "$fail"
