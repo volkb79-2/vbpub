@@ -348,7 +348,7 @@ def _resume(args: Any, runtime: Any) -> int:
     installer = _make_resume_installer(runtime)
     if getattr(installer, "stage2_complete", False):
         runtime.output.info(
-            "Stage two already complete (stage2_done); nothing to do."
+            "Stage two already complete; nothing to do."
         )
         return 0
     if not installer.actions.dry_run and not runtime.confirm(

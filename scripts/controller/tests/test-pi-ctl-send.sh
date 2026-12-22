@@ -19,6 +19,15 @@ REPO=$ROOT/repo
 mkdir -p "$REPO"
 printf 'gitdir: elsewhere\n' > "$REPO/.git"
 
+# The default sender is CONFIGURATION (pi-ctl-send.sh refuses without it), so this
+# suite reads the value the committed set supplies instead of pinning `main`.
+# A shipped default may legitimately move, and a case about the ENVELOPE FORMAT
+# must not turn red because it did (AGC-57). The script under test resolves
+# `.env.controller` beside ITSELF, so the expectation is read from that directory.
+SEND_DIR=$(cd -- "$(dirname -- "$SEND")" && pwd -P)
+DEFAULT_SENDER=$(awk -F= '$1 == "PI_CTL_SEND_FROM" { print substr($0, length("PI_CTL_SEND_FROM") + 2); exit }' "$SEND_DIR/.env.controller")
+[[ -n $DEFAULT_SENDER ]] || fail "$SEND_DIR/.env.controller does not name PI_CTL_SEND_FROM"
+
 # run_send <cwd> [env assignment...] -- <argv...>
 # Later assignment wins in `env`, so a caller overrides PI_CTL_ROOT explicitly.
 run_send() {
@@ -39,13 +48,13 @@ check_envelope_and_id() {
   run_send "$WORK" -- hostobs 'hello from main' > "$out" 2>&1 || fail 'a plain send refused'
   id=$(<"$out")
   [[ $id =~ ^msg-[0-9a-f]{32}$ ]] || fail "the script did not print a message id: $id"
-  local file=$STATE/inbox/hostobs/$id-from-main.msg
+  local file=$STATE/inbox/hostobs/$id-from-$DEFAULT_SENDER.msg
   [[ -f $file ]] || fail "the expected envelope file was not written: $file"
   [[ $(stat -c '%a' -- "$file") == 600 ]] || fail 'the message envelope is not mode 0600'
   [[ $(stat -c '%a' -- "$STATE/inbox/hostobs") == 700 ]] || fail 'the inbox directory is not mode 0700'
   # The extension parses `from`, `id`, `to`, `created`, a blank line, then the body.
   local expected
-  printf -v expected 'from=main\nid=%s\nto=hostobs\ncreated=' "$id"
+  printf -v expected 'from=%s\nid=%s\nto=hostobs\ncreated=' "$DEFAULT_SENDER" "$id"
   head -c "${#expected}" -- "$file" | grep -qF -- "$expected" || fail 'the envelope header is not in the extension format'
   sed -n '4p' -- "$file" | grep -Eq '^created=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.000Z$' \
     || fail 'the created field is not an ISO-8601 timestamp'
@@ -64,7 +73,7 @@ check_stdin_body() {
   local id out=$ROOT/stdin.out
   printf 'line one\nline two\n' | run_send "$WORK" -- hostobs - > "$out" 2>&1 || fail 'a stdin send refused'
   id=$(<"$out")
-  local file=$STATE/inbox/hostobs/$id-from-main.msg
+  local file=$STATE/inbox/hostobs/$id-from-$DEFAULT_SENDER.msg
   [[ -f $file ]] || fail 'the stdin body did not produce an envelope'
   [[ $(tail -n +6 -- "$file") == $'line one\nline two' ]] || fail 'the stdin body was not preserved verbatim'
   local leftover
@@ -230,7 +239,8 @@ check_message_is_claimed_by_the_extension() {
     import path from "node:path";
     const dir = process.argv[1];
     const id = process.argv[2];
-    const file = path.join(dir, `${id}-from-main.msg`);
+    const sender = process.argv[3];
+    const file = path.join(dir, `${id}-from-${sender}.msg`);
     const raw = fs.readFileSync(file, "utf8");
     const separator = raw.indexOf("\n\n");
     if (separator < 0) throw new Error("no envelope separator");
@@ -243,7 +253,7 @@ check_message_is_claimed_by_the_extension() {
     if (header.id !== id) throw new Error("id is wrong");
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(header.id)) throw new Error("id field is invalid");
     if (raw.slice(separator + 2) !== "claim me") throw new Error("body was not carried verbatim");
-  ' "$STATE/inbox/hostobs" "$id" || fail 'the written envelope does not parse as an extension envelope'
+  ' "$STATE/inbox/hostobs" "$id" "$DEFAULT_SENDER" || fail 'the written envelope does not parse as an extension envelope'
 }
 
 check_atomic_publish() {

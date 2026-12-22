@@ -61,7 +61,17 @@ def test_release_resume_cleans_workspace_and_reports_sync_failure(monkeypatch, t
     monkeypatch.setattr(cli.transaction, "assert_resume_workspace_committed", lambda _path: None)
     calls = []
     monkeypatch.setattr(cli.transaction, "run_child", lambda *args, **kwargs: calls.append(("child", args[1], kwargs)) or 0)
-    monkeypatch.setattr(cli.transaction, "remove_backup_branch", lambda w, **kwargs: calls.append("backup"))
+    monkeypatch.setattr(cli.transaction, "backup_was_pushed", lambda *args, **kwargs: True)
+    monkeypatch.setattr(cli, "_git", lambda *args, **kwargs: "a" * 40)
+    monkeypatch.setattr(
+        cli.transaction, "fetch_origin_branch", lambda *args, **kwargs: "a" * 40,
+    )
+    monkeypatch.setattr(
+        cli.transaction, "remove_backup_branch",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("a successful release retains its branch")
+        ),
+    )
     monkeypatch.setattr(cli.transaction, "remove_workspace", lambda w, **kwargs: calls.append("workspace"))
     monkeypatch.setattr(cli.transaction, "forget_release_scope", lambda *args, **kwargs: calls.append("forget"))
     monkeypatch.setattr(
@@ -87,12 +97,13 @@ def test_release_resume_cleans_workspace_and_reports_sync_failure(monkeypatch, t
     assert child[2]["project_names"] == ["demo"]
     assert isinstance(child[2]["credentials"], CredentialHandoff)
     assert child[2]["controller_identity"]["distribution_sha256"] == "b" * 64
-    assert calls[1:] == ["backup", "workspace", "forget"]
+    assert calls[1:] == ["workspace", "forget"]
     output = capsys.readouterr().out
     assert "Could not sync local main automatically" in output
     assert "caller checkout is dirty" in output
     assert "rebase conflict" not in output
     assert "isolated worktree removed" in output
+    assert "origin release branch was retained" in output
 
 
 def test_release_resume_plan_refusal_keeps_existing_candidate(monkeypatch, tmp_path, capsys):

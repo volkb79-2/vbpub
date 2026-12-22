@@ -112,33 +112,71 @@ impl std::fmt::Display for CgroupRootError {
     }
 }
 
+/// Whether a `cgroup.controllers` body is a plausible controller list (D-P5-1's tightening).
+///
+/// The kernel writes space-separated names, each `[a-z0-9_]` on every version so far. A body
+/// that is only whitespace is legal, because a cgroup-namespace root lists no controller.
+/// Anything else — a comma-joined list, an upper-case or non-ASCII name, a non-UTF-8 body, a
+/// stray text file — is not this marker, so the root is refused `NotCgroup2`.
+fn controllers_are_plausible(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    if text.trim().is_empty() {
+        return true;
+    }
+    text.split_whitespace().all(|name| {
+        name.bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+    })
+}
+
 /// Refuse a configured cgroup root that cannot be sampled (HOB-78, D-P5-1).
 ///
 /// A root that is absent, unreadable or not a cgroup2 tree yields zero rows on every tick
 /// for ever, which is what an empty selection looks like; the `probe.*` metrics live on the
 /// root row, so no published fact would say the tree was never there. The check asks the
 /// question a plain "does it exist" check would not: every cgroup2 directory, the mount
-/// root included, carries `cgroup.controllers`, while a plain directory does not. The file's
-/// *contents* are not interpreted: an empty list is a legal cgroup2 root (a cgroup namespace)
-/// and the controller names belong to the kernel version, not to this build.
+/// root included, carries `cgroup.controllers`, while a plain directory does not. The marker's
+/// SHAPE is checked as well: a cgroup2 marker is a space-separated list of lower-case controller
+/// names ([`controllers_are_plausible`]), so a stray or stale file of the right name is refused
+/// `NotCgroup2` instead of passing on its name alone. An empty list is legal (a cgroup
+/// namespace root), and the names themselves belong to the kernel version, not to this build;
+/// the cost of the shape rule is that a future controller whose name leaves that alphabet would
+/// be refused at start-up (DESIGN-GUIDE, "Start-up: a cgroup root …").
+///
+/// A symbolic link is accepted here rather than refused, because every reader this check and
+/// the walk use follows one ([`Fs::read`], [`Fs::list`] and the sampler's own row lookups all
+/// resolve the path), so refusing a link would make the verdict depend on how the operator
+/// spelled a path rather than on the tree it names. The marker read below follows the link and
+/// decides: a link to a cgroup2 tree is accepted, a link to a plain directory is `NotCgroup2`.
+/// A trailing slash is the same tree spelled differently — `lstat` resolves it — so it changes
+/// nothing either way.
 fn check_cgroup_root(fs: &impl Fs, root: &Path) -> Result<(), CgroupRootError> {
     match fs.meta(root) {
-        Ok(meta) if meta.is_directory => {}
+        Ok(meta) if meta.is_directory || meta.is_symlink => {}
         Ok(_) => return Err(CgroupRootError::NotADirectory),
         // A parent component that is not a directory answers the same as an absent path.
         Err(FsError::NotFound | FsError::NotADirectory) => return Err(CgroupRootError::Missing),
         Err(_) => return Err(CgroupRootError::Unreadable),
     }
     match fs.read(&root.join(CGROUP_CONTROLLERS), CGROUP_CONTROLLERS_MAX_BYTES) {
-        Ok(_) => Ok(()),
+        Ok(bytes) if controllers_are_plausible(&bytes) => Ok(()),
+        // A readable file of the right name whose body is not a controller list is the stray
+        // or stale marker the name-only check accepted.
+        Ok(_) => Err(CgroupRootError::NotCgroup2),
         Err(FsError::NotFound | FsError::NotAFile | FsError::NotADirectory) => {
             Err(CgroupRootError::NotCgroup2)
         }
         Err(FsError::PermissionDenied | FsError::Io(_)) => Err(CgroupRootError::Unreadable),
-        // A bound refusal is not a controller list either.
-        Err(FsError::TooLarge { .. } | FsError::TooManyEntries { .. }) => {
-            Err(CgroupRootError::NotCgroup2)
-        }
+        // A read bound is not a controller list either.
+        Err(FsError::TooLarge { .. }) => Err(CgroupRootError::NotCgroup2),
+        // Defence, not a claim: `Fs::read` cannot return this (`fs.rs`'s trait contract lists
+        // `TooLarge` and not `TooManyEntries`, and both implementations honour it). It is named
+        // here rather than folded into `Unreadable` so a future `read` that grows a listing
+        // refusal is classified where a reader would look for it, instead of silently
+        // becoming "the root is unreadable".
+        Err(FsError::TooManyEntries { .. }) => Err(CgroupRootError::NotCgroup2),
     }
 }
 
@@ -650,10 +688,12 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
     ///   a timing claim: no test here asserts wall time.
     ///
     /// A cgroup past the cap is never expanded. Every directory the walk saw but did not
-    /// push (`skipped`) is counted once, and so is every cgroup popped after the visit
-    /// bound was spent; a subtree below a cgroup the walk never listed is not counted,
-    /// which is why `probe.cgroups_skipped` is a lower bound ("at least N"), as WIRE §4.7
-    /// says. A label the model's own rule refuses (`label_is_usable`: longer than
+    /// push (`skipped`) is counted once; the stack empties before the visit bound is spent
+    /// (`rows + stack <= cap`, and a row is added only by a candidate that passed the visit
+    /// test, so `visits <= cap`), so the `visits >= cap` branch below is defence and no
+    /// cgroup is popped past the bound. A subtree below a cgroup the walk never listed is
+    /// not counted, which is why `probe.cgroups_skipped` is a lower bound ("at least N"),
+    /// as WIRE §4.7 says. A label the model's own rule refuses (`label_is_usable`: longer than
     /// `MAX_LABEL_LEN`, or carrying a control byte) is not expanded either: a descendant's
     /// label inherits either defect, so the subtree cannot be published. A directory whose
     /// name is not valid UTF-8 has no label at all (D-P6A-2): it is counted once and its
@@ -674,8 +714,12 @@ impl<F: Fs, C: Clock> Sampler<F, C> {
 
         while let Some((path, label)) = stack.pop() {
             if report.visits >= cap {
-                // Past the visit bound: counted, never expanded. Its own children are not
-                // listed, so the counter only promises a lower bound.
+                // Defence, not a live case: `rows + stack <= cap` (see `walk`'s doc) and a row
+                // is added only by a candidate that passed this test, so `visits <= cap` holds
+                // for every tree and the stack empties before the visit bound is spent. The
+                // branch is kept so a future change to the push accounting cannot make the
+                // walk silently unbounded; if it ever fires, the cgroup is counted once and
+                // its children are not listed.
                 report.skipped = report.skipped.saturating_add(1);
                 continue;
             }
@@ -1394,7 +1438,7 @@ mod tests {
         is_snapshot_file, metric_spec, pressure_resource, proto_value_type, publish, signal, spawn,
         supported_metrics, validate_host_sources, CgroupRootError, HostSource, MetricMapping,
         Published, Sampler, SamplerConfig, SamplerError, StopGuard, Tick, Timeline,
-        METRIC_MAPPINGS,
+        CGROUP_CONTROLLERS_MAX_BYTES, METRIC_MAPPINGS,
     };
     use hostobs_kernel::clock::{Clock, ManualClock};
     use hostobs_kernel::procfs::{self, Proc, Roots};
@@ -2172,6 +2216,84 @@ mod tests {
             "a readable cgroup2 tree is accepted"
         );
 
+        // The marker's SHAPE, not only its name (D-P5-1's tightening): a stray or stale file of
+        // the right name whose body is not a controller list is refused. The name-only check
+        // accepted all of these, which is most of the misconfiguration risk the check exists for.
+        for body in [
+            "CPU memory\n",
+            "cpu,memory\n",
+            "cpu_memory-nope\n",
+            "cpu\u{00e9}\n",
+        ] {
+            let mut stray = MemFs::new();
+            stray.directory("/cg", 1);
+            stray.file("/cg/cgroup.controllers", body, 2);
+            assert!(
+                matches!(
+                    new(stray, "/cg"),
+                    Err(SamplerError::CgroupRoot {
+                        reason: CgroupRootError::NotCgroup2,
+                        ..
+                    })
+                ),
+                "{body:?} is not a controller list"
+            );
+        }
+        let mut not_utf8 = MemFs::new();
+        not_utf8.directory("/cg", 1);
+        not_utf8.file("/cg/cgroup.controllers", vec![0xff_u8, 0xfe], 2);
+        assert!(
+            matches!(
+                new(not_utf8, "/cg"),
+                Err(SamplerError::CgroupRoot {
+                    reason: CgroupRootError::NotCgroup2,
+                    ..
+                })
+            ),
+            "a non-UTF-8 body is not a controller list"
+        );
+        // The empty list stays legal: a cgroup-namespace root lists no controller.
+        let mut namespace = MemFs::new();
+        namespace.directory("/cg", 1);
+        namespace.file("/cg/cgroup.controllers", "", 2);
+        assert!(
+            new(namespace, "/cg").is_ok(),
+            "the empty list is a namespace root"
+        );
+
+        // The 4 KiB bound, both sides of it: a marker exactly at the bound is a controller list,
+        // one byte past it is not. The two cases pin the constant in both directions — raising it
+        // lets the oversized marker through, lowering it refuses the legal one — so the bound
+        // cannot be changed without a failing test while CHANGES, DESIGN-GUIDE and PROBE-PROCESS
+        // keep stating it. The body is a plausible list (1024 `cpu` tokens, four bytes each), so
+        // the shape check accepts it and the bound is the only limit in play; a run of one
+        // character would pass the alphabet test as a single token and witness nothing.
+        let mut plausible = Vec::new();
+        while plausible.len() < CGROUP_CONTROLLERS_MAX_BYTES {
+            plausible.extend_from_slice(b"cpu ");
+        }
+        let mut at_bound = MemFs::new();
+        at_bound.directory("/cg", 1);
+        at_bound.file("/cg/cgroup.controllers", plausible.clone(), 2);
+        assert!(
+            new(at_bound, "/cg").is_ok(),
+            "a marker exactly at the {CGROUP_CONTROLLERS_MAX_BYTES}-byte bound is read"
+        );
+        plausible.push(b'x');
+        let mut past_bound = MemFs::new();
+        past_bound.directory("/cg", 1);
+        past_bound.file("/cg/cgroup.controllers", plausible, 2);
+        assert!(
+            matches!(
+                new(past_bound, "/cg"),
+                Err(SamplerError::CgroupRoot {
+                    reason: CgroupRootError::NotCgroup2,
+                    ..
+                })
+            ),
+            "one byte past the bound is not a controller list"
+        );
+
         // One stderr line, naming the configured path (D-P5-1's exit-2 line).
         let message = SamplerError::CgroupRoot {
             path: PathBuf::from("/etc/not-cgroup"),
@@ -2200,6 +2322,93 @@ mod tests {
             check_cgroup_root(&RealFs::new(), &plain),
             Err(CgroupRootError::NotCgroup2),
             "a readable directory without cgroup.controllers is refused"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_cgroup_root_is_refused() {
+        // The `Unreadable` arm (`sampler.rs`: a metadata or marker-read failure that is neither
+        // "absent" nor "not a directory") had no witness: CHANGES and the fix commit claimed
+        // the four states while only two were constructed. It is witnessed through `RealFs`
+        // with a mode-000 path, because `MemFs` cannot refuse a read at all — and adding an
+        // error-injection seam to a fixture tree every other test uses would be a wider change
+        // than the branch it witnesses. Both spellings of the failure are here: an unreadable
+        // marker under a readable root, and an unreadable root (the marker's own lookup then
+        // fails with `EACCES`).
+        //
+        // PREMISE: the lane image runs as an unprivileged uid (1003), so `000` really denies
+        // the read. Under a root uid it would not, and this test fails with the message below,
+        // which is the honest answer: the branch is then unreachable by permission at all.
+        let fs = RealFs::new();
+        let temp = hostobs_store::fsio::testdir::TempDir::new("sampler-cgroup-unreadable");
+        temp.mkdir("tree");
+        temp.write_file("tree/cgroup.controllers", b"cpu memory pids\n");
+        temp.chmod("tree/cgroup.controllers", 0o000);
+        assert_eq!(
+            check_cgroup_root(&fs, &temp.at("tree")),
+            Err(CgroupRootError::Unreadable),
+            "an unreadable marker is not a controller list this build can read"
+        );
+
+        temp.mkdir("closed");
+        temp.write_file("closed/cgroup.controllers", b"cpu memory pids\n");
+        temp.chmod("closed", 0o000);
+        assert_eq!(
+            check_cgroup_root(&fs, &temp.at("closed")),
+            Err(CgroupRootError::Unreadable),
+            "a root this build cannot read is not a directory it can sample"
+        );
+        // The message states the state, not a guess about the cause.
+        assert_eq!(CgroupRootError::Unreadable.to_string(), "is not readable");
+    }
+
+    #[test]
+    fn a_symlink_cgroup_root_is_judged_by_the_tree_it_names() {
+        // P-5's blocking finding: `RealFs::meta` is `lstat`, so a `cgroup_root` that *is* a
+        // link to a real cgroup2 tree was refused "is not a directory" — a false line about
+        // a path every reader follows, and one the demo tools' `Path.is_dir()` preflight
+        // accepts. The verdict must be a fact about the tree, never about the spelling.
+        //
+        // Through `RealFs`, and through the scratch helper rather than a raw `symlink(2)`:
+        // `tools/check-lints.py` refuses that token outside the store's write path, so the
+        // only legal way to make a link in this tree is the helper that owns the write.
+        let temp = hostobs_store::fsio::testdir::TempDir::new("sampler-cgroup-link");
+        temp.mkdir("tree");
+        temp.write_file("tree/cgroup.controllers", b"cpu memory pids\n");
+        let tree = temp.at("tree");
+        let link = temp.at("link-to-tree");
+        temp.symlink_to("link-to-tree", &tree);
+        assert_eq!(
+            check_cgroup_root(&RealFs::new(), &link),
+            Ok(()),
+            "a link to a cgroup2 tree names a tree this build can sample"
+        );
+        let slashed = PathBuf::from(format!("{}/", link.display()));
+        assert_eq!(
+            check_cgroup_root(&RealFs::new(), &slashed),
+            Ok(()),
+            "the trailing-slash spelling of the same link is the same tree"
+        );
+
+        // A link to a plain directory is refused for what it names, not for being a link:
+        // the marker is missing, which is the answer a plain directory gets at any spelling.
+        temp.mkdir("plain");
+        let plain = temp.at("plain");
+        temp.symlink_to("link-to-plain", &plain);
+        assert_eq!(
+            check_cgroup_root(&RealFs::new(), &temp.at("link-to-plain")),
+            Err(CgroupRootError::NotCgroup2),
+            "a link to a directory with no marker is not a cgroup2 tree"
+        );
+
+        // A link to a regular file resolves to the file, and `<file>/cgroup.controllers`
+        // does not exist: `NotCgroup2`, never a claim that the path is not a directory.
+        temp.write_file("file", b"not a tree\n");
+        temp.symlink_to("link-to-file", &temp.at("file"));
+        assert_eq!(
+            check_cgroup_root(&RealFs::new(), &temp.at("link-to-file")),
+            Err(CgroupRootError::NotCgroup2),
+            "a link to a file is not a cgroup2 tree either"
         );
     }
 

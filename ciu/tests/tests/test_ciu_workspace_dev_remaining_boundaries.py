@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from ciu import dev, workspace_env  # noqa: E402
+from ciu import dev, procutil, workspace_env  # noqa: E402
 from ciu.dev import parse_dev_profile, resolve_repo_root, run_dev  # noqa: E402
 from ciu.workspace_env import WorkspaceEnvError  # noqa: E402
 
@@ -21,7 +21,7 @@ def _result(returncode: int = 0, stdout: str = "", stderr: str = "") -> subproce
 class TestWorkspaceDockerBoundaries:
     def test_host_tmp_uses_explicit_override_without_docker(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("HOST_MDT_TMP", "/host/persisted tmp")
-        monkeypatch.setattr(workspace_env.subprocess, "run", lambda *_args, **_kwargs: pytest.fail("docker must not run"))
+        monkeypatch.setattr(procutil, "run_cmd", lambda *_args, **_kwargs: pytest.fail("docker must not run"))
 
         assert workspace_env._detect_host_mdt_tmp() == "/host/persisted tmp"
 
@@ -34,7 +34,7 @@ class TestWorkspaceDockerBoundaries:
             seen.append(argv)
             return _result(stdout="/host/mdt-tmp\n")
 
-        monkeypatch.setattr(workspace_env.subprocess, "run", fake_run)
+        monkeypatch.setattr(procutil, "run_cmd", fake_run)
 
         assert workspace_env._detect_host_mdt_tmp() == "/host/mdt-tmp"
         assert seen == [[
@@ -55,7 +55,7 @@ class TestWorkspaceDockerBoundaries:
                 return _result(returncode=1, stderr="not found")
             return _result(returncode=1, stderr="permission denied")
 
-        monkeypatch.setattr(workspace_env.subprocess, "run", fake_run)
+        monkeypatch.setattr(procutil, "run_cmd", fake_run)
 
         with pytest.raises(WorkspaceEnvError, match=r"failed-net: permission denied"):
             workspace_env.ensure_workspace_network(
@@ -77,7 +77,7 @@ class TestWorkspaceDockerBoundaries:
         monkeypatch.setattr(
             workspace_env, "_ensure_network_exists", lambda name, **_kwargs: None
         )
-        monkeypatch.setattr(workspace_env.subprocess, "run", lambda *_args, **_kwargs: pytest.fail("native must not attach"))
+        monkeypatch.setattr(procutil, "run_cmd", lambda *_args, **_kwargs: pytest.fail("native must not attach"))
 
         workspace_env.ensure_workspace_network("native-net")
 
@@ -93,8 +93,8 @@ class TestWorkspaceDockerBoundaries:
         monkeypatch.setattr(workspace_env, "_docker_available", lambda: True)
         commands: list[list[str]] = []
         monkeypatch.setattr(
-            workspace_env.subprocess,
-            "run",
+            procutil,
+            "run_cmd",
             lambda argv, **_kwargs: commands.append(argv) or _result(),
         )
 

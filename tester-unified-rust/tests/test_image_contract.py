@@ -122,7 +122,10 @@ class ImageContractTests(unittest.TestCase):
             dockerfile,
             r"(?m)^ARG RUST_IMAGE=rust@sha256:e97df055c54a05160e7c67ba3b2963de6ddb95903911baf8922dbcd1b394f698$",
         )
+        self.assertRegex(dockerfile, r"(?m)^ARG TESTER_BASE_IMAGE=tester-base:local$")
+        self.assertIn("FROM ${TESTER_BASE_IMAGE}", dockerfile)
         self.assertIn("FROM ${RUST_IMAGE} AS cargo-tools", dockerfile)
+        self.assertIn("COPY --from=cargo-tools /usr/local/rustup /usr/local/rustup", dockerfile)
         for name, version in (
             ("CARGO_NEXTEST_VERSION", "0.9.151"),
             ("CARGO_LLVM_COV_VERSION", "0.9.1"),
@@ -133,8 +136,10 @@ class ImageContractTests(unittest.TestCase):
         self.assertIn("cargo install --locked", dockerfile)
         self.assertNotIn("--jobs 2", dockerfile)
         self.assertNotIn("CARGO_BUILD_JOBS=2", dockerfile)
-        self.assertEqual(dockerfile.count("rustup component add clippy rustfmt llvm-tools-preview"), 2)
-        self.assertEqual(dockerfile.count("rustup target add x86_64-unknown-linux-musl"), 2)
+        # The components are installed once in the external toolchain stage;
+        # the final tester-base stage receives the completed rustup tree.
+        self.assertEqual(dockerfile.count("rustup component add clippy rustfmt llvm-tools-preview"), 1)
+        self.assertEqual(dockerfile.count("rustup target add x86_64-unknown-linux-musl"), 1)
         self.assertIn("useradd -u \"${RUN_UID}\"", dockerfile)
 
     def test_image_fetches_exact_lock_and_prechecks_baked_archives(self) -> None:
@@ -169,9 +174,10 @@ class ImageContractTests(unittest.TestCase):
         self.assertIn('values.append(f"{key}={value}")', build)
         self.assertIn('export "$tester_gate_assignment"', build)
         invocation = build.split("cmru tester-gate \\\n", 1)[1].split("/bin/true", 1)[0]
-        self.assertNotIn("$", invocation.replace('"$cgroup_parent"', ""))
-        for option in ("--image", "--memory", "--memory-swap", "--cpus", "--pids-limit", "--cgroup-probe-image"):
+        self.assertNotIn("$", invocation.replace('"$cgroup_parent"', "").replace('"$base_image"', ""))
+        for option in ("--memory", "--memory-swap", "--cpus", "--pids-limit", "--cgroup-probe-image"):
             self.assertNotRegex(invocation, rf"(?m)^\s*{option}\b")
+        self.assertIn('--image "$base_image"', invocation)
         self.assertIn('"$repo_root/cmru.orchestration.toml"', build)
         self.assertIn('document["orchestration"]["defaults"]["env"]', build)
         self.assertIn('--cgroup-parent "$cgroup_parent"', build)
@@ -179,10 +185,11 @@ class ImageContractTests(unittest.TestCase):
         self.assertEqual(build.count('--cgroup-parent "$cgroup_parent"'), 1)
         self.assertEqual(build.count('--cgroup-parent "$cgroup_path"'), 1)
         self.assertIn('if [[ "$actual_lock_registry_sha256" != "$lock_registry_sha256" ]]; then', build)
-        self.assertIn('if [[ "$actual_base" != "$expected_base" ]]; then', build)
+        self.assertIn('if [[ "$actual_base" != "$base_image" || "$actual_toolchain" != "$rust_image" ]]; then', build)
         self.assertNotIn('--resource memory=', build)
         self.assertNotIn('--resource cpu-quota=', build)
-        self.assertIn('--build-arg "RUST_IMAGE=$expected_base"', build)
+        self.assertIn('--build-arg "TESTER_BASE_IMAGE=$base_image"', build)
+        self.assertIn('--build-arg "RUST_IMAGE=$rust_image"', build)
         self.assertNotIn('    --build-arg)\n', build)
 
     def test_registry_identity_names_are_consistent_and_no_whole_lock_name_survives(self) -> None:
@@ -221,7 +228,8 @@ class ImageContractTests(unittest.TestCase):
             (REPO_ROOT / "cmru.orchestration.toml").read_text(encoding="utf-8")
         )["orchestration"]["defaults"]["env"]
         dockerfile = (PROJECT_ROOT / "Dockerfile").read_text(encoding="utf-8")
-        base = re.search(r"(?m)^ARG RUST_IMAGE=(.+)$", dockerfile).group(1)
+        base = re.search(r"(?m)^ARG TESTER_BASE_IMAGE=(.+)$", dockerfile).group(1)
+        rust = re.search(r"(?m)^ARG RUST_IMAGE=(.+)$", dockerfile).group(1)
         lock = (HOSTOBS_ROOT / "Cargo.lock").read_bytes()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -252,8 +260,10 @@ class ImageContractTests(unittest.TestCase):
             (root / "bin" / "docker").write_text(
                 "#!/bin/sh\n"
                 'case "$*" in\n'
+                '  "image inspect --format {{.Id}} "*) echo sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;\n'
                 f"  *hostobs-lock-registry-sha256*) echo {registry_digest} ;;\n"
-                f"  *base-image*) echo {base} ;;\n"
+                f"  *tester-unified-rust.toolchain-image*) echo {rust} ;;\n"
+                f"  *tester-unified-rust.base-image*) echo {base} ;;\n"
                 "esac\n",
                 encoding="utf-8",
             )
@@ -275,7 +285,10 @@ class ImageContractTests(unittest.TestCase):
             seen = json.loads((root / "seen.json").read_text(encoding="utf-8"))
         self.assertEqual(
             seen["argv"],
-            ["tester-gate", "--cwd", "run-gate-project", "--cgroup-parent", "dev-gates.slice", "/bin/true"],
+            [
+                "tester-gate", "--cwd", "run-gate-project", "--cgroup-parent", "dev-gates.slice",
+                "--image", base, "/bin/true",
+            ],
         )
         self.assertEqual(set(seen["env"]), bounds)
         for name in bounds:
@@ -405,7 +418,8 @@ class BuildImageBuilderOptionTests(unittest.TestCase):
     ) -> tuple[subprocess.CompletedProcess[str], list[list[str]], list[list[str]], Path]:
         """Run a copy of build-image.sh; return (result, docker argvs, cmru argvs, sandbox root)."""
         dockerfile = (PROJECT_ROOT / "Dockerfile").read_text(encoding="utf-8")
-        base = re.search(r"(?m)^ARG RUST_IMAGE=(.+)$", dockerfile).group(1)
+        base = re.search(r"(?m)^ARG TESTER_BASE_IMAGE=(.+)$", dockerfile).group(1)
+        rust = re.search(r"(?m)^ARG RUST_IMAGE=(.+)$", dockerfile).group(1)
         lock = (HOSTOBS_ROOT / "Cargo.lock").read_bytes()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -440,8 +454,10 @@ class BuildImageBuilderOptionTests(unittest.TestCase):
                 '  echo "ERROR: no builder $3 found" >&2; exit 1\n'
                 "fi\n"
                 'case "$*" in\n'
+                '  "image inspect --format {{.Id}} "*) echo sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;\n'
                 f"  *hostobs-lock-registry-sha256*) echo {registry_digest} ;;\n"
-                f"  *base-image*) echo {base} ;;\n"
+                f"  *tester-unified-rust.toolchain-image*) echo {rust} ;;\n"
+                f"  *tester-unified-rust.base-image*) echo {base} ;;\n"
                 "esac\n",
                 encoding="utf-8",
             )
@@ -462,6 +478,7 @@ class BuildImageBuilderOptionTests(unittest.TestCase):
             )
             self.registry_digest = registry_digest
             self.base = base
+            self.rust = rust
 
             def records(name: str) -> list[list[str]]:
                 log = root / name
@@ -504,7 +521,8 @@ class BuildImageBuilderOptionTests(unittest.TestCase):
                 "--load",
                 "--cgroup-parent", self.SLICE_PATH,
                 "--network", "default",
-                "--build-arg", f"RUST_IMAGE={self.base}",
+                "--build-arg", f"TESTER_BASE_IMAGE={self.base}",
+                "--build-arg", f"RUST_IMAGE={self.rust}",
                 "--build-arg", f"HOSTOBS_LOCK_REGISTRY_SHA256={self.registry_digest}",
                 "-f", str(root / "tester-unified-rust" / "Dockerfile"),
                 "-t", "x:y",
@@ -514,11 +532,15 @@ class BuildImageBuilderOptionTests(unittest.TestCase):
         # The governance preflight takes the slice NAME (only buildx takes the path): it ran once, before `builder=`.
         self.assertEqual(
             cmru_calls,
-            [["tester-gate", "--cwd", "run-gate-project", "--cgroup-parent", self.SLICE, "/bin/true"]],
+            [[
+                "tester-gate", "--cwd", "run-gate-project", "--cgroup-parent", self.SLICE,
+                "--image", self.base, "/bin/true",
+            ]],
         )
         self.assertLess(result.stdout.index(self.PREFLIGHT_MARKER), result.stdout.index("builder=default"))
-        self.assertEqual(calls[0][:2], ["buildx", "inspect"])
-        self.assertEqual(calls[1][:2], ["buildx", "build"])
+        self.assertEqual(calls[0][:2], ["image", "inspect"])
+        self.assertEqual(calls[1][:2], ["buildx", "inspect"])
+        self.assertEqual(calls[2][:2], ["buildx", "build"])
 
     def test_an_unknown_builder_fails_the_inspect_preflight_before_the_build(self) -> None:
         result, calls, cmru_calls, _ = self._run(
@@ -593,7 +615,10 @@ class BuildImageBuilderOptionTests(unittest.TestCase):
                 # nothing but buildx build sees the path; the preflight keeps the plain name
                 self.assertEqual(
                     cmru_calls,
-                    [["tester-gate", "--cwd", "run-gate-project", "--cgroup-parent", name, "/bin/true"]],
+                    [[
+                        "tester-gate", "--cwd", "run-gate-project", "--cgroup-parent", name,
+                        "--image", self.base, "/bin/true",
+                    ]],
                 )
                 for call in calls:
                     if call[:2] != ["buildx", "build"]:

@@ -1,0 +1,74 @@
+# CIU-249 mode `configure`: ONE-SHOT URL cutover, merged as a Compose overlay on
+# top of the base render (`ciu up --mode configure`).
+#
+# Like `init`, this mode publishes NOTHING by itself: the base render carries no
+# traefik label and no ingress network unless the mode is `normal`, because a
+# publication issued before this job has proved itself would expose an
+# uninstalled or half-rewritten site. `bootstrap.sh configure` runs the normal
+# `ciu up` after the job's receipt says ok, and its router rule then covers the
+# whole domain set (`WP_AIO_PUBLIC_HOSTS`), because a second published domain is
+# a Host-header fact the edge has to route, not an application detail.
+#
+# The job rewrites STORED URLs to the canonical (first) domain and installs the
+# host-allowlist drop-in; the drop-in then derives WP_HOME/WP_SITEURL per
+# request for every supplied domain. Both mechanisms are needed and neither
+# replaces the other (docs/DESIGN-GUIDE.md).
+{% set physical_root = env.PHYSICAL_REPO_ROOT if (env.PHYSICAL_REPO_ROOT is defined and env.PHYSICAL_REPO_ROOT) else env.REPO_ROOT %}
+{% set state_dir = physical_root ~ '/.ciu/wp-aio/run' %}
+{% set domains = [] %}
+{% for entry in (env.WP_AIO_DOMAINS if env.WP_AIO_DOMAINS is defined else '').replace(',', ' ').split() %}
+{% set _ = domains.append(entry) %}
+{% endfor %}
+{% set canonical = env.WP_AIO_CANONICAL_HOST if (env.WP_AIO_CANONICAL_HOST is defined and env.WP_AIO_CANONICAL_HOST) else wp_aio.public_host %}
+{# The set the PREVIOUS successful configure applied. The job rewrites every
+   host in it that this run DROPS to the new canonical, so a removed domain
+   leaves no stored link pointing at a host that no longer routes. #}
+{% set previous_hosts = [] %}
+{% for entry in (env.WP_AIO_PREVIOUS_HOSTS if (env.WP_AIO_PREVIOUS_HOSTS is defined and env.WP_AIO_PREVIOUS_HOSTS) else '').replace(',', ' ').split() %}
+{% set _ = previous_hosts.append(entry) %}
+{% endfor %}
+services:
+  wp-cli-configure:
+    image: {{ wp_aio.cli.image }}
+    container_name: {{ wp_aio.container_prefix }}-cli-configure
+    hostname: {{ wp_aio.container_prefix }}-cli-configure
+    restart: "no"
+    user: "{{ wp_aio.cli.user }}"
+    entrypoint: ["/bin/sh", "/wp-aio/hooks/configure_wordpress.sh"]
+    depends_on:
+      db:
+        condition: service_healthy
+      wordpress:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64M,mode=1777,noexec
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_NAME: {{ wp_aio.db_name }}
+      WORDPRESS_DB_USER: {{ wp_aio.db_user }}
+      WORDPRESS_DB_PASSWORD: "${WP_AIO_DB_PASSWORD:?CIU database secret is required}"
+      WP_AIO_DOMAINS: "{{ domains|join(' ') }}"
+      WP_AIO_CANONICAL_HOST: "{{ canonical }}"
+      WP_AIO_PREVIOUS_HOSTS: "{{ previous_hosts|join(' ') }}"
+      WP_AIO_STATE_DIR: "/wp-aio-state"
+      # Generated host-side by `bootstrap.sh configure` (hooks/wordpress_urls.py)
+      # so the allowlist is validated data, not shell-quoted PHP.
+      WP_AIO_MU_PLUGIN_SOURCE: "/wp-aio-state/wp-aio-urls.php"
+    volumes:
+      - wordpress_data:/var/www/html
+      - "{{ physical_root }}:/wp-aio:ro"
+      - "{{ state_dir }}:/wp-aio-state"
+    networks:
+      - private
+    mem_limit: {{ wp_aio.cli.mem_limit }}
+    memswap_limit: {{ wp_aio.cli.mem_swap_limit }}
+    cpus: {{ wp_aio.cli.cpus }}
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{ wp_aio.logging.max_size }}"
+        max-file: "{{ wp_aio.logging.max_file }}"

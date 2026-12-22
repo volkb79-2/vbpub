@@ -449,8 +449,8 @@ Two consequences, and both are why `claude-od` is a launcher rather than a confi
   ways in. A second directory would also need symlinks for `projects`, `sessions`, `file-history`,
   `history.jsonl`, `skills`, `plugins`, `settings.json` and `.claude.json`, and anything missed
   among them silently splits state — the failure mode that a shared store simply does not have.
-- **Route facts live in a settings file, the secret does not.** The base URL, the alias-to-model
-  mapping and the compaction window are shipping facts, so they live in
+- **Route facts live in a settings file, the secret does not.** The base URL, the pinned model id
+  and the compaction window are shipping facts, so they live in
   `customization/claude-od.d/settings.json` and are installed image-wide; the key stays in
   `~/.env.ai` and only the selected account's key is exported. `.env.ai` is not sourced into the
   caller's shell, so no other key from it reaches the process.
@@ -461,7 +461,15 @@ asks for `/v1/v1/messages` and the gateway's 404 arrives as "the selected model 
 That message names everything except the cause, so the launcher refuses a `/v1` base by name
 instead of passing it through. The compaction window is set for the same reason: Claude Code
 assumes a 1M-token window for a model it does not recognize, while the gateway's budget for these
-models is 328000.
+models is 328000. 300000, not the budget itself: a trigger AT the ceiling would let the
+summarising request be the one that overflows.
+
+The model is pinned with `ANTHROPIC_MODEL` to the route's own id, which is why the printed name
+and the id actually answered for are the same one. The Anthropic tier aliases are retired: they
+printed `sonnet[1m]` for a `deepseek-v4.1-flash-eco` session, and the printed tier then went
+stale against the harness settings keyed by the real id. A tier word on `--model` is refused by
+name, and a session with no pin anywhere is refused at launch — measured, the CLI otherwise
+invents `claude-sonnet-5-5` and the gateway's 404 reads as an auth problem.
 
 ## VS Code terminal sessions
 

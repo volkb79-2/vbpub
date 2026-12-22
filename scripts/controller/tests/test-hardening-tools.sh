@@ -14,8 +14,46 @@ GATE_RUN_SRC=${GATE_RUN_SCRIPT:-$SCRIPT_DIR/../gate-run.sh}
 READBACK_SRC=${BUILD_READBACK_SCRIPT:-$SCRIPT_DIR/../build-readback.py}
 LIB_SRC=${CONTROLLER_LIB_SCRIPT:-$SCRIPT_DIR/../lib.sh}
 OD_ACCOUNTS_SRC=${CONTROLLER_OD_ACCOUNTS_SCRIPT:-$SCRIPT_DIR/../opendesign-accounts.py}
-ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-hardening-test.XXXXXX")
-cleanup() { [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"; }
+ROOT=$(mktemp -d "${CONTROLLER_HARDENING_LEAK_SELFTEST_ROOT:-${TMPDIR:-/tmp}}/controller-hardening-test.XXXXXX")
+# CTL-129: this fixture starts BACKGROUNDED lock holders whose whole job is to block on a FIFO
+# until the test releases them. Two things must be true of every such holder, and neither was:
+#
+#   1. It must not inherit the caller's stdout. A holder inherits the tool call's pipe; if the
+#      fixture dies before releasing it, the holder keeps that write end open FOREVER, and the
+#      command that launched the test can never see EOF even though its own child finished. That
+#      is a leak turning into an OUTAGE: measured, a `tail` on the tool's output blocked 35 min on
+#      `pipe:[675829314]` held by two orphans whose fixture directory was long gone.
+#   2. It must be REAPED on every exit path, including the one where `fail` runs from inside the
+#      block. Bash does NOT run an EXIT trap while jobs are alive, so a leaked holder keeps the
+#      trap -- and therefore the cleanup -- from ever running. The reaping has to happen BEFORE
+#      anything else can go wrong, so it lives here, first in `cleanup`.
+#
+# The pids are recorded in a file as the script starts them; `cleanup` kills those EXACT pids and
+# nothing else (a pid this script started and recorded is permitted; a pattern kill is never).
+HOLDER_PIDS=$ROOT/holder-pids
+: > "$HOLDER_PIDS"
+record_holder() { printf '%s\n' "$1" >> "$HOLDER_PIDS"; }
+cleanup() {
+  # FIRST, before `rm -rf`: a live holder is blocked reading a FIFO this directory owns. Kill the
+  # exact pids this run started and recorded, then wait, so the trap can actually finish (bash
+  # will not run it while jobs are alive). Silent when the file is empty, which is the normal end.
+  local pid
+  while IFS= read -r pid; do
+    [[ $pid =~ ^[0-9]+$ ]] || continue
+    kill -TERM "$pid" 2>/dev/null || true
+  done < "$HOLDER_PIDS" 2>/dev/null
+  while IFS= read -r pid; do
+    [[ $pid =~ ^[0-9]+$ ]] || continue
+    wait "$pid" 2>/dev/null || true
+  done < "$HOLDER_PIDS" 2>/dev/null
+  # CTL-129 witness support: when this run is the leaking CHILD, the pid file is the evidence the
+  # parent asserts on (`rm -rf $ROOT` would otherwise destroy the very thing that proves the cleanup
+  # worked). Copy it up ONE level, OUTSIDE the ROOT being removed, and only in that mode.
+  if [[ -n ${CONTROLLER_HARDENING_LEAK_SELFTEST:-} ]]; then
+    cp -- "$HOLDER_PIDS" "$(dirname -- "$ROOT")/holder-pids" 2>/dev/null || true
+  fi
+  [[ -n ${KEEP_TEST_ROOT:-} ]] || rm -rf -- "$ROOT"
+}
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
 contains() { grep -qF -- "$2" "$1" || fail "$3 (missing: $2)"; }
@@ -43,6 +81,21 @@ if HOME="$ROOT/home" CONTROLLER_HOME="$LIB_TEST_HOME" CONTROLLER_RUNS_DIR="$LIB_
 else
   fail 'environment run directory did not override the local configuration file'
 fi
+# AGC-48: controller_init must create ONLY the dirs it writes to. It used to mkdir
+# `$CONTROLLER_HOME/runs` unconditionally beside the resolved RUNS_DIR, so a home whose
+# CONTROLLER_RUNS_DIR points elsewhere got a DECOY directory nothing ever wrote -- and this
+# estate's decoy held 189 stale files whose newest was three days old, which is exactly what a
+# watcher armed on the obvious path watched. Assert the DIRECTION both ways: the configured
+# dir exists, the home-default does not.
+AGC48_HOME=$ROOT/agc48-home
+AGC48_RUNS=$ROOT/agc48-elsewhere/runs
+mkdir -p "$AGC48_HOME"
+HOME="$ROOT/home" CONTROLLER_HOME="$AGC48_HOME" CONTROLLER_RUNS_DIR="$AGC48_RUNS" \
+  CONTROLLER_LIB_SCRIPT="$LIB_SRC" \
+  bash -c '. "$CONTROLLER_LIB_SCRIPT"; controller_init' > "$ROOT/agc48-init.out" 2>&1 \
+  || { cat "$ROOT/agc48-init.out" >&2; fail 'controller_init failed for the AGC-48 decoy witness'; }
+[[ -d $AGC48_RUNS ]] || fail 'controller_init did not create the CONFIGURED runs dir'
+[[ ! -e $AGC48_HOME/runs ]] || fail "controller_init created the decoy \$CONTROLLER_HOME/runs nothing writes (AGC-48)"
 usage_retry_text_output=$(CONTROLLER_LIB_SCRIPT="$LIB_SRC" \
   bash -c '. "$CONTROLLER_LIB_SCRIPT"; usage_retry_text "$1"' _ \
   "$SCRIPT_DIR/fixtures/usage-limit-dated.jsonl") \
@@ -399,8 +452,9 @@ mkfifo "$ROOT/claim-ready" "$ROOT/claim-release"
   flock 8
   printf 'locked\n' > "$ROOT/claim-ready"
   IFS= read -r _ < "$ROOT/claim-release"
-) &
+) </dev/null &>/dev/null &
 CLAIM_PID=$!
+record_holder "$CLAIM_PID"
 IFS= read -r _ < "$ROOT/claim-ready" || fail 'resume claim holder did not start'
 PATH="$ROOT/bin:$PATH" HOME="$ROOT/home" CONTROLLER_HOME="$ROOT/controller" \
   CODEX_IMPL_SCRIPT="$ROOT/bin/fake-impl" RESUME_SKIP='' \
@@ -480,8 +534,9 @@ hold_lock() {
     flock 8
     printf 'locked\n' > "$ready"
     IFS= read -r _ < "$release"
-  ) &
+  ) </dev/null &>/dev/null &
   HOLDER_PID=$!
+  record_holder "$HOLDER_PID"
   IFS= read -r _ < "$ready" || fail "lock holder did not start for $lock"
 }
 release_lock() {
@@ -658,5 +713,43 @@ if PATH="$ROOT/bin:$PATH" python3 "$READBACK_SRC" --since-marker marker-fixture 
   fail 'readback builder accepted an unusably small character budget'
 fi
 contains "$ROOT/tiny-budget.out" '--budget-chars must be at least 512' 'readback budget has a validated minimum'
+
+# CTL-129 witness: the failure SHAPE, not the prose. The outage was a holder outliving the fixture
+# that started it, so the assertion is that this script can die from INSIDE a holder block and still
+# leave no holder behind. Driven as a child invocation so the real run's holders are untouched.
+#
+# What this proves, and each half matters: (a) every holder is recorded; (b) `cleanup` runs even
+# when the exit comes from `fail` inside the block -- the case bash makes hardest, because an EXIT
+# trap does not run while jobs are alive; (c) no recorded pid is alive afterwards. It deliberately
+# does NOT use ps/pgrep: the recorded file IS the claim, and `kill -0` on those exact pids is the test.
+if [[ -n ${CONTROLLER_HARDENING_LEAK_SELFTEST:-} ]]; then
+  # Child half: one holder, then die WITHOUT releasing it, exactly as the real failure went.
+  lk=$ROOT/leak-probe.lock; rd=$ROOT/leak-probe-ready; rl=$ROOT/leak-probe-release
+  mkfifo "$rd" "$rl"
+  ( exec 8>"$lk"; flock 8; printf 'locked\n' > "$rd"; IFS= read -r _ < "$rl" ) </dev/null &>/dev/null &
+  record_holder "$!"
+  IFS= read -r _ < "$rd" || fail 'leak probe: holder did not start'
+  fail 'leak probe: dying with the holder still blocking (CTL-129 shape)'
+fi
+# Parent half: give the child its own directory we can still read after it dies, then assert on the
+# pid file the child wrote. CONTROLLER_HARDENING_LEAK_SELFTEST_ROOT is what makes that the child's
+# ROOT here rather than a tmpdir under TMPDIR (which we would have to locate by pattern).
+leakroot=$ROOT/leak-selftest
+mkdir -p -- "$leakroot"
+CONTROLLER_HARDENING_LEAK_SELFTEST_ROOT="$leakroot" CONTROLLER_HARDENING_LEAK_SELFTEST=1 \
+  bash "$0" >/dev/null 2>&1 || true    # it is EXPECTED to fail; only its cleanup is under test
+recorded=$(find "$leakroot" -name holder-pids -type f -print -quit 2>/dev/null)
+[[ -n $recorded && -s $recorded ]] || fail 'CTL-129 witness: the dying child recorded no holder pid'
+# EVERY recorded holder must be gone, not just the probe's: the child runs the whole fixture before
+# it dies, so it starts the gate-lock holders and the resume-claim holder too. That is the stronger
+# claim, and it is the true one -- cleanup reaps by the recorded list, so one survivor means the
+# list or the reap is wrong.
+alive=0
+while IFS= read -r pid; do
+  [[ $pid =~ ^[0-9]+$ ]] || continue
+  if kill -0 "$pid" 2>/dev/null; then alive=$((alive + 1)); kill -TERM "$pid" 2>/dev/null || true; fi
+done < "$recorded"
+(( alive == 0 )) || fail "CTL-129 witness: $alive of $(wc -l < "$recorded") recorded holder(s) OUTLIVED the fixture -- the leak is back"
+rm -rf -- "$leakroot"
 
 echo 'PASS hardening tools: bounded resume, usage recovery, UTC scheduling, two-slot gates and bounded readback'

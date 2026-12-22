@@ -69,7 +69,13 @@ echo "scratch filesystem: $LOOP at $MNT"
 
 NOBODY_UID=$(id -u nobody 2>/dev/null || echo 65534)
 NOBODY_GID=$(id -g nobody 2>/dev/null || echo 65534)
+# A SECOND unprivileged identity, needed to prove the flag's actual grant: a
+# NON-owner deletes a subvolume. btrfs lets an OWNER delete its own subvolume
+# whether or not user_subvol_rm_allowed is set, so a one-user test proves nothing.
+NOBODY2_UID=$(( NOBODY_UID == 65533 ? 65532 : 65533 ))
+NOBODY2_GID=$(( NOBODY_GID == 65533 ? 65532 : 65533 ))
 as_user() { setpriv --reuid="$NOBODY_UID" --regid="$NOBODY_GID" --clear-groups "$@"; }
+as_user2() { setpriv --reuid="$NOBODY2_UID" --regid="$NOBODY2_GID" --clear-groups "$@"; }
 prop() { btrfs property get "$1" compression 2>/dev/null | sed 's/^compression=//'; }
 data_used() { btrfs filesystem df -b "$MNT" 2>/dev/null | sed -n 's/^Data,.*used=\([0-9]*\).*/\1/p' | head -1; }
 
@@ -114,7 +120,25 @@ as_user btrfs property set "$U/base" compression zstd >/dev/null 2>&1 && pass "n
 as_user sh -c "echo data >'$U/base/f'" 2>/dev/null
 as_user btrfs subvolume snapshot "$U/base" "$U/snap" >/dev/null 2>&1 && pass "non-root snapshots its subvolume" || fail "non-root snapshot"
 as_user cp --reflink=always "$U/base/f" "$U/base/g" 2>/dev/null && pass "non-root cp --reflink=always" || fail "non-root reflink"
-as_user btrfs subvolume delete "$U/snap" >/dev/null 2>&1 && pass "non-root deletes a snapshot (user_subvol_rm_allowed)" || fail "non-root subvolume delete"
+# The flag itself, read from the live mount. This IS a usable oracle: the kernel
+# echoes `user_subvol_rm_allowed` in the per-mount option string, so its presence
+# here means the option was really applied to this mount and not merely written
+# to a row (measured 2026-12-22 on both hosts).
+if findmnt -no OPTIONS --target "$MNT" | tr ',' '\n' | grep -qx 'user_subvol_rm_allowed'; then
+  pass "the live mount's option string carries user_subvol_rm_allowed"
+else
+  fail "user_subvol_rm_allowed is ABSENT from the live mount's option string"
+fi
+# The capability the flag exists to grant: a NON-OWNER unprivileged user deletes
+# a subvolume it did NOT create. The previous version deleted "$U/snap", which
+# $NOBODY created, and btrfs lets an owner delete its own subvolume REGARDLESS of
+# this flag — so that test passed on a mount without it and proved nothing.
+N="$MNT/n"; install -d -o "$NOBODY2_UID" -g "$NOBODY2_GID" -m 0777 "$N"
+as_user2 btrfs subvolume create "$N/shared" >/dev/null 2>&1 \
+  || fail "second user could not create the probe subvolume"
+as_user  btrfs subvolume delete "$N/shared" >/dev/null 2>&1 \
+  && pass "a NON-owner unprivileged user deletes a foreign subvolume (the flag's actual grant)" \
+  || fail "a NON-owner unprivileged user CANNOT delete a foreign subvolume (flag not in effect)"
 as_user btrfs subvolume list "$MNT" >/dev/null 2>&1 && info "non-root 'subvolume list' works" || info "non-root 'subvolume list' needs privilege"
 as_user mkdir "$U/fresh" 2>/dev/null
 as_user chattr +C "$U/fresh" 2>/dev/null && info "non-root chattr +C works on a fresh directory" || info "non-root chattr +C refused on a fresh directory"

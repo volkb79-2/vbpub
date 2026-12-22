@@ -39,6 +39,7 @@ together.
 | CTL-25 | `job-check`'s read-only lock probe holds an exclusive `flock -n` for about a millisecond, so a claim that lands in that window fails with `already owned by pid <unknown>` (exit 2) | Should-fix | OPEN |
 | CTL-26 | `pi-live.py` makes the whole progress reading `None` when one member vanishes between the process scan and its `/proc/<pid>/stat` read, and a churn-only tool under an idle parent reads `HUNG-TOOL` while the row's `steer=` points at the parent | Should-fix | OPEN |
 | CTL-27 | `ctl-status.sh` lacks three generic sections the older controller-local copy had: the controller memory/swap/load/PSI line, the "worktrees with work" table (ahead of origin/main, dirty, or committed in the last 24 h) and a `--remote` one-call status of the newest remote-gate run | Nice-to-have | OPEN |
+| CTL-150 | A remote-gate lane that FINISHES on the host is indistinguishable, locally, from a dead one: `result.json`/`lane.log`/`job.log` are written only by the client's `collect()` after ITS OWN follow loop returns, so a detached or killed controller leaves a frozen heartbeat and NO verdict while the host ran the lane to `exit=0` | Should-fix | OPEN 2026-12-22 |
 | CTL-28 | `scripts/netcup/runner/remote-gate.py` hardcodes the controller's program directory as `DEFAULT_OUT`, so a direct run without `--out-dir` or `REMOTE_GATE_OUT` writes into an unversioned, controller-local path | Should-fix | OPEN |
 | CTL-29 | `remote-gate.sh` repeats `hx.sh`'s guard-wrapping and quoting for its OOM-counter probe instead of calling one shared function, so a change to one can drift from the other | Should-fix | OPEN |
 | CTL-30 | `scripts/netcup/runner/remote-gate-hosts.example.json` carries a controller-local home path (`run_gate_bins`) in a committed example, against the no-local-paths rule | Nice-to-have | FIXED 2026-11-18 |
@@ -48,7 +49,7 @@ together.
 | CTL-37 | A run is ten loose files keyed by a caller name | Must-fix | OPEN 2026-11-24 (Opus design review) |
 | CTL-38 | Auto-continued Codex runs lose the final answer | Must-fix | FIXED 2026-11-24 (0c366bf2fa11743281cf4bbcddb0cc981ebba5d1; r1 follow-ups 93fe8963d, 2f52b9793) |
 | CTL-39 | Routes in about nine places | Should-fix | OPEN 2026-11-24 (Opus design review) |
-| CTL-40 | agctl package; bash frozen | Should-fix | OPEN 2026-11-24 (Opus design review) |
+| CTL-40 | agctl package; bash frozen | Should-fix | REJECTED 2026-12-13 (the freeze was never in force; the package half is done — see `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md` section 2) |
 | CTL-41 | ctl-clean treats the symptom | Should-fix | OPEN 2026-11-24 (Opus design review) |
 | CTL-42 | Limit note on the launch path | Should-fix | PARTIAL 2026-11-24 (0c366bf2fa11743281cf4bbcddb0cc981ebba5d1; sol + wrapper wording fixed; limits-reader and OD ordering remain OPEN) |
 | CTL-43 | Live ctx hook untracked, contradicts AG-HANDOVER-PRIORITY | Must-fix | FIXED-pending-wiring 2026-11-24 (P-plat-05: tracked `hooks/ctx-hooks.py`) |
@@ -106,6 +107,11 @@ together.
 | CTL-112 | `controller-policy.toml` is a second config system: the parked `plat-27-policy` branch (`28542e26c`, 7 commits, suite FAIL at its head) adds `controller-policy.toml` + `policy.py` and wires every knob through it, competing with `.env.controller`, the estate's one committed source (and with the config sweep in flight). Decision: do not merge as a second source; salvage the bounded run-stream scans and the ctx-hooks session-naming fixes only | Medium | OPEN 2026-12-09 (decision recorded) |
 | CTL-111 | the codex REVIEW path is blind, dead or mis-scaffolded by four separate defects: `review-prompt-rules.md` asserts a tool surface codex lacks (so an obedient review cannot read the files it must cite), `codex-review.sh:12` defaults `CODEX_HOME_REVIEW` to the dead `~/.codex` while overriding an exported `CODEX_HOME`, the same script never sets `CODEX_RUN_MODE=review` so the brief is scaffolded with implementer rules, and `AGENTS.md` (84,823 B) exceeds codex's 32,768 B prompt budget so every agent silently reads the first 38 % | High | OPEN 2026-12-09 (the budget defect, item 4, is FIXED by P-plat-34a 2026-12-10: every exec, manual resume and automatic continuation passes `-c project_doc_max_bytes=131072`, and the wrapper refuses to launch when the installed CLI does not name that key. Items 1-3 stay open) |
 | CTL-120 | the route/account/model surface is not one decision: `start_job`'s enums cannot start the `openai-codex-*` routes that `pi-impl.sh`/`pi-review.sh` implement, `model-defaults.json` knows neither pi subscription account, and `codex:github2` records `gpt-6.2-sol` as unentitled although it answered (2026-12-13) | Medium | OPEN 2026-12-13 |
+| CTL-121 | `cancel_wakeup` reports success and the wake-up still arrives: it deletes the persisted record even when the prompt was already injected into pi's queue, so "Wake-up … cancelled" is a promise the code cannot keep (measured three times in one hostobs session) | Minor | OPEN 2026-12-13 |
+| CTL-127 | the forced-yield hook derives a role's own plan path from `CTX_ROLE`/`PI_CTL_NAME`, but `ctl new`'s Claude launch line exported neither, so a Claude project controller resolved to `main` and its permitted plan file stayed `<state>/../plan.yaml` (AGC-43) | Minor | FIXED 2026-12-16 (`6f187a4cc`) |
+| CTL-128 | two netcup mutants are judged through a pytest NODE-ID selection with no `--cli-case-partial`, so cli-extended's CLI-case guard aborts collection (exit 4, "no tests ran") before the killing test executes; `expect_killed` accepts any non-zero status, so both are recorded KILLED by a collection error, not by the assertion | Medium | OPEN 2026-12-16 |
+| CTL-129 | `test-hardening-tools.sh` leaks its backgrounded lock holders: when the fixture dir vanishes mid-block the script's `fail`→`exit` cannot run its EXIT trap while those jobs are alive, so they park forever in `wait_for_partner` on a deleted FIFO — a later test file then HANGS, reads as "the change broke the suite", and burns the run; three instances measured, one three days old | Medium | FIXED 2026-12-16 (`8fe2c13db`, on main) |
+| CTL-130 | `ctl compact`'s multi-file apply is not crash-atomic: one claim file serializes plan-and-apply (A5), but a process killed between two `write_atomic` renames can leave the later element unwritten while the earlier one landed. Known limit, recorded rather than engineered away — a refusal changes zero bytes, which is the guarantee the review asked for | Minor | KNOWN LIMIT 2026-12-18 |
 
 ---
 
@@ -1604,9 +1610,31 @@ Source: .controller-state/design-review-2026-11-24/controller-tooling.md H2
 
 ## CTL-40 — agctl package; bash frozen
 
-**Status:** OPEN (filed 2026-11-24).
+**Status:** REJECTED 2026-12-13 — the second half is withdrawn; the first half is delivered and tracked as AGC-6/AGC-11/AGC-13.
 
-Stdlib package on cli-extended (`runs`, `routes`, `streams`, `config`). Port opendesign-accounts and ctl-limits first; skills via `register_skills_verbs`.
+The *package* half is right and exists (`agctl` on cli-extended, with `config`, `runs`, `routes`,
+`providers`, `capability`, `sources`, `estate`; the `opendesign-accounts` and `ctl-limits` ports are
+AGC-11 and still open; skills shipping via `register_skills_verbs` is AGC-13 and still open).
+
+The **freeze** half is measurably not in force and must stop being cited. Measured on
+`scripts/controller`, non-test files, since this entry was filed 2026-11-24:
+
+- `+25,665 / −7,274` lines over **346 commits** to non-test controller files; **82 distinct non-test
+  files** changed in December alone (`+10,141/−4,598`);
+- **54 files exceed a 50-line entry-point budget**, **15 exceed 500 lines** (`pi-ctl/core.mjs` 2,328,
+  `h-pi-job.sh` 1,878, `pi-rpc-driver.py` 1,287, `lib.sh` 884);
+- files **added after the freeze**: `ctl`, `account-home.py`, `pi-ctl/{core,bridge,extension}.mjs`,
+  `pi-rpc-driver.py`, `codex-tmux.sh`, `pi-pidns-bash-worker.sh`, `resume-read.sh`, ten `h-*.sh`;
+- nothing enforces it — `tests/test-entrypoints.sh` checks mode bits, not line counts.
+
+**Replacement rule (binding).** No line budget. Instead: (a) new cross-cutting logic goes into `agctl`
+Python, not into another bash heredoc; (b) a file may stay bash only while it is *one harness's
+execution shim* and owns no decision (route, role, mode, default, allowance interpretation); (c) every
+changed file keeps its registered-lane evidence.
+
+Reasoning and the full measurement: `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md`
+section 2. The archive line is recorded when this backlog migrates to `docs/BACKLOG-FORMAT.md`
+(`BACKLOG-FORMAT.md:141` makes migration a one-commit, on-first-touch act; P-plat-16 owns it).
 
 Source: .controller-state/design-review-2026-11-24/controller-tooling.md H3
 
@@ -1822,7 +1850,7 @@ Six small items, none of which blocks the tool:
 3. `--dry-run` shows the image tag in its argv, while a real run uses the host image id. Say so in DEV.md or print "image id resolved at preflight".
 4. The signal test's assertion message "removed only after the client ended" says the opposite of what it checks; reword it.
 5. The docker command is built in two places (`build_docker_argv` for dry-run and tests, `container_command_text` for the run), so the read-only `.git` mount had to be added at both and the `dev-git-ro` mutant covers only one. Derive the run text from the arrays.
-6. `dev` is 552 lines against DESIGN §0's "~250 lines on top of the moved code" and is at the bash freeze limit (CTL-40): grow in Python (`dev_profile.py`), not in the shell.
+6. `dev` is 552 lines against DESIGN §0's "~250 lines on top of the moved code": grow in Python (`dev_profile.py`), not in the shell. (This used to cite a CTL-40 bash freeze; CTL-40 is REJECTED, so the reason is the design target, not a line budget.)
 
 ## CTL-60 — P-plat-20 r1 leftovers
 
@@ -1836,6 +1864,24 @@ Six small items, none of which blocks the tool:
 ## CTL-62 — remote-gate admission: ticket held while waiting, not PSI-only, duplicate launches
 
 **Status:** OPEN (filed 2026-11-24; package P-plat-14b; renumbered from CTL-56 when plat-docs-20261124 merged, because CTL-56 is P-plat-04's).
+
+**Update 2026-12-18 — the ticket clause is CLOSED (`64dca4d45`); the other clauses stand.**
+The ticket is no longer held while waiting: it is taken per SELECTION PASS and `flock -u`'d
+before the sleep and before both `break`s, so one heavy lane can no longer block every other
+caller from choosing slots. Witness `test-remote-gate.sh` holds all four slots and requires
+`flock -n <host>.admit` to be FREE; measured pre-fix (fails in 75 s) and post-fix (passes the
+whole file in 99 s). The witness reads the lock, not a clock — a wall-clock version measured 5 s,
+which is the acquire loop's own `sleep 5` — and slot 4 is held by a sibling `bash -c` because a
+descriptor opened in the forking shell is inherited by the caller and an inherited copy keeps the
+flock.
+**Still open here:** (a) the PSI-only admission rewrite this entry describes as the ticket's
+successor (`CONTROLLER_REMOTE_SLOTS`/`BUDGET_MB` as no-ops, `mem_admit_ok` PSI-only, the
+`remote-gate.sh` header's ticket design retired) — note `remote-gate.py:1033` still admits on
+`MemAvailable`, and the wrapper still takes slots, so admission is NOT PSI-only today; (b) the
+duplicate live-launch clause; (c) the **per-HOME lock over-admit** (AGC-30): two controller homes
+cannot see each other's `<host>.slot*` and can over-admit the same host — that needs a SHARED
+coordination point (a lock directory outside `$CONTROLLER_HOME`, or a host-side arbiter), not a
+bigger ticket.
 
 Wanted: the admit ticket is never held while waiting; admission is memory-PSI-only (programme rule: memory `full` avg10 >= 3 waits), so `CONTROLLER_REMOTE_SLOTS` / `CONTROLLER_REMOTE_BUDGET_MB` become no-ops, `remote-gate.py` `mem_admit_ok` becomes PSI-only, and its host-side `psi_high` / `--wait-psi` check (today memory `some` > 25 or io `full` > 25) moves to memory `full` avg10 >= 3; the anti-starvation ticket design in the `remote-gate.sh` header is retired with it; a second identical live launch (host + project + lane + sha + args digest) is refused with exit 2. P-plat-34a gives the controller run name a PID before the truncatable lane and host fields and stages each runner output privately; only an invocation's own `meta.json` record is published or read, and a refusal without one says `run record: NOT CREATED`. Duplicate live-launch admission remains open.
 
@@ -3217,7 +3263,66 @@ convenience, never the certificate. Cost: one file per run and one check in thre
 Close when a fake-runner test shows an unbound record refused by **both** readers, and one live probe shows a real
 run whose `binding.json` matches its `job.log` line and its copied verdict artifact's `commit`.
 
+**MEASURED LIVE 2026-12-14, and it is worse than "a second reader recomputes": the record cannot be bound at
+all.** The suite lane `rgw-20261214T164536-p439884-suite-v1001` (`scripts/controller`, requested
+`95ec7385b468`) finished and `collect` printed `lane suite verdict PASS; exit_code 0`. The collected
+`result.json` this leaves behind is **three keys**:
+
+```
+{"exit_code": 0, "lane": "suite", "verdict": "PASS"}
+```
+
+**There is no `commit`, no `sha`, no binding of any kind in the published record.** The requested sha exists only
+in `meta.json` (`sha: 95ec7385b468…`, the REQUEST), and the only evidence of what actually ran is the runner's own
+`job.log` line `checkout … at 95ec7385b468…`. So every consumer of `result.json` — `job-check.sh`,
+`agctl/sources.py`, any operator readout — is reading a PASS that does not say which tree it passed.
+
+**MEASURED FURTHER 2026-12-14 — the binding IS applied and its result is then DISCARDED.** `collect()` at
+`remote-gate.py:1449-1453` does refuse an unbound PASS: `if verdict == "PASS" and not job_binds_sha(job_log,
+meta["sha"]): unlink result.json; raise GateError(..., 3)`. So the certificate is CHECKED — and then line 1460
+writes `result = {"lane": …, "verdict": …, "exit_code": rc}` with no sha in it, because `result` was built
+without one. The check is real; **its outcome is not recorded**, so a reader of the record cannot tell a binding
+that passed from one that never ran. That is worse than "the reader forgets": the writer knows the answer at
+line 1449 and writes the complement. `job_binds_sha` itself is correct and narrow (`remote-gate.py:1339`: the
+job's own whole checkout line, `m.group(1) == sha`, so echoed argv cannot satisfy it). **The fix is exactly the
+`binding.json` this entry already proposes, plus `"sha": meta["sha"]` in the result object** — the value is
+already in scope at the write site.
+
+**And the fix has to survive the case that already works.** The same run's `lane.log` ends
+`SUMMARY: PASS checks=633 reported=633 killed=633 elapsed_seconds=2526` and `run-gate: lane 'suite' verdict PASS;
+exit_code 0; log /tmp/run-gate/lanes/suite/eec229d3502ff01d5086c183cde93196.log` — the strong form (633 of 633
+mutants killed, against the 100 % floor AGC-27 closed). So the verdict's CONTENT is trustworthy here; it is its
+BINDING that is missing, and a fix that refused every existing unbound record without first re-writing the writer
+would refuse this good run too.
+
 ## CTL-119 — the config parser's two pre-existing value widenings (trailing comment, quote concatenation)
+
+**State:** open for the two widenings below; the **READ-ONLY half is FIXED** (`4b1807e34`, completed in
+`77f5582f8`) · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/lib.sh`,
+`tests/test-controller-config.sh`, `tests/mutate-sources.py`, `tests/test-hardening-tools.sh`, CTL-125
+
+**THE MUTATION HARNESS REFUSED THE FIRST SHAPE OF THE FIX — and that was the harness working.**
+`tests/mutate-sources.py` addresses a mutation target by its EXACT TEXT and aborts with
+`expected one mutation target, found N` if it appears more or fewer than once. The first fix wrote the
+caller-precedence condition at TWO sites (before the expansion and at the assignment point), so the
+registered lane FAILED on it rather than mutating the wrong one of the two. The condition is now the
+function `controller_config_precedence_wins()` (rc 0 = the line applies, rc 1 = the caller's value wins),
+called from both sites and reading its operands through bash's dynamic scoping, so there is one text and
+two callers. **Lesson for the next change here: a condition that must hold at two points becomes a
+function, or it breaks the mutation runner.**
+
+**FIXED 2026-12-14 — a read-only inspection no longer executes discarded configuration.** The loader `eval`ed
+every value and only THEN asked whether the caller's environment already wins, so a host line for a
+caller-overridden key still ran its command substitution while being thrown away; `ctl-doctor.sh` calls the same
+loader, which made a CHECK execute the host file's commands. The precedence test now runs before the expansion.
+Witnessed both ways: a caller-owned key whose host line is `$( : > marker ; echo v )` leaves no marker and keeps
+the caller's value, while the same shape for a key the caller does NOT own still expands and still writes the
+marker (so the fix stops expansion only for discarded keys). Reverting the order fails the first; disabling
+expansion fails the second. **Each mutant is judged by the test the suite names for it, not the nearest one:**
+`controller-run-dir-override` is judged by `test-hardening-tools.sh` (`test-mutations.sh:475`), and I first
+checked it against `test-controller-config.sh`, which reported a false "survives". Verified killed with its own
+witness: `FAIL: environment run directory did not override the local configuration file`.
+expansion fails the second. **The two widenings below remain open.**
 
 Filed from the B658 review (2026-12-13) as deliberately out of that fix's scope, because both pre-date the
 statement-refusal change and neither is the defaults-run hazard B658 was about:
@@ -3288,6 +3393,11 @@ place a launcher's default comes from.
 
 ## CTL-120 — nothing applies the Docker credential generation to a non-interactive agent shell
 
+> **ID collision (2026-12-13):** a second entry above also carries `CTL-120` (the route/account/model
+> surface). Two sections, one id, so a reference to `CTL-120` does not resolve to one defect. This file's
+> rule is that ids are allocated sequentially with no other allocator; whichever session owns the later
+> section must renumber it, and the table row above names only one of the two.
+
 Measured 2026-12-13, releasing `mdt-cockpit`: two `cmru release` attempts and one
 `tester-unified/build-image.sh` attempt each died at *"Failed to pull base image"* with
 `error getting credentials - err: exit status 255`. The cause is documented and the fix exists —
@@ -3321,3 +3431,1546 @@ The gap is therefore not the tool but its **injection point**:
 Close when a test plants a config with a non-resolving `credsStore` and proves `ctl-doctor` reports it
 with the fix line, and one live probe shows a codex/pi shell launching a `docker pull` successfully
 after the launcher applied the generation without a human typing the `eval`.
+
+## CTL-121 — `cancel_wakeup` reports success, and the wake-up still arrives
+
+**Filed 2026-12-13 from the hostobs sub-controller, which cancelled three wake-ups and had two of them fire
+anyway.** The tool's reply is `Wake-up <id> cancelled.` (`pi-ctl/core.mjs:2115`), and a controller plans on
+it — the whole point of cancelling is "I have decided this prompt should not arrive".
+
+`cancelWakeup` (`core.mjs:1116-1128`) removes the entry from the persisted list and clears the in-process
+timer. It does **not** distinguish the two states a wake-up can be in:
+
+- **pending** — no injection has happened; removing the record really does cancel it;
+- **claimed/queued** — `fireWakeup` (`core.mjs:1043-1047`) already ran `inject("pi-ctl-wakeup", …)` and
+  marked `entry.queued = true`. The prompt is now a custom message inside pi's queue. The record can be
+  deleted, the timer can be cleared, and the message **still arrives** when the session next takes a turn.
+
+Measured in one session (2026-12-13): `wake-017583a4-c6e3-4111-bbbc-9fbb057790c6` was cancelled and fired at
+06:51 with a 05:52 due time; `wake-e035e409-f4b1-40f1-b721-cb348f12e417` was cancelled at 08:53 and fired at
+09:18 (it asked me to re-gate two jobs that had finished hours earlier and whose branches were merged — it
+was replayed work, not work). The tool returning `true` is correct about what it did; the *message* it
+prints is wider than that (the estate's "a check's message states a conclusion the code's comparison is
+narrower than"): "cancelled" reads as "will not arrive", and the comparison is only "removed from the
+pending list".
+
+**Why it matters more than a stray prompt:** a controller keeps one wake-up armed as its monitoring
+heartbeat, and it cancels and re-arms as jobs finish. If a cancel can silently fail to cancel, the
+heartbeat duplicates, and a stale prompt re-runs a merge or a gate against a head that has moved — the
+expensive version of this defect is a duplicated `--no-ff` merge or a lane run bound to the wrong sha.
+
+**Fix (small, no retraction claim).**
+1. `cancelWakeup` returns the entry's state: `cancelled`, `already-delivered` (claimed/queued and not yet
+   confirmed), or `unknown-id`. The tool's text states the truth for the middle case — "the prompt was
+   already accepted by the session and will still arrive once; nothing can retract it" — instead of
+   "cancelled".
+2. `list_wakeups` shows each entry's state (`pending` / `claimed`), so a controller can see which armed
+   wake-ups are past the point of no return before it decides to cancel.
+3. Tests: (a) cancel a pending wake-up ⇒ it never fires (exists today, keep it); (b) cancel a wake-up whose
+   injection was accepted and left unconfirmed ⇒ the tool says `already-delivered` and the entry is
+   removed, and a mutant that reports `cancelled` there is killed; (c) the reported state appears in
+   `list_wakeups`.
+
+**Close when:** the tool's own text distinguishes the three states, `list_wakeups` shows the claimed state,
+and a test kills the mutant that reports success for a queued wake-up. The controller-side hygiene rule
+("schedule one wake-up; treat a cancelled id as possibly still armed") is a workaround for this entry and
+should be retired with it, not documented as policy.
+
+## CTL-122 — the harness's own model id wins over the launcher's env, so the tier alias is deleted, not relabelled
+
+**State:** implemented-in `4657ee26f` (launcher, shipped settings, docs, shape guards); live
+cockpit settings + installed launcher updated 2026-12-14 · **Severity:** medium ·
+**Owner:** vbpub-agctl (kit) + mdt-cockpit (shipped settings) ·
+**Links:** `mdt-cockpit/customization/claude-od.d/settings.json`, `~/.claude/settings.json` `modelSettings`, AGC-24,
+`docs/design/agctl/DECISION-model-identity-20261214.md`
+
+**MEASURED BEFORE IMPLEMENTING (lab, 2026-12-14, clean env + scratch HOMEs).** The first probe
+of this round LEAKED: `lab.sh run` inherits this cockpit's env, where the settings `env` block
+is applied to every Bash call, so the alias trio and a token reached the probe and two
+"unpinned" cases answered for the real id. A second probe then answered "no model anywhere"
+for the real id because an EARLIER probe had mutated the lab's `~/.claude/settings.json` —
+claude PERSISTS the resolved model into that file's top-level `model`. Both are corrections to
+the record, not findings about the route. Re-measured with the COCKPIT's own shape
+(`model: sonnet` in the user settings):
+
+| case | user `model:` | aliases | `ANTHROPIC_MODEL` | result |
+|---|---|---|---|---|
+| A | `sonnet` | present | — | exit 0, served `deepseek-v4.1-flash-eco` |
+| B | `sonnet` | deleted | real id | exit 0, served `deepseek-v4.1-flash-eco` |
+| C | `sonnet` | deleted | — | exit 1, refused `claude-sonnet-5-5` |
+| D | real id | deleted | — | exit 0, served `deepseek-v4.1-flash-eco` |
+
+So **`ANTHROPIC_MODEL` outranks the user settings' `model: sonnet`** (B), and **deleting the
+aliases ALONE is the half-applied state that fails on the route** (C) — which is why the
+launcher refuses an unpinned session at launch rather than leaving the CLI to invent an
+Anthropic id. Two conveniences the shipped file also lost are real: `deepseek-v4-pro` and
+`deepseek-v4-flash` ARE served ids (measured), so `--model sonnet|opus|haiku` is now refused
+BY NAME instead of mapping. The compaction window is **300000 globally**, not 328000: the route
+budget is the CEILING, and a trigger AT it would let the summarising request be the one that
+overflows. `[1m]` remains in the footer — the harness logs `unrecognized_model` and assumes
+1000000 for an id it does not know (DEC-006: one explicit number, not the guess).
+
+**Measured 2026-12-14.** The cmru controller pane (`claude-od --resume 1b51f133`) DISPLAYS `sonnet[1m]` while its own
+transcript's last usage row names the model `deepseek-v4.1-flash-eco`. So the alias maps correctly at the wire, and the
+displayed name is the tier alias plus the CLI's 1M guess for an id it does not know.
+
+**The finding that changes the design.** `~/.claude/settings.json` carries `modelSettings.<id>.autoCompactWindow` for
+`claude-sonnet-5`, `claude-fable-5`, `claude-opus-5-5`, … and for `deepseek-v4.1-flash-eco` (300000). Those rows are
+harness settings keyed by the REAL model id, and in this pane they apply — so at least one resolution path uses the real
+id, not the alias. If the session's model were resolved through the env alias, `deepseek-v4.1-flash-eco`'s 300000 row
+could not be in force at all.
+
+Conclusion: do **not** try to fix the display with `ANTHROPIC_DEFAULT_<TIER>_MODEL_NAME` /
+`ANTHROPIC_CUSTOM_MODEL_OPTION` (AGC-24's first approach). Label the env ALIASES and the real model becomes a tier label
+that can go stale against `modelSettings` and `autoCompactWindow`. **Delete the three aliases**; set the launcher's model
+with **`ANTHROPIC_MODEL`** (a real model id; the same variable a user's `~/.claude/settings.json` uses), so the id the
+session runs and the id it prints are the same one. If `ANTHROPIC_MODEL` is not honoured on the OD route, the launcher
+refuses an unset/unknown model by name rather than silently re-introducing an alias.
+
+**Also required with the deletion:** `claude-od` must refuse `--model sonnet|opus|haiku` when the tier vars are absent —
+otherwise the CLI sends a literal Anthropic id to the Open Design gateway and the 404 surfaces as "model not found",
+the exact failure the launcher's base-URL check already refuses to let through.
+
+**Verify in `lab.sh`** (never in the cockpit): (a) `ANTHROPIC_MODEL=<id>` is honoured on the OD route; (b) the footer then
+names the real id and drops `[1m]`; (c) `modelSettings.<that id>.autoCompactWindow` is the number in force. Only then
+delete the aliases from the shipped settings too, and reconcile the shipped `200000` against the real `300000`.
+
+This SUPERSEDES AGC-24's relabel approach; AGC-24 stays as the record of the drift and the denominator defect.
+
+## CTL-123 — per-call hook records cannot be attributed to a session
+
+**State:** open · **Severity:** medium · **Owner:** vbpub-agctl · **Links:** `scripts/controller/hooks/ctx-hooks.py`,
+`.controller-state/hooks/hook-log.jsonl`, AGC-25, NL-97
+
+**Measured 2026-12-14.** Every `PostToolUse` record carries `ctx`, `inform`, `urge`, `force`, `soft`, `kind`, `state` and
+a `keys` list — and every per-call record's `keys` includes `session_id` and `transcript_path`, but the record itself stores
+neither. Two controllers share this one state dir, so 2897 per-call rows cannot be separated into two sessions.
+
+Consequence: the question "is session X's pressure note firing, and at what fill?" cannot be answered from the log; it
+had to be answered by grepping `1b51f133` (36 hits, all `readback`/`SessionStart`) and then reading the transcript by hand.
+`SessionStart` and `readback` DO carry the session (in `readback`'s path), so the gap is only the per-call band — the part
+that actually shows the ladder in action.
+
+**Wanted.** Add `session` (the id, or a short hash of it) and `model` to the per-call record. That is exactly the pair
+NL-97's pressure verb needs to report `fill` against the denominator actually in force, and exactly what AGC-25 needs to
+say WHICH session is at a boundary. It is a one-field change in `ctx-hooks.py`'s log call, not a new mechanism: the values
+are already in the hook input (`keys` proves it).
+
+**Why medium.** Without it, every future diagnosis costs a transcript read, and an operator question of the form "did my
+session get told?" is unanswerable from the tool's own log — the state dir becomes write-only evidence.
+
+## CTL-124 — a codex steer can sit unsent in the composer and the launcher calls it success
+
+**State:** implemented 2026-12-14 — `codex-tmux.sh` receipt + `ctl steer -H codex <pane> <file>`;
+guarded by `tests/test-codex-steer.sh` (six REAL lab frames). · **Severity:** high · **Owner:** vbpub-agctl ·
+**Links:** `scripts/controller/codex-tmux.sh`,
+`scripts/controller/pi-ctl-launch.sh`, peer vbpub-47 (measured 2026-12-14)
+
+**Measured by a peer lane, not inferred.** A steer pasted into a BUSY codex pane (`load-buffer` + `paste-buffer` +
+`send-keys Enter`) printed `STEERED` and then sat **unsent in the composer for ~20 minutes**. Codex accepts text
+mid-turn only via `Tab` ("tab to queue message" in its footer, which moves it under `Queued follow-up inputs`).
+The operator, not the tool, noticed.
+
+**The same shape is in the launch path.** `codex-tmux.sh` ends by grepping the pane for the brief's first 25
+characters and printing a WARN on a miss. A committed message and an unsent composer render identically to
+`capture-pane`, so:
+1. the check cannot distinguish "submitted" from "still in the composer";
+2. a hit is not a receipt either (a peer's brief had landed AND the probe matched, so the probe proves nothing);
+3. it exits 0 with a WARN, so the caller proceeds believing delivery succeeded.
+
+**Wanted.** After paste + Enter, poll ~30 s for the SENT signature — an empty composer (`› Ask Codex to do
+anything` with no user text under it) plus either a `Queued follow-up inputs` block or the text gone. If the
+text is still in the composer (footer shows `tab to queue message`), send `Tab` and re-check. If it still is
+not queued, **exit with a distinct non-zero code** (4 = accepted by the composer but not submitted) instead of
+WARN + 0. Then a `--steer <pane> <file>` verb with the same check: steering now has a real contract, and the
+peer hit it twice in one session.
+
+**Not fixable by a longer sleep.** The failure is that "pasted" was treated as the receipt; the receipt has to
+come from the composer's own state, the same way `ctl compact` preflight reads the pane instead of trusting its
+own keystroke.
+
+**MEASURED MYSELF IN THE LAB (codex 0.169.1) — and the peer's three tells are INCOMPLETE.**
+The composer is the LAST row starting with `›` (a ONE-ROW prompt line, NOT a bordered `│` box; the first
+extractor looked for `│`, found none, and called every state unsent). **After Enter the submitted text STAYS
+in the composer for the WHOLE turn** — measured: it cleared only when the reply landed, ~35 s — so neither
+"text present" nor "text gone" is a receipt. The real submission tell is `Waiting for startup  · esc cancel`;
+a queued message shows `Queued follow-up inputs`; a running turn shows `esc to interrupt`. The implemented
+receipt matches those, and `--steer` exits 4 when none is present (it never infers success from the paste).
+**Peer's original three tells, kept for the record:** `tab to queue message` in the footer
+= UNSENT; `Queued follow-up inputs` = QUEUED; both absent with an EMPTY composer = SENT. And the poll must treat
+"the brief's text is still rendered under the composer" as unsent even when `capture-pane` also shows the same
+text in scrollback: the transcript and the composer render identical text, which is why the current 25-character
+probe cannot decide anything.
+
+## CTL-125 — a brief's own scout clause licensed probing a CHECKOUT, and the run's report does not say so
+
+**State:** open · **Severity:** low (process, not code) · **Owner:** the platform controller's brief template ·
+**Links:** `.controller-state/platform/briefs/plat-readbackfix1.prompt.md` (`## HARD RULE`, line 182), the same file's
+`## Where you work` section, `.controller-state/platform/logs/plat-readbackfix1.bash.txt` (lines 35-36, 39, 44-47, 84,
+87-88), `.controller-state/platform/reports/plat-readback-fix1.md`, CTL-96, REVIEW-2026-12-14-foldin.md B4
+
+**Filed 2026-12-14 from the fold-in review's B4, corrected against the delivered brief.** The review said the run
+"records hook imports and probe shells despite the brief's cockpit ban". The probe shells are NOT the breach: the brief
+itself licenses them, twice and in detail. The breach is narrower and the brief contradicts itself about it.
+
+- **Two sections, each claiming to beat the other, and neither dated where it matters.** Line 109 opens
+  `## Where you work and what you can use (binding; replaces older "git/grep/cat/sed only", "no tests, no gates" and
+  "no tool probes" wording elsewhere in this brief)` — no date, and its own text says this brief's earlier "no tool probes"
+  wording is replaced. Line 182 opens `## HARD RULE: no signals and no shell experiments in this devcontainer (added
+  2026-11-26; overrides anything above)`. So "binding … replaces older" is followed by "overrides anything above"; a
+  reader has to pick a winner from two identical claims of precedence, and the only date in either heading (11-26)
+  is the one attached to the section that claims to be OLDER than the undated text it descends from. The permissive
+  rule sits BETWEEN them, at lines 137-146, quoted below.
+
+- **The probe shells are licensed, explicitly.** Line 144: "**Tool probes are allowed.** Before you read long manuals
+  or guess, run the system tool: `--help`, `--version`, its man page, or a small experiment on scratch files that you
+  create under `<worktree>/.probe/`". Line 128: "**Helper Python.** … you may run `python3 -c '...'`, a script on
+  stdin, or your own script under `<worktree>/.probe/`". Lines 39/44-47/84-88 of the bash log are scratch-file probe
+  shells and a `bash -x` of a fake extract; all of it is inside that licence. No signal was sent and PID 1 was not
+  touched. **On this text the review's premise does not hold.**
+
+- **The import IS forbidden, and the next line says so.** Line 129 continues the helper-Python sentence: it "must not
+  import, execute or test project or application code (no `pytest`, no `unittest`, no script or module from a
+  checkout)", and line 146 repeats the bound for tool probes: "never a script or program from a checkout". The log
+  takes that bound apart in two ways:
+  - **lines 35-36 import the checkout directly** — the only two `spec_from_file_location` calls in the whole log both
+    target `"hooks/ctx-hooks.py"` and follow it with `exec_module`. That is a module from a checkout, executed.
+  - **lines 84, 102 and 104 read `tests/test-ctx-hooks.sh` from a script**, and 84 lifts the fake extract out of the
+    test's own heredoc into `.probe/fake-extract` so the probe can run it. (`104` *rewrites* the test file rather than
+    probing it — that is ordinary editing and is not the breach; `105`/`107` touch only their own `.probe/` scratch
+    files and are clean.) Executing a copy of a test body against a pre-gate head is the same prohibition by another
+    route.
+
+  Either way the probes exercised code from a HEAD TWO COMMITS BEFORE the one the gate judged, so what they observed
+  is not what the lane passes.
+
+**The contradiction inside ONE section is the real defect.** Line 113 tells the agent "helper and analysis Python is
+fine here"; line 129, sixteen lines later in the same section, forbids importing "a script or module from a checkout".
+A model complied with the first while breaking the second. `hooks/ctx-hooks.py` does not read as "application code" to
+someone whose worktree is the thing it is editing, and no line says importing it is the boundary.
+
+**And the precedence is unresolvable as shipped.** A reviewer, and the fold-in review itself, read the file and
+concluded line 182's ban was in force; the run read the same file and concluded line 109's licence was. Both readings
+are defensible, which is the finding: a brief whose governing section is decided by which heading's precedence claim
+you believe cannot be audited from the run's report afterwards.
+
+**Why it matters though nothing broke.** The gate is the only place tests run, and the run's own report
+(`plat-readback-fix1.md`, `## Lane runs`) says six intermediate runs failed on its own new tests — i.e. the probes did
+NOT substitute for the gate. But the report's `## Not claimed` closes with "Everything above is lane-tested against
+fakes", which silently reads the pipeline that produced those fakes as sanctioned. A reader auditing process from
+the report cannot see that a checkout-module import happened.
+
+**Wanted, in the template (not this repo's code).**
+1. One section only, and it should be the dated one. `## Where you work` currently declares "replaces older … 'no tool
+   probes' wording" while `## HARD RULE` declares "overrides anything above" — the brief must not ship two headings
+   that each claim the other gives way. Merge them, keep the 2026-11-26 date on the survivor, and drop the contested
+   sentence from the other.
+2. Say what "no script or module from a checkout" forbids in the `python3` line's own words: importing
+   `hooks/*.py` or a `tests/*.sh` body with `spec_from_file_location` is importing — today a model reads "helper
+   Python is fine here" and complies with the letter while breaking the rule.
+3. Require the report's `## Not claimed` section to name every checkout import the run performed, or state
+   "none"; the omission is the only thing that made this invisible.
+
+
+## CTL-126 — a mutant that survives by EQUIVALENCE stops the whole lane, and the message reads like a defect
+
+**State:** open (procedure lesson, not code) · **Severity:** medium · **Owner:** controller ·
+**Links:** `tests/mutate-sources.py`, `tests/test-mutations.sh`, `scripts/controller/remote-gate.sh` (A10),
+lane `rgw-20261214T200013-p1741466-suite-v1001`, CTL-118
+
+**Measured 2026-12-14.** The suite lane on `a507c661c` returned `SUMMARY: FAIL checks=638 reported=452
+killed=451` and its ONE real line was `remote-gate-budget-verdict: mutant survived`; the runner then
+STOPPED, leaving 186 registered checks unstarted. The mutant had not found a defect. My A10 rewrite made
+`lane_oom=1` require `$rg_verdict == ERROR`, so the `[[ $rg_verdict != BUDGET_EXCEEDED ]]` guard *inside*
+that branch could never be false; mutating it to `true` changed nothing observable. **A survivor can be
+EQUIVALENCE — dead code the mutation re-presents — not a hole.**
+
+Three things follow:
+1. **Read the FAIL's cause before believing the score.** `reported 452 of 638` is the SYMPTOM (the runner
+   halts on the first survivor by design); the one line naming the mutant is the fact. A 452/638 figure
+   looks like a mass failure and is not.
+2. **When a rewrite makes a condition unreachable, delete the condition AND its mutant in the same change.**
+   Leaving both is what made a green commit read red on mainline for a night: `a507c661c` had already been
+   pushed by another session when its lane came back.
+3. **A second survivor was a witness defect, not a mutant one.** `verdict-anchor` survived because its
+   `not_contains` asserted the absence of `verdict:  BUDGET_EXCEEDED`, while the mutant prints
+   `verdict:  note: run-gate: … verdict BUDGET_EXCEEDED` — which does not contain that substring. A witness
+   that pins a NEAR value can be vacuous; pin the exact rendered form.
+
+**Wanted.** No new machinery. The practice is: after any rewrite of a guarded branch, grep the mutant list
+for targets inside it; run that project's full mutant sweep LOCALLY before launching a lane (the sweep here
+takes ~20 min for 19 remote-gate mutants); and remove dead guards and their mutants together.
+
+## CTL-127 — a Claude project controller launched by `ctl new` still carries no role, so its plan root is main's
+
+**State:** FIXED 2026-12-16 in `6f187a4cc` · **Severity:** minor · **Owner:** controller ·
+**Links:** `hooks/ctx-hooks.py` (`resolve_plan_role`, `plan_path`, `is_handover_call`), `ctl-new.py`
+(the printed launch line), `claude-window.sh` (the pane env it forwards), `tests/test-resume-read.sh`
+(the six AGC-43 witnesses), `tests/test-ctl-new.sh:135-172` (the launch-line assertions)
+
+**Measured 2026-12-16 (AGC-43).** The forced-yield allow-list now builds the plan root from the
+session's role: `CTX_ROLE`, else a managed pane's `PI_CTL_NAME` (`vbpub-<role>` alias), else `main`.
+A pi-ctl pane exports `PI_CTL_NAME` (`pi-ctl-pane.sh:134`), so a pi project controller is covered.
+A Claude window does not: `ctl new <project> --account <label>` prints
+`RESUME_READ_STATE=<state> CTX_STATE_DIR=<state> ctl -H claude start --name vbpub-<project> ...`, and
+`claude-window.sh` forwards only `RESUME_READ_STATE`/`CTX_STATE_DIR` into the pane (`pane_env`), so
+the hook sees no role and treats the session as `main`.
+
+**What that costs, and what it does not.** The READ half is unaffected: `resume-read.sh <role>` takes
+the role on its own command line, and `resume-read.sh main` for a Claude *main* controller is right.
+The WRITE half is the gap: at the forced yield such a session may write `<state>/../plan.yaml` (main's)
+and not `<state>/<role>/plan.yaml`, i.e. exactly the collision AGC-43 removed for every session that
+carries a role.
+
+**Wanted.** The role is decided by the verb that launches the session, not inferred: `ctl new` adds
+`CTX_ROLE=<project>` to its printed launch line, and `claude-window.sh` forwards it into the pane
+alongside the two state values. Both tests already read that line, so the same change extends
+`test-ctl-new.sh`'s assertion on the first argv elements and adds one forwarding assertion to
+`test-claude-window.sh`. Do not "fix" this by widening the hook's roots back to the repo's
+`plan.yaml`: a default that permits main's plan for every role is the defect AGC-43 removed.
+
+## CTL-128 — two netcup mutants are recorded KILLED by a pytest COLLECTION error, not by their assertion
+
+**State:** open, MEASURED 2026-12-16 (the AGC-54 fix round) · **Severity:** medium (a mutation score that
+says KILLED when the killing test never ran is a false certification, not a missing check) · **Owner:**
+controller · **Links:** `tests/test-mutations.sh:713-720` (the two `expect_killed` invocations),
+`expect_killed` in `mutation-runner.sh`, `libraries/cli-extended`'s CLI-case guard
+("for a focused (partial) run, pass --cli-case-partial"), AGC-54
+
+**Measured.** The two netcup mutants are judged through pytest NODE-ID selections:
+
+```
+pytest -q -p no:cacheprovider tests/test_remote_gate.py::test_collect_refuses_an_unbound_pass_and_leaves_no_pass_result
+pytest -q -p no:cacheprovider tests/test_remote_gate_repos.py::test_job_places_bundle_base_before_run_gate_pass_through
+```
+
+cli-extended's CLI-case guard refuses a PARTIAL collection unless `--cli-case-partial` is given, and it
+refuses it at COLLECTION time, i.e. before the selected test runs: the run exits **4** with
+`no tests ran in …` and hundreds of `CLI case … references uncollected test` lines. `expect_killed`
+treats any non-zero status as KILLED, so both mutants score KILLED although no assertion evaluated them.
+Control measurement for the same selection, 2026-12-16: with `--cli-case-partial` the mutant run exits
+**1** with `1 failed` and the argv assertion that names the defect — the mutant is properly killed; the
+unfixed *module* run of the same test also exits 1 for the intended reason.
+
+**Why it matters here.** A mutant killed by a collection error cannot tell anyone when the behaviour it
+guards regresses: `remote-gate-base-after-pass-through` and `remote-gate-collect-unbound-pass` are exactly
+the two guards on remote-gate's argv and PASS binding, so the surface where a wrong argv would ship is the
+one whose witness is not actually executed.
+
+**Wanted.** Pass `--cli-case-partial` on both invocations (a focused run is what they are), and make
+`expect_killed` prove the kill rather than infer it from an exit code: either assert the killer's log
+carries at least one executed test (`1 failed` / a failed test id), or refuse a killer that reports
+`no tests ran`. The second half is the general fix — any future killer with a broken selection would
+inherit the same false KILLED.
+
+## CTL-129 — `test-hardening-tools.sh` leaks its lock holders, so a later test file hangs forever
+
+**State:** open, MEASURED 2026-12-16T16:56Z while an AGC-46 implementer ran its test sweep ·
+**Severity:** medium (a HANG, not a failure — it burns a whole run's wall clock and looks like
+"the change broke the suite") · **Owner:** controller · **Links:**
+`tests/test-hardening-tools.sh:475-486` (`hold_lock`), `:398-404` (the resume-claim holder),
+`:17` `ROOT=$(mktemp -d …)`, `:19` `trap cleanup EXIT`; `tests/run-suite.sh:82,150`
+
+**Measured, three instances.** Every holder is a backgrounded subshell
+`( exec 8>"$lock"; flock 8; printf 'locked\n' > "$ready"; IFS= read -r _ < "$release" ) &`.
+The script's own reader is `IFS= read -r _ < "$ready" || fail …`. When the fixture directory is
+removed while the script is between those two points, the reader's open fails → `fail` → `exit 1`.
+**Bash does not run the EXIT trap while jobs are still alive**, so `cleanup` never deletes anything
+(it was already deleted) and the two holders stay forever, blocked in `wait_for_partner` on a
+`read` whose FIFO writer no longer exists. The live ones measured:
+
+```
+pid 1568224  bash tests/test-hardening-tools.sh   cwd .worktrees/agc46-compact  started 16:38Z
+             wchan=wait_for_partner  fd8 -> /tmp/controller-hardening-test.nwlQi2/locks/gate-one.lock (deleted)
+pid 1568227  same, gate-two.lock (deleted)
+pid 3622965  same shape, cwd .worktrees/route-selection-20261213, etimes 267010 (THREE DAYS)
+```
+
+The third one proves it is not new. The visible symptom in the field was a pi implementer's
+one-shot bash sweep sitting on `test-hardening-tools.sh` for 13+ minutes with zero CPU — the
+implementer then cannot finish its report, and a controller reading `EXIT=0 OUTCOME=UNCOMMITTED`
+cannot tell "wedged" from "still working" (the same ambiguity AGC-55 exists to remove).
+
+**THE PART THAT MAKES IT A HANG AND NOT MERELY A LEAK (measured 17:10Z, 33 minutes in).** The
+orphaned holders inherited the SCRIPT's stdout/stderr, which is the tool call's own output pipe
+(`pipe:[675829314]`). The script has long since exited, so the tool call's reader (`tail -3`, pid
+1566530, the only child left) waits for EOF on a pipe that TWO UNRELATED ORPHANS still hold open
+by their fd 1/2. **A tool call whose child finished can therefore never return**, and nothing in
+the harness bounds it — pi's bash tool has no timeout. That is the general shape: any backgrounded
+job leak in a test file inherits the harness's pipe and turns a finished command into an
+unbounded call.
+
+**Wanted.**
+1. Bound both helpers: `read -t` with a heartbeat, or read with `timeout`, so a vanished FIFO
+   ends the holder instead of parking it; and/or `exec 8>&-` past the read.
+1a. **The holders must not inherit the caller's pipe**: launch them with the fixture's own
+   log/`</dev/null` and `exec 1>&- 2>&-` (or `&>/dev/null`), so even a leaked holder cannot make
+   a finished tool call unreturnable. This is the part that turns a leak into an outage.
+2. `cleanup` must reap what the script itself spawned: record the holder pids in a file under
+   `$ROOT` and `kill` those EXACT pids (a pid the script started and recorded is permitted; a
+   pattern kill is not).
+3. A witness in the shape of the failure: remove the fifo mid-block in a bounded harness and assert
+   the script exits AND no holder outlives it (compare a pre/post snapshot of the pids it recorded,
+   never a `pgrep`).
+4. `tests/mutate-sources.py` is unaffected (this file is not a mutation target), so no lane
+   re-baseline is needed for the change itself.
+
+**Not yet cleaned up:** the three live holders above are still parked. They are harmless at zero
+CPU but they deny nothing, and killing them needs the operator's say-so under the pid-signal rule.
+
+**What landed (2026-12-16, `6f187a4cc`).** `ctl new` prints `RESUME_READ_STATE=… CTX_STATE_DIR=… CTX_ROLE=<project>
+ctl -H claude start …` and `claude-window.sh` forwards `CTX_ROLE` into the pane beside the two state values
+(the pane is handed NO `CTX_ROLE` when the caller set none, so an unconfigured session still resolves to
+main). The hook's permitted roots were NOT widened. Witnesses: `test-ctl-new.sh` asserts the exact printed
+order (state, state, role, argv) and that the constructed pane command carries the role;
+`test-claude-window.sh` asserts the role reaches the launched command and that a role-less launch passes none
+(that file ran in NO lane before this change, so `tests/run-suite.sh` now runs it).
+
+## CTL-130 — `ctl compact`'s multi-file apply is not crash-atomic, by design
+
+**State.** A5's serialization clause landed 2026-12-18: one `O_CREAT|O_EXCL` claim file
+(`.ctl-compact.claim`) is held across plan-and-apply and released in `finally`, so a second
+`ctl compact` on the same state dir refuses loudly with the holder's pid instead of planning
+against a tree the first is halfway through applying. A claim whose holder is gone (no `/proc`
+entry, or a recycled start time) is reclaimed by the next caller rather than obeyed, so one kill
+cannot make a state dir uncompactable.
+
+**The limit, stated rather than engineered away.** The plan half is exact-once: every artefact is
+computed and every refusal decided before the first byte changes, so a REFUSAL changes zero bytes
+and frees the block number it would have consumed. The APPLY half is four `write_atomic` renames
+(archive, STATE, guidance, prompt), each atomic on its own. A process killed BETWEEN two renames
+leaves the later element unwritten while the earlier one landed. There is no journal, no pending
+file and no replay: a rollback subsystem is 50 lines of machinery for a window that wall-clock
+reasoning says is vanishingly small, and the operator's standing rule is "keep simple: known
+issue / by design is fine". The recovery is the one this tool already documents: the files that
+landed are the recovery, and a re-run is refused as ALREADY APPLIED only when the block is
+byte-identical, so a half-applied run reports its own state rather than inviting a renumber.
+
+**Not addressed here:** finding 5's OTHER clauses (compute-before-write at `2c60d1171`, minimal
+rotation at `d372b35ba`) were already fixed; findings 6/7/8 (socket/pane/session binding,
+receipts, path containment) belong to a different unit.
+
+## CTL-131 — a test that must FREE a flock cannot hold it in the shell that forks the client, and the leak's real cost is an UNRETURNABLE tool call
+
+**State:** open, MEASURED 2026-12-18 while writing CTL-62's ticket witness (fixed at `64dca4d45` only
+by working around it) · **Severity:** medium (it produced a 90-second rc=124 TIMEOUT and then a hang
+that outlived every kill I sent, and CTL-129 documents the same final shape in a different file) ·
+**Owner:** controller · **Links:** `tests/test-remote-gate.sh:888-905` (the slot-4 sibling hold, the
+workaround that landed), `tests/test-hardening-tools.sh:475-486` (CTL-129's holder),
+`:398-404` (CTL-129's resume-claim holder), `scripts/controller/remote-gate.sh:727` (`exec {mfd}>…`)
+
+**The rule, stated once.** A descriptor opened in a shell is inherited by every child it forks
+AFTERWARDS, and an inherited COPY of a descriptor keeps the flock alive. So this fails:
+
+```bash
+exec {fd}>"$slot"; flock -n "$fd"          # the TEST shell holds the slot
+"$RG" ... "$lane" &                        # the CLIENT being blocked — inherits fd, holds the slot
+client_pid=$!
+# ...assert the client is WAITING...
+exec {fd}>&-                               # closes the TEST's copy; the CLIENT still holds it
+wait "$client_pid"                         # the client can never be admitted: it blocks ITSELF
+```
+Measured: rc=124 after 90 s, and after `kill` the wrapper's own `wait` still did not return, because
+the killed wrapper's child had inherited the same descriptors AND the harness's stdout pipe.
+
+**The fix shape (what landed in test-remote-gate.sh).** Hold the lock in a SIBLING that shares nothing
+with the client: `bash -c 'exec {fd}>"$1"; flock -n "$fd" || exit 1; exec sleep 300' _ "$slot" &` — it
+forks before the client exists, so no descriptor is shared; `kill` that exact pid and the slot is
+genuinely free. The test then `wait`s on the SIBLING and the CLIENT separately, and both return.
+
+**What is NOT fixed and should be, on CTL-129's own reasoning (items 1a/2/3 there):**
+- Every holder in this kit should be launched detached from the caller's pipe (`</dev/null`, `&>/dev/null`
+  or `exec 1>&- 2>&-`), so even a leaked holder cannot make a FINISHED tool call unreturnable. My sibling
+  above still inherits the tool call's stdout — I only survived because I always killed it.
+- A fixture that spawns a holder should RECORD its pid under `$ROOT` and `cleanup` should kill those
+  exact pids (permitted pids it started itself; never a pattern kill).
+- The general witness: a test file that holds ANY lock across a fork must prove both that the client
+  eventually returns and that no holder outlives the script — a snapshot of the pids the script recorded,
+  never a `pgrep`.
+
+**Why this is not merely a test-hygiene note.** The two observed symptoms are what a controller actually
+sees: a lane-level `rc=124` that reads as "the change broke something", and a tool call that never
+returns at all. Neither names the lock, so the diagnosis cost is a whole session's worth of probing — as
+it was here. Worth a shared helper (`hold-lock-outside <file> <seconds>` printing the pid) that every
+test file can use instead of re-deriving this rule.
+
+## CTL-132 — nothing converts "idle AbOVE the compaction threshold" into a compaction for an INTERACTIVE Claude pane; `compact_at_tokens` has exactly ONE consumer and it is pi-only
+
+**State:** open, MEASURED 2026-12-18 on the wp-aio controller's own stop at `[18:53Z ctx 242k]` ·
+**Severity:** medium (a controller session ends a turn at 242k, sits idle, and is never compacted;
+the next turn re-reads the whole 242k cold, and if the session is instead picked up later the cache is
+gone and the operator pays both) · **Owner:** controller · **Links:**
+`context-policy.json` `controller.compact_at_tokens = 150000`, `pi-ctl/core.mjs:47,394` (the ONLY
+code consumer, `triggerSelfCompaction` at `:2044` called from `pi.on("agent_end")` at `:2300-2306`),
+`hooks/ctx-hooks.py:1859-1865` (the `stop` mode — prints a note and returns 0, never blocks),
+`ctl-keepalive.sh:206` (`ctx >= KEEPALIVE_CTX_MAX` → `skip … "compact instead"`, a SILENT skip),
+`.claude/settings.local.json` (hooks `Stop`/`PostToolUse`/`PreCompact` ARE registered for this repo)
+
+**What was measured, and the honest shape of the gap.** The operator asked: a session stopped at
+242k — was that not a good moment to compact, does the harness offer idle compaction, and why did the
+controller not self-compact? Answers, each checked rather than assumed:
+1. **`compact_at_tokens=150000` is honoured by exactly one code path, and it is pi.** `grep` over the
+   whole repo finds three files naming it: the policy file, a design doc, and `pi-ctl/core.mjs`. In
+   `core.mjs` the trigger is `pi.on("agent_end")` → `triggerSelfCompaction` → `ctx.compact(...)`, i.e.
+   the PI harness compacts ITSELF at `agent_end` when its own `getContextUsage` exceeds the threshold.
+   That is a working mechanical implementation — but it belongs to `pi-ctl`, so it does not exist for
+   an interactive Claude Code pane.
+2. **The Claude-side `Stop` hook runs and does NOT act.** `ctx-hooks.py`'s `stop` mode emits
+   `{"systemMessage": "[HH:MMZ ctx Nk]"}` and returns 0. It has the fill in hand at exactly the moment
+   the session goes idle (`[18:53Z ctx 242k]` is that message) and can neither block nor compact.
+   A `systemMessage` is not shown to a session that has stopped.
+3. **The keepalive treats above-threshold as "leave it alone".** `ctl-keepalive.sh:206` does
+   `skip "$name" "$sid" "context $ctx >= $KEEPALIVE_CTX_MAX: compact instead"` — it declines to keep a
+   warm cache, which is correct (a ping near the ceiling is waste), but the "compact instead" is a log
+   string. Nothing compacts.
+4. **The harness DOES have idle compaction, and it is THRESHOLD-gated, not
+   opportunity-gated — this is now MEASURED, not assumed (corrected 2026-12-18 after
+   the research pass; the sentence filed an hour earlier said "not established").**
+   Harness 2.1.347 carries an `idleCompaction` setting (defaults **true**, offset
+   ~104027052: "stop Claude Code from compacting a long conversation while the session
+   is idle, or before your first message when you resume one whose prompt cache has
+   expired"), and it demos itself in our OWN transcripts: two auto compactions with NO
+   new user turn between turn end and boundary, ~55 min after the last turn
+   (3300.6 s and 3107.3 s), each followed by the continuation message
+   (`~/.claude/projects/-workspaces-vbpub/8a5b6d1c-*.jsonl:101510`,
+   `30cb3a5f-*.jsonl:2269`). So "the harness never idles-compacts" is FALSE.
+   **But the measured trigger is the WINDOW, not the stop:** 580 boundaries scanned, every
+   2.1.347 auto boundary sits at preTokens **266,691-267,825** (~300k minus a ~33k
+   buffer), and **no idle compaction ever fired below its trigger**. At 242k of 300k
+   nothing was due, which is why that session was not compacted and why no machinery
+   could have made it — **the harness's idle compaction cannot be turned into an
+   opportunity trigger, only a decision (or a forced turn) can.**
+   The three numbers must not be collapsed: `compact_at_tokens` **150k** (policy, pi-only,
+   `pi-ctl/core.mjs:47`), `inform_tokens` **200k** (where the CLAUDE ladder first says
+   "plan a voluntary stop" — the Claude side has NO compaction threshold at all), and
+   the harness's ~267k effective window trigger. **Policy says 150k, Claude hears 200k,
+   the harness acts at 267k.**
+   Also measured, and it sharpens the "was the agent at fault" half: the 200k URGE DID
+   fire (`9bc98e6b-*.jsonl:16712`, 18:19Z) — 34 minutes before the stop — so the agent
+   was told ONCE and continued. That part is agent adherence; the 150k-vs-200k split
+   is the tooling gap.
+
+**Wanted (mechanically, in the controller kit, not in a brief).** The missing link is a single one:
+`Stop` → "is the fill over `compact_at_tokens`?" → cause a compaction (or an operator-visible alert)
+instead of only printing a note. Concretely, in rough order of preference — the first two are the
+decisions this entry wants, and they are the controller's call, not an implementer's:
+1. **Extend the `Stop` hook to ACT** — and the MEASURED lever is `{"decision":"block","reason":…}`,
+   not a bare `systemMessage`. A Stop block makes the harness append `Stop hook feedback:` and give
+   the session ONE more turn (measured in this estate:
+   `nyxloom/docs/design/ctlstat/EXPERIMENT-compaction-steering-2026-11.md:87`). At fill >= the idle
+   hint, emit it ONCE, guarded twice: on the harness's own `stop_hook_active` (which `stop` does
+   NOT currently read — grep: absent) and on a per-session flag file (the experiment used one).
+   Below the hint, keep today's `systemMessage`.
+   **Two costs that must be stated:** a block FORCES another model turn (the agent may spend 20k
+   learning nothing), and an unguarded block loops. It must never compress or touch the pane
+   itself. **Use a NEW key** (e.g. `idle_compact_hint_tokens`), never pi's `compact_at_tokens`:
+   the two harnesses have different economics and one key for both is how a ladder drifts.
+2. **Make the keepalive's `"compact instead"` a verb**: the script already decides the session should be
+   compacted and already owns the pane-id/lock machinery. The blocking rule is absolute and already
+   documented: never compact a pane holding unsent operator text (the reason `ctl compact` refuses at
+   its PREFLIGHT). Any automated path must go through that same preflight, not around it.
+3. **Cover the interactive Claude class in whatever owns the trigger**, so pi-ctl and Claude agree from
+   ONE policy value rather than pi having a working path and Claude having none.
+**Do not build** a fourth ladder or a second threshold file for this. The policy file is already
+the owner; the defect is that ONE harness (pi) reads a compaction threshold and the other (Claude)
+has none. And **do not build an idle-compaction daemon**: every route to it (`compact-resume.sh`,
+`ctl compact`) either types into a live pane or writes a handover payload over the live session's
+own state files, and both already refuse a draft/dialog for exactly that reason
+(`ctl-compact.py:237-268`, `resume-lib.sh:202`). There is no verb that compacts a pane without a
+payload, and inventing one over a live handover is worse than the gap. **The honest limit: idle
+compaction is the operator's decision, or one forced turn via fix 1.**
+
+**Interim rule (BINDING, and it is what actually cost this session):** a controller turn that ends while
+`[stop] ctx >= 150k` is a turn that should have handed to `ctl compact`. An agent that ended without
+compacting did not "forget an instruction" — there was no instruction and no mechanism; the `Stop` note
+told it the number in a message it never sees. The mechanical fix is what removes the dependence on
+agents remembering.
+
+**Related, and deliberately not merged into this entry:** AGC-65 (the cache TTL is not persisted per
+provider/model, so a keepalive cannot know how long warmth lasts) and CTL-62's remaining per-HOME
+admission clauses. Three separate defects in the same "the mechanical owner is missing" family.
+
+## CTL-133 — `ctl state prune` DELETES the sections it removes and never archives them, while `ctl compact` does: one verb preserves by default, the other destroys by default
+
+**State:** open, MEASURED 2026-12-18 on my own state file · **Severity:** medium (a verb whose name
+says "prune" reads as housekeeping, and a caller who trusts it loses the exact text with no recovery
+short of an unpruned copy) · **Owner:** controller · **Links:** `ctl-state-prune.py:1-8` (the docstring
+names removal, atomicity, selectors — and never mentions an archive), `ctl-compact.py` (whose rotation
+DOES write `STATE-archive.md` with the exact text, which is why two verbs with the same effect on a
+state file behave differently)
+
+**Measured.** Pruned four superseded sections from `.controller-state/agctl/STATE.md` to get under
+the 15,000 B cap: `before 18307 B, 11 sections` → `after 11604 B, 8 sections`.
+`grep -c '02:45Z' .controller-state/agctl/STATE-archive.md` → **0**. The four sections were gone
+from the tree entirely. I recovered them only because I had made a `/tmp/STATE-before-prune.md`
+copy first, then appended **5519 B** back into the archive by hand.
+
+**Why this is a defect and not a design note.** The two users of this verb are the same caller: an
+agent at a context boundary, under pressure, doing housekeeping. `ctl compact` rotates and PRESERVES
+(the archive is the whole point of its A5 work — "the archive holds exactly what was rotated out" is
+one of its own CHECK items). `ctl state prune` removes and DESTROYS. Nothing in its help text says
+so, and the verb is *more* dangerous precisely because pruning feels like the safe, smaller action.
+
+**Wanted.** Either (a) prune writes the removed sections to `STATE-archive.md` with the same exact-text
+marker `ctl compact` uses, making both verbs preserve by default; or (b) if destroying really is the
+intent for some caller, that must be an explicit FLAG (`--drop`, not the default) and the help text
+must say "removes WITHOUT archiving" in the first line. (a) is the right boundary: a state file is the
+durable record, and a tool that quietly narrows it is the one place in this kit where housekeeping and
+data loss are the same keystroke. Whichever is chosen, the witness is a prune that leaves the removed
+text recoverable from the archive alone, with the unpruned copy deleted first.
+
+**THE PRUNING TEST (operator, 2026-12-18, and it is better than a size test).** *"prune at the right
+time is more important, and always be careful that pruned things are really irrelevant now, that state
+does not contain things to be remembered like a decision/design reasoning... that should be somewhere
+else. ... old decisions that are now in project docs, e.g. design notes and code, also probably need
+no more persistence there. it is a high-level forward-oriented controller decision."*
+
+So the test before pruning any section is NOT its size: **has this fact been relocated to a durable
+home** — a project doc, a SPEC, a design note, code, `DECISIONS.md`, or a HANDOFF block? If yes it
+leaves STATE. If it is a decision or design reasoning that lives NOWHERE else, pruning DESTROYS it.
+STATE is forward-oriented, not a history.
+
+This is where CTL-133 stops being tidiness and becomes data loss: `ctl state prune` removes without
+archiving, so the one prune that matters most — the section whose fact has NOT been relocated — is
+the one it silently eats. **Check each section against a durable home BEFORE pruning, and copy the
+file first regardless.** A role whose plan is not printed by `resume-read.sh` (as AGC-43 records for
+ciu) is the sharpest case: STATE may be the ONLY copy of a forward decision.
+
+**Interim rule:** before `ctl state prune --apply`, copy STATE.md somewhere, or check afterwards that
+the archive grew by the reported byte count. The `replaced:` line printing "removed N B, kept pointer
+M B" is a measurement, not a promise that N B still exists.
+
+## CTL-134 — `ctl compact` refuses a DUPLICATE handover block byte-for-byte but appends a STATE section unconditionally, so a hand-written section that the compaction also writes lands TWICE
+
+**State:** open, MEASURED 2026-12-18 on my own state file · **Severity:** low-medium (no data loss — worse, silent
+DUPLICATION inside the file a successor reads first under a size cap, so the duplicate displaces real history via
+rotation) · **Owner:** controller · **Links:** `ctl-compact.py:116` (`already_applied_message`, the guard that EXISTS for
+handovers), `ctl-compact.py:529` (`append_state_section`, which has no equivalent)
+
+**Measured.** Compacting at 04:55Z, `.controller-state/agctl/STATE.md` ended up with the heading
+`## 2026-12-18T04:15Z — CTL-62 TICKET FIXED ...` at BOTH line 3 and line 170: `diff` of the two bodies is one
+trailing blank line, i.e. **byte-identical content, 2604 B vs 2603 B**. The file was **14208 B over a 13125 B
+read cap** as a result. Removing the second copy restored it to **11604 B** (`/tmp/STATE-before-dedupe-0458Z.md`).
+
+**Cause — the asymmetry, not the caller.** I had written that 04:15Z section by hand earlier in the session (the
+normal controller practice). The compaction then wrote the SAME text as its `--spec -` STATE element.
+`prepend_handover_block` refuses this case explicitly and by name: *"this payload is ALREADY APPLIED: block #N is
+in the file, byte for byte ... This is NOT a mis-numbered block and NOT a retryable input error"*. `append_state_section`
+has no such check, so the identical text is merged onto the end of the file. The caller did nothing a documented
+workflow forbids — it wrote the state it owns, then compacted; the tool is what duplicated it.
+
+**Why it costs more than clutter.** STATE is read under a **cap**, and rotation is what enforces the cap. A
+duplicate consumes cap space that rotation then reclaims by pushing REAL older sections into the archive — so
+the second copy is not free, it evicts history from the file the next session actually reads. It also reintroduced,
+in a new form, the exact failure class the memory entry "After ANY hand-written HANDOFF block insertion ... grep the
+RESUME HERE sequence" exists to catch: last time I ate a block by anchoring wrong; this time the tool duplicated one.
+
+**The fix (one place, mirror an existing guard).** `append_state_section` should refuse when the section body it
+is about to append is already present byte-for-byte in the current file, naming the same three facts
+`already_applied_message` names (it is already applied; the file's mtime/size as evidence; nothing was written).
+A near-duplicate (a section that merely repeats a heading) must NOT refuse — controllers legitimately append a
+later section with the same title and a new stamp. Byte-for-byte is the right predicate because it is the one the
+handover guard already uses, and the same reasoning applies verbatim.
+
+**Witness to write:** a fixture that (1) hand-writes a STATE section, (2) runs the compact with the identical
+text as its STATE element, (3) asserts a REFUSAL naming "ALREADY APPLIED" and that the file's byte count is
+unchanged; plus (4) a control that a DIFFERENT section with the SAME heading is accepted and appended once.
+
+## CTL-136 — `remote-gate.sh` cannot gate a project whose checkout is NOT this repository, so a controller role governing an external tree has no lane
+
+**State:** OPEN, MEASURED 2026-12-18 while bootstrapping the `rustdesk` controller role ·
+**Severity:** high (a whole class of role — a project in another checkout — cannot have its work gated at all, and the
+first thing a reader will try looks like it worked) ·
+**Owner:** controller · **Links:** `remote-gate.sh:299` (`project dir must be relative to the repo root and stay inside
+it`), `remote-gate.sh:326` (`$repo` = the kit checkout), `remote-gate.sh:877` (`git -C "$repo" worktree add --detach
+"$wt" "$sha"`), AGC-69 (the role-bootstrap half of the same use case), CTL-135 (NOT this entry — `8027a867f` used
+CTL-135 for a BRIEF-TEMPLATE rule without a backlog row; the next reader grepping CTL-135 finds two unrelated things)
+
+**ID note.** This is CTL-136, not CTL-135: the last FILED row is CTL-134, and CTL-135 is already a label in the tree
+(`scripts/controller/BRIEF-TEMPLATE.md:24`, "CHECK THE BASE CONTAINS EVERY FILE THE BRIEF NAMES (CTL-135)"), filed by
+commit `8027a867f` as a rule rather than a backlog row. Do not reuse 135 for this.
+
+**Measured.** The operator started a controller role whose governed tree is `/workspaces/vbpro/rustdesk-downloader`, a
+separate repository (`volkb79-2/vbpro`). Nothing in that tree is a vbpub project and it has no `run-gate.toml`.
+`remote-gate.sh <host> <project-dir> <lane> <sha>` refuses at line 299 for any `project-dir` that is absolute or contains
+`..`, and line 326 resolves `$repo` to the KIT checkout, so line 877 creates the throwaway gate worktree in the kit's
+repository, not the project's. There is therefore no argument shape today that gates an external checkout: the refusal
+is in code, not convention.
+
+**Wanted (the smallest honest shape; a design decision, not a one-line fix).** A separate `--project-root <abs>` that
+names a repository the kit may create a worktree in and whose `run-gate.toml` supplies the lane, while every existing rule
+stays intact:
+1. **Absolute roots are REQUIRED for this path and still refused for the default relative path**, so nothing that works
+   today changes behaviour.
+2. The **claim key stays `(project_dir, lane)`** with `project_dir` recorded as the ABSOLUTE root, so two different
+   projects (or a project and a same-named path elsewhere) cannot collide in admission.
+3. The **repo lock and worktree add/remove rules apply to THAT repository**; `CONTROLLER_REPO` stays the kit checkout.
+4. Do NOT key a lane by an absolute path while still gating the kit's tree — that looks like it gated the project and
+   is worse than the current refusal.
+
+**Interim (recorded so a successor does not re-invent it).** Until this verb exists, an external-tree unit is evidenced
+by an ACCEPTANCE RUN in that tree's own worktree (the project's own suite and a live bring-up), not by a registered lane.
+Vendoring the external tree into vbpub to get a lane today is REJECTED for this role (DEC-001: a mirror drifts from a
+live deployment tree).
+
+**Witness to write:** a fixture repo outside the kit checkout with its own `run-gate.toml`; assert `--project-root` gates
+THAT head (the run's `.wt`/meta records the external sha and the external repo path), that a relative `project-dir` still
+refuses an absolute root, and that two projects with the same lane name and different roots do not share an admission
+slot.
+
+## CTL-137 — `ctl compact` certifies a payload against the cap it READ, not the cap a successor's reader USES: its `within_cap` is a lie whenever `fit_caps` scaled the role down
+
+`implemented-in:` `c2bdf1d82` (ONE cap authority; the receipt now certifies against the EFFECTIVE cap `fit_caps` produces, not the declared one it read.)
+
+**State:** OPEN, MEASURED 2026-12-18 on the controller's own compaction receipt · **Severity:** high (the verb whose
+one job is to tell a controller "your persistence is inside its cap" reports `true` about a file the successor is
+already reading cut) · **Owner:** controller · **Links:** `ctl-compact.py:183-197` (`read_caps`, three `RESUME_READ_CAP_*`
+keys and no knowledge of scaling), `ctl-compact.py:524-525` and `:550` (the `cap`/`within_cap` receipts),
+`resume-read.sh:102-112` (`fit_caps`), `.env.controller:391` (`RESUME_READ_TOTAL=28000`)
+
+**Measured.** The 10:52Z compaction reported `state: {bytes: 11618, cap: 15000, within_cap: true}` and a handover block
+`within_cap: true` at 2975 B under `cap: 3000`. Running the reader on the same files immediately after printed
+`STATE.md (11618 B, cap 13125 B)` and `newest RESUME HERE #132 block, lines 1-36 (2975 B, cap 2625 B)` — so the block was
+**350 B past the reader's cap while the verb certified it inside its own**. A role WITH a `DECISIONS.md` prints nine
+slices whose declared caps sum to 32000; `fit_caps` computes `scale = 4000` against `RESUME_READ_TOTAL=28000` and yields
+STATE 13125, PLAN 1312, DECISIONS 3500, BLOCK 2625, UPDATES 1050, SUCCESSOR 1312, PRIME 2625, HEADINGS 262, SECTION8 2187.
+
+**Cause.** Two cap vocabularies, one of them wrong. `read_caps()` reads the CONFIGURED caps as written; the reader applies
+`fit_caps` to them first. A tool that reports against the configured number is correct only for a role whose caps sum
+inside the budget (the plain topic with no `DECISIONS.md`) and wrong for every role that has one — which is most.
+
+**Why it matters more than a notice.** This is the tool that the operator's pre-compaction decision depends on. A
+controller asks it whether its state is fine, is told yes, and compacts; the successor then reads a fraction. The
+compaction receipt is the one place the truth belongs.
+
+**Witness to write:** compact a payload on a role with a `DECISIONS.md` and assert the receipt's `cap` equals the number
+`resume-read.sh` PRINTS for the same file; assert a 2975 B block under a configured 3000 is reported OUTSIDE its
+effective 2625 cap; assert a role with no `DECISIONS.md` (no scaling) still reports the configured caps, so the fix
+cannot be "always print the smaller number".
+
+## CTL-138 — the persistence notifier speaks a different vocabulary than the reader: it reports `plan.yaml` ZERO times, uses a 24576 B whole-file threshold that is not a read cap, and resolves a role's STATE.md to a different FILE than `resume-read.sh`
+
+`implemented-in:` `c2bdf1d82` (the notifier calls the SAME authority (`ctl-hygiene.sh`'s `effective_cap` delegates to it), so it speaks the reader's vocabulary and reports the role's plan.yaml instead of zero times.)
+
+**State:** OPEN, MEASURED 2026-12-18 · **Severity:** high (the only notifier aimed at controller persistence is silent
+about the worst instance and reports a file no successor reads) · **Owner:** controller · **Links:**
+`ctl-hygiene.sh:156-158` (`handoff_rules` file list), `:170-171` (H2's `24576`), `:75-77` (D1's own rationale),
+`resume-read.sh:133-145` (`session_dir`), `:282-300` (`read_topic`)
+
+**Measured, three ways.**
+1. `grep -c 'plan.yaml' ctl-hygiene.sh` = **0**. The reader truncates `plan.yaml` hardest: `agctl` 16,746 B under cap
+   1312 (**92%** invisible), `ciu` 35,437 B (**96%**), `wp-aio` 15,380 B (**91%**), `truenas` 8,716 B (**84%**).
+2. H2 fires at a literal **24576 B**. STATE is read at 13125 B, so a 13,000 B STATE passes H2 and is 900 B over its
+   real cap; a 40 kB HANDOFF is reported while only 2625 B of it is ever read. D1's threshold was fixed to READ
+   `RESUME_READ_CAP_DECISION_FILE` from `.env.controller` for exactly this reason; STATE and PLAN were not.
+3. Hygiene and the reader name ONE path and read TWO files. For `cmru` (session row `1b51f133-...`), hygiene reports
+   `.controller-state/cmru/STATE.md` at **144,558 B** (mtime 2026-12-10) while the reader prints
+   `.controller-state/sessions/1b51f133-.../STATE.md` at **14,565 B** (2026-12-17). So the report describes a file no
+   successor reads and says nothing about the one that is. H1/H2 enumerate `<state>/<role>/STATE.md` directly and never
+   consult `session_dir()`.
+
+**Why it matters.** D1's own comment (`:75-77`) says it reports a share against the reader's cap "because reporting a
+file as fine when every successor read already truncates it is the defect D1 exists to catch". The rule that comment
+describes was written, then scoped to `DECISIONS.md` only. The same defect sits unfixed in the two files the reader cuts
+hardest.
+
+**Fix shape (do not build a second reader).** One cap authority shared with the reader (see CTL-137), and the notifier
+reports PLAN / STATE / newest-block geometry for every derived role under the reader's own resolution. H1/H2 stay —
+they report different true facts (block count, whole-file size) — but their wording must not imply they are read caps.
+
+**Witness to write:** a role with a `plan.yaml` over its effective cap produces a finding naming plan.yaml (today the
+file is mentioned zero times); a role with a session row whose session STATE differs from its central STATE makes the
+notifier and the reader name the SAME path; a STATE of 13,000 B under a 15000 configured cap on a role that scales to
+13125 produces a finding, while the same file on an unscaled role stays quiet.
+
+## CTL-139 — a handover block whose header does not BEGIN its line is silently invisible: `resume-read.sh` serves an OLDER block, and nothing warns
+
+**State:** OPEN, MEASURED 2026-12-18 by the `rustdesk` project controller on its own handover · **Severity:** medium
+(latent, but silent and self-reinforcing when hit: a controller resumes from SUPERSEDED state believing it resumed
+from the newest, and unlike AGC-71 there is not even a truncation marker) · **Owner:** controller · **Links:**
+`resume-read.sh:212` (the selector), `resume-read.sh:214-216` (number + block extent), `resume-read.sh:207-217`
+(`resume_block`), `ctl-compact.py:54` (`RESUME_BLOCK_RE`), `ctl-compact.py:504-507` (the prepend anchor)
+
+**Measured.** A `HANDOFF.md` written with the preamble sentence `Newest first. Each block: \`` immediately followed on
+the SAME line by the `## RESUME HERE #3 (…)` header was served as `#2`: `resume-read.sh rustdesk` printed
+`[newest RESUME HERE #2 block, lines 43-73]`. The `#3` block was 2,514 B of correct, newer state sitting 40 lines
+above it, and the reader reported nothing about it.
+
+**Cause.** `resume-read.sh:212` selects with `grep -nE '^## RESUME HERE #[0-9]+'` — anchored at the line start. A
+header preceded by any text on its line is not a candidate, so the selector falls back to the highest N it CAN see.
+The failure is silent by construction: `capped()`/`emit()` only report a CAP, and this block is never selected to be
+capped in the first place. This is the same family as AGC-71 (a cut announces the cut) but strictly worse, because
+AGC-71 at least prints `TRUNCATED`; here the wrong block looks entirely healthy.
+
+**How it happens (the mechanism, traced).** Two components disagree about what the anchor string means.
+`ctl-compact.py:504-507` prepends a new block with `anchor = "## RESUME HERE #"` and `current.find(anchor)` — a
+PLAIN substring search with NO line anchor — while `resume-read.sh:212` requires the header to BEGIN the line with a
+digit following. So if a preamble DESCRIBES the block format and puts the literal fragment `## RESUME HERE #N (<UTC>,
+…)` in it, `ctl compact` positions every subsequent block ABOVE that blurby line forever. The reader then sees only the
+line-anchored REAL blocks, and the newest one it can see is whichever block last preceded the preamble. Insertion
+pushes the misleading line DOWN the file but never out of the zone, so the error is **self-reinforcing across
+compactions** rather than a one-off authoring mistake. (Confirmed to be a latent estate trap, not an active incident:
+a sweep of `.controller-state/*/HANDOFF.md` found `rustdesk` is the ONLY file whose preamble contains the anchor
+string — `c5` and `debian-rollback` mention `'RESUME HERE #N'` but never the `## … #<digit>` form, so their substr
+position is 0 or a real block and they are safe.)
+
+**Why it matters.** The readback is the ONLY continuity mechanism for a controller. Serving the wrong block does not
+degrade quality, it reverts the successor to older facts while presenting them as current — and `#N is newest` is
+exactly what the selector is supposed to trust.
+
+**Witness to write:** a `HANDOFF.md` whose `#3` header shares a line with preceding prose must make
+`resume-read.sh` print `#3` (or refuse), never `#2`; a block preceded by a blank line must still work, so the fix
+cannot be "anchor harder"; a preamble that quotes the fragment must not become `ctl compact`'s prepend point; and a
+file with NO line-anchored header keeps today's explicit `missing … no '## RESUME HERE #N' heading` diagnostic
+rather than silently printing an older one. **Guard the trap at the tool:** a reader's parse error is the fix, and a
+refusal from `ctl compact` when the found anchor is not at a line start would surface it at WRITE time instead.
+
+**SECOND INSTANCE, same session, measured 2026-12-18 ~13:00Z (the trap re-armed ITSELF while being documented).**
+`ctl compact` had earlier prepended a `#5` block at the plain-substring anchor — which was the PREAMBLE line
+`Newest first. Each block: \`## RESUME HERE #5 (2026-12-18T13:00Z, rustdesk)` — i.e. the prepend literally glued the
+new header onto the preamble sentence. Result: the file held a REAL `#5` block whose header did not begin its line,
+and `resume-read.sh rustdesk` served **`#4`** (`[newest RESUME HERE #4 block, lines 39-76]`) while `#5` sat 33 lines
+above it. So this is not only an authoring error to be avoided: **`ctl compact` itself produces it** whenever the
+preamble contains the anchor fragment, which strengthens the case that the guard belongs at WRITE time. Repair used:
+reflow the preamble to its own line, put the header at column 0, and reword the template so no `## … #<digit>` form
+survives in prose (never wrap a template line — a wrapped continuation can also become a header). After repair the
+reader served `#5` and the numbering was contiguous `#5..#1`. Note the repair must also restore the block's
+EXTENT: the glued header had swallowed the preamble's trailing paragraph INTO the block.
+
+## CTL-140 — the forced-yield message reads as if the agent must CREATE the two "output" files, and an agent that believes it loses the compaction
+
+**State:** OPEN (found 2026-12-18, operator-reported; I reproduced the mechanism and measured it)
+
+**The operator's report, verbatim:** *"another antipattern, controller cannot compact as needed to due
+hard limit when it needs a override - it found a workaround that should not have been necessary."* They
+pasted a wp-aio controller's transcript: a session past 300k context, denied by the forced yield, that
+
+1. tried to `Write(/tmp/wpa-prompt26.txt)` — **denied** (the forced yield permits only Write/Edit
+   under the state dir, the role's own plan file, and the scratchpad dir);
+2. tried `Write(.controller-state/wp-aio/compact-prompt.txt)` — succeeded only on the **second**
+   attempt ("Couldn't write file", then a Read, then it worked);
+3. read STATE again to build a payload, then `Write(/tmp/wpa-state-readback.md)` — **denied again**;
+4. finally gave up on the verb and wrote the handover **by hand** ("Writes are restricted to the
+   state dir. Writing my compact inputs there") plus a HANDOFF block via Update, and ended the turn
+   **without ever running `ctl compact`** — no helper launched, no resume prompt written, so the
+   successor's re-priming depended on a hand-written file.
+
+**MEASURED 2026-12-18 — the message is the defect, NOT the verb.** I tested the deny predicate
+directly (`ctx-hooks.py: is_handover_call` / `launch_ok`) against the two commands the message
+actually prints:
+
+| printed form | passes its own deny? |
+|---|---|
+| the FALLBACK `setsid nohup .../compact-resume.sh "$TMUX_PANE" …` | **True** |
+| `ctl compact --pane … --guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC' …` | **True** |
+
+and, decisively, **`ctl compact --spec` does NOT read those two files at all**: with an EMPTY state
+dir it passed every file check and reached the pane preflight
+(`ctl compact: pane %1 runs 'zsh', not a Claude Code session`). `ctl-compact.py:1076` **writes**
+`prompt_path` from the payload; the names are OUTPUT targets, never inputs.
+
+So an agent needs to run **one** command and create **zero** files. The message nevertheless:
+- lists "`=== GUIDANCE ===`" and "`=== PROMPT ===`" as payload *sections* (correct) but then shows
+  `--guidance compact-guidance.txt --prompt compact-prompt.txt` inline, which reads as "you must
+  supply these two files";
+- never says those two names are **written by the verb**, are relative to `--state-dir`, and need
+  not exist beforehand;
+- never says **where the scratchpad dir is**, while telling the agent "Write/Edit under your
+  scratchpad dir" passes. An agent that does not know the path guesses `/tmp` — which is denied —
+  and concludes it cannot build a payload at all.
+
+**WHY IT MATTERS BEYOND ONE WASTED TURN:** the forced yield is the LAST safety valve before a hard
+context limit. The session it fires in is by definition the one that cannot afford exploration. A
+message that sends it hunting for file permissions it never needed turns the valve into the failure
+it exists to prevent — and the observed outcome (a hand-written handover, no `ctl compact`, no
+launched helper) is exactly the "half-written handover" the message's own sentence warns about.
+
+**THE FIX (message and one dest line; no behaviour change):**
+1. State plainly that `--guidance`/`--prompt` are **names the verb writes**, relative to
+   `--state-dir`, and that **nothing needs to exist beforehand**; the payload on STDIN is the only
+   input.
+2. Print the **scratchpad dir** if the harness supplied one (`hook["scratchpad_dir"]`), or say that
+   no payload file is needed at all — which is the normal case, since `--spec -` reads STDIN.
+3. Make the SPEC line copy-pasteable **as printed** (it currently ends `<<'SPEC'` with the body to be
+   appended by the agent, which is fine, but the paragraph must say "append these four sections,
+   then the line SPEC — do not create any file").
+
+**Witness to write:** drive `is_handover_call` with a `Bash` call carrying the message's OWN printed
+`ctl compact --spec -` form and assert True; then a `Write` to `/tmp/x` and assert False; and a
+`Write` into `hook["scratchpad_dir"]` and assert True. A message that recommends a command must be
+shown to pass its own gate (`counterfactual-must-mirror-the-advice`).
+
+**Related:** CTL-127 (the forced yield's plan-path derivation), CTL-131 (a test that must FREE a
+flock), and AGC-71/T6 (docs). Not the same defect as any of them.
+
+## CTL-141 — the controller recorded "fixed and pushed to main" for a series that exists on NO ref; the hotfix was one `git worktree prune` from garbage collection
+
+status: open
+2026-12-18 (controller self-report, measured 14:05Z)
+
+**WHAT I CLAIMED.** STATE.md's 13:50Z section and HANDOFF's RESUME HERE #134 block both say, in the
+operator's own framing, that **"TWO FIXES ARE PUSHED TO main: `c2bdf1d82` … and `f2aa2ded2`"**, and
+STATE's own 12:45Z section says `c2bdf1d82` was "committed, pushed and laned". The operator asked
+for the AGC-71 hotfix to be **on main** and I reported it was.
+
+**WHAT IS TRUE (measured, four independent ways).**
+| check | result |
+|---|---|
+| `git merge-base --is-ancestor c2bdf1d82 origin/main` | **NO** |
+| `git branch -a --contains c2bdf1d82` | **EMPTY** (no local branch, no remote-tracking branch) |
+| `git ls-remote origin \| grep c2bdf1d82` | **NONE** |
+| `git show origin/main:scripts/controller/ctl-persistence.py` | **does not exist** on main |
+| `grep -c 'read_geometry' <origin/main:ctl-compact.py>` | **0** |
+
+The series `c4d43f67e → 663159281 → 337981ef7 → c2bdf1d82` diverges from origin/main at `d6b92b1ee`
+and main has advanced **25 commits** past that point. What IS on main is my **other** commit
+`f2aa2ded2` (CTL-140) and `27576f57a` (the CTL-140 ticket) — so the sentence naming both commits is
+**half true**, which is exactly what made it survive review: the push helper ran, produced no error
+worth reading, and the CTL-140 commit in the same breath made the claim look confirmed.
+
+**HOW IT NEARLY BECAME LOSS, NOT JUST A LIE.** At 14:00Z the series was reachable **only** from
+detached `HEAD` in two throwaway worktrees (`/tmp/wt-green2`, and `.worktrees/agc71-read-geometry`),
+i.e. from **no ref at all**. `git worktree prune` (which `/tmp` cleanup triggers on its own) plus a
+`gc` would have discarded the operator's hotfix entirely, with my STATE asserting it was safe on
+main. **A detached worktree HEAD is not persistence.** This is CTL-134's family — a record asserting
+a durable outcome that no measurement backs — applied to the one artefact the operator was waiting on.
+
+**FIXED IMMEDIATELY (as the defect was found):** branch `agc71-read-geometry-20261218` created at
+`c2bdf1d82` and pushed to origin (`git ls-remote origin refs/heads/agc71-read-geometry-20261218` =
+`c2bdf1d822a…`, verified). The lane's own `job.sh` already carries `SHA=c2bdf1d821a5…` and
+`MAIN_SHA=763a0c40d521…` with `BASE_SHA=''`, so the lane judges that exact tree — but that is a
+**computed verdict on a tree, not a durable home for it**.
+
+**THE DEFECT TO ENCODE (this is the generalisable part):** the controller must not record a commit as
+*on main* from the fact that a `git push` was **typed**. The only evidence that binds is a
+measurement after the fact: `git merge-base --is-ancestor <sha> origin/main` **and**
+`git ls-remote origin` naming the ref. A push that prints "Create a pull request for '<branch>'" —
+i.e. pushed a **branch**, not main — reads like success to a skimmer and to the shared-main
+workflow's own helper.
+
+**WHERE THE HOLE IS IN THE TOOLING.** The controller shares `main` with other sessions; the
+shared-main rule (`git commit --only -- <paths>`) makes an upright commit easy, and nothing checks
+that the **series** (not just the tip of the last commit) is reachable. A cheap guard is a `ctl`
+receipt that, given a sha, reports its **ref reachability** (`refs/heads`, `refs/remotes/origin`,
+`detached-only`) — detached-only being a **refusal**, not a note, because that is the state that
+looked like success here.
+
+**Witness to write:** on a throwaway clone, create a commit on a detached HEAD; assert the receipt
+says `detached-only` and exits non-zero; then `git update-ref refs/heads/x <sha>` and assert it
+reports the ref. And assert that a commit pushed as a **branch** (not main) is NOT reported as on
+main by an ancestor check.
+
+**Related:** CTL-134 (a record landing twice where no measurement confirms it), CTL-139 (a handover
+header silently skipped), and the operator's ruling that **wrong persistence causes wrong behaviour**
+— this is that ruling's failure mode realised in the controller's own records rather than in a
+summary file. Not the same as AGC-71: AGC-71 is the transaction, this is that the product of it was
+never durably landed.
+
+### CTL-141 (second addendum, 2026-12-18T14:56Z) — a THIRD instance, and this one was two days of unlanded
+work rather than a hotfix
+
+**Same defect, different author.** The first instance was mine (a hotfix series). The second was an
+implementer's (AGC-65). This one is a branch of **18 commits / 2,068 insertions across 16 files**
+carrying all of AGC-52 — `watch.py`, `watch_cli.py`, 801 lines of new tests, and the digest delivery
+in `ctx-hooks.py` — which measured, on the day I found it:
+
+| check | result |
+|---|---|
+| `git merge-base --is-ancestor 4ed927dbb origin/main` | **NO** |
+| `git branch -r --contains 4ed927dbb` | **EMPTY** |
+| `git ls-remote origin \| grep 4ed927dbb` | **NONE** (0 matches) |
+
+It survived only because two local checkouts held it (`.worktrees/agc52-monitor` at the branch tip
+and `.worktrees/agc52-digest-20261217` at an older commit). Pushed and verified at
+`refs/heads/agc52-monitor-20261216` = `4ed927dbb`.
+
+**The generalisable point the first addendum did not make: the loss risk scales with the SIZE of the
+unlanded work, and nothing about a long-lived branch makes it safer — it makes it bigger.** Three
+instances in one session across three different authors is not three accidents; it is the absence of
+the receipt this ticket proposes. The `ctl` reachability receipt with `detached-only` as a REFUSAL
+would have caught all three at the moment each claimed completion.
+
+**A measurement worth keeping from this instance:** reaching origin is NOT the same as being
+mergeable. `git merge-tree --write-tree origin/main 4ed927dbb` exits 1 with **three conflicting paths**
+— `scripts/controller/hooks/ctx-hooks.py` (main added 201 lines of AGC-41/46/140 work, the branch added
+163 lines of digest delivery, both additive, neither side adoptable wholesale), plus the two
+append-only docs `agctl/CHANGES.md` and `agctl/KNOWN_ISSUES_TODO_BACKLOG.md`. **So this one needs a
+review-and-integrate, not a merge**, and AGC-52 cannot be called landed by a push.
+
+## CTL-142 — `ctl persistence` REPORTS a `decisions` slice as over its effective cap and offers NO selector that can move it: the one slice whose overflow is a silent loss is not remediable THROUGH the verb that names it
+
+**CORRECTION 2026-12-18 (this ticket's first draft was WRONG and is corrected here, not deleted).**
+`ctl decisions archive <ID>` **DOES exist** (`ctl:33`, `:204` → `ctl-decisions.py`) and it moves one
+entry whole and losslessly into `DECISIONS-archive.md`. My first draft said "there is no selector
+that can move it" and "the controller has exactly two moves available and both are forbidden" —
+**both statements are false.** The correct, narrower defect is below; the first draft is left
+visible above this paragraph only as the reason the correction exists. **The lesson is the ticket's
+own subject in a smaller form: I measured the slice and the selector I expected, and concluded the
+absence of the verb from the absence of the SELECTOR in ONE tool.**
+
+**The real defect, measured: `ctl persistence` and `ctl decisions` are two disjoint reports over the
+SAME file, and neither knows the other's answer.** `ctl persistence` measures `decisions` in BYTES
+(`5876 B / 3500 effective / 2376 omitted`) and lists it in `over_effective_cap`; `ctl decisions show`
+measures the SAME file in ENTRIES and reports `counts: keep 7, fold-candidate 1, retire 0`. **So a
+controller told "this slice is 2,376 B over" has no fold-candidate-vs-overflow join:** the byte
+report says what does not FIT, the entry report says what the POLICY allows to move, and the
+question a controller actually asks — *"which of the entries that must move are entries I may
+move?"* — is answerable only by holding both outputs side by side. Today the honest answer for this
+file is **nothing may move** (0 retire-class; the one fold-candidate is DEC-008, whose fold is "the
+controller's call" and reduces an entry rather than rotating it), and **no single verb says so.**
+Correction: have `ctl persistence` name, FOR the over-cap `decisions` slice, the disposition counts
+from `ctl decisions` (or delegate the slice's report to it), so one call answers both halves. That
+is the same "one derivation, one reader" rule the estate applies everywhere else.
+
+**Why the byte count alone is dangerous here, and this part of the first draft STANDS:** `DECISIONS.md`
+has no superseding vocabulary — the handover skill says an entry is removed ONLY with an
+`implemented-in` artefact, a revocation or a superseding id, and **age is never a reason** (the verb's
+own help repeats it: *"there is no bulk form and no --retired: a verb that picks which entries move is
+a pruner"*). DEC-001 — *decisions outlive state; the tool triggers, the controller decides* — is the
+doctrine every other rule here derives from, and it sits among the entries a tail cut would drop first.
+**So the correct failure is not "unfixable", it is "the fix is a controller DECISION that no single
+report supports."**
+
+· **Severity:** medium · **Owner:** vbpub-ctl · **Links:** `scripts/controller/ctl-persistence.py`
+(`--move` accepts `plan:<KEY>` and `state:<HEADING TEXT>` only — **by design, not by omission**),
+`scripts/controller/ctl-decisions.py` (`show`/`archive`, the entry-class report),
+`.controller-state/agctl/DECISIONS.md`, CTL-137 (the cap it READS vs the cap the reader USES), CTL-138
+(the `plan.yaml` slice the notifier never reports)
+
+**MEASURED, on the agctl role's own state dir, in ONE call:**
+```
+decisions      5876B declared=4000 effective=3500 omitted=2376 in_cap=False
+handoff_block  2552B declared=3000 effective=2625 omitted=0    in_cap=True
+plan          16746B declared=1500 effective=1312 omitted=15434 in_cap=False
+state         11010B declared=15000 effective=13125 omitted=0  in_cap=True
+```
+`over_effective_cap: ["plan", "decisions"]`. The verb's own `--move` help reads:
+
+> `--move SELECTOR` … `plan:<KEY>` (a top-level plan block) or `state:<HEADING TEXT>` (a `## ` state
+> section). Repeatable; one call applies them all. The controller names, this tool executes
+
+**There is no `decisions:<...>` selector.** So the tool (a) measures the decisions slice, (b) puts it
+in the over-cap list, (c) names no archive for it, and (d) cannot act on it. **`decisions` is the
+worst of the two overflows to leave standing**: `plan.yaml` has `merge_order`/`goal`/`in_flight` arms
+and `ctl compact` appends to `STATE-archive.md`, but a `## DEC-NNN` entry has NO superseding
+vocabulary in this repository — the handover skill says a decision is removed ONLY when it carries an
+`implemented-in` artefact, a revocation or a superseding id, **age is never a reason**. A controller
+who must get under 3,500 B therefore has exactly two moves available and BOTH are forbidden: shave
+bytes by hand (the operator's explicit correction), or delete a binding decision (the skill's
+explicit prohibition).
+
+**Why this is not "the cap is advisory, so ignore it":** it IS advisory — nothing refuses a write —
+and the steering that matters is *what the reader LOSES*. `DECISIONS.md` is read at 60% (3,500 of
+5,876). On this repo's slice order the oldest entries are the ones cut, and `DEC-001` — *"decisions
+outlive state; the tool triggers, the controller decides"* — is the doctrine every other rule here
+derives from. **The read is dropping the FOUNDING decisions while keeping the newest, and the report
+prints the byte count without ever naming which entries were cut.** `omitted_bytes: 2376` is two
+full decisions, unnamed.
+
+**Correction (two parts, and the first is the general one):** a slice a verb REPORTS must be a slice
+it can MOVE. Either
+1. add a selector class — `decisions:<DEC-ID>` and `decisions:status=implemented-in` — that moves a
+   whole `## DEC-NNN` entry with its body into `DECISIONS-archive.md` and leaves a pointer naming the
+   archive and warning that the reader does not read it (the `plan:` pointer already does exactly
+   this, so the pattern and its warning text exist); or
+2. if a decision is deemed unmovable by policy, the report must say so **for that slice** — a
+   `movable: false` field with the reason — so an operator does not read a byte count as an
+   outstanding action. The silent middle is the defect.
+
+**Witness:** on a `DECISIONS.md` over its effective cap, a move of ONE entry via the new selector
+leaves the file smaller, the entry present VERBATIM in the archive, and a pointer in place; and the
+report's `over_effective_cap` no longer lists the slice. A fixture that only asserts the report
+PRINTS the overflow passes on today's code — the report is already correct; it is the follow-through
+that is missing. **The second witness is the one that bites: assert that EVERY slice named in
+`over_effective_cap` is accepted by at least one `--move` selector, or explicitly marked unmovable.**
+That is a property, so the next slice added is covered without a new ticket.
+
+## CTL-143 — "raise the handover cap" CANNOT be done alone: the per-file caps are coupled to a BASH-INLINING budget, so the opt-in that solves it is a SIBLING knob, never a bigger cap
+
+**State:** FIRST HALF FIXED on branch `agc-bothways-20261218` (`b86da9953`), witness MUTANT-PROVEN,
+not yet merged · MEASURED 2026-12-18 against `d2bc0769e` · **Severity:** medium (a documented
+recommendation that would make the overflow WORSE for every role if implemented literally) ·
+**Owner:** vbpub-ctl · **Links:** `scripts/controller/.env.controller:391` (`RESUME_READ_TOTAL`),
+`scripts/controller/resume-read.sh` (`fit_caps`), `scripts/controller/tests/test-resume-read.sh:544`
+(`TOTAL <= 28500`), the operator's 2026-12-18 caps proposal, AGC-71
+
+**The proposal was: handover 2,625 → ~5,000 B, STATE 13,125 → ~16,000 B, TOTAL 28,000 → ~34,000.** The
+first half is measured as impossible AS WRITTEN, and the measurement is arithmetic on code that
+exists rather than an opinion:
+- The Bash tool persists output above roughly 30,000 characters, so ONE call must stay under it.
+  `test-resume-read.sh:544` pins **`TOTAL <= 28500`** and 28,000 + ~1,500 B of markers measured on
+  2026-12-16 = 29,500. **Available headroom is 500 B, not 6,000.**
+- The plain-topic shape's caps sum to **exactly** `RESUME_READ_TOTAL` (3000+1500+3000+1200+2500+1500
+  +300+15000 = 28,000). A DECISIONS.md adds 4,000 on top, so `fit_caps` scales by 4000/32000 → BLOCK
+  **2625**, STATE **13125**. **That 2625/13125 is not a policy choice; it is the arithmetic of the
+  coupling.**
+- Therefore raising BLOCK to 5,000 with TOTAL held at 28,500 leaves 23,500 to share among every other
+  slice: STATE falls to about **10,800**, so a role with DECISIONS.md overflows STATE *sooner* than
+  it does today. Measured on real files 2026-12-18: agctl STATE 12,570, wp-aio 14,922, ciu 12,934.
+
+**The shape that CAN be both ways, and it is now implemented** (uncommitted, see below): the DECLARED
+cap keeps its value and stays IN `fit_caps`, so a default read is byte-identical; a sibling knob
+`RESUME_READ_CAP_BLOCK_EXTRA` is deliberately NOT in `fit_caps` and is inert unless the caller sets
+`RESUME_READ_BLOCK_EXTRA=1`, when the reader prints the tail the cap cut while the header still states
+the declared cap. **Measured:** default 25,835 B / 0 extra lines; opt-in 27,066 B (+1,231 = the 1,100
+knob plus two marker lines); knob set with no flag → byte-identical to default. The operator's own
+batching point is why this is cheap: the opt-in is a SECOND `resume-read.sh` call that a successor can
+BATCH with every other read, so it costs a read of a FILE, not another round trip.
+
+**THE OPEN HALF — CLOSED 2026-12-18, and the first attempt's prescription was WRONG (mine).** The 200 B / 400 B
+fixture cannot exercise the opt-in because **the fixture's handover block fits 200 B**, so the branch
+that prints the tail never runs. A witness that SKIPS when the condition is absent was written first
+and then rejected by this estate's own rule (an untested branch is the thing the witness exists to
+stop), so the work is preserved as stash `5ccbdb3cae` with the reader change verified by direct
+measurement and by `test-resume-read.sh` passing on the unchanged fixture.
+
+**Correction needed, not a bigger fixture:** the existing assertion at `test-resume-read.sh:103`
+pins the block header to **`lines 6-9`**, so growing the fixture block shifts that number and the
+witness must be re-anchored on the block's SIZE rather than its line span. That is the one edit the
+next attempt should make first; trying to grow the block without it turned an unrelated assertion red
+(observed).
+
+**Witness to add:** one role whose handover block is over its cap, asserting (a) the default read has
+no extra and is byte-identical with the knob set or absent, (b) the opt-in prints a tail, (c) the extra
+is bounded by the knob, and (d) with the block WITHIN its cap the opt-in prints nothing (the vacuous
+direction).
+
+**RESOLVED 2026-12-18, `b86da9953` — and the correction above was NOT the right correction.** The
+witness never needed a bigger fixture: `rr main RESUME_READ_CAP_BLOCK=40` already existed at
+`test-resume-read.sh:470` and truncates the EXISTING block by shrinking the CAP. Growing the file was
+the wrong lever, so no re-anchoring of `:103` was needed at all — the test passes untouched. All four
+assertions are in, plus a fifth: all ten failed in the mutant run (reader reverted → "the opt-in
+prints the tail the cap cut (missing: BODY-LINE-TWO)") and all pass restored.
+**The real-world payoff, measured on the actual tree rather than on a fixture:** `ciu`'s newest block
+is **2,844 B against a 2,625 B cap**, so its successor was reading a truncated version; the opt-in
+recovers the 219 B cut, which is a load-bearing sentence (`CIU-256 … is still NOT proven, said
+plainly`). `agctl` and `platform`/`wp-aio`/`rustdesk` blocks fit their caps and correctly gain nothing,
+which is the vacuous direction confirmed on production data. Default read byte-identical: agctl
+23,091 B before and after.
+
+## CTL-144 — `HANDOFF.md` has NO rotation at all: STATE sections rotate into an archive, handoff blocks never do, and the file grows without a ceiling in every role
+
+**State:** OPEN, MEASURED 2026-12-18 by the `rustdesk` project controller · **Severity:** medium
+(the newest block is capped and read correctly, so nothing is BROKEN today — but the persistence
+file grows forever, and `ctl compact` prepends to it on every compaction) · **Owner:** vbpub-ctl ·
+**Links:** `ctl-compact.py:13-19` (PERSIST: "the STATE section (appended, **rotating the oldest
+sections into the archive**)" — the same paragraph has no rotation clause for the HANDOFF),
+`ctl-state-prune.py:55-56` (the rotation marker regex is STATE-shaped only),
+`resume-read.sh` (reads the NEWEST block only), CTL-133, CTL-143
+
+**Measured.** Every role, `find .controller-state -name 'HANDOFF-archive*'` → **no such file
+anywhere**; no verb has a handoff-rotate form:
+- `.controller-state/HANDOFF.md` — **248,572 B, 22 blocks**
+- `.controller-state/platform/HANDOFF.md` — **421,105 B, 66 blocks**
+- `.controller-state/rustdesk/HANDOFF.md` — 29,646 B, 13 blocks
+- `.controller-state/edge/HANDOVER.md` — 35,495 B
+
+The asymmetry is in the code, not in the prose: `ctl compact`'s PERSIST step says STATE sections
+rotate and says nothing about blocks; `ctl state prune`'s selectors and its
+`# Sections above this line were rotated to …` marker are STATE-file concepts. So a controller
+that compacts 66 times — as `platform` has — carries every block it ever wrote, in a file no
+reader opens past the first one.
+
+**Why it matters now rather than eventually.** The blocks are how a role proves what it decided and
+when; they are the only place several binding decisions lived until they were relocated (this role's
+DEC-004 was one). An unrotated file is therefore not merely large, it is the sole archive, and
+`git`-free (`.controller-state` is gitignored) — so a `ctl state prune` fan-out, a `.git` clean or a
+host loss takes the lot. A rotation that PRESERVES (the CTL-133 rule: archive, never delete) is the
+fix.
+
+**Fix shape (do not build a second reader).** Teach the PERSIST step the SAME rotation it already
+performs for STATE, with the same guarantees: rotate blocks by WHOLE block beyond a retained
+window, write the exact removed text in order into `HANDOFF-archive.md`, prepend a one-line
+pointer naming it. The retained window should be chosen by the reader's own contract — `resume-
+read.sh` serves the newest ONLY, so a window of the newest few plus a pointer is sufficient and a
+"how many" is a knob, not a cap. `ctl persistence` should then REPORT the handoff slice the way it
+already reports STATE (bytes, declared vs effective, omitted) so the growth is visible at the point
+of use (CTL-137/138's rule). A witness: 5 blocks written, archive contains blocks 1-2 byte-identical,
+live file has 3-5 contiguous, pointer names the archive.
+
+**Interim:** nothing to do per role — the newest block is correct. Do not hand-edit a handoff file;
+this needs the verb so the numbering stays contiguous (see the operator's 2026-12-18 pruning rule,
+DEC-006 in `rustdesk/DECISIONS.md`: prune by DURABLE HOME — a rotated block's home must be an
+archive, never deletion).
+
+## CTL-145 — the controller PRIMER states the DECLARED STATE cap as if it were the one a reader applies, and carries no pruning doctrine at all: the two prompt sentences a controller acts on most are both incomplete
+
+**State:** OPEN, MEASURED 2026-12-18 by the `rustdesk` project controller, against
+`agctl/docs/CONTROLLER-PRIMER.md` and `scripts/controller/.env.controller` · **Severity:** medium
+(the primer is the one document every controller reads first, so a wrong number here is re-learned
+by every role independently — and this role proved it four times in one session) · **Owner:** the
+primer's owner (agctl docs) with the cap value owned by vbpub-ctl · **Links:**
+`CONTROLLER-PRIMER.md:75` ("**`STATE.md`** (cap 15,000 B)"), `.env.controller:403`
+(`RESUME_READ_CAP_STATE=15000`), `resume-read.sh:78-87` (`fit_caps` scales DOWN per role shape),
+CTL-137 (the same read-vs-use split inside `ctl compact`), CTL-138
+
+**Measured.** The primer says `STATE.md`'s cap is 15,000 B. On this role the reader reported
+**"STATE.md is 13934 B, cap 13125 B"** on a file the primer calls within cap. The 15,000 is the
+DECLARED value in `.env.controller`; `fit_caps` scales it proportionally once a role prints
+DECISIONS.md *and* a handoff block *and* update lines, which is the normal shape for every project
+controller. So the number a controller budgets against is systematically ~12% lower than the number
+the doctrine tells it to budget against, and the discovery always happens at the moment it is
+already over.
+
+**Second, and the more expensive half.** The primer's §3 covers what to WRITE and nothing about
+what to REMOVE, so every role reinvents pruning. The operator's rule exists and is better than
+anything in the primer (verbatim 2026-12-18: *"prune at the right time is more important, and
+always be careful that pruned things are really irrelevant now, that state does not contain things
+to be remembered like a decision/design reasoning... that should be somewhere else. ... it is a
+high-level forward-oriented controller decision."*) It reached the kit only as a CTL-133 appendix
+and one commit message, neither of which is on a controller's read path.
+
+**Fix shape (both halves are prose, not code).** (1) Quote the cap the READER applies, or say
+"15,000 B declared, scaled per role shape — `ctl persistence <role>` prints the one you will
+actually get", and make that command the instruction rather than a footnote. (2) Add two sentences
+of pruning doctrine to §3: *the test before removing a section is not its size but whether the fact
+has been relocated to a durable home; `ctl state prune` deletes without archiving (CTL-133), so an
+unrelocated decision is the one it eats.* A controller that reads only the primer should be able to
+prune correctly.
+
+**Witness for (1):** a test that reads `CONTROLLER-PRIMER.md`'s cap sentence and asserts it equals
+either `RESUME_READ_CAP_STATE` or a documented scaling note. Today the two disagree by 1,875 B and
+nothing compares them (the same class CTL-137 fixed for receipts and CTL-138 for the notifier — this
+is the third reader of that one number).
+
+## CTL-146 — a Codex review with a COMPLETE report in its stream is classified REVIEW-NO-REPORT and exits 6, because the adjudicator looks for the text in the one place the harness never writes it
+
+**State: OPEN — measured 2026-12-18 on the `sol` route, reproduced exactly.**
+
+**The defect, in one line.** `review_adjudicate` (`lib.sh:1969-1982`) decides there is no report by
+testing `[[ ! -s $CONTROLLER_RUNS_DIR/<name>.last.txt ]]`. On the Codex route the reviewer's
+**complete** answer was an `agent_message` item in the run stream and `.last.txt` was **empty**;
+`read_run_outcome` had already classified the run `NO-REPORT` (`codex-impl.sh` writes that class for
+any exit-0 run with no `--report`, which is correct — a review is not given one), and `NO-REPORT` is
+in the FAILURE list at `lib.sh:1970`, so the wrapper returns **6 REVIEW-NOT-SETTLED** and the
+monitor reports "exited with NO report file".
+
+**The evidence (review `rev-design-holistic-20261218`).** `.done` = `EXIT=0 OUTCOME=NO-REPORT`;
+`turn.completed` present with `output_tokens=14325`; the review text was **47,380 characters** in
+`item.type == "agent_message"` at `item_43`. **The review succeeded completely and the adjudicator
+said it failed.** The report was recovered by the controller and published as
+`agctl/docs/reviews/REVIEW-2026-12-18-design-architecture.md`.
+
+**Why the class was set (and why it is not the reviewer's fault).** The brief told the reviewer to
+make no tree edits and return text in the stream. `codex-impl.sh` cannot see an `agent_message` as a
+report — it looks for a `--report` file. So `NO-REPORT` is *honest about the file* and *wrong about
+the run*: the name states a fact about one artefact while a consumer reads it as a verdict on the
+work.
+
+**Two independent defects, and the second is the one that costs a run:**
+1. `.last.txt` is not where a Codex review's text goes, but `lib.sh:1978` treats it as the only
+   place it can be. The container of the answer and the test for the answer disagree.
+2. `NO-REPORT` is in the failure-class list *even when the harness settled successfully with text
+   in its stream*, so a clean review exits 6 — a **false failure**, which is worse than a missed
+   success because the operator sees "the review died".
+
+**Fix shape.** The adjudicator must ask the ADAPTER where its final text lives, not assume
+`.last.txt`: `codex-impl.sh` should record the last `agent_message` (it already parses the stream for
+`CODE-EXIT`/`NO-REPORT`) into the `.last.txt` (or a `.final.txt`) it owns, and `review_adjudicate`
+should read that one path via the same one implementation. A class name should also stop conflating
+"no report FILE" with "no review TEXT": rename to `NO-TEXT`/`NO-FILE` or keep `NO-REPORT` but test
+the text.
+
+**Witness.** A fixture whose child writes a non-empty `agent_message` to its stream and no report
+file must adjudicate **clean** (exit 0). Today that fixture returns 6. A mutant of the new read
+survives against the old one and must be killed.
+
+**Not to be confused with:** the two `github2` accounts (CTL-147, below). This ticket is the
+adjudicator's report discovery; that one is the probe's provider/account conflation.
+
+## CTL-147 — `--probe deepseek-github2` probes the OPENDESIGN account, and TWO accounts share the id `github2`, so a limit probe cannot say which service it tested
+
+**State: OPEN — measured 2026-12-18; the operator raised it and was right on every point.**
+
+**The naming defect.** `providers.defaults.toml` defines `github2` **twice**: `:32-33` as
+`openai-codex` (`auth_home = ~/.pi-codex-github2`, the ChatGPT subscription) and `:49-52` as
+`opendesign` (`key_var = OPENDESIGN_API_KEY_GITHUB2`, an API-key service). **One account id, two
+providers.** `model-defaults.json` disambiguates them as `codex:github2` and `opendesign:github2`;
+the shell route table has no such qualifier.
+
+**What the route string actually selects.** `codex-impl.sh:309-310` maps
+`deepseek-volker|deepseek-github2` to `od_account=${route#deepseek-}` and the OpenDesign arm —
+so **`deepseek-github2` is the OPENDESIGN account**. The prefix names a *provider* (`deepseek`) and
+the suffix names an *account id* that exists under **two different providers**, and the pair
+selects a third thing: the opendesign one. Measured consequence: `ctl-limits.sh --probe
+deepseek-github2` returned `insufficient_balance` (an OpenDesign API-key balance) and the controller
+reported "the github2 subscription is blocked" — **while the subscription was at 90% of its 5h limit
+and 98% of its weekly limit** (operator's TUI, pasted 2026-12-18). The block the probe reported was
+real; the *subject* it was attributed to was wrong, and my own probe created that block.
+
+**THE DECISIVE COMPARISON, measured 2026-12-18T21:03Z, one account, two routes:**
+```
+--probe deepseek-github2  -> OpenDesign API-key account -> refused: insufficient_balance
+--probe luna              -> ~/.codex2 = codex:github2  -> ok  (EXIT=0, answer "ok")
+```
+The second probe touches **the same ChatGPT subscription** the operator's TUI showed at 90%/98%
+remaining. So the "blocked" verdict was a statement about a DIFFERENT service than the one the
+operator was looking at, and the route name is why: `deepseek-` names the provider that owns
+`github2` in the *other* registry entry.
+
+**Second, independent defect: the probe's subject is a MODEL, not an ACCOUNT.** `ctl-limits.sh:97`
+writes a fixed "Reply with the single word ok" prompt and launches through a route; the route then
+picks a **model** (`codex-impl.sh:283/289/308 default_model=...`) and an **effort**. A limit is a
+property of (provider, account[, plan]); a model is merely the means of asking. Today the model is
+implicit in the route, so the probe cannot test an account independently of the model it happens to
+default to — and if that model is not in the account's entitled set the probe would report a
+MODEL refusal as an ACCOUNT limit. (Operator's own framing: *"testing provider limits in
+independent of the model, although you might need to chose a model for a test 'reply ok' call."*)
+
+**Third: `sol` is ALSO github2, and only an untracked host file says so.** `h-codex-review.sh:64`
+sets `CODEX_HOME_OVERRIDE=${CODEX_HOME_REVIEW:-$HOME/.codex}`. The script default `~/.codex` is
+`codex:volker` (**free plan, Luna only**); `.env.controller.local:43` (host-owned, untracked)
+overrides it to `~/.codex2` = `codex:github2` (**plus plan, full catalog**). So route `sol`'s
+correctness **depends on a file that is not in the repo**, which is the AGC-73 class. A fresh host
+with no override silently runs sol reviews on the free account and gets model refusals.
+
+**Fix shape.** (1) Give every account a provider-qualified id in the shell layer too (`codex:github2`,
+`opendesign:github2`) or refuse an ambiguous bare id — the resolver should error on a value that
+names two providers. (2) `ctl-limits.sh --probe` should take the SUBJECT as
+`<provider>[.<account>]` and choose a model only to satisfy the "reply ok" call, recording both the
+subject and the model it used, so the receipt states what was tested. (3) Make the `sol` account a
+tracked default (or ship an override that names `~/.codex2` explicitly) so correctness does not
+depend on a host file.
+
+**Witness.** A probe receipt for the opendesign subject must not be readable as a statement about
+`codex:github2`; a registry carrying two `github2` accounts under different providers must either refuse the bare
+route or resolve to a qualified id, and a test must assert the receipt names the provider AND the
+account AND the model.
+
+## CTL-148 — ctl compact APPENDS the STATE section and resume-read reads the HEAD, so the newest state can be UNREACHABLE; rotation tests a different cap than the reader applies
+
+**State: FIXED (`43a17468f`, not yet lane-verified) — CONFIRMED LIVE 2026-12-18T21:05Z; found by an
+external design review, reproduced by me. Both witnesses are MUTANT-PROVEN (the first attempt's
+witness was vacuous: reverting the fix passed all 85 tests in the file).**
+
+**Two mechanisms, one failure.** `ctl-compact.py:934` writes
+`merged = current.rstrip("\n") + "\n\n" + section.rstrip("\n") + "\n"` — **the new section goes to the
+END.** `resume-read.sh:378` calls `whole_file "$base/STATE.md" "STATE" "$CAP_STATE"`, and
+`whole_file` (`:240`) calls `emit` with the default **`mode=head`**, which prints `head -c "$cap"`.
+**Newest-written and newest-served are opposite ends of the file.**
+
+**Why it is LIVE rather than theoretical: the two caps disagree.** `append_state_section` rotates
+against `cap = read_caps_cache["state"]` — the **DECLARED** cap (**15000**, `.env.controller:419`).
+The reader applies the **EFFECTIVE** cap (**13125**), because a 4000 B `DECISIONS.md` slice shares the
+28000 B budget through `fit_caps`. `read_geometry` already computes BOTH and already says
+`within_cap` is decided against the EFFECTIVE one (`ctl-compact.py:465-472`) — **`append_state_section`
+does not use that value.** So between **13125 B and 15000 B** rotation does not fire, the file is
+written in full, and the reader cuts the newest section off the bottom.
+
+**Measured on the controller's own file** (`/workspaces/vbpub/.controller-state/agctl/STATE.md`):
+14732 B against effective 13125; the newest section (`20:57Z`) sat at **line 142 of 159**, and the
+reader's own omission line named it: `omitted below: "## 2026-12-18T20:57Z — COMPACT AT A CLEAN
+BOU..."`. The controller had already written a section whose cause it misdiagnosed as "368 B over
+cap" — the real mechanism was "what I just wrote landed at the bottom".
+
+**Fix shape — two decisions, and the second is not symmetric.**
+1. **Rotation must test the EFFECTIVE cap.** `append_state_section` already receives the geometry;
+   it must rotate against `effective_cap`, not `read_caps_cache["state"]`.
+2. **The newest section must be in the served region.** Two candidates, and they are NOT equivalent:
+   (a) make `whole_file` accept a mode and read STATE with `tail` — but the file's TOP LINE is the
+   rotation POINTER (`# Sections above this line were rotated to ...`, `ctl-compact.py:958-961`),
+   which a tail read would DROP, losing the one line that tells a successor older history exists;
+   (b) PREPEND new sections (as HANDOFF already does at `ctl-compact.py:929-982`), so head IS newest
+   — but then the pointer line must move below the newest section or be emitted separately.
+   **(b) is the recommendation: one ordering discipline for both files is worth more than preserving
+   the append habit**, and the reader's head slice then always carries the newest state.
+   Whichever is chosen, the pointer must still reach the successor.
+
+**Also in this class, from the same review (S3): the opt-in tail is unguarded.** `RESUME_READ_CAP_BLOCK_EXTRA`
+adds **1100 B AFTER `fit_caps`**, so the widest topic read reaches **29100 content bytes** against
+`test-resume-read.sh:573`'s `TOTAL <= 28500`. Measured on real roles the delta is 1116 B (ciu), 0
+(agctl), 0 (platform) — bounded in practice, **but no assertion runs a read WITH the flag**, so nothing
+would notice if a future role's shape pushed it past the tool's ~30000 limit.
+
+**Witness.** (a) Write STATE sections until the file crosses the effective cap but not the declared
+one; the reader's output must contain the NEWEST section's marker. Today it does not. (b) One
+assertion that runs the widest role WITH `RESUME_READ_BLOCK_EXTRA=1` and holds the output to
+`TOTAL + 1500`. Both are mutants that must die.
+
+## CTL-149 — the four identity axes (service/provider, account, model, harness) are CONFLATED in the registries, and a HARNESS NAME is used as a PROVIDER id; the labels read as accounts but encode a harness
+
+**State: OPEN — the operator raised it 2026-12-18; every clause below is measured in the tree at
+`88c047186`. This SUPERSEDES CTL-147's scope** (CTL-147 stays as the concrete probe symptom).
+
+**The operator's formulation, which the tree confirms:** *"codex:github2 is also wrong because the
+service/provider is openai, not codex. codex is a HARNESS! and volker vs github2 describes the ACCOUNT
+at a service. needs thorough refactor to strict logic boundaries of service/provider vs account vs
+model vs harness. we need unified declaration and usage."*
+
+**MEASURED — the four axes exist, and the registries mix them:**
+
+| Axis | Legal values today | Where declared |
+|---|---|---|
+| **harness** | `pi`, `claude`, `codex` | `capability.py:38` `HARNESS_DIALECTS` |
+| **provider** (the service) | `openai-codex`, `opendesign` | `providers.defaults.toml:18,35` |
+| **account** | `github2`, `volker`, `subscription`, `opendesign-*` | `accounts.defaults.toml:22,29,...` |
+| **model** | `gpt-6-luna`, `gpt-6.2-sol`, `deepseek-v4.1-flash-eco` | `routes.defaults.toml` per route |
+| **effort** | `minimal`…`max` | `capability.py` closed vocabulary |
+
+1. **A HARNESS NAME IS A PROVIDER ID.** `providers.defaults.toml:18` declares
+   `id = "openai-codex"`. `codex` is a **harness** (one of three). The service is OpenAI. So the id
+   names the *client* where the *server* belongs — the operator's exact objection, in the file.
+2. **ONE ACCOUNT ID UNDER TWO PROVIDERS.** `github2` is `openai-codex`'s account (`:31`) **and**
+   `opendesign`'s (`:49`); likewise `volker` (`:26`, `:44`). An account id is only unique *within* a
+   provider, but nothing in the registry or the route syntax says so.
+3. **THE LABELS ENCODE A HARNESS, NOT AN ACCOUNT.** `accounts.defaults.toml` has **9** labels, and
+   their prefixes are **4 different axes**: `codex`×4, `pi`×2, `opendesign`×2, `anthropic`×1.
+   `codex:github2` (provider openai-codex, seen through the codex harness) and
+   `pi:openai-codex-github2` (the SAME provider+account, through the pi harness) are **the same
+   subscription counted twice**, but the labels read as two accounts. Meanwhile `opendesign:github2`
+   uses the **provider** as the prefix — so the label prefix means harness in four rows and provider
+   in two. **One field, three meanings.**
+4. **`codex:opendesign-github2` is self-contradictory:** prefix `codex` (harness), suffix
+   `opendesign-github2` (provider-qualified account) — the same fact stated on two axes at once.
+5. **The route string does the same thing.** `deepseek-github2` = prefix `deepseek` (**not a
+   provider** — the provider is `opendesign`), suffix `github2` (an account id that also exists under
+   `openai-codex`). That is why `ctl-limits.sh --probe deepseek-github2` reported an **OpenDesign
+   API-key balance** while the operator was reading a **ChatGPT subscription** at 90%/98% (CTL-147).
+
+**Why this matters beyond tidiness:** every consumer that wants "the github2 subscription" has to
+know which of two providers and which of two harnesses is meant, and today that knowledge lives in
+**route strings, shell case arms, and an untracked host file.**
+`codex-impl.sh:275-318` re-implements the route→home/model table in Bash; `h-codex-review.sh:60-64`
+picks `sol` and then a home; `.env.controller.local:43` decides which account `sol` actually gets.
+`agctl` reads registries that do not say what the shell case arms assume. **Four places, one fact.**
+
+**FIX SHAPE (the operator asked for "unified declaration and usage", and this is the prerequisite for
+the review's Step 1 "one resolver" — which must not land first):**
+1. **Four separate vocabularies, never one field.** `harness`, `provider`, `account` (scoped to a
+   provider), `model` (scoped to a provider), with `effort` a closed set on the model/route.
+2. **Rename the provider** `openai-codex` → the SERVICE (`openai`, or `openai-chatgpt` to distinguish
+   the subscription plane from the API-key plane), and **`opendesign` stays a provider**. The harness
+   is `codex`. A provider id may never be a harness id, and a test should refuse one.
+3. **Account ids are PROVIDER-SCOPED**: `provider + account` is the key (`openai/github2`,
+   `opendesign/github2`). A bare `github2` in config must be a **REFUSAL** when two providers own it,
+   not a silent pick — that is the CTL-147 witness.
+4. **Labels become `provider/account`** (or `provider/account@harness` when a harness is genuinely
+   part of the identity), never a harness prefix on an account fact. Migration: keep reading the old
+   labels with a WARNING for one release, exactly as the registries already do for a legacy layer.
+5. **One declaration consumed by every consumer.** The shell case arms in `codex-impl.sh`,
+   `h-codex-*.sh`, `route-resolve.sh` must resolve through the registry (or a rendered projection of
+   it) rather than re-deriving the table; a test asserts the Bash-resolved home/model/effort equals
+   the registry's for every route.
+
+**This is a real refactor with a migration, not a rename.** It is worth doing BECAUSE the operator
+intends to replace the Bash with `agctl` (DEC-008): the axes are the vocabulary that replacement has
+to be built on, and every day the shell arms and the registries disagree is a day a route can mean
+two things. Recommended as the FIRST item after CTL-148, and as the gate for the review's Steps 1-3.
+
+---
+
+## CTL-149 ADDENDUM — THE OPERATOR ANSWERED THE OPEN DESIGN QUESTIONS, and the answers are BINDING
+
+**State: IN PROGRESS — a 6-subtask implementer series is running (`ctl149-identity-axes`, worktree
+`.worktrees/agc149-20261218`, brief `/tmp/ctl149-brief.md`). The operator's answers below REPLACE
+every "proposal" in the FIX SHAPE above wherever they differ.**
+
+**THE AUTHORITATIVE VOCABULARY (operator, 2026-12-18, verbatim):** *"for the providers we have:
+anthropic / openai / opendesign / openrouter / for accounts (only useful in combination with a
+provider): anthropic:none, openai:[volker,github2], opendesign:[volker,github2],
+openrouter:[volker,github2] / harnesses: claude, pi, codex (while codex probably offers least
+functionality so prefer other harness)"*
+
+**Clarifications the operator gave when asked:**
+- **`anthropic:none` is an EMPTY SET, not an account named "none":** anthropic is listed as a USABLE
+  provider (we ship sample/default configs) but **currently no valid subscription exists**, so it has
+  no accounts; once one exists it "would get a name like `volker`".
+- **`volker`/`github2` are OPERATOR IDENTITIES, not global account ids** — *"i used names as
+  identifiers relating to the email used in the account name. i just needed to differentiate accounts
+  at a provider."* So a bare id is meaningless across providers and the REFUSAL in FIX SHAPE item 3
+  is correct for a different reason than "ambiguity": it identifies an OPERATOR, never an account.
+- **Credential home is PER HARNESS under one account key** — the chosen option: account key
+  `provider/account` carrying `[[account.credential]]` blocks, one per harness. The measured reason
+  is in the tree: one `openai/github2` subscription needs `~/.codex2` for the `codex` harness but
+  `~/.pi-codex-github2` for the `pi` harness, because pi keys `auth.json` by provider id. **The
+  harness is an axis of the CREDENTIAL, not of the identity.** 9 label rows collapse to 6 keys.
+- **openrouter is DECLARED NOW, honestly unready** — it has ZERO credentials on this host
+  (`~/.env.ai` carries only `GEMINI_API_KEY_DEFAULT`, `GEMINI_API_KEY_FREE`,
+  `OPENDESIGN_API_KEY_VOLKER`), so its accounts report the credential-not-ready status, which is the
+  designed separate labelled field, and no route uses it yet.
+- **Sequencing: ONE series, and fold in the RENAMES of variables and scripts to what they actually
+  name, plus CENTRALIZE the config** — *"maybe even have the bash scripts get based on the toml via
+  adapter feeding it?"* That question is answered by precedent: `route-resolve.sh` ALREADY consumes
+  `agctl routes --json` and translates a registry route id into a launcher tuple, so the adapter
+  pattern exists and the other launchers must adopt it instead of re-deriving the table.
+
+**MEASURED IN THE TREE while this series was being written (each one a finding, not a guess):**
+1. **NO CROSS-REGISTRY CHECK EXISTS.** `accounts.defaults.toml` declares
+   `anthropic:subscription` naming provider `anthropic`, which `providers.defaults.toml` **does not
+   declare**, and BOTH files load cleanly. Nothing validates that an account's `provider` exists.
+2. **`openai-codex` IS THREE THINGS AT ONCE:** an agctl provider id; an `api_dialect`
+   (`capability.py:39`, `DIALECTS`); AND **pi's own NATIVE provider token** (`h-pi-job.sh:1435` runs
+   `pi auth check --provider openai-codex`; `pi.py:60` `CODEX_PROVIDER`; every subscription
+   `settings.json` carries `defaultProvider: "openai-codex"`). **The rename must keep that token at
+   the ADAPTER BOUNDARY and must NOT turn it into a registry value** — it is the harness's vocabulary,
+   not the service's.
+3. **THREE LAUNCHER PAIRS ARE BYTE-IDENTICAL** (`cmp -s` verified): `pi-impl.sh` == `h-pi-job.sh`
+   (2019 lines), `codex-impl.sh` == `h-codex-job.sh` (701), `pi-review.sh` == `h-pi-review.sh` (882).
+   Both names are referenced by tests, so this is a rename with a blast radius, not a deletion.
+4. **THE CTL-147 WITNESS IS REPRODUCIBLE IN ONE COMMAND PAIR** (measured 2026-12-18T21:54Z):
+   `--probe deepseek-volker` → **ok**; `--probe deepseek-github2` → **`insufficient_balance`**
+   (OpenDesign, blocked until 2026-12-19T03:54Z); `--probe luna` and `--probe sol`
+   (= `openai/github2`, the ChatGPT subscription) → **ok**. **The SAME account id, on two providers,
+   in OPPOSITE states, in one measurement** — which is the whole ticket in one line.
+5. **`ctl-limits.sh` `normalize_route` (line 62) accepts exactly four literals**
+   (`luna|sol|deepseek-volker|deepseek-github2`). That is WHY CTL-147 could happen: the probe names a
+   ROUTE, never a provider+account+model, so it cannot say which service it asked.
+
+## CTL-150 — a FINISHED remote-gate run looks DEAD locally; the host is fine and nothing says so
+
+**Measured 2026-12-22 on a real run, not reasoned from the code.** `rgw-20261219T001704-p3089244-ciu-gate-v1001`
+was launched on v1001 at 00:17Z. Locally it looked dead within 30 seconds and stayed that way for three days:
+`heartbeat` frozen at `2026-12-19T00:18:12Z reads=2 state=working worker=present` (mtime 00:18:12),
+**no `lane.log`**, **no `result.json`**, **`job.log` empty (0 bytes)**, v1001's slots free. Reading
+`remote-gate.py status <id>` on the host returned the truth:
+
+```
+finished exit=0
+2026-12-19T00:44:53Z lane exited rc=0
+2026-12-19T00:44:54Z done rc=0
+```
+
+and `collect` then wrote the verdict: **`lane ciu-gate verdict PASS; exit_code 0`**, artifact
+`outcome: PASS` with all three rigor claims PASS (R0/R1/R3), `binding: verified`, 00:17:57→00:44:49.
+**So the lane completed correctly and its result sat on the host, uncollected, while the local record
+asserted WORKING forever.**
+
+### WHY (the code, not a guess)
+
+- `follow(ctx, host, meta, run_dir, poll)` (`remote-gate.py:1403-1409`) loops `poll_once` until
+  `read_exit` says done, **and only then calls `collect`**. `collect` (`:1501`) is the sole writer of
+  `run_dir/result.json` (`:1552`) and the only thing that copies `lane.log`/artifacts down.
+- Therefore **the local verdict exists only if THIS client process survives to the end of the lane.**
+  A controller that exits, is compacted away, or loses its shell leaves the run dir exactly as it was:
+  a heartbeat that stops advancing and nothing else.
+- `remote-gate.sh` documents the heartbeat states as "WORKING, STALLED, ABSENT or UNREACHABLE — ...
+  and none of them is inferred from silence" (`remote-gate.sh:59-62`). That is true of the WRAPPER's
+  reading DURING its lifetime; it is **not** true after the wrapper dies, when a frozen `state=working`
+  record is the only thing left and it is indistinguishable from a live-but-quiet run.
+
+### WHAT IT COST
+
+A three-day stall on ciu's PLAN-5: PKG-18 was gate-green the whole time, but I re-launched the lane and
+re-read a dead heartbeat as "the run died silently". I wrote that wrong conclusion into STATE
+(`STATE.md` carried it as a binding rule before this entry). **A false "dead run" verdict is worse than
+a missing one: it invites a restart that wastes a 27-minute lane and can overwrite evidence.**
+
+### WHAT WOULD CLOSE IT
+
+At minimum the run dir should carry the EXTERNAL truth the client cannot be trusted to deliver. Any ONE of:
+1. **A sentinel written BY THE HOST when the lane exits** — the host job already writes
+   `lane exited rc=N` into its own log and knows the exit; writing `result.json` there, on a
+   best-effort basis, makes the local record self-sufficient and needs no client at all.
+2. **`remote-gate status <id>` reachable from the frozen state** — it already answers correctly; the
+   gap is that nothing tells the reader to PREFER it over a stale local heartbeat. A `STALE`/
+   `UNCOLLECTED` marker computed from `heartbeat.mtime` vs now-plus-lane-budget would be enough, and
+   the mtime is already available (00:18:12 vs a 00:44 finish is a 26-minute gap).
+3. **An unattended collection path** (a controller-side sweep that runs `collect` for any run dir whose
+   host reports finished and which has no `result.json`) — the durable fix for a controller that died.
+
+**NOT the fix:** trusting the client to survive. That is exactly what failed, and it fails whenever the
+controller is compacted, restarted or SIGKILLed mid-lane — i.e. the normal lifecycle here.
+
+**Reproduction is cheap and needs no lane:** launch a lane on any host, kill the client after the
+heartbeat's first read, then compare the local run dir with `status <id>` on the host. The state file
+and this entry both name the shape.

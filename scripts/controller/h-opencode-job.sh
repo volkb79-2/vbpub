@@ -24,13 +24,34 @@ else
   model=$provider/deepseek-v4.1-flash-eco
 fi
 
+# A3/CTL-37: ONE run name carries ONE run. This wrapper used to write its records
+# without ever claiming the name, so a second launch -- or any other wrapper -- could
+# truncate a LIVE run's jsonl/err under the same name. Claim before the first write,
+# like h-claude-job.sh and h-codex-job.sh do.
+out=${CONTROLLER_RUNS_DIR:?CONTROLLER_RUNS_DIR is not configured (see .env.controller)}
+mkdir -p -- "$out" || exit 2
+controller_run_claim "$name" || exit 2
+# WHO owns the name now (REVIEW-2026-12-14 holistic, BLOCKING 3). The claim takes the
+# kernel lock but leaves the previous owner's pid in the lock file, so a reader cannot
+# tell a live run from a leftover record. pi/codex record their identity here
+# (`h-pi-job.sh:1590`, `h-codex-job.sh:531`); this wrapper did not.
+controller_run_record_owner
+# A stale terminal record must not outlive the launch for the same reason as in
+# h-claude-job.sh: a reader would take the PREVIOUS run's OUTCOME as this run's.
+rm -f -- "$out/$name.done"
+
+# The worktree and the route facts, recorded BEFORE the child starts: the record and the
+# run cannot disagree, and job-check.sh can name the tree the run was given.
+printf '%s\n' "$worktree" > "$out/$name.wt"
+printf 'harness=opencode model=%s\n' "$model" > "$out/$name.route"
+
 if (cd -- "$worktree" && nice "$opencode_bin" run -m "$model" --auto --format json --title "$name" "$(<"$prompt")" \
-  > "$CONTROLLER_HOME/runs/$name.jsonl" 2> "$CONTROLLER_HOME/runs/$name.err"); then
+  > "$out/$name.jsonl" 2> "$out/$name.err"); then
   rc=0
 else
   rc=$?
 fi
-python3 - "$CONTROLLER_HOME/runs/$name.jsonl" > "$CONTROLLER_HOME/runs/$name.last.txt" <<'PY' 2>/dev/null || true
+python3 - "$out/$name.jsonl" > "$out/$name.last.txt" <<'PY' 2>/dev/null || true
 import json, sys
 last = ""
 for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
@@ -43,5 +64,6 @@ for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
         last = value
 print(last)
 PY
-printf 'EXIT=%s\n' "$rc" > "$CONTROLLER_HOME/runs/$name.done"
+printf 'EXIT=%s\n' "$rc" > "$out/$name.done"
+controller_run_release
 exit "$rc"

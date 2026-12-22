@@ -64,15 +64,25 @@ in 7.20 — use `ciu env print`.
 docker buildx bake all-services --load     # build-before-deploy (never `--build`/`compose build`)
 ciu up --deploy --healthcheck              # deploy full stack + wait for real health
 ciu up --profile <name>                    # deploy a named host profile
-ciu up --dir <path> [--deploy] [--healthcheck]   # one stack directory (engine mode)
+ciu up --dir <path> [--deploy] [--healthcheck]   # ONE explicitly selected stack
 ciu up --dry-run                           # render + validate, do not call Docker
 ciu down [--profile NAME]                  # stop stack, PRESERVE volumes
+ciu down --dir <path>                      # stop ONE explicitly selected stack (same --dir as `up`)
 ciu clean --yes                            # remove containers + volumes + rendered artifacts
+ciu clean --dir <path> --yes               # reset ONE stack; its siblings keep their containers/volumes
 ciu status [--profile NAME] [--json]       # per-stack compose project, containers, health (read-only)
-ciu status --gate [--profile NAME]         # health gate (exit status is the verdict; replaces `ciu health`)
+ciu status --dir <path> [--json]           # report ONE explicitly selected stack (add --gate for its verdict)
+ciu status --gate [--profile NAME]         # health gate (exit status is the verdict; `status --gate` replaced the retired `health` verb)
 ciu status --preflight [--strict]          # probe images for missing healthcheck tools
 ciu diagnose [--project NAME] [--logs N] [--json]   # explain common failures (read-only)
 ```
+
+**An explicit `--dir` selects THAT one stack on every verb** (`up`, `down`,
+`clean`, `status`): it is an explicit one-stack selection and is never refused
+because the active profile omits it. The profile governs only invocations that
+name no path, so the `--dir` that started a stack is also the `--dir` that stops
+it, cleans it and reports it. Teardown safety is unchanged: what may be removed
+is still decided by the ownership labels (CIU-193).
 
 A `[deploy] protected = true` instance additionally needs
 `--i-understand-this-is-protected` with `--yes` for `down`/`clean` (CIU-105).
@@ -186,6 +196,8 @@ overrides or compose profiles. An invalid default profile, or a set
 ```bash
 ciu doctor [--check NAME] [--json]     # docker, compose, buildx, git, ssh tools, CIU root, skills
 ciu skills check                       # exit 1 unless the installed skills match this ciu
+ciu skills list [--json]               # what this ciu ships, and where the installed copies are
+ciu skills uninstall [--dest DIR]      # remove the installed copies only; the packaged ones stay
 ```
 
 ## Worktree / multi-instance lifecycle

@@ -126,6 +126,9 @@ def test_direct_profile_keeps_unpaired_write_fraction_visible():
         (PROFILE.replace("history_miss_fraction = 0", "history_miss_fraction = -0.1"), r"\[\[role_profile\]\].*\.history_miss_fraction.*non-negative"),
         (PROFILE + "cache_write = 0.4\n", r"\[\[role_profile\]\].*\.write_fraction is required when cache_write is set"),
         (PROFILE + "write_fraction = 0.5\n", r"\[\[role_profile\]\].*\.write_fraction requires cache_write"),
+        # A hint above 100 % is not "above the usable window" — it is a percentage
+        # error, and the refusal must say so rather than silently accepting 150 %.
+        (PROFILE + "compact_hint_percent = 101\n", r"\[\[role_profile\]\].*\.compact_hint_percent must be at most 100"),
     ],
 )
 def test_malformed_context_and_profile_values_refuse_with_file_table_and_key(tmp_path, text, message):

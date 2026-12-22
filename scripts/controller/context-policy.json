@@ -23,9 +23,51 @@
     "compact_at_tokens": 150000,
     "note_every_calls": 15,
     "compact_hint_percent": 60,
-    "_owner": "This block is the BASE owner of the controller pressure ladder, compact trigger and note cadence; consumers DERIVE from it. Consumers: hooks/ctx-hooks.py, pi-ctl/core.mjs, pi-ctx-note-extension.js and ctl-keepalive.sh (force_tokens cap). EXPLICIT per-session overrides must be reported by source: CTX_INFORM_AT/CTX_URGE_AT/CTX_FORCE_AT/CTX_FORCE_GRACE/CTX_SOFT_AGENT, PI_CTX_COMPACT_HINT and a role-profile AGCTL_CTX_COMPACT_HINT. No script may carry a second literal default.",
+    "_owner": "This block owns the BASE controller pressure ladder, compact trigger and note cadence; consumers DERIVE from it. Consumers: hooks/ctx-hooks.py, pi-ctl/core.mjs, pi-ctx-note-extension.js and ctl-keepalive.sh (force_tokens cap and keepalive policy). EXPLICIT per-session overrides must be reported by source: CTX_INFORM_AT/CTX_URGE_AT/CTX_FORCE_AT/CTX_FORCE_GRACE/CTX_SOFT_AGENT, PI_CTX_COMPACT_HINT and a role-profile AGCTL_CTX_COMPACT_HINT. No script may carry a second literal default. The estate digest's batch bucket (estate_batch_seconds) is controller-owned for the same reason: `ctx-hooks.py` derives it and honours CTX_ESTATE_BATCH_SECONDS as the caller's override, so no script carries a second literal for that slice. The readback budgets (readback_budget_tokens, readback_tail_prose_tokens) are controller-owned for the same reason: `ctx-hooks.py` carried them as Python literals while the docs called them host settings.",
+    "keepalive": {
+      "_owner": "Observed safe ping ages are empirical policy keyed by provider and requestedModel; promptCacheRequested is read from the selected assistant record as the caller's lower bound and is never used as the observed age. Missing provider/model observations are unknown and legal. The assistant timestamp is response arrival, not call time; each configured response_anchor_margin_seconds is a bounded conservative reserve. For opendesign/deepseek-v4.1-flash-eco, 6900 observed seconds minus 300 margin gives the 6600-second upper age (110 minutes), with a 600-second window starting at 6000 seconds (100 minutes), preserving the recorded 110/100-minute policy as configuration.",
+      "observed": {
+        "opendesign": {
+          "deepseek-v4.1-flash-eco": {
+            "observed_safe_ping_age_seconds": 6900,
+            "response_anchor_margin_seconds": 300,
+            "window_seconds": 600
+          }
+        },
+        "anthropic": {
+          "claude-sonnet-5-5": {
+            "observed_safe_ping_age_seconds": 3600,
+            "response_anchor_margin_seconds": 60,
+            "window_seconds": 240
+          },
+          "claude-opus-5-5": {
+            "observed_safe_ping_age_seconds": 3600,
+            "response_anchor_margin_seconds": 60,
+            "window_seconds": 240
+          },
+          "claude-fable-5-2": {
+            "observed_safe_ping_age_seconds": 3600,
+            "response_anchor_margin_seconds": 60,
+            "window_seconds": 240
+          },
+          "claude-opus-4-5": {
+            "observed_safe_ping_age_seconds": 3600,
+            "response_anchor_margin_seconds": 60,
+            "window_seconds": 240
+          },
+          "claude-haiku-5-5": {
+            "observed_safe_ping_age_seconds": 3600,
+            "response_anchor_margin_seconds": 60,
+            "window_seconds": 240
+          }
+        }
+      }
+    },
     "arm_tokens": 100000,
     "agent_soft_tokens": 200000,
+    "readback_budget_tokens": 30000,
+    "readback_tail_prose_tokens": 10000,
+    "estate_batch_seconds": 180,
     "pressure_step_tokens": 50000,
     "note_step_tokens": 10000
   }

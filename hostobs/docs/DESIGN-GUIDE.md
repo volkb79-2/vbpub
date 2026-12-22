@@ -40,7 +40,14 @@ refuses the request if any part of that chain cannot be established. The fragmen
 systemd says about the load state, and is `unit-unresolvable` (HOB-134). systemd synthesises a
 `.slice` unit from the requested name's `Slice=` chain and reports it `loaded` with an empty
 fragment, so keying on `LoadState` first made a name that exists nowhere indistinguishable from
-"there is such a unit, but not mine" — the exact question a consumer of this verb asks.
+"there is such a unit, but not mine" — the exact question a consumer of this verb asks. The
+reported `ControlGroup` then separates the two shapes of that empty fragment, because it is
+systemd's own statement that the unit runs: with no cgroup, nothing establishes the name and the
+answer is `unit-unresolvable` (the measured inactive synthesised slice); with a cgroup, systemd
+resolved the unit and reported its cgroup, so the answer is `unit-not-loaded` — "there is such a
+unit, but no authored root defines it" — and the wire's `unit-unresolvable` message ("systemd
+does not resolve the named unit") would be false for it. Both shapes are measured on the two test
+hosts (HOB-134, P-3 review).
 
 **Verified membership, not a prefix.** The authored-root test is a component-wise descendant
 test on a normalised path, not a string prefix and not a comparison of whatever bytes systemd
@@ -72,7 +79,13 @@ than `facts_max_age_ms` answers `facts-stale`; a cold request whose refresh was 
 queue answers `facts-overloaded`; a vanished enclosing-slice directory answers
 `facts-source-lost`; a record that would not fit the observer reply bound answers
 `facts-too-large`. One refresh per name is in flight, so a retry loop collapses into the first
-request's work. A stored failure is repeated while its entry is fresh; a retry after
+request's work — and an in-flight mark is a statement about a *live* worker: the worker shares an
+`alive` flag with the handle, cleared where its loop ends and by its `Drop`, and a request finding
+a mark whose worker has stopped answers `internal` instead of `facts-cold`. Without that check a
+mark left by a worker that exited before publishing (a unit dequeued and never armed, or a panic
+outside the guard) would promise a refresh that can never happen, which is the one thing the
+in-flight guard exists to prevent. A stored failure is repeated while its entry is fresh; a
+retry after
 `facts_max_age_ms` answers `facts-stale` and admits one refresh. The cost is a recovery latency
 of one maximum-age window, chosen over re-acquiring a structural failure on every retry. The worker computes the widest reply the record could render from the resolved strings
 before it reads any slice file, and refuses one over the observer's `max_reply_bytes` as
@@ -98,6 +111,21 @@ publication is stale only when the configured window says so, not whenever a tic
 required configuration values with no inline fallback; the map evicts the oldest entry first at
 either bound.
 
+**Freshness is monotonic, so a suspend does not age a record (HOB-138).** `FactsMap::is_stale`
+compares the acquisition stamp with `now` on the same monotonic clock
+(`bins/probe/src/hostfacts.rs:323-324`), the stamp is taken after the acquisition with the
+worker's clock (`bins/probe/src/hostfacts.rs:517`), and that clock is
+`SystemClock::mono_ns()` (`bins/probe/src/main.rs:139-140`), i.e. absolute
+`CLOCK_MONOTONIC` (`crates/kernel/src/clock.rs:211-214`), which stops while the system is
+suspended (`crates/kernel/src/clock.rs:10-11`). So `facts_max_age_ms` bounds elapsed
+*monotonic* time, not real time: after a two-hour suspend a record acquired just before it
+is still answered fresh. The clock is not changed here: `CLOCK_REALTIME` steps (NTP, a
+timezone-less VM clock fix) must neither age nor refresh a record, and `CLOCK_BOOTTIME`
+would fold suspend time into every interval the probe reports. The cost is this suspend
+case, accepted knowingly; what a consumer can rely on is stated in
+[`WIRE.md`](WIRE.md) §4.13, including that the answer carries no timestamp of its own to
+age it by.
+
 **No per-UID miss credit (`HOB-133` is superseded, not implemented).** The accepted design
 bounds *work*, not identities: one worker, one bounded queue, one in-flight refresh per name. A
 per-UID credit would still let N uids queue N refreshes and would add a meter whose window,
@@ -122,9 +150,11 @@ served at `observer`, where every allowed client may read the same host fact. A 
 map was rejected: it would multiply the children by observers and let two observers attribute
 different acquisitions to the same name with no published event between them.
 
-The public refusal vocabulary is closed: `unit-unresolvable` (no authored definition exists:
-systemd reports `LoadState=not-found`, or the `FragmentPath` is explicitly empty, which is how it
-synthesises `.slice` names), `unit-not-loaded` (a non-empty fragment outside the authored roots, a
+The public refusal vocabulary is closed: `unit-unresolvable` (nothing systemd printed establishes
+a readable unit: `LoadState=not-found`, or an explicitly empty `FragmentPath` **and** an
+explicitly empty `ControlGroup` too, which is how it reports an inactive synthesised `.slice`
+while saying `loaded`), `unit-not-loaded` (a synthesised unit that *is* running — its
+`ControlGroup` was reported — a non-empty fragment outside the authored roots, a
 fragment path that is not normalised absolute, a masked unit, or a transient unit whose
 `/run/systemd/transient/` fragment is not authored), `unit-not-running` (loaded, and its
 `ControlGroup` was explicitly empty because it is not running), `cgroup-path-not-absolute` (the
@@ -520,10 +550,21 @@ direction can now pass as a silent column count.
 ## Start-up: a cgroup root that cannot be sampled is refused (D-P5-1, HOB-78)
 
 `Sampler::new` checks the configured `cgroup_root` before reading anything else: the path must
-exist, be a directory, and carry a readable `cgroup.controllers` file — the one entry every
+exist, name a directory, and carry a readable `cgroup.controllers` file — the one entry every
 cgroup2 directory has, the mount root included, and which a plain directory does not. A failure
 is `SamplerError::CgroupRoot`, which `main` prints as one stderr line naming the configured path
 and exits 2 (the same start-up refusal path as a bad store or a missing metric).
+
+**A path is judged by what it names, never by how it was spelled.** The metadata step is `lstat`
+(the path's own last component), so a symbolic link is accepted there and the marker read —
+which follows the link, as every reader the walk uses does — decides the verdict: a link to a
+cgroup2 tree passes, a link to a plain directory is refused for the missing marker, and the
+trailing-slash spelling of the same link reaches the same answer, because `lstat` resolves a
+trailing slash. Refusing a link with its own reason was rejected: one tree would then have two
+start-up verdicts depending on how the operator typed it, and the probe would refuse a root the
+documented demo tools' own `Path.is_dir()` preflight accepts. The root row's identity still
+comes from the path's own last component (`cgroup_identity` is `lstat`), unchanged by this item:
+a link root is keyed by the link's inode, which is a labelling oddity and not a refusal.
 
 **Why refuse rather than publish a status bit.** A wrong root yields zero rows on every tick, and
 the `probe.*` metrics that would say so live on the root row, which is then absent: the tree
@@ -535,10 +576,15 @@ refusal costs one probe restart and names the path; the status bit would cost an
 key and put the burden on every client to notice a fact the server knew before its first tick.
 
 **What the check does not claim.** It is a start-up check: a root that is unmounted while the
-probe runs is not covered, and a plain directory that *contains* a readable file named
-`cgroup.controllers` passes, because the file's contents are not interpreted (an empty list is a
-legal cgroup-namespace root, and controller names belong to the kernel version). The read's
-4 KiB bound is the one limit on that: a larger file is not a controller list and the root is
+probe runs is not covered. It checks the marker's SHAPE, not its meaning: a cgroup2
+`cgroup.controllers` is a space-separated list of lower-case controller names (`[a-z0-9_]`), and
+an empty list is legal for a cgroup-namespace root, so a plain directory that carries a file of
+that name holding a controller list still passes — what no longer passes is a stray, stale or
+unrelated file of the right name, which was most of the misconfiguration this check exists for.
+The names themselves belong to the kernel version, and a future controller whose spelling leaves
+that alphabet would be refused at start-up: the cost of not re-deriving the alphabet per kernel.
+The read's 4 KiB bound is the one other limit on that: a larger file is not a controller list and
+the root is
 refused. Matching the
 mount's `cgroup2` type in `/proc/self/mountinfo` instead would have made a fixture tree and a
 bind-mounted subtree depend on mount-table spelling; the kernel's own per-directory file is the
@@ -986,6 +1032,21 @@ its first post-move measurement was 98.49% line/98.50% region. The other five pa
 their bootstrap floor: `act`, `client`, `eval`, `bins/act` and `bins/probe` retain 90%/85%.
 Scaffold identity tests are not a product-coverage claim. Floors are never lowered and code
 is never excluded from coverage.
+
+**The floor's denominator includes inline test code (HOB-136).** The line floor divides
+every instrumented line of the crate, and cargo-llvm-cov instruments inline
+`#[cfg(test)] mod tests` blocks too. Measured 2026-12-13 over the eight judged source
+roots, 46.4 % of their 80,259 source lines are inside a `#[cfg(test)]` region (37,241
+lines; `crates/serve` 55.6 %, 16,804 of 30,241), counting each file's region to its
+closing brace — a brace-depth scan, so a brace inside a string literal can end a region
+early and the per-crate shares are approximate while the aggregate magnitude survives
+that error. The test lines are executable and are covered whenever the tests run, so a
+crate at its line floor states that its *product-plus-test* lines are covered, not that
+its product code is: "`serve` line coverage 98 %" is a bound on 30,241 lines of code
+and tests, not a statement about product code. The floor still catches a large
+regression; a product-only measure is a separate decision and the floors' numbers do
+not move with this paragraph.
+
 The line-only Assay claim sits ON TOP of these per-crate line/region floors: the floors fire
 in the lane's argv (R0), assay judges the same artifact (R1), and neither replaces the other.
 

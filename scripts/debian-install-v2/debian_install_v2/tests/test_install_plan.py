@@ -215,7 +215,7 @@ def test_default_fstab_swap_entries_are_planned(tmp_path):
     StateStore(config.state_dir).save_new(StateStore.new(config))
     installer.resume()
     fstab = actions.dry_run_writes["/etc/fstab"]
-    assert len([line for line in fstab.splitlines() if " none swap sw,pri=10,discard=once,nofail,x-systemd.device-timeout=5s 0 0" in line]) == 4
+    assert len([line for line in fstab.splitlines() if " none swap sw,pri=10,discard=once,nofail,noauto 0 0" in line]) == 4
 
 
 @pytest.mark.parametrize("root_max_size_gb", [None, 160])
@@ -315,5 +315,9 @@ def test_resume_restores_config_from_manifest_and_records_success(tmp_path):
     # is the final host write before the completed state is recorded.
     assert installer.actions.planned[-1].description == "write /var/lib/vbpub/install-v2-complete"
     assert installer.actions.planned[-2].description == "enable apt timers (install finished)"
-    assert installer.actions.planned[-3].description == "write /etc/fstab"
+    assert installer.actions.planned[-3].description == "enable and start swap activation"
+    assert installer.actions.planned[-4].description == "reload the swap activation unit"
+    assert installer.actions.planned[-5].description == "write /etc/systemd/system/vbpub-swap-activate.service"
+    assert installer.actions.planned[-6].description == "write /usr/lib/vbpub/vbpub-swap-activate"
+    assert installer.actions.planned[-7].description == "write /etc/fstab"
     assert any(action.description == f"enable {installer._partition_base}{installer.root_number + 4}" for action in installer.actions.planned)

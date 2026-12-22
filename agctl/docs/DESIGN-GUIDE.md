@@ -13,6 +13,18 @@ with that source and its observation time. A default is legitimate only when it 
 choice correct in the absence of information — never when it stands in for a fact that exists
 somewhere else (root `AGENTS.md`, "Defaults and fallbacks are hazards").
 
+## Review paths are classified before they can hide a run
+
+The shell readers distinguish a regular `<run>.review` receipt from the legacy `<run>.review/`
+material directory, and classify `<run>.review-d/` as current material. `agctl` must make the
+same distinction before its generic directory/file scan: `Path.is_file()` and `Path.is_dir()`
+follow links, while both return false for a dangling link, so skipping entries first would turn a
+`.done` plus legacy directory or dangling receipt into an ordinary `ended` run. The scanner uses
+`lstat` classification, exposes each spelling's class, annotates estate run details, and fails
+closed for legacy material or anomalies. Current material alone is informational and does not
+replace the child's `.done` result. The rejected alternative was treating every directory as
+absence: it disagreed with the shell readers and certified the wrong ended state.
+
 ## Provider, account, route — three words, three jobs (DESIGN §5.1)
 
 An account word alone (`volker`) was the old unit of routing, and it was the wrong unit: it
@@ -102,12 +114,22 @@ documentation is cheaper than re-deriving the operator's intent per route.
 
 "Which services can this harness even speak to" is a property of the **pair**, not of the
 route and not of the provider. A route listing `harnesses = [...]` is a claim; the table
-decides whether the claim is possible, at load, naming the accepted pairs. Only pairs an
-adapter actually exercised are enabled, because protocol compatibility alone proves nothing:
-an `openai-completions`-shaped endpoint that accepts a request is not evidence that a
-harness's stream parser, resume handling and outcome classifier work against that provider.
+decides whether the claim is possible, at load, naming the accepted pairs. The one
+`HARNESS_DIALECTS` table in `capability.py` owns these claims: Pi accepts `openai-codex` and
+`openai-compatible`, Claude Code accepts `anthropic` and `openai-compatible`, and Codex has no
+enabled pair in this milestone. Protocol compatibility alone proves nothing: an
+`openai-completions`-shaped endpoint that accepts a request is not evidence that a harness's
+stream parser, resume handling and outcome classifier work against that provider.
 
-Rejected alternative: trusting config and letting a bad pair fail at launch. That converts a
+Provider validation needs the dialect names used by at least one pair, so `DIALECT_NAMES` is
+derived from `HARNESS_DIALECTS` rather than maintained as a second literal. This is the boundary
+that prevents a supported pair from being rejected by provider loading. Route loading still
+checks the specific `(harness, provider.api_dialect)` pair; a provider's protocol is not a blanket
+capability for every harness. The effort vocabulary is independent and is not widened by this
+change. The [harness matrix](HARNESSES.md#1-launch-and-drive-a-session) records both surfaces.
+
+Rejected alternatives: duplicating the dialect list would let provider validation drift from
+the pair claims; trusting route configuration and letting a bad pair fail at launch converts a
 synchronous, cheap refusal into a run that burns quota to discover the mismatch.
 
 ## Credentials: inherited environment first, optional file second (DESIGN §5.1)
@@ -126,14 +148,47 @@ Rejected alternatives: (a) the file wins — an inherited, deliberately set valu
 silently ignored; (b) resolving every key up front — it widens the process environment for
 no gain and invites a leak into a child.
 
-## Samples are data, never a default (DESIGN §5.1)
+## Shipped defaults, live overrides, and the legacy layer (DESIGN §5.1)
 
-`providers.sample.toml` and `routes.sample.toml` are committed so an adopter has a working
-starting point; the live files are `$CONTROLLER_HOME/providers.toml` and
-`routes.toml`, gitignored, and are never silently substituted with the samples. A missing
-live file is a refusal naming the path. Substituting a sample would launch a run on a
-placeholder account and look like it worked — the "silent-invention default" anti-pattern
-where a consumer invents on absence.
+`providers.defaults.toml`, `routes.defaults.toml` and `accounts.defaults.toml` are committed
+as the **product defaults** and ship as package data. The name is the contract: `*.sample`
+read as "copy this before you can start", while `.defaults.toml` says what the file is —
+shipped with the wheel, replaced on every release, overridden per file in `~/.config/agctl/`.
+
+`config.resolve` is the ONE place a named file is chosen, and its order is the decision:
+
+1. `--registry` / `AGCTL_TOML` — an explicit caller value beats everything (L8);
+2. `~/.config/agctl/<name>` — the operator's live-config home, and it wins;
+3. `$CONTROLLER_HOME/<name>` — the legacy location, read with a `[WARN]` naming the file and
+   again naming the pair when `~/.config/agctl/` shadows it;
+4. the shipped `<name>.defaults.toml` — read with a `[WARN]` naming the default.
+
+Why this order, and what each alternative cost:
+
+- **`~/.config/agctl/` first is the operator's decision (2026-12-16)** and it is what makes
+  the layer honest. Before AGC-45 nothing in `src/agctl/` mentioned `XDG_CONFIG_HOME`; the
+  code read `$CONTROLLER_HOME` and a file placed in the agreed home did nothing — *silently*.
+  An ignored override is worse than no override, because the operator believes it took effect.
+- **The legacy layer is read, not refused.** A migration that stops working the moment the
+  package updates is a migration nobody runs on a live host. Reading it second, with a warning
+  that NAMES the file, keeps every existing host working while making the move visible; the
+  warning stops when the host moves its own files, which is the operator's to do (AGC-45's
+  "not in scope": the tool does not move them).
+- **The shipped default is the last layer, with its own warning.** This is the one place the
+  earlier rule ("a missing live file is a refusal") changed: a fresh install must be able to
+  price and launch the models it lists with no operator action, so absence resolves to the
+  shipped default. The warning is what keeps the old refusal's *value*: a host that believes
+  it configured something it never did sees `[WARN] … is the SHIPPED DEFAULT` on every run.
+  "Refuse on absence" and "invent on absence" were the two rejected alternatives: the first
+  makes a first run fail, the second is the silent-invention anti-pattern with no name attached.
+- **`--registry /x/routes.toml` keeps its own pairing rule.** An explicitly named routes
+  registry takes `providers.toml` from *that* file's directory and refuses by name when it is
+  absent: the caller named a directory, so the companion is a fact, not a guess. Joining
+  `routes_path.parent` for the *live* case would be a second rule — and it reads the wrong
+  name once the path is the shipped `routes.defaults.toml` (which is how the two readers would
+  drift apart).
+
+The warnings go to stderr, never into the data stream, so `--json` stays parseable.
 
 ## Two flat verbs, not a `providers show` hierarchy
 
@@ -159,6 +214,49 @@ remains the only authority on whether an actual launch succeeds. Readiness, mode
 stated resets are reported with source and observation time; a figure without a reader is
 `unknown`, never inferred from an old local record.
 
+## The digest is a subscription of the SESSION, not a watcher
+
+A controller's monitors used to be prose: a gate verdict, a run that ended and nobody acted on,
+a stalled run, a blocked tool call — each had to be POLLED, and each died with the context
+window. Three pieces already existed and nothing JOINED them: `estate.py::render_header` is
+deterministic by construction (fixed order, bucketed ages, no moving timestamp), so an unchanged
+estate prints byte-identical text; the `PostToolUse` hook already injects bounded
+`additionalContext` on every tool call; and `jobs.py` is a registry that outlives a session.
+
+The join is `agctl estate --digest` plus a record of what the session cares about, and the
+delivery happens on the hook that exists. What that buys is the claim the whole design rests on:
+**silence means nothing changed** — not "nobody looked".
+
+Rejected alternatives:
+
+- **A detached watcher per session** needs a delivery path anyway, adds a process per session,
+  and a fixed poll re-reports the same FAIL every minute: noise, not signal.
+- **A `watch` verb the controller runs** is polling again, and a busy controller forgets — it
+  fails exactly when it matters.
+- **Per-event delivery** taxes every turn for one fact. The bucket (`estate_batch_seconds`, a
+  `controller`-block integer in `scripts/controller/context-policy.json`, overridable per caller
+  with `CTX_ESTATE_BATCH_SECONDS`) is what makes a gate finishing, a branch merging and a lease
+  freeing in the same minute ONE digest.
+- **A second format** for the digest: it is the SAME `render_header` text plus its section, so
+  the two readers cannot drift.
+
+Two consequences are binding rather than nice:
+
+- **Silence must be earned.** An unchanged estate is silent, so a collector that cannot run,
+  exits non-zero, prints nothing, or times out would be indistinguishable from a dead watcher.
+  The hook prints `ESTATE FAILED: <bounded reason>` once per distinct failure instead.
+- **The hook runs on every tool call**, so the collector result is CACHED in
+  `<state>/hooks/estate-<session>-<who>.json` and refreshed at most once per bucket; the first
+  successful collection records a silent BASELINE, so "silent" always has a collected fact
+  behind it. A blocked tool call is recorded by `PreToolUse` as ONE content-free line (tool and
+  a bounded reason, never the call's arguments) and reported in the next digest; nothing in the
+  hook ever auto-approves it.
+
+**Status:** steps 1-5 of `docs/design/agctl/DECISION-2026-12-16-monitor-subscriptions.md` are
+implemented; no controller session has yet run with the hook wired (that is a live-host fact,
+not a gate one).
+
+
 ## Context economics uses explicit cold starts and finite boundaries
 
 `agctl context analyze|advise|replay` reads scenario JSON or normalized event JSONL named by the
@@ -180,6 +278,53 @@ tokens; `input`, `cacheRead`, and `cacheWrite` map exactly to their exclusive in
 A locally computed `cost.total` (`totalFromProvider: false`) and a zero total are unavailable,
 not observed zero-cost requests. The adapter stays offline and leaves the observer's report
 schemas unchanged.
+
+### Claude session adapter
+
+Claude Code's JSONL records contain the same four priced usage classes, so its reader maps
+those fields into the canonical request shape rather than widening `Observer`. Its role comes
+from the caller, while `sessionId` and the first assistant model come from the transcript;
+mixed session ids or a later model switch inside the observed segment are refused. Marker
+extraction remains limited to exact `AGCTL_STATE v1` lines in user text.
+
+**One request per response, not per line.** Claude writes one assistant line per content
+block of one API response and repeats that response's whole usage on every line. The reader
+therefore keys a request on `message.id` and emits that row at the group's first line; a line
+number is the fallback only for an entry that carries no id, where the group is that one line.
+The group's usage is its first member with non-zero `input_tokens`: Anthropic repeats identical
+usage on every block line, while the estate's deepseek route writes the counts on the first line
+and zero on the later ones. A single-member group is used as it stands, because its counts can be
+zero in the input class while still carrying cache or output work. A group whose every member is
+zero usage did no work and becomes no request, and a later zero-usage line must never become a
+phantom prompt-0 row. Measured on a real
+controller transcript: 18,074 assistant lines against 8,860 distinct ids, 2.04x inflation if
+counted per line. The committed fixture used to carry no `message.id` at all, so no branch
+existed for coverage to flag this.
+
+**Placeholders are not model switches.** Claude writes API-error and empty entries with
+`message.model: "<synthetic>"` and zero usage, and **17%** are not flagged `isApiErrorMessage`
+(measured 2026-12-17: 17 of 98 such rows across 65 real session files — AGC-58 corrected the old
+"about half"); 6 of those 65 files begin with one. Such an entry carries no model identity, so
+it is skipped before the one-model assertion and never prices the session. A real model change
+is still refused: a normalized observer session has one model.
+
+**A transcript begins warm, so the caller names the segment.** Claude reuses a cached system
+prompt across sessions, so a real transcript's first request is warm (measured `input 2 /
+cache_read 26,577 / cache_creation 27,094`). `Observer` models a cold successor after a boundary;
+a transcript begins mid-life, and these are different objects. Two tempting repairs were rejected:
+a warm-start allowance inside `Observer` would weaken an invariant that guards every
+live-observer caller for one reader's convenience, and folding the cached prefix into
+`orientation` would hide warm tokens inside a number meaning "context before work began".
+Instead `--claude-session` takes a START POINT, `--start-point LINE|UUID`, and observes only the
+segment from that entry onward; the boundary belongs to the caller, and without a start point the
+refusal names the option rather than silently guessing a segment. A start point does not excuse a
+warm segment: the observer still refuses a segment whose own first request is cached.
+
+`compactMetadata` is deliberately split: the event stream emits the existing `in_place_compaction` marker, whose Observer behavior invalidates the
+session for cross-session matching, while `read_claude_compactions` exposes trigger, pre/post
+tokens and duration separately. A new `compaction` tag would duplicate one meaning and bypass
+the established invalidation behavior; `session_end` would claim the session finished, which a
+compaction does not establish.
 
 The earlier context sketch treated compaction as one fixed handoff charge and used one
 break-even count for both long-running and nearly complete work. That hides two different
@@ -203,3 +348,76 @@ Advice can report an urgent headroom condition without a calibrated economic mod
 economic recommendation remains advisory. Existing harness policy is the only hard limit.
 Unknown pending input, growth samples, successor cost or cache miss rate carries an explicit
 unavailable reason. No model result writes state, reads a live session, or contacts a provider.
+
+### Sidechain scoping: `is_sidechain` on every event, and where its value comes from
+
+A consumer that compares lifetimes needs to know whether a span belongs to a subagent or to the
+agent that dispatched it, because pooling the two measures a distribution nobody runs. Both
+readers therefore put `is_sidechain` on EVERY canonical event, including `session_start` and
+every marker, not only on requests.
+
+**Claude's value is the entry's own flag, not a heuristic.** MEASURED 2026-12-17 on this host's
+transcripts, keys only: a MAIN transcript carries `isSidechain: false` on its `user`,
+`assistant`, `system` and `attachment` entries and no such key on its filler entries
+(`file-history-snapshot`, `mode`, `api-request`, ...); a SUBAGENT transcript (Claude writes them
+as `<sessionId>/subagents/agent-*.jsonl` beside the session, 984 files here) carries
+`isSidechain: true` on those same four types. Absence therefore means "not sidechain traffic",
+which is the only reading the file supports, and a present value that is not a boolean is
+refused with its line rather than read as truthy. `session_start` takes the flag of the first
+entry in the observed segment that states one, so a subagent transcript's own start says `true`;
+one response may not mix sidechain and main-chain line groups, because that would make one
+request's scoping a guess.
+
+**Pi has no such flag, and the adapter says so.** MEASURED 2026-12-17 over 12 real Pi v3 session
+files (3,433 records): the entry types are `session`, `model_change`, `thinking_level_change`,
+`message`, `context_edit`, `custom_message` and `compaction`, and no key marks a subagent, a
+separate chain or a thread. The only parent-like key is `parentId`, the entry-tree link INSIDE
+one session; a tool call is a `toolCall` block on the finalized assistant message with its
+`toolResult` message beside it. Pi therefore emits `is_sidechain: false` on every event and a
+consumer partitioning on it gets one Pi chain. Reporting `false` here is a measured negative, not
+a default: the reader's docstring carries the same measurement.
+
+Requests also carry `tool_calls`, so an interval's tool count is measured rather than assumed:
+Claude's `tool_use` blocks summed over the response's content-block lines (1 to 11 per response
+measured), Pi's `toolCall` blocks on the finalized assistant message (19 of 19 `toolUse`
+messages carried exactly one, and 19 `toolResult` messages matched them), with a `pending`
+streaming message skipped before the count so it never counts a call twice.
+
+### Lifetimes: grouping events by resume-to-yield interval
+
+The decision record (§4g of `docs/design/agctl/DECISION-2026-12-PRODUCT-SHAPE.md`) makes a
+LIFETIME, not a session, the analysable unit: "the span from a resume (initial or successor)
+through productive work to a self-yield, a self-compaction or a session end", with every
+`AGCTL_STATE` marker a boundary INSIDE it. `agctl context lifetime` implements exactly those
+three enders and nothing else, reusing the vocabulary the adapters already emit:
+`handoff_complete` (a completed self-yield), `in_place_compaction` (a self-compaction) and
+`session_end` (an end).
+
+`preparing_handoff` is deliberately NOT an ender. §4g calls it a boundary inside the lifetime
+and the start of the yielding phase; closing on it as well would report the handoff request as a
+lifetime of its own, which measures a handoff rather than a span of work.
+
+An interval is measured by its REQUESTS, because markers carry no token counts. It opens at a
+chain's first request or its first request after the previous end, and closes at the next ender;
+the ender's own seq becomes the interval's `last_seq`. An ender that arrives before any request
+closes nothing, and consecutive enders (`handoff_complete` then `session_end`) close one interval
+rather than one plus an empty one. An interval still open at the end of the input is reported with
+`closed: false`: a truncated live transcript is a fact about the sample, not an error to hide.
+
+Two smaller choices, and why. The verb takes no `--start-point`: the cold-successor invariant is
+a property of `Observer`, which `advise` needs and this verb does not, so observing a whole
+transcript's segments is legitimate here and asking a caller for a segment would invent a
+requirement. And the verb reads events, never a transcript's raw entries: one boundary concept
+(the marker vocabulary) and one event shape serve both adapters, so a second parser cannot
+disagree with the first about what a request is.
+
+**The grouping key never guesses.** `role` and `model` come from that chain's own
+`session_start`. `effort`, `blocks` and `task class` are reported as the literal `unknown` with
+a stated reason, because the canonical event surface carries none of them: Claude does record
+`effort`/`perTurnEffort` beside a response (38,038 of 38,051 assistant entries in a measured
+sample) and Pi records `message.thinkingLevel`, but neither adapter emits it, and neither harness
+records which instruction block or task class produced a session. Emitting effort is a named
+follow-up; inventing it -- from the model name, a profile default, or the caller's role -- is
+the defect this estate keeps finding, and a comparison keyed on a fabricated effort would pool
+the very distributions §4g says must stay apart. `tool_calls` follows the same rule: the literal
+`unknown` when any request in the interval omits the count (a hand-authored event file can).

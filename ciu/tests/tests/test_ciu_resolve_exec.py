@@ -817,18 +817,26 @@ def test_stop_stack_refuses_stack_outside_the_selected_root(resolvable_repo, mon
         deploy.stop_stack(repo, "../outside")
 
 
-def test_stop_stack_refuses_a_stack_outside_the_deploy_selection_and_names_the_profile(
+def test_stop_stack_refuses_a_dir_that_is_not_a_stack_directory(
     resolvable_repo, monkeypatch
 ):
-    """CIU-170 residue: a stack the selection omits (optional, profile not passed) is
-    refused with [S18] before any Docker call, and the message says to pass --profile."""
+    """R1 does not turn a typo into a selection: an explicit `--dir` must name a
+    stack directory that exists, and it refuses with [S10] before any Docker call.
+
+    REWRITTEN for CIU-246 (R1): the former body pinned the opposite rule — that
+    an explicit path the profile does not list is refused with [S18]. That is
+    exactly the defect this package removes: an explicit `--dir` IS an explicit
+    one-stack selection, so a stack that exists but is unselected is now
+    stopped (``tests/tests/test_ciu_246_down_dir_selection.py``). A path that
+    names nothing on disk still refuses, which is what this test now owns.
+    """
     repo, _stack, _global = resolvable_repo
     monkeypatch.setattr(
         deploy.procutil,
         "docker",
-        lambda *_a, **_kw: pytest.fail("unselected stack must refuse before Docker"),
+        lambda *_a, **_kw: pytest.fail("a missing stack directory must refuse before Docker"),
     )
-    with pytest.raises(ValueError, match=r"\[S18\].*not in the current deploy selection.*--profile"):
+    with pytest.raises(ValueError, match=r"\[S10\].*names no stack directory"):
         deploy.stop_stack(repo, "tools/not-selected")
 
 

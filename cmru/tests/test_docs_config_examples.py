@@ -146,7 +146,25 @@ def test_every_documented_toml_example_is_current_toml_and_versioned(tmp_path):
     # `test_consumers_bundle_name_template_example_is_the_contract_name` loads with the
     # shipped archive-template validator.
     # A sixth block is the `[github] token_source` credential-source example (KI-94).
-    assert block_counts == {"README.md": 0, "DESIGN-GUIDE.md": 0, "CONSUMERS.md": 6}
+    assert block_counts == {"README.md": 0, "DESIGN-GUIDE.md": 0, "CONSUMERS.md": 7}
+
+
+def test_post_transaction_rollout_example_loads_with_shipped_reader(tmp_path):
+    text = (ROOT / "docs" / "CONSUMERS.md").read_text(encoding="utf-8")
+    section = text.split("## Opt in post-transaction rollout", 1)[1].split("## See also", 1)[0]
+    example = re.search(r"```toml\n(.*?)```", section, flags=re.DOTALL)
+    assert example is not None
+    path = tmp_path / "cmru.toml"
+    path.write_text(example.group(1), encoding="utf-8")
+    project = load_forge_config(path).projects["example-wheel"]
+    assert project.auto_install["after_build"] == ("venv:/opt/mdt/venv",)
+    assert project.remote_rollout["after_release"] == (
+        "dc-rollout:/home/vscode/controller/bin/hook-install-artifact.sh",
+    )
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    design = (ROOT / "docs" / "DESIGN-GUIDE.md").read_text(encoding="utf-8")
+    assert "docs/CONSUMERS.md#opt-in-post-transaction-rollout" in readme
+    assert "CONSUMERS.md#opt-in-post-transaction-rollout" in design
 
 
 def test_consumers_bundle_name_template_example_is_the_contract_name():
@@ -628,10 +646,10 @@ def test_git_version_for_local_tag_inspection_is_documented_across_user_guides()
 
     assert "Git 2.43 or newer" in readme_flat
     assert "local-tag-inspection-requires-git-243" in readme_flat
-    assert "each fetched `origin/main` snapshot" in readme_flat
+    assert "each family's selected source snapshot" in readme_flat
     assert "all tagged" in readme_flat and "before dispatching any family" in readme_flat
     assert "passes those exact commits to" in readme_flat
-    assert "fetches `origin/main` again and refuses if" in readme_flat
+    assert "verify that source again and refuse if it moved" in readme_flat
     assert "never copied into the snapshot" in readme_flat
     assert "targets must retain the `cmru.toml` filename" in readme_flat
     assert "from the selected repository path" in readme_flat
@@ -661,9 +679,9 @@ def test_git_version_for_local_tag_inspection_is_documented_across_user_guides()
     assert "git --version" in consumers
     assert "local-tag-inspection-requires-git-243" in consumers
     assert "before creating its candidate" in consumers
-    assert "tag policy from its fetched `origin/main` snapshot" in consumers_flat
+    assert "tag policy from its selected source snapshot" in consumers_flat
     assert "before starting any family release" in consumers_flat
-    assert "fetches again and refuses if `origin/main` moved" in consumers_flat
+    assert "verifies the selected source again and refuses if it moved" in consumers_flat
     assert "never copied into the snapshot" in consumers_flat
     assert "resolved target must keep the `cmru.toml` filename" in consumers_flat
     assert "preserves the selected repository link path" in consumers_flat

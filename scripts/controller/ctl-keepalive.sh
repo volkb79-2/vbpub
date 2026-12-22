@@ -6,8 +6,8 @@ set -u
 # docs/design/agctl/CONTEXT-ECONOMY.md section 2 (+ review items R2-1/2/3/5). ONE process for all panes, started
 # detached by hand (`setsid nohup ctl-keepalive.sh &`); ctl-doctor reports it running or absent and prints this
 # start command, but never starts it. No controller session owns it. `--once` runs one poll (tests; it pings too).
-# 55-59 min after the last real API request (newest assistant record with usage in the session JSONL) it types one
-# digit-free ping into the pane's EMPTY single-row prompt box, reads it back after 1 s and presses Enter only on an
+# Inside the configured, provider/model-specific observed-safe-age window for the newest assistant record with usage,
+# it types one digit-free ping into the pane's EMPTY single-row prompt box, reads it back after 1 s and presses Enter only on an
 # exact match; anything else is cleared (our own text) or left alone (foreign text, dialog, busy) and
 # ~/controller/keepalive/<sessionId>.abort holds the anchor. The count N comes from the JSONL, the cap is
 # KEEPALIVE_MAX, at most one ping per anchor. Every pane check (busy, dialog, prompt box) reads ONE `pane_view` of
@@ -16,9 +16,13 @@ set -u
 # Pane lock ~/controller/locks/<%pane_id>.lock is shared with the resume helpers. Files: logs/keepalive.log,
 # keepalive.pid, locks/keepalive.lock. Skips are logged on change only.
 #
-# NOTE (DeepSeek / Open Design controllers): no code path until such a controller exists; operator ruling, the
-# constants are recorded here so a future pi/DeepSeek session class has its numbers. Its cache TTL is about
-# 110 min (not the 1 h of Claude Code), so keeping it warm aims at 100 min after the last request.
+# Requested promptCacheRequested is a lower bound from the selected assistant record, not the observed lifetime.
+# Provider/model observed ages and bounded response-anchor margins live in context-policy.json. A REAL assistant record
+# carries no `provider` field, so the route resolves by `requestedModel` when exactly one provider claims that model;
+# an unclaimed or multiply-claimed model is unknown and nothing is pinged (never a guessed window).
+# NOTE (DeepSeek / Open Design): retain the operator's 110/100-minute values as provenance. The current policy's
+# measured 115-minute safe age, 5-minute response margin and 10-minute window derive the same 110/100-minute range;
+# test-ctl-keepalive.sh asserts the source values and policy arithmetic agree.
 DEEPSEEK_OPENDESIGN_CACHE_TTL_MIN=110
 DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100
 #
@@ -27,8 +31,6 @@ DEEPSEEK_OPENDESIGN_KEEPALIVE_AT_MIN=100
 # without starting the watcher). The constants below are plain assignments: an inherited environment variable cannot
 # change the cap or the name list.
 KEEPALIVE_POLL=60                                 # seconds between polls
-KEEPALIVE_IDLE_MIN=3300                           # ping from 55 min after the anchor ...
-KEEPALIVE_IDLE_MAX=3540                           # ... to 59 min (after that the cache is gone: a ping would only pay twice)
 KEEPALIVE_MAX=3                                   # pings in a row without a real prompt (operator question 3, default 3)
 # KEEPALIVE_CTX_MAX is DERIVED below, after lib.sh is sourced: it is the ladder's
 # forced-yield value, owned by context-policy.json, never a second copy here.
@@ -74,18 +76,20 @@ skip() { # name sid reason [key]: a skip is logged once per change of reason per
   last_reason[$key]=$3; klog "$1" "$2" skip "$3"
 }
 
-# analyze <jsonl> -> "<anchor epoch> <N> <ctx tokens> <ping newer than the anchor 0|1>", or "none"
+# analyze <jsonl> -> "<anchor epoch> <N> <ctx tokens> <ping newer 0|1> <requested TTL> <requestedModel> <provider>", or "none"
 analyze() {
   python3 -I - "$1" "$PING_PREFIX" <<'PY'
-import datetime, json, os, sys
+import datetime, json, os, re, sys
 path, prefix = sys.argv[1], sys.argv[2]
+def token(value):
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._:/-]+", value) else "unknown"
 def epoch(ts):
     return int(datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp())
 size = os.path.getsize(path)
 with open(path, "rb") as fh:
     fh.seek(max(0, size - 400_000))
     lines = fh.read().decode("utf-8", "replace").splitlines()
-anchor = ctx = None
+anchor = ctx = requested = model = provider = None
 n, counting, ping_ts = 0, True, 0
 for line in reversed(lines):
     try:
@@ -98,7 +102,12 @@ for line in reversed(lines):
         tokens = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
         if rec.get("isApiErrorMessage") or msg.get("model") == "<synthetic>" or tokens == 0:
             continue   # Claude Code's own error record (all-zero usage) is not an API request
+        # This is response-arrival time; the transcript has no persisted call timestamp. The policy's bounded
+        # response_anchor_margin_seconds is deducted from the observed safe age rather than inventing a call field.
         anchor, ctx = ts, tokens
+        requested = token(rec.get("promptCacheRequested"))
+        model = token(rec.get("requestedModel"))
+        provider = token(rec.get("provider") or msg.get("provider"))
     elif kind == "user" and counting and not rec.get("isMeta"):
         c = msg.get("content")
         if isinstance(c, list) and c and isinstance(c[0], dict) and c[0].get("type") != "tool_result":
@@ -111,7 +120,7 @@ for line in reversed(lines):
             n += 1
     if anchor is not None and not counting:
         break
-print("none" if anchor is None else f"{anchor} {n} {ctx} {int(ping_ts > anchor)}")
+print("none" if anchor is None else f"{anchor} {n} {ctx} {int(ping_ts > anchor)} {requested} {model} {provider}")
 PY
 }
 
@@ -187,19 +196,31 @@ ping_pane() {
 
 # handle <name> <sid> <cwd> <tmux field>: one mapped, live, unique session
 handle() {
-  local name=$1 sid=$2 cwd=$3 field=$4 jsonl mt info anchor n ctx after elapsed pane_id session width resolved lock
+  local name=$1 sid=$2 cwd=$3 field=$4 jsonl mt info anchor n ctx after requested model provider window idle_min idle_max elapsed pane_id session width resolved lock
   local tsession=${field%%:*} tpane=${field##*.}
   [[ $field == *:*.%* && $tpane =~ ^%[0-9]+$ ]] || { skip "$name" "$sid" "no-tmux-pane"; return; }
   jsonl=$projects_dir/${cwd//\//-}/$sid.jsonl
   [[ -f $jsonl ]] || { skip "$name" "$sid" "no-jsonl"; return; }
   # The mtime is never newer-than-anchor information: it only rules out what is certainly too old (anchor <= mtime).
   mt=$(stat -c %Y -- "$jsonl") || return
-  (( $(now) - mt >= KEEPALIVE_IDLE_MAX )) && return
   info=$(analyze "$jsonl") || { skip "$name" "$sid" "jsonl-unreadable"; return; }
   [[ $info == none ]] && { skip "$name" "$sid" "no-anchor"; return; }
-  read -r anchor n ctx after <<<"$info"
+  read -r anchor n ctx after requested model provider <<<"$info"
+  # requested is the transcript's lower-bound TTL; observed age comes only from the provider/model policy.
+  # `provider` is deliberately NOT part of this gate: a real assistant record carries none (measured: 65 transcripts,
+  # 24,117 records, provider on none), so requiring it armed NOTHING in production. `requestedModel` and
+  # `promptCacheRequested` stay because their absence is a real gap; lib.sh resolves model-only only when exactly
+  # one provider claims that model, and turns an unclaimed or ambiguous model into unknown.
+  if [[ $requested == unknown || $model == unknown ]]; then
+    skip "$name" "$sid" "ttl unknown; keepalive not armed for this route"; return
+  fi
+  window=$(controller_policy_keepalive_window "$provider" "$model") || { skip "$name" "$sid" "keepalive-policy-invalid"; return; }
+  [[ $window != unknown ]] || { skip "$name" "$sid" "ttl unknown; keepalive not armed for this route"; return; }
+  read -r idle_min idle_max <<<"$window"
+  # Since mtime >= anchor, a file already older than this route's last eligible age cannot be pinged.
+  (( $(now) - mt >= idle_max )) && return
   elapsed=$(( $(now) - anchor ))
-  (( elapsed >= KEEPALIVE_IDLE_MIN && elapsed < KEEPALIVE_IDLE_MAX )) || { last_reason[$name]=; return; }
+  (( elapsed >= idle_min && elapsed < idle_max )) || { last_reason[$name]=; return; }
   [[ -f $home_dir/keepalive/$sid.abort && $(<"$home_dir/keepalive/$sid.abort") == "$anchor" ]] && { skip "$name" "$sid" "aborted-for-this-anchor"; return; }
   (( n >= KEEPALIVE_MAX )) && { skip "$name" "$sid" "cap $n/$KEEPALIVE_MAX"; return; }
   (( after == 1 )) && { skip "$name" "$sid" "one-ping-per-anchor"; return; }
@@ -255,7 +276,7 @@ flock -n 8 || { echo "ctl-keepalive: already running (lock $home_dir/locks/keepa
 printf '%s\n' "$$" >"$home_dir/keepalive.pid"
 trap 'rm -f -- "$home_dir/keepalive.pid"' EXIT
 stop=0; trap 'stop=1' TERM INT   # a signal never interrupts a ping: the read-back finishes, then the loop ends
-klog watcher - start "poll=$KEEPALIVE_POLL window=$KEEPALIVE_IDLE_MIN-$KEEPALIVE_IDLE_MAX max=$KEEPALIVE_MAX names=$KEEPALIVE_NAMES"
+klog watcher - start "poll=$KEEPALIVE_POLL window=provider-model-policy max=$KEEPALIVE_MAX names=$KEEPALIVE_NAMES"
 if [[ ${1:-} == --once ]]; then poll_once; exit 0; fi
 # the sleep must not inherit the singleton lock (fd 8), or a restart would find it held for up to a minute
 watch_loop

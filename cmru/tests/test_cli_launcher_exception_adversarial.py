@@ -30,7 +30,7 @@ def test_release_launcher_surfaces_workspace_creation_failure_and_stops(monkeypa
     )
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",
-        lambda _root, _base, _config, _configs, names: {
+        lambda _root, _base, _config, _configs, names, **_kwargs: {
             name: Path(name) / "cmru.toml" for name in names
         },
     )
@@ -39,6 +39,8 @@ def test_release_launcher_surfaces_workspace_creation_failure_and_stops(monkeypa
     monkeypatch.setattr(cli.transaction, "local_main_divergence_report", lambda *_, **__: transaction.MainDivergence())
     monkeypatch.setattr(cli.transaction, "create_workspace", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("worktree unavailable")))
     monkeypatch.setattr(cli.transaction, "run_child", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("child")))
-    exc = cli.main(["release", "demo", "--config", str(tmp_path / "cmru.toml")])
+    exc = cli.main([
+        "release", "demo", "--from-origin-main", "--config", str(tmp_path / "cmru.toml"),
+    ])
     assert exc == 1
     assert "worktree unavailable" in capsys.readouterr().err

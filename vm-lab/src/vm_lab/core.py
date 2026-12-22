@@ -73,6 +73,13 @@ QCOW2_MAGIC = b"QFI\xfb"
 BASE_FORMATS = ("auto", "qcow2", "raw")
 RAW_DISK_NAME = "disk.raw"
 QCOW2_OVERLAY_NAME = "disk-overlay.qcow2"
+# A raw-disk checkpoint: a reflink clone of the guest's disk.raw beside it, taken
+# while no guest runs on the state directory, so an experiment that goes wrong
+# costs a restore instead of an install. The name is a plain filename stem so the
+# files are recognisable both on disk (disk.snapshot-<label>.raw) and by verb.
+SNAPSHOT_FILE_TEMPLATE = "disk.snapshot-{label}.raw"
+SNAPSHOT_DIGEST_TEMPLATE = "disk.snapshot-{label}.raw.sha256"
+SNAPSHOT_LABEL_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 CONFIG_DISK_CONTAINER_PATH = "/media/config.img"
 # A full copy of a large base can take long; the default 30 s runner timeout is for Docker queries.
 COPY_TIMEOUT_SECONDS = 3600
@@ -1774,8 +1781,16 @@ def _one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-def clone_disk(source: Path, destination: Path, *, into: Path, allow_full_copy: bool) -> None:
+def clone_disk(
+    source: Path, destination: Path, *, into: Path, allow_full_copy: bool, replace: bool = False
+) -> None:
     """Copy ``source`` to the new file ``destination`` with ``cp --reflink``.
+
+    ``replace`` waives only the "refuse an existing destination" check, for a
+    ``disk restore`` that puts a checkpoint back over the live disk. The copy is
+    still atomic: it is written to ``.<name>.partial`` and renamed onto
+    ``destination`` only when whole, so a failed restore leaves the previous
+    file in place rather than a half-written disk.
 
     Tries ``--reflink=always`` first. A failure (typically a different
     filesystem or one without reflinks) is an error that names the cause; only
@@ -1792,7 +1807,7 @@ def clone_disk(source: Path, destination: Path, *, into: Path, allow_full_copy: 
     and a retry refuses it until it is removed by hand. ``cp`` runs under umask 0077, so the copy is never readable with the
     base's mode.
     """
-    if destination.exists() or destination.is_symlink():
+    if not replace and (destination.exists() or destination.is_symlink()):
         raise RunnerError(f"refusing to overwrite existing {destination}")
     temporary = destination.with_name(f".{destination.name}.partial")
     if temporary.exists() or temporary.is_symlink():
@@ -3370,6 +3385,149 @@ def _promote_golden_locked(
     return digest, golden / material.name
 
 
+def validate_snapshot_label(label: str) -> str:
+    """Require a plain filename stem for a snapshot label."""
+    if not SNAPSHOT_LABEL_PATTERN.fullmatch(label):
+        raise RunnerError(
+            f"invalid snapshot label {label!r}; use letters, digits, '.' and '-', up to 64 characters, not starting with a dot"
+        )
+    return label
+
+
+def validate_raw_disk_for_snapshot(state_dir: Path) -> Path:
+    """Return the guest's raw disk, refusing a qcow2 guest with the reason."""
+    disk = state_dir / RAW_DISK_NAME
+    if disk.is_file() and not disk.is_symlink():
+        return disk
+    if (state_dir / QCOW2_OVERLAY_NAME).is_file():
+        raise RunnerError(
+            f"disk snapshot needs a raw disk; {state_dir} holds a qcow2 overlay ({QCOW2_OVERLAY_NAME}). "
+            "A raw disk is checkpointed by a reflink clone on the CoW filesystem; this guest's qcow2 "
+            "overlay would need QEMU's own snapshot support instead"
+        )
+    raise RunnerError(f"no raw disk {RAW_DISK_NAME} in {state_dir}; nothing to snapshot")
+
+
+def cmd_disk_snapshot(profile: VmProfile, args: argparse.Namespace) -> int:
+    """Reflink-clone a stopped guest's raw disk into a labelled checkpoint beside it."""
+    label = validate_snapshot_label(args.label)
+    state_dir = Path(args.state_dir).resolve(strict=True)
+    if not state_dir.is_dir():
+        raise RunnerError(f"state directory is not a directory: {state_dir}")
+    source = validate_raw_disk_for_snapshot(state_dir)
+    with vm_start_admission_lock(profile.program, getattr(args, "lock_dir", None)):
+        # Same rule as promote: a snapshot of a running guest's disk is not a
+        # consistent image, and the admission lock keeps a `start --resume` from
+        # booting the disk between that check and the end of the clone.
+        running = guests_running_on_state_dir(state_dir)
+        if running:
+            raise RunnerError(
+                f"refusing to snapshot while guest {', '.join(running)} is running on {state_dir}; "
+                "stop it first (a running guest's disk is not a consistent image)"
+            )
+        target = state_dir / SNAPSHOT_FILE_TEMPLATE.format(label=label)
+        digest_file = state_dir / SNAPSHOT_DIGEST_TEMPLATE.format(label=label)
+        digest_temporary = state_dir / f".{digest_file.name}.partial"
+        for path in (target, digest_file, digest_temporary):
+            if path.exists() or path.is_symlink():
+                raise RunnerError(f"refusing to overwrite existing {path}; choose another --label")
+        created_digest_temporary = False
+        digest_published = False
+        try:
+            clone_disk(source, target, into=state_dir, allow_full_copy=False)
+            digest = sha256_of_file(target)
+            with digest_temporary.open("x") as handle:
+                created_digest_temporary = True
+                handle.write(f"{digest}  {target.name}\n")
+            os.chmod(target, 0o444)
+            os.chmod(digest_temporary, 0o444)
+            digest_published = True
+            os.replace(digest_temporary, digest_file)
+        except BaseException:
+            if created_digest_temporary:
+                digest_temporary.unlink(missing_ok=True)
+            if digest_published:
+                digest_file.unlink(missing_ok=True)
+            target.unlink(missing_ok=True)
+            raise
+    print(f"[snapshot] {target} sha256={digest}", flush=True)
+    return 0
+
+
+def cmd_disk_snapshots(profile: VmProfile, args: argparse.Namespace) -> int:
+    """List the labelled checkpoints in a guest's state directory."""
+    state_dir = Path(args.state_dir).resolve(strict=True)
+    if not state_dir.is_dir():
+        raise RunnerError(f"state directory is not a directory: {state_dir}")
+    found = sorted(state_dir.glob(SNAPSHOT_FILE_TEMPLATE.format(label="*")))
+    if not found:
+        print(f"[snapshots] none in {state_dir}", flush=True)
+        return 0
+    for image in found:
+        label = image.name[len("disk.snapshot-") : -len(".raw")]
+        digest_file = state_dir / SNAPSHOT_DIGEST_TEMPLATE.format(label=label)
+        recorded = digest_file.read_text().split()[0] if digest_file.is_file() else "no-digest-file"
+        # The plural prefix is deliberate: `disk snapshot` prints "[snapshot] <path>",
+        # so a single shared prefix would make a listing line and a creation line
+        # indistinguishable to a script filtering the output.
+        print(f"[snapshots] label={label} size={image.stat().st_size} sha256={recorded}", flush=True)
+    return 0
+
+
+def validate_raw_disk_for_restore(state_dir: Path) -> Path:
+    """Return the live raw disk a restore may replace, refusing a qcow2 guest."""
+    disk = state_dir / RAW_DISK_NAME
+    if disk.exists() or disk.is_symlink():
+        if disk.is_symlink() or not disk.is_file():
+            raise RunnerError(f"{disk} is not a regular file; refusing to restore over it")
+        return disk
+    if (state_dir / QCOW2_OVERLAY_NAME).is_file():
+        raise RunnerError(
+            f"disk restore needs a raw disk; {state_dir} holds a qcow2 overlay ({QCOW2_OVERLAY_NAME})"
+        )
+    raise RunnerError(f"no live raw disk {RAW_DISK_NAME} in {state_dir}; copy the checkpoint back by hand")
+
+
+def cmd_disk_restore(profile: VmProfile, args: argparse.Namespace) -> int:
+    """Replace a stopped guest's disk.raw with one of its labelled checkpoints."""
+    label = validate_snapshot_label(args.label)
+    state_dir = Path(args.state_dir).resolve(strict=True)
+    if not state_dir.is_dir():
+        raise RunnerError(f"state directory is not a directory: {state_dir}")
+    live = validate_raw_disk_for_restore(state_dir)
+    checkpoint = state_dir / SNAPSHOT_FILE_TEMPLATE.format(label=label)
+    if not checkpoint.is_file() or checkpoint.is_symlink():
+        raise RunnerError(f"no snapshot labelled {label!r} in {state_dir}; `disk snapshots` lists them")
+    digest_file = state_dir / SNAPSHOT_DIGEST_TEMPLATE.format(label=label)
+    with vm_start_admission_lock(profile.program, getattr(args, "lock_dir", None)):
+        running = guests_running_on_state_dir(state_dir)
+        if running:
+            raise RunnerError(
+                f"refusing to restore while guest {', '.join(running)} is running on {state_dir}; stop it first"
+            )
+        if digest_file.is_file():
+            recorded = digest_file.read_text().split()[0]
+            actual = sha256_of_file(checkpoint)
+            if actual != recorded:
+                raise RunnerError(
+                    f"snapshot {checkpoint.name} does not match its recorded digest "
+                    f"({actual} != {recorded}); the checkpoint was modified after it was taken"
+                )
+        # A restore must not silently copy the whole disk (a wrong file here destroys
+        # the live disk), so a full copy needs the caller's opt-in. clone_disk still
+        # writes through `.<name>.partial`, so a interrupted restore leaves the old
+        # disk in place rather than a half-written one.
+        clone_disk(
+            checkpoint,
+            live,
+            into=state_dir,
+            allow_full_copy=bool(getattr(args, "allow_full_copy", False)),
+            replace=True,
+        )
+    print(f"[restored] {live} from {checkpoint.name}", flush=True)
+    return 0
+
+
 class _SingleReadOnlyMediaAction(argparse.Action):
     """Store one CD-ROM source while refusing two aliases in the same command."""
 
@@ -3704,6 +3862,51 @@ def build_parser(
     )
     promote.add_argument("--lock-dir", metavar="DIR", help=LOCK_DIR_HELP)
     promote.set_defaults(func=cmd_disk_promote)
+    snapshot = disk_commands.add_parser(
+        "snapshot",
+        help="checkpoint a stopped guest's raw disk as a labelled reflink clone",
+        description=(
+            "Reflink-clone <state-dir>/disk.raw to <state-dir>/disk.snapshot-<label>.raw beside it, "
+            "write disk.snapshot-<label>.raw.sha256 and make both read-only (0444). Needs a raw disk "
+            "and the same btrfs filesystem, refuses a running guest and refuses to overwrite an "
+            "existing label. An experiment that goes wrong costs a `disk restore` instead of an install."
+        ),
+    )
+    snapshot.add_argument(
+        "--state-dir", required=True, help="state directory of the stopped guest (always explicit)"
+    )
+    snapshot.add_argument(
+        "--label",
+        required=True,
+        help="checkpoint name (letters, digits, . _ -; up to 64 characters; no leading dot)",
+    )
+    snapshot.add_argument("--lock-dir", metavar="DIR", help=LOCK_DIR_HELP)
+    snapshot.set_defaults(func=cmd_disk_snapshot)
+    snapshots = disk_commands.add_parser(
+        "snapshots", help="list the labelled raw-disk checkpoints in a guest's state directory"
+    )
+    snapshots.add_argument("--state-dir", required=True, help="state directory to inspect")
+    snapshots.set_defaults(func=cmd_disk_snapshots)
+    restore = disk_commands.add_parser(
+        "restore",
+        help="replace a stopped guest's raw disk with one of its labelled checkpoints",
+        description=(
+            "Reflink-copy <state-dir>/disk.snapshot-<label>.raw over <state-dir>/disk.raw. Verifies the "
+            "checkpoint against its recorded sha256 first, refuses a running guest, and refuses to "
+            "overwrite when the clone cannot be made (a full copy needs --allow-full-copy)."
+        ),
+    )
+    restore.add_argument(
+        "--state-dir", required=True, help="state directory of the stopped guest (always explicit)"
+    )
+    restore.add_argument("--label", required=True, help="checkpoint name to restore")
+    restore.add_argument(
+        "--allow-full-copy",
+        action="store_true",
+        help="copy the whole disk when a reflink clone is impossible instead of failing",
+    )
+    restore.add_argument("--lock-dir", metavar="DIR", help=LOCK_DIR_HELP)
+    restore.set_defaults(func=cmd_disk_restore)
     console = commands.add_parser("console", help="interact with a running guest through its QMP socket")
     console_commands = console.add_subparsers(dest="console_action", required=True)
     screendump = console_commands.add_parser("screendump", help="save the current VGA frame as a PPM image")

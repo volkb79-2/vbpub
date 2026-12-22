@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from nyxloom.session_extract import ExtractConfig
-from nyxloom.session_extract import lossless, sessions, stats
+from nyxloom.session_extract import lossless, sessions, stats, usage_records
 from nyxloom.session_extract.adapters import pi
 from nyxloom.session_extract.events import EventKind
 from nyxloom.session_extract.follow import JsonlSource
@@ -859,6 +859,27 @@ def test_pi_report_handles_record_and_message_summary_rows_and_renders_all_views
     assert stats.render_pi_call_ledger([row for row in rows if not row.pi_is_assistant]) == ""
 
 
+def test_pi_report_keeps_raw_message_projection_for_summary_roles(tmp_path):
+    path = _write(
+        tmp_path / "session.jsonl",
+        _header(),
+        {"type": "message", "message": {
+            "role": "compactionSummary", "summary": "Synthetic summary role.",
+            "model": "synthetic-model", "usage": {"input": 7, "output": 2},
+            "cost": {"input": 0.1, "total": 0.2},
+        }},
+    )
+
+    rows = stats.build_call_rows(path, fmt="pi")
+    summary = next(row for row in rows if "Synthetic summary role." in row.text_preview)
+
+    assert summary.model == "synthetic-model"
+    assert summary.pi_usage == {"input": 7, "output": 2}
+    assert summary.pi_cost == {"input": 0.1, "total": 0.2}
+    assert not summary.pi_is_assistant
+    assert summary.input_tokens == 0
+
+
 @pytest.mark.parametrize(
     ("usage", "key", "expected"),
     [
@@ -871,7 +892,12 @@ def test_pi_report_handles_record_and_message_summary_rows_and_renders_all_views
     ],
 )
 def test_pi_token_dimension_accepts_only_nonnegative_integers(usage, key, expected):
-    assert stats._pi_count(usage, key) == expected
+    projected = usage_records.pi_usage_record(1, {
+        "type": "message",
+        "message": {"role": "assistant", "usage": usage},
+    })
+    assert projected is not None
+    assert (projected.pi_usage or {}).get(key) == expected
 
 
 @pytest.mark.parametrize(
@@ -887,7 +913,12 @@ def test_pi_token_dimension_accepts_only_nonnegative_integers(usage, key, expect
     ],
 )
 def test_pi_cost_dimensions_keep_only_finite_numeric_values(cost, key, expected):
-    assert stats._pi_cost_value(cost, key) == expected
+    projected = usage_records.pi_usage_record(1, {
+        "type": "message",
+        "message": {"role": "assistant", "usage": {}, "cost": cost},
+    })
+    assert projected is not None
+    assert (projected.pi_cost or {}).get(key) == expected
 
 
 def test_pi_block_cost_stays_unknown_without_a_verified_currency(tmp_path):
@@ -908,4 +939,14 @@ def test_pi_block_cost_stays_unknown_without_a_verified_currency(tmp_path):
 
 
 def test_pi_cost_overflow_is_reported_as_unknown():
-    assert stats._pi_cost_value({"total": 10 ** 10000}, "total") is None
+    projected = usage_records.pi_usage_record(1, {
+        "type": "message",
+        "message": {
+            "role": "assistant", "usage": {},
+            "cost": {"total": 10 ** 10000, "input": 7},
+        },
+    })
+    assert projected is not None
+    assert projected.pi_cost == {"input": 7}
+    assert type(projected.pi_cost["input"]) is int
+    assert usage_records._cost(10 ** 10000) is None

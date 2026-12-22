@@ -6,6 +6,7 @@ the shell's wiring only.
 
 from __future__ import annotations
 
+import re
 import runpy
 import sys
 
@@ -135,3 +136,98 @@ def test_the_cli_module_entry_point_guard_runs(monkeypatch):
         runpy.run_module("agctl.cli", run_name="__main__")
 
     assert raised.value.code == 0
+
+
+def test_the_skills_verbs_are_registered_so_a_host_can_install_the_skill(capsys):
+    """The packaged skill is only useful if the CLI can install and check it.
+
+    A skill that exists as package data but has no verb is a file nobody installs: the
+    controller-handover skill lived in a checkout's `.claude/skills` and was invisible on
+    every other host for exactly that reason. This pins the verb's presence and its
+    mutating/read-only split, which is what `agctl skills install|check` promises.
+    """
+    assert agcli.build_cli(_ident()).run(argv=["skills", "--help"]) == 0
+    out = capsys.readouterr().out
+    for verb in ("install", "uninstall", "check", "list"):
+        assert verb in out
+
+
+def test_the_controller_handover_skill_ships_as_package_data():
+    """`skills install` reads `<package>/skills/<name>/SKILL.md` from the PACKAGE, not the tree.
+
+    The source tree and the installed wheel disagree in one specific way that matters here:
+    a file left out of package data is present in a checkout and absent from every install.
+    Reading it through the same importlib path the installer uses is the only check that
+    fails on that mistake.
+    """
+    from importlib import resources
+
+    entry = resources.files("agctl").joinpath("skills/controller-handover/SKILL.md")
+    assert entry.is_file(), "the skill must be present where the installer looks"
+    text = entry.read_text(encoding="utf-8")
+    assert text.startswith("---\nname: controller-handover\n")
+    # §3a must name the atomic verb: a skill that teaches the hand-assembled path is how
+    # the one-call verb stays unused (AGC-25).
+    assert "ctl compact" in text
+    # ... and that only proves it exists HERE. See the packaging test below for why an
+    # `is_file()` check under PYTHONPATH=src cannot fail on the mistake it names.
+
+
+def test_the_package_data_declaration_covers_every_shipped_data_file():
+    """The only witness that can FAIL on `file left out of package data`.
+
+    An `importlib.resources` read cannot do it from a source tree: with `PYTHONPATH=src` the
+    loader serves files from the directory whether or not setuptools would put them in a
+    wheel, so an `is_file()` assertion stays green with the declaration deleted (measured:
+    the whole test still passed with the defaults pattern removed from pyproject.toml). What is
+    actually load-bearing is the DECLARATION, so assert it directly and then hold it to what
+    the package really contains — a data file that no pattern matches is the defect AGC-7
+    and the skills item both had.
+    """
+    import glob
+    from pathlib import Path
+
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python < 3.11
+        import tomli as tomllib
+
+    root = Path(__import__("agctl").__file__).parent
+    declared = tomllib.loads((root.parent.parent / "pyproject.toml").read_text(encoding="utf-8"))[
+        "tool"]["setuptools"]["package-data"
+    ]["agctl"]
+    assert any("defaults" in pattern for pattern in declared), (
+        "the *.defaults.toml shipped defaults must be declared, or a wheel carries no default "
+        "layer (AGC-45)"
+    )
+    assert any("skills" in pattern for pattern in declared), "the agent skills must be declared"
+
+    # Every data file the package actually carries is covered by at least one pattern.
+    data_files = [
+        path
+        for path in glob.glob("**/*", root_dir=root, recursive=True)
+        if path.endswith((".toml", ".md"))
+    ]
+    assert data_files, "the package ships no data files, so this guard is looking at nothing"
+    for relative in data_files:
+        assert any(
+            Path(relative).match(pattern) for pattern in declared
+        ), f"{relative} is not matched by any declared package-data pattern"
+
+    # AGC-45's word: a rename is only whole when CONSUMERS.md and the package agree. Every
+    # packaged `.toml` path the guide prints must EXIST under the package and be matched by a
+    # declared pattern — that is what fails on a half-rename, and on a guide that still names
+    # a file the wheel no longer carries. (`test_cli_entry` is the seam AGC-7 established;
+    # this extends it instead of adding a parallel check.)
+    guide = (root.parent.parent / "docs" / "CONSUMERS.md").read_text(encoding="utf-8")
+    documented = {
+        match.split("/")[-1] for match in re.findall(r"src/agctl/[A-Za-z0-9_.-]+\.toml", guide)
+    }
+    assert documented, "CONSUMERS.md documents no packaged .toml path, so this checks nothing"
+    for name in sorted(documented):
+        assert (root / name).is_file(), (
+            f"CONSUMERS.md documents src/agctl/{name}, which the package does not carry"
+        )
+        assert any(Path(name).match(pattern) for pattern in declared), (
+            f"CONSUMERS.md documents src/agctl/{name}, which no package-data pattern ships"
+        )

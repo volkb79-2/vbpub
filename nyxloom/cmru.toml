@@ -206,11 +206,14 @@ released_at = "2026-11-05T10:16:12Z"
 age_source = "oci-image-created-fallback"
 tag = "26.13.0-slim"
 
-# This estate's own devcontainer image. Declare that fact under `.oci`; its target
-# uses a zero-day window by default, while an explicit target window can still override it.
+# This estate's own devcontainer image. CMRU's `internal = true` defaults to a
+# zero-day window, but keep the target-level zero explicit: the rolling input
+# must not acquire an age gate if that default changes. The test in
+# `tests/test_versions_image_pins.py` also pins this literal target-level key.
 [versions.targets."oci.mdt-base"]
 mode = "single"
 constraint = "*"
+age_window_days = 0
 
 [versions.targets."oci.mdt-base".oci]
 image = "ghcr.io/volkb79-2/mdt-cockpit-devcontainer"

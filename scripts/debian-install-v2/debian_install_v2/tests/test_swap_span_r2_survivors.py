@@ -599,7 +599,7 @@ def test_pre_benchmark_wipefs_action_is_dangerous(tmp_path):
     assert wipe.dangerous is True
 
 
-def test_four_field_fstab_swap_row_gets_both_boot_guards():
+def test_four_field_fstab_swap_row_gets_both_noauto_boot_guards():
     row = f"PARTUUID={PARTUUID} none swap sw"
 
     normalized = installer_module.Installer._swap_fstab_entry(row)
@@ -608,7 +608,7 @@ def test_four_field_fstab_swap_row_gets_both_boot_guards():
         f"PARTUUID={PARTUUID}",
         "none",
         "swap",
-        "sw,nofail,x-systemd.device-timeout=5s",
+        "sw,nofail,noauto",
     ]
 
 

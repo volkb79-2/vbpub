@@ -1084,6 +1084,8 @@ $ ciu clean --yes                   # in a managed worktree instance
 [INFO] Removed 2 network(s): myapp-abc123-network, myapp-dev-vault_default
 [SUCCESS] clean complete
 $ docker network ls | grep myapp-abc123   # → nothing; zero identity objects remain
+$ ciu clean --dir apps/vault --yes   # ONE stack: its containers/volumes/rendered files;
+                                     #        the sibling stacks keep their containers and volumes
 
 $ ciu clean --yes                   # in the MAIN workspace (no instance record)
 [INFO] kept: myapp-abc123-network (workspace network of the main workspace (devcontainer residence))
@@ -1449,6 +1451,62 @@ puts it back. `ciu clean --vanilla` removes it deliberately (that is a full
 reset); plain `ciu clean` preserves it. `ciu migrate --check` reports a
 `.gitignore` missing either entry.
 
+## 11c. Use a root without Docker, and without a cockpit (CIU-160, CIU-248)
+
+`DOCKER_GID` is no longer something you provide. It is the group of the Docker
+socket **this command will talk to**: the path in `DOCKER_HOST` when it is a
+`unix://` URI, else `/var/run/docker.sock`, else `/var/run/docker-host.sock`.
+There is nothing to export, nothing to copy from another host, and no `docker`
+group name is resolved — so a plain Debian host, a CI runner, or a devcontainer
+that is not the mdt cockpit all work without `mdt-docker` and without a cockpit.
+
+```bash
+# The gid follows the socket (docker's own default path here):
+DOCKER_HOST=unix:///var/run/docker.sock ciu env generate
+grep -n '^docker_gid' ciu.instance.generated.toml   # the derived value, recorded
+```
+
+`ciu.env` no longer carries the key, and `ciu env print` stops exporting it. A
+shell that needs the number for its own `docker run` reads it from the socket it
+mounts instead:
+
+```bash
+DOCKER_SOCK=${DOCKER_HOST#unix://}
+DOCKER_SOCK=${DOCKER_SOCK:-/var/run/docker.sock}
+GID=$(stat -c '%g' "$DOCKER_SOCK")
+```
+
+If an old `ciu.env` still exports `DOCKER_GID`, the value is **ignored** — one
+`[WARN] [CIU-160] … is IGNORED` on stderr says so when it disagrees.
+
+**A root that only renders and validates needs no socket at all.** Declare it in
+the root's own committed defaults, and `ciu env generate`, `ciu check` and
+`ciu up --dry-run` all work with no Docker anywhere:
+
+```toml
+# ciu.global.defaults.toml.j2
+[ciu]
+offline = true
+```
+
+That is the supported answer to the fresh-root trap: `.gitignore` ignores
+`ciu.env`, yet `ciu check` refuses a root with no identity — and generating that
+identity no longer needs Docker unless the root will start containers. A verb
+that DOES start containers refuses the `offline` placeholder and names
+`ciu env generate --online` (on a host that reaches a socket). The same
+declaration is what an offline gate lane needs (see
+[§12](#12-the-implementation-gate-assay-backed-s18)): no ambient variable and no
+host-specific gid in a tracked file.
+
+**Refusals you may meet, and what each one means:**
+
+| Refusal | What to do |
+|---|---|
+| `DOCKER_GID not found: no Docker socket exists at …` (three paths listed) | Point `DOCKER_HOST` at the socket this environment uses, or declare `[ciu] offline = true` if the root never starts a container |
+| `DOCKER_GID not found: … cannot be examined (PermissionError …)` | The path was found but your process may not `stat` it — fix the socket directory's permissions/mount, not the gid |
+| `[WARN] [CIU-160] DOCKER_GID=… is IGNORED` | You still export the removed input; unset it and re-`eval "$(ciu env print)"` from a fresh generate |
+| `[INFO] preparing this worktree without a Docker group id` | `ciu worktree create` prepared a checkout whose `docker_gid` is empty. Harmless for a render-only root; a later `ciu up` there refuses and names the same two escapes |
+
 ## 12. The implementation gate (Assay-backed, S18)
 
 CIU's implementation lane is judged by Assay installed from the **selected
@@ -1559,6 +1617,7 @@ tester-unified DinD setup. See
 ## 13. Read the per-stack status report (`ciu status --json`, S7.10, CIU-QOL-6)
 
 ```console
+$ ciu status --dir apps/vault --json    # ONE explicitly selected stack, same report shape
 $ ciu status --profile core --json
 {
   "schema_version": 1,
@@ -1762,6 +1821,44 @@ Rules worth knowing before you write one:
 - Your hook file is imported **exactly once** per `ciu check` run, even when
   it is declared at several hook points or by several stacks.
 
+### Keep the hook your defaults require (`required_hooks`, S9.1a)
+
+Your stack's hooks are read from the **merged** config, and an override
+replaces a list wholesale (`S3.3`). So a site that writes
+`[<root>.hooks] pre_secrets = []` drops the validator the shipped defaults
+declare — and the validator cannot report it, because its check runs inside
+the hook that was removed. The **defaults** close that hole by naming, per hook
+point, the hooks no override may remove:
+
+```toml
+# ciu.defaults.toml.j2 — the SHIPPED side declares what may not be removed
+[infra.required_hooks]
+pre_secrets = ["hooks/validate_edge.py"]
+
+[infra.hooks]
+pre_secrets = ["hooks/validate_edge.py"]
+```
+
+`ciu check` then refuses any merged config whose `[<root>.hooks]` list no longer
+contains one of those names, naming the hook and the point in the
+`hooks-required` stage; `ciu up` inherits the refusal through its own static
+preflight (S13.4c). Declare nothing and nothing changes — the table is opt-in
+on the defaults side.
+
+To **append** a hook, restate the whole list rather than truncating it — that
+is the same wholesale-replace rule, seen from the site's side:
+
+```toml
+# ciu.toml.j2 — the SITE override (plain TOML, never templated)
+[infra.hooks]
+pre_secrets = ["hooks/validate_edge.py", "hooks/site_extra.py"]
+```
+
+`["hooks/site_extra.py"]` on its own would be refused, and the refusal says
+which entry to keep. The requirement is read from the merged config, so an
+override that declares `[infra.required_hooks]` itself is deliberately
+re-policing the stack, not silently dropping a hook.
+
 ### The `--json` envelope
 
 ```console
@@ -1862,7 +1959,9 @@ Two things worth knowing before you wire it up:
 - **The copy is inert until you declare it.** `ciu init` writes the file; it
   does not add `[<root>.hooks].post_compose = ["./hooks/post_compose_db.py"]`
   to your stack's `ciu.defaults.toml.j2` — add that yourself, the same way
-  any other hook is declared (S9.1).
+  any other hook is declared (S9.1). If the defaults keep a validator in
+  `[<root>.required_hooks]`, that declaration is where its name belongs too
+  (see §14 above); a site override appends by restating the whole list.
 - **An unknown template name refuses before anything is written**, naming
   the bad name and the available list (exit 2); so does `--hooks` given with
   no `--stacks` to copy into. Like every other `ciu init` output file, a copy
@@ -2165,6 +2264,44 @@ the caller must provide the correct root explicitly. See
 > is not inside the intended CIU root. Scripts that run inside a checked-out
 > root need no environment setup: the marker walk derives the root directly.
 
+### 19a. Vendoring ciu in your own project root — do NOT touch your bootstrap (CIU-254, S1.1b)
+
+A bundle that installs ciu INSIDE its own root (the installer layout: a private
+venv under `<root>/current/venv`, your project's
+`<root>/stack/ciu.global.defaults.toml.j2`, and the installer's `<root>/stack/ciu`
+stub) no longer has to `cd` before invoking it. The CIU root is a DESCENDANT of
+whatever cwd the user happens to have, so the upward walk can never reach it;
+CIU now reads a **vendored anchor** instead, and that anchor is read by ciu
+itself, which is why your launcher and `bootstrap.sh` stay exactly as they are.
+
+What CIU does for that shape (S1.1b): it finds the INSTALL ROOT from
+`sys.prefix` — the nearest ancestor holding the installer's atomic `current`
+pointer or a `state.json` — and takes the CIU root as that install root itself,
+or as its **unique** immediate child carrying `ciu.global.defaults.toml.j2`. So:
+
+- keep exactly ONE CIU root as a direct child of the install root (a second one
+  makes the anchor ambiguous and it is deliberately not guessed);
+- do not pass `--root-folder` from the wrapper to make this work (it still
+  works if you want it, and it always wins); you do not need it;
+- do not rely on `sys.argv[0]` or on the stub carrying your root: the stub is
+  caller-owned, and CIU never reads a root from it.
+
+If your installer would rather state the root explicitly, write ONE line — the
+absolute CIU root — into `<venv>/.ciu-root` (the venv `sys.prefix` names). CIU
+prefers that marker over the derivation. Nothing in this repository writes one
+today: it is an opt-in, and a marker that is stale, relative, unreadable or
+naming a non-root is ignored silently (it never turns a working case into a
+refusal), with the refusal naming that it was seen and ignored.
+
+What still refuses, unchanged: a PLAIN installed wheel (no marker, no installer
+layout) invoked from a directory with no CIU root above it. That refusal keeps
+its exact text so an operator can diagnose it in one step — and it gains one
+clause naming the ignored anchor when one was present.
+
+> **Relative `--dir` (CIU-228).** `--dir` resolves against your cwd, once,
+> never against `--root-folder`. From `<root>/sub`, `--dir apps/one` names
+> `<root>/sub/apps/one`; use `--dir ../apps/one` to reach the root's stack.
+
 ---
 
 ## 20. Move a hook's secret-shaped `[state]` value onto `persist: "secret"` (S9.4a / S3.4a, CIU-P46, ciu 7.9.0) — BREAKING
@@ -2360,6 +2497,11 @@ generated from that registration and `docs/cli-surface.json` + SPEC S10.8 export
 - Diagnostics lead with `[ERROR] …`, then the headline and usage; help screens start with the headline.
 - `ciu doctor [--check NAME] [--json]` verifies the environment; `ciu skills install|check|list|uninstall`
   manages the agent skills the wheel ships (re-run `install` after every upgrade).
+- One selection rule for `--dir` (CIU-246 / CIU-242): **an explicit `--dir` selects that one
+  stack on every verb** (`up`, `down`, `clean`, `status`), and is never refused because the active
+  profile omits it. The profile governs only invocations that name no path — so the `--dir` that
+  started a stack is also the `--dir` that stops it, cleans it and reports it. What may be
+  REMOVED is unchanged: teardown is still ownership-filtered (CIU-193).
 - Install order: `cli-extended` (a released wheel, published on GitHub Releases only) before `ciu`
   (`--no-index --find-links` or `--no-deps`); `get.py` already hoists it.
 
@@ -2679,15 +2821,20 @@ The installer holds `/run/lock/ciu-enroll-authorized-keys.lock` across
 authorized-keys reads, checks and writes; ordinary enrollment does not read CIU
 ownership state. This lock serializes CIU writers only. The installing root
 host must have `/run/lock` and its parent directories available as real,
-root-owned directories not writable by group or other users, and must be able
-to create/use the root-owned mode-`0600` lock file. Lock acquisition retries
+root-owned directories that are either not writable by group or other users or
+protected by the sticky bit, and must be able to create/use the root-owned
+mode-`0600` lock file. An ordinary `/run/lock` is mode `1777` — sticky and
+world-writable — and is ACCEPTED, because the sticky bit stops another user
+from unlinking or replacing a file they do not own; a world-writable directory
+WITHOUT the sticky bit is refused. Lock acquisition retries
 nonblocking for at most 10 seconds before refusing with the lock path and
 recovery advice. Before atomic replacement,
 the restricted writer rechecks the original file identity and contents as its
 last step before `os.replace`. The target account owns `.ssh` and may edit
 `authorized_keys` without taking CIU's lock; an outside write between the
-final check and atomic replacement can be lost. CIU does not claim to exclude
-or preserve such an outside write. A restricted add or rotation records a
+final check and atomic replacement can be lost (a possible lost update). CIU
+does not claim to exclude or preserve such an outside write. A restricted add
+or rotation records a
 prepared transaction before changing `authorized_keys`, then commits state;
 retries recover either side by exact hashes. Removal persists its pending
 record before replacement.
@@ -2706,3 +2853,225 @@ marker or fixed restricted-command-shape line, recorded or not. It names the
 line and leaves the file unchanged. Use the printed target-side `remove-restricted` command to remove a
 recorded restricted key; it leaves general enrollment keys and every other
 line in place.
+
+## 28. Convert an existing compose stack, and run an offline lane (CIU-244, CIU-248)
+
+The full walkthrough — the two SOURCE files, the source-vs-generated table, a
+complete three-service example (web + Postgres + a one-shot init hook), the
+`[GOVERNANCE]` line, loopback `ports:`, and the `{% if deploy is defined %}`
+guard — is [ADOPT-EXISTING-STACK.md](ADOPT-EXISTING-STACK.md). Start there when
+you are converting a `docker-compose.yml`; this entry is the pasteable summary.
+
+```bash
+# in the converted stack directory
+ciu env generate
+ciu check --dir .                 # static, side-effect-free
+ciu up  --dir . --dry-run         # read the [GOVERNANCE] ... line it prints
+ciu up  --dir . --healthcheck
+ciu down --dir .
+```
+
+Never edit `ciu.toml` / `ciu.compose.yml` (both GENERATED and rewritten on
+every render). A directory holding only those is a RENDERED-ONLY stack and
+`ciu check` refuses it by name, telling you which source file is missing.
+
+### The offline lane (a CI container with no Docker socket)
+
+A root whose lane only renders, validates and runs unit tests declares it once,
+in its own committed config:
+
+```toml
+[ciu]
+offline = true
+```
+
+Then, with **no Docker socket, no `docker` group and no `DOCKER_GID`**:
+
+```bash
+ciu env generate                  # works: writes DOCKER_GID as the placeholder "offline"
+ciu check                         # validates everything (S2.2 is unchanged)
+ciu render                        # byte-identical whether or not a socket exists
+```
+
+What is suppressed is the daemon SIDE EFFECT — the network create, the
+devcontainer attach and the TLS probe — never the validation: an empty
+`DOCKER_NETWORK_INTERNAL` is still the S2.2 hard failure.
+
+Consequences, exactly:
+
+- `DOCKER_GID` is written as `offline`; a value copied out of this checkout
+  cannot mount a socket under a wrong group. A verb that STARTS containers
+  refuses it (`ciu up` exits 3 naming the remedy).
+- `ciu up --dry-run` on any root creates nothing: no network, no TLS probe,
+  no hostdir (CIU-227). The pure case, `--render-toml`, writes no runtime state
+  at all.
+- A project that also needs a host lane keeps the declaration and derives a
+  real identity on the host, explicitly:
+
+```bash
+ciu env generate --online         # per-invocation flag: never ambient, never a default
+```
+
+- A root WITHOUT the declaration keeps today's behaviour: no socket and no
+  `docker` group is a hard `DOCKER_GID not found` refusal. The declaration,
+  not the environment, is what changes the behaviour, and the witness asserts
+  both directions so they cannot collapse.
+
+For the reasoning (why not an ambient variable, why not `CIU_TEST_SUITE`, why
+the gid is never derived), see
+[DESIGN-GUIDE — Why the offline declaration is a root property](DESIGN-GUIDE.md#why-the-offline-declaration-is-a-root-property-ciu-248).
+
+## 29. Render a named operational mode — `ciu up --mode <name>` (CIU-249)
+
+A **mode** is *which files get rendered* for a stack: a name for one operational
+state of the same stack (a one-time `init`, a repeatable `configure`, a reduced
+`normal`), declared by the CONSUMER and rendered by ciu. ciu interprets no
+domain meaning — the mode's name, its templates and its environment are yours.
+
+**Declare the modes in your root's own committed global config.** They live
+under `[deploy]` — the table that already owns named deployment parameter sets
+(`[deploy.profiles]` is which stacks run here, `[deploy.layouts]` is which hosts
+get which bundles; a mode is which file set a stack renders):
+
+```toml
+[deploy]
+project_name = "myapp"
+environment_tag = "dev"
+network_name = "$DOCKER_NETWORK_INTERNAL"
+log_level = "INFO"
+default_mode = "normal"          # what a bare `ciu up` renders
+
+[deploy.modes.normal]
+compose_templates = []           # base template only
+
+[deploy.modes.init]
+compose_templates = ["ciu.compose.init.yml.j2"]
+env_overrides = { MYAPP_INSTALL_GATE = "1" }
+repeat = "refuse"                # one-time: a repeat of this mode REFUSES
+
+[deploy.modes.configure]
+compose_templates = ["ciu.compose.configure.yml.j2"]
+```
+
+Then, in the STACK's own directory, put the templates the mode names next to
+the base `ciu.compose.yml.j2`. They are ordinary Jinja compose templates
+rendered with the same guarded context as the base one, and they merge over it
+as **real Compose overlays** (`-f` files, the same mechanism CIU already uses
+for `.ciu/ciu.compose.overlay.yml`). A mode can also name a plain (non-Jinja)
+compose fragment:
+
+```jinja
+{# applications/app/ciu.compose.init.yml.j2 — the init-only file set #}
+services:
+  installer:
+    image: {{ app.image_name }}:{{ app.image_tag }}
+    environment:
+      - MYAPP_URL={{ env.PUBLIC_URL }}
+      # the mode's own declared fact is visible to the template:
+      - MYAPP_GATE={{ env.MYAPP_INSTALL_GATE }}
+    labels:
+      - ciu.mode={{ ciu.mode.name }}
+```
+
+Run it — the same flag on **both** `ciu up` paths:
+
+```bash
+ciu up                              # renders [deploy] default_mode (here: normal)
+ciu up --mode init                  # renders the init file set
+ciu up --dir applications/app --mode init   # the single-stack path, same mode
+ciu up --mode reinstall             # refuses, naming normal / init / configure
+```
+
+What each mode changes in the compose invocation:
+
+```bash
+# mode "init":   -f ciu.compose.yml -f .ciu/rendered/ciu.compose.init.yml -f .ciu/ciu.compose.overlay.yml
+# mode "normal": -f ciu.compose.yml                                     -f .ciu/ciu.compose.overlay.yml
+```
+
+The mode's overlays merge **after** the base render and **before** every
+CIU-generated fragment, so CIU's secrets, configfile mounts, governance,
+ownership labels and gitdir mount always win.
+
+**Three facts to rely on:**
+
+- A mode template is **opt-in per stack**: a selected stack that does not carry
+  the named file keeps its base render, and CIU prints one `[CIU-249]` INFO
+  line about it. Nothing is silently skipped.
+- `env_overrides` are applied to the process environment for that invocation
+  only and restored afterwards (`{{ env.MYAPP_INSTALL_GATE }}` above).
+- A base template can branch on the mode **today** without `{% include %}`:
+  `{% if ciu.mode.name == 'init' %}` (with `ciu.mode.repeat` available too).
+  Use `{% if ciu.mode is defined %}` in a template that must also work in a
+  root that declares no modes — and note that `ciu.mode` and the mode's
+  `env_overrides` reach the stack TOML, compose, configfile and hook renders,
+  not the global config render (which necessarily runs before the declaration
+  it is reading).
+
+**The mode is a lifecycle fact, not a one-shot flag.** CIU records which mode
+a stack last COMPLETED in `<stack>/.ciu/mode-record.json` (a file, not a
+container) and acts on it in two ways:
+
+- **It refuses to repeat a finished one-time install.** `repeat = "refuse"` on
+the `init` mode means "this must never run again after it succeeded". A second
+`ciu up --mode init` on that stack refuses with exit 2, names the completed
+mode, its timestamp and the record, and names `ciu down` as the remedy. A mode
+declared `"allow"` (the default) is never refused, and neither is a mode that
+never completed on that stack — so a failed install is retryable.
+- **A mode change owns its residue.** `docker compose up -d` reconciles only the
+services the NEW render selects, so the previous mode's one-shot init container
+survives it, exited and still pinning the project's named volumes (CIU-3). On a
+mode CHANGE, `ciu up` removes exactly those containers — the ones in this stack's
+compose project whose service the new render no longer declares — within this
+checkout's ownership (the CIU-141/CIU-193 label proof). A `ciu run` one-shot is
+never touched, and another checkout's container is reported and left running.
+
+```bash
+ciu up --mode init                    # the one-time install; recorded on success
+ciu up --mode init                    # REFUSES now: 'init' already COMPLETED … run `ciu down`
+ciu up --mode configure               # a DIFFERENT mode: reconciles, no refusal
+ciu up                                # renders [deploy] default_mode, and PRINTS the last completed mode
+```
+
+**Which flow gets which shape** (the rule the operator decided 2026-12-17:
+reconcile is general, a deny exists only for a repeat of a completed
+`repeat = "refuse"` mode):
+
+| your flow | what CIU does | why |
+|---|---|---|
+| `--mode init` on a root whose init ALREADY SUCCEEDED (`repeat = "refuse"`) | REFUSE, naming the completed mode and `ciu down` | a one-time install must never re-run; this is the only genuinely non-repeatable operation |
+| `--mode init` → `--mode configure` → bare `up` on ONE root (the wp-aio adoption flow) | RECONCILE | each step is a DIFFERENT mode. Denying would force a full `down --volumes` between steps and destroy the very volume `init` just created — the flow becomes impossible. Reconcile removes the previous mode's one-shots and lets the next step run |
+| switching one long-running mode to another on a live root | RECONCILE | the stack keeps running, the new render's services start, the services the new render no longer selects stop. A deny here taxes every deliberate mode change with a full teardown |
+| re-running `up` with the SAME mode on an already-running stack | neither — ordinary reconcile | not a mode transition at all; `up` reconciles as it does today, and no new refusal applies |
+
+**Do not expect a mode change to need a teardown.** If CIU denied every mode
+change while the stack runs, every `init` → `configure` step would cost a
+`ciu down --volumes`: the data `init` created is destroyed before `configure`
+can use it, and a long-running stack would go dark for every deliberate switch.
+That is the concrete harm the narrow deny avoids.
+
+**Your bare `ciu up` never silently reselects a mode.** It prints the last
+completed mode and renders the declared `default_mode` (or no mode at all):
+reselecting a completed `refuse` mode would re-run the install the refusal
+forbids, and reselecting any other recorded mode would make `up` depend on
+state instead of on your config.
+
+**`clean` is still the volume backstop, in any mode.** `ciu down`/`--stop` keep
+the mode record (they stop containers; they do not uninstall). `ciu clean` and
+`ciu up --reset` remove it together with the stack's volumes and rendered
+configuration — because a stack whose data is gone must be installable again.
+A mode cannot hide anything from `clean`: a mode is an extra `-f` overlay, so it
+changes services but never the compose project, and clean's volume passes key on
+exactly that project name (including the CIU-43 labelled pass that catches
+named volumes carrying the bare project prefix).
+
+**Reading the declaration is not optional.** A malformed mode table — an
+unknown key, a non-`allow`/`refuse` `repeat`, a template name that is absolute
+or contains `..`, an `env_overrides` value that is not a string, or a
+`default_mode` naming no declared mode — refuses on every render path with an
+`[CIU-249]` message, before any Docker work. A mode record that exists and
+cannot be read refuses the mode it would protect (remove the file, or run
+`ciu clean`, to reset that stack's mode memory).
+
+Why the shape is this shape (and the alternatives rejected):
+[DESIGN-GUIDE — why a completed one-time mode is the only refusal](DESIGN-GUIDE.md#why-a-completed-one-time-mode-is-the-only-refusal-ciu-249).

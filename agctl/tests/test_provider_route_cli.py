@@ -21,6 +21,8 @@ from cli_extended import CliFailure
 
 from agctl import cli as agcli
 from agctl import config as ag_config
+from agctl import providers as ag_providers
+from agctl import routes as ag_routes
 
 SENTINEL = "sentinel-credential-value-that-must-never-be-printed"
 
@@ -193,16 +195,24 @@ def test_an_empty_registry_option_value_is_a_usage_error(capsys):
 # ---------------------------------------------------------------- `agctl providers`
 
 
-def test_a_missing_provider_registry_refuses_naming_the_path(tmp_path):
+def test_with_no_live_provider_file_the_shipped_default_is_read_and_the_warning_names_it(
+    tmp_path, capsys
+):
+    # AGC-45's LAST layer: the wheel's `providers.defaults.toml`. A fresh install must run on
+    # it, and a host that believes it configured something it never did must see the warning.
     home = _home(tmp_path)
     (home / "providers.toml").unlink()
 
-    with pytest.raises(ag_config.ConfigError) as raised:
-        agcli.providers_view(_args(), FakeRuntime(), config=_config(tmp_path), env={})
+    runtime = FakeRuntime()
+    assert agcli.providers_view(_args(), runtime, config=_config(tmp_path), env={}) == 0
 
-    assert str(home / "providers.toml") in str(raised.value)
-    assert "does not exist" in str(raised.value)
-    assert raised.value.exit_code == 2
+    rendered = str(runtime.output.last)
+    assert "provider openai-codex" in rendered
+    assert "provider opendesign" in rendered
+    default = pathlib.Path(ag_providers.__file__).parent / "providers.defaults.toml"
+    err = capsys.readouterr().err
+    assert str(default) in err, "the warning must NAME the shipped default it used"
+    assert "SHIPPED DEFAULT" in err
 
 
 def test_the_providers_view_labels_documented_effort_and_credential_readiness_separately(tmp_path):
@@ -282,6 +292,47 @@ api_dialect = "openai-compatible"
     text = str(runtime.output.last)
     assert "provider solo" in text
     assert "openai-codex" not in text
+
+
+def test_the_config_dir_file_is_what_the_verb_reads_when_it_agrees_with_nothing_else(
+    tmp_path, capsys
+):
+    # AGC-45, witness 1 at the VERB boundary. `~/.config/agctl/providers.toml` and the legacy
+    # `$CONTROLLER_HOME/providers.toml` disagree; the live-config home must decide, and the
+    # legacy file must be named on stderr. Before this change the verb never looked in
+    # `~/.config/agctl/` at all — the file below was ignored in silence.
+    home = _home(tmp_path)
+    live = tmp_path / "xdg" / "agctl"  # `$XDG_CONFIG_HOME/agctl/`, the XDG rule
+    live.mkdir(parents=True)
+    (live / "providers.toml").write_text(
+        """
+schema_version = 2
+
+[[provider]]
+id = "from-config"
+kind = "openai-compatible"
+api_dialect = "openai-compatible"
+""",
+        encoding="utf-8",
+    )
+
+    runtime = FakeRuntime()
+    assert (
+        agcli.providers_view(
+            _args(),
+            runtime,
+            config=_config(tmp_path),
+            env={"XDG_CONFIG_HOME": str(tmp_path / "xdg")},
+        )
+        == 0
+    )
+
+    rendered = str(runtime.output.last)
+    assert "provider from-config" in rendered
+    assert "provider openai-codex" not in rendered, "the legacy file must NOT be what it read"
+    err = capsys.readouterr().err
+    assert str(home / "providers.toml") in err, "the warning must NAME the shadowed legacy file"
+    assert str(live / "providers.toml") in err
 
 
 def test_the_providers_json_view_carries_its_schema_and_never_a_credential_value(tmp_path):
@@ -377,16 +428,21 @@ def test_the_routes_view_marks_every_effort_as_the_routes_own_stated_choice(tmp_
     assert "gpt-6.2-sol" in text
 
 
-def test_a_missing_route_registry_refuses_naming_the_path(tmp_path):
+def test_with_no_live_route_file_the_shipped_default_is_read_and_the_warning_names_it(
+    tmp_path, capsys
+):
     home = _home(tmp_path)
     (home / "routes.toml").unlink()
 
-    with pytest.raises(ag_config.ConfigError) as raised:
-        agcli.routes_view(_args(), FakeRuntime(), config=_config(tmp_path))
+    runtime = FakeRuntime()
+    assert agcli.routes_view(_args(), runtime, config=_config(tmp_path)) == 0
 
-    assert str(home / "routes.toml") in str(raised.value)
-    assert "does not exist" in str(raised.value)
-    assert raised.value.exit_code == 2
+    rendered = str(runtime.output.last)
+    assert "route impl-github2-luna" in rendered
+    default = pathlib.Path(ag_routes.__file__).parent / "routes.defaults.toml"
+    err = capsys.readouterr().err
+    assert str(default) in err, "the warning must NAME the shipped default it used"
+    assert "SHIPPED DEFAULT" in err
 
 
 def test_a_named_routes_file_is_resolved_against_the_providers_file_beside_it(tmp_path):
@@ -693,15 +749,16 @@ def test_the_readme_documents_the_two_registries_among_its_verbs():
 
     assert "agctl providers" in text
     assert "agctl routes" in text
-    # The samples are named as a starting point, and each named sample really exists: a reader
-    # who follows the README's own install step must not hit a missing file.
+    # The shipped defaults are named, and each named file really exists: a reader who follows
+    # the README's own precedence list must not hit a missing file (AGC-45).
     from agctl import providers as provider_registry
 
     seeds = pathlib.Path(provider_registry.__file__).parent
-    assert "providers.sample.toml" in text
-    assert "routes.sample.toml" in text
-    assert (seeds / "providers.sample.toml").is_file()
-    assert (seeds / "routes.sample.toml").is_file()
+    assert "providers.defaults.toml" in text
+    assert "routes.defaults.toml" in text
+    assert "~/.config/agctl/" in text
+    assert (seeds / "providers.defaults.toml").is_file()
+    assert (seeds / "routes.defaults.toml").is_file()
 
 
 def test_every_relative_link_in_the_three_documents_resolves():
@@ -716,6 +773,14 @@ def test_every_relative_link_in_the_three_documents_resolves():
     for document, base in documents.items():
         broken = [link for link in _relative_links(document.read_text(encoding="utf-8")) if not (base / link).exists()]
         assert broken == [], f"{document.name} links to absent path(s): {broken}"
+
+
+def test_claude_adapter_readme_anchor_resolves_to_its_design_section():
+    readme = (DOCS.parent / "README.md").read_text(encoding="utf-8")
+    design = (DOCS / "DESIGN-GUIDE.md").read_text(encoding="utf-8")
+
+    assert "docs/DESIGN-GUIDE.md#claude-session-adapter" in readme
+    assert "### Claude session adapter" in design.splitlines()
 
 
 def test_the_link_checker_reports_a_target_that_does_not_exist():

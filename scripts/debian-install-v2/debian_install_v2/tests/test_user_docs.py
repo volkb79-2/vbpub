@@ -6,13 +6,16 @@ from dataclasses import fields
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from debian_install_v2 import layout_policy
 from debian_install_v2.config import (
+    BTRFS_SCHEMA_VERSION,
     CLOUD_INIT_CLEANUP_MODES,
     SCHEMA_VERSION,
     SUPPORTED_SCHEMA_VERSIONS,
     Config,
     load_config,
 )
+from debian_install_v2.customscript import build_customscript_bundle
 from debian_install_v2.profiles import list_builtin_profiles, load_builtin_profile
 
 
@@ -140,6 +143,66 @@ def test_released_profile_files_parse_with_loader_and_are_named_in_user_docs():
         assert profile.get("schema_version") == SCHEMA_VERSION
         load_config(raw_json=json.dumps(profile))
         assert f"`{profile_id}`" in text
+
+
+EXAMPLES = PROJECT / "examples"
+
+
+def test_committed_examples_load_and_a_btrfs_root_one_is_carried():
+    """An ISO-installed btrfs root needs schema 2, which no shipped profile is.
+
+    The released profiles are deliberately schema 1 (they keep their legacy ext4
+    meaning) and a btrfs root REFUSES schema 1 by name, so without a committed
+    example the only correct shape lived in a fenced Markdown block that no
+    tooling can consume and no run can be driven from. This pins that one.
+    """
+    files = sorted(EXAMPLES.glob("*.json"))
+    assert files, f"no committed example configs under {EXAMPLES}"
+    btrfs_root = 0
+    for path in files:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        config = load_config(raw_json=json.dumps(data))
+        is_iso_btrfs = config.schema_version == BTRFS_SCHEMA_VERSION and path.name.startswith("iso-btrfs")
+        # root_fs is only named for the example that IS a btrfs root. Asserting
+        # the btrfs contract for every file would refuse a future, legitimate
+        # schema-1 ext4 example with btrfs_config_requires_schema_version_2 —
+        # the test would pin this file instead of the rule it documents.
+        layout_policy.disk_spec(
+            data["partitioning"],
+            root_fs="btrfs" if is_iso_btrfs else None,
+            schema_version=config.schema_version,
+            swap_policy=config.swap_policy,
+            swap_partition_count=config.swap_partition_count,
+            run_io_benchmark=config.run_io_benchmark,
+        )
+        if is_iso_btrfs:
+            btrfs_root += 1
+            # `root: "*"` is what makes this the ISO-installed mode. The rollback
+            # installer leaves the disk tail free on purpose so v2 can grow the
+            # root into it (`poc/install-btrfs.sh:29`), and `_root_policy` derives
+            # "resize" from anything but `keep`. A FIXED root size is the shape
+            # this must exclude: disk_spec ACCEPTS `root: 40` on btrfs (a btrfs
+            # root "owns the same disk plan as ext4"), and v2 would then grow the
+            # ISO's root to 40 GiB, consuming the tail the data and swap
+            # partitions are supposed to get. `keep` is also rejected by design:
+            # it would leave the tail unused, defeating the reservation.
+            # `reserve_gb` is NOT asserted: a reserve is legitimately accepted on
+            # btrfs, so pinning its absence would pin this file rather than the
+            # mode.
+            assert data["partitioning"].get("root") == "*", path
+            # The filename promises an `@cow` volume, so the file must carry one.
+            # `data.kind: none` is a valid plan and would pass every check above,
+            # leaving an example whose name claims something its body does not
+            # describe.
+            volumes = (data["partitioning"].get("data") or {}).get("volumes") or []
+            assert data["partitioning"]["data"]["kind"] == "subvolumes", path
+            assert any(v.get("name") == "@cow" and v.get("mount") == "/srv/cow" for v in volumes), path
+            # An example that cannot produce a bundle is not runnable, which is
+            # the whole point of committing one. `retain_controller_ssh_key: true`
+            # without a key REFUSES outright (`customscript.py`), so the
+            # documented placeholder route is the only one that works here.
+            build_customscript_bundle(config, controller_ssh_placeholder=True)
+    assert btrfs_root == 1, "exactly one ISO-btrfs example must be carried"
 
 
 def _slug(heading: str) -> str:

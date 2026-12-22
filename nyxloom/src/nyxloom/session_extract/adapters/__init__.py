@@ -16,7 +16,9 @@ ADAPTERS: list[ModuleType] = [claude_code, codex, codex_exec, opencode, pi, reas
 
 
 class DetectionError(ValueError):
-    pass
+    def __init__(self, message: str, *, ambiguous: bool = False) -> None:
+        super().__init__(message)
+        self.ambiguous = ambiguous
 
 
 def get_adapter(fmt: str) -> ModuleType:
@@ -39,5 +41,7 @@ def detect(path: Path) -> ModuleType:
         )
     names = ", ".join(a.name for a in matches)
     raise DetectionError(
-        f"{path} looks like more than one known format ({names}); pass --format explicitly"
+        f"{path} matches more than one known format ({names}); "
+        "pass --format explicitly",
+        ambiguous=True,
     )

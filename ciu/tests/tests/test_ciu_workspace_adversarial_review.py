@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import builtins
 import subprocess
+from subprocess import TimeoutExpired
 from contextlib import contextmanager, nullcontext
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
@@ -141,7 +142,7 @@ def test_context_for_root_refuses_root_outside_discovered_git_family(monkeypatch
 
 def test_committed_root_and_marker_validation_fail_closed(monkeypatch, tmp_path):
     fail = subprocess.CompletedProcess([], 1, stdout="", stderr="bad ls-tree")
-    monkeypatch.setattr(workspace.subprocess, "run", lambda *args, **kwargs: fail)
+    monkeypatch.setattr(workspace.procutil, "run_cmd", lambda *args, **kwargs: fail)
     with pytest.raises(workspace.CiuWorkspaceError, match="cannot inspect"):
         workspace.discover_committed_roots(tmp_path)
 
@@ -151,9 +152,22 @@ def test_committed_root_and_marker_validation_fail_closed(monkeypatch, tmp_path)
         (subprocess.CompletedProcess([], 0, stdout=b"\xff", stderr=b""), "not UTF-8"),
         (subprocess.CompletedProcess([], 0, stdout=b"# comment\n", stderr=b""), "no TOML table"),
     ):
-        monkeypatch.setattr(workspace.subprocess, "run", lambda *args, result=result, **kwargs: result)
+        monkeypatch.setattr(workspace.procutil, "run_cmd", lambda *args, result=result, **kwargs: result)
         with pytest.raises(workspace.CiuWorkspaceError, match=message):
             workspace._validate_committed_marker(tmp_path, "HEAD", "ciu.global.defaults.toml.j2")
+
+
+def test_git_reads_report_an_unanswered_query_as_a_failed_probe(monkeypatch, tmp_path):
+    def timed_out(argv, **kwargs):
+        raise TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(workspace.procutil, "run_cmd", timed_out)
+
+    with pytest.raises(workspace.CiuWorkspaceError, match="did not answer within 30s"):
+        workspace.discover_committed_roots(tmp_path)
+    # The byte-preserving marker read has the same bound and keeps bytes:
+    with pytest.raises(workspace.CiuWorkspaceError, match="cannot read marker"):
+        workspace._validate_committed_marker(tmp_path, "HEAD", "marker.toml.j2")
 
 
 def test_committed_root_errors_preserve_stderr_and_subprocess_contract(monkeypatch, tmp_path):
@@ -166,19 +180,18 @@ def test_committed_root_errors_preserve_stderr_and_subprocess_contract(monkeypat
         calls.append((args, kwargs))
         return result
 
-    monkeypatch.setattr(workspace.subprocess, "run", run)
+    monkeypatch.setattr(workspace.procutil, "run_cmd", run)
     with pytest.raises(workspace.CiuWorkspaceError, match="stderr-detail"):
         workspace.discover_committed_roots(tmp_path)
     assert calls[0][1] == {
-        "cwd": tmp_path.resolve(),
-        "text": True,
-        "capture_output": True,
-        "check": False,
+        "cwd": str(tmp_path.resolve()),
+        "timeout": workspace._GIT_READ_TIMEOUT_SECONDS,
+        "binary": False,
     }
 
     calls.clear()
     valid = subprocess.CompletedProcess([], 0, stdout=b"[ciu]\n", stderr=b"")
-    monkeypatch.setattr(workspace.subprocess, "run", lambda *args, **kwargs: valid)
+    monkeypatch.setattr(workspace.procutil, "run_cmd", lambda *args, **kwargs: valid)
     workspace._validate_committed_marker(
         tmp_path, "HEAD", "ciu.global.defaults.toml.j2"
     )
@@ -192,28 +205,27 @@ def test_committed_root_errors_preserve_stderr_and_subprocess_contract(monkeypat
         marker_calls.append((args, kwargs))
         return valid
 
-    monkeypatch.setattr(workspace.subprocess, "run", marker_run)
+    monkeypatch.setattr(workspace.procutil, "run_cmd", marker_run)
     workspace._validate_committed_marker(
         tmp_path, "HEAD", "ciu.global.defaults.toml.j2"
     )
     assert marker_calls[0][1] == {
-        "cwd": tmp_path.resolve(),
-        "text": False,
-        "capture_output": True,
-        "check": False,
+        "cwd": str(tmp_path.resolve()),
+        "timeout": workspace._GIT_READ_TIMEOUT_SECONDS,
+        "binary": True,
     }
 
 
 def test_tracked_blob_checks_both_git_type_outcomes(monkeypatch, tmp_path):
     monkeypatch.setattr(
-        workspace.subprocess,
-        "run",
+        workspace.procutil,
+        "run_cmd",
         lambda *args, **kwargs: subprocess.CompletedProcess([], 0, stdout="blob", stderr=""),
     )
     assert workspace._tracked_blob(tmp_path, "HEAD", "file") is True
     monkeypatch.setattr(
-        workspace.subprocess,
-        "run",
+        workspace.procutil,
+        "run_cmd",
         lambda *args, **kwargs: subprocess.CompletedProcess([], 1, stdout="blob", stderr=""),
     )
     assert workspace._tracked_blob(tmp_path, "HEAD", "file") is False
@@ -226,13 +238,12 @@ def test_tracked_blob_preserves_binary_git_probe_contract(monkeypatch, tmp_path)
         calls.append((args, kwargs))
         return subprocess.CompletedProcess([], 0, stdout="blob", stderr="")
 
-    monkeypatch.setattr(workspace.subprocess, "run", run)
+    monkeypatch.setattr(workspace.procutil, "run_cmd", run)
     assert workspace._tracked_blob(tmp_path, "HEAD", "file") is True
     assert calls[0][1] == {
-        "cwd": tmp_path.resolve(),
-        "text": True,
-        "capture_output": True,
-        "check": False,
+        "cwd": str(tmp_path.resolve()),
+        "timeout": workspace._GIT_READ_TIMEOUT_SECONDS,
+        "binary": False,
     }
 
 
@@ -559,6 +570,13 @@ def _create_setup(monkeypatch, tmp_path, *, roots, materialize=True, failure=Non
         workspace_lock=lambda _common_dir: nullcontext(),
     )
     monkeypatch.setattr(worktree, "_allocation_lock", lambda _root: nullcontext())
+    # CIU-247: this fake checkout carries no Git repository, so the judged
+    # checkout's own HEAD cannot be enumerated; the allocation set is the
+    # whole answer here (real-git fixtures in test_ciu_worktree.py and
+    # test_ciu_247_nested_root_later_commit.py exercise that path).
+    monkeypatch.setattr(
+        worktree, "_own_checkout_committed_roots", lambda *_args: None
+    )
     monkeypatch.setattr(worktree, "_ciu_root_offset", lambda _root: Path("."))
     monkeypatch.setattr(worktree, "primary_worktree_root", lambda _root: primary)
     monkeypatch.setattr(worktree, "find_instance_record", lambda *_args, **_kwargs: None)

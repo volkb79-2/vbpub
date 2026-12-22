@@ -984,6 +984,63 @@ importing an unsafe hook, so import-time side effects are skipped too. This is
 an explicit hook-author contract, not an inference from a function name or
 its return value.
 
+## Why the defaults lock hook NAMES (CIU-226)
+
+A stack's hook lists are read from the merged config, so a site override that
+writes `[<root>.hooks] pre_secrets = []` removes the shipped validator, and
+nothing reports it: the validator's own `validate_config` runs *inside* the
+hook the override removed. The stack cannot defend itself, so the defence has
+to come from somewhere the override is not replacing. The defaults name, per
+hook point, the hooks an override may not drop (`[<root>.required_hooks]`),
+and `ciu check` refuses a merged config that no longer declares one — naming
+the hook and the point rather than "a required hook is missing".
+
+Three shapes were weighed.
+
+1. **A lock marker on the hook entry itself** (a table per hook instead of a
+   bare path). Rejected: it makes the hook *list* un-replaceable, so a site
+   could never append its own hook, and it invents marker syntax that S9
+   otherwise does not have.
+2. **List CONCATENATION in S3.3** for hook lists only. Rejected: it changes
+   the merge contract every other list in the tree already relies on, to
+   solve one table's problem, and it would silently make "remove" impossible
+   everywhere a list is merged. Restating the entry is a visible, local
+   answer instead.
+3. **Names per point, in a sibling table of `[<root>.hooks]`** (chosen). A
+   sibling table rather than a key inside the hooks table, because
+   `hooks_runner` iterates that table's point→list values and a mapping among
+   them would be indistinguishable to a reader. Because S3.3 replaces a list
+   wholesale, an appending override must restate the shipped entry — and the
+   restated entry satisfies the requirement, so `APPEND` stays available
+   while `DROP` becomes a refusal.
+
+Two placements follow from where the fact lives, not from convenience.
+Whether a required hook is still *declared* is a merged-config fact, so it is
+judged by a dedicated static stage (`hooks-required`) in `ciu check`, which
+`ciu up` already runs as its preflight (CIU-64/S13.4c) — not by a second
+implementation inside `engine.main_execution`, which would then have to be
+kept in agreement with the first. That stage runs **before any hook module is
+imported**: folded into `hooks-load`, a dropped declaration would be reported
+by the same stage that reports import failures — the `--json` envelope could
+not tell "the declaration was dropped" from "the file is broken" — and the
+requirement is never observable to the loader at all, because it walks only
+the hooks that ARE declared. The table's *shape*
+(unknown point, non-list, duplicate name) is instead validated at engine
+Step 5 beside CIU-215's table, so a malformed declaration refuses on every
+checkout, while the stage reads it defensively and never invents a second
+finding for it.
+
+**Stated boundary.** The requirement is read from the **merged** config, at
+exactly the site the deploy path reads its hook lists, so the check and the
+runtime cannot disagree. The consequence is deliberate: a site override that
+declares `[<root>.required_hooks]` participates in that merge, so it can also
+loosen the requirement it is itself subject to. Reading the requirement from
+the un-merged defaults would need a second render of
+`ciu.defaults.toml.j2`, and the two renders could then disagree about which
+hooks exist — the failure mode this table is meant to prevent. A site that
+edits the declaration is therefore editing policy on purpose, not silently
+dropping a hook.
+
 ## Why CIU owns service identity queries
 
 Names such as Compose project, container, network, internal host, and port are
@@ -1110,6 +1167,143 @@ bootstrap material, never delivered to stacks; (3) a host store under
 `/var/lib`, which needs root and a mount that the cockpit does not have.
 SPEC-V8 S10.6.1 keeps one store per instance and has the same gap; the v8
 spelling of this source is open, only the directive name would be lost.
+
+## Why a mode is WHICH FILES GET RENDERED, and not a compose profile (CIU-249)
+
+**The decision (operator, 2026-12-16).** A *mode* is which files get rendered,
+and `--mode` **absorbs** the `--extend` mechanism's shape (one extra compose
+file merged onto the stack) rather than sitting beside it as a second mechanism.
+
+Four alternatives were available and all four were rejected:
+
+| alternative | why not |
+|---|---|
+| Docker Compose `profiles:` | the entry forbids it: compose's service-level profiles are unrelated to ciu's `[deploy.profiles]`, and they carry **no ordering and no postcondition** — which is exactly what a one-time install step needs. |
+| `{% include %}` in one base template | `render_compose` builds its Jinja `Environment` **with no loader**, so `{% include %}` raises `TypeError: no loader for this environment specified`. Requiring it would have forced a Jinja-loader package into a mode package; ciu's own sanctioned in-template gate is `{% if %}` + a documented context value, and S7.12 gives templates `ciu.mode` for exactly that. |
+| a second `--extend`-style flag for `ciu up` | two mechanisms that both merge a compose file is the defect, not the fix: `--extend` remains a `ciu run` one-shot concept (a file merged onto a fresh container), and a stack render is a different axis. Modes reuse `compose_file_args`'s one merge mechanism. |
+| a per-stack `[<root>.modes]` table | one `--mode` flag must mean one thing for every selected stack, so the declaration has to be root-wide. A per-stack table would let two stacks disagree about what `init` names. |
+
+**Why the spelling is `[deploy.modes.<name>]`.** `[deploy]` is already the
+table of *named sets of deployment parameters*: `[deploy.profiles.<name>]`
+(which stacks run on this host, S7.4) and `[deploy.layouts.<name>]` (which
+hosts get which bundles, S7.5c). A mode is the third such set — which file set
+a stack renders — so it belongs in the same place, is validated by the same
+`validate_declared_features` pass, and reads naturally beside `--profile` on
+the command line. `[deploy.profiles]` itself is untouched: a profile selects a
+deployment scope, a mode selects a file set. They are different axes and S7.4's
+"distinct concepts, documented side-by-side" rule is what keeps them apart.
+
+**Why the mode's overlays merge BEFORE CIU's generated fragments.** A Compose
+overlay's own keys win over the files before it. The mode is the consumer's
+file set; `.ciu/ciu.compose.overlay.yml` is CIU's machine-derived wiring
+(secret-store and configfile paths that embed `PHYSICAL_REPO_ROOT`,
+governance injection, ownership labels, the gitdir mount). Putting the
+consumer's overlay last would let a mode template silently override a
+materialized secret mount — the exact class of "the render says one thing, the
+container does another" defect `compose_file_args` exists to prevent. The
+order is stated as a contract in S8.1 because it is load-bearing, not cosmetic.
+
+**Why resolution is root-wide and happens in the engine, early.** It sits
+immediately after the global render and before the selection record,
+`ensure_workspace_network` and every Docker mutation: an unknown mode name is a
+config refusal (exit 2) naming every declared mode, never a stack that starts
+and then fails. `--mode` on an action that renders no compose, or together with
+`--shipped`, is refused rather than accepted and ignored — a flag that
+silently does nothing is a masked default, not a safety net.
+
+**Why a mode template is opt-in PER STACK.** A root-wide mode names a file that
+some selected stacks may legitimately not have (a database stack has no
+installer). Silently skipping those would make `--mode init` do nothing on some
+stacks with no trace; refusing outright would make the mode unusable in a
+mixed root. The middle is the honest one: the stack keeps its base render and
+CIU prints one `[CIU-249]` line naming the stack and the missing file.
+
+**What carve (a) deliberately did not build (and carve (b)/(c) did).** The
+declaration shipped first, with `repeat` validated and readable but unenforced.
+Mode memory in `.ciu` (carve (b)) is what makes `--mode init` on an already-installed
+volume refuse; residue removal on a transition (carve (c)) is what removes an
+init-only container after a switch back to `normal` — the `up` path still passes
+no `--remove-orphans`, because CIU does the removal itself under an ownership
+proof. The rule those two carves settled (reconcile general, deny narrow) is
+the next section.
+
+## Why a completed one-time mode is the only refusal (CIU-249)
+
+**The decision (operator, 2026-12-17).** RECONCILE is the general rule for a
+mode change; a DENY applies ONLY to a repeat of an already-completed
+`repeat = "refuse"` mode. Two candidate rules were on the table, and the
+asymmetric one won:
+
+| candidate rule | verdict |
+|---|---|
+| **(c-i)** `up` refuses whenever the stack is running, so a mode change requires `ciu down` first | REJECTED as a general rule. It buys nothing (c-ii) does not: (c-ii) can stop everything a deny would stop on a CHANGE, without making a mode change require a teardown. What it costs is concrete — every mode change becomes a full stack teardown, and with `--volumes` the data goes too. The adoption flow `--mode init` → `--mode configure` → `up` would be impossible: `init`'s volume would have to be destroyed before `configure` could run. It survives only where "repeating this at all is the error" — a completed one-time install |
+| **(c-ii)** `up` stops the containers the new render no longer SELECTS | ADOPTED, generally. It is a SUPERSET of the deny on a change, and it keeps the stack (and its volumes) alive across a deliberate switch |
+
+**Why the narrow deny is still needed.** A one-time install is genuinely
+non-repeatable: re-running it re-applies migrations, re-seeds a database and
+re-generates credentials against data that already exists. `wp-aio`'s contract
+says it verbatim — `--mode init` "must exit cleanly and must NEVER re-install" —
+and a refusal with `ciu down` as the remedy is the only mechanism that makes
+that contract hold against an operator who typed the flag again. The fact must
+therefore outlive the containers: it is a ``.ciu`` FILE per stack, not a
+container (a container is residue, and the whole point of carve (c) is that
+residue disappears), and it survives ``ciu down`` because a stuck container is
+not an uninstall. It is removed by ``clean``/``--reset``, which DO uninstall —
+otherwise the refusal would block the legitimate case it was written for
+("I cleaned this stack's data, install it again").
+
+**Why the precondition is the conjunction of two things.** POLICY lives in the
+consumer's declaration (``repeat``), FACT lives in the stack's record. Keeping
+them apart is what makes each one independently reviewable: relaxing a mode to
+``repeat = "allow"`` stops the refusal immediately with no state to migrate, and
+a mode that never SUCCEEDED on a given stack is never refused even when declared
+``refuse``. A record that exists and cannot be read is INDETERMINATE, so the
+refusal refuses rather than reading an unreadable file as "never ran" — that
+fold would silently re-enable the install (the absence-for-emptiness anti-pattern).
+
+**Why a bare ``up`` reports and does not reselect.** The alternatives were
+"bare ``up`` selects the recorded mode" (rejected: it silently re-runs a
+completed one-time install, exactly the thing the refusal forbids, and it makes
+an unrelated ``up`` depend on remote state) and "bare ``up`` ignores the record"
+(rejected: the operator then has no way to know which mode the stack is in).
+Reporting is the middle: the deterministic render stays the consumer's declared
+``default_mode``, and the record is visible context.
+
+**Why the transition REUSES CIU-141/CIU-193 instead of a new rule.** The
+removal is a destructive pass over containers a project name selects, and
+checkouts that share deploy tags (CIU-104) legitimately see each other's
+containers under that name. A second ownership rule would drift from
+``clean``'s; sharing the label proof means the transition and the teardown
+answer "is this mine?" identically. The asymmetry is deliberate: what the
+transition cannot prove it LEAVES and reports (shared tags make that state
+ordinary, so refusing the ``up`` over it would be a superset refusal that blocks
+the case the guard was written for), while what ``clean`` cannot prove it
+REFUSES, because ``clean`` deletes volumes and the wrong answer there is
+destructive. Everything a transition cannot even READ is indeterminate and
+refuses the run: a transition that cannot say what it left behind must not
+claim it reconciled.
+
+**Why `clean` must stay mode-agnostic, and it is a requirement both ways.**
+NEGATIVE: the transition must not make anything ``clean`` can see invisible to
+it — a mode's own services carry the S16.9 ownership labels (CIU-252), so
+``_owner_verdict`` attributes them instead of refusing them. POSITIVE: ``clean``
+stays the BACKSTOP — with no transition ever run, ``clean`` alone still removes
+a mode's volumes, because a mode is an ``-f`` overlay and cannot move the
+compose project name its volume passes key on. If the transition became the
+only path that removed residue, an upgraded or never-transitioned stack would
+leak volumes forever.
+
+**A measured residue fact, and what it changed.** wp-aio measured on
+2026-12-16 (before 7.29.0) that after ``init`` -> ``configure`` -> ``up`` two
+exited one-shot containers survived and ``ciu down`` could not remove them at
+all. Re-measured on this package's base: the residue is ONE exited compose
+service container (``wp-aio-cgt2xh-cli-init``, service ``wp-cli-init``,
+``com.docker.compose.oneoff=False``, created by the mode overlay
+``.ciu/rendered/ciu.compose.init.yml``), and it carries NO ``ciu.instance`` /
+``ciu.repo-root`` labels because it predates CIU-252 — which is why ``down``'s
+label proof refused it. Newly created mode services DO carry the labels
+(CIU-252), so ``down`` can now stop them; the transition removes the container
+rather than merely stopping it, which is what releases the volumes.
 
 ## Rejected alternatives
 
@@ -1381,3 +1575,114 @@ created `config.worktree` and submodule working-tree gitfiles stay writable,
 and `.ciu/` sits inside the runner's own read-write mount, which is why CIU
 writes it with lstat discipline and refuses a planted link. Which of the two a dstdns lane needs is
 settled by the live acceptance probe, not by this document.
+
+## Why the offline declaration is a root property (CIU-248)
+
+A consumer project needs two lanes: an offline one on every commit (render,
+validate, run unit tests, start nothing) and a host one before merge (real
+`ciu up`, healthchecks, edge reachability). The host lane was fine; the offline
+lane could not exist, because the only supported way to give a fresh own-root
+its identity reached for a Docker socket, and `up --dry-run` still created the
+workspace network.
+
+Three shapes were weighed for the signal.
+
+1. **An ambient environment variable** (`CIU_OFFLINE=1`) exported by the lane.
+   Rejected: it is invisible in the tree, must be recreated by every consumer
+   and every developer's shell, and it is exactly how this estate got the
+   `DOCKER_GID=0` footgun — a host-specific number typed into a lane that must
+   keep working on any host. A value that is a property of the project cannot
+   live in one developer's environment.
+2. **`CIU_TEST_SUITE=1`.** Rejected outright: S2.8a reserves that name as a
+   test-suite signal, requires an exact match precisely so ambient state cannot
+   weaken a real run, and a consumer using it would also disarm the network
+   join of any real provisioning run in that environment.
+3. **A root property in the root's own committed config**, read as text before
+   any render — the shape `standalone_root` already has. Adopted: it travels
+   with the tree, survives into CI, names no host fact, and cannot be switched
+   on by accident in someone's shell.
+
+Two sub-decisions follow from one principle — *suppress the side effect, never
+the check* (S2.8a):
+
+- **The gid is never derived under the declaration, rather than derived when
+  possible.** Deriving it would make the render depend on whether a socket
+  happened to exist, so the same root would render differently in the offline
+  lane and on the host — the property "these bytes are what this root is"
+  would be false. Writing a recognisable placeholder (`offline`) instead keeps
+  the value S2.2's `DOCKER_GID` is seeded from non-empty, makes the render
+  byte-identical either way, and
+  turns the old `DOCKER_GID=0` hazard into a loud refusal: a runtime verb will
+  not consume it, and the refusal names `ciu env generate --online`.
+- **Every validation keeps running.** The network CREATE is skipped; the empty
+  `DOCKER_NETWORK_INTERNAL` check is not. `up --dry-run` is made side-effect
+  free through the same suppression rather than by renaming the flag, because
+  the flag's promise ("everything except starting containers") was already the
+  right contract — it was the implementation that broke it.
+
+The accepted cost, stated rather than hidden: an offline root cannot `ciu up`,
+so a project that needs both lanes regenerates its host-lane identity with
+`--online` (an explicit flag, not a default). The alternative — two roots, or a
+host-specific gid in the lane — is what CIU-248 measured and rejected.
+
+## Why the Docker group id is DERIVED from the endpoint (CIU-160)
+
+**The invariant: the group id is a property of the ENDPOINT, not of this host's
+`/etc/group`.** Two endpoints may legitimately belong to different groups — the
+mdt cockpit's relay socket is `mdt-docker` (2751) while a plain Debian host's
+`/var/run/docker.sock` is usually `docker` (994) — and the only one that matters
+is the socket the client this process drives will actually use.
+
+Three shapes were weighed.
+
+1. **An environment input (`DOCKER_GID=<n>`) — the pre-CIU-160 state.**
+   Rejected: it is a machine fact typed by hand, wrong on every other host
+   (the estate had already been burned by lanes carrying `DOCKER_GID=0`, and by
+   a cockpit value pasted into a tracked `run-gate.toml`), and it made the tool's
+   own advice self-defeating — a root that never starts a container could not
+   create its identity without a number nothing had measured.
+2. **A group NAME (`getgrnam("docker")`).** Rejected: inside an image that name
+   can mean another gid entirely, and it answers a question about the host's
+   group database rather than about the socket in front of the process.
+3. **`stat` of the effective socket, on demand.** Adopted: the path in
+   `DOCKER_HOST` when it is a `unix://` URI (the relay case), else the Docker
+   client's own default `/var/run/docker.sock`, else
+   `/var/run/docker-host.sock`. No constant, no per-host configuration, and the
+   answer is the group the client will meet.
+
+The operator's acceptance criterion is what `2751` would have broken: the tools
+must keep working for a user who does **not** use the mdt cockpit. Nothing in the
+derivation names a cockpit, a group name or a fixed number, so a plain host, a CI
+runner and a non-mdt devcontainer all derive from their own socket.
+
+Removal has **no alias**, deliberately. An exported `DOCKER_GID` is ignored, and
+named in one `[WARN]` on **stderr** when it disagrees with the derived value, so
+a stale export (or a stale `ciu.env`) cannot silently win — it is not merged, not
+preferred, and not accepted as an escape. (`stderr` because this derivation also
+runs as `ciu worktree create`'s preflight, where stdout may be one JSON document
+or an empty "silent" contract.) The `ciu.env` export goes with it: a number in a
+gitignored file follows a checkout to another host. The value is not lost —
+`ciu env generate` writes `docker_gid` into `[ciu.instance.machine]` and every
+child/template environment is seeded from that record, so
+`deploy.env.shared.DOCKER_GID` still renders and hostdir ownership (S6.3) is
+unchanged.
+
+**Refusing is the last resort, and it is specific.** With no socket at any of the
+three paths the derivation raises `DockerGidUnavailableError` naming every path
+tried plus both supported escapes: `DOCKER_HOST=unix://<socket>` (its group is
+then read from it) or `[ciu] offline = true` in the root's own
+`ciu.global.defaults.toml.j2` (CIU-248). A socket that exists but cannot be
+`stat`ed names the path and the OS error rather than hiding behind "no socket".
+
+**`ciu worktree create` needed no new refusal (CIU-239).** CIU-161 had already
+decided that preparing a worktree must not require the Docker socket, so the new
+checkout's `ciu env generate` runs with `CIU_PREPARE_WITHOUT_DOCKER_GID=1` and
+writes an empty `docker_gid` instead of failing. What CIU-239 measured was ORDER
+and WORDING: the operator learned it only after the checkout and both records
+existed, from advice to export the input CIU-160 removes. `create` now derives
+the endpoint in the PARENT, before it touches the Git family, so the report is
+printed first and a refusal at that call site leaves no directory, no branch and
+no record. Refusing there instead would reverse CIU-161's decision (a CI runner
+or plain host creating a worktree for a root whose lanes never start a
+container); the hard, remedy-bearing refusal belongs to a verb that STARTS
+containers, and it names the same two escapes.
