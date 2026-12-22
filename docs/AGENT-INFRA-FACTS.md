@@ -69,6 +69,72 @@ cd /workspaces/vbpub && CONTROLLER_REMOTE_GATE_HOSTS="v1001 r1002" \
 - Exit 76 `INCONCLUSIVE-OOM` is an OOM kill in the host's gate slice — not a lane FAIL.
   A `BUDGET_EXCEEDED` verdict stays the lane's own code.
 
+### A FINISHED remote run looks DEAD locally — read the HOST, not the run dir (CTL-150)
+
+Learned the expensive way 2026-12-19: a lane that ran to `exit=0` in 27 minutes sat for three
+days looking like a crash, and I re-launched it.
+
+`result.json`, `lane.log` and the artifacts are written **only by the client's `collect()`**, which
+runs after ITS OWN follow loop returns (`remote-gate.py:1403-1409` → `:1501`, sole writer at `:1552`).
+**So the local verdict exists only if the client process survives the whole lane.** A controller that
+is compacted, restarted, SIGKILLed or simply goes quiet leaves a run dir with a **frozen `heartbeat`**
+and **nothing else** — which is byte-identical to a hung run except that the heartbeat stops.
+
+| What you see locally | What it means |
+|---|---|
+| `heartbeat` advancing, `state=working`, `worker=present` | actually running |
+| `heartbeat` FROZEN (mtime old), no `result.json`, no `lane.log`, empty `job.log` | **UNKNOWN — could be finished-uncollected OR dead** |
+
+**Never conclude "the run died" from a frozen local heartbeat.** Ask the host:
+
+```bash
+HF=/home/vscode/vbpub-release-program-20261027/logs/host-sat-hosts.json
+python3 scripts/netcup/runner/remote-gate.py --hosts-file "$HF" \
+  --out-dir /home/vscode/controller/remote-gates status <run-id>
+# -> "finished exit=0" + the lane's real timestamps
+python3 scripts/netcup/runner/remote-gate.py --hosts-file "$HF" \
+  --out-dir /home/vscode/controller/remote-gates collect <run-id>
+# -> writes job.log, lane.log, artifacts/ and result.json  ("verdict PASS; exit_code 0")
+```
+
+`collect` works on a run the client abandoned, and it is the ONLY way to recover a verdict from one.
+**A re-launch before `status` is a wasted 30-minute lane and can overwrite evidence.**
+
+### The gate does NOT run on the host and does NOT run in this devcontainer
+
+Re-learned 2026-12-22. The lane executes **inside the host's cockpit container**, and only the image
+is on the host daemon:
+
+- The rendered job runs `docker exec -u vscode "$COCKPIT" ... "$RG_BIN" ...` (`remote-gate.py:951`),
+  so **the cockpit's own `run-gate` is the orchestrator** (`COCKPIT` = `mdt-cockpit-runner`,
+  verified running on both gate hosts).
+- It picks the first cockpit `run-gate` satisfying `RG_MIN` (`:1084-1090`); a run dir whose job says
+  "no run-gate >= X in the cockpit" is a prereq miss, not a lane failure.
+- The **suite** then runs in a `tester-unified:local` **container** the lane starts
+  (`run-gate.root.toml:14`), so that image — not the cockpit venv — is what carries cli-extended.
+
+**Consequences:**
+1. **`docker image inspect` / `docker run` on THIS devcontainer is a claim about the LOCAL daemon
+   only.** The gate hosts have their own daemons and their own image generations. Measured: this
+   devcontainer had `tester-unified:local` = `sha256:7d917943` (cli-extended 0.8.1, built 2026-12-18)
+   while **v1001 and r1002 both still had `sha256:1298266` (cli-extended 0.8.0, 2026-12-12)**.
+   To check a host, ask the host (`scripts/controller/hx.sh <host> 'docker image inspect ...'`) or
+   read the lane header, which prints `image ID sha256:... created ...` for the image it actually used.
+2. **A version BUNDLED IN the image is not the version that RUNS.** The image carried run-gate 25.10.1
+   while the executing CLI was 25.10.0 on both sides — the image's copy is a package, the orchestrator
+   is the host/cockpit one. Do not call that a drift.
+3. **To update the cockpit's tools, upgrade INSIDE the container, not on the host** (operator
+   direction 2026-12-22). `/opt/mdt/venv` is an image layer (lost on recreate); `/home/vscode` is
+   bind-mounted and persists. `/workspaces/vbpub` inside the cockpit is bind-mounted from
+   `/home/runner/checkouts/vbpub`, which is **an empty shell (no `.git`)** — so a build from inside
+   the cockpit needs the source shipped to it first.
+4. **A local `pip install` of a new wheel version does not change what a finished lane was judged on.**
+   The image is part of the verdict: quote the `image ID` from the lane header when comparing two runs.
+
+**`hx.sh` is the one-liner for all host questions** — `scripts/controller/hx.sh <host-alias> '<cmd>'`
+runs through the host table's api-check + remote guard, so it is the supported path and needs no
+separate ssh invocation.
+
 ### Lane choice
 
 The lane must be a `[lanes.<name>]` in **that project's own** `run-gate.toml`. Projects

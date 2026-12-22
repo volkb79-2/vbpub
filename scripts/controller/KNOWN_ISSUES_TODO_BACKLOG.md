@@ -39,6 +39,7 @@ together.
 | CTL-25 | `job-check`'s read-only lock probe holds an exclusive `flock -n` for about a millisecond, so a claim that lands in that window fails with `already owned by pid <unknown>` (exit 2) | Should-fix | OPEN |
 | CTL-26 | `pi-live.py` makes the whole progress reading `None` when one member vanishes between the process scan and its `/proc/<pid>/stat` read, and a churn-only tool under an idle parent reads `HUNG-TOOL` while the row's `steer=` points at the parent | Should-fix | OPEN |
 | CTL-27 | `ctl-status.sh` lacks three generic sections the older controller-local copy had: the controller memory/swap/load/PSI line, the "worktrees with work" table (ahead of origin/main, dirty, or committed in the last 24 h) and a `--remote` one-call status of the newest remote-gate run | Nice-to-have | OPEN |
+| CTL-150 | A remote-gate lane that FINISHES on the host is indistinguishable, locally, from a dead one: `result.json`/`lane.log`/`job.log` are written only by the client's `collect()` after ITS OWN follow loop returns, so a detached or killed controller leaves a frozen heartbeat and NO verdict while the host ran the lane to `exit=0` | Should-fix | OPEN 2026-12-22 |
 | CTL-28 | `scripts/netcup/runner/remote-gate.py` hardcodes the controller's program directory as `DEFAULT_OUT`, so a direct run without `--out-dir` or `REMOTE_GATE_OUT` writes into an unversioned, controller-local path | Should-fix | OPEN |
 | CTL-29 | `remote-gate.sh` repeats `hx.sh`'s guard-wrapping and quoting for its OOM-counter probe instead of calling one shared function, so a change to one can drift from the other | Should-fix | OPEN |
 | CTL-30 | `scripts/netcup/runner/remote-gate-hosts.example.json` carries a controller-local home path (`run_gate_bins`) in a committed example, against the no-local-paths rule | Nice-to-have | FIXED 2026-11-18 |
@@ -4914,3 +4915,62 @@ functionality so prefer other harness)"*
 5. **`ctl-limits.sh` `normalize_route` (line 62) accepts exactly four literals**
    (`luna|sol|deepseek-volker|deepseek-github2`). That is WHY CTL-147 could happen: the probe names a
    ROUTE, never a provider+account+model, so it cannot say which service it asked.
+
+## CTL-150 — a FINISHED remote-gate run looks DEAD locally; the host is fine and nothing says so
+
+**Measured 2026-12-22 on a real run, not reasoned from the code.** `rgw-20261219T001704-p3089244-ciu-gate-v1001`
+was launched on v1001 at 00:17Z. Locally it looked dead within 30 seconds and stayed that way for three days:
+`heartbeat` frozen at `2026-12-19T00:18:12Z reads=2 state=working worker=present` (mtime 00:18:12),
+**no `lane.log`**, **no `result.json`**, **`job.log` empty (0 bytes)**, v1001's slots free. Reading
+`remote-gate.py status <id>` on the host returned the truth:
+
+```
+finished exit=0
+2026-12-19T00:44:53Z lane exited rc=0
+2026-12-19T00:44:54Z done rc=0
+```
+
+and `collect` then wrote the verdict: **`lane ciu-gate verdict PASS; exit_code 0`**, artifact
+`outcome: PASS` with all three rigor claims PASS (R0/R1/R3), `binding: verified`, 00:17:57→00:44:49.
+**So the lane completed correctly and its result sat on the host, uncollected, while the local record
+asserted WORKING forever.**
+
+### WHY (the code, not a guess)
+
+- `follow(ctx, host, meta, run_dir, poll)` (`remote-gate.py:1403-1409`) loops `poll_once` until
+  `read_exit` says done, **and only then calls `collect`**. `collect` (`:1501`) is the sole writer of
+  `run_dir/result.json` (`:1552`) and the only thing that copies `lane.log`/artifacts down.
+- Therefore **the local verdict exists only if THIS client process survives to the end of the lane.**
+  A controller that exits, is compacted away, or loses its shell leaves the run dir exactly as it was:
+  a heartbeat that stops advancing and nothing else.
+- `remote-gate.sh` documents the heartbeat states as "WORKING, STALLED, ABSENT or UNREACHABLE — ...
+  and none of them is inferred from silence" (`remote-gate.sh:59-62`). That is true of the WRAPPER's
+  reading DURING its lifetime; it is **not** true after the wrapper dies, when a frozen `state=working`
+  record is the only thing left and it is indistinguishable from a live-but-quiet run.
+
+### WHAT IT COST
+
+A three-day stall on ciu's PLAN-5: PKG-18 was gate-green the whole time, but I re-launched the lane and
+re-read a dead heartbeat as "the run died silently". I wrote that wrong conclusion into STATE
+(`STATE.md` carried it as a binding rule before this entry). **A false "dead run" verdict is worse than
+a missing one: it invites a restart that wastes a 27-minute lane and can overwrite evidence.**
+
+### WHAT WOULD CLOSE IT
+
+At minimum the run dir should carry the EXTERNAL truth the client cannot be trusted to deliver. Any ONE of:
+1. **A sentinel written BY THE HOST when the lane exits** — the host job already writes
+   `lane exited rc=N` into its own log and knows the exit; writing `result.json` there, on a
+   best-effort basis, makes the local record self-sufficient and needs no client at all.
+2. **`remote-gate status <id>` reachable from the frozen state** — it already answers correctly; the
+   gap is that nothing tells the reader to PREFER it over a stale local heartbeat. A `STALE`/
+   `UNCOLLECTED` marker computed from `heartbeat.mtime` vs now-plus-lane-budget would be enough, and
+   the mtime is already available (00:18:12 vs a 00:44 finish is a 26-minute gap).
+3. **An unattended collection path** (a controller-side sweep that runs `collect` for any run dir whose
+   host reports finished and which has no `result.json`) — the durable fix for a controller that died.
+
+**NOT the fix:** trusting the client to survive. That is exactly what failed, and it fails whenever the
+controller is compacted, restarted or SIGKILLed mid-lane — i.e. the normal lifecycle here.
+
+**Reproduction is cheap and needs no lane:** launch a lane on any host, kill the client after the
+heartbeat's first read, then compare the local run dir with `status <id>` on the host. The state file
+and this entry both name the shape.
