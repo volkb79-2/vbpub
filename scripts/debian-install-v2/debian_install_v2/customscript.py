@@ -13,8 +13,12 @@ from dataclasses import asdict
 from typing import Any
 
 from .config import Config, validate_config
-from .installer import INSTALL_COMPLETE_MARKER, STAGE2_INSTALLER_COMPLETE_SENTINEL
-from .templates import CUSTOMSCRIPT_COMPLETE_MARKER, STAGE1_COMPLETE_MARKER
+from .installer import (
+    CUSTOMSCRIPT_COMPLETE_MARKER_PATH,
+    INSTALL_COMPLETE_MARKER,
+    STAGE2_INSTALLER_COMPLETE_SENTINEL,
+)
+from .templates import STAGE1_COMPLETE_MARKER
 
 REPO_URL_DEFAULT = "https://github.com/volkb79-2/vbpub"
 REPO_BRANCH_DEFAULT = "main"
@@ -73,20 +77,21 @@ def _launcher_source_from_command(custom_script: str) -> str:
     return tokens[index + 2]
 
 
-def _attempt_contract_node(custom_script: str) -> tuple[str, str, ast.Assign]:
-    """Return the marker, anchor, and unique executable token assignment."""
+def _attempt_contract_node(custom_script: str) -> tuple[str, str, str, ast.Assign]:
+    """Return the marker, state directory, anchor, and token assignment."""
     source = _launcher_source_from_command(custom_script)
     try:
         tree = ast.parse(source)
     except SyntaxError as exc:
         raise ValueError("generated launcher source does not parse") from exc
+    contract_names = {"marker", "state_dir", "attempt_token"}
     values: dict[str, str] = {}
     assignment_node: ast.Assign | None = None
     for node in tree.body:
         if not isinstance(node, ast.Assign) or len(node.targets) != 1:
             continue
         target = node.targets[0]
-        if not isinstance(target, ast.Name) or target.id not in {"marker", "attempt_token"}:
+        if not isinstance(target, ast.Name) or target.id not in contract_names:
             continue
         name = target.id
         if name in values:
@@ -100,15 +105,20 @@ def _attempt_contract_node(custom_script: str) -> tuple[str, str, ast.Assign]:
         values[name] = value
         if name == "attempt_token":
             assignment_node = node
-    if set(values) != {"marker", "attempt_token"}:
-        raise ValueError("generated launcher has no complete attempt-token contract")
+    if set(values) != contract_names:
+        raise ValueError(
+            "generated launcher has no complete marker/state_dir/attempt_token contract"
+        )
     marker = values["marker"]
     if not marker.startswith("/") or any(char in marker for char in "\r\n\x00"):
         raise ValueError("generated launcher completion marker is not an absolute clean path")
+    state_dir = values["state_dir"]
+    if not state_dir.startswith("/") or any(char in state_dir for char in "\r\n\x00"):
+        raise ValueError("generated launcher state directory is not an absolute clean path")
     anchor = _validate_attempt_token(values["attempt_token"])
     if assignment_node is None:
         raise ValueError("generated launcher has no attempt_token assignment node")
-    return marker, anchor, assignment_node
+    return marker, state_dir, anchor, assignment_node
 
 
 def _ast_node_offsets(source: str, node: ast.AST) -> tuple[int, int]:
@@ -147,7 +157,7 @@ def customscript_attempt_contract(custom_script: str) -> tuple[str, str]:
     script text it will send; the shell command and configuration are not
     executed locally.
     """
-    marker, anchor, _assignment_node = _attempt_contract_node(custom_script)
+    marker, _state_dir, anchor, _assignment_node = _attempt_contract_node(custom_script)
     return marker, anchor
 
 
@@ -162,7 +172,7 @@ def materialize_customscript_attempt(
     mints one here. The bundle's ``attemptToken`` is only the replacement
     anchor and is never the identity a consumer validates.
     """
-    marker, _anchor, assignment_node = _attempt_contract_node(custom_script)
+    marker, _state_dir, _anchor, assignment_node = _attempt_contract_node(custom_script)
     token = mint_attempt_token() if attempt_token is None else _validate_attempt_token(
         attempt_token
     )
@@ -226,6 +236,7 @@ def redact_url(url: str) -> str:
 def _bootstrap_launcher_source(
     bootstrap_url: str,
     completion_marker: str,
+    state_dir: str,
     attempt_token: str,
     *,
     completed_install_marker: str = INSTALL_COMPLETE_MARKER,
@@ -241,7 +252,9 @@ def _bootstrap_launcher_source(
     launcher also preserves it for state that the installer's StateStore would
     refuse; only a valid, accepted, unfinished manifest clears that marker. No
     outer process remains to do fallible work after the success-marker write
-    except raising its final exit status.
+    except raising its final exit status. ``state_dir`` is an explicit input so
+    the state-relative installer evidence stays with the selected OS state even
+    though the advertised completion marker is fixed outside it.
     """
     return (
         # LT-F-r1002-03: first action, before the download can fail.
@@ -253,6 +266,7 @@ def _bootstrap_launcher_source(
         "    except OSError:\n"
         "        pass\n"
         f"marker = {completion_marker!r}\n"
+        f"state_dir = {state_dir!r}\n"
         f"attempt_token = {attempt_token!r}\n"
         f"if attempt_token == {ATTEMPT_TOKEN_PLACEHOLDER!r}:\n"
         "    print(\n"
@@ -270,10 +284,10 @@ def _bootstrap_launcher_source(
         "        file=sys.stderr,\n"
         "    )\n"
         "    raise SystemExit(1)\n"
-        f"stage1_marker = os.path.join(os.path.dirname(marker), {STAGE1_COMPLETE_MARKER!r})\n"
-        "state_path = os.path.join(os.path.dirname(marker), 'state.json')\n"
-        "stage2_done = os.path.join(os.path.dirname(marker), 'stage2_done')\n"
-        f"sentinel = os.path.join(os.path.dirname(marker), {STAGE2_INSTALLER_COMPLETE_SENTINEL!r})\n"
+        f"stage1_marker = os.path.join(state_dir, {STAGE1_COMPLETE_MARKER!r})\n"
+        "state_path = os.path.join(state_dir, 'state.json')\n"
+        "stage2_done = os.path.join(state_dir, 'stage2_done')\n"
+        f"sentinel = os.path.join(state_dir, {STAGE2_INSTALLER_COMPLETE_SENTINEL!r})\n"
         f"fixed_complete = {completed_install_marker!r}\n"
         "def _stage1_is_completed_install_evidence():\n"
         "    if any(os.path.lexists(path) for path in (fixed_complete, stage2_done, sentinel)):\n"
@@ -310,6 +324,14 @@ def _bootstrap_launcher_source(
         "        )\n"
         "        raise SystemExit(1)\n"
         "def _write_completion_marker():\n"
+        "    try:\n"
+        "        os.makedirs(os.path.dirname(marker), exist_ok=True)\n"
+        "    except OSError as exc:\n"
+        "        print(\n"
+        "            f'debian-install-v2: could not create completion marker directory: {exc}',\n"
+        "            file=sys.stderr,\n"
+        "        )\n"
+        "        return False\n"
         "    temporary = marker + f'.tmp-{os.getpid()}'\n"
         "    try:\n"
         "        os.unlink(temporary)\n"
@@ -447,12 +469,14 @@ def build_customscript_bundle(
     an attempt. Before each submission a consumer must call
     :func:`materialize_customscript_attempt`, which mints a fresh 32-hex token
     and replaces this anchor in the launcher. The launcher writes that fresh
-    token into ``completionMarker`` only after the outermost bootstrap exits
-    successfully. ``completionMarker`` therefore proves the advertised
-    customScript with that attempt's token finished successfully, but proves
-    nothing about stage one or stage two. The separate in-guest ``stage1_done``
-    file remains the stage-two unit's resume condition and may be written before
-    the outer process returns.
+    token into the fixed ``completionMarker`` path only after the outermost
+    bootstrap exits successfully. The marker is outside the configured
+    ``state_dir``; the launcher receives ``state_dir`` separately for the
+    in-guest installer evidence. ``completionMarker`` therefore proves the
+    advertised customScript with that attempt's token finished successfully,
+    but proves nothing about stage one or stage two. The separate in-guest
+    ``stage1_done`` file remains the stage-two unit's resume condition and may
+    be written before the outer process returns.
 
     ``repo_commit`` pins the exact commit the host runs: the bootstrap URL names
     it and ``REPO_COMMIT`` makes bootstrap-remote.py fetch and verify that commit
@@ -495,7 +519,7 @@ def build_customscript_bundle(
         )
 
     config_json = json.dumps(config_data, sort_keys=True, separators=(",", ":"))
-    completion_marker = f"{config.state_dir}/{CUSTOMSCRIPT_COMPLETE_MARKER}"
+    completion_marker = CUSTOMSCRIPT_COMPLETE_MARKER_PATH
     env_parts = [
         "DR_STATE=none",
         f"REPO_URL={shlex.quote(repo_url)}",
@@ -509,7 +533,7 @@ def build_customscript_bundle(
             "python3",
             "-c",
             shlex.quote(_bootstrap_launcher_source(
-                remote_url, completion_marker, attempt_token,
+                remote_url, completion_marker, config.state_dir, attempt_token,
             )),
         )
     )

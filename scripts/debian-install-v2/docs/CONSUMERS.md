@@ -967,11 +967,14 @@ template, not a launch record. Immediately before each submission, call
 the returned script and token are one attempt, and the returned marker must
 match `bundle["completionMarker"]`. The generated launcher refuses an
 unmaterialized all-zero anchor. Netcup performs this step inside its submission
-path. For v2 the marker is `<state_dir>/customscript_done`: the materialized
-command clears it before the bootstrap download and writes that attempt token
-into it only after the customScript exits successfully. A consumer must require
-both the file and matching token content. It does not mean stage one or stage
-two completed.
+path. For v2 the marker is the fixed
+`/var/lib/vbpub/customscript-complete` path, not a child of the configured
+`state_dir`: the materialized command clears it before the bootstrap download
+and writes that attempt token into it only after the customScript exits
+successfully. The generated launcher takes `state_dir` explicitly for
+`stage1_done`, `state.json`, `stage2_done`, and `stage2_installer_complete`.
+A consumer must require both the fixed marker file and matching token content.
+It does not mean stage one or stage two completed.
 
 A round-7 bundle's random `attemptToken` is also treated only as a replacement
 anchor by `materialize_customscript_attempt` and by the round-8 Netcup adapter.
