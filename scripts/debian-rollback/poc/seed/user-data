@@ -12,7 +12,22 @@ write_files:
     permissions: "0755"
     content: |
       #!/bin/bash
+      # Process substitution is asynchronous. On every exit, close our copy of its input,
+      # wait for tee to drain, and make either destination's failure part of the build result.
+      # shellcheck disable=SC2329  # invoked by the EXIT trap below
+      finish_build_trace() {
+        local build_rc=$? trace_rc
+        exec 1>&- 2>&-
+        wait "$tee_pid"
+        trace_rc=$?
+        if [ "$build_rc" -eq 0 ] && [ "$trace_rc" -ne 0 ]; then
+          build_rc=$trace_rc
+        fi
+        exit "$build_rc"
+      }
       exec > >(tee /dev/ttyS0 /var/log/dr-build.log >/dev/null) 2>&1
+      tee_pid=$!
+      trap finish_build_trace EXIT
       set -x
       mkdir -p /mnt/seed && mount -o ro /dev/sr0 /mnt/seed
       uname -r; modprobe btrfs; grep -w btrfs /proc/filesystems || { echo "DR-BUILD-FAIL no-btrfs"; exit 1; }

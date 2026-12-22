@@ -278,8 +278,8 @@ ok_case
   || bad "iso/config-hook sets SyslogIdentifier=, which replaces the basename the parser's prefix carries"
 
 # --- the NoCloud builder is a different stdio path, not another accepted identifier. build-seed.sh stages user-data
-# unchanged; its builder script sends stdout/stderr through tee, which writes one bare serial copy and one log copy and
-# discards its inherited stdout. Cloud-init therefore receives no second stream to prefix and forward to the console.
+# unchanged; after the fix its builder script sends stdout/stderr through tee, which writes one bare serial copy and one
+# log copy and discards its inherited stdout. The exact-line check is the regression witness: it fails on the pre-fix line.
 TEST_HERE=$HERE
 DR159_STAGE=$WORK/dr159-seed
 (
@@ -297,13 +297,85 @@ else
   ok_case
   cmp -s "$TEST_HERE/../poc/seed/user-data" "$DR159_STAGE/user-data" \
     || bad "DR-159 build-seed.sh does not stage user-data unchanged"
-  exec_line='      exec > >(tee /dev/ttyS0 /var/log/dr-build.log >/dev/null) 2>&1'
+  builder_script=$WORK/dr159-build.sh
+  awk '
+    /^  - path: \/usr\/local\/sbin\/dr-build\.sh$/ { found=1; next }
+    found && /^    content: \|$/ { content=1; next }
+    content {
+      if (substr($0, 1, 6) != "      ") exit
+      print substr($0, 7)
+    }
+  ' "$DR159_STAGE/user-data" >"$builder_script"
   ok_case
-  [ "$(grep -Fxc -- "$exec_line" "$DR159_STAGE/user-data")" = 1 ] \
+  [ -s "$builder_script" ] || bad "DR-159 user-data has no embedded builder script"
+  ok_case
+  bash -n "$builder_script" || bad "DR-159 embedded builder script is not valid bash"
+  exec_line='exec > >(tee /dev/ttyS0 /var/log/dr-build.log >/dev/null) 2>&1'
+  old_exec_line='exec > >(tee /dev/ttyS0 /var/log/dr-build.log) 2>&1'
+  ok_case
+  [ "$(grep -Fxc -- "$exec_line" "$builder_script")" = 1 ] \
     || bad "DR-159 rendered builder does not give tee exactly one serial/log pair while discarding its inherited stdout"
   ok_case
-  [ "$(grep -Fc -- 'tee /dev/ttyS0' "$DR159_STAGE/user-data")" = 1 ] \
-    || bad "DR-159 rendered builder does not have exactly one tee to /dev/ttyS0"
+  [ "$(grep -Fxc -- "$old_exec_line" "$builder_script")" = 0 ] \
+    || bad "DR-159 rendered builder still contains the pre-fix line that forwarded tee's inherited stdout"
+  ok_case
+  grep -Fq 'tee_pid=$!' "$builder_script" \
+    || bad "DR-159 builder does not capture the trace writer's process ID"
+  ok_case
+  grep -Fq 'trap finish_build_trace EXIT' "$builder_script" \
+    || bad "DR-159 builder does not wait for the trace writer and fold its status into the build result"
+  ok_case
+  [ "$(grep -Fxc -- 'trap finish_build_trace EXIT' "$builder_script")" = 1 ] \
+    || bad "DR-159 builder does not install exactly one trace finalizer"
+
+  finish_helper=$WORK/dr159-finish-build-trace.sh
+  awk '
+    /^finish_build_trace\(\) \{$/ { copy=1 }
+    copy { print }
+    copy && /^}$/ { exit }
+  ' "$builder_script" >"$finish_helper"
+  ok_case
+  [ -s "$finish_helper" ] || bad "DR-159 builder has no finish_build_trace function to exercise"
+
+  run_trace_case() { # run_trace_case LABEL SERIAL LOG zero|nonzero
+    local label=$1 serial_path=$2 log_path=$3 want_status=$4 runner out err rc
+    runner=$WORK/dr159-trace-$label.sh
+    out=$WORK/dr159-trace-$label.out
+    err=$WORK/dr159-trace-$label.err
+    {
+      printf '%s\n' '#!/usr/bin/env bash'
+      printf 'source %q\n' "$finish_helper"
+      printf 'exec > >(tee %q %q >/dev/null) 2>&1\n' "$serial_path" "$log_path"
+      printf '%s\n' 'tee_pid=$!' 'trap finish_build_trace EXIT' 'echo DR159-TRACE-PROBE' 'exit 0'
+    } >"$runner"
+    bash "$runner" >"$out" 2>"$err"
+    rc=$?
+    ok_case
+    if [ "$want_status" = zero ]; then
+      [ "$rc" = 0 ] || bad "$label: the trace writer returned rc=$rc, want 0 ($(tr '\n' ' ' <"$err"))"
+    else
+      [ "$rc" != 0 ] || bad "$label: an unwritable trace destination still returned rc=0 ($(tr '\n' ' ' <"$err"))"
+    fi
+    case "$serial_path" in
+      /dev/full) ;;
+      *)
+        ok_case
+        grep -Fqx DR159-TRACE-PROBE "$serial_path" || bad "$label: the serial destination did not receive the marker"
+        ;;
+    esac
+    case "$log_path" in
+      /dev/full) ;;
+      *)
+        ok_case
+        grep -Fqx DR159-TRACE-PROBE "$log_path" || bad "$label: the build log did not receive the marker"
+        ;;
+    esac
+  }
+
+  run_trace_case writable "$WORK/dr159-serial" "$WORK/dr159-log" zero
+  run_trace_case serial-unwritable /dev/full "$WORK/dr159-log-serial-fail" nonzero
+  run_trace_case log-unwritable "$WORK/dr159-serial-log-fail" /dev/full nonzero
+  run_trace_case both-unwritable /dev/full /dev/full nonzero
 fi
 
 [ "$fail" = 0 ] && echo "test-dr-parse-hostkeys: OK ($cases cases)"
