@@ -1081,6 +1081,66 @@ option. Consume these committed constraints as native inputs rather than editing
 Resolved state and native artifacts do not change during `cmru build`, `cmru release`, or a gate.
 Review and commit the `resolve` diff as an ordinary source change before relying on the update.
 
+### Pinning a wheel published on a GitHub Release (and checking the image against it)
+
+A tool this estate publishes as a wheel lives on a *versioned* GitHub Release, not on an index.
+Declare it with the `.github-release` source kind. `release_tag` and `asset` are `{version}`
+templates; `internal = true` derives the zero age window (ours is adopted at its release, KI-229);
+`label` names the image label a build of it writes, which is what the drift check reads.
+
+```toml
+[versions.targets."github-release.cli-extended"]
+mode = "single"
+constraint = ">=0.8.0,<0.9.0"
+
+[versions.targets."github-release.cli-extended".github-release]
+repository = "volkb79-2/vbpub"
+release_tag = "cli-extended-v{version}"
+asset = "cli_extended-{version}-py3-none-any.whl"
+internal = true
+label = "org.vbpub.cli-extended.wheel-sha256"
+```
+
+`cmru versions resolve <project> --target github-release.cli-extended` writes this record:
+
+```toml
+[versions.targets."github-release.cli-extended".resolved.sources.github-release]
+version = "0.8.1"
+released_at = "2026-12-18T20:44:10Z"
+age_source = "github-release-published-at"
+tag = "cli-extended-v0.8.1"
+asset = "cli_extended-0.8.1-py3-none-any.whl"
+url = "https://github.com/volkb79-2/vbpub/releases/download/cli-extended-v0.8.1/cli_extended-0.8.1-py3-none-any.whl"
+sha256 = "47ee68abf26ba418dde8122db9a87dc1ed1a3e318128c27b75de903f6b51353f"
+```
+
+The `sha256` is the digest of the wheel bytes the resolve downloaded; the release's `.sha256`
+sidecar (and, when GitHub publishes one, its own asset digest) must agree with those bytes or the
+resolve refuses. The release's `latest.json` pointer is never read: it shares the channel that
+serves the bytes, so it cannot vouch for them.
+
+Consume the record rather than the Dockerfile. `tester-unified/build-image.sh` passes the record's
+`url` and `sha256` as `CLI_EXTENDED_WHEEL_URL` / `CLI_EXTENDED_WHEEL_SHA256` in `pinned` mode (the
+default), so **a plain rebuild picks up a newly resolved release with no Dockerfile edit**. The
+Dockerfile ARGs stay as the fallback pin for a checkout with no record, and as the fallback LABEL
+source. What is *not* automatic: a newer release reaches an image only after someone runs
+`cmru versions resolve` and commits the record.
+
+Check what a built or deployed image actually installed, and fail on drift instead of warning:
+
+```
+cmru versions drift <project> --image ghcr.io/volkb79-2/tester-unified:latest
+MATCH tester-unified/github-release.cli-extended: ... records org.vbpub.cli-extended.wheel-sha256 = 47ee68ab… (0.8.1)
+```
+
+It runs one `docker image inspect`, compares that label with the record, and exits `4` with both
+values when they disagree (an image whose label is missing is a mismatch, not a pass). An image the
+daemon cannot find, or a `docker` that is not on `PATH`, exits `3` — "I could not look" is never
+reported as "nothing is wrong". A run that finds no checkable target (no `label`, or no `resolved`
+record) refuses instead of exiting 0, so an empty check cannot read as a clean one. Refresh the
+record with `cmru versions resolve` when the IMAGE is right and the record is stale; rebuild when
+the record is right and the image is old.
+
 ---
 
 ## 2. The gate environment — the one thing that trips up first-timers

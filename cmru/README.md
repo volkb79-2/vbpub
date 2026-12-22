@@ -232,6 +232,7 @@ cmru tool-deps --refresh <provider-project>  # deliberate external/copy artifact
 cmru versions adopt [all|P[,P...]] [--dry-run]   # derive registry targets from manifests
 cmru versions resolve [all|P[,P...]] [--target ID ...] [--request-budget N] [--dry-run] # resolve eligible versions and write native artifacts
 cmru versions preview [all|P[,P...]] [--json]    # fresh state: declines, and stale records (exit 4)
+cmru versions drift [all|P[,P...]] --image REF   # image label vs committed pin (exit 4 on drift)
 cmru publish <name> --from-checkout    # explicit: caller-worktree push step
 cmru publish <name> --build-output ID  # publish exact retained build bytes
 cmru resolve <name>               # resolve the current "latest" (version/tag/url/sha256)
@@ -369,7 +370,11 @@ authorizes an in-place transaction.
 ## Supply-chain age-windowed versions
 
 `cmru versions` selects registry releases older than the configured age window (14 days by
-default) for `.pypi`, `.npm`, `.go`, and `.oci` targets. OCI targets use `selection = "semver"`
+default) for `.pypi`, `.npm`, `.go`, `.oci`, and `.github-release` targets. A `.github-release`
+target resolves a WHEEL published on a versioned GitHub Release: the release tag carries the
+version, `asset` names the wheel, and the digest is read from the `.sha256` sidecar published
+beside it -- never from that release's `latest.json` pointer. Its record carries the asset name,
+its URL and the sha256 of the bytes the resolve downloaded and verified. OCI targets use `selection = "semver"`
 by default; set `.oci.selection = "rolling"` to age-check a literal rolling tag such as
 `26-slim` or `bookworm-slim`. Rolling-tag records include the registry manifest digest, and
 `preview` detects a digest change even when the tag is unchanged. `adopt` derives package targets from
@@ -399,7 +404,11 @@ age-window refusals (a declaration problem among them keeps `2`). Read
 [the design guide](docs/DESIGN-GUIDE.md#supply-chain-age-windowed-version-determination) for the
 scope policy and timestamp choices, and use the
 [consumer examples](docs/CONSUMERS.md#using-a-supply-chain-age-window)
-to configure targets and consume the generated artifacts. Registry HTTPS redirects are followed
+to configure targets and consume the generated artifacts, and
+[the wheel-pin example](docs/CONSUMERS.md#pinning-a-wheel-published-on-a-github-release-and-checking-the-image-against-it)
+for a release-asset target. `cmru versions drift --image REF` compares a built image's recorded
+label with the committed record and exits `4` when they disagree; it is read-only and runs one
+`docker image inspect`. Registry HTTPS redirects are followed
 without forwarding credentials to a different origin; see the guides for the credential behavior.
 
 Both version spellings print exactly one `cmru <version>` identity line to

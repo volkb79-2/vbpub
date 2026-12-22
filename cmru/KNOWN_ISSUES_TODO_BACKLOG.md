@@ -5840,8 +5840,30 @@ off; KI-249 is a signal that cannot see a boundary. Neither needs a new release 
 
 ## KI-250 - the tester-* images hand-pin their own tools by Dockerfile URL, and cmru can resolve only OCI tags, not wheels
 
-**Status:** OPEN (2026-12-18), from OPERATOR DIRECTION relayed by `vbpub-ciu`. Partially built —
-this item records precisely what exists, what does not, and the one missing seam.
+**Status:** IMPLEMENTED, NOT YET DEPLOYED (2026-12-22, branch `cmru250-resolver`). The missing seam
+is built: the resolver has a `.github-release` wheel source kind, `tester-unified` declares
+`github-release.cli-extended` with a committed `resolved` record, the build consumes that record by
+default, and `cmru versions drift` compares an image's label with the record and exits `4` on a
+disagreement. No tester-* image was rebuilt in this change: moving the substrate every lane runs on
+is a deliberate, separate step (below). The dev-build half of the operator's intent still waits on
+KI-242.
+
+**What the wave changed, against the "Close when" list at the end of this item.** (1) MET:
+`[versions.targets]` can name a published wheel release and stores `version`, `release_tag`, `asset`,
+`url` and the sidecar-verified `sha256`. (2) MET: `build-image.sh` passes the resolved URL + digest
+as the Dockerfile build args, and the ARG is only the fallback; no hand edit of the Dockerfile URL
+reaches a build that has a record. (3) UNCHANGED and already true for release builds (a
+`dev-build`-regime record is refused by `cmru release` unless `--allow-dev-versions`); the dev half
+still needs KI-242. (4) MET: the build labels the installed wheel digest
+(`org.vbpub.cli-extended.wheel-sha256`) and `cmru versions drift --image REF` compares it with the
+committed record, reporting both values and exiting 4 on a mismatch.
+
+**Re-stated for the next reader: what is automatic and what is not.** Automatic: a plain rebuild
+takes whatever the committed record resolved -- no Dockerfile edit. NOT automatic: nothing
+self-updates the record. A newer release reaches the image only after an explicit
+`cmru versions resolve <project> --target github-release.cli-extended` plus a commit, and the drift
+verb compares against the record as committed. That is the intended contract: cmru resolves and
+records, ciu/run-gate consume.
 
 **Operator's words (verbatim):** *"all our `tester-*` images should move to cmru managed images. as
 they are our own tools, no 14 day window. so a dev build of a container would take the latest

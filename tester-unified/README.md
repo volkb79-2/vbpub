@@ -207,10 +207,15 @@ Image contents worth knowing (KI-52 / BG-05, 2026-10):
   the host Docker socket. The packaged-wheel exception is `cli-extended` (cmru declares
   `cli-extended>=0.3.0`): the generator SKIPS that line, so no cli-extended
   requirement ever reaches pip, and the image installs the RELEASED wheel by
-  default: `fetch-cli-extended.py` downloads the asset PINNED in the Dockerfile
-  (`CLI_EXTENDED_WHEEL_URL` + `CLI_EXTENDED_WHEEL_SHA256` defaults, see the
-  `ARG` defaults in the Dockerfile for the current released version; to bump, copy `url`/`sha256` from
-  `cli-extended-latest/latest.json` into those defaults and rebuild).
+  default: `fetch-cli-extended.py` downloads the asset named by the committed `resolved`
+  record of `[versions.targets."github-release.cli-extended"]` in `cmru.toml` (KI-250),
+  which `build-image.sh` passes as the `CLI_EXTENDED_WHEEL_URL` +
+  `CLI_EXTENDED_WHEEL_SHA256` build args. A plain rebuild therefore installs whatever
+  `cmru versions resolve <project> --target github-release.cli-extended` last recorded —
+  no Dockerfile edit — and the Dockerfile's `ARG` defaults are only the fallback pin for
+  a checkout with no record. Refreshing the record is an explicit resolve plus a commit;
+  `cmru versions drift --image REF` then compares the image's label with the record and
+  exits 4 when they disagree.
   `--cli-extended-resolve latest` is the explicit opt-in that reads the
   pointer instead (also pass `--no-cache`); it additionally REQUIRES
   `--cli-extended-wheel-sha256 <the published wheel's digest>`, and the build refuses a
