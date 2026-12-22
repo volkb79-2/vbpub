@@ -5384,3 +5384,77 @@ busy. A test that only asserts "refuses when busy" is already satisfied by the d
 **Why it matters beyond comfort:** this verb is the controller's own context-lifecycle mechanism, and the case
 it exists for — a controller compacting its OWN pane — is exactly the case an IDE-linked file disables. The
 workaround costs the controller a hand-off to the operator at a fixed byte threshold.
+
+## AGC-82 — no proven-safe way to (self-)restart the harness without losing background agent work, and no route-change path
+
+**Status:** OPEN (filed 2026-12-22 by vbpub-truenas, at the operator's direction); Should-fix.
+
+Two distinct gaps, both measured today on a live run.
+
+**(a) A route change requires a harness restart, and the restart's effect on in-flight agents is UNPROVEN.**
+The operator needed to switch this controller's route from `opendesign_volker` to `opendesign_github2`
+mid-campaign. A harness restart does **not** move the in-flight agent: `pi-impl.sh` records the route it
+launched with, and the run reported `model: {'provider': 'opendesign_volker'}` after the operator proposed the
+restart. To actually change an agent's route it must be **relaunched**, which discards its work. So "restart
+the harness to change the route" is a real request that the tooling cannot satisfy for running agents.
+
+What *is* measured about survival:
+- the `pi-impl.sh` wrapper is a **session leader** (`ps -o pid,sid` → `PID 2592272, SID 2592272`) because the
+  Bash tool setsids it, so it is detached and takes no terminal HUP;
+- steering does **not** depend on controller memory — it goes through
+  `pi-run-ctl.sh <run> steer`, which talks RPC to `pi-rpc-driver.py` via the runs dir, so a *resumed* controller
+  can steer a run it did not launch in this process;
+- but whether the harness, on exit, reaps its **tracked** background tasks by pid is **not established**.
+  Detachment protects against terminal/session signals, not against a deliberate kill. Do not state either
+  way without a test.
+
+**Wanted.** A restart that is *proven* lossless for in-flight agents, or an explicit statement (in the doctrine
+and the verb's help) of which holdings survive a harness restart and which do not (subagents, monitors, tracked
+Bash tasks, detached wrappers, pi runs). Today the controller had to answer an operator's "can I restart you
+safely?" from `/proc` inspection rather than from a documented guarantee.
+
+**(b) Nothing watches the route's allowance and restarts the harness on a new route.** The operator's rule is
+that a route hitting its limit should move to another route. Today that is entirely manual: a `USAGE-LIMIT`
+death even writes `.done` (already recorded), so a run can "finish" having done no work, and nobody notices
+until the controller next measures. A route-aware supervisor needs: a cheap allowance probe, a decision to
+relaunch vs restart, and a refusal to launch on a route already known to be out (see the 2026-12-18
+`ctl-limits.sh` finding that the routes invert).
+
+**Witness a fix must satisfy:** with one tracked background agent and one detached pi run live, restart the
+harness by the documented path and prove (i) the detached run still steers from the resumed session, (ii) the
+tracked agent's fate is DETERMINED rather than assumed, and (iii) an exhausted route is detected before
+launch, naming the route it switched to.
+
+## AGC-83 — self-compaction has no "harness restart after compaction" mode: it always executes the resume
+
+**Status:** OPEN (filed 2026-12-22 by vbpub-truenas, at the operator's direction); Should-fix.
+
+The operator wants a third outcome from self-compaction: **write me a resume prompt I can use to restart the
+session manually (on a different route), and do NOT execute it.** Today the verb's only modes end in it
+**launching the detached resume helper itself** — `ctl compact` writes the four files and starts
+`compact-resume.sh`, and the controller's own doctrine (the `controller-handover` skill §3a) describes
+detached self-launch as the DEFAULT and `/clear` as the alternative. There is no "prepare only" mode.
+
+Consequence measured today: to switch accounts the operator had to ask *"can I do this by restarting your
+harness?"* and the controller had to weigh an unproven restart against letting a live guest-driving agent
+finish first — because the compaction path has no way to say "hand me the prompt, I will do the restart
+myself". The gap is worse than inconvenience: the mode that is needed exists precisely for the case where the
+harness must change (a new route), and the current verb always ends by launching a resume on the **old**
+route.
+
+Required additions (shape, not implementation):
+1. A prepare-only mode — write `compact-{handover,guidance,prompt,state}` payload files, print the manual
+   resume command line to the operator, execute nothing, launch nothing.
+2. The prompt it emits must be **self-contained**: the exact harness command (account/route env included) plus
+   the read order, so a human can restart on a different route without reconstructing flags.
+3. The state it writes must be resumable **without** the helper: today `resume-read.sh <role>` already is that
+   reader, so the prompt should name it rather than duplicate its content.
+
+**Witness a fix must satisfy:** in a scratch state dir, the prepare-only mode must (i) create all four payload
+files, (ii) start NO process (`pgrep -af compact-resume` empty after the call), (iii) print a runnable command
+line, and (iv) leave the pane's own input untouched. A test that only checks the four files exist is satisfied
+by the current verb and would pass vacuously.
+
+**Why it matters beyond this incident:** the whole point of a controller's context lifecycle is to choose the
+moment of a context loss; a verb that can only end in a self-launch cannot express "stop here and let the
+operator change the environment".
