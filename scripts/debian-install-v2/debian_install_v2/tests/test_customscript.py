@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import shlex
 import urllib.request
@@ -14,6 +15,7 @@ from debian_install_v2.config import Config, load_config
 from debian_install_v2.customscript import (
     ATTEMPT_TOKEN_PLACEHOLDER,
     CONTROLLER_SSH_PUBKEY_MARKER,
+    _ast_node_offsets,
     build_customscript_bundle,
     customscript_attempt_contract,
     materialize_customscript_attempt,
@@ -145,6 +147,55 @@ def test_materialization_replaces_the_ast_assignment_despite_a_matching_comment(
     assert marker == bundle["completionMarker"]
     assert f"# {anchor_assignment}" in rewritten_launcher
     assert customscript_attempt_contract(rewritten)[1] == token == "a" * 32
+
+
+def test_materialization_keeps_unicode_line_separators_inside_a_comment():
+    bundle = build_customscript_bundle(Config())
+    _environment, launcher = _launcher_from_command(bundle["customScript"])
+    comment = "# U+2028=\u2028 U+2029=\u2029 U+0085=\x85 all remain comment bytes\n"
+    launcher_with_comment = launcher.replace(
+        "import glob, json, os, sys\n",
+        f"import glob, json, os, sys\n{comment}",
+        1,
+    )
+    compile(launcher_with_comment, "<generated-bootstrap-launcher>", "exec")
+    custom_script_with_comment = bundle["customScript"].replace(
+        shlex.quote(launcher), shlex.quote(launcher_with_comment), 1
+    )
+
+    rewritten, marker, token = materialize_customscript_attempt(
+        custom_script_with_comment,
+        attempt_token="a" * 32,
+    )
+    rewritten_launcher = _launcher_from_command(rewritten)[1]
+
+    assert marker == bundle["completionMarker"]
+    assert rewritten_launcher.count(comment) == 1
+    assert comment.encode("utf-8") in rewritten_launcher.encode("utf-8")
+    assert customscript_attempt_contract(rewritten)[1] == token == "a" * 32
+
+
+def test_ast_offsets_follow_compile_on_a_lone_cr_line_break():
+    token = "c" * 32
+    expected = f"attempt_token = {token!r}"
+    source = f"first = 1\r{expected}\n"
+    tree = compile(
+        source,
+        "<generated-bootstrap-launcher>",
+        "exec",
+        flags=ast.PyCF_ONLY_AST,
+    )
+    assignment = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id == "attempt_token"
+    )
+    assert assignment.lineno == 2
+
+    start, end = _ast_node_offsets(source, assignment)
+    assert source.encode("utf-8")[start:end].decode("utf-8") == expected
 
 
 def test_generated_launcher_refuses_an_unmaterialized_bundle_anchor(monkeypatch):

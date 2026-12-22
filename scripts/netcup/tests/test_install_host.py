@@ -354,6 +354,22 @@ def test_find_active_task_for_server_none_when_all_terminal(install_host_mod, fa
     assert install_host_mod._find_active_task_for_server(client, 1) is None
 
 
+ATTEMPT_BOUND_409_GUIDANCE = (
+    "Server is locked by an existing task. This install declares an "
+    "attempt-token-bound completion marker, and Netcup does not expose the "
+    "existing task's original attempt token, so refusing to reattach and "
+    "monitor a task that cannot be proven to belong to this attempt. Before "
+    "rerunning anything, inspect the task list for this server: GET "
+    "/api/v1/tasks?serverId=42&limit=50 (the same list the presence-only "
+    "reattach path uses). Identify the running or most recently finished "
+    "image-install task and check its final state. If it is still running, wait "
+    "for it to finish. If it finished successfully, the host is already "
+    "installed and there is nothing to rerun. Only if it failed and the host is "
+    "uninstalled should you submit a new install; if either fact is not "
+    "established, do not resubmit."
+)
+
+
 def test_409_lock_error_refuses_attempt_bound_reattach_for_foreign_task(
     install_host_mod, tmp_path, monkeypatch, capsys, fake_client
 ):
@@ -414,13 +430,107 @@ def test_409_lock_error_refuses_attempt_bound_reattach_for_foreign_task(
     assert f"[payload] completion attempt token={attempt_b}" in run.out
     assert run.status == 1
     assert "refusing to reattach" in run.err
-    assert "Wait for the existing task to finish, then rerun" in run.err
+    assert ATTEMPT_BOUND_409_GUIDANCE in run.err
     assert monitor_calls == []
     assert not any(
         call[0] == "get" and call[1] == "/api/v1/tasks"
         for call in run.calls
     )
     assert "customScript completion marker" not in run.err
+
+
+def test_409_lock_error_reattaches_presence_only_marker(
+    install_host_mod, tmp_path, monkeypatch, capsys, fake_client
+):
+    """A marker with no attempt identity retains the best-effort reattach."""
+    marker = "/var/lib/vbpub/bootstrap/customscript_done"
+    live_task = {
+        "uuid": "presence-only-task",
+        "state": "RUNNING",
+        "name": "Image installation",
+    }
+    monitor_calls = []
+    lock_error = install_host_mod.HTTPStatusError(
+        409,
+        "Server is locked",
+        json.dumps({"code": "server.lock.error"}),
+    )
+
+    run = run_install_host(
+        install_host_mod,
+        [
+            "wizard", "--yes", "--monitor", "--image", "2",
+            "--completion-marker", marker,
+        ],
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        capsys=capsys,
+        fake_client=fake_client,
+        scenario="gather",
+        monitor_calls=monitor_calls,
+        post_error=lock_error,
+        extra_get_responses=[[live_task]],
+    )
+
+    assert run.status == 0, run.err
+    assert monitor_calls[0]["task_uuid"] == "presence-only-task"
+    assert monitor_calls[0]["completion_marker"] == marker
+    assert monitor_calls[0]["completion_attempt_token"] is None
+    assert any(
+        call[0] == "get" and call[1] == "/api/v1/tasks"
+        for call in run.calls
+    )
+    assert "Monitoring existing task instead: presence-only-task" in run.out
+
+
+def test_file_driven_install_409_uses_the_shared_attempt_bound_guidance(
+    install_host_mod, tmp_path, monkeypatch, capsys, fake_client
+):
+    state_dir = tmp_path / "bootstrap"
+    state_dir.mkdir()
+    bundle = _debian_v2_bundle(install_host_mod, monkeypatch, state_dir)
+    config = {
+        "serverId": 42,
+        "hostname": "target.example",
+        "imageFlavourId": 128,
+        "diskName": "vda",
+        "sshKeyIds": [1],
+        "customScript": bundle["customScript"],
+        "completionMarker": bundle["completionMarker"],
+        "attemptToken": bundle["attemptToken"],
+    }
+    config_path = tmp_path / "target.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    monitor_calls = []
+    lock_error = install_host_mod.HTTPStatusError(
+        409,
+        "Server is locked",
+        json.dumps({"code": "server.lock.error"}),
+    )
+
+    run = run_install_host(
+        install_host_mod,
+        [
+            "install", "--config", str(config_path), "--yes",
+            "--no-attach-custom-script",
+        ],
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        capsys=capsys,
+        fake_client=fake_client,
+        scenario="file",
+        monitor_calls=monitor_calls,
+        post_error=lock_error,
+    )
+
+    assert run.status == 1
+    assert ATTEMPT_BOUND_409_GUIDANCE in run.err
+    assert "Netcup API request failed" not in run.err
+    assert monitor_calls == []
+    assert not any(
+        call[0] == "get" and call[1] == "/api/v1/tasks"
+        for call in run.calls
+    )
 
 
 def test_readme_attempt_token_example_passes_the_consumer_validator(install_host_mod):
