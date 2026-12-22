@@ -2956,10 +2956,13 @@ def cmd_status(profile: VmProfile, args: argparse.Namespace) -> int:
     if state_path is not None:
         try:
             state_dir = Path(state_path).resolve(strict=True)
+            identity = state_identity(state_dir)
         except FileNotFoundError as exc:
             raise RunnerError(f"state directory is missing: {state_path}") from exc
-        if labels.get(profile.state_label) != state_identity(state_dir):
-            raise RunnerError(f"state directory does not match container {args.name!r}: {state_path}")
+        if labels.get(profile.state_label) != identity:
+            raise RunnerError(
+                f"state directory does not match container {args.name!r}: {state_dir}"
+            )
         disk_format, disk_file = describe_state_disk(state_dir)
         if disk_file is not None:
             result["disk_format"] = disk_format

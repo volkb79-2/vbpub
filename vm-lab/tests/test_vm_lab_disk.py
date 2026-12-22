@@ -514,18 +514,18 @@ def test_status_prints_the_disk_format_and_file_for_a_matching_stopped_guest(tmp
     assert result["qmp_state"] is None
 
 
-def test_status_refuses_another_guests_state_directory_for_a_stopped_guest(tmp_path, capsys, monkeypatch):
+def test_status_refuses_an_explicit_empty_state_directory_and_names_the_compared_path(
+    tmp_path, capsys, monkeypatch
+):
     owned = tmp_path / "owned"
     owned.mkdir()
-    other = tmp_path / "overlay-guest"
-    other.mkdir()
-    (other / "disk-overlay.qcow2").write_bytes(QCOW2_BYTES)
     guest = stopped_status_guest(owned)
     monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
+    compared = Path("").resolve()
     with pytest.raises(RunnerError) as raised:
-        vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(other)))
+        vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=""))
     message = str(raised.value)
-    assert "container 'deb1'" in message and str(other) in message
+    assert "container 'deb1'" in message and str(compared) in message
     assert capsys.readouterr().out == ""
 
 
@@ -548,6 +548,27 @@ def test_status_refuses_a_missing_state_directory(tmp_path, capsys, monkeypatch)
         vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(missing)))
     message = str(raised.value)
     assert "state directory is missing" in message and str(missing) in message
+    assert capsys.readouterr().out == ""
+
+
+def test_status_translates_a_second_state_directory_resolution_failure(
+    tmp_path, capsys, monkeypatch
+):
+    state = tmp_path / "vanishing"
+    state.mkdir()
+    guest = stopped_status_guest()
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: guest)
+    original = vm_lab.state_identity
+
+    def identity(path: Path) -> str:
+        path.rmdir()
+        return original(path)
+
+    monkeypatch.setattr(vm_lab, "state_identity", identity)
+    with pytest.raises(RunnerError) as raised:
+        vm_lab.cmd_status(GENERIC_PROFILE, SimpleNamespace(name="deb1", state_dir=str(state)))
+    message = str(raised.value)
+    assert "state directory is missing" in message and str(state) in message
     assert capsys.readouterr().out == ""
 
 
