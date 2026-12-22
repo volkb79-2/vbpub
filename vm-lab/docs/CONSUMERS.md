@@ -43,9 +43,15 @@ The tool owns no paths. Pass `--state-dir` and `--base-disk` explicitly, taken
 from the repository's path resolver (entries declared in `cowtree.toml`) and never hardcoded:
 
 ```
-VM=$(libraries/cowtree/repo-path vm-lab --project scripts/debian-rollback)/deb1
-BASE=$(libraries/cowtree/repo-path vm-images)/debian-13.raw
+VM=$(libraries/cowtree/repo-path vm-lab --project scripts/debian-rollback) || exit 1
+BASE=$(libraries/cowtree/repo-path vm-images) || exit 1
+VM="$VM/deb1"; BASE="$BASE/debian-13.raw"
 ```
+
+The `|| exit 1` is not decoration: the resolver exits `14` (`inspection`) when it
+**could not look** at the configured CoW root or target (permissions, a stale mount,
+an I/O error). An unchecked substitution would leave `VM` empty and quietly use `/deb1`;
+never fall back to the plain folder on that status.
 
 `<project>` below is the project that owns the VM (for example
 `scripts/debian-rollback`); the resolver gives its `vm-lab/` folder (a CoW
