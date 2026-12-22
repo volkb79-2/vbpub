@@ -6,10 +6,15 @@ All notable changes to scripts/netcup are recorded here.
 
 ### Fixed
 - 2026-12-22: debian-install-v2 bundles now return
-  `<state_dir>/customscript_done` as `completionMarker` plus an `attemptToken`,
-  written into the marker only after the outer customScript's bootstrap exits
-  successfully. The monitor refuses a present marker carrying another attempt's
-  token, so an earlier failed attempt cannot consume a later attempt's success.
+  `<state_dir>/customscript_done` as `completionMarker` plus an all-zero
+  `attemptToken` replacement anchor. Netcup materializes one fresh 32-hex token
+  immediately before every wizard, file-driven, or direct payload submission,
+  substitutes it into the generated launcher, and monitors with that token. A
+  saved bundle re-run therefore carries a different token; a round-7 bundle's
+  old random token is also replaced. A file-driven Debian-v2 marker without an
+  anchor is refused, marker metadata is stripped from the provider request, and
+  the monitor refuses a present marker carrying another attempt's token, so an
+  earlier failed attempt cannot consume a later attempt's success.
   The marker does not prove stage one or stage two completed; the separate
   in-guest `<state_dir>/stage1_done` remains the stage-two unit's resume
   condition. A live install whose declared marker is not observed now exits 1

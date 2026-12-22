@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import shlex
 import stat
 import subprocess
@@ -16,7 +17,7 @@ from pathlib import Path
 import pytest
 from cli_extended import CliFailure, CliOutput, CliRuntime, UsageError
 
-from case_harness import run_install_host
+from case_harness import SERVER_RECORD, run_install_host
 from conftest import FakeHTTPResponse
 
 
@@ -1633,19 +1634,31 @@ def test_foreign_attempt_marker_does_not_complete_an_earlier_failed_attempt(
 
     state_dir = tmp_path / "bootstrap"
     state_dir.mkdir()
-    attempt_a = "a" * 32
-    attempt_b = "b" * 32
-    bundle_a = build_customscript_bundle(
-        Config(state_dir=str(state_dir), credential_mode="systemd"),
-        attempt_token=attempt_a,
+    bundle = build_customscript_bundle(
+        Config(state_dir=str(state_dir), credential_mode="systemd")
     )
-    bundle_b = build_customscript_bundle(
-        Config(state_dir=str(state_dir), credential_mode="systemd"),
-        attempt_token=attempt_b,
-    )
+    bundle_path = tmp_path / "saved-bundle.json"
+    bundle_path.write_text(json.dumps(bundle), encoding="utf-8")
+
+    producer_module = install_host_mod._producer_customscript_module(str(bundle_path))
+    minted = iter(("a" * 32, "b" * 32))
+    monkeypatch.setattr(producer_module.secrets, "token_hex", lambda _digits: next(minted))
+
+    def materialize_saved_bundle():
+        script, marker, anchor = install_host_mod._load_custom_script_file(str(bundle_path))
+        args = types.SimpleNamespace(completion_marker=None, completion_attempt_token=None)
+        script, marker, token, generated = install_host_mod._bind_completion_attempt(
+            args,
+            script,
+            advertised_marker=marker,
+            advertised_anchor=anchor,
+            source=str(bundle_path),
+        )
+        assert generated is True
+        return script, marker, token
 
     def launcher_source(bundle):
-        tokens = shlex.split(bundle["customScript"])
+        tokens = shlex.split(bundle)
         python_index = tokens.index("python3")
         return tokens[python_index + 2]
 
@@ -1662,22 +1675,27 @@ def test_foreign_attempt_marker_does_not_complete_an_earlier_failed_attempt(
         def read(self):
             return self.source
 
-    def execute(bundle, source):
+    def execute(custom_script, source):
         monkeypatch.setattr(
             urllib.request,
             "urlopen",
             lambda *_args, **_kwargs: Response(source),
         )
         with pytest.raises(SystemExit) as exit_info:
-            exec(compile(launcher_source(bundle), "<generated-bootstrap-launcher>", "exec"), {
+            exec(compile(launcher_source(custom_script), "<generated-bootstrap-launcher>", "exec"), {
                 "__name__": "__main__",
                 "__file__": "<generated-bootstrap-launcher>",
             })
         return exit_info.value.code
 
-    assert execute(bundle_a, b"raise SystemExit(1)") == 1
-    assert execute(bundle_b, b"pass") == 0
-    marker = Path(bundle_b["completionMarker"])
+    script_a, marker, attempt_a = materialize_saved_bundle()
+    script_b, marker_b, attempt_b = materialize_saved_bundle()
+    assert attempt_a != attempt_b
+    assert script_a != script_b
+    assert marker == marker_b
+    assert execute(script_a, b"raise SystemExit(1)") == 1
+    assert execute(script_b, b"pass") == 0
+    marker = Path(marker_b)
     assert marker.read_text(encoding="utf-8") == attempt_b + "\n"
 
     monkeypatch.setattr(install_host_mod, "_tcp_port_open", lambda *_args, **_kwargs: True)
@@ -1949,3 +1967,193 @@ def test_v2_bundle_with_marker_requires_attempt_token(install_host_mod, tmp_path
     }), encoding="utf-8")
     with pytest.raises(CliFailure, match="presence-only marker cannot certify"):
         install_host_mod._load_custom_script_file(str(path))
+
+
+def test_direct_marker_must_agree_with_advertised_generic_marker(install_host_mod):
+    args = types.SimpleNamespace(
+        completion_marker="/run/from-cli",
+        completion_attempt_token=None,
+    )
+    with pytest.raises(CliFailure, match="disagrees with completionMarker"):
+        install_host_mod._bind_completion_attempt(
+            args,
+            "echo generic",
+            advertised_marker="/run/from-bundle",
+            advertised_anchor="a" * 32,
+            source="generic-bundle.json",
+        )
+
+
+def _debian_v2_bundle(install_host_mod, monkeypatch, state_dir, *, attempt_token=None):
+    monkeypatch.syspath_prepend(str(DEBIAN_PACKAGE_ROOT))
+    from debian_install_v2.config import Config
+    from debian_install_v2.customscript import build_customscript_bundle
+
+    return build_customscript_bundle(
+        Config(state_dir=str(state_dir), credential_mode="systemd"),
+        attempt_token=attempt_token,
+    )
+
+
+def test_file_driven_v2_marker_without_anchor_is_refused_before_authentication(
+    install_host_mod, tmp_path, monkeypatch, capsys, fake_client
+):
+    state_dir = tmp_path / "bootstrap"
+    state_dir.mkdir()
+    bundle = _debian_v2_bundle(install_host_mod, monkeypatch, state_dir)
+    config = {
+        "serverId": 42,
+        "hostname": "target.example",
+        "imageFlavourId": 128,
+        "diskName": "vda",
+        "sshKeyIds": [1],
+        "customScript": bundle["customScript"],
+        "completionMarker": bundle["completionMarker"],
+    }
+    config_path = tmp_path / "target.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    run = run_install_host(
+        install_host_mod,
+        ["install", "--config", str(config_path), "--dry-run", "--yes"],
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        capsys=capsys,
+        fake_client=fake_client,
+        scenario="none",
+    )
+
+    assert run.status == 2
+    assert "presence-only marker cannot certify" in run.err
+    assert run.calls == []
+
+
+def test_file_driven_v2_metadata_materializes_one_attempt_and_is_not_sent(
+    install_host_mod, tmp_path, monkeypatch, capsys, fake_client
+):
+    state_dir = tmp_path / "bootstrap"
+    state_dir.mkdir()
+    bundle = _debian_v2_bundle(install_host_mod, monkeypatch, state_dir)
+    config = {
+        "serverId": 42,
+        "hostname": "target.example",
+        "imageFlavourId": 128,
+        "diskName": "vda",
+        "sshKeyIds": [1],
+        "customScript": bundle["customScript"],
+        "completionMarker": bundle["completionMarker"],
+        "attemptToken": bundle["attemptToken"],
+    }
+    config_path = tmp_path / "target.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    monitor_calls = []
+
+    run = run_install_host(
+        install_host_mod,
+        [
+            "install", "--config", str(config_path), "--yes",
+            "--no-attach-custom-script",
+        ],
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        capsys=capsys,
+        fake_client=fake_client,
+        scenario="file",
+        monitor_calls=monitor_calls,
+    )
+
+    assert run.status == 0, run.err
+    assert len(monitor_calls) == 1
+    token = monitor_calls[0]["completion_attempt_token"]
+    assert re.fullmatch(r"[0-9a-f]{32}", token)
+    assert token != bundle["attemptToken"]
+    assert monitor_calls[0]["completion_marker"] == bundle["completionMarker"]
+    post = next(call for call in run.calls if call[0] == "post")
+    sent = post[2]
+    assert "completionMarker" not in sent
+    assert "attemptToken" not in sent
+    producer_module = install_host_mod._producer_customscript_module(str(config_path))
+    assert producer_module.customscript_attempt_contract(sent["customScript"])[1] == token
+
+
+def test_direct_install_from_payload_materializes_v2_metadata(
+    install_host_mod, tmp_path, monkeypatch, fake_client, capsys
+):
+    state_dir = tmp_path / "bootstrap"
+    state_dir.mkdir()
+    bundle = _debian_v2_bundle(install_host_mod, monkeypatch, state_dir)
+    payload_path = tmp_path / "target.json"
+    payload_path.write_text(json.dumps({
+        "serverId": 42,
+        "hostname": "target.example",
+        "imageFlavourId": 128,
+        "diskName": "vda",
+        "sshKeyIds": [1],
+        "customScript": bundle["customScript"],
+        "completionMarker": bundle["completionMarker"],
+        "attemptToken": bundle["attemptToken"],
+    }), encoding="utf-8")
+    args = types.SimpleNamespace(
+        dry_run=True,
+        yes=True,
+        ssh_identity_file=None,
+        ssh_key_ids=None,
+    )
+    client = fake_client(get_responses=[dict(SERVER_RECORD)] * 2, allow=("get",))
+
+    install_host_mod.install_from_payload(
+        client,
+        str(payload_path),
+        args,
+        require_complete=True,
+    )
+
+    assert args.completion_marker == bundle["completionMarker"]
+    assert re.fullmatch(r"[0-9a-f]{32}", args.completion_attempt_token)
+    assert args.completion_attempt_token != bundle["attemptToken"]
+    output = capsys.readouterr().out
+    assert f"[payload] completion attempt token={args.completion_attempt_token}" in output
+    assert not any(call[0] == "post" for call in client.calls)
+
+
+def test_round7_saved_bundle_token_is_only_a_replacement_anchor(
+    install_host_mod, tmp_path, monkeypatch
+):
+    state_dir = tmp_path / "bootstrap"
+    state_dir.mkdir()
+    legacy_bundle = _debian_v2_bundle(
+        install_host_mod,
+        monkeypatch,
+        state_dir,
+        attempt_token="c" * 32,
+    )
+    bundle_path = tmp_path / "round7-bundle.json"
+    bundle_path.write_text(json.dumps(legacy_bundle), encoding="utf-8")
+    producer_module = install_host_mod._producer_customscript_module(str(bundle_path))
+    minted = iter(("d" * 32, "e" * 32))
+    monkeypatch.setattr(producer_module.secrets, "token_hex", lambda _digits: next(minted))
+
+    def materialize():
+        script, marker, anchor = install_host_mod._load_custom_script_file(str(bundle_path))
+        args = types.SimpleNamespace(completion_marker=None, completion_attempt_token=None)
+        script, marker, token, generated = install_host_mod._bind_completion_attempt(
+            args,
+            script,
+            advertised_marker=marker,
+            advertised_anchor=anchor,
+            source=str(bundle_path),
+        )
+        assert generated is True
+        return script, marker, token
+
+    first_script, first_marker, first_token = materialize()
+    second_script, second_marker, second_token = materialize()
+    assert first_marker == second_marker == legacy_bundle["completionMarker"]
+    assert (first_token, second_token) == ("d" * 32, "e" * 32)
+    assert first_script != second_script
+    assert install_host_mod._generated_attempt_contract(
+        first_script, source=str(bundle_path), required=True
+    )[1] == first_token
+    assert install_host_mod._generated_attempt_contract(
+        second_script, source=str(bundle_path), required=True
+    )[1] == second_token

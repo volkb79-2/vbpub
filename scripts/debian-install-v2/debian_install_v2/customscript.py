@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import secrets
@@ -23,6 +24,7 @@ BOOTSTRAP_URL_TEMPLATE = (
 )
 CONTROLLER_SSH_PUBKEY_MARKER = "{{CONTROLLER_SSH_PUBKEY}}"
 ATTEMPT_TOKEN_HEX_DIGITS = 32
+ATTEMPT_TOKEN_PLACEHOLDER = "0" * ATTEMPT_TOKEN_HEX_DIGITS
 _ATTEMPT_TOKEN_RE = re.compile(rf"[0-9a-f]{{{ATTEMPT_TOKEN_HEX_DIGITS}}}")
 
 
@@ -36,15 +38,105 @@ def _validate_source(value: str, name: str, *, url: bool = True) -> str:
 
 
 def _validate_attempt_token(value: str | None) -> str:
-    """Return a lower-case bundle attempt token, minting one when absent."""
+    """Return a lower-case attempt-token template or legacy anchor."""
     if value is None:
-        return secrets.token_hex(ATTEMPT_TOKEN_HEX_DIGITS // 2)
+        return ATTEMPT_TOKEN_PLACEHOLDER
     token = str(value).strip().lower()
     if not _ATTEMPT_TOKEN_RE.fullmatch(token):
         raise ValueError(
             f"attempt_token must be exactly {ATTEMPT_TOKEN_HEX_DIGITS} hex characters"
         )
     return token
+
+
+def mint_attempt_token() -> str:
+    """Mint one launch-attempt token, never the bundle's replacement anchor."""
+    while True:
+        token = secrets.token_hex(ATTEMPT_TOKEN_HEX_DIGITS // 2)
+        if token != ATTEMPT_TOKEN_PLACEHOLDER:
+            return token
+
+
+def _launcher_source_from_command(custom_script: str) -> str:
+    """Return the generated Python launcher source from a customScript command."""
+    try:
+        tokens = shlex.split(custom_script)
+    except ValueError as exc:
+        raise ValueError("customScript has malformed shell quoting") from exc
+    positions = [index for index, token in enumerate(tokens) if token == "python3"]
+    if len(positions) != 1:
+        raise ValueError("customScript has no single generated python3 launcher")
+    index = positions[0]
+    if index + 2 >= len(tokens) or tokens[index + 1] != "-c":
+        raise ValueError("customScript has no generated python3 -c launcher")
+    return tokens[index + 2]
+
+
+def customscript_attempt_contract(custom_script: str) -> tuple[str, str]:
+    """Return ``(completionMarker, replacementAnchor)`` from the launcher.
+
+    The generated launcher assigns both values as string literals before any
+    remote action. Parsing those assignments binds the consumer to the actual
+    script text it will send; the shell command and configuration are not
+    executed locally.
+    """
+    source = _launcher_source_from_command(custom_script)
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        raise ValueError("generated launcher source does not parse") from exc
+    values: dict[str, str] = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if not isinstance(target, ast.Name) or target.id not in {"marker", "attempt_token"}:
+            continue
+        name = target.id
+        if name in values:
+            raise ValueError(f"generated launcher has duplicate {name} assignments")
+        try:
+            value = ast.literal_eval(node.value)
+        except (ValueError, TypeError) as exc:
+            raise ValueError(f"generated launcher {name} is not a string literal") from exc
+        if not isinstance(value, str):
+            raise ValueError(f"generated launcher {name} is not a string literal")
+        values[name] = value
+    if set(values) != {"marker", "attempt_token"}:
+        raise ValueError("generated launcher has no complete attempt-token contract")
+    marker = values["marker"]
+    if not marker.startswith("/") or any(char in marker for char in "\r\n\x00"):
+        raise ValueError("generated launcher completion marker is not an absolute clean path")
+    anchor = _validate_attempt_token(values["attempt_token"])
+    return marker, anchor
+
+
+def materialize_customscript_attempt(
+    custom_script: str,
+    *,
+    attempt_token: str | None = None,
+) -> tuple[str, str, str]:
+    """Replace the bundle anchor with one fresh launch-attempt identity.
+
+    ``attempt_token`` is an optional caller-minted 32-hex token. Omitting it
+    mints one here. The bundle's ``attemptToken`` is only the replacement
+    anchor and is never the identity a consumer validates.
+    """
+    marker, anchor = customscript_attempt_contract(custom_script)
+    token = mint_attempt_token() if attempt_token is None else _validate_attempt_token(
+        attempt_token
+    )
+    if token == ATTEMPT_TOKEN_PLACEHOLDER:
+        raise ValueError("attempt_token must be minted, not the bundle placeholder")
+    source = _launcher_source_from_command(custom_script)
+    old_assignment = f"attempt_token = {anchor!r}"
+    if source.count(old_assignment) != 1:
+        raise ValueError("generated launcher attempt_token assignment is not unique")
+    new_source = source.replace(old_assignment, f"attempt_token = {token!r}")
+    old_source_token = shlex.quote(source)
+    if custom_script.count(old_source_token) != 1:
+        raise ValueError("customScript's generated launcher source is not unique")
+    return custom_script.replace(old_source_token, shlex.quote(new_source)), marker, token
 
 
 def validate_repo_commit(value: str | None) -> str | None:
@@ -90,7 +182,7 @@ def _bootstrap_launcher_source(
     propagates the fetch failure instead of returning the last command's status.
     This launcher is the advertised customScript's outermost layer: it clears
     stale completion evidence before the download and writes the replacement
-    marker, containing this bundle's attempt token, only after the bootstrap
+    marker, containing this launch's attempt token, only after the bootstrap
     exits successfully. A completed install keeps its stage-one marker. The
     launcher also preserves it for state that the installer's StateStore would
     refuse; only a valid, accepted, unfinished manifest clears that marker. No
@@ -108,6 +200,12 @@ def _bootstrap_launcher_source(
         "        pass\n"
         f"marker = {completion_marker!r}\n"
         f"attempt_token = {attempt_token!r}\n"
+        f"if attempt_token == {ATTEMPT_TOKEN_PLACEHOLDER!r}:\n"
+        "    print(\n"
+        "        'debian-install-v2: completion token template was launched without materialization',\n"
+        "        file=sys.stderr,\n"
+        "    )\n"
+        "    raise SystemExit(1)\n"
         "try:\n"
         "    os.unlink(marker)\n"
         "except FileNotFoundError:\n"
@@ -289,13 +387,15 @@ def build_customscript_bundle(
     repo_commit: str | None = None,
     attempt_token: str | None = None,
 ) -> dict[str, Any]:
-    """Return validated v2 settings and a paste-ready cloud-init command.
+    """Return validated v2 settings and a materializable cloud-init command.
 
-    ``attemptToken`` identifies this generated bundle execution. The generated
-    launcher embeds it and writes it into ``completionMarker`` only after the
-    outermost bootstrap exits successfully, so a consumer can reject a marker
-    left by another attempt. ``completionMarker`` therefore proves the
-    advertised customScript with this token finished successfully, but proves
+    ``attemptToken`` is a launch-time replacement anchor, not the identity of
+    an attempt. Before each submission a consumer must call
+    :func:`materialize_customscript_attempt`, which mints a fresh 32-hex token
+    and replaces this anchor in the launcher. The launcher writes that fresh
+    token into ``completionMarker`` only after the outermost bootstrap exits
+    successfully. ``completionMarker`` therefore proves the advertised
+    customScript with that attempt's token finished successfully, but proves
     nothing about stage one or stage two. The separate in-guest ``stage1_done``
     file remains the stage-two unit's resume condition and may be written before
     the outer process returns.

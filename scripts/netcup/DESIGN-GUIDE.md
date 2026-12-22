@@ -62,12 +62,19 @@ Netcup only expands the provider-neutral
 remote work it certifies has finished; a file that also controls whether that
 work runs is not a completion marker. Debian-v2 declares `customscript_done`,
 written by the outer customScript after its bootstrap exits successfully, and
-binds the pathname to an `attemptToken` in the bundle and marker content. The
+binds the pathname to a launch-time attempt token. The bundle field is an
+all-zero replacement anchor, not the identity of a launch. Netcup replaces it
+with one fresh 32-hex token immediately before each wizard or file-driven
+submission, monitors with that token, and refuses a generated Debian-v2 marker
+that has no materializable anchor. This makes reuse of one saved bundle mint a
+new attempt; a round-7 bundle's random frozen token is likewise replaced. The
 consumer refuses a present marker whose token belongs to another attempt; a
 pathname check alone cannot bind overlapping executions or a retry that never
-started its launcher. Its separate in-guest `stage1_done` remains the stage-two
-unit's resume condition. A plain image install can therefore complete without
-any temporary controller key.
+started its launcher. Also, file-driven marker metadata is consumed locally and
+stripped from the provider POST, so a marker cannot be silently dropped while
+the consumer advertises a token-bound contract. Its separate in-guest
+`stage1_done` remains the stage-two unit's resume condition. A plain image
+install can therefore complete without any temporary controller key.
 
 ## Generated target and source selection
 

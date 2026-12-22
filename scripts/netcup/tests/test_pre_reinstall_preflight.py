@@ -335,16 +335,30 @@ def _expected_payload(preflight, bundle_path, host="v1001", ssh_key_ids=(31415,)
     }
 
 
-def _wizard_summary(payload):
+def _materialize_test_script(script, attempt_token):
+    package_root = NETCUP_DIR.parent / "debian-install-v2"
+    sys.path.insert(0, str(package_root))
+    try:
+        from debian_install_v2.customscript import materialize_customscript_attempt
+
+        return materialize_customscript_attempt(
+            script, attempt_token=attempt_token
+        )[0]
+    finally:
+        sys.path.remove(str(package_root))
+
+
+def _wizard_summary(payload, *, attempt_token="d" * 32):
     """Mimic the REAL wizard summary: customScript redacted + digest line."""
     import hashlib
 
-    script = payload["customScript"]
+    script = _materialize_test_script(payload["customScript"], attempt_token)
     sent = _fake_sent_script(script)
     shown = dict(payload, customScript=f"***REDACTED customScript (len={len(script)})***")
     return (
         "INSTALLATION PARAMETERS SUMMARY\n"
         + json.dumps(shown, indent=2) + "\n"
+        + f"[payload] completion attempt token={attempt_token}\n"
         + f"[payload] customScript sha256={hashlib.sha256(script.encode()).hexdigest()} len={len(script)}\n"
         + "[payload] sent customScript (placeholders expanded) "
         + f"sha256={hashlib.sha256(sent.encode()).hexdigest()} len={len(sent)}\n"

@@ -6,10 +6,15 @@ All notable changes to debian-install-v2 are recorded here.
 
 ### Fixed (installed swap activates after boot; the memory floor reaches /usr before local-fs)
 - 2026-12-22: `build_customscript_bundle` advertises
-  `<state_dir>/customscript_done` as `completionMarker`. The generated
-  customScript's outermost launcher clears stale evidence before the download
-  and writes the marker, containing the bundle's random 32-hex `attemptToken`,
-  only after the bootstrap exits successfully. The launcher clears stale
+  `<state_dir>/customscript_done` as `completionMarker` and emits an all-zero
+  32-hex `attemptToken` replacement anchor. A consumer must materialize one
+  fresh token immediately before each submission; the generated launcher refuses
+  the unmaterialized anchor. Reusing a saved bundle now produces a different
+  token on every launch, and a round-7 bundle's random token is treated as an
+  anchor by the new materializer and consumer. The generated customScript's
+  outermost launcher clears stale evidence before the download and writes the
+  materialized attempt token into the marker only after the bootstrap exits
+  successfully. The launcher clears stale
   stage-one resume evidence only for installer-accepted, unfinished state;
   completed-install markers or state and every manifest `StateStore` refuses
   preserve it. A consumer must reject a marker carrying a foreign attempt token.
