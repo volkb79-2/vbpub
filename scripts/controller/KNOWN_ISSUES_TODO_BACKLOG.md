@@ -5274,3 +5274,68 @@ newlines, which is why the delivered tail read `…done).` with no reset.
 (`happy path call sequence`); restoring it makes it PASS. The pi helper is deliberately NOT changed: pi's
 editor DROPS a literal LF (measured), so `pi_send_text` keeps its flatten-to-one-line — the two harnesses
 have different composers and must not share this fix.
+
+## CTL-155 — an assay R2 lane cannot be SHARDED REMOTELY: run-gate's owned flags land AFTER its `--` marker
+
+**State:** OPEN, MEASURED 2026-12-22 on a real run (handed to agctl by the `ciu` peer; every claim
+re-verified against THIS tree before filing — no line number below is taken on trust).
+**Severity:** high for any SHARDED remote ciu campaign — the shards "succeed" but the flag is refused,
+so the campaign never recombines and it does not fail loudly.
+**Owner:** vbpub-agctl (`scripts/controller/remote-gate.sh`, `scripts/netcup/runner/remote-gate.py`);
+the RUN-GATE half is filed separately as `RG-345` (peer's recommendation, correct: the refusal lives
+in run-gate's surface, the placement in the renderer's).
+
+### Measured, two surfaces of ONE fact
+1. **The parser refuses the flags AFTER `--`** — `run-gate-project/run_gate.py:16053-16057`:
+   `if flag in owned: … fail(f"{flag} is owned by Run-Gate: give it before '--' (or drop it)")`,
+   with `ASSAY_FORWARD_OWNED = ("--jobs", "--shard", "--merge-shards")` (`:15966`). These ARE run-gate's
+   own options — but ONLY before its end-of-options marker.
+2. **The renderer puts them AFTER `--` unconditionally** — `scripts/netcup/runner/remote-gate.py:942-944`:
+   `args=("$LANE"); [[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA"); if (( ${#EXTRA[@]} )); then args+=(-- "${EXTRA[@]}"); fi`.
+   Any `--shard/--jobs/--merge-shards` a caller passes after `--` therefore lands in the refused position.
+
+**Real run:** `rgw-20261222T182959-p2861036-ciu-v1001` → `verdict ERROR, exit_code 2, reason "--shard is owned
+by Run-Gate: give it before '--' (or drop it)"`. Both hosts run 25.10.0, identical tuple.
+**Control:** the SAME flags in run-gate's OWN position PASS locally (`R2 jobs: lane=ciu.shard1of8 N=1 mode=explicit`).
+
+### The doc-vs-behaviour disagreement that hides it
+`scripts/controller/remote-gate.sh:10-14` DOCUMENTS the opposite of the parser: *"the rendered host job puts
+run-gate's end-of-options marker in front of it … so `... -- --shard 2/8` delivers `--shard` to the lane's
+command flags (a lane must declare `accepts_args = true`)."* That is true for a lane's OWN flags, and FALSE
+for the three run-gate OWNS. A reader follows the docstring and gets exit 2.
+
+### Why it is not a one-file fix (do not certify a half)
+The fix has TWO surfaces of the SAME repo (both mine), and a fix aimed at one certifies nothing:
+- **Front door:** `remote-gate.sh:271-297` assembles the caller's argv. It must recognise
+  `--shard/--jobs/--merge-shards` and route them to run-gate's OWN position (BEFORE its `--`), not into
+  the `extra` lane array.
+- **Renderer:** `remote-gate.py:942-944` emits `args+=(""$LANE"" … -- "${EXTRA[@]}")`; the owned flags it
+  now receives must be appended BEFORE the `--`, alongside `--base`.
+Both change together, and the front-door docstring (`remote-gate.sh:10-14`) must be corrected in the same
+commit — it currently INSTRUCTS the broken spelling.
+
+**A PEER'S RECOMMENDED SPLIT WAS CHECKED AND REFUTED (recorded so no successor re-files it):** the ciu
+peer proposed filing the run-gate side as `RG-345`, on the claim that run-gate's help/skill advertises
+`--shard` as a pass-through. **Measured false:** `run-gate-project/.claude/skills/run-gate-cli/SKILL.md:103`
+shows `--shard 1/3` in run-gate's OWN position, `README.md:269` and `SPEC.md:3361` (`R-53a`) document it as
+run-gate's own option, and `run_gate.py:23114` is a real `add_argument("--shard", …)` with matching help.
+No run-gate doc claims `--shard` is forwardable. So there is NO run-gate defect and NO RG ticket: the
+entire bug and its only misleading documentation are inside agctl's front door/renderer.
+
+### Second surface, same remote path, worth its own line (do not let it hide behind the shard bug)
+`WARNING profiling: daemon watch failed: watch returned a malformed verdict — no profile recorded`, with
+the observer socket mounted and `RUN_GATE_PROFILE_SESSION` set. The daemon answered MALFORMED — a
+cgprofile↔run-gate contract mismatch, not a missing mount. Needs a ticket of its own once the shard fix
+gives a stable remote path to reproduce against (it was seen on the same broken runs).
+
+### Repro the peer gave (dry run, no host work)
+`CONTROLLER_REMOTE_DRYRUN=1 CONTROLLER_REMOTE_DRY_HOLD=1 scripts/controller/remote-gate.sh v1001 ciu ciu 06b5beecbd4d --base e7024877d -- --shard 2/8 --jobs 1`
+Peer's full record: `.controller-state/ciu/reports/R2-remote-shard-delivery-20261222.md`.
+
+### Witness a fix must satisfy
+A DRY run whose rendered `args=` line shows `--shard` BEFORE run-gate's `--` (a string assertion on the
+rendered job, not a live host), AND a real sharded run that reaches `R2 jobs: … mode=explicit` remotely
+where it currently exits 2.
+
+**Related:** RG-345 (run-gate's doc-vs-parser half). **Not** the same as CTL-150 (a finished remote run
+looking dead locally) — that is collection; this is delivery of the flag.
