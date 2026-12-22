@@ -1189,6 +1189,12 @@ def test_cleanup_failed_start_removes_a_container_that_never_came_up(monkeypatch
     result = vm_lab.cleanup_failed_start("deb1", tmp_path)
     assert ["docker", "kill", "deb1"] in docker_calls
     assert ["docker", "rm", "deb1"] in docker_calls
+    inspect_calls = [call for call in docker_calls if call[:2] == ["docker", "inspect"]]
+    assert inspect_calls
+    assert all(
+        call[:5] == ["docker", "inspect", "--type", "container", "deb1"]
+        for call in inspect_calls
+    )
     assert "force-stopped" in result
     assert "no QMP socket" in result
     # a runaway poll would not fail any assertion above, it would just eat the lane container

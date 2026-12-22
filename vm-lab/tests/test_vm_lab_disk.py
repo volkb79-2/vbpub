@@ -567,6 +567,131 @@ def test_start_raises_on_an_indeterminate_final_inspect_without_a_guest(
     assert host.docker_run_calls() == []
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "error: no such object: deb1",
+        "error: no such container: deb1",
+        "Error: No such object: deb1",
+        "Error response from daemon: No such container: deb1",
+        "No such object: deb1",
+    ],
+)
+def test_container_absence_accepts_exact_docker_forms_under_container_scope(
+    monkeypatch, message
+):
+    calls = []
+
+    def absent_inspect(argv, **_kwargs):
+        calls.append(list(argv))
+        return SimpleNamespace(returncode=1, stdout="[]", stderr=message)
+
+    monkeypatch.setattr(vm_lab, "docker_run", absent_inspect)
+    assert vm_lab._docker_container_absent("deb1") is True
+    assert calls == [["docker", "inspect", "--type", "container", "deb1"]]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        (
+            "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
+            "Is the docker daemon running?"
+        ),
+        "Error response from daemon: permission denied",
+        "error: no such object deb1",
+        "error: no such object: other",
+        "warning: error: no such object: deb1",
+        "error: no such object: deb1\nerror: daemon timed out",
+        "error: no such volume: deb1",
+        "error: no such object: deb1 (gone)",
+        "No such object",
+        "error: no such object: DEB1",
+    ],
+)
+def test_container_absence_rejects_other_error_shapes_under_container_scope(
+    monkeypatch, message
+):
+    calls = []
+
+    def indeterminate_inspect(argv, **_kwargs):
+        calls.append(list(argv))
+        return SimpleNamespace(returncode=1, stdout="[]", stderr=message)
+
+    monkeypatch.setattr(vm_lab, "docker_run", indeterminate_inspect)
+    with pytest.raises(
+        RunnerError, match="cannot determine whether Docker container 'deb1' exists"
+    ):
+        vm_lab._docker_container_absent("deb1")
+    assert calls == [["docker", "inspect", "--type", "container", "deb1"]]
+
+
+def test_start_accepts_recorded_docker_29_absence_and_reaches_docker_run(
+    rig, host, capsys, monkeypatch
+):
+    base = rig.base("base.raw", RAW_BYTES)
+
+    def docker_29_inspect(argv, **kwargs):
+        if argv[:2] == ["docker", "inspect"]:
+            return SimpleNamespace(
+                returncode=1,
+                stdout="[]",
+                stderr="error: no such object: deb1",
+            )
+        return host(argv, **kwargs)
+
+    monkeypatch.setattr(vm_lab, "docker_run", docker_29_inspect)
+    assert rig.start(base) == 1
+    capsys.readouterr()
+    assert len(host.docker_run_calls()) == 1
+
+
+def test_an_image_with_the_same_name_does_not_make_a_container_present(
+    rig, host, capsys, monkeypatch
+):
+    base = rig.base("base.raw", RAW_BYTES)
+    image_item = {"Id": "sha256:" + "1" * 64, "Config": {"Labels": {}}}
+    inspect_calls = []
+
+    def image_only(argv, **kwargs):
+        if argv[:2] == ["docker", "inspect"]:
+            inspect_calls.append(list(argv))
+            if argv[2:4] == ["--type", "container"]:
+                return SimpleNamespace(
+                    returncode=1,
+                    stdout="[]",
+                    stderr="error: no such object: deb1",
+                )
+            return SimpleNamespace(returncode=0, stdout=json.dumps(image_item), stderr="")
+        return host(argv, **kwargs)
+
+    monkeypatch.setattr(vm_lab, "docker_run", image_only)
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: image_item)
+    assert rig.start(base) == 1
+    capsys.readouterr()
+    assert len(host.docker_run_calls()) == 1
+    assert inspect_calls
+    assert all(
+        call[:5] == ["docker", "inspect", "--type", "container", "deb1"]
+        for call in inspect_calls
+    )
+
+
+def test_docker_inspect_scopes_ownership_reads_to_containers(monkeypatch):
+    item = {"Id": "sha256:" + "2" * 64, "Config": {"Labels": {"owner": "image"}}}
+    calls = []
+
+    def raw_inspect(argv, **_kwargs):
+        calls.append(list(argv))
+        return SimpleNamespace(returncode=0, stdout=json.dumps(item), stderr="")
+
+    monkeypatch.setattr(vm_lab, "docker_run", raw_inspect)
+    assert vm_lab.docker_inspect("deb1") == item
+    assert calls == [
+        ["docker", "inspect", "--type", "container", "deb1", "--format", "{{json .}}"]
+    ]
+
+
 def test_adoption_flag_is_refused_without_resume(rig, host, capsys):
     base = rig.base("base.raw", RAW_BYTES)
     assert rig.start(base, "--adopt-unversioned-state") == 1
