@@ -92,23 +92,22 @@ All notable changes to vm-lab are recorded here.
 - The unit lane is now `r0-r1` (`vm-lab/run-gate.toml`: coverage floor 72 %, measured 74.0 %), next to the new `r2` (assay mutation lane), `wheel` and `gate` lanes. A test builds a wheel from a copy of the project, so the lane first installs the pinned build tools (`setuptools==82.0.1`, `wheel==0.47.0`, `setuptools_scm==10.0.5`).
 
 ### Fixed
-- **Stopped `status` verifies the state directory (VML-BL-36).** A supplied
-  `--state-dir` is opened exactly once, without a separate resolve lookup.
-  `status` derives both the resolved path and the `state-identity` comparison
-  from that descriptor; the shared identity hash includes the resolved path
-  plus the directory's device and inode. It validates the label before disk
-  discovery, inspects disk entries with `dir_fd`, and revalidates the descriptor
-  identity before disk fields enter the result, for running and stopped
-  containers alike. A foreign directory moved onto the same pathname cannot
-  inherit the original guest's label. A mismatch names both the supplied and
-  resolved paths. Missing paths and paths that are not directories are refused
-  explicitly; an unreadable or permission-denied directory reports `cannot
-  inspect state directory …` instead of a guest with no disk. The new
-  `vm_lab.main()` witness swaps a foreign directory immediately before the
-  single open: the pre-round-6 implementation exits 0 with the foreign QCOW2
-  fields, while the fixed path refuses them. The running-only QMP probe remains
-  pathname-based and is tracked as VML-BL-39; the lifecycle and console reopen
-  family is tracked as VML-BL-40.
+- **State identity is a versioned nonce, and running `status` is descriptor-relative
+  through QMP (VML-BL-36 round 7, VML-BL-39).** A fresh state directory gets
+  `.vm-lab-state-identity` (format `vm-lab-state-identity-v1`, a random 32-byte
+  nonce, 0600). The container label is `v2:` plus a domain-separated SHA-256 of
+  that nonce; pathname, device and inode are no longer durable identity inputs.
+  Unprefixed 64-hex labels are classified as legacy/unversioned and refused.
+  `guests_running_on_state_dir` raises when it sees one instead of returning
+  “no matching running guest”, so promotion fails closed. `status` keeps the
+  opened state-directory descriptor through disk discovery, the QMP probe and
+  the final checks; QMP uses `/proc/self/fd/<descriptor>/qmp.sock`, and a path
+  replacement at the probe is refused without emitting the result. The
+  `start --resume --adopt-unversioned-state` refuses while an old managed
+  container still exists; after that container is removed it creates a new
+  nonce. Copying/reflinking/hard-linking the nonce file still reproduces
+  identity and is the documented residual that keeps VML-BL-36 OPEN. The
+  lifecycle/console reopen family remains VML-BL-40.
 - **VML-BL-34 regression retained.** `check_runner_manifest` still accepts
   `allow_config_disk_omission=True`, and the regression test covers a resumed
   guest whose recorded config disk is omitted while the record is kept for a

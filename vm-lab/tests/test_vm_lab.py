@@ -479,10 +479,11 @@ def test_start_refuses_without_an_image_from_flag_or_environment(monkeypatch, tm
 
 
 def test_container_carries_the_generic_labels_and_nothing_from_truenas():
-    argv = create_argv(sized_profile(), {"fwd1": 2222}, state_hash="b" * 64)
+    state_identity = "v2:" + "b" * 64
+    argv = create_argv(sized_profile(), {"fwd1": 2222}, state_hash=state_identity)
     assert option_values(argv, "--label") == [
         "org.vbpub.vm-lab.vm=true",
-        "org.vbpub.vm-lab.state-dir-sha256=" + "b" * 64,
+        "org.vbpub.vm-lab.state-dir-sha256=" + state_identity,
     ]
 
 
@@ -722,7 +723,9 @@ def labelled_guest(profile: VmProfile, state_dir: Path, *, running: bool = True)
     return {
         "Config": {"Labels": {
             profile.vm_label: profile.label_value,
-            profile.state_label: vm_lab.state_identity(state_dir),
+            profile.state_label: vm_lab.initialize_state_identity(
+                state_dir, allow_existing_state=True
+            ),
         }},
         "State": {"Running": running, "Status": "running" if running else "exited"},
     }
@@ -802,7 +805,8 @@ def test_quit_uses_qmp_quit_and_never_docker_kill(monkeypatch, tmp_path, capsys)
 def test_console_reset_refuses_a_container_without_the_profile_labels(monkeypatch, tmp_path):
     calls = record_qmp(monkeypatch)
     args = SimpleNamespace(name="deb1", state_dir=str(tmp_path))
-    for labels in ({}, {TRUENAS.vm_label: "true", TRUENAS.state_label: vm_lab.state_identity(tmp_path)}):
+    other_identity = vm_lab.initialize_state_identity(tmp_path, allow_existing_state=True)
+    for labels in ({}, {TRUENAS.vm_label: "true", TRUENAS.state_label: other_identity}):
         guest = {"Config": {"Labels": labels}, "State": {"Running": True}}
         monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name, guest=guest: guest)
         with pytest.raises(RunnerError, match="container 'deb1' is not a managed vm-lab TCG VM"):
@@ -813,6 +817,7 @@ def test_console_reset_refuses_a_container_without_the_profile_labels(monkeypatc
 def test_console_reset_refuses_wrong_state_dir_and_stopped_guest(monkeypatch, tmp_path):
     other = tmp_path / "other"
     other.mkdir()
+    vm_lab.initialize_state_identity(tmp_path, allow_existing_state=True)
     calls = record_qmp(monkeypatch)
     args = SimpleNamespace(name="deb1", state_dir=str(tmp_path))
     monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: labelled_guest(GENERIC_PROFILE, other))
@@ -1100,6 +1105,7 @@ def test_force_stop_refuses_a_state_directory_that_is_not_the_guest(monkeypatch,
     """A mismatched state dir must refuse before killing anything."""
     other = tmp_path / "other"
     other.mkdir()
+    vm_lab.initialize_state_identity(tmp_path, allow_existing_state=True)
     monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: labelled_guest(GENERIC_PROFILE, other))
     docker_calls: list[list[str]] = []
     monkeypatch.setattr(vm_lab, "docker_run", lambda argv, **_k: docker_calls.append(argv))

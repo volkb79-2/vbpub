@@ -462,7 +462,7 @@ def test_plain_host_start_uses_real_preflight_and_post_start_verification(
     profile = dataclasses.replace(GENERIC_PROFILE, guest_memory_mib=2048, cpus=2)
     arguments = start_arguments(tmp_path, "--cpu-shares", "64") + ["--plain-host"]
     state_dir = tmp_path / "state"
-    state_hash = vm_lab.state_identity(state_dir)
+    state_hash = vm_lab.initialize_state_identity(state_dir, allow_existing_state=True)
     cgroup_root = tmp_path / "cgroup"
     proc_root = tmp_path / "proc"
     actual_cgroup = "/dev.slice/dev-gates.slice/docker-b.scope"
@@ -1003,7 +1003,7 @@ def test_plain_host_container_verification_reads_the_host_pid_cgroup(monkeypatch
         "Config": {
             "Labels": {
                 profile.vm_label: profile.label_value,
-                profile.state_label: "state-hash",
+                profile.state_label: "v2:" + "a" * 64,
             }
         },
         "HostConfig": {
@@ -1034,7 +1034,7 @@ def test_plain_host_container_verification_reads_the_host_pid_cgroup(monkeypatch
     result = vm_lab.verify_running_container(
         profile,
         "p30-guest",
-        "state-hash",
+        "v2:" + "a" * 64,
         "p30-guest-net",
         "dev-gates.slice",
         None,
@@ -1052,7 +1052,7 @@ def test_plain_host_container_verification_refuses_a_different_network_mode(monk
         "Config": {
             "Labels": {
                 profile.vm_label: profile.label_value,
-                profile.state_label: "state-hash",
+                profile.state_label: "v2:" + "a" * 64,
             }
         },
         "HostConfig": {
@@ -1070,7 +1070,7 @@ def test_plain_host_container_verification_refuses_a_different_network_mode(monk
         vm_lab.verify_running_container(
             profile,
             "p30-guest",
-            "state-hash",
+            "v2:" + "a" * 64,
             "p30-guest-net",
             "dev-gates.slice",
             None,

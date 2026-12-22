@@ -513,3 +513,20 @@ def test_the_serial_console_documents_name_the_guest_instance_method():
     assert hasattr(guest.Guest, "serial_write")
     assert "vm_lab.guest.serial_write" not in readme
     assert "vm_lab.guest.Guest.serial_write" in readme
+
+
+def test_user_documents_pin_the_versioned_identity_migration_and_open_residual():
+    documents = (
+        (PROJECT / "README.md").read_text(),
+        (PROJECT / "docs" / "DESIGN-GUIDE.md").read_text(),
+        (PROJECT / "docs" / "CONSUMERS.md").read_text(),
+        (REPO / "truenas" / "unchained" / "docs" / "CONSUMERS.md").read_text(),
+    )
+    for document in documents:
+        normalized = " ".join(document.split())
+        assert "vm-lab-state-identity-v1" in normalized
+        assert "v2:" in normalized
+        assert "--adopt-unversioned-state" in normalized
+        assert "VML-BL-36" in normalized
+        assert "OPEN" in normalized
+        assert "copied, reflinked or hard-linked" in normalized

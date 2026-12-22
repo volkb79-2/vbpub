@@ -123,27 +123,57 @@ takes it. TrueNAS keeps its older default of `artifacts/vm-lab/<name>` beside
 `tcg_vm.py`, filled in by the TrueNAS front, until it moves to `vm-lab/`
 (mdt-cockpit MDT-044 follow-up).
 
-The directory is not merely a caller-chosen output location: `status` opens the
-supplied path exactly once with `O_RDONLY|O_DIRECTORY|O_CLOEXEC`. It does not
-resolve the pathname first and open it later. The descriptor supplies the
-resolved path and the identity compared with the container's `state-identity`
-label; the shared identity hash covers that resolved path and the descriptor's
-`st_dev`/`st_ino`. A different directory at the same pathname therefore has a
-different label. Disk entries are inspected with `os.stat(..., dir_fd=...)`,
-and the descriptor identity is checked again before disk fields enter the
-result. A replacement after the open leaves disk reads on the descriptor's
-directory; a descriptor whose pathname moved fails the second identity check.
-Missing paths, paths that are not directories, unreadable or
-permission-denied directories, or another guest's directory are refused with
-`RunnerError` before emitting any status JSON; an unreadable directory reports
-`cannot inspect state directory …`. A mismatch names both the supplied and
-resolved paths. The running-only QMP probe is still reopened by pathname
-(VML-BL-39), and the lifecycle/console verbs still do so after validation
-(VML-BL-40). This does not change VML-BL-38's separate handling of a
-disk-entry symlink inside a legitimate state directory.
+The directory is not merely a caller-chosen output location. On a fresh first
+start vm-lab creates `.vm-lab-state-identity`: format
+`vm-lab-state-identity-v1`, a random 32-byte nonce, mode 0600. `status` opens
+the supplied path exactly once with `O_RDONLY|O_DIRECTORY|O_CLOEXEC`; the nonce
+file is opened relative to that descriptor and its SHA-256 domain-separated
+v2 label is compared with the container's state label.
+
+Why not hash the pathname and `st_dev`/`st_ino`: the allocator may hand the same
+coordinates to a replacement directory at the same pathname after deletion.
+A state-owned nonce survives a rename of the same logical state and does not
+depend on reusable coordinates. Coordinates are used only as a transient
+same-object witness between the held descriptor and the currently supplied
+pathname; while the descriptor stays open, its inode cannot be reused. They
+never enter the durable label.
+
+Disk entries are inspected with `os.stat(..., dir_fd=...)`. The running QMP
+probe uses `/proc/self/fd/<descriptor>/qmp.sock`, and the descriptor remains
+open through the probe and the final identity/path checks. Thus replacing the
+supplied path after validation cannot redirect either disk discovery or QMP;
+the command refuses at the final path witness rather than printing information
+from two directories. Missing paths, paths that are not directories, unreadable
+or permission-denied directories, or another guest's directory are refused
+with `RunnerError` before emitting status JSON. Legacy/unversioned labels are
+refused separately. An unreadable directory reports
+`cannot inspect state directory …`; a mismatch names both the supplied and
+resolved paths.
+
+The old unversioned shape is distinguishable because the new label starts with
+`v2:`. Both the original path-only digest and round 6's coordinate digest were
+64 bare hex characters; neither is accepted. `guests_running_on_state_dir`
+raises on a running legacy or otherwise invalid state label instead of folding
+it into “no matching guest”, because that empty result gates live-disk
+promotion. The one-container migration/method measured at VML-BL-36's round-7
+closure is in the README. `start --resume --adopt-unversioned-state` is the
+explicit migration boundary after the old container is removed; it creates the
+nonce for an intentional preserved directory and never accepts the old label.
+
+The lifecycle/console verbs still reopen their QMP paths after validation
+(VML-BL-40). This does not change VML-BL-38's separate handling of a disk-entry
+symlink inside a legitimate state directory.
 The lifecycle verbs `stop`, `terminate-paused`, `force-stop` and `quit` make
 that check only while the container is running; an already-stopped container
 takes its early return instead.
+
+**Residual.** A separate directory can share identity if its identity file is
+copied, reflinked or hard-linked with the same nonce; a backup restore or
+whole-state-directory clone does this. That is not coordinate reuse, and a
+rename preserving the file is the same state, but the copyability is a real
+limit. VML-BL-36 remains OPEN until the project accepts or closes that
+state-copy boundary; this guide does not claim two arbitrary directory objects
+can never share a nonce.
 
 ## Host publication is explicit and default-off
 

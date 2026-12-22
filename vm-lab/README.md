@@ -83,24 +83,61 @@ vm-lab <verb> [options]
 | `console wait-for-text PATTERN` | Poll the screen text until `PATTERN` (a regular expression) shows up; also stops on a fail pattern or a detected boot loop. With `--engine serial` it sees only text written after the wait began; in `auto` only while the serial log has new text (see `--since-mark`). |
 
 `--state-dir` is required on every verb that takes it (all except `destroy`).
-`status` opens the supplied directory exactly once. The descriptor, rather than
-another lookup of the supplied pathname, supplies the resolved path and the
-identity compared with the container's `state-identity` label; that identity
-hashes the resolved path plus the directory's device and inode. Disk entries
-are inspected relative to the same descriptor, and the descriptor identity is
-checked again before disk fields enter the result. A foreign directory moved
-onto the original pathname therefore cannot inherit the original directory's
-label, and disk discovery cannot switch to it after the open. A path that is
-missing or not a directory, or one that belongs to another guest, is a hard
-error: `status` exits non-zero with `RunnerError` and emits no status JSON. An
-unreadable or permission-denied directory is the same hard error and reports
-`cannot inspect state directory …`. A mismatched directory error names both the
-supplied and resolved paths. The running status QMP probe still reopens
-`qmp.sock` by pathname after the descriptor is released (VML-BL-39). The
-lifecycle verbs `stop`, `terminate-paused`, `force-stop` and `quit` perform the
-same identity check only while the container is running; an already-stopped
-container takes its early return instead, and their pathname reopen family is
-tracked as VML-BL-40.
+`status` opens the supplied directory exactly once. On a fresh first start,
+vm-lab creates the directory-owned regular file
+`.vm-lab-state-identity` (format `vm-lab-state-identity-v1`, mode 0600) with a
+random 32-byte nonce. Its Docker label is versioned: `v2:` followed by a
+SHA-256 over a fixed domain and that nonce. Pathname, device and inode are not
+part of the durable identity, because an inode may be reused after deletion.
+The nonce is read through the descriptor, not by reopening the supplied
+pathname. Disk entries are inspected relative to the same descriptor, and the
+running QMP probe connects through
+`/proc/self/fd/<descriptor>/qmp.sock`; the descriptor stays open until that
+probe and its final checks finish. A path that is missing or not a directory,
+or one that belongs to another guest, or a legacy/unversioned label is a hard
+error: `status` exits non-zero with `RunnerError` and emits no status JSON.
+An unreadable or permission-denied directory reports
+`cannot inspect state directory …`; a mismatched directory names both the
+supplied and resolved paths.
+
+An unprefixed 64-hex label is legacy/unversioned and is never treated as
+evidence of identity. A running guest carrying one also makes
+`guests_running_on_state_dir` refuse rather than return an empty result, so
+live-disk promotion cannot silently proceed. The lifecycle verbs
+`stop`, `terminate-paused`, `force-stop` and `quit` still reopen their QMP
+paths after validation only while the container is running; that separate
+family remains VML-BL-40. An already-stopped container takes its early return
+instead.
+
+**Legacy-container migration measured at this closure (2026-12-22):** exactly
+one container carried `org.vbpub.vm-lab.state-dir-sha256`:
+`p16-swap-2355` (container `0e675a3b…`, started
+`2026-12-15T00:51:03Z`, `Running=true`, a live swap-install guest). Its state
+directory is the host path
+`/home/vb/mdt-cockpit-vbpub-tmp/swap1-20261214/scripts/debian-install-v2/vm-lab/p16-swap-2355/vm-stage1`;
+that path is not reachable from the devcontainer, so neither the old nor the
+new identity could be recomputed there. No claim is made about any other
+container.
+
+For that measured guest, let the live install finish, then stop it with the
+pre-v2 launcher that created it (the new launcher refuses an untrusted legacy
+identity). The current `destroy` verb can remove the stopped container and
+preserves the state directory. On the host that owns the directory, run
+`start --resume --adopt-unversioned-state` with the same base, firmware,
+network, placement, image and ports. That explicit flag is the migration
+boundary: it creates the new state-owned nonce after the old container is gone
+and recreates the container under a v2 label. The old path-only label is
+never accepted as identity. If the guest cannot be completed safely, preserve
+its output and recreate it instead; there is no automatic migration.
+
+One residual is deliberately documented: a separate directory whose identity
+file is copied, reflinked or hard-linked with the same nonce has the same
+identity. A backup restore, whole-state-directory clone, or malicious same-user
+copy can therefore preserve identity across two directory objects. A rename
+of the same directory retaining the file is the same logical state, not a
+collision. This residual, together with the measured legacy container above,
+keeps VML-BL-36 OPEN even though reusable pathname/device/inode coordinates no
+longer determine identity.
 
 ### Serial console input is not `sendkey`
 
