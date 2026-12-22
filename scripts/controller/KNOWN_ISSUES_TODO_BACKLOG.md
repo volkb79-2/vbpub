@@ -5519,7 +5519,32 @@ told the wrong thing" defect).
 
 ## CTL-157 — there is NO verb to PREPEND a handoff block alone, so a mid-session handover is hand-assembled and loses a header
 
-**State:** OPEN, MEASURED 2026-12-22 on a real role (the `ciu` peer lost a block header live).
+**State: FIXED on `main` 2026-12-22 (six mutants killed, eleven witnesses).** Was OPEN, MEASURED
+2026-12-22 on a real role (the `ciu` peer lost a block header live).
+
+**THE VERB: `ctl handoff --block-file <PATH>`** (`scripts/controller/ctl-handoff.py`, dispatched by
+`ctl`). It reuses `prepend_handover_block` (`ctl-compact.py:836`) verbatim — that function already
+inserts at the top preserving the file, refuses a skipped/repeated number, refuses an already-applied
+payload with evidence, and writes atomically. The verb adds NOTHING to that logic; it only makes it
+reachable WITHOUT compacting a pane, which is the gap the whole ticket is about. `--check` reports the
+ENUMERATED sequence and refuses holes/duplicates; `--plan-only` previews.
+**MEASURED AGAINST THIS ROLE'S OWN HANDOFF, which is why the verb found something:** the first run
+refused with `missing [1..18, 28, 41, 42, 44, 46, 62]`. That exposed a real design flaw in my own
+gate — **handoffs are ROTATED**, so a live file legitimately starts at #19 with nothing below it
+(`ctl-hygiene` H1 reports exactly that). Counting 1..highest called archived history "damage" and
+would have refused every healthy file in the estate. The window is now LOWEST-present..highest, and
+the same run reports only the six REAL holes: **28, 41, 42, 44, 46, 62**.
+**The baseline is reproduced as a FAILING test**, and the first draft of it was WRONG in a way worth
+recording: a handoff WITH a `# handoff` preamble makes `tail -n +2` harmless (it drops the preamble,
+not a header), so the test asserted damage that did not exist. The peer's file began with a BLOCK
+HEADER; on that shape line 1 carries the header AND its marker, so `tail -n +2` deletes #N whole while
+`grep -c` still says 3 — the silent shape. Both fixtures (`preamble=True`/`False`) exist for this.
+**Mutants killed:** check-ignores-the-hole, preview-writes, contiguity-hard-coded (which needed its
+OWN test added: hard-coding `contiguous: True` survived because the verb refuses to write a holed
+file — a flag nothing can falsify is decoration; the falsifying path is a PRE-EXISTING hole whose
+next number is still highest+1), plus the refusal-path mutants.
+**THE SKILL still says "never append by hand" without naming this verb** — the rollout note below
+applies.
 **Severity:** high for the handover surface — the handoff has no second chance, and the failure is
 SILENT (the file is valid markdown; only the numbering is wrong).
 **Owner:** vbpub-agctl (`scripts/controller/ctl-compact.py`, and the `controller-handover` skill).
