@@ -574,11 +574,11 @@ def test_wizard_argv_default_completion_marker_matches_customscript_producer_bun
     try:
         from debian_install_v2.config import Config
         from debian_install_v2.customscript import build_customscript_bundle
-        from debian_install_v2.templates import CUSTOMSCRIPT_COMPLETE_MARKER
+        from debian_install_v2.installer import CUSTOMSCRIPT_COMPLETE_MARKER_PATH
     finally:
         sys.path.remove(str(package_root))
 
-    expected_marker = f"{Config().state_dir}/{CUSTOMSCRIPT_COMPLETE_MARKER}"
+    expected_marker = CUSTOMSCRIPT_COMPLETE_MARKER_PATH
     default_marker = preflight._wizard_argv.__kwdefaults__["completion_marker"]
     assert default_marker == expected_marker
     assert default_marker == build_customscript_bundle(Config())["completionMarker"]
