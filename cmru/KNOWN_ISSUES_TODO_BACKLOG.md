@@ -14,7 +14,10 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
-| KI-256 | OPEN (filed 2026-12-22 by the cmru250 successor): a declared `github-release` wheel
+| KI-256 | **FIXED IN THIS BRANCH** (filed 2026-12-22 by the cmru250 successor; reached the
+controller, which chose KI-256's option A): `label` is now OPTIONAL on a `github-release`
+source, so a venv-only wheel is declarable and `cmru versions drift`'s no-label SKIPPED
+branch is reachable; a label that IS given is still validated as an image label name | `cmru250-resolver` |
 target MUST name an image `label`, so a wheel that no image installs cannot be declared at all —
 and `cmru versions drift`'s own "declares no `label`, so there is no image label to compare" SKIPPED
 branch is therefore unreachable. Either `label` becomes optional (the verb already tolerates its
@@ -6320,8 +6323,9 @@ rewritten from its KI-255 interim wording ("validated, not applied") to the narr
 
 ## KI-256 - a `github-release` target cannot be declared without an image `label`, which makes one drift branch unreachable
 
-**Status:** OPEN (2026-12-22), found by the cmru250 successor's fixture check (the shipped loader, not
-a test). Filed, not fixed: `cmru/src` change, same R2 question as KI-255.
+**Status:** **FIXED IN THIS BRANCH** (`cmru250-resolver`), 2026-12-22. Found by the cmru250 successor's
+fixture check (the shipped loader, not a test). The cmru250 controller chose option A below
+(make `label` optional) explicitly, which is the `cmru/src` decision this item deferred to it.
 
 **What is wrong.** `version_config._source` requires `label` whenever a `github-release` source table
 is declared (`cmru/src/cmru/version_config.py:255` `_nonempty(raw.get("label"), …)` reached for
@@ -6331,7 +6335,7 @@ a target table without `label` raises
 kind can only describe a wheel that SOME image installs. A wheel meant for a venv-only consumer
 (`auto_install`/`remote_rollout` without an image) has no label to give and cannot be declared.
 
-**Why the two halves disagree.** `_versions_drift` (`cmru/src/cmru/versions.py:3636-3644`) explicitly
+**Why the two halves disagreed (before the fix).** `_versions_drift` (`cmru/src/cmru/versions.py:3636-3644`) explicitly
 SKIPS a table with no `label` and prints "its github-release table declares no `label`, so there
 is no image label to compare" — a branch that no configuration can ever reach, which is dead
 evidence: a reader believes the verb tolerates the shape the schema forbids.

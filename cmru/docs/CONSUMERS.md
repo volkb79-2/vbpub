@@ -1153,7 +1153,9 @@ Review and commit the `resolve` diff as an ordinary source change before relying
 A tool this estate publishes as a wheel lives on a *versioned* GitHub Release, not on an index.
 Declare it with the `.github-release` source kind. `release_tag` and `asset` are `{version}`
 templates; `internal = true` derives the zero age window (ours is adopted at its release, KI-229);
-`label` names the image label a build of it writes, which is what the drift check reads.
+`label` is OPTIONAL and names the image label a build of it writes, which is what the drift
+check reads; a wheel no image installs simply omits it, and `cmru versions drift` then reports
+that target `SKIPPED` rather than pretending to have checked it.
 `cmru versions resolve <project> --target github-release.cli-extended` then fills the `resolved`
 tables shown, which are what the build and the drift check read:
 

@@ -257,10 +257,11 @@ def _source(raw: object, source_type: str, where: str, *, allow_partial: bool) -
             if key not in raw and allow_partial:
                 continue
             result[key] = _version_template(raw.get(key), f"{where}.{key}", suffix=suffix)
-        label = (
-            _nonempty(raw.get("label"), f"{where}.label")
-            if "label" in raw or not allow_partial else None
-        )
+        # `label` is OPTIONAL (KI-256): it names the image label a build writes, and a
+        # wheel no image installs has none to give. Required-ness here would make
+        # `cmru versions drift`'s own "declares no label" SKIPPED branch unreachable.
+        # A label that IS given is still validated as an image label name.
+        label = _nonempty(raw.get("label"), f"{where}.label") if "label" in raw else None
         if label is not None:
             if not _LABEL_NAME.fullmatch(label):
                 _fail(
