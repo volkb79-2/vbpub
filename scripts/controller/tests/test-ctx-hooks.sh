@@ -921,6 +921,20 @@ printf '%s\n' "$*" >> "$FAKE_ESTATE_LOG"
 for i in $(seq 1 400); do printf 'GATE row %s needs a look [evidence/%s/lane.log]\n' "$i" "$i"; done
 SH
 chmod +x "$BIN/fake-estate-big"
+# A digest sized BETWEEN the OLD 9,000 literal and the REAL 10,000 cap: 9,400 chars. This is the CTL-154
+# boundary witness -- at the old literal it is CUT (the truncation marker appears), at the cap it is
+# delivered whole. It must PASS only once the constant is the cap, never the literal.
+cat > "$BIN/fake-estate-medium" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_ESTATE_LOG"
+# one marker the assertion can look for at the END of the row, then pad to 9,400 chars total
+head='GATE row 9400 END-OF-MEDIUM-DIGEST needs a look'
+pad=$((9400 - ${#head} - 1))
+printf '%s' "$head"
+printf ' %*s' "$pad" '' | tr ' ' 'x'
+printf '\n'
+SH
+chmod +x "$BIN/fake-estate-medium"
 : > "$FAKE_ESTATE_LOG"
 estate_call "$ROOT/est1.out" 100
 [[ ! -s $ROOT/est1.out ]] || fail 'the first successful collection was not a silent baseline'
@@ -954,7 +968,17 @@ contains "$ROOT/est8.out" 'truncated at the hook cap' 'an oversized digest is bo
 python3 - "$ROOT/est8.out" <<'PY' || fail 'the oversized digest was not bounded to the hook cap'
 import json, sys
 text = json.load(open(sys.argv[1], encoding="utf-8"))["hookSpecificOutput"]["additionalContext"]
-assert len(text) <= 9000, len(text)
+assert len(text) <= 10000, len(text)
+PY
+# CTL-154 boundary witness: a 9,400-char digest survives WHOLE. At the old 9_000 literal it was cut (the
+# marker appeared and END-OF-MEDIUM-DIGEST was gone); at the real 10,000 cap it arrives intact. This
+# assertion FAILS at 9,000 and PASSES at 10,000, so the boundary is proven to be the cap, not the literal.
+CTX_ESTATE_CMD=$BIN/fake-estate-medium estate_call "$ROOT/est9.out" 1600
+python3 - "$ROOT/est9.out" <<'PY' || fail 'a digest between 9000 and 10000 was cut instead of delivered whole (CTL-154: the cap is 10000, not the 9000 literal)'
+import json, sys
+text = json.load(open(sys.argv[1], encoding="utf-8"))["hookSpecificOutput"]["additionalContext"]
+assert "truncated at the hook cap" not in text, "the 9,400-char digest was truncated at the old 9,000 literal"
+assert "END-OF-MEDIUM-DIGEST" in text, "the digest tail was lost"
 PY
 # the DEFAULT collector argv is derived from PATH, never a second literal default.
 python3 - "$HOOKS" <<'PY' || fail 'the default collector argv is not agctl estate --digest'

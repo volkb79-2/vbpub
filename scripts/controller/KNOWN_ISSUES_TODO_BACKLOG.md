@@ -5193,7 +5193,8 @@ trust this signal", and both were answered today by `/proc` inspection rather th
 
 ## CTL-154 — the generated resume prompt GLUES text: a separator is lost between two units of the prompt
 
-**State: OPEN — operator caught it 2026-12-22 ("i noticed a few times"). FILED, NOT FIXED.**
+**State: FIXED on `main` 2026-12-22 (witness mutation-proven; see ROOT CAUSE below). Was OPEN — operator
+caught it 2026-12-22 ("i noticed a few times").**
 **The operator's words, verbatim:** *"i noticed a few times that space/delimitation is missing the the resume
 prompt, e.g. i see `FIRST ACTION, in ONE call: cd /workspaces/vbpub/scripts/controller && ./resume-read.sh
 agctlIt prints STATE (newest section authoritative) and HANDOFF's #153 block.Then: ...` - maybe because you
@@ -5235,3 +5236,125 @@ surface, and "the successor obeyed a glued instruction" has no second chance.
 **Witness a fix must satisfy:** a capture of the real delivery showing a separator preserved between the two
 units named above, taken from the path actually in use — and a statement of whether the earlier sightings
 were the same path or a different one.
+
+### ROOT CAUSE AND FIX — both questions ANSWERED by measurement, 2026-12-22
+
+**Path (c), the controller's own compact helper — and the loss is at DELIVERY, not the display.** Two
+controls settle it, neither of them a re-read of source:
+
+| artefact | newlines in it | what it shows |
+|---|---|---|
+| `/tmp/prompt-149.txt` (the controller AUTHORED, 2026-12-18) | **present** (`cat -A`) | the prompt was written multi-line |
+| delivered message, raw session JSONL `f3ed8304…` L124974 (`agctlIt`) | **0** | the pane received it GLUED |
+| the operator's OWN paste into this session (L6) | **43** | the JSONL keeps newlines when they are delivered |
+
+So this is NOT the readback re-render and NOT `bounded_line` (the two suspects the first half of this
+entry named): the stored message had **zero** newlines because the helper typed it as one literal line.
+
+**The exact line.** `h-claude-compact.sh` (symlinked as `compact-resume.sh`) sent the prompt with
+`send_text "$(cat -- "$prompt_file")"`. `send_text` → `send_chunks` types the text as ONE literal line
+in ≤400-char chunks; a newline inside it is not a line break to the receiving composer. The GUIDANCE path
+already knew this and flattens `\n`→space explicitly (`guidance=${guidance//$'\n'/ }`, AGC-39); the
+PROMPT path was never given the equivalent, so its own breaks vanished. `$(cat)` also strips trailing
+newlines, which is why the delivered tail read `…done).` with no reset.
+
+**The fix (Track 1, on `main`, with the witness that FAILS before it).**
+- `resume-lib.sh` gains `send_paste <FILE>`: ONE bracketed paste via `load-buffer` → `paste-buffer -p`
+  → `delete-buffer` → Enter, the SAME idiom `ctl-pane.sh cmd_send_text` already uses for multi-line
+  steers. It takes a FILE PATH, not text, because `send_paste "$(cat f)"` would re-introduce the
+  command-substitution stripping (measured: 53 vs 54 bytes with one trailing newline). It still refuses
+  invalid UTF-8 before staging, preserving the contract the chunker used to enforce (test: invalid-prompt
+  exit 6).
+- `h-claude-compact.sh` sends the prompt through `send_paste "$prompt_file"`, and the guidance comment now
+  says the two sends are deliberately DIFFERENT.
+- `test-compact-resume.sh` asserts the pane received the prompt **byte for byte** (`cmp` of the pasted
+  bytes vs the file), and the stub records `load-buffer`/`paste-buffer` so a glue regression is visible.
+
+**Witness, mutation-proven.** Reverting the one line to `send_text "$(cat …)"` makes the new test FAIL
+(`happy path call sequence`); restoring it makes it PASS. The pi helper is deliberately NOT changed: pi's
+editor DROPS a literal LF (measured), so `pi_send_text` keeps its flatten-to-one-line — the two harnesses
+have different composers and must not share this fix.
+
+## CTL-155 — an assay R2 lane cannot be SHARDED REMOTELY: run-gate's owned flags land AFTER its `--` marker
+
+**State:** OPEN, MEASURED 2026-12-22 on a real run (handed to agctl by the `ciu` peer; every claim
+re-verified against THIS tree before filing — no line number below is taken on trust).
+**Severity:** high for any SHARDED remote ciu campaign — the shards "succeed" but the flag is refused,
+so the campaign never recombines and it does not fail loudly.
+**Owner:** vbpub-agctl (`scripts/controller/remote-gate.sh`, `scripts/netcup/runner/remote-gate.py`);
+the RUN-GATE half is filed separately as `RG-345` (peer's recommendation, correct: the refusal lives
+in run-gate's surface, the placement in the renderer's).
+
+### Measured, two surfaces of ONE fact
+1. **The parser refuses the flags AFTER `--`** — `run-gate-project/run_gate.py:16053-16057`:
+   `if flag in owned: … fail(f"{flag} is owned by Run-Gate: give it before '--' (or drop it)")`,
+   with `ASSAY_FORWARD_OWNED = ("--jobs", "--shard", "--merge-shards")` (`:15966`). These ARE run-gate's
+   own options — but ONLY before its end-of-options marker.
+2. **The renderer puts them AFTER `--` unconditionally** — `scripts/netcup/runner/remote-gate.py:942-944`:
+   `args=("$LANE"); [[ -n $BASE_SHA ]] && args+=(--base "$BASE_SHA"); if (( ${#EXTRA[@]} )); then args+=(-- "${EXTRA[@]}"); fi`.
+   Any `--shard/--jobs/--merge-shards` a caller passes after `--` therefore lands in the refused position.
+
+**Real run:** `rgw-20261222T182959-p2861036-ciu-v1001` → `verdict ERROR, exit_code 2, reason "--shard is owned
+by Run-Gate: give it before '--' (or drop it)"`. Both hosts run 25.10.0, identical tuple.
+**Control:** the SAME flags in run-gate's OWN position PASS locally (`R2 jobs: lane=ciu.shard1of8 N=1 mode=explicit`).
+
+### The doc-vs-behaviour disagreement that hides it
+`scripts/controller/remote-gate.sh:10-14` DOCUMENTS the opposite of the parser: *"the rendered host job puts
+run-gate's end-of-options marker in front of it … so `... -- --shard 2/8` delivers `--shard` to the lane's
+command flags (a lane must declare `accepts_args = true`)."* That is true for a lane's OWN flags, and FALSE
+for the three run-gate OWNS. A reader follows the docstring and gets exit 2.
+
+### Why it is not a one-file fix (do not certify a half)
+The fix has TWO surfaces of the SAME repo (both mine), and a fix aimed at one certifies nothing:
+- **Front door:** `remote-gate.sh:271-297` assembles the caller's argv. It must recognise
+  `--shard/--jobs/--merge-shards` and route them to run-gate's OWN position (BEFORE its `--`), not into
+  the `extra` lane array.
+- **Renderer:** `remote-gate.py:942-944` emits `args+=(""$LANE"" … -- "${EXTRA[@]}")`; the owned flags it
+  now receives must be appended BEFORE the `--`, alongside `--base`.
+Both change together, and the front-door docstring (`remote-gate.sh:10-14`) must be corrected in the same
+commit — it currently INSTRUCTS the broken spelling.
+
+**A PEER'S RECOMMENDED SPLIT WAS CHECKED AND REFUTED (recorded so no successor re-files it):** the ciu
+peer proposed filing the run-gate side as `RG-345`, on the claim that run-gate's help/skill advertises
+`--shard` as a pass-through. **Measured false:** `run-gate-project/.claude/skills/run-gate-cli/SKILL.md:103`
+shows `--shard 1/3` in run-gate's OWN position, `README.md:269` and `SPEC.md:3361` (`R-53a`) document it as
+run-gate's own option, and `run_gate.py:23114` is a real `add_argument("--shard", …)` with matching help.
+No run-gate doc claims `--shard` is forwardable. So there is NO run-gate defect and NO RG ticket: the
+entire bug and its only misleading documentation are inside agctl's front door/renderer.
+
+### Second surface, same remote path, worth its own line (do not let it hide behind the shard bug)
+`WARNING profiling: daemon watch failed: watch returned a malformed verdict — no profile recorded`, with
+the observer socket mounted and `RUN_GATE_PROFILE_SESSION` set. The daemon answered MALFORMED — a
+cgprofile↔run-gate contract mismatch, not a missing mount. Needs a ticket of its own once the shard fix
+gives a stable remote path to reproduce against (it was seen on the same broken runs).
+
+### Third surface — a SILENT-FOR-MINUTES lane trips a watchdog that reads ITS OWN timeout as a failure
+**Measured 2026-12-22 (the ciu peer hit it live on a HEALTHY lane; both halves verified in the tree):**
+- `assay/src/assay/runner.py:451-452` captures the lane child with `stdout=subprocess.PIPE,
+  stderr=subprocess.PIPE`, so a lane that prints nothing for minutes (a 22m05s shard baseline was the
+  measured case) produces NO console output the supervisor can watch.
+- `cmru/src/cmru/runner.py:24` `DEFAULT_NO_PROGRESS_TIMEOUT_SECONDS = 1800.0` — so any project step that
+  runs such a lane dies at 30 min with `[cmru] 'run-gate' produced no output for 1800s` →
+  `run-gate: interrupted before a closed result (exit status 143); verdict ERROR, exit 2`, on a PASSING
+  lane. cmru's KI-253 raised the bound for ciu's OWN gate but left this DEFAULT at 1800 s.
+- ciu fixed it in ITS config (`no_progress_timeout_seconds = 28800`, `73783c7ac`, CIU-259); the DEFAULT
+  and the assay capture are unchanged, so every other consumer is exposed. **File separately** (it is
+  cmru+assay's surface, not remote-gate's) once the shard path can reproduce it deterministically.
+- **RE-CONFIRMED LIVE, reported by the ciu peer, NOT measured by me (kept separate on purpose):** its
+  release attempt 1 died at 2026-12-20:47Z on this same 1800 s bound; attempt 2 runs with 28800. The
+  **counterfactual to watch for** is same lane, same box, same image, ONLY the bound changed — if attempt
+  2 passes, that converts this from a ciu anecdote into a proven estate defect. **This ticket should not
+  claim that counterfactual as settled until the ciu peer reports the attempt-2 result; a green attempt
+  2 with an unchanged default is the evidence, not the inference.**
+
+### Repro the peer gave (dry run, no host work)
+`CONTROLLER_REMOTE_DRYRUN=1 CONTROLLER_REMOTE_DRY_HOLD=1 scripts/controller/remote-gate.sh v1001 ciu ciu 06b5beecbd4d --base e7024877d -- --shard 2/8 --jobs 1`
+Peer's full record: `.controller-state/ciu/reports/R2-remote-shard-delivery-20261222.md`.
+
+### Witness a fix must satisfy
+A DRY run whose rendered `args=` line shows `--shard` BEFORE run-gate's `--` (a string assertion on the
+rendered job, not a live host), AND a real sharded run that reaches `R2 jobs: … mode=explicit` remotely
+where it currently exits 2.
+
+**Related:** RG-345 was REFUTED, not filed (no run-gate defect; see above). **Not** the same as CTL-150
+(a finished remote run looking dead locally) — that is collection; this is delivery of the flag.
