@@ -729,16 +729,22 @@ def _display_redaction(value: Any) -> Any:
 
 
 def _print_custom_script_digests(
-    displayed: Dict[str, Any], to_send: Optional[Dict[str, Any]] = None
+    displayed: Dict[str, Any],
+    to_send: Optional[Dict[str, Any]] = None,
+    *,
+    completion_attempt_token: Optional[str] = None,
 ) -> None:
     """Print verifiable SHA-256 digests for the redacted customScript.
 
     The summary replaces the script text with a length-only marker, so an
     automated reviewer (scripts/netcup/pre-reinstall.py) cannot otherwise
     prove that the payload about to be sent carries the reviewed script.  The
-    digest of the script is not secret.  The first line is the loaded script
-    (placeholders unexpanded); the second is the exact text the POST sends.
+    token and digest are not secret. The token line names this materialized
+    attempt, followed by the loaded script (placeholders unexpanded) and the
+    exact text the POST sends.
     """
+    if completion_attempt_token:
+        print(f"[payload] completion attempt token={completion_attempt_token}")
     shown = displayed.get("customScript")
     if not isinstance(shown, str):
         return
@@ -908,11 +914,14 @@ def _wait_for_completion_marker(
 ) -> None:
     """Wait for a customScript completion marker owned by this attempt.
 
-    A token-bound producer writes its bundle's attempt token into the marker;
+    A token-bound producer writes its launch attempt's token into the marker;
     a regular file carrying any other token is a refusal, not completion. Plain
     opaque customScripts without a token retain the legacy presence-only check.
     Debian-v2's separate stage-one resume marker is never consulted here.
     """
+    completion_attempt_token = _validate_completion_attempt_token(
+        completion_attempt_token
+    )
     start = time.monotonic()
     poll = max(1.0, float(poll_interval))
 
@@ -1285,6 +1294,10 @@ def monitor_task(
     completion_wait_seconds: float = 1800.0,
 ) -> Dict[str, Any]:
     """Poll the provider task until it reaches a terminal state."""
+    completion_marker = _validate_completion_marker(completion_marker)
+    completion_attempt_token = _validate_completion_attempt_token(
+        completion_attempt_token
+    )
     last_progress = None
     last_state = None
     last_step_states = {}
@@ -1594,8 +1607,11 @@ def _load_custom_script_file(path: str) -> tuple[str, Optional[str], Optional[st
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError:
-        _customscript_v2_config(raw, source=path)
-        return raw, None, None
+        embedded_config = _customscript_v2_config(raw, source=path)
+        if embedded_config is None:
+            return raw, None, None
+        contract = _generated_attempt_contract(raw, source=path, required=False)
+        return raw, *(contract if contract else (None, None))
     if not isinstance(parsed, dict) or not isinstance(parsed.get("customScript"), str):
         raise CliFailure(
             "customScript JSON must be an object containing a string customScript field",
@@ -1660,12 +1676,159 @@ def _load_custom_script_file(path: str) -> tuple[str, Optional[str], Optional[st
                 "no attemptToken; a presence-only marker cannot certify this attempt",
                 exit_code=2,
             )
+        contract = _generated_attempt_contract(custom_script, source=path, required=False)
+        if completion_marker or completion_attempt_token:
+            if contract is None:
+                raise CliFailure(
+                    f"debian-install-v2 bundle {path} advertises a completion marker "
+                    "but its customScript has no generated attempt-token contract",
+                    exit_code=2,
+                )
+            contract_marker, contract_anchor = contract
+            if completion_marker != contract_marker:
+                raise CliFailure(
+                    f"customScript bundle {path} completionMarker does not match "
+                    "the generated launcher",
+                    exit_code=2,
+                )
+            if completion_attempt_token != contract_anchor:
+                raise CliFailure(
+                    f"customScript bundle {path} attemptToken does not match "
+                    "the generated launcher's replacement anchor",
+                    exit_code=2,
+                )
+        if contract is not None:
+            completion_marker, completion_attempt_token = contract
     if completion_attempt_token and not completion_marker:
         raise CliFailure(
             f"customScript bundle {path} declares attemptToken but no completionMarker",
             exit_code=2,
         )
     return custom_script, completion_marker, completion_attempt_token
+
+
+def _producer_customscript_module(source: str):
+    """Load the Debian-v2 customScript contract from its owning source."""
+    package_root = NETCUP_DIR.parent / "debian-install-v2"
+    if not (package_root / "debian_install_v2" / "customscript.py").is_file():
+        raise CliFailure(
+            f"customScript {source} attempt contract is unavailable: producer source is missing",
+            exit_code=2,
+        )
+    added = str(package_root) not in sys.path
+    if added:
+        sys.path.insert(0, str(package_root))
+    try:
+        from debian_install_v2 import customscript
+
+        return customscript
+    finally:
+        if added:
+            try:
+                sys.path.remove(str(package_root))
+            except ValueError:
+                pass
+
+
+def _generated_attempt_contract(
+    custom_script: str,
+    *,
+    source: str,
+    required: bool,
+) -> Optional[tuple[str, str]]:
+    """Return the generated launcher's marker and token anchor, if present."""
+    if "VBPUB_CONFIG_EXTRA_JSON=" not in custom_script:
+        return None
+    module = _producer_customscript_module(source)
+    try:
+        return module.customscript_attempt_contract(custom_script)
+    except ValueError as exc:
+        if not required:
+            return None
+        raise CliFailure(
+            f"customScript {source} has no valid generated attempt-token "
+            f"contract: {exc}",
+            exit_code=2,
+        ) from exc
+
+
+def _bind_completion_attempt(
+    args: argparse.Namespace,
+    custom_script: Optional[str],
+    *,
+    advertised_marker: Optional[str] = None,
+    advertised_anchor: Optional[str] = None,
+    source: str,
+) -> tuple[Optional[str], Optional[str], Optional[str], bool]:
+    """Bind one submission to its generated token or a generic marker.
+
+    A Debian-v2 generated launcher always gets a fresh attempt token immediately
+    before submission. A generic producer marker without a generated contract
+    retains its documented presence-only or producer-token semantics.
+    """
+    direct_marker = getattr(args, "completion_marker", None)
+    script_marker = None
+    generated = False
+    if direct_marker and advertised_marker and direct_marker != advertised_marker:
+        raise CliFailure(
+            "--completion-marker disagrees with completionMarker in the customScript bundle",
+            exit_code=2,
+        )
+    if custom_script:
+        generated = _generated_attempt_contract(
+            custom_script,
+            source=source,
+            required=bool(direct_marker or advertised_marker or advertised_anchor),
+        )
+        if generated:
+            script_marker, script_anchor = generated
+            for label, marker in (
+                ("--completion-marker", direct_marker),
+                ("completionMarker", advertised_marker),
+            ):
+                if marker and marker != script_marker:
+                    raise CliFailure(
+                        f"{label} disagrees with the generated customScript marker",
+                        exit_code=2,
+                    )
+            if advertised_anchor and advertised_anchor != script_anchor:
+                raise CliFailure(
+                    "attemptToken disagrees with the generated customScript "
+                    "replacement anchor",
+                    exit_code=2,
+                )
+            module = _producer_customscript_module(source)
+            try:
+                custom_script, script_marker, fresh_token = (
+                    module.materialize_customscript_attempt(custom_script)
+                )
+            except ValueError as exc:
+                raise CliFailure(
+                    f"could not materialize the customScript attempt: {exc}",
+                    exit_code=2,
+                ) from exc
+            args.completion_marker = script_marker
+            args.completion_attempt_token = fresh_token
+            return custom_script, script_marker, fresh_token, True
+        if _customscript_v2_config(custom_script, source=source) is not None and (
+            direct_marker or advertised_marker or advertised_anchor
+        ):
+            raise CliFailure(
+                f"debian-install-v2 customScript {source} advertises completion "
+                "state without a generated attempt-token contract",
+                exit_code=2,
+            )
+    if advertised_anchor and not advertised_marker:
+        raise CliFailure(
+            f"customScript bundle {source} declares attemptToken but no completionMarker",
+            exit_code=2,
+        )
+    marker = advertised_marker or direct_marker
+    if marker:
+        args.completion_marker = marker
+    if advertised_anchor is not None:
+        args.completion_attempt_token = advertised_anchor
+    return custom_script, marker, advertised_anchor, False
 
 
 def _load_v2_config(data: Any, *, source: str):
@@ -1970,6 +2133,7 @@ def install_from_payload(
     args: argparse.Namespace,
     *,
     require_complete: bool = False,
+    prepared_payload: Optional[Dict[str, Any]] = None,
 ):
     """Install directly from a payload JSON file.
 
@@ -1982,18 +2146,27 @@ def install_from_payload(
     print("=" * 70)
     print()
 
-    # Load payload
+    # Load payload. The workflow may already have loaded, validated and
+    # materialized one submission from these exact bytes.
     print(f"Loading payload from: {payload_path}")
-    try:
-        with open(payload_path, "r", encoding="utf-8") as f:
-            raw_payload = f.read()
-        installation_payload = json.loads(_strip_jsonc_comments(raw_payload))
-    except FileNotFoundError as exc:
-        raise CliFailure(f"config file not found: {payload_path}", exit_code=2) from exc
-    except OSError as exc:
-        raise CliFailure(f"cannot read config file {payload_path}: {exc}", exit_code=2) from exc
-    except json.JSONDecodeError as exc:
-        raise CliFailure(f"invalid JSON/JSONC in config file {payload_path}: {exc}", exit_code=2) from exc
+    if prepared_payload is not None:
+        installation_payload = dict(prepared_payload)
+    else:
+        try:
+            with open(payload_path, "r", encoding="utf-8") as f:
+                raw_payload = f.read()
+            installation_payload = json.loads(_strip_jsonc_comments(raw_payload))
+        except FileNotFoundError as exc:
+            raise CliFailure(f"config file not found: {payload_path}", exit_code=2) from exc
+        except OSError as exc:
+            raise CliFailure(f"cannot read config file {payload_path}: {exc}", exit_code=2) from exc
+        except json.JSONDecodeError as exc:
+            raise CliFailure(f"invalid JSON/JSONC in config file {payload_path}: {exc}", exit_code=2) from exc
+        installation_payload = _prepare_payload_completion_attempt(
+            args,
+            installation_payload,
+            source=payload_path,
+        )
 
     print("✓ Payload loaded successfully")
     print()
@@ -2096,10 +2269,16 @@ def install_from_payload(
             installation_payload.pop("sshKeyIds")
         print()
 
-    # Expand placeholders only for the API request, while keeping the loaded
-    # payload safe-to-print/save.
+    # Completion metadata controls this consumer-side attempt and is never sent
+    # to the provider. Expand placeholders only for the API request, while
+    # keeping the loaded payload safe-to-print/save.
+    provider_payload = {
+        key: value
+        for key, value in installation_payload.items()
+        if key not in {"completionMarker", "attemptToken"}
+    }
     try:
-        installation_payload_to_send = _expand_payload_placeholders(installation_payload)
+        installation_payload_to_send = _expand_payload_placeholders(provider_payload)
     except ValueError as exc:
         raise CliFailure(f"invalid customScript placeholder configuration: {exc}", exit_code=2) from exc
 
@@ -2108,7 +2287,11 @@ def install_from_payload(
     print("PAYLOAD SUMMARY")
     print("=" * 70)
     print(json.dumps(_display_redaction(installation_payload), indent=2))
-    _print_custom_script_digests(installation_payload, installation_payload_to_send)
+    _print_custom_script_digests(
+        installation_payload,
+        installation_payload_to_send,
+        completion_attempt_token=getattr(args, "completion_attempt_token", None),
+    )
     print()
 
     if args.dry_run:
@@ -2420,6 +2603,56 @@ def _load_payload_for_target(
     return payload
 
 
+def _prepare_payload_completion_attempt(
+    args: argparse.Namespace,
+    payload: Dict[str, Any],
+    *,
+    source: str,
+) -> Dict[str, Any]:
+    """Consume saved marker metadata and materialize one fresh attempt.
+
+    ``completionMarker`` and ``attemptToken`` are consumer instructions, not
+    provider API fields. They stay in the saved review file but are stripped
+    from the request payload.
+    """
+    prepared = dict(payload)
+    try:
+        marker = _validate_completion_marker(prepared.get("completionMarker"))
+        anchor = _validate_completion_attempt_token(prepared.get("attemptToken"))
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise CliFailure(f"invalid completion metadata in {source}: {exc}", exit_code=2) from exc
+    custom_script = prepared.get("customScript")
+    if custom_script is not None and not isinstance(custom_script, str):
+        raise CliFailure(f"customScript in {source} must be a string", exit_code=2)
+    if (
+        marker
+        and anchor is None
+        and custom_script
+        and (
+            _customscript_v2_config(custom_script, source=source) is not None
+            or _generated_attempt_contract(custom_script, source=source, required=False)
+            is not None
+        )
+    ):
+        raise CliFailure(
+            f"debian-install-v2 config {source} declares completionMarker but "
+            "no attemptToken; a presence-only marker cannot certify this attempt",
+            exit_code=2,
+        )
+    bound_script, _bound_marker, _bound_token, _generated = _bind_completion_attempt(
+        args,
+        custom_script,
+        advertised_marker=marker,
+        advertised_anchor=anchor,
+        source=source,
+    )
+    if bound_script is not None:
+        prepared["customScript"] = bound_script
+    prepared.pop("completionMarker", None)
+    prepared.pop("attemptToken", None)
+    return prepared
+
+
 def _target_server(
     client: "NetcupSCPClient",
     args: argparse.Namespace,
@@ -2683,6 +2916,12 @@ def _run_install_workflow_body(args, runtime):
         if input_config_path
         else None
     )
+    if payload_for_target is not None:
+        payload_for_target = _prepare_payload_completion_attempt(
+            args,
+            payload_for_target,
+            source=input_config_path,
+        )
     wizard_custom_script = (
         _load_custom_script_file(args.custom_script_file)
         if not input_config_path and getattr(args, "custom_script_file", None)
@@ -2691,22 +2930,20 @@ def _run_install_workflow_body(args, runtime):
     (
         wizard_custom_script_text,
         wizard_completion_marker,
-        wizard_completion_attempt_token,
+        wizard_completion_anchor,
     ) = wizard_custom_script
-    if wizard_completion_attempt_token:
-        if (
-            getattr(args, "completion_marker", None)
-            and args.completion_marker != wizard_completion_marker
-        ):
-            raise CliFailure(
-                "--completion-marker disagrees with the token-bound marker in "
-                "the customScript bundle",
-                exit_code=2,
-            )
-        args.completion_marker = wizard_completion_marker
-        args.completion_attempt_token = wizard_completion_attempt_token
-    elif wizard_completion_marker and not getattr(args, "completion_marker", None):
-        args.completion_marker = wizard_completion_marker
+    (
+        wizard_custom_script_text,
+        wizard_completion_marker,
+        _wizard_completion_token,
+        _generated_attempt,
+    ) = _bind_completion_attempt(
+        args,
+        wizard_custom_script_text,
+        advertised_marker=wizard_completion_marker,
+        advertised_anchor=wizard_completion_anchor,
+        source=(args.custom_script_file or "wizard customScript"),
+    )
     # Before authentication and any key work: refuse host retain + local remove.
     _reconcile_local_key_with_host(
         args,
@@ -2773,6 +3010,7 @@ def _run_install_workflow_body(args, runtime):
             input_config_path,
             args,
             require_complete=command == "install",
+            prepared_payload=payload_for_target,
         )
         return
 
@@ -2972,6 +3210,10 @@ def _run_install_workflow_body(args, runtime):
         }
         if wizard_custom_script_text:
             installation_payload["customScript"] = wizard_custom_script_text
+        if getattr(args, "completion_marker", None):
+            installation_payload["completionMarker"] = args.completion_marker
+        if getattr(args, "completion_attempt_token", None):
+            installation_payload["attemptToken"] = args.completion_attempt_token
         if ssh_key_ids is None:
             installation_payload.pop("sshKeyIds")
 
@@ -2985,10 +3227,16 @@ def _run_install_workflow_body(args, runtime):
                 exit_code=2,
             )
 
-        # Expand placeholders only for the API request, while keeping the
-        # payload safe-to-print/save.
+        # Completion metadata controls this consumer-side attempt, not the
+        # provider request. Expand placeholders only for the API request, while
+        # keeping the payload safe-to-print/save.
+        provider_payload = {
+            key: value
+            for key, value in installation_payload.items()
+            if key not in {"completionMarker", "attemptToken"}
+        }
         try:
-            installation_payload_to_send = _expand_payload_placeholders(installation_payload)
+            installation_payload_to_send = _expand_payload_placeholders(provider_payload)
         except ValueError as exc:
             raise CliFailure(
                 f"invalid customScript placeholder configuration: {exc}",
@@ -3000,7 +3248,11 @@ def _run_install_workflow_body(args, runtime):
         print("INSTALLATION PARAMETERS SUMMARY")
         print("=" * 70)
         print(json.dumps(_display_redaction(installation_payload), indent=2))
-        _print_custom_script_digests(installation_payload, installation_payload_to_send)
+        _print_custom_script_digests(
+            installation_payload,
+            installation_payload_to_send,
+            completion_attempt_token=getattr(args, "completion_attempt_token", None),
+        )
         print()
 
         explicit_output_path = getattr(args, "config_path", None)

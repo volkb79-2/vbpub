@@ -153,13 +153,22 @@ after the child bootstrap exits 0. It also clears stale `stage1_done` evidence
 before its download unless completed-install state or markers are present; the
 installer repeats that clear after its refusal check for direct callers.
 
-**Round 7 closes attempt binding and malformed-state asymmetry.** A present
+**Round 7 closes foreign-token rejection and malformed-state asymmetry.** A present
 `customscript_done` with the wrong token is refused immediately rather than
 waiting for timeout, so an earlier failed execution cannot consume a later
 attempt's success. The launcher's completed-install predicate now mirrors
 `StateStore.load`: only valid, installer-accepted, unfinished state clears
 `stage1_done`; non-object JSON, corrupt UTF-8/JSON, and unsupported schemas
 preserve it as refusal evidence.
+
+**Round 8 makes the token a launch identity.** The bundle now carries an all-zero
+replacement anchor; a consumer materializes one fresh 32-hex token immediately
+before submission and the launcher refuses an unmaterialized anchor. Re-running
+one saved bundle therefore cannot reuse attempt A's token, whether the bundle
+was written by round 8 or still carries round 7's random frozen token. Netcup
+also consumes file-driven `completionMarker`/`attemptToken` metadata instead of
+silently dropping it, refuses a Debian-v2 marker without an anchor, and strips
+the metadata from the provider request.
 
 DIV2-BL-29's unit-side question is **not** closed here: a caller that separately
 writes `stage2_done` can still create the old false-green artifact. What this

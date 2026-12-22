@@ -59,6 +59,10 @@ def test_real_wizard_output_redacts_script_but_prints_a_verifiable_digest(
         preflight, bundle_path, tmp_path, install_host_mod, monkeypatch, capsys, fake_client
     )
     script = json.loads(bundle_path.read_text(encoding="utf-8"))["customScript"]
+    attempt_token = preflight.ATTEMPT_TOKEN_LINE_RE.search(output).group(1)
+    script = preflight._materialize_expected_scripts(
+        script, script, attempt_token
+    )[0]
     assert "REDACTED customScript" in output
     assert script not in output
     digest = hashlib.sha256(script.encode("utf-8")).hexdigest()

@@ -9,12 +9,23 @@ schedules a reboot; stage2 resumes automatically after that reboot and
 finishes the rest. Full success confirmed live end-to-end 2026-09-09 against
 both starting-disk shapes (see "Case A vs. Case B" below).
 
-Generated customScript bundles carry a 32-hex `attemptToken` and advertise
-`<state_dir>/customscript_done` as their completion marker. The generated
-command's outermost launcher clears that marker before the bootstrap download
-and writes it, containing this bundle's exact attempt token, only after the
-bootstrap exits successfully. A consumer must compare that content; the file's
-presence alone can belong to another attempt.
+Generated customScript bundles carry a 32-hex `attemptToken` replacement anchor
+and advertise `<state_dir>/customscript_done` as their completion marker. The
+bundle is a template, not an attempt: immediately before submission a consumer
+must call `materialize_customscript_attempt`, which replaces the anchor with one
+fresh token. The generated command's outermost launcher refuses the all-zero
+template anchor, clears the marker before the bootstrap download, and writes the
+materialized attempt token there only after the bootstrap exits successfully.
+A consumer must compare that content; the file's presence alone can belong to
+another attempt. Netcup does this materialization for every wizard or
+file-driven submission.
+
+A round-7 bundle saved before this change has a random frozen token. The round-8
+consumer accepts either form as an anchor and replaces it with a fresh token for
+each submission, so re-running the saved file is attempt-safe through that
+consumer. Executing such a legacy file directly outside a materializing consumer
+still runs its old frozen token; re-materialize it (or regenerate the bundle)
+instead. New zero-anchor bundles cannot be launched accidentally.
 `customscript_done` certifies only that the generated outer customScript
 returned successfully; it does not prove stage one completed.
 `<state_dir>/stage1_done` remains the separate in-guest condition used to resume
