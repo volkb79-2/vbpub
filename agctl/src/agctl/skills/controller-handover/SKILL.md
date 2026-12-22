@@ -11,7 +11,25 @@ Rationale: `docs/design/agctl/DESIGN.md` **sections 6 and 6a** (controller conte
 
 The block lands in **the HANDOFF.md the reader will actually open** — and the verb of §3a PREPENDS it, numbered, newest first; you never append it by hand. For a profile-driven controller that is `<topic>/HANDOFF.md` (e.g. `.controller-state/agctl/HANDOFF.md`); for the main controller it is its OWN session directory — `.controller-state/sessions/<dir>/HANDOFF.md`, resolved through `.controller-state/sessions/index.tsv` — and the central `.controller-state/HANDOFF.md` is **frozen pre-migration lineage**, not the target. `resume-read.sh` decides from the file, not from a list: a topic that keeps a HANDOFF.md with a `## RESUME HERE #N` block gets it read, one without gets none.
 
-**"NEVER BY HAND" APPLIES TO EVERY REWRITE, INCLUDING THE BLOCK-ONLY CASE — so if you only want to add a block and not compact, WAIT for the tool, do not improvise a shell rewrite** (CTL-157, measured: a session did `{ cat block; tail -n +2 $H; } > new && mv`, which chopped an existing `## RESUME HERE #57` header because `tail -n +2` strips line 1 unconditionally, then a dead `head -1` variable meant it was dropped twice). The hazards a hand-rewrite reintroduces are exactly the ones the verb removes: a non-atomic `>` write (a failed `mv` leaves half a handover) and an unchecked number. Until a standalone prepend verb exists, the honest options are: use `ctl compact --spec` (block + real compaction), or write the block into the payload and end the turn — **not** a `tail -n +2`/`>` one-liner. Whatever you choose, verify by ENUMERATING the headers (`grep -o '^## RESUME HERE #[0-9]*' $H | head`) and checking the sequence is CONTIGUOUS to the highest number — **a count of headings certifies nothing**: `#58 #56 #55` counts correctly and has a hole.
+**"NEVER BY HAND" APPLIES TO EVERY REWRITE, INCLUDING THE BLOCK-ONLY CASE — so if you only want to add a block and not compact, WAIT for the tool, do not improvise a shell rewrite** (CTL-157, measured: a session did `{ cat block; tail -n +2 $H; } > new && mv`, which chopped an existing `## RESUME HERE #57` header because `tail -n +2` strips line 1 unconditionally, then a dead `head -1` variable meant it was dropped twice). The hazards a hand-rewrite reintroduces are exactly the ones the verb removes: a non-atomic `>` write (a failed `mv` leaves half a handover) and an unchecked number. **THE STANDALONE VERB NOW EXISTS — use it (CTL-157, shipped 2026-12-22):**
+
+```
+ctl handoff --block-file <PATH>     # prepend ONE block; no pane, no STATE rotation, no compaction
+ctl handoff --check                 # report the ENUMERATED '## RESUME HERE #' sequence; refuse a hole
+```
+
+It reuses the same `prepend_handover_block` the compact path uses: it inserts at the top preserving the
+file, refuses a skipped or repeated number naming the number that IS next, refuses an already-applied
+payload with its evidence (AGC-62 — do not "fix" a taken number), and writes atomically. The receipt
+echoes the NUMBERING it produced. **A ROTATED handoff is not a holed one**: old blocks are archived to
+`.controller-state/archive/`, so a live file legitimately starts at `#19`; `--check` windows the
+contiguity test to the LOWEST present number for exactly that reason, and refuses only a genuine gap
+(the gap the reported incident left was `#57`).
+
+The other honest options, in order: `ctl compact --spec` (block + real compaction), or write the block
+into the payload and end the turn — **not** a `tail -n +2`/`>` one-liner. Whatever you choose, verify by
+ENUMERATING the headers (`ctl handoff --check`) — **a count of headings certifies nothing**: `#58 #56
+#55` counts correctly and has a hole.
 
 **Draft the block as a TEXT, not as a file write.** It travels as the `=== HANDOVER ===` section of the payload §3a hands to `ctl compact --spec`, together with the `=== STATE ===` section, the resume prompt and (usually empty) the guidance. Four separate tool calls — a HANDOFF.md write, a STATE.md write, a guidance write, a prompt write — are exactly the defect AGC-37 closed: auto-compaction can fire between two of them, and then the session compacts with NO handover and NO resume prompt at all.
 
