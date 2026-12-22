@@ -4,7 +4,7 @@ Open work is tracked in [KNOWN_ISSUES_TODO_BACKLOG.md](KNOWN_ISSUES_TODO_BACKLOG
 Retained project records: [TUI prior-art research](docs/RESEARCH-tui-2026-10-28.md)
 and [patch-series manifest](docs/TRUENAS-MANIFEST-2026-10-30.md).
 The general TrueNAS API and VM tool is [`truenas/tnt`](../tnt/README.md);
-the API and VM scripts here are folded into it over time (TN-02). The folders
+the former API and VM scripts here were retired into it under TN-02. The folders
 come from the repository's path config (names `vm-lab`, `iso`, `vm-images`) through the
 `cowtree` resolver (`repo_paths_access.py`): VM state lives in this project's `vm-lab/<vm>/`
 folder ([README](vm-lab/README.md); a CoW subvolume on CoW hosts), installer ISOs in the
@@ -122,11 +122,16 @@ build, so there is no need to inventory this setting as missing from the UI.
 See the official [Preferences guide](https://www.truenas.com/docs/scale/27/toptoolbar/settings/)
 and [Advanced Settings guide](https://www.truenas.com/docs/scale/27/systemsettings/advanced/advancedsettings/).
 
-The current exact-build registry contains v27 RC.1, the single v27
-pre-RC.2 bridge nightly `27.0.0-MASTER+20261029-173417`, and only the latest
+The exact-build registry (`boot-pool-patch/supported-builds.json`) holds four
+builds today, and `27.0.1` is the current one: adapter `v27-27.0.1`, nineteen patch
+targets, registered 2026-12-22. `27.0.0-RC.1` stays registered while installed
+hosts still reapply it, beside the single v27 pre-RC.2 bridge nightly
+`27.0.0-MASTER+20261029-173417` and the latest
 v28 rolling nightly `28.0.0-MASTER+20261029-175210`. The earlier v27 Oct 27
 build passed the full Path A/B API/UI matrix; this does not certify the Oct 29
-adapter's UI. The generated
+adapter's UI, and `27.0.1` has build and delta measurements only; its live proof
+(A7) is still pending, tracked in
+[KNOWN_ISSUES_TODO_BACKLOG.md](KNOWN_ISSUES_TODO_BACKLOG.md) TN-20. The generated
 [acceptance index](docs/ACCEPTANCE-RESULTS.md) separates survival, API, UI,
 and adapter results by source state and target build. The updater creates a
 new stock `/usr`, copies a stale v27 record into the new BE's `/root`, leaves
@@ -163,7 +168,10 @@ flowchart LR
 
 - [Boot-pool patch](boot-pool-patch/README.md) adapts TrueNAS middleware and
   UI behavior to expose the selected Path A or Path B storage safely. It also
-  explores TCG VM support when KVM is unavailable. See its [design guide](boot-pool-patch/docs/DESIGN-GUIDE.md)
+  explores TCG VM support when KVM is unavailable. It registers exact builds as
+  one adapter per build (`boot-pool-patch/supported-builds.json`), and `27.0.1`
+  is the current one (`v27-27.0.1`, nineteen patch targets); `27.0.0-RC.1` is
+  kept while installed hosts still reapply it. See its [design guide](boot-pool-patch/docs/DESIGN-GUIDE.md)
   and [consumer guide](boot-pool-patch/docs/CONSUMERS.md).
 - [Golden ISO](golden-iso/README.md) configures a source installation, captures
   its whole disk with a sibling secret TOML, and builds an unattended restore
@@ -174,15 +182,22 @@ flowchart LR
   and [consumer guide](golden-iso/docs/CONSUMERS.md).
 - [Vanilla ISO patcher](vanilla-iso-patcher/README.md) edits a stock TrueNAS
   installer to cap partition 3 and leave a free tail for Path B. It does not
-  create a data partition or pool. See its [consumer procedure](vanilla-iso-patcher/CONSUMERS.md)
+  create a data partition or pool. It builds the default `bounded` flavor and the
+  `unattended-relaxed` one from a checksum-pinned local ISO (a local input needs
+  `--expected-input-sha256`); the pinned input and output hashes live in
+  [COMPATIBILITY.md](vanilla-iso-patcher/COMPATIBILITY.md). See its [consumer procedure](vanilla-iso-patcher/CONSUMERS.md)
   and the shared [bounded-install notes](docs/CONSUMERS.md#reserve-boot-pool-size-during-install).
-- The shared [API client](truenas_api_client.py), [API CLI](truenas-api.py),
-  and [VM CLI](install-vm.py) provide generic TrueNAS API and VM lifecycle
-  operations. They do not apply the boot-pool patch or control Netcup boot
-  workflows.
+- TrueNAS API and VM lifecycle operations are provided by
+  [`truenas/tnt`](../../truenas/tnt/README.md). The former shared API client,
+  `truenas-api.py`, and `install-vm.py` were retired after their VM device,
+  disk-image import, upload, lifecycle, and transport behavior moved into
+  `tnt`; see the [consumer guide](docs/CONSUMERS.md#truenas-api-and-vm-operations).
 - [`tcg_vm.py`](tcg_vm.py) and the registered `run-gate` lanes in
   [`run-gate.toml`](run-gate.toml) provide local VM testing and registered gates. It can run up to three disposable TrueNAS guests
   in the host background slice when recent cgroup memory PSI is below policy.
+  Cockpit starts require one `io.vbpub.hostctx=1` inspector with read-only
+  host `/sys/fs/cgroup` and system D-Bus mounts; the runner resolves the guest
+  scope through systemd and does not need `/hostproc`.
   `--data-disk-size` adds sparse QCOW2 disks for isolated storage-topology
   tests and pins their PCI addresses above the base boot disk. See the [guest consumer guide](docs/CONSUMERS.md#run-a-local-truenas-tcg-guest)
   and [runner design](docs/DESIGN-GUIDE.md#sparse-additional-data-disks).

@@ -1,6 +1,6 @@
 {
   "all_builds_identical": true,
-  "build_count": 3,
+  "build_count": 4,
   "builds": [
     {
       "adapter_id": "v27-nightly-20261029",
@@ -292,6 +292,152 @@
       "series_patch_count": 9,
       "target_count": 19,
       "target_manifest_sha256": "a463dafe522264fd4ad7b2120d5b6d3b25180fe46d98a9ffc8ef1988b93d5d67",
+      "unpatched_targets": []
+    },
+    {
+      "adapter_id": "v27-27.0.1",
+      "all_identical": true,
+      "build": "27.0.1",
+      "files": [
+        {
+          "file": "middlewared/async_validators.py",
+          "identical": true,
+          "legacy_sha256": "327b719330d0aed0eee6e8298050064a9d9dcd3397543dfb2a88a9b83ec748cb",
+          "series_sha256": "327b719330d0aed0eee6e8298050064a9d9dcd3397543dfb2a88a9b83ec748cb",
+          "stock_sha256": "8dd8707d0a24be1accca74a761594c298ee79cd4ead517bef2e848602dcc8108"
+        },
+        {
+          "file": "middlewared/plugins/boot.py",
+          "identical": true,
+          "legacy_sha256": "24093ef88764df0d7c400011b76760c1c4eb8275faa4c002918f7787ec692e9b",
+          "series_sha256": "24093ef88764df0d7c400011b76760c1c4eb8275faa4c002918f7787ec692e9b",
+          "stock_sha256": "ef791a26f28dcf123b710b8b53bb35998a738e201f0cce5bb6c18c5b54f7208b"
+        },
+        {
+          "file": "middlewared/plugins/container/container.py",
+          "identical": true,
+          "legacy_sha256": "971e7142b5734332dde9d4f40387034524eab5f1017d75feeb8eb22f8ba92c99",
+          "series_sha256": "971e7142b5734332dde9d4f40387034524eab5f1017d75feeb8eb22f8ba92c99",
+          "stock_sha256": "f3af011da04303fd955948f504cefa521c04eba93858386595c413ee9b7f6361"
+        },
+        {
+          "file": "middlewared/plugins/container/dataset.py",
+          "identical": true,
+          "legacy_sha256": "7f72007f4f5499a230882413093eff60ca6a516faa058800fb1a66048a7c5f54",
+          "series_sha256": "7f72007f4f5499a230882413093eff60ca6a516faa058800fb1a66048a7c5f54",
+          "stock_sha256": "98b02756661cc13921b74e9cd349fd184be7479019f5867147edbc4d5a2c3079"
+        },
+        {
+          "file": "middlewared/plugins/container/image.py",
+          "identical": true,
+          "legacy_sha256": "6aec7bdd07831e07733b418b5b48c43461453538cc7ecada82f0e5eac539f340",
+          "series_sha256": "6aec7bdd07831e07733b418b5b48c43461453538cc7ecada82f0e5eac539f340",
+          "stock_sha256": "5b2c066d428fb18f400f8584e2b7d54b826af9cdd169c0e1c7fd759482d85016"
+        },
+        {
+          "file": "middlewared/plugins/container/lifecycle.py",
+          "identical": true,
+          "legacy_sha256": "8f9372710e060bd982b13fc40e25c2c0ad23792be5eb7a00262f9edd8f5397c0",
+          "series_sha256": "8f9372710e060bd982b13fc40e25c2c0ad23792be5eb7a00262f9edd8f5397c0",
+          "stock_sha256": "39dbdd93006073181fbd28299dd6902cb7f39d1384944e60d5e2f1d9f2cce3de"
+        },
+        {
+          "file": "middlewared/plugins/container/utils.py",
+          "identical": true,
+          "legacy_sha256": "40b3e094647fe3465d1e4e1e3cefbe32bda480d34a75369bcb7326c47228424c",
+          "series_sha256": "40b3e094647fe3465d1e4e1e3cefbe32bda480d34a75369bcb7326c47228424c",
+          "stock_sha256": "a1d2b2684601358d1fdc54a63f4fcee4365e644490e2bee990f2074d6188a334"
+        },
+        {
+          "file": "middlewared/plugins/disk_/availability.py",
+          "identical": true,
+          "legacy_sha256": "e1b0386ea6dc6f5865ead7c42b4bb38e18ecfa5c320aa8cae44c759576d02e0c",
+          "series_sha256": "e1b0386ea6dc6f5865ead7c42b4bb38e18ecfa5c320aa8cae44c759576d02e0c",
+          "stock_sha256": "2c7fb23ae47f16826e84607c1350ade66887cdd9960860150d117749c6fe73d9"
+        },
+        {
+          "file": "middlewared/plugins/pool_/dataset.py",
+          "identical": true,
+          "legacy_sha256": "905d97b1e3c76d7ec9678dff061dab9dc9cc5e83b4a2f551d49839cc379614d5",
+          "series_sha256": "905d97b1e3c76d7ec9678dff061dab9dc9cc5e83b4a2f551d49839cc379614d5",
+          "stock_sha256": "1481f141fd898891de98bdebe234658134bfd767943635cc59d36d2e0d4a32c8"
+        },
+        {
+          "file": "middlewared/plugins/pool_/dataset_info.py",
+          "identical": true,
+          "legacy_sha256": "48c7256ec75f314a4329b5cefdd0c7dbf45ca1c1717b835fe061c0b5da782e01",
+          "series_sha256": "48c7256ec75f314a4329b5cefdd0c7dbf45ca1c1717b835fe061c0b5da782e01",
+          "stock_sha256": "437ee090a00fb877c8a030d60646b0e17ed1958b9817d6dcba9a046e95670720"
+        },
+        {
+          "file": "middlewared/plugins/pool_/dataset_query_utils.py",
+          "identical": true,
+          "legacy_sha256": "3a9146d2f13f0d3fdffa4b160993d78061d5618cee9cabe8b15db6285c3e3214",
+          "series_sha256": "3a9146d2f13f0d3fdffa4b160993d78061d5618cee9cabe8b15db6285c3e3214",
+          "stock_sha256": "66da11a41b89a0730f5cc292ba7f023b4dc8b8f0d84084f0e870f2d28304120e"
+        },
+        {
+          "file": "middlewared/plugins/pool_/export.py",
+          "identical": true,
+          "legacy_sha256": "e57d12834e5ce7116e311c0b9628cf92e020f56ae193f5dc2a46c66ae8b59088",
+          "series_sha256": "e57d12834e5ce7116e311c0b9628cf92e020f56ae193f5dc2a46c66ae8b59088",
+          "stock_sha256": "c0f4f16b148656f0e33eac25fbaa4aac2234bdd95a5a65cdb0763543d6845f25"
+        },
+        {
+          "file": "middlewared/plugins/pool_/import_pool.py",
+          "identical": true,
+          "legacy_sha256": "da294dfcbef77fe837270c10de831c51be585e8d4e1e9bc213ebdf0b5136710c",
+          "series_sha256": "da294dfcbef77fe837270c10de831c51be585e8d4e1e9bc213ebdf0b5136710c",
+          "stock_sha256": "112453a7cb4dd84c2a25c313278f8d91b88cb9dd336912911c1043ed11eb1588"
+        },
+        {
+          "file": "middlewared/plugins/pool_/pool.py",
+          "identical": true,
+          "legacy_sha256": "4ba31595ab287bff81523ea972ab242596ce7643a94a7f3aa460dc4e2223b364",
+          "series_sha256": "4ba31595ab287bff81523ea972ab242596ce7643a94a7f3aa460dc4e2223b364",
+          "stock_sha256": "b7869e87e675d2dce37f163d577c42755ab93808e3080d97538025cee9c15598"
+        },
+        {
+          "file": "middlewared/plugins/vm/info.py",
+          "identical": true,
+          "legacy_sha256": "ac91d9a40792a5844221addb41afcfaa82e171c9fb0e37b0b2ecbecb90c013ba",
+          "series_sha256": "ac91d9a40792a5844221addb41afcfaa82e171c9fb0e37b0b2ecbecb90c013ba",
+          "stock_sha256": "472746556b11b512da0bcd29e925ac625870627d5b4d224401f55fc5147b34d5"
+        },
+        {
+          "file": "middlewared/plugins/vm/vm_devices.py",
+          "identical": true,
+          "legacy_sha256": "ac8e6c2374d65ad1309672df7604fed639193895c5a447d0fe345b6e96c57d48",
+          "series_sha256": "ac8e6c2374d65ad1309672df7604fed639193895c5a447d0fe345b6e96c57d48",
+          "stock_sha256": "e7afb0030e9e0b5f7d452dae4339cce808dccc7f6b38c5ffecdfb81e4a67a269"
+        },
+        {
+          "file": "middlewared/plugins/zfs/utils.py",
+          "identical": true,
+          "legacy_sha256": "a54823ab48072682b66193fda55aad1b24ebf8e2acbf791f8092efadf183c3d5",
+          "series_sha256": "a54823ab48072682b66193fda55aad1b24ebf8e2acbf791f8092efadf183c3d5",
+          "stock_sha256": "83a76048f1f740b54751a553bf9ec88879d9fcd7af763f9f6142541a1524d922"
+        },
+        {
+          "file": "middlewared/utils/libvirt/storage_devices.py",
+          "identical": true,
+          "legacy_sha256": "05647ba057a20e7fbab1dffc9948c51b356126ee21c7916a39da1d90c9a27aea",
+          "series_sha256": "05647ba057a20e7fbab1dffc9948c51b356126ee21c7916a39da1d90c9a27aea",
+          "stock_sha256": "16a8945d780d632c652c6b54f4b928c1c592d5b5f69df29f7c990d6d9311ad07"
+        },
+        {
+          "file": "truenas_pylibvirt/domain/vm/xml.py",
+          "identical": true,
+          "legacy_sha256": "b53824523e41d8de99f3f02fe193582b5c56d5898fa4b5caa6e6571054f8cdd7",
+          "series_sha256": "b53824523e41d8de99f3f02fe193582b5c56d5898fa4b5caa6e6571054f8cdd7",
+          "stock_sha256": "ff32f797999039a7aa45b8189430d78f8349bb77087f8b8b8638d940d9ed3bcf"
+        }
+      ],
+      "legacy_patch_count": 6,
+      "patched_file_count": 19,
+      "series_patch_count": 9,
+      "target_count": 19,
+      "target_manifest_sha256": "78a7908b9e892342dd48e2fc8f405503fd23ab08b8cb3129fb0d929f6a57732a",
       "unpatched_targets": []
     },
     {

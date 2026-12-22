@@ -176,7 +176,7 @@ reboot; it does not try another adapter.
 
 This is a useful hook point because the new system files are on disk but no
 TrueNAS middleware service is running from that boot environment yet. The ISO
-builder pins adapters to `27.0.0-RC.1` and
+builder pins adapters to `27.0.0-RC.1`, `27.0.1`, and
 `28.0.0-MASTER+20261014-230204`. It does not infer that other v27/v28 builds
 are compatible. The adapters are vendored under `adapters/` so the ISO
 generator is self-contained, but their source remains experimental and has
