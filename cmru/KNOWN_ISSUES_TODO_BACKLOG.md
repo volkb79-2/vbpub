@@ -14,6 +14,7 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
+| KI-255 | OPEN (filed 2026-12-22 by the cmru250 successor from its own self-review): `cmru versions drift --target ID` is VALIDATED (an unknown id refuses, exit 2) but never APPLIED — the check still compares every `github-release` target of the selected projects, so a deliberately excluded target can report DRIFT and fail the verb with exit 4. One-line fix in `cmru/src/cmru/versions.py`; owes an R2 like the rest of KI-250 | — |
 | KI-258 | OPEN (filed 2026-12-25 by the nginx-mariadb consumer while declaring major-line `[versions.targets."oci.*"]` constraints): a constraint such as `>=8.5.0,<9.0.0-0` tracks its own line forever and never surfaces that a NEWER major line exists upstream. `cmru versions preview`/`resolve` chooses the highest age-eligible version WITHIN the constraint and stays silent about an upstream major outside it (`oci.php-fpm` declared `>=8.5.0,<9.0.0-0` resolves 8.5.12 while 8.6.x was visible in the registry listing). A consumer declaring the "current major line" therefore never learns the line moved. Requested: an INFO (not an error) on `preview`/`resolve` naming a newer major (or any newer compatible-line) version observed upstream outside the constraint, with the declared constraint — same channel as the existing age-window warnings. The declaration stays a constraint; the report is the nudge | — |
 | KI-254 | OPEN (filed 2026-12-22 by the cmru controller after a peer hit it): a READ-ONLY `cmru release --dry-run` takes the EXCLUSIVE release lock and refuses with "Another cmru release transaction is already running", so a precondition probe cannot run while any release is live. `cmru/src/cmru/cli.py:7871` opens `release_lock` unconditionally and the `if not vargs.dry_run:` guard is INSIDE that block (~:7845), while `transaction.py:449-465` takes `LOCK_EX|LOCK_NB`. The lock exists to serialize MUTATING transactions and a dry-run race nothing it protects. Remedy: move the planning path above `release_lock` (minimal), or use `LOCK_SH` for dry-run (weak -- still blocked by a live LOCK_EX). Not fixed here: attempt 6 was in flight; fix paired with KI-253's follow-up, both `cmru/src` and both owe an R2) | — |
 | KI-253 | **HALF FIXED at `ae320a297`** (config half; structural half OPEN). Filed 2026-12-22 from 8.2.2 attempt 5: cmru's `runner.no_progress_timeout_seconds` killed a HEALTHY assay lane at 1800 s of console silence at 86-92% CPU. assay captures the lane with `stdout=subprocess.PIPE` (`assay/runner.py:451`) so its output never reaches the watchdog, and `--progress-heartbeat` is "a pure time-based tick" (`assay/cli.py:721`) that reads identically over a DEAD child; the `progress_paths` seam exists and is passed empty (`runner.py:493`). FIXED HALF: `[steps.run-tests] no_progress_timeout_seconds = 3300` in cmru.toml (config only, `cmru/src` untouched) -- **8.2.2 then shipped 5/5 lanes PASS**. PROOF: attempt 6's baseline finished at **1187 s** vs attempt 5 dying at 1800 s mid-baseline, so the old bound sat under a healthy 19.8-min run. STILL OPEN: make the watchdog see real progress. Falsified en route: pytest does NOT buffer under a non-TTY pipe (679 B at 1.0 s) | `ae320a297` |
@@ -5873,6 +5874,11 @@ self-updates the record. A newer release reaches the image only after an explici
 verb compares against the record as committed. That is the intended contract: cmru resolves and
 records, ciu/run-gate consume.
 
+**Known defect in this wave (KI-255).** `cmru versions drift --target ID` validates an id but does
+not narrow the comparison: every `github-release` target of the selected projects is checked, so an
+excluded target can report DRIFT and exit 4. Filed, not fixed here, because the fix is a `cmru/src`
+change and this item already ends 8.2.2's "no new R2" exemption.
+
 **Operator's words (verbatim):** *"all our `tester-*` images should move to cmru managed images. as
 they are our own tools, no 14 day window. so a dev build of a container would take the latest
 cli-extended (release or dev build), a release build (which gets pushed to github) takes the latest
@@ -6252,6 +6258,61 @@ mutating path — this ticket must not weaken it.
 refactor; the fix belongs with KI-253's structural follow-up because both touch the same release
 control path and both owe an R2 (`cmru/src`).
 
+## KI-255 - `cmru versions drift --target ID` validates the id but never narrows the check
+
+**Status:** OPEN (2026-12-22), found by the cmru250 successor's self-review of the KI-250 branch
+(`git diff origin/main..HEAD` read as one diff). Filed rather than fixed: the remedy is a
+`cmru/src` change, and KI-250 already ends cmru 8.2.2's "no new R2" exemption, so which release
+pays for it is the controller's decision.
+
+**What is wrong.** `cmru versions drift` declares one option, `--target ID` ("TARGET ID to check
+(not a project; projects are selected positionally); repeat to select the union",
+`cmru/src/cmru/versions.py:3776`). The dispatcher computes the validated selection
+(`versions.py:3847` `_selected_version_target_ids`) and passes it into `_versions_drift`
+(`versions.py:3628`), whose signature accepts `target_ids` — and whose body never reads it: the
+loop `for target_id, declaration in sorted(_project_local_versions(forge, name).items())`
+(`versions.py:3641`) walks EVERY declared `github-release` target of the selected projects. So
+`--target` does exactly one thing: refuse an unknown id (exit 2). It never restricts the
+comparison.
+
+**Why it matters (the "superset refusal" shape).** A caller who checks one pin, `--target
+github-release.cli-extended`, still gets an exit-4 DRIFT for a sibling target they consciously
+excluded — a false failure, and the refusal cannot be worked around except by fixing that other
+target or dropping the flag. It also means the flag's own help text promises behaviour the code
+does not have.
+
+**Measured (2026-12-22, worktree `cmru250-20261222`, fake `docker` printing one label):** a
+project config declaring `github-release.one` (label matches) and `github-release.two` (no label
+in the image):
+`cmru versions drift --image tester-unified:local --target github-release.one` printed
+`MATCH demo/github-release.one` AND `DRIFT demo/github-release.two`, and exited 4. Without
+`--target` the same two lines appear. `--target github-release.unknown` exited 2 with the
+unknown-id refusal, which is the only effect the flag currently has.
+
+**Fix.** Skip unselected ids in the loop, after the `isinstance(declaration, dict)` guard:
+
+```python
+        for target_id, declaration in sorted(_project_local_versions(forge, name).items()):
+            if target_ids is not None and target_id not in target_ids:
+                continue
+```
+
+Then the three "nothing was checked" paths keep their meaning: an EMPTY selection (every
+selected id turned out to declare no `github-release` table, no `label`, or no resolved
+`sha256`) must still exit 2, never 0.
+
+**Tests owed with it.** In `cmru/tests/test_versions_github_release.py` (the module that carries
+KI-250's witnesses — it has no `--target` case today): (1) with two declared targets and an image
+carrying only the first label, `--target <first>` exits 0 and prints no `DRIFT` line for the
+second; (2) `--target <second>` exits 4 and prints no line for the first; (3) both ids together
+check both. Each must FAIL if the `continue` is deleted.
+
+**ACCEPTANCE.** `cmru/full-tests` green at the fixed head, the three tests above present, and the
+`docs/cli-review.toml` row for
+`case:route:entrypoint:cmru/versions/drift/option-spelling/option:route:entrypoint:cmru/versions/drift/--target/--target`
+rewritten from its KI-255 interim wording ("validated, not applied") to the narrowing contract —
+`cli-extended surface check` green after `surface sync`.
+
 ## KI-257 - an r2 SHARD cannot name its own evidence or state path, so two shards in one checkout (and every remote shard) overwrite it
 
 **Status:** OPEN. Measured 2026-12-22 by the cmru controller on a real 2+3+3 R2 campaign for
@@ -6378,3 +6439,5 @@ exit code changes.
 
 **NOT FIXED HERE.** `cmru/src` is untouched by the nginx-mariadb consumer (the product change is
 cmru's own, with code + tests + spec/docs in lockstep).
+||||||| parent of 3ef710519 (docs(cmru): KI-255 -- `versions drift --target` is validated, not applied, and the docs say so (KI-250))
+
