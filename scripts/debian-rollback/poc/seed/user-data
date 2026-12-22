@@ -12,7 +12,102 @@ write_files:
     permissions: "0755"
     content: |
       #!/bin/bash
-      exec > >(tee /dev/ttyS0 /var/log/dr-build.log) 2>&1
+      # The trace writer is asynchronous. Ordinary exit and TERM/INT/HUP converge on one
+      # finalizer, which closes the pipe and receives the writer's result over inherited FDs.
+      # It closes the reporting FDs before recording the result, so a slow result destination
+      # cannot keep the writer-report FIFOs open.
+      # Output streamed throughout the build, so five seconds is ample for the residual
+      # serial backlog while keeping a blocked writer from delaying sync; poweroff forever.
+      # A timed-out drain is reported as incomplete and fails the build; one second is the
+      # exact-writer shutdown grace between TERM and KILL.
+      trace_drain_limit=5
+      trace_kill_grace=1
+      trace_report_log=/var/log/dr-build.log
+      trace_result_dir=$(mktemp -d /run/dr-build-trace.XXXXXX) || {
+        echo "DR-BUILD-FAIL trace-result-dir" >/dev/ttyS0
+        exit 1
+      }
+      trace_pid_fifo=$trace_result_dir/writer-pid
+      trace_status_fifo=$trace_result_dir/writer-status
+      if ! mkfifo "$trace_pid_fifo" "$trace_status_fifo"; then
+        echo "DR-BUILD-FAIL trace-result-fifo" >/dev/ttyS0
+        exit 1
+      fi
+      if ! exec 8<>"$trace_pid_fifo" 9<>"$trace_status_fifo"; then
+        echo "DR-BUILD-FAIL trace-result-open" >/dev/ttyS0
+        exit 1
+      fi
+      rm -f "$trace_pid_fifo" "$trace_status_fifo"
+      rmdir "$trace_result_dir"
+      # tee's child reports its PID for exact shutdown and its final status after it exits.
+      # shellcheck disable=SC2329  # invoked through process substitution below
+      tee() {
+        local tee_process trace_rc
+        /usr/bin/tee "$@" <&0 >/dev/null &
+        tee_process=$!
+        printf '%s\n' "$tee_process" >&8
+        wait "$tee_process"
+        trace_rc=$?
+        printf '%s\n' "$trace_rc" >&9
+        return "$trace_rc"
+      }
+      build_signal=
+      build_signal_status=0
+      # shellcheck disable=SC2329  # invoked by the signal traps below
+      finish_build_signal() {
+        local name=$1 signal_number=$2 exit_status
+        exit_status=$((128 + signal_number))
+        trap '' HUP INT TERM
+        build_signal=$name
+        build_signal_status=$exit_status
+        exit "$exit_status"
+      }
+      # shellcheck disable=SC2329  # invoked by the signal and EXIT traps below
+      finish_build_trace() {
+        local build_rc=$? trace_rc=unknown trace_process trace_state=complete
+        trap '' EXIT HUP INT TERM
+        if [ "$build_signal_status" -ne 0 ]; then
+          build_rc=$build_signal_status
+        fi
+        exec 1>&- 2>&-
+        if IFS= read -r -t "$trace_drain_limit" -u 9 trace_rc; then
+          if ! [[ $trace_rc =~ ^[0-9]+$ ]] || ((trace_rc >= 128)); then
+            trace_state=incomplete
+          fi
+        else
+          trace_state=incomplete
+          trace_rc=unknown
+          if IFS= read -r -t "$trace_kill_grace" -u 8 trace_process; then
+            kill -TERM "$trace_process" 2>/dev/null || :
+            if ! IFS= read -r -t "$trace_kill_grace" -u 9 trace_rc; then
+              kill -KILL "$trace_process" 2>/dev/null || :
+              if ! IFS= read -r -t "$trace_kill_grace" -u 9 trace_rc; then
+                trace_rc=unknown
+              fi
+            fi
+          else
+            kill -TERM "$tee_pid" 2>/dev/null || :
+            if ! IFS= read -r -t "$trace_kill_grace" -u 9 trace_rc; then
+              kill -KILL "$tee_pid" 2>/dev/null || :
+              IFS= read -r -t "$trace_kill_grace" -u 9 trace_rc || trace_rc=unknown
+            fi
+          fi
+        fi
+        exec 8>&- 9>&-
+        printf 'DR-BUILD-TRACE signal=%s drain=%s trace_rc=%s\n' \
+          "${build_signal:-none}" "$trace_state" "$trace_rc" >>"$trace_report_log" 2>/dev/null || :
+        if [ "$build_rc" -eq 0 ] &&
+          { [ "$trace_state" != complete ] || [ "$trace_rc" -ne 0 ]; }; then
+          build_rc=1
+        fi
+        exit "$build_rc"
+      }
+      exec > >(tee /dev/ttyS0 /var/log/dr-build.log >/dev/null) 2>&1
+      tee_pid=$!
+      trap finish_build_trace EXIT
+      trap 'finish_build_signal TERM 15' TERM
+      trap 'finish_build_signal INT 2' INT
+      trap 'finish_build_signal HUP 1' HUP
       set -x
       mkdir -p /mnt/seed && mount -o ro /dev/sr0 /mnt/seed
       uname -r; modprobe btrfs; grep -w btrfs /proc/filesystems || { echo "DR-BUILD-FAIL no-btrfs"; exit 1; }
