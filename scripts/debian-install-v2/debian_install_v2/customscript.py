@@ -152,10 +152,10 @@ def _ast_node_offsets(source: str, node: ast.AST) -> tuple[int, int]:
 def customscript_attempt_contract(custom_script: str) -> tuple[str, str]:
     """Return ``(completionMarker, replacementAnchor)`` from the launcher.
 
-    The generated launcher assigns both values as string literals before any
-    remote action. Parsing those assignments binds the consumer to the actual
-    script text it will send; the shell command and configuration are not
-    executed locally.
+    The generated launcher assigns the marker, state directory, and attempt
+    token as string literals before any remote action. Parsing those
+    assignments binds the consumer to the actual script text it will send; the
+    shell command and configuration are not executed locally.
     """
     marker, _state_dir, anchor, _assignment_node = _attempt_contract_node(custom_script)
     return marker, anchor
