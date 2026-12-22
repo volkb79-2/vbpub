@@ -11,9 +11,33 @@ Rationale: `docs/design/agctl/DESIGN.md` **sections 6 and 6a** (controller conte
 
 The block lands in **the HANDOFF.md the reader will actually open** — and the verb of §3a PREPENDS it, numbered, newest first; you never append it by hand. For a profile-driven controller that is `<topic>/HANDOFF.md` (e.g. `.controller-state/agctl/HANDOFF.md`); for the main controller it is its OWN session directory — `.controller-state/sessions/<dir>/HANDOFF.md`, resolved through `.controller-state/sessions/index.tsv` — and the central `.controller-state/HANDOFF.md` is **frozen pre-migration lineage**, not the target. `resume-read.sh` decides from the file, not from a list: a topic that keeps a HANDOFF.md with a `## RESUME HERE #N` block gets it read, one without gets none.
 
+**"NEVER BY HAND" APPLIES TO EVERY REWRITE, INCLUDING THE BLOCK-ONLY CASE — so if you only want to add a block and not compact, WAIT for the tool, do not improvise a shell rewrite** (CTL-157, measured: a session did `{ cat block; tail -n +2 $H; } > new && mv`, which chopped an existing `## RESUME HERE #57` header because `tail -n +2` strips line 1 unconditionally, then a dead `head -1` variable meant it was dropped twice). The hazards a hand-rewrite reintroduces are exactly the ones the verb removes: a non-atomic `>` write (a failed `mv` leaves half a handover) and an unchecked number. **THE STANDALONE VERB NOW EXISTS — use it (CTL-157, shipped 2026-12-22):**
+
+```
+ctl handoff --block-file <PATH>     # prepend ONE block; no pane, no STATE rotation, no compaction
+ctl handoff --check                 # report the ENUMERATED '## RESUME HERE #' sequence; refuse a hole
+```
+
+It reuses the same `prepend_handover_block` the compact path uses: it inserts at the top preserving the
+file, refuses a skipped or repeated number naming the number that IS next, refuses an already-applied
+payload with its evidence (AGC-62 — do not "fix" a taken number), and writes atomically. The receipt
+echoes the NUMBERING it produced. **A ROTATED handoff is not a holed one**: old blocks are archived to
+`.controller-state/archive/`, so a live file legitimately starts at `#19`; `--check` windows the
+contiguity test to the LOWEST present number for exactly that reason, and refuses only a genuine gap
+(the gap the reported incident left was `#57`).
+
+The other honest options, in order: `ctl compact --spec` (block + real compaction), or write the block
+into the payload and end the turn — **not** a `tail -n +2`/`>` one-liner. Whatever you choose, verify by
+ENUMERATING the headers (`ctl handoff --check`) — **a count of headings certifies nothing**: `#58 #56
+#55` counts correctly and has a hole.
+
 **Draft the block as a TEXT, not as a file write.** It travels as the `=== HANDOVER ===` section of the payload §3a hands to `ctl compact --spec`, together with the `=== STATE ===` section, the resume prompt and (usually empty) the guidance. Four separate tool calls — a HANDOFF.md write, a STATE.md write, a guidance write, a prompt write — are exactly the defect AGC-37 closed: auto-compaction can fire between two of them, and then the session compacts with NO handover and NO resume prompt at all.
 
 **Do not guess the size limit — it is enforced, not passed on by this skill.** `resume-read.sh` reads `RESUME_READ_CAP_BLOCK` and `RESUME_READ_CAP_STATE` from `.env.controller`, prints each slice with its size and cap, and WARNs when a slice is over. It also scales every cap down to fit `RESUME_READ_TOTAL`. So: after writing, RUN the reader and fix what its WARN names. A block that is over cap is silently truncated, and the tail that gets dropped is the part you wrote last.
+
+**WHICH ENTRIES OF STATE.md TO KEEP IS YOUR JUDGEMENT, NOT THE TOOL'S — AND "shorten it" IS NOT AN INSTRUCTION YOU SHOULD OBEY MECHANICALLY** (operator 2026-12-22, verbatim: *"what may be pruned, compacted, updated, ... is a controller / session decision, we cannot do this mechanical. - except if agctl would own some state entries and *can* mechanically verify it is obsolete and irrelevant now"*, and *"resume-read should not truncate but inform how to treat things the right way"*). A WARN naming a byte count is a SIGNAL to decide, never a quota to satisfy by shaving paragraphs: the cap is a TARGET (CTL-153/CTL-156). You may mechanically relieve bytes ONLY where the tool can PROVE obsolescence — today that is just **pointer stubs whose body is already in `STATE-archive.md`**; anything resting on "this looks old" is your call and must be justified as one. When you rewrite a STATE section, keep the standing blocks (goal, open decisions, in-flight identifiers) and cut narrative, not measurements.
+
+**AND DO NOT RELY ON THE READER SHOWING YOU THE NEWEST ENTRIES.** `ctl compact` APPENDS the newest STATE section at the END while `resume-read.sh` serves STATE as a HEAD slice in the ordinary case — so an over-cap STATE can silently serve the OLDEST sections and cut the newest (measured, CTL-156). Therefore, after writing, read the reader's own statement of what it served and omitted, and if your newest section is the one omitted, that is the defect to act on — not the byte count.
 
 The newest block supersedes older ones; mark it `SUPERSEDES #N-1`.
 ```
