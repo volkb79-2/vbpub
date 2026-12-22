@@ -2,25 +2,79 @@
 
 ## [Unreleased]
 
+- **Documentation (HOB-136, HOB-137, HOB-138):** three documents stated a number or a contract
+  the shipped code does not hold; each now states the measurement it can point at, or the
+  limitation, and nothing is a feature.
+  - **HOB-137 (`1e8c681b1`, `hostobs/assay.toml`):** the `assay-r1` header quoted
+    `15100 / 15723` executable lines (96.0377 %) and "629 lines of headroom on 15723". The
+    lane's newest green receipt at head `37257baae` measures `50600 / 52138` = 97.0501 %
+    over the 71 declared whole-target targets
+    (`artifacts/release-program-20261027/logs/rgw-20261213T103609-p2448506-assay-r1-v1001.log`,
+    verdict `claims[1]`), so the comment now names that receipt and states 1069 lines of
+    headroom (95.0 % of 52138 is 49531.1). The stale per-crate breakdown is deleted rather
+    than refreshed: it needs the lane's `cov-summary.json`, which is removed with the
+    throwaway work tree, so the lane verdict is the source of record; `judge.fail_under`,
+    `judge.targets` and `source_roots` are unchanged. `docs/CONSUMERS.md`'s historical
+    sentence carried the same 629 figure, which was the wrong arithmetic (15100 − 95.0 % of
+    15723 = 163 lines), not the wrong history, and now reads 163.
+  - **HOB-138 (`3dcf351eb`, `hostobs/docs/WIRE.md`):** host-fact freshness is
+    `CLOCK_MONOTONIC` (`bins/probe/src/hostfacts.rs:323-324`, stamped at `:517`,
+    `bins/probe/src/main.rs:139-140`; `crates/kernel/src/clock.rs:10-11`, `:211-214`), which
+    stops while the host is suspended, so a suspend does not age a record and
+    `facts_max_age_ms` bounds monotonic time, not wall time. WIRE §4.13 states the contract
+    beside `facts-cold`/`facts-stale` — and that the answer carries no acquisition timestamp
+    or `boot_id` of its own to age it by — and `docs/DESIGN-GUIDE.md` states why the clock is
+    not changed (a wall-clock step must neither age nor refresh a record; `CLOCK_BOOTTIME`
+    would fold suspend time into every interval). No code change.
+  - **HOB-136 (`fc7fe4438`, `hostobs/docs/DESIGN-GUIDE.md`):** the coverage floors' denominator
+    contains inline `#[cfg(test)]` test code — measured 46.4 % of the eight judged source
+    roots' 80,259 source lines (37,241; `crates/serve` 55.6 %) — so a crate at its line floor
+    is a bound on product-plus-test lines, not a product-coverage claim. This is now stated
+    as a limitation in the DESIGN-GUIDE floors section, in `coverage-floors.toml`'s header
+    beside the line percentages it quotes, and in `assay.toml`'s "what R1 does not cover"
+    list (whose stale "roughly a third (about 10.5k of 28.7k)" becomes the measured share).
+    No floor moved; a product-only measure is a separate decision, not taken here.
+
+- **Fixed (P-3 review item 2, HOB-134):** a *running*, synthesised slice is no longer reported
+  as `unit-unresolvable`. `systemd::resolve`'s first rule now splits on the `ControlGroup`
+  systemd reported, because that field is systemd's own statement that the unit runs: an
+  explicitly empty `FragmentPath` with an explicitly empty `ControlGroup` stays
+  `unit-unresolvable` (the measured inactive ghost slice, unchanged), and with a non-empty
+  `ControlGroup` it answers `unit-not-loaded` — "there is such a unit, but not from an authored
+  root" — which is the sentence that is true for `system.slice`, `init.scope` and
+  `user-1003.slice`. `unit-unresolvable`'s frozen message ("systemd does not resolve the named
+  unit") was false for the running shape, which is why the split exists; the message and the
+  registry are unchanged (a message edit is wire-visible). A `ControlGroup` the answer did not
+  carry established nothing and is `internal`, the rule every omitted property follows.
+  Witnesses: `an_empty_fragment_is_decided_by_the_reported_control_group` and
+  `a_running_synthesised_slice_is_not_loaded_not_unresolvable`
+  (`bins/probe/tests/resource_limits.rs`). Measured before and after on v1001 and r1002:
+  `evidence/p3fix-native-20261213/` (the `before` probe is byte-identical at
+  `bdd5f5b6281d22b06a00371ea05462988d5629da8b29a26af692d569e02b4a3b`, the same binary as the
+  earlier HOB-134 receipt).
+
 - **Changed (P-5 item 4, HOB-77):** `hello.epoch` is an exact `u64` a client must not float. WIRE
   §4.4 and §4.5 now say so where the field is described, because a JSON reader that takes the
   digits through an `f64` silently answers `2^53` for `2^53 + 1` — an epoch that then compares
   equal to the wrong process. Both clients keep the digits exact and are witnessed by one committed
   fixture, `fixtures/hello/hello-epoch-above-2-53.json`: `an_epoch_above_two_to_the_fifty_three_parses_exactly`
-  (`crates/client/src/hello.rs:247`) reads it through `parse_hello`, and
+  (`crates/client/src/hello.rs:249`) reads it through `parse_hello`, and
   `test_an_epoch_above_2_53_is_compared_exactly` (`python/tests/test_client_conn.py:68`) sends the
   file's own bytes as the REP's `result` through the strict decoder. Each test also guards that
   `2^53 + 1`'s nearest double is `2^53`, so a reader that floats the field changes the answer. The
   string wire form was considered and refused on compatibility cost (no `D` id; `docs/reports/P5-REPORT-20261213.md` §2).
 
 - **Added (P-5 item 1, HOB-94):** `unavailable` — `current` before the first tick has a code of its
-  own instead of a detail on `internal`. It enters §10 at position 24, before `internal`, so the
+  own instead of the shared `internal` (whose arm was `(Code::Internal, Detail::Empty)`: no detail
+  at all, so "not sampled yet" could not be told from a real server fault). It enters §10 at
+  position 24, before `internal`, so the
   closed list keeps one code per state; §9.1 keeps it minor 0, so `PROTO_MINOR` is unchanged at 2,
   and it is not in `Code::fatal()`, so a retrying client keeps its connection
   (`the_fatal_set_is_exactly_the_ten_codes`, `crates/serve/tests/serving_hostile.rs:394`). The
-  status poll that consumers were told to use instead is gone from `crates/client/examples/watch.rs`;
-  `read_current` retries the typed code for ≤30 s. Witnesses:
-  `conn_current_before_the_first_tick_is_unavailable_without_a_block` (`crates/serve/src/conn.rs:3674`)
+  adopter instruction was "retry, or use `subscribe`" (`docs/CONSUMERS.md`); the example instead
+  polled `status`, and that poll is gone from `crates/client/examples/watch.rs`: `read_current`
+  retries the typed code for ≤30 s. Witnesses:
+  `conn_current_before_the_first_tick_is_unavailable_without_a_block` (`crates/serve/src/conn.rs:3695`)
   and the one-registry-in-every-copy tests (`crates/serve/tests/error_codes.rs`,
   `crates/client/tests/error_codes.rs`, `python/tests/test_closed_vocabularies.py`). The example's
   retry loop itself has no witness (no fake-client harness for an example binary) — stated in
@@ -30,32 +84,48 @@
   instead of producing an empty-looking probe. `Sampler::new` checks the configured root first and
   returns `CgroupRootError::{Missing, NotADirectory, Unreadable, NotCgroup2}`; `main` exits 2 with
   one stderr line naming the path and the reason. A readable `cgroup.controllers` (≤4 KiB,
-  `CGROUP_CONTROLLERS_MAX_BYTES`) is what distinguishes a cgroup2 tree from a plain directory —
-  metadata and one bounded read, never the file's contents, so a plain directory carrying such a
-  file still passes by design, and a root unmounted *after* start-up is not covered (`D-P5-1`; both
-  costs in DESIGN-GUIDE `:475-500`). Witnesses:
-  `a_cgroup_root_that_is_not_a_cgroup2_tree_is_a_startup_refusal` (`bins/probe/src/sampler.rs:2113`)
-  for the four states and the exact message, and
-  `the_committed_cgroup_fixture_tree_passes_the_check_through_real_fs` (`:2176`) so the committed
-  fixture tree passes through the production filesystem and `fixtures/proc` is refused.
+  `CGROUP_CONTROLLERS_MAX_BYTES`) whose body is a space-separated list of lower-case controller
+  names (`[a-z0-9_]`, the empty list legal for a cgroup-namespace root) is what distinguishes a
+  cgroup2 tree from a plain directory — metadata and one bounded read, the marker judged by its
+  shape and never by its meaning, so a plain directory carrying such a file still passes by design
+  while a stray file of the right name does not, and a root unmounted *after* start-up is not
+  covered (`D-P5-1`; both costs in DESIGN-GUIDE `:525-566`). A `cgroup_root` that is a
+  symbolic link is judged by the tree it names, not by the spelling: the marker read follows the link, so a link to a cgroup2 tree is
+  accepted, a link to a plain directory is refused `NotCgroup2`, and a trailing slash changes
+  nothing. Witnesses:
+  `a_cgroup_root_that_is_not_a_cgroup2_tree_is_a_startup_refusal` (`bins/probe/src/sampler.rs:2159`)
+  for `Missing`, `NotADirectory` and `NotCgroup2`, a marker exactly at and one byte past
+  `CGROUP_CONTROLLERS_MAX_BYTES`, the marker's shape (upper-case, comma-joined, hyphenated,
+  non-ASCII and non-UTF-8 bodies refused, the empty list accepted), and the exact message; `an_unreadable_cgroup_root_is_refused`
+  (`:2330`) for `Unreadable` through the production filesystem (a mode-000 marker and a mode-000
+  root); `the_committed_cgroup_fixture_tree_passes_the_check_through_real_fs` (`:2313`) so the
+  committed fixture tree passes through the production filesystem and `fixtures/proc` is
+  refused; and `a_symlink_cgroup_root_is_judged_by_the_tree_it_names` (`:2367`) for a link to a
+  tree (both spellings), a link to a plain directory and a link to a file.
 
 - **Changed (P-5 item 3, HOB-79):** each metric's value type is part of its declaration. `ValueType`
   is a required argument of `declare` — a required argument rather than an `Option` filled later,
   so the invariant is compile-time and no silent `u64` default can reappear — and the sampler reads
   `metric_spec` instead of guessing a type from a metric's name. `derived.cpu_pct` is declared `F64`
   and publishes no column, as WIRE §4.7 requires. Witnesses:
-  `a_value_type_comes_from_the_declaration_not_from_the_metric_name` (`bins/probe/src/sampler.rs:1685`),
-  `every_published_column_carries_the_registrys_value_type` (`:1710`),
+  `a_value_type_comes_from_the_declaration_not_from_the_metric_name` (`bins/probe/src/sampler.rs:1731`),
+  `every_published_column_carries_the_registrys_value_type` (`:1756`),
   `every_registered_metric_declares_a_value_type_its_kind_can_carry`
-  (`crates/model/src/metric.rs:1734`), and the redeclaration identity arm (`value_type` is part of a
-  metric's identity, `metric.rs:1356-1361`). Not witnessed: that every *declaration* matches the value a
-  writer emits — only metrics with measured-value assertions would fail a wrong declaration (`docs/reports/P5-REPORT-20261213.md` §4).
+  (`crates/model/src/metric.rs:1737`), and the redeclaration identity arm (`value_type` is part of a
+  metric's identity, `metric.rs:1352-1365`), and the declaration's truth by the rendered-tick
+  golden (`RENDERED_TICK_GOLDEN`, `bins/probe/src/sampler.rs:2837-2949`, asserted byte for byte by
+  `:2963-2968`): every mapped column's `type=` and its measured cells are pinned, so a mis-declared
+  metric changes the rendering and fails that test.
   The extra fact puts `declare_with` one argument over clippy's limit, so it carries an
   `#[expect(clippy::too_many_arguments)]` whose reason names the spec-value alternative (64 call
   sites, and an `Option` `None` that would be a silent "no requirement") and why the positional
   form is safe here (all seven parameters are distinct nominal types). `declare` itself counts
   exactly seven of the seven clippy allows, so the next declaration fact is where that spec value
-  becomes mandatory (`crates/model/src/metric.rs:645`).
+  becomes mandatory (`crates/model/src/metric.rs:604` for `declare`, `:649` for the `#[expect]` on
+  `declare_with`). The `#[expect]` needs no `cfg_attr(clippy,…)` guard: in the lane image a
+  rustc-only `cargo check --workspace --all-targets` with `RUSTFLAGS="-D warnings"` and no clippy
+  does not report the expectation as unfulfilled (measured; the crate is re-checked, not cached),
+  because the tool lint only fires under clippy, whose `-D warnings` lane is what earns it.
 
 - **Changed (P-3, HOB-135):** availability is a property of the backend, not of the static
   verb table. `Backend::caps()` declares the optional sources a backend answers from
@@ -84,10 +154,12 @@
   now answers `unit-unresolvable` whatever `LoadState` says; a non-empty fragment outside
   the authored roots stays `unit-not-loaded`; an explicitly empty `ControlGroup` stays
   `unit-not-running` and is checked after the fragment rules. WIRE §4.13 states the order the
-  code applies. Witnesses: `an_empty_fragment_is_unresolvable_whatever_load_state_says`,
+  code applies. Witnesses: `an_empty_fragment_is_decided_by_the_reported_control_group` (the
+  rule-1 witness after the P-3 review split it on the `ControlGroup`),
   `a_synthesised_inactive_slice_is_unresolvable_not_not_loaded` and
   `a_transient_unit_with_a_fragment_outside_the_root_is_not_loaded` (the old contrived
-  transient-empty fixture is gone).
+  transient-empty fixture is gone). *Superseded for the running shape by the P-3 review fix
+  above: a synthesised unit with a `ControlGroup` now answers `unit-not-loaded`.*
 
 - **Changed (P-2, supersedes HOB-133):** `resource-limits/1` is answered from a published
   acquisition map, not acquired on the serve turn. One named worker thread resolves the unit
@@ -142,10 +214,12 @@
   that many visits, at most that many candidates on the stack (`rows + stack <= cap`), and no
   descent past the cap or past a label the model refuses (`identity::label_is_usable`: longer
   than `MAX_LABEL_LEN` or carrying a control byte; a descendant's label inherits either defect,
-  so its subtree could not be published either). Directories the walk saw but did not push,
-  and cgroups popped after the visit bound was spent, are counted once in
-  `probe.cgroups_skipped`; a subtree below an unvisited cgroup is not listed, so the counter
-  stays the documented lower bound (WIRE §4.7).
+  so its subtree could not be published either). Directories the walk saw but did not push
+  are counted once in `probe.cgroups_skipped`; a subtree below an unvisited cgroup is not
+  listed, so the counter stays the documented lower bound (WIRE §4.7). The visit bound needs
+  no such case of its own: with `rows + stack <= cap`, and a row added only by a candidate
+  that passed the visit test, `visits <= cap` for every tree, so the `visits >= cap` branch
+  is defence (kept against a future change to the push accounting), not a live counting case.
   Witnesses `the_walk_visits_at_most_the_row_cap_of_a_tree_far_larger_than_it` (156 cgroups,
   cap 4: 4 rows, 4 visits, stack high water 3) and
   `a_tree_deeper_than_the_walk_bound_is_truncated_and_counted_not_overflowed` (60-deep chain,
@@ -225,7 +299,9 @@
   `one_tick_resolves_a_unit_once_however_many_requests_name_it`,
   `a_refusal_is_kept_for_the_same_tick_so_a_retry_loop_cannot_multiply_the_resolver`,
   `the_second_request_does_not_reach_the_resolver_and_reads_fresh_slice_facts` and
-  `the_tick_cache_is_capped_and_never_evicts_an_answer_it_served`.
+  `the_tick_cache_is_capped_and_never_evicts_an_answer_it_served`. *Superseded by P-2 above: the
+  per-tick cache and its tests are deleted, and `resource-limits` now reads the published
+  acquisition map; that map's bounds are witnessed in `docs/reports/P2-REPORT-20261213.md`.*
 
 - **Fixed (HOB-127):** both clients now carry a scripted witness for WIRE §9.1/§10's client
   MUST: a reply carrying a code outside the closed list (`no-such-code-xyz`) surfaces as

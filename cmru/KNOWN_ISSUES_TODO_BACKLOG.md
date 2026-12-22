@@ -14,6 +14,9 @@
 
 | ID | Status | Fix commit |
 | --- | --- | --- |
+| KI-245 | FIXED IN THIS BRANCH (filed 2026-12-16 from the same campaign's attempt 3: both local shards ended `shard_outcome=failed` with FOUR surviving mutants, all in `cmru/src/cmru/rollout.py` — `:71 boolop-swap And->Or`, `:124 boolop-swap Or->And`, `:158 compare-swap NotEq->Eq`, `:257 boolop-swap Or->And`. Each escaped for a structural reason a naive replacement test would repeat: a precedence flip `(A and B) or C` whose existing negative controls all falsify the third term; a `or`->`and` chain that only refuses when all three faults coincide AND whose only passing test is satisfied by a downstream guard; an inverted skip whose existing assertion is identical down both branches; and an f-string swap where only the message's second line was ever matched. `cmru/tests/test_rollout_operator_pins.py` pins all nine cases by calling the seam directly, and every mutant was applied in place and measured to fail its pins. Detail section has the per-site escape analysis) | `fcfa409e8` |
+| KI-244 | OPEN (filed 2026-12-16: a fixture-shape defect is INVISIBLE to the full-tests gate, because the gate judges a real git checkout while the mutation campaign judges a `git ls-files` copy with no `.git`. The `cmru-v8.2.0` R2 burned two attempts this way: attempt 1 failed in 30 s on KI-243's missing hook sources, attempt 2 spent 390.95 s to reach a test that needs `.git` and died there, and the gate was green on BOTH heads — `6857 passed` on `06c55cd32` while that same commit's control failed `1 failed, 3683 passed`. Remedy in the detail section: a campaign-shaped pre-flight and a canary for every guard that resolves `Path(__file__).resolve().parents[2]`) | — |
+| KI-243 | FIXED IN THIS BRANCH (filed 2026-12-15 after the cmru-v8.2.0 R2 campaign produced 8 shards / 8 FAIL / 0 outcomes: the mutation fixture omitted the two exact rollout-hook source files. `ROOT_CMRU_ARTIFACTS` now carries them; the positive copied-suite guard runs with `HOOK_ROLLOUT_SOURCE_ROOT` unset; the negative control omits one file and asserts the hook's setup refusal; and the fixture-closure scan parses the hook so a new source dependency is caught before R2. The copied-tree guards skip only when `.git` is absent, because that fixture cannot rebuild itself. The 8-shard R2 rerun remains campaign-level confirmation. Fixture/tooling only; no product source change or release is needed) | `f4b2203c2`, `34dee1b2b`, `177361a29`, `c75e4bd8b`, `2eec8a570` |
 | KI-239 | CLOSED/FIXED at `da1bbca49` (operator decision: option (b)). Current-main cleanup now fast-forwards only when local `main` is strictly behind; ahead or diverged local `main` is refused before any Git mutation with exact counts and remedies, and the unreachable rebase conflict cleanup is removed. Remote `assay-r0-r1` PASS is bound to `da1bbca49d8637caf31561de47c3e312e704564a` with R1 100.0% and empty missing line/branch lists. | `3dc5f5d5c`, `da1bbca49` |
 | KI-238 | FIXED IN THIS BRANCH (filed and fixed 2026-12-10 after the 8.1.0 release refused for a SHARED-checkout reason: `assert_local_main_not_ahead` refused whenever `refs/heads/main` was ahead of `origin/main`, but that ref is one object-store-wide ref any concurrent session advances, and the release never reads it — its worktree is reset to a fetched `origin/main` and `--ahead-check-ref` was the only escape. Ahead is now an advisory `MainDivergence` report that names the ahead files when they touch a released project's paths, and the check is fail-open; `--ahead-check-ref` is kept unchanged) | — |
 | KI-229 | FIXED IN THIS BRANCH (filed 2026-12-04, operator decision: the age window is per target, `0` = record the digest with no minimum age; own published images opt out explicitly; commit `4ac345491`, tests `7b0111124`/`80708bc27`/`4c77247b3`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `4ac345491` |
@@ -21,8 +24,8 @@
 | KI-232 | FIXED IN THIS BRANCH (filed 2026-12-04: a policy refusal exited 2 `CONFIG_ERROR` although `REFUSED=4` exists — `D-180`: an age-window refusal exits 4 (`33213d1b8`), and one `resolve` now reports every blocker it collected instead of stopping at the first (`03a2ffb40`, witness fixed in `c85cbdbde`); witnesses in `tests/test_versions.py`, docs updated; cmru lane `r0-r1` PASS bound to `bb6ae48e7`) | `33213d1b8`, `03a2ffb40` |
 | KI-233 | FIXED in 8.1.0 (2026-12-09). `versions preview` now gives a record-age verdict: a record whose own `resolved_at` is older than `RECORD_MAX_AGE_DAYS` (28 = 2 x the 14-day default window) is reported `STALE` with the exact `cmru versions resolve --config FILE --target ID`, and `preview` exits 4. Judged on the RECORD, not the target's window, so `age_window_days = 0` targets get it too. `--json` carries `recorded_at` / `stale_record` / `refresh_record`. The estate's fourth hand-kept copy (mdt-cockpit's `RECORD_MAX_AGE_DAYS = 28`) can now defer to this | — |
 | KI-123 | FIXED IN THIS BRANCH (2026-12-04 operator decision: filter pages against the target template and count only matches, so a 9357-tag repository resolves and the newest-first scan can stop early; commit `bb38ecaeb`, docs `98e3ad839`; cmru lane `r0-r1` PASS bound to `4c77247b3`) | `bb38ecaeb` |
-| KI-224 | OPEN (final review probe: 24 KILLED, two equivalent, four open under KI-225) | — |
-| KI-225 | OPEN (2026-11-28: recursive transaction mkdir can recreate a removed Git common directory or project root during an in-flight operation) | — |
+| KI-224 | CLOSED/FIXED (all 30 final-probe candidates dispositioned: 24 KILLED, two equivalence-proven, and four directory-removal cases fixed under KI-225) | `aaa91ea7a`, `1d03467b5` |
+| KI-225 | CLOSED/FIXED at `412277871` (recursive transaction mkdir can no longer recreate a removed Git common directory or project root; the final evidence-rollback survivor now has a root-preservation witness and an explicit boundary refusal) | `bc92892b0`, `412277871` |
 | KI-220 | CLOSED BY DESIGN (2026-11-27; controller ruling clarified the timeout contract, and the test now checks group disappearance with bounded polling) | branch |
 | KI-215 | CLOSED BY DESIGN (prose claims are checked by review; the structural test pins each CMRU Assay lane's mode and absence of `judge.base_source`) | — |
 | KI-214 | FIXED IN THIS BRANCH (the campaign test docstring names the repository root `.gitignore` as the source of the output-ignore patterns) | branch |
@@ -38,7 +41,7 @@
 | KI-204 | CLOSED/FIXED at `17545cf91` (filed 2026-11-24, tester-unified/build-image.sh by hand: undeclared env and builder assumptions; `c36bc5a6e` implemented the documented inputs, builder selection and fake-boundary tests, and `17545cf91` fixed the refusal ordering found by the post-merge gate) | `c36bc5a6e`, `17545cf91` |
 | KI-203 | FIXED IN THIS BRANCH (reports main's project-path advances and promotes a clean merge; conflict and merge failure still refuse) | promotion-20261213 |
 | KI-202 | WON'T FIX by operator decision 2026-12-10 (documented as meaningless: the badge names whichever product released last and cannot be cleared — `false` is a no-op, only `true` moves it; prerelease/draft publishing was rejected because the installer's own resolver skips prereleases). The README now says so explicitly. Its installer single-page half is FIXED in this branch | — |
-| KI-201 | OPEN (filed 2026-11-24, test-policy-v0.1.0 push failure) | — |
+| KI-201 | FIXED IN THIS BRANCH (the publish default comes from the built distribution; release preflight rejects a mismatched explicit glob before dispatch) | this branch |
 | KI-200 | OPEN (filed 2026-11-24, Opus design review) | — |
 | KI-199 | OPEN (filed 2026-11-24, Opus design review) | — |
 | KI-198 | OPEN (filed 2026-11-24, Opus design review) | — |
@@ -56,7 +59,7 @@
 | KI-186 | FIXED IN THIS BRANCH (P-core-06; re-scoped close condition, `run_process(capture=True)` adopts procio; remaining sites migrate on touch) | P-core-06 |
 | KI-185 | OPEN (adopt the [cli-extended line-stream renderer proposal](../libraries/cli-extended/docs/DESIGN-LINE-STREAM-RENDERER.md) through CLI-EXT-35/38/39; CLI-EXT-36/37 deferred, CLI-EXT-40 a rule) | — |
 | KI-184 | FIXED 2026-11-18 (every line in one multi-line write is processed at a severity boundary) | `54b9d3b75` |
-| KI-183 | OPEN (the wheel-builder and probe rows and the cmru gate rows of the release preflight run only for a release that includes cmru; solved by KI-190, declared preflight) | — |
+| KI-183 | PARTIALLY FIXED IN THIS BRANCH (the wheel-builder and probe image rows are per-project and keyed on cmru's own verbs; the broader declared-preflight system and Run-Gate/bootstrap rows remain KI-190) | this branch |
 | KI-182 | FIXED 2026-11-18 (the release preflight checks the DinD sidecar image of every project in the scope that has an `--enable-docker` step) | see KI-182 entry |
 | KI-181 | FIXED IN THIS BRANCH (Git-derived staging-path ownership, symlink, and tracked-content refusals; code `23ee9e3f6`, follow-up `2a5d66331`) | `23ee9e3f6`, `2a5d66331` |
 | KI-180 | FIXED IN THIS BRANCH (P-core-06; procio defers signals across spawn and closes pipes in `finally`) | P-core-06 |
@@ -81,12 +84,12 @@
 | KI-159 | FIXED 2026-11-18 (the per-minor KI-79 window is removed; standing release rule, operator decision 2026-11-18) | `0e6e28f8b` |
 | KI-141 | OPEN (pointer since 2026-11-24: R2 owed on the latest release at all times, tracked in the T3 ledger via KI-199 and assay B562; no version upper bound after KI-159) | — |
 | KI-79 | FIXED 2026-11-18 (`gate-provisional` renamed `release-gate`; no version window; R2 owed asynchronously, recorded by marker, manifest and KI-141) | `0e6e28f8b` |
-| KI-158 | OPEN (retained release outputs can disappear with an outer release worktree) | — |
+| KI-158 | FIXED 2026-12-13 (explicit durable drain root; preflight validation before dispatch/workspace creation; dry-run and resume handling; retained-path warning) | `55ab0377e`, `dd62bff05`, `7be38b0b8`, `869d867b4`, `ecc0e35f9`, `2661dfd73`, `561a2f192`; docs `c8c1ef055` |
 | KI-157 | FIXED 2026-11-16 (checked-out main worktree is derived and given its owner-scoped remedy) | `4d36980b8d6f3ed7533da2f900b955c06075cb1f` |
 | KI-155 | FIXED (2026-11-12; tuple resource evidence) | `152ba5c9a5181b128ebf1364a9d57d2524ce4415` |
 | KI-154 | FIXED (2026-11-12; sibling Assay package roots) | `a25c265373e2d010033203ea10dedfb8915aba4c` |
 | KI-153 | FIXED (2026-11-12; process-tree fixture schema) | `152ba5c9a5181b128ebf1364a9d57d2524ce4415` |
-| KI-152 | OPEN (R2 resume reruns non-killed candidates) | — |
+| KI-152 | CLOSED/FIXED at `527bc158a` (R2 resume now reuses only fingerprint-matched clean survivors; a >40-survivor witness proves later candidates advance and changed or eventful results rerun) | `a8d72a678`, `527bc158a` |
 | KI-151 | OPEN (filed; T3 tag bundle authenticity) | — |
 | KI-149 | OPEN (filed; stack-image scope and floating-tag checks) | — |
 | KI-145 | OPEN (planned; assay Rust R-5) | — |
@@ -211,13 +214,13 @@ manifest syntax/source forms outside its supported registry subset.
 
 ### KI-224 — batch 2 transaction R2 survivors
 
-**Status:** OPEN. The final all-30 probe measured 24 KILLED, two equivalent, and four open.
+**Status:** CLOSED/FIXED. The final all-30 probe measured 24 KILLED, two equivalent, and four
+directory-removal survivors. Those four were fixed and regressed under KI-225.
 `ddc55befcd6f` is killed by
 `test_origin_branch_error_prefers_stdout_when_git_has_no_stderr`. `45f04d579d01` is witnessed
 by `test_retention_rollback_preserves_original_artifact_error_after_new_logs_writer`: the
 caller receives the original artifact-publication error, while the concurrent logs sentinel
-survives under either flag value. The d255 witness was withdrawn because it required unsafe
-Git common-directory recreation. The four directory-removal cases remain open under KI-225:
+survives under either flag value. The four directory-removal cases fixed under KI-225 are:
 `d25580fc963e`, `70c7796b6763`, `c2e3338fe004`, and `01735170cf8a`.
 
 Two equivalence proofs remain:
@@ -232,19 +235,20 @@ Two equivalence proofs remain:
   the preceding handler. Reachable return/yield and exception behavior, files and modes are
   unchanged; no caller stderr or undecodable subprocess output is involved.
 
-The final probe confirms 24 KILLED, two equivalent, and four open. `9dd13b6f41a9` and
-`4a724fcc7a5b` remain equivalent only for the specific cases proved above; the four
-directory-removal cases remain open under KI-225.
+The final accounting is 24 KILLED, two equivalence-proven, and four fixed by the root-safety
+changes under KI-225 (`aaa91ea7a`, `1d03467b5`). `9dd13b6f41a9` and `4a724fcc7a5b` remain
+equivalent only for the specific cases proved above.
 The earlier attribution for `14a2f1be5a86` is corrected: its witness is the
 `[trailing-dot]` case. `[trailing-slash]` is still rejected by the later component check.
 
 The original batch probe ran all 30 candidates against the two existing test files. The final
 probe covered all 30 against those files and `tests/test_transaction_r2_survivors_b2.py`:
-24 KILLED, two equivalent survivors, and four open survivors. No product source was changed.
+24 KILLED, two equivalent, and four resolved by the later product root guards. No product source
+was changed by the survivor-test batch itself.
 
 ### KI-225 — transaction directory creation can resurrect removed roots
 
-**Status:** OPEN only for `e2fcfc263ad8`; the four directory-recreation windows and all audited directory-creation sites are fixed in `core-cmru-ki225`. One private helper validates an existing real root with `lstat` and creates missing descendants one level at a time. Retention's root is the resolved caller checkout (`workspace.repo_root`); a missing project directory below it is created as needed, and an in-checkout project symlink is resolved to its target. The 2026-11-28 retention ruling leaves the result-record test's added common-root mkdir in place and replaces the old release-lock assertion that the lock was created under missing parents with missing-root refusal and existing-common-directory behavior. `_release_retention_fixture` is restored to origin/main; its outputs succeed with the now-created project directory. No other existing test changed.
+**Status:** CLOSED/FIXED at `412277871`. The four directory-recreation windows and all audited directory-creation sites are fixed. One private helper validates an existing real root with `lstat` and creates missing descendants one level at a time. Retention's root is the resolved caller checkout (`workspace.repo_root`); a missing project directory below it is created as needed, and an in-checkout project symlink is resolved to its target. The 2026-11-28 retention ruling leaves the result-record test's added common-root mkdir in place and replaces the old release-lock assertion that the lock was created under missing parents with missing-root refusal and existing-common-directory behavior. `_release_retention_fixture` is restored to origin/main; its outputs succeed with the now-created project directory. No other existing test changed.
 
 Source windows and effects:
 
@@ -258,17 +262,20 @@ Source windows and effects:
   source outside it; the named error leaves the root absent.
 - `01735170cf8a` — **fixed**: removal of the caller checkout between retained log-parent and
   artifact-parent creation raises `TransactionDirectoryRootError`; the checkout remains absent.
-- `e2fcfc263ad8`: during release-output rollback with a newly created evidence parent, the
-  loop that removes empty evidence parents changes from `current != project_root and
-  current.exists()` to `or`. It can continue when `current` is the project root and attempt
-  to remove that root if empty. This harmful root-removal behavior is not asserted; the
-  candidate remains open here.
+- `e2fcfc263ad8` — **fixed**: release-output rollback now walks empty evidence parents in a
+  dedicated helper that refuses explicitly if the walk reaches the project root or the
+  filesystem root. The production rollback witness starts with an empty project root, forces
+  the evidence-manifest failure, and proves the root survives while the original error is
+  re-raised. Applying the harmful `and` → `or` mutation makes that witness fail with
+  `TransactionDirectoryRootError` instead, so the candidate is KILLED. A direct boundary
+  witness also exercises the defensive refusal on the correct code.
 
-`e2fcfc263ad8` remains open and untested. The release-lock, release-result, build-retention,
-release-retention, sidecar, worktree-parent and fd-relative staging directory creation sites
-are covered by the same root contract. All retention paths create directories beneath the
-resolved caller checkout, including a missing project directory. An in-checkout project symlink
-continues to retain to its resolved target.
+All five KI-225 candidates are dispositioned: the four windows above are fixed and
+`e2fcfc263ad8` is KILLED. The release-lock, release-result, build-retention, release-retention,
+sidecar, worktree-parent and fd-relative staging directory creation sites are covered by the
+same root contract. All retention paths create directories beneath the resolved caller
+checkout, including a missing project directory. An in-checkout project symlink continues to
+retain to its resolved target.
 
 **Known limit (controller ruling 2026-11-28):** a caller checkout root removed during an already
 running `shutil.copytree` or `shutil.move` may be recreated by that library call. Each call now
@@ -347,10 +354,11 @@ Source window 3467–3590 was not reached in batch 3: no witness or equivalence 
 `7a35e32b950c`, `0b184cf5f680`, `e69a3326b517`, `7a4e19814420`, `661d77d8a79d`, `f9a0fdd5dad2`,
 `5b47a8c147b2`, `431ccdcefc9e`, `40774a450dc5`, `fc580689f1a5` and `4dc4a4bed151`. They are open.
 
-Batch 3 totals over its 30 candidates: 5 killed, 1 equivalent (KI-226), 24 open (`e2fcfc263ad8` under
-KI-225; `9321dbe65f96` and `12657b6dd362` in KI-226; 10 listed above for window 3363–3458 and 11 for
-window 3467–3590). Each kill was measured in the probe run that followed its witness (`9b5abf12b48e` in the initial
-probe; the later `ctypes.set_errno(0)` line of the `a6c9e60614e5` witness was not re-probed); no single
+Batch 3 totals over its 30 candidates: 6 killed (`e2fcfc263ad8` under KI-225 is now the sixth),
+1 equivalent (`64756fcf5c5a` in KI-226), and 23 open (`9321dbe65f96` and `12657b6dd362` in
+KI-226; 10 listed above for window 3363–3458 and 11 for window 3467–3590). Each kill was
+measured in the probe run that followed its witness (`9b5abf12b48e` in the initial probe; the
+later `ctypes.set_errno(0)` line of the `a6c9e60614e5` witness was not re-probed); no single
 final probe over all 30 was run.
 
 ### KI-228 — a failed retained-output deletion can keep artifacts without their logs
@@ -3661,9 +3669,15 @@ Only 10 of the 40 slowest tests use repositories (`test_release_end_to_end_real_
 
 ## KI-152 - R2 resume reruns survivors and timeouts without advancing
 
-**Status:** OPEN (filed 2026-11-11); severity: should-fix (repeated full-suite execution can consume the host window without advancing the campaign).
+**Status:** CLOSED/FIXED 2026-12-13 at `527bc158a`; severity: should-fix (repeated full-suite
+execution could consume the host window without advancing the campaign).
 
-**Finding.** Resume reuses only validated `killed` candidate outcomes (`tools/mutation_campaign.py:957-967`). Every `survived` or `crashed` candidate, including a timed-out candidate, is run again (`:1255-1267`). At the shared 600-second candidate timeout, about 40 early non-killed candidates can fill a seven-hour attempt before later candidate indexes are reached. Shard s12 already recorded 136 survivors. Repeated attempts can spend their available time re-running the same early candidates without completing new work.
+**Finding.** Before this fix, resume reused only validated `killed` candidate outcomes. Every
+`survived` or `crashed` candidate, including a timed-out candidate, was run again. At the
+shared 600-second candidate timeout, about 40 early non-killed candidates could fill a
+seven-hour attempt before later candidate indexes were reached. Shard s12 had already recorded
+136 survivors. Repeated attempts could spend their available time re-running the same early
+candidates without completing new work.
 
 **Proposed minimal solution.** Reuse a prior `survived` result only when the campaign, source, test, and fixture fingerprints match and its evidence proves a complete normal run with no resource or process-tree events. Continue rerunning timed-out, crashed, incomplete, eventful, and unknown outcomes.
 
@@ -3673,7 +3687,21 @@ Only 10 of the 40 slowest tests use repositories (`test_release_end_to_end_real_
 
 **Priority.** Should-fix. Repeating many expensive survivors can prevent an otherwise resumable full R2 campaign from reaching later candidates.
 
-**Close when.** Resume reuses only fingerprint-matched survivors with complete clean evidence, reruns every timeout and incomplete or eventful outcome, and a focused bounded campaign proves progress beyond more than 40 earlier survivors without changing mutation verdict semantics.
+**Fix and oracle.** `_clean_survivor_evidence()` now requires a `survived` outcome, a normal
+zero-exit termination, no descendants or advisories, zero deltas for every cgroup resource
+event counter, and a complete clean process-tree proof with no signal or descendants. `_resume_results()`
+reuses such survivors only after the campaign identity, product source, Assay source, test
+suite, fixture closure, silence policy and candidate identity all match. Missing or mismatched
+fingerprints, timeouts, crashes, malformed or incomplete evidence, and eventful results select
+the candidate for a fresh run.
+
+`test_resume_reuses_41_survivors_and_advances_past_a_timeout` seeds 41 clean leading survivors,
+a timeout, and an unjudged later candidate. Resume reuses indexes 0–40, dispatches only indexes
+41 and 42, and completes both without changing mutation verdict semantics. Separate witnesses
+prove campaign, Assay-source, test, and fixture fingerprint changes rerun the survivor, as do
+resource and process-tree events.
+
+**Close when.** Resume reuses only fingerprint-matched survivors with complete clean evidence, reruns every timeout and incomplete or eventful outcome, and a focused bounded campaign proves progress beyond more than 40 earlier survivors without changing mutation verdict semantics. Closed at `527bc158a`; the clean final code head passed the registered `r0-r1` lane.
 
 ## KI-157 — automatic local-main synchronization reports a non-current ref failure when `main` is checked out elsewhere
 
@@ -3695,7 +3723,7 @@ Only 10 of the 40 slowest tests use repositories (`test_release_end_to_end_real_
 
 ## KI-158 — release outputs retained inside their caller's `rel-*` worktree disappear when that outer worktree is removed
 
-**Status:** OPEN (filed 2026-11-12 from the nyxloom 0.13.0 release incident); severity: should-fix (successful release evidence can be silently destroyed during routine worktree cleanup).
+**Status:** FIXED 2026-12-13; filed 2026-11-12 from the nyxloom 0.13.0 release incident; severity was should-fix (successful release evidence could be silently destroyed during routine worktree cleanup). Implementation and regressions landed in `55ab0377e`, `dd62bff05`, `7be38b0b8`, and `869d867b4`. The review's preflight-ordering defect is fixed in `ecc0e35f9` and `2661dfd73`; the whole-diff self-review added direct resolved-retention witnesses in `561a2f192`, and the synchronized user documentation landed in `c8c1ef055`.
 
 **Problem.** `retain_success_outputs` correctly moves logs, declared artifact directories, and declared gate evidence out of CMRU's internal transaction worktree before removing it. Its destination is relative to the caller's `repo_root`, however. When the whole release is driven from a `rel-*` worktree, successful output is retained under that outer worktree, for example `nyxloom/artifacts/nyxloom-v0.13.0` and project release logs under `logs/cmru-release`. Those paths are Git-ignored, so a later `git worktree remove` sees a clean checkout, removes the directory, and deletes the retained evidence. The nyxloom 0.13.0 incident lost both paths this way.
 
@@ -4035,7 +4063,7 @@ Call: `SOURCE_DATE_EPOCH=1700000000 DEMO_VERSION=1.0.0 cmru handler bundle-build
 
 ## KI-183 the existing image rows of the release preflight do not run for non-cmru releases
 
-**Status:** OPEN (filed 2026-11-18); severity: low.
+**Status:** PARTIALLY FIXED IN THIS BRANCH (filed 2026-11-18); severity: low.
 
 **Amended 2026-11-24 (Opus design review):** Solved by KI-190 (declared preflight), not by widening the cmru-only rows.
 
@@ -4046,6 +4074,20 @@ Call: `SOURCE_DATE_EPOCH=1700000000 DEMO_VERSION=1.0.0 cmru handler bundle-build
 **Wanted.** Evaluate the wheel-builder and probe rows for every project in the release scope against that project's own config, as KI-182 does for the DinD row.
 
 **Close when.** A release scoped to a project other than cmru refuses before dispatch when its probe image is absent, shown by a test.
+
+**Proved (2026-12-13).** The built-in `Wheel-builder image` and `Cgroup probe image` rows now
+run for every project in the release scope and are keyed on the exact argv verbs
+`cmru handler wheel-build` and `cmru tester-gate`; each row uses that project's release-source
+env. `tests/test_release_gate_preconditions.py` proves a non-cmru wheel-build release with an
+absent probe image exits 4 before dispatch and before a workspace exists, and the wheel-build
+case shows both image rows. The per-verb table also proves a wheel-build project gets both
+the wheel-builder and probe rows, a tester-gate project gets only the probe row, and a project
+with neither verb gets no row and no Docker call. A PASS report de-duplicates a project that
+contributes more than one row.
+
+**Remaining.** This bounded fix satisfies KI-183's close condition only. The general
+declared-preflight system, the Run-Gate image-identity row, and the bootstrap-version row
+remain unplanned under KI-190 and were not widened or changed here.
 
 ## KI-185 adopt the cli-extended line-stream renderer in the cmru output layer
 
@@ -4394,7 +4436,7 @@ Source: .controller-state/design-review-2026-11-24/cmru-cli-extended.md M7, M8, 
 
 ## KI-201 - wheel-publish glob is derived from the tag prefix and the dry run never checks it
 
-**Status:** OPEN (filed 2026-11-24); severity: medium.
+**Status:** FIXED IN THIS BRANCH (filed 2026-11-24); severity: medium.
 
 `cmru handler wheel-publish` without `--glob` matches `<prefix with - as _>-*.whl` (`handlers._wheel_glob`), taken from the tag prefix rather than from the distribution the build produced. For test-policy (prefix `test-policy`, distribution `estate-test-policy`), the first release `test-policy-v0.1.0` built `estate_test_policy-0.1.0-py3-none-any.whl`. It then failed at the push step with `No artifact in .../libraries/test-policy/dist (glob: test_policy-*.whl)`, after the tag was already on origin. The preceding `--dry-run` passed, because it never resolves the publish glob against the build's output. Recovery was post-publication: delete the tag by exact object, abandon, and re-release.
 
@@ -4410,6 +4452,18 @@ Review notes for the implementation (2026-11-24):
 - The `_wheel_glob` docstring calls this "PEP 503 dist-name normalisation", which is wrong; it is the wheel-spec escaping.
 - `scm_dist` is optional (`truenas/tnt/cmru.toml` has none), so a derived default needs a fallback.
 - `libraries/test-policy/tests/test_release_contract.py` pairs argv items by position; walk the argv instead.
+
+**Fix (2026-12-13).** `wheel-publish` now derives its default from the retained build record's
+wheel filename, then `[project] scm_dist`, then the single wheel in `dist`; the tag prefix is
+not an input. Its help text and escaping docstring match that contract. Release preflight
+reads each project's `wheel-publish` argv, obtains the project's `scm_dist` and planned
+release version, and refuses an explicit selector that cannot match the resulting wheel with
+exit 4 before dispatch and before any tag exists. The test-policy contract now requires its
+explicit `estate_test_policy-*.whl` selector and walks argv by option name. Witnesses:
+`tests/test_wheel_publish_distribution_glob.py` proves a `test-policy` prefix publishes an
+`estate-test-policy` distribution with no `--glob`; the same file and
+`tests/test_release_gate_preconditions.py` prove a wrong selector stops a dry-run before
+dispatch/workspace creation.
 
 ## KI-202 - every cmru release becomes the repository-wide GitHub "Latest"
 
@@ -4869,8 +4923,8 @@ reasons, writing nothing. **Both hold**; see item 0 and item 2.
 
 ## KI-233 - a committed `resolved` record has no staleness signal for consumers
 
-**Status:** OPEN (filed 2026-12-04, found while auditing base-image pins estate-wide). Severity:
-minor, but it silently defeats the freshness rule.
+**Status:** FIXED (implemented earlier; the entry was left OPEN and is corrected 2026-12-15
+while preparing the 8.2.0 release). Filed 2026-12-04 while auditing base-image pins estate-wide.
 
 **Problem.** A consumer that compares its Dockerfile pin against the committed record compares
 `released_at` against the cutoff derived from the record's own `resolved_at` — both historical
@@ -4891,6 +4945,12 @@ target still needs a record-age signal.
 **Close when.** A test drives a record aged past the limit and gets a non-zero `check` (or a
 documented stale status in `--json`), and the estate's pin tests either use that verdict or the
 docs name it as their contract.
+
+**Verified against the code, 2026-12-15.** Met as the first option: `versions.RECORD_MAX_AGE_DAYS`
+is `2 * DEFAULT_AGE_WINDOW_DAYS`; `preview` halves report `stale_record` and `refresh_record`; a
+record aged `RECORD_MAX_AGE_DAYS + 1` drives exit 4 with a `STALE` line and the exact resolve command
+(`tests/test_versions.py`, `_stale_record_estate`). Staleness deliberately does not move the
+published `status` spelling, which the same test pins.
 
 ## KI-234 - a Docker Hub 429 can be reported with no window detail (`x-ratelimit-*` is not read)
 
@@ -5185,3 +5245,853 @@ ahead shared `main`: one `.git` is shared by dozens of worktrees, and
 rather than a refusal (`:5060-5064`). KI-239 is the same shared-checkout hazard
 one step later, with a WRITE instead of a refusal; the two should be reasoned
 about together.
+
+
+## KI-240 - an unscoped `cmru release`/`cmru build` cannot create its worktree — the scope token is the whole project list
+
+**Status:** FIXED in the 8.2.0 candidate (found 2026-12-14 while releasing `cmru-v8.1.1`).
+
+**What happened.** An unscoped `cmru release` (no project argument) builds the
+worktree scope token from the WHOLE project list. The measured scope token was
+**326 bytes** against the filesystem's **255-byte** component limit, so worktree
+creation failed with `[Errno 36] File name too long`. The same branch/worktree
+naming path serves `cmru build`.
+
+**Where it happens.** The externally visible project scope is joined at
+`cmru/src/cmru/cli.py:8072` (`scope=','.join(release_scope)`) and passed to
+`create_workspace`. `_sanitize_scope` sanitises it at
+`cmru/src/cmru/transaction.py:640-650`, but does not bound its length, and
+`_worktree_dirname` at `cmru/src/cmru/transaction.py:725` uses the resulting
+flat branch string as the worktree directory basename. A project list longer
+than the filesystem component limit therefore makes the transaction impossible
+to create.
+
+**Proposed fix.** Keep the literal project list in the token while it is short;
+otherwise use a bounded token of the form `<N>-projects-<short-hash>`. Normal
+short scopes keep their current readable names.
+
+**Why shortening the directory name is safe.** The authoritative full scope is
+ALREADY persisted in a sidecar directory and re-read:
+`cmru/src/cmru/transaction.py:1013-1019`, used when resuming at
+`cmru/src/cmru/cli.py:2763` and when inspecting/reporting retained releases at
+`cmru/src/cmru/cli.py:6325`. The worktree basename is only an address. A shorter
+name therefore cannot lose project scope, and cannot weaken scope validation
+or cleanup.
+
+**Tests required.** (1) A many-project scope produces a worktree basename
+within the filesystem component limit while short scopes remain readable. (2)
+Resume and cleanup recover the FULL project scope from the sidecar, not from the
+bounded directory name.
+
+**Fix and verification.** The branch constructor bounds the sanitized scope against both the
+255-byte worktree component and the longest current release sidecar filename. Oversized scopes
+use `<N>-projects-<12-hex SHA-256 prefix>`; short scopes keep the literal token. A real Git
+transaction test covers both `release` and `build`, and a retained release round-trips the full
+40-project scope through resume, cleanup-side scope readers, and sidecar removal
+(`tests/test_ki240_scope_token.py`).
+
+
+## KI-241 - a project can auto-install its own artifact after a successful build and/or release (opt-in, per project)
+
+**Status:** IMPLEMENTED (`0819b8c62`); tracked to completion as **KI-248**. The status line below
+was written 2026-12-14 and is retained only as the design record — as of 2026-12-16 the feature
+exists in `rollout.py`, is wired into `cli.py:6666`/`:8173`, is documented at
+`docs/CONSUMERS.md:2580`, and is simply not yet DECLARED by any project.
+
+**Requirement.** Do not make installation automatic for every project. Add an
+opt-in, per-project configuration option, separate for build and for release;
+when enabled, the project's artifact is live after a successful build and/or
+successful release.
+
+**Finding.** The artifact is retained locally, but nothing makes it live. Today
+the operator must perform a manual rollout and find the retained file first. The
+retained artifact lives at `cmru/artifacts/<tag>/dist/…` in the CALLER's repo.
+For `cmru-v8.1.1`, the retained wheel's sha256 (`dbe9cfacc4dc8a18…`) is
+byte-identical to the published GitHub asset. That same-sha basis is what lets
+the local install consume the retained bytes without rebuilding or downloading.
+
+**Proposed configuration and destinations.** Add
+`[project.<name>.auto_install]`, with separate `after_build` and
+`after_release`
+destination lists. Either key may be absent; both absent means disabled and
+byte-for-byte today's behaviour. Destinations are typed so an artifact/destination
+mismatch is a PARSE error: `venv:` for `wheel`, `docker:` for `oci-image`, and
+`path:` for `tarball`. The allowed artifact kinds are exactly
+`_VALID_ARTIFACTS = {"wheel", "tarball", "oci-image", "bundle"}` at
+`cmru/src/cmru/config.py:690`; `bundle` is refused rather than guessed.
+
+**Ordering and failure semantics.** Install only after the build or release
+transaction has finished. The install consumes the in-process retained artifact
+path, so it does not rebuild, re-download, or search for the file afterwards.
+An install failure is DEGRADED, never a failed release: a published, tagged
+release is never rolled back because one local install failed. Digest
+verification and `.cockpit-tool-rollouts.json` recording are reused from
+`mdt-cockpit/scripts/rollout-cockpit-tools.sh` rather than inventing a second
+transport.
+
+**Existing installer reused.** `mdt-cockpit/scripts/rollout-cockpit-tools.sh`
+accepts `--tag <name>-v<semver>`, verifies a `.whl.sha256` sidecar, installs
+`--no-index --no-deps` into `/opt/mdt/venv`, records
+`.cockpit-tool-rollouts.json`, and is idempotent and reversible by container
+recreate.
+
+**Design reference.**
+`.controller-state/sessions/1b51f133-6891-457d-a531-323b611404ef/reports/DESIGN-auto-install-and-artifact-channels-2026-12-14.md`,
+sections 2, 3, 4 and 8.
+
+**Close when.** The six tests in sections 8.1-8.6 of the design document exist,
+and one release with the option enabled installs a verified, recorded artifact.
+
+
+## KI-244 - a fixture-shape defect is invisible to the full-tests gate, so two R2 attempts died at a green head
+
+**Status:** OPEN (filed 2026-12-16). Severity: high for R2 scheduling cost (not for the shipped product).
+Found while running the `cmru-v8.2.0` distribution campaign, after three attempts and ~40 minutes of
+mutation time that produced **zero outcomes**.
+
+**The asymmetry.** The mutation campaign copies its fixture with `git ls-files`, so the carried tree
+has **no `.git`**. `full-tests` runs in a real checkout. Any test that resolves
+`Path(__file__).resolve().parents[2]` and then needs Git passes under the gate and fails under the
+control.
+
+**Measured, both sides of the same commit `06c55cd32`:**
+- Gate (real checkout): `6857 passed, 6 skipped, 39 warnings in 687.83s`, verdict PASS.
+- Campaign control (fixture, no `.git`): `1 failed, 3683 passed, 47 skipped in 390.95s`,
+  `RuntimeError: could not resolve the fixture Git worktree: fatal: not a git repository`,
+  `FAILED tests/test_project_fixture.py::test_copied_suite_rollout_hook_test_succeeds_without_source_override`.
+
+**Attempt ledger (candidate, what killed it, time lost):**
+1. `42378c047` (the published tag): KI-243's missing hook sources, `exit 2` in ~30 s, no mutant judged.
+2. `3d9cb9ce9`: **KI-243 fixed** (the control got past it and ran a full suite), then the `.git`
+   requirement above, at 390.95 s. The gate had passed this head.
+3. `7eb486d03`: guards skip in a non-checkout. First attempt to judge mutants.
+
+**Why the close condition of KI-243 was not enough.** KI-243 asked for "a fixture copy carries both
+files and the copied suite's rollout test passes without `HOOK_ROLLOUT_SOURCE_ROOT`". That test was
+true at `06c55cd32` and the campaign still failed, because the *guard added to prove it* had its own
+`.git` dependency. A guard that cannot run under the control is not a guard for the control.
+
+**Fix (this entry is documentation; the remedy is a rule).** Before every R2 launch, run the
+campaign-shaped pre-flight — it costs about 60 s and would have prevented both losses:
+```
+python3 -I -c "import sys; sys.path.insert(0,'cmru/tools'); from pathlib import Path; import \
+  project_fixture as pf; pf.copy_project_fixture(repo_root=Path('.').resolve(), \
+  project_root=Path('.').resolve()/'cmru', workspace=Path('/tmp/preflight/ws'))"
+cd /tmp/preflight/ws/cmru && env -u HOOK_ROLLOUT_SOURCE_ROOT \
+  PYTHONPATH="src:../libraries/worktree/src" PYTHONDONTWRITEBYTECODE=1 \
+  /opt/mdt/venv/bin/python -m pytest tests/ -q -x -p no:estate_test_policy --cli-case-partial
+```
+The control runs with `-x`, so one failure is fatal: the pre-flight must use `-x` too.
+Every existing real-root test in `tests/test_project_fixture.py` already handled this
+(`tracked = ... if (repo_root / ".git").exists() else None`); only the two new guards did not.
+The durable form of the rule is a canary asserting that every test which resolves
+`parents[2]` either guards on `.git` or skips, so a future guard cannot reintroduce the gap silently.
+
+**Close when:** the campaign-shaped pre-flight is a documented, scripted step of the R2 launch
+procedure (not a paragraph in a backlog), and the canary above fails when a real-root test needing
+Git is added without its `.git` guard. A gate green alone must never be accepted as evidence for a
+fixture/tooling change.
+
+## KI-245 - twenty `rollout.py`/`transaction.py` acceptance predicates are unpinned: R2 swapped each operator and the 6857-test suite noticed nothing
+
+**Status:** FIXED — pins MERGED to main at `27ade5f9c` (`fcfa409e8`, `4757911ec`, `97e596d6b`,
+`eaa74add9`, `359770140`); the pins are no longer pending merge, only the clean campaign re-run
+that proves the survivors are dead. **FINAL COUNT IS 20 survivors, not the four first reported** — that first
+number covered only the two LOCAL shards; the six remote shards added 14 more, and the last one
+(shard 5) only returned at 03:56Z. 15 of the 20 are in `cmru/src/cmru/rollout.py`, 2 in
+`cmru/src/cmru/transaction.py`, and the rest are the same sites reached from different shards.
+Severity: medium — a wrong acceptance predicate in `_retained_artifact` decides which retained
+directory is treated as a verified artifact root, and a wrong one in `_install_local` decides what
+the refusal message reports. Neither ships a corrupt artifact today, because a second guard
+downstream usually catches the resulting state; what they cost is that a rewrite of those guards
+would go unnoticed.
+
+**These are unpinned predicates, NOT shipped defects.** A survivor means the MUTATED copy left
+the suite green; the original is what ships, and every pin asserts the ORIGINAL's behaviour. The
+`>` vs `>=` question at `transaction.py:732`/`:738` was checked against the fact that a 255-byte
+filesystem component is a legal filename — the original is correct and `>=` would be the bug.
+
+**The load-bearing trap for whoever extends this: ONE `file:line` can carry SEVERAL distinct
+mutants.** Shards 4 and 5 both reported `rollout.py:112`, with `compare-swap Eq->NotEq` and
+`boolop-swap And->Or` respectively. Always take the `operator` from the shard's own
+`mutation-cmru.json`, never from a transcribed table.
+
+**Found by:** the `cmru-v8.2.0` distribution campaign, attempt 3, candidate `7eb486d03`, base
+`cmru-v8.1.1`. Shard 0 (`13 killed / 1 survived`) and shard 1 (`10 killed / 3 survived`), both
+`shard_outcome=failed`.
+
+| site | operator | mutation |
+| --- | --- | --- |
+| `cmru/src/cmru/rollout.py:71` | `python:boolop-swap` | `And->Or` |
+| `cmru/src/cmru/rollout.py:124` | `python:boolop-swap` | `Or->And` |
+| `cmru/src/cmru/rollout.py:158` | `python:compare-swap` | `NotEq->Eq` |
+| `cmru/src/cmru/rollout.py:257` | `python:boolop-swap` | `Or->And` |
+
+**Each escaped for a structural reason, not for want of a test.** This is the part worth keeping,
+because a replacement test that ignores it will survive the re-run too:
+
+- **`:71`** the mutated `and` opens the third filter line, so `A and B and C` becomes
+  `(A and B) or C`. Every existing negative control (`[tmp_path]`, `[root, root]`) falsifies `C`,
+  so the mutant refuses identically there. Only a path matching `C` **alone** (`parent.parent.name
+  == project name`, while `name != coordinate` and `parent.name != "artifacts"`) separates them.
+- **`:124`** `not isinstance(r, str) or not _DIGEST.fullmatch(r) or actual != r` becomes
+  `and`/`and`, which refuses only when **all three** faults coincide, so any single-fault case
+  stops raising. No test exercised this seam directly at all. Line 242's `"digest mismatch"` is in
+  the **remote** module, a different code path, and
+  `test_tampered_retained_wheel_never_reaches_hook` is satisfied by a second downstream guard even
+  under the mutant — so a wrapper-level test cannot pin it.
+- **`:158`** `if candidate.name != coordinate: continue` inverts. The existing test passes
+  `demo/artifacts/other` with coordinate `demo-v1` — exactly the shape the mutant wrongly accepts —
+  but asserts only `.parent`, and both branches yield the same project root there. The test
+  **cannot** see the difference.
+- **`:257`** the swap lands in the f-string `{actual or '<absent>'}`. On the failing path `actual`
+  is a truthy non-matching version, so the mutant prints `<absent>` where the original prints the
+  real version; the existing test matches only the second line ("does not equal 1.2.3") and never
+  looks at the first.
+
+**Fix:** `cmru/tests/test_rollout_operator_pins.py` — nine tests, each calling the mutated function
+**directly**. Routing through `run_post_transaction` would let a downstream guard satisfy the
+assertion and the mutant would survive exactly as it did before. Every term is independently
+load-bearing: three separate digest tests (non-str, non-hex, mismatch), both fallback polarities
+with `project_root` deliberately outside the retained tree, and both arms of the version message
+(a truthy wrong version and the falsy `<absent>` arm).
+
+**Proven, not asserted:** each mutant was applied in place with the replacement ASSERTED to have
+landed, run, seen to fail, and reverted. The final harness (`runs/measure3.py` in the
+`vbpub-cmru` controller session state) reported **7/7 KILLED** for the second wave, and the
+earlier waves were re-measured in one consolidated pass (11/11).
+
+**The caveat above came true, and it is why the count moved.** This section was first written
+while shards 2-7 were still running, listing four sites. When all eight returned the true figure
+was 20. The pin file grew from 9 tests to 25. **Do not treat any intermediate survivor count in
+this file as the final one — read `reports/R2-SURVIVORS-8.2.0-FULL-2026-12-16.md`, which is
+store-derived, per-shard, and says which count is authoritative.**
+
+**Close when:** the pins are merged, the campaign re-runs over all eight shards, and NO survivor
+is reported at ANY site — not merely at the four first filed. Merging the pins alone does not
+discharge R2.
+
+**MEASURED 2026-12-16 08:45Z, ATTEMPT 4: the re-run was NOT clean.** Shard 4 returned FAIL with
+one survivor at `cmru/src/cmru/rollout.py:39` (`bool-const-flip True->False`, `@dataclass
+(frozen=True)` -> `frozen=False` on `RetainedArtifact`). It is now pinned and killed, but note
+what it disproves: **19 of the 20 attempt-3 sites were killed by this run, and the surviving
+site was one attempt 3 never generated.** A shard mutates only what its inventory produces, so a
+clean shard says nothing about a site it did not reach, and "20 survivors" was never a closed
+list. Treat the survivor count as open-ended until a re-run is clean at EVERY site it generates.
+
+**FINAL attempt-4 tally, all eight shards read from their own stores:** 102 candidates, every
+expected index present, **101 killed / 1 survived**, wall time 4 h 51 m. Shard 5 is the cleanest
+proof the pins are real: it produced FOUR survivors in attempt 3 (`rollout.py:112/:162/:327`,
+`transaction.py:738`) and returns **13/13 killed, 0 survivors** here — same host, same inventory,
+only the pins changed.
+
+## KI-246 - the commit-scope bump rule is unexercised: no test on main ever passes `project_names`, so a commit scoped to one project cannot be shown NOT to bump another
+
+**Status:** FIXED IN THIS BRANCH (filed 2026-12-16, pinned the same day). The pin is
+`cmru/tests/test_commit_scope_pin.py`, **22 tests, 8/8 bump-scope mutants KILLED** by in-place
+mutation. It also carries one site outside this finding: `rollout.py:39`'s
+`@dataclass(frozen=True)` (see KI-245's attempt-4 note), killed by the same file
+(`frozen=False` -> 2 tests fail).
+
+**Finding.** `version._bump_from_commits` (`cmru/src/cmru/version.py:349-384`) takes a
+keyword-only `project_names` / `known_project_names` pair that filters out commits whose scope
+names a KNOWN project other than the one being bumped, so CIU's breaking change is not CMRU's.
+The rule is load-bearing and has a deliberate fail-safe — an UNKNOWN scope is retained, so a
+typo'd or local scope cannot silently downgrade a breaking change. **No test on main exercises
+that branch:** every call site on main passes messages only. The ~190 test names on main
+containing "scope" are RELEASE scope — a different sense of the word — which is exactly how the
+gap hides from a grep.
+
+**Not an R2 finding, and R2 correctly does not cover it.** The `r2` lane's `--base` is the
+published tag, so it mutates only CHANGED source. For candidate `27ade5f9c` that set is exactly
+`cli.py`, `config.py`, `rollout.py` and `transaction.py`; `version.py` is unchanged since
+`cmru-v8.1.1`, so it is correctly out of the campaign inventory rather than missed by it.
+
+**Measured behaviour (8/8, after correcting two of MY OWN wrong expectations):** a break scoped
+to another known project yields `patch`; to this project or its alias, `major`; a multi-scope
+commit is retained on ANY overlap; an unknown scope is retained; matching is lowercased and
+parts are trimmed. Two traps worth keeping: a subject needs the COLON (`feat!` matches nothing),
+and both regexes require a NON-EMPTY scope, so `feat()!:` is `patch` by design.
+
+**Why this surfaced.** Branch `cmru-bugs62` (tip `70dff0adf`, 2026-10-07) had aimed at exactly
+this rule and was judged, not deleted: it is 10743 commits behind, its calls
+`_bump_from_commits(msgs, <positional>)` against a now keyword-only signature (TypeError on
+every call), and its witnesses encode the OPPOSITE rule — it expects `feat(bogus)!:` to yield
+`patch`, where main deliberately retains an unknown scope. Its instinct was right; its
+expectations were overtaken by `c75e4bd8b`'s fail-safe.
+
+**A pin of my own passed for the wrong reason, and the measurement caught it.** The first
+`_project_scope_names` cwd test asserted only `"demo" in names`; the project id already supplies
+`"demo"`, so the mutant replacing the cwd BASENAME with the whole path **SURVIVED**. An exact
+assertion was not enough either — with `cwd="tools/demo"` the basename IS `"demo"`. Only a cwd
+whose leaf differs from the id (`tools/otherdir` -> `otherdir`) witnesses that clause at all.
+Two lessons: a containment assertion cannot pin a set builder, and the measurement must be
+re-run after ADDING assertions, not only after changing code.
+
+**Close when:** the pin is merged, and `grep '_bump_from_commits' cmru/tests/*.py | grep
+project_names` is non-empty.
+
+## KI-247 - two R2 shards sharing one worktree clobber each other's evidence file, so a per-shard store does not survive the local half
+
+**Status:** OPEN (filed 2026-12-16, from attempt-4's local half); documented limit, not fixed —
+the workaround below is sufficient, so this is a record rather than a scheduled fix.
+
+**Finding.** `cmru/run-gate.toml:303` and `:369` pass a FIXED
+`--evidence .assay/mutation-cmru.json` and `--progress .assay/progress-mutation-cmru.jsonl`,
+**with no shard component**. Two shards launched in the SAME worktree therefore write the SAME
+two paths: last writer wins the store. In attempt 4 the surviving store says `shard.index=1`,
+and shard 0's store is gone.
+
+**Why it is not a data loss.** The progress journal records EVERY candidate with its index and
+outcome, and each shard's log carries its own `shard_outcome=`. Attempt 4's local half is
+therefore fully proven from the journal: 26 distinct candidate indices, exactly the declared
+even set `[0,8,…,96]` and odd set `[1,9,…,97]`, 13 each, all `killed`. The remote shards are
+unaffected — each gets its own worktree, so each `assay-store.tgz` is intact and per-shard.
+
+**Trap this creates for a reader.** That shared journal accumulates ACROSS attempts: attempt 4's
+file held 4 `start` and 4 `complete` events, and 4 `survived` records that belong to ATTEMPT 3
+and not to attempt 4. Separate attempts by the `start` events before counting anything.
+
+**Workaround in use.** Count from the journal per attempt; read remote survivors only from each
+shard's own `assay-store.tgz`; never treat an absent store as a clean sweep.
+
+**Close when** (or not): this is a documented limit. Close it only if a real per-shard store
+becomes a requirement; adding a shard-qualified evidence filename to the lane would fix it.
+
+## KI-243 - the mutation fixture omits the rollout hook's TWO source files, so the R2 known-good control fails before any mutant is judged
+
+**Status:** FIXED IN THIS BRANCH (filed and fixed 2026-12-15). Severity: high (it blocked the whole R2 lane, exactly as KI-209 did).
+Found by the `cmru-v8.2.0` distribution campaign: **8 shards, 8 FAIL, 0 recorded outcomes.**
+
+- **Symptom, verbatim from a shard.** The control command exits 1 after ~800 s of otherwise healthy
+  work, and the underlying test is:
+  ```
+  tests/test_rollout.py:405: AssertionError
+  E       AssertionError: assert 2 == 0
+  E        +  where 2 = CompletedProcess(args=['/tmp/cmru-mutation-baseline-…/fixture/scripts/hooks/hook-install-artifact.sh', …])
+  RuntimeError: the known-good mutation control failed with exit 1; its complete output is above in the lane log
+  ```
+  Identical on this host AND on `r1002` (collected `lane.log` at
+  `/home/vscode/controller/remote-gates/rgw-20261215T223754-p4157454-r2-r1002/lane.log`). Not a flake.
+- **Cause.** `tests/test_rollout.py::test_reference_hook_dry_run_never_contacts_host` runs the REAL
+  `scripts/hooks/hook-install-artifact.sh`, and that hook resolves its source root by requiring **BOTH**
+  of these to be files (`scripts/hooks/hook-install-artifact.py:31-32`):
+  - `scripts/controller/hx.sh`
+  - `mdt-cockpit/scripts/rollout-cockpit-tools.sh`
+  The mutation fixture (`cmru/tools/project_fixture.py`) carries neither. Its
+  `ROOT_CMRU_ARTIFACTS` already lists the three `scripts/hooks/` members but not these two run-time
+  dependencies, so the copied fixture has no source root and the hook exits 2:
+  `hook setup failed: cannot find hx.sh and rollout-cockpit-tools.sh from <fixture>; set
+  HOOK_ROLLOUT_SOURCE_ROOT to the vbpub checkout`.
+- **The product code is NOT at fault — measured.** Running the same hook against the real checkout:
+  ```
+  HOOK_ROLLOUT_SOURCE_ROOT=<worktree> HOOK_ROLLOUT_HOSTS="test-one test-two" \
+    bash scripts/hooks/hook-install-artifact.sh --artifact … --sha256 … --name demo --version 1.2.3 \
+         --channel internal --evidence … --dry-run
+  -> DRY-RUN: host=test-one channel=internal transport=hx.sh cockpit=mdt-cockpit-runner
+  -> DRY-RUN: host=test-two channel=internal transport=hx.sh cockpit=mdt-cockpit-runner
+     EXIT=0
+  ```
+  So the fixture is the defect, and `cmru-v8.2.0` itself needs no product change.
+- **Why the release gate stayed green.** The gate does not run this test under the fixture's conditions;
+  the default pytest `addopts` is `-v -p no:estate_test_policy`, while the campaign's control runs the
+  copied suite. The gate and the campaign exercise different source roots — the same conclusion KI-209
+  forced: they are not redundant.
+- **Fix.** Add the two paths to `ROOT_CMRU_ARTIFACTS` (they are tracked files at the release tag), so
+  the mutation fixture carries the hook's run-time source root. Widen the fixture-closure guard
+  (`test_project_fixture._scanned_modules`) if it does not already parse
+  `scripts/hooks/hook-install-artifact.py`, so a third resolution path fails the guard instead of an
+  R2 run. `mdt-cockpit/**` is a PEER path: copy it into the fixture by reading it, never edit it.
+- **Fixed by** `f4b2203c2` (adds the two exact file pathspecs to `ROOT_CMRU_ARTIFACTS`; each consumer
+  normalizes `Path` values with `as_posix()`), `34dee1b2b` (positive guard:
+  `test_copied_suite_rollout_hook_test_succeeds_without_source_override`), `177361a29` (negative
+  control: `test_copied_suite_rollout_test_fails_when_fixture_omits_a_hook_source`), `c75e4bd8b`
+  (the two guards skip in a copied tree without `.git`, where `git ls-files` cannot build another
+  fixture), and `2eec8a570` (the closure scan now parses
+  `scripts/hooks/hook-install-artifact.py`, maps both dynamic `.is_file()` predicates to their exact
+  required files, and resolves its adjacent `.toml`).
+- **Closure guard.** `test_scan_carries_reference_hook_source_discovery_and_adjacent_config` pins the
+  scanner's result. `test_fixture_carries_every_repo_root_file_the_suite_reads` requires every
+  discovered source path to be tracked and carried, so an added third lookup without a matching
+  fixture path fails the guard before an R2 campaign.
+- **Close when:** the exact two files are tracked and carried; the copied suite's
+  `test_reference_hook_dry_run_never_contacts_host` passes with `HOOK_ROLLOUT_SOURCE_ROOT` unset;
+  the measured omission negative control fails with the hook's production setup error; and the
+  fixture-closure scan covers the hook's current source-root reads. The copied positive and negative
+  guards run in a real checkout and skip in the mutation copy only because it has no `.git`.
+  **Measured 2026-12-15/16:** the pre-fix campaign log shows the hook process exiting 2; the full
+  suite on `2eec8a570dc8430289c179620d401d24930dc50d` passed, including the copied positive guard and
+  the omission negative control. The original 8-shard R2 campaign remains the campaign-level
+  confirmation to run separately.
+
+## KI-242 - dev builds have no distribution channel, so a dev host cannot follow "internal" even though a release is the same bytes
+
+**Status:** PARTIALLY DELIVERED — see **KI-248**. The `--channel released|internal` selector and
+the `internal` install path (retained bytes through a private `file://` installer copy) ARE
+implemented: `rollout.py:207-260` installs unreleased retained wheels and the reference hook
+carries a `REMOTE_INTERNAL` script (`scripts/hooks/hook-install-artifact.py:40`). What remains
+NOT built is the publication of dev builds to a dist channel and a per-host pull timer, which
+is the "Proposed change" below. `rollout-cockpit-tools.sh` on its own still accepts only
+`<name>-v<semver>`, as stated.
+
+**Finding.** `mdt-cockpit/scripts/rollout-cockpit-tools.sh` accepts only
+`<name>-v<semver>` tags, and nothing publishes an unreleased build anywhere.
+A dev build can therefore reach `v1001`/`r1002` only by being rebuilt there.
+
+**Operator direction and measured basis.** A public release should also be an
+internal build at the same sha. This is measured true for `cmru-v8.1.1`: its
+retained wheel and published asset share the digest `dbe9cfac…`. The released
+and internal channels therefore differ ONLY in what they admit; no second build
+and no second artifact store are needed.
+
+**Proposed change.** Publish dev builds as `<name>-dev-<shortsha>` prereleases
+for wheels and as `:dev-<shortsha>` image tags. Teach
+`rollout-cockpit-tools.sh` the `--channel released|internal` selector, with an
+exact `--tag` still winning. Add a per-host timer that runs the already-idempotent
+pull; a released-only host admits released tags, while an internal host admits
+both released and dev tags.
+
+**Deliberately not built.** Do not add a `cmru roll` that ssh's to hosts. That
+would be a deployment system requiring authentication, rollback, health checks
+and secrets, and would create a third parallel mechanism. cmru publishes; hosts
+pull.
+
+**Close when.** A dev build published here is installable on `v1001` through
+the internal channel, and a released-only host cannot see it.
+
+## KI-248 - KI-241/242 are BUILT and every project leaves them off, so a release never reaches a cockpit
+
+**Status:** CONF-FILE (2026-12-16). The FEATURE is implemented and documented; what is
+missing is per-project CONFIGURATION and DEPLOYMENT. No code change is required to close the
+main gap. This closes the question the OPERATOR asked through `vbpub-ciu` (their words:
+"cmru should provide a setting/hook for auto-install into our venv and deploy to our dev
+containers on r1002/v1001"), and it CORRECTS the stale status lines of KI-241 and KI-242
+above: both still say "PROPOSAL. Not implemented", and both are false as of `0819b8c62`.
+
+**The feature exists — measured, not recalled.**
+- `cmru/src/cmru/rollout.py` (379 lines) implements `run_post_transaction`; `cli.py:6666`
+  invokes it after a successful `build`, `cli.py:8173` after a successful `release`.
+- `config.py:713` `_parse_rollout_destinations` parses `[project.<name>.auto_install]` and
+  `[project.<name>.remote_rollout]`, each with `after_build` / `after_release`, each accepting
+  at most ONE absolute destination, a scheme/artifact mismatch being a PARSE error (exit 2).
+- Local install (`rollout.py:207` `_install_local`) stages the retained wheel + `.sha256`
+  into a temp dir, points a private copy of `rollout-cockpit-tools.sh` at `file://` bytes,
+  runs it, then re-reads `importlib.metadata.version` and REFUSES unless the installed
+  version equals the requested one (`:254-259`). A dev build therefore works through the same
+  verified path as a released one — **hazard 1 is already answered in code.**
+- Remote rollout (`rollout.py:263` `_invoke_hook`) calls ONE executable with
+  `--artifact --sha256 --name --version --channel [--tag] --evidence`, and requires the hook's
+  last stdout line to be `ROLLOUT-TARGETS: name=ok:released…`, failing closed to DEGRADED
+  otherwise (`:281-290`).
+- The reference hook ships in-tree: `scripts/hooks/hook-install-artifact.sh` →
+  `hook-install-artifact.py`, which fans out **through `scripts/controller/hx.sh`** into
+  `mdt-cockpit-runner` and reads its fleet from `scripts/hooks/hook-install-artifact.toml`
+  (`hosts = ["v1001","r1002"]`, overridable with `HOOK_ROLLOUT_HOSTS`). That is the operator's
+  "hook into `hx.sh` or so", already built.
+- Documented for consumers at `docs/CONSUMERS.md:2580-2650` (pasteable `cmru.toml`) and
+  `docs/DESIGN-GUIDE.md:267-280`.
+
+**Two facts that prove the gap is live, measured 2026-12-16:**
+1. **No project anywhere declares either table.** `grep -rn
+   'auto_install\|remote_rollout' --include='*.toml'` over the whole estate returns ZERO hits;
+   `cmru.toml` declares only `[steps.run-tests|build|push]`. Every project is therefore
+   disabled, which per `rollout.py:312` means `run_post_transaction` skips it entirely.
+2. **The local venv does NOT hold the release I just published.** `/opt/mdt/venv/bin/cmru`
+   reports `8.1.1.dev1021+g6a772a8e1` — an UNRELEASED dev commit (`git describe
+   --exact-match 6a772a8e1` finds no tag) — while `cmru-v8.2.1` is tagged, published and
+   digest-verified. `/opt/mdt/venv/.cockpit-tool-rollouts.json` records only
+   `cmru-8.1.1-py3-none-any.whl`. R2's evidence therefore proves a release the machine the
+   release was cut from is not itself running.
+
+**Deployment is also missing, and is a separate gap.** `rollout-cockpit-tools.sh` is **NOT on
+PATH** here (`command -v` fails), and `CMRU_ROLLOUT_INSTALLER` is unset, so `auto_install`
+would DEGRADE on this host even once declared. The reference hook is likewise absent from
+`/home/vscode/controller/bin/` (which exists and holds only `inotify-by-dir.py`,
+`memwatch.py`, `psi-note.sh`). A dry-run of the installer for the released tag SUCCEEDS
+(`install -m 0755 …` then `rollout-cockpit-tools.sh --dry-run --tag cmru-v8.2.1` →
+`installed: 8.1.1 -> 8.2.1`, sha256 `6dfdd57a…`, rc=0), so both gaps are one-time setup, not
+unknowns.
+
+**Hazard 2 (PATH shadowing) — measured, and the operator's premise is currently FALSE here.**
+The brief warns that `mdt-cockpit`'s `~/.local/bin` shadows `/opt/mdt/venv/bin`. On THIS host
+it does not: PATH puts `/opt/mdt/venv/bin` at position 2 and `/home/vscode/.local/bin` at
+position 19, and `command -v cmru`/`ciu` both resolve to `/opt/mdt/venv/bin/`. **An install
+that "succeeds" is still not proof of deployment, because the shadowing risk is real in
+degree even though it is absent in fact on this host** — a step must assert WHICH binary
+resolves, not merely that pip exited 0. `_install_local` already asserts the installed
+METADATA version (`rollout.py:254`), which is stronger than a `command -v` string; the
+remaining assertion belongs to the operator-facing report, not to the installer.
+
+**DECISION.**
+- **A. MISSING — the per-project declaration.** A tool that shipped a setting, documented it,
+  tested it, wired it into both boundaries, and then left it off everywhere is a missing default,
+  not a design. A release must be able to reach a cockpit without an operator remembering a
+  separate script. **Action: add `[project.cmru.auto_install]` with
+  `after_release = ["venv:/opt/mdt/venv"]` to `cmru/cmru.toml`, and
+  `[project.cmru.remote_rollout] after_release = ["dc-rollout:<abs>/hook-install-artifact.sh"]`
+  once the hook is deployed.** Not done here: a sub-controller does not edit code or shipped
+  config; this is a job for the next implementer. Deliberately declare `after_build = []` —
+  a dev build landing in the shared cockpit venv would make a gate's own tooling drift under it.
+- **B. DELIBERATE — deployment is one-time operator setup, not a release step.** cmru must not
+  ssh into hosts to install things: that is a deployment system with rollback, health checks
+  and secrets (KI-242's "Deliberately not built", still correct). The DEPLOYMENT of the
+  installer and hook is a documented `install -m 0755` (`docs/CONSUMERS.md:2596`), and once
+  done it persists. What was missing was not a release step but the fact that nobody ran it.
+- **C. DELIBERATE — unreleased installs stay on the per-host internal path (KI-242), unchanged.**
+  Code already refuses a mismatched installed version, so a dev build cannot be confused with a
+  release. ciu's controller using-unreleased-wheels need is served by that, not by cmru.toml.
+
+**Close when.** (1) `cmru/cmru.toml` declares `after_release` and a release leaves
+`/opt/mdt/venv/bin/cmru` at the tagged version; (2) `command -v cmru` from a clean login shell
+resolves to `/opt/mdt/venv/bin/cmru` and that binary reports the tagged version; (3) the
+`evidence/cmru-rollout/<coordinate>.json` for that release records `local.status = "installed
+and verified"`; (4) KI-241 and KI-242's status lines are corrected to IMPLEMENTED.
+**Residual risk, stated plainly:** this is not a defect in the feature, and closing it needs no
+mutation run — R2's mutants over `rollout.py` were judged against the implemented predicates,
+which do not change. But the first declaration will exercise `_install_local` against the REAL
+`/opt/mdt/venv` for the first time on this host, and a DEGRADED outcome there is a setup error
+to read, never a reason to re-run the campaign.
+
+## KI-249 - a release is SKIPPED when only a VENDORED dependency moved, so a published fix cannot reach the bundle
+
+**Status:** OPEN (2026-12-18), from an operator observation, mechanism confirmed at source and not
+merely reported. Reported by the `wp-aio` controller; filed here so the owner is unambiguous.
+
+**Operator's words (verbatim):** *"cmru should have derived a newer ciu version being available and
+used it — even though code in wp-aio did not change. We vendor ciu and it got a new version!"*
+
+**The observation.** `cmru release wp-aio --dry-run` refused with
+`[INFO] Unchanged, skipping: wp-aio (no commits under wp-aio/ since wp-aio-v0.1.0 @ 2eba5b7f)` at a
+moment when **ciu had just published 7.30.0** (gh: `publishedAt 2026-12-18T11:25:11Z`) and wp-aio
+**vendors the ciu wheel inside its bundle** — so the SHIPPED ARTIFACT had materially changed while
+the project's own paths had not.
+
+**Consequence, and it was severe.** `wp-aio-v0.1.0` shipped ciu 7.29.0. CIU-254 (a vendored ciu
+could not resolve its own project root) made the documented `bin/wp-aio init` fail with
+`[no-ciu-root]`. CIU-254 was **fixed in 7.30.0** and wp-aio could not ship the fix, because nothing
+under `wp-aio/` had changed. The only ways to force the release were to make a meaningless edit, or
+to raise a declaration. Here the floor genuinely needed raising (7.29.0 → 7.30.0), so the commit
+`d97cf207f` was honest — but had the floor already been correct there would have been **no honest
+change to make at all**.
+
+**The mechanism, read at source (do not re-derive).**
+- `version.py:708` — `paths = getattr(proj, "paths", None) or [getattr(proj, "cwd", None) or name]`.
+  When a project declares no `paths`, its INCLUSION set is a path prefix. It is therefore structurally
+  incapable of seeing a boundary that lies outside that prefix.
+- `version.py:644` `detect_changed_projects` decides inclusion solely by commits touching those paths.
+- `version.py:624` `_unchanged_reason`'s own docstring names this exact case: "some OTHER project's
+  commits moved HEAD, this one's own paths didn't change".
+- **`depends_on` is never consulted as a change signal at release-plan time.** The graph is validated
+  for topological order (`config.py:1829-1851`) and level assignment only; `grep depends_on` over
+  `version.py`, `transaction.py` and `cli.py` returns NOTHING. So an edge cmru already KNOWS about
+  never enters the skip decision.
+
+**My judgement on the shape — TWO changes to the proposal as reported.**
+
+1. **The signal must be the RECORDED pin, not "the latest published version".** The reported shape
+   compares against "the dependency's latest published version", and separately worries that a
+   frequently-publishing provider must not force every consumer to release each run. Both concerns
+   dissolve under a better rule, because `cmru` **already has the concept this needs and nobody
+   declares it**: `[project.tool_dependencies]` (`config.py:380` `ToolDependency`, parsed at `:960`),
+   which records `project`, `version`, `path` AND `sha256` for a first-party artifact the project's
+   own tooling consumes, and is **deliberately excluded from `project_order` validation** (S15.2,
+   `dependencies.py`) precisely so pinning cannot create an ordering cycle. Today **no project
+   anywhere declares one** (grep over every `*.toml`: zero).
+   The correct predicate is therefore: **"the declared pin no longer matches the provider's newest
+   release"** — not "newest is greater than newest". Under that predicate a stable provider is
+   silent and a moved one is loud. A `>=` floor compares against a FLOOR, which never moves on
+   publish, so it would stay silent through exactly the incident this item exists to prevent. Floor
+   tells you the release is ALLOWED to build; the pin is what it PRESCRIBES, and only the second
+   can detect a change. The anti-stampede guard falls out for free: probing `ciu` publishes once a
+   release, not hourly; if a provider did publish hourly the correct behaviour is one line naming
+   the drift, not a fleet-wide re-release.
+2. **Do NOT route existing pins through this.** A deliberate pin must keep meaning "release even if
+   the provider moved". The new fact is a distinct concept — the vendored wheel that is FETCHED AT
+   BUILD TIME and is not pinned at all (`wp-aio/tools/bundle_wheels.py` `stage` fetches the newest
+   matching `ciu-v*` by `tag_prefix` with only a `floor`). Declaring that as a tool_dependency would
+   INVARIANTLY break `cmru tool-deps`. The declaration therefore needs its own shape: a vendored,
+   unpinned provider naming the distribution whose version to compare (e.g. via the existing
+   `installer.wheels` entry or a small `vendored` table). This is also the largest cost, and it is
+   honest to say so: recording "what the last bundle vendored so a local probe can compare it"
+   almost certainly needs a small mutation of `VERSION`/`bundle.toml` at build time — an artifact
+   that records which provider version it vendored. That is a REAL change to how vendoring works,
+   not a plan-time hook. Say so in the estimate rather than selling this as a message tweak.
+
+**What is cheap and already present.** `tool-deps` verification and `--refresh` exist
+(`tool_deps.py:481` `refresh_tool_dependency`, "verification never refreshes implicitly").
+`_unchanged_reason` gains a sibling line, e.g. *"vendored ciu moved 7.29.0 -> 7.30.0 since <tag>"*,
+which is a far better operator message than "no commits under X/".
+
+**A gap in the estimate, stated plainly.** The reported premise is that "the released bundle already
+carries `manifest.json`, so the recorded version exists in the artifact". **Measured: it exists only
+IMPLICITLY, in the wheel FILENAME.** `manifest.json` is a files map keyed by path
+(`tools/bundle_contract.py:28-41` requires `wheels/<filename>.whl` with a sha256 and size) — there is
+no provider→version field. So the comparison has a source only by parsing a filename, which is why
+change (2) above costs what it costs.
+
+**Close when.** (1) A project can declare the vendored-unpinned provider it consumes; (2) a moved
+provider produces a plan-time INCLUDE with a line naming old → new and the baseline tag, instead of
+"no commits under X/"; (3) a project whose declared pin still matches stays SILENT (the rider's
+cost this item must not impose); (4) the bug this item came from is reproducible as a fixture: a
+bundle that vendored 7.29.0 plans a release when the provider publishes 7.30.0, with `wp-aio/`
+untouched.
+**Relation to KI-248:** both are "declared machinery nobody declared". KI-248 is a feature switched
+off; KI-249 is a signal that cannot see a boundary. Neither needs a new release mechanism.
+
+## KI-250 - the tester-* images hand-pin their own tools by Dockerfile URL, and cmru can resolve only OCI tags, not wheels
+
+**Status:** OPEN (2026-12-18), from OPERATOR DIRECTION relayed by `vbpub-ciu`. Partially built —
+this item records precisely what exists, what does not, and the one missing seam.
+
+**Operator's words (verbatim):** *"all our `tester-*` images should move to cmru managed images. as
+they are our own tools, no 14 day window. so a dev build of a container would take the latest
+cli-extended (release or dev build), a release build (which gets pushed to github) takes the latest
+released cli-extended. so no manual pinning of versions, cmru resovles all. might be better to hand
+off / coordinate with `vbpub-cmru`. of course our test containers should always use our latest
+tools. special rules could be confoigured in project-spoeicifc cmru config."*
+
+**The live symptom.** `tester-unified/Dockerfile:274` pins
+`ARG CLI_EXTENDED_WHEEL_URL=…/cli-extended-v0.8.0/cli_extended-0.8.0-py3-none-any.whl`. cli-extended
+**0.8.1** is released (digest `47ee68abf26ba418…`, verified against its `release.json`), and 0.8.1
+carries CLI-EXT-51 (`procio._SignalScope` now takes over only a DEFAULT disposition, so a caller's
+own SIGTERM/SIGHUP handler survives a captured read). Every lane therefore tests the OLD signal
+behaviour and CLI-EXT-51 is **untestable in lanes** until the image moves. `tester-unified:local` on
+this host is 33 h old, i.e. built before 0.8.1 existed — measured, not inferred from the tag name.
+
+**WHAT ALREADY EXISTS — do not rebuild this (three of the four requirements are largely built).**
+1. **Zero 14-day window for our own tools: BUILT.** `[versions.targets."oci.<x>".oci] internal = true`
+   derives a zero age window from the internal fact (`versions.py:641`, and the `internal` field at
+   `:151`). `tester-unified/cmru.toml:63-88` already uses it for `oci.tester-base`, with a committed
+   `resolved` block carrying tag + digest, `age_window_days = 0`.
+2. **"Release takes released only, dev may take released OR dev": ALREADY ENFORCED.**
+   `resolved_regime ∈ {"dev-build", "released"}` (`versions.py:855-858`), and `cli.py:8573-8600`
+   refuses an internal pin selected under the `dev-build` regime for a release build, naming the
+   exception precisely: "the internal pin was selected in the dev-build regime and does not prove a
+   released artifact". The operator's escape hatch exists as `--allow-dev-versions`
+   (`cli.py:10092`), which prints each exception rather than silently accepting it.
+3. **Per-project special rules: BUILT** — `[versions.targets]` is per project, and each tester
+   project has its own `cmru.toml` (verified: all four carry `cmru.toml` AND `Dockerfile`).
+4. `tester-unified/build-image.sh` already has `pinned | latest | local` resolve modes for
+   cli-extended, with `latest`/`local` requiring the wheel's 64-hex digest, verified against the
+   image label `org.vbpub.cli-extended.wheel-sha256` and re-read after the build.
+
+**WHAT IS GENUINELY MISSING — the one seam, and it is not a config flip.**
+- **The resolver resolves OCI tag+digest, and NOTHING ELSE.** `resolved.sources.oci` carries
+  `tag`/`digest`/`released_at`; there is no wheel-release source kind, and
+  `grep -rn 'cli_extended' tester-unified/scripts/*.py` returns NOTHING. So no path exists from a
+  resolved *wheel version* to the Dockerfile's `CLI_EXTENDED_WHEEL_URL` / `_SHA256` build args.
+  A `[versions.targets]` entry for the cli-extended WHEEL (GitHub-Release source) plus a
+  `release_image.py` hand-off is new work — the same class as KI-242's "dev builds have no
+  distribution channel", which is its dependency.
+- **`pinned` is the DEFAULT** (`build-image.sh:122`), so the hand-edited URL is the path of least
+  resistance. The fix is to make a resolved source the default and keep `pinned` as the explicit
+  escape, not the other way round.
+- **The image build must RECORD what it installed** so a later release build can compare. The
+  wheel-sha256 image label already exists for `latest`/`local`; the same label should be set for a
+  resolved-source build, and that label is the comparison point.
+
+**Related, and blocking the operator's full intent:** KI-242 (dev builds have no distribution
+channel — nothing publishes a `-dev-<sha>` wheel for an internal host to pull). Requirement "a dev
+build of a container would take the latest cli-extended (release or dev build)" cannot be satisfied
+for the *dev* half until KI-242 lands; the *release* half can.
+
+**Close when.** (1) `[versions.targets]` can name a published WHEEL release as a source and store a
+digest-resolved `resolved` block; (2) `release_image.py` passes the resolved URL+digest to the
+Dockerfile's build args with no hand-edited URL in the Dockerfile; (3) a release build refuses a
+`dev-build`-regime pin (already true) and a dev build may take either (needs KI-242); (4) the built
+image records the installed wheel digest in a label a later resolve can read.
+
+**Interim, and it is DELIBERATE not to take it now.** A local re-tag is possible today:
+`tester-unified/build-image.sh --cli-extended-resolve local --cli-extended-wheel-sha256
+47ee68abf26ba418dde8122db9a87dc1ed1a3e318128c27b75de903f6b51353f`. It is NOT taken yet because
+`tester-*` is the SUBSTRATE every project's lanes run on: moving it changes what the whole estate
+tests against, simultaneously, and the peer confirmed nothing stalls on it. That is a deliberate
+step, not a drive-by — and it is not a reason to hand-pin again.
+
+## KI-251 - tester-unified's suite has TWO environment-dependent reds that reproduce on an unmodified HEAD
+
+**Status:** FIXED (2026-12-22; commits `8e45ae1c5`, `508615b26`, `9a2b2851b`). Both found while bumping the cli-extended pin; **neither is caused by
+that change** — proven by running both tests against the unmodified `HEAD` checkout, where they fail
+identically. Filed because a substrate tree's suite must be trusted before it is used to judge a
+substrate change, and at 2 failed / 579 passed it cannot be read as "the pin is bad".
+
+**How the false attribution was avoided.** The full suite reported `2 failed, 579 passed`, exited
+through `| tail` (which masked pytest's status as exit 0), and the pin's own assertions passed when
+run directly. Re-running the two failures with `git show HEAD:...` restored over my working copies
+produced **the same two failures** (101.30s, both deselected the rest). That is the control, and
+without it the honest reading would have been "my pin broke the image".
+
+**Defect 1 — `test_run_gate_host_environment_names_tester_base_and_no_lane_runs_there`.**
+The test globs every `**/run-gate.toml` in the checkout (excluding `.worktrees`, `node_modules`,
+`fixtures`, `.run-gate`) and `tomllib.loads` each one. One archived scratch tree is not valid TOML:
+`artifacts/worktree-archive-20261104/r2-rejudge-source-20261029/run-gate-project/.assay/r2-rejudge-pilot-tmp/test_pipeline_delegates_lane_p0/proj/run-gate.toml`
+raises `TOMLDecodeError: Expected '=' after a key in a key/value pair (at line 1, column 5)`.
+A repository-wide scan walks `artifacts/`, which the exclusion set does not name, so any archived
+fixture left in the checkout turns the lane red for everyone. **The scan is correct in intent and
+under-bounded in scope:** either add `artifacts` to the exclusion set (it holds archived
+worktrees and never a live config) or make the scan report a PARSE failure as its own error
+naming the file, rather than a bare `TOMLDecodeError`. The second is better: a vacuous-pass guard
+exists already, but an unparseable file currently reads as "the config is bad" when the truth is
+"the scan crossed into a scratch tree".
+
+**Defect 2 — `test_dockerfile_copies_every_cmru_wheel_input_before_build`.**
+`ValueError: unaccounted COPY output /src/cmru/ciu.env enters a wheel package tree`. The
+`COPY cmru/ /src/cmru/` instruction (`Dockerfile:366`) copies the whole tree, and `cmru/ciu.env`
+present in the checkout is an **untracked, gitignored** file (`.gitignore:216` `ciu.env`) dated
+2026-06-16. The check enumerates COMMITTED context files, so an ordinary local `ciu.env` — a
+working artifact no one commits — makes the check see an unaccounted output. **This is the real
+defect of the two:** the tree must be judgeable from a working checkout, and a gitignored file
+that exists locally is normal. Either the COPY should be narrowed to the tracked inputs, or the
+accounting must ignore gitignored paths the way it already ignores untracked ones. Right now the
+result depends on whether the developer has run `ciu` in that directory — the worst kind of
+environment dependence, because it is invisible in CI and red locally.
+
+**Close when.** Both tests pass in a working checkout that has (a) an archived worktree under
+`artifacts/` and (b) a local, gitignored `cmru/ciu.env` present — i.e. the two conditions that
+make them fail today.
+
+**Resolution (2026-12-22).** Defect 2 **is** KI-252: the accounting test was right about Docker and
+wrong about nothing, so it was left untouched and the BUILD CONTEXT was fixed (see KI-252). Defect 1
+is fixed in two parts: the scan no longer enters the trees that hold output rather than policy
+(`artifacts/` joins `.worktrees`, `.run-gate`, `fixtures`, `node_modules` in
+`_RUN_GATE_CONFIG_SCAN_EXCLUDED_PARTS`), and `_run_gate_config_host_environment_users` turns a read or
+parse failure into a `ValueError` that NAMES the file. Both are needed: the exclusion alone leaves the
+next genuinely broken live config path-less, the naming alone leaves the scan parsing an archive.
+
+**Witnesses.** New `test_run_gate_config_scan_excludes_archived_output_trees_but_keeps_real_configs`
+and `test_run_gate_config_parse_failure_names_the_file`; mutants run against them — dropping
+`"artifacts"` from the exclusion set → 1 failed, replacing the named `ValueError` with the bare
+`tomllib` pass-through → 1 failed. Removing the KI-252 `.dockerignore` rules with a local
+`cmru/ciu.env` present → 8 failed, which is defect 2 red again.
+
+**Close condition, measured.** With an archived invalid `run-gate.toml` under `artifacts/` (19 bytes of
+`not valid TOML = =`) AND a local gitignored `cmru/ciu.env` (plus `cmru/logs/` and `cmru/evidence/`
+files) created in the checkout: `590 passed in 116.51s`, `PYTEST_RC=0`. With those scratch conditions
+removed: `590 passed in 107.70s`, `PYTEST_RC=0`. Both runs captured to a file, never read through a
+pipe. The scratch files were deleted afterwards; they were created only to prove the close condition.
+
+---
+
+## KI-252 - the tester-unified image SHIPS the checkout's gitignored local files (4 `ciu.env`, 87 release logs, 20 evidence files)
+
+**Status:** FIXED (2026-12-22; commits `8e45ae1c5`, `9a2b2851b`). Found while checking whether KI-251's defect 2 was a test artefact.
+**It is not.** Measured inside a real built image, not inferred from the Dockerfile text.
+
+**CORRECTION TO KI-251 DEFECT 2.** KI-251 called it "the worst kind of environment dependence …
+invisible in CI and red locally", which framed it as a TEST defect. The test is **right about
+Docker**: `_copy_source_context_entries` (`tests/test_tester_unified_image.py:2530`) expands a COPY
+source "over entries surviving .dockerignore" and walks the REAL filesystem, which is exactly what
+`docker build` does. What is wrong is the other half — `_expected_context_copy_destinations`
+(`:2367`) filters expected outputs to `_git_tree_context_paths()` (`:2380`, `git ls-tree -r HEAD`),
+i.e. the COMMITTED set. So the check compares "what Docker will copy" against "what git tracks",
+and the gap it reports is a genuine contracted-file-name leak, not a modelling artefact. A
+gitignore-aware expectation would make it green and leave the image leaking. KI-251's defect 2
+should be re-read as a symptom of this ticket, not solved on its own.
+
+**ROOT CAUSE — a whitelist admits a directory WHOLESALE, and `.dockerignore` never consults
+`.gitignore`.** Root `.dockerignore:7-9` is `*` then `!ciu`, `!cmru`, `!assay`, `!topos`,
+`!nyxloom`. `grep -n 'ciu.env' .dockerignore` → **no rule at all**. `Dockerfile:365-369` then does
+`COPY ciu/ cmru/ assay/ topos/ nyxloom/ /src/<name>/`. `Dockerfile:346` removes those trees before
+the COPY, and **nothing removes them afterwards** — so whatever the COPY took stays in the final
+layer.
+
+**MEASURED in `tester-unified:local`** (`docker run --rm --entrypoint=/bin/sh …`), not by reading
+the Dockerfile:
+- `/src/cmru/ciu.env` **PRESENT, 2,125 B** — as are `/src/ciu/ciu.env` 2,310 B, `/src/topos/ciu.env`
+  2,485 B, `/src/nyxloom/ciu.env` 2,574 B. All four are gitignored (`.gitignore:216` `ciu.env`) and
+  generated per host by `ciu env generate`. `assay/ciu.env` is absent only because that checkout
+  happens to have none.
+- `/src/cmru/logs` **87 files** and `/src/cmru/evidence` **20 files** — gitignored by
+  `.gitignore:383` (`**/logs/`) and `:385` (`**/evidence/`), and `.dockerignore` has no rule for
+  either. Their mtimes are the HOST's (logs Oct 27, evidence Sep 26), which proves they were copied
+  rather than produced in-image.
+- **Not** copied, and correctly so: `/src/cmru/build` (50 files) and `/src/cmru/cmru.egg-info`
+  (6 files) carry mtime `Dec 17 12:19` = the image build time. They are `pip wheel` byproducts
+  created inside the image, and `.dockerignore:121` `**/build` + `:123` `**/*.egg-info` already
+  exclude the host copies. Do not "fix" these; check the mtime before calling a directory copied.
+
+**SECRET EXPOSURE — nil today, latent by design.** `cmru/ciu.env` carries the key names
+`PUBLIC_TLS_KEY_PEM` and `PUBLIC_TLS_CRT_PEM`. On this host both values are **empty** (`value_bytes=2`,
+i.e. `""`), and `grep -c -- '-----BEGIN'` is 0 in all four files, so **no key material is in the
+image now**. But `ciu.env` is generated per host, so any machine where those keys are populated
+would bake them into a **published** image. `PUBLIC_IP` (16 B) and `PUBLIC_FQDN` (23 B) are real
+values and are already in it.
+
+**BLAST RADIUS — published clean TODAY, but the NEXT release build would ship it.**
+`tester-unified/cmru.toml` declares `artifacts = ["oci-image"]` and a `[steps.push]`, and
+`scripts/release_image.py:28` targets `ghcr.io/volkb79-2/tester-unified`. I verified the PUBLISHED
+image directly (`docker pull`, then `docker run --rm --entrypoint=/bin/sh`): at
+`ghcr.io/volkb79-2/tester-unified:latest` **all four `ciu.env` are ABSENT and `cmru/logs` +
+`cmru/evidence` are 0 files** — it is clean. The reason is its age, not a guarantee:
+`docker image inspect` says that image was created **2026-12-14T06:48:54Z**, while
+`tester-unified:local` was created **2026-12-17T13:20:04Z**, and `/src/cmru` holds **201 files
+published vs 311 local**. The 110-file difference is precisely the gitignored classes
+(87 logs + 20 evidence + 1 `ciu.env` + 2 more). So the published image simply predates those local
+files: it was built from a checkout where they did not exist. **A release build run from THIS
+checkout today would push them to GHCR.** `build-image.sh:303-309` builds with `"$repo_root"` as
+the context and `release_image.py:113 build()` shells out to exactly that script, so there is no
+second context path that would save it.
+
+The **wheel is clean** — `cmru/pyproject.toml` packages `where = ["src",
+"../libraries/worktree/src"]`, so `/src/cmru/ciu.env` is outside the package tree. This is an
+IMAGE-layer leak only, and it is one release build away from being published.
+`grep -rn 'COPY ciu/ |COPY cmru/ |COPY topos/ |COPY nyxloom/ |COPY assay/ ' --include=Dockerfile`
+finds these five lines and **no other root-context builder**, so the fix is confined to
+`tester-unified/`.
+
+**Fix direction (implementer's choice, both are defensible).** Either exclude the classes in
+`.dockerignore` (`ciu.env`, `**/ciu.env`, `**/logs`, `**/evidence` — note `**/logs` must not be
+global if another root-context build ever needs one), or narrow the five COPYs to what cmru's wheel
+truly needs. Whichever lands, the accounting must become `.dockerignore`-aware on BOTH sides: a
+check that pairs "what survives .dockerignore" with "what is committed" will keep reporting this
+class forever, and one that pairs it with itself will go green while the image still leaks.
+
+**Close when.** `find /src -name ciu.env` is empty alongside `find /src -path '*logs*' -o -path
+'*evidence*'` in a freshly built image, AND the accounting test agrees with a real COPY over the
+same ignore rules — verified by building, not by reading the Dockerfile.
+
+**Not mine to fix:** I am the cmru project controller; `tester-unified/Dockerfile` and
+`.dockerignore` are shipped substrate and go to a job.
+
+**Resolution (2026-12-22).** The fix is the `.dockerignore` one (option a): the class rules
+`**/ciu.env`, `**/logs`, `**/evidence`, beside the existing `**/artifacts` precedent. The five
+whole-tree COPYs were NOT narrowed — the rule is the class, not a per-file list, so a file that does
+not exist yet is excluded too.
+
+**Proven by building, not by reading the Dockerfile.** `tester-unified:ki252-proof` was built
+2026-12-22T15:12Z (`--no-cache`, `--base-image tester-base:local`, `--run-gate-published latest`)
+with a scratch copy of exactly the leaked classes present in the checkout (`cmru/ciu.env`,
+`cmru/logs/scratch.log`, `cmru/evidence/scratch.md`):
+
+```
+docker run --rm --entrypoint=/bin/sh tester-unified:ki252-proof -c \
+  'find /src -name ciu.env; echo "---"; for d in logs evidence; do echo "/src/cmru/$d files=$(find /src/cmru/$d -type f 2>/dev/null | wc -l)"; done'
+---
+/src/cmru/logs files=0
+/src/cmru/evidence files=0
+```
+
+`find /src -path '*evidence*'` finds only three committed modules (`nyxloom/product_evidence.py`,
+`assay/tools/pilot_r2_evidence.py`, `assay_analysis/evidence.py`), and `/src/cmru` holds 152 files
+against 311 in the leaking `local` image — the 110-file difference was the gitignored classes. The
+in-image byproducts named above are untouched and still carry the build's mtime.
+
+**Committed files the rules also hide, and why that is safe (corrected 2026-12-22).** The first
+comment claimed "none is a wheel or gate input" without measuring the committed side. Measured
+against `git ls-tree -r HEAD` as the delta the three rules add beside the whitelist: `**/ciu.env` →
+0 committed paths, `**/logs` → 0, `**/evidence` → **190** (139 under `assay/docs/` — its
+`docs/evidence` plus the `docs/rust-r0` and `docs/rust-r3a` evidence trees — and 51 under
+`cmru/docs/evidence`). Those are `docs/` records, not package data
+(`assay/pyproject.toml:54` packages `src`, `analysis/src`, `../libraries/cowtree/src`; cmru packages
+`src` plus `../libraries/worktree/src`), and `assay/tools/replay_pilot.py:310` reads
+`<worktree>/cmru/docs/evidence` from the BOUND worktree via `PYTHONPATH`, never from `/src`. So the
+exclusion cannot change a wheel or a gate input. Checked for other root-context consumers:
+`grep --include=Dockerfile` finds the whole-tree roots only in `tester-unified/Dockerfile:365-369`
+(`nyxloomd` copies its pyproject and `src` only), and `cgprofile/Dockerfile:82`'s `COPY docs/` runs
+from cgprofile's own subdirectory context, which this file does not govern.
+
+**The accounting was already `.dockerignore`-aware on both sides** (measured, not assumed):
+`_expected_context_copy_destinations` (`tests/test_tester_unified_image.py:2380`, whose
+`_copy_source_context_entries` call is at `:2393`) and `_copy_spec_outputs` (`:2514`, through
+`_cached_default_copy_source_context_entries` at `:2532`), so one context fix reconciles the pair and
+no test change was needed. The published image stays clean for the same reason plus the new rule.

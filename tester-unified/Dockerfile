@@ -240,7 +240,7 @@ COPY tester-unified/local-wheel/ /tmp/cli-extended-local/
 # COPYed source, in a throwaway venv holding only its pinned build backends
 # (`--no-index --no-deps --no-build-isolation`), and installed from that local
 # wheel, whose local version segment (+tester.unified) no PyPI release can have.
-# PINNED BY DEFAULT (D-3): the two WHEEL args below name the released 0.8.0 asset
+# PINNED BY DEFAULT (D-3): the two WHEEL args below name the released 0.8.1 asset
 # and its sha256 IN THIS REPOSITORY, so the digest is an independent pin and not
 # something `latest.json` can vouch for over the same TLS channel. Because the pin
 # is build-arg text, a changed pin is a changed RUN layer: no stale cache. TO BUMP:
@@ -271,8 +271,8 @@ COPY tester-unified/local-wheel/ /tmp/cli-extended-local/
 #           the default and fails by itself when the pinned release is missing.
 ARG CLI_EXTENDED_RESOLVE=pinned
 ARG CLI_EXTENDED_POINTER_URL=https://github.com/volkb79-2/vbpub/releases/download/cli-extended-latest/latest.json
-ARG CLI_EXTENDED_WHEEL_URL=https://github.com/volkb79-2/vbpub/releases/download/cli-extended-v0.8.0/cli_extended-0.8.0-py3-none-any.whl
-ARG CLI_EXTENDED_WHEEL_SHA256=8df21b7e85cf2eddc4a5787688b78eead86ec405d117e30b4bed0c612734f1c1
+ARG CLI_EXTENDED_WHEEL_URL=https://github.com/volkb79-2/vbpub/releases/download/cli-extended-v0.8.1/cli_extended-0.8.1-py3-none-any.whl
+ARG CLI_EXTENDED_WHEEL_SHA256=47ee68abf26ba418dde8122db9a87dc1ed1a3e318128c27b75de903f6b51353f
 # CLI_EXTENDED_WHEEL_SHA256 is, in EVERY mode, the digest the installed wheel must
 # have: the repository pin (pinned), the supplied digest (local) or the published
 # digest the caller names (latest, which refuses to resolve without it). The label

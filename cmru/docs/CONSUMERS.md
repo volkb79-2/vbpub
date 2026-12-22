@@ -84,9 +84,9 @@ git --version
 An older Git cannot distinguish a missing local tag from a failed ref lookup. For a real release
 that includes tagged projects, CMRU checks support before creating its candidate or starting a
 project gate. If selected projects span independent repositories, CMRU reads each selected
-project's tag policy from its fetched `origin/main` snapshot and checks all tagged repositories
-before starting any family release; each family launcher fetches again and refuses if `origin/main`
-moved, ensuring it uses the checked commit. If that happens, rerun the release so the full set of
+project's tag policy from its selected source snapshot and checks all tagged repositories
+before starting any family release; each family launcher verifies the selected source again and
+refuses if it moved, ensuring it uses the checked commit. If that happens, rerun the release so the full set of
 families is preflighted again. Cleanup checks support while preparing the preview, before any
 planned action is applied. See the
 [design rationale](DESIGN-GUIDE.md#local-tag-inspection-requires-git-243).
@@ -1828,7 +1828,8 @@ Why it works this way: see the
 
 ```
 cmru status                       # what would release, and at what version bump
-cmru release <name>     # one source-first transaction: gate → tag → build → publish → promote
+cmru release <name>     # one source-first transaction from the checked-out commit
+cmru release <name> --from-origin-main  # explicit fetched-origin snapshot instead
 cmru release                      # changed projects, one transaction per Git family (S-CLI.5a)
 ```
 
@@ -1932,17 +1933,33 @@ symlink target cannot override the committed target. A selected `--config` link
 may use another basename when its tracked target is named `cmru.toml` or
 `cmru.orchestration.toml`; the target name determines the config kind.
 
-`cmru release` never publishes from your working tree (`S-CLI.5`). It fetches `origin/main`
-and creates a temporary worktree at that exact remote commit, named (`S-CLI.5b`, KI-16,
-ciu-aligned). A local `main` that is ahead of `origin/main` is reported as a warning — naming the
-files when the ahead commits touch a released project — but never refuses the release (KI-238:
-`refs/heads/main` is one object-store-wide ref that concurrent sessions share, and the release
-snapshot is `origin/main` regardless):
+`cmru release` never publishes from your working tree (`S-CLI.5`). By default it releases the
+exact checked-out commit and creates a temporary worktree there, named (`S-CLI.5b`, KI-16,
+ciu-aligned). `--from-origin-main` explicitly fetches and releases `origin/main` instead. Local
+`main` divergence is reported but never refuses the release (KI-238): commits ahead are normal
+HEAD release input and the release branch carries them, while being behind warns that the
+post-release merge may conflict:
 
 ```
 .worktrees/cmru-release-<YYYYMMDD_HHMMSS>-<scope>-<workspace-id>
        e.g. .worktrees/cmru-release-20260819_143022-assay-abc123
 ```
+
+An unscoped many-project run uses the same command and recovery path:
+
+```bash
+cmru release
+cmru release --resume .worktrees/cmru-release-20261215_081234-40-projects-1a2b3c4d5e6f-abc123
+```
+
+The second line illustrates the bounded `<N>-projects-<short-hash>` name printed for a retained
+candidate; use the actual path from the failed run. Resume and cleanup read the full project
+selection from the transaction scope record, so the directory name need not list every project.
+
+Uncommitted changes under a selected project's path refuse a real HEAD release: the tag must name
+a committed source state. `--allow-uncommitted` is meaningful only with explicit
+`--from-origin-main`, where it knowingly omits those edits from the fetched snapshot. It is
+refused with the default HEAD source, feature-source release, and resume.
 
 Before selecting changed projects, CMRU must successfully read their Git history. If a tag,
 pathspec, or repository state makes `git log` fail, the release plan stops with Git's diagnostic
@@ -1950,15 +1967,22 @@ instead of treating the project as unchanged.
 
 Flat, chronologically sortable, and **the branch name is byte-for-byte the directory name** —
 the same 1:1 scheme ciu uses. A successful release removes the worktree; a **failure retains
-it** for diagnosis and prints its exact path. The origin candidate branch is also retained. CMRU
+it** for diagnosis and prints its exact path. The origin release branch is retained after both
+success and failure because it carries the tagged commit. CMRU
 records the allocator's canonical identity input so the visible six-character token and the
 structured workspace context remain the same fact across resume and cleanup.
-publishes from the exact gated candidate SHA and only then promotes it to `origin/main`; if a
+The default HEAD and explicit origin-main modes publish from the exact gated candidate SHA and
+only then promote it to `origin/main`; if a
 concurrent update rejects that final promotion, CMRU merges `origin/main` into the candidate when
 the project's own paths are untouched (bounded retries), otherwise it stops. It never rebases the
 candidate or creates a source revert. A build failure after the tag push rolls the tag back (the
 candidate stays resumable); once publishing began the tag is kept. Inspect the retained candidate and resolve the external publication explicitly
 before abandoning it. List and clean retained ones:
+
+If publication succeeded but promotion did not, the run exits non-zero with the published
+artifacts, release branch, tagged SHA, and worktree preserved; `origin/main` and local `main`
+remain unchanged. Merge the release branch into `main` with a fast-forward or `--no-ff` merge
+that preserves the tagged SHA, then run `cmru abandon <release-branch>`.
 
 ```
 cmru worktrees                                   # every retained failed build/release worktree
@@ -2007,7 +2031,7 @@ cmru release --resume /path/to/repo/.worktrees/<candidate-worktree>
 CMRU reads the feature-source identity recorded with the candidate and re-applies
 `--from-worktree` itself, so a resumed candidate is never promoted to `main`. A feature-source
 resume refuses `--allow-uncommitted` and `--ahead-check-ref`; `--from-worktree --resume` naming a
-default `origin/main` candidate is refused; and a candidate that has already published every
+non-feature candidate is refused; and a candidate that has already published every
 selected project is refused, because the next step is merging its PR and running `cmru abandon`.
 
 After successful publication, CMRU retains the local candidate worktree and both candidate
@@ -2026,6 +2050,41 @@ fact after confirmation. An absent branch without that ancestry proof is withhel
 published candidate is deliberately withheld from abandonment.
 See the [design rationale](DESIGN-GUIDE.md#release-from-an-origin-backed-feature-worktree-ki-82)
 for why publication before PR merge is accepted and why squash/rebase integration is unsupported.
+
+### Drain release evidence from a rel worktree
+
+An outer release worktree is removable. `cmru release --drain-root PATH` moves successful-release
+logs, declared artifacts, and declared gate evidence directly to a durable directory while
+preserving CMRU's immutable IDs and `release.json` / `evidence.json` manifests. Create the root
+once outside every checkout, then use its resolved physical path:
+
+```sh
+drain_root=/srv/release-evidence/vbpub
+mkdir -p -- "$drain_root"
+
+# Run from the removable release worktree.
+cmru release ciu \
+  --drain-root "$drain_root" \
+  --secret-file /absolute/path/to/main/cmru.secret.toml
+```
+
+The destination layout is
+`$drain_root/<project>/logs/cmru-release/<immutable-id>/`,
+`$drain_root/<project>/artifacts/<immutable-id>/`, and
+`$drain_root/<project>/evidence/cmru-release/<immutable-id>/`. CMRU refuses a missing root,
+a root inside the caller worktree, a symlinked root or destination coordinate, or an already
+occupied immutable record. Root validation happens in preflight, before CMRU creates a
+transaction workspace or dispatch can tag, build, publish, or promote anything. `--dry-run`
+validates the same argument and prints the resolved destination without changing anything.
+A resumed release reuses that preflight resolution; if the root lies inside the recorded
+transaction worktree, CMRU refuses before dispatching the child and names the transaction path.
+Do not delete or rewrite occupied records to force a retry; retain the internal candidate and
+inspect it.
+
+Without `--drain-root`, successful evidence remains under the caller worktree and completion
+prints one warning naming every retained path and the supported future-release remedy. Preserve
+those paths before removing the outer worktree. The controller wrapper patch supplied for KI-158
+automates both the option and its post-release verification.
 
 For a tagged project, the exact release tag must be on origin before CMRU invokes its build or
 publisher. If a step fails after CMRU creates the local tag but before it pushes it (the candidate
@@ -2399,7 +2458,7 @@ A real rebase conflict is reported as a conflict, separately from a dirty-checko
 another clean-rebase failure is reported as undetermined rather than guessed to be a conflict.
 The same diagnostic is printed after a successful release, a plan refusal, or a child failure;
 the primary release result and retained-worktree behavior remain unchanged. See the normative
-[`S-CLI.5a`](SPEC.md#s-cli5a--default-originmain-projects-release-one-after-another-not-in-a-shared-batch) contract
+[`S-CLI.5a`](SPEC.md#s-cli5a--default-source-projects-release-one-after-another-not-in-a-shared-batch) contract
 and the [caller-main cleanup operations](RELEASE-TRANSACTIONS.md#caller-main-cleanup).
 If the warning says another linked worktree owns `main`, run the printed
 `git -C <main-worktree> pull --ff-only` command from that worktree's environment. CMRU leaves
@@ -2515,6 +2574,117 @@ Adopt with these boundaries in mind — each is a deliberate, fail-closed gap, t
   moving Git refs or promoting a branch.
 
 ---
+
+## Opt in post-transaction rollout
+
+A wheel project can install its retained bytes locally and call one executable
+hook after each successful boundary. This standalone `cmru.toml` is pasteable;
+change the project identity, commands and absolute hook path for your project.
+Omit either table to disable that behavior. The reference hook reads its own
+fleet from `scripts/hooks/hook-install-artifact.toml`; a host can override it
+with `HOOK_ROLLOUT_HOSTS="v1001 r1002"`. That list is separate from gate hosts.
+Each boundary accepts at most one absolute destination. `venv:` requires a
+wheel-only project, and both tables refuse `bundle`. A `dc-rollout:` hook path
+need not exist when the config is parsed on another host; CMRU requires it to
+be executable when that boundary runs.
+
+For `auto_install`, place a copy of `rollout-cockpit-tools.sh` at an installed
+executable path and set `CMRU_ROLLOUT_INSTALLER` to that absolute path. CMRU
+also finds the script on `PATH` when the override is unset. For example, from
+the vbpub source checkout during setup:
+
+```bash
+install -d /home/vscode/controller/bin
+install -m 0755 mdt-cockpit/scripts/rollout-cockpit-tools.sh /home/vscode/controller/bin/
+export CMRU_ROLLOUT_INSTALLER=/home/vscode/controller/bin/rollout-cockpit-tools.sh
+```
+
+Keep the override in the host's CMRU launch environment. The path is resolved
+at install time, so config parsing on a different host does not need the script.
+CMRU checks the retained wheel against `build.json` or `release.json` and creates
+the installer's checksum sidecar only in a temporary staging directory. The
+retained artifact inventory stays unchanged.
+
+```toml
+schema_version = 1
+
+[github]
+owner = "octocat"
+repo = "example-wheel"
+owner_type = "user"
+token_source = "cmru"
+
+[targets]
+host = "github"
+registry = []
+
+[runtime]
+kind = "none"
+
+[project]
+id = "example-wheel"
+description = "Example wheel"
+prefix = "example-wheel-v"
+artifacts = ["wheel"]
+
+[project.auto_install]
+after_build = ["venv:/opt/mdt/venv"]
+after_release = ["venv:/opt/mdt/venv"]
+
+[project.remote_rollout]
+after_build = []
+after_release = ["dc-rollout:/home/vscode/controller/bin/hook-install-artifact.sh"]
+
+[project.version]
+strategy = "scm"
+bump = "conventional"
+
+[project.release]
+git_tag = true
+build_step = "build"
+artifact_dirs = ["dist"]
+
+[steps.run-tests]
+quiet = true
+commands = [{ label = "test", argv = ["true"], cwd = "." }]
+
+[steps.build]
+quiet = true
+commands = [{ label = "build", argv = ["true"], cwd = "." }]
+
+[steps.push]
+quiet = true
+commands = [{ label = "push", argv = ["true"], cwd = "." }]
+```
+
+Install the reference hook's three files together at the configured path from
+the vbpub repository root:
+
+```bash
+install -d /home/vscode/controller/bin
+install -m 0755 scripts/hooks/hook-install-artifact.sh /home/vscode/controller/bin/
+install -m 0644 scripts/hooks/hook-install-artifact.py /home/vscode/controller/bin/
+install -m 0644 scripts/hooks/hook-install-artifact.toml /home/vscode/controller/bin/
+```
+
+CMRU invokes the hook from the checkout, where it locates `hx.sh` and the
+cockpit installer source. When invoking the hook elsewhere, set
+`HOOK_ROLLOUT_SOURCE_ROOT` to an absolute vbpub checkout. The hook changes no
+bare-host files; `hx.sh` carries a `docker exec` command into each host's
+cockpit. Its configured host aliases and release URL can be changed in the
+hook's TOML file or overridden with `HOOK_ROLLOUT_HOSTS` and
+`HOOK_ROLLOUT_RELEASE_BASE`.
+
+Set `after_build` in `remote_rollout` to the same hook path to push unpublished
+dev wheels. The hook receives `--artifact ABS --sha256 HEX --name NAME --version
+VER --channel internal --evidence ABS`; a release additionally passes `--tag
+NAME-vVER` and uses `--channel released`. It returns a final line such as
+`ROLLOUT-TARGETS: v1001=ok:internal r1002=fail:internal:digest-mismatch`.
+CMRU records its exit code, final line and stderr tail under
+`<project>/evidence/cmru-rollout/<build-id-or-tag>.json`. A missing hook or a
+failed host is `DEGRADED`; the retained build or published/tagged release stands.
+There is no automatic pull in the cockpit. To dry-run the reference hook without
+contacting any host, pass the same event arguments with `--dry-run`.
 
 ## See also
 

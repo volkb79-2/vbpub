@@ -2233,3 +2233,158 @@ wrote the prose.
 Fix: the two host names are scrubbed to "one of the two gate hosts" / `<that host>`, keeping the measurement, its date and
 its remedy (the paragraph teaches the same lesson without an identity). The lane is green again at NC-75's two.
 Close when the scrub is on `main` with a `suite` lane proving the floor.
+
+## NC-80 — a gate host can be missing the pinned postgres image the SQL phase needs
+
+**Status:** FIXED 2026-12-13 (host provisioning; the code path is correct by design). Source: the assay v21 V5 lanes.
+
+`tester-unified`'s SQL qualification phase runs with the network disabled and needs
+`postgres:18-alpine@sha256:d3e1620b…` already in the host's image store. Both gate hosts were missing it,
+so the phase reported **INCONCLUSIVE** (`image absent: docker pull …`) and the whole lane returned
+`ERROR … rerun` — including on `origin/main` `8ffb6a759`, which is how it was known not to be a branch
+defect. The inconclusive path was correct (a missing image is not a tree failure); what was missing was
+the host fact.
+
+Fix: `scripts/netcup/runner/README.md` now names the image, its pinned digest and the two commands
+(`docker pull <ref>` then `docker tag <ref> postgres:18-alpine` — a digest-only pull is not found by an
+`image ls` check for the tag), recorded because the containing image store is per host and a reinstall
+loses it. Both hosts carry it as of 2026-12-13. Close when the lane's SQL phase reaches
+`sql-qualification-passed` on a host rebuilt from `provision-runner.sh`, or fold the tag into that
+provisioner so a fresh host cannot miss it.
+
+## NC-81 — the netcup `suite` lane is red and out of budget on `origin/main`: 7 failures where NC-75 recorded 2
+
+**Status:** **CLOSED / GREEN 2026-12-17 08:35Z**, merged to `origin/main` as `ddfe7099f`
+(`merge(netcup): NC-81`). Filed 2026-12-17 by vbpub-agctl while gating AGC-54; Should-fix.
+**Measured, not inherited.**
+
+**How it closed, because the sequence is the point:** the lane failed at 88 % of budget EVERY run, so
+it could never name its failure — and a killed lane cannot prove its untested tail clean. The budget
+was raised **TO DIAGNOSE, not to declare green**; that single completed run named the cause (`PHASE_FILE`
+was undefined under `set -u` in the spliced lane-wait block — the JOB defines it, so the writer died and
+the arms waited out the 120 s timeout); the test was fixed; and the budget was then **re-derived from a
+GREEN run**, not from the diagnostic one. Corrected twice: 675 s from the diagnostic was inflated by the
+very hang it was diagnosing (517 s green -> **14 m** for 840 s, a 63 % margin). Verified on three runs
+(514.39 s, 517.22 s unmerged, **561.70 s on the merged head**, the last carrying one MORE test because
+`origin/main`'s own change added it).
+
+Two runs, same results, and neither is the branch under test:
+
+- base `abe68d952` (`rgw-20261217T050123-p4014602-suite-v1001`): **7 failed, 1939 passed in 657.26 s**,
+  verdict `BUDGET_EXCEEDED`.
+- AGC-54's head `597ac2633` (`rgw-20261217T044803-p3964404-suite-v1001`): the SAME seven F positions
+  (25 %, 59 %, 70 %, 85 % ×3); the one extra F is that branch's own new test at 85 %, which shifts the
+  progress column rather than failing. Killed at 96 % of the budget.
+
+NC-75 (filed 2026-12-09 on `f6c231b3`) recorded **2** and named both. They still fail, verbatim:
+`test_debian_install_layout_examples.py::test_r1002_and_v1001_install_examples_resolve_to_the_netcup_layout`
+(`('data', 4, 338044928, 702140416) != (..., 685363200)`, right has an extra `('swap', 9, ...)`) and
+`test_pre_reinstall_preflight.py::test_preflight_validates_config_bundle_offline_plan_and_sha256`
+(`[3, 4, 5, 6, 7, 8] == [3, 4, 5, 6, 7, 8, 9]`).
+
+**FIVE are new since NC-75, in two causes:**
+
+1. **A code change whose tests were never updated — four tests (CTL-118, `0cb7fd6bd` 2026-12-14).**
+   `collect()` began writing `binding`, `project_dir` and `sha` into `result.json` (the commit message
+   is literally "collect() checked the sha binding and then wrote a record without it"). The four tests
+   still assert an **exact** three-key dict — `tests/test_remote_gate.py:306` is
+   `assert json.loads(...) == {"lane": "suite", "verdict": "FAIL", "exit_code": 1}` — so they fail with
+   `Left contains 3 more items: {'binding': 'requested', 'project_dir': 'scripts/netcup', 'sha': ...}`.
+   The production change is correct; the assertions must pin the keys they care about (or the whole
+   record deliberately updated) in `test_remote_gate.py` and `test_remote_gate_store.py`.
+2. **A test that HANGS instead of expiring — one test, and it alone is 18 % of the budget.**
+   `test_remote_gate_store.py::test_an_interrupted_lane_wait_is_bounded_while_its_real_child_stays_active`
+   drives a carved shell block through a stubbed `sleep() { SECONDS=$((SECONDS + 500)); }` meant to
+   advance a `STORE_CANCEL_STOP_CAP_S=1000` cap to expiry. It ends `subprocess.TimeoutExpired ... timed
+   out after 120 seconds`, so the poll loop never reaches its deadline. Either the stub no longer matches
+   the block's `sleep 0.2` call form, or `jobs -p` keeps reporting the child so the loop spins. Fix the
+   seam, not the timeout: **raise the `timeout=120` only after proving the block really expires.**
+
+**The budget is now wrong, not merely tight.** `run-gate.toml` sizes `budget = "11m"` from
+`288.95 s × 1.6` (its own comment) and says a run needing more is "a real regression in the suite's cost;
+investigate it, do not absorb it here". The suite now needs **657 s** — 2.3× that basis — and so
+finishes at 96 % of the budget and is killed while summarizing. That is exactly the AGC-51 pattern
+(a branch that adds tests cannot fit). Fix in this order: (a) the hang and the four assertions, then
+(b) re-measure a clean run and re-size the budget from the measurement, updating the comment with the
+new basis. Do not raise the budget first — it would hide the hang.
+
+**Also to reconcile:** NC-75's own close condition ("close when the netcup `suite` lane passes on
+`origin/main`") has never been met, and its body now understates the count. Fold NC-75 into this entry
+(or mark NC-75 superseded) so the next reader does not fix two failures and believe the lane is green.
+
+**Evidence a LATER reader can re-run:** base `abe68d952` -> `rgw-20261217T050123-p4014602-suite-v1001`
+(`7 failed, 1939 passed in 657.26s`); AGC-54 head `597ac2633` -> `rgw-20261217T044803-p3964404-suite-v1001`
+(`BUDGET_EXCEEDED`, killed at 96 %). Both lane logs are under
+`artifacts/release-program-20261027/logs/`.
+
+## NC-82 — the `reason` a caller sees for a `BUDGET_EXCEEDED` run is a KSM memory line, because the last non-`run-gate:` line is telemetry printed AFTER the budget line
+
+status: open
+2026-12-18 (vbpub-agctl controller, measured on live runs)
+
+**THE OBSERVED.** Every `BUDGET_EXCEEDED` `result.json` this controller produced carries a `reason`
+that says nothing about the budget:
+
+```
+"reason": "ksm: merging_pages=1219 (4.76 MiB) source=host pages_sharing delta, host-wide best effort"
+```
+
+Read again with the verdict stripped away, that sentence describes **memory sharing on the host**. It
+does not name a budget, a duration, a lanes' cost, or the fact that the run was KILLED at a deadline.
+A reader who did not capture the lane log is told the wrong thing about why the run stopped, and the
+one reader who most needs the explanation — the controller deciding whether to re-lane — is exactly
+the one reading `result.json`.
+
+**THE CAUSE (one function, one line).** `scripts/netcup/runner/remote-gate.py` `reason_of:1447-1467`.
+Its `diag` arm takes the **last** stripped line of `lane.log` that does not start with `run-gate:` or
+`+ `:
+
+```python
+diag = [x.strip() for x in lane_log.splitlines()
+        if x.strip() and not x.startswith("run-gate:") and not x.startswith("+ ")]
+if diag and (not parts or diag[-1] not in parts[0]):
+    parts.append(diag[-1])
+```
+
+`run-gate` prints the KSM telemetry at **cleanup**, which happens **after** it announces the budget
+exhaustion. On the wire the tail is:
+
+```
+ksm: merging_pages=1219 (4.76 MiB) source=host pages_sharing delta, host-wide best effort
+run-gate: lane budget exceeded; assay state is resumable
+run-gate: lane 'suite' verdict BUDGET_EXCEEDED; exit_code 137; log /tmp/run-gate/lanes/suite/…
+```
+
+Two facts follow, and the second is the structural one:
+1. The only `run-gate:` lines about the budget are **skipped** by the `not x.startswith("run-gate:")`
+   filter, so the useful sentence is excluded by construction.
+2. `REASON_RE` (`:1423`) matches `verdict [A-Z_]+;( exit_code \d+;)? reason ([^;\n]+)` — a `reason`
+   field the `BUDGET_EXCEEDED` verdict line **does not carry**, so `parts` starts empty and the
+   telemetry line becomes the whole answer.
+
+**IT IS NOT SILENT ABOUT TELEMETRY — IT IS SILENT ABOUT THE VERDICT.** `reason_of`'s own docstring
+promises "the lane script's own last diagnostic line". A cleanup telemetry line is not a diagnostic,
+and `reason_of` has no way to tell them apart: it knows the PREFIX, not the ROLE of each line.
+
+**REPRODUCTION (no host needed):** feed `reason_of` a lane log whose tail is the three lines above and
+assert the result is the KSM sentence. It is today. A live witness already exists twice over:
+`rgw-20261216T072917-p3533257-suite-v1001/result.json` and
+`rgw-20261218T124209-p497176-suite-v1001/result.json` (the one that cost this controller a re-lane).
+
+**THE FIX TO CONSIDER (not decided here):** teach `reason_of` the ROLE of a line rather than only its
+prefix — a small ordered list of "this line explains the verdict" predicates, tried BEFORE the
+free-text `diag` fallback, with the KSM/telemetry shapes explicitly in the "never the reason" set.
+The closed-set-of-known-shapes approach is right here precisely because `run-gate` OWNS the emitter;
+this is not parsing a third party's prose. Whatever the shape, a test must pin the exact three-line
+tail above as its fixture, because that tail is what a real lane produces.
+
+**WHY THIS IS THE RUNNER'S TICKET, NOT `run-gate`'s.** `run-gate` (the released cockpit tool)
+**prints** the right facts — "lane budget exceeded; assay state is resumable" is on the wire and is
+correct. The information is destroyed by the **collector** that chooses one line from the log, and
+that collector is `scripts/netcup/runner/remote-gate.py` in this repo. Filed here after checking
+`/opt/mdt/venv` does not contain `reason_of` at all. If `run-gate` is fixed instead, the fix is to
+stop printing telemetry after the verdict — but the runner would still pick the wrong line from any
+other lane that prints a trailer, so the collector is the defect.
+
+**Related:** RG-342 (a FAIL verdict names the count, not the failing tests — same family: the record
+is less informative than the log it summarises). Not NC-80/NC-81.

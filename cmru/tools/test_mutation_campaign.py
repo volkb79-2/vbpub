@@ -926,8 +926,7 @@ def test_resume_compares_assay_source_from_its_linked_worktree(
     evidence.parent.mkdir()
     evidence.write_text(json.dumps(_with_process_tree_contract(previous)), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="predates an Assay source change"):
-        mutation_campaign._resume_results(
+    assert mutation_campaign._resume_results(
             evidence_path=evidence,
             repo_root=repo,
             resume=True,
@@ -941,7 +940,7 @@ def test_resume_compares_assay_source_from_its_linked_worktree(
             jobs=[job],
             max_mutants=1,
             silence_policy=mutation_campaign._IDLE_BOUND_POLICY,
-        )
+        ) == [None]
 
 
 def _zero_resource_evidence():
@@ -1786,14 +1785,12 @@ def test_shard_resume_reuses_only_its_recorded_candidates(tmp_path):
     assert resumed[0] is None
     assert resumed[1]["outcome"] == "killed"
     assert resumed[2] is None
-    with pytest.raises(ValueError, match="does not match this campaign"):
-        resume_results((0, 2))
+    assert resume_results((0, 2)) == [None, None, None]
 
     document = json.loads(evidence.read_text(encoding="utf-8"))
     document["results"][0] = dict(document["results"][1])
     evidence.write_text(json.dumps(document), encoding="utf-8")
-    with pytest.raises(ValueError, match="unassigned candidate 0"):
-        resume_results()
+    assert resume_results() == [None, None, None]
 
 
 @pytest.mark.parametrize(
@@ -1809,7 +1806,7 @@ def test_shard_resume_reuses_only_its_recorded_candidates(tmp_path):
         ("candidate", [""]),
     ],
 )
-def test_resume_refuses_missing_or_mismatched_resource_advisories(
+def test_resume_refuses_baseline_and_reruns_candidate_resource_advisories(
     tmp_path, scope, invalid_value,
 ):
     evidence, resume_results = _make_resume_case(
@@ -1829,13 +1826,235 @@ def test_resume_refuses_missing_or_mismatched_resource_advisories(
         target[field] = invalid_value
     evidence.write_text(json.dumps(document), encoding="utf-8")
 
-    message = (
-        "invalid baseline resource advisories"
-        if scope == "baseline"
-        else "invalid resource advisories for candidate 0"
+    if scope == "baseline":
+        with pytest.raises(ValueError, match="invalid baseline resource advisories"):
+            resume_results()
+    else:
+        assert resume_results() == [None]
+
+
+def _make_clean_survivor(document, *, index=0):
+    result = document["results"][index]
+    result.update({
+        "outcome": "survived",
+        "termination": "exit",
+        "exit_code": 0,
+        "descendants_killed": 0,
+        "resource_limit_evidence": _zero_resource_evidence(),
+        "resource_limit_advisories": [],
+        "process_tree_evidence": _process_tree_evidence(),
+    })
+    return result
+
+
+def test_resume_reuses_only_a_complete_event_free_survivor(tmp_path):
+    evidence, resume_results = _make_resume_case(
+        tmp_path, baseline_advisories=[], candidate_advisories=[],
     )
-    with pytest.raises(ValueError, match=message):
-        resume_results()
+    document = json.loads(evidence.read_text(encoding="utf-8"))
+    survivor = _make_clean_survivor(document)
+    evidence.write_text(json.dumps(document), encoding="utf-8")
+
+    assert resume_results() == [survivor]
+
+
+@pytest.mark.parametrize("event", ["resource", "process-tree"])
+def test_resume_reruns_a_survivor_with_an_event(tmp_path, event):
+    evidence, resume_results = _make_resume_case(
+        tmp_path, baseline_advisories=[], candidate_advisories=[],
+    )
+    document = json.loads(evidence.read_text(encoding="utf-8"))
+    survivor = _make_clean_survivor(document)
+    if event == "resource":
+        counter = survivor["resource_limit_evidence"]["memory_events"]["oom_kill"]
+        counter.update({"after": 1, "delta": 1})
+    else:
+        survivor["process_tree_evidence"].update({
+            "outliving_descendants": 1,
+            "descendants_signalled": 1,
+            "descendants": [{"pid": 101, "ppid": 50, "comm": "python"}],
+        })
+    evidence.write_text(json.dumps(document), encoding="utf-8")
+
+    assert resume_results() == [None]
+
+
+@pytest.mark.parametrize("fingerprint", ["campaign", "assay-source", "test", "fixture"])
+def test_resume_reruns_a_survivor_when_a_fingerprint_changes(tmp_path, fingerprint):
+    evidence, resume_results = _make_resume_case(
+        tmp_path, baseline_advisories=[], candidate_advisories=[],
+    )
+    document = json.loads(evidence.read_text(encoding="utf-8"))
+    _make_clean_survivor(document)
+    if fingerprint == "campaign":
+        document["max_mutants"] += 1
+    elif fingerprint == "assay-source":
+        document["assay_source_commit"] = None
+    elif fingerprint == "test":
+        document["test_manifest"]["pyproject_sha256"] = "changed"
+    else:
+        document["test_manifest"]["fixture_files"]["changed.txt"] = "changed"
+    evidence.write_text(json.dumps(document), encoding="utf-8")
+
+    assert resume_results() == [None]
+
+
+def test_resume_reuses_41_survivors_and_advances_past_a_timeout(tmp_path, monkeypatch):
+    import assay
+    from assay import diff as assay_diff
+    from assay import mutation as assay_mutation
+
+    repo = tmp_path / "repo"
+    project = repo / "cmru"
+    project.mkdir(parents=True)
+    assay_source, _package_file = _make_assay_source_with_sibling_package(repo)
+    source = project / "src" / "cmru" / "thing.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("value = 1\n", encoding="utf-8")
+    (project / "tests").mkdir()
+    (project / "tests" / "test_thing.py").write_text(
+        "def test_ok(): assert True\n", encoding="utf-8",
+    )
+    (project / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\n", encoding="utf-8",
+    )
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "cmru", "assay", "libraries"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=Test",
+         "-c", "user.email=test@example.invalid", "commit", "-qm", "base"],
+        check=True,
+    )
+    head = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, text=True,
+        stdout=subprocess.PIPE,
+    ).stdout.strip()
+    jobs = [
+        SimpleNamespace(
+            path="cmru/src/cmru/thing.py",
+            original_text="value = 1\n",
+            site=SimpleNamespace(
+                lineno=20 + index,
+                operator="python:compare-swap",
+                description=f"candidate {index}",
+                apply=lambda _source: b"value = 2\n",
+            ),
+        )
+        for index in range(43)
+    ]
+
+    def survivor(job):
+        return asdict(mutation_campaign._candidate_result(
+            job, returncode=0, elapsed_seconds=1, idle_stopped=False,
+            resource_limit_evidence=ResourceLimitEvidence.from_dict(
+                _zero_resource_evidence()
+            ),
+            process_tree_evidence=_process_tree_evidence(),
+            silence_evidence=_silence_evidence(),
+        ))
+
+    timeout = asdict(mutation_campaign._candidate_result(
+        jobs[41], returncode=None, elapsed_seconds=120, idle_stopped=True,
+        resource_limit_evidence=ResourceLimitEvidence.from_dict(
+            _zero_resource_evidence()
+        ),
+        process_tree_evidence=_process_tree_evidence(
+            leader_status="timeout-killed",
+        ),
+        silence_evidence=_silence_evidence(),
+    ))
+    previous = _with_process_tree_contract({
+        "base": "base",
+        "head": head,
+        "project_prefix": "cmru",
+        "assay_source_commit": head,
+        "max_mutants": 100,
+        "operators": list(mutation_campaign.OPERATORS),
+        "test_argv": [sys.executable, "-m", "pytest", "tests"],
+        "test_manifest": {},
+        "results": [survivor(job) for job in jobs[:41]] + [timeout, None],
+    }, jobs=jobs)
+    evidence_path = tmp_path / "mutation.json"
+    evidence_path.write_text(json.dumps(previous), encoding="utf-8")
+    prior = json.loads(evidence_path.read_text(encoding="utf-8"))
+    progress_path = tmp_path / "progress.jsonl"
+    candidate_runs = []
+
+    def copy_candidate_fixture(*, workspace, project_prefix, **_kwargs):
+        candidate_project = workspace / project_prefix
+        target = candidate_project / "src" / "cmru" / "thing.py"
+        target.parent.mkdir(parents=True)
+        target.write_text("value = 1\n", encoding="utf-8")
+        return candidate_project
+
+    def run(_argv, **kwargs):
+        label = kwargs["progress_label"]
+        if label != "known-good control":
+            candidate_runs.append(int(label.split()[1].split("/")[0]) - 1)
+        return SimpleNamespace(
+            returncode=0,
+            stdout="",
+            descendants_killed=0,
+            process_tree_evidence=_process_tree_evidence(),
+            silence_evidence=_silence_evidence(
+                idle_window=kwargs["idle_window_seconds"],
+                pressure_cap=kwargs["pressure_credit_cap_seconds"],
+                gap=30.0 if label == "known-good control" else 60.0,
+            ),
+        )
+
+    signature = (
+        ("/cg", 1, True, True, True, True, True, True, False, False),
+    )
+    counters = ResourceLimitCounters(
+        pids_max=0, memory_oom=0, memory_max=0, memory_oom_kill=0,
+        memory_oom_group_kill=0, limit_signature=signature,
+        limit_values=((100, 200),),
+    )
+    monkeypatch.setattr(mutation_campaign, "_assay_source_package_paths", lambda _source: ["src"])
+    monkeypatch.setattr(mutation_campaign, "_assay_source_tree_status", lambda _source: "")
+    monkeypatch.setattr(mutation_campaign, "_assay_import_is_bound_to_source", lambda *_args: True)
+    monkeypatch.setattr(mutation_campaign, "_campaign_tree_status", lambda *_args: "")
+    monkeypatch.setattr(mutation_campaign, "_git_head", lambda _root: head)
+    monkeypatch.setattr(mutation_campaign, "_test_manifest", lambda *_args: {})
+    monkeypatch.setattr(mutation_campaign, "_fixture_matches_manifest", lambda **_kwargs: True)
+    monkeypatch.setattr(mutation_campaign, "copy_project_fixture", lambda **_kwargs: None)
+    monkeypatch.setattr(mutation_campaign, "_copy_frozen_fixture", copy_candidate_fixture)
+    monkeypatch.setattr(mutation_campaign, "_read_resource_limit_counters", lambda: counters)
+    monkeypatch.setattr(mutation_campaign, "_run", run)
+    monkeypatch.setattr(assay_git, "resolve_base", lambda *_args, **_kwargs: "base")
+    monkeypatch.setattr(assay_git, "run", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(assay_diff, "parse_added_lines", lambda _diff: [])
+    monkeypatch.setattr(assay_mutation, "resolve_mutation_targets", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(assay_mutation, "collect_mutation_sites", lambda *_args, **_kwargs: jobs)
+    monkeypatch.setattr(assay, "__file__", str(assay_source / "src" / "assay" / "__init__.py"))
+
+    with pytest.raises(RuntimeError, match="did not kill every candidate"):
+        mutation_campaign._run_campaign(
+            [
+                "--repo-root", str(repo), "--project-root", str(project),
+                "--assay-source", str(assay_source), "--base", "base",
+                "--max-mutants", "100", "--resume",
+                "--evidence", str(evidence_path), "--progress", str(progress_path),
+                "--", sys.executable, "-m", "pytest", "tests",
+            ],
+            template_root=tmp_path / "fixture-template",
+        )
+
+    progress = [
+        json.loads(line)
+        for line in progress_path.read_text(encoding="utf-8").splitlines()
+    ]
+    reused = [
+        event["candidate_index"] for event in progress
+        if event.get("event") == "candidate" and event.get("reused") is True
+    ]
+    assert reused == list(range(41))
+    assert candidate_runs == [41, 42]
+    completed = json.loads(evidence_path.read_text(encoding="utf-8"))
+    assert completed["results"][:41] == prior["results"][:41]
+    assert completed["results"][41]["outcome"] == "survived"
+    assert completed["results"][42]["outcome"] == "survived"
 
 
 def _run_in_subreaper_process(argv, *, cwd, idle_window_seconds, output_dir, full_log=None):
@@ -2409,8 +2628,8 @@ def test_resume_reuses_killed_candidates_and_retries_other_outcomes(tmp_path):
             silence_policy=mutation_campaign._IDLE_BOUND_POLICY,
         )
 
-    with pytest.raises(ValueError, match="no exact test and fixture manifest"):
-        resume_results()
+    # An incomplete campaign fingerprint cannot make an old outcome reusable.
+    assert resume_results() == [None, None, None]
 
     evidence.write_text(json.dumps(_with_process_tree_contract(previous)), encoding="utf-8")
 
@@ -2424,8 +2643,7 @@ def test_resume_reuses_killed_candidates_and_retries_other_outcomes(tmp_path):
     document["results"][2]["silence_evidence"]["idle_window_seconds"] += 1
     document["results"][2]["silence_evidence"]["pressure_credit_cap_seconds"] -= 1
     evidence.write_text(json.dumps(document), encoding="utf-8")
-    with pytest.raises(ValueError, match="mismatched silence bounds for candidate 2"):
-        resume_results()
+    assert resume_results() == [previous["results"][0], None, None]
     # A kill reused from an earlier run keeps that run's window.
     document = json.loads(evidence.read_text(encoding="utf-8"))
     document["results"][2]["silence_evidence"]["idle_window_seconds"] -= 1
@@ -2436,8 +2654,7 @@ def test_resume_reuses_killed_candidates_and_retries_other_outcomes(tmp_path):
     assert resume_results()[0] == document["results"][0]
     evidence.write_text(json.dumps(_with_process_tree_contract(previous)), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="does not match this campaign"):
-        mutation_campaign._resume_results(
+    assert mutation_campaign._resume_results(
             evidence_path=evidence,
             repo_root=repo,
             resume=True,
@@ -2451,10 +2668,10 @@ def test_resume_reuses_killed_candidates_and_retries_other_outcomes(tmp_path):
             jobs=jobs,
             max_mutants=11,
             silence_policy=mutation_campaign._IDLE_BOUND_POLICY,
-        )
+        ) == [None, None, None]
 
 
-def test_resume_refuses_changed_source(tmp_path):
+def test_resume_reruns_changed_source(tmp_path):
     repo = tmp_path / "repo"
     project = repo / "cmru"
     assay = _make_assay_source(repo)
@@ -2516,8 +2733,7 @@ def test_resume_refuses_changed_source(tmp_path):
         }],
     })), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="predates a product-source change"):
-        mutation_campaign._resume_results(
+    assert mutation_campaign._resume_results(
             evidence_path=evidence,
             repo_root=repo,
             resume=True,
@@ -2531,10 +2747,10 @@ def test_resume_refuses_changed_source(tmp_path):
             jobs=[job],
             max_mutants=1,
             silence_policy=mutation_campaign._IDLE_BOUND_POLICY,
-        )
+        ) == [None]
 
 
-def test_resume_refuses_changed_shared_library_in_the_executed_fixture(tmp_path):
+def test_resume_reruns_changed_shared_library_in_the_executed_fixture(tmp_path):
     repo = tmp_path / "repo"
     project = repo / "cmru"
     assay = _make_assay_source(repo)
@@ -2594,8 +2810,7 @@ def test_resume_refuses_changed_shared_library_in_the_executed_fixture(tmp_path)
         stdout=subprocess.PIPE,
     ).stdout.strip()
 
-    with pytest.raises(ValueError, match="test suite and fixture closure"):
-        mutation_campaign._resume_results(
+    assert mutation_campaign._resume_results(
             evidence_path=evidence,
             repo_root=repo,
             resume=True,
@@ -2609,10 +2824,10 @@ def test_resume_refuses_changed_shared_library_in_the_executed_fixture(tmp_path)
             jobs=[job],
             max_mutants=1,
             silence_policy=mutation_campaign._IDLE_BOUND_POLICY,
-        )
+        ) == [None]
 
 
-def test_resume_refuses_added_or_changed_test_files(tmp_path):
+def test_resume_reruns_added_or_changed_test_files(tmp_path):
     repo = tmp_path / "repo"
     project = repo / "cmru"
     assay = _make_assay_source(repo)
@@ -2674,8 +2889,7 @@ def test_resume_refuses_added_or_changed_test_files(tmp_path):
         stdout=subprocess.PIPE,
     ).stdout.strip()
 
-    with pytest.raises(ValueError, match="test suite and fixture closure"):
-        mutation_campaign._resume_results(
+    assert mutation_campaign._resume_results(
             evidence_path=evidence,
             repo_root=repo,
             resume=True,
@@ -2689,7 +2903,7 @@ def test_resume_refuses_added_or_changed_test_files(tmp_path):
             jobs=[job],
             max_mutants=1,
             silence_policy=mutation_campaign._IDLE_BOUND_POLICY,
-        )
+        ) == [None]
 
     test_file.write_text("def test_ok(): assert False\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "add", "cmru/tests"], check=True)
@@ -2701,8 +2915,7 @@ def test_resume_refuses_added_or_changed_test_files(tmp_path):
         ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, text=True,
         stdout=subprocess.PIPE,
     ).stdout.strip()
-    with pytest.raises(ValueError, match="test suite and fixture closure"):
-        mutation_campaign._resume_results(
+    assert mutation_campaign._resume_results(
             evidence_path=evidence,
             repo_root=repo,
             resume=True,
@@ -2716,7 +2929,7 @@ def test_resume_refuses_added_or_changed_test_files(tmp_path):
             jobs=[job],
             max_mutants=1,
             silence_policy=mutation_campaign._IDLE_BOUND_POLICY,
-        )
+        ) == [None]
 
 
 def test_resume_accepts_monorepo_commits_with_unchanged_assay_source(tmp_path):
@@ -2838,8 +3051,7 @@ def test_resume_accepts_monorepo_commits_with_unchanged_assay_source(tmp_path):
         ["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, text=True,
         stdout=subprocess.PIPE,
     ).stdout.strip()
-    with pytest.raises(ValueError, match="predates an Assay source change"):
-        mutation_campaign._resume_results(
+    assert mutation_campaign._resume_results(
             evidence_path=evidence,
             repo_root=repo,
             resume=True,
@@ -2853,7 +3065,7 @@ def test_resume_accepts_monorepo_commits_with_unchanged_assay_source(tmp_path):
             jobs=[job],
             max_mutants=1,
             silence_policy=mutation_campaign._IDLE_BOUND_POLICY,
-        )
+        ) == [None]
 
 
 def _judged_base_repo(root: Path) -> tuple[Path, str, str, str]:

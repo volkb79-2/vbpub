@@ -88,13 +88,26 @@ out=$CONTROLLER_RUNS_DIR
 # implementer, the rendered yield block) is refused here rather than started
 # without the contract it promises. The BRIEF file itself is never rewritten;
 # only the text sent to the child carries the appended paragraphs.
-run_mode=${CODEX_RUN_MODE:?CODEX_RUN_MODE is not set: it comes from scripts/controller/.env.controller (implementer or review)}
+#
+# The selector is `AGENT_ROLE` for every harness (AGC-10); `CODEX_RUN_MODE`
+# remains its one-release alias and `h-codex-review.sh` still sets it, so the
+# role a review launch runs under is the same one `AGENT_ROLE=reviewer` names.
+# `agent_role` refuses two selectors that disagree rather than resolving by
+# precedence, and answers `reviewer` for the older `review` spelling.
+run_mode=$(agent_role codex implementer) || { echo 'codex: the launch role is not a usable role' >&2; exit 2; }
+codex_exec_flags=()
+# `--ephemeral` belongs to the REVIEW role, not to the alias spelling: it is what
+# keeps a reviewer from writing a session record into the account's home.
 case $run_mode in
-  implementer|review) ;;
-  *) echo "CODEX_RUN_MODE must be implementer or review (got '$run_mode')" >&2; exit 2 ;;
+  reviewer|series-reviewer) codex_exec_flags+=(--ephemeral) ;;
 esac
 rule_file=$SCRIPT_DIR/implementer-prompt-rules.md
-[[ $run_mode != review ]] || rule_file=$SCRIPT_DIR/review-prompt-rules.md
+case $run_mode in
+  reviewer) rule_file=$SCRIPT_DIR/review-prompt-rules.md ;;
+  # The role decides the PARAGRAPH (AGC-10): a series review states a whole-diff
+  # scope, which is a different text and not a different mode.
+  series-reviewer) rule_file=$SCRIPT_DIR/series-review-prompt-rules.md ;;
+esac
 if [[ ! -r $rule_file ]]; then
   echo "codex $run_mode prompt rule file is missing or unreadable: $rule_file" >&2
   echo '  every launch appends its fixed rule paragraph; a prompt without it is not the contract this wrapper promises' >&2
@@ -235,6 +248,14 @@ if [[ $mode == new ]]; then
   existing=()
   for extension in 'done' 'jsonl' 'err'; do
     [[ -e $out/$name.$extension ]] && existing+=("$out/$name.$extension")
+  done
+  # Codex name reuse follows pi's shared receipt/material shape classifier;
+  # in particular a dangling receipt symlink is evidence, not an absent path.
+  for extension in review review-d; do
+    review_path="$out/$name.$extension"
+    review_path_kind "$review_path" || exit 2
+    # shellcheck disable=SC2154 # review_path_kind sets the shared classification
+    [[ $review_path_class == absent ]] || existing+=("$review_path")
   done
   if (( ${#existing[@]} > 0 )); then
     if [[ ${CONTROLLER_RUN_FORCE:?CONTROLLER_RUN_FORCE is not set: it comes from scripts/controller/.env.controller (0 refuses a name with evidence, 1 replaces one)} != 1 ]]; then
@@ -511,6 +532,11 @@ controller_run_record_owner
 
 printf '%s\n' "$worktree" > "$out/$name.wt"
 printf '%s\n' "$route_record" > "$out/$name.route"
+# The canonical role, in one file for every harness (AGC-10). claude already
+# carries `role=` in its `.route`; pi writes `<name>.role`; this is the same
+# field so a reader does not have to know which harness wrote the run in order
+# to learn what role it ran under.
+printf '%s\n' "$run_mode" > "$out/$name.role"
 
 # The composed prompt (CTL-102): the caller's brief, then the mode's rule
 # paragraph, then — implementer mode only — the rendered yield block LAST, so
@@ -558,7 +584,7 @@ if [[ $mode == resume ]]; then
   # ('owned by pid <dead>' forever, and later resumes refused with exit 2).
   if (cd -- "$worktree" && controller_close_ownership_fds && \
     nice codex exec resume -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\"$effort\"" \
-    --skip-git-repo-check --json "$session_id" - <<< "$prompt_text" > "$out/$name.jsonl" 2> "$out/$name.err"); then
+    "${codex_exec_flags[@]}" --skip-git-repo-check --json "$session_id" - <<< "$prompt_text" > "$out/$name.jsonl" 2> "$out/$name.err"); then
     rc=0
   else
     rc=$?
@@ -571,7 +597,7 @@ else
   # Same rule as the resume above: the agent closes the ownership descriptor.
   if (controller_close_ownership_fds && \
     nice codex exec -C "$worktree" -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\"$effort\"" \
-    -s danger-full-access --skip-git-repo-check --json - \
+    -s danger-full-access "${codex_exec_flags[@]}" --skip-git-repo-check --json - \
     <<< "$prompt_text" > "$out/$name.jsonl" 2> "$out/$name.err"); then
     rc=0
   else
@@ -646,7 +672,7 @@ while (( auto_count < auto_limit )) && reasoning_end "$out/$name.jsonl"; do
   attempt_stream=$(mktemp "$out/.${name}.autoresume.XXXXXX") || { echo 'could not create auto-resume stream' >&2; rc=1; break; }
   if (cd -- "$worktree" && controller_close_ownership_fds && \
     nice codex exec resume -m "$model" "${project_doc_args[@]}" -c "model_reasoning_effort=\"$effort\"" \
-    --skip-git-repo-check --json "$thread_id" - <<< "$continue_prompt_text" > "$attempt_stream" 2>> "$out/$name.err"); then
+    "${codex_exec_flags[@]}" --skip-git-repo-check --json "$thread_id" - <<< "$continue_prompt_text" > "$attempt_stream" 2>> "$out/$name.err"); then
     attempt_rc=0
   else
     attempt_rc=$?

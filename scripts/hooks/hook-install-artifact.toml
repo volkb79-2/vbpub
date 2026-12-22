@@ -1,0 +1,3 @@
+# Reference hook policy. Host selection belongs to this hook, never to CMRU.
+hosts = ["v1001", "r1002"]
+release_base = "https://github.com/volkb79-2/vbpub/releases/download"

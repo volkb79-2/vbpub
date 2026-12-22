@@ -316,6 +316,27 @@ def test_a_local_main_ahead_of_origin_is_an_advisory_not_a_refusal(tmp_path, mon
     assert report.touched == ("demo/pkg/mod.py",)
 
 
+def test_default_head_release_refuses_allow_uncommitted_with_the_origin_main_remedy():
+    args = SimpleNamespace(
+        from_worktree=False,
+        from_origin_main=False,
+        resume=None,
+        allow_uncommitted=True,
+    )
+
+    with pytest.raises(cli.UsageRefusal) as refusal:
+        cli._release_launcher(
+            [], args, Path("cmru.toml"), Path("."), {}, {}, ["demo"], ["demo"],
+            ["demo"], None, None, github_config=None,
+        )
+
+    assert refusal.value.exit_code == exit_codes.CONFIG_ERROR
+    message = str(refusal.value)
+    assert "default checked-out-commit release source" in message
+    assert "a head release tags a real commit and cannot omit local edits" in message
+    assert "Use --from-origin-main" in message
+
+
 def test_a_build_worktree_outside_the_managed_directory_is_a_usage_error_2(tmp_path):
     with _raises(errors.UsageRefusal, "outside this repository's managed .worktrees") as raised:
         transaction.discard_build_workspace(tmp_path, tmp_path / "elsewhere", dry_run=True)

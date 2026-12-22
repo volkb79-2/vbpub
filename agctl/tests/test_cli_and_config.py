@@ -174,3 +174,249 @@ def test_a_toml_without_a_runs_table_contributes_no_legacy_dirs(tmp_path):
 
     assert resolved.toml_state == "loaded"
     assert resolved.toml_legacy_dirs == ()
+
+
+def test_a_selection_policy_is_validated_at_load(tmp_path):
+    # AGC-12's policy is read by EVERY verb that loads agctl.toml, so a malformed floor must
+    # refuse at LOAD rather than only at the one verb that happens to select.
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ag_config.TOML_NAME).write_text(
+        '[[selection]]\nrole = "impl"\nroutes = ["a"]\nmin_effort = "high"\n',
+        encoding="utf-8",
+    )
+
+    resolved = ag_config.load({"CONTROLLER_HOME": str(home)}, cwd=tmp_path)
+
+    (policy,) = resolved.selection
+    assert policy.role == "impl"
+    assert policy.routes == ("a",)
+    assert policy.min_effort == "high"
+
+
+def test_a_selection_entry_that_is_not_a_table_is_refused(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    # `selection = [...]` with a scalar element: the array parses but the element does not.
+    (home / ag_config.TOML_NAME).write_text(
+        'selection = [42]\n', encoding="utf-8"
+    )
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_config.load({"CONTROLLER_HOME": str(home)}, cwd=tmp_path)
+
+    assert "must be a table" in str(raised.value)
+    assert str(home / ag_config.TOML_NAME) in str(raised.value)
+
+
+def test_two_policies_for_one_role_are_refused(tmp_path):
+    # `select()` takes a role; two policies for one role would force it to guess which the
+    # controller meant, so the duplicate is refused at the file rather than at the verb.
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ag_config.TOML_NAME).write_text(
+        '[[selection]]\nrole = "impl"\nroutes = ["a"]\n\n'
+        '[[selection]]\nrole = "impl"\nroutes = ["b"]\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_config.load({"CONTROLLER_HOME": str(home)}, cwd=tmp_path)
+
+    assert "duplicates the policy role 'impl'" in str(raised.value)
+
+
+def test_a_selection_that_is_not_an_array_of_tables_is_refused(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ag_config.TOML_NAME).write_text('[selection]\nrole = "impl"\n', encoding="utf-8")
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_config.load({"CONTROLLER_HOME": str(home)}, cwd=tmp_path)
+
+    assert "[[selection]] must be an array of tables" in str(raised.value)
+
+
+# --- the live-config resolver: `~/.config/agctl/` first, then legacy, then the shipped default
+
+
+def test_live_config_dir_prefers_xdg_then_the_user_home(tmp_path):
+    # `$XDG_CONFIG_HOME/agctl/` when the caller sets it (the XDG rule, not a fallback), and
+    # `~/.config/agctl/` otherwise.
+    assert ag_config.live_config_dir(
+        {"XDG_CONFIG_HOME": str(tmp_path / "xdg"), "HOME": str(tmp_path / "user")}, tmp_path
+    ) == tmp_path / "xdg" / ag_config.CONFIG_DIR_NAME
+    assert ag_config.live_config_dir(
+        {"XDG_CONFIG_HOME": "", "HOME": str(tmp_path / "user")}, tmp_path
+    ) == tmp_path / "user" / ".config" / ag_config.CONFIG_DIR_NAME
+
+
+def _layers(tmp_path, *, config_text=None, legacy_text=None):
+    """A fixture HOME: `~/.config/agctl/<name>` and `$CONTROLLER_HOME/<name>` as asked.
+
+    `XDG_CONFIG_HOME` is always set (to an empty directory when no live file is asked for), so
+    the fixture's live home is this test's, not the process `$HOME/.config/agctl/`.
+    """
+
+    live = tmp_path / "xdg" / ag_config.CONFIG_DIR_NAME
+    live.mkdir(parents=True)
+    home = tmp_path / "controller"
+    home.mkdir()
+    if config_text is not None:
+        (live / "providers.toml").write_text(config_text, encoding="utf-8")
+    if legacy_text is not None:
+        (home / "providers.toml").write_text(legacy_text, encoding="utf-8")
+    env = {
+        "HOME": str(tmp_path / "user"),
+        "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+        "CONTROLLER_HOME": str(home),
+    }
+    return env, home, live
+
+
+LIVE_TEXT = 'schema_version = 2\n# the operator\'s live file\n'
+LEGACY_TEXT = 'schema_version = 2\n# the legacy copy\n'
+
+
+def test_a_config_dir_file_WINS_over_a_disagreeing_legacy_file_and_the_legacy_hit_WARNS(
+    tmp_path,
+):
+    # AGC-45, witness 1. Both files exist and DISAGREE. Before this change nothing in
+    # `src/agctl/` read `~/.config/agctl/` at all, so the legacy file decided and the operator's
+    # live value was ignored in silence. The config file must win, and the legacy copy must be
+    # named — a shadowed value nobody is told about is the same silent-ignore defect, mirrored.
+    env, home, live = _layers(tmp_path, config_text=LIVE_TEXT, legacy_text=LEGACY_TEXT)
+    warnings: list[str] = []
+
+    source = ag_config.resolve(
+        "providers.toml", env=env, base=tmp_path, warn=warnings.append
+    )
+
+    assert source.layer == ag_config.LAYER_CONFIG
+    assert source.path == live / "providers.toml"
+    assert source.path.read_text(encoding="utf-8") == LIVE_TEXT
+    assert len(warnings) == 1
+    assert str(home / "providers.toml") in warnings[0], "the warning must NAME the legacy file"
+    assert str(live / "providers.toml") in warnings[0]
+
+
+def test_a_config_dir_file_alone_is_read_without_a_warning(tmp_path):
+    # The live-config home is the answer, not a migration step, so a host that has migrated
+    # must see no noise at all.
+    env, _home, live = _layers(tmp_path, config_text=LIVE_TEXT)
+    warnings: list[str] = []
+
+    source = ag_config.resolve(
+        "providers.toml", env=env, base=tmp_path, warn=warnings.append
+    )
+
+    assert (source.layer, source.path, warnings) == (
+        ag_config.LAYER_CONFIG,
+        live / "providers.toml",
+        [],
+    )
+
+
+def test_a_legacy_file_alone_is_read_with_a_WARNING_naming_it(tmp_path):
+    env, home, _live = _layers(tmp_path, legacy_text=LEGACY_TEXT)
+    warnings: list[str] = []
+
+    source = ag_config.resolve(
+        "providers.toml", env=env, base=tmp_path, warn=warnings.append
+    )
+
+    assert source.layer == ag_config.LAYER_LEGACY
+    assert source.path == home / "providers.toml"
+    assert len(warnings) == 1
+    assert str(home / "providers.toml") in warnings[0]
+    assert "LEGACY" in warnings[0]
+
+
+def test_only_the_shipped_default_is_read_and_the_warning_NAMES_it(tmp_path, monkeypatch):
+    # AGC-45, witness 2. A fresh install: no live file, no legacy file. The shipped
+    # `providers.defaults.toml` is the last layer, and the warning says which default was used.
+    monkeypatch.setattr(ag_config, "PACKAGE_DIR", tmp_path / "package")
+    (tmp_path / "package").mkdir()
+    (tmp_path / "package" / "providers.defaults.toml").write_text(LIVE_TEXT, encoding="utf-8")
+    env, _home, live = _layers(tmp_path)
+    warnings: list[str] = []
+
+    source = ag_config.resolve(
+        "providers.toml", env=env, base=tmp_path, warn=warnings.append
+    )
+
+    assert source.layer == ag_config.LAYER_DEFAULT
+    assert source.path == tmp_path / "package" / "providers.defaults.toml"
+    assert len(warnings) == 1
+    assert str(source.path) in warnings[0], "the warning must NAME the shipped default"
+    assert "SHIPPED DEFAULT" in warnings[0]
+    assert str(live / "providers.toml") in warnings[0], "the warning names the file to write"
+
+
+def test_no_layer_holding_the_file_is_a_refusal_listing_every_path_tried(tmp_path, monkeypatch):
+    # The refusal keeps its value: an install whose package data is broken must say WHICH
+    # places were looked in, not print the legacy path as if that were the only candidate.
+    monkeypatch.setattr(ag_config, "PACKAGE_DIR", tmp_path / "package-with-nothing")
+    env, home, live = _layers(tmp_path)
+
+    with pytest.raises(ag_config.ConfigError) as raised:
+        ag_config.resolve("providers.toml", env=env, base=tmp_path, warn=lambda _: None)
+
+    text = str(raised.value)
+    for path in (live / "providers.toml", home / "providers.toml"):
+        assert str(path) in text
+    assert str(tmp_path / "package-with-nothing" / "providers.defaults.toml") in text
+    assert raised.value.exit_code == 2
+
+
+def test_an_explicit_value_beats_the_config_dir(tmp_path):
+    # L8, kept: the caller's own `--registry`/`AGCTL_TOML` value is not a layer to weigh.
+    env, _home, _live = _layers(tmp_path, config_text=LIVE_TEXT)
+    named = tmp_path / "named.toml"
+    named.write_text(LIVE_TEXT, encoding="utf-8")
+
+    source = ag_config.resolve(
+        "providers.toml", env=env, base=tmp_path, explicit=str(named), warn=lambda _: None
+    )
+
+    assert (source.layer, source.path) == (ag_config.LAYER_EXPLICIT, named)
+
+
+def test_an_empty_explicit_value_is_refused_naming_the_option(tmp_path):
+    with pytest.raises(ag_config.ConfigError, match="--routes-registry"):
+        ag_config.resolve(
+            "routes.toml", env={}, base=tmp_path, explicit="   ", option="--routes-registry"
+        )
+
+
+def test_the_live_config_home_decides_agctl_toml_too(tmp_path):
+    # The same resolver reads `agctl.toml`: a file in `~/.config/agctl/` is loaded, not ignored
+    # in favour of the legacy `$CONTROLLER_HOME/agctl.toml` beside it.
+    home = tmp_path / "controller"
+    (home).mkdir()
+    (home / ag_config.TOML_NAME).write_text("", encoding="utf-8")
+    xdg = tmp_path / "xdg"
+    (xdg / ag_config.CONFIG_DIR_NAME).mkdir(parents=True)
+    (xdg / ag_config.CONFIG_DIR_NAME / ag_config.TOML_NAME).write_text(
+        '[runs]\nlegacy_dirs = ["from-the-live-home"]\n', encoding="utf-8"
+    )
+    warnings: list[str] = []
+    env = {
+        "HOME": str(tmp_path / "user"),
+        "XDG_CONFIG_HOME": str(xdg),
+        "CONTROLLER_HOME": str(home),
+    }
+
+    resolved = ag_config.load(env, cwd=tmp_path)
+
+    assert resolved.toml_path == xdg / ag_config.CONFIG_DIR_NAME / ag_config.TOML_NAME
+    assert resolved.toml_layer == ag_config.LAYER_CONFIG
+    assert resolved.toml_state == "loaded"
+    # A relative `legacy_dirs` entry resolves against the file's OWN directory (`_read_toml`).
+    assert resolved.toml_legacy_dirs == (xdg / ag_config.CONFIG_DIR_NAME / "from-the-live-home",)
+    # AGCTL_TOML still beats it.
+    named = tmp_path / "named.toml"
+    named.write_text('[runs]\nlegacy_dirs = ["explicit"]\n', encoding="utf-8")
+    explicit = ag_config.load({**env, "AGCTL_TOML": str(named)}, cwd=tmp_path)
+    assert explicit.toml_layer == ag_config.LAYER_EXPLICIT
+    assert explicit.toml_legacy_dirs == (tmp_path / "explicit",)

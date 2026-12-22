@@ -1,11 +1,104 @@
 #!/usr/bin/env bash
 # Start (or re-steer) the Codex TUI in a tmux window and paste the brief into it.
 # Usage: codex-tmux.sh <window-name> <workdir> <brief-file> [model]
+#        codex-tmux.sh --steer <pane> <file>       (deliver into a running pane, with a receipt)
 # shellcheck source=lib.sh
 # shellcheck disable=SC1091 # the shared help/config helper is sourced by path, not followed
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib.sh"
 case ${1-} in -h|--help) controller_help_page "${BASH_SOURCE[0]}"; exit 0 ;; esac
 set -u
+# ── the delivery receipt (CTL-124) ───────────────────────────────────────────────
+# A steer pasted into a BUSY codex pane can sit UNSUBMITTED in the composer for 20+ minutes while
+# the launcher prints success; codex takes text mid-turn only via Tab. The receipt must come from
+# the pane's OWN state: the transcript and the composer render identical text, so grepping for the
+# brief's opening decides nothing. The three tells are the peer's measurement, not invented here:
+#   'tab to queue message'      -> UNSENT  (still in the composer)
+#   'Queued follow-up inputs'   -> QUEUED  (submitted, will be delivered)
+#   neither + EMPTY composer    -> SENT
+codex_composer_text() { # $1 = pane; prints the composer's prompt text (empty when idle)
+  local frame
+  frame=$(tmux capture-pane -p -t "$1" 2>/dev/null) || return 1
+  # MEASURED SHAPE (codex 0.169.1, lab 2026-12-14): the composer is the LAST row whose first
+  # non-blank character is `›` - it is a ONE-ROW prompt line, not a bordered │ box. Its text is
+  # what follows the `›`; continuation rows (soft-wrapped pastes) follow it with no marker.
+  # Whatever appears earlier with the same text is the transcript, which is precisely why the
+  # old "grep the brief's first 25 chars" probe decided nothing.
+  awk '
+    { if (match($0, /›/)) { last = NR; keep[NR] = $0 } }
+    END {
+      if (!last) exit 1
+      line = keep[last]
+      sub(/.*›/, "", line)
+      gsub(/^[ \t]+/, "", line)
+      gsub(/[ \t]+$/, "", line)
+      print line
+      for (i = last + 1; i <= NR; i++) {
+        if (!(i in keep)) { if (i <= NR) print ""; break }
+        print ""
+      }
+    }
+  ' <<<"$frame" | sed -e '/^$/d' | paste -sd' ' - | sed -E 's/[[:space:]]{2,}/ /g'
+}
+
+codex_wait_receipt() { # $1 = pane, $2 = seconds (<=0 = a single observation), $3 = 1 to allow one Tab retry
+  # MEASURED (codex 0.169.1, lab 2026-12-14) - the receipt is a SUBMISSION tell, not the composer:
+  #   * after Enter the submitted text STAYS in the composer for the WHOLE turn (measured: it cleared
+  #     only when the reply landed, ~35 s), so "text is present" proves nothing either way;
+  #   * a turn that is starting shows `Waiting for startup  . esc cancel`;
+  #   * a running turn, or a mid-turn paste, shows `tab to queue message` / `Queued follow-up inputs`.
+  # The old 25-character grep could not tell a committed message from an unsent one - which is how a
+  # steer sat unsent for 20+ minutes while the launcher printed STEERED.
+  local pane=$1 deadline=$2 retried=0 state end
+  (( deadline > 0 )) && end=$((SECONDS + deadline))
+  while :; do
+    if ! state=$(tmux capture-pane -p -t "$pane" 2>/dev/null); then
+      (( deadline <= 0 )) && { printf 'UNREADABLE\n'; return 1; }
+      sleep 2; continue
+    fi
+    case $state in
+      *'Waiting for startup'*|*'Wat ing for startup'*) printf 'SUBMITTED\n'; return 0 ;;
+      *'Queued follow-up inputs'*) printf 'QUEUED\n'; return 0 ;;
+      *'esc to interrupt'*) printf 'SUBMITTED\n'; return 0 ;;
+    esac
+    # None of the submission tells. codex queues a mid-turn message only via Tab; send it ONCE,
+    # then keep polling. deadline<=0 means one observation only (a caller that knows it is busy).
+    if (( $3 )) && (( ! retried )) && grep -q 'tab to queue message' <<<"$state"; then
+      tmux send-keys -t "$pane" Tab; retried=1
+    fi
+    (( deadline <= 0 )) && { printf 'UNSENT\n'; return 1; }
+    (( SECONDS < end )) || break
+    sleep 2
+  done
+  printf 'UNSENT\n'; return 1
+}
+
+steer_verb() {
+  pane=${1:-} text=${2:-}
+  [[ -n $pane && -n $text ]] || { echo "usage: ${0##*/} --steer <pane> <file>" >&2; exit 2; }
+  [[ -r $text ]] || { echo "ERROR steer file unreadable: $text" >&2; exit 2; }
+  tmux list-panes -t "$pane" >/dev/null 2>&1 || { echo "ERROR no such pane: $pane" >&2; exit 2; }
+  [[ $(tmux display-message -p -t "$pane" '#{pane_dead}') == 1 ]] && {
+    echo "ERROR pane $pane is dead; restart the harness in it before steering" >&2; exit 2; }
+  tmux load-buffer -b "steer-$$" "$text"
+  tmux paste-buffer -b "steer-$$" -t "$pane" -p
+  tmux delete-buffer -b "steer-$$" 2>/dev/null || true
+  sleep 1
+  tmux send-keys -t "$pane" Enter
+  receipt=$(codex_wait_receipt "$pane" "${CTL_CODEX_SENT_SECONDS:?CTL_CODEX_SENT_SECONDS is not configured (see .env.controller)}" 1) || true
+  case $receipt in
+    SUBMITTED|QUEUED|SENT) printf '%s\n' "$receipt"; exit 0 ;;
+    *)
+      echo "ERROR the steer is still UNSENT in $pane's composer after ${CTL_CODEX_SENT_SECONDS:?unset}s" >&2
+      echo "ERROR codex queues mid-turn only via Tab and that did not take; read: tmux capture-pane -p -t $pane" >&2
+      exit 4 ;;
+  esac
+}
+
+# The steer verb is handled BEFORE any launch setup: it needs no window, workdir, brief or account.
+if [[ ${1:-} == --steer ]]; then
+  shift
+  steer_verb "$@"
+fi
 # codex-tmux.sh <window-name> <workdir> <brief-file> [--model M]
 # Launch INTERACTIVE codex in a NEW tmux window and deliver the brief as its first message.
 # Why interactive: a `codex exec` run is one-shot -- steering it later means resuming the session
@@ -16,10 +109,13 @@ set -u
 # Prints the pane id on stdout. The window stays open (--keep is implicit); close it with
 # `tmux kill-window -t PANE` once the agent has reported, or leave it for inspection.
 #
-# Exit codes: 0 launched and the brief was pasted; 2 bad arguments (usage), missing brief, or tmux
-# not available / not inside a tmux session; 3 the TUI never showed its composer within 60 s (or
-# asked to sign in). A missing brief in the transcript is a WARN, not a failure: the pane is open
-# and can be steered manually.
+# Exit codes: 0 the brief was DELIVERED (receipt SENT or QUEUED — see below); 2 bad arguments
+# (usage), missing brief, or tmux not available / not inside a tmux session; 3 the TUI never showed
+# its composer within 60 s (or asked to sign in); 4 the text is still UNSENT in the composer (codex
+# queues mid-turn only via Tab and the retry did not take) — the pane is left readable.
+# CTL-124: a paste is NOT a receipt. Until 2026-12-14 a steer printed success and could sit unsubmitted
+# in the composer for 20+ min; the receipt is now the composer's own state, polled for
+# CTL_CODEX_SENT_SECONDS (default 30).
 name=${1:-}; workdir=${2:-}; brief=${3:-}
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # shellcheck source=lib.sh
@@ -42,6 +138,15 @@ tmux display-message -p '#{session_name}' >/dev/null 2>&1 || {
 pane=$(tmux new-window -n "$name" -c "$workdir" -P -F '#{pane_id}' \
   "env CODEX_HOME=$codex_home codex -m '$model'") || {
   echo "ERROR tmux new-window failed" >&2; exit 2; }
+# AGC-22: the pane outlives its harness. With remain-on-exit the window and its
+# pane id SURVIVE codex exiting (tmux keeps the dead pane and its last output
+# readable), so the operator can read what happened and a starter can respawn
+# in that same pane. Without it the id printed above resolves to nothing the
+# moment codex exits (operator, 2026-12-13).
+tmux set-option -w -t "$pane" remain-on-exit on 2>/dev/null || {
+  echo "ERROR tmux could not set remain-on-exit on $pane; the pane would die with codex" >&2
+  tmux kill-pane -t "$pane" 2>/dev/null || true
+  exit 2; }
 # Wait for the composer: the TUI draws a bordered input box; an empty capture or a login/trust
 # dialog is NOT ready. Give it 60 s (boot + auth refresh).
 ready=0
@@ -65,7 +170,6 @@ for _ in $(seq 60); do
     *"Select login method"*|*"Sign in"*)
       echo "ERROR codex is asking to sign in; authenticate CODEX_HOME=$codex_home first" >&2
       exit 3 ;;
-**)
   esac
   if grep -qE '^\s*[│>]\s*$|╭|╰|┌|└|OpenAI Codex' <<<"$frame"; then ready=1; break; fi
   # A dialog this helper does not know by name must not wedge the launch: esc backs out of the
@@ -81,12 +185,21 @@ tmux paste-buffer -b "codex-$$" -t "$pane" -p
 tmux delete-buffer -b "codex-$$" 2>/dev/null || true
 sleep 1
 tmux send-keys -t "$pane" Enter
-sleep 5
-# The paste is not a receipt: the dialog above eats keystrokes, so confirm the brief actually
-# reached the transcript before claiming success. A missing first line = nothing was sent.
-probe=$(head -c 60 "$brief" | tr '\n' ' ')
-if ! tmux capture-pane -p -t "$pane" 2>/dev/null | grep -Fq -- "${probe:0:25}"; then
-  echo "WARN the brief's opening line was not found in the transcript; steering it manually may be needed" >&2
-fi
+# CTL-124: the paste is NOT a receipt. A steer pasted into a BUSY codex pane prints STEERED and
+# then sits UNSUBMITTED in the composer for 20+ minutes; codex takes text mid-turn only via Tab.
+# The receipt must come from the pane's OWN state, and only the composer can tell us (the transcript
+# and the composer render identical text, so grepping for the brief's opening proves nothing).
+# The three tells are the peer's measurement, not invented here:
+#   'tab to queue message'      -> UNSENT (still in the composer)
+#   'Queued follow-up inputs'   -> QUEUED  (submitted, will be delivered)
+#   neither + EMPTY composer    -> SENT
+receipt=$(codex_wait_receipt "$pane" "${CTL_CODEX_SENT_SECONDS:?CTL_CODEX_SENT_SECONDS is not configured (see .env.controller)}" 1) || true
+case $receipt in
+  SUBMITTED|QUEUED|SENT) ;;
+  *)
+    echo "ERROR the brief is still UNSENT in $pane's composer after ${CTL_CODEX_SENT_SECONDS:?unset}s" >&2
+    echo "ERROR codex queues mid-turn only via Tab and that did not take; read: tmux capture-pane -p -t $pane" >&2
+    exit 4 ;;
+esac
 printf '%s\n' "$pane"
-echo "launched: CODEX_HOME=$codex_home model=$model pane=$pane" >&2
+echo "launched: CODEX_HOME=$codex_home model=$model pane=$pane receipt=$receipt" >&2

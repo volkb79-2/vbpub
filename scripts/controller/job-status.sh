@@ -86,8 +86,35 @@ for run in "${runs[@]}"; do
     exit 2
   }
 done
+# BOTH spellings are classified, and the MATERIAL one matters on its own: a
+# `.review-d` that has become an anomaly (a symlink, or a file where a directory
+# belongs) is review evidence this reader cannot interpret, while `.done` stays
+# a clean SUCCESS. agctl already reports those as two separate kinds
+# (`review_receipt_kind`, `review_material_kind`); before this, this reader
+# looked at `.review` alone and printed FINISHED for exactly that shape -- the
+# same successful `.done` plus a dangling `.review-d` symlink read as
+# `FINISHED EXIT=0 OUTCOME=SUCCESS` here and `material=anomaly` in agctl
+# (measured 2026-12-16, AGC-38 re-review finding 2).
+review_path_classes=()
+review_material_classes=()
+for run in "${runs[@]}"; do
+  review_path_kind "$CONTROLLER_RUNS_DIR/$run.review" || {
+    echo "cannot classify review receipt path: $CONTROLLER_RUNS_DIR/$run.review" >&2
+    exit 2
+  }
+  # shellcheck disable=SC2154 # review_path_kind sets the shared classification
+  review_path_classes+=("$review_path_class")
+  review_path_kind "$CONTROLLER_RUNS_DIR/$run.review-d" || {
+    echo "cannot classify review material path: $CONTROLLER_RUNS_DIR/$run.review-d" >&2
+    exit 2
+  }
+  # shellcheck disable=SC2154 # review_path_kind sets the shared classification
+  review_material_classes+=("$review_path_class")
+done
 
-python3 - "$CONTROLLER_RUNS_DIR" "$stall_seconds" "$hung_tool_seconds" "$base_ref" "${runs[@]}" <<'PY'
+python3 - "$CONTROLLER_RUNS_DIR" "$stall_seconds" "$hung_tool_seconds" "$base_ref" \
+  "${runs[@]}" --review-path-kinds "${review_path_classes[@]}" \
+  --review-material-kinds "${review_material_classes[@]}" <<'PY'
 import json
 import os
 import sys
@@ -97,7 +124,15 @@ from pathlib import Path
 runs_dir = Path(sys.argv[1])
 stall_limit = int(sys.argv[2])
 hung_limit = int(sys.argv[3])
-names = sys.argv[5:]
+kind_marker = sys.argv.index("--review-path-kinds", 5)
+names = sys.argv[5:kind_marker]
+material_marker = sys.argv.index("--review-material-kinds", kind_marker + 1)
+review_path_classes = sys.argv[kind_marker + 1 : material_marker]
+review_material_classes = sys.argv[material_marker + 1 :]
+if len(names) != len(review_path_classes) or len(names) != len(review_material_classes):
+    raise SystemExit("internal error: review path classifications do not match run names")
+receipt_kinds = dict(zip(names, review_path_classes))
+material_kinds = dict(zip(names, review_material_classes))
 now = int(time.time())
 
 
@@ -351,7 +386,69 @@ def finished_line(name):
     for verdict in ("REVIEW-MODIFIED-TREE", "REVIEW-BUDGET", "REVIEW-NO-REPORT", "REVIEW-NOT-SETTLED"):
         if any(verdict in line for line in marker):
             status = f"{verdict} {status}"
+    # REVIEW-FIXED-TREE is a NOTE, never a red word: the reviewer made an easy
+    # fix under its own trailer, which the operator allows (2026-12-13).
+    # Reporting it keeps a legitimate fix visible without turning it into a
+    # defect (unit 4's step 5).
+    if any("REVIEW-FIXED-TREE" in line for line in marker):
+        status = f"{status} (reviewer fixed the tree under its own trailer)"
+    # No tree comparison was possible, so the review is UNVERIFIED -- a note, not
+    # a pass and not a failure of the reviewer.
+    if any("ADJUDICATION-SKIPPED" in line for line in marker):
+        status = f"{status} (not adjudicated: the reviewed path is not a git checkout)"
     return f"{name}: FINISHED {status}"
+
+
+def receipt_state(path):
+    """`(state, what)` of a review's owner receipt: pending, orphaned, or stale.
+
+    The receipt is the review OWNER's claim that a review is in progress and not
+    yet adjudicated (AGC-30 #4): the child writes `<run>.done` the moment the
+    reviewer settles, but the wrapper still has to compare the tree and save the
+    report before it can record a verdict. While this file exists the run is
+    NOT finished, and the only question is whether its owner is still alive to
+    finish it.
+
+    Liveness is the recorded pid's kernel start ticks, never a bare `kill -0`:
+    a recycled pid answers "yes" for a stranger and would report a dead review
+    as merely slow. A receipt naming no owner at all is `stale` -- it was written
+    by something that did not follow the contract, so nothing can adjudicate it.
+    """
+
+    pid = None
+    ticks = None
+    what = ""
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("OWNER_PID="):
+                text = line[len("OWNER_PID="):].strip()
+                pid = int(text) if text.isdigit() else None
+            elif line.startswith("OWNER_START_TICKS="):
+                text = line[len("OWNER_START_TICKS="):].strip()
+                ticks = text if text.isdigit() else None
+            elif line.startswith("WHAT="):
+                what = line[len("WHAT="):].strip()
+    except OSError:
+        return "stale", ""
+    if pid is None or pid <= 0:
+        return "stale", what
+    live = pid_start_ticks(pid)
+    if live is None:
+        return "orphaned", what
+    if ticks is not None and live != ticks:
+        return "orphaned", what
+    return "pending", what
+
+
+def receipt_line(name, state, what=""):
+    """The row a reader prints for a review whose owner has not adjudicated yet."""
+
+    detail = {
+        "pending": "the review is still running; its verdict is the owner's to publish, not the child's .done",
+        "orphaned": "the review owner is gone; the reviewer may have settled, but nothing adjudicated it",
+        "stale": "the receipt names no live owner; nothing will adjudicate this review",
+    }.get(state, "the receipt is unreadable")
+    return f"{name}: REVIEW-NOT-ADJUDICATED ({detail}){f' [{what}]' if what else ''}"
 
 
 def suffix_age_source(source):
@@ -500,6 +597,45 @@ def active_line(name, payload, owner):
 
 
 for name in names:
+    # The receipt is read FIRST, before `.done`. That order IS the fix: the child
+    # job wrapper writes `.done` the moment the reviewer settles, and the review
+    # wrapper adjudicates only after that -- so a reader that looked at `.done`
+    # first would report FINISHED for exactly the window this receipt exists to
+    # cover. While the receipt is present the review is NOT finished, whatever
+    # `.done` says (AGC-30 #4).
+    # BOTH spellings are read here now, and they agree with agctl by
+    # construction: the receipt decides adjudication, and the material
+    # directory's own classification decides whether its evidence is readable.
+    # This comment used to claim agctl's scanner "skips directories and can
+    # report `.done` as ENDED" -- that stopped being true when agctl gained
+    # `review_receipt_kind`/`review_material_kind`, and the stale note hid a
+    # real disagreement (a dangling `.review-d` read FINISHED here and
+    # `material=anomaly` there). Do not restore a "intentional difference"
+    # note without re-measuring both readers on the same shape.
+    receipt = runs_dir / f"{name}.review"
+    receipt_kind = receipt_kinds[name]
+    if receipt_kind == "receipt":
+        state, what = receipt_state(receipt)
+        print(receipt_line(name, state, what))
+        continue
+    if receipt_kind != "absent":
+        print(
+            f"{name}: REVIEW-RECEIPT-ANOMALY ({receipt} exists as {receipt_kind}, "
+            "not a regular receipt; adjudication state cannot be read)"
+        )
+        continue
+    # The MATERIAL path is the second spelling of review evidence, and an
+    # anomaly there is just as unreadable as one on the receipt: agctl reports
+    # it as `material=anomaly`, so this reader must not certify `.done` as
+    # finished for that same shape.
+    material_kind = material_kinds[name]
+    if material_kind == "anomaly":
+        material = runs_dir / f"{name}.review-d"
+        print(
+            f"{name}: REVIEW-MATERIAL-ANOMALY ({material} is not a review material "
+            "directory; adjudication evidence cannot be read)"
+        )
+        continue
     if (runs_dir / f"{name}.done").is_file():
         print(finished_line(name))
         continue

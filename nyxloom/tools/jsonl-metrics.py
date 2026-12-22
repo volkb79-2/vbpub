@@ -7,6 +7,9 @@ for later experiments in the same program: every subcommand takes one or
 more transcript JSONL paths and prints ONLY small aggregate tables — it
 never dumps raw transcript content, because these files are multi-MB and
 must never be `cat`/`Read` directly into an agent's own context.
+This repository utility requires the Nyxloom source package in the adjacent
+`src/` directory; it deliberately imports that checkout's parser instead of
+an installed wheel, and copying this file elsewhere is unsupported.
 
 Transcript line schema (Claude Code subagent/session JSONL):
   - one JSON object per line; `type` in {user, assistant, attachment, ...}
@@ -14,6 +17,12 @@ Transcript line schema (Claude Code subagent/session JSONL):
     cache_creation_input_tokens, output_tokens, ...}; message.content is a
     list of blocks, tool_use blocks carry {type:"tool_use", name, input}
   - top-level `timestamp` is ISO-8601 UTC ("...Z") on every line
+
+Call indices follow the shared Claude usage projection: repeated safe
+``message.id`` rows count once, conflicting or unidentified usage is omitted,
+and only rows with a complete timestamp and at least one valid token
+dimension receive an index. Tool blocks from all copies of a message share
+that unique call index.
 
 pi run-stream line schema (`pi --mode json`, the shape the controller keeps
 under `artifacts/*/codex/runs/*.jsonl`):
@@ -67,6 +76,19 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+# This repository utility shares its parser with the source checkout. Resolve
+# the package beside this file so a globally installed Nyxloom release cannot
+# silently provide a stale parser while reviewing an uninstalled worktree.
+_SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src"
+sys.path.insert(0, str(_SOURCE_ROOT))
+
+from nyxloom.session_extract.usage_records import (
+    ClaudeDedupeStats,
+    claude_usage_record,
+    iter_jsonl_records,
+    iter_unique_claude_messages,
+)
+
 W_INPUT = 1.0
 W_CACHE_READ = 0.1
 W_CACHE_CREATE = 1.25
@@ -105,73 +127,118 @@ class Call:
 
 
 def _parse_ts(s: str) -> datetime:
-    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%S.%fZ")
+    value = f"{s[:-1]}+00:00" if s.endswith("Z") else s
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("timestamp must include a timezone")
+    return parsed
 
 
 def load_calls(path: Path) -> list[Call]:
+    """Load unique, timestamp-qualified Claude usage in call-index order."""
     calls: list[Call] = []
-    idx = 0
-    with open(path, "r", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if obj.get("type") != "assistant":
-                continue
-            msg = obj.get("message") or {}
-            usage = msg.get("usage")
-            if not usage:
-                continue
-            ts_raw = obj.get("timestamp")
-            try:
-                ts = _parse_ts(ts_raw) if ts_raw else None
-            except ValueError:
-                ts = None
-            if ts is None:
-                continue
-            calls.append(
-                Call(
-                    idx=idx,
-                    ts=ts,
-                    input_tokens=int(usage.get("input_tokens") or 0),
-                    cache_read=int(usage.get("cache_read_input_tokens") or 0),
-                    cache_creation=int(usage.get("cache_creation_input_tokens") or 0),
-                    output_tokens=int(usage.get("output_tokens") or 0),
-                )
-            )
-            idx += 1
+    for idx, usage, ts in _iter_indexed_claude_calls(path):
+        calls.append(Call(
+            idx=idx,
+            ts=ts,
+            input_tokens=usage.input_tokens or 0,
+            cache_read=usage.cache_read_tokens or 0,
+            cache_creation=usage.cache_creation_tokens or 0,
+            output_tokens=usage.output_tokens or 0,
+        ))
     return calls
 
 
 def iter_tool_uses(path: Path):
     """Yield (call_idx, tool_name, tool_input) for every tool_use block,
     in the same idx space as load_calls (sequential assistant-message order)."""
-    idx = 0
-    with open(path, "r", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if obj.get("type") != "assistant":
-                continue
-            msg = obj.get("message") or {}
-            usage = msg.get("usage")
-            if not usage:
-                continue
-            content = msg.get("content")
-            if isinstance(content, list):
-                for block in content:
-                    if isinstance(block, dict) and block.get("type") == "tool_use":
-                        yield idx, block.get("name"), (block.get("input") or {})
-            idx += 1
+    for idx, _tool_id, name, tool_input in _iter_tool_uses_full_records(path):
+        yield idx, name, tool_input
+
+
+def _iter_tool_uses_full_records(path: Path):
+    """Yield indexed tool-use metadata with the same deduped call filter."""
+    from nyxloom.session_extract.adapters import claude_code
+
+    index_by_message_id = {
+        usage.message_id: idx
+        for idx, usage, _timestamp in _iter_indexed_claude_calls(path)
+    }
+    filtered_position = 0
+    for _line_index, record in iter_jsonl_records(path):
+        if not claude_code.is_conversation_record(record):
+            continue
+        marker = str(record.get("uuid") or f"line{filtered_position}")
+        filtered_position += 1
+        usage = claude_usage_record(record, marker=marker)
+        if (
+            usage is None
+            or not usage.assistant_call
+            or usage.message_id not in index_by_message_id
+        ):
+            continue
+        # Membership proves this message ID already has a representative that
+        # passed load_calls' timestamp and usage checks. Keep tool blocks from
+        # repeated copies even if that copy has a malformed timestamp.
+        message = record.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    yield (
+                        index_by_message_id[usage.message_id], block.get("id"),
+                        block.get("name"), block.get("input") or {},
+                    )
+
+
+def _iter_indexed_claude_calls(path: Path):
+    """Yield unique, timestamp-qualified Claude usage with stable call indices."""
+    from nyxloom.session_extract.adapters import claude_code
+
+    usage_records = []
+    filtered_position = 0
+    for _line_index, record in iter_jsonl_records(path):
+        if not claude_code.is_conversation_record(record):
+            continue
+        marker = str(record.get("uuid") or f"line{filtered_position}")
+        filtered_position += 1
+        usage = claude_usage_record(record, marker=marker)
+        if usage is None:
+            continue
+        usage_records.append(usage)
+
+    first_qualified_ts_by_message_id: dict[str, datetime] = {}
+    for usage in usage_records:
+        if not usage.assistant_call or usage.message_id is None or not usage.timestamp:
+            continue
+        try:
+            timestamp = _parse_ts(usage.timestamp)
+        except ValueError:
+            continue
+        first_qualified_ts_by_message_id.setdefault(usage.message_id, timestamp)
+
+    dedupe_stats = ClaudeDedupeStats()
+    index = 0
+    token_fields = (
+        "input_tokens", "cache_creation_tokens", "cache_read_tokens", "output_tokens",
+    )
+    for usage in iter_unique_claude_messages(usage_records, dedupe_stats):
+        if usage.kind != "call" or not usage.assistant_call:
+            continue
+        if usage.marker in dedupe_stats.ambiguous_markers:
+            continue
+        if all(getattr(usage, field_name) is None for field_name in token_fields):
+            continue
+        try:
+            timestamp = _parse_ts(usage.timestamp) if usage.timestamp else None
+        except ValueError:
+            timestamp = None
+        if timestamp is None and usage.message_id is not None:
+            timestamp = first_qualified_ts_by_message_id.get(usage.message_id)
+        if timestamp is None:
+            continue
+        yield index, usage, timestamp
+        index += 1
 
 
 # --------------------------------------------------------------------------
@@ -928,29 +995,8 @@ class Boundary:
 
 
 def iter_tool_uses_full(path: Path):
-    """Like iter_tool_uses but also yields the tool_use_id:
-    (call_idx, tool_use_id, tool_name, tool_input)."""
-    idx = 0
-    with open(path, "r", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if obj.get("type") != "assistant":
-                continue
-            msg = obj.get("message") or {}
-            if not msg.get("usage"):
-                continue
-            content = msg.get("content")
-            if isinstance(content, list):
-                for block in content:
-                    if isinstance(block, dict) and block.get("type") == "tool_use":
-                        yield idx, block.get("id"), block.get("name"), (block.get("input") or {})
-            idx += 1
+    """Yield indexed tool-use metadata with load_calls' exact filter."""
+    yield from _iter_tool_uses_full_records(path)
 
 
 def _tool_result_lengths(path: Path) -> dict[str, int]:
@@ -1117,6 +1163,406 @@ PI_KNOWN_RECORD_TYPES = frozenset({
     "thinking_level_changed", "thinking_level_select", "tool_execution_end",
     "tool_execution_start", "tool_execution_update", "turn_end", "turn_start", "usage",
 })
+
+
+# --------------------------------------------------------------------------
+# pressure (AGC-16) — how full is the window, and is this a good place to compact
+# --------------------------------------------------------------------------
+
+# A compaction trigger is set in ABSOLUTE tokens (`context-policy.json`: soft
+# 220000, hard 252000, controller force 300000) while the ceiling it is measured
+# AGAINST lives in the harness's own settings. Two files carry one, and they
+# disagreed on 2026-12-15: `~/.claude/settings.json` top-level 800000 with
+# `modelSettings.deepseek-v4.1-flash-eco.autoCompactWindow` 300000, and
+# `~/.config/claude-od/settings.json` top-level 300000 with no modelSettings. A
+# fill number reported without the ceiling in force, and without WHICH file
+# supplied it, is the estate's recurring defect -- a number measured against a
+# denominator nobody checked. Hence every pressure row carries `window` plus
+# `window_source` naming the file and the key.
+#
+# `autoCompactWindow` may hold the STRING "auto" (10 of 11 modelSettings entries
+# here do): Claude Code reads that as "use the model's real window", which is NOT
+# a figure this tool can establish. Reporting it as a default would be the same
+# error in a new costume, so it is refused and the row says `unknown`.
+WINDOW_SETTINGS_PATHS = ("~/.claude/settings.json", "~/.config/claude-od/settings.json")
+
+# How much of the transcript to consider "filling now" for the rate estimate. Too
+# few calls makes the slope noise; too many hides a recent step change.
+PRESSURE_RATE_CALLS = 20
+
+
+def _window_value(raw) -> int | None:
+    """A usable autoCompactWindow figure, or None. A bool and a string -- including
+    the literal "auto" -- are NOT figures."""
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+        return raw
+    return None
+
+
+def _has_usage(call: Call) -> bool:
+    """True unless all four usage buckets are zero (an absent request row)."""
+    return any((call.input_tokens, call.cache_read, call.cache_creation, call.output_tokens))
+
+
+def _positive_window_arg(value: str) -> int:
+    """argparse type for a real, positive caller-established token ceiling."""
+    try:
+        parsed = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("window must be a positive integer") from error
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("window must be a positive integer")
+    return parsed
+
+
+def window_for_model(model: str | None, settings_paths=None,
+                     home: str | Path | None = None) -> tuple[int | None, str]:
+    """(window, source) for a transcript's model, or (None, "unknown").
+
+    Tries each settings file's ``modelSettings.<model>.autoCompactWindow`` -- by
+    the written name first, then without its ``[context]`` suffix and without a
+    trailing ``-YYYYMMDD`` stamp -- then the file's top-level ``autoCompactWindow``.
+    ``source`` names the FILE and KEY that supplied the figure, because "300000"
+    from the operator's global settings and "300000" from a launcher override
+    are not the same claim, and a later disagreement is only diagnosable if the
+    provenance was recorded when it was read.
+
+    An absent, unreadable or malformed file is skipped. A matching model-specific
+    or top-level "auto" explicitly delegates the window to the harness, so the
+    result is ``(None, "unknown")`` rather than a top-level/lower-priority fallback.
+    A miss everywhere is also ``(None, "unknown")``. Never a default.
+
+    TWO DENOMINATORS MUST AGREE, NOT MERELY BE FOUND. ``WINDOW_SETTINGS_PATHS``
+    lists two files whose top-level figures disagree on this estate (800000 in
+    ``~/.claude/settings.json``, 300000 in ``~/.config/claude-od/settings.json``),
+    and the transcript does NOT record which one the session ran under (measured
+    2026-12-15: the live process ran ``claude --settings ~/.config/claude-od/…``
+    while ``CLAUDE_CONFIG_DIR`` was unset and no record carries the path). So a
+    search that stops at the FIRST file with a figure reports a ceiling that may
+    simply not be the one in force -- 80,000 fill reads as 10% of 800,000 when its
+    real ceiling was 300,000, i.e. 26.7%. Such a number is exactly the
+    "denominator nobody checked" this tool exists to refuse. (Review finding 1,
+    AGC-16 series review 2026-12-15.)
+
+    The rule that follows: figures from MORE THAN ONE file that DISAGREE are not
+    a result. ``(None, "unknown")`` is returned and the source says which files
+    disagreed, because a caller can then supply ``--settings`` and get a real
+    answer. Agreement (or a single file carrying a figure) is a result, and the
+    source names it.
+    """
+    # Resolved HERE rather than as a default argument, which binds once at import:
+    # a witness that wants a fixture tree instead of this host's real settings has
+    # to be able to redirect the search, and a call-time read is what makes that
+    # seam real rather than decorative.
+    if settings_paths is None:
+        settings_paths = WINDOW_SETTINGS_PATHS
+    base = Path(home) if home is not None else Path.home()
+    names = []
+    if model:
+        bare = re.sub(r"\[[^\]]*\]$", "", model)
+        names = [model, bare, re.sub(r"-\d{8}$", "", bare)]
+    # A MISSING MODEL is not grounds to use a top-level figure: a per-model setting
+    # anywhere would then be silently overridden by a global default that the
+    # session may never have had in force (review finding 2). The model is recorded
+    # in every usage record this tool reads, so its absence means the transcript is
+    # not one this verb can answer for.
+    if not names:
+        # "No model FOUND", not "names no model": a usage record can lack a
+        # model field, so its absence is evidence about what this tool could read,
+        # not proof about what the transcript contains. (Paired fix-review.)
+        return None, "unknown (no model found in the transcript)"
+    agreed: tuple[int, str] | None = None
+    disagreed: list[str] = []
+    for settings in settings_paths:
+        # A leading `~/` resolves under `base`, which IS `Path.home()` in
+        # production and a fixture tree in a witness. An absolute path means what
+        # it says either way.
+        text = str(settings)
+        path = base / text[2:] if text.startswith("~/") else Path(text).expanduser()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        # THE MOST SPECIFIC ENTRY IN THIS FILE DECIDES THIS FILE. "auto" wins over
+        # a figure on a later spelling, because `auto` delegates to the harness and
+        # a different spelling's number is not the ceiling in force for this model
+        # -- but a FIGURE-LESS entry says nothing, so the search continues to the
+        # next spelling (this is the branch the coverage lane named: an entry that
+        # names the model without an autoCompactWindow key must not stop the loop).
+        figure: tuple[int, str] | None = None
+        auto_seen = False
+        per_model = data.get("modelSettings")
+        if isinstance(per_model, dict):
+            for name in names:
+                entry = per_model.get(name)
+                if not isinstance(entry, dict):
+                    continue
+                raw = entry.get("autoCompactWindow")
+                value = _window_value(raw)
+                if value is not None:
+                    figure = (value, f"{path}:modelSettings.{name}.autoCompactWindow")
+                    break
+                if raw == "auto":
+                    auto_seen = True
+                    break
+        if auto_seen:
+            return None, "unknown"
+        if figure is None:
+            raw = data.get("autoCompactWindow")
+            value = _window_value(raw)
+            if value is not None:
+                figure = (value, f"{path}:autoCompactWindow")
+            elif raw == "auto":
+                return None, "unknown"
+        if figure is None:
+            continue
+        value, source = figure
+        if agreed is None:
+            agreed = figure
+        elif agreed[0] != value:
+            # Two files, two ceilings. Neither can be shown to be the one in force.
+            disagreed = [agreed[1], source]
+            break
+    if disagreed:
+        return None, "unknown (settings disagree: " + ", ".join(disagreed) + ")"
+    if agreed is not None:
+        return agreed
+    return None, "unknown"
+
+
+def _transcript_model(path: Path) -> str | None:
+    """The model named by the transcript's own usage records, newest seen.
+
+    ``iter_jsonl_records`` yields ``(line_index, record)`` PAIRS; unpacking it as
+    records alone silently finds no model, and the lookup then falls through to
+    the top-level ``autoCompactWindow`` -- the wrong denominator rather than an
+    unknown one, which is why this is pinned by a witness on a real shape.
+    """
+    from nyxloom.session_extract.usage_records import claude_usage_record
+
+    model = None
+    marker = str(path)
+    for _index, record in iter_jsonl_records(path):
+        usage = claude_usage_record(record, marker=marker)
+        if (usage is not None and usage.usage_payload_observed
+                and usage.model):
+            model = usage.model
+    return model
+
+
+def growth_rate(calls: list[Call]) -> dict:
+    """(tokens per call, call index, basis) for the run's RECENT growth.
+
+    Two choices matter and both are forced by the data rather than by taste:
+
+    1. Calls whose ENTIRE usage is zero are excluded. Measured on this session's
+       own transcript 2026-12-15: 527 of 4500 calls carry ``context == 0``, and
+       every one of them is also zero in ``output_tokens`` -- they are not empty
+       requests, they are usage blocks absent from the record. Including them
+       makes the growth series DIVE to zero at a percentile point and turns a
+       fill rate into nonsense (the 25 %-of-calls row of that very run reads 0
+       tokens while the 10 % row reads 237,035).
+    2. The slope is measured over the LAST ``PRESSURE_RATE_CALLS`` kept calls,
+       not over the whole run, because a long session's average growth says
+       nothing about what the next few calls will cost.
+
+    ``basis`` names how many calls the slope used, so a caller can tell a
+    measured rate from a two-point guess.
+
+    3. A fill that DROPS is a compaction (or a context edit), not a negative
+       growth rate. Measured on the same transcript: idx 4491 reads 203,429 and
+       idx 4494 reads 49,342 -- the session's own `/compact`, minutes before this
+       tool was run. Left in, it drags the slope to -5,408 tok/call, and a
+       controller told "you are shrinking" never compacts. The rate is therefore
+       measured over the current FILLING SEGMENT only: the calls from the newest
+       reset onward, where a reset is any step that drops the fill by more than
+       half. When that segment is too short to slope, tokens_per_call is None and
+       ``since_reset`` says why rather than reporting a post-compaction ramp as
+       the session's growth.
+    """
+    all_calls = calls
+    kept = [c for c in calls if _has_usage(c)]
+    reset_idx = None
+    for i in range(1, len(kept)):
+        if kept[i].context < kept[i - 1].context / 2:
+            reset_idx = i
+    segment = kept[reset_idx:] if reset_idx is not None else kept
+    basis = {"kept": len(kept), "skipped": len(all_calls) - len(kept),
+             "segment": len(segment), "since_reset": reset_idx is not None}
+    if len(segment) < 2:
+        return {"tokens_per_call": None, "from_idx": None, "to_idx": None,
+                "basis": basis}
+    tail = segment[-PRESSURE_RATE_CALLS:]
+    first, last = tail[0], tail[-1]
+    span = last.idx - first.idx
+    rate = (last.context - first.context) / span
+    return {
+        "tokens_per_call": round(rate, 1),
+        "from_idx": first.idx,
+        "to_idx": last.idx,
+        "basis": basis,
+    }
+
+
+def pressure_row(path: Path, window: int | None = None, source: str = "",
+                 all_boundaries: bool = False, settings_paths=None) -> dict:
+    """One transcript's compaction pressure: fill, ceiling, headroom, rate, boundaries.
+
+    ``fill`` is the numerator -- ``Call.context``, i.e. input plus cache read plus
+    cache creation, the tokens actually re-sent -- and ``window`` is the
+    denominator actually in force. When the denominator cannot be established
+    ``window`` is None and every derived ratio is None too: an unknown fill
+    PERCENTAGE is the honest answer, and 0 % or some default would read as
+    "room to spare" in exactly the case where a session may be about to compact.
+    """
+    if window is not None:
+        if _window_value(window) is None:
+            raise ValueError("window must be a positive integer")
+        if not source.strip():
+            raise ValueError("window-source is required with window")
+    calls = load_calls(path)
+    shape = _pi_stream_header(path)["shape"]
+    kept = [c for c in calls if _has_usage(c)]
+    fill = kept[-1].context if kept else None
+
+    if window is None:
+        detected, detected_source = window_for_model(_transcript_model(path),
+                                                     settings_paths=settings_paths)
+        window, source = detected, detected_source
+
+    headroom = None
+    percent = None
+    if window is not None and fill is not None:
+        headroom = window - fill
+        percent = round(100 * fill / window, 1)
+
+    rate = growth_rate(calls)
+
+    bounds = []
+    boundary_error = ""
+    try:
+        bounds = detect_boundaries(path)
+    except Exception as error:
+        # A scanner that could not run has NOT found "no boundary ahead" -- the
+        # two look identical to a caller and mean opposite things. The row says
+        # which happened.
+        bounds, boundary_error = [], str(error) or type(error).__name__
+    near = "UNKNOWN" if boundary_error else None
+    if kept and bounds:
+        rows = [b for b in sorted(bounds, key=lambda b: b.call_idx)
+                if b.call_idx >= kept[-1].idx]
+        if all_boundaries:
+            near = [{"call_idx": b.call_idx, "kind": b.kind, "detail": b.detail}
+                    for b in rows[:10]]
+        elif rows:
+            near = {"call_idx": rows[0].call_idx, "kind": rows[0].kind,
+                    "detail": rows[0].detail, "calls_ahead": rows[0].call_idx - kept[-1].idx}
+
+    return {
+        "calls": len(calls),
+        "kept_calls": len(kept),
+        "shape": shape,
+        "fill": fill,
+        "window": window,
+        "window_source": source or "unknown",
+        "headroom": headroom,
+        "percent": percent,
+        "growth": rate,
+        "next_boundary": near,
+        "boundary_error": boundary_error,
+    }
+
+
+def cmd_pressure(args) -> None:
+    out = {}
+    # One entry per file that could not be read, so the run can REPORT them and
+    # set an exit status without losing the files that did read.
+    failures: list[str] = []
+    settings_paths = (WINDOW_SETTINGS_PATHS if getattr(args, "settings", None) is None
+                      else args.settings)
+    for path_str in args.files:
+        path = Path(path_str)
+        # An UNREADABLE transcript is a fact about THAT FILE, not the end of the
+        # report (series review, non-blocking finding): `pressure` takes several
+        # files, and one bad path used to end the run with a traceback, losing
+        # every file after it. Each file now answers for itself.
+        #
+        # The paired fix-review CORRECTED a claim I made here: I wrote that the
+        # old path "exited 0", and it did not -- an uncaught OSError exits 1.
+        # My 0 came from reading `$?` AFTER A PIPE (the pipe's status was `tail`'s),
+        # which is the L4 measurement mistake. Measured unpiped, it is 1. So the
+        # exit code is NOT what this fix improves (1 -> 2 is not a regression
+        # repair); what it improves is that the REMAINING files are still
+        # reported, and that the count goes to stderr.
+        try:
+            row = pressure_row(path, args.window, getattr(args, "window_source", "") or "",
+                               args.boundaries, settings_paths=settings_paths)
+        except (OSError, ValueError, UnicodeError) as error:
+            failures.append(f"{path.name}: {error}")
+            row = None
+        if args.json:
+            out[path.name] = row if row is not None else {"error": failures[-1]}
+            continue
+        print(f"=== {path.name} ===")
+        if row is None:
+            print(f"  UNREADABLE: {failures[-1]}")
+            continue
+        # A transcript with NO usage-bearing call has no fill to format, so this
+        # guard must stay ABOVE the window branch: with `fill=None` the UNKNOWN
+        # branch below formats None with `:,` and raises TypeError. (It is also
+        # the branch an empty fixture takes, which is why the tests caught it.)
+        if row["fill"] is None:
+            print("  (no assistant/usage lines found)")
+            continue
+        window = row["window"]
+        if window is None:
+            print(f"  fill={row['fill']:,} tok  window=UNKNOWN  headroom=UNKNOWN  fill%=UNKNOWN")
+            print(f"  window source: {row['window_source']}")
+            print("  (no settings file names a usable autoCompactWindow for this model; "
+                  "a percentage would be a number measured against a denominator nobody checked)")
+        else:
+            print(f"  fill={row['fill']:,} tok of {window:,} "
+                  f"({row['percent']}%, headroom {row['headroom']:,})")
+            print(f"  window source: {row['window_source']}")
+        g = row["growth"]
+        note = (f"kept {g['basis']['kept']}, skipped {g['basis']['skipped']} with no usage"
+                + (", measured since the last compaction" if g["basis"]["since_reset"] else ""))
+        if g.get("tokens_per_call") is None:
+            reason = ("too few calls since the last compaction" if g["basis"]["since_reset"]
+                      else "too few usable calls to measure a slope")
+            print(f"  growth: UNKNOWN ({reason}; {note})")
+        else:
+            print(f"  growth: {g['tokens_per_call']:+,} tok/call over calls "
+                  f"{g['from_idx']}..{g['to_idx']} ({note})")
+            if (window is not None and row["headroom"] > 0
+                    and g["tokens_per_call"] > 0):
+                left = row["headroom"] / g["tokens_per_call"]
+                print(f"  calls-to-ceiling at that rate: {left:.0f}")
+        b = row["next_boundary"]
+        if row["boundary_error"]:
+            print(f"  next boundary: UNKNOWN — the scanner could not run "
+                  f"({row['boundary_error']}); this is not the same as 'none'")
+        elif isinstance(b, list):
+            print(f"  boundaries ahead: {len(b)}")
+            for r in b:
+                print(f"    call {r['call_idx']:>6}  {r['kind']:<17} {r['detail'][:50]}")
+        elif b:
+            print(f"  next boundary: call {b['call_idx']} ({b['calls_ahead']} ahead) "
+                  f"{b['kind']} — {str(b['detail'])[:50]}")
+        else:
+            print("  next boundary: none detected ahead")
+        print()
+    if args.json:
+        print(json.dumps(out, indent=2))
+    if failures:
+        # A non-zero exit is the ONLY way a scripted caller learns that a file it
+        # named was not answered for; printing each failure and exiting 0 is the
+        # defect. stdout already carries the per-file rows, so this goes to stderr.
+        print(f"pressure: {len(failures)} of {len(args.files)} transcript(s) unreadable",
+              file=sys.stderr)
+        raise SystemExit(2)
 
 
 def _pi_stream_header(path: Path) -> dict:
@@ -1600,8 +2046,18 @@ def _bash_redirect_targets(command: str) -> list[str]:
             raw_target = shell_tokens[index + 1]
             if raw_target in shell_operators or raw_target.startswith(("/dev/", "&")):
                 continue
-            # A quoted empty word is valid syntax but is not a file target.
-            target = next(iter(shlex.split(raw_target, posix=True)), "")
+            # A quoted empty word is valid syntax but is not a file target. The
+            # split is inside its own guard because `raw_target` here is already
+            # LEXED by the punctuation-preserving pass above, so it can carry an
+            # unbalanced quote that the whole-script validation never saw: a real
+            # multi-line command with `echo '=== x ==='; git log --format='%h'`
+            # raised "No closing quotation" out of this line and aborted
+            # `boundaries` for the entire transcript (measured 2026-12-15). A
+            # target that cannot be unquoted is still a target, just unquoted.
+            try:
+                target = next(iter(shlex.split(raw_target, posix=True)), "")
+            except ValueError:
+                target = raw_target.strip("'\"")
             target = _strip_shell_closing_punctuation(target)
             if is_find_exec and target in {"{}", r"\{}"}:
                 target = "<find target>"
@@ -3018,7 +3474,47 @@ def main():
     p_th.add_argument("--json", action="store_true")
     p_th.set_defaults(func=cmd_threshold)
 
+    p_pr = sub.add_parser("pressure",
+                           help="how full the window is: fill, the ceiling IN FORCE and "
+                                "where it came from, growth rate, and the next coherent "
+                                "boundary ahead",
+                           description="Report compaction pressure for each transcript. "
+                           "`fill` is the tokens actually re-sent (input + cache read + "
+                           "cache creation); `window` is the autoCompactWindow the "
+                           "harness's own settings files name for this transcript's "
+                           "MODEL, searched in ~/.claude/settings.json then "
+                           "~/.config/claude-od/settings.json (modelSettings.<model> "
+                           "first, then top-level). A matching \"auto\" explicitly asks "
+                           "the harness for that model's real window and blocks fallback. "
+                           "When no usable figure can be established -- absent, unreadable, "
+                           "or \"auto\" -- the percentage is UNKNOWN rather than measured "
+                           "against a guessed denominator. --window states a figure the "
+                           "caller HAS established and must be paired with "
+                           "--window-source, so a reported percentage always names where "
+                           "its denominator came from. `next boundary` is the first "
+                           "detected coherent checkpoint at or after the newest usable "
+                           "call.")
+    p_pr.add_argument("files", nargs="+")
+    p_pr.add_argument("--window", type=_positive_window_arg, default=None,
+                       help="a ceiling the caller has established, in tokens")
+    p_pr.add_argument("--window-source", default="",
+                       help="where --window came from; required with --window")
+    p_pr.add_argument("--boundaries", action="store_true",
+                       help="list the first boundaries ahead instead of only the next")
+    p_pr.add_argument("--settings", action="append", default=None,
+                       metavar="PATH",
+                       help="a settings file to search for autoCompactWindow, in order; "
+                            "repeatable. Default: ~/.claude/settings.json then "
+                            "~/.config/claude-od/settings.json")
+    p_pr.add_argument("--json", action="store_true")
+    p_pr.set_defaults(func=cmd_pressure)
+
     args = ap.parse_args()
+    if args.cmd == "pressure":
+        if args.window is not None and not args.window_source.strip():
+            ap.error("pressure --window requires --window-source")
+        if args.window is None and args.window_source:
+            ap.error("pressure --window-source requires --window")
     args.func(args)
 
 

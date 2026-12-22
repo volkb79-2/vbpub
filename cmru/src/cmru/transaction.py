@@ -254,6 +254,30 @@ def _mkdir_below(
             raise
 
 
+def _remove_empty_evidence_parent_chain(
+    evidence_parent: Path,
+    project_root: Path,
+    rollback_errors: list[Exception],
+) -> None:
+    """Remove only empty evidence parents strictly below the project boundary."""
+    current = evidence_parent
+    while current != project_root and current.exists():
+        # The project root is never release cleanup state.  Keep this explicit
+        # even though the loop condition should stop here, so a boolean mutation
+        # reaches this refusal instead of attempting to remove the checkout.
+        if current == project_root or current.parent == current:
+            rollback_errors.append(TransactionDirectoryRootError(
+                "cannot roll back retained release evidence: "
+                f"refusing to remove project boundary {current}"
+            ))
+            break
+        try:
+            current.rmdir()
+        except OSError:
+            break
+        current = current.parent
+
+
 def _shared_workspace_record(shared: Any, common: Path, path: Path) -> Any | None:
     """Find the shared lifecycle record for one literal Git worktree path."""
     return shared.find_workspace(common, path)
@@ -461,10 +485,10 @@ def local_main_divergence(
     own checkout has") to evaluate against something other than the literal
     local ``main`` branch.
 
-    ``against`` defaults to ``origin/main``. KI-238: a release passes the
-    ``base`` its fetched-then-validated snapshot resolved to, so the advisory
-    describes the commit the release actually builds from even if the
-    ``origin/main`` tracking ref moved in between the two reads.
+    ``against`` defaults to ``origin/main``. KI-238 keeps these counts
+    advisory: a release may select the checked-out commit or the fetched
+    ``origin/main`` snapshot, but the caller still uses this comparison to
+    describe local-main divergence rather than to gate the selected source.
     """
     try:
         counts = _git(repo_root, "rev-list", "--left-right", "--count", f"{ref}...{against}")
@@ -538,10 +562,10 @@ def ahead_paths(
     KI-238: the release guard used to REFUSE whenever ``refs/heads/main`` was
     ahead of ``origin/main``. In a shared checkout ``refs/heads/main`` is one
     object-store-wide ref that any concurrent session may advance with work for
-    another project, so the refusal fired on commits that were provably not
-    release input. The release never reads local ``main`` at all -- its worktree
-    is reset to a freshly fetched ``origin/main`` -- so the only question worth
-    answering is whether the ahead commits touch the projects being released.
+    another project, so an ahead state can be ordinary even when the selected
+    source is not local ``main``. The release reports the ahead paths as
+    advisory information, including when the checked-out HEAD is the default
+    source, rather than turning that state into a refusal.
 
     ``paths`` are repo-root relative project roots. ``None`` means the question
     could NOT be answered -- no scope was known, or the query failed -- and the
@@ -588,10 +612,11 @@ def local_main_divergence_report(
 ) -> MainDivergence:
     """Advisory ``MainDivergence`` for ``ref`` versus origin/main; never refuses.
 
-    A behind ``ref`` is harmless because ``origin/main`` is deliberately
-    authoritative. An ahead ``ref`` is no longer an error (KI-238): the
-    release snapshots origin/main regardless, and the caller reports it --
-    naming the ahead files when they touch a released project's paths.
+    The comparison remains against ``origin/main``. A behind ``ref`` can mean
+    the selected checked-out commit does not contain newer origin commits; an
+    ahead ``ref`` can include the default HEAD release input. Neither is an
+    error (KI-238): the caller reports both by source mode, naming the ahead
+    files when they touch a released project's paths.
 
     The report is fail-open in every dimension, because nothing about it can
     make a release unsafe now that it does not gate one: an uncomparable ref
@@ -636,6 +661,8 @@ _FLAT_RELEASE_PREFIX = "cmru-release-"
 _FLAT_BUILD_PREFIX = "cmru-build-"
 _NESTED_RELEASE_PREFIX = "cmru/release/"
 _NESTED_BUILD_PREFIX = "cmru/build/"
+_MAX_FS_COMPONENT_BYTES = 255
+_LONGEST_SCOPE_SIDECAR_SUFFIX = ".promotion-failure.json"
 
 
 def _is_release_branch(branch: str) -> bool:
@@ -683,14 +710,34 @@ def _new_transaction_branch(
     worktree directory basename (see :func:`_worktree_dirname`). The ``_``
     between date and time matches ciu's ``<prefix>-<YYYYMMDD_HHMMSS>-<feature>``
     scheme and keeps the date/time boundary visually distinct from the ``-``
-    field separators. UTC timestamp for chronological sort and a numeric suffix
-    for the rare same-second/same-scope allocation collision. The shared
+    field separators. An oversized project list is replaced by a count and
+    digest, while the full list remains in the release scope sidecar (KI-240).
+    UTC timestamp for chronological sort and a numeric suffix for the rare
+    same-second/same-scope allocation collision. The shared
     allocator's six-character path identity is the ownership identity and is
     persisted in its record; CMRU does not invent a second UUID namespace.
     """
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     suffix_text = "" if suffix == 1 else f"-{suffix}"
-    return f"cmru-{purpose}-{timestamp}-{_sanitize_scope(scope)}-{identity}{suffix_text}"
+    head = f"cmru-{purpose}-{timestamp}-"
+    tail = f"-{identity}{suffix_text}"
+    # The branch is also a worktree basename. Its prefix-free token names
+    # sidecar files; that filename can be longer than the branch itself.
+    sidecar_overhead = f"{timestamp}--{identity}{suffix_text}{_LONGEST_SCOPE_SIDECAR_SUFFIX}"
+    scope_limit = min(
+        _MAX_FS_COMPONENT_BYTES - len((head + tail).encode("ascii")),
+        _MAX_FS_COMPONENT_BYTES - len(sidecar_overhead.encode("ascii")),
+    )
+    scope_token = _sanitize_scope(scope)
+    if len(scope_token.encode("ascii")) > scope_limit:
+        raw_scope = scope or ""
+        scope_token = (
+            f"{len(raw_scope.split(','))}-projects-"
+            f"{hashlib.sha256(raw_scope.encode('utf-8')).hexdigest()[:12]}"
+        )
+    if len(scope_token.encode("ascii")) > scope_limit:
+        raise ValueError("transaction identity leaves no room for a safe scope token")
+    return f"{head}{scope_token}{tail}"
 
 
 def _worktree_dirname(branch: str) -> str:
@@ -710,6 +757,7 @@ def create_workspace(
     source_git_root: Path | None = None, git_auth: GitHubGitAuth | None = None,
     require_remote_branch_absent: bool = False,
     feature_source: bool = False,
+    source_mode: str | None = None,
 ) -> ReleaseWorkspace:
     """Create a worktree at one already-fetched authoritative remote commit.
 
@@ -733,6 +781,12 @@ def create_workspace(
         raise ValueError(
             "feature-source workspaces require release purpose and an absent-origin-branch preflight"
         )
+    if source_mode is None:
+        source_mode = "worktree" if feature_source else "origin-main"
+    if source_mode not in (*BUILD_SOURCE_MODES, "worktree"):
+        raise ValueError(f"unknown CMRU source mode: {source_mode}")
+    if feature_source != (source_mode == "worktree"):
+        raise ValueError("feature-source workspaces require source_mode='worktree'")
     source_root = (source_git_root or repo_root).resolve()
     if base is None:
         base = fetch_origin_main(source_root, git_auth=git_auth)
@@ -776,7 +830,7 @@ def create_workspace(
                 labels={
                     "cmru.purpose": purpose,
                     "cmru.scope": _sanitize_scope(scope),
-                    **({"cmru.source_mode": "worktree"} if feature_source else {}),
+                    "cmru.source_mode": source_mode,
                 },
                 metadata={"transaction_scope": _sanitize_scope(scope)},
                 identity_path=parent / seed_branch,
@@ -1036,7 +1090,7 @@ def write_release_source(
 def read_release_source(
     repo_root: Path, workspace: ReleaseWorkspace,
 ) -> dict[str, str] | None:
-    """Return validated feature-source provenance, or None for origin/main releases.
+    """Return validated feature-source provenance, or None for head/origin-main releases.
 
     The record's ``source_commit`` is compared with the transaction's RECORDED
     base (the shared workspace record's ``base_commit``). ``workspace.base`` is
@@ -1052,8 +1106,12 @@ def read_release_source(
     if labels is not None and not isinstance(labels, Mapping):
         raise RuntimeError("CMRU workspace source-mode labels are malformed")
     source_mode = labels.get("cmru.source_mode") if isinstance(labels, Mapping) else None
-    if source_mode not in (None, "worktree"):
+    if source_mode not in (None, *BUILD_SOURCE_MODES, "worktree"):
         raise RuntimeError("CMRU workspace has an unknown release source mode")
+    if source_mode in BUILD_SOURCE_MODES and path.exists():
+        raise RuntimeError(
+            "release source record exists for a workspace whose source mode is not worktree"
+        )
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -1091,6 +1149,36 @@ def read_release_source(
     ):
         raise RuntimeError(f"release source record is malformed or does not match {workspace.branch}")
     return {key: str(value) for key, value in raw.items() if key != "schema_version"}
+
+
+def read_release_source_mode(
+    repo_root: Path, workspace: ReleaseWorkspace,
+    *, feature_source: bool | None = None,
+) -> str:
+    """Return the source mode selected when this release transaction was created.
+
+    New transactions record ``head``, ``origin-main``, or ``worktree`` in the
+    workspace labels. A retained transaction created before this field existed
+    has no mode label; those transactions really did release ``origin/main``, so
+    absence means ``origin-main`` and a resume must keep that mode.
+    """
+    namespace = getattr(workspace.context, "namespace", None)
+    labels = getattr(namespace, "labels", None)
+    if labels is not None and not isinstance(labels, Mapping):
+        raise RuntimeError("CMRU workspace source-mode labels are malformed")
+    recorded = labels.get("cmru.source_mode") if isinstance(labels, Mapping) else None
+    if recorded is None:
+        # Transactions retained before the mode label existed all released
+        # origin/main. Feature-source transactions already recorded a
+        # cmru.source_mode=worktree label when that mode was introduced.
+        recorded = "origin-main"
+    if recorded not in (*BUILD_SOURCE_MODES, "worktree"):
+        raise RuntimeError("CMRU workspace has an unknown release source mode")
+    if feature_source is None:
+        feature_source = read_release_source(repo_root, workspace) is not None
+    if (recorded == "worktree") != feature_source:
+        raise RuntimeError("CMRU workspace source mode disagrees with its feature-source record")
+    return recorded
 
 
 _RELEASE_VERSION_RE = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+-]*")
@@ -1839,6 +1927,9 @@ def forget_release_scope(repo_root: Path, workspace: ReleaseWorkspace) -> None:
     (_scope_dir(repo_root) / f"{_release_token(workspace)}.tag-absent.json").unlink(missing_ok=True)
     _forget_release_progress(repo_root, workspace)
     (_scope_dir(repo_root) / f"{_release_token(workspace)}.results.json").unlink(missing_ok=True)
+    (_scope_dir(repo_root) / f"{_release_token(workspace)}.promotion-failure.json").unlink(
+        missing_ok=True,
+    )
     _untagged_publication_path(repo_root, workspace).unlink(missing_ok=True)
     _forget_plan_refused(repo_root, workspace)
     _forget_backup_pushed(repo_root, workspace)
@@ -1945,6 +2036,78 @@ def read_release_results(repo_root: Path, workspace: ReleaseWorkspace) -> dict[s
     if not isinstance(raw, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in raw.items()):
         raise RuntimeError(f"invalid release result record {path}")
     return raw
+
+
+def write_release_promotion_failure(
+    repo_root: Path,
+    workspace: ReleaseWorkspace,
+    *,
+    candidate_commit: str,
+    error: str,
+) -> None:
+    """Record that publication completed but promoting ``origin/main`` did not."""
+    if not COMMIT_ID_RE.fullmatch(candidate_commit):
+        raise RuntimeError("promotion failure record has an invalid candidate commit")
+    path = _ensure_scope_dir(repo_root) / f"{_release_token(workspace)}.promotion-failure.json"
+    payload = {
+        "schema_version": 1,
+        "transaction": workspace.branch,
+        "base": workspace.base,
+        "candidate_commit": candidate_commit,
+        "error": error,
+    }
+    _atomic_write_durable(
+        path, json.dumps(payload, indent=2, sort_keys=True) + "\n",
+    )
+
+
+def read_release_promotion_failure(
+    repo_root: Path, workspace: ReleaseWorkspace,
+) -> dict[str, str] | None:
+    """Return the validated post-publication promotion failure, if one was recorded."""
+    path = _scope_dir(repo_root) / f"{_release_token(workspace)}.promotion-failure.json"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise RuntimeError(f"cannot inspect promotion failure record {path}: {exc}") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise RuntimeError(f"promotion failure record is not a regular file: {path}")
+    try:
+        raw = json.loads(
+            path.read_text(encoding="utf-8"), object_pairs_hook=_unique_json_object,
+        )
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise RuntimeError(f"cannot read promotion failure record {path}: {exc}") from exc
+    if (
+        not isinstance(raw, dict)
+        or set(raw) != {
+            "schema_version", "transaction", "base", "candidate_commit", "error",
+        }
+        or type(raw.get("schema_version")) is not int
+        or raw["schema_version"] != 1
+        or raw.get("transaction") != workspace.branch
+        or raw.get("base") != workspace.base
+        or not isinstance(raw.get("candidate_commit"), str)
+        or not COMMIT_ID_RE.fullmatch(raw["candidate_commit"])
+        or not isinstance(raw.get("error"), str)
+    ):
+        raise RuntimeError(
+            f"promotion failure record is malformed or does not match {workspace.branch}"
+        )
+    return {
+        key: str(raw[key]) for key in ("candidate_commit", "error")
+    }
+
+
+def clear_release_promotion_failure(
+    repo_root: Path, workspace: ReleaseWorkspace,
+) -> None:
+    """Remove a stale promotion-failure record after a later resume promotes."""
+    (_scope_dir(repo_root) / f"{_release_token(workspace)}.promotion-failure.json").unlink(
+        missing_ok=True,
+    )
 
 
 def _digest_tree(path: Path) -> list[dict[str, str]]:
@@ -2303,6 +2466,77 @@ def _assert_no_symlink_components(
         current /= part
         if current.is_symlink():
             raise RuntimeError(f"{name}: {subject} path is or crosses a symlink: {current}")
+
+
+def _resolve_release_drain_root(repo_root: Path, drain_root: Path | str) -> Path:
+    """Resolve an explicit, existing durable root outside the caller worktree."""
+    raw = Path(drain_root).expanduser()
+    if not raw.is_absolute():
+        raw = Path.cwd() / raw
+    current = Path(raw.anchor)
+    for part in raw.parts[1:]:
+        current /= part
+        if current.is_symlink():
+            message = f"release drain root path is or crosses a symlink: {current}"
+            raise RefusedBeforeChange(message)
+    try:
+        resolved = raw.resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise RefusedBeforeChange(
+            f"release drain root is absent: {raw}; create the durable directory first"
+        ) from exc
+    except OSError as exc:
+        raise RefusedBeforeChange(
+            f"cannot inspect release drain root {raw}: {exc}"
+        ) from exc
+    if not resolved.is_dir():
+        message = f"release drain root is not a directory: {resolved}"
+        raise RefusedBeforeChange(message)
+    caller = repo_root.expanduser().resolve()
+    if resolved == caller or caller in resolved.parents:
+        message = (
+            "release drain root must be outside the caller worktree so removing that "
+            f"worktree cannot delete retained evidence: caller={caller}, drain={resolved}"
+        )
+        raise RefusedBeforeChange(message)
+    return resolved
+
+
+def _require_release_drain_root_outside_transaction(
+    drain_destination: Path, transaction_root: Path,
+) -> None:
+    """Refuse a drain root inside the transaction worktree removed on success."""
+    transaction_root = transaction_root.resolve()
+    if (
+        drain_destination == transaction_root
+        or transaction_root in drain_destination.parents
+    ):
+        message = (
+            "release drain root must be outside the internal release transaction "
+            f"worktree, which is removed after success: transaction={transaction_root}, "
+            f"drain={drain_destination}"
+        )
+        raise RefusedBeforeChange(message)
+
+
+def _retained_coordinate_id(name: str, immutable_id: object) -> str:
+    """Return one safe directory component for an immutable release result."""
+    if not isinstance(immutable_id, str) or not immutable_id:
+        raise RuntimeError(f"{name}: release result has no immutable ID")
+    coordinate = Path(immutable_id)
+    if coordinate.name != immutable_id or coordinate.is_absolute() or immutable_id in {".", ".."}:
+        raise RuntimeError(
+            f"{name}: release result is not a safe immutable coordinate: {immutable_id!r}"
+        )
+    return immutable_id
+
+
+def _require_drain_coordinate(root: Path, path: Path, name: str) -> None:
+    """Refuse a drain coordinate that crosses a symlink or escapes its root."""
+    try:
+        _assert_no_symlink_components(root, path, name, subject="drain destination")
+    except RuntimeError as exc:
+        raise RefusedBeforeChange(str(exc)) from exc
 
 
 def _sha256_file(path: Path) -> str:
@@ -3043,6 +3277,8 @@ def retain_success_outputs(
     retain_logs: bool,
     retain_artifacts: bool,
     retain_evidence: bool = True,
+    drain_root: Path | str | None = None,
+    drain_root_resolved: bool = False,
 ) -> list[Path]:
     """Move selected completed-release evidence out before deleting the worktree.
 
@@ -3059,27 +3295,73 @@ def retain_success_outputs(
     does not discard the other evidence, logs, or artifacts: all available
     outputs are retained, the evidence manifest records the missing declarations,
     and the whole release ends with :class:`ReleaseEvidenceRetentionDegraded`.
+
+    ``drain_root`` is an explicit durable destination outside the caller worktree.
+    When supplied, the same project-relative coordinates move there instead of
+    into the caller checkout. The root must already exist; destination
+    coordinates may not cross symlinks or overwrite an existing immutable
+    record. Root validation happens before any output move; each project's
+    destination is validated before that project's first move. The caller keeps
+    the internal transaction for inspection on refusal.
+
+    ``drain_root_resolved`` is for the release launcher, which resolves and
+    validates the root once in preflight and passes that exact path here. Direct
+    callers leave it false so their supplied root is validated at entry.
     """
     retained: list[Path] = []
     missing_evidence: list[str] = []
-    retention_root = workspace.repo_root.resolve()
-    for name, immutable_id in results.items():
+    if drain_root is None:
+        drain_destination = None
+    elif drain_root_resolved:
+        drain_destination = Path(drain_root)
+        if not drain_destination.is_absolute():
+            raise RuntimeError("a preflight-resolved release drain root must be absolute")
+    else:
+        drain_destination = _resolve_release_drain_root(workspace.repo_root, drain_root)
+    transaction_root = workspace.path.resolve()
+    if drain_destination is not None:
+        _require_release_drain_root_outside_transaction(
+            drain_destination, transaction_root,
+        )
+    retention_root = drain_destination or workspace.repo_root.resolve()
+    for name, raw_immutable_id in results.items():
         project = projects.get(name)
         if project is None:
             raise RuntimeError(f"release result names unknown project: {name}")
+        immutable_id = _retained_coordinate_id(name, raw_immutable_id)
         project_root = getattr(project, "project_root", None)
         if project_root is None:
             raise RuntimeError(f"{name}: cannot retain outputs without project_root")
         project_root = Path(project_root).resolve()
-        relative = project_root.relative_to(workspace.repo_root.resolve())
+        try:
+            relative = project_root.relative_to(workspace.repo_root.resolve())
+        except ValueError as exc:
+            raise RuntimeError(
+                f"{name}: project_root is outside the selected Git workspace "
+                f"{workspace.repo_root}: {project_root}"
+            ) from exc
+        destination_project_root = (
+            retention_root / relative
+            if drain_destination is not None
+            else project_root
+        )
         child_root = workspace.path / relative
         source_logs = child_root / "logs"
-        target_logs = project_root / "logs" / "cmru-release" / immutable_id
+        target_logs = destination_project_root / "logs" / "cmru-release" / immutable_id
+        if drain_destination is not None:
+            _require_drain_coordinate(drain_destination, target_logs, name)
         if retain_logs and source_logs.exists() and target_logs.exists():
-            raise RuntimeError(f"{name}: retained log destination already exists: {target_logs}")
+            error = (
+                RefusedBeforeChange
+                if drain_destination is not None
+                else RuntimeError
+            )
+            raise error(f"{name}: retained log destination already exists: {target_logs}")
 
         artifact_dirs: tuple[str, ...] = ()
-        target_root = project_root / "artifacts" / immutable_id
+        target_root = destination_project_root / "artifacts" / immutable_id
+        if drain_destination is not None:
+            _require_drain_coordinate(drain_destination, target_root, name)
         artifact_sources: list[tuple[str, Path, Path]] = []
         if retain_artifacts:
             artifact_dirs = tuple(getattr(project, "artifact_dirs", ()) or ())
@@ -3090,7 +3372,12 @@ def retain_success_outputs(
         attempt_artifacts = retain_artifacts and bool(artifact_dirs)
         if attempt_artifacts:
             if target_root.exists():
-                raise RuntimeError(f"{name}: retained artifact destination already exists: {target_root}")
+                error = (
+                    RefusedBeforeChange
+                    if drain_destination is not None
+                    else RuntimeError
+                )
+                raise error(f"{name}: retained artifact destination already exists: {target_root}")
             seen_names: set[str] = set()
             for raw_dir in artifact_dirs:
                 source = child_root / raw_dir
@@ -3102,18 +3389,35 @@ def retain_success_outputs(
                 seen_names.add(target_name)
                 target = target_root / target_name
                 if target.exists():
-                    raise RuntimeError(f"{name}: artifact directory destination already exists: {target}")
+                    error = (
+                        RefusedBeforeChange
+                        if drain_destination is not None
+                        else RuntimeError
+                    )
+                    raise error(
+                        f"{name}: artifact directory destination already exists: {target}"
+                    )
                 artifact_sources.append((target_name, source, target))
 
         evidence_paths = tuple(getattr(project, "evidence_paths", ()) or ())
-        evidence_root = project_root / "evidence" / "cmru-release" / immutable_id
+        evidence_root = destination_project_root / "evidence" / "cmru-release" / immutable_id
         evidence_sources: list[tuple[str, Path, Path, str]] = []
         project_missing: list[str] = []
         attempt_evidence = retain_evidence and bool(evidence_paths)
         if attempt_evidence:
-            _assert_no_symlink_components(project_root, evidence_root, name)
+            if drain_destination is not None:
+                _require_drain_coordinate(drain_destination, evidence_root, name)
+            else:
+                _assert_no_symlink_components(project_root, evidence_root, name)
             if evidence_root.exists() or evidence_root.is_symlink():
-                raise RuntimeError(f"{name}: retained evidence destination already exists: {evidence_root}")
+                error = (
+                    RefusedBeforeChange
+                    if drain_destination is not None
+                    else RuntimeError
+                )
+                raise error(
+                    f"{name}: retained evidence destination already exists: {evidence_root}"
+                )
             seen_paths: list[tuple[Path, str]] = []
             for raw_path in evidence_paths:
                 relative = _declared_evidence_path(name, raw_path)
@@ -3143,15 +3447,24 @@ def retain_success_outputs(
                     )
                 _evidence_hashes(source, relative, name)
                 target = evidence_root / relative
-                _assert_no_symlink_components(project_root, target, name)
+                if drain_destination is not None:
+                    _require_drain_coordinate(drain_destination, target, name)
+                else:
+                    _assert_no_symlink_components(project_root, target, name)
                 if target.exists() or target.is_symlink():
-                    raise RuntimeError(f"{name}: evidence destination already exists: {target}")
+                    error = (
+                        RefusedBeforeChange
+                        if drain_destination is not None
+                        else RuntimeError
+                    )
+                    raise error(f"{name}: evidence destination already exists: {target}")
                 evidence_sources.append((relative.as_posix(), source, target, kind))
 
         will_write = (retain_logs and source_logs.exists()) or attempt_artifacts or attempt_evidence
         if will_write:
             _mkdir_below(
-                retention_root, project_root, "create retained release project directory",
+                retention_root, destination_project_root,
+                "create retained release project directory",
             )
 
         log_parent = target_logs.parent
@@ -3185,7 +3498,10 @@ def retain_success_outputs(
                         evidence_root, target.parent,
                         "create retained release evidence path",
                     )
-                    _assert_no_symlink_components(project_root, target, name)
+                    if drain_destination is not None:
+                        _require_drain_coordinate(drain_destination, target, name)
+                    else:
+                        _assert_no_symlink_components(project_root, target, name)
 
             if retain_logs and source_logs.exists():
                 _require_real_directory_root(retention_root, "move retained release logs")
@@ -3270,13 +3586,9 @@ def retain_success_outputs(
                 except OSError:
                     pass
             if not evidence_parent_existed:
-                current = evidence_parent
-                while current != project_root and current.exists():
-                    try:
-                        current.rmdir()
-                    except OSError:
-                        break
-                    current = current.parent
+                _remove_empty_evidence_parent_chain(
+                    evidence_parent, destination_project_root, rollback_errors
+                )
             if rollback_errors:
                 raise RuntimeError(f"{name}: retention rollback failed") from rollback_errors[0]
             raise

@@ -179,13 +179,13 @@ def test_advise_pi_session_role_and_source_options_are_validated(
     status, _, error = _run(
         _app(), [*common, "--events", str(context_examples / "events.jsonl"), "--role", "reviewer"]
     )
-    assert status == 2 and "--role requires --pi-session" in error
+    assert status == 2 and "--role requires --pi-session or --claude-session" in error
 
     status, _, error = _run(_app(), [*common, "--events", str(context_examples / "events.jsonl")])
     assert status == 2 and "--session is required with --events" in error
 
     status, _, error = _run(_app(), common)
-    assert status == 2 and "one of the arguments --events --pi-session is required" in error
+    assert status == 2 and "one of the arguments --events --pi-session --claude-session is required" in error
 
     pi_session = Path(__file__).parent / "fixtures" / "pi-session-v3.jsonl"
     status, _, error = _run(
@@ -456,6 +456,18 @@ def test_hint_env_prints_one_eval_able_assignment(tmp_path, monkeypatch):
     assert stdout == "AGCTL_CTX_COMPACT_HINT=60\n"
 
 
+def test_hint_without_json_or_env_names_the_profile_and_its_source(tmp_path, monkeypatch):
+    # Three output modes exist and the human one is the DEFAULT; a caller that
+    # pipes `--json` or `--env` everywhere never exercises it.
+    monkeypatch.setenv("AGCTL_TOML", str(_profile_toml(tmp_path)))
+    status, stdout, stderr = _run(_app(), ["context", "hint", "--profile", "impl-deepseek"])
+
+    assert status == 0 and stderr == ""
+    assert "compact hint 60% = 192000 of 320000 tokens" in stdout
+    assert "impl-deepseek" in stdout
+    assert "source role_profile" in stdout
+
+
 def test_hint_refuses_an_unknown_profile_and_a_profile_without_a_hint(tmp_path, monkeypatch):
     monkeypatch.setenv("AGCTL_TOML", str(_profile_toml(tmp_path)))
     status, stdout, stderr = _run(_app(), ["context", "hint", "--profile", "nope"])
@@ -477,3 +489,24 @@ def test_hint_refuses_a_percent_that_crosses_the_output_reserve(tmp_path, monkey
 
     assert status == 2 and stdout == ""
     assert "above the usable window" in stderr
+
+
+def test_a_superscript_start_point_reaches_the_options_own_message(context_examples,
+                                                                  isolated_controller_home):
+    """AGC-58 item 8: ``str.isdigit`` accepts characters ``int`` cannot read.
+
+    A caller passing a Unicode digit the ``int`` constructor rejects (``'²'``) used to reach a
+    bare ``int()`` ValueError, surfaced as ``invalid literal for int() with base 10`` -- a
+    message about Python's constructor, not about ``--start-point``. The predicate is now
+    ``isdecimal`` (exactly "int() will accept it"), so the value travels to the adapter as a
+    uuid and the refusal is the adapter's own sentence.
+    """
+
+    fixture = Path(__file__).parent / "fixtures" / "claude-session-clean.jsonl"
+    common = ["context", "advise", "--config", str(context_examples / "advice.json"),
+              "--claude-session", str(fixture), "--role", "reviewer"]
+    status, stdout, stderr = _run(_app(), [*common, "--start-point", "²"])
+
+    assert status == 2 and stdout == ""
+    assert "matches no entry in the transcript" in stderr
+    assert "invalid literal for int()" not in stderr

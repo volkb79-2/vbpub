@@ -1,0 +1,47 @@
+schema_version = 1
+
+# The candidate selector is used by `scripts/release_image.py gate`; a normal
+# lane run uses the local developer image.
+[environments.tester-unified-go]
+mode = "ephemeral"
+image = "tester-unified-go:local"
+image_env = "RUN_GATE_TESTER_UNIFIED_GO_IMAGE"
+cgroup_slice_env = "CGROUP_PARENT_DEV_GATES"
+network = "none"
+
+[lanes.contract]
+kind = "command"
+environment = "tester-unified-go"
+network = "none"
+description = "Exercise the shipped Go and inherited Python toolchains and writable gate caches."
+argv = [
+  "bash", "-c",
+  '''set -eu
+test "$(id -u)" = 1003
+test "$(id -un)" = gate
+test "$(go env GOTOOLCHAIN)" = local
+go version | grep -Eq 'go1\.25\.'
+gopath="$(go env GOPATH)"
+test -d "$gopath/bin"
+touch "$gopath/bin/.gate-write"
+rm "$gopath/bin/.gate-write"
+python3 - <<'PY'
+import sys
+assert sys.version_info >= (3, 11), sys.version
+print(sys.version)
+PY
+tmp="$(mktemp -d)"
+trap 'find "$tmp" -mindepth 1 -delete; rmdir "$tmp"' EXIT
+mkdir "$tmp/hello"
+printf 'module example.test/hello\n\ngo 1.25\n' > "$tmp/hello/go.mod"
+printf 'package hello\n\nfunc Value() int { return 42 }\n' > "$tmp/hello/hello.go"
+printf 'package hello\n\nimport "testing"\n\nfunc TestValue(t *testing.T) {\n\tif Value() != 42 { t.Fatal(Value()) }\n}\n' > "$tmp/hello/hello_test.go"
+cd "$tmp/hello"
+go test ./...
+cd {worktree}/tester-unified-go
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
+''',
+]
+clean_tree = true
+budget = "10m"
+stall_timeout = "10m"

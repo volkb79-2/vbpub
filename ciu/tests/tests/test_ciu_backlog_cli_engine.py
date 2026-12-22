@@ -110,7 +110,12 @@ def test_down_dir_dispatches_exact_stack_and_profiles(monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as exc:
         cli.main()
     assert exc.value.code == 0
-    assert called == [(tmp_path, "tools/test-runner", ["test"])]
+    # CIU-231(b): the `--dir` form resolves a relative path against the
+    # INVOCATION's cwd once, at parse time (S1.1), so `stop_stack` receives an
+    # absolute path rather than the raw spelling.
+    assert called == [
+        (tmp_path, (Path.cwd() / "tools" / "test-runner").resolve(), ["test"])
+    ]
 
 
 # CIU-214: every flag `ciu down --help` lists is accepted on the `--dir` form.
@@ -144,7 +149,7 @@ def test_down_dir_accepts_every_flag_the_help_lists(monkeypatch, tmp_path, flags
     with pytest.raises(SystemExit) as exc:
         cli.main()
     assert exc.value.code == 0
-    assert seen["selector"] == "tools/api"
+    assert seen["selector"] == (Path.cwd() / "tools" / "api").resolve()
     assert seen["phases"] == expected["phases"]
     assert seen["protected_ack"] is expected["protected_ack"]
 

@@ -1,0 +1,1 @@
+{"type":"assistant","sessionId":"synthetic-thinking-marker","message":{"role":"assistant","model":"synthetic-claude-model","content":[{"type":"thinking","thinking":"AGCTL_STATE v1 ready"}],"usage":{"input_tokens":1,"output_tokens":1}}}

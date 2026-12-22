@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import runpy
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -2101,13 +2103,35 @@ def test_script_entrypoint_exits_with_reported_release_error(monkeypatch, tmp_pa
 
 
 def test_release_image_builder_checks_governed_parent_and_exact_labels(tmp_path):
-    builder = (TOOLS.parents[1] / "tester-unified" / "build-image.sh").read_text(encoding="utf-8")
+    builder_path = TOOLS.parents[1] / "tester-unified" / "build-image.sh"
+    builder = builder_path.read_text(encoding="utf-8")
     dockerfile = (TOOLS.parents[1] / "tester-unified" / "Dockerfile").read_text(encoding="utf-8")
-    assert 'CGROUP_PARENT_DEV_GATES or --cgroup-parent is required' in builder
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_cmru = fake_bin / "cmru"
+    fake_cmru.write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
+    fake_cmru.chmod(0o755)
+    environment = {**os.environ,
+                   "PATH": f"{fake_bin}:{os.environ['PATH']}",
+                   "CGROUP_PARENT_DEV_GATES": "",
+                   "CMRU_TESTER_MEMORY": "2g",
+                   "CMRU_TESTER_MEMORY_SWAP": "4g",
+                   "CMRU_TESTER_CPUS": "1",
+                   "CMRU_TESTER_PIDS_LIMIT": "100",
+                   "CMRU_TESTER_CGROUP_PROBE_IMAGE": "probe:local",
+                   "CMRU_TESTER_UNIFIED_IMAGE": "tester-unified:local",
+                   "TESTER_UNIFIED_BUILDER": "mdt-managed"}
+    refused = subprocess.run(["bash", str(builder_path)],
+                             capture_output=True, text=True, env=environment)
+    assert refused.returncode == 2, refused.stderr
+    assert ("missing required tester-unified build input(s): "
+            "CGROUP_PARENT_DEV_GATES or --cgroup-parent" in refused.stderr)
+    assert 'missing_inputs+=("CGROUP_PARENT_DEV_GATES or --cgroup-parent")' in builder
+    assert "missing required tester-unified build input(s)" in builder
     assert 'tester_gate_args=(--cwd run-gate-project --cgroup-parent "$cgroup_parent")' in builder
-    assert 'tester_gate_args+=(--image "$base_image")' in builder
+    assert 'tester_gate_args+=(--image "$preflight_image")' in builder
     assert 'cmru tester-gate "${tester_gate_args[@]}" /bin/true' in builder
-    assert 'docker buildx build --load --cgroup-parent "$cgroup_parent"' in builder
+    assert 'docker buildx build --builder "$builder" --load --cgroup-parent "$cgroup_parent"' in builder
     assert 'org.vbpub.run-gate.wheel-sha256' in builder
     assert 'org.vbpub.run-gate.version' in dockerfile
     assert '/etc/tester-unified-run-gate-wheel.json' in dockerfile

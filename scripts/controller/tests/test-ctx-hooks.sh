@@ -11,6 +11,9 @@ unset CONTROLLER_HOME CONTROLLER_RUNS_DIR CONTROLLER_LOGS_DIR CONTROLLER_REPO CO
 # The hook reads CTX_* tuning and ~/.claude/settings.json: neither the caller's
 # environment nor its real HOME may decide what is judged here.
 while IFS= read -r name; do unset "$name"; done < <(compgen -v | grep -E '^CTX_|^CLAUDE_PROJECT_DIR$' | grep -vx CTX_HOOKS_SCRIPT)
+# PI_CTL_NAME is a managed pane's ROLE carrier and the hook derives the plan path from it
+# (AGC-43). An ambient value would decide which plan file this test judges, so it is cleared too.
+unset PI_CTL_NAME
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 HOOKS=${CTX_HOOKS_SCRIPT:-$SCRIPT_DIR/../hooks/ctx-hooks.py}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/controller-ctx-hooks-test.XXXXXX")
@@ -32,6 +35,19 @@ STATE=$ROOT/state
 TRANSCRIPT=$ROOT/session.jsonl
 BIN=$ROOT/bin
 mkdir -p "$STATE" "$BIN"
+# The estate collector the PostToolUse hook spawns (AGC-52 step 3). It is CONFIGURED here, once,
+# so every pre-existing post-tool-use witness stays byte-compatible: the first successful
+# collection records a silent BASELINE, and an unchanged estate never speaks. The witnesses that
+# need a CHANGED estate or a FAILING collector override CTX_ESTATE_CMD for that one call.
+export FAKE_ESTATE_LOG=$ROOT/estate-argv.log
+: > "$FAKE_ESTATE_LOG"
+cat > "$BIN/fake-estate" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_ESTATE_LOG"
+printf 'PHASE fixture control\nDIGEST 0: nothing needs a look\n'
+SH
+chmod +x "$BIN/fake-estate"
+export CTX_ESTATE_CMD=$BIN/fake-estate
 # A call that names no --state-dir would resolve to the `.controller-state` of the checkout that holds the
 # script, and a run from the main checkout would append to the LIVE hook log. Every call here gets this
 # throwaway directory instead; the checks that test the walk-up and the script-repo fallback clear it.
@@ -89,16 +105,26 @@ if [[ -n $unknown ]]; then
   printf 'usage: fake-extract extract SESSION [options]\n' >&2
   exit 2
 fi
-payload=$(cat <<'TX'
-<!-- nyxloom-extract: format=claude-code marker=fake-marker-7 placement=both -->
+# The marker shape the REAL extract emits. Measured 2026-12-14 against nyxloom's
+# `--preset readback`: the document carries the render footer
+# `<!-- nyxloom-extract: format=… marker=<m> … -->` and NO `[readback marker: …]` line, so a
+# fixture is honest only if it omits the bracket form too. FAKE_EXTRACT_BRACKET_MARKER=1 emits
+# the layout-preset bracket line as well, to keep the second supported shape covered.
+body=$(cat <<'TX'
 ## Goal of the session (anchor -- included once per read-back, never truncated)
 OPERATOR: Controller goal fixture.
 ## Delta since the previous read-back
 fake light+darkness: secret-token-fixture must never appear
-[readback marker: fake-marker-7]
-<!-- nyxloom-extract: format=claude-code marker=fake-marker-7 placement=both -->
 TX
 )
+# EXACTLY ONE marker shape per run, so each shape is witnessed by a document that carries only it:
+# a fixture with both would let the footer satisfy the bracket assertion and vice versa (measured
+# 2026-12-14: a bracket-only mutation passed the bracket witness until the fixture was split).
+if [[ -n ${FAKE_EXTRACT_BRACKET_MARKER:-} ]]; then
+  payload="$body"$'\n[readback marker: fake-marker-7]'
+else
+  payload="$body"$'\n<!-- nyxloom-extract: format=claude-code marker=fake-marker-7 placement=both -->'
+fi
 payload=${payload//fake-marker-7/${FAKE_MARKER:-fake-marker-7}}
 # FAKE_EXTRACT_ECHO_PATTERNS: echo every --redact-pattern value the tool was given,
 # the way nyxloom 0.13.0 does it -- as a placeholder line on success
@@ -222,6 +248,22 @@ contains "$STATE/readback-sess-1-1.md" 'Goal of the session' 'the readback docum
 contains "$ROOT/pc1.out" "session's ORIGINAL goal" 'summariser note asks for the goal'
 contains "$ROOT/pc1.out" 'IN-FLIGHT list' 'summariser note asks for the in-flight list'
 contains "$ROOT/pc1.out" 'readback-sess-1-1.md' 'summariser note names the readback'
+# The FIGURE, not just the phrase. Measured defect 2026-12-14: `estimated_tokens` is a raw token
+# COUNT (len(text)//4) and the note appended `k`, so a 29,770-token readback printed
+# "29770k estimated tokens" -- off by 1000x, in the one line a controller uses to judge whether
+# reading the readback is affordable. Every earlier witness checked only that the phrase
+# 'estimated tokens' appeared, so the unit was never held to its meaning.
+python3 - "$ROOT/pc1.out" "$STATE/readback-sess-1-1.md" <<'PY' || fail 'the printed token figure is not in thousands'
+import re, sys
+out = open(sys.argv[1], encoding="utf-8").read()
+size = len(open(sys.argv[2], encoding="utf-8").read())
+tokens = max(1, size // 4)               # the recorded estimate: a RAW count
+shown = re.search(r"\(([0-9.]+)k estimated tokens\)", out)
+assert shown, "no '<n>k estimated tokens' figure in the summariser note"
+value = float(shown.group(1))
+assert abs(value - tokens / 1000) < 0.1, (value, tokens, size)   # thousands, not the raw count
+assert value < tokens, (shown.group(0), tokens)                 # the 1000x form cannot pass
+PY
 [[ ! -e $STATE/readback-state-sess-1.json ]] || fail 'the readback state landed in the state directory root'
 python3 - "$STATE/hooks/readback-state-sess-1.json" <<'PY' || fail 'readback state did not record the marker (expected under hooks/)'
 import json, sys
@@ -238,6 +280,23 @@ run "$ROOT/pc2.out" pre-compact '{"session_id":"sess-1","transcript_path":"'"$TR
   --state-dir "$STATE" --extract "$BIN/fake-extract"
 [[ -f $STATE/readback-sess-1-2.md ]] || fail 'second pre-compact did not write readback-sess-1-2.md'
 contains "$FAKE_EXTRACT_LOG" '--since fake-marker-7' 'the previous readback marker is used as the cut'
+
+# 2a. BOTH marker shapes are understood, in a session of their own so neither can be satisfied
+# by the other's record. Measured defect 2026-12-14: only `[readback marker: …]` was matched,
+# while the live `--preset readback` document carries the `<!-- nyxloom-extract: … marker=… -->`
+# footer and no bracket line at all. Consequence: every real readback recorded marker: None,
+# SessionStart printed "marker unknown", and the next build was never given `--since` -- each
+# compaction re-extracted the whole session. The fixture above now emits ONLY the footer shape,
+# so case 1 is the footer witness; this case pins the bracket shape so a future cleanup cannot
+# delete support for the layout preset's document.
+FAKE_EXTRACT_BRACKET_MARKER=1 run "$ROOT/pc-bracket.out" pre-compact \
+  '{"session_id":"sess-2","transcript_path":"'"$TRANSCRIPT"'","cwd":"'"$ROOT"'","trigger":"auto"}' \
+  --state-dir "$ROOT/state-bracket" --extract "$BIN/fake-extract"
+python3 - "$ROOT/state-bracket/hooks/readback-state-sess-2.json" <<'PY' || fail 'the bracket marker shape is no longer understood'
+import json, sys
+state = json.load(open(sys.argv[1], encoding="utf-8"))
+assert state["marker"] == "fake-marker-7", state
+PY
 
 # 3. a lost state file cannot re-use a number (highest on disk wins).
 rm -f -- "$STATE/hooks/readback-state-sess-1.json"
@@ -328,6 +387,11 @@ import sys
 text = open(sys.argv[1], encoding="utf-8").read()
 assert len(text) <= 10000, len(text)
 PY
+python3 - "$ROOT/ss.out" <<'PY' || fail 'session-start output exceeds the hook cap'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+assert len(text) <= 10000, len(text)
+PY
 
 # 8. session-start after a FAILED build prints the exact manual command.
 export FAKE_EXTRACT_RC=2
@@ -408,14 +472,23 @@ assert "Context pressure is rising" in ctl_low and "from 200k on, plan a volunta
 assert "compact-resume.sh" not in ctl_low and "FORCED" not in ctl_low and "STOP voluntarily" not in ctl_low, ctl_low
 # 200k INFORM: a voluntary stop for compaction at the next semantic boundary, not yet forced
 assert "[controller] Past 200k:" in ctl_inform and "reach a voluntary stop for compaction" in ctl_inform, ctl_inform
-assert "good compaction point" in ctl_inform and "compact-resume.sh DETACHED on your own pane" in ctl_inform, ctl_inform
+assert "good compaction point" in ctl_inform and "ctl compact --pane" in ctl_inform, ctl_inform
 assert "FORCED" not in ctl_inform and "second reminder" not in ctl_inform, ctl_inform
 # 250k: the same reminder with a stronger urge, and it names the forced yield
 assert "[controller] Past 250k (second reminder, more urgent)" in ctl_urge and "STOP voluntarily" in ctl_urge, ctl_urge
-assert "At 300k a yield is FORCED" in ctl_urge and "compact-resume.sh DETACHED" in ctl_urge, ctl_urge
+assert "At 300k a yield is FORCED" in ctl_urge and "ctl compact --pane" in ctl_urge, ctl_urge
 # 300k: the forced yield, with the grace and what is still allowed
 assert "FORCED YIELD: past 300k. 5 more tool calls pass, then every tool call is DENIED" in ctl_force, ctl_force
-assert "compact-resume launch" in ctl_force and "Write/Edit under the state directory" in ctl_force, ctl_force
+assert "the `ctl compact` call" in ctl_force and "Write/Edit under the state directory" in ctl_force, ctl_force
+# AGC-46: THE WITNESS. The note a session READS at 200k+ must name the ATOMIC verb and its ONE-call
+# form, and must NOT instruct the old helper launch: the path an agent follows is the path the note
+# prints, and the note that printed `launch scripts/controller/compact-resume.sh` produced four
+# separate writes (measured twice by the operator). The helper stays named only as the FALLBACK.
+for text in (ctl_inform, ctl_urge, ctl_force):
+    assert "ctl compact --pane" in text and "--spec -" in text, text
+    assert "ONE call" in text, text
+    assert "launch scripts/controller/compact-resume.sh" not in text, text
+assert "FALLBACK" in ctl_inform and "compact-resume.sh" in ctl_inform, ctl_inform
 # the removed 500k/650k ceilings and the old wording are gone from every controller note
 for text in (ctl_low, ctl_inform, ctl_urge, ctl_force):
     assert "500k" not in text and "650k" not in text and "ceiling" not in text and "set READY" not in text, text
@@ -491,7 +564,8 @@ notes 199999 claude-opus-5-5
 not_contains 'voluntary stop for compaction at the next' 'one token below 200000 is still the low wording' "$ROOT/n.out"
 notes 200000 claude-opus-5-5
 contains "$ROOT/n.out" 'reach a voluntary stop for compaction at the next semantic boundary' 'exactly 200000 INFORMs the controller'
-contains "$ROOT/n.out" 'compact-resume.sh DETACHED' 'the INFORM note names the detached launch'
+contains "$ROOT/n.out" 'ctl compact --pane' 'the INFORM note names the atomic verb in its ONE-call form'
+not_contains 'launch scripts/controller/compact-resume.sh' 'the INFORM note does not instruct the old helper launch' "$ROOT/n.out"
 not_contains 'FORCED' 'the INFORM note does not force' "$ROOT/n.out"
 notes 249999 claude-opus-5-5
 not_contains 'more urgent' 'one token below 250000 is the first reminder' "$ROOT/n.out"
@@ -645,6 +719,48 @@ contains "$ROOT/ro.out" 'write your state file at the next boundary' 'the live c
 not_contains 'OLD-LIST-MARKER' 'an older block is never used' "$ROOT/ro.out"
 not_contains 'RESTART-SECTION-MARKER' 'the list ends where the next section starts' "$ROOT/ro.out"
 not_contains 'PROGRESS-last' 'no plan item id is hard-coded in the hook' "$ROOT/ro.out"
+# A new project role is added to the hook guidance from the same on-disk STATE.md predicate
+# resume-read uses. AGC-41 layer 1: the STATIC rule names no project role any more -- it used to
+# enumerate (platform, core, assay, hostobs, edge, rollback), which is 6 of the 11 roles on disk
+# and reads authoritative while omitting most of them (and omitted agctl, ciu, cmru, truenas,
+# wp-aio). It also said "for platform and assay also .../HANDOFF.md", which resume-read.sh:286
+# contradicts in its own words: "The file decides; there is no list of which topics have a
+# handoff." The only authoritative list left is the DERIVED one, which is measured off disk.
+DERIVED_STATE=$ROOT/state-derived
+mkdir -p "$DERIVED_STATE/brand-new"
+printf 'STATE-BRAND-NEW\n' > "$DERIVED_STATE/brand-new/STATE.md"
+run "$ROOT/derived-role.out" session-start "$MAIN_JSON" --state-dir "$DERIVED_STATE" --extract "$BIN/fake-extract"
+contains "$ROOT/derived-role.out" 'DERIVED PROJECT CONTROLLER roles (from on-disk state)' \
+  'the hook emits its derived project-controller guidance'
+contains "$ROOT/derived-role.out" 'brand-new (vbpub-brand-new)' 'a fresh STATE.md role appears in the derived guidance'
+contains "$ROOT/derived-role.out" 'resume-read.sh <role>' 'the derived controller is told its first read command'
+# AGC-41 layer 1 witness, NEGATIVE half: the STATIC rule must name no project role. Each of these
+# was in the old literal list (or in its "for platform and assay" clause) and every one of them is
+# now spoken only by the DERIVED line, which is measured off disk. Asserting the names are ABSENT
+# from the static rule is what fails against the old text; asserting the derived line exists would
+# pass against it too, because the derived line was already there beside the stale list.
+not_contains 'platform, core, assay, hostobs, edge, rollback' 'the static role rule names no project roles' \
+  "$ROOT/derived-role.out"
+not_contains 'for platform and assay also' 'the static role rule carries no platform/assay handoff carve-out' \
+  "$ROOT/derived-role.out"
+# POSITIVE half, and the one that makes the negative mean something: the SAME run must still carry
+# the derived line and the fresh role. Without this, emptying ROLE_RULE entirely would pass.
+contains "$ROOT/derived-role.out" 'brand-new (vbpub-brand-new)' 'the derived line is the one that names roles'
+# The handover clause must now be stated as the FILE's rule, not a platform/assay list, or the
+# negative above would be satisfied by deleting the guidance instead of correcting it.
+contains "$ROOT/derived-role.out" 'the file decides' 'the static rule states the file-decides rule for HANDOFF slices'
+mkdir -p "$ROOT/outside-role"
+printf 'STATE-OUTSIDE-ROLE\n' > "$ROOT/outside-role/STATE.md"
+ln -s "$ROOT/outside-role" "$DERIVED_STATE/linked-role"
+run "$ROOT/linked-role.out" session-start "$MAIN_JSON" --state-dir "$DERIVED_STATE" --extract "$BIN/fake-extract"
+not_contains 'linked-role (vbpub-linked-role)' 'a symlinked role directory is not advertised by the hook' "$ROOT/linked-role.out"
+contains "$ROOT/linked-role.out" 'brand-new (vbpub-brand-new)' 'a real directory remains in derived guidance beside a symlink'
+NO_DERIVED_STATE=$ROOT/state-no-derived
+mkdir -p "$NO_DERIVED_STATE/brand-new"
+run "$ROOT/no-derived-role.out" session-start "$MAIN_JSON" --state-dir "$NO_DERIVED_STATE" --extract "$BIN/fake-extract"
+not_contains 'brand-new (vbpub-brand-new)' 'a role without STATE.md is not called a controller' "$ROOT/no-derived-role.out"
+not_contains 'DERIVED PROJECT CONTROLLER roles' 'no derived controller line is emitted without a qualifying STATE.md' \
+  "$ROOT/no-derived-role.out"
 mkdir -p "$ROOT/state-ro2"
 printf '## RESUME HERE #3 (no list here)\nFIRST ACTION: none\n' > "$ROOT/state-ro2/HANDOFF.md"
 run "$ROOT/ro2.out" session-start "$MAIN_JSON" --state-dir "$ROOT/state-ro2" --extract "$BIN/fake-extract"
@@ -660,6 +776,32 @@ contains "$ROOT/walk.out" 'WALKUP-MARKER' 'the state directory is found above a 
 CTX_HANDOFF_FILE="$ROOT/state-ro/HANDOFF.md" run "$ROOT/envh.out" session-start "$MAIN_JSON" \
   --state-dir "$ROOT/state-ro2" --extract "$BIN/fake-extract"
 contains "$ROOT/envh.out" 'NEW-LIST-MARKER-ONE' 'CTX_HANDOFF_FILE points the hook at another handover file'
+
+# AGC-41: a session with a ROLE, a state dir and NO handover must be told "no handover yet", and
+# must NEVER be handed the MAIN controller's first action. The fixture is the shape of the real
+# failure (measured 2026-12-16): main's handover carried a hostile FIRST ACTION, and a fresh
+# project controller was told to run it -- another project's gate work.
+# NOTE which file is "main's": for the MAIN role the hook reads `<state>/HANDOFF.md` (the central
+# one), so that is where the hostile main marker goes. Putting it in `<state>/main/HANDOFF.md`
+# would have made the negative assertions pass for the WRONG reason -- the file was never read
+# by anyone. (Measured: the first version of this fixture did exactly that, and the positive
+# control below is what caught it.)
+RO2_STATE=$ROOT/state-agc41
+mkdir -p "$RO2_STATE/brand-new"
+printf '## 2026-12-16T00:00Z — brand-new state\n' > "$RO2_STATE/brand-new/STATE.md"
+printf '## RESUME HERE #2\nFIRST ACTION: HOSTILE-MAIN-FIRST-ACTION isolate another project gate\nREAD FIRST: MAIN-ONLY-MARKER\n' \
+  > "$RO2_STATE/HANDOFF.md"
+# role given as a pi managed-pane alias, which is how a project controller is really named
+CTX_ROLE='' PI_CTL_NAME='vbpub-brand-new' run "$ROOT/agc41.out" session-start "$MAIN_JSON" \
+  --state-dir "$RO2_STATE" --extract "$BIN/fake-extract"
+not_contains 'HOSTILE-MAIN-FIRST-ACTION' 'a project role is not handed MAIN first-action' "$ROOT/agc41.out"
+not_contains 'MAIN-ONLY-MARKER' 'nor main handover READ FIRST list' "$ROOT/agc41.out"
+contains "$ROOT/agc41.out" 'NO HANDOVER YET for brand-new' 'the absence is REPORTED, not substituted'
+contains "$ROOT/agc41.out" "$RO2_STATE/brand-new/HANDOFF.md" 'the report NAMES this role handover path'
+# and the SAME fixture for a main session still reads main material, so the fix did not just silence it
+CTX_ROLE='main' PI_CTL_NAME='' run "$ROOT/agc41-main.out" session-start "$MAIN_JSON" \
+  --state-dir "$RO2_STATE" --extract "$BIN/fake-extract"
+contains "$ROOT/agc41-main.out" 'HOSTILE-MAIN-FIRST-ACTION' 'a main session DOES get main handover first action'
 
 # 10d3. PreCompact tells the summariser how old the handover is and what merged since.
 GREPO=$ROOT/grepo
@@ -744,6 +886,88 @@ python3 - "$ROOT/stop.out" <<'PY' || fail 'the stop marker is not valid JSON'
 import json, sys
 payload = json.load(open(sys.argv[1], encoding="utf-8"))
 assert "ctx" in payload["systemMessage"], payload
+PY
+
+# 12b. the estate digest (AGC-52 step 3): a SESSION subscription delivered batched on the
+#      existing PostToolUse path. The collector runs at most once per bucket; the FIRST
+#      successful collection is a silent baseline (the hook's other witnesses stay silent);
+#      an unchanged estate then says nothing; a changed one says ONE bounded block; and a
+#      collector that cannot deliver says ESTATE FAILED -- silence must be EARNED.
+ESTATE=$ROOT/state-estate
+mkdir -p "$ESTATE"
+python3 "$ROOT/mk.py" "$ROOT/estate.jsonl" 50000
+ESTATE_JSON='{"session_id":"est","transcript_path":"'"$ROOT"'/estate.jsonl","cwd":"'"$ROOT"'","tool_name":"Bash"}'
+estate_call() { # estate_call <out> <now> [more hook args...]; the caller's CTX_ESTATE_CMD applies
+  local out=$1 now=$2
+  shift 2
+  hook post-tool-use "$ESTATE_JSON" --state-dir "$ESTATE" --estate-now "$now" "$@" > "$out"
+}
+cat > "$BIN/fake-estate-change" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_ESTATE_LOG"
+printf 'GATE tests BUDGET_EXCEEDED v1001 6af1201 [x/lane.log] -- UNPROVEN (AGC-51)\n'
+SH
+chmod +x "$BIN/fake-estate-change"
+cat > "$BIN/fake-estate-fail" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_ESTATE_LOG"
+printf 'cannot read the estate root\n' >&2
+exit 7
+SH
+chmod +x "$BIN/fake-estate-fail"
+cat > "$BIN/fake-estate-big" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_ESTATE_LOG"
+for i in $(seq 1 400); do printf 'GATE row %s needs a look [evidence/%s/lane.log]\n' "$i" "$i"; done
+SH
+chmod +x "$BIN/fake-estate-big"
+: > "$FAKE_ESTATE_LOG"
+estate_call "$ROOT/est1.out" 100
+[[ ! -s $ROOT/est1.out ]] || fail 'the first successful collection was not a silent baseline'
+[[ -f $ESTATE/hooks/estate-est-main.json ]] || fail 'the digest state is not <state>/hooks/estate-<session>-<who>.json'
+estate_call "$ROOT/est2.out" 150
+[[ ! -s $ROOT/est2.out ]] || fail 'an unchanged estate inside its bucket spoke'
+[[ $(wc -l < "$FAKE_ESTATE_LOG") -eq 1 ]] || fail 'the digest collector was re-run inside its batch bucket'
+CTX_ESTATE_CMD=$BIN/fake-estate-change estate_call "$ROOT/est3.out" 400
+contains "$ROOT/est3.out" 'GATE tests BUDGET_EXCEEDED' 'a changed estate emits the digest row'
+python3 - "$ROOT/est3.out" <<'PY' || fail 'the digest block is not ONE bounded PostToolUse additionalContext'
+import json, sys
+payload = json.load(open(sys.argv[1], encoding="utf-8"))
+output = payload["hookSpecificOutput"]
+assert output["hookEventName"] == "PostToolUse", payload
+text = output["additionalContext"]
+assert len(text) <= 9000, len(text)
+assert "BUDGET_EXCEEDED" in text, text
+PY
+estate_call "$ROOT/est4.out" 401
+[[ ! -s $ROOT/est4.out ]] || fail 'the changed digest spoke again inside its bucket'
+CTX_ESTATE_CMD=$BIN/fake-estate-fail estate_call "$ROOT/est5.out" 700
+contains "$ROOT/est5.out" 'ESTATE FAILED' 'a collector failure is spoken, never silent'
+contains "$ROOT/est5.out" 'exited 7' 'the FAILED line names the failure it saw'
+CTX_ESTATE_CMD=$BIN/fake-estate-fail estate_call "$ROOT/est6.out" 701
+[[ ! -s $ROOT/est6.out ]] || fail 'the same collector failure was repeated inside its bucket'
+CTX_ESTATE_CMD=$ROOT/no-such-collector estate_call "$ROOT/est7.out" 1200
+contains "$ROOT/est7.out" 'ESTATE FAILED' 'an unrunnable collector is a distinct failure, spoken'
+CTX_ESTATE_CMD=$BIN/fake-estate-big estate_call "$ROOT/est8.out" 1400
+contains "$ROOT/est8.out" 'GATE row 1 needs a look' 'the bounded digest still carries its first rows'
+contains "$ROOT/est8.out" 'truncated at the hook cap' 'an oversized digest is bounded, not passed whole'
+python3 - "$ROOT/est8.out" <<'PY' || fail 'the oversized digest was not bounded to the hook cap'
+import json, sys
+text = json.load(open(sys.argv[1], encoding="utf-8"))["hookSpecificOutput"]["additionalContext"]
+assert len(text) <= 9000, len(text)
+PY
+# the DEFAULT collector argv is derived from PATH, never a second literal default.
+python3 - "$HOOKS" <<'PY' || fail 'the default collector argv is not agctl estate --digest'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("ctx_hooks", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+os.environ.pop("CTX_ESTATE_CMD", None)
+_, args = module.options(["post-tool-use"])
+args.estate_cmd = None
+module.shutil.which = lambda name: f"/fake/bin/{name}" if name == "agctl" else None
+argv, why = module.estate_command(args)
+assert argv == ["/fake/bin/agctl", "estate", "--digest"], (argv, why)
 PY
 
 # 13. no raise: garbage stdin, an unknown mode and a bad flag all exit 0.
@@ -1020,10 +1244,33 @@ mkdir -p "$SOLO/.controller-state"
 printf '%s' "$SOLO_JSON" | CTX_STATE_DIR='' python3 "$SOLO/scripts/controller/hooks/ctx-hooks.py" post-tool-use > "$ROOT/solo2.out" 2>&1 \
   || fail 'the script-repo fallback failed'
 [[ -f $SOLO/.controller-state/hooks/hook-log.jsonl ]] || fail 'the script repo state directory was not used'
+
+# 17b. The readback budgets are DERIVATIONS of the policy beside the hook, not
+# literals in it: an edit to the policy must move what the extract is asked for.
+# The solo tree is a real copy with its own policy file, so editing THAT one
+# cannot affect the real checkout this test runs from.
+python3 - "$SOLO/scripts/controller/context-policy.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+with open(path, encoding="utf-8") as source:
+    document = json.load(source)
+document["controller"]["readback_budget_tokens"] = 41000
+document["controller"]["readback_tail_prose_tokens"] = 7000
+with open(path, "w", encoding="utf-8") as target:
+    json.dump(document, target, indent=2)
+PY
+: > "$FAKE_EXTRACT_LOG"
+printf '%s' "$SOLO_JSON" | CTX_STATE_DIR='' python3 "$SOLO/scripts/controller/hooks/ctx-hooks.py" pre-compact \
+  --state-dir "$ROOT/state-solo3" --extract "$BIN/fake-extract" > "$ROOT/solo3.out" 2>&1 \
+  || fail 'a pre-compact build from the solo tree failed'
+contains "$FAKE_EXTRACT_LOG" '--budget-tokens 41000' \
+  'the readback budget follows the policy file, not a literal in the hook'
+contains "$FAKE_EXTRACT_LOG" '--tail-prose-tokens 7000' \
+  'the prose tail follows the policy file, not a literal in the hook'
 [[ ! -e $ROOT/elsewhere/.controller-state ]] || fail 'the hook wrote under the cwd'
 
 # 18. pre-tool-use, the forced yield: 5 grace calls from 300k, then every call is denied except the
-#     handover itself (Write/Edit under the state dir or plan.yaml, the compact-resume launch).
+#     handover itself (Write/Edit under the state dir or plan.yaml, the atomic `ctl compact` call).
 PT=$ROOT/state-pt
 mkdir -p "$PT"
 python3 "$ROOT/mk.py" "$ROOT/pt-hi.jsonl" 300000
@@ -1040,7 +1287,7 @@ import json, sys
 out = json.load(open(sys.argv[1], encoding="utf-8"))["hookSpecificOutput"]
 assert out["hookEventName"] == "PreToolUse" and out["permissionDecision"] == "deny", out
 text = out["permissionDecisionReason"]
-for needle in ("FORCED YIELD", "300k", "5-call grace", "write the handover", "scripts/controller/compact-resume.sh",
+for needle in ("FORCED YIELD", "300k", "5-call grace", "COMPOSE the handover TEXT", "scripts/controller/compact-resume.sh",
                "DETACHED", "end the turn"):
     assert needle in text, (needle, text)
 PY
@@ -1072,6 +1319,50 @@ pt "$ROOT/pt-hi.jsonl" s1 Edit '{"file_path":"'"$PT"'/handovers/vbpub-x-successo
 is_allowed || fail 'an Edit of a handover file was denied'
 pt "$ROOT/pt-hi.jsonl" s1 Write '{"file_path":"'"$ROOT"'/plan.yaml","content":"x"}'
 is_allowed || fail 'a plan.yaml sync was denied'
+# 18a. the ONE plan file a NON-main role may write (AGC-43). Witness of the incident: the allow-list
+#      permitted `<repo>/plan.yaml` for EVERY role, so a project controller following the handover
+#      skill's bare `plan.yaml` wrote MAIN's plan. The role comes from CTX_ROLE (or a managed pane's
+#      PI_CTL_NAME): the hook JSON carries no role, and the derivation itself lives in plan_path(),
+#      the same function resume-read.sh asks through `plan-path`.
+pt_as() { # pt_as <role|PI:alias> <tool> <file_path>: pt() in a named role
+  local carrier=$1 tool=$2 path=$3
+  local payload='{"session_id":"s1","transcript_path":"'"$ROOT"'/pt-hi.jsonl","cwd":"'"$ROOT"'","tool_name":"'"$tool"'","tool_input":{"file_path":"'"$path"'","content":"x"}}'
+  if [[ $carrier == PI:* ]]; then
+    printf '%s' "$payload" | PI_CTL_NAME=${carrier#PI:} python3 "$HOOKS" pre-tool-use --state-dir "$PT" > "$ROOT/pt.out" 2>&1
+  else
+    printf '%s' "$payload" | CTX_ROLE=$carrier python3 "$HOOKS" pre-tool-use --state-dir "$PT" > "$ROOT/pt.out" 2>&1
+  fi
+}
+mkdir -p "$PT/proj"
+pt_as proj Write "$PT/proj/plan.yaml"
+is_allowed || fail 'a project role was denied its OWN plan file'
+pt_as PI:vbpub-proj Write "$PT/proj/plan.yaml"
+is_allowed || fail 'a managed pane PI_CTL_NAME alias was denied its own plan file'
+# The MAIN controller is addressed by two names (`main` and the long MAIN_CONTROLLER_DEFAULT), and
+# the long one must resolve to main too: a pane carrying it would otherwise be denied main's own
+# plan at exactly the forced yield the allow-list exists for.
+pt_as PI:vbpub-main-controller Write "$ROOT/plan.yaml"
+is_allowed || fail 'the main controller long name (vbpub-main-controller) was denied MAIN plan'
+pt_as proj Write "$ROOT/plan.yaml"
+is_denied || fail 'a project role was allowed to write MAIN plan'
+contains "$ROOT/pt.out" "$ROOT/plan.yaml" 'the refusal names the plan file it refused'
+contains "$ROOT/pt.out" "$PT/proj/plan.yaml" 'the refusal names the role OWN plan path'
+# The EXACT sentence, not a substring the generic allow-list phrase also carries ("... and of <own>"):
+# a witness another clause can satisfy cannot tell which clause produced it (CTL-126 #3).
+contains "$ROOT/pt.out" "Your own plan file is $PT/proj/plan.yaml (role proj, from CTX_ROLE)" \
+  'the refusal says WHICH file is the role own, and where the role came from'
+# Reading main's plan is NOT writing it: a project controller may check what main is doing.
+pt_as proj Read "$ROOT/plan.yaml"
+is_allowed || fail 'a project role was denied a READ of main plan'
+pt_as proj Write "$PT/other-role/plan.yaml"
+# KNOWN AND ACCEPTED (the state directory is a writable root, per the brief): a role that names
+# another role's `<state>/<other>/plan.yaml` is inside the state directory the handover writes
+# need. The defect this fixes is the DEFAULT path: the skill's bare `plan.yaml` resolved to
+# main's, outside the state directory. Recorded here so the residual is a decision, not a hole.
+is_allowed || fail 'another role plan UNDER the state dir was denied (the state root is a root by design)'
+pt_as proj Write "$ROOT/plan.yml"
+is_denied || fail 'a .yml spelling of main plan was allowed'
+contains "$ROOT/pt.out" 'NOT your plan file' 'the refusal says the named plan is not the role own'
 pt "$ROOT/pt-hi.jsonl" s1 Write '{"file_path":"'"$ROOT"'/src/code.py","content":"x"}'
 is_denied || fail 'a write outside the state directory was allowed'
 pt "$ROOT/pt-hi.jsonl" s1 Write '{"file_path":"'"$PT"'/../src/escape.md","content":"x"}'
@@ -1104,8 +1395,37 @@ for launch in \
 done
 # the deny reason carries a copy-paste template with the state dir in it (H1)
 pt "$ROOT/pt-hi.jsonl" s1 Bash '{"command":"ls"}'
-is_denied_with "$LAUNCH_SCRIPT" "$PT/compact-guidance.txt" "under the state dir" "ONE bare command" \
+is_denied_with "$LAUNCH_SCRIPT" "$PT/compact-guidance.txt" "under the state dir" "ONE payload" \
   || fail 'the deny reason does not carry the launch template of H1'
+contains "$ROOT/pt.out" "ctl compact --pane" 'the deny reason names the ATOMIC verb, not only the superseded helper'
+contains "$ROOT/pt.out" "--spec -" 'the deny reason carries the ONE-call form'
+contains "$ROOT/pt.out" "FALLBACK" 'the deny reason keeps the helper as the FALLBACK, not as the instruction'
+# --- CTL-140: a message that RECOMMENDS a command must be shown to pass its OWN gate ---------------
+# Operator-reported 2026-12-18: a wp-aio controller at 314k context was denied, tried to build the
+# payload in /tmp (denied), then wrote the handover BY HAND and ended the turn with NO `ctl compact`
+# and NO helper launched. The message was the defect: it printed `--guidance … --prompt …` inline, so
+# it read as "supply these two files", and it told the agent its scratchpad dir passes WITHOUT saying
+# where that is. An agent that does not know the path guesses /tmp -- which is denied.
+#
+# The counterfactual discipline (`counterfactual-must-mirror-the-advice`): take the command the
+# message PRINTS and drive it through the same allow-list the message's own deny uses. If the advice
+# cannot pass the gate, the advice is wrong no matter how reasonable it reads.
+contains "$ROOT/pt.out" 'are bare file names' 'the verb writes them, not the agent'
+contains "$ROOT/pt.out" 'nothing needs to exist beforehand' 'the two names are OUTPUT targets'
+contains "$ROOT/pt.out" 'you create NO file' 'the payload is STDIN; the agent writes no file'
+contains "$ROOT/pt.out" 'DO NOT WRITE' 'the compose-the-text instruction contradicts a file write'
+contains "$ROOT/pt.out" 'REPLACED and anything you leave' 'STATE is replaced whole, so omission is loss'
+contains "$ROOT/pt.out" 'NEXT number' 'a re-applied block number is refused; the message says so'
+# The scratchpad is NAMED when the harness supplies it, so the permission is usable.
+scratch_pt() { # scratch_pt [scratchpad json value]: deny reason in $ROOT/pt.out for a denied call
+  local sc=${1:-'"'"$ROOT/scratch"'"'}
+  printf '%s' '{"session_id":"s1","transcript_path":"'"$ROOT/pt-hi.jsonl"'","cwd":"'"$ROOT"'","scratchpad_dir":'"$sc"',"tool_name":"Bash","tool_input":{"command":"ls"}}' \
+    | python3 "$HOOKS" pre-tool-use --state-dir "$PT" > "$ROOT/pt.out" 2>&1
+}
+scratch_pt
+contains "$ROOT/pt.out" "$ROOT/scratch" 'the deny reason NAMES the scratchpad dir it grants'
+scratch_pt 'null'
+contains "$ROOT/pt.out" 'NOT supplied by this harness' 'a harness without a scratchpad is told it needs none'
 # shellcheck disable=SC2016
 for bad in \
   "$LAUNCH_SCRIPT %13 g p l; rm -rf /x" \
@@ -1133,6 +1453,58 @@ for chained in \
   pt "$ROOT/pt-hi.jsonl" s1 Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$chained")"
   is_denied || fail "a lone '&' chained a second command past the allow-list: $chained"
 done
+# 18c. THE ATOMIC VERB AT THE FORCED YIELD (AGC-46). The pressure note and the deny reason both
+#      instruct `ctl compact --spec`; if that call were refused while the FIVE-CALL ritual it replaces
+#      (four Writes + the old helper) stayed allowed, the allow-list would invert the intent it exists
+#      for. The verb's payload is a HEREDOC and its body is a handover -- markdown that quotes shell
+#      commands, so it carries `;`, `|`, `$(...)` and backticks -- and the body is DATA: scanning it
+#      as command text would deny the call for its own CONTENT.
+COMPACT_VERB=$(python3 - "$HOOKS" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("ctx_hooks", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(Path(module.controller_dir()) / "ctl")
+PY
+)
+is_allowed_command() { # is_allowed_command <label> <command>
+  pt "$ROOT/pt-hi.jsonl" s1 Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$2")"
+  is_allowed || fail "the atomic verb was DENIED at the forced yield ($1): $2"
+}
+is_denied_command() { # is_denied_command <label> <command>: a deny, never allowed
+  pt "$ROOT/pt-hi.jsonl" s1 Bash "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$2")"
+  is_denied || fail "a Bash call the allow-list must refuse was allowed ($1): $2"
+}
+# A handover body as a real one looks: a control operator, a pipe, a substitution and a backtick.
+# shellcheck disable=SC2016 # FIXTURE text on purpose: a real handover quotes these, unexpanded.
+HB='## RESUME HERE #4'$'\n''run `date -u`; git log | head -3; $(id)'
+verb_spec="$COMPACT_VERB compact --pane %13 --state-dir $PT --guidance compact-guidance.txt --prompt compact-prompt.txt --spec -"
+is_allowed_command 'a --spec file on STDIN' "$verb_spec < $PT/spec.md"
+is_allowed_command 'a QUOTED heredoc whose body is a handover' "$verb_spec <<'SPEC'"$'\n'"=== HANDOVER ==="$'\n'"$HB"$'\n''SPEC'
+is_allowed_command 'setsid nohup with one trailing & on its own line' "setsid nohup $verb_spec <<'SPEC'"$'\n''body'$'\n''SPEC'$'\n''&'
+is_allowed_command 'the ctl-compact.py backend spelled directly' "$COMPACT_VERB-compact.py --pane %13 --state-dir $PT --spec -"
+# CTL-140, the counterfactual: the message's OWN printed verb, in the form a real handover uses, must
+# pass the allow-list that the message's deny applies. If it did not, the advice would be refused by
+# the gate that gives the advice -- and the agent is left to invent a workaround at 300k context.
+is_allowed_command 'the PRINTED --spec - form, with NO pre-created output files' \
+  "$verb_spec <<'SPEC'"$'\n''=== HANDOVER ==='$'\n'"$HB"$'\n''=== GUIDANCE ==='$'\n'''$'\n''=== PROMPT ==='$'\n''FIRST ACTION: x'$'\n''=== STATE ==='$'\n''s'$'\n''SPEC'
+# `ctl` takes GLOBAL flags BEFORE the verb (`ctl -H claude compact …` is in ctl's own usage line),
+# so the allow-list must skip them to the verb word rather than require the verb in position 1: a
+# deny that also refuses a legitimate spelling of the command it exists to permit protects nothing.
+is_allowed_command 'the -H spelling of the verb' "$COMPACT_VERB -H claude compact --pane %13 --state-dir $PT --guidance compact-guidance.txt --prompt compact-prompt.txt --spec - <<'SPEC'"$'\n''body'$'\n''SPEC'
+is_allowed_command 'the -r spelling of the verb' "$COMPACT_VERB -r implementer compact --pane %13 --state-dir $PT --spec -"
+is_allowed_command 'a -- separator before the verb' "$COMPACT_VERB -- compact --pane %13 --state-dir $PT --spec -"
+# The other direction, and the one that matters most: what the hook STEERS AWAY FROM. A raw Bash
+# heredoc write of the handover (four of these were the observed ritual) is DENIED, and the same
+# content through the verb is ALLOWED. A chained command and a non-compact verb stay refused.
+is_denied_command 'a raw Bash heredoc write of HANDOFF.md' "cat >> $PT/HANDOFF.md <<'EOF'"$'\n'"$HB"$'\n''EOF'
+is_denied_command 'a second command chained after the verb' "$verb_spec < $PT/spec.md ; rm -rf $ROOT/victim"
+is_denied_command 'a non-compact ctl verb' "$COMPACT_VERB restart -H claude --compact"
+is_denied_command 'a non-compact ctl verb behind a GLOBAL flag' "$COMPACT_VERB -H claude restart --compact"
+is_denied_command 'ctl help, which is a flag not a verb' "$COMPACT_VERB --help"
+is_denied_command 'an UNQUOTED heredoc whose body expands' "$verb_spec <<SPEC"$'\n'"\$(id)"$'\n''SPEC'
+is_denied_command 'an unterminated heredoc' "$verb_spec <<'SPEC'"$'\n''no terminator'
 # The H1 allow-list: what an interactive controller really needs once the grace is used. Read is a
 # READ-ONLY pass (the harness refuses an Edit of a file this conversation did not Read, and
 # resume-read.sh prints HANDOFF.md through a Bash call, so no Read is registered for it).
@@ -1218,6 +1590,121 @@ contains "$ROOT/pt.out" '"permissionDecision": "deny"' 'CTX_FORCE_GRACE=0 did no
 contains "$ROOT/pt.out" '0-call grace' 'the deny names the configured grace'
 CTX_FORCE_AT=350000 pt "$ROOT/pt-hi.jsonl" s8 Bash '{"command":"ls"}'
 is_allowed || fail 'CTX_FORCE_AT did not move the forced yield'
+
+# 18c. the tmux host-server guard: a Paned Bash tool inherits $TMUX (the cockpit's default
+#      server), so TMUX_TMPDIR is not isolation; destructive verbs are refused unless the lab
+#      or an explicit socket is used. This is the 2026-12-13T14:57:16Z incident (the probe
+#      `TMUX_TMPDIR=... tmux kill-server` killed every session in the devcontainer).
+guard_json() { python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$1"; }
+guard_call() { # guard_call <command> [extra pt args]
+  local command=$1
+  shift
+  pt "$ROOT/pt-lo.jsonl" s-guard Bash "$(guard_json "$command")" "$@"
+}
+guard_denied() { # guard_denied <needle>: the reason is a PreToolUse deny naming the needle
+  python3 - "$ROOT/pt.out" "$1" <<'PY'
+import json, sys
+out = json.load(open(sys.argv[1], encoding="utf-8"))["hookSpecificOutput"]
+assert out["hookEventName"] == "PreToolUse" and out["permissionDecision"] == "deny", out
+assert sys.argv[2] in out["permissionDecisionReason"], out["permissionDecisionReason"]
+PY
+}
+guard_call 'tmux kill-server'
+guard_denied 'lab.sh run' || fail 'the tmux kill-server guard did not deny the default server'
+# shellcheck disable=SC2016 # the fixture carries a literal $S
+guard_call 'TMUX_TMPDIR=$S tmux list-panes -t %1'
+guard_denied 'NOT isolation' || fail 'TMUX_TMPDIR was accepted as a private server (the 2026-12-13 shape)'
+# shellcheck disable=SC2016 # the fixture carries a literal $S
+guard_call 'TMUX_TMPDIR=$S tmux kill-server'
+guard_denied 'NOT isolation' || fail 'TMUX_TMPDIR + kill-server was not treated as the host server'
+guard_call 'tmux kill-session'
+guard_denied 'bare' || fail 'a bare tmux kill-session was allowed'
+guard_call "bash -c 'tmux kill-server'"
+guard_denied 'kill-server' || fail 'a -c-wrapped tmux kill-server was allowed'
+# a wrapper must not hide the verb: sudo/env/xargs and a shell -c payload all keep
+# tmux+kill-server in one segment.
+guard_call 'sudo tmux kill-server'
+guard_denied 'lab.sh run' || fail 'sudo hid tmux kill-server'
+guard_call 'env tmux kill-server'
+guard_denied 'lab.sh run' || fail 'env hid tmux kill-server'
+guard_call 'xargs tmux kill-server'
+guard_denied 'lab.sh run' || fail 'xargs hid tmux kill-server'
+# a reader is not an executor: echo/grep/rg of the words pass
+guard_call 'echo "tmux kill-server"'
+is_allowed || fail 'echoing the words was denied'
+guard_call "rg -n 'tmux kill-server' docs"
+is_allowed || fail 'searching for the words was denied'
+guard_call "bash -c 'grep kill-server notes'"
+is_allowed || fail 'a shell -c grep without tmux was denied'
+guard_call 'docker exec lab tmux kill-server'
+is_allowed || fail 'a command targeting another environment was denied'
+# the harness-facing CLI (pi) uses the same policy
+printf '%s' '{"command":"tmux kill-server"}' | python3 "$HOOKS" tmux-guard > "$ROOT/tg-cli-deny.out" \
+  || fail 'the tmux-guard CLI failed'
+contains "$ROOT/tg-cli-deny.out" '"block": true' 'the tmux-guard CLI did not block kill-server'
+printf '%s' '{"command":"tmux list-panes"}' | python3 "$HOOKS" tmux-guard > "$ROOT/tg-cli-allow.out" \
+  || fail 'the tmux-guard CLI failed on an allowed command'
+contains "$ROOT/tg-cli-allow.out" '"block": false' 'the tmux-guard CLI blocked a read-only probe'
+guard_call 'tmux kill-server' --session-kind spawned
+guard_denied 'lab.sh run' || fail 'a spawned session bypassed the tmux guard'
+guard_call 'tmux kill-session -t vbpub-lab'
+is_allowed || fail 'a targeted tmux kill-session was denied'
+guard_call 'tmux new-window -n agctl '"'"'CLAUDE_OD_ACCOUNT=volker claude-od --resume x'"'"''
+is_allowed || fail 'a tmux window creation was denied'
+guard_call 'tmux list-panes -t %1'
+is_allowed || fail 'a read-only tmux probe was denied'
+guard_call 'pgrep -af tmux'
+is_allowed || fail 'a process search was denied'
+guard_call "scripts/controller/lab.sh run -- bash -c 'tmux kill-server'"
+is_allowed || fail 'the lab wrapper was denied'
+guard_call 'env -u TMUX tmux -L probe kill-server'
+is_allowed || fail 'an explicit private socket was denied'
+guard_call 'tmux -L probe kill-server'
+is_allowed || fail 'an explicit -L socket was denied'
+contains "$PT/hooks/hook-log.jsonl" '"ev": "tmux-deny"' 'a tmux deny is logged'
+
+# 18d. a denied call is RECORDED by the hook itself as ONE content-free blocked-call line
+#      (which the digest reports), it is never auto-approved, and the command's own text
+#      never reaches the record or the output (decision 2.5, AGC-52 step 5).
+BLOCKED=$ROOT/state-blocked
+mkdir -p "$BLOCKED"
+printf '%s' '{"session_id":"sb","transcript_path":"'"$ROOT"'/pt-lo.jsonl","cwd":"'"$ROOT"'","tool_name":"Bash","tool_input":{"command":"tmux kill-server # CANARY-7f3a"}}' \
+  | python3 "$HOOKS" pre-tool-use --state-dir "$BLOCKED" > "$ROOT/blocked.out" 2>&1 \
+  || fail 'a denied call failed the hook'
+contains "$ROOT/blocked.out" '"permissionDecision": "deny"' 'the blocked call must stay denied'
+not_contains '"permissionDecision": "allow"' 'a blocked call is never auto-approved' "$ROOT/blocked.out"
+not_contains 'CANARY-7f3a' 'the denied command text never reaches the hook output' "$ROOT/blocked.out"
+python3 - "$BLOCKED/hooks/hook-log.jsonl" <<'PY' || fail 'a denied call did not record exactly one content-free blocked-call line'
+import json, sys
+records = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+blocked = [record for record in records if record.get("ev") == "blocked-call"]
+assert len(blocked) == 1, blocked
+record = blocked[0]
+assert record.get("tool") == "Bash", record
+assert set(record) <= {"ev", "tool", "reason", "t"}, record
+assert "CANARY-7f3a" not in json.dumps(record), record
+assert len(record.get("reason", "")) <= 160, record
+PY
+# the forced-yield deny records too, and its record carries no tool input either.
+FORCEB=$ROOT/state-forceb
+mkdir -p "$FORCEB"
+python3 "$ROOT/mk.py" "$ROOT/forceb.jsonl" 300000
+forceb_call() { # forceb_call <command>: one pre-tool-use in its own state dir
+  python3 -c 'import json, sys; print(json.dumps({"session_id": "fb", "transcript_path": sys.argv[1], "cwd": sys.argv[2], "tool_name": "Bash", "tool_input": {"command": sys.argv[3]}}))' \
+    "$ROOT/forceb.jsonl" "$ROOT" "$1" \
+    | python3 "$HOOKS" pre-tool-use --state-dir "$FORCEB" > "$ROOT/forceb.out" 2>&1 \
+    || fail 'a pre-tool-use call failed the hook'
+}
+for i in 1 2 3 4 5 6; do forceb_call "ls # CANARY-fb-$i"; done
+contains "$ROOT/forceb.out" '"permissionDecision": "deny"' 'the forced-yield deny did not fire'
+python3 - "$FORCEB/hooks/hook-log.jsonl" <<'PY' || fail 'the forced-yield deny recorded no content-free blocked call'
+import json, sys
+records = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+blocked = [record for record in records if record.get("ev") == "blocked-call"]
+assert len(blocked) == 1, blocked
+assert blocked[0].get("tool") == "Bash", blocked[0]
+assert "CANARY-fb" not in json.dumps(blocked[0]), blocked[0]
+PY
 
 # 18a. M2/L1: the fill is never read from the pre-compaction tail, and the grace count of the
 #      fill band that ended is dropped by pre-compact and by session-start.
@@ -1526,4 +2013,71 @@ assert state["dropped"] == ["--tail-prose-tokens", "--goal-file"], state
 PY
 unset FAKE_EXTRACT_OFFERS
 
-echo 'PASS controller ctx hooks: readback build, marker, numbering, failure, timeout, subagent, 200/250/300k ladder, forced yield, prune, extract option probe'
+#  22. COST (INFORMATIONAL, never an assertion). AGC-52 decision section 5 makes the digest's
+#      per-call cost a DESIGN constraint, because the hook runs on EVERY tool call, so the figure
+#      is MEASURED here on this lane's own host and printed for the report. Nothing below asserts
+#      a duration: a test whose verdict depends on host speed or load is a test that lies.
+cost_ms() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.0f", (b - a) * 1000 }'; }
+cost_probe() { # cost_probe <label> <command...>: one measured line on stderr, never a verdict
+  local label=$1 start=$EPOCHREALTIME end
+  shift
+  "$@" > /dev/null 2>&1
+  end=$EPOCHREALTIME
+  printf 'COST %s: %s ms\n' "$label" "$(cost_ms "$start" "$end")" >&2
+}
+COSTSTATE=$ROOT/state-cost
+mkdir -p "$COSTSTATE"
+python3 "$ROOT/mk.py" "$ROOT/cost.jsonl" 50000
+COST_JSON='{"session_id":"cost","transcript_path":"'"$ROOT"'/cost.jsonl","cwd":"'"$ROOT"'"}'
+cost_hook() { printf '%s' "$COST_JSON" | python3 "$HOOKS" post-tool-use --state-dir "$COSTSTATE" "${@}" > /dev/null 2>&1; }
+# the ships-every-call path: the collector result is cached, so this is a state read plus a
+# string compare. The first call pays the collection; the second is the steady state.
+cost_hook --estate-now 10
+cost_hook --estate-now 20
+cost_probe 'hook post-tool-use, collector cached (the per-call path)' cost_hook --estate-now 21
+cost_probe 'hook post-tool-use, collector refresh (once per bucket)' cost_hook --estate-now 4000
+# the collector itself, on this lane's synthetic estate (no git root, no gate records): a FLOOR
+# for the real cost, which the backlog measures at ~1.4 s for `estate --header` over 4358 gate
+# dirs. `python3 -m agctl` is the same reader the derived `agctl estate --digest` runs.
+# run-suite.sh's REPO_ROOT is not exported, so this derives the same checkout from this file's
+# own location instead of depending on a parent's shell variable.
+WT_ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd -P)
+COST_PY=python3
+if PYTHONPATH="$WT_ROOT/agctl/src:$WT_ROOT/libraries/cli-extended/src" "$COST_PY" -m agctl estate --digest \
+    > /dev/null 2>&1; then
+  COST_ENV=(env PYTHONPATH="$WT_ROOT/agctl/src:$WT_ROOT/libraries/cli-extended/src" "$COST_PY" -m agctl)
+  cost_probe 'collector python3 -m agctl estate --digest (synthetic estate)' \
+    "${COST_ENV[@]}" estate --digest
+else
+  printf 'COST collector: not measured (python3 -m agctl is unavailable in this lane)\n' >&2
+fi
+
+echo 'PASS controller ctx hooks: readback build, marker, numbering, failure, timeout, subagent, 200/250/300k ladder, forced yield, prune, extract option probe, estate digest delivery, blocked-call record'
+# review: `env -u TMUX` alone is NOT isolation; without -L/-S tmux falls back to
+# the same default socket, which is this cockpit's server.
+guard_call 'env -u TMUX tmux kill-server'
+guard_denied 'kill-server' || fail 'env -u TMUX reached the default server'
+guard_call 'env -u TMUX tmux -L lab1 kill-server'
+is_allowed || fail 'an explicit private socket was denied'
+# review: the lab exemption is anchored and segment-scoped; a reader cannot
+# execute through substitution, backticks, find -exec or rg --pre; a single `&`
+# is a segment boundary.
+guard_call 'scripts/controller/lab.sh run -- true; tmux kill-server'
+guard_denied 'kill-server' || fail 'a lab segment exempted a following kill-server'
+guard_call 'tmux kill-server # lab.sh run'
+guard_denied 'kill-server' || fail 'a lab comment exempted kill-server'
+# shellcheck disable=SC2016 # the fixture carries a literal $(...)
+guard_call 'echo $(tmux kill-server)'
+guard_denied 'kill-server' || fail 'command substitution bypassed the reader rule'
+# shellcheck disable=SC2016 # the fixture carries literal backticks
+guard_call 'echo `tmux kill-server`'
+guard_denied 'kill-server' || fail 'backticks bypassed the reader rule'
+guard_call "find . -exec tmux kill-server {} \\;"
+guard_denied 'kill-server' || fail 'find -exec bypassed the reader rule'
+guard_call "rg --pre 'tmux kill-server' ."
+guard_denied 'kill-server' || fail 'rg --pre bypassed the reader rule'
+guard_call 'true & tmux kill-server'
+guard_denied 'kill-server' || fail 'a single & hid the verb'
+# shellcheck disable=SC2016 # the fixture carries a literal $(...)
+guard_call 'scripts/controller/lab.sh run -- echo $(tmux kill-server)'
+guard_denied 'kill-server' || fail 'a lab prefix hid an outer command substitution'

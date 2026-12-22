@@ -1,10 +1,17 @@
 # Copy to $CONTROLLER_HOME/remote-gate-weights.tsv (or point CONTROLLER_REMOTE_WEIGHTS_FILE at it).
-# <project-dir>:<lane><TAB><measured peak MiB of the lane container (or slice) on the gate worker>
-# remote-gate.sh weighs a lane as min(declared resources.memory, measured peak * 1.15); the weight, rounded up to
-# whole slots (budget / slots MiB each), is how many of the worker's flock slots the lane takes.
+# <project-dir>:<lane><TAB><measured peak MiB of the lane container (or slice) on the gate worker>[<TAB><measured CPU cores>]
+# remote-gate.sh weighs a lane on TWO resources:
+#   memory: min(declared resources.memory, measured peak * 1.15), rounded up to whole slots (budget / slots MiB each);
+#   CPU:    the optional THIRD column below, else the project's COMMITTED run-gate.footprint.json at the judged commit
+#           (lanes.<lane>.cpu_cores.avg_median, falling back to max), rounded up to whole slots (cpus / slots cores each).
+# The lane takes max(memory slots, cpu slots). Declared resources.cpus is NEVER used: it is the environment cap every
+# lane shares and it overstates real demand about 3x. A lane with no CPU measurement adds no CPU term, and the
+# admission line prints `cpu unmeasured (...)` rather than a silent zero.
+# Set the third column from your own measurement of this host's lane (docker stats, or a footprint run); leave it out
+# to use the committed manifest.
 # R2-class lanes (r2, mutation, self-qualification*, campaign) are deliberately NOT listed: their weight is the declared
 # cap (workers grow over a long run). An unlisted, undeclared lane takes one slot (two for an R2-class name).
 # Lines starting with # and blank lines are ignored. The numbers below are examples, not measurements to rely on.
-project-a:r1	997
-project-b:selftest	1073
-project-c:tooling-tests	567
+project-a:r1	997	0.9
+project-b:selftest	1073	1.4
+project-c:tooling-tests	567	0.5

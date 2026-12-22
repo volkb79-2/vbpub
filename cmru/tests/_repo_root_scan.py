@@ -64,15 +64,32 @@ def module_has_skip_marker(source: str) -> bool:
     return False
 
 
+def _ancestor_expansion(node: ast.AST) -> bool:
+    """True when an expression expands the full ``Path.parents`` sequence."""
+    indexed = {
+        id(child.value)
+        for child in ast.walk(node)
+        if isinstance(child, ast.Subscript)
+    }
+    return any(
+        isinstance(base, ast.Attribute)
+        and base.attr == "parents"
+        and id(base) not in indexed
+        for base in ast.walk(node)
+    )
+
+
 def _ancestor_walk(node: ast.AST) -> bool:
     """True when a loop iterable enumerates the directories above a path.
 
-    ``for root in (*project.parents, cwd, *cwd.parents)`` reads a file below
-    whichever ancestor happens to hold it, so the components after ``root`` are
-    literal but the root is not (``tests/conftest.py`` locates the estate test
-    policy that way). Treated as an unknown component rather than as a fixed
-    path, so the closure rule asks for the file instead of inventing one.
+    An ancestor candidate loop reads a file below whichever parent happens to
+    hold it, so the components after that candidate are literal but its root is
+    not. This covers direct tuple loops and a named conditional tuple such as
+    the reference hook's ``(origin, *origin.parents)``. The root is treated as
+    unknown rather than fixed, so the closure rule asks for the required tail.
     """
+    if _ancestor_expansion(node):
+        return True
     for element in getattr(node, "elts", [node]):
         base = element.value if isinstance(element, ast.Starred) else element
         if isinstance(base, ast.Attribute) and base.attr in _ANCESTOR_ATTRIBUTES:
@@ -107,6 +124,17 @@ class _Resolver:
                     return base
                 if func.attr == "joinpath":
                     return (*base, *(self._component(arg) for arg in node.args))
+                if (
+                    func.attr == "with_suffix"
+                    and len(node.args) == 1
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)
+                    and base
+                ):
+                    return (
+                        *base[:-1],
+                        PurePosixPath(base[-1]).with_suffix(node.args[0].value).as_posix(),
+                    )
             return None
         if isinstance(node, ast.Attribute):
             base = self.resolve(node.value, aliases)
@@ -174,17 +202,23 @@ class _Resolver:
                 self._statement(statement, aliases, marker_names, function, guarded)
 
     def _statement(self, statement, aliases, marker_names, function, guarded):
-        if (
-            isinstance(statement, ast.For)
-            and isinstance(statement.target, ast.Name)
-            and _ancestor_walk(statement.iter)
-        ):
-            # The enumerated root is one of several ancestor directories, so
-            # every path built from it has an unknown component.
-            aliases[statement.target.id] = (UNKNOWN,)
+        if isinstance(statement, ast.For) and isinstance(statement.target, ast.Name):
+            iter_parts = self.resolve(statement.iter, aliases)
+            if _ancestor_walk(statement.iter) or (
+                iter_parts is not None and UNKNOWN in iter_parts
+            ):
+                # The enumerated root is one of several ancestor directories, so
+                # every path built from it has an unknown component.
+                aliases[statement.target.id] = (UNKNOWN,)
         bound_path = None  # a path merely bound to a name is read where the name is used
         if isinstance(statement, (ast.Assign, ast.AnnAssign)) and statement.value is not None:
-            parts = self.resolve(statement.value, aliases)
+            # A named tuple of a path and its ancestors (including a conditional
+            # expression that contains ``*origin.parents``) is still a dynamic
+            # repository root for the following loop.
+            parts = (
+                (UNKNOWN,) if _ancestor_expansion(statement.value)
+                else self.resolve(statement.value, aliases)
+            )
             if parts is not None:
                 bound_path = statement.value
             targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]

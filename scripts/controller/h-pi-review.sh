@@ -17,32 +17,42 @@
 # implementer used. `--account` pins the review account directly, for an
 # implementer whose run record names none.
 #
-# Read-only, enforced and detected.
+# Read-only by POLICY, adjudicated by MEASUREMENT.
 #
-# 1. ENFORCED before the launch: the run is started in pi-impl.sh's REVIEW mode
-#    (`PI_RUN_MODE=review`), whose read-only tool set has no shell and no writer:
-#    `--tools read,grep,find,ls --exclude-tools mcp__* --no-extensions --no-mcp`.
-#    The list has ONE definition, the tracked file `pi-review-argv` beside
-#    pi-impl.sh; this launcher sets the mode and never carries a second copy of
-#    it. The reviewer cannot run a program, so it cannot loop in a shell or write
-#    a multi-gigabyte stream through one. What it needs instead is pre-rendered:
-#    the commits, the diff and the file list are written to
-#    <runs-dir>/<run>.review/ (OUTSIDE the reviewed worktree) and a copy of the
-#    prompt naming those files and the tool set is what pi reads. The mode is
-#    sticky per run name and per pi session: a later resume of this name is
-#    forced back into review mode even when the caller does not ask for it, and
-#    a resume of that session under a fresh name is also forced into review.
-#    Either resume is refused if the caller asks for implementer mode. pi-impl.sh also
-#    appends its own fixed review rule paragraph (`review-prompt-rules.md`:
-#    execute nothing) to the prompt of every launch.
-#    A review report is not written by the reviewer either (it has no write
-#    tool): the reviewer's FINAL assistant message is the report, and this
-#    wrapper persists it at --report after the run settles -- but ONLY for a
-#    settled SUCCESS/UNCOMMITTED class (see the exit codes).
-#    NOT prevented, and worth saying: the `read` tool is not confined to the
-#    worktree. It can read anything the wrapper's user can, including
-#    credentials under $HOME. The review prompt and the rendered material are
-#    the only inputs this wrapper controls.
+# 1. The role is a PROMPT, never a sandbox (operator 2026-12-13, record §12.1).
+#    pi review used to launch with `--tools read,grep,find,ls`, which made a
+#    policy choice a capability restriction: the reviewer could not run the test
+#    that would have proven its own finding, and could not make the small fix
+#    `rules.md` says reviewers may make. That narrowing is REVERSED. A review
+#    now launches with the same tools as an implementer -- only `--no-extensions`
+#    and `--no-mcp` remain in `pi-review-argv` (they select WHICH extensions load,
+#    not what the agent may do), and the read-only instruction lives in the
+#    appended `review-prompt-rules.md`.
+#
+#    What replaces the sandbox is a MEASUREMENT that cannot be argued with: this
+#    wrapper records the tree's state before the launch and compares it after.
+#    A change every commit of which carries the reviewer's own trailer is
+#    REVIEW-FIXED-TREE (allowed and reported); any other change is
+#    REVIEW-MODIFIED-TREE and the run is not green. So an over-eager reviewer is
+#    caught by evidence rather than prevented by crippling it.
+#
+#    The commits, the diff and the file list are still pre-rendered to
+#    <runs-dir>/<run>.review-d/ (OUTSIDE the reviewed worktree) so a review does
+#    not have to reconstruct them, and the review prompt still names those files.
+#    The mode is sticky per run name and per pi session: a later resume of this
+#    name is forced back into review mode even when the caller does not ask for
+#    it, and a resume of that session under a fresh name is also forced into
+#    review. Either resume is refused if the caller asks for implementer mode.
+#
+#    A review report is still requested as the reviewer's FINAL assistant
+#    message and persisted at --report after the run settles -- but ONLY for a
+#    settled SUCCESS/UNCOMMITTED class (see the exit codes), because a stopped
+#    run's last message is not a report.
+#    NOT prevented, and worth saying: every pi tool is not confined to the
+#    worktree. The reviewer can read anything the wrapper's user can, including
+#    credentials under $HOME, and can now write outside the worktree too -- the
+#    adjudication covers the WORKTREE only. The review prompt and the rendered
+#    material are the only inputs this wrapper controls.
 # 2. ENFORCED during the run: a review budget. PI_REVIEW_MAX_SECONDS (wall
 #    time, default 7200) and PI_REVIEW_MAX_STREAM_BYTES (<run>.jsonl size,
 #    default 268435456) are checked every PI_REVIEW_POLL_SECONDS (default 15).
@@ -91,7 +101,7 @@
 # also records the learned session id. A manual `pi-impl.sh ... resume
 # <session-id>` of either that name or session is a review too (pi-impl.sh forces
 # review and refuses an implementer resume), and it does the same for a name
-# that carries <run>.review/ material but no mode record.
+# that carries <run>.review-d/ material but no mode record.
 #
 # Exit codes: 2 for the refusals above (usage, unreadable worktree, report
 # inside the worktree, an existing report, an earlier review of this name's own
@@ -209,16 +219,63 @@ fi
 
 # The review material lives per RUN NAME, and its before-state is the only
 # record of what the tree looked like when an EARLIER review of that name
-# started. A retried review re-renders <run>.review/ BEFORE pi-impl.sh refuses
-# the name (it refuses a name that already has evidence), which would delete
-# that record and leave a before-state describing a launch that never started.
-# Refuse here, before a single byte of it is rewritten.
-REVIEW_MATERIAL_DIR=$CONTROLLER_RUNS_DIR/$name.review
-if [[ -e $REVIEW_MATERIAL_DIR/before-state.txt ]]; then
-  echo "an earlier review of this name already recorded its before-state: $REVIEW_MATERIAL_DIR/before-state.txt" >&2
-  echo '  a retried review must use a fresh run name; reusing this one would record a launch that never started' >&2
+# started. Refuse current material here before claiming the receipt or writing
+# anything; a legacy `.review/` directory is likewise rejected by the shared
+# receipt-shape check below, still before rendering starts.
+REVIEW_MATERIAL_DIR=$(review_material_path "$CONTROLLER_RUNS_DIR" "$name") || {
+  printf 'cannot derive the review material path for run %s\n' "$name" >&2
   exit 2
-fi
+}
+review_path_kind "$REVIEW_MATERIAL_DIR" || {
+  printf 'cannot classify the review material path for run %s\n' "$name" >&2
+  exit 2
+}
+# shellcheck disable=SC2154 # review_path_kind sets the shared classification
+case $review_path_class in
+  absent) ;;
+  material)
+    if [[ -e $REVIEW_MATERIAL_DIR/before-state.txt || -L $REVIEW_MATERIAL_DIR/before-state.txt ]]; then
+      echo "an earlier review of this name already recorded its before-state: $REVIEW_MATERIAL_DIR/before-state.txt" >&2
+      echo '  a retried review must use a fresh run name; reusing this one would record a launch that never started' >&2
+      exit 2
+    fi
+    # A material directory that EXISTS and is EMPTY is reusable: the earlier
+    # launch died before it rendered anything, so there is nothing to follow.
+    # A NON-EMPTY one is refused even though it has no before-state, because the
+    # renderer below writes with ordinary redirections, which FOLLOW a child
+    # symlink: a planted `commits.txt` pointing outside the runs directory had
+    # the render truncate the file it pointed at (measured 2026-12-16, AGC-38
+    # re-review). The root-path check above cannot see a child entry, so the
+    # refusal is the boundary that closes it -- a partial render is never
+    # resumed in place, only re-rendered under a FRESH run name.
+    material_entries=()
+    shopt -s nullglob dotglob
+    material_entries=("$REVIEW_MATERIAL_DIR"/*)
+    shopt -u nullglob dotglob
+    if (( ${#material_entries[@]} )); then
+      echo "review material directory is not empty ($REVIEW_MATERIAL_DIR has ${#material_entries[@]} entr$( (( ${#material_entries[@]} == 1 )) && echo y || echo ies)):" >&2
+      printf '  %s\n' "${material_entries[@]}" >&2
+      echo '  a partial render is not resumed in place: a child symlink there would be written THROUGH,' >&2
+      echo '  reaching a path outside the runs directory. Retry under a fresh run name.' >&2
+      exit 2
+    fi
+    ;;
+  anomaly)
+    if [[ -L $REVIEW_MATERIAL_DIR ]]; then
+      printf 'review material path is a symlink: %s (resolves to %s); refusing before writing\n' \
+        "$REVIEW_MATERIAL_DIR" "${review_path_resolved:-unresolved}" >&2
+    else
+      printf 'review material path is not a supported directory: %s; refusing before writing\n' \
+        "$REVIEW_MATERIAL_DIR" >&2
+    fi
+    exit 2
+    ;;
+  *)
+    printf 'review material path has unexpected classification %s: %s\n' \
+      "$review_path_class" "$REVIEW_MATERIAL_DIR" >&2
+    exit 2
+    ;;
+esac
 
 review_account=''
 if [[ -n $account && $account == openai-* ]]; then
@@ -241,9 +298,20 @@ else
   thread_id=''
   [[ ! -r $route_file ]] || route_value=$(<"$route_file")
   implementer_account=''
+  # A ChatGPT-SUBSCRIPTION implementer names its account in its own route record, exactly as
+  # `pi-impl.sh:1325-1335` derives it (`od_account=${route#openai-codex-}`). Mirror that mapping
+  # HERE, before the thread fallback, because that fallback CANNOT succeed for these routes: a
+  # subscription route writes no Open Design thread map, so `find-thread-account` answers exit 1
+  # and the wrapper reported "no account is recorded" about a record that names it plainly
+  # (AGC-47). The reviewer is then the OTHER subscription, the same alternation the deepseek arms
+  # below use, so an implementer and its reviewer never share an account.
+  subscription_implementer=''
   case $route_value in
     deepseek-pi-volker | deepseek-volker) implementer_account=volker ;;
     deepseek-pi-github2 | deepseek-github2) implementer_account=github2 ;;
+    openai-codex-volker | openai-codex-github2)
+      subscription_implementer=${route_value#openai-codex-}
+      ;;
     *)
       # A route that names no Open Design account in its own record: `luna`,
       # `sol` and `opencode` never do, and a `.route` that is missing or garbled
@@ -271,78 +339,39 @@ else
       fi
       ;;
   esac
-  if [[ -z $implementer_account ]]; then
-    echo "cannot determine the Open Design account of implementer run $implementer" >&2
-    echo "  $route_file: ${route_value:-missing}" >&2
-    echo "  $thread_file: ${thread_id:-missing}" >&2
-    echo '  pin the review account with --account volker|github2 instead' >&2
-    exit 2
+  if [[ -n $subscription_implementer ]]; then
+    # The subscription reviewer is the OTHER account's subscription, stated as a route directly:
+    # there is no Open Design account to alternate and no thread map to consult.
+    case $subscription_implementer in
+      volker) review_route=openai-codex-github2 ;;
+      github2) review_route=openai-codex-volker ;;
+      *) echo "implementer run $implementer recorded subscription route '$route_value', whose account is not volker or github2" >&2; exit 2 ;;
+    esac
+    echo "implementer run $implementer is a ChatGPT subscription ('$route_value'); reviewing on the other subscription '$review_route'" >&2
+  else
+    if [[ -z $implementer_account ]]; then
+      echo "cannot determine the Open Design account of implementer run $implementer" >&2
+      echo "  $route_file: ${route_value:-missing}" >&2
+      echo "  $thread_file: ${thread_id:-missing}" >&2
+      # The message says what is TRUE. A route that names no Open Design or subscription account
+      # (luna, sol, opencode, or a garbled record) is a different fact from "the thread carries
+      # none", and the old single sentence conflated them (AGC-47 defect 2).
+      echo '  this route names neither an Open Design account nor a ChatGPT subscription, so no account can be derived from it' >&2
+      echo '  pin the review account with --account volker|github2 instead' >&2
+      exit 2
+    fi
+    case $implementer_account in
+      volker) review_account=github2 ;;
+      github2) review_account=volker ;;
+      *) echo 'account lookup returned an invalid account' >&2; exit 2 ;;
+    esac
   fi
-  case $implementer_account in
-    volker) review_account=github2 ;;
-    github2) review_account=volker ;;
-    *) echo 'account lookup returned an invalid account' >&2; exit 2 ;;
-  esac
 fi
 review_route=${review_route:-deepseek-pi-$review_account}
 
-TREE_HEAD=''
-TREE_SYMHEAD=''
-TREE_STATUS=''
-TREE_INDEX=''
-TREE_EXCLUDE=''
-TREE_UNTRACKED=''
-TREE_DIFF=''
-record_tree_state() {
-  local wt=$1 head symhead status index exclude untracked diff path
-  head=$(git -C "$wt" --no-optional-locks rev-parse HEAD 2>/dev/null) || return 1
-  # The symbolic HEAD: a branch switch at the same commit moves this and nothing
-  # else, so `rev-parse HEAD` alone would certify a tree that is now on a
-  # scratch branch (the next fix round would commit onto it).
-  if symhead=$(git -C "$wt" --no-optional-locks symbolic-ref -q HEAD 2>/dev/null); then
-    :
-  else
-    symhead=DETACHED
-  fi
-  status=$(git -C "$wt" --no-optional-locks status --porcelain=v1 -uall 2>/dev/null) || return 1
-  # The index ENTRY flags (`-v`, not just `-s`): `--assume-unchanged` and
-  # `--skip-worktree` hide a tracked edit from both `status` and `diff HEAD`.
-  index=$(git -C "$wt" --no-optional-locks ls-files -s -v -z 2>/dev/null |
-    git hash-object --stdin 2>/dev/null) || return 1
-  # `info/exclude` is the other way to hide new files from `status`. It is read
-  # through --git-path. NOTE: `info/exclude` belongs to the REPOSITORY, not to one
-  # worktree, so in a linked worktree this resolves to the common dir's file and
-  # another session editing it would flag a review (a false alarm, the safe
-  # direction). An absent file is recorded as absent rather than as empty.
-  path=$(git -C "$wt" --no-optional-locks rev-parse --git-path info/exclude 2>/dev/null) || return 1
-  [[ $path == /* ]] || path=$wt/$path
-  if [[ -e $path ]]; then
-    exclude=$(git hash-object -- "$path" 2>/dev/null) || return 1
-  else
-    exclude=ABSENT
-  fi
-  # The CONTENT of pre-existing untracked files: `?? f` has the same status line
-  # before and after, so an edit to a file the implementer left behind would
-  # otherwise escape. Every path is hashed (sorted, so the digest is stable); a
-  # list that cannot be read is a failed record, never an empty one.
-  untracked=$(git -C "$wt" --no-optional-locks ls-files -o --exclude-standard -z 2>/dev/null |
-    xargs -0 -r git -C "$wt" --no-optional-locks hash-object -- 2>/dev/null |
-    git hash-object --stdin 2>/dev/null) || return 1
-  # `diff HEAD` covers staged and unstaged tracked changes in one value; `--binary`
-  # keeps the bytes (not the patch text) the thing that is hashed. Every config
-  # hook that could rewrite the output is disabled: an external driver or a
-  # textconv attribute is not part of the tree being compared.
-  diff=$(git -C "$wt" --no-optional-locks diff --no-ext-diff --no-textconv --no-color HEAD --binary 2>/dev/null |
-    git hash-object --stdin 2>/dev/null) || return 1
-  TREE_HEAD=$head
-  TREE_SYMHEAD=$symhead
-  TREE_STATUS=$status
-  TREE_INDEX=$index
-  TREE_EXCLUDE=$exclude
-  TREE_UNTRACKED=$untracked
-  TREE_DIFF=$diff
-  return 0
-}
+# The tree-state recorder, the marker-ownership test and the outcome reader are
+# SHARED with every other review entry point and live in `lib.sh` (A4/AGC-10,
+# `docs/DESIGN-REVIEW-ADJUDICATION-2026-12-14.md`); this wrapper only calls them.
 # A worktree whose state cannot be recorded must not launch: the read-only
 # guarantee would rest on a comparison that was never made.
 if ! record_tree_state "$worktree"; then
@@ -391,22 +420,14 @@ marker=$CONTROLLER_RUNS_DIR/$name.done
 # stamp a fact onto somebody else's record.
 marker_before=$(stat -c %y -- "$marker" 2>/dev/null || printf 'absent')
 
-# Did THIS invocation write the name's completion marker? A marker that existed
-# before the launch belongs to an earlier run of the name, and appending to it
-# would record a fact about a launch that never started (r1 #7).
-marker_is_ours() {
-  local now
-  now=$(stat -c %y -- "$marker" 2>/dev/null || printf 'absent')
-  [[ $marker_before == absent && $now != absent ]] && return 0
-  [[ $marker_before != absent && $now != "$marker_before" ]] && return 0
-  return 1
-}
+# `marker_is_ours` is defined in lib.sh and reads `marker` / `marker_before` from
+# this scope (shared with every review entry point, A4/AGC-10).
 
 # --- the material a writer-less, shell-less reviewer is given -----------------
 # pi runs with `read`, `grep`, `find` and `ls` only, so it can neither run `git`
 # nor write the report: the launcher renders the change for reading and saves
 # the run's final message as the report. Everything here lives in
-# <runs-dir>/<run>.review/, OUTSIDE the reviewed worktree -- a write inside it
+# <runs-dir>/<run>.review-d/, OUTSIDE the reviewed worktree -- a write inside it
 # would be exactly what the after-state comparison is looking for.
 # (REVIEW_MATERIAL_DIR is declared with the report/name refusals above, so the
 # refusal can run before this function writes anything.)
@@ -522,28 +543,47 @@ prepare_review_material() {
     printf '* `%s/diff.txt` -- the full diff under review (no color, no external diff driver)\n' "$path"
     printf '* `%s/files.txt` -- the changed files with their status (`--name-status`)\n' "$path"
     printf '* `%s/status.txt` -- `git status --porcelain=v1 -uall` at launch time, so a pre-existing dirty tree is visible\n' "$path"
-    printf '\nRead those files (and the tree with `read`/`grep`/`find`/`ls`) and review the change.\n'
+    printf '\nRead those files (the rerendered material is faster than reconstructing it) and review the change.\n'
+    printf 'You MAY run what validates a claim and may commit small fixes under your own trailer; see YOUR RUN RULES.\n'
     printf 'Your FINAL assistant message IS the review report: pi-review.sh saves it verbatim to the report path.\n'
-    printf 'Do not attempt to write a file; there is no tool for it.\n'
   } > "$review_prompt" || return 1
   return 0
 }
+# Claim before rendering: if the receipt path is occupied, the refusal cannot
+# leave a fresh before-state that makes the next same-name attempt look old.
+# The report and prior-material refusals above still happen before any write.
+receipt=$(review_receipt_path "$CONTROLLER_RUNS_DIR" "$name")
+if ! review_receipt_pending "$receipt" "worktree=$worktree head=$(git -C "$worktree" rev-parse HEAD 2>/dev/null || printf '?')"; then
+  printf 'cannot claim the review receipt %s; nothing was launched\n' "$receipt" >&2
+  exit 2
+fi
+# An EXIT trap, not a list of exits: this wrapper has twenty of them, and a
+# missed one would leave a name permanently pending. Measured: bash runs an EXIT
+# trap on a TERM that reaches it, so a killed wrapper clears its claim too. A
+# KILL leaves the receipt behind, and the readers call that `orphaned` rather
+# than inventing a verdict from a dead owner.
+# shellcheck disable=SC2064 # the path is expanded NOW, deliberately: the trap must not depend on a later value
+trap 'review_receipt_clear "$receipt"' EXIT
+
 if ! prepare_review_material "$worktree"; then
-  echo "cannot render the review material in $REVIEW_MATERIAL_DIR; nothing was launched" >&2
+  echo "cannot render the review material in $REVIEW_MATERIAL_DIR (.review-d); nothing was launched" >&2
   exit 2
 fi
 
-# The read-only tool set has ONE definition: `pi-review-argv` beside
-# pi-impl.sh, which pi-impl.sh reads in review mode and puts in its own argv, so
-# the first run, every automatic continuation and every resume carry it alike.
-# This launcher sets the mode instead of exporting the list through the
-# PI_EXTRA_ARGS seam (which pi-impl.sh also refuses, by name, for anything that
-# would add a tool, an extension, a skill, a prompt template or project trust in
-# review mode). `export` is used so the value survives into the launch below;
-# a caller's PI_EXTRA_ARGS is cleared rather than replaced, because review mode
-# refuses a widened seam by name and does not need a restricted one.
+# The review argv has ONE definition: `pi-review-argv` beside pi-impl.sh, which
+# pi-impl.sh reads in review mode and puts in its own argv, so the first run,
+# every automatic continuation and every resume carry it alike. Since the
+# 2026-12-13 operator decision it carries `--no-extensions --no-mcp` only: the
+# tool narrowing that used to live there is gone, and the read-only rule is the
+# appended paragraph. This launcher still CLEARS a caller's PI_EXTRA_ARGS rather
+# than passing it through, because review mode refuses the widening seam by name
+# and a review that needs an extra argument has a bug in the argv file.
+#
+# `AGENT_ROLE` and its pi alias BOTH say reviewer: the alias is what the sticky
+# `.mode` record and every resume path already speak, and setting the canonical
+# name too keeps them agreeing (AGC-10).
 # shellcheck disable=SC2034 # PI_EXTRA_ARGS is read by pi-impl.sh, not here
-export PI_RUN_MODE=review PI_EXTRA_ARGS=''
+export AGENT_ROLE=reviewer PI_RUN_MODE=review PI_EXTRA_ARGS=''
 
 # --- the launch, under the budget --------------------------------------------
 # `set -m` puts the launch in its OWN process group, which is what makes a stop
@@ -552,6 +592,14 @@ export PI_RUN_MODE=review PI_EXTRA_ARGS=''
 stream=$CONTROLLER_RUNS_DIR/$name.jsonl
 launch_rc=0
 budget_reason=''
+
+# The review owner claims the name's RECEIPT before the child can write its own
+# `.done` (AGC-30 #4). The child writes `EXIT=.. OUTCOME=..` the moment the
+# reviewer settles, but nothing is adjudicated until this wrapper has compared
+# the tree and saved the report; a presence-based reader in that window reports
+# a clean finish for a review that is about to be refused. The receipt is
+# cleared on EVERY way out (the trap below), so a reader's rule stays simple:
+# pending means un-adjudicated, and no pending receipt means the verdict stands.
 set -m
 # PI_REPORT is cleared: the reviewer cannot write the file, so pi-impl.sh must
 # not run its report check (that would always read NO-REPORT); the report is
@@ -756,23 +804,9 @@ fi
 # certify a review that was explicitly cut off mid-way, which is the class of
 # failure this wrapper exists to close.
 run_outcome=''
-read_run_outcome() {
-  # The outcome class pi-impl.sh recorded for THIS launch: line 1 of the
-  # marker, which is `<run>.done`'s historical `EXIT=<n> OUTCOME=<class>`. A
-  # marker that is not ours belongs to an earlier invocation of the name and
-  # answers nothing about this run.
-  local first
-  run_outcome=''
-  marker_is_ours || return 1
-  first=$(head -n 1 "$marker" 2>/dev/null) || return 1
-  case $first in
-    *OUTCOME=*) run_outcome=${first#*OUTCOME=} ;;
-    *) return 1 ;;
-  esac
-  run_outcome=${run_outcome%%[[:space:]]*}
-  [[ -n $run_outcome ]] || return 1
-  return 0
-}
+# `read_run_outcome` is defined in lib.sh: it reads the class from the marker in
+# THIS scope (shared with every review entry point, A4/AGC-10) and sets the
+# `run_outcome` declared on the line above.
 marker=$CONTROLLER_RUNS_DIR/$name.done
 # Read once, for every exit path: the class is the reason printed beside a
 # nonzero status too.

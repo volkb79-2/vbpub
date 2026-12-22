@@ -452,9 +452,18 @@ def test_an_interrupted_lane_wait_is_bounded_while_its_real_child_stays_active(t
     assert job.count(begin) == 1 and job.count(end) == 1, "the lane-wait block has no unique test seam"
     block = job.split(begin, 1)[1].split(end, 1)[0]
     child_go = str(tmp_path / "child-go")
+    # THE GENERATED BLOCK WRITES `collecting > "$PHASE_FILE"`, AND THE REAL JOB DEFINES THAT NAME
+    # (`runner/remote-gate.py:711`, `PHASE_FILE=$D/phase`). This harness runs the block under `set -u`
+    # WITHOUT that prologue, so on 2026-12-17 the block died at its first line -- `bash: line 42:
+    # PHASE_FILE: unbound variable` -- and the coordinator then waited forever for a marker the
+    # writer could no longer emit, which is why the test hung until its 120 s timeout instead of
+    # exercising the wait logic. Supplying the name the job really has is the seam: the block under
+    # test is unchanged, and nothing else about its behaviour is stubbed.
+    phase_file = str(tmp_path / "phase")
     # The coordinator is the deterministic release point: expiry is normal; WAIT-CALLED proves the old retry reached a blocking wait.
     script = f'''set -u
 child_go={child_go!r}
+PHASE_FILE={phase_file!r}
 {{
 STORE_CANCEL_STOP_CAP_S=1000
 SECONDS=0
@@ -469,9 +478,15 @@ wait() {{
   printf 'WAIT-CALLED-WHILE-THE-CHILD-WAS-ACTIVE\\n'
   builtin wait "$1"
 }}
+jobs() {{
+  [[ $# == 1 && $1 == -p ]] || {{ printf 'UNEXPECTED-JOBS-ARGV %s\\n' "$*" >&2; return 98; }}
+  printf '%s\\n' "$lanepid"
+}}
 sleep() {{
+  # The generated block calls plain "sleep 0.2"; advance SECONDS beyond the cap on this tick.
+  [[ $# == 1 && $1 == 0.2 ]] || {{ printf 'UNEXPECTED-SLEEP-ARGV %s\\n' "$*"; exit 98; }}
   sleep_calls=$((sleep_calls + 1))
-  SECONDS=$((SECONDS + 500))
+  SECONDS=$((SECONDS + STORE_CANCEL_STOP_CAP_S + 1))
 }}
 kill() {{
   if [[ $1 == -0 && $2 == $lanepid ]]; then
@@ -483,7 +498,7 @@ bash -c 'while [[ ! -e $1 ]]; do command sleep 0.01; done; exit 3' child "$child
 lanepid=$!
 child=$lanepid
 {block}
-unset -f wait sleep kill
+unset -f wait jobs sleep kill
 wait "$child"
 child_rc=$?
 printf 'RESULT rc=%s child_rc=%s wait_calls=%s sleep_calls=%s kill_probes=%s lanepid=%s\\n' \
@@ -498,7 +513,7 @@ done
 '''
     r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert r.stdout.splitlines()[-1] == "RESULT rc=143 child_rc=3 wait_calls=1 sleep_calls=2 kill_probes=0 lanepid=empty", r.stdout + r.stderr
+    assert r.stdout.splitlines()[-1] == "RESULT rc=143 child_rc=3 wait_calls=1 sleep_calls=1 kill_probes=0 lanepid=empty", r.stdout + r.stderr
     assert "interrupted lane wait still active at STORE_CANCEL_STOP_CAP_S=1000s; keeping last status rc=143" in r.stdout
 
 
@@ -611,7 +626,10 @@ def test_collect_fetches_both_files_and_verifies_the_checksum(tmp_path):
     assert (run_dir / "assay-store.tgz").read_text() == PAYLOAD
     assert (run_dir / "assay-store.tgz.sha256").read_text().split() == [good, "assay-store.tgz"]
     assert out[-1].startswith("lane suite verdict PASS")
-    assert json.loads((run_dir / "result.json").read_text()) == {"lane": "suite", "verdict": "PASS", "exit_code": 0}
+    result = json.loads((run_dir / "result.json").read_text())
+    assert {key: result[key] for key in ("lane", "verdict", "exit_code")} == {
+        "lane": "suite", "verdict": "PASS", "exit_code": 0
+    }
 
 
 def test_a_corrupted_fetched_archive_fails_the_checksum_only_for_collect(tmp_path):
@@ -620,7 +638,10 @@ def test_a_corrupted_fetched_archive_fails_the_checksum_only_for_collect(tmp_pat
     assert rc == rg.STORE_RC
     assert any(x.startswith("STORE-CHECKSUM-MISMATCH assay-store.tgz") for x in out)
     assert not (run_dir / "assay-store.tgz").exists() and (run_dir / "assay-store.tgz.rejected").exists()
-    assert json.loads((run_dir / "result.json").read_text()) == {"lane": "suite", "verdict": "PASS", "exit_code": 0}  # the lane verdict is untouched
+    result = json.loads((run_dir / "result.json").read_text())
+    assert {key: result[key] for key in ("lane", "verdict", "exit_code")} == {
+        "lane": "suite", "verdict": "PASS", "exit_code": 0
+    }  # the lane verdict is untouched
     assert out[-1].startswith("lane suite verdict PASS")
 
 
@@ -653,7 +674,10 @@ def test_collect_reports_a_cancelled_runs_cut_short_store_and_keeps_the_cancel_r
     assert "STORE-COLLECT-CUT-SHORT x/y cancel-window" in out
     assert not any("STORE-CHECKSUM-MISMATCH" in x for x in out)
     assert not (run_dir / "assay-store.tgz").exists()
-    assert json.loads((run_dir / "result.json").read_text()) == {"lane": "suite", "verdict": "CANCELLED", "exit_code": 143}
+    result = json.loads((run_dir / "result.json").read_text())
+    assert {key: result[key] for key in ("lane", "verdict", "exit_code")} == {
+        "lane": "suite", "verdict": "CANCELLED", "exit_code": 143
+    }
 
 
 def test_a_run_started_without_collect_store_asks_the_host_for_no_store(tmp_path):

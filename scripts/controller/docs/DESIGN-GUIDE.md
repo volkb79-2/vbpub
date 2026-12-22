@@ -17,6 +17,138 @@ and machine-specific details out of Git and lets one checkout serve more than
 one controller machine. The committed `*.example` files describe the schema;
 the local copies carry real paths and provider identity commands.
 
+## Derive project controller roles from state
+
+A project controller role exists exactly while its state root contains a
+readable regular `<role>/STATE.md`. `resume-read.sh` uses that predicate both to
+select a role and to advertise accepted names; the SessionStart hook derives
+its project-controller guidance from the same on-disk files. There is no
+`TOPICS` registry to update when a project starts, and the hygiene scan follows
+the same derived set. A role without `STATE.md` is a refusal, not an empty
+controller read. Symbolic links are refused even when they point to a regular
+file: following them could silently make a role read state outside its root.
+
+`main` is reserved for the distinguished coordinator function because
+`resume-read.sh main` selects the coordinator's different PRIME, handoff,
+programme, decision, and Git slices. `ctl new main` therefore refuses instead
+of creating state that cannot be read as a project role.
+
+## Planned multipart STATE pruning
+
+`ctl state prune` edits complete `## ` sections from a caller-supplied selector
+list; the only non-section target is the exact rotation marker when replacing
+it with another marker. `--plan` resolves every selector and prints the exact proposed
+receipt without writing. The `plan:` digest binds the state bytes, the decision
+file snapshot, the configured advisory cap, selectors and replacement pointers;
+`--apply <plan-id>` recomputes that plan and refuses if any input changed. A
+successful apply calls the shared sibling-temp-and-rename `write_atomic` once
+for `STATE.md`.
+
+The caller supplies `heading-ts:<UTC timestamp>`,
+`superseded-by:<value>`, `marker-prefix:<literal line prefix>`, or
+`exact-file:<path>` selectors. A selector must identify exactly one whole
+section. Missing or ambiguous matches and overlapping selectors refuse before
+the write. Exact blocks may omit trailing newline bytes, but cannot select a
+substring or a fragment of a section. A section carrying the newest state, the
+rotation pointer, or an unrecorded binding decision is protected. The caller
+may supply `--replace-pointer <selector> <text>`; that replaces the selected
+section body with a one-line `Pointer: ...` under its original heading. The
+rotation marker itself can be selected only by quoting that exact line and its
+replacement text must itself start with `# Sections above this line were
+rotated to ` and name the new target. The
+decision refusal reuses `decision_warning`'s existing detection and keeps its
+non-blocking behavior in `ctl compact` unchanged.
+
+This keeps judgment with the controller and mechanical safety with the verb.
+The size cap never selects a victim, no prune-to-fit mode exists, and a receipt
+may say the state remains over cap after the requested removals. STATE sections
+are still written live by `ctl compact`; this verb does not add an archive
+reader or remove anything from `DECISIONS.md`.
+
+## The plan file is derived from the role, and both consumers read that one rule
+
+A controller's plan is the anchor AGENTS.md names ("its anchor is its plan file"), so
+`resume-read.sh` prints it as a slice and the forced-yield hook permits writing it. Both
+must agree on WHICH file it is, or the plan a session is shown and the plan it may save
+become two different files. The rule, in one sentence:
+
+> **main's plan is `<state>/../plan.yaml` (the checkout's `plan.yaml`, where it has
+> always lived and which predates role directories); a project role's plan is
+> `<state>/<role>/plan.yaml`, beside its own `STATE.md`.**
+
+`hooks/ctx-hooks.py plan_path(state, role)` is the ONE place that sentence is
+implemented. The reader asks it (`hooks/ctx-hooks.py plan-path <role>` prints the path) and
+the hook builds its writable roots from it, so a project controller may write only its own
+plan and never main's. `tests/test-resume-read.sh` pins the two languages together: the
+path the hook prints must be the path the reader's header names, for main, a project role
+and a `PI_CTL_NAME` alias.
+
+Why the printing half matters as much as the writing half, and why they were ONE change:
+before AGC-43 `grep -c plan.yaml resume-read.sh` was 0 — no resume read a plan, for any
+role — while the hook allowed `<repo>/plan.yaml` (main's) for every role. A project
+controller following the handover skill's bare "update `plan.yaml`" therefore wrote
+ANOTHER controller's plan, and no read was there to notice.
+
+Alternatives rejected:
+
+- **The rule stated once in each language** (bash arithmetic in `resume-read.sh`, the
+  `pathlib` expression in the hook): it saves one subprocess, but the two statements must
+  agree and their disagreement is silent — the reader prints one file while the hook
+  permits another. A cross-check test can hold them together, and then the test is the
+  third place the rule lives. Measured cost of the single implementation: ~0.12 s added to
+  one read that runs once per session start (a warm `ctx-hooks.py` import; the read itself
+  is 0.2-0.4 s), which is not material for a restart-time orientation call.
+- **A `plans:` list or registry** of which role owns which path: the derived role set
+  exists precisely because a list drifted (`Derive project controller roles from state`,
+  above), and a plan list would reintroduce it.
+- **One shared plan file for every controller**: it is the file that collides — two
+  controllers writing one YAML struct is the incident, not an alternative to it.
+
+The role itself comes from `CTX_ROLE`, or a managed pane's `PI_CTL_NAME` (`vbpub-<role>`
+alias), else main: the hook input carries no role (the session name a model reads is not in
+the hook JSON), so a carrier is the only signal. A launch that exports neither is treated
+as main — correct for every unconfigured session today. `ctl new` therefore prints
+`CTX_ROLE=<project>` and `claude-window.sh` forwards it beside the two state values (CTL-127):
+the role is decided by the verb that launches the pane, never inferred from a window name.
+
+`ctl new <project> --account <label>` publishes the packaged STATE skeleton
+atomically and prints a launch with the actual state root exported to both the
+reader and hook. It accepts a Claude label only when the selected account's
+live login is confirmed; it never chooses a registered label by default.
+`account-home.py --list` supplies labels and config homes, not auth state, so
+`ctl new` probes `CLAUDE_CONFIG_DIR=<registered-home> claude auth status --json`
+and accepts only a boolean `loggedIn: true`. A row is `label<TAB>provider<TAB>home`
+and an EMPTY provider or home is a legitimate state — a plain subscription needs no
+account home, a gateway route needs no provider key — so `ctl new` refuses only a row
+with an empty LABEL or one that is not exactly three fields, and says which rule a
+line broke. Making `--list` print a placeholder for an absent value was rejected: a
+sentinel that reads as a real provider or home is the bug class the estate rejects. A false result or an unavailable
+probe is a refusal before state is created.
+
+This is deliberately provider-specific. Open Design's `claude-od` route uses a
+gateway API key, not Claude's logged-in identity, and this tree has no live
+identity probe for that gateway; those labels print `login: unknown` and are
+refused rather than treating key presence or a prior response as current login.
+`agctl accounts` reports local credential readiness only. Codex has a separate
+live identity source in its app-server JSON-RPC `account/read`, but `ctl new`
+launches Claude only; Pi/Open Design account history is not a live-login source.
+
+## Deployment-only state-root overrides
+
+`CTL_SESSION_REPO` and `SKILLS_SYNC_REPO_ROOT` let the deployed flat `bin/`
+find the checkout that owns session state or hand-written skill sources. They
+are not general checkout configuration: a nonempty value is accepted only when
+the script's parent release directory has both `VERSION` and `MANIFEST.sha256`.
+A checkout run with an inherited value refuses and names both the requested and
+derived roots.
+
+This is a fail-closed scope check, not a tamper boundary: warning and continuing
+would let a shell environment silently redirect state or choose a different
+skill source. A release marker distinguishes the deployed layout without adding
+a caller-controlled `AGCTL_DEPLOYED=1` switch that a checkout could inherit too.
+Rejected: warning-only, because it still performs the unintended write or
+installation after warning.
+
 ## Record the child process result
 
 Agent launchers save the event stream and a separate `EXIT=` completion
@@ -240,12 +372,32 @@ The mode is therefore `pi-impl.sh`'s own switch:
 - **Missing or unreadable: the safe direction only where the fact exists.** An
   unreadable or invalid name, session, or matching-name mode record is refused —
   no correct writer produces it, and guessing which word was meant is a fallback
-  that cannot fail loudly. A missing name record is not the same fact: a name
-  carrying `<run>.review/before-state.txt` (written by `pi-review.sh` before its
-  launch) is known to be a review and is resumed as one. A pre-existing
-  implementer session without review evidence or any matching review record
-  resumes unchanged rather than being turned into a review by a refusal it
-  never asked for.
+  that cannot fail loudly. A missing name record is not the same fact: either a
+  legacy `<run>.review/` material directory or current `<run>.review-d/` directory
+  is review evidence and resumes as review. A regular `<run>.review` receipt alone
+  is not material evidence. A pre-existing implementer session without review
+  evidence or any matching review record resumes unchanged rather than being
+  turned into a review by a refusal it never asked for.
+
+#### Why the review receipt and material have distinct paths
+
+Readers and `agctl` already name `.review` as the receipt extension, and the
+`agctl` scanner consumes file-backed records rather than directory-shaped
+material. The current material directory is therefore `<run>.review-d/`, so the
+regular-file receipt and material can coexist without changing the scanner's
+public vocabulary. Existing `<run>.review/` directories are not migrated: the
+shared `lib.sh` classifier treats them as legacy review material for mode
+recovery and retirement, while the three shell receipt readers report them as
+anomalies instead of trusting `.done`. That difference is intentional because
+the scanner never treats directories as receipt records.
+
+A `.review` symlink is always an anomaly, even when dangling: the classifier
+checks the link before checking target existence, resolves it for diagnostics,
+and never trusts the target. The review child also ignores its current material
+and receipt during name preflight only when the pending receipt's owner PID and
+start ticks match the child's live parent; an ambient environment flag cannot
+turn off the evidence refusal. Moving the receipt instead would make every reader
+and the scanner learn another suffix.
 - **A host file is a default, not a request.** `.env.controller.local` is parsed
   by `controller_load_config`, never sourced, so a `PI_RUN_MODE=implementer` line
   in it can decide a launch only through the caller-first precedence. The
@@ -787,6 +939,56 @@ seconds makes a long wait visible. It does not invent a lock path or launch
 outside the configured locks. The command runs from the caller's project
 directory so Run-Gate reads that project's lane declaration.
 
+## Admission occupancy is a record, not an inference from an mtime
+
+Remote-gate admission state exists ONLY as `flock`s on
+`$CONTROLLER_HOME/remote-gate-locks/<host>.<admit|slotN>`. Until AGC-56 nothing
+exposed that state, so every "who holds this host" answer was derived from a
+file mtime or from `/proc/locks` -- and both are actively wrong rather than
+merely uninformed:
+
+- an mtime answers "when did this file last change". `v1001.slot5` carried
+  `08:08:48` and was FREE while `slot1..3` carried `11:17:31` and were HELD,
+  and `slot4` carried the same `11:17:31` and was FREE: one mtime value covered
+  both a held and a free slot. A peer's "all eight v1001 slots FREE" came from
+  this reading while its own clients held four.
+- `/proc/locks` is not a usable signal: `grep -c <inode> /proc/locks` returned 0
+  for inodes that were provably held.
+
+The sound read is `flock -n "<slot file>" true` (exit 0 free, non-zero held).
+It agreed exactly with a `/proc/<pid>/fd` link count (slots 1-3 HELD, 4-8 FREE)
+on both hosts at 11:32, 11:39 and 11:42. `remote-gate.sh status --occupancy`
+(and its pass-through `ctl gate-slots`) IS that read, and it is the only
+supported one: it takes each flock and drops it immediately, so a monitoring
+command can never hold a slot and make the next lane wait.
+
+The flock is the source of truth but cannot say WHO holds it, so the acquisition
+path writes `<host>.slot<N>.holder` beside each slot it takes (`pid`, `run`,
+`weight`, `started_utc`, `host`, `slot`, `controller_home`; one `KEY=value` per
+line, written through a temporary and renamed) and removes it on release -- only
+in the process that owns the slots, because closing a subshell's inherited
+descriptor does not release the owner's lock and removing the record there would
+erase a held slot's identity for the rest of the run. The record is deliberately
+ADVISORY, and the reader combines the two facts instead of trusting either: with
+the flock held it prints the record's identity, and with the flock free it prints
+`STALE-RECORD` plus the recorded pid's presence, because a killed writer that
+never reached its release leaves a record that would otherwise read as an
+occupied slot. A held slot whose recorded pid is absent is still HELD (the lock
+is the admission), and a slot file the reader cannot open is `UNREADABLE`, never
+`HELD`: a failed read is not occupancy.
+
+`controller_home` is in the record because the lock directory is
+per-`CONTROLLER_HOME` (the open AGC-30 clause: two controller homes can
+over-admit the same host and see only their own locks). That reconciliation is
+out of scope here; the field exists so a later fix can attribute a record to the
+home that wrote it instead of guessing from a pid.
+
+Rejected alternatives: reading mtimes (wrong in both directions, and the failure
+reads as a confident answer); parsing `/proc/locks` (wrong for held inodes);
+making `status` take the slot while it prints (it would turn a read into an
+admission and starve the next lane); and letting the record be authoritative (it
+cannot be, because a killed writer's record outlives its lock).
+
 ## Bounded session read-back
 
 The compaction recipe for Claude Code controllers is the `readback` preset of
@@ -932,6 +1134,93 @@ files. A TERM during an in-flight lane exits the loop without clearing
 `.current`; a stale marker needs evidence-based diagnosis. Fixed sleeps or
 deleting the marker do not prove the remote run ended.
 
+## Why remote-gate requires a pinned, bound PASS
+
+A remote run is successful only when the wrapper can prove both parts of the
+claim: this invocation's record contains a pinned Run-Gate PASS for the
+requested lane (or exact shard), and the runner's whole checkout line binds the
+host checkout to the requested commit. The run record is created before the
+wrapper classifies the outcome, so a missing or unparseable verdict cannot
+inherit the runner's zero status. It returns the runner's non-zero status, or 1
+when the runner returned zero without the required evidence.
+
+The unknown-lane usage/refusal code is based on the structured result record
+and the committed lane declaration, not on parsing human-readable `lane.log`
+text. That keeps the refusal identifiable when its diagnostic file is absent
+or its wording changes. The known-lane suggestion is printed only if the
+expected diagnostic was actually extracted; otherwise the message directs the
+operator to the run record without claiming the list is shown. These checks do
+not replace the narrow outcomes: an unbound PASS is exit 3, lane-local OOM is
+76, and `BUDGET_EXCEEDED` retains Run-Gate's own non-zero code.
+
+## Why admission weighs measured CPU, and why a duplicate is refused
+
+The old weight had no CPU term at all (`weight` MiB against a MiB budget), and
+the only pressure feedback, PSI, is a MEMORY signal, so CPU over-admission never
+fired: two co-admitted `suite` lanes ran one TAP subtest a median 1.79x slower
+(worst 3.9-5.7x) while being admitted perfectly happily. The obvious fix —
+weigh the lanes' declared `resources.cpus` against the host's cores — is
+knowingly wrong: every lane inherits ONE shared environment cap, and a peer
+measured its own `--cpus 3` R2 lanes at 0.3-0.9 vCPU each, because mutation is
+serial, so the cap sum overstates real demand about 3x and would
+over-serialise a campaign. Admission therefore weighs MEASURED demand (the
+project's committed `run-gate.footprint.json` at the judged commit, or the
+operator's own third weights-table column), and prefers `avg_median` over the
+peak for the same over-serialisation reason. A lane with no measurement is
+printed as `cpu unmeasured`, never zeroed: a silent zero would certify an
+unmeasured demand as measured, which is the invented-default hazard the kit
+refuses. Rejected alternatives: a per-environment CPU budget instead of a
+per-lane term (it says nothing about what the lanes in it cost), and a special
+case for R2-class lanes (the measurement covers them once they are recorded).
+
+A duplicate launch is refused in the WRAPPER, not in run-gate. run-gate's own
+in-flight record keyed by `(project_dir, lane)` deliberately FOLLOWS the first
+run (RW-14/R-39e), and run-gate is a separately released project with its own
+revision and gate; the wrapper's claim keys on the same pair, so the
+controller-visible behaviour is what changed. The owner test is a conjunction
+of pid, that process's start time, the pid namespace and the boot id, because
+`/proc` alone cannot tell "dead here" from "a pid that belongs to another
+namespace": the first cut (pid only) read a killed wrapper in the same
+namespace as UNKNOWN, i.e. a stale refusal. Unknown now means LIVE
+(fail-closed), and only provable death lets a claim be ignored.
+
+Liveness states are kept apart for the same reason a "could not determine" is
+never reported as an observation: `unreachable` (this client could not read the
+host) is not `stalled` (the worker's own stamp stopped advancing), and neither
+is inferred from lane output, which a silent lane does not produce. A stall is
+counted in consecutive unchanged READS rather than seconds so that no test or
+assertion depends on host speed.
+
+## Why the pass-through separator belongs to the rendered job, not to the caller
+
+`remote-gate.sh <host> <pdir> <lane> <sha> [-- extra lane args]` has two option parsers in the path, not
+one: the caller's `--` separates the wrapper's own argv (that is how the wrapper stops reading `--base`,
+`--collect-store`, …), `remote-gate.py`'s `--` separates its `run` subcommand's argv, and run-gate then has ITS
+OWN option position, which ends at the first `--` in *its* argv. A pass-through word written straight after the
+lane word (`run-gate r2 --shard 2/8`) therefore lands in run-gate's option parser and is refused
+(`--shard, --merge-shards, … are assay-only; lane 'r2' has kind 'command'`); it has to arrive after run-gate's own
+end-of-options marker (`run-gate r2 -- --shard 2/8`), where run-gate hands it to the lane as `lane_args`. The
+chosen owner of that marker is the RENDERED JOB (`JOB_TEMPLATE`'s `args+=` lines), for three reasons: the job is
+the only place that composes run-gate's argv at all, so the rule lives where the argv is built; the wrapper's
+`.sh` and the runner's `.py` are installed by different mechanisms and updated at different times (the wrapper is
+read from its checkout, the runner is snapshotted from `origin/main`), so a rule stated once in the job cannot
+disagree with itself across that gap; and the caller then only has to say *what* they want passed, never *where*.
+The price of that ownership is that EVERY pass-through word is a LANE word: a run-gate option cannot ride the
+pass-through any more (it would have to be a named wrapper option, or `--base`), because the wrapper cannot
+tell a lane flag from a run-gate flag without duplicating run-gate's own option vocabulary -- a list that lives
+in `run-gate-project/run_gate.py` and would silently drift. The measured evidence that this price is right: the
+callers who needed the pass-through needed it for `--shard K/N`, which is a lane flag, and no caller in this
+repository passes a run-gate option through it.
+The one thing the job cannot do is undo a separator a caller already typed, so both layers strip a leading `--`
+(`remote-gate.sh` after its arg loop, `lane_extra()` in the runner — idempotent, so a double strip is a no-op).
+That convergence is deliberate: the older two-marker spelling was a working workaround, and a caller who used it
+must not suddenly get a doubled separator. The rejected alternative is keeping the marker in the wrapper
+(`remote-gate.sh`'s `run_args` tail): it would make the wrapper's argv correct while leaving the runner's own
+`run` entry point, the `job.log` echo and the mutation target of `remote-gate-base-after-pass-through` describing
+different argv. `CONTROLLER_REMOTE_DRYRUN=1` printing `EXTRA` and the composed argv is what makes this inspectable
+without a launch: the defect that prompted the rule cost six shards, each returning `verdict=ERROR exit_code=2`,
+while the dry run reported only slots and the commit.
+
 ## Keep validation in the registered gate
 
 The `suite` lane runs in `tester-unified` and covers fake-root behavior,
@@ -975,3 +1264,35 @@ narrow:
 - **No lifecycle, no release.** The controller kit is validation tooling, not a
   release lane (see "Keep validation in the registered gate"), so the script is
   a script with a shell test and no packaging.
+
+## Keepalive age uses the observed route policy
+
+`promptCacheRequested` records what the caller asked for and is only a lower bound on cache lifetime. It is not a safe
+ping age: a `5m` request can still be cached hours later. The keepalive therefore keeps the transcript's requested
+value separate from `context-policy.json`'s empirical `observed_safe_ping_age_seconds`, keyed by provider and
+`requestedModel`.
+
+**A real assistant record carries no `provider` field**, and that is a measured fact, not a guess: across 65 transcripts
+and 24,117 assistant records, `requestedModel` appears on 24,081, `promptCacheRequested` on 24,073 and `provider` on
+NONE. The provider is therefore a REFINEMENT, never a requirement. When the record names one, the policy looks up that
+exact `observed[provider][model]`. When it does not, the route resolves by `requestedModel` alone -- and only because
+exactly one provider claims that model (`deepseek-v4.1-flash-eco` -> opendesign; `claude-sonnet-5-5`, `claude-opus-5-5`
+and `claude-haiku-5-5` -> anthropic). Zero claimants and two claimants both mean `unknown`, logged as
+`ttl unknown; keepalive not armed for this route`, so ambiguity is refused rather than guessed, and a named provider
+never falls back to the model-only rule. The suite's default assistant fixture emits no provider either: a fixture that
+FABRICATED the field made an earlier version of this policy look green while it armed nothing in production. Rejected:
+requiring the provider field the transcript never writes (that is what disabled the watcher on the branch that first
+added this policy, rather than on `main`, which is uniformly wrong the other way -- one window for every route), and
+joining on `api-request-route` records, which carry transport labels but no `requestId` and are absent from every
+claude-model session.
+
+The selected assistant record's timestamp is response-arrival time, not call time; the transcript has no persisted
+call timestamp. The policy reserves a bounded `response_anchor_margin_seconds` and then opens a configured
+`window_seconds` before the observed safe age. Open Design DeepSeek is configured at 6900 s observed safe age, 300 s
+margin and 600 s window, so the eligible response age is 6000-6600 s (100-110 min). Anthropic's model entries are
+configured policy whose numbers currently preserve the PRIOR 3300-3540 s (55-59 min) range: 3600 s observed age, 60 s
+margin and 240 s width. They are configuration, not a legacy constant the code still holds -- the script no longer
+contains one. The named 110/100-minute DeepSeek values remain in
+`ctl-keepalive.sh` as operator provenance; the suite asserts that the
+policy-derived endpoints still match them. Rejected: deriving the ping age from the requested TTL, inventing a call
+timestamp, or silently applying one provider's age to an unmeasured route.

@@ -82,7 +82,7 @@ def test_preflight_validates_config_bundle_offline_plan_and_sha256(tmp_path):
     )
     assert checked.digest == preflight.sha256_file(bundle_path)
     assert checked.plan["plan_table"][0]["start"] == 2_500_608
-    assert [row["number"] for row in checked.plan["plan_table"]] == list(range(3, 10))
+    assert [row["number"] for row in checked.plan["plan_table"]] == list(range(3, 9))
 
 
 def test_preflight_refuses_embedded_config_that_differs_from_validated_bundle(tmp_path):

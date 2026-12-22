@@ -27,6 +27,8 @@ def register_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
         record = jobs.register(
             _home(),
             args.id,
+            owner=args.owner,
+            watches=args.watches,
             run=args.run,
             pane=args.pane,
             pid=args.pid,
@@ -68,6 +70,8 @@ def list_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
         runtime.output.primary(
             "\n".join(
                 f"{row.get('state', '?'):10} {row.get('id', '?')}"
+                + (f"  owner={row['owner']}" if row.get("owner") else "")
+                + (f"  watches={row['watches']}" if row.get("watches") else "")
                 + (f"  run={row['run']}" if row.get("run") else "")
                 for row in records
             )
@@ -84,6 +88,7 @@ def subscribe_view(args: argparse.Namespace, runtime: CliRuntime) -> int:
                 args.id,
                 wait_seconds=args.wait,
                 notify=args.on_complete,
+                after=args.after,
             )
         else:
             found = jobs.read_events(home, args.id)
@@ -128,11 +133,18 @@ def build_job_cli(parent_identity: CliIdentity):
             "register",
             description="register one background job (unique id; refuses a duplicate)",
             group="MUTATION",
-            examples=("agctl job register --id nightly --run gate-run-nightly --pane %87",),
+            examples=(
+                "agctl job register --id nightly --owner vbpub-main-controller"
+                " --watches 'gate-run-nightly'",
+            ),
             include_progress=False,
             options=(
                 OptionSpec(("--id",), "unique job id (plain name, not a path)", group="INPUT",
                            metavar="ID", parser_kwargs={"required": True}),
+                OptionSpec(("--owner",), "session, pane or controller that started it", group="INPUT",
+                           metavar="WHO", parser_kwargs={"required": True}),
+                OptionSpec(("--watches",), "what this monitor waits on, in words", group="INPUT",
+                           metavar="TEXT"),
                 OptionSpec(("--run",), "controller run name this job belongs to",
                            group="INPUT", metavar="NAME"),
                 OptionSpec(("--pane",), "tmux pane or session that started it",
@@ -189,6 +201,7 @@ def build_job_cli(parent_identity: CliIdentity):
             examples=(
                 "agctl job subscribe --id nightly",
                 "agctl job subscribe --id nightly --follow --wait 60",
+                "agctl job subscribe --id nightly --follow --wait 120 --after 7",
             ),
             include_progress=False,
             options=(
@@ -196,6 +209,8 @@ def build_job_cli(parent_identity: CliIdentity):
                            parser_kwargs={"required": True}),
                 OptionSpec(("--follow",), "keep reading until a terminal event or --wait elapses",
                            group="OUTPUT", parser_kwargs={"action": "store_true"}),
+                OptionSpec(("--after",), "return only events after this seq (your own cursor)",
+                           group="OUTPUT", metavar="SEQ", parser_kwargs={"type": int}),
                 OptionSpec(("--wait",), "seconds --follow may wait", group="OUTPUT",
                            metavar="SECONDS", parser_kwargs={"type": float, "default": DEFAULT_WAIT_SECONDS}),
                 OptionSpec(("--on-complete",), "run this shell command with the terminal event JSON on stdin",

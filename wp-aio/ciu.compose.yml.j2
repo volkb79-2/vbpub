@@ -1,0 +1,190 @@
+# One generic WordPress site. The database is private; only wordpress joins
+# the external ingress network where the host-side edge discovers its labels.
+#
+# CIU-249: `ciu.mode` is the deployment's operational mode. ONLY the steady
+# state (`normal`) publishes. `init` renders the SAME stack with NO edge surface
+# at all — no label and no ingress network — so the installer cannot be claimed
+# from the internet, and `configure` is just as private: it rewrites a database
+# and installs a drop-in, and a publication issued before its one-shot has
+# proved itself exposes an uninstalled or half-rewritten site. `bootstrap.sh
+# configure` publishes afterwards with the normal `ciu up`. A render with no
+# mode (a root declaring none, or an offline `ciu check` of a mode-less root) is
+# the steady state, exactly as before.
+{% set mode_name = ciu.mode.name if (ciu is defined and ciu.mode is defined) else 'normal' %}
+{% set publishing = mode_name == 'normal' %}
+# The published host set. A CONFIGURED set (`bootstrap.sh configure`/`up`
+# supplies `wp_aio.public_hosts`) REPLACES the stack's default host rather than
+# extending it: the edge rule and the runtime allowlist are then the same fact,
+# so a Host the router publishes is exactly a Host the drop-in derives URLs for.
+# Publishing both would leave the still-resolving default host redirecting the
+# admin to a new domain whose DNS may not exist yet. With no configured set the
+# default host alone is published, exactly as before.
+{% set declared_hosts = wp_aio.public_hosts if wp_aio.public_hosts is defined else '' %}
+{% set declared = [] %}
+{% for entry in declared_hosts.replace(',', ' ').split() %}
+{% if entry and entry not in declared %}{% set _ = declared.append(entry) %}{% endif %}
+{% endfor %}
+# Traefik's `Host` takes EXACTLY ONE parameter, and a rule it cannot parse
+# DISCARDS THE WHOLE ROUTER: `Host(`a`, `b`)` 404s every domain, the canonical
+# one included (measured 2026-12-17). A multi-domain set therefore OR-joins
+# single-parameter Hosts and a single domain stays exactly `Host(`x`)`.
+{% set hosts_all = declared if declared else [wp_aio.public_host] %}
+{% set terms = [] %}
+{% for host in hosts_all %}{% set _ = terms.append("Host(`" ~ host ~ "`)") %}{% endfor %}
+{% set host_rule = terms | join(" || ") %}
+services:
+  db:
+    image: {{ wp_aio.db.image }}
+    container_name: {{ wp_aio.container_prefix }}-db
+    hostname: {{ wp_aio.container_prefix }}-db
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /run/mysqld:size=16M,mode=0755
+      - /tmp:size=64M,mode=1777,noexec
+    environment:
+      MARIADB_DATABASE: {{ wp_aio.db_name }}
+      MARIADB_USER: {{ wp_aio.db_user }}
+      MARIADB_PASSWORD: "${WP_AIO_DB_PASSWORD:?CIU database secret is required}"
+      MARIADB_ROOT_PASSWORD: "${WP_AIO_DB_ROOT_PASSWORD:?CIU root database secret is required}"
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: {{ wp_aio.health.interval }}
+      timeout: {{ wp_aio.health.timeout }}
+      retries: {{ wp_aio.health.retries }}
+      start_period: {{ wp_aio.health.start_period }}
+    networks:
+      - private
+    mem_limit: {{ wp_aio.db.mem_limit }}
+    memswap_limit: {{ wp_aio.db.mem_swap_limit }}
+    cpus: {{ wp_aio.db.cpus }}
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{ wp_aio.logging.max_size }}"
+        max-file: "{{ wp_aio.logging.max_file }}"
+
+  wordpress:
+    image: {{ wp_aio.wordpress.image }}
+    container_name: {{ wp_aio.container_prefix }}-wordpress
+    hostname: {{ wp_aio.container_prefix }}-wordpress
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    cap_add:
+      # The image runs as root and its entrypoint `tar --owner=33 --group=33`
+      # into /var/www/html: root chowns the copy away from itself, so it needs
+      # FOWNER to chmod it and DAC_OVERRIDE to read the 0600 wp-config it no
+      # longer owns. Measured on an EMPTY volume: without these the entrypoint
+      # logs 3715 EPERM, no wp-config is written and the container never turns
+      # healthy (docs/DESIGN-GUIDE.md).
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - NET_BIND_SERVICE
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /run/apache2:size=16M,mode=0755
+      - /tmp:size=64M,mode=1777,noexec
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_NAME: {{ wp_aio.db_name }}
+      WORDPRESS_DB_USER: {{ wp_aio.db_user }}
+      WORDPRESS_DB_PASSWORD: "${WP_AIO_DB_PASSWORD:?CIU database secret is required}"
+      WORDPRESS_CONFIG_EXTRA: "define('DISALLOW_FILE_EDIT', true);"
+    volumes:
+      - wordpress_data:/var/www/html
+    healthcheck:
+      test:
+        - CMD
+        - php
+        - -r
+        - >-
+          exit(is_readable('/var/www/html/wp-config.php') &&
+          @file_get_contents('http://127.0.0.1/wp-includes/css/dashicons.min.css') !== false &&
+          @mysqli_connect(explode(':', getenv('WORDPRESS_DB_HOST'), 2)[0],
+          getenv('WORDPRESS_DB_USER'), getenv('WORDPRESS_DB_PASSWORD'),
+          getenv('WORDPRESS_DB_NAME'),
+          (int)(explode(':', getenv('WORDPRESS_DB_HOST'), 2)[1] ?? 3306)) ? 0 : 1);
+      interval: {{ wp_aio.health.interval }}
+      timeout: {{ wp_aio.health.timeout }}
+      retries: {{ wp_aio.health.retries }}
+      start_period: {{ wp_aio.health.start_period }}
+    networks:
+{% if publishing %}
+      - private
+      - ingress_public
+{% else %}
+      - private
+{% endif %}
+    mem_limit: {{ wp_aio.wordpress.mem_limit }}
+    memswap_limit: {{ wp_aio.wordpress.mem_swap_limit }}
+    cpus: {{ wp_aio.wordpress.cpus }}
+{% if publishing %}
+# The router AND service names are derived from the per-instance identity
+# (`container_prefix`, already `wp-aio-<instance>`), never a literal. A literal
+# is ONE router name for EVERY instance, and two instances on one edge then
+# make traefik log `ERR HTTP router defined multiple times with different
+# configurations` and REFUSE to publish either of them -- measured 2026-12-18,
+# which took a live site down. Container names were already per-instance; the
+# router had silently not been.
+#
+# There is deliberately NO `tls` label here, and it must not be added. The
+# `websecure` entrypoint this router declares carries
+# `tls: {certResolver: <resolver>}`, and that entrypoint default is what issues
+# a certificate for each `Host()` this rule names. A router-level `tls` block
+# REPLACES the default rather than merging with it, so it drops the resolver:
+# the edge then requests no certificate for these names and its `sniStrict`
+# option answers `alert 112 unrecognized name` on every handshake. Adding
+# `tls: "true"` to "fix" a missing certificate is the CAUSE of that symptom,
+# not the cure (measured 2026-12-18; the contract test forbids such a label).
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: "{{ wp_aio.ingress_network }}"
+      traefik.http.routers.{{ wp_aio.container_prefix }}-web.rule: "{{ host_rule }}"
+      traefik.http.routers.{{ wp_aio.container_prefix }}-web.entrypoints: "websecure"
+      traefik.http.services.{{ wp_aio.container_prefix }}-web.loadbalancer.server.port: "80"
+{% endif %}
+    logging:
+      driver: json-file
+      options:
+        max-size: "{{ wp_aio.logging.max_size }}"
+        max-file: "{{ wp_aio.logging.max_file }}"
+
+volumes:
+  db_data:
+  wordpress_data:
+
+networks:
+  private:
+    driver: bridge
+    internal: true
+  ingress_public:
+    external: true
+    name: {{ wp_aio.ingress_network }}
+{% if mode_name == 'init' %}
+  # The import job installs `wordpress-importer`, which the pinned cli image does
+  # not bundle. `private` is internal, so the registry is unreachable from there.
+  # Project-owned and NOT internal: egress for the job without an installer that
+  # can reach the database joining the edge's shared network. Declared only for
+  # `init`, the one mode whose job downloads anything.
+  bootstrap_egress:
+    driver: bridge
+{% endif %}

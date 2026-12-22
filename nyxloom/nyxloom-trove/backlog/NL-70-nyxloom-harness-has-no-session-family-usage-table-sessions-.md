@@ -3,13 +3,15 @@ kind: backlog-entry
 schema_version: 1
 id: NL-70
 title: "nyxloom-harness has no session-family usage table: sessions, subagents, tokens per session, context growth and compaction points"
-status: open
+status: fixed
 type: "feature"
 severity: "medium"
 component: "harness"
 priority: 2
 filed_by: "controller, 2026-11-14 operator question"
 filed_date: "2026-11-14"
+closed_date: "2026-12-13"
+closed_reason: "extract-usage session-family usage report delivered; Pi series-final review PASS WITH NOTES (no blockers) at ab4053b3e7, notes addressed in c3a8f1b6; deferred CellState design item filed as NL-95"
 ---
 
 ## Problem
@@ -65,3 +67,14 @@ compactions, three subagents on different models, a Codex run); a documented
 example answers the three operator questions above (last compaction, number of
 subagent sessions, tokens per session) in one call; `extract-report` documents
 that its `↳agents` rows are aggregates and points to the new verb.
+
+## Review follow-up scope amendment — 2026-12-12
+
+The NL-70 JSON contract also requires
+`src/nyxloom/schemas/session-family-usage-v1.schema.json` to accept every issue
+code emitted by the report. The existing `path_resolution_failed` issue is
+valid output for an unresolved family reference, but the published schema
+rejected it; this prevented consumers from validating a legitimate report.
+The requested change is limited to adding that emitted code to the schema
+enum, with a regression oracle that validates the emitted unresolved-path
+report against the published schema. No other schema files are in scope.

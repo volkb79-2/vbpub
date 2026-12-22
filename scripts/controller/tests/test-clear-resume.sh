@@ -123,13 +123,19 @@ CLEAR_RESUME_IDLE_TRIES=9 run '%9' "$D/prompt.txt" "$D/log"
 [[ $RC -eq 3 ]] || fail "idle blips exit $RC (want 3)"
 not_contains <(calls) "send-keys" "idle blips: keys were sent"
 
-# 5. No cleared marker within the limit: WARN, the prompt is still sent, exit 0.
+# 5. No cleared marker within the limit: the prompt is NOT sent and the helper exits 8.
+#    THIS ASSERTION WAS INVERTED 2026-12-18 (REVIEW-2026-12-14 finding 7). It used to read
+#    "WARN, the prompt is still sent, exit 0" -- i.e. it pinned the defect: an unconfirmed
+#    `/clear` typed a long successor brief into whatever state the pane was really in, which on
+#    a failed clear is the OLD conversation. A prompt is delivered on a CONFIRMED restart.
 scenario nocheck "I" "N"
 CLEAR_RESUME_CLEAR_TRIES=3 run '%9' "$D/prompt.txt" "$D/log"
-[[ $RC -eq 0 ]] || fail "no cleared marker exit $RC"
-contains "$D/log" "WARN no 'ctx ?' after 60 s" "WARN logged"
-cmp -s "$D/sent.txt" "$D/expected.txt" || fail "no cleared marker: prompt not sent"
-[[ $(calls | grep -c '^capture cleared') -eq 8 ]] || fail "no cleared marker: 3 polls + WARN footer + 3 pre-prompt checks + final footer"
+[[ $RC -eq 8 ]] || fail "no cleared marker exit $RC (want 8: prompt refused, not sent)"
+contains "$D/log" "refusing to send the successor prompt into an UNCONFIRMED restart" "the refusal is logged"
+[[ ! -s "$D/sent.txt" ]] || fail "no cleared marker: the prompt WAS sent into an unconfirmed restart"
+not_contains <(calls) "send-keys %9 -l" "no cleared marker: the prompt text was typed"
+# /clear itself was still sent, and only that: the refusal comes after the command, not before.
+[[ $(calls | grep -c '^send-keys') -eq 1 ]] || fail "no cleared marker: /clear should be the only send"
 
 # 5b. A failing send-keys of the prompt exits 6 and is not logged as sent (the happy path above types a
 #     prompt starting with "-", which the stub rejects without "--": the old code lost it silently).

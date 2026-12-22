@@ -55,10 +55,11 @@ wheel, never a `libraries/cli-extended/src` source root.
 
 CMRU's local tag inspection requires Git 2.43 or newer. Check `git --version`
 before running release or cleanup workflows. A multi-repository release reads
-tag policy from each fetched `origin/main` snapshot and checks all tagged
+tag policy from each family's selected source snapshot and checks all tagged
 repositories before dispatching any family, then passes those exact commits to
-the family launchers. Each launcher fetches `origin/main` again and refuses if
-it moved after preflight, so every family uses the checked snapshot. A resumed
+the family launchers. The launchers verify that source again and refuse if it
+moved after preflight: HEAD and feature-source modes re-read the exact commit,
+while `--from-origin-main` fetches `origin/main` again. A resumed
 release checks the committed candidate's tag policy before running its child;
 when an in-repository orchestration change moves a project config, its secret
 overlay is still read from the caller's checkout and handed to the child over a
@@ -187,11 +188,24 @@ silently redirect nested CMRU commands to another installed wheel.
 The rationale is in the [runtime-bound project command design](docs/DESIGN-GUIDE.md#project-commands-use-the-transactions-cmru-runtime),
 and the complete config pair is in [CONSUMERS.md](docs/CONSUMERS.md#1-the-two-files).
 
+Wheel projects may opt into installation after a successful retained build or
+published release with `[project.auto_install]`, and may invoke one remote push
+hook with `[project.remote_rollout]`. Both are project-local and disabled when
+absent. CMRU verifies the retained wheel and passes one event to the hook; the
+hook selects its own hosts. A remote failure is reported as `DEGRADED` while a
+published release and tag stand. Cockpits do not update themselves: a human
+invokes the rollout or configures this hook. Local installation resolves
+`rollout-cockpit-tools.sh` from `CMRU_ROLLOUT_INSTALLER` (absolute executable
+path) or `PATH`; an installed CMRU wheel does not assume a source checkout. See the
+[rollout design](docs/DESIGN-GUIDE.md#post-transaction-rollout-is-a-project-decision)
+and the [adoption example](docs/CONSUMERS.md#opt-in-post-transaction-rollout).
+
 ## Verbs
 
 ```bash
 cmru status                       # preview changed projects + next versions (read-only)
 cmru release                      # isolated: prepare → gate → tag → build → publish → promote
+cmru release --from-origin-main   # release fetched origin/main instead of the checked-out commit
 cmru release --dry-run            # preview release plan and known gate preconditions
 cmru release --resolve-versions   # explicitly refresh selected version pins in the transaction
 cmru release --allow-dev-versions # explicitly accept and print internal dev-build pins
@@ -410,7 +424,8 @@ planned version as protected `CMRU_RELEASE_GATE_VERSION`; external-version proje
 CMRU-planned version. Both values are cleared on ordinary steps and cannot be set by project
 environment configuration. Around each gate, artifact build, and publish step, CMRU checks
 tracked file bytes and modes against that commit and refuses index flags that can hide edits;
-ignored logs and build outputs remain allowed. It then pushes that same commit to `origin/main`.
+ignored logs and build outputs remain allowed. It then promotes that same commit to `origin/main`
+in default HEAD and explicit origin-main modes; feature-source mode skips promotion.
 If main
 advanced during the gate, CMRU merges `origin/main` into the candidate (up to three attempts, never
 a rebase or force-push) unless the new commits touched the project's own paths or conflict; see
@@ -429,6 +444,11 @@ branch/worktree for diagnosis; CMRU never rebases a candidate after building its
 pre-tag candidate; a release-plan refusal during resume also retains the existing candidate
 and its origin backup branch. See
 [KI-06](KNOWN_ISSUES_TODO_BACKLOG.md#ki-06--durable-post-tag-publication-resume--open-scoped-deliberately).
+If publication succeeded but promotion did not, the process exits non-zero after preserving the
+published artifacts, the origin release branch and its tagged commit, and the retained worktree;
+`origin/main` and local `main` remain at their prior tips. Merge the release branch into `main`
+(fast-forward or `--no-ff`, preserving the tagged SHA), then run
+`cmru abandon <release-branch>`.
 No credential file is ever copied into a release worktree, new or retained: when resuming,
 CMRU resolves the credential on the host and hands it to the resumed child over a private pipe.
 Release planning refuses when Git cannot read a project's history; it does not
@@ -459,8 +479,8 @@ remains the source-first tag/build/publish/promote workflow. See the [KI-10 deci
 After the transaction, CMRU reports whether caller `main` was synchronized. A dirty caller
 checkout (tracked or untracked changes; ordinary ignored files only matter when `origin/main`
 would overwrite one) is left untouched before any rebase attempt,
-including when `--allow-uncommitted` was used; see the [caller-main cleanup guidance](docs/RELEASE-TRANSACTIONS.md#caller-main-cleanup)
-and normative [S-CLI.5a](docs/SPEC.md#s-cli5a--default-originmain-projects-release-one-after-another-not-in-a-shared-batch).
+including when an explicit origin-main release used `--allow-uncommitted`; see the [caller-main cleanup guidance](docs/RELEASE-TRANSACTIONS.md#caller-main-cleanup)
+and normative [S-CLI.5a](docs/SPEC.md#s-cli5a--default-source-projects-release-one-after-another-not-in-a-shared-batch).
 When another linked worktree owns local `main`, CMRU leaves it untouched and prints its path
 with `git -C <main-worktree> pull --ff-only` as the owner-scoped fast-forward command.
 
@@ -716,19 +736,24 @@ refuses a source-tree or editable controller and records the wheel and installed
 digests in the release log; see the
 [controller design](docs/DESIGN-GUIDE.md#release-uses-a-wheel-bound-controller) and
 [bootstrap instructions](docs/RELEASE-TRANSACTIONS.md#bootstrap-when-the-release-engine-changes-in-the-same-wave).
-cmru fetches `origin/main`, warns (never refuses) when local `main` is ahead of it — naming
-the ahead commits' files when they touch a released project, because the shared `refs/heads/main`
-may be advanced by any concurrent session — and creates a temporary `cmru-release-<YYYYMMDD_HHMMSS>-<scope>-<workspace-id>` worktree at that exact
-commit — chronologically sortable, and flat, so the `.worktrees/` directory name is
+By default cmru releases the exact checked-out commit and creates a temporary
+`cmru-release-<YYYYMMDD_HHMMSS>-<scope>-<workspace-id>` worktree there. `--from-origin-main`
+instead fetches and releases the `origin/main` snapshot. In either mode it reports, but never
+refuses, local-main divergence: commits ahead of `origin/main` are included by a HEAD release and
+will be carried by the release branch; being behind can make the post-release merge conflict. The
+worktree name is chronologically sortable and flat, so the `.worktrees/` directory name is
 byte-for-byte the branch name (true 1:1, matching ciu's `<prefix>-<YYYYMMDD_HHMMSS>-<feature>`
 naming). The shared allocator derives a six-character lower-case base-36 identity from an explicit
 canonical allocation path recorded in the shared workspace record (the final visible basename
 contains that identity, so hashing the basename itself would be circular) and refuses collisions
 while naming both paths. Worktrees retained under the
-older nested `cmru/release/…` naming are still recognised. A local `main` behind the remote is warned about but safe because the
-remote is authoritative; one that is ahead is warned about too, and safe for the same reason — the
-release never reads it. This matters because setuptools-scm sees the
+older nested `cmru/release/…` naming are still recognised. The selected source is recorded in the
+transaction so resume cannot switch modes. This matters because setuptools-scm sees the
 whole Git worktree: a harmless edit in another project can otherwise make a wheel dirty.
+
+For a many-project scope too long for a filesystem name, the `<scope>` field becomes
+`<N>-projects-<short-hash>` (KI-240); the full selected project list stays in the transaction
+scope record used by resume and cleanup. Ordinary short scopes keep their readable names.
 The release child reads registered project configs from this isolated snapshot; when the central
 orchestration file is external, CMRU maps its project paths from the source Git root into the
 snapshot.
@@ -746,9 +771,12 @@ named with the remedies `cmru versions resolve` or `--resolve-versions`. Use
 reason, and leaves the record unchanged. External dev-build records remain protected by the
 age window and need no override.
 
-cmru ignores every uncommitted caller path, including a selected project's files: none can
-enter the remote snapshot. It instead rejects only committed local `main` changes not yet on
-`origin/main`, since those are easy to mistake for released source. Before touching any
+cmru rejects every uncommitted change under a selected project's path: a HEAD release tags a real
+commit and cannot silently omit it. Other caller paths do not affect the isolated snapshot.
+`--from-origin-main` keeps the historical omission behavior and requires
+`--allow-uncommitted` before project edits are knowingly left out. It is a usage refusal with the
+default HEAD source, feature-source release, and resume. Local `main` being ahead is advisory,
+never an upfront release refusal. Before touching any
 project, cmru also checks the release plan itself against `origin` in two ways a purely local
 read cannot: a project's latest tag must actually be published there under the SAME name AND
 pointing at the SAME commit (never a local-only or same-named-but-different-object hand-made
@@ -762,8 +790,26 @@ just-created worktree — never retains it, since no project's cycle ever starte
 transaction worktree, cmru runs each changed project's required `run-tests` gate, then
 promotes `origin/main` from the validated branch after the artifact step (README promotion note above).
 If another writer advanced remote main, it is merged into the candidate when the project's own
-paths are untouched; otherwise the final promotion fails closed after the artifact step. A failure keeps the branch/worktree for diagnosis; success removes both (after
-optional evidence retention).
+paths are untouched; otherwise the final promotion fails closed after the artifact step. A
+failure keeps the branch/worktree for diagnosis; success removes the local worktree after
+optional evidence retention. The origin release branch is retained on success because it carries
+the tagged commit, and the operator retires it with `cmru abandon` after the branch's merge state
+is resolved.
+
+Successful-release logs, declared `artifact_dirs`, and declared gate `evidence_paths` are
+retained by default. Pass `--drain-root PATH` to move those validated coordinates directly to
+an existing durable directory outside the caller worktree, preserving their immutable IDs and
+`release.json` / `evidence.json` inventories. This is required in practice for releases driven
+from a removable `rel-*` worktree. CMRU resolves and validates the root before dispatch,
+workspace creation, tagging, building, publishing, or promotion; `--dry-run` performs the same
+validation and prints the resolved destination without changing anything. A resumed release
+reuses that preflight resolution and refuses a root inside its recorded transaction before
+dispatching the child. CMRU refuses an absent drain root, one inside the caller worktree, a
+symlinked root or destination, or an already occupied immutable coordinate. Without
+`--drain-root`, a successful release keeps the existing local retention and prints one warning
+naming every retained path plus this exact future-release remedy before reporting success. See the
+[consumer recipe](docs/CONSUMERS.md#drain-release-evidence-from-a-rel-worktree) and the
+[transaction contract](docs/RELEASE-TRANSACTIONS.md#successful-output-retention).
 
 When selected products live in independent Git repositories, CMRU runs one isolated transaction
 per Git family. Each repository gets its own lock, branch, workspace identity, and promotion

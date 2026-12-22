@@ -1,0 +1,26 @@
+# Offline project validation: CIU preflight/render and tests in tester-unified.
+# The lane has no Docker socket, so it generates this root's ignored CIU identity
+# in OFFLINE mode (CIU-248): the root copy of ciu.global.defaults.toml.j2 gets
+# `offline = true` in its [ciu] table, which writes a placeholder gid instead of
+# deriving one from a socket. Any verb that would START a container still
+# refuses that placeholder, which is right for a lane that starts nothing.
+#
+# The old `export DOCKER_GID=0` is GONE on purpose: CIU-160 removed the
+# exported-env path, so the value was ignored and `env generate` refused with
+# "DOCKER_GID not found: no Docker socket exists". The SHIPPED template must NOT
+# carry `offline = true` -- a deployed root would then refuse to start
+# containers, and bootstrap.sh never calls `env generate`; the operator runs it
+# online per docs/INSTALL.md. So the override is applied here, to this lane's
+# own root copy, and only for this lane.
+schema_version = 1
+
+[lanes.suite]
+kind = "command"
+environment = "tester-unified"
+argv = [
+    "bash", "-c",
+    "cd {worktree}/wp-aio && \"$TESTER_VENV/bin/python\" -m pip install --no-deps -e {worktree}/ciu && export PYTHONPATH={worktree}/ciu/src && export PUBLIC_FQDN=example.test && export INSTANCE_ID=gate && export DOCKER_NETWORK_INTERNAL=wp-aio-gate && export CONTAINER_UID=$UID && unset REPO_ROOT PHYSICAL_REPO_ROOT && sed -i '/^\\[ciu\\]$/a offline = true' ciu.global.defaults.toml.j2 && \"$TESTER_VENV/bin/python\" -m ciu env generate && git checkout -- ciu.global.defaults.toml.j2 && \"$TESTER_VENV/bin/python\" -m ciu check && \"$TESTER_VENV/bin/python\" -m pytest tests -q -p no:cacheprovider",
+]
+clean_tree = false
+budget = "5m"
+stall_timeout = "5m"

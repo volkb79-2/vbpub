@@ -1,0 +1,99 @@
+# agctl account registry — SHIPPED DEFAULTS.
+#
+# This file ships WITH the wheel and is replaced on every release, so an edit here is
+# lost. agctl reads it as the LAST layer, under this precedence (one resolver, config.py
+# `resolve`):
+#
+#   1. --registry / AGCTL_TOML (an explicit caller value)
+#   2. ~/.config/agctl/accounts.toml  <-- the operator's live-config home
+#   3. $CONTROLLER_HOME/accounts.toml   (LEGACY: read with a WARNING naming it)
+#   4. this file          (WARN: a shipped default was used, naming it)
+#
+# To OVERRIDE a value, write ~/.config/agctl/accounts.toml — not a copy under
+# $CONTROLLER_HOME, which is the legacy location this file is replacing.
+#
+schema_version = 1
+
+# --- OpenAI Codex, two ChatGPT subscriptions ------------------------------------------------
+# Two accounts of ONE provider: same service, same protocol, different home. Both are
+# queried live over the app-server, which costs no inference.
+[[account]]
+label = "codex:github2"
+id = "github2"
+harness = "pi"
+provider = "openai-codex"
+auth_home = "~/.codex2"
+
+[[account]]
+label = "codex:volker"
+id = "volker"
+harness = "pi"
+provider = "openai-codex"
+auth_home = "~/.codex"
+
+# --- OpenAI Codex as a CLIENT of Open Design (a key account, not a subscription) ------------
+[[account]]
+label = "codex:opendesign-github2"
+id = "opendesign-github2"
+harness = "pi"
+provider = "opendesign"
+key_var = "OPENDESIGN_API_KEY_GITHUB2"
+auth_home = "~/.codex-opendesign-github2"
+
+[[account]]
+label = "codex:opendesign-volker"
+id = "opendesign-volker"
+harness = "pi"
+provider = "opendesign"
+key_var = "OPENDESIGN_API_KEY_VOLKER"
+auth_home = "~/.codex-opendesign-volker"
+
+# --- Pi subscriptions (AGC-11's missing `pi:openai-codex-*` labels) ------------------------
+# Pi keeps its own agent directory; the credential is the `auth.json` inside it. Measured
+# 2026-12-15: both directories exist on this host. Allowance is UNKNOWN — Pi exposes no
+# live allowance reader, and a recorded `rate_limits` snapshot is not an allowance figure.
+[[account]]
+label = "pi:openai-codex-github2"
+id = "openai-codex-github2"
+harness = "pi"
+provider = "openai-codex"
+auth_home = "~/.pi-codex-github2"
+
+[[account]]
+label = "pi:openai-codex-volker"
+id = "openai-codex-volker"
+harness = "pi"
+provider = "openai-codex"
+auth_home = "~/.pi-codex-volker"
+
+# --- Open Design through Pi (provider ids inside `~/.pi/agent/models.json`) ----------------
+[[account]]
+label = "opendesign:github2"
+id = "github2"
+harness = "pi"
+provider = "opendesign"
+key_var = "OPENDESIGN_API_KEY_GITHUB2"
+env_file = "~/.env.ai"
+
+[[account]]
+label = "opendesign:volker"
+id = "volker"
+harness = "pi"
+provider = "opendesign"
+key_var = "OPENDESIGN_API_KEY_VOLKER"
+env_file = "~/.env.ai"
+
+# --- The Anthropic subscription ------------------------------------------------------------
+# Claude Code keeps its credentials under the shared `~/.claude`, by design (a resumed
+# session stays the same session across routes). Allowance is UNKNOWN: there is no usable
+# non-generating subscription status surface today.
+[[account]]
+label = "anthropic:subscription"
+id = "subscription"
+harness = "claude"
+provider = "anthropic"
+auth_home = "~/.claude"
+# Stated explicitly because the harnesses disagree: pi writes `auth.json`, Claude Code
+# writes `.credentials.json`. The loader defaults it per harness, and writing it here keeps
+# the fact visible in the file a human edits.
+credential_file = ".credentials.json"

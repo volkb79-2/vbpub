@@ -1,0 +1,1833 @@
+#!/usr/bin/env python3
+"""``ctl compact``'s mechanical half: caps, rotation, block numbering, and the checks.
+
+The pane preflight is NOT judged here: it needs a live Claude Code pane, and the suite must not
+depend on one. What is judged is everything that used to be hand-verified by an agent - the part
+where a mistake costs a successor its history.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+COMPACT = HERE.parent / "ctl-compact.py"
+DEFAULTS = HERE.parent / ".env.controller"
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("ctl_compact", COMPACT)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    # A fresh module per test, and the registry MUST be cleared to match. `ctl-compact.py` publishes
+    # itself under a fixed name with `setdefault` (one module object per process, which is what a
+    # verb does: it loads once). Here every test loads a NEW copy, so a registry left from the
+    # previous test pins the OLD module under that name and `ctl-decisions.py` comes back bound to
+    # the old `Refusal` class — a second class, so `except Refusal` misses it and a refusal escapes.
+    # Clearing makes each load self-consistent, which is the invariant the production line states.
+    for name in ("ctl_compact_helpers", "ctl_decisions_report"):
+        sys.modules.pop(name, None)
+    # Register BEFORE executing: ctl-compact.py looks itself up by name while it imports.
+    sys.modules["ctl_compact"] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop("ctl_compact", None)   # a failed load is not a module
+        raise
+    return module
+
+
+def load_prune_module():
+    prune_path = HERE.parent / "ctl-state-prune.py"
+    spec = importlib.util.spec_from_file_location("ctl_state_prune", prune_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture()
+def compact():
+    module = load_module()
+    module.read_caps_cache = module.read_caps(DEFAULTS)
+    # AGC-71/T1: the EFFECTIVE caps come from the same authority. A test that calls a receipt
+    # function directly must set both caches, exactly as `main()` does for the verbs.
+    module.read_geometry_cache = module.read_geometry_config(DEFAULTS)
+    return module
+
+
+@pytest.fixture()
+def state_dir(tmp_path: Path) -> Path:
+    directory = tmp_path / "state"
+    directory.mkdir()
+    (directory / "HANDOFF.md").write_text(
+        "# handoff\n\norientation prose.\n\n"
+        "## RESUME HERE #3 (old) SUPERSEDED\n\nold body.\n",
+        encoding="utf-8",
+    )
+    (directory / "STATE.md").write_text(
+        "# state\n\n## first section\n\n" + ("A" * 400) + "\n\n## second section\n\nnewest\n",
+        encoding="utf-8",
+    )
+    return directory
+
+
+def test_the_caps_come_from_the_committed_defaults_never_from_a_literal(compact):
+    caps = compact.read_caps(DEFAULTS)
+    assert caps["block"] > 0 and caps["state"] > 0 and caps["prime"] > 0
+    # The literal a hand-written tool would carry; the file is the source and this asserts the
+    # tool read THAT file rather than inventing a number.
+    text = DEFAULTS.read_text(encoding="utf-8")
+    assert f"RESUME_READ_CAP_STATE={caps['state']}" in text
+
+
+def test_a_missing_cap_key_is_a_refusal_not_a_guess(compact, tmp_path):
+    broken = tmp_path / "defaults"
+    broken.write_text("RESUME_READ_CAP_BLOCK=3000\n", encoding="utf-8")
+    with pytest.raises(compact.Refusal, match="does not define"):
+        compact.read_caps(broken)
+
+
+# ── AGC-71/T1: ONE cap authority, and the EFFECTIVE cap decides ────────────────
+# `resume-read.sh` SCALES every cap down when the slices a role prints would exceed
+# RESUME_READ_TOTAL. `ctl compact` used to certify its receipt against the DECLARED cap, so a
+# successor already read a smaller file than the verb promised (measured 2026-12-18: a 2,975 B
+# block "within" 3,000 while the reader printed it at 2,625). These witness the arithmetic and
+# the both-caps receipt.
+
+def test_fit_caps_reproduces_the_readers_measured_arithmetic(compact):
+    """The ONE arithmetic, pinned to the geometry measured on 2026-12-18 (AGC-71/D1).
+
+    A role WITH a DECISIONS.md prints nine slices whose DECLARED caps sum to 32,000; against
+    RESUME_READ_TOTAL=28,000 the reader's `fit_caps` scales every cap down. These are the numbers
+    `resume-read.sh` prints, and a receipt that names only the declared cap certifies a file the
+    reader has already begun to cut.
+    """
+    config = compact.read_geometry_config(DEFAULTS)
+    declared = [config["caps"][name] for name in compact.TOPIC_SLICES]
+    assert sum(declared) == 32000, declared
+    fitted = dict(zip(compact.TOPIC_SLICES, compact.fit_caps(declared, config["total"])))
+    assert fitted == {
+        "state": 12250, "plan": 1312, "block": 3500, "updates": 1050, "successor": 1312,
+        "prime": 2625, "headings": 262, "section8": 2187, "decision_file": 3500,
+    }, fitted
+
+
+def test_effective_caps_names_the_shape_the_reader_prints(compact):
+    """A topic WITHOUT a DECISIONS.md spends no decision share (the reader sets `decision_cap=0`),
+    so nothing scales; main prints seven slices and no STATE slice at all. A fix that always
+    printed the smaller number would break both."""
+    config = compact.read_geometry_config(DEFAULTS)
+    with_decisions = compact.effective_caps("agctl", True, config)
+    assert with_decisions["state"] == 12250 and with_decisions["block"] == 3500
+    without = compact.effective_caps("agctl", False, config)
+    assert without["state"] == 14000 and without["block"] == 4000
+    assert "decision_file" not in without
+    main = compact.effective_caps("main", False, config)
+    assert main["block"] == 4000 and main["plan"] == 1500 and "state" not in main
+
+
+def test_the_refusal_set_does_not_grow_with_the_geometry_keys(compact, tmp_path):
+    """The steer of 2026-12-18: `ctl compact`, `ctl relaunch-run` and `ctl state prune` share
+    `read_caps`, so a newly REQUIRED key would make every relaunch and every prune die on a host
+    defaults file that lacks it -- a hard boundary on an ADVISORY cap. The geometry keys are read
+    non-refusingly: absent means unknown, never a guess."""
+    required = tmp_path / "defaults"
+    required.write_text(
+        "RESUME_READ_CAP_BLOCK=3000\nRESUME_READ_CAP_STATE=15000\nRESUME_READ_CAP_PRIME=3000\n"
+        "CTL_RELAUNCH_IDLE_TRIES=10\nCTL_RELAUNCH_POLL_SECONDS=2\n"
+        "CTL_RELAUNCH_DEAD_TRIES=30\nCTL_RELAUNCH_EXIT_TRIES=60\n",
+        encoding="utf-8")
+    assert compact.read_caps(required)["state"] == 15000
+    geometry = compact.read_geometry_config(required)
+    assert geometry["total"] is None, geometry
+    assert "RESUME_READ_TOTAL" in geometry["missing"], geometry
+    assert geometry["caps"]["plan"] is None, geometry
+
+
+def test_the_block_receipt_reports_both_caps_and_the_effective_one_decides(compact, state_dir):
+    """D1's measured false certification, reproduced: a block INSIDE its declared cap but OUTSIDE
+    the reader's effective one was reported `within_cap`, certifying a slice the reader cuts. A
+    receipt that names only the declared cap hides that the other exists; the one that decides
+    `within_cap` is the one the reader applies. (The numbers moved with the 2026-12-18 raise of
+    BLOCK 3000 -> 4000, paid for by STATE; the SHAPE of the defect is unchanged.)"""
+    block = "## RESUME HERE #4 (2026-12-16T00:00Z, x) SUPERSEDES #3\n\n" + ("b" * 3800) + "\n"
+    result = compact.prepend_handover_block(state_dir / "HANDOFF.md", block,
+                                            role="agctl", has_decisions=True)
+    assert result["cap"] == 4000
+    assert result["effective_cap"] == 3500
+    assert 3500 < result["block_bytes"] <= 4000, result
+    assert result["within_declared_cap"] is True
+    assert result["within_cap"] is False, \
+        "the receipt certified the block against a cap the reader does not apply"
+
+
+def test_the_state_receipt_reports_both_caps_and_never_refuses(compact, state_dir):
+    """D1's STATE half, and T2's advisory cap: a state INSIDE its declared cap but OUTSIDE the
+    reader's effective one is WRITTEN and REPORTED, never refused."""
+    decisions = state_dir / "DECISIONS.md"
+    decisions.write_text("## DEC-001 - a rule\nstatus: binding\n", encoding="utf-8")
+    archive = state_dir / "STATE-archive.md"
+    state = state_dir / "STATE.md"
+    padding = "C" * 12200
+    result = compact.append_state_section(state, "## newest\n\n" + padding + "\n", archive, decisions)
+    assert result["bytes"] <= 14000, result
+    assert result["cap"] == 14000 and result["effective_cap"] == 12250, result
+    assert result["within_declared_cap"] is True and result["within_cap"] is False, result
+    assert result["over_effective_cap"] is True, result
+    assert padding in state.read_text(encoding="utf-8"), "the section was cut instead of written"
+
+
+def test_the_geometry_report_names_over_effective_and_inside_declared(compact):
+    """The report a controller reads BEFORE compacting. The list that matters is the one the old
+    receipt could not produce: files INSIDE their declared cap but OUTSIDE the effective one -- the
+    silent-invisibility case."""
+    config = compact.read_geometry_config(DEFAULTS)
+    report = compact.geometry_report("agctl", True, [
+        ("handoff_block", "/h", "block", 3800),
+        ("state", "/s", "state", 11618),
+        ("plan", "/p", "plan", 16746),
+        ("decisions", "/d", "decision_file", 3900),
+    ], config)
+    assert report["files"]["handoff_block"]["effective_cap"] == 3500
+    assert report["files"]["state"]["effective_cap"] == 12250
+    assert report["files"]["plan"]["effective_cap"] == 1312
+    assert report["over_effective_cap"] == ["handoff_block", "plan", "decisions"], report
+    assert report["inside_declared_outside_effective"] == ["handoff_block", "decisions"], report
+    assert report["files"]["state"]["within_cap"] is True, report
+    assert report["files"]["state"]["over_declared_cap"] is False, report
+
+
+def test_the_block_is_prepended_and_must_be_the_next_number(compact, state_dir):
+    block = state_dir / "block.md"
+    block.write_text("## RESUME HERE #4 (new)\n\nFIRST ACTION: none.\n", encoding="utf-8")
+    result = compact.prepend_handover_block(state_dir / "HANDOFF.md", block.read_text())
+    merged = (state_dir / "HANDOFF.md").read_text(encoding="utf-8")
+    assert result["superseded"] == 3 and result["written"] == 4
+    # newest first, and the previous block is still there (supersede, never delete)
+    assert merged.index("#4") < merged.index("#3")
+    assert merged.startswith("# handoff")
+
+
+def test_the_block_cap_applies_to_the_newest_block_not_the_file(compact, state_dir):
+    """Measured defect 2026-12-14: a real HANDOFF (a dozen superseded blocks, ~32 kB) could not be
+    compacted, because the 3000 B BLOCK cap was applied to the whole FILE. resume-read.sh reads only
+    the newest block, so only that block is what a successor can lose the tail of."""
+    old = "".join(f"## RESUME HERE #{n}\n\n" + ("x" * 2500) + "\n\n" for n in range(1, 12))
+    (state_dir / "HANDOFF.md").write_text(old, encoding="utf-8")
+    result = compact.prepend_handover_block(state_dir / "HANDOFF.md", "## RESUME HERE #12\n\nshort\n")
+    assert result["written"] == 12 and result["within_cap"] is True, result
+    assert result["bytes"] > result["cap"], "the file is over the block cap; that must not matter"
+    oversized = "## RESUME HERE #13\n\n" + ("y" * (compact.read_caps_cache["block"] + 10)) + "\n"
+    result = compact.prepend_handover_block(state_dir / "HANDOFF.md", oversized)
+    assert result["within_cap"] is False, "an oversized BLOCK must be reported; the cap refuses nothing"
+    assert result["geometry"]["over_effective_cap"] is True
+
+
+def test_a_skipped_or_repeated_block_number_is_refused(compact, state_dir):
+    block = state_dir / "block.md"
+    block.write_text("## RESUME HERE #7\n\nbody\n", encoding="utf-8")
+    with pytest.raises(compact.Refusal, match="#4"):
+        compact.prepend_handover_block(state_dir / "HANDOFF.md", block.read_text())
+
+
+def test_a_block_without_a_resume_header_is_refused(compact, state_dir):
+    with pytest.raises(compact.Refusal, match="RESUME HERE #N"):
+        compact.prepend_handover_block(state_dir / "HANDOFF.md", "just some prose\n")
+
+
+def test_an_already_applied_payload_is_named_as_such_not_as_a_mis_number(compact, state_dir):
+    """AGC-62(a): a re-run of an applied payload must NOT be told to renumber.
+
+    The real incident: pane %53 was compacted a second time at 41k because the first run's refusal
+    read "the next block must be #8", the caller obliged, and the verb compacted work the first run
+    had just freed. Mis-numbering and already-applied are indistinguishable from the NUMBER alone;
+    they are distinguishable from CONTENT, and this asserts the two cases stay distinct -- the
+    identical body gets the applied message, and a DIFFERENT body at a taken number keeps the old
+    mis-number refusal (so the new branch cannot hide a genuine mistake).
+    """
+    handoff = state_dir / "HANDOFF.md"
+    applied = handoff.read_text(encoding="utf-8")
+    # The file already holds #3; re-running the SAME block is what a retry looks like.
+    same = compact.handover_block_at(applied, 3)
+    assert same is not None, "the fixture must contain the block this test compares"
+    with pytest.raises(compact.Refusal) as raised:
+        compact.prepend_handover_block(handoff, same + "\n")
+    message = str(raised.value)
+    assert "ALREADY APPLIED" in message, message
+    assert "do NOT change the number" in message, message
+    # The evidence a caller cannot reconstruct is named, so "which run landed it" is answerable.
+    assert "last written" in message and "B body" in message.replace("(", "("), message
+    assert raised.value.exit_code == 2
+    # A DIFFERENT body at a taken number is still a mis-numbering, and says so.
+    with pytest.raises(compact.Refusal) as mismatched:
+        compact.prepend_handover_block(handoff, "## RESUME HERE #3\n\ndifferent body.\n")
+    assert "ALREADY APPLIED" not in str(mismatched.value)
+    assert "next block must be #4" in str(mismatched.value)
+
+
+def test_an_already_applied_rerun_writes_and_launches_nothing(compact, state_dir, monkeypatch):
+    """The half of AGC-62 no existing test asserted: a re-run must write NOTHING and launch NOTHING.
+
+    Asserting only the message would leave the destructive half untested -- the second run's damage
+    was the LAUNCH it performed, not the words it printed. Every write target is byte-compared and
+    `Popen` is stubbed to record any call, so a run that writes or launches fails here.
+    """
+    handoff = state_dir / "HANDOFF.md"
+    state = state_dir / "STATE.md"
+    archive = state_dir / "STATE-archive.md"
+    applied = compact.handover_block_at(handoff.read_text(encoding="utf-8"), 3)
+    assert applied is not None
+    # The INPUT files the payload is built from are NOT the verb's OUTPUT targets (those are
+    # `state_dir/<--prompt NAME>` and `state_dir/<--guidance NAME>`): naming one input as an output
+    # would make the "changed X" assertions below compare the verb's own write to itself.
+    prompt_file = state_dir / "in-prompt.txt"
+    prompt_file.write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    section_file = state_dir / "in-section.md"
+    section_file.write_text("## newest\n\nB\n", encoding="utf-8")
+    before = {handoff: handoff.read_bytes(), state: state.read_bytes()}
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    launched = []
+    monkeypatch.setattr(compact.subprocess, "Popen", lambda *a, **kw: launched.append(a))
+    # Through the SPEC form, because that is the path the operator's caller actually takes (AGC-46):
+    # a re-run re-sends the same payload on STDIN, not re-typed files.
+    payload = ("=== HANDOVER ===\n" + applied + "\n=== GUIDANCE ===\n\n=== PROMPT ===\n"
+               + prompt_file.read_text(encoding="utf-8") + "=== STATE ===\n"
+               + section_file.read_text(encoding="utf-8"))
+    spec_file = state_dir / "spec.txt"
+    spec_file.write_text(payload, encoding="utf-8")
+    spec_args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "out-guidance.txt", "--prompt", "out-prompt.txt", "--log", "out-log.txt",
+        "--spec", str(spec_file), "--defaults", str(DEFAULTS),
+    ])
+    with pytest.raises(compact.Refusal) as raised:
+        compact.compact(spec_args)
+    assert "ALREADY APPLIED" in str(raised.value), str(raised.value)
+    for path, bytes_before in before.items():
+        assert path.read_bytes() == bytes_before, f"the re-run changed {path}"
+    assert not archive.exists(), "the re-run rotated STATE into an archive"
+    assert launched == [], "the re-run LAUNCHED the helper -- the destructive half of AGC-62"
+
+
+def test_a_missing_helper_refuses_before_any_write(compact, state_dir, monkeypatch, tmp_path):
+    """AGC-62(b): `helper.is_file()` was checked AFTER the guidance and the prompt were written.
+
+    The refusal then said nothing about the writes that had already landed. It is decidable without
+    touching the state dir, so it must be decided before the first byte changes; a run that writes
+    then refuses is a partial run the caller was told did not happen.
+    """
+    handoff = state_dir / "HANDOFF.md"
+    state = state_dir / "STATE.md"
+    archive = state_dir / "STATE-archive.md"
+    before = {handoff: handoff.read_bytes(), state: state.read_bytes()}
+    block_file = state_dir / "in-block.md"
+    block_file.write_text("## RESUME HERE #4 (x) SUPERSEDES #3\n\nnew body.\n", encoding="utf-8")
+    section_file = state_dir / "in-section.md"
+    section_file.write_text("## newest\n\nB\n", encoding="utf-8")
+    prompt_file = state_dir / "in-prompt.txt"
+    prompt_file.write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    guidance_file = state_dir / "in-guidance.txt"
+    guidance_file.write_text("do the compaction\n", encoding="utf-8")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    # The helper is missing through the module's OWN SEAM. `SCRIPT_DIR` must NOT be moved: the
+    # decisions module is loaded by path from it, so moving it broke this test for an unrelated
+    # reason when the counterfactual was run (a fixture that manufactures a different failure
+    # proves nothing about the one being tested).
+    missing = tmp_path / "no-such-helper.sh"
+    monkeypatch.setenv("COMPACT_HELPER_PATH", str(missing))
+    launched = []
+    monkeypatch.setattr(compact.subprocess, "Popen", lambda *a, **kw: launched.append(a))
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "out-guidance.txt", "--prompt", "out-prompt.txt", "--log", "out-log.txt",
+        "--handover-block", str(block_file), "--guidance-text", str(guidance_file),
+        "--prompt-text", str(prompt_file), "--state-text", str(section_file),
+        "--defaults", str(DEFAULTS),
+    ])
+    with pytest.raises(compact.Refusal) as raised:
+        compact.compact(args)
+    assert "compaction helper is missing" in str(raised.value)
+    # THE PRIMARY CLAIM FIRST: nothing was written. A post-write refusal leaves the OUTPUT targets
+    # behind, so they are what is pinned -- and they are checked before the exit code, because the
+    # exit code is the same fault's SECOND symptom and must not be able to mask the first.
+    for path, bytes_before in before.items():
+        assert path.read_bytes() == bytes_before, \
+            f"the helper check refused AFTER writing {path} -- the pre-write invariant is broken"
+    assert not (state_dir / "out-guidance.txt").exists(), "the helper check wrote the guidance file"
+    assert not (state_dir / "out-prompt.txt").exists(), "the helper check wrote the resume prompt"
+    # AND THE EXIT CODE IS PART OF THE WITNESS. Exit 4 is documented as "every file WAS written";
+    # this refusal wrote nothing, so returning 4 would say the opposite of what happened.
+    assert raised.value.exit_code == 2, "a pre-write refusal must not report the post-write exit 4"
+    assert launched == []
+
+
+
+def test_state_rotation_moves_whole_sections_and_writes_a_pointer(compact, state_dir, tmp_path):
+    # The whole file must cross the cap while the NEW section stays comfortably under it - that is
+    # the only situation in which rotation has an older section to move out. Making the new
+    # section itself oversized would (correctly) refuse, and would not test rotation at all.
+    padding = "P" * (compact.read_caps_cache["state"] // 2)
+    (state_dir / "STATE.md").write_text(
+        f"# state\n\n## first section\n\n{padding}\n\n## second section\n\n{padding}\n",
+        encoding="utf-8",
+    )
+    section = "## third section\n\n" + ("B" * 400) + "\n"
+    archive = state_dir / "STATE-archive.md"
+    result = compact.append_state_section(state_dir / "STATE.md", section, archive)
+    live = (state_dir / "STATE.md").read_text(encoding="utf-8")
+    assert result["within_cap"] is True, result
+    assert result["rotated"] == 1
+    # the newest section survives whole
+    assert "## third section" in live
+    # and what was removed is IN the archive, in order, not merely dropped
+    archived = archive.read_text(encoding="utf-8")
+    assert "## first section" in archived
+    # "first section" also occurs in the pointer sentence the rotation leaves behind, so the
+    # assertion is on the section HEADING, not on the phrase appearing anywhere.
+    assert "## first section" not in live, "a rotated section must leave the live file"
+    # `second section` is NOT asserted absent any more. The pre-fix loop measured the whole file
+    # for every candidate, so it accepted none and dropped BOTH; the fix is minimal rotation
+    # (REVIEW finding 5's defect is OVER-rotation), which drops only the oldest when that already
+    # fits. This fixture's second section fits beside the new one, so keeping it is correct and
+    # the assertion moved to `test_rotation_removes_only_as_many_sections_as_the_cap_requires`.
+    assert len(live.encode()) <= compact.read_caps_cache["state"], (
+        "minimal rotation must still honour the cap it measured"
+    )
+
+
+def test_rotation_removes_only_as_many_sections_as_the_cap_requires(compact, state_dir):
+    """A5's "unsound rotation" clause, reproduced 2026-12-18.
+
+    The old candidate test built `merged[:c] + merged[c:]`, which is `merged` again, so every
+    candidate was measured at the WHOLE FILE's length and the loop could never accept one: it
+    always fell through and dropped EVERY older section. Measured on the pre-fix code, this fixture
+    kept 0 of 3 sections when dropping the FIRST alone was enough. A successor then had to open the
+    archive to read state it could still have been shown.
+
+    The pointer's own length is part of what the live file holds, so it is part of the test; the
+    pre-fix code prepended it AFTER measuring and never counted it at all.
+    """
+    cap = compact.read_caps_cache["state"]
+    old = [f"## old section {index}\n\n" + (chr(ord("a") + index) * 4200) for index in range(3)]
+    (state_dir / "STATE.md").write_text("\n\n".join(old) + "\n\n", encoding="utf-8")
+    section = "## newest section\n\n" + ("N" * 3000) + "\n"
+    result = compact.append_state_section(state_dir / "STATE.md", section, state_dir / "STATE-archive.md")
+    live = (state_dir / "STATE.md").read_text(encoding="utf-8")
+
+    assert result["rotated"] == 1, result
+    assert len(live.encode()) <= cap, "the live file must honour the cap it was measured against"
+    assert "## newest section" in live, "rotation may never discard the section this call wrote"
+    # Dropping the oldest ONE is what the cap requires; the two that still fit must stay.
+    assert "## old section 0" not in live
+    assert "## old section 1" in live and "## old section 2" in live, (
+        "rotation is minimal: the pre-fix code dropped all three"
+    )
+    archived = (state_dir / "STATE-archive.md").read_text(encoding="utf-8")
+    assert "## old section 0" in archived and "old section 1" not in archived
+
+
+def test_pane_state_separates_own_turn_from_a_draft_or_dialog():
+    """A controller's own pane is busy during its turn, with an EMPTY prompt: that is '-' ready.
+
+    Measured 2026-12-14: the first version of this verb refused the only state it can be invoked from,
+    so self-compaction was unreachable. The helper waits for idle itself before typing, so a running
+    own turn is safe to start against; a draft, a dialog or a missing box is not.
+    """
+    body = "Doing work\n\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt"
+    state = load_module().pane_state_from_text(body)
+    assert state["own_turn"] is True and state["ready"] is True and state["idle"] is False, state
+    draft = "Doing work\n\n> /compact please\n  ⏵⏵ bypass permissions on · esc to interrupt"
+    state = load_module().pane_state_from_text(draft)
+    assert state["ready"] is False, state
+    # THE LIVE MARKER IS `❯` (U+276F), not `>`. Measured 2026-12-15: DRAFT_RE's character class
+    # held only `│` and `>`, so a draft typed at a REAL prompt read as an EMPTY input line --
+    # `pane_state_from_text("❯ half-written message")` returned draft=False, idle=True. The
+    # witness above passed because it used the older spelling. ctl-relaunch.py refuses on this
+    # same verdict, so the miss would have exited a session over someone's half-typed message.
+    live_draft = "Doing work\n\n──────────────────────────────\n❯ half-written message\n──────────────────────────────\n  ⏵⏵ bypass permissions on"
+    state = load_module().pane_state_from_text(live_draft)
+    assert state["draft"] is True, state
+    assert state["idle"] is False, f"a draft at the LIVE prompt marker read as an empty input line: {state}"
+    dialog = "Do you want to proceed?\n  ⏵⏵ bypass permissions on · waiting for"
+    state = load_module().pane_state_from_text(dialog)
+    assert state["ready"] is False, state
+    idle = "Done\n\n> \n  ⏵⏵ bypass permissions on · ? for shortcuts"
+    state = load_module().pane_state_from_text(idle)
+    assert state["ready"] is True and state["idle"] is True, state
+    # Measured 2026-12-14: a settled idle pane often shows ONLY the mode line - `? for shortcuts`
+    # is one rotating tip. Reading only that marker made every healthy pane look unavailable.
+    settled = "Done\n\n> \n\n──────────────────────────────\n❯ \n──────────────────────────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+    state = load_module().pane_state_from_text(settled)
+    assert state["ready"] is True and state["idle"] is True, state
+
+
+def test_rotation_names_a_decision_section_it_would_drop(compact, state_dir):
+    """DECISION-decisions-vs-state-20261214.md: a binding decision must not leave the live file unrecorded."""
+    padding = "P" * (compact.read_caps_cache["state"] // 2)
+    (state_dir / "STATE.md").write_text(
+        f"# state\n\n## Decisions (binding)\n\n{padding}\n\n## later\n\n{padding}\n",
+        encoding="utf-8",
+    )
+    result = compact.append_state_section(state_dir / "STATE.md", "## newest\n\nB\n", state_dir / "STATE-archive.md")
+    assert result["rotated"] == 1, result
+    assert result["decision_warning"] and "DECISIONS.md" in result["decision_warning"], result
+
+
+def test_a_body_line_decision_is_warned_about(compact, state_dir):
+    """A decision recorded as `DECIDED:` in the body is as binding as a heading, and rotates the same."""
+    padding = "P" * (compact.read_caps_cache["state"] // 2)
+    (state_dir / "STATE.md").write_text(
+        f"# state\n\n## 2026-12-12 gate events\n\nDECIDED: never force-push; only when CI is green.\n\n{padding}\n\n## later\n\n{padding}\n",
+        encoding="utf-8",
+    )
+    result = compact.append_state_section(state_dir / "STATE.md", "## newest\n\nB\n", state_dir / "STATE-archive.md")
+    assert result["rotated"] == 1, result
+    assert result["decision_warning"] and "DECISIONS.md" in result["decision_warning"], result
+
+
+def test_a_section_citing_a_recorded_decision_is_not_warned_about(compact, state_dir):
+    """Reviewer finding: warning on text that already cites a recorded id tells the controller to re-file it."""
+    decisions = state_dir / "DECISIONS.md"
+    decisions.write_text("## DEC-004 — the rule\nstatus: binding\n", encoding="utf-8")
+    padding = "P" * (compact.read_caps_cache["state"] // 2)
+    (state_dir / "STATE.md").write_text(
+        f"# state\n\n## Decisions (binding) — DEC-004\n\n{padding}\n\n## later\n\n{padding}\n", encoding="utf-8"
+    )
+    result = compact.append_state_section(
+        state_dir / "STATE.md", "## newest\n\nB\n", state_dir / "STATE-archive.md", decisions
+    )
+    assert result["rotated"] == 1, result
+    assert result["decision_warning"] is None, result
+
+
+def test_rotation_of_events_only_says_nothing_about_decisions(compact, state_dir):
+    padding = "P" * (compact.read_caps_cache["state"] // 2)
+    (state_dir / "STATE.md").write_text(
+        f"# state\n\n## 2026-12-14 gate events\n\n{padding}\n\n## another event\n\n{padding}\n", encoding="utf-8"
+    )
+    result = compact.append_state_section(state_dir / "STATE.md", "## newest\n\nB\n", state_dir / "STATE-archive.md")
+    assert result["rotated"] == 1, result
+    assert result["decision_warning"] is None, result
+
+
+def test_rotation_measures_the_cap_the_READER_APPLIES_not_the_declared_one(compact, state_dir):
+    """CTL-148: the section this call writes lands at the END; the reader serves STATE from the HEAD.
+
+    The two caps are not the same number. `.env.controller` declares STATE 15,000 B, but a role with
+    a DECISIONS.md spends 4,000 B of the shared 28,000 B budget, so `fit_caps` gives the READER
+    13,125 B. Rotation used the DECLARED one, so a live file between 13,125 B and 15,000 B was
+    written whole and the reader then cut its BOTTOM off -- which is exactly where the new section
+    had just been appended. Measured live 2026-12-18: this controller's own STATE.md at 14,732 B
+    with the newest section at line 142 of 159, named in the reader's own omission line.
+
+    The witness must fail on the OLD code and pass on the new: the mutant that swaps `rotation_cap`
+    back to `cap` survives every other test in this file, which is why this one exists.
+    """
+    declared = compact.read_caps_cache["state"]
+    effective = compact.effective_cap("state", "topic", True)      # this role HAS a DECISIONS.md
+    assert effective is not None and effective < declared, (effective, declared)
+
+    decisions = state_dir / "DECISIONS.md"
+    decisions.write_text("## DEC-001 — a binding rule\nstatus: binding\n\nbody\n", encoding="utf-8")
+
+    # THREE size classes, because rotation removes a PREFIX and must be able to stop after ONE:
+    #   small  -- dropped, and after dropping it the rest FITS the EFFECTIVE cap
+    #   large  -- stays, so the merged file lands over the EFFECTIVE cap and under the DECLARED one
+    # Dropping the small one is what makes the file fit what the READER applies. Under the OLD code
+    # (rotation measured the DECLARED cap) the merged file never even exceeded it, so nothing rotated
+    # and the reader's 13,125 B head slice cut the newest section off the bottom.
+    small = "## older section\n\n" + ("O" * 800) + "\n\n"
+    new_section = "## newest section\n\nNEWEST-MARKER\n" + ("N" * 400) + "\n"
+    state = state_dir / "STATE.md"
+    # THE TWO CONDITIONS ARE DIFFERENT SIZES, and that is the whole fixture:
+    #   (a) the WHOLE merged file must exceed the EFFECTIVE cap but not the DECLARED one, so rotation
+    #       has to fire and the old code never fires it;
+    #   (b) the file WITHOUT the droppable section (plus the rotation pointer) must fit UNDER the
+    #       EFFECTIVE cap, or rotation cannot stop after one and `rotated` stays 0.
+    # (b) bounds the rest; (a) is then satisfied by making `small` big enough.
+    rest_target = effective - 700                      # leave room for the ~130 B pointer
+    large = "## old section\n\n" + ("O" * 400) + "\n"
+    rest_overhead = (len(large.rstrip("\n").encode()) + 2
+                     + len(new_section.rstrip("\n").encode()) + 1)
+    filler = 400 + (rest_target - rest_overhead)
+    assert filler > 400, filler
+    large = "## old section\n\n" + ("O" * filler) + "\n"
+    state.write_text(small + large, encoding="utf-8")
+    merged_size = (len((small + large).rstrip("\n").encode()) + 2
+                   + len(new_section.rstrip("\n").encode()) + 1)
+    assert effective < merged_size <= declared, (
+        f"the fixture must sit in the {effective}-{declared} B window; it is {merged_size}"
+    )
+    rest_size = (len(large.rstrip("\n").encode()) + 2
+                 + len(new_section.rstrip("\n").encode()) + 1)
+    assert rest_size + 200 <= effective, (
+        f"the rest after dropping one section must fit {effective} B with the pointer; it is {rest_size}"
+    )
+
+    result = compact.append_state_section(state, new_section, state_dir / "STATE-archive.md",
+                                          decisions=decisions)
+    live = state.read_text(encoding="utf-8")
+
+    assert result["rotated"] == 1, result
+    # THE ASSERTION THAT KILLS THE MUTANT: the live file must fit the cap the READER applies, so the
+    # reader serves it WHOLE and the newest section is reachable. Measured against `effective`, not
+    # `declared` -- against `declared` the old code passes and cuts the section off.
+    assert len(live.encode()) <= effective, (
+        f"the live file is {len(live.encode())} B, over the {effective} B cap the reader applies, so "
+        "the newest section is truncated away by the reader's head slice"
+    )
+    assert "NEWEST-MARKER" in live, "rotation must keep the section this call wrote"
+    # And the DROPPED section went to the archive, in order, rather than being silently dropped.
+    # Rotation removes a PREFIX, so the section that leaves is `small`, the OLDEST one.
+    assert "## older section" in (state_dir / "STATE-archive.md").read_text(encoding="utf-8")
+    assert "## older section" not in live
+    assert "## old section" in live, "rotation was minimal: the section that still fits must stay"
+    # The pointer states the cap that was actually used, so a successor reading the file is not told
+    # a number that does not describe what happened.
+    assert f"capped at {effective} B" in live, live[:400]
+
+
+def test_a_newest_section_past_the_cap_is_written_and_reported_not_refused(compact, state_dir):
+    """Rotation removes OLDER sections; it must never be asked to cut the one being written.
+
+    A fixture with an oversized OLDER section rotates it out and succeeds (see the rotation test).
+    AGC-71/T2: when the NEW section alone is past the cap there is nothing to rotate, and the cap is
+    ADVISORY (DEC-001/DEC-002) -- so the section is WRITTEN WHOLE and the receipt names it over its
+    cap. Until 2026-12-18 this raised, refusing to record a controller's own state over a number the
+    operator explicitly made advisory: the controller could keep NOTHING rather than keep more than
+    a cap.
+    """
+    archive = state_dir / "STATE-archive.md"
+    oversized = "## too big\n\n" + ("C" * 200000) + "\n"
+    result = compact.append_state_section(state_dir / "STATE.md", oversized, archive)
+    assert result["bytes"] > result["cap"], result
+    assert result["within_cap"] is False and result["over_effective_cap"] is True, result
+    assert oversized.rstrip("\n") in (state_dir / "STATE.md").read_text(encoding="utf-8"), \
+        "the newest section was cut instead of written whole"
+
+
+def test_a_plan_only_call_writes_nothing(compact, state_dir):
+    """`write=False` must be a real plan: same numbers, same bytes, no byte changed (A5).
+
+    `compact()` trusts the plan's cap verdicts and only then applies, so a planner that wrote
+    anything would make the "refusal before the first write" guarantee false by construction.
+    """
+    handoff = state_dir / "HANDOFF.md"
+    state = state_dir / "STATE.md"
+    archive = state_dir / "STATE-archive.md"
+    before = (handoff.read_bytes(), state.read_bytes(), archive.exists())
+    block = "## RESUME HERE #4 (2026-12-14T18:00Z, x) SUPERSEDES #3\n\nnew body.\n"
+    planned = compact.prepend_handover_block(handoff, block, write=False)
+    section_planned = compact.append_state_section(state, "## newest\n\nB\n", archive, write=False)
+    assert (handoff.read_bytes(), state.read_bytes(), archive.exists()) == before, \
+        'a plan-only call changed the tree'
+    # The plan must still answer the same facts the apply would report.
+    assert planned['written'] == 4 and planned['superseded'] == 3, planned
+    # The plan must not have moved: it is computed from the CURRENT file plus the section,
+    # so the file's own byte count proves the plan did not read its own output back.
+    assert section_planned['bytes'] > len(state.read_bytes()), \
+        'the planned size does not account for the section it was given'
+
+
+def test_a_planning_refusal_leaves_the_handoff_untouched(compact, state_dir, monkeypatch):
+    """A5's measured defect: the handover block was written, THEN the planning half refused, so
+    the caller was told nothing happened while a new block number had already landed -- and the
+    retry then failed the "next block must be #N+1" check. Planned first means a refusal in the
+    planning half leaves HANDOFF byte-identical.
+
+    The CAP is no longer a refusal (AGC-71/T2), so this witness moves onto the refusal that SURVIVES: a
+    handover block NUMBER (#9 where HANDOFF holds #3). Renamed from
+    `test_a_state_refusal_leaves_the_handoff_untouched`, which pinned the removed cap refusal; the A5
+    property it guards is unchanged and must keep a witness.
+    """
+    handoff = state_dir / "HANDOFF.md"
+    before = handoff.read_bytes()
+    archive = state_dir / "STATE-archive.md"
+    block_file = state_dir / "block.md"
+    block_file.write_text("## RESUME HERE #9 (2026-12-14T18:00Z, x) SUPERSEDES #3\n\nnew body.\n",
+                          encoding="utf-8")
+    section_file = state_dir / "section.md"
+    section_file.write_text("## newest\n\nB\n", encoding="utf-8")
+    guidance_file = state_dir / "guidance.txt"
+    guidance_file.write_text("do the compaction\n", encoding="utf-8")
+    prompt_file = state_dir / "prompt.txt"
+    prompt_file.write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    # The pane is preflighted before any planning, so it is stubbed: this test is about the
+    # write order, not about tmux. A real pane id would make the lane depend on a live session.
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "guidance.txt", "--prompt", "prompt.txt", "--log", "log.txt",
+        "--handover-block", str(block_file), "--guidance-text", str(guidance_file),
+        "--prompt-text", str(prompt_file), "--state-text", str(section_file),
+        "--defaults", str(DEFAULTS),
+    ])
+    with pytest.raises(compact.Refusal, match="#4"):
+        compact.compact(args)
+    assert handoff.read_bytes() == before, 'the handoff gained a block before the planning half refused'
+    assert not archive.exists(), 'the archive was written before the planning half refused'
+
+
+def test_the_report_separates_launch_restart_and_prompt(compact, state_dir, monkeypatch, tmp_path):
+    """A7/A8: the returned object is a LAUNCH report, and it must say so per receipt.
+
+    One `completed_at` beside a `next` sentence asked a reader to reconstruct which of the three
+    things had happened. Worse, a reader could take "completed" to mean the compaction was done when
+    only the helper had started. Each fact now has its own field, and the two the verb cannot know
+    are `None` with a reason rather than omitted (an omitted field reads as "nothing to report").
+    """
+    block_file = state_dir / "block.md"
+    block_file.write_text("## RESUME HERE #4 (2026-12-14T18:00Z, x) SUPERSEDES #3\n\nnew body.\n",
+                          encoding="utf-8")
+    section_file = state_dir / "section.md"
+    section_file.write_text("## newest\n\nB\n", encoding="utf-8")
+    guidance_file = state_dir / "guidance.txt"
+    guidance_file.write_text("do the compaction\n", encoding="utf-8")
+    prompt_file = state_dir / "prompt.txt"
+    prompt_file.write_text(f"FIRST ACTION: read {COMPACT}\n", encoding="utf-8")
+    log_file = state_dir / "helper.log"
+    log_file.write_text("", encoding="utf-8")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    # The helper is a real script on disk only for its existence check; the launch is stubbed so the
+    # lane never starts a detached process that would wait on a pane.
+    launched = {}
+
+    class FakeProcess:
+        pid = 424242
+
+    def fake_popen(command, **kwargs):
+        launched["command"] = command
+        launched["start_new_session"] = kwargs.get("start_new_session")
+        return FakeProcess()
+
+    monkeypatch.setattr(compact.subprocess, "Popen", fake_popen)
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "guidance.txt", "--prompt", "prompt.txt", "--log", "helper.log",
+        "--handover-block", str(block_file), "--guidance-text", str(guidance_file),
+        "--prompt-text", str(prompt_file), "--state-text", str(section_file),
+        "--defaults", str(DEFAULTS),
+    ])
+    report = compact.compact(args)
+    receipts = report["receipts"]
+    # launched, and the launch is the detached one (closing this harness cannot take it down).
+    assert launched["start_new_session"] is True
+    assert receipts["launch"]["pid"] == 424242 and receipts["launch"]["at"]
+    assert receipts["launch"]["at"] == report["launched_at"] == report["completed_at"]
+    # NOT known here, and said so rather than omitted.
+    assert receipts["restart"]["confirmed"] is None and receipts["restart"]["reason"]
+    assert receipts["prompt"]["submitted"] is None and receipts["prompt"]["reason"]
+    # The old shape must not survive as a claim the verb cannot make.
+    assert "completed" not in receipts
+
+
+def test_identical_guidance_and_prompt_are_refused(compact, state_dir):
+    same = f"FIRST ACTION: read {COMPACT}\n"
+    with pytest.raises(compact.Refusal, match="must not be the same text"):
+        compact.check_texts({"guidance": same, "resume prompt": same}, same)
+
+
+def test_a_prompt_naming_a_missing_file_is_refused(compact, state_dir):
+    prompt = "FIRST ACTION: read /nonexistent/nowhere.md\n"
+    with pytest.raises(compact.Refusal, match="do not exist"):
+        compact.check_texts({"guidance": "something else", "resume prompt": prompt}, prompt)
+
+
+def test_a_relative_path_in_the_prompt_is_tested_whole_not_as_its_tail(compact, state_dir, tmp_path):
+    # Measured 2026-12-14: the pattern was `/`-anchored, so `agctl/docs/x.md` was checked
+    # as `/docs/x.md` from `/` and refused. Every relative path in a resume prompt failed,
+    # which is how q25's own prompt was rejected with every path correct.
+    prompt = "FIRST ACTION: read agctl/docs/x.md and scripts/controller/resume-read.sh\n"
+    target = tmp_path / "tree" / "agctl" / "docs"
+    target.mkdir(parents=True)
+    (target / "x.md").write_text("x", encoding="utf-8")
+    runner = tmp_path / "tree" / "scripts" / "controller"
+    runner.mkdir(parents=True)
+    (runner / "resume-read.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+
+    monkeypatched = os.getcwd(), tmp_path / "tree"
+    os.chdir(monkeypatched[1])
+    try:
+        compact.check_texts({"guidance": "something else", "resume prompt": prompt}, prompt)
+    finally:
+        os.chdir(monkeypatched[0])
+
+
+def test_a_prompt_with_no_first_action_is_refused(compact, state_dir):
+    prompt = "continue the work\n"
+    with pytest.raises(compact.Refusal, match="no first action"):
+        compact.check_texts({"guidance": "something else", "resume prompt": prompt}, prompt)
+
+
+def test_the_text_arguments_are_read_as_files_not_written_as_paths(tmp_path):
+    """Measured defect 2026-12-14: `--guidance-text PATH` wrote the PATH STRING into the guidance file.
+
+    The suite missed it because no test asserted the guidance's CONTENT, only that a file appeared.
+    A successor would then have been compacted on 19 bytes of filename.
+    """
+    module = load_module()
+    directory = tmp_path / "state"
+    directory.mkdir()
+    (directory / "HANDOFF.md").write_text("## RESUME HERE #1\n\nx\n", encoding="utf-8")
+    src = tmp_path / "src.md"
+    src.write_text("KEEP the in-flight ids; drop exploration detail\n", encoding="utf-8")
+    argv = [
+        sys.executable, str(COMPACT), "--pane", "%999999",
+        "--state-dir", str(directory), "--guidance", "g.txt", "--prompt", "p.txt",
+        "--handover-block", str(directory / "HANDOFF.md"),
+        "--guidance-text", str(src), "--prompt-text", str(src), "--state-text", str(src),
+        "--defaults", str(DEFAULTS),
+    ]
+    # The pane refuses first (nothing written), so the reader is driven where the defect lived:
+    # a file whose CONTENT becomes the element. Passing a PATH must yield the text, never the path.
+    assert module.read_element_text(str(src)) == src.read_text(encoding="utf-8")
+    missing = tmp_path / "absent.md"
+    with pytest.raises(module.Refusal, match="cannot read"):
+        module.read_element_text(str(missing))
+    completed = subprocess.run(argv, capture_output=True, text=True, timeout=60, env=_no_server_env(tmp_path))
+    assert completed.returncode == 2, completed.stderr
+    _assert_nothing_written(directory)
+
+
+def _compact_argv(directory: Path, pane: str) -> list[str]:
+    return [
+        sys.executable, str(COMPACT), "--pane", pane,
+        "--state-dir", str(directory), "--guidance", "g.txt", "--prompt", "p.txt",
+        "--handover-block", str(directory / "HANDOFF.md"),
+        "--guidance-text", str(directory / "HANDOFF.md"),
+        "--prompt-text", str(directory / "HANDOFF.md"),
+        "--state-text", str(directory / "HANDOFF.md"),
+        "--defaults", str(DEFAULTS),
+    ]
+
+
+def _assert_nothing_written(directory: Path) -> None:
+    # The preflight runs BEFORE every write, so a refusal must leave the state
+    # directory exactly as it was: the one file this test put there.
+    assert not (directory / "g.txt").exists()
+    assert not (directory / "p.txt").exists()
+    assert sorted(entry.name for entry in directory.iterdir()) == ["HANDOFF.md"]
+
+
+def _no_server_env(tmp_path: Path) -> dict[str, str]:
+    """An environment with NO tmux server, even when the test itself runs inside a pane.
+
+    An EXPLICIT `-S <socket>` naming a path that does not exist, and nothing else. Removing TMUX
+    and TMUX_PANE is NOT enough, and TMUX_TMPDIR is NOT a boundary - both measured 2026-12-14 in
+    this cockpit:
+
+      * with TMUX and TMUX_PANE removed and TMUX_TMPDIR pointing at a fresh empty directory,
+        `tmux list-sessions` still answered with the LIVE default server's sessions;
+      * that is how the earlier incident happened: a "private" TMUX_TMPDIR reached the cockpit's
+        real server, and a probe there ran `kill-server` on it (2026-12-13T14:57:16Z, every
+        session in the devcontainer).
+
+    `-S /tmp/.../absent.sock` cannot reach any live server: tmux connects to exactly that path.
+    `CONTROLLER_TMUX_SOCKET` passes the same `-S` into ctl-compact.py's own calls, so the tool and
+    this fixture cannot disagree about which server is being asked. No `list-sessions` probe is run
+    here: with a real socket path, every tmux verb that could touch a live server is unnecessary.
+    """
+    socket = tmp_path / "absent.sock"
+    env = {key: value for key, value in os.environ.items() if key not in ("TMUX", "TMUX_PANE")}
+    env["CONTROLLER_TMUX_SOCKET"] = str(socket)
+    return env
+
+
+def test_a_missing_pane_refuses_before_anything_is_written(tmp_path):
+    """The fail-path the operator cares about: a pane that is not there gets nothing typed into it."""
+    directory = tmp_path / "state"
+    directory.mkdir()
+    (directory / "HANDOFF.md").write_text("## RESUME HERE #1\n\nx\n", encoding="utf-8")
+    env = _no_server_env(tmp_path)
+    completed = subprocess.run(_compact_argv(directory, "%999999"), capture_output=True, text=True, timeout=60, env=env)
+    assert completed.returncode == 2, completed.stderr
+    # A socket path that does not exist: tmux answers "can't find pane: %999999". Either failure
+    # shape is a preflight refusal, NOT a broken-tool message, and nothing is written.
+    assert "can't find pane" in completed.stderr and "%999999" in completed.stderr, completed.stderr
+    _assert_nothing_written(directory)
+
+
+def test_content_refusals_happen_before_any_write(tmp_path):
+    """Measured defect 2026-12-14: the content checks ran AFTER the writes.
+
+    A resume prompt naming a file that does not exist refused, but only after the handoff had
+    gained a NEW block and STATE a NEW section — a partial run that reported failure while
+    changing the record. Worse, the block it wrote then made the retry impossible: the numbering
+    check saw the block from the failed attempt and demanded the NEXT number. So every content
+    refusal must be decided before the first byte changes.
+    """
+    directory = tmp_path / "state"
+    directory.mkdir()
+    (directory / "HANDOFF.md").write_text(
+        "# handoff\n\norientation.\n\n## RESUME HERE #3 (old)\n\nold body.\n", encoding="utf-8")
+    (directory / "STATE.md").write_text("## old\n\ntext\n", encoding="utf-8")
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("FIRST ACTION: read /nonexistent/nowhere.md\n", encoding="utf-8")
+    block = tmp_path / "block.md"
+    block.write_text("## RESUME HERE #4\n\nnew body\n", encoding="utf-8")
+    # The ordering is a property of the operation, so prove it where the operation can be driven
+    # without a tmux server: the preflight is a separate step, and this is the CONTENT gate.
+    module = load_module()
+    module.read_caps_cache = module.read_caps(DEFAULTS)
+    with pytest.raises(module.Refusal, match="do not exist"):
+        module.check_texts(
+            {"handover block": block.read_text(encoding="utf-8"),
+             "guidance": "keep these pointers", "resume prompt": prompt.read_text(encoding="utf-8"),
+             "STATE section": "## new\n\nbody\n"},
+            prompt.read_text(encoding="utf-8"))
+    # NOTHING changed: no block #4, no guidance or prompt file, and STATE is byte-for-byte the same.
+    assert not (directory / "g.txt").exists() and not (directory / "p.txt").exists()
+    assert "#4" not in (directory / "HANDOFF.md").read_text(encoding="utf-8")
+    assert (directory / "STATE.md").read_text(encoding="utf-8") == "## old\n\ntext\n"
+
+
+# ── AGC-30 finding 8, the ctl-compact.py half ────────────────────────────────
+# Each of these names a write target the help calls "within the state dir". Measured 2026-12-15:
+# none of it was checked, so `--handoff /etc/passwd` was `Path(..) / "/etc/passwd"` and an
+# absolute name won the join outright.
+def _names(**overrides: str) -> dict[str, str]:
+    names = {"handoff": "HANDOFF.md", "state": "STATE.md", "archive": "STATE-archive.md",
+             "guidance": "g.txt", "prompt": "p.txt", "log": "compact-launch.log"}
+    names.update(overrides)
+    return names
+
+
+def test_an_absolute_write_target_is_refused(compact, state_dir):
+    outside = "/etc/passwd"
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory") as caught:
+        compact.resolve_write_targets(state_dir, _names(log=outside))
+    # The refusal must name BOTH halves: the name given and where it actually landed.
+    assert outside in str(caught.value) and str(state_dir.resolve()) in str(caught.value)
+
+
+def test_a_parent_relative_write_target_is_refused(compact, state_dir):
+    # `../HANDOFF.md` is not a spelling of anything under the state dir; the next open writes
+    # through it wherever it lands.
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(handoff="../HANDOFF.md"))
+
+
+def test_a_deeper_parent_relative_target_is_refused(compact, state_dir):
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(guidance="sub/../../g.txt"))
+
+
+def test_a_symlink_in_the_state_dir_cannot_redirect_a_write(compact, state_dir, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (state_dir / "linked").symlink_to(elsewhere)
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(prompt="linked/p.txt"))
+
+
+def test_a_dangling_symlink_is_measured_where_the_write_would_land(compact, state_dir, tmp_path):
+    """The shape `realpath -e` CANNOT resolve, and the reason resolution is non-strict.
+
+    A link whose target does not exist is still a link: the write follows it. Strict
+    resolution would either fail (as `realpath -e` does) or settle for the link's own name,
+    and either answer measures a path the write never touches.
+    """
+    gone = tmp_path / "gone"
+    (state_dir / "vanishing").symlink_to(gone)
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(archive="vanishing/STATE-archive.md"))
+
+
+def test_the_state_dir_itself_is_not_a_write_target(compact, state_dir):
+    # `.` resolves to the root, and replacing a directory with a file is not what "within"
+    # means. The parent test above would accept it as a prefix, so it is its own refusal.
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(handoff="."))
+
+
+def test_two_names_that_resolve_to_one_file_are_refused(compact, state_dir):
+    """The defect the review names by example: the guidance REPLACES the handover.
+
+    Nothing refused it before, and the run reported the handover's earlier write as landed
+    while the file held the guidance.
+    """
+    with pytest.raises(compact.Refusal, match="both resolve to") as caught:
+        compact.resolve_write_targets(state_dir, _names(guidance="HANDOFF.md"))
+    assert "--handoff" in str(caught.value) and "--guidance" in str(caught.value)
+
+
+def test_collision_through_a_symlink_is_refused_too(compact, state_dir):
+    # Distinctness is on the RESOLVED path, so two different spellings of one file collide.
+    (state_dir / "alias.md").symlink_to(state_dir / "HANDOFF.md")
+    with pytest.raises(compact.Refusal, match="both resolve to"):
+        compact.resolve_write_targets(state_dir, _names(prompt="alias.md"))
+
+
+def test_a_collision_not_involving_the_handoff_is_refused_too(compact, state_dir):
+    # The check must cover every PAIR, not only pairs with the handoff. `--prompt` and `--log`
+    # both landing on one file is the same defect one step later: the helper's log would
+    # overwrite the resume prompt a successor is re-primed from.
+    with pytest.raises(compact.Refusal, match="both resolve to") as caught:
+        compact.resolve_write_targets(state_dir, _names(prompt="shared.txt", log="shared.txt"))
+    message = str(caught.value)
+    assert "--prompt" in message and "--log" in message
+    assert "--handoff" not in message
+
+
+def test_a_nested_target_inside_the_state_dir_is_now_refused(compact, state_dir):
+    """REVERSED by AGC-63's decision (A) "bare filename only" -- and the reversal IS the finding.
+
+    This test used to permit `--log sub/helper.log` ("the rule is containment, not flatness, and
+    refusing it would be a new limit the finding never asked for"). That was right about escapes and
+    silent about the actual defect: the reporter's `--prompt .controller-state/wp-aio/prompt.txt` IS
+    a separator-bearing relative name, so the two cases are one class seen twice, and the first fix
+    (option (A)) cannot be written without covering this one. A plain nested target never produced
+    the doubling, which is why it survived; it is still a caller-relative path the verb would
+    reinterpret, so it now refuses like every other relative path. BARE names are unaffected.
+    """
+    with pytest.raises(compact.Refusal, match="BARE FILE NAMES"):
+        compact.resolve_write_targets(state_dir, _names(log="sub/helper.log"))
+    # The ordinary path is untouched: a bare name still resolves exactly where it always did.
+    resolved = compact.resolve_write_targets(state_dir, _names())
+    assert resolved["handoff"] == (state_dir / "HANDOFF.md").resolve()
+    assert resolved["log"] == (state_dir / "compact-launch.log").resolve()
+
+
+def test_a_caller_relative_path_that_repeats_a_state_component_is_refused(compact, state_dir):
+    """AGC-63, reproduced arithmetically first and then here: a caller-relative path is RE-ROOTED.
+
+    The reporter passed `--prompt .controller-state/wp-aio/compact-prompt.txt`. `state_dir / name`
+    NESTS that inside the root, so the containment test PASSES (it rejects escapes, and this does
+    not escape) and `write_atomic`'s `mkdir(parents=True)` CREATES the doubled directory inside a
+    tracked tree. The refusal must name the given path AND the landing place, so the caller can tell
+    what the verb would have done rather than guess.
+    """
+    nested = ".controller-state/wp-aio/compact-prompt.txt"
+    with pytest.raises(compact.Refusal, match="BARE FILE NAMES") as caught:
+        compact.resolve_write_targets(state_dir, _names(prompt=nested))
+    message = str(caught.value)
+    assert nested in message, message
+    assert "compact-prompt.txt" in message, "the refusal must name the BARE name that would work"
+    assert "Nothing was reinterpreted and nothing was written" in message, message
+    # The PRE-EXISTING case still keeps its older message: an absolute name is the containment test's
+    # refusal, not this one, so callers' handling of `/etc/passwd` is unchanged.
+    with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+        compact.resolve_write_targets(state_dir, _names(log="/etc/passwd"))
+
+
+def test_a_re_rooting_refusal_leaves_the_caller_tree_untouched(compact, state_dir):
+    """The side effect is half the defect: the doubled directory was CREATED before the refusal.
+
+    `resolve_write_targets` runs before any write and, on this path, before `preflight`, so a
+    refusal here cannot have created anything -- asserted by listing the tree before and after.
+    """
+    before = sorted(p.relative_to(state_dir) for p in state_dir.rglob("*"))
+    with pytest.raises(compact.Refusal):
+        compact.resolve_write_targets(state_dir, _names(prompt="state/compact-prompt.txt"))
+    after = sorted(p.relative_to(state_dir) for p in state_dir.rglob("*"))
+    assert after == before, f"a refusal CREATED {set(after) - set(before)}"
+
+
+def test_every_write_target_is_covered_not_just_the_first(compact, state_dir):
+    # One target at a time, or a check wired to a single field passes six refusals.
+    for field_name in compact.WRITE_TARGETS:
+        with pytest.raises(compact.Refusal, match="NOT inside the state directory"):
+            compact.resolve_write_targets(state_dir, _names(**{field_name: "../escaped"}))
+
+
+def test_a_redirected_target_refuses_before_the_pane_is_consulted(tmp_path):
+    """Exit 2, not exit 3: a caller's path mistake must not depend on a live tmux server.
+
+    Driven in an environment with NO server, so a preflight-first order would answer
+    "can't find pane" (exit 2 on a bad pane, but by a different code path) and write nothing.
+    The assertion is on WHICH refusal: the containment one, naming the escaping argument.
+    """
+    directory = tmp_path / "state"
+    directory.mkdir()
+    (directory / "HANDOFF.md").write_text("## RESUME HERE #1\n\nx\n", encoding="utf-8")
+    argv = [
+        sys.executable, str(COMPACT), "--pane", "%999999",
+        "--state-dir", str(directory), "--handoff", "../HANDOFF.md",
+        "--guidance", "g.txt", "--prompt", "p.txt",
+        "--handover-block", str(directory / "HANDOFF.md"),
+        "--guidance-text", str(directory / "HANDOFF.md"),
+        "--prompt-text", str(directory / "HANDOFF.md"),
+        "--state-text", str(directory / "HANDOFF.md"),
+        "--defaults", str(DEFAULTS),
+    ]
+    completed = subprocess.run(argv, capture_output=True, text=True, timeout=60,
+                               env=_no_server_env(tmp_path))
+    assert completed.returncode == 2, completed.stderr
+    assert "NOT inside the state directory" in completed.stderr, completed.stderr
+    assert "can't find pane" not in completed.stderr, completed.stderr
+    _assert_nothing_written(directory)
+
+
+def test_a_collided_target_refuses_before_the_pane_is_consulted(tmp_path):
+    directory = tmp_path / "state"
+    directory.mkdir()
+    (directory / "HANDOFF.md").write_text("## RESUME HERE #1\n\nx\n", encoding="utf-8")
+    argv = [
+        sys.executable, str(COMPACT), "--pane", "%999999",
+        "--state-dir", str(directory), "--guidance", "HANDOFF.md",
+        "--prompt", "p.txt",
+        "--handover-block", str(directory / "HANDOFF.md"),
+        "--guidance-text", str(directory / "HANDOFF.md"),
+        "--prompt-text", str(directory / "HANDOFF.md"),
+        "--state-text", str(directory / "HANDOFF.md"),
+        "--defaults", str(DEFAULTS),
+    ]
+    completed = subprocess.run(argv, capture_output=True, text=True, timeout=60,
+                               env=_no_server_env(tmp_path))
+    assert completed.returncode == 2, completed.stderr
+    assert "both resolve to" in completed.stderr, completed.stderr
+    # Byte-identical: the handover is not replaced by the guidance, which is the whole point.
+    assert (directory / "HANDOFF.md").read_text(encoding="utf-8") == "## RESUME HERE #1\n\nx\n"
+    _assert_nothing_written(directory)
+
+
+# ── AGC-37: the ONE-CALL payload ──────────────────────────────────────────────
+# The four elements used to be four tool calls, so auto-compaction could fire between any two and
+# leave a compacted session with NO handover, NO guidance and NO resume prompt. A spec is ONE call,
+# and a call cannot be interrupted by the thing it is racing.
+_PAYLOAD = """\
+=== HANDOVER ===
+## RESUME HERE #4 (2026-12-16T00:00Z, x) SUPERSEDES #3
+
+new body.
+
+=== GUIDANCE ===
+KEEP the in-flight ids; drop exploration detail
+
+=== PROMPT ===
+FIRST ACTION: read {compact}
+
+=== STATE ===
+## newest
+
+B
+"""
+
+
+def _spec_file(tmp_path: Path, payload: str) -> Path:
+    path = tmp_path / "spec.md"
+    path.write_text(payload, encoding="utf-8")
+    return path
+
+
+def test_a_spec_payload_lands_all_four_elements_in_one_call(compact, state_dir, monkeypatch):
+    """The witness AGC-37 asks for: ONE `--spec` drives the whole compact() path and every element
+    lands on disk with the spec's own text."""
+    spec = _spec_file(state_dir, _PAYLOAD.format(compact=COMPACT))
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+
+    class FakeProcess:
+        pid = 424242
+
+    monkeypatch.setattr(compact.subprocess, "Popen", lambda command, **kw: FakeProcess())
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "guidance.txt", "--prompt", "prompt.txt", "--log", "helper.log",
+        "--spec", str(spec), "--defaults", str(DEFAULTS),
+    ])
+    report = compact.compact(args)
+    # The handover block landed, numbered as the file required, and the STATE section landed.
+    handoff = (state_dir / "HANDOFF.md").read_text(encoding="utf-8")
+    assert "## RESUME HERE #4" in handoff and "new body." in handoff, handoff
+    state = (state_dir / "STATE.md").read_text(encoding="utf-8")
+    assert "## newest" in state, state
+    # Every element is in the report, and the guidance/prompt are the SPEC's text, not a path.
+    assert {"handover_block", "guidance", "resume_prompt"} <= set(report["elements"]), \
+        report["elements"]
+    guidance = (state_dir / "guidance.txt").read_text(encoding="utf-8")
+    prompt = (state_dir / "prompt.txt").read_text(encoding="utf-8")
+    assert guidance.strip() == "KEEP the in-flight ids; drop exploration detail", guidance
+    assert prompt.strip() == f"FIRST ACTION: read {COMPACT}", prompt
+    assert report["elements"]["guidance"]["bytes"] == len(guidance.encode())
+
+
+def test_a_spec_is_refused_together_with_any_four_file_argument(compact, tmp_path):
+    """Two authorities for one element is the CTL-126 duplication hazard: a REFUSAL (exit 2), never
+    a merge, because a merge lets one of them silently win."""
+    spec = _spec_file(tmp_path, _PAYLOAD.format(compact=COMPACT))
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(tmp_path),
+        "--guidance", "g.txt", "--prompt", "p.txt",
+        "--spec", str(spec), "--guidance-text", str(spec), "--defaults", str(DEFAULTS),
+    ])
+    with pytest.raises(compact.Refusal, match="cannot be combined"):
+        compact.compact(args)
+
+
+def test_a_spec_missing_a_section_is_refused_before_anything_is_written(compact, state_dir):
+    """A partial payload must refuse BEFORE the first byte: a handover block written and then
+    refused leaves the block number that makes the caller's own retry impossible."""
+    # Written out rather than sliced from _PAYLOAD: an index-based slice silently starts including
+    # the next marker when an earlier section changes, and the test then passes for a payload that
+    # was not the one it meant to judge.
+    truncated = ("=== HANDOVER ===\n## RESUME HERE #4 (2026-12-16T00:00Z, x) SUPERSEDES #3\n\n"
+                 "new body.\n")
+    spec = _spec_file(state_dir, truncated)
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "g.txt", "--prompt", "p.txt",
+        "--spec", str(spec), "--defaults", str(DEFAULTS),
+    ])
+    with pytest.raises(compact.Refusal, match="missing GUIDANCE, PROMPT, STATE"):
+        compact.compact(args)
+    assert not (state_dir / "g.txt").exists(), 'a refused spec wrote a guidance file'
+    assert (state_dir / "HANDOFF.md").read_text(encoding="utf-8") == (
+        "# handoff\n\norientation prose.\n\n"
+        "## RESUME HERE #3 (old) SUPERSEDED\n\nold body.\n"
+    ), 'a refused spec changed the handover'
+
+
+def test_a_spec_on_stdin_drives_the_whole_path_to_the_helper_launch(compact, state_dir,
+                                                                    monkeypatch):
+    """AGC-46, the fused addendum: `--spec -` is the arm EVERY agent uses, and it was the only arm
+    with a placeholder path. Step 3 read `<stdin>` as a file, so the traceback fired AFTER all four
+    elements had landed and the "atomic" verb needed a fourth manual step -- a traceback is not a
+    refusal. The witness: the payload arrives on STDIN, compact() reaches the helper LAUNCH, and the
+    report names the payload's SOURCE while never naming a path that does not exist.
+    """
+    recorded = _launching(compact, monkeypatch)
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    monkeypatch.setattr(compact.sys, "stdin",
+                        io.StringIO(_PAYLOAD.format(compact=COMPACT)))
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "guidance.txt", "--prompt", "prompt.txt", "--log", "helper.log",
+        "--spec", "-", "--defaults", str(DEFAULTS),
+    ])
+    report = compact.compact(args)
+    # Reaching here at all is the witness: every element landed AND the launch was attempted.
+    assert recorded["command"][0].endswith("h-claude-compact.sh"), recorded["command"]
+    assert "## RESUME HERE #4" in (state_dir / "HANDOFF.md").read_text(encoding="utf-8")
+    assert (state_dir / "prompt.txt").read_text(encoding="utf-8").strip() == \
+        f"FIRST ACTION: read {COMPACT}"
+    handover_report = report["elements"]["handover_block"]
+    assert handover_report["source"] == "<stdin>", handover_report
+    assert "path" not in handover_report, handover_report
+    assert handover_report["bytes"] > 0, handover_report
+    # The element files are still reported by PATH: only the payload-sourced one is different.
+    assert report["elements"]["resume_prompt"]["path"] == str(state_dir / "prompt.txt")
+
+
+@pytest.mark.parametrize(
+    "payload, message",
+    [
+        # A duplicated marker: two authorities for one element.
+        ("=== HANDOVER ===\nx\n=== GUIDANCE ===\ng\n=== PROMPT ===\np\n"
+         "=== STATE ===\ns\n=== STATE ===\ns2\n", "appears twice"),
+        # An unknown marker: a misspelt section is not silently dropped.
+        ("=== HANDOVER ===\nx\n=== HANDOFF ===\ng\n=== PROMPT ===\np\n=== STATE ===\ns\n",
+         "unknown section"),
+        # Prose before the first marker: the payload's shape is not guessed at.
+        ("notes first\n=== HANDOVER ===\nx\n=== GUIDANCE ===\ng\n=== PROMPT ===\np\n"
+         "=== STATE ===\ns\n", "text before the first section marker"),
+    ],
+)
+def test_a_malformed_spec_is_refused_with_the_line_number(compact, payload, message):
+    with pytest.raises(compact.Refusal, match=message):
+        compact.parse_spec(payload)
+
+
+def test_a_spec_body_is_verbatim_so_markdown_needs_no_escaping(compact):
+    """The reason this is not JSON: a handover is markdown full of quotes, backslashes and shell
+    fragments. The section body must come back BYTE-IDENTICAL, with no unescaping applied.
+
+    The ONE transformation is the document's own line terminator: `splitlines` ends a body at the
+    newline before its marker, and compact() re-adds exactly that one newline when it writes. So
+    the round trip is `body + "\\n"` in and `body` out -- asserted here so a future "just strip it"
+    change is caught rather than silently trimming a handover's last line."""
+    body = 'see `lib.sh:1615` and "quoted" \\ backslashes\n$HOME ${VAR} \\n literal\n'
+    payload = (f"=== HANDOVER ===\n{body}=== GUIDANCE ===\ng\n=== PROMPT ===\np\n"
+               "=== STATE ===\ns\n")
+    sections = compact.parse_spec(payload)
+    assert sections["HANDOVER"] == body.rstrip("\n"), repr(sections["HANDOVER"])
+    assert sections["HANDOVER"] + "\n" == body
+
+
+def test_the_four_file_form_still_works_and_a_partial_one_is_refused(compact, state_dir,
+                                                                    monkeypatch):
+    """The spec is the new form, not the only one the TOOL accepts -- but a partial call is
+    refused, because a missing handover/prompt/state cannot produce a complete handover.
+
+    THREE are required, not four: AGC-39 made --guidance-text OPTIONAL, so its absence is the
+    bare `/compact` rather than a partial call. This test would pass either way if it only
+    asserted that an error occurred; it asserts the refusal NAMES the three."""
+    block_file = state_dir / "block.md"
+    block_file.write_text("## RESUME HERE #4 (2026-12-16T00:00Z, x) SUPERSEDES #3\n\nnew body.\n",
+                          encoding="utf-8")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "g.txt", "--prompt", "p.txt",
+        "--handover-block", str(block_file), "--defaults", str(DEFAULTS),
+    ])
+    with pytest.raises(compact.Refusal, match="ALL THREE"):
+        compact.compact(args)
+
+
+
+# ── AGC-39: /compact with NOTHING after it is the DEFAULT ─────────────────────
+# The operator's measurement: a live pane compacted on 12,402 B of guidance while the
+# SessionStart hook had already delivered a 119,646 B readback carrying the role, the ONE
+# first command and the session's own readback path. So guidance was a hand-typed copy of
+# facts the hook delivers mechanistically -- typed from the context the compaction exists
+# to relieve. Bare /compact is now the default; guidance is an explicit opt-in.
+def _launching(compact, monkeypatch):
+    """The launch seam, captured: the helper ARGV says which form was typed."""
+    recorded = {}
+
+    class FakeProcess:
+        pid = 424242
+
+    def fake_popen(command, **kwargs):
+        recorded["command"] = command
+        return FakeProcess()
+
+    monkeypatch.setattr(compact.subprocess, "Popen", fake_popen)
+    return recorded
+
+
+def test_a_bare_compact_is_the_default_and_types_nothing_after_the_command(compact, state_dir,
+                                                                          monkeypatch):
+    """THE WITNESS for "bare by default": no guidance supplied still launches, the helper ARGV
+    carries an EMPTY guidance argument, and No guidance file is written -- because the run
+    reports `guidance_mode: bare` rather than leaving a reader to infer it."""
+    spec = _spec_file(state_dir, "=== HANDOVER ===\n## RESUME HERE #4 (2026-12-16T00:00Z, x) "
+                                 "SUPERSEDES #3\n\nnew body.\n"
+                                 "=== GUIDANCE ===\n\n=== PROMPT ===\n"
+                                 f"FIRST ACTION: read {COMPACT}\n=== STATE ===\n## newest\n\nB\n")
+    recorded = _launching(compact, monkeypatch)
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "guidance.txt", "--prompt", "prompt.txt", "--log", "helper.log",
+        "--spec", str(spec), "--defaults", str(DEFAULTS),
+    ])
+    report = compact.compact(args)
+    assert report["guidance_mode"] == "bare", report["guidance_mode"]
+    # argv is [helper, pane, GUIDANCE, prompt, log]: element 2 is the guidance SPELLING.
+    assert recorded["command"][2] == '', recorded["command"]
+    assert not (state_dir / "guidance.txt").exists(), 'a bare run wrote a guidance file'
+    assert "guidance" not in report["elements"], report["elements"]
+    # The resume prompt is a DIFFERENT mechanism and is still required and still written.
+    assert (state_dir / "prompt.txt").read_text(encoding="utf-8").strip() == \
+        f"FIRST ACTION: read {COMPACT}"
+
+
+def test_guidance_supplied_still_types_it_so_the_opt_in_works(compact, state_dir, monkeypatch):
+    """The OTHER direction: an opt-in that silently stopped working would be worse than no
+    opt-in. The guidance must reach the helper AND the file."""
+    spec = _spec_file(state_dir, "=== HANDOVER ===\n## RESUME HERE #4 (2026-12-16T00:00Z, x) "
+                                 "SUPERSEDES #3\n\nnew body.\n"
+                                 "=== GUIDANCE ===\nKEEP the in-flight ids\n\n=== PROMPT ===\n"
+                                 f"FIRST ACTION: read {COMPACT}\n=== STATE ===\n## newest\n\nB\n")
+    recorded = _launching(compact, monkeypatch)
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "guidance.txt", "--prompt", "prompt.txt", "--log", "helper.log",
+        "--spec", str(spec), "--defaults", str(DEFAULTS),
+    ])
+    report = compact.compact(args)
+    assert report["guidance_mode"] == "typed", report["guidance_mode"]
+    assert recorded["command"][2] == str(state_dir / "guidance.txt"), recorded["command"]
+    assert (state_dir / "guidance.txt").read_text(encoding="utf-8").strip() == \
+        "KEEP the in-flight ids"
+
+
+def test_the_resume_prompt_is_still_refused_when_empty(compact, state_dir, monkeypatch):
+    """AGC-39 point 2: the resume prompt must NOT become optional by accident. A change that
+    drops it is a regression, not a cleanup -- it is what stops a session idling at a bare prompt."""
+    spec = _spec_file(state_dir, "=== HANDOVER ===\n## RESUME HERE #4 (2026-12-16T00:00Z, x) "
+                                 "SUPERSEDES #3\n\nnew body.\n"
+                                 "=== GUIDANCE ===\nptrs\n=== PROMPT ===\n\n"
+                                 "=== STATE ===\n## newest\n\nB\n")
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    args = compact.build_parser().parse_args([
+        "--pane", "%test", "--state-dir", str(state_dir),
+        "--guidance", "g.txt", "--prompt", "p.txt",
+        "--spec", str(spec), "--defaults", str(DEFAULTS),
+    ])
+    with pytest.raises(compact.Refusal, match="resume prompt is empty"):
+        compact.compact(args)
+
+
+# ── AGC-61: multipart STATE pruning is a planned single replacement ──────────
+def _prune_state(tmp_path: Path, text: str) -> Path:
+    state_dir = tmp_path / "prune-state"
+    state_dir.mkdir()
+    state_file = state_dir / "STATE.md"
+    state_file.write_text(text, encoding="utf-8")
+    return state_file
+
+
+def test_prune_refuses_zero_matches_before_any_write(tmp_path, monkeypatch):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## 2026-12-14T09:12Z old\n\nold\n"
+                                   "\n## 2026-12-16T04:20Z newest\n\nnew\n")
+    original = state.read_bytes()
+    writes = []
+    monkeypatch.setattr(prune, "write_atomic", lambda *args: writes.append(args))
+    with pytest.raises(prune.Refusal, match="matched no section"):
+        prune.prune_state(state, ["heading-ts:2026-12-13T00:00Z"], 1000, apply_id="0" * 64)
+    assert state.read_bytes() == original
+    assert writes == []
+
+
+def test_prune_refuses_a_nonregular_state_path_before_reading(tmp_path):
+    prune = load_prune_module()
+    state_dir = tmp_path / "not-a-file"
+    state_dir.mkdir()
+    (state_dir / "STATE.md").mkdir()
+    with pytest.raises(prune.Refusal, match="not a regular file"):
+        prune.prune_state(state_dir / "STATE.md", ["marker-prefix:x"], 1000)
+
+
+def test_prune_refuses_an_ambiguous_marker_prefix_before_any_write(tmp_path, monkeypatch):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## first\n\nMARK: stale one\n"
+                                   "\n## second\n\nMARK: stale two\n"
+                                   "\n## newest\n\nnew\n")
+    original = state.read_bytes()
+    writes = []
+    monkeypatch.setattr(prune, "write_atomic", lambda *args: writes.append(args))
+    with pytest.raises(prune.Refusal, match="matched 2 times"):
+        prune.prune_state(state, ["marker-prefix:MARK:"], 1000, apply_id="0" * 64)
+    assert state.read_bytes() == original
+    assert writes == []
+
+
+def test_prune_refuses_to_drop_the_newest_section_without_a_pointer(tmp_path):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## 2026-12-14T09:12Z old\n\nold\n"
+                                   "\n## 2026-12-16T04:20Z newest\n\nnew\n")
+    with pytest.raises(prune.Refusal, match="newest section"):
+        prune.prune_state(state, ["heading-ts:2026-12-16T04:20Z"], 1000)
+    assert "newest\n" in state.read_text(encoding="utf-8")
+
+
+def test_prune_refuses_to_remove_the_rotation_pointer_line(tmp_path):
+    prune = load_prune_module()
+    pointer = "# Sections above this line were rotated to STATE-archive.md by ctl compact at 2026-12-16T00:00Z.\n"
+    state = _prune_state(tmp_path, pointer + "\n## 2026-12-16T04:20Z newest\n\nnew\n")
+    original = state.read_bytes()
+    quoted = tmp_path / "pointer.txt"
+    quoted.write_text(pointer, encoding="utf-8")
+    with pytest.raises(prune.Refusal, match="pointer line"):
+        prune.prune_state(state, [f"exact-file:{quoted}"], 1000)
+    assert state.read_bytes() == original
+
+
+def test_prune_rotation_pointer_replacement_requires_an_explicit_new_marker(tmp_path):
+    prune = load_prune_module()
+    pointer = "# Sections above this line were rotated to STATE-archive.md by ctl compact at 2026-12-16T00:00Z.\n"
+    state = _prune_state(tmp_path, pointer + "\n## 2026-12-16T04:20Z newest\n\nnew\n")
+    quoted = tmp_path / "pointer.txt"
+    quoted.write_text(pointer, encoding="utf-8")
+    selector = f"exact-file:{quoted}"
+    replacement = "# Sections above this line were rotated to STATE-archive-v2.md"
+    plan = prune.prune_state(state, [selector], 1000, replacements=[(selector, replacement)])
+    assert replacement in plan["after_text"]
+    assert "STATE-archive.md by ctl compact" not in plan["after_text"]
+
+
+def test_prune_refuses_to_drop_the_only_unrecorded_binding_decision(tmp_path):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## BINDING deployment rule\n\n"
+                                   "BINDING: keep signed images only.\n\n"
+                                   "## 2026-12-16T04:20Z newest\n\nnew\n")
+    with pytest.raises(prune.Refusal, match="decision"):
+        prune.prune_state(state, ["marker-prefix:BINDING:"], 1000)
+    assert "BINDING: keep signed images only." in state.read_text(encoding="utf-8")
+
+
+def test_prune_allows_a_decision_section_when_decisions_file_has_the_record(tmp_path):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## BINDING deployment rule — DEC-009\n\n"
+                                   "BINDING: keep signed images only.\n\n"
+                                   "## 2026-12-16T04:20Z newest\n\nnew\n")
+    state.with_name("DECISIONS.md").write_text("## DEC-009 — deployment rule\nstatus: binding\n",
+                                                encoding="utf-8")
+    plan = prune.prune_state(state, ["marker-prefix:BINDING:"], 1000)
+    assert "BINDING: keep signed images only." not in plan["after_text"]
+    assert "## 2026-12-16T04:20Z newest" in plan["after_text"]
+
+
+def test_prune_validates_every_selector_before_the_single_atomic_write(tmp_path, monkeypatch):
+    """The second bad selector must be found before the valid first one can move a byte."""
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## first\n\nMARK: stale\n"
+                                   "\n## newest\n\nnew\n")
+    original = state.read_bytes()
+    writes = []
+    monkeypatch.setattr(prune, "write_atomic", lambda *args: writes.append(args))
+    with pytest.raises(prune.Refusal, match="matched no section"):
+        prune.prune_state(state, ["marker-prefix:MARK:", "heading-ts:2026-12-13T00:00Z"],
+                          1000, apply_id="0" * 64)
+    assert state.read_bytes() == original
+    assert writes == []
+
+
+def test_prune_preview_requires_a_matching_plan_id_and_apply_calls_write_atomic_once(tmp_path, monkeypatch):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## 2026-12-14T09:12Z old\n\nold\n"
+                                   "\n## 2026-12-16T04:20Z newest\n\nnew\n")
+    original = state.read_bytes()
+    preview = prune.prune_state(state, ["heading-ts:2026-12-14T09:12Z"], 1000)
+    assert state.read_bytes() == original
+    assert preview["receipt"].startswith("before: ")
+    assert "\nafter: " in preview["receipt"]
+    writes = []
+    real_write_atomic = prune.write_atomic
+
+    def counted_write(path, text):
+        writes.append((path, text))
+        real_write_atomic(path, text)
+
+    monkeypatch.setattr(prune, "write_atomic", counted_write)
+    applied = prune.prune_state(state, ["heading-ts:2026-12-14T09:12Z"], 1000,
+                                apply_id=preview["plan_id"])
+    assert applied["receipt"] == preview["receipt"]
+    assert len(writes) == 1
+    assert state.read_bytes() == applied["after_text"].encode("utf-8")
+
+
+def test_prune_apply_refuses_a_stale_plan_without_writing(tmp_path, monkeypatch):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## 2026-12-14T09:12Z old\n\nold\n"
+                                   "\n## 2026-12-16T04:20Z newest\n\nnew\n")
+    preview = prune.prune_state(state, ["heading-ts:2026-12-14T09:12Z"], 1000)
+    state.write_text(state.read_text(encoding="utf-8") + "\n## concurrent update\n\nchanged\n",
+                     encoding="utf-8")
+    writes = []
+    monkeypatch.setattr(prune, "write_atomic", lambda *args: writes.append(args))
+    changed = state.read_bytes()
+    with pytest.raises(prune.Refusal, match="changed since --plan"):
+        prune.prune_state(state, ["heading-ts:2026-12-14T09:12Z"], 1000,
+                          apply_id=preview["plan_id"])
+    assert state.read_bytes() == changed
+    assert writes == []
+
+
+def test_prune_receipt_reports_real_synthetic_before_and_after_metrics(tmp_path):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## 2026-12-14T09:12Z oldest\n\n" + "a" * 90 + "\n"
+                                   "\n## 2026-12-15T10:00Z middle\n\n" + "b" * 60 + "\n"
+                                   "\n## 2026-12-16T04:20Z newest\n\nnew\n")
+    plan = prune.prune_state(state, ["heading-ts:2026-12-14T09:12Z"], 120)
+    receipt = plan["receipt"]
+    assert "before: " + str(len(state.read_bytes())) + " B (cap 120 B), 3 sections, oldest 2026-12-14T09:12Z" in receipt
+    assert "after: " + str(len(plan["after_text"].encode("utf-8"))) + " B, 2 sections, oldest 2026-12-15T10:00Z" in receipt
+    assert "removed: heading-ts:2026-12-14T09:12Z — " in receipt and " B" in receipt
+    assert "over: " in receipt
+
+
+def test_prune_replacement_pointer_allows_newest_and_decision_sections_to_be_replaced(tmp_path):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## BINDING deployment rule\n\n"
+                                   "BINDING: keep signed images only.\n\n"
+                                   "## 2026-12-16T04:20Z newest\n\nnew\n")
+    selector = "marker-prefix:BINDING:"
+    newest = "heading-ts:2026-12-16T04:20Z"
+    pointer = "DECISIONS.md#DEC-009"
+    newest_pointer = "docs/design-guide.md#deployment-rule"
+    plan = prune.prune_state(state, [selector, newest], 1000,
+                             replacements=[(selector, pointer), (newest, newest_pointer)])
+    assert "Pointer: " + pointer in plan["after_text"]
+    assert "Pointer: " + newest_pointer in plan["after_text"]
+    assert "BINDING: keep signed images only." not in plan["after_text"]
+    assert "\nnew\n" not in plan["after_text"]
+
+
+def test_prune_exact_file_selector_requires_and_removes_one_complete_section(tmp_path):
+    prune = load_prune_module()
+    section = "## 2026-12-14T09:12Z old\n\nold details\n"
+    state = _prune_state(tmp_path, "# state\n\n" + section + "\n## newest\n\nnew\n")
+    quoted = tmp_path / "quoted.md"
+    quoted.write_text(section, encoding="utf-8")
+    plan = prune.prune_state(state, [f"exact-file:{quoted}"], 1000)
+    assert section not in plan["after_text"]
+    assert "## newest" in plan["after_text"]
+
+
+def test_prune_superseded_by_selector_matches_one_exact_line(tmp_path):
+    prune = load_prune_module()
+    state = _prune_state(tmp_path, "# state\n\n## retired rule\nsuperseded-by: DEC-009\n\nold\n"
+                                   "\n## newest\n\nnew\n")
+    plan = prune.prune_state(state, ["superseded-by:DEC-009"], 1000)
+    assert "## retired rule" not in plan["after_text"]
+    assert "## newest" in plan["after_text"]
+# ── AGC-60: the decision dispositions, in the receipt, computed in the PLANNING half ─────────────
+# The file `ctl compact` deliberately refuses to rotate (a section that declares a decision) is the
+# one persistence file with no life cycle, read by resume-read.sh in HEAD mode. So the boundary this
+# verb fires at is where the surface belongs: the receipt says, per entry, which disposition is
+# available, and `ctl decisions archive <ID>` performs the one the controller picks. ADVISORY: the
+# cap is a measurement beside the dispositions, never a reason to refuse or to write.
+_DECISIONS_FIXTURE = (
+    "## DEC-002 implemented in the reader\n"
+    "status: binding\n"
+    "implemented-in: scripts/controller/resume-read.sh\n"
+    "## DEC-001 still binding and merely old\n"
+    "status: binding\n"
+    "2026-12-01\n"
+)
+
+
+def _decisions_argv(state_dir: Path, spec: Path, defaults: Path = DEFAULTS) -> list[str]:
+    return ["--pane", "%test", "--state-dir", str(state_dir),
+            "--guidance", "g.txt", "--prompt", "p.txt",
+            "--spec", str(spec), "--defaults", str(defaults)]
+
+
+def _compacting(compact, monkeypatch) -> None:
+    """Stub the two things a report test must not exercise: a live pane and a detached helper."""
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+
+    class FakeProcess:
+        """Just enough of the launched helper: a pid, nothing more.
+
+        `compact()` only reads `process.pid`, so a pid is the whole contract.
+        """
+
+        pid = 424242
+
+    class FakeSubprocess:
+        """ctl-compact's OWN `subprocess` name, with ONLY the helper launch stubbed.
+
+        `subprocess` is a single module object shared by every file in the process, so patching
+        `Popen` on it captures `subprocess.run` too — and `run` calls `with Popen(...)`,
+        `communicate()` and `kill()` internally. ctl-decisions.py's `git_root` uses that real `run`
+        to answer the tracked-path check, so the module itself must stay intact. Replacing the
+        module behind ctl-compact's own binding keeps the stub local to the code under test.
+        """
+
+        DEVNULL = subprocess.DEVNULL
+        SubprocessError = subprocess.SubprocessError
+        run = staticmethod(subprocess.run)
+
+        @staticmethod
+        def Popen(command, **kw):
+            return FakeProcess()
+
+    monkeypatch.setattr(compact, "subprocess", FakeSubprocess())
+
+
+def test_a_decision_file_over_its_advisory_cap_still_compacts_and_reports_dispositions(
+        compact, state_dir, monkeypatch):
+    """ORACLE 3, and the operator's own limit ("a controller might really need to keep more").
+
+    A live decision file 5 kB past the 4,000 B cap must NOT turn the compaction into a refusal, and
+    the report must still classify every entry from the entry's own lines. The byte count is
+    reported beside them; it decides nothing.
+    """
+    decisions_file = state_dir / "DECISIONS.md"
+    text = _DECISIONS_FIXTURE + ("P" * 5000) + "\n"
+    decisions_file.write_text(text, encoding="utf-8")
+    before = decisions_file.read_bytes()
+    _compacting(compact, monkeypatch)
+    spec = _spec_file(state_dir, _PAYLOAD.format(compact=COMPACT))
+    report = compact.compact(compact.build_parser().parse_args(_decisions_argv(state_dir, spec)))
+    dispositions = report["decision_dispositions"]
+    assert dispositions["bytes"] > dispositions["cap"], dispositions
+    assert dispositions["within_cap"] is False, dispositions
+    assert {row["id"]: row["disposition"] for row in dispositions["entries"]} == {
+        "DEC-002": "retire", "DEC-001": "keep"}, dispositions["entries"]
+    assert dispositions["retire_ids"] == ["DEC-002"]
+    # ADVISORY also means it wrote nothing: the controller decides, and `ctl decisions` executes.
+    assert decisions_file.read_bytes() == before, "the report wrote the decision file"
+    assert not (state_dir / "DECISIONS-archive.md").exists()
+
+
+def test_the_dispositions_are_computed_in_the_planning_half_before_the_first_write(
+        compact, state_dir, monkeypatch):
+    """A report that only exists AFTER a write cannot be used to decide the write.
+
+    `compact()` plans every element with `write=False` and applies second (A5), so the surface has to
+    be produced in the planning half. This witness records the ORDER of the two events; it fails if
+    the report is computed after the handover/STATE writes, whatever the report then contains.
+    """
+    order: list[str] = []
+    compute = compact.decision_dispositions
+    write = compact.write_atomic
+    (state_dir / "DECISIONS.md").write_text(_DECISIONS_FIXTURE, encoding="utf-8")
+
+    def recorded_compute(*args, **kwargs):
+        order.append("report")
+        return compute(*args, **kwargs)
+
+    def recorded_write(path, text):
+        order.append(f"write {Path(path).name}")
+        return write(path, text)
+
+    monkeypatch.setattr(compact, "decision_dispositions", recorded_compute)
+    monkeypatch.setattr(compact, "write_atomic", recorded_write)
+    _compacting(compact, monkeypatch)
+    spec = _spec_file(state_dir, _PAYLOAD.format(compact=COMPACT))
+    report = compact.compact(compact.build_parser().parse_args(_decisions_argv(state_dir, spec)))
+    assert "decision_dispositions" in report, report.keys()
+    assert order[0] == "report", f"the report was computed after a write: {order}"
+    assert [item for item in order if item.startswith("write")], \
+        f"nothing was written, so this proves nothing: {order}"
+
+
+def test_an_absent_decision_file_reports_nothing_to_do_without_refusing(
+        compact, state_dir, monkeypatch):
+    """A topic with no DECISIONS.md is NORMAL (its decisions live in its handoff, rule D3), so the
+    receipt says `present: false` rather than inventing an empty file or a refusal."""
+    _compacting(compact, monkeypatch)
+    spec = _spec_file(state_dir, _PAYLOAD.format(compact=COMPACT))
+    report = compact.compact(compact.build_parser().parse_args(_decisions_argv(state_dir, spec)))
+    dispositions = report["decision_dispositions"]
+    assert dispositions["present"] is False and dispositions["entries"] == []
+    assert dispositions["decisions_path"] == str(state_dir / "DECISIONS.md")
+    assert not (state_dir / "DECISIONS.md").exists(), "the report created a decision file"
+
+
+def test_a_defaults_file_without_the_decision_cap_cannot_block_a_compaction(
+        compact, state_dir, monkeypatch, tmp_path):
+    """The cap key is ADVISORY, so its absence is a NOTE in the receipt, not a refusal.
+
+    The shipped `.env.controller` carries it; a host file that does not must still be able to
+    compact, and the report must say which key was missing rather than compare against a number it
+    made up (an invented cap is the config-centralized defect, AGENTS.md).
+    """
+    partial = tmp_path / "defaults"
+    lines = [line for line in DEFAULTS.read_text(encoding="utf-8").splitlines()
+             if not line.startswith("RESUME_READ_CAP_DECISION_FILE=")]
+    partial.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (state_dir / "DECISIONS.md").write_text(_DECISIONS_FIXTURE, encoding="utf-8")
+    _compacting(compact, monkeypatch)
+    spec = _spec_file(state_dir, _PAYLOAD.format(compact=COMPACT))
+    report = compact.compact(compact.build_parser().parse_args(
+        _decisions_argv(state_dir, spec, partial)))
+    dispositions = report["decision_dispositions"]
+    assert dispositions["cap"] is None and dispositions["within_cap"] is None, dispositions
+    assert "RESUME_READ_CAP_DECISION_FILE" in dispositions["cap_note"], dispositions
+    assert dispositions["retire_ids"] == ["DEC-002"], dispositions
+
+
+# ── A5, the residue that outlived the ordering fix: SERIALIZATION ─────────────
+# `2c60d1171` made every refusal decidable before any write; `d372b35ba` fixed the rotation. What
+# neither of them added is mutual exclusion: two `ctl compact` runs on one state dir both planned
+# against the same tree and both applied, so the second spent a block number the first had not
+# written yet. One `O_CREAT|O_EXCL` claim, held across plan-and-apply and released in `finally`.
+def _outcomes(compact, state_dir: Path) -> dict[str, str]:
+    """Every regular file in the state dir by NAME and CONTENT: a refusal must leave it unmoved."""
+    return {path.name: path.read_text(encoding="utf-8")
+            for path in sorted(state_dir.iterdir()) if path.is_file()}
+
+
+def test_an_unidentifiable_holder_is_not_live(compact):
+    """`holder_is_live` is False -- never a guess -- for every holder it cannot identify.
+
+    An empty claim, a non-numeric pid, pid 0, a pid `/proc` does not answer for, and a pid whose
+    start ticks differ (a RECYCLED one) all mean the holder is gone, so its claim is reclaimable.
+    The other answer (any text counts as live) is the permanent lockout this guards against.
+    """
+    live = compact.claim_owner(os.getpid())
+    assert compact.holder_is_live(live)
+    for dead in ("", "claimed_at=whenever\n", "not-a-pid 1", "0 0", f"{2 ** 22} 1", f"{os.getpid()} 1"):
+        assert not compact.holder_is_live(dead), dead
+
+
+def test_the_claim_records_the_holder_and_is_released_on_the_way_out(compact, state_dir):
+    """The happy path, in full: the claim NAMES this process while held and is gone afterwards.
+
+    Without this witness the refusal tests would pass on a `claimed()` that never wrote its owner,
+    and a claim that emptied itself reads identically to a correct one on the refusal path.
+    """
+    claim = state_dir / compact.CLAIM_NAME
+    with compact.claimed(state_dir) as held:
+        assert held.read_text(encoding="utf-8").startswith(compact.claim_owner(os.getpid()))
+        # While held, the claim READS AS LIVE: a second `claimed()` refuses rather than supersedes.
+        with pytest.raises(compact.Refusal, match="another `ctl compact` holds"):
+            with compact.claimed(state_dir):
+                pass
+    assert not claim.exists(), "the claim outlived its holder's release"
+
+
+def test_a_held_claim_refuses_loudly_with_the_holder_pid(compact, state_dir):
+    """A second `ctl compact` on a claimed state dir REFUSES; it does not plan against a moving tree.
+
+    The holder is a real process here (this test's own pid, with its own start ticks), so the claim
+    cannot be mistaken for a dead holder's -- the whole point of the second field. The refusal must
+    name the holder's pid: "something holds it" is a fact a caller cannot act on.
+    """
+    claim = state_dir / compact.CLAIM_NAME
+    claim.write_text(compact.claim_owner(os.getpid()) + "\nclaimed_at=now\n", encoding="utf-8")
+    with pytest.raises(compact.Refusal) as raised:
+        with compact.claimed(state_dir):
+            pass
+    assert str(os.getpid()) in str(raised.value), str(raised.value)
+    assert "another `ctl compact` holds" in str(raised.value), str(raised.value)
+    # The holder's claim is NOT the second caller's to remove: a refusal that unlinked it would
+    # release the first run's guard and let a third plan against a tree still being applied.
+    assert claim.exists(), "the refused caller removed the holder's claim"
+
+
+def test_a_claim_whose_holder_is_gone_is_superseded_by_the_next_caller(compact, state_dir):
+    """A killed holder must not make the state dir uncompactable FOREVER.
+
+    Pid 0 is never a holder, so this fixture cannot accidentally name this test's own process; the
+    next caller must RECLAIM it rather than refuse, and must then own it itself.
+    """
+    claim = state_dir / compact.CLAIM_NAME
+    claim.write_text("0 0\nclaimed_at=earlier\n", encoding="utf-8")
+    assert not compact.holder_is_live(claim.read_text(encoding="utf-8"))
+    with compact.claimed(state_dir) as held:
+        assert held.read_text(encoding="utf-8").startswith(compact.claim_owner(os.getpid()))
+    assert not claim.exists(), "the claim outlived its holder's release"
+
+
+def test_the_claim_file_cannot_be_named_as_a_write_target(compact, state_dir):
+    """The guard must not be writable by the thing it guards.
+
+    Naming `--log .ctl-compact.claim` would let a run write element text into the claim, and the
+    claim's own `finally` unlink would then delete that element. A refusal here names the file.
+    """
+    with pytest.raises(compact.Refusal, match="not a write target"):
+        compact.resolve_write_targets(state_dir, _names(log=compact.CLAIM_NAME))
+
+
+def test_a_refusal_changes_zero_bytes_and_frees_the_block_number(compact, state_dir, monkeypatch):
+    """END-TO-END A5: a refusal leaves the state dir byte-identical, claim included.
+
+    `test_a_planning_refusal_leaves_the_handoff_untouched` pins the HANDOFF half only, and it
+    predates the claim: a refusal that left the claim behind would still trip every later run. This
+    one compares the WHOLE directory (the claim file included) and then proves the retry works --
+    the block number the refusal must not consume is still #4, so the corrected second run lands it.
+
+    The refusal is the one that SURVIVES AGC-71/T2: a handover block NUMBER (#9 where HANDOFF holds
+    #3). The cap refuses nothing any more, so the old `NEWEST section plus the rotation pointer`
+    witness moved here (and to `test_a_newest_section_past_the_cap_is_written_and_reported_not_refused`).
+    """
+    spec = _spec_file(state_dir, _PAYLOAD.format(compact=COMPACT))
+    monkeypatch.setattr(compact, "preflight", lambda pane: {"pane": pane})
+    argv = _decisions_argv(state_dir, spec)
+    # A handover block that SKIPS the next number is the refusal the planning half still decides.
+    # Its own file name, because `_spec_file` always writes `spec.md` and the retry below must read
+    # the FITTING payload.
+    misnumbered = state_dir / "misnumbered-spec.md"
+    misnumbered.write_text(_PAYLOAD.format(compact=COMPACT).replace(
+        "## RESUME HERE #4", "## RESUME HERE #9"), encoding="utf-8")
+    before = _outcomes(compact, state_dir)
+    with pytest.raises(compact.Refusal, match="#4"):
+        compact.compact(compact.build_parser().parse_args(
+            argv[:argv.index("--spec") + 1] + [str(misnumbered)]))
+    assert _outcomes(compact, state_dir) == before, "a refusal changed the state directory"
+    assert "## RESUME HERE #3" in (state_dir / "HANDOFF.md").read_text(encoding="utf-8")
+    # AND THE RETRY: the same state dir, a payload that fits, lands block #4. If the refusal had
+    # consumed #4, this call would refuse on "the next block must be #5".
+    _compacting(compact, monkeypatch)
+    report = compact.compact(compact.build_parser().parse_args(argv))
+    assert report["handover"]["written"] == 4, report["handover"]
+    assert not (state_dir / compact.CLAIM_NAME).exists(), "a completed run left its claim behind"
+

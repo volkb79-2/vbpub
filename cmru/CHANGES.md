@@ -4,30 +4,6 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 
 ## [Unreleased]
 
-- `tester-unified` is now a registered `oci-image` project released on `tester-base`. The release regime builds from the committed `oci.tester-base` tag and digest record with no minimum age because the source is an internal target (`internal = true`); the developer regime keeps `tester-base:local` through `build-image.sh`. The existing `resolved_regime` machinery separates the two inputs.
-
-- KI-204 CLOSED/FIXED: `tester-unified/build-image.sh` now names its tester-gate inputs in `--help`, reports every remaining missing input together before downloading or building, exposes `--builder NAME` with the local-versus-remote BuildKit constraint, and is covered at the fake docker/CMRU boundary (`c36bc5a6e`).
-
-- `tester-unified/build-image.sh` now validates typed arguments before collecting environment prerequisites. A malformed cli-extended request is refused as such instead of being masked by unrelated missing environment values; a valid incomplete request still names every missing tester-gate input in one refusal (`17545cf91`, found by the 2026-12-13 post-merge gate).
-
-- KI-203 FIXED: promotion now accepts a clean merge when `origin/main` advanced the released project's paths. It reports the touched paths, states that the release tag points at the candidate so the gated and published content is unaffected, and still refuses a conflicting or otherwise failed merge.
-
-- KI-160 FIXED: a missing declared evidence path no longer discards every available retention item. Logs, built artifacts, and present evidence are retained; the evidence manifest names the missing declarations; and the successful publication/promotion reports `SUCCEEDED-WITH-DEGRADED-EVIDENCE` with exit code 6. An all-present retention pass remains exit 0 with unchanged files and output.
-
-- KI-179 FIXED: `cmru abandon` now retires an untagged candidate whose head is not reachable from `origin/main` even when a successful retry changed a selected-scope release tag. The plan and refusal print the candidate head, reachability answer, origin tag scan, changed tag refs, and exact operator commands; reachable, tagged, disappeared-ref, and indeterminate cases remain withheld, and the evidence is rechecked before mutation.
-
-- KI-171 FIXED for coverage: `tests/test_w2_pkg5_skills_doctor.py` now fails when any registered leaf verb or non-hidden parser option is absent from the packaged `cmru-cli` skill. The skill now names all 37 leaves and the previously omitted public flags; generation from `docs/cli-surface.json` remains open under P-core-15.
-
-- KI-239 FIXED: when cleanup finds the caller on `main`, it now fast-forwards with `git merge --ff-only origin/main` only when local main is strictly behind. Ahead or diverged local main is refused before any Git mutation, with exact ahead/behind counts and the `git push origin main` / `git rebase origin/main` remedies; cmru no longer rewrites the caller's history or runs rebase cleanup.
-
-- KI-202 badge half CLOSED AS WON'T-FIX by operator decision (2026-12-10): the repository-wide "Latest" badge names the newest non-draft, non-prerelease release of any product and can only be moved, never cleared, so cmru documents it as meaningless in the README instead of fighting it. Publishing as prerelease/draft was considered and rejected — the installer's own resolver skips prereleases.
-
-- KI-238 FIXED: `cmru release` used to refuse whenever the repository's shared `refs/heads/main` was ahead of `origin/main` (`Local main is N commit(s) ahead of origin/main`). In a checkout shared by many sessions that ref is advanced by unrelated work, and the release never reads it — its worktree is reset to a fetched `origin/main`. Ahead is now an advisory warning that names the ahead commits' files when they touch a released project (the case where the caller probably meant to include them) and says so explicitly when they touch none; the check is fail-open and can no longer block a release. `--ahead-check-ref` is unchanged. `cmru build --from-origin-main` reports the same way.
-
-- KI-202 second half FIXED (installer only): the generated installer used to read a single page of the GitHub releases listing, so in a monorepo that publishes many tags a tool's own newest release fell off page 1 and the installer either picked an older version or failed with "No ... releases found". `resolve_latest_tag` now walks the listing page by page and stops at the first page holding a prefix match (the listing is creation-date descending, so later pages cannot hold a higher SemVer; a short or empty page is GitHub's end marker). `ciu/get.py` and `tls-edge/get.py` are regenerated from the changed template. The badge half of KI-202 stays OPEN — see the correction below.
-
-- KI-202 CORRECTION (the 8.1.0 fix is measured NOT to work): 8.1.0's own release still took the repository-wide GitHub "Latest" badge minutes after publishing, although it sent `make_latest: "false"` exactly as the item asked. Direct API experiments on 2026-12-10 against cmru's own release objects established the rule: `true` (either JSON boolean or the string) moves the badge; `false` in either form is ignored. GitHub assigns the badge to the newest non-draft, non-prerelease release and it can only be MOVED, never cleared. The field is kept because it states the intent, but KI-202 stays OPEN; the real options are publishing as prerelease/draft, documenting that `releases/latest` is meaningless in a monorepo, or an operator PATCH per publish. See KI-202 in the backlog for the measured table.
-
 <!-- KI-30 originally refused a tagged release while this body was non-empty. KI-78 now
      folds pending notes into the version section in the disposable release candidate.
      KI-23 still refuses a hand-authored `## [6.0.0] - UNRELEASED` heading, so this file
@@ -60,6 +36,220 @@ All notable changes to this project are recorded here. Entries marked `cmru: gen
 <!-- cmru: pending release notes end -->
 
 <!-- cmru: release history -->
+
+## [8.2.1] - 2026-12-16
+<!-- cmru: generated -->
+<!-- cmru: source-end=489272aa3f0953457ecd13d9d91c045abd7d4201 -->
+
+### Fixed
+- fix(cmru): pin the last six R2 survivors, each measured to fail under its mutant (359770140)
+- fix(cmru): pin :338 and :373; drop unproven :112/:162 pins (eaa74add9)
+- fix(cmru): pin four more rollout predicates (shards 2,3,6) (97e596d6b)
+- fix(cmru): pin evidence key ordering - R2 shard 7 survived a sort_keys flip (4757911ec)
+- fix(cmru): pin the four rollout predicates R2 found surviving (fcfa409e8)
+- fix(cmru): the rollout fixture guards skip in a non-checkout, never fail (c75e4bd8b)
+- fix(cmru): include rollout hook sources in fixture (f4b2203c2)
+
+### Documentation
+- docs(cmru): KI-245 pins are MERGED, not "still to be merged" (1c2ac7e5d)
+- docs(backlog): KI-246/KI-247, and KI-245's close condition widened by what attempt 4 measured (c97f91d62)
+- docs(backlog): KI-245's final count is 20 survivors, and the close condition covers every site (b837d198f)
+- docs(cmru): file KI-245 - four rollout.py acceptance predicates went unpinned through 6857 tests (1caf6eb76)
+- docs(cmru): update KI-243 closure evidence (0b0d23ac3)
+- docs(cmru): file KI-244 - a fixture-shape defect is invisible to the gate (c87e97e3e)
+- docs(cmru): close KI-243 with its measured before/after evidence (06c55cd32)
+
+### Testing
+- test(cmru): scan rollout hook fixture roots precisely (2eec8a570)
+- test(cmru): retain rollout fixture omission negative control (177361a29)
+- test(cmru): prove copied rollout hook uses fixture sources (34dee1b2b)
+
+
+## [8.2.0] - 2026-12-15
+<!-- cmru: generated -->
+<!-- cmru: source-end=10534c6ae04eaac6668a441a93db38f82a4ba6d9 -->
+
+### Added
+- feat(cmru): run configured rollout from retained artifacts (0819b8c62)
+
+### Fixed
+- fix(cmru): include rollout in full-suite contracts (d3b2d2844)
+- fix(cmru): preserve retained inventory and resolve rollout installer (a7099d198)
+
+### Changed
+- cmru: close KI-233 in the backlog -- already implemented, verified against the tests (55286d738)
+- cmru: cover the KI-240 no-room guard, which the release gate found uncovered (953f9bb5c)
+- cmru: assert survivor witnesses through archive and output behavior (75b2462dc)
+- cmru: bound many-project transaction scope tokens (KI-240) (30ed8b0ee)
+- cmru: cover release precondition survivor behavior (712215c65)
+- cmru: cover transaction and bundle R2 survivor behavior (5d53b7800)
+- cmru: distinguish cli release and abandon survivor behavior (461da8ec0)
+
+### Documentation
+- docs(cmru): explain rollout adoption and degraded outcomes (f163511f0)
+- docs(cmru): file KI-240 (unscoped release worktree name overflows 255 bytes), KI-241 (opt-in auto-install after build/release), KI-242 (dev builds have no internal channel) (9ece042cc)
+
+### Testing
+- test(cmru): register complete pytest lane for broad review (8ac05acdf)
+- test(cmru): cover rollout refusal and post-retention dispatch paths (8dd303dbc)
+
+<!-- cmru: pending release notes begin -->
+### Added
+- Project-local `auto_install` and `remote_rollout` post-transaction destinations with manifest-backed retained-wheel digest evidence, installed-path installer resolution, and a reference cockpit push hook.
+<!-- cmru: pending release notes end -->
+
+## [8.1.1] - 2026-12-14
+<!-- cmru: generated -->
+<!-- cmru: source-end=6a772a8e1d52645c9f4ba4e7e5cf101ee9bddc70 -->
+
+### Fixed
+- fix(cmru): refresh project records through the orchestration root (eaa3168ff)
+- fix(cmru): name the retained candidate in promotion failures (bd3a2bba6)
+- fix(cmru): update release dry-run test stub after KI-201 rename (69d10bf1e)
+- fix(cmru): make release handler preconditions use the selected project (1ea48a7b9)
+- fix(cmru): make the evidence rollback boundary directly testable (412277871)
+- fix(cmru): make survivor reuse validation self-contained (527bc158a)
+- fix(cmru): resume clean R2 survivors without replaying them (a8d72a678)
+- fix(cmru): derive wheel-publish selector from the distribution and preflight per-project handlers (ec91dffee)
+- fix(cmru): refuse the evidence rollback project boundary (bc92892b0)
+- fix(cmru): guard release rollback at the project root (a1ecadf06)
+- fix(tester-unified): restore argument-first build refusals (17545cf91)
+- fix(cmru): preserve abandon operator path for legacy tag checks (4e1185d14)
+- fix(cmru): handle clean promotion and degraded evidence retention (134378071)
+- fix(cmru): retire unreachable abandon candidates and cover the skill (3bfe17802)
+- fix(cmru): close bundle hardening gate gaps (2a5d66331)
+- fix(cmru): reject project-owned bundle staging paths (KI-181) (23ee9e3f6)
+- fix(cmru): protect bundle secret classes case-insensitively (KI-167) (750fc8f75)
+- fix(cmru): fast-forward caller main only when behind (KI-239) (3dc5f5d5c)
+- fix(cmru): the KI-238 advisory report must not lie or abort (review round 1) (51b52838c)
+- fix(cmru): scope the ahead report's project roots against the Git root (KI-238) (4c1920654)
+- fix(cmru): the ahead-of-origin guard becomes an advisory report (KI-238) (f1b58abd9)
+- fix(cmru): page the installer's release listing (KI-202 second half) (043943b8e)
+
+### Changed
+- KI-158 cover release retention refusal paths (fa3bec6fc)
+- WIP(release-src): preserve dead agent's in-progress docs/tests before resume (ce2d57dac)
+- release: retain the published branch and promotion recovery (4af637987)
+- release: make the checked-out commit the default source (b0e973893)
+- KI-158: keep one drain evidence rollback witness (944aa663f)
+- KI-158: witness the drain evidence rollback boundary (00c8997de)
+- KI-158: cover drain-root resolution and default retention (716bd2b71)
+- KI-158: record the complete closeout commit set (d26a5876c)
+- KI-158: cover preflight-resolved retention directly (561a2f192)
+- KI-158: document preflight drain-root validation and close the tracker (c8c1ef055)
+- KI-158: validate the release drain root in preflight (2661dfd73)
+- KI-158: harden preflight-resolved release retention (ecc0e35f9)
+- KI-158: document the release drain root in the packaged skill (869d867b4)
+- KI-158: tighten the release-from-wt drain patch (7be38b0b8)
+- KI-158: fix the release-evidence consumer anchor (dd62bff05)
+- KI-158: drain release evidence to durable storage (55ab0377e)
+- refactor(cmru): drop the unreachable fallback behind the root record's refresh hint (47e046245)
+
+### Documentation
+- docs(cmru): the S-CLI.5a title names the default source, not origin/main (06be854be)
+- docs(cmru): show the shipped promotion-failure recovery output (3a6567a5e)
+- docs(cmru): remove the retired local-main-ahead refusal example (45ef7676f)
+- docs(cmru): align release-source comments with selected-source modes (d79d16690)
+- docs(cmru): align the build refusal rule with HEAD as the default (d645774c0)
+- docs(cmru): document checked-out release sources and retained branches (8a5d89930)
+- docs(cmru): review the release source-mode CLI surface (8d14582d0)
+- docs(cmru): regenerate the CLI surface for the scm_dist wheel glob (KI-201) (046fdaffc)
+- docs(cmru): state the per-verb handler rows exactly (6d7f48d63)
+- docs(cmru): close KI-225 and KI-152 survivors (677c0887b)
+- docs(cmru): record tester-unified registration and KI-204 closure (4c27ac18d)
+- docs(cmru): record KI-167 and KI-181 fixes (ed91309c9)
+- docs(cmru): restore the dirty-checkout remedy KI-239's rewrite dropped (4ca33c402)
+- docs(cmru): close KI-239 at the verified code head (b31b52b7b)
+- docs(cmru): make the KI-239 entry self-contained (no out-of-repo citations) (2a7d54105)
+- docs(cmru): file KI-239 (post-release sync rebases an ahead shared checkout) (14c070a96)
+- docs(cmru): tabulate each verb's version regime and the aligned-vs-script overlap (cee31f598)
+- docs(cmru): KI-202's intended fix is measured not to work; record the real behaviour (5361e0a9b)
+
+### Testing
+- test(cmru): permit pinned zero age on internal targets (9a8f66fb3)
+- test(cmru): keep builder base derivation within the skip guard (78d8930d1)
+- test(cmru): align tester image identity defaults with split base contract (53f0e46b4)
+- test(cmru): pin future tester internal target expectations (47e15a97d)
+- test(cmru): cover tester-unified go and rust internal OCI targets (c3475cd71)
+- test(cmru): cover release-source refusals and recovery records (40fd662bc)
+- test(cmru): align release fixtures with source modes and retained branches (43b6f661f)
+- test(cmru): cover checked-out sources, retained branches and promotion recovery (1932a3aaf)
+- test(cmru): cover the reachable wheel-distribution fallback (e21ef1a3e)
+- test(cmru): retain every fake publication in the wheel fixture (4c9d4c8e5)
+- test(cmru): correct wheel-publish fixture and publish assertions (552284398)
+- test(cmru): pin handler image rows to their exact verbs (b1d25f2f6)
+- test(tester-unified): supply the gate prerequisites the build path requires (2e93e8807)
+- test(cmru): cover KI-239 sync terminal branches (da1bbca49)
+- test(cmru): pin the resume fingerprint's regime separation (bda0d3144)
+- test(cmru): cover the divergence comparison error (7a4532f9f)
+- test(cmru): cover R2 reporting boundaries (d833b6f86)
+- test(cmru): pin the ROOT target's stale-record refresh hint (R2 8.1.0 survivor) (d4820f59f)
+
+<!-- cmru: pending release notes begin -->
+- KI-158 FIXED: successful release evidence can now be drained directly to an explicit,
+  existing, durable directory outside the caller worktree with `cmru release --drain-root PATH`.
+  The established logs/artifacts/evidence coordinates and hash manifests move there before
+  transaction cleanup; absent, escaping, symlinked, or occupied destinations refuse with the
+  internal transaction retained. The root is resolved and validated in launcher preflight,
+  before dispatch, workspace creation, tags, builds, publications, or promotion; dry runs
+  validate it and report the resolved destination, and resumes reuse that resolution. Without
+  a drain root, successful completion now warns once with every caller-local path and the exact
+  future-release remedy instead of letting a later `rel-*` worktree removal silently delete
+  the only evidence.
+- `cmru release` now sources the exact checked-out commit by default, so a release can ship local
+  work without first pushing it to `origin/main`. `--from-origin-main` is the explicit opt-in for
+  the fetched snapshot and the only release source for `--allow-uncommitted`; selected-project
+  paths must otherwise be clean for a real HEAD release. Local-main divergence remains advisory.
+  Successful releases retain `origin/<candidate>` because it carries the tagged commit, and
+  promotion failure after publication preserves the artifacts and retained candidate while
+  exiting non-zero with merge-then-`abandon` recovery.
+
+- KI-152 FIXED: a resumed R2 campaign now reuses fingerprint-matched survivor results only when their evidence proves a complete, normal, event-free run. Timeouts, crashes, incomplete/eventful results, and changed campaign/source/test/fixture fingerprints are rerun instead of consuming the campaign window ahead of later candidates.
+
+- KI-225 FIXED: release evidence rollback can no longer climb past its project boundary and remove an empty project root. The survivor `e2fcfc263ad8` now has a behavioral witness that fails under the harmful `and` → `or` mutation.
+
+- KI-201 FIXED: `cmru handler wheel-publish` now derives its default selector from the built
+  distribution (the retained build record first, then `[project] scm_dist`, then the one wheel
+  in `dist`), never from the tag prefix. Release preflight also checks an explicit
+  `wheel-publish --glob` against the project's distribution and planned version, so a mismatch
+  refuses before dispatch or tag creation. `libraries/test-policy/cmru.toml` keeps its explicit
+  `estate_test_policy-*.whl` selector; its contract test checks that selector and also derives
+  the correct selector from `pyproject.toml` when a project legitimately omits `--glob`.
+
+- KI-183 PARTIAL: the wheel-builder and cgroup-probe image rows now run per project in the
+  release scope and are keyed on `cmru handler wheel-build` and `cmru tester-gate`, matching
+  `docs/DESIGN-DECLARED-PREFLIGHT.md` D3/D13. A non-cmru wheel-build release with an absent
+  probe image refuses before dispatch. A project that invokes none of the handler image verbs
+  gets no row and no Docker call, and a successful report names each project once even when
+  several rows apply to it. The broader declared-preflight system and the remaining cmru-only
+  Run-Gate/bootstrap rows stay with KI-190.
+
+- `tester-unified` is now a registered `oci-image` project released on `tester-base`. The release regime builds from the committed `oci.tester-base` tag and digest record with no minimum age because the source is an internal target (`internal = true`); the developer regime keeps `tester-base:local` through `build-image.sh`. The existing `resolved_regime` machinery separates the two inputs.
+
+- KI-204 CLOSED/FIXED: `tester-unified/build-image.sh` now names its tester-gate inputs in `--help`, reports every remaining missing input together before downloading or building, exposes `--builder NAME` with the local-versus-remote BuildKit constraint, and is covered at the fake docker/CMRU boundary (`c36bc5a6e`).
+
+- `tester-unified/build-image.sh` now validates typed arguments before collecting environment prerequisites. A malformed cli-extended request is refused as such instead of being masked by unrelated missing environment values; a valid incomplete request still names every missing tester-gate input in one refusal (`17545cf91`, found by the 2026-12-13 post-merge gate).
+
+- KI-203 FIXED: promotion now accepts a clean merge when `origin/main` advanced the released project's paths. It reports the touched paths, states that the release tag points at the candidate so the gated and published content is unaffected, and still refuses a conflicting or otherwise failed merge.
+
+- KI-160 FIXED: a missing declared evidence path no longer discards every available retention item. Logs, built artifacts, and present evidence are retained; the evidence manifest names the missing declarations; and the successful publication/promotion reports `SUCCEEDED-WITH-DEGRADED-EVIDENCE` with exit code 6. An all-present retention pass remains exit 0 with unchanged files and output.
+
+- KI-179 FIXED: `cmru abandon` now retires an untagged candidate whose head is not reachable from `origin/main` even when a successful retry changed a selected-scope release tag. The plan and refusal print the candidate head, reachability answer, origin tag scan, changed tag refs, and exact operator commands; reachable, tagged, disappeared-ref, and indeterminate cases remain withheld, and the evidence is rechecked before mutation.
+
+- KI-171 FIXED for coverage: `tests/test_w2_pkg5_skills_doctor.py` now fails when any registered leaf verb or non-hidden parser option is absent from the packaged `cmru-cli` skill. The skill now names all 37 leaves and the previously omitted public flags; generation from `docs/cli-surface.json` remains open under P-core-15.
+
+- KI-239 FIXED: when cleanup finds the caller on `main`, it now fast-forwards with `git merge --ff-only origin/main` only when local main is strictly behind. Ahead or diverged local main is refused before any Git mutation, with exact ahead/behind counts and the `git push origin main` / `git rebase origin/main` remedies; cmru no longer rewrites the caller's history or runs rebase cleanup.
+
+- KI-202 badge half CLOSED AS WON'T-FIX by operator decision (2026-12-10): the repository-wide "Latest" badge names the newest non-draft, non-prerelease release of any product and can only be moved, never cleared, so cmru documents it as meaningless in the README instead of fighting it. Publishing as prerelease/draft was considered and rejected — the installer's own resolver skips prereleases.
+
+- KI-238 FIXED: `cmru release` used to refuse whenever the repository's shared `refs/heads/main` was ahead of `origin/main` (`Local main is N commit(s) ahead of origin/main`). In a checkout shared by many sessions that ref is advanced by unrelated work, and the release never reads it — its worktree is reset to a fetched `origin/main`. Ahead is now an advisory warning that names the ahead commits' files when they touch a released project (the case where the caller probably meant to include them) and says so explicitly when they touch none; the check is fail-open and can no longer block a release. `--ahead-check-ref` is unchanged. `cmru build --from-origin-main` reports the same way.
+
+- KI-202 second half FIXED (installer only): the generated installer used to read a single page of the GitHub releases listing, so in a monorepo that publishes many tags a tool's own newest release fell off page 1 and the installer either picked an older version or failed with "No ... releases found". `resolve_latest_tag` now walks the listing page by page and stops at the first page holding a prefix match (the listing is creation-date descending, so later pages cannot hold a higher SemVer; a short or empty page is GitHub's end marker). `ciu/get.py` and `tls-edge/get.py` are regenerated from the changed template. The badge half of KI-202 stays OPEN — see the correction below.
+
+- KI-202 CORRECTION (the 8.1.0 fix is measured NOT to work): 8.1.0's own release still took the repository-wide GitHub "Latest" badge minutes after publishing, although it sent `make_latest: "false"` exactly as the item asked. Direct API experiments on 2026-12-10 against cmru's own release objects established the rule: `true` (either JSON boolean or the string) moves the badge; `false` in either form is ignored. GitHub assigns the badge to the newest non-draft, non-prerelease release and it can only be MOVED, never cleared. The field is kept because it states the intent, but KI-202 stays OPEN; the real options are publishing as prerelease/draft, documenting that `releases/latest` is meaningless in a monorepo, or an operator PATCH per publish. See KI-202 in the backlog for the measured table.
+
+- KI-158 merge follow-up: KI-201's preflight rename left one stale test stub naming the removed `_release_dind_image_preconditions` helper; the adversarial dry-run test now stubs `_release_handler_preconditions`.
+<!-- cmru: pending release notes end -->
 
 ## [8.1.0] - 2026-12-10
 <!-- cmru: generated -->

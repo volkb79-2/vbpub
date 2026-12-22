@@ -28,7 +28,7 @@ imports the wheel directly (zipimport; no pip) and uses the shared CLI contract.
 
 Usage (root):
   BOOTSTRAP_URL=https://raw.githubusercontent.com/volkb79-2/vbpub/main/scripts/debian-install-v2/bootstrap-remote.py \\
-  SWAP_DISK_TOTAL_GB=auto SWAP_PARTITION_COUNT=4 ROOT_RESIZE_POLICY=resize SWAP_POLICY=on \\
+  SWAP_DISK_TOTAL_GB=auto SWAP_PARTITION_COUNT=4 SWAP_POLICY=on \\
   ZSWAP_COMPRESSOR=zstd ZSWAP_POOL_PERCENT=25 \\
   AUTO_REBOOT_AFTER_STAGE1=yes NEVER_REBOOT=no \\
   TELEGRAM_BOT_TOKEN=123:token TELEGRAM_CHAT_ID=456 \\
@@ -60,11 +60,17 @@ merged in last (wins over the named vars above):
              (default main), INSTALL_DIR (default /opt/vbpub-debian-install-v2),
              REPO_COMMIT (optional full SHA: fetch and verify exactly that
              commit instead of the moving branch head)
-  Disk:      ROOT_RESIZE_POLICY (resize|untouched|grow-only),
-             SWAP_POLICY (on|off|untouched)
-  Swap:      SWAP_DISK_TOTAL_GB (integer GiB or auto),
+  Disk:      ROOT_RESIZE_POLICY is REMOVED (not deprecated) and setting it
+             is refused: root sizing comes from the config's
+             partitioning.root ("keep" retains, GiB or percentage is the
+             target, "*" takes what is available), in the same plan as data
+             and swap.
+  Swap:      SWAP_POLICY (on|off). 'untouched' is refused: a disk plan must
+             own the full layout.
+             SWAP_DISK_TOTAL_GB (integer GiB or auto),
              SWAP_PARTITION_COUNT, SWAP_PRIORITY, SWAP_DISCARD,
-             PRESERVE_ROOT_SIZE_GB
+             PRESERVE_ROOT_SIZE_GB, TMP_SIZE_GIB (integer GiB or auto = half
+             the swap total; 2 GiB when swap_policy is off)
   zswap:     ZSWAP_COMPRESSOR, ZSWAP_POOL_PERCENT, ZSWAP_ACCEPT_THRESHOLD_PERCENT,
              ZSWAP_SHRINKER_ENABLED (yes/no), VM_SWAPPINESS (0-200), IOCOST_ENABLED
              (yes/no). ZSWAP_ZPOOL is removed: ignored with a warning.
@@ -183,8 +189,13 @@ _INT_FIELDS = {
     "ZSWAP_ACCEPT_THRESHOLD_PERCENT": "zswap_accept_threshold_percent",
     "VM_SWAPPINESS": "vm_swappiness",
     "DOCKER_CLEANUP_MAX_AGE_HOURS": "docker_cleanup_max_age_hours",
+    "TMP_SIZE_GIB": "tmp_size_gib",
 }
 _LEGACY_INT_FIELDS = {"SWAP_FILE_COUNT": "swap_partition_count"}
+# Optional-integer fields: an explicit `auto` clears an inherited profile value
+# to None (the field's "derive the default" sentinel). swap_disk_total_gb and
+# tmp_size_gib are both optional, so both accept it.
+_AUTO_INT_ENV_VARS = {"SWAP_DISK_TOTAL_GB", "TMP_SIZE_GIB"}
 _POLICY_STRING_FIELDS = {
     "SWAP_POLICY": "swap_policy",
 }
@@ -315,7 +326,7 @@ def build_config() -> dict:
         config[field] = value
     for env_name, field in _INT_FIELDS.items():
         raw_value = os.environ.get(env_name)
-        is_auto = env_name == "SWAP_DISK_TOTAL_GB" and raw_value is not None and raw_value.strip().lower() == "auto"
+        is_auto = env_name in _AUTO_INT_ENV_VARS and raw_value is not None and raw_value.strip().lower() == "auto"
         value = None if is_auto else _env_int(env_name)
         if is_auto:
             # An explicit `auto` must clear a fixed value inherited from the

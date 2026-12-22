@@ -627,7 +627,7 @@ def test_linked_worktree_bake_scopes_resolved_tags(monkeypatch, tmp_path):
     preview = json.dumps({"target": {"app": {"tags": ["team/app:latest"]}}})
     commands = []
     monkeypatch.setattr(
-        cli.subprocess, "run",
+        cli.procutil, "run_cmd",
         lambda argv, **_kwargs: commands.append(("print", argv))
         or _docker_result(0, preview),
     )
@@ -668,7 +668,7 @@ def test_linked_worktree_bake_refuses_primary_image_tag_collision(
     preview = json.dumps({"target": {"app": {"tags": ["team/app:latest"]}}})
     calls = []
     monkeypatch.setattr(
-        cli.subprocess, "run",
+        cli.procutil, "run_cmd",
         lambda argv, **_kwargs: calls.append(("print", argv))
         or _docker_result(0, preview),
     )
@@ -693,7 +693,7 @@ def test_linked_worktree_bake_reports_missing_buildx(monkeypatch, tmp_path, caps
         lambda *_args, **_kwargs: "a3g64e",
     )
     monkeypatch.setattr(
-        cli.subprocess, "run",
+        cli.procutil, "run_cmd",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(FileNotFoundError("docker")),
     )
 
@@ -713,7 +713,7 @@ def test_linked_worktree_bake_shared_tag_flag_keeps_declared_tags(monkeypatch, t
     )
     monkeypatch.setattr(engine, "get_git_hash", lambda: "abcdef01")
     monkeypatch.setattr(
-        cli.subprocess, "run",
+        cli.procutil, "run_cmd",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("shared-tag override must not need a Bake preview")
         ),
@@ -776,7 +776,7 @@ def test_bake_allows_explicit_shared_tag_opt_out_without_ciu_root(
         ),
     )
     monkeypatch.setattr(
-        cli.subprocess, "run",
+        cli.procutil, "run_cmd",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError("an explicit shared-tag Bake needs no scoped-tag preview")
         ),

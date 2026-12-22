@@ -107,6 +107,35 @@ def process_run_seam(monkeypatch):
 
     return install
 
+
+def _reap_terminated_test_children(guard: DescendantGuard) -> None:
+    """Reap exited children adopted by pytest's session-wide child subreaper.
+
+    Git's transport helpers can finish just after the top-level Git command
+    that launched them. The subreaper then adopts the already-exited helper,
+    leaving a zombie for the guard to mistake for a live leak. Reap only
+    processes already in state ``Z``; ``DescendantGuard.check`` still kills and
+    fails every process that is running at the test boundary.
+    """
+    while True:
+        zombies = {
+            pid for pid, record in guard.snapshot().items()
+            if record.state == "Z" and record.ppid == guard.root_pid
+        }
+        if not zombies:
+            return
+        reaped = 0
+        for pid in zombies:
+            try:
+                waited, _status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                continue
+            if waited == pid:
+                reaped += 1
+        if reaped == 0:
+            return
+
+
 #: Keep the known integration/install/e2e cost centers out of a fail-fast kill's
 #: prefix. The env gate keeps every lane except the first-release R2 lane on
 #: pytest's normal collection order. Every name must be a file of this directory:
@@ -198,6 +227,7 @@ def _each_test_reaps_its_process_descendants(request):
         yield
     finally:
         try:
+            _reap_terminated_test_children(guard)
             guard.check()
         except DescendantLeakError as exc:
             leak_error = exc
@@ -394,12 +424,12 @@ def _neutral_dind_release_preflight(request):
         return
     from cmru import cli
 
-    saved = cli._release_dind_image_preconditions
-    cli._release_dind_image_preconditions = lambda *_args, **_kwargs: None
+    saved = cli._release_handler_preconditions
+    cli._release_handler_preconditions = lambda *_args, **_kwargs: None
     try:
         yield
     finally:
-        cli._release_dind_image_preconditions = saved
+        cli._release_handler_preconditions = saved
 
 
 @pytest.fixture(autouse=True)

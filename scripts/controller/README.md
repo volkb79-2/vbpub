@@ -24,14 +24,19 @@ its run-gate environment's capped, network-less container on a gate host, before
 the commit (house rule 1). Never gate evidence. Guide: [`docs/DEV.md`](docs/DEV.md);
 profiles: `dev-profiles.toml`; contract: `docs/design/agent-dev/DESIGN.md`.
 
-**Bash is frozen** (CTL-40): no new bash beyond ~50-line entry points; new
-logic goes into the `agctl` Python package. The one exception is the generic
-dev tool (`dev`, about 530 lines including the moved host-side scripts; the
-profile resolution is already Python, `dev_profile.py`), whose full Python port
-follows with the fleetd host agent.
+**No new logic in bash.** (This replaces the old "bash is frozen" rule, which CTL-40
+proposed and which was measured to be unenforceable: 346 commits and +25,665 lines to
+non-test files since it was filed, and nothing tests a line budget — CTL-40 is REJECTED,
+see `.controller-state/agctl/DECISION-route-selection-and-roles-20261213.md`.) The
+binding rule now: new cross-cutting logic goes into the `agctl` Python package, and a
+file may stay bash only while it is ONE harness's execution shim that owns no decision
+(route, role, mode, default, allowance interpretation). The generic dev tool (`dev`,
+about 530 lines including the moved host-side scripts; `dev_profile.py` is already
+Python) is ported with the fleetd host agent — the reason is its design target, not a
+line budget.
 
-`ctl` is the operator entry point (verbs only: `start resume restart job review
-send status config accounts models doctor harness`), `ctl-<noun>.sh` are tools and
+`ctl` is the operator entry point (verbs include `new start resume restart job review
+compact state send status config accounts models doctor harness`), `ctl-<noun>` backends are tools and
 `h-<harness>-<role>.sh` are the harness-bound launchers; for the A3 SAFE-ALIAS set
 they are symlinks to the existing scripts, and for the MIGRATION set (impl/review
 launchers, the claude resume helpers) the h- name is now the REAL script while the
@@ -41,7 +46,11 @@ storage factory: it resolves `CTL_SESSION_DIR` (launcher export), an explicit `-
 `<role>-<stamp>-<pid>` id, creates `compact/briefs/reviews/runs` beneath
 `.controller-state/sessions/<id>/`, and prints the path (or an export line). Harness launchers
 must export `CTL_SESSION_DIR`/`CTL_SESSION_ID` into the pane; the pi launcher does, and
-`resume-read.sh` uses that export before any role table.
+`resume-read.sh` uses that export before any role table. The deployed state-root selectors
+`CTL_SESSION_REPO` and `SKILLS_SYNC_REPO_ROOT` are honored only from a release `bin/` beside
+`VERSION` and `MANIFEST.sha256`; a checkout invocation refuses an inherited override and
+names both roots. See the [design rationale](docs/DESIGN-GUIDE.md#deployment-only-state-root-overrides)
+and [deployed use](docs/CONSUMERS.md#use-a-deployed-controller-against-a-checkout).
 
 ## Set up once
 
@@ -84,7 +93,11 @@ every WARN and FAIL. It checks: `$CONTROLLER_HOME` and the host override file
 (the env file is PARSED as NAME=value assignments by `lib.sh` like for every
 controller tool: the doctor flags any other line, and the loader now refuses it
 with the file and line instead of skipping it; a value whose expansion fails is
-refused too, while a valid `A=$(cmd)` substitution still runs); every
+refused too -- including a substitution that fails SILENTLY, which used to be
+carried as an empty value -- while a valid `A=$(cmd)` substitution still runs
+and a SINGLE-QUOTED value stays literal; the supported grammar is variable
+references and `$(...)`/backtick substitution, and any other shell construct in
+a value is refused by name rather than executed); every
 host-table alias (`ssh`, `api_check`, `guard`, `queue_lanes`, the SSH key file with
 mode 600, the pinned `known_hosts` file, `StrictHostKeyChecking=yes`, and -- when the
 `api_check` column is filled in, which the table validator requires -- that the identity
@@ -102,8 +115,13 @@ is running (read from `/proc/<pid>/cmdline`, never probed with a lock or signal;
 the detached start command); and where `$CONTROLLER_HOME` and `CONTROLLER_RUNS_DIR` really live (a
 symlink target inside a git work tree is a warning: `git clean -fdx` would delete it,
 see [`docs/STATE-VS-WORK.md`](docs/STATE-VS-WORK.md)). It prints names and paths only,
-never a value from the env file, the host table or a key. Limit: the env file is
-scanned line by line, so a multi-line assignment reads as a stray line.
+never a value from the env file, the host table or a key: a failed expansion is
+reported by file, line and key, and the loader no longer re-emits the captured
+diagnostic (it may BE the value). Limit: the env file is scanned line by line,
+so a multi-line assignment reads as a stray line. **What it still does: a
+`$(...)` substitution in a host file is a COMMAND THE FILE ASKS TO RUN, so a
+read-only load executes it — that is the price of supporting command
+substitution at all, and it is why the file is host-owned and never committed.**
 
 ## Hygiene notifier (`ctl-hygiene.sh`)
 
@@ -129,24 +147,46 @@ naming them: the real state lives in the main checkout. What is state and what i
 
 ## Restart read (`resume-read.sh`)
 
-`resume-read.sh <main|platform|core|assay|hostobs|edge|rollback|vbpub-<project>>`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). The output has a budget (`RESUME_READ_TOTAL`, default 26500 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
+`resume-read.sh <role>`: ONE read-only call that prints exactly the state-file slices a restarted session needs (each under `== <path> [<slice>] (<bytes> B, cap <cap> B) ==`, cut at its cap with a visible marker, `MISSING` for an absent file, exit 2 for an unknown role). `main` selects the distinguished coordinator slices; a project role is derived from a readable regular `<state-root>/<role>/STATE.md` (symlinks are refused). The output has a budget (`RESUME_READ_TOTAL`, default 28000 B) that the per-slice caps (`RESUME_READ_CAP_<SLICE>`) are scaled to fit, because the Bash tool turns anything above about 30,000 characters into a persisted file; a STATE.md over its share prints one `WARN STATE.md is N B, cap C: shorten it` line. The SessionStart hook names it as the first command; slices and settings: the script header and AGENTS.md "Long-running controllers"; test: `tests/test-resume-read.sh`.
 
-Every topic slice now includes its `HANDOFF.md` — the newest `## RESUME HERE #N` block or a
-`MISSING` header — because the file decides, not a list of topic names; the old hard-coded
-`TOPICS_WITH_HANDOFF` silently dropped a project trove's handoff. "Newest" means the
-**highest-numbered** block, so a handover that lists newest-first reads correctly too
-(`platform` appends, a project trove may prepend).
+## Prune selected STATE sections
 
-The registered topics are fixed (`resume-read.sh:35`, `TOPICS`). A **project
-sub-controller** such as `vbpub-agctl` is *derived* instead, at run time (CTL-105):
-the role names a state directory that holds a `STATE.md`, and a managed pane's
-`PI_CTL_NAME` supplies the suffix (`vbpub-<project>` -> `<project>`). So
-`resume-read.sh vbpub-agctl` and `resume-read.sh agctl` both print the topic
+`ctl state prune --state-dir DIR --plan SELECTOR...` prints the before/after
+receipt and writes nothing. To apply, repeat the same selectors and any pointer
+options with `--apply sha256:<plan-id>` copied from that receipt. The cap is
+advisory and the caller names every section; the verb never chooses a victim.
+Selectors and pointer replacement rules are documented in the
+[design guide](docs/DESIGN-GUIDE.md#planned-multipart-state-pruning), with a
+[copyable example](docs/CONSUMERS.md#prune-state-sections).
+
+Every project-role slice includes its `HANDOFF.md` — the newest `## RESUME HERE #N` block or a
+`MISSING` header — because the file decides, not a list of role names; a hard-coded handoff list
+silently dropped a project trove's file. "Newest" means the **highest-numbered** block, so a
+handover that lists newest-first reads correctly too (`platform` appends, a project trove may
+prepend).
+
+Project roles are derived from disk, not a maintained name list: a role exists
+while `<state-root>/<role>/STATE.md` is a readable regular file (symbolic links
+are refused). A managed pane's `PI_CTL_NAME` may supply the alias
+`vbpub-<project>` -> `<project>`, and the directory name also works directly.
+Thus `resume-read.sh vbpub-agctl` and `resume-read.sh agctl` both print the role
 slices, and a project keeps its `PRIME.md` beside its own `STATE.md` rather than
-copying it into the shared programme directory. The derivation requires the
-`STATE.md` to exist: a role naming a directory without one is still refused with
-exit 2, so a typo cannot become a silent empty read. A role whose `PI_CTL_NAME`
-does not match it is not consulted.
+copying it into the shared programme directory. A directory without a valid
+`STATE.md` is refused with exit 2, so a typo cannot become a silent empty read.
+`main` remains a distinguished coordinator function with its own slices, not a
+project role.
+
+`ctl new <project> --account <registered-label>` creates the shipped STATE
+skeleton and prints a copy-pasteable Claude launch only when live login is
+confirmed. The launch line exports the state root for the reader and the hook
+AND `CTX_ROLE=<project>`: `claude-window.sh` forwards the role into the pane, so
+the SessionStart/forced-yield hook permits that role's OWN
+`<state>/<role>/plan.yaml` rather than main's. Anthropic labels are checked with `claude auth status --json` in the
+registered config home. Open Design gateway labels report `login: unknown` and
+are refused because no live identity probe exists; registration and local key
+readiness are not authentication. See the
+[role-creation rationale](docs/DESIGN-GUIDE.md#derive-project-controller-roles-from-state)
+and the [consumer example](docs/CONSUMERS.md#start-a-project-controller).
 
 ## Successor restart (`compact-resume.sh`, `clear-resume.sh`, `pi-compact-resume.sh`, `pi-new-resume.sh`)
 
@@ -156,7 +196,7 @@ The pi parity is `pi-compact-resume.sh <tmux-pane-id> <guidance-file> <prompt-fi
 
 pi honours `/compact <text>`: the text becomes `customInstructions` on the summariser prompt (`Additional focus: …`), so guidance works as in Claude Code; compaction itself uses the session's own model. Unlike Claude's TUI, pi's editor DROPS a literal LF byte (it is neither submit nor newline), so both pi helpers pass guidance and prompt through `pi_send_text`, which flattens them to one line (` | ` marks a blank-line run) before typing. Never send a prompt file with `send_text` directly.
 
-`ctl-keepalive.sh [--once]` is the prompt-cache keep-alive watcher: one detached process (`setsid nohup`, singleton lock, log `~/controller/logs/keepalive.log`) that types a short ping into the idle, empty prompt box of the named controller panes 55-59 min after their last API request, at most `KEEPALIVE_MAX` (3) in a row; spec `docs/design/agctl/CONTEXT-ECONOMY.md` section 2. It takes the same per-pane lock as the two resume helpers.
+`ctl-keepalive.sh [--once]` is the prompt-cache keep-alive watcher: one detached process (`setsid nohup`, singleton lock, log `~/controller/logs/keepalive.log`) that types a short ping into the idle, empty prompt box of named controller panes, at most `KEEPALIVE_MAX` (3) in a row. Its eligible age comes from the newest assistant record's `requestedModel` and the measured `controller.keepalive.observed` policy in `context-policy.json`; a real record carries no `provider`, so a model arms only when exactly one provider claims it (an explicit provider is looked up exactly, and two claimants are refused). `promptCacheRequested` is a requested lower bound, not a lifetime. Unknown or ambiguous routes log `ttl unknown; keepalive not armed for this route` and send nothing. It takes the same per-pane lock as the two resume helpers. See the [cache-age design](docs/DESIGN-GUIDE.md#keepalive-age-uses-the-observed-route-policy) and [watcher specification](../../docs/design/agctl/CONTEXT-ECONOMY.md#2-keep-alive-watcher-d-specification-for-p-plat-22b).
 
 ## Controller loop
 
@@ -240,11 +280,12 @@ Use this order for each implementation task.
    prompt already renders this run's own block. The rule paragraph and the block
    go to the first prompt and to the automatic EMPTY-COMPLETION continuation
    alike; a review prompt carries its own `review-prompt-rules.md` and never the
-   yield block. A review launch carries the read-only
-   tool set from `pi-review-argv` in the wrapper's OWN argv (first run, resume
-   and every automatic continuation), every prompt carries
-   `review-prompt-rules.md` (execute nothing), and `PI_EXTRA_ARGS` that would
-   widen it is refused. The mode is recorded as `<runs-dir>/<run>.mode` and
+   yield block. A review launch carries the extension switches from
+   `pi-review-argv` in the wrapper's OWN argv (first run, resume and every
+   automatic continuation), every prompt carries `review-prompt-rules.md`, and
+   a `PI_EXTRA_ARGS` that would add anything is refused. A role is a prompt, not
+   a sandbox: the reviewer has the same tools as an implementer and the rules
+   paragraph grants the execution and the small fixes. The mode is recorded as `<runs-dir>/<run>.mode` and
    `<runs-dir>/session-modes/<session-id>`; a resume records its known ID before
    invoking pi, and a first launch records it after pi returns with the ID.
    A resume also checks the session event in the bounded head of each run stream,
@@ -345,12 +386,15 @@ Use this order for each implementation task.
 4. **Review on another route.** Give an independent reviewer the exact commit
    and a read-only review prompt. Do not have an implementer review its own
    change. There is one final review per SERIES (the named batch of related
-   packages), not one per step: a fresh Sonnet agent, read-only, bound to a
+   packages), not one per step: a fresh agent on the strongest model available
+   (never a fork, never a cheaper tier), read-only, bound to a
    head, as `BRIEF-TEMPLATE.md` section 9i states. `pi-review.sh` and
    `codex-review.sh` are for a review that the main or topic controller orders
    IN ADDITION to that series review; only for such an ordered review do the
    per-route defaults below apply. For a Luna implementation, `codex-review.sh`
-   defaults to the Sol review profile. An OpenCode implementation is reviewed
+   selects review mode, runs the Sol profile ephemerally, and requires a prompt
+   that forbids commands and mutations because its sandbox is
+   `danger-full-access`. An OpenCode implementation is reviewed
    by Luna or by a separate review session. A DeepSeek implementation is
    reviewed by `pi-review.sh`, which runs the reviewer with a shell-less,
    writer-less tool set on the OTHER Open Design account, under a
@@ -612,28 +656,41 @@ scripts/controller/pi-review.sh <worktree> <absolute-prompt-file> <run-name> \
   --report <absolute-review-path> --implementer-run <implementer-run>
 ```
 
-It wraps `pi-impl.sh` and gives the reviewer a **tool set without a shell and
-without a writer**: `--tools read,grep,find,ls --exclude-tools 'mcp__*'
---no-extensions --no-mcp`. That list has **one definition**, the tracked file
-`scripts/controller/pi-review-argv`, which `pi-impl.sh` reads in its own **review
-mode** and puts in its own argv; this launcher sets the mode
-(`PI_RUN_MODE=review`) instead of exporting a second copy of the list. Because
-the set lives in the wrapper's argv, it is carried by the first launch, by every
-automatic continuation and by a manual `resume` alike, and a review launched
-**directly** through `pi-impl.sh` with `PI_RUN_MODE=review` gets it too. In
-review mode `PI_EXTRA_ARGS` is refused (exit 2) when it would add or widen
-tools, `--exclude-tools`, builtin-tool switches, extensions, MCP, skills, prompt
-templates or project trust — and refused for **any** element at all, so a
-spelling the wrapper has not classified takes the same exit and the reason is
-printed. `pi`'s documented default tools are `read`, `bash`, `edit` and `write`
-(`pi --help`, `docs/cli.md`); `--tools` REPLACES that selection, so the set is
-named in full. This is an enforcement, not a detection: there is no tool in
-that set that can run a program, so a reviewer cannot loop in a shell or push a
-multi-gigabyte stream through one. What it needs instead is rendered before the
-launch into `<runs-dir>/<run>.review/`, OUTSIDE the reviewed worktree:
-`commits.txt`, `diff.txt`, `files.txt` (`--name-status`), `uncommitted.diff`,
-`status.txt` and `before-state.txt`; the reviewer's copy of the prompt names
-those files. The reviewer does not write the report either — its FINAL
+It wraps `pi-impl.sh` and gives the reviewer the **same tools as an
+implementer**: a role is a prompt, not a sandbox (operator 2026-12-13,
+`docs/design/agctl/DECISION-route-selection-and-roles-20261213.md` §12.1). Until
+that decision the reviewer launched with `--tools read,grep,find,ls`; the
+narrowing is **reversed**, because a reviewer that cannot run a test can only
+guess whether its finding is true, and the rules (`rules.md`) already allowed it
+to fix small things. What remains in the tracked file
+`scripts/controller/pi-review-argv` is the extension policy —
+`--no-extensions --no-mcp` — which selects WHICH extensions load and restricts
+nothing the agent can DO. That list has **one definition**, and `pi-impl.sh`
+reads it in its own **review mode** and puts it in its own argv; this launcher
+sets the mode (`PI_RUN_MODE=review`, plus `AGENT_ROLE=reviewer`) instead of
+exporting a second copy. Because the argv lives in the wrapper, it is carried by
+the first launch, by every automatic continuation and by a manual `resume`
+alike, and a review launched **directly** through `pi-impl.sh` with
+`PI_RUN_MODE=review` gets it too. In review mode `PI_EXTRA_ARGS` is refused
+(exit 2) for **any** element at all — an extension, MCP, a skill, a prompt
+template, project trust, or a tool flag — so a spelling the wrapper has not
+classified takes the same exit and the reason is printed.
+
+The read-only rule is now **measured, not enforced**: the launcher records the
+reviewed worktree's state before the run and compares it after, so a change every
+commit of which carries the reviewer's own trailer is `REVIEW-FIXED-TREE`
+(allowed and reported) and any other change is `REVIEW-MODIFIED-TREE`. The
+After claiming the pending `<run>.review` receipt, the wrapper renders material
+before launching the child into `<runs-dir>/<run>.review-d/`, OUTSIDE the
+reviewed worktree: `commits.txt`, `diff.txt`, `files.txt` (`--name-status`),
+`uncommitted.diff`, `status.txt` and `before-state.txt`; the reviewer's copy of
+the prompt names those files. A regular `.review` file is the receipt; a legacy
+`.review/` directory remains review material for mode recovery, while shell
+receipt readers flag that directory as an anomaly. Symlinks at either spelling
+are anomalies, including dangling links. `agctl` scans file-backed records and
+intentionally does not treat directories as receipts. See the [path design](docs/DESIGN-GUIDE.md#why-the-review-receipt-and-material-have-distinct-paths)
+and the [review-mode consumer guide](docs/CONSUMERS.md#run-mode-implementer-or-review).
+The reviewer does not write the report either — its FINAL
 assistant message is the report, and the launcher saves it at `--report`,
 **but only for a settled success class**: `SUCCESS` or `UNCOMMITTED`. A run that
 pi-impl.sh recorded as anything else writes no report, because having text in the
@@ -644,9 +701,9 @@ final message is not the same as having a review (`stopReason=length` text, the
 `REVIEW-NO-REPORT` (exit 2).
 A report path that already exists is refused (exit 2, and a dangling symlink
 counts as existing): a retried review that says nothing must not leave the
-previous file certified as this run's. So is a `<run>.review/before-state.txt`
-from an earlier review of the same NAME — the material is rendered before
-`pi-impl.sh` refuses the reused name, so a retry must use a fresh run name.
+previous file certified as this run's. So is material in either the legacy
+`<run>.review/` or current `<run>.review-d/` directory from an earlier review
+of the same NAME — a retry must use a fresh run name.
 Text in the final message is not the only thing checked; the outcome class is.
 
 **What this does NOT prevent, and cannot:** the `read` tool is not confined to
@@ -707,8 +764,9 @@ or write the true mode of that session (the one word `review` or `implementer`;
 `review` if unsure) to `<runs-dir>/<run>.mode` and force the reuse again.
 
 A record that exists but is unreadable or neither word is refused rather than
-guessed. A name that carries review material (`<run>.review/before-state.txt`)
-but no mode record is resumed as a review. A pre-existing implementer session
+guessed. A name that carries a legacy `<run>.review/` or current
+`<run>.review-d/` material directory but no mode record is resumed as a review;
+a regular `<run>.review` receipt alone is not material evidence. A pre-existing implementer session
 with no review evidence or matching review record resumes unchanged. A
 `PI_RUN_MODE` value that only the host's `controller.local.env` supplied is a
 default for launches that name none; it cannot flip a review, and a request
@@ -773,7 +831,7 @@ This is a comparison, so it does NOT cover: ignored paths (except `info/exclude`
 itself), `.git` metadata beyond the values above (hooks, the common config,
 other refs), the shared main checkout, other worktrees, and anything outside
 the worktree. A review that is killed loses its comparison; the before-state is
-persisted in `<run>.review/before-state.txt` so a later reader can still see
+persisted in `<run>.review-d/before-state.txt` so a later reader can still see
 what the tree looked like. Stop a review through the owner pid in `<run>.lock`
 (pi-impl), never through the `pi-review.sh` pid: the wrapper waits on its child
 and, if killed, orphans the guarded launch.
@@ -1513,31 +1571,102 @@ cannot be read is not waited on: exit 75 at once, `not admitted (memory PSI unre
 ## Run one lane on a remote gate worker
 
 ```bash
-scripts/controller/remote-gate.sh <host-alias> <project-dir> <lane> <commit-or-branch> [--base <ref>] [-- extra run-gate args]
+scripts/controller/remote-gate.sh <host-alias> <project-dir> <lane> <commit-or-branch> [--base <ref>] [--adopt] [-- extra lane args]
 ```
+
+The `[-- extra lane args]` pass-through is the LANE's argv and needs ONE `--`: the rendered host job inserts
+run-gate's own end-of-options marker in front of those words, so `... -- --shard 2/8` delivers `--shard` to the
+LANE's command flags (`accepts_args` lanes) instead of to run-gate's option parser. The older two-marker spelling
+(`... -- --base X -- --shard 2/8`) means exactly the same thing — every leading `--` in the pass-through is stripped
+by the wrapper and again by the runner — so both resolve to the same `EXTRA` array and the same argv (AGC-54); see
+[why the separator belongs to the job](docs/DESIGN-GUIDE.md#why-the-pass-through-separator-belongs-to-the-rendered-job-not-to-the-caller).
+Every word after `--` is a lane word; run-gate's own options are the named options here (`--base`).
+`CONTROLLER_REMOTE_DRYRUN=1` prints that array and the argv (`remote-gate.sh: EXTRA [...]`,
+`remote-gate.sh: run-gate argv: <...>`) so a wrong pass-through is visible without a launch.
 
 `remote-gate.sh` is the guard-checked, commit-pinned, slot-admitted wrapper
 around `scripts/netcup/runner/remote-gate.py`. It resolves the commit in the
 controller checkout, runs the provider identity check from the host table,
-admits the lane by weight into k of N flock slots (declared
-`resources.memory`, measured peak from `remote-gate-weights.tsv`, else one
-slot), builds a throwaway detached worktree under `CONTROLLER_HOME`, runs the
+admits the lane by weight into k of N flock slots on TWO resources (memory:
+declared `resources.memory`, measured peak from `remote-gate-weights.tsv`, else
+one slot; CPU: measured demand, see below), builds a throwaway detached worktree
+under `CONTROLLER_HOME`, runs the
 lane and writes `$CONTROLLER_LOGS_DIR/<run>.log` with a binding line
-`run-gate.commit=<sha>` plus the copied verdict JSON files. Exit codes: the
-lane's own, 2 refusal, 3 identity or transport failure, 75 slots or PSI busy,
-76 `INCONCLUSIVE-OOM` (an OOM kill in the host's gate slice during the run,
-measured by the slice oom_kill delta; not a lane FAIL; a run-gate
-`BUDGET_EXCEEDED` verdict, read only from a line in this run's `lane.log` that
-starts with the requested lane's verdict prefix (or its exact `.shard<K>of<N>`
-form), is never 76 and keeps run-gate's exit 4; similar lane names, quoted
-output, and words in the lane's own output never decide either. A shard PASS is
-reported as `SHARD PASS (not a full-run PASS; ...)`, never as the run's full-run
-verdict. A PASS is read only when `job.log` contains the runner's whole timestamped line
-`^<UTC timestamp> checkout <path> at <sha>$`; the job's echoed run-gate argv
-is not a binding. Every setting
+`run-gate.commit=<sha>` plus the copied verdict JSON files. A created run record
+succeeds only when this invocation pinned a PASS for its lane (or exact shard)
+and `job.log` contains the runner's whole timestamped line
+`^<UTC timestamp> checkout <path> at <sha>$` for the requested commit; a missing,
+unreadable, or unrecognized verdict is a failure, not success. Other created
+records return the runner's non-zero code, or 1 if it returned zero, with three
+exceptions applied BEFORE that rule: lane-local OOM is 76, an unbound PASS is 3,
+and a verified unknown-lane refusal is 2. Exit codes also include 2 for usage/refusal, 3
+for identity or transport failure, an unbound PASS, or no run record despite rc
+0, 75 for slots or PSI busy, 79 for a LIVE run already holding this
+`(project_dir, lane)` in this controller (pass `--adopt` to launch anyway),
+and 76 `INCONCLUSIVE-OOM` **only** with lane-local
+anchored evidence **and a nonzero runner status** — an ERROR verdict whose own
+line carries both `cgroup resource event during execution` and
+`memory.events oom_kill +`, with the runner having exited nonzero (at rc 0 that
+line falls to the ordinary fallback and exits 1; not a lane FAIL). The SHARED slice's oom_kill delta is a warning beside a failing lane and
+never causes 76: any neighbouring lane can bump it, so on its own it keeps the
+runner's own status. A run-gate `BUDGET_EXCEEDED` verdict, read only from a line in this
+run's `lane.log` that starts with the requested lane's verdict prefix (or its
+exact `.shard<K>of<N>` form), is never 76 and keeps run-gate's exit 4; similar
+lane names, quoted output, and words in the lane's own output never decide
+either. A shard PASS is reported as `SHARD PASS (not a full-run PASS; ...)`,
+never as the run's full-run verdict. See the [design rationale](docs/DESIGN-GUIDE.md#why-remote-gate-requires-a-pinned-bound-pass)
+and the [worked consumer invocation](docs/CONSUMERS.md#run-one-lane-on-a-remote-gate-worker).
+Every setting
 is a `CONTROLLER_REMOTE_*` variable in
 [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md); `CONTROLLER_REMOTE_GATE_HOSTS`
 is required. The weights sample is `remote-gate-weights.tsv.example`.
+
+Admission weighs MEASURED CPU demand, never the declared cap. The CPU term
+comes from the optional third column of the weights table, else the project's
+committed `run-gate.footprint.json` at the resolved commit
+(`lanes.<lane>.cpu_cores.avg_median`, falling back to the named `max`), weighed
+against `CONTROLLER_REMOTE_CPUS` (the host's own core count, refused when it
+cannot hold one core per slot); the slot count is `max(memory, cpu)`.
+`resources.cpus` is never read: it is the environment cap every lane shares and
+it overstates real demand about 3x, so weighing it would over-serialise a
+campaign. A lane with no measurement adds no CPU term and the admission line
+SAYS so (`cpu unmeasured (...: memory decides; record it with run-gate
+footprint <lane> --write)`), never a silent zero. See the [design
+rationale](docs/DESIGN-GUIDE.md#why-admission-weighs-measured-cpu-and-why-a-duplicate-is-refused).
+
+**A second launch of the same lane in the same project directory is REFUSED,
+not adopted.** run-gate keys its in-flight record by `(project_dir, lane)` and
+a second caller FOLLOWS the first one there instead of starting its own
+container, so both callers stream one live log and the duplicate looks exactly
+like success. Before admission the wrapper writes a claim
+(`$CONTROLLER_HOME/remote-gate-claims/<run>.json`: host, project directory,
+lane, commit, owner pid and that process's start time, its pid namespace, the
+boot id, and `finished_utc`+`rc` once it ends) and refuses with **exit 79** when
+another claim for the same `(project_dir, lane)` is LIVE, naming the run, its
+owner and the escape. A claim is live while it has no `finished_utc` and its
+owner either provably still runs or CANNOT be resolved from here: a pid from
+another pid namespace or another boot reads UNKNOWN and counts as live
+(fail-closed — calling it dead would certify a death nobody observed), a
+same-namespace absent pid or a reused pid number reads dead and blocks nobody,
+and a finished claim blocks nobody, because re-running one lane is routine.
+`--adopt` launches anyway and says which live run it shares.
+
+**Liveness is a worker heartbeat, not lane output.** The controller `suite`
+lane prints nothing for an idle half hour by construction (RG-326), so silence
+is not evidence of a wedge. The host job writes `<utc> phase=<phase> pid=<pid>`
+into the run's `heartbeat` every 10 s, and the wrapper reads it every
+`CONTROLLER_REMOTE_HEARTBEAT_S` while it runs, keeping a record in
+`$CONTROLLER_HOME/remote-gate-liveness/<run>.heartbeat` (copied into the run
+directory as `heartbeat` while it runs and once more after). Its `state` is one
+of `working` (the stamp advanced), `stalled` (the SAME stamp for
+`CONTROLLER_REMOTE_HEARTBEAT_STALL_READS` consecutive reads, one stderr line per
+`STALL_READS` unchanged reads), `absent` (no heartbeat written yet) and
+`unreachable` (the read itself failed — a different fact from a dead worker, and
+never reported as stalled). Stall is counted in READS, never in seconds. The
+final log and the stdout `liveness:` line print the summary
+(`worker heartbeat present (phase lane, working), unchanged for 0 of 4 read(s)`)
+and the record path.
+
 Run names have the form `rgw-<UTC-second>-p<PID>-<lane>-<host>`, truncated to
 60 characters after the PID so same-second launches remain distinct. The
 runner writes directly into the public reader directory,
@@ -1576,6 +1705,33 @@ verdict, or artifacts.
 `-- --base <ref>` (or `--base=<ref>`) after the commit is accepted as a spelling
 of `--base <ref>`: either way the base commit travels to the host with the
 bundle and `--base` is forwarded to the host's `run-gate` once.
+
+### Who holds a gate host right now
+
+```bash
+scripts/controller/remote-gate.sh status --occupancy [host-alias]   # or: ctl gate-slots [host-alias]
+```
+
+Read-only, and the only supported read of remote-gate admission state. With no
+alias it reads every alias in `CONTROLLER_REMOTE_GATE_HOSTS`. Per host it prints
+one line per slot -- `HELD pid=… run=… weight=… started_utc=… controller_home=…`
+when the holder left a record, or `FREE` -- then the transient `admit:` ticket
+line and a count. Each slot's flock is taken with `-n` and dropped at once, so
+the read can never become the slot holder a lane waits on; it needs no host
+table, no repository and no ssh contact.
+
+**Do not answer that question from an mtime, and not from `/proc/locks`.**
+`ls -la` reports *when a slot file last changed*: measured 2026-12-16,
+`v1001.slot5` carried `08:08:48` and was FREE while `slot1..3` carried `11:17:31`
+and were HELD -- and `slot4` carried the same `11:17:31` and was FREE, so one
+mtime value covered a held and a free slot (a peer reported "all eight v1001
+slots FREE" off mtimes while its own clients were alive). `/proc/locks` reported
+provably held inodes as free. The holder record is advisory and the flock is the
+source of truth: a record whose slot is free is reported `STALE-RECORD` instead
+of being believed, and a slot file that cannot be opened is `UNREADABLE`, never
+`HELD`. Why it is built this way, and what a record carries for a later
+two-controller-home reconciliation:
+[design rationale](docs/DESIGN-GUIDE.md#admission-occupancy-is-a-record-not-an-inference-from-an-mtime).
 
 Differences from the program-directory `remote-gate.sh` this replaces. One rule
 first: stop using the old program-dir tool before using this one; the controller
@@ -1714,8 +1870,9 @@ printf '%s' '<hook JSON>' | scripts/controller/hooks/ctx-hooks.py pre-compact \
 Subcommands: `statusline`, `post-tool-use`, `pre-compact`, `session-start`,
 `stop` (the same five words as the retired untracked `.controller-state/hooks/ctx.py`) and
 `pre-tool-use` (the forced yield at 300k: 5 grace calls, then a deny that still allows the
-handover writes (under the state directory, `plan.yaml`, the hook's `scratchpad_dir`), the
-reads those edits need (the state directory, `plan.yaml`, `scripts/controller/` -- the harness
+handover writes (under the state directory, this role's OWN derived plan file, chosen by
+`ctx-hooks.py plan-path <role>` -- AGC-43; the hook's `scratchpad_dir`), the
+reads those edits need (the state directory, that role's plan file, `scripts/controller/` -- the harness
 refuses an Edit of a file this conversation did not Read), `Skill controller-handover`, and ONE
 bare launch of this checkout's own `compact-resume.sh`/`clear-resume.sh`; the deny reason
 carries the launch template). Wiring this script is a path change in
@@ -1724,12 +1881,49 @@ per mode) plus one new `PreToolUse` entry. Controller thresholds: 200k INFORM, 2
 300k forced (`CTX_INFORM_AT`, `CTX_URGE_AT`, `CTX_FORCE_AT`, `CTX_FORCE_GRACE`).
 Configuration is flags or environment (`CTX_STATE_DIR`,
 `CTX_EXTRACT_CMD`,
-`CTX_READBACK_BUDGET_TOKENS` = 30000, `CTX_READBACK_TAIL_PROSE_TOKENS` =
-10000, `CTX_READBACK_GOAL_FILE`, `CTX_READBACK_GOAL_PROMPT`,
+`CTX_READBACK_BUDGET_TOKENS` and `CTX_READBACK_TAIL_PROSE_TOKENS` (defaults
+30000/10000, from `context-policy.json`), `CTX_READBACK_GOAL_FILE`, `CTX_READBACK_GOAL_PROMPT`,
 `CTX_READBACK_REDACT_PATTERNS`, `CTX_SESSION_KIND`, `CTX_HOOK_ROLE`,
 `CTX_REPO_ROOT`, `CTX_HANDOFF_FILE`, `CTX_READBACK_TIMEOUT`, `CTX_HOOK_LOG`); the
 state directory defaults to the nearest `.controller-state` at or above the hook
 input's `cwd`, so no checkout path is hard-coded.
+
+**`pre-tool-use` is also the tmux host-server guard.** A Bash call runs inside a
+pane and inherits `TMUX` (the cockpit's ONE default server); `TMUX_TMPDIR` does
+NOT override it (tmux consults that variable only when it CREATES a server). The
+same `PreToolUse` entry therefore refuses, before the forced-yield logic and for
+every session kind: `tmux kill-server`, a bare `tmux kill-session` (it ends the
+current session), and any `tmux` command that sets `TMUX_TMPDIR` without an
+explicit `-L`/`-S` socket. A command wrapped in `scripts/controller/lab.sh run --
+...`, `env -u TMUX tmux -L <unique> ...`, or a targeted `kill-session -t <name>`
+passes; the deny reason names the correct remedy. Wrappers (`sudo`, `env`,
+`xargs`, `bash -c`) do not hide the verb; a reader (`echo`, `grep`, `rg`) is not
+an executor **unless** the segment hides execution in `$()`/backticks/process
+substitution, `find -exec`, `rg --pre` or `sort --compress-program` — those are
+checked as commands. `env -u TMUX` alone is NOT isolation either: without
+`-L`/`-S`, tmux falls back to the same default socket, which is this server;
+only an explicit socket names another one. The **pi-ctl extension applies the
+same policy** to its bash `tool_call` by running `ctx-hooks.py tmux-guard` (it
+filters commands without `tmux`, then fails open like the hook). This exists
+because a probe intended to be private (`TMUX_TMPDIR=... tmux kill-server`,
+measured 2026-12-13T14:57:16Z) killed the devcontainer's default server and
+every session in it: `TMUX_TMPDIR` alone is not isolation. The controller test
+`tests/test-ctl-compact.py` applies the same rule by stripping `TMUX`/`TMUX_PANE`
+for its no-server fixture.
+
+**Wiring, and where it does not reach.** The policy only runs where a hook entry
+exists. The main checkout's `.claude/settings.local.json` is host-local and
+absent from a worktree — and the 2026-12-13 incident ran in a worktree — so the
+durable host wiring is a user-level `~/.claude/settings.json` `PreToolUse` entry
+with the same command. This is an accident brake, not a boundary: it fails open,
+and deliberate indirection (`python3 -c ...`, `eval`, `docker exec <this
+cockpit> ...`) can bypass it. Bare `pi`/`pi-od` and the user `!` command
+(`user_bash`) are not covered; the pi-ctl extension covers the model's bash
+tool. Experiments, probes and test runs that create or kill tmux servers belong
+in the LAB (`scripts/controller/lab.sh run -- ...`); controller pane management
+(capture, select, new-window in your own session) stays in the cockpit. Do not
+treat `TMUX_TMPDIR` or `env -u TMUX` as containment; only `-L`/`-S` is a
+separate server.
 
 **What is passed to the extract depends on what the installed one offers.**
 `--tail-prose-tokens`, `--goal-file` and `--goal-prompt` exist only on a newer
@@ -1932,8 +2126,12 @@ The per-harness capability comparison (what each harness can and cannot give a c
 existing-shell start/resume, context figure, compaction receipt, live steering, account selection)
 lives in `mdt-cockpit/docs/AI-HARNESSES.md`, section "Controller lifecycle across harnesses".
 The account registry there is the authority for which home/env var selects which account.
-`codex-tmux.sh` is an INTERIM probe-quality launcher: the unified `ctl` surface described in that
-section (`agctl`) is intended to supersede it, so prefer it only until `ctl start` exists.
+`codex-tmux.sh` is an INTERIM probe-quality launcher. **`ctl start` exists** (it is `ctl`'s first
+verb, `ctl:73-79`, and `ctl start -H codex` calls this script); the supersession is `ctl` over
+DIRECT script calls, not a missing verb. Check a harness's real capabilities with `ctl harness`,
+which `tests/test-ctl.sh` derives from the dispatcher's own arms — a hand-copied row here already
+disagreed with the dispatcher once (claude's job and review both dispatch while the table printed
+`-`).
 
 `pi-ctx-note-extension.js` is MODE-AGNOSTIC: interactive sessions show `pane %87`, headless ones
 show `pane n/a` (plus `run <name>` when `PI_CTX_RUN` is set), and the compaction hint comes from

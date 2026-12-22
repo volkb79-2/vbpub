@@ -77,30 +77,39 @@
 #                            implementer-yield-block.md (experiment E-021,
 #                            rendered for this run name; see E021_SOFT and
 #                            E021_HARD below).
-#   review                   pi's argv ALWAYS carries the read-only set defined
-#                            ONCE in pi-review-argv beside this script (no tool
-#                            that can run a program and none that can write), a
-#                            caller's PI_EXTRA_ARGS is refused by name when it
-#                            would add or widen tools, extensions, skills, prompt
-#                            templates or project trust, and every prompt gets
-#                            the fixed review rule paragraph in
-#                            review-prompt-rules.md instead.
+#   review                   pi's argv ALWAYS carries the extension switches
+#                            defined ONCE in pi-review-argv beside this script
+#                            (`--no-extensions --no-mcp`), a caller's
+#                            PI_EXTRA_ARGS is refused by name when it would add
+#                            or widen extensions, skills, prompt templates or
+#                            project trust, and every prompt gets the fixed
+#                            review rule paragraph in review-prompt-rules.md
+#                            instead.
+#
+# The review mode used to narrow pi's TOOLS to `read,grep,find,ls`. That is
+# REVERSED (operator 2026-12-13, record §12.1: a role is a PROMPT, never a
+# sandbox): a reviewer may run the test that proves its finding and may commit
+# a small fix under its own trailer, and `h-pi-review.sh` adjudicates the
+# worktree before/after so an unreported change is caught by measurement.
 #
 # Why a mode and not a caller convention: a review launched or RESUMED through
-# this wrapper directly (not through pi-review.sh) used to get the full
-# implementer tools unless the caller remembered to export the seam. A pi
-# reviewer once ran kill/trap scripts in the shared devcontainer for two hours,
-# and "the caller remembers" is exactly the kind of rule that does not hold. The
-# mode is therefore the wrapper's own switch, and the tool list has one
-# definition (pi-review-argv) shared with pi-review.sh, which sets the mode
-# instead of carrying a second copy of the literal list.
+# this wrapper directly (not through pi-review.sh) gets the wrong rule paragraph
+# unless the caller remembers to export the seam. A pi reviewer once ran
+# kill/trap scripts in the shared devcontainer for two hours, and "the caller
+# remembers" is exactly the kind of rule that does not hold. The mode is
+# therefore the wrapper's own switch, and the argv has one definition
+# (pi-review-argv) shared with pi-review.sh, which sets the mode instead of
+# carrying a second copy of the list.
 #
 # PI_TRANSPORT selects how pi is spoken to:
 #
-#   print (the default; also when the variable is empty or unset)
-#                            `pi -p --mode json ... -- <prompt>`: pi runs the
-#                            prompt and exits, and nothing can reach it while it
-#                            runs. This argv is unchanged byte for byte.
+#   print (the CODE fallback when the variable is empty or unset; DEPRECATED
+#                            for a dispatch, and this estate does NOT use it:
+#                            `.env.controller` sets rpc). pi runs the prompt and
+#                            exits, and nothing can reach it while it runs, so a
+#                            dispatch that needs one mid-flight correction has to
+#                            be abandoned and re-run (AGC-50). This argv is
+#                            unchanged byte for byte.
 #   rpc                      `python3 -I <this dir>/pi-rpc-driver.py run ... --
 #                            pi --mode rpc ...`: the driver owns the pi child,
 #                            writes the same event stream, and takes every
@@ -141,7 +150,7 @@
 #    stricter mode) and the record is rewritten to 'review'.
 #  * a record that exists but is neither word is REFUSED: no correct writer
 #    produces it, and guessing would be a fallback that cannot fail loudly.
-#  * a record with review EVIDENCE beside it (<runs-dir>/<name>.review/
+#  * a record with review EVIDENCE beside it (<runs-dir>/<name>.review-d/
 #    before-state.txt, written by pi-review.sh) is read as review even when the
 #    record is missing: the session is then known to be a review, and the safe
 #    direction is failing closed.
@@ -250,6 +259,12 @@ caller_pi_extra_args_set=0
 caller_pi_run_mode=${PI_RUN_MODE-}
 caller_pi_run_mode_set=0
 [[ -v PI_RUN_MODE ]] && caller_pi_run_mode_set=1
+# The cross-harness selector (AGC-10) is captured with exactly the same rule as
+# its pi alias above: a caller's own request must not be flipped by a stale
+# `PI_RUN_MODE` or `AGENT_ROLE` line in the host's controller.local.env.
+caller_agent_role=${AGENT_ROLE-}
+caller_agent_role_set=0
+[[ -v AGENT_ROLE ]] && caller_agent_role_set=1
 caller_pi_transport=${PI_TRANSPORT-}
 # shellcheck source=lib.sh
 # shellcheck disable=SC1091 # lib.sh is linted separately; the source path is resolved at runtime.
@@ -295,6 +310,10 @@ if (( caller_pi_extra_args_set == 1 )); then PI_EXTRA_ARGS=$caller_pi_extra_args
 # file with `set -a`). A caller that sets nothing keeps whatever the file says;
 # an explicit empty value stays empty and is refused below.
 if (( caller_pi_run_mode_set == 1 )); then PI_RUN_MODE=$caller_pi_run_mode; fi
+# AGENT_ROLE is restored for the same reason and by the same rule: it is the
+# cross-harness selector (AGC-10), so a host file must not be able to decide a
+# caller's role for it either.
+if (( caller_agent_role_set == 1 )); then AGENT_ROLE=$caller_agent_role; fi
 # The transport is restored like PI_THINKING: only a NON-EMPTY caller value
 # beats controller.local.env. A stale `PI_TRANSPORT=rpc` in a host's file must
 # not decide how a caller's launch speaks to pi, and a caller that exported the
@@ -360,19 +379,35 @@ fi
 # nothing takes the default, one that named something wrong is told so.
 requested_mode=''
 request_origin=''
-if [[ -v PI_RUN_MODE ]]; then
-  requested_mode=$PI_RUN_MODE
-  case $requested_mode in
-    implementer | review) ;;
-    *)
-      echo "PI_RUN_MODE must be 'implementer' or 'review' (got '$requested_mode')" >&2
-      exit 2
-      ;;
+requested_role=''
+# TWO SPELLINGS, ONE DECISION (AGC-10). `AGENT_ROLE` is the cross-harness name
+# and `PI_RUN_MODE` its one-release pi alias; `agent_role` (lib.sh) owns which of
+# them wins and refuses a caller-side disagreement, so this block never
+# reimplements that precedence. pi's OWN mode vocabulary stays
+# `implementer|review` -- it is the `.mode` record's grammar and every resume
+# path reads it -- so the canonical role is TRANSLATED here and kept aside in
+# `requested_role` for the record and the rule-paragraph choice.
+#
+# `series-reviewer` is accepted and runs as a review today: pi's review template
+# carries no series-scope paragraph yet (the tracked role templates arrive
+# separately), but the ROLE is recorded as itself so no information is lost and
+# the paragraph is purely additive later.
+role_named=0
+[[ -v PI_RUN_MODE || -v AGENT_ROLE ]] && role_named=1
+if (( role_named )); then
+  requested_role=$(agent_role pi implementer "$caller_agent_role_set" "$caller_pi_run_mode_set") || exit 2
+  case $requested_role in
+    implementer) requested_mode=implementer ;;
+    reviewer | series-reviewer) requested_mode=review ;;
   esac
   # Who named it decides what it may do: a CALLER's value is a request (it may
   # narrow a recorded implementer run to review), while a value only the host's
   # controller.local.env supplied is a DEFAULT for launches that name none.
-  if (( caller_pi_run_mode_set == 1 )); then request_origin=caller; else request_origin=local-env; fi
+  if (( caller_agent_role_set == 1 || caller_pi_run_mode_set == 1 )); then
+    request_origin=caller
+  else
+    request_origin=local-env
+  fi
 fi
 mode_record=$CONTROLLER_RUNS_DIR/$name.mode
 session_modes_dir=$CONTROLLER_RUNS_DIR/session-modes
@@ -402,26 +437,6 @@ read_mode_record_if_present() {
       return 2
       ;;
   esac
-}
-
-inspect_review_material() {
-  local directory=$1 before_state
-  before_state=$directory/before-state.txt
-  review_material_present=0
-  if [[ -L $directory || ( -e $directory && ( ! -d $directory || ! -r $directory || ! -x $directory ) ) ]]; then
-    printf 'cannot establish review mode: review material directory is unreadable or not searchable: %s\n' \
-      "$directory" >&2
-    return 2
-  fi
-  [[ -e $directory ]] || return 0
-  if [[ -e $before_state || -L $before_state ]]; then
-    if [[ -L $before_state || ! -f $before_state || ! -r $before_state ]]; then
-      printf 'cannot establish review mode: review before-state is unreadable or not a regular file: %s\n' \
-        "$before_state" >&2
-      return 2
-    fi
-    review_material_present=1
-  fi
 }
 
 # Session events are at the head of pi's JSONL stream. Read at most 64 KiB per
@@ -559,7 +574,12 @@ persist_retired_run_session_mode() {
   local run_name=$1 thread_path thread_id='' stream_id='' old_id='' old_mode=''
   local stream_name stream_session_id streams rc old_review_material
   thread_path=$out/$run_name.thread
-  inspect_review_material "$out/$run_name.review" || return 2
+  # The shared inspector treats either material directory spelling as review
+  # evidence and a regular .review file as a receipt only. If a session id has
+  # neither a recorded mode nor material evidence, the refusal below is correct:
+  # retirement cannot safely invent the old session's mode from a receipt alone.
+  inspect_review_material "$out" "$run_name" || return 2
+  # shellcheck disable=SC2154 # inspect_review_material sets this shared result
   old_review_material=$review_material_present
   if [[ -e $thread_path || -L $thread_path ]]; then
     if [[ -L $thread_path || ! -f $thread_path || ! -r $thread_path ]]; then
@@ -652,7 +672,7 @@ if [[ $mode == resume ]]; then
     echo "cannot establish the run mode of pi session $session_id: $session_mode_path is not 'review' or 'implementer'" >&2
     exit 2
   }
-  inspect_review_material "$CONTROLLER_RUNS_DIR/$name.review" || exit 2
+  inspect_review_material "$CONTROLLER_RUNS_DIR" "$name" || exit 2
   current_review_material_present=$review_material_present
   if (( current_review_material_present == 1 )); then
     session_review_found=1
@@ -682,7 +702,7 @@ if [[ $mode == resume ]]; then
       exit 2
     }
     thread_mode_path=$CONTROLLER_RUNS_DIR/$thread_name.mode
-    inspect_review_material "$CONTROLLER_RUNS_DIR/$thread_name.review" || exit 2
+    inspect_review_material "$CONTROLLER_RUNS_DIR" "$thread_name" || exit 2
     thread_has_review_material=$review_material_present
     if read_mode_record_if_present "$thread_mode_path"; then
       if [[ $mode_record_value == review ]]; then
@@ -705,7 +725,7 @@ if [[ $mode == resume ]]; then
   while IFS=$'\t' read -r stream_name stream_session_id; do
     [[ -n $stream_name && $stream_session_id == "$session_id" ]] || continue
     [[ $stream_name != "$name" ]] || continue
-    inspect_review_material "$CONTROLLER_RUNS_DIR/$stream_name.review" || exit 2
+    inspect_review_material "$CONTROLLER_RUNS_DIR" "$stream_name" || exit 2
     stream_has_review_material=$review_material_present
     stream_mode_path=$CONTROLLER_RUNS_DIR/$stream_name.mode
     if read_mode_record_if_present "$stream_mode_path"; then
@@ -771,11 +791,10 @@ if [[ $mode == resume ]]; then
       ;;
     absent)
       # No record: review EVIDENCE beside the name decides. pi-review.sh renders
-      # <run>.review/before-state.txt before it launches, so a resume of a name
-      # that carries that material is a resume of a review even when the mode
-      # record was lost; with no such evidence the mode the launch named (or the
-      # default) stands, which is what keeps a pre-existing implementer session
-      # unchanged.
+      # Review material in either the legacy `.review/` or current `.review-d/`
+      # directory is review evidence even when the mode record was lost. A
+      # regular `.review` receipt alone is not material; with no material the
+      # mode the launch named (or the default) stands, preserving implementers.
       if (( current_review_material_present == 1 )); then
         run_mode=review
         mode_source=review-material
@@ -852,8 +871,12 @@ fi
 # and it is APPENDED to the prompt of every launch; a launch without it is
 # refused rather than started without the rule (the same fail-closed shape as
 # the signal guard and the continuation prompt above).
+# The paragraph is chosen by the ROLE (AGC-10), so `series-reviewer` gets the
+# whole-diff scope paragraph and not the per-package one. It runs under pi's
+# `review` MODE (the tool/extension contract is the same); only the text differs.
 rules_file=$SCRIPT_DIR/implementer-prompt-rules.md
 [[ $run_mode != review ]] || rules_file=$SCRIPT_DIR/review-prompt-rules.md
+[[ ${requested_role:-} != series-reviewer ]] || rules_file=$SCRIPT_DIR/series-review-prompt-rules.md
 if [[ ! -r $rules_file ]]; then
   echo "pi $run_mode prompt rule file is missing or unreadable: $rules_file" >&2
   echo '  every launch appends its fixed rule paragraph; a prompt without it is not the contract this wrapper promises' >&2
@@ -1043,12 +1066,14 @@ parse_extra_pi_args() {
 parse_extra_pi_args || exit 2
 # The transport is a launch contract like the mode: an unusable value is refused
 # HERE, before the run name is claimed, so a bad value retires and overwrites
-# nothing. An empty or unset value is the default, print.
+# nothing. An empty or unset value falls back to print, which is the CODE
+# fallback only -- this estate ships rpc in `.env.controller` (AGC-50), so an
+# unset variable here means no config was loaded, never "the normal case".
 case ${PI_TRANSPORT:-} in
   '' | print) pi_transport=print ;;
   rpc) pi_transport=rpc ;;
   *)
-    printf 'unknown PI_TRANSPORT=%s: use print (the default) or rpc\n' "${PI_TRANSPORT:-}" >&2
+    printf 'unknown PI_TRANSPORT=%s: use rpc (the estate default) or print (deprecated)\n' "${PI_TRANSPORT:-}" >&2
     exit 2
     ;;
 esac
@@ -1102,7 +1127,7 @@ recheck_claimed_resume_mode() {
     session_review_found=1
     session_review_source='name-record'
   fi
-  inspect_review_material "$CONTROLLER_RUNS_DIR/$name.review" || return 2
+  inspect_review_material "$CONTROLLER_RUNS_DIR" "$name" || return 2
   current_review_material_present=$review_material_present
   if (( current_review_material_present == 1 )); then
     if [[ $request_origin == caller && $requested_mode == implementer ]]; then
@@ -1132,6 +1157,10 @@ recheck_claimed_resume_mode() {
       return 2
     }
     rules_file=$SCRIPT_DIR/review-prompt-rules.md
+    # Same role rule as the main selection above: a series review's paragraph is
+    # the whole-diff one. Resolved HERE too because this is the continuation path,
+    # and a continuation that silently switched scope would be the same defect.
+    [[ ${requested_role:-} != series-reviewer ]] || rules_file=$SCRIPT_DIR/series-review-prompt-rules.md
     if [[ ! -r $rules_file ]]; then
       echo "pi review prompt rule file is missing or unreadable: $rules_file" >&2
       return 2
@@ -1230,11 +1259,25 @@ controller_run_claim "$name" || exit 2
 recheck_claimed_resume_mode || exit 2
 retire_existing=0
 
+review_wrapper_owned=0
+review_receipt=$(review_receipt_path "$out" "$name") || exit 2
+if review_receipt_owned_by_parent "$review_receipt"; then review_wrapper_owned=1; fi
+inspect_review_material "$out" "$name" || exit 2
 if [[ $mode == new ]]; then
   existing=()
   while IFS= read -r extension; do
     if [[ -e $out/$name.$extension ]]; then existing+=("$out/$name.$extension"); fi
   done < <(controller_run_record_extensions)
+  # The review wrapper creates current material and a pending receipt before
+  # this child claims the name. Only a receipt owned by this child's exact live
+  # review-wrapper parent for this run proves that relationship; direct callers
+  # cannot suppress evidence by setting an environment variable, so stale review
+  # artifacts count as evidence.
+  if (( review_wrapper_owned == 0 )); then
+    for extension in review review-d; do
+      if [[ -e $out/$name.$extension ]]; then existing+=("$out/$name.$extension"); fi
+    done
+  fi
   if (( ${#existing[@]} > 0 )); then
     if [[ ${CONTROLLER_RUN_FORCE:?CONTROLLER_RUN_FORCE is not configured (see .env.controller)} != 1 ]]; then
       echo "controller run name already has evidence: $name" >&2
@@ -1437,6 +1480,19 @@ rules_text=''
 IFS= read -r -d '' rules_text < "$rules_file" || :
 printf -v prompt_text '%s\n%s' "$prompt_text" "$rules_text"
 printf -v continue_prompt '%s\n%s' "$continue_prompt" "$rules_text"
+# THE EXPECTED REPORT PATH IS TOLD TO THE AGENT, NOT ONLY CHECKED AFTERWARDS (AGC-64).
+# `--report` was validated (absolute, `:351`) and then checked for existence at the end (`:1810`),
+# but its value never reached any prompt: the agent learned the path ONLY from the caller's
+# hand-written brief, and a brief that names it RELATIVELY leaves the agent to choose its own
+# location inside the worktree -- write a complete report there and get stamped `NO-REPORT`
+# because the wrapper looked where it alone knew to look. Measured 2026-12-17 on two consecutive
+# runs by vbpub-ciu. It goes HERE, after the rule paragraph and before the yield block, so the
+# first launch AND the EMPTY-COMPLETION continuation carry it (both are built from these two
+# variables), and so does a review, whose report is equally checked at the end.
+if [[ -n $report_path ]]; then
+  printf -v prompt_text '%s\n%s' "$prompt_text" "Your report MUST be written to exactly this path, creating its directory if needed: $report_path"
+  printf -v continue_prompt '%s\n%s' "$continue_prompt" "Your report MUST be written to exactly this path, creating its directory if needed: $report_path"
+fi
 # The voluntary-YIELD block goes LAST in every implementer prompt, after the rule
 # paragraph: the rule paragraph forbids experiments and kills, and the yield
 # block tells the agent when to stop and what to write when it does. Both
@@ -1529,7 +1585,7 @@ if (( retire_existing == 1 )); then
     echo "controller: could not preserve the pi session mode for $name; refusing to retire its records" >&2
     exit 2
   fi
-  if retired=$(controller_run_retire_records "$name"); then
+  if retired=$(controller_run_retire_records "$name" "$review_wrapper_owned"); then
     printf 'pi-impl: CONTROLLER_RUN_FORCE=1 retired %s records into %s\n' "$name" "$retired" >&2
     printf '  retired: %s\n' "${existing[@]}" >&2
   else
@@ -1551,6 +1607,25 @@ printf '%s\n' "$route_record" > "$out/$name.route"
 # got past every refusal, so a refused launch cannot change the mode a resume
 # will be forced into.
 printf '%s\n' "$run_mode" > "$out/$name.mode"
+# The CANONICAL role rides beside it (AGC-10). `.mode` keeps its two-word grammar
+# because every resume path reads it, so `series-reviewer` would otherwise be
+# indistinguishable from `reviewer` on a later resume and silently downgraded. A
+# resume reads this file and re-states the role it records; the mode stays the
+# authority for the tool set, exactly as before.
+printf '%s\n' "$(agent_role_canonical "${requested_role:-$run_mode}")" > "$out/$name.role"
+# WHICH TRANSPORT this launch used, as a fact of the RUN (AGC-50 part 2). Steerability is decided
+# at LAUNCH time and was recoverable only from global config, which is wrong for any run another
+# controller launched under a different env -- so a reader could not tell a steerable run from an
+# unsteerable one. Written with the other name-owned records, after every refusal, so it describes
+# the run that actually exists.
+printf '%s\n' "$pi_transport" > "$out/$name.transport"
+# WHICH MODEL this launch actually selected, as a fact of the RUN (AGC-53). Route and model are two
+# vocabularies with no join -- `openai-codex-github2` and `openai-codex-volker` both resolve to
+# `gpt-6-luna` from their agent dir's settings.json -- so a trailer audit keyed on the ROUTE checks a
+# value the brief chose instead of the model that ran. Recording the model lets `job-check.sh` compare
+# RECORDED MODEL against COMMIT TRAILER, which is the audit that should exist. Written with the other
+# name-owned records, after every refusal; `unknown` is a recorded fact, not a missing one.
+printf '%s\n' "${model:-unknown}" > "$out/$name.model"
 if [[ $mode == resume ]]; then
   rm -f -- "$out/$name.done"
   printf '%s\n' "$session_id" > "$out/$name.thread"
@@ -1710,6 +1785,45 @@ PY
 
 # Report the last outcome class. $1 is the pi exit status; the remaining
 # classification facts come from inspect_run.
+# AGC-64 HALF 2: where else a report LOOKS like it exists, when the expected
+# path is absent. Two sources, both already on disk and neither a guess:
+#   (1) the worktree's changed/untracked files whose path reads as a report
+#       (`*/reports/*.md` or any *.md under a reports dir) -- from the porcelain
+#       output the caller already has, so this costs no extra git call;
+#   (2) the run's own commits ahead of its upstream, since a run that committed
+#       its report leaves nothing in `git status`.
+# Prints ONE space-separated list of paths, or nothing. It NEVER decides that one
+# of them IS the report: that is the controller's call, and a wrapper that guessed
+# would be inventing the very claim this label exists to stop inventing.
+report_looking_files() {
+  local wt=$1 status=$2 f base
+  {
+    printf '%s\n' "$status" | while IFS= read -r f; do
+      [[ -n $f ]] || continue
+      # A DELETED entry is not a report that exists elsewhere: `D` in either
+      # column means the file is GONE, and naming it would invert the fact this
+      # line is written to carry. Measured while unit-testing this: without the
+      # guard, ` D docs/reports/old.md` was reported as a candidate.
+      [[ ${f:0:2} == *D* ]] && continue
+      f=${f:3}                      # strip the two status columns and the space
+      [[ $f == *reports/*.md || $f == *report*.md ]] && printf '%s\n' "$f"
+    done
+    # (2) commits this run made that its BASE does not have, since a run that
+    # COMMITTED its report leaves nothing in `git status`. `@{upstream}` is not
+    # used: a gate worktree is typically detached, where it resolves to nothing
+    # and the source would silently contribute no evidence. The base is resolved
+    # ONCE, preferring the tracked upstream and falling back to origin/main --
+    # the base this kit's own fixtures and worktrees carry.
+    base=$(git -C "$wt" --no-optional-locks rev-parse --verify --quiet '@{u}' 2>/dev/null) \
+      || base=$(git -C "$wt" --no-optional-locks rev-parse --verify --quiet 'origin/main' 2>/dev/null) \
+      || base=''
+    if [[ -n $base ]]; then
+      git -C "$wt" --no-optional-locks log --name-only --pretty=format: \
+          "$base..HEAD" 2>/dev/null | grep -E 'report' || true
+    fi
+  } | sort -u
+}
+
 classify_run() {
   local rc=$1
   if [[ $stop_reason == error && $usage_limited == 1 ]]; then
@@ -1746,6 +1860,22 @@ classify_run() {
   elif [[ -n $worktree_state ]]; then
     echo UNCOMMITTED
   elif [[ -n $report_path && ! -f $report_path ]]; then
+    # AGC-64 HALF 2 (CTL-…): the LABEL stays in the closed vocabulary (`NO-REPORT`
+    # is parsed downstream -- lib.sh's read_run_outcome, job-status, ctl-status,
+    # h-pi-review -- so renaming it would break every consumer), but the bare echo
+    # made `NO-REPORT` mean two OPPOSITE states at once: "the run produced no
+    # report", and "the run produced a report the wrapper looked for in the wrong
+    # place". Measured 2026-12-17 on two consecutive runs: both ended
+    # `EXIT=0 OUTCOME=NO-REPORT` having written complete reports elsewhere.
+    # The discriminator is already ON DISK, so it is consulted here rather than
+    # turned into a brief-side convention a later controller forgets. The second
+    # line is ADDITIVE (the first line keeps its historical shape, which every
+    # parser reads with `%%[[:space:]]*`), and names only FACTS -- a path, never a
+    # verdict: the controller still decides whether what it finds is the report.
+    # The discriminator is computed by the CALLER, not here: every caller does
+    # `outcome=$(classify_run "$rc")`, and a command substitution runs in a
+    # SUBSHELL, so a global assigned here is discarded -- measured live, the
+    # function computed the right path and the record still said `none`.
     echo NO-REPORT
   else
     echo SUCCESS
@@ -1873,6 +2003,17 @@ fi
 printf '{"ev":"outcome","exit":%s,"outcome":"%s","retries":%s}\n' \
   "$rc" "$outcome" "$attempt" >> "$out/$name.events"
 printf 'EXIT=%s OUTCOME=%s\n' "$rc" "$outcome" > "$out/$name.done"
+# AGC-64 HALF 2: `NO-REPORT` alone cannot be told from "a report exists elsewhere",
+# so when that is the label the record names what else LOOKS like one. Additive:
+# line 1 keeps its historical shape, which every parser reads to whitespace.
+if [[ $outcome == NO-REPORT ]]; then
+  # Computed HERE, in the caller's own shell. Assigning it inside classify_run
+  # does not work: every caller runs it in a command substitution, whose
+  # SUBSHELL discards the assignment -- measured live, the function printed the
+  # right path on stderr and the record still said `none`.
+  report_elsewhere=$(report_looking_files "$worktree" "${worktree_state:-}") || report_elsewhere=''
+  printf 'REPORT-ELSEWHERE=%s\n' "${report_elsewhere:-none}" >> "$out/$name.done"
+fi
 if (( attempt > 0 )); then printf 'RETRIES=%s\n' "$attempt" >> "$out/$name.done"; fi
 live_stop
 exit "$rc"

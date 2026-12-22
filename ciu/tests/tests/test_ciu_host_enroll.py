@@ -30,6 +30,7 @@ import shutil
 import stat
 import struct
 import subprocess
+from subprocess import TimeoutExpired
 import sys
 import tomllib
 from pathlib import Path
@@ -505,6 +506,16 @@ class TestKeyGenerationFailures:
             lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "boom"),
         )
         with pytest.raises(EnrollError, match=r"\[S14.7\] ssh-keygen failed"):
+            host_enroll.generate_key_pair(repo, "rs1002", "ciu@a:b")
+
+    def test_an_unanswered_probe_is_this_modules_own_refusal(
+        self, repo, monkeypatch
+    ):
+        def timed_out(argv, *, timeout):
+            raise TimeoutExpired(argv, timeout)
+
+        monkeypatch.setattr(host_enroll.procutil, "run_cmd", timed_out)
+        with pytest.raises(EnrollError, match=r"did not answer within 30s"):
             host_enroll.generate_key_pair(repo, "rs1002", "ciu@a:b")
 
     def test_ssh_keygen_failure_with_no_stderr_still_names_the_exit(
@@ -1194,6 +1205,25 @@ class TestStep2:
 # ---------------------------------------------------------------------------
 
 
+def _interrupting_replace(target: Path):
+    """The ``os.replace`` fake a writer test installs (CIU-213).
+
+    ``write_host_row`` renames a temp file onto *target*; this fake shows what
+    happens when that rename is interrupted. CIU-213: it affects ONLY the
+    destination under test and delegates every other rename to the real
+    ``os.replace``, so pytest's capture/teardown and any parallel machinery
+    renaming a file while it is installed still work.
+    """
+    real_replace = os.replace
+
+    def boom(src, dst):
+        if Path(dst) == target:
+            raise OSError("interrupted")
+        return real_replace(src, dst)
+
+    return boom
+
+
 class TestRoundTripWriter:
     def test_append_into_a_missing_file_creates_it(self, tmp_path):
         path = tmp_path / ".ciu.hosts.toml"
@@ -1323,14 +1353,32 @@ class TestRoundTripWriter:
         path.write_text('[deploy.hosts.x]\nssh_host = "x"\n', encoding="utf-8")
         before = path.read_bytes()
 
-        def boom(_src, _dst):
-            raise OSError("interrupted")
-
-        monkeypatch.setattr(os, "replace", boom)
+        monkeypatch.setattr(os, "replace", _interrupting_replace(path))
         with pytest.raises(OSError, match="interrupted"):
             write_host_row(path, "h", {"ssh_host": "a"})
         assert path.read_bytes() == before
         assert list(tmp_path.iterdir()) == [path]
+
+    def test_the_replace_guard_delegates_for_an_unrelated_destination(
+        self, tmp_path, monkeypatch
+    ):
+        """CIU-213: the fake refuses the destination under test ONLY.
+
+        pytest's capture/teardown and any other machinery renaming a file
+        while a writer test has the fake installed must still work; a
+        process-wide fake breaks them. This goes red if the delegation to the
+        real ``os.replace`` is removed.
+        """
+        path = tmp_path / ".ciu.hosts.toml"
+        path.write_text('[deploy.hosts.x]\nssh_host = "x"\n', encoding="utf-8")
+        monkeypatch.setattr(os, "replace", _interrupting_replace(path))
+
+        src = tmp_path / "unrelated.toml"
+        src.write_text("x", encoding="utf-8")
+        dst = tmp_path / "renamed.toml"
+        os.replace(src, dst)  # an unrelated rename, delegated to the real one
+        assert dst.read_text(encoding="utf-8") == "x"
+        assert not src.exists()
 
 
 class TestRoundTripInternals:
@@ -1642,6 +1690,43 @@ class TestRenderedInstaller:
         assert "/run/lock/ciu-enroll-authorized-keys.lock" in changes
         assert "CIU-237" in backlog
 
+    def test_ciu237_documents_the_ciu_writer_boundary_and_drops_the_over_promise(self):
+        """CIU-237's close condition, as a grep witness rather than an intention.
+
+        CIU cannot serialize the target account's own writes, so the documents
+        state (i) the lock serializes CIU writers only, (ii) the
+        final-check-to-`os.replace` race and its possible lost update, (iii) the
+        root-owned `/run/lock` host requirement, and (iv) nothing that promises
+        no concurrent change can be lost. The absence assertions are the grep
+        that shows the old over-promise CLAUSE is gone: a changelog that quotes
+        the promise while saying it was removed is not a promise.
+        """
+        spec = re.sub(
+            r"\s+", " ",
+            (CIU_ROOT / "docs" / "SPEC.md").read_text(encoding="utf-8"),
+        )
+        consumers = re.sub(
+            r"\s+", " ",
+            (CIU_ROOT / "docs" / "CONSUMERS.md").read_text(encoding="utf-8"),
+        )
+        changes = re.sub(
+            r"\s+", " ", (CIU_ROOT / "CHANGES.md").read_text(encoding="utf-8"),
+        )
+
+        for document in (spec, consumers):
+            assert "serializes CIU writers only" in document
+            assert "between the final check and atomic replacement can be lost" in document
+            assert "lost update" in document
+            assert "root-owned" in document and "not writable" in document
+            assert "cannot be lost" not in document
+            assert "no concurrent change" not in document
+        for document in (spec, consumers, changes):
+            assert "`/run/lock/ciu-enroll-authorized-keys.lock`" in document
+            # The over-promise was this CLAUSE, so the witness is the clause itself
+            # (a changelog quoting the promise as removed is not a promise).
+            assert "serializes updates and preserves unrelated bytes" not in document
+        assert "serializes CIU's own writes only" in changes
+
     def test_enroll_help_lists_exactly_the_ki24_flag_set(self):
         result = subprocess.run(
             [sys.executable, str(self.GET_PY), "enroll", "--help"],
@@ -1682,19 +1767,54 @@ class TestRenderedInstaller:
         assert "--extra-asset" in argv
         assert argv[argv.index("--extra-asset") + 1] == "get.py"
 
+    def test_release_coverage_gate_runs_the_registered_run_gate_lane(self):
+        """CIU-225: the coverage gate declares the lane, not a retired cmru verb.
+
+        The subject is `cmru.toml`'s `[steps.run-tests]`; `run-gate.toml` is read
+        only to prove the named lane is the lane this repository declares. That the
+        INSTALLED run-gate actually provides it (`run-gate --list` naming `ciu-gate`)
+        is a release-host fact, not something a unit test can read without running
+        a binary from the host it is meant to judge.
+        """
+        project = tomllib.loads((CIU_ROOT / "cmru.toml").read_text(encoding="utf-8"))
+        run_gate = tomllib.loads((CIU_ROOT / "run-gate.toml").read_text(encoding="utf-8"))
+        commands = project["steps"]["run-tests"]["commands"]
+        assert len(commands) == 2
+        coverage = commands[0]
+        assert coverage["argv"] == [
+            "run-gate",
+            "ciu-gate",
+            "--base",
+            "origin/main",
+        ], (
+            "CIU-225: the coverage gate must run the registered lane; a cmru verb here "
+            "is what cmru is retiring (KI-191)"
+        )
+        # PKG-10 residue: the lane DELEGATES its comparison base, and a CMRU release
+        # candidate is a durable branch with NO upstream to derive it from, so run-gate
+        # refused with `reason no-base` (exit 3) until this step named one.
+        base = coverage["argv"][coverage["argv"].index("--base") + 1]
+        assert base == "origin/main"
+        assert not re.fullmatch(r"[0-9a-f]{7,40}", base), (
+            "the base must be a REF, never a SHA: the candidate's own fetch leaves "
+            "`origin/main` at the commit the candidate was cut from, so the ref follows "
+            "every later release while a recorded SHA goes stale"
+        )
+        assert coverage["cwd"] == "."
+        assert "ciu-gate" in run_gate["lanes"], "the named lane must be declared here"
+        assert run_gate["lanes"]["ciu-gate"]["assay_lane"] == "ciu-gate"
+        assert run_gate["lanes"]["ciu-gate"]["environment"] == "tester-unified"
+
     def test_release_enroll_lane_uses_isolated_tester_gate_dind(self):
         project = tomllib.loads((CIU_ROOT / "cmru.toml").read_text(encoding="utf-8"))
         run_gate = tomllib.loads((CIU_ROOT / "run-gate.toml").read_text(encoding="utf-8"))
         commands = project["steps"]["run-tests"]["commands"]
         assert len(commands) == 2
-        coverage_argv = commands[0]["argv"]
-        assert coverage_argv[:5] == ["cmru", "tester-gate", "--cwd", ".", "--"]
-        assert coverage_argv[5:7] == ["bash", "-c"]
-        assert coverage_argv[7] == (
-            "/opt/tester-venv/bin/python scripts/check_run_gate_wheel.py && "
-            "exec /opt/tester-venv/bin/python run-ciu-tests.py"
-        )
         argv = commands[1]["argv"]
+        # KNOWN, NAMED GAP: CIU-225's enroll half is still open (the isolated
+        # Docker daemon is the P-core-11 design note's decision), so this command
+        # deliberately still names the verb cmru is retiring. Pinned HERE so
+        # closing it has to change a test instead of drifting unnoticed.
         assert argv[:5] == ["cmru", "tester-gate", "--cwd", ".", "--enable-docker"]
         assert argv[5:8] == ["--", "bash", "-c"]
         assert argv[8] == (

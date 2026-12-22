@@ -83,9 +83,11 @@ slice directory before it reads a file (`WIRE` §4.13), and one missing director
 
 Refusal values are closed: `unit-unresolvable`, `unit-not-loaded`, `unit-not-running`,
 `cgroup-path-not-absolute` and `cgroup-path-not-normalised` identify distinct unit-resolution
-failures. `unit-unresolvable` means no authored definition exists: systemd reports
-`LoadState=not-found`, or the `FragmentPath` is explicitly empty, which is how systemd synthesises
-`.slice` names while reporting them `loaded` (HOB-134); when the probe cannot
+failures. `unit-unresolvable` means nothing systemd printed establishes a readable unit: `LoadState=not-found`,
+or the `FragmentPath` is explicitly empty **and** the `ControlGroup` is too, which is how systemd
+reports an inactive synthesised `.slice` while saying `loaded` (HOB-134); a synthesised unit that
+is *running* reports a `ControlGroup`, so it answers `unit-not-loaded` instead — there is such a
+unit, but no authored fragment root defines it. When the probe cannot
 get an answer at all — no client, a deadline, an oversized or `LoadState`-less answer — the
 refusal is `internal` (WIRE §10), which is a statement about this build rather than about the
 unit. `unit-not-running` means the unit is loaded but was not running when the record was
@@ -277,7 +279,8 @@ B549 records the same finding from the judge's side.
   source lines (about 10.5k of 28.7k) were inline test code, whose executable lines sat in the
   15723 denominator and were covered whenever the tests ran. The 96.04 % therefore overstated
   product-code coverage for that historical 33-file set, and
-  a drop of the 629-line headroom lands almost entirely on product code, so 95.0 % is looser
+  a drop of the 163-line headroom (15100 covered minus 95.0 % of 15723, 14936.9) lands
+  almost entirely on product code, so 95.0 % is looser
   on product code than it reads (the sampled uncovered line `store/src/tier.rs:1553` is a test
   `assert!` message argument). The per-crate floors in the lane's argv carry the same bias.
 - **Five of the seven `crates/*/src/lib.rs` files** (`model`, `proto`, `serve`, `store`,
@@ -369,6 +372,20 @@ if "snapshot_at" not in connection.verbs:
 `budget` is retryable (read your queued blocks, or retry later); `unknown-verb` is not (the probe
 will not grow the source while it runs). A wrong level is `forbidden`, which is a third answer
 again: the level does not know the verb at all.
+
+`status.tiers` is not a capability list. It reports the store layout the backend opened (each
+segment's step, retention and byte bounds); a non-empty array says those segments exist, not that
+a reader exists over them. The shipped probe answers `"tiers":[]` even though its plan declares
+the hot/warm/cold tiers, because a tier is bytes, not an answer. Ask `hello.verbs` (WIRE §4.3),
+or `Connection.verbs`, for what can be answered.
+
+`resource-limits` is the one verb whose absence is not a capability answer: a probe that serves
+`observer` always lists it, because what it needs is a deployment fact (a `systemctl` program that
+can reach systemd, and the cgroup tree), not a backend source. When that deployment fact is
+missing the request answers `internal`, not `unknown-verb`; the acquisition states `facts-cold`,
+`facts-stale`, `facts-overloaded`, `facts-source-lost` and `facts-too-large` say the same thing
+with more detail. Read those as "this host has not given me the facts", never as "this probe does
+not serve the verb".
 
 ### The first connection after a start
 
@@ -820,7 +837,8 @@ The hostobs live slice is on `main`. It is **not** a versioned release: no tag, 
 installer. Use it from a checkout (`PYTHONPATH=hostobs/python`; the units in `hostobs/deploy`
 are installed by hand).
 
-**Available:** the observe and operator sockets; observer `hello` and `annotate`; the observe and
+**Available:** the observe and operator sockets; observer `hello`, `annotate` and `resource-limits`
+(`python/tests/test_probe_socket.py:323` pins that three-word list at the observer level); the observe and
 operator verbs `hello`, `status`, `current`, `subscribe`, `unsubscribe`, `events` and `spans`
 (that is the order of the server's verb table in
 [`crates/serve/src/verbs.rs`](../crates/serve/src/verbs.rs), which is what `hello.verbs`

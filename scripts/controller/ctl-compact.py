@@ -1,0 +1,1702 @@
+#!/usr/bin/env python3
+"""``ctl compact`` — the whole self-compaction path as ONE operation.
+
+Record §16.1: self-compact is not "write three files, then launch a helper". It is one verb whose
+whole sequence runs inside it, and it either completes or fails naming the step it could not
+establish. Everything an agent used to do by hand - append a handover block, rotate the state file
+against its read cap, write the guidance and the resume prompt, launch the detached helper, verify
+the receipt - happens here, in this order:
+
+  1. PREFLIGHT  the pane exists, is a Claude Code pane, is idle, and its input line is clear.
+                A pane that is mid-turn REFUSES (exit 3) rather than having text typed into a
+                busy editor. Nothing is written before this passes.
+  2. PERSIST    the HANDOFF block (prepended, newest first, superseding the previous one), the
+                STATE section (appended, rotating the oldest sections into the archive when the
+                file would exceed its read cap), the compaction guidance and the resume prompt.
+  3. CHECK      the mechanical facts an agent used to re-verify by hand: the block and the state
+                total against their EFFECTIVE read caps (the ones `resume-read.sh` applies after
+                scaling - REPORTED per file with the share a successor receives, never a refusal),
+                the archive holds exactly what was
+                rotated out, the guidance names a first action, the resume prompt names a file
+                that exists, and no element was written twice.
+  4. COMPACT    launch h-claude-compact.sh DETACHED (setsid, never a child of this shell) and
+                report its log path and pid.
+  5. RETURN     one JSON object: every path written, the caps, the archive totals, the tmux state
+                that was read, and the helper's identity - so the caller learns in the SAME call
+                whether the prompt field was clear and whether the compaction was started.
+
+WHY a tool and not a prompt instruction: this is the antipattern the operator named (AGC-21).
+Every agent, on every handover, used to hand-assemble this with `cat >>`, `mv`, a heredoc python
+snippet and a re-read. One verb, one failure vocabulary, no intermediate state to hand-verify.
+
+Exit codes: 0 the whole path completed and the helper is launched · 2 a precondition this tool
+cannot establish (bad arguments, unreadable cap config, a file it may not write) · 3 the pane is
+not ready (busy, not a Claude pane, or a draft in the input line) - NOTHING was written ·
+4 every file was written but the helper could not be launched (the files are the recovery).
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import importlib.util
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+RESUME_BLOCK_RE = re.compile(r"^## RESUME HERE #(\d+)\b", re.MULTILINE)
+SECTION_RE = re.compile(r"^## ", re.MULTILINE)
+
+
+class Refusal(Exception):
+    """A step this tool could not establish. Carries its own exit status."""
+
+    def __init__(self, message: str, exit_code: int = 2) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+
+
+def compaction_helper() -> Path:
+    """The helper this run launches. A SEAM, not a constant: a caller (and a witness) can point it
+    at another path, so "the helper is missing" is testable without moving `SCRIPT_DIR` -- which the
+    decisions module and every other helper lookup also read from, and which a test must leave
+    alone. Nothing in production sets the variable; the default is the shipped file.
+    """
+    override = os.environ.get("COMPACT_HELPER_PATH", "")
+    return Path(override) if override else SCRIPT_DIR / "h-claude-compact.sh"
+
+
+def now_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+
+
+STATE_ROOT_NAME = ".controller-state"
+ROLE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def state_root(state_dir: Path) -> Path:
+    """The `.controller-state` directory this path belongs to, or the path itself.
+
+    A controller state directory is the state root, a role directory under it, or a session
+    directory under `sessions/`. The ROOT is the nearest such ancestor, which is where main's plan
+    and the session index live; a fixture or a bare directory with no such ancestor IS its own root.
+    """
+    for candidate in [state_dir, *state_dir.parents]:
+        if candidate.name == STATE_ROOT_NAME:
+            return candidate
+    return state_dir
+
+
+def session_dirs(state_dir: Path) -> dict[str, Path]:
+    """role -> its registered session directory, from `<root>/sessions/index.tsv` (role<TAB>dir).
+
+    The SAME index `resume-read.sh`'s `session_dir()` reads, and the same absolute-or-
+    `sessions/<dir>` rule. One record per role; two tools naming one role's files must not disagree
+    about which file that is (AGC-71/T4).
+    """
+    root = state_root(state_dir)
+    try:
+        lines = (root / "sessions" / "index.tsv").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+    found: dict[str, Path] = {}
+    for line in lines:
+        role, separator, directory = line.partition("\t")
+        if not separator or not role or not directory:
+            continue
+        path = Path(directory)
+        found[role] = path if path.is_absolute() else root / "sessions" / directory
+    return found
+
+
+def derive_role(state_dir: Path) -> tuple[str, str]:
+    """(role, source) for the read geometry: WHICH role's read will print these files.
+
+    The role decides the CAPS (main prints seven slices, a topic nine, and only a topic spends
+    budget on DECISIONS.md), so the derivation is named in every receipt and a caller can override
+    it with `--role`. Three sources, most specific first: a session index row naming this
+    directory, the state root itself (main), and the directory's own name.
+    """
+    resolved = state_dir.resolve()
+    root = state_root(state_dir)
+    if resolved == root.resolve():
+        return "main", "state-root"
+    for role, directory in session_dirs(state_dir).items():
+        try:
+            if directory.resolve() == resolved:
+                return role, "session-index"
+        except OSError:
+            continue
+    name = state_dir.name
+    if ROLE_NAME_RE.fullmatch(name):
+        return name, "directory-name"
+    return "", "unresolved"
+
+
+def role_base(state_dir: Path, role: str) -> tuple[Path, str]:
+    """(directory, source): the directory whose files `resume-read.sh` PRINTS for this role.
+
+    THE ONE RULE (AGC-71/T4). `read_topic` resolves a role's session directory FIRST and reads the
+    STATE/HANDOFF/DECISIONS there, falling back to `<state>/<role>`; `read_main` reads its own
+    session HANDOFF when one is registered, else the state root. Two tools naming one role's files
+    and reading two different files is the defect this function removes: `ctl-hygiene.sh` measured
+    `.controller-state/cmru/STATE.md` at 144,558 B while the reader printed
+    `.controller-state/sessions/<uuid>/STATE.md` at 14,565 B.
+
+    `state_dir` may be the state root, a role directory or a session directory: the role is
+    resolved against the ROOT the path belongs to, and the returned directory is what the reader
+    would open. The source is named so a report can say WHICH rule decided it.
+    """
+    root = state_root(state_dir)
+    if role == "main":
+        directory = session_dirs(state_dir).get("main")
+        if directory is not None and (directory / "HANDOFF.md").exists():
+            return directory, "session-index"
+        return root, "state-root"
+    if role:
+        directory = session_dirs(state_dir).get(role)
+        if directory is not None and (directory / "STATE.md").exists():
+            return directory, "session-index"
+        return root / role, "role-directory"
+    return state_dir, "state-dir"
+
+
+def plan_file_for(state_dir: Path, role: str) -> Path:
+    """The plan file a role's read prints: main's is `<root>/../plan.yaml`, a role's is
+    `<root>/<role>/plan.yaml` (the derivation `hooks/ctx-hooks.py plan_path` owns, restated here as
+    ONE function for the geometry reporters; it is a PATH, never a parse)."""
+    root = state_root(state_dir)
+    return root.parent / "plan.yaml" if role == "main" else root / role / "plan.yaml"
+
+
+def handover_block_at(text: str, number: int) -> str | None:
+    """The RESUME HERE #<number> block in `text`, header line included, as a comparison needs it.
+
+    The slice runs from the block's own `## RESUME HERE #` line to the next such line (or EOF), with
+    trailing newlines stripped. Applied to BOTH the file and the incoming block, so the comparison
+    is symmetric and does not depend on where the header line's text ends: a header rewritten in the
+    file and a header typed by a caller are compared the same way. Returns None when that number is
+    absent, so the caller keeps the older mis-numbering refusal.
+    """
+    headers = list(RESUME_BLOCK_RE.finditer(text))
+    for index, header in enumerate(headers):
+        if int(header.group(1)) != number:
+            continue
+        end = len(text)
+        for later in headers[index + 1:]:
+            end = later.start()
+            break
+        return text[header.start():end].rstrip("\n")
+    return None
+
+
+def newest_handoff_block(handoff: Path) -> dict[str, Any]:
+    """The newest `## RESUME HERE #N` block of a handoff file, sliced EXACTLY as `resume-read.sh`
+    slices it: the HIGHEST-numbered header (the later line wins a tie), from that line to the line
+    before the next `## ` heading (any heading ends the block, not only another RESUME one).
+
+    This is the unit a successor's read receives from that file, so it is the unit the read geometry
+    must measure - never the whole file. One implementation, two consumers (`ctl persistence`, and
+    `ctl-hygiene.sh` through this module), because a block measured differently in two places is the
+    disagreement AGC-71/T4 is about.
+    """
+    try:
+        text = handoff.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {"path": str(handoff), "number": None, "bytes": None, "text": None,
+                "lines": None, "reason": "MISSING (no such file)"}
+    except OSError as error:
+        raise Refusal(f"cannot read {handoff}: {error}") from error
+    lines = text.splitlines(keepends=True)
+    headers = [(index, int(match.group(1)))
+               for index, line in enumerate(lines)
+               if (match := RESUME_BLOCK_RE.match(line))]
+    if not headers:
+        return {"path": str(handoff), "number": None, "bytes": None, "text": None,
+                "lines": None, "reason": "no '## RESUME HERE #N' heading"}
+    start, number = max(headers, key=lambda pair: (pair[1], pair[0]))
+    end = len(lines)
+    for index in range(start + 1, len(lines)):
+        if SECTION_RE.match(lines[index]):
+            end = index
+            break
+    block = "".join(lines[start:end])
+    return {"path": str(handoff), "number": number, "bytes": len(block.encode()),
+            "text": block, "lines": f"{start + 1}-{end}", "reason": None}
+
+
+def already_applied_message(handoff: Path, number: int, *, block_bytes: int) -> str:
+    """The refusal for a payload that is ALREADY IN THE FILE, distinguishable from a mis-number.
+
+    Says four things a retrying caller needs: it is not a retry, the evidence (the file's mtime and
+    size, which is when the earlier run landed), what to do next instead, and that nothing was
+    written by this call. The evidence is what a caller cannot reconstruct: the number it "fixes"
+    is the wrong repair, and retrying it compacts a pane the first run already freed.
+    """
+    try:
+        stat = handoff.stat()
+        landed = (datetime.fromtimestamp(stat.st_mtime, timezone.utc)
+                  .strftime("%Y-%m-%dT%H:%M:%SZ"))
+        evidence = f"{handoff} was last written {landed} ({stat.st_size} B)"
+    except OSError:
+        evidence = f"{handoff}'s mtime is unreadable"
+    return (f"this payload is ALREADY APPLIED: block #{number} is in the file, byte for byte "
+            f"({block_bytes} B body). {evidence}, which is the earlier run that landed it. This is "
+            "NOT a mis-numbered block and NOT a retryable input error: do NOT change the number. "
+            f"If the compaction really must run again, write the NEXT block as #{number + 1} with "
+            "different content. Nothing was written by this call.")
+
+
+
+
+def tmux_socket_argv() -> list[str]:
+    """An EXPLICIT `-S <socket>`, or nothing - never TMUX_TMPDIR, which is not a boundary.
+
+    Measured 2026-12-14 in this cockpit: with TMUX and TMUX_PANE removed and TMUX_TMPDIR set to a
+    fresh empty directory, `tmux list-sessions` still answered with the LIVE default server's
+    sessions (vscode-1, vscode-2). TMUX_TMPDIR only decides where a server is CREATED; it does not
+    isolate a client from an existing one, so a test built on it silently reaches the operator's
+    server. Only an explicit socket (`-S`) does. CONTROLLER_TMUX_SOCKET is the seam a test sets to
+    name a socket that does not exist; unset, tmux uses whatever the caller's environment selects,
+    exactly as before (the operator's own pane).
+    """
+    socket = os.environ.get("CONTROLLER_TMUX_SOCKET", "")
+    return ["-S", socket] if socket else []
+
+
+def tmux(*argv: str) -> str:
+    """One tmux call; its output on success, a loud Refusal otherwise."""
+    prefix = tmux_socket_argv()
+    try:
+        completed = subprocess.run(["tmux", *prefix, *argv], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refusal(f"tmux could not be run: {error}") from error
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip() or "no output"
+        raise Refusal(f"tmux {argv[0]} failed ({completed.returncode}): {detail}")
+    return completed.stdout
+
+
+# ── read caps ────────────────────────────────────────────────────────────────
+# The caps are NOT literals: resume-read.sh reads them from the same committed defaults, and a
+# tool that hard-codes 15000 would drift the moment that file is tuned. A missing key is a
+# refusal, not a guess (AGENTS.md "defaults and fallbacks are hazards").
+#
+# THE RELAUNCH CADENCES ARE CONFIGURATION TOO, for the same reason and with a measured
+# precedent: `ctl-pane.sh` shipped its two cadences as inline fallbacks and the suite lane caught
+# it (AGC-19). A relaunch's idle-wait, its poll interval, its dead-wait and its exit retries are
+# estate policy — how long a controller waits before concluding a pane will not settle — not
+# properties of this file, so they live in `.env.controller` beside every other knob and a
+# missing one REFUSES rather than guessing. `ctl-relaunch-run.py` reads them through read_caps,
+# which is why the map below carries non-RESUME_READ keys: the file is ONE parser, not two.
+CAP_KEYS = ("RESUME_READ_CAP_BLOCK", "RESUME_READ_CAP_STATE", "RESUME_READ_CAP_PRIME")
+CADENCE_KEYS = (
+    "CTL_RELAUNCH_IDLE_TRIES",
+    "CTL_RELAUNCH_POLL_SECONDS",
+    "CTL_RELAUNCH_DEAD_TRIES",
+    "CTL_RELAUNCH_EXIT_TRIES",
+)
+KEY_SUFFIXES = {
+    "RESUME_READ_CAP_BLOCK": "block",
+    "RESUME_READ_CAP_STATE": "state",
+    "RESUME_READ_CAP_PRIME": "prime",
+    "CTL_RELAUNCH_IDLE_TRIES": "relaunch_idle_tries",
+    "CTL_RELAUNCH_POLL_SECONDS": "relaunch_poll_seconds",
+    "CTL_RELAUNCH_DEAD_TRIES": "relaunch_dead_tries",
+    "CTL_RELAUNCH_EXIT_TRIES": "relaunch_exit_tries",
+}
+
+
+# ── the READER's effective caps: ONE authority every tool calls (AGC-71/T1) ───
+# `resume-read.sh` SCALES every cap down when the slices a role prints would exceed
+# RESUME_READ_TOTAL (its `fit_caps`). Measured 2026-12-18: `ctl compact` certified an 11,618 B STATE
+# against its declared 15,000 B cap while the reader printed that same file at 13,125 B, and a
+# 2,975 B handover block against 3,000 B while the reader printed it at 2,625 B. A receipt naming
+# only the declared cap is a FALSE CERTIFICATION: a successor already reads a smaller file than the
+# verb promised. So the arithmetic lives HERE, once, and every reporter (`ctl compact`,
+# `ctl persistence`, `ctl-hygiene.sh`) asks this module instead of keeping a copy.
+#
+# WHAT IS DELIBERATELY NOT HERE: a newly REQUIRED key. `read_caps` refuses a missing key of the trio
+# it has always needed, and that refusal set does NOT grow: `ctl-relaunch-run.py` and
+# `ctl-state-prune.py` read the same file through it, so demanding a new key would make every
+# relaunch and every prune DIE on a host defaults file that lacks it - the hard boundary the
+# operator forbade for an ADVISORY cap (`ctl-decisions.py` records the same trap). The geometry keys
+# are therefore read NON-REFUSINGLY: absent means None, reported as `unknown` with the missing key
+# named, and NEVER guessed.
+READ_TOTAL_KEY = "RESUME_READ_TOTAL"
+READ_SLICE_KEYS = {
+    "prime": "RESUME_READ_CAP_PRIME",
+    "plan": "RESUME_READ_CAP_PLAN",
+    "block": "RESUME_READ_CAP_BLOCK",
+    "updates": "RESUME_READ_CAP_UPDATES",
+    "section8": "RESUME_READ_CAP_SECTION8",
+    "decisions": "RESUME_READ_CAP_DECISIONS",
+    "git": "RESUME_READ_CAP_GIT",
+    "state": "RESUME_READ_CAP_STATE",
+    "successor": "RESUME_READ_CAP_SUCCESSOR",
+    "headings": "RESUME_READ_CAP_HEADINGS",
+    "decision_file": "RESUME_READ_CAP_DECISION_FILE",
+}
+# The slices each SHAPE of read PRINTS, in resume-read.sh's own order (`read_main`, `read_topic`).
+# `main` is the distinguished coordinator read; every other role is the topic read. The order does
+# not change the arithmetic (the sum and each share are order-free), but it is the reader's order,
+# so a diff of these tuples is a diff of the reader's behaviour.
+MAIN_SLICES = ("prime", "plan", "block", "updates", "section8", "decisions", "git")
+TOPIC_SLICES = ("state", "plan", "block", "updates", "successor", "prime", "headings",
+                "section8", "decision_file")
+
+read_geometry_cache: dict[str, Any] = {}
+# ONE pattern for a numeric cap line, shared by BOTH readers of `.env.controller` (`read_caps` and
+# `read_geometry_config`), so they cannot drift about what a numeric key is. `[A-Z0-9_]` and NOT
+# `[A-Z_]`: `.env.controller` carries `RESUME_READ_CAP_SECTION8`, and a class without digits made that
+# key unmatchable -- so section8 answered None, None poisoned `fit_caps`, and EVERY effective cap in
+# every receipt was None (measured 2026-12-18, GREEN lane rgw-20261218T115425). `read_caps` never
+# requested a key containing a digit before, so the limitation was latent rather than pre-existing.
+CAP_LINE_RE = re.compile(r"^([A-Z0-9_]+)=(\d+)$")
+
+
+def read_geometry_config(config: Path) -> dict[str, Any]:
+    """The reader's cap keys, with None for any this file does not carry. NEVER refuses a key.
+
+    The parsing rule is `read_caps`'s (`^KEY=digits$`), so the two cannot disagree about what a
+    numeric cap is. A missing key is recorded in `missing` and answers None downstream, which the
+    reports print as `unknown`; that is the only honest answer, because a number invented here
+    would be a cap the reader does not apply.
+    """
+    found: dict[str, int] = {}
+    try:
+        lines = config.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise Refusal(f"cannot read the controller defaults {config}: {error}") from error
+    wanted = {READ_TOTAL_KEY: "total"}
+    wanted.update({key: name for name, key in READ_SLICE_KEYS.items()})
+    for line in lines:
+        match = CAP_LINE_RE.match(line.strip())
+        if match and match.group(1) in wanted:
+            found[wanted[match.group(1)]] = int(match.group(2))
+    caps = {name: found.get(name) for name in READ_SLICE_KEYS}
+    missing = [READ_SLICE_KEYS[name] for name in READ_SLICE_KEYS if caps[name] is None]
+    if "total" not in found:
+        missing.insert(0, READ_TOTAL_KEY)
+    return {"path": str(config), "total": found.get("total"), "caps": caps, "missing": missing}
+
+
+def fit_caps(caps: list[int], total: int | None) -> list[int]:
+    """`resume-read.sh`'s `fit_caps` arithmetic, EXACTLY (one implementation, two callers).
+
+    The shell is:
+
+        if TOTAL is all digits AND TOTAL > 0 AND sum > TOTAL:  scale = sum - TOTAL
+        effective = cap - (cap * scale + sum - 1) / sum        (integer division, per cap)
+
+    Three boundary cases the reader has, and this keeps: a TOTAL of 0 DISABLES the scaling (the
+    documented form, `.env.controller:381`), an absent TOTAL is not a scaling decision here (the
+    caller reports `unknown` before reaching this function), and an empty or non-positive sum can
+    never divide by zero. With `0 <= scale < sum` every result stays strictly positive; a NEGATIVE
+    effective cap is not a receipt, it is a defect.
+    """
+    caps_total = sum(caps)
+    if total is None or total <= 0 or caps_total <= 0:
+        return list(caps)
+    scale = caps_total - total if caps_total > total else 0
+    return [cap - (cap * scale + caps_total - 1) // caps_total for cap in caps]
+
+
+def slice_lineup(role: str, has_decisions: bool) -> tuple[str, ...]:
+    """The slices a role's read prints: the reader's own set, minus a decision slice it will not
+    print. A topic WITHOUT a DECISIONS.md still contributes a ZERO decision share to the fit, which
+    is what `read_topic`'s `decision_cap=0` does; a zero changes no byte of any other cap."""
+    names = MAIN_SLICES if role == "main" else TOPIC_SLICES
+    if role == "main" or has_decisions:
+        return tuple(names)
+    return tuple(name for name in names if name != "decision_file")
+
+
+def effective_caps(role: str, has_decisions: bool,
+                   config: dict[str, Any] | None = None) -> dict[str, int | None]:
+    """Every printed slice's EFFECTIVE cap for this role shape, or None where it is unknowable.
+
+    The input the reader uses for the decision slice is the role's own DECISIONS.md EXISTENCE, so it
+    is an argument here and not a guess: a topic with the file spends 4,000 B of the budget and
+    every other cap shrinks proportionally (measured: STATE 15,000 -> 13,125, BLOCK 3,000 -> 2,625).
+    A cap the defaults file does not carry makes the whole set unknown: the reader itself refuses to
+    run without it (`${RESUME_READ_CAP_...:?}`), so a number here would describe a read that cannot
+    happen.
+    """
+    config = read_geometry_cache if config is None else config
+    names = slice_lineup(role, has_decisions)
+    if config.get("total") is None:
+        return {name: None for name in names}
+    caps = config.get("caps") or {}
+    # The decision share is the DECISION_FILE cap when this role prints a decision slice, and a
+    # literal 0 when it does not -- exactly `read_topic`'s `decision_cap=0` (resume-read.sh:353-354):
+    #
+    #     local decision_cap=0
+    #     [[ -e $base/DECISIONS.md ]] && decision_cap=$CAP_DECISION_FILE
+    #
+    # A 0 here for a role that DOES have the file was the whole defect: the sum came to exactly
+    # RESUME_READ_TOTAL (28,000), so scale=0 and NO slice was scaled -- effective STATE 15,000 while
+    # the reader printed 13,125. That is precisely the disagreement this authority exists to end.
+    # `slice_lineup` already encodes which roles print the slice, so `names` is the honest test.
+    decision_cap = int(caps.get("decision_file") or 0) if "decision_file" in names else 0
+    declared = [decision_cap if name == "decision_file" else caps.get(name) for name in names]
+    if any(value is None for value in declared):
+        return {name: None for name in names}
+    fitted = fit_caps([int(value) for value in declared], config["total"])
+    return dict(zip(names, fitted))
+
+
+def effective_cap(slice_name: str, role: str, has_decisions: bool,
+                  config: dict[str, Any] | None = None) -> int | None:
+    """The EFFECTIVE cap for ONE named slice of ONE named role: the number the reader applies."""
+    config = read_geometry_cache if config is None else config
+    return effective_caps(role, has_decisions, config).get(slice_name)
+
+
+def read_geometry(bytes_count: int, slice_name: str, *, role: str, has_decisions: bool,
+                  path: str = "", config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One persistence file's read geometry: BOTH caps, and the share a successor receives.
+
+    Reporting only the declared cap hides that an effective one exists; reporting only the effective
+    one hides that the file was configured for the other. So BOTH are always named, and `within_cap`
+    is decided against the EFFECTIVE cap - the one the reader honours - never the declared one.
+    `over_declared_cap`/`over_effective_cap` are FACTS, never a reason to refuse anything.
+    """
+    config = read_geometry_cache if config is None else config
+    caps = config.get("caps") or {}
+    declared = caps.get(slice_name)
+    effective = effective_cap(slice_name, role, has_decisions, config)
+    geometry: dict[str, Any] = {
+        "slice": slice_name,
+        "path": path,
+        "bytes": bytes_count,
+        "declared_cap": declared,
+        "effective_cap": effective,
+        "served_bytes": None,
+        "omitted_bytes": None,
+        "served_percent": None,
+        "over_declared_cap": None,
+        "over_effective_cap": None,
+        "within_cap": None,
+        "cap_reason": None,
+    }
+    if effective is None:
+        if config.get("total") is None:
+            geometry["cap_reason"] = (
+                f"cannot compute the EFFECTIVE cap: {READ_TOTAL_KEY} is absent from "
+                f"{config.get('path', 'the defaults file')} and resume-read.sh refuses to run "
+                "without it, so no successor read exists to report against")
+        else:
+            key = READ_SLICE_KEYS.get(slice_name, slice_name)
+            geometry["cap_reason"] = (
+                f"cannot compute the EFFECTIVE cap: {key} is absent from "
+                f"{config.get('path', 'the defaults file')} and resume-read.sh refuses to run "
+                "without it; no number is invented here")
+        return geometry
+    served = min(bytes_count, effective)
+    geometry.update({
+        "served_bytes": served,
+        "omitted_bytes": max(0, bytes_count - effective),
+        "served_percent": ((served * 100 + bytes_count // 2) // bytes_count) if bytes_count else 100,
+        "over_declared_cap": declared is not None and bytes_count > declared,
+        "over_effective_cap": bytes_count > effective,
+        "within_cap": bytes_count <= effective,
+    })
+    return geometry
+
+
+def geometry_report(role: str, has_decisions: bool, entries: list[tuple[str, str, str, int]],
+                    config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The pre-compaction read geometry for every persistence file, in ONE object.
+
+    `entries` is (label, path, slice, bytes). The labels are the verb's own vocabulary (`plan`,
+    `state`, `handoff_block`, `decisions`), so a caller reads the same names in every report. The
+    three summary lists name what a controller must LOOK AT: files past their effective cap, files
+    INSIDE their declared cap but OUTSIDE the effective one (the silent-invisibility case the
+    2026-12-18 receipt measured), and slices whose cap cannot be computed at all.
+    """
+    config = read_geometry_cache if config is None else config
+    report: dict[str, Any] = {"role": role, "shape": "main" if role == "main" else "topic",
+                             "total": config.get("total"), "files": {}}
+    over: list[str] = []
+    inside_declared: list[str] = []
+    unknown: list[str] = []
+    for label, path, slice_name, bytes_count in entries:
+        geometry = read_geometry(bytes_count, slice_name, role=role,
+                                 has_decisions=has_decisions, path=path, config=config)
+        report["files"][label] = geometry
+        if geometry["effective_cap"] is None:
+            unknown.append(label)
+        elif geometry["over_effective_cap"]:
+            over.append(label)
+            if not geometry["over_declared_cap"]:
+                inside_declared.append(label)
+    report["over_effective_cap"] = over
+    report["inside_declared_outside_effective"] = inside_declared
+    report["unknown_caps"] = unknown
+    return report
+
+
+def read_caps(config: Path) -> dict[str, int]:
+    """The keys `ctl compact` / `ctl relaunch-run` / `ctl state prune` REQUIRE. This set does not
+    grow (see the geometry section above for why): a key added to it would make those verbs die on
+    a host defaults file that lacks it, which for an ADVISORY cap is the hard boundary the operator
+    forbade. Geometry is read through `read_geometry_config`, which never refuses a key."""
+    wanted = set(CAP_KEYS) | set(CADENCE_KEYS)
+    found: dict[str, int] = {}
+    try:
+        lines = config.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise Refusal(f"cannot read the controller defaults {config}: {error}") from error
+    for line in lines:
+        match = CAP_LINE_RE.match(line.strip())
+        if match and match.group(1) in wanted:
+            found[match.group(1)] = int(match.group(2))
+    missing = sorted(wanted - set(found))
+    if missing:
+        raise Refusal(f"{config} does not define {', '.join(missing)}; the caps cannot be guessed")
+    return {KEY_SUFFIXES[key]: value for key, value in found.items()}
+
+
+# ── pane preflight ───────────────────────────────────────────────────────────
+# The one thing that must be true BEFORE anything is written: the pane is a Claude Code session
+# sitting at an empty input line. The markers are the same ones resime-lib.sh uses, because two
+# tools disagreeing about "idle" is how text gets typed into a running turn.
+# An idle pane's proof. `? for shortcuts` is one of the ROTATING tips and a settled pane often shows
+# the mode line instead (measured 2026-12-14 on 2.1.346: a fresh idle pane, several alike, none carried
+# the tip), so either is accepted. Both are footer text, never something a transcript line prints.
+IDLE_MARKERS = ("? for shortcuts", "bypass permissions on")
+BUSY_MARKERS = ("esc to interrupt", "ctrl+b to run in background", "waiting for")
+# The marker an EMPTY-but-in-use prompt shows. A controller's own pane, in its own turn, is exactly
+# this: the prompt is clear (nothing typed) and the turn is running. That is not a hazard - nothing
+# can be typed over a draft that does not exist - and it is the ONLY state a SELF-compaction can be
+# requested from (measured 2026-08/12: every attempt to compact from a busy own pane refused, which
+# made the verb unusable for the case it exists for).
+BUSY_PROMPT_MARKERS = ("esc to interrupt",)
+# A draft in the input line: the prompt marker followed by real text. It is a refusal because the
+# helper would type over someone's half-written message. Not anchored to the last line: a draft can
+# sit above the footer line when the footer wraps.
+# `❯` (U+276F) IS the live prompt marker on Claude Code 2.1.346; `>` and `│` are the older
+# and the box-side spellings. The character class omitted `❯` until 2026-12-15, so a draft typed
+# at a REAL prompt read as an EMPTY input line: measured
+# `pane_state_from_text("❯ half-written message")` → idle=True, draft=False. A relaunch
+# (ctl-relaunch.py) refuses on that same verdict, so the miss would have ended a session
+# over someone's half-typed message.
+DRAFT_RE = re.compile(r"^[│>❯]\s+[^\s?│❯].*$")
+DIALOG_MARKERS = ("waiting for", "Do you want", "❯ 1.", "❯ 2.")
+
+
+
+def pane_state(pane: str) -> dict[str, Any]:
+    return pane_state_from_text(tmux("capture-pane", "-p", "-t", pane), pane)
+
+
+def pane_state_from_text(captured: str, pane: str = "%test") -> dict[str, Any]:
+    """Classify a captured pane. Split out so the states are testable without a live tmux."""
+    lines = [line for line in captured.splitlines() if line.strip()]
+    footer = "\n".join(lines[-8:])
+    busy = next((marker for marker in BUSY_MARKERS if marker in footer), None)
+    idle = any(marker in footer for marker in IDLE_MARKERS)
+    # "Own turn" is busy ONLY in the `esc to interrupt` sense: the harness is generating, the input
+    # line is EMPTY, nothing can be typed into it, and no dialog waits. A draft, a dialog or a
+    # missing box is not this state, so it stays a refusal. The draft check looks at the FOOTER
+    # window only, because the transcript above the input line is full of lines starting '>' and
+    # that is not the input line.
+    draft = any(DRAFT_RE.match(line) for line in lines[-8:])
+    dialog = any(marker in footer for marker in DIALOG_MARKERS)
+    own_turn = busy in BUSY_PROMPT_MARKERS and not dialog and not draft
+    # A DRAFT IS NOT IDLE, and a DIALOG IS NOT IDLE. `ready` used to be
+    # `(idle and busy is None) or own_turn`, which did not consult `draft` or `dialog` at all:
+    # measured 2026-12-15, `"❯ half-written message"` (a real prompt with a draft) returned
+    # idle=True and ready=True, so `preflight` would have let the helper TYPE OVER a half-written
+    # message. The draft marker was in the dict and every caller reasoned about it separately;
+    # the one verdict that gates typing did not. `own_turn` already excludes both, so the idle
+    # half is where the correction belongs.
+    idle_clean = idle and busy is None and not draft and not dialog
+    return {
+        "pane": pane,
+        "idle": idle_clean,
+        "own_turn": own_turn,
+        # ready = the helper may start, because it WAITS for idle itself (h-claude-compact.sh
+        # idle_or_exit) before typing. Idle, or our own empty-prompt running turn.
+        "ready": idle_clean or own_turn,
+        "busy_marker": busy,
+        "draft": draft,
+        "dialog": dialog,
+        "frame_tail": lines[-4:] if lines else [],
+    }
+
+
+def pane_command(pane: str) -> str:
+    # The one PRE-WRITE fact: the pane exists. Two distinct failures, two distinct reasons:
+    # no such pane (tmux: "can't find pane: %N") and NO SERVER AT ALL (tmux: "error connecting to
+    # /tmp/tmux-NNN/default (No such file or directory)"). Both are exit 2 with nothing written;
+    # neither is a broken-tool message, and a missing tmux binary stays named as such by tmux().
+    try:
+        out = tmux("list-panes", "-t", pane, "-F", "#{pane_current_command}")
+    except Refusal as error:
+        message = str(error)
+        if "error connecting" in message or "No such file or directory" in message:
+            raise Refusal(f"can't find pane {pane}: no tmux server answers here ({message}); "
+                          "ctl compact types into a live pane, so run it inside that pane's session") from error
+        raise Refusal(message) from error
+    return out.strip()
+
+
+def preflight(pane: str) -> dict[str, Any]:
+    if not pane.startswith("%"):
+        raise Refusal(f"{pane!r} is not a tmux pane id (expected %N); a session name is not a pane")
+    command = pane_command(pane)
+    # The helper this tool launches only speaks to a Claude Code pane; typing /compact at a
+    # shell prompt or a pi session would put a literal string into the wrong program.
+    if command not in ("claude", "node"):
+        raise Refusal(
+            f"pane {pane} runs {command!r}, not a Claude Code session; "
+            "ctl compact drives a Claude Code pane (use the harness's own compaction elsewhere)",
+            exit_code=3,
+        )
+    state = pane_state(pane)
+    if not state["ready"]:
+        reason = f"busy ({state['busy_marker']})" if state["busy_marker"] else "no idle footer marker"
+        raise Refusal(
+            f"pane {pane} is not ready for compaction: {reason}; refusing to type into a running turn "
+            f"(footer tail: {state['frame_tail']})",
+            exit_code=3,
+        )
+    return state
+
+
+# ── element writers (each is idempotent-or-refuses, never best-effort) ────────
+def read_element_text(path: str) -> str:
+    """The CONTENT of a *_text argument. Never the argument itself: a caller passes a PATH."""
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except OSError as error:
+        raise Refusal(f"cannot read {path}: {error}") from error
+
+
+# ── the ONE-CALL payload (AGC-37) ─────────────────────────────────────────────
+# The four elements used to be four separate tool calls, and auto-compaction could fire between
+# any two of them: the worst outcome, where a session compacts having written no handover, no
+# guidance and no resume prompt because the payload never reached the tool at all. A single
+# section-delimited document removes that window, because there is only one call to interrupt.
+#
+# Text is chosen over JSON deliberately. These are multi-line MARKDOWN documents full of quotes,
+# backslashes and shell fragments; JSON is exactly the escaping layer that turns a correct
+# handover into a corrupted one, and a corrupted handover is read by a successor who has nothing
+# else. A section marker line is the whole format, so the body stays verbatim.
+SPEC_SECTIONS = ("HANDOVER", "GUIDANCE", "PROMPT", "STATE")
+SPEC_MARKER = re.compile(r"^===\s*([A-Z]+)\s*===\s*$")
+
+
+def parse_spec(text: str) -> dict[str, str]:
+    """Split a payload document into its four sections. Refuses anything that is not exactly one
+    section per name, in the declared set, each with a body.
+
+    Every ambiguity is an exit-2 refusal decided BEFORE a byte is written: a duplicated marker
+    (two authorities for one element is the CTL-126 duplication hazard), an unknown marker, a
+    missing section, or prose before the first marker. This is an INPUT FORMAT, not a second
+    implementation -- the caller's texts are handed to the same compact() they always were.
+    """
+    sections: dict[str, str] = {}
+    current: str | None = None
+    lines: list[str] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        match = SPEC_MARKER.match(line)
+        if match:
+            name = match.group(1)
+            if name not in SPEC_SECTIONS:
+                raise Refusal(
+                    f"--spec line {number}: unknown section '===' {name} '==='; "
+                    f"expected one of {', '.join(SPEC_SECTIONS)}"
+                )
+            if name in sections or current == name:
+                raise Refusal(
+                    f"--spec line {number}: section {name} appears twice; one payload cannot carry "
+                    "two authorities for one element"
+                )
+            if current is not None:
+                sections[current] = "\n".join(lines)
+            current = name
+            lines = []
+            continue
+        if current is None:
+            if line.strip():
+                raise Refusal(
+                    f"--spec line {number}: text before the first section marker; the payload must "
+                    f"begin with '=== {SPEC_SECTIONS[0]} ==='"
+                )
+            continue
+        lines.append(line)
+    if current is not None:
+        sections[current] = "\n".join(lines)
+    missing = [name for name in SPEC_SECTIONS if name not in sections]
+    if missing:
+        raise Refusal(
+            f"--spec is missing {', '.join(missing)}; all four MARKERS are required "
+            "(an absent marker is ambiguous; an EMPTY GUIDANCE body is the bare `/compact` and "
+            "is the normal case)"
+        )
+    return sections
+
+
+def read_spec(path: str) -> dict[str, str]:
+    """Read the payload from a file, or from STDIN for `-`, so the whole handover is ONE call:
+    `ctl compact --spec - < document`. A caller who cannot pipe may name a file."""
+    if path == "-":
+        # The reader is the CALLER's stdin, deliberately: a heredoc is the common case, and a
+        # document is small. Nothing here buffers unbounded input.
+        return parse_spec(sys.stdin.read())
+    try:
+        return parse_spec(Path(path).read_text(encoding="utf-8"))
+    except OSError as error:
+        raise Refusal(f"cannot read --spec {path}: {error}") from error
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """Write a whole file through a sibling temp file and a rename.
+
+    A half-written guidance or prompt file is worse than none: the helper would type a truncated
+    instruction into the session. The rename also preserves the previous file on any failure.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+# ONE MODULE OBJECT PER PROCESS (AGC-60). ctl-decisions.py loads THIS file by path for the
+# `Refusal` class, the atomic writer and the clock, exactly as ctl-relaunch-run.py does; this file
+# loads ctl-decisions.py for the disposition report. Two loads of one file would define two
+# `Refusal` classes, and then `except Refusal` in main() would stop catching a refusal raised
+# through the other name. Registering the EXECUTING module under a fixed name is what makes the
+# second load a lookup instead of a re-execution.
+SHARED_MODULE_NAME = "ctl_compact_helpers"
+sys.modules.setdefault(SHARED_MODULE_NAME, sys.modules[__name__])
+
+# The disposition report's module, loaded on FIRST USE rather than at import: ctl-decisions.py loads
+# this file back, and a load of this file that is still executing has no `write_atomic` to give it.
+DECISIONS_MODULE_NAME = "ctl_decisions_report"
+
+
+def decisions_module() -> Any:
+    """ctl-decisions.py by PATH, one object per process (see SHARED_MODULE_NAME above)."""
+    registered = sys.modules.get(DECISIONS_MODULE_NAME)
+    if registered is not None:
+        return registered
+    spec = importlib.util.spec_from_file_location(DECISIONS_MODULE_NAME,
+                                                  SCRIPT_DIR / "ctl-decisions.py")
+    if spec is None or spec.loader is None:
+        raise Refusal(f"cannot load {SCRIPT_DIR / 'ctl-decisions.py'}; the decision disposition "
+                      "report needs it (a broken kit, not a decision-file finding)")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[DECISIONS_MODULE_NAME] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def decision_dispositions(state_dir: Path, defaults: Path) -> dict[str, Any]:
+    """The decision file's dispositions, from READS ONLY, for the compaction receipt (AGC-60).
+
+    ADVISORY BY CONSTRUCTION. Three things this must never do, each of them a defect the operator
+    named: it must never refuse because of what an entry says (a controller "might really need to
+    keep more" than the cap); it must never write (the controller decides which entry moves, and
+    `ctl decisions archive <ID>` executes that); and it must never act on a byte count, because the
+    trigger is the pre-compaction boundary this verb already fires at, and a cap firing at an
+    arbitrary moment produces exactly the "invent a shorter wording to fit" rewriting DEC-001 §3.4
+    forbids. So a defaults file without the cap key is reported as a note, not raised.
+    """
+    decisions = decisions_module()
+    cap: int | None = None
+    cap_note: str | None = None
+    try:
+        cap = decisions.read_decision_cap(defaults)
+    except Refusal as missing:
+        cap_note = str(missing)
+    return decisions.report(state_dir / "DECISIONS.md", cap, cap_note=cap_note)
+
+
+def prepend_handover_block(handoff: Path, block: str, *, write: bool = True,
+                           role: str = "topic", has_decisions: bool = False,
+                           config: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Insert a new RESUME HERE block at the top, and say which one it superseded.
+
+    HANDOFF.md is "an orientation, not the record"; the newest block is what a successor reads
+    first, so it goes above everything and the number must be the previous number plus one. A
+    hand-written number that skipped or repeated is refused: a successor reading "#12" twice
+    cannot tell which of the two is current.
+
+    `write=False` plans only; see `append_state_section` for why every element is planned before
+    any is applied.
+    """
+    try:
+        current = handoff.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        current = ""
+    except OSError as error:
+        raise Refusal(f"cannot read {handoff}: {error}") from error
+    numbers = [int(n) for n in RESUME_BLOCK_RE.findall(current)]
+    highest = max(numbers) if numbers else 0
+    declared = RESUME_BLOCK_RE.search(block)
+    if declared is None:
+        raise Refusal("the handover block does not start with '## RESUME HERE #N'; a block a "
+                      "successor cannot identify is not a block")
+    number = int(declared.group(1))
+    if number != highest + 1:
+        # AN ALREADY-APPLIED PAYLOAD IS NOT A RETRYABLE INPUT ERROR (AGC-62). Re-running the same
+        # payload used to read "the next block must be #{highest + 1}", so the caller "fixed" the
+        # number and re-ran the verb -- which compacted a pane the first run had just freed (a real
+        # incident, 41k rewritten on pane %53). The absorbing state is knowable from CONTENT alone:
+        # a block whose number is already present AND whose body is byte-identical to the block at
+        # that number has already landed. Say that, and name the evidence (the file's mtime) rather
+        # than invite the caller to renumber. A DIFFERENT body at a taken number stays the
+        # mis-numbering refusal it always was, so this cannot hide a real mistake.
+        if number in numbers:
+            if handover_block_at(current, number) == handover_block_at(block, number):
+                raise Refusal(already_applied_message(handoff, number, block_bytes=len(block.encode())))
+        raise Refusal(f"the block is numbered #{number} but {handoff} already holds up to "
+                      f"#{highest}; the next block must be #{highest + 1}")
+    anchor = "## RESUME HERE #"
+    position = current.find(anchor)
+    if position == -1:
+        # No prior block: append after the file's own orientation preamble.
+        merged = current.rstrip("\n") + "\n\n" + block.rstrip("\n") + "\n"
+    else:
+        merged = current[:position] + block.rstrip("\n") + "\n\n" + current[position:]
+    if write:
+        write_atomic(handoff, merged)
+    # The cap is on the NEWEST BLOCK, not on the file: resume-read.sh slices exactly that block and
+    # truncates it (byte-identical in effect). Measured 2026-08/12: applying the 3000 B block cap to
+    # the whole HANDOFF file made a normal handoff (a dozen superseded blocks, ~32 kB) impossible to
+    # compact at all, so the verb could not be used on the file it exists to maintain.
+    block_bytes = len(block.encode())
+    # BOTH caps, because a receipt that names only one hides the other (AGC-71/T1): `cap` stays the
+    # DECLARED cap existing callers read, `effective_cap` is what the READER applies, and
+    # `within_cap` is decided against the EFFECTIVE one - the declared cap certifies nothing.
+    # ADVISORY: no byte count here may refuse a write (DEC-001/DEC-002).
+    geometry = read_geometry(block_bytes, "block", role=role, has_decisions=has_decisions,
+                             path=str(handoff), config=config)
+    declared = read_caps_cache["block"]
+    return {
+        "path": str(handoff),
+        "superseded": highest or None,
+        "written": number,
+        "bytes": len(merged.encode()),
+        "block_bytes": block_bytes,
+        "cap": declared,
+        "effective_cap": geometry["effective_cap"],
+        "within_cap": geometry["within_cap"],
+        "within_declared_cap": block_bytes <= declared,
+        "served_bytes": geometry["served_bytes"],
+        "omitted_bytes": geometry["omitted_bytes"],
+        "geometry": geometry,
+    }
+
+
+def append_state_section(state: Path, section: str, archive: Path, decisions: Path | None = None,
+                         *, write: bool = True) -> dict[str, Any]:
+    """Append a STATE section, rotating the oldest ones out when the file would pass its cap.
+
+    Rotation is by WHOLE section (a section split across the live file and the archive is a section
+    a successor cannot read), and the archive receives the exact removed text in order, with a
+    pointer left at the top of the live file. Only sections before the newest one are eligible, so
+    rotation can never discard the section just written.
+
+    `write=False` plans the result and writes NOTHING. `ctl compact` calls it that way first, for
+    every element, and only then applies each plan (A5): a refusal decided from the inputs and a
+    rotation would otherwise fire AFTER the handover block had already been written — a partial run
+    whose new block number made the retry impossible. The CAP is not such a refusal any more: it is
+    ADVISORY (`over_effective_cap`), because the operator forbade a hard boundary on a byte count.
+    """
+    try:
+        current = state.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        current = ""
+    except OSError as error:
+        raise Refusal(f"cannot read {state}: {error}") from error
+    merged = current.rstrip("\n") + "\n\n" + section.rstrip("\n") + "\n"
+    cap = read_caps_cache["state"]
+    # ROTATE AGAINST THE CAP THE READER APPLIES, NOT THE ONE THIS FILE DECLARES (CTL-148).
+    #
+    # The section this call writes goes to the END of the file, and the reader serves STATE as a
+    # HEAD slice (`whole_file` -> `emit` mode=head). Between the DECLARED cap (15,000) and the
+    # EFFECTIVE one (13,125, because a 4,000 B DECISIONS.md slice shares the 28,000 B budget through
+    # `fit_caps`) rotation therefore did NOT fire: the file was written whole at, say, 14,000 B, and
+    # the reader cut the BOTTOM off — which is exactly where the new section had just landed. Measured
+    # live on this controller's own STATE.md at 14,732 B: the newest section sat at line 142 of 159
+    # and the reader's omission line named it.
+    #
+    # The reader prints a within-cap file WHOLE (`resume-read.sh:211-213`), so holding the file to the
+    # EFFECTIVE cap is sufficient to make the newest section reachable — no reordering needed, and the
+    # rotation pointer stays at the top where it is served. `read_geometry` already computes this
+    # number and already decides `within_cap` against it; the defect was that this function used the
+    # other one.
+    has_decisions = decisions is not None and os.path.exists(decisions)
+    rotation_cap = effective_cap("state", "topic", has_decisions)
+    if rotation_cap is None:                     # a defaults file missing a key: the declared cap is
+        rotation_cap = cap                       # the only number left, and the geometry reports it
+    rotated = 0
+    archive_bytes = 0
+    decision_note: str | None = None
+    if len(merged.encode()) > rotation_cap:
+        starts = [match.start() for match in SECTION_RE.finditer(merged)]
+        # The newest section is never a candidate for rotation: it is the section this call
+        # exists to write. Rotation always removes a PREFIX of whole older sections, which is
+        # what makes the live file and the archive each readable on their own.
+        newest = starts[-1]
+        keep_from = newest
+        # THE MEASUREMENT IS WHAT GETS WRITTEN, OR IT IS NOT A MEASUREMENT (REVIEW-2026-12-14
+        # holistic A5, reproduced 2026-12-18). The old test built `merged[:c] + merged[c:]`, which
+        # is `merged` again: every candidate was tested at the WHOLE FILE's length, so inside this
+        # block the condition was always false and the loop could only ever fall through to the
+        # `keep_from == newest` refusal. Rotation was therefore all-or-nothing -- one superseded
+        # section staying when three belonged to the archive -- and the pointer prepended below was
+        # never counted, so a rotation could still land over the cap.
+        #
+        # The size actually written is `pointer + merged[candidate:]`, and the pointer's length is
+        # known here, so the test is on exactly that text. `pointer_text` is built from the same
+        # values the real pointer uses; a later change to its wording must not silently enlarge the
+        # live file past the cap.
+        pointer_text = (
+            f"# Sections above this line were rotated to {archive.name} by ctl compact at "
+            f"{now_utc()} (exact text, in order; the live file is capped at {rotation_cap} B).\n\n"
+        )
+        for index in range(len(starts) - 1):          # every section before the newest, OLDEST first
+            # Rotation is MINIMAL, because the review names OVER-rotation as the defect: the
+            # live file must keep as much history as the cap allows. `keep_from = starts[index]`
+            # rotates away everything before that section, so the SMALLEST index that fits is the
+            # smallest rotation -- hence the ascending walk and the break on the FIRST fit.
+            # (Audited 2026-12-18: a descending walk breaks on the largest surviving candidate,
+            # which is the largest rotation, and dropped two sections where one sufficed.)
+            candidate = starts[index]
+            if len((pointer_text + merged[candidate:]).encode()) <= rotation_cap:
+                keep_from = candidate
+                break
+        removed = merged[:keep_from]
+        kept = merged[keep_from:]
+        # NOTHING HERE REFUSES ON A BYTE COUNT (AGC-71/T2; DEC-001/DEC-002). The cap is ADVISORY: a
+        # state that cannot be reduced (a single newest section larger than the cap) is WRITTEN
+        # ANYWAY, and the receipt names it over the cap. Until 2026-12-18 this raised - refusing to
+        # record a controller's state because of a number the operator explicitly made advisory,
+        # which left a controller keeping NOTHING rather than keeping more than a cap.
+        #
+        # Only a REAL rotation (a prefix of OLDER sections leaving) is performed: with no older
+        # section to move, the plain append stands and `rotated` stays 0.
+        if keep_from != newest and removed.strip():
+            header = (
+                f"\n\n# Rotated out of {state.name} by ctl compact at {now_utc()} "
+                f"(the exact removed text follows, in order; kept only because a live file must stay "
+                f"under resume-read.sh's {rotation_cap} B cap).\n\n"
+            )
+            # The archive's existing text is read ONCE and reused for both the write and the size:
+            # reading it back after the write (the old shape) made a plan-only call report a size
+            # that depended on a write it did not perform.
+            archive_current = archive.read_text(encoding="utf-8") if archive.exists() else ""
+            archive_new = archive_current + header + removed
+            # The SAME text that was measured above, never a second construction of it: a check
+            # against one string and a write of another is exactly the defect this fix removes.
+            merged = pointer_text + kept
+            rotated = 1
+            archive_bytes = len(archive_new.encode())
+            if write:
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                write_atomic(archive, archive_new)
+            # A rotated section is GONE from a successor's read, so a decision it declares belongs
+            # in the decision file FIRST. A report, never a refusal: the controller judges.
+            decision_note = decision_warning(removed, decisions)
+        else:
+            decision_note = None
+    if write:
+        write_atomic(state, merged)
+    # The STATE slice is printed by the TOPIC read ONLY (main has no STATE slice, `read_state` is
+    # a role's own file), and its effective cap is the one a successor's read of that role gets. A
+    # DECISIONS.md beside it spends budget, which is exactly what the reader scales for (T1).
+    # `has_decisions` is computed ONCE, above, because rotation now depends on it (CTL-148).
+    geometry = read_geometry(len(merged.encode()), "state", role="topic",
+                             has_decisions=has_decisions, path=str(state))
+    return {
+        "path": str(state),
+        "bytes": len(merged.encode()),
+        "cap": cap,
+        "effective_cap": geometry["effective_cap"],
+        "within_cap": geometry["within_cap"],
+        "within_declared_cap": len(merged.encode()) <= cap,
+        "served_bytes": geometry["served_bytes"],
+        "omitted_bytes": geometry["omitted_bytes"],
+        "over_effective_cap": geometry["over_effective_cap"],
+        "geometry": geometry,
+        "rotated": rotated,
+        "archive": str(archive) if rotated else None,
+        "archive_bytes": archive_bytes,
+        # DECISION-decisions-vs-state-20261214.md: a section rotated out is gone from a successor's
+        # read, so if it declares a decision the controller must move it to the decision file FIRST.
+        "decision_warning": decision_note,
+    }
+
+
+DECISION_HEADING = re.compile(r"^#{2,4}\s*(?:.*\b)?(DECIDED|DECISION|DECISIONS|BINDING)\b", re.I | re.MULTILINE)
+
+
+DEC_ID_RE = re.compile(r"\b[A-Z][A-Z0-9]*-[0-9]+\b")
+# A binding decision recorded as a BODY line rather than a heading. Narrow on purpose: only the
+# unambiguous forms. The soft terms ("never", "must not") are excluded - they appear in ordinary
+# incident prose and a rule that fires on them is noise (measured: 90+ false positives).
+DECISION_BODY_RE = re.compile(r"^\s*[-\s]*(?:\*\*)?(DECIDED|DECISION|BINDING)(?:\*\*)?\s*[:=]", re.I | re.M)
+
+
+def decision_warning(removed: str, decisions_file: Path | None = None) -> str | None:
+    """Name the decision text about to leave the live file, or None.
+
+    Cheap and non-blocking on purpose: a false positive costs one sentence the controller ignores, a
+    false negative costs a binding rule a successor can no longer read. TWO signals, deliberately
+    different in strength: a section HEADING that declares a decision, and a body line that says
+    `DECIDED:`/`BINDING:`. A section that already cites an id present in DECISIONS.md is silent -
+    the record already lives there, and telling the controller to re-file it would create a duplicate.
+    """
+    if not (DECISION_HEADING.search(removed) or DECISION_BODY_RE.search(removed)):
+        return None
+    recorded: set[str] = set()
+    if decisions_file is not None:
+        try:
+            recorded = set(DEC_ID_RE.findall(decisions_file.read_text(encoding="utf-8")))
+        except OSError:
+            recorded = set()
+    if recorded and set(DEC_ID_RE.findall(removed)) & recorded:
+        return None
+    return (
+        f"the rotated text declares a decision; move it to DECISIONS.md (status: binding) before it "
+        f"leaves the live STATE file, or cite its decision id in the section"
+    )
+
+
+# ── mechanical checks (step 3): facts an agent used to re-verify by hand ─────
+def check_texts(texts: dict[str, str], resume_prompt_text: str) -> None:
+    """Refuse BEFORE anything is written. Measured 2026-12-14: these checks ran AFTER the writes,
+    so a bad prompt or a duplicated text left a NEW handoff block and a NEW STATE section behind
+    and then refused — a partial run whose own block number made the retry impossible (the
+    numbering check then saw the block it had just written). Every refusal here is about CONTENT
+    the caller supplies, so every one of them can be decided before the first byte changes."""
+    seen: dict[str, str] = {}
+    for name, text in texts.items():
+        if not text.strip():
+            raise Refusal(f"{name} is empty; nothing would be recorded")
+        digest_key = text.strip()
+        if digest_key in seen:
+            raise Refusal(
+                f"{name} is byte-identical to {seen[digest_key]}; "
+                "the guidance and the resume prompt must not be the same text"
+            )
+        seen[digest_key] = name
+    # Every path the prompt names must exist. The pattern must match a path STARTING at a
+    # path boundary — a `/`-anchored run, or a bare relative one — or it also matches the
+    # tail of a relative path (`agctl/docs/x.md` yielded `/docs/x.md`, tested from /) and
+    # refuses a prompt whose every path is correct. Measured 2026-12-14: that refused
+    # q25's own prompt. An optional leading `~/` and an optional trailing punctuation are
+    # part of the token, not of the path.
+    referenced = []
+    for match in re.finditer(r"(?<![\w./-])(~?/?[\w][\w./-]*\.(?:md|sh|txt|py))", resume_prompt_text):
+        token = match.group(1).rstrip(".,;:")
+        # A BARE filename is prose, not a reference: "read STATE.md" names a file by its
+        # role, and proving it exists from whichever cwd the caller had is not a fact this
+        # check can own. Only an explicit path — one that starts at `/`, `~/` or carries a
+        # directory separator — is tested. (Measured 2026-12-14: the first fix matched bare
+        # names and refused a correct prompt over `STATE.md`.)
+        if "/" not in token:
+            continue
+        if token.startswith("~"):
+            token = str(Path(token).expanduser())
+        referenced.append(token)
+    missing = [ref for ref in referenced if not Path(ref).exists()]
+    if missing:
+        raise Refusal("the resume prompt names files that do not exist: " + ", ".join(missing))
+    if not re.search(r"(?i)first (tool )?call|first action", resume_prompt_text):
+        raise Refusal("the resume prompt names no first action; a successor would start adrift")
+
+
+def file_report(elements: dict[str, Path], resume_prompt: Path,
+                in_memory: dict[str, tuple[str, str]] | None = None) -> dict[str, Any]:
+    """What landed on disk, for the JSON report. It REFUSES only on a write that did not land
+    (an empty file after an atomic write is a failed write, not a caller mistake).
+
+    `in_memory` carries an element whose text came from the `--spec` payload: a payload has no
+    element file to read back, and `--spec -` has no path at all, so such an element is reported by
+    its SOURCE and its byte count. Reading a placeholder path here was the AGC-46 traceback -- it
+    fired in step 3, AFTER all four elements had landed, which turned the atomic verb into four
+    manual steps plus a second call.
+    """
+    checks: dict[str, Any] = {}
+    for name, path in elements.items():
+        text = path.read_text(encoding="utf-8")
+        if not text.strip():
+            raise Refusal(f"{name} was written empty: {path}; the write did not land")
+        checks[name] = {"path": str(path), "bytes": len(text.encode())}
+    for name, (source, text) in (in_memory or {}).items():
+        if not text.strip():
+            raise Refusal(f"{name} is empty: the {source} payload carried nothing for it")
+        checks[name] = {"source": source, "bytes": len(text.encode())}
+    prompt_text = resume_prompt.read_text(encoding="utf-8")
+    referenced = re.findall(r"(/[\w./-]+\.(?:md|sh|txt))", prompt_text)
+    checks["resume_prompt"] = {"path": str(resume_prompt), "bytes": len(prompt_text.encode()),
+                               "references": len(referenced)}
+    return checks
+
+
+# ── the operation ────────────────────────────────────────────────────────────
+read_caps_cache: dict[str, int] = {}
+
+# The six caller-named WRITE targets. `--handover-block` and the three `--*-text` inputs are
+# READ, so they are not here: a read cannot be redirected into a file the caller did not mean to
+# change, and refusing one would be a new refusal this finding does not ask for.
+WRITE_TARGETS = ("handoff", "state", "archive", "guidance", "prompt", "log")
+
+
+def resolve_write_targets(state_dir: Path, names: dict[str, str]) -> dict[str, Path]:
+    """Resolve every caller-named write target; prove containment AND distinctness (AGC-30 #8).
+
+    "within the state dir", which the help promises for each of these, was only a hope before
+    this existed. Measured 2026-12-15 on 3.14: `Path("..") / "/etc/passwd"` IS `/etc/passwd`
+    (an absolute name wins the join outright), `../x` is a spelling the next `open` simply
+    writes through, and a symlink sitting in the state dir points anywhere it likes. A textual
+    prefix test cannot see any of those, so containment is measured on the RESOLVED path —
+    the same rule `ctl-session-dir.sh` now applies (`d98eb513a`), for the same reason.
+
+    Distinctness is the second half and is not cosmetic: two names resolving to ONE file let
+    the guidance REPLACE the handover, and the command then reports the handover's earlier
+    write as landed. `--guidance HANDOFF.md` is the whole defect.
+
+    `Path.resolve()` is NON-STRICT here and that is deliberate: every target may legitimately
+    not exist yet (the guidance and prompt are created by this run). Non-strict resolution still
+    FOLLOWS a symlink whose target is missing, so a dangling link is measured where the write
+    would actually land rather than where its name sits — the case `realpath -e` cannot resolve
+    and which changed that half's design. Resolving costs nothing on every target, so every
+    target is resolved rather than only the ones that already exist.
+    """
+    root = state_dir.resolve()
+    resolved: dict[str, Path] = {}
+    for field_name in WRITE_TARGETS:
+        name = names[field_name]
+        # A CALLER-RELATIVE PATH IS RE-ROOTED, NOT REJECTED, AND THAT IS THE DEFECT (AGC-63).
+        # `state_dir / ".controller-state/wp-aio/prompt.txt"` NESTS the whole path inside the root,
+        # so the containment test BELOW passes and the write lands at
+        # `<state>/.controller-state/wp-aio/prompt.txt` -- a doubled directory CREATED inside a
+        # tracked tree as a side effect, with the caller told nothing. The escape guard is doing its
+        # job on the case it was built for; it cannot see this one, because this one does not escape.
+        #
+        # The predicate is the one the decision chose, "bare filename only": ANY separator in a
+        # relative name is refused. That deliberately REVERSES the suite's older
+        # `test_a_nested_target_inside_the_state_dir_is_allowed` (`--log sub/helper.log`), and the
+        # reversal is the finding, not collateral: the recorded decision required both (A) and that
+        # test UNCHANGED, and they cannot both hold, because `sub/helper.log` contains the separator
+        # (A) refuses. (A) is the decision, so the test moved with it -- see its docstring for why the
+        # older rule survived a release: a bare relative nested target never produced the doubling,
+        # so nobody noticed it was the same class until a caller passed a path that repeated the
+        # state dir's own component.
+        #
+        # ORDER IS DELIBERATE: the ESCAPE tests run first, so an absolute name, a `..` component and
+        # a symlink keep the refusal and the message callers already know (the suite pins several of
+        # them verbatim). Only a name that does NOT escape -- the doubling case, which the escape
+        # test cannot see because it stays inside -- reaches the separator refusal below.
+        target = (state_dir / name).resolve()
+        if target == root or root not in target.parents:
+            raise Refusal(
+                f"--{field_name} {name!r} resolves to {target}, which is NOT inside the state "
+                f"directory {root}; these names are file names within the state dir, not paths "
+                "(an absolute name, a `..` component or a symlink leaves it)"
+            )
+        if os.sep in name:
+            raise Refusal(
+                f"--{field_name} {name!r} is a PATH; these are BARE FILE NAMES within the state "
+                f"directory, e.g. --{field_name} {Path(name).name}, which lands at "
+                f"{root / Path(name).name}. A relative path is NOT reinterpreted: joining it under "
+                f"{root} would silently write {root / name} -- a doubled directory created inside a "
+                "tracked tree. Nothing was reinterpreted and nothing was written (AGC-63)"
+            )
+        resolved[field_name] = target
+    # Distinctness: one resolved path may own one element only.
+    claim_target = (state_dir / CLAIM_NAME).resolve()
+    owners: dict[Path, str] = {}
+    for field_name in WRITE_TARGETS:
+        target = resolved[field_name]
+        # THE CLAIM IS NOT A WRITE TARGET (A5). Naming it as one would write element text into the
+        # file the guard holds, and the guard's own `finally` unlink would then delete that element.
+        # Refused here, with the other target rules, so it cannot depend on a live tmux server.
+        if target == claim_target:
+            raise Refusal(
+                f"--{field_name} {names[field_name]!r} resolves to {target}, which is this verb's "
+                f"own claim file ({CLAIM_NAME}) while it runs; it is not a write target, and "
+                "writing it would break the one guard against a concurrent run"
+            )
+        if target in owners:
+            raise Refusal(
+                f"--{owners[target]} and --{field_name} both resolve to {target}; writing them "
+                "in order would leave the LAST one's text in that file while this command "
+                "reported the earlier one's write, so name two different files"
+            )
+        owners[target] = field_name
+    return resolved
+
+
+# ── the state-dir claim (A5: serialize updates to the state directory) ───────
+# A claim FILE, not a held lock: `O_CREAT|O_EXCL` means at most one creator succeeds, and the
+# winner's text names its pid so a second caller can say WHO is ahead. `O_NOFOLLOW` is why this
+# lives beside `resolve_write_targets`: a symlink planted at the name would make this create (and
+# later `unlink`) the LINK, not a file inside the state dir. Dot-prefixed so `resume-read.sh`'s
+# glob never reads it as a slot, and unlinked in `finally` so an ordinary refusal leaves the state
+# directory as it was -- no leftover claim for the next run to trip on.
+CLAIM_NAME = ".ctl-compact.claim"
+
+
+def claim_owner(pid: int) -> str:
+    """`<pid> <kernel start ticks>`, or `<pid> -` when `/proc` cannot identify it.
+
+    The second field is the whole point: a pid alone is not an identity, and a dead holder's pid
+    gets recycled. `/proc/<pid>/stat` carries starttime at field 22 (the 20th after `(comm)`).
+    """
+    try:
+        ticks = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[-1].split()[19]
+    except (OSError, IndexError):
+        ticks = "-"
+    return f"{pid} {ticks}"
+
+
+def holder_is_live(text: str) -> bool:
+    """Is the claim's holder STILL that same process? A dead one must not lock the dir out forever.
+
+    The IDENTITY is the FIRST line only -- `<pid> <start ticks>`; `claimed_at` follows it and is
+    not part of the comparison. False for an empty claim, a non-numeric or 0 pid, a pid `/proc`
+    does not answer for, and a pid whose start ticks differ (a RECYCLED one). Those all mean the
+    holder is gone, and a claim left by a killed helper is RECLAIMABLE -- otherwise one kill would
+    make the state dir uncompactable, which is worse than the race this prevents.
+    """
+    pid, _, ticks = text.split("\n", 1)[0].strip().partition(" ")
+    return (pid.isdigit() and pid != "0"
+            and claim_owner(int(pid)).partition(" ")[2] == ticks)
+
+
+@contextlib.contextmanager
+def claimed(state_dir: Path):
+    """One claim file held across plan-and-apply, released in `finally` (A5's serialization clause).
+
+    `compact()` computes every final artefact before applying it, so an unserialized second run
+    could plan against a tree the first is halfway through applying: it would then read a block
+    number, or write one, that the first is about to use. The window is claimed from before the
+    first read of an element until the last write. Not a transaction: no pending files, no journal,
+    no rollback. Two `write_atomic` renames are individually atomic and the pair is NOT -- a kill
+    between them is the documented residual limit, left as one rather than engineered away.
+    """
+    claim = state_dir / CLAIM_NAME
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    try:
+        descriptor = os.open(claim, flags, 0o600)
+    except FileExistsError:
+        text = claim.read_text(encoding="utf-8") if claim.exists() else ""
+        if holder_is_live(text):
+            raise Refusal(
+                f"another `ctl compact` holds {claim} ({text.split(' ', 1)[0]}); it is planning or "
+                "applying this state directory now. Its claim covers the whole operation, so wait "
+                "for it and re-run: a second writer would spend a block number the first is about to use"
+            )
+        # A DEAD HOLDER'S CLAIM IS RECLAIMED, never obeyed: the retry below replaces it, and if two
+        # callers do that at once exactly one `O_EXCL` create wins and the loser refuses again.
+        try:
+            claim.unlink()
+        except OSError:
+            pass
+        try:
+            descriptor = os.open(claim, flags, 0o600)
+        except OSError as error:
+            raise Refusal(f"cannot take the state-dir claim {claim}: {error}; nothing was written"
+                          ) from error
+    except OSError as error:
+        raise Refusal(f"cannot take the state-dir claim {claim}: {error}; nothing was written") from error
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(f"{claim_owner(os.getpid())}\nclaimed_at={now_utc()}\n")
+        yield claim
+    finally:
+        try:
+            claim.unlink()   # best effort: a raise here would REPLACE the refusal that got us here
+        except OSError:
+            pass
+
+
+def compact(args: argparse.Namespace) -> dict[str, Any]:
+    state_dir = Path(args.state_dir).expanduser()
+    handover_block = Path(args.handover_block) if args.handover_block else None
+    for required in (state_dir, handover_block):
+        if required is not None and not required.exists():
+            raise Refusal(f"missing: {required}")
+    if not os.access(state_dir, os.W_OK):
+        raise Refusal(f"the state directory is not writable: {state_dir}")
+    # Every target is resolved, checked and distinct BEFORE the pane preflight and before any
+    # write: a redirected write is a caller-mistake refusal (exit 2), not a pane state (exit 3),
+    # and it must not depend on a live tmux server to be caught.
+    targets = resolve_write_targets(
+        state_dir,
+        {"handoff": args.handoff, "state": args.state, "archive": args.archive,
+         "guidance": args.guidance, "prompt": args.prompt, "log": args.log},
+    )
+    handoff = targets["handoff"]
+    state = targets["state"]
+    archive = targets["archive"]
+    guidance = targets["guidance"]
+    prompt_path = targets["prompt"]
+    log_path = targets["log"]
+
+    # The ONE-CALL payload (AGC-37) is parsed BEFORE the pane preflight: it is caller input, so
+    # every refusal it can raise (an unknown, duplicated or missing section) is decidable without a
+    # live tmux server. Deciding it after the preflight would make a correct payload with a busy
+    # pane report a pane failure when the payload was the thing that was wrong.
+    separate = (args.handover_block, args.guidance_text, args.prompt_text, args.state_text)
+    spec_sections: dict[str, str] | None = None
+    # The payload's SOURCE label when the four elements came from `--spec`: a payload is not an
+    # element ON DISK, so it is reported by source and bytes, never as a path (AGC-46).
+    spec_source: str | None = None
+    if args.spec:
+        if any(given is not None for given in separate):
+            raise Refusal(
+                "--spec cannot be combined with --handover-block/--guidance-text/--prompt-text/"
+                "--state-text; the payload is the ONLY authority for those four elements, and two "
+                "authorities for one element is how one of them silently wins"
+            )
+        spec_sections = read_spec(args.spec)
+        spec_source = "<stdin>" if args.spec == "-" else args.spec
+    elif any(given is None for given in (args.handover_block, args.prompt_text, args.state_text)):
+        # THREE are required, not four: --guidance-text is optional (AGC-39), and its absence is
+        # the bare `/compact`. Saying "all four" here would refuse the very form the ticket wants.
+        raise Refusal(
+            "give --spec PATH|- (one payload carrying every element), or ALL THREE of "
+            "--handover-block/--prompt-text/--state-text (--guidance-text is OPTIONAL: omit it for "
+            "a bare `/compact`); a partial call cannot produce a complete handover"
+        )
+
+    if spec_sections is not None:
+        # A section marker is a line; the body is everything after it, terminated by that same
+        # newline so the file form and the spec form produce the identical text.
+        block = spec_sections["HANDOVER"] + "\n"
+        guidance_text = spec_sections["GUIDANCE"] + "\n"
+        prompt_text = spec_sections["PROMPT"] + "\n"
+        section_text = spec_sections["STATE"] + "\n"
+    else:
+        block = handover_block.read_text(encoding="utf-8")
+        # Each *_text argument is a PATH whose CONTENT becomes the element (measured defect
+        # 2026-12-14: the first version wrote the path string itself, so the guidance was 19 bytes
+        # of filename and the successor was compacted on nothing).
+        guidance_text = read_element_text(args.guidance_text)
+        prompt_text = read_element_text(args.prompt_text)
+        section_text = read_element_text(args.state_text)
+    if not block.strip():
+        raise Refusal(f"{spec_source or handover_block} is empty; a handover block with nothing in "
+                      "it is not a block")
+    # GUIDANCE IS OPTIONAL (AGC-39): absent or empty means a BARE `/compact`. The hook re-primes
+    # the session already, so a guidance is normally a hand-typed copy of facts it delivers, typed
+    # from the context the compaction exists to relieve. `guidance_mode` records which form this
+    # run typed, so a reader can tell rather than infer. THE RESUME PROMPT IS NOT OPTIONAL: it is
+    # a different mechanism (sent after the compact settles) and it is what stops a session from
+    # idling at an empty prompt; dropping it would be a regression, not a cleanup.
+    guidance_mode = "bare" if not guidance_text.strip() else "typed"
+    if not prompt_text.strip():
+        raise Refusal(f"the resume prompt is empty; a compacted session would never "
+                      "be re-primed")
+    if not section_text.strip():
+        raise Refusal(f"the STATE section is empty; nothing would be recorded")
+
+    # The pane is preflighted AFTER the bundle above, and that order is load-bearing: every refusal
+    # above is about CALLER CONTENT, so it must not depend on a live tmux server. A busy pane used
+    # to mask an empty section, and the caller was told to wait on tmux when the payload was wrong.
+    facts = preflight(args.pane)
+
+    # Step 1aa: THE HELPER IS A DECIDABLE PRECONDITION, SO IT IS DECIDED BEFORE THE FIRST WRITE
+    # (AGC-62b). It used to be checked immediately before `Popen`, i.e. AFTER the guidance and the
+    # resume prompt had been written: a run could write both files and then refuse because the
+    # helper was missing, telling the caller nothing had landed. The invariant is not "the launch is
+    # last" (Popen was already last) -- it is that every check DECIDABLE without touching the state
+    # dir precedes the first write, and only a non-decidable failure may follow one. `helper.is_file()`
+    # is decidable here, so it belongs here. The `except OSError` around `Popen` stays where it is:
+    # that failure genuinely cannot be pre-decided, and it already says the files landed (exit 3).
+    helper = compaction_helper()
+    if not helper.is_file():
+        # EXIT 2, NOT 4, and that is the point of moving this: exit 4 is documented as "every file
+        # was written but the helper could not be launched". A refusal here wrote NOTHING, so
+        # returning 4 would tell the caller the opposite of what happened -- the same class of
+        # wrong message this ticket is about, one level up.
+        raise Refusal(f"the compaction helper is missing: {helper}; nothing was written")
+
+    # Step 1b: every CONTENT refusal is decided here, BEFORE the first write. A refusal after the
+    # writes is a partial run: the handoff gains a block and STATE gains a section that the caller
+    # was told did not happen, and the next attempt is then refused by the block number it wrote.
+    # A BARE run has no guidance text, and check_texts refuses an empty element by design (it
+    # guards the three that MUST carry content). So the guidance is included only when one was
+    # supplied: in bare mode there is nothing to check, and nothing to collide with the prompt.
+    texts = {"handover block": block, "resume prompt": prompt_text, "STATE section": section_text}
+    if guidance_mode == "typed":
+        texts["guidance"] = guidance_text
+    check_texts(texts, prompt_text)
+
+    # Step 2: PLAN every element and decide every remaining refusal BEFORE the first byte changes (A5).
+    # The HANDOFF block number, the STATE cap and its rotation are all decidable from the inputs plus
+    # a rotation, so writing the handover first and then refusing on STATE was a partial run: the new
+    # block number made the caller's retry fail the "next block must be #N+1" check. Planned first,
+    # applied second, so a refusal leaves the tree exactly as it was found.
+    #
+    # THE CLAIM WRAPS PLAN AND APPLY TOGETHER (A5's serialization clause). It is taken after every
+    # refusal that is decidable WITHOUT the state dir (which is why the pane and helper checks above
+    # precede it) and released before the launch: the helper is detached and writes only its own log
+    # file, while the claim exists to stop a second PLANNER from reading a tree this run is halfway
+    # through applying. A refusal inside this block raises through `finally`, so the claim is gone
+    # and the state dir is exactly as it was -- the retry then finds the same block number free.
+    # WHICH ROLE'S READ will print these files decides every EFFECTIVE cap (AGC-71/T1): `main`
+    # prints seven slices, a topic nine plus the decision file when it exists. `--role` wins;
+    # otherwise `derive_role` names its source in the receipt, so a caller can see whether the
+    # geometry it is reading describes the reader that will actually open these files.
+    role, role_source = (args.role, "--role") if args.role else derive_role(state_dir)
+    decisions_path = state_dir / "DECISIONS.md"
+    has_decisions = os.path.exists(decisions_path)
+
+    with claimed(state_dir):
+        handover = prepend_handover_block(handoff, block, write=False, role=role,
+                                          has_decisions=has_decisions)
+        state_result = append_state_section(state, section_text, archive, decisions_path,
+                                            write=False)
+        # THE CAP IS ADVISORY AND THESE TWO REFUSALS ARE GONE (AGC-71/T2, operator 2026-12-18).
+        # Until this unit `ctl compact` turned an over-cap block or STATE into exit 2, i.e. it left a
+        # controller UNABLE TO KEEP ITS OWN HISTORY over a number the operator explicitly made
+        # advisory (DEC-001/DEC-002). What replaces them is a REPORT: both caps per file, the share
+        # a successor receives, and the file NAMED when it is over its effective cap. The disposition
+        # the operator asked for is a MOVE (`ctl persistence --move`), never a refusal.
+
+        # Step 2c: THE DECISION DISPOSITIONS (AGC-60), computed HERE in the planning half and reported
+        # in the receipt. Why this boundary: the operator named it ("the right time to do
+        # controller-based archiving/pruning/moving things from persistence files is pre-compaction, the
+        # most information is present to decide"). `ctl compact` already fires there, and DECISIONS.md is
+        # the one persistence file this tool deliberately refuses to rotate — so it is the one file with
+        # no lifecycle at all, and the surface belongs beside the rotation that refuses it.
+        # Every refusal above is already decided, so this report costs no refusal and cannot move the
+        # point at which a caller is turned away; it reads only, and `write=False` semantics hold by
+        # construction because `decision_dispositions` has no write path.
+        decision_report = decision_dispositions(state_dir, Path(args.defaults))
+
+        # Step 2b: APPLY. Re-planning (write=True) recomputes from the same inputs it just validated.
+        handover = prepend_handover_block(handoff, block, role=role, has_decisions=has_decisions)
+        state_result = append_state_section(state, section_text, archive, decisions_path)
+        # A BARE run writes no guidance file at all: the helper is told, by the EMPTY path, to type
+        # `/compact` and nothing after it. Writing an empty file would work too, but it leaves a
+        # nothing-file on disk that a later reader would have to interpret.
+        if guidance_mode == "typed":
+            write_atomic(guidance, guidance_text.rstrip("\n") + "\n")
+        write_atomic(prompt_path, prompt_text.rstrip("\n") + "\n")
+
+        # Step 3: checks over what was just written (sizes and the bytes on disk). The CONTENT refusals
+        # were decided in step 1b and the CAP refusals in step 2, both before the first write, so nothing
+        # here can refuse for a reason the caller could have been told before a byte changed. The
+        # cap checks that used to sit here were dead once step 2 planned them: the same predicate, one
+        # deciding site.
+        # Only elements that EXIST are reported: in bare mode there is no guidance file, and listing
+        # a path that was deliberately not written would be a false receipt.
+        reported: dict[str, Path] = {"resume_prompt": prompt_path}
+        if guidance_mode == "typed":
+            reported["guidance"] = guidance
+        in_memory: dict[str, tuple[str, str]] = {}
+        if spec_source is not None:
+            # The handover text came from the payload: no element file holds it, so it is reported by
+            # source. A four-file run named its own input file, which is re-read exactly as before.
+            in_memory["handover_block"] = (spec_source, block)
+        else:
+            reported["handover_block"] = handover_block
+        checks = file_report(reported, prompt_path, in_memory)
+
+        # THE PRE-COMPACTION READ GEOMETRY (AGC-71/T2.3): per file, the DECLARED and the EFFECTIVE
+        # cap and the share a successor receives, with every over-cap file NAMED. This is the
+        # planning half the operator asked for - the moment the most information is present to
+        # decide what moves - and it is a REPORT: `ctl persistence` is the verb that performs the
+        # move the controller names. The plan and the decision file are reported because they are
+        # persistence the successor's read TRUNCATES, even though this verb does not write them.
+        plan_path = plan_file_for(state_dir, role)
+        geometry_entries: list[tuple[str, str, str, int]] = [
+            ("handoff_block", str(handoff), "block", handover["block_bytes"]),
+            ("state", str(state), "state", state_result["bytes"]),
+        ]
+        absent: list[str] = []
+        try:
+            if plan_path.is_file():
+                geometry_entries.append(("plan", str(plan_path), "plan",
+                                         len(plan_path.read_bytes())))
+            else:
+                absent.append(str(plan_path))
+            if role != "main" and has_decisions:
+                geometry_entries.append(("decisions", str(decisions_path), "decision_file",
+                                         len(decisions_path.read_bytes())))
+        except OSError as error:
+            raise Refusal(f"cannot read a persistence file for its read geometry: {error}") from error
+        read_geometry_report = geometry_report(role, has_decisions, geometry_entries)
+        read_geometry_report["role_source"] = role_source
+        read_geometry_report["absent_files"] = absent
+
+    # Step 4: the detached helper. setsid, so closing this harness cannot take it down with it.
+    # The helper's EXISTENCE was decided in step 1aa, before the first write (AGC-62b), so there is
+    # no post-write refusal here any more: what remains is the launch itself, and its only failure
+    # mode (`OSError` below) is one that genuinely cannot be pre-decided.
+    log = log_path
+    environment = dict(os.environ)
+    environment["COMPACT_RESUME_SESSION_ID"] = args.session_id or environment.get(
+        "CLAUDE_CODE_SESSION_ID", ""
+    )
+    # An EMPTY guidance argument is what selects the bare `/compact` in the helper (AGC-39).
+    guidance_arg = str(guidance) if guidance_mode == "typed" else ''
+    command = [str(helper), args.pane, guidance_arg, str(prompt_path), str(log)]
+    try:
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env=environment,
+        )
+    except OSError as error:
+        raise Refusal(f"cannot launch {helper}: {error}; the files are written and are the recovery",
+                      exit_code=4)
+    launched_at = now_utc()   # ONE clock reading: three calls could straddle a second boundary
+
+    return {
+        "schema": "agctl-compact/1",
+        # THE THREE RECEIPTS ARE SEPARATE FACTS (A7, A8). This object is returned the moment the
+        # helper is LAUNCHED, while the restart and the prompt are still in the future; one
+        # `completed_at` beside a `next` sentence asked a reader to tell the three apart from the
+        # prose. Each is now its own receipt with its own name, so "what has actually happened" is
+        # read off a field and not inferred from a sentence.
+        #
+        # Note what "launched" can and cannot mean: Popen returned a pid, which proves the process
+        # was STARTED, not that it reached a pane. `confirmed` is set only by the helper's own
+        # receipt (the SessionStart(compact) marker bound to the session id), which this verb never
+        # sees — so it is `None` here by construction, not by omission.
+        "launched_at": launched_at,
+        "receipts": {
+            "launch": {"at": launched_at, "pid": process.pid, "log": str(log)},
+            "restart": {"confirmed": None,
+                        "reason": "the helper has not reported a SessionStart(compact) receipt; "
+                                  "watch helper.log and this run's own pane"},
+            "prompt": {"submitted": None,
+                       "reason": "sent only after the helper observes the restart receipt"},
+        },
+        # Kept for the existing readers and for the launch-time meaning they already give it.
+        "completed_at": launched_at,
+        "pane": facts,
+        # WHICH `/compact` WAS TYPED (AGC-39): "bare" means nothing followed the command. A reader
+        # must be able to tell that from the report rather than infer it from a missing field.
+        "guidance_mode": guidance_mode,
+        "elements": checks,
+        "handover": handover,
+        "state": state_result,
+        # The decision file's dispositions (AGC-60): KEEP / FOLD-CANDIDATE / RETIRE per entry, with
+        # the advisory cap as a measurement beside them. A successor's DECISIONS read is HEAD
+        # truncated, so what leaves the file has to be chosen at the moment the session still knows
+        # what retired — which is this one. `ctl decisions archive <ID>` performs the choice.
+        "decision_dispositions": decision_report,
+        # The read geometry (AGC-71): the caps a successor's read ACTUALLY applies, per file. The
+        # summary names the files past their effective cap and the ones INSIDE their declared cap
+        # but OUTSIDE the effective one - the silent-invisibility case `within_cap` used to certify
+        # as fine. Nothing here refuses a write.
+        "read_geometry": read_geometry_report,
+        "helper": {"script": str(helper), "pid": process.pid, "log": str(log),
+                   "command": command},
+        "session_id": environment["COMPACT_RESUME_SESSION_ID"] or None,
+        "next": "the helper waits for the pane to be idle, types /compact <guidance>, waits for the "
+                "receipt bound to the session id, then types the resume prompt; watch the log",
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="ctl compact",
+        description="The whole self-compaction path as one operation: preflight the pane, persist "
+                    "handover + state + guidance + resume prompt, check them, and launch the "
+                    "detached helper. Report every fact in one JSON object.",
+    )
+    parser.add_argument("--pane", required=True, metavar="%N",
+                        help="the Claude Code pane this session runs in (TMUX_PANE)")
+    parser.add_argument("--state-dir", required=True, metavar="DIR",
+                        help="the controller state directory holding the files below")
+    parser.add_argument("--handoff", default="HANDOFF.md", metavar="NAME",
+                        help="handoff file within the state dir (default HANDOFF.md)")
+    parser.add_argument("--state", default="STATE.md", metavar="NAME",
+                        help="state file within the state dir (default STATE.md)")
+    parser.add_argument("--archive", default="STATE-archive.md", metavar="NAME",
+                        help="rotation target within the state dir (default STATE-archive.md)")
+    parser.add_argument("--guidance", required=True, metavar="NAME",
+                        help="compaction guidance file to write, within the state dir")
+    parser.add_argument("--prompt", required=True, metavar="NAME",
+                        help="resume prompt file to write, within the state dir")
+    parser.add_argument("--log", default="compact-launch.log", metavar="NAME",
+                        help="helper log file, within the state dir (default compact-launch.log)")
+    parser.add_argument("--spec", metavar="PATH",
+                        help="ONE payload document carrying all four elements, section-delimited "
+                             "(=== HANDOVER === / === GUIDANCE === / === PROMPT === / "
+                             "=== STATE ===); '-' reads STDIN. This is the ONLY form that is "
+                             "atomic against auto-compaction, so it is the form to use")
+    parser.add_argument("--handover-block", metavar="PATH",
+                        help="a file holding the '## RESUME HERE #N' block to prepend "
+                             "(four-file form; refused together with --spec). WRITE IT "
+                             "FORWARD-ORIENTED: the cap is a TARGET (a block over it is served by "
+                             "RESUME_READ_BLOCK_EXTRA=1, never refused), and the block is immutable "
+                             "once written, so spend the bytes on (1) the NEXT ACTION imperative and "
+                             "exact, (2) a READ ORDER naming which file answers which question, "
+                             "(3) every in-flight job/lane/worktree with its identifier and the "
+                             "file or verb that checks it, (4) DO-NOT lines with their reason. A "
+                             "block naming only what happened is a history, not a handover")
+    parser.add_argument("--guidance-text", metavar="PATH",
+                        help="a file whose text becomes the /compact guidance; OPTIONAL -- absent "
+                             "or empty means a BARE `/compact`, which is the normal path (AGC-39). "
+                             "The four-file form; refused together with --spec")
+    parser.add_argument("--prompt-text", metavar="PATH",
+                        help="a file whose text becomes the resume prompt "
+                             "(four-file form; refused together with --spec)")
+    parser.add_argument("--state-text", metavar="PATH",
+                        help="a file whose text becomes the new STATE section "
+                             "(four-file form; refused together with --spec)")
+    parser.add_argument("--role", default="", metavar="NAME",
+                        help="the role whose READ will print these files (default: derived - a "
+                             "session-index row naming this directory, the state root itself as "
+                             "main, else the directory's own name; the receipt names the source). "
+                             "It decides the EFFECTIVE caps: main prints seven slices, a topic "
+                             "nine plus DECISIONS.md when it exists")
+    parser.add_argument("--session-id", default="", metavar="UUID",
+                        help="expected compaction receipt session id (default: CLAUDE_CODE_SESSION_ID)")
+    parser.add_argument("--defaults", default=str(SCRIPT_DIR / ".env.controller"), metavar="PATH",
+                        help="the committed controller defaults the read caps come from")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    global read_caps_cache, read_geometry_cache
+    try:
+        read_caps_cache = read_caps(Path(args.defaults))
+        read_geometry_cache = read_geometry_config(Path(args.defaults))
+        result = compact(args)
+    except Refusal as error:
+        print(f"ctl compact: {error}", file=sys.stderr)
+        return error.exit_code
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import fcntl
 import os
 import re
 import shutil
@@ -59,6 +60,8 @@ ENROLL_TEST_KEY_2 = (
     "AAAAC3NzaC1lZDI1NTE5AAAAIBw2P3n2sVQe6ce6t2m1u4wynAV4CmimGgAqZ0rrz+lI"
     " ciu@control-rotated.example"
 )
+ENROLL_TEST_KEY_TYPE_2 = "ssh-ed25519"
+ENROLL_TEST_KEY_B64_2 = ENROLL_TEST_KEY_2.split()[1]
 
 # Enrollment flags exposed by the rendered CIU installer (CIU-93/O6 and CIU-218).
 ENROLL_EXPECTED_FLAGS = {
@@ -74,6 +77,46 @@ def _render_enroll_ns() -> dict:
     ns: dict = {}
     exec(compile(GET_PY.read_text(encoding="utf-8"), str(GET_PY), "exec"), ns)
     return ns
+
+
+# The lock path the CIU-253 directory guard is written against. The guard arm
+# fires only when the lock path compares EQUAL to this production constant.
+_ENROLL_LOCK_GUARD_PATH = "/run/lock/ciu-enroll-authorized-keys.lock"
+
+
+def _lock_guard_path_type(redirect: dict, uids: dict):
+    """A ``Path`` subclass named like the production lock, backed by ``redirect``.
+
+    The CIU-253 guard (`_authorized_keys_lock`) refuses a lock ancestor by its
+    name, ownership and mode, so a witness has to reach the arm that inspects
+    `/run` and `/run/lock`. Moving `_ENROLL_LOCK_PATH` to a tmp dir moves the
+    path AWAY from the arm; this type keeps the production NAME (so the
+    `path == Path(...)` comparison still holds) while every filesystem
+    operation lands on the test's own directories via ``redirect``.
+
+    ``uids`` maps a redirected name to the uid ``lstat()`` must report for it. A
+    non-root test run cannot create a root-owned directory, and a witness that
+    only passes when the runner happens to be root would make its verdict a
+    property of the host rather than of the code; the MODE is always the real
+    directory's mode, so the sticky-bit comparison is never simulated.
+    """
+    def _target(path: "Path") -> str:
+        return str(redirect.get(str(path), str(path)))
+
+    class _LockGuardPath(Path):
+        def __fspath__(self) -> str:
+            return _target(self)
+
+        def lstat(self) -> os.stat_result:
+            info = os.lstat(_target(self))
+            reported = uids.get(str(self))
+            if reported is None:
+                return info
+            fields = list(info)
+            fields[4] = reported  # stat_result index 4 is st_uid
+            return os.stat_result(fields)
+
+    return _LockGuardPath
 
 
 def _enroll_args(**kw):
@@ -1239,6 +1282,155 @@ class TestFleetdForcedCommand:
         assert authorized.read_bytes() == committed_bytes
         assert len(list(Path(ns["_ENROLL_STATE_DIR"]).iterdir())) == 1
 
+    @pytest.mark.parametrize("orphan_kind", ["marker", "shape"])
+    def test_first_add_crash_then_orphan_line_is_refused_on_retry(
+        self, ns, tmp_path, monkeypatch, capsys, orphan_kind,
+    ):
+        """CIU-238: a crashed first add must not let a retry skip the scans.
+
+        The `prepared` record has neither side in the file (old is absent, the
+        new line was never written), which used to clear the state and return
+        BEFORE either unrecorded-line refusal, so the install path appended a
+        managed line beside the outside writer's orphan line. The scans must run
+        before the clear, and the clear must not happen when they refuse.
+        """
+        home = tmp_path / "home"
+        ssh_dir = home / ".ssh"
+        ssh_dir.mkdir(parents=True)
+        authorized = ssh_dir / "authorized_keys"
+        entry = argparse.Namespace(pw_dir=str(home), pw_uid=os.getuid(), pw_gid=os.getgid())
+        command = "/usr/bin/fleetd-agent forced-command --group campaigns"
+        real_write = ns["_write_restricted_authorized_keys"]
+
+        def crash_before_replace(*_args, **_kwargs):
+            raise RuntimeError("simulated first-add crash before key replacement")
+
+        monkeypatch.setitem(ns, "_write_restricted_authorized_keys", crash_before_replace)
+        with pytest.raises(RuntimeError, match="first-add crash"):
+            ns["_enroll_install_restricted_key"](
+                entry, (ENROLL_TEST_KEY_TYPE, ENROLL_TEST_KEY_B64, "ciu@control.example"),
+                "web-01", command,
+            )
+        prepared = ns["_load_enroll_state"](entry, "web-01")
+        assert prepared["status"] == "prepared"
+        assert prepared["old"] is None
+        assert not authorized.exists()
+
+        if orphan_kind == "marker":
+            orphan = f"not-a-key {ns['_restricted_marker']('web-01')}\n".encode()
+        else:
+            orphan = (
+                f'restrict,command="{command}" {ENROLL_TEST_KEY_TYPE_2} '
+                f'{ENROLL_TEST_KEY_B64_2} orphan\n'
+            ).encode()
+        # The target account owns this file and writes without CIU's lock.
+        authorized.write_bytes(orphan)
+
+        monkeypatch.setitem(ns, "_write_restricted_authorized_keys", real_write)
+        with pytest.raises(SystemExit) as exc:
+            ns["_enroll_install_restricted_key"](
+                entry, (ENROLL_TEST_KEY_TYPE, ENROLL_TEST_KEY_B64, "ciu@control.example"),
+                "web-01", command,
+            )
+
+        assert exc.value.code == 2
+        err = capsys.readouterr().err
+        assert "line 1" in err
+        assert "unrecorded" in err
+        assert authorized.read_bytes() == orphan
+        assert ns["_load_enroll_state"](entry, "web-01")["status"] == "prepared"
+
+    def test_first_add_crash_retry_allows_a_line_recorded_for_another_name(
+        self, ns, tmp_path, monkeypatch,
+    ):
+        """CIU-238's scans must not refuse a line CIU itself recorded.
+
+        `_recorded_restricted_line_hashes_for_user` already exempts other names'
+        recorded lines on the no-state path; the crashed-first-add path must
+        keep that permission, or an ordinary second enrollment starts refusing.
+        """
+        home = tmp_path / "home"
+        ssh_dir = home / ".ssh"
+        ssh_dir.mkdir(parents=True)
+        authorized = ssh_dir / "authorized_keys"
+        entry = argparse.Namespace(pw_dir=str(home), pw_uid=os.getuid(), pw_gid=os.getgid())
+        command = "/usr/bin/fleetd-agent forced-command --group campaigns"
+        real_write = ns["_write_restricted_authorized_keys"]
+
+        ns["_enroll_install_restricted_key"](
+            entry, (ENROLL_TEST_KEY_TYPE, ENROLL_TEST_KEY_B64, "db"), "db-01", command,
+        )
+        recorded = authorized.read_bytes()
+
+        def crash_before_replace(*_args, **_kwargs):
+            raise RuntimeError("simulated first-add crash before key replacement")
+
+        monkeypatch.setitem(ns, "_write_restricted_authorized_keys", crash_before_replace)
+        with pytest.raises(RuntimeError, match="first-add crash"):
+            ns["_enroll_install_restricted_key"](
+                entry, (ENROLL_TEST_KEY_TYPE_2, ENROLL_TEST_KEY_B64_2, "web"),
+                "web-01", command,
+            )
+        assert ns["_load_enroll_state"](entry, "web-01")["status"] == "prepared"
+        assert authorized.read_bytes() == recorded
+
+        monkeypatch.setitem(ns, "_write_restricted_authorized_keys", real_write)
+        ns["_enroll_install_restricted_key"](
+            entry, (ENROLL_TEST_KEY_TYPE_2, ENROLL_TEST_KEY_B64_2, "web"), "web-01", command,
+        )
+
+        result = authorized.read_bytes()
+        assert result.startswith(recorded)
+        assert result.count(ns["_restricted_marker"]("db-01").encode()) == 1
+        assert result.count(ns["_restricted_marker"]("web-01").encode()) == 1
+        assert ns["_load_enroll_state"](entry, "web-01")["status"] == "committed"
+        assert ns["_load_enroll_state"](entry, "db-01")["status"] == "committed"
+
+    @pytest.mark.parametrize("operation", ["install", "remove"])
+    def test_the_shared_lock_is_held_across_the_key_file_replacement(
+        self, ns, tmp_path, monkeypatch, operation,
+    ):
+        """CIU-237's code half: the writer really holds the lock.
+
+        The declaration in SPEC/CONSUMERS is a doc oracle; this one proves the
+        lock is ENTERED and still held when the atomic replacement happens. A
+        second open file description of the lock file is refused while CIU's own
+        descriptor holds it, so a nonblocking flock there must raise.
+        """
+        home = tmp_path / "home"
+        ssh_dir = home / ".ssh"
+        ssh_dir.mkdir(parents=True)
+        entry = argparse.Namespace(pw_dir=str(home), pw_uid=os.getuid(), pw_gid=os.getgid())
+        command = "/usr/bin/fleetd-agent forced-command --group campaigns"
+        ns["_enroll_install_restricted_key"](
+            entry, (ENROLL_TEST_KEY_TYPE, ENROLL_TEST_KEY_B64, "ciu@control.example"),
+            "web-01", command,
+        )
+        real_write = ns["_write_restricted_authorized_keys"]
+
+        def assert_lock_held_then_write(*args, **kwargs):
+            other_fd = os.open(Path(ns["_ENROLL_LOCK_PATH"]), os.O_RDWR)
+            try:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(other_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(other_fd)
+            return real_write(*args, **kwargs)
+
+        monkeypatch.setitem(
+            ns, "_write_restricted_authorized_keys", assert_lock_held_then_write,
+        )
+        if operation == "install":
+            ns["_enroll_install_restricted_key"](
+                entry, (ENROLL_TEST_KEY_TYPE, ENROLL_TEST_KEY_B64, "rotated"),
+                "web-01", command,
+            )
+            result = (ssh_dir / "authorized_keys").read_bytes()
+            assert result.count(ns["_restricted_marker"]("web-01").encode()) == 1
+        else:
+            assert ns["_enroll_remove_restricted_keys"](entry, "web-01") == 1
+            assert (ssh_dir / "authorized_keys").read_bytes() == b""
+
     @pytest.mark.parametrize("replace_inode", [False, True])
     def test_restricted_writer_refuses_authorized_keys_change_after_read(
         self, ns, tmp_path, monkeypatch, replace_inode,
@@ -1523,6 +1715,115 @@ class TestFleetdForcedCommand:
         with pytest.raises(SystemExit):
             ns["_enroll_install_restricted_key"](entry2, entry_args, "web-01", command)
         assert outside_keyfile.read_bytes() == b"leave me byte-identical"
+
+
+class TestEnrollLockDirectoryGuard:
+    """CIU-253: a sticky world-writable lock parent is accepted; a plain one is not.
+
+    A standard `/run/lock` is mode `1777` — sticky AND world-writable — so the
+    old ``info.st_mode & 0o022`` rule refused every enrollment. The sticky bit
+    is what makes it safe: another user cannot unlink or replace a file they do
+    not own, and the lock file itself is re-checked after opening. These
+    witnesses pin both directions plus the ownership half, which must not
+    regress while the mode half is edited.
+    """
+
+    @pytest.fixture()
+    def ns(self):
+        return _render_enroll_ns()
+
+    def _guarded_lock(
+        self, ns, tmp_path, monkeypatch, *, lock_mode: int, uids: dict,
+    ) -> Path:
+        run_dir = tmp_path / "run"
+        lock_dir = run_dir / "lock"
+        lock_dir.mkdir(parents=True)
+        os.chmod(run_dir, 0o755)
+        os.chmod(lock_dir, lock_mode)
+        lock_file = lock_dir / "authorized-keys.lock"
+        redirect = {
+            "/run": run_dir,
+            "/run/lock": lock_dir,
+            _ENROLL_LOCK_GUARD_PATH: lock_file,
+        }
+        guard_path = _lock_guard_path_type(redirect, uids)
+        monkeypatch.setitem(ns, "Path", guard_path)
+        monkeypatch.setitem(
+            ns, "_ENROLL_LOCK_PATH", guard_path(_ENROLL_LOCK_GUARD_PATH),
+        )
+        return lock_file
+
+    def test_root_owned_sticky_world_writable_lock_parent_is_accepted(
+        self, ns, tmp_path, monkeypatch,
+    ):
+        """The measured defect: `/run/lock` 1777 root-owned must not refuse.
+
+        Reverting the sticky exception (``info.st_mode & 0o022`` alone) makes
+        this witness refuse, which is the whole point of the test.
+        """
+        lock_file = self._guarded_lock(
+            ns, tmp_path, monkeypatch,
+            lock_mode=0o777 | stat.S_ISVTX,
+            uids={"/run": 0, "/run/lock": 0},
+        )
+        assert stat.S_IMODE(os.stat(lock_file.parent).st_mode) == 0o1777
+        with ns["_authorized_keys_lock"]():
+            assert lock_file.exists()
+            assert stat.S_IMODE(lock_file.stat().st_mode) == 0o600
+            other_fd = os.open(lock_file, os.O_RDWR)
+            try:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(other_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(other_fd)
+
+    def test_root_owned_non_sticky_world_writable_lock_parent_is_still_refused(
+        self, ns, tmp_path, monkeypatch, capsys,
+    ):
+        """Only the sticky bit buys world-writability; a plain 0777 stays a refusal."""
+        lock_file = self._guarded_lock(
+            ns, tmp_path, monkeypatch,
+            lock_mode=0o777,
+            uids={"/run": 0, "/run/lock": 0},
+        )
+        assert stat.S_IMODE(os.stat(lock_file.parent).st_mode) == 0o777
+        with pytest.raises(SystemExit) as exc:
+            with ns["_authorized_keys_lock"]():
+                pytest.fail("a non-sticky world-writable lock parent must be refused")
+
+        assert exc.value.code == ns["EXIT_CONFIG"]
+        error = capsys.readouterr().err
+        # The refusal names the ancestor that failed (the immediate parent, whose
+        # 0777 mode is the only difference from the accepted case) and the sticky
+        # bit as the thing that would have made it acceptable, so the operator is
+        # not sent to chmod a directory that a chmod cannot fix.
+        assert "/run/lock" in error
+        assert "sticky" in error.lower()
+        assert not lock_file.exists()
+
+    def test_non_root_owned_lock_parent_is_refused_even_when_sticky(
+        self, ns, tmp_path, monkeypatch, capsys,
+    ):
+        """The ownership half: a 1777 parent that is not root-owned is refused.
+
+        `/run` is root-owned here and `/run/lock` is the sticky world-writable
+        directory the previous case accepts, so ownership is the ONLY difference
+        and the mode cannot be what refuses it.
+        """
+        non_root = os.getuid() or 1  # `or 1`: a root runner must not invert the case
+        lock_file = self._guarded_lock(
+            ns, tmp_path, monkeypatch,
+            lock_mode=0o777 | stat.S_ISVTX,
+            uids={"/run": 0, "/run/lock": non_root},
+        )
+        assert stat.S_IMODE(os.stat(lock_file.parent).st_mode) == 0o1777
+        with pytest.raises(SystemExit) as exc:
+            with ns["_authorized_keys_lock"]():
+                pytest.fail("a non-root-owned lock parent must be refused")
+
+        assert exc.value.code == ns["EXIT_CONFIG"]
+        assert "/run/lock" in capsys.readouterr().err
+        assert not lock_file.exists()
 
 
 class TestEnrollOrdering:

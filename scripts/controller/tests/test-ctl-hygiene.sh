@@ -33,6 +33,24 @@ silent() { [[ ! -s $ROOT/out ]] || { cat "$ROOT/out" >&2; fail "$1: wanted no fi
 n_bytes() { printf '%*s' "$(( $1 - 1 ))" '' | tr ' ' a; printf '\n'; }
 # n_lines N: N short lines.
 n_lines() { local i; for (( i = 1; i <= $1; i++ )); do printf 'line %s\n' "$i"; done; }
+# authority_cap <SLICE> <ROLE> <DECISIONS:0|1>: the EFFECTIVE cap `ctl-compact.py` computes (AGC-71/T1).
+# The checker must ask the ONE authority, not re-derive a literal: a literal here is exactly the
+# drift D3 records (a 9,000 B constant against a 4,000 B cap).
+authority_cap() {
+  python3 -I - "$SCRIPT_DIR/../ctl-compact.py" "$SCRIPT_DIR/../.env.controller" "$1" "$2" "$3" <<'PY'
+import importlib.util
+import pathlib
+import sys
+
+compact_path, defaults, name, role, decisions = sys.argv[1:6]
+spec = importlib.util.spec_from_file_location("ctl_compact_hygiene_probe", compact_path)
+module = importlib.util.module_from_spec(spec)
+sys.modules["ctl_compact_hygiene_probe"] = module
+spec.loader.exec_module(module)
+config = module.read_geometry_config(pathlib.Path(defaults))
+print(module.effective_cap(name, role, decisions == "1", config))
+PY
+}
 
 # --- a quiet tree and a missing tree are both silent
 new_tree quiet
@@ -88,22 +106,22 @@ blocks() { local i; for (( i = 1; i <= $1; i++ )); do printf '## RESUME HERE #%s
 blocks 2 > "$S/HANDOFF.md"; hyg; lacks 'H1' 'two blocks are at the threshold'
 blocks 3 > "$S/HANDOFF.md"; hyg
 has "H1 state/HANDOFF.md: 3 blocks \\(threshold 2; archive the older ones to state/archive/main-$TODAY/\\)" 'three blocks in the root handoff'
-mkdir -p "$S/platform" "$S/edge" "$S/assay" "$S/core" "$S/hostobs" "$S/rollback"
+mkdir -p "$S/platform" "$S/edge" "$S/assay" "$S/core" "$S/hostobs" "$S/rollback" "$S/freshrole"
 blocks 2 > "$S/platform/HANDOFF.md"; printf '## UPDATE 2026-11-24 a\n(#1 x)\n## UPDATE 2026-11-24 b\n(#2 x)\n## UPDATE 2026-11-24 c\n' > "$S/edge/HANDOVER.md"
 blocks 5 > "$S/assay/HANDOFF.md"
 printf '## RESUME HERE\nno number\n## RESUME HERE #1\n## UPDATE x\n' > "$S/core/STATE.md"
-blocks 3 > "$S/hostobs/STATE.md"; blocks 4 > "$S/platform/STATE.md"; blocks 3 > "$S/rollback/STATE.md"; blocks 3 > "$S/edge/STATE.md"; blocks 3 > "$S/assay/STATE.md"
+blocks 3 > "$S/hostobs/STATE.md"; blocks 4 > "$S/platform/STATE.md"; blocks 3 > "$S/rollback/STATE.md"; blocks 3 > "$S/edge/STATE.md"; blocks 3 > "$S/assay/STATE.md"; blocks 3 > "$S/freshrole/STATE.md"
 hyg
 lacks 'H1 state/platform/HANDOFF.md' 'platform handoff with two blocks'
 has 'H1 state/edge/HANDOVER.md: 3 blocks \(threshold 2; archive the older ones to state/archive/edge-' 'three UPDATE blocks in edge/HANDOVER.md'
 has 'H1 state/assay/HANDOFF.md: 5 blocks' 'assay handoff'
 lacks 'H1 state/core/STATE.md' 'a RESUME HERE line with no #N does not start a block'
-for f in hostobs/STATE.md platform/STATE.md rollback/STATE.md edge/STATE.md assay/STATE.md; do has "H1 state/$f: " "STATE file $f"; done
+for f in hostobs/STATE.md platform/STATE.md rollback/STATE.md edge/STATE.md assay/STATE.md freshrole/STATE.md; do has "H1 state/$f: " "STATE file $f"; done
 
 # --- H2 size
 new_tree h2
 n_bytes 24576 > "$S/HANDOFF.md"; hyg; lacks 'H2' '24576 B is at the threshold'
-n_bytes 24577 > "$S/HANDOFF.md"; hyg; has 'H2 state/HANDOFF.md: 24577 B \(threshold 24576 B\)' '24577 B is one above'
+n_bytes 24577 > "$S/HANDOFF.md"; hyg; has 'H2 state/HANDOFF.md: 24577 B \(threshold 24576 B under manual maintenance, not a read cap\)' '24577 B is one above'
 n_bytes 24577 > "$S/stray.md"; rm "$S/HANDOFF.md"; hyg; silent 'only the listed files are measured'
 
 # --- S1 stale successor
@@ -116,12 +134,25 @@ touch -d @$((1700000000 + 86401)) "$S/platform/STATE.md"
 hyg; has 'S1 state/handovers/vbpub-platform-successor.md: 24.0 h older than state/platform/STATE.md \(threshold 24 h\)' '24 h plus 1 s is stale'
 touch -d @$((1700000000 + 3 * 86400)) "$S/platform/STATE.md"; touch -d @$((1700000000 + 3 * 86400)) "$S/handovers/vbpub-platform-successor.md"
 hyg; lacks 'S1' 'a refreshed successor is quiet'
-: > "$S/handovers/vbpub-assay-successor.md"; hyg; lacks 'S1' 'a successor with no STATE.md is skipped'
+: > "$S/handovers/vbpub-assay-successor.md"; hyg
+has 'S1 state/handovers/vbpub-assay-successor.md: not-a-programme-controller' \
+  'a successor with no STATE.md is not a registered project role'
+mkdir -p "$S/freshrole"; : > "$S/freshrole/STATE.md"
+: > "$S/handovers/vbpub-freshrole-successor.md"
+touch -d @1700000000 "$S/handovers/vbpub-freshrole-successor.md"; touch -d @$((1700000000 + 86401)) "$S/freshrole/STATE.md"
+mkdir -p "$ROOT/outside-role"; : > "$ROOT/outside-role/STATE.md"
+ln -s "$ROOT/outside-role" "$S/linked-role"
+: > "$S/handovers/vbpub-linked-role-successor.md"
 : > "$S/handovers/vbpub-03-successor.md"; : > "$S/handovers/notes.md"; mkdir "$S/handovers/sub"
 hyg
+has 'S1 state/handovers/vbpub-freshrole-successor.md: 24.0 h older than state/freshrole/STATE.md' \
+  'a new STATE.md-derived role is accepted by the successor scan'
+has 'S1 state/handovers/vbpub-linked-role-successor.md: not-a-programme-controller' \
+  'a symlinked role directory does not register an outside STATE.md for hygiene'
+lacks 'S1 .*24.0 h older than state/linked-role/STATE.md' 'the symlinked STATE.md is not used as a successor baseline'
 has 'S1 state/handovers/vbpub-03-successor.md: not-a-programme-controller' 'a numbered successor is not a programme controller'
 has 'S1 state/handovers/notes.md: not-a-programme-controller' 'any other file is reported'
-[[ $(grep -c '^HYGIENE S1' "$ROOT/out") == 2 ]] || { cat "$ROOT/out" >&2; fail 'a directory and the programme names are not reported'; }
+[[ $(grep -c '^HYGIENE S1' "$ROOT/out") == 5 ]] || { cat "$ROOT/out" >&2; fail 'the findings should include the unregistered symlink successor'; }
 
 # --- B1 closed backlog. entry <heading> <status line or ''> <total bytes>: an entry of exactly that size.
 entry() {
@@ -201,6 +232,81 @@ env -i HOME="$T/home" PATH="$PATH" HYGIENE_REPO="$T/wt" HYGIENE_TODAY="$TODAY" b
 has 'H1 .controller-state/HANDOFF.md: 3 blocks' 'run from a linked worktree it reads the main checkout state'
 has "M1 $T/home/.claude/projects/-workspaces-vbpub/memory/MEMORY.md: 71 lines" 'the memory directory defaults to the one under HOME'
 
+# --- D1, D2, D3: decisions outlive state (DECISION-decisions-vs-state-20261214.md)
+# An entry is `## <ID> <title>` (an id like DEC-001: letters, a hyphen, digits), a `status:` line
+# and an `implemented-in:` line. The D rules report over-share and staleness; they never move anything.
+new_tree decisions; mkdir -p "$S/agctl"; : > "$S/agctl/STATE.md"
+# D1's threshold is the READER's EFFECTIVE cap, not a literal and not the DECLARED value: a topic
+# with a DECISIONS.md spends the 4,000 B decision share, so every other cap is SCALED down
+# (measured 2026-12-18: DECISION_FILE 4,000 -> 3,500). A file reported fine at 4,000 was already
+# being cut by every successor read -- the defect D1 exists to catch, one level deeper than before.
+read_cap=$(awk -F= '$1 == "RESUME_READ_CAP_DECISION_FILE" { print $2; exit }' "$SCRIPT_DIR/../.env.controller")
+[[ $read_cap =~ ^[0-9]+$ ]] || fail "RESUME_READ_CAP_DECISION_FILE is not a number: $read_cap"
+eff_cap=$(authority_cap decision_file agctl 1)
+[[ $eff_cap =~ ^[0-9]+$ ]] || fail "ctl-compact.py did not answer an effective decision cap: $eff_cap"
+(( eff_cap < read_cap )) || fail "the effective decision cap ($eff_cap) is not below the declared one ($read_cap): scaling is broken"
+# The exact boundary of the EFFECTIVE cap: at cap is quiet, one byte over is a finding. The entry
+# header counts, so the padding is chosen to make the WHOLE file land on the number.
+dec_head=$'## DEC-001 — still binding, no date\nstatus: binding\n'
+dec_head_bytes=$(printf '%s' "$dec_head" | wc -c | tr -d '[:space:]')
+# D1: a live decision file past its share budget, all entries still binding and undated.
+{ printf '%s' "$dec_head"; n_bytes $((eff_cap - dec_head_bytes + 1)); } > "$S/agctl/DECISIONS.md"
+hyg
+has 'D1 state/agctl/DECISIONS.md: [0-9]+ B live decisions' \
+  'a live decision file past its share budget (the effective reader cap, not a literal)'
+# ... and at the EFFECTIVE cap is quiet: the threshold is the READ CUT after scaling.
+{ printf '%s' "$dec_head"; n_bytes $((eff_cap - dec_head_bytes)); } > "$S/agctl/DECISIONS.md"
+hyg; lacks 'D1 ' 'a decision file at its effective (scaled) cap is quiet'
+{ printf '%s' "$dec_head"; n_bytes $((read_cap + 2000)); } > "$S/agctl/DECISIONS.md"
+hyg
+has 'D2 state/agctl/DECISIONS.md#DEC-001: still binding, no date' 'an undated binding entry is a question'
+# AGC-60: D1's message names the DISPOSITION and the VERB, and the two causes are different work.
+# An entry that retired ITSELF can be rotated whole by the tool; an entry that is only OLD cannot be
+# rotated at all, because age is never a removal reason (DEC-001 §3.2) -- it may need folding into a
+# tracked doc, or nothing. A single message naming DECISIONS-archive.md for both told a controller
+# nothing about why the entry was over, and nothing in the tree read the file it named.
+{ printf '## DEC-001 — still binding\nstatus: binding\n2026-11-01\n'
+  printf '## DEC-002 — implemented in the reader\nstatus: binding\nimplemented-in: scripts/controller/ctl\n'
+  n_bytes $((read_cap + 1000)); } > "$S/agctl/DECISIONS.md"
+hyg
+# D1 now states the SERVED share as well as the size (AGC-71/T3): an entry past the effective cap is
+# not merely "large", a measured slice of it is unreachable by every successor read. The clause sits
+# between the size and the threshold in the tool's own wording, so the assertion matches it rather
+# than pretending the older "live decisions (threshold" shape still exists.
+has "D1 state/agctl/DECISIONS.md: [0-9]+ B live decisions; .* NOT served \\(threshold [0-9]+ B, effective .* cap for this role; retire-class entries present \\(DEC-002\\): 'ctl decisions archive <ID>" \
+  'a retired entry names the verb and the id it can rotate'
+lacks 'D1 .*age is never a reason' 'a retired entry is not described as merely old'
+# ... and D1 REPORTS that entry without acting on it: no archive appears and the file keeps its bytes.
+before_dec=$(cksum < "$S/agctl/DECISIONS.md")
+hyg
+has 'D1 .*retire-class entries present \(DEC-002\)' 'D1 reports the retired entry it may not rotate'
+[[ $(cksum < "$S/agctl/DECISIONS.md") == "$before_dec" ]] || fail 'D1 changed the decision file it reports'
+[[ ! -e $S/agctl/DECISIONS-archive.md ]] || fail 'D1 created the archive: the notifier must stay report-only'
+{ printf '## DEC-001 — still old and still binding\nstatus: binding\n2026-11-01\n'; n_bytes $((read_cap + 1000)); } > "$S/agctl/DECISIONS.md"
+hyg
+has 'D1 .*age is never a reason' 'an entry that is only old is told age is never a reason'
+has "D1 .*'ctl decisions' reports which" 'the old-only message still names the verb, as the report'
+lacks "D1 .*ctl decisions archive <ID>" 'no retired entry: the message does not offer a rotation'
+# D2 happy path: an implemented-in path and an old entry that is NOT still binding are both quiet.
+{ printf '## DEC-002 — implemented\nstatus: binding\nimplemented-in: scripts/controller/ctl\n'
+  printf '## DEC-003 — revoked long ago\nstatus: revoked\n2020-01-01\n'; } > "$S/agctl/DECISIONS.md"
+hyg; lacks 'D1 ' 'a small decision file is quiet'; lacks 'D2 ' 'implemented and revoked entries are quiet'
+# D2 stale: a still-binding, dated, old entry is reported with its age.
+{ printf '## DEC-004 — old but still binding\nstatus: binding\n2020-01-01\n'; } > "$S/agctl/DECISIONS.md"
+hyg; has 'D2 state/agctl/DECISIONS.md#DEC-004: still binding, first dated 2020-01-01 \(' 'an old binding entry is a question, never a removal'
+# D3: a STATE section that declares itself a decision, with no entry in the decision file.
+printf '## Decisions (binding)\n- never push without a lane\n' > "$S/agctl/STATE.md"
+hyg; has 'D3 state/agctl/STATE.md:1: decision section with no decision-file entry' 'a decision section that is not in the file'
+# D3 quiet: the same section, now citing an entry that exists in the decision file.
+printf '## Decisions (binding)\n- DEC-004: never push without a lane\n' > "$S/agctl/STATE.md"
+hyg; lacks 'D3 ' 'a section citing a decision entry is a pointer, not a record'
+# D3 quiet: ordinary prose that merely uses "never"/"must not" is not a decision section.
+printf '## 2026-12-14 incident\n- the probe never returned; we must not use that socket\n' > "$S/agctl/STATE.md"
+hyg; lacks 'D3 ' 'a heading that does not declare a decision is quiet, whatever the body says'
+# D3/D1 quiet for a topic with no DECISIONS.md and no decision section, but D-rules still see the main dir.
+rm -f "$S/agctl/DECISIONS.md"; printf '## 2026-12-14 events only\n' > "$S/agctl/STATE.md"
+hyg; lacks 'D1 ' 'no decision file, nothing to report'; lacks 'D2 ' 'no decision file, nothing to report'
+
 # --- the script changes nothing it reads
 new_tree readonly; mkdir -p "$S/platform"
 n_lines 80 > "$M/MEMORY.md"; blocks 5 > "$S/HANDOFF.md"; blocks 3 > "$S/platform/STATE.md"; : > "$S/handovers/x.md"
@@ -208,5 +314,74 @@ before=$(find "$M" "$S" -printf '%p %T@ %s\n' | sort)
 hyg
 [[ -s $ROOT/out ]] || fail 'the read-only fixture must produce findings'
 [[ $(find "$M" "$S" -printf '%p %T@ %s\n' | sort) == "$before" ]] || fail 'ctl-hygiene.sh must not change, move or create anything it reads'
+
+# --- the READ GEOMETRY of the files a successor's read SLICES (AGC-71/T3, D2/D3) -----------------
+# Before AGC-71 this checker named plan.yaml ZERO times and compared STATE.md against a 24,576 B
+# literal that is not a read cap at all (13,000 B passed while the reader's share was 13,125, and a
+# 40 kB HANDOFF was red while the reader only ever takes its newest block). The P rules speak the
+# READER's vocabulary instead: the bytes, the EFFECTIVE cap, and the share a successor receives.
+new_tree readgeom
+mkdir -p "$S/agctl"; : > "$S/agctl/STATE.md"
+# P1: plan.yaml is REPORTED (it was mentioned zero times before this). main's plan is <state>/../plan.yaml.
+n_bytes 2000 > "$T/plan.yaml"
+hyg; has 'P1 state/\.\./plan\.yaml: .*plan.yaml > effective cap 1500 B.*NOT served' \
+  'a main plan past its read cap is reported'
+# ... and inside its cap it says NOTHING (the notifier is quiet when all is well).
+n_bytes 1200 > "$T/plan.yaml"
+hyg; lacks 'P1' 'a main plan inside its cap is silent'
+# A topic WITH a DECISIONS.md spends the decision share, so its own plan cap SCALES: 1,500 -> 1,312.
+# A 1,500 B plan is INSIDE its declared cap and OUTSIDE the effective one -- the silent case.
+(( $(authority_cap plan agctl 1) == 1312 )) || fail 'the effective plan cap is not 1312: the authority drifted'
+printf '## DEC-001 - a rule\nstatus: binding\n' > "$S/agctl/DECISIONS.md"
+n_bytes 1500 > "$S/agctl/plan.yaml"
+hyg; has 'P1 state/agctl/plan\.yaml: .*INSIDE its declared 1500 B cap.*NOT served' \
+  'a plan inside its declared cap but outside the effective one is named'
+# P2: STATE.md against the cap the reader applies (main has no STATE slice, so no main finding).
+# The SCOPE is the assertion, not the number: the numbers move whenever STATE and BLOCK are
+# re-split (they are ONE budget), so a literal here fails for a reason that is not this defect.
+n_bytes 12500 > "$S/agctl/STATE.md"
+hyg; has 'P2 state/agctl/STATE\.md: .*> effective cap [0-9]+ B' \
+  'STATE is measured against the EFFECTIVE cap, not a 24,576 B literal'
+n_bytes 12000 > "$S/agctl/STATE.md"
+hyg; lacks 'P2' 'a STATE inside its effective cap is silent'
+# P3: the NEWEST HANDOFF block, never the whole file.
+{ printf '## RESUME HERE #1\n'; n_bytes 3600; } > "$S/agctl/HANDOFF.md"
+hyg; has 'P3 state/agctl/HANDOFF\.md: .*newest RESUME HERE #1 block.*> effective cap [0-9]+ B' \
+  'the newest HANDOFF block (effective), never the whole file (declared), is measured'
+{ printf '## RESUME HERE #1\n'; n_bytes 3300; } > "$S/agctl/HANDOFF.md"
+hyg; lacks 'P3' 'a HANDOFF block inside its cap is silent'
+# MAIN's D1 threshold is the DECLARED decision cap, named AS DECLARED (its read slices
+# operator-decisions.md, not DECISIONS.md). It must NOT be reported as "unknown": `read_caps` carries
+# only the required keys, so the value comes from the geometry config.
+n_bytes 5000 > "$S/DECISIONS.md"
+hyg; has 'D1 state/DECISIONS\.md: .*threshold 4000 B, declared cap' \
+  'main D1 uses the declared cap and says so'
+n_bytes 3900 > "$S/DECISIONS.md"
+hyg; lacks 'D1' 'a main decision file inside the declared cap is silent'
+
+# --- T4: hygiene resolves the SAME file the reader prints (AGC-71/D4) ------------------------------
+# The measured defect: hygiene reported `.controller-state/cmru/STATE.md` at 144,558 B while
+# resume-read.sh printed the registered session's 14,565 B STATE.md. Two tools naming one path and
+# reading two files. The session index is the one rule both now resolve through.
+new_tree sessionrow
+mkdir -p "$S/cmru" "$S/sessions/sess-cmru"
+printf 'cmru\tsess-cmru\n' > "$S/sessions/index.tsv"
+n_bytes 200 > "$S/cmru/STATE.md"                 # central: frozen durable history, not what is read
+n_bytes 20000 > "$S/sessions/sess-cmru/STATE.md" # session: what every successor actually receives
+hyg
+has 'P2 state/sessions/sess-cmru/STATE\.md: .*> effective cap [0-9]+ B' \
+  'hygiene measures the session STATE the reader prints'
+lacks 'P2 state/cmru/STATE\.md' 'hygiene does not report the central STATE nobody reads'
+# AND THE SAME PATH: compare the path of hygiene's finding with the path the reader prints.
+resume_out=$ROOT/resume-out
+env RESUME_READ_STATE="$S" RESUME_READ_REPO="$R" bash "$SCRIPT_DIR/../resume-read.sh" cmru \
+  > "$resume_out" 2> "$ROOT/resume-err" \
+  || fail 'resume-read.sh refused a role its own STATE.md registers'
+grep -qF "== $S/sessions/sess-cmru/STATE.md [STATE]" "$resume_out" \
+  || fail 'resume-read.sh did not print the session STATE (hygiene and the reader must name ONE file)'
+hyg_path=$(grep -E '^HYGIENE P2 ' "$ROOT/out" | head -1 | sed -E 's/^HYGIENE P2 ([^:]*): .*/\1/')
+[[ -n $hyg_path ]] || fail 'hygiene named no P2 path to compare against the reader'
+[[ $S/${hyg_path#state/} == "$S/sessions/sess-cmru/STATE.md" ]] \
+  || fail "hygiene ($hyg_path) and the reader ($S/sessions/sess-cmru/STATE.md) name different files"
 
 echo 'PASS ctl-hygiene'

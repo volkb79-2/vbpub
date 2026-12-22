@@ -17,7 +17,34 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
+from . import procutil
 from .config_constants import GLOBAL_CONFIG_DEFAULTS
+
+
+# A Git read that does not answer within this bound is reported as a FAILED
+# ``CompletedProcess``, so each caller's existing refusal path names the bound.
+_GIT_READ_TIMEOUT_SECONDS = 30.0
+
+
+def _git_read(
+    argv: list[str], *, cwd: Path, binary: bool = False
+) -> subprocess.CompletedProcess:
+    """Read one Git fact under a bound, always as data, never a traceback.
+
+    ``binary=True`` is the byte-preserving path: the committed-marker grammar
+    judges BYTES (a NUL byte or invalid UTF-8 is a fact to refuse), so decoding
+    it would turn a hard refusal into acceptance.
+    """
+
+    try:
+        return procutil.run_cmd(
+            argv, cwd=str(cwd), timeout=_GIT_READ_TIMEOUT_SECONDS, binary=binary
+        )
+    except subprocess.TimeoutExpired:
+        message = f"git did not answer within {_GIT_READ_TIMEOUT_SECONDS:g}s"
+        if binary:
+            return subprocess.CompletedProcess(argv, 1, b"", message.encode("utf-8"))
+        return subprocess.CompletedProcess(argv, 1, "", message)
 
 
 def _shared():
@@ -97,7 +124,15 @@ def resolve_ciu_root(
     *,
     root_folder: Path | str | None = None,
 ) -> Path:
-    """Select the nearest CIU root, never from ambient shell identity."""
+    """Select the nearest CIU root, never from ambient shell identity.
+
+    S1.1's order, as ``workspace_env.resolve_env_root`` states it: explicit
+    ``--root-folder`` > vendored anchor > upward walk > refusal. This adapter
+    serves the ``render``/``up``/``down``/``status`` branches that reach the root
+    through ``deploy.resolve_repo_root``/``dev.resolve_repo_root`` (CIU-254), so it
+    must consult the same anchor: a vendored ciu whose root is BELOW the caller
+    would otherwise still refuse on these verbs while ``env generate`` succeeded.
+    """
 
     start = Path(start_dir).resolve()
     if root_folder is not None:
@@ -108,11 +143,16 @@ def resolve_ciu_root(
                 f"missing {GLOBAL_CONFIG_DEFAULTS}"
             )
         return root
+    # Lazy: ``workspace_env`` imports this module inside its own functions.
+    from .workspace_env import no_root_refusal_message, vendored_anchor_root
+
+    anchored, anchor_note = vendored_anchor_root(GLOBAL_CONFIG_DEFAULTS)
+    if anchored is not None:
+        return anchored
     root = _walk_root(start)
     if root is None:
         raise CiuWorkspaceError(
-            f"[no-ciu-root] no CIU root above {start}; expected "
-            f"{GLOBAL_CONFIG_DEFAULTS}. Use --root-folder PATH for an explicit root."
+            no_root_refusal_message(start, GLOBAL_CONFIG_DEFAULTS, anchor_note)
         )
     return root
 
@@ -201,12 +241,8 @@ def discover_committed_roots(
     """
 
     root = Path(git_root).resolve()
-    result = subprocess.run(
-        ["git", "ls-tree", "-r", "--name-only", base, "--"],
-        cwd=root,
-        text=True,
-        capture_output=True,
-        check=False,
+    result = _git_read(
+        ["git", "ls-tree", "-r", "--name-only", base, "--"], cwd=root
     )
     if result.returncode:
         raise CiuWorkspaceError(
@@ -225,12 +261,8 @@ def discover_committed_roots(
 
 
 def _tracked_blob(root: Path, base: str, relative: str) -> bool:
-    result = subprocess.run(
-        ["git", "cat-file", "-t", f"{base}:{relative}"],
-        cwd=root,
-        text=True,
-        capture_output=True,
-        check=False,
+    result = _git_read(
+        ["git", "cat-file", "-t", f"{base}:{relative}"], cwd=root
     )
     return result.returncode == 0 and result.stdout.strip() == "blob"
 
@@ -248,12 +280,8 @@ def _validate_committed_marker(root: Path, base: str, relative: str) -> None:
     later, after allocation; discovery must refuse a malformed committed blob
     before creating any linked checkout.
     """
-    result = subprocess.run(
-        ["git", "show", f"{base}:{relative}"],
-        cwd=root,
-        text=False,
-        capture_output=True,
-        check=False,
+    result = _git_read(
+        ["git", "show", f"{base}:{relative}"], cwd=root, binary=True
     )
     if result.returncode:
         raise CiuWorkspaceError(

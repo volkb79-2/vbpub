@@ -334,7 +334,7 @@ def launcher_env(monkeypatch):
     monkeypatch.setattr(cli.transaction, "clear_plan_refused", lambda *_a: None)
     monkeypatch.setattr(
         cli, "_project_config_paths_at_snapshot",
-        lambda _root, _base, _config, _configs, names: {
+        lambda _root, _base, _config, _configs, names, **_kwargs: {
             name: Path(name) / "cmru.toml" for name in names
         },
     )
@@ -391,7 +391,7 @@ def _launch(monkeypatch, tmp_path, argv, *, tagged_policy: bool):
         cli, "_require_local_tag_inspection_support", lambda root: inspected.append(root),
     )
     code = cli.main([
-        "release", *argv, "--config", str(tmp_path / "cmru.toml"),
+        "release", "--from-origin-main", *argv, "--config", str(tmp_path / "cmru.toml"),
         "--discard", "logs", "--discard", "artifacts",
     ])
     return code, inspected

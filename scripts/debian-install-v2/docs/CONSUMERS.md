@@ -103,6 +103,53 @@ systemd-tmpfiles --create --boot /etc/tmpfiles.d/vbpub-ksm.conf
 
 The `--boot` option is required for the drop-in's `w!` entries.
 
+## Size the /tmp tmpfs
+
+`/tmp` is a tmpfs. Debian's `tmp.mount` sizes it at 50 % of RAM by default;
+this installer writes an explicit ceiling instead. Leave `tmp_size_gib` unset
+to size it at half the effective swap total (2 GiB when `swap_policy` is
+`off`), or set an integer GiB value (1–1024) to pin it:
+
+```json
+{
+  "schema_version": 1,
+  "tmp_size_gib": 8
+}
+```
+
+The installer always writes
+`/etc/systemd/system/tmp.mount.d/90-vbpub-tmp-size.conf`. When `/tmp` is a
+tmpfs, it also remounts the live `/tmp` now; the live ceiling takes effect only
+when that remount succeeds. Otherwise the `tmp_size` step records `skipped` or
+`warned` and names why, including a mount read that could not determine the
+filesystem type, a failed or mismatched live read-back, and a manager-reported
+drop-in that assigns `Options=`. After `daemon-reload`, the installer asks
+`systemctl show tmp.mount -p DropInPaths -p FragmentPath -p LoadState`. It reads
+every loaded drop-in except its own; the manager's list already includes
+control/attached locations, generators, type-wide `mount.d/`, aliases and
+basename shadowing. If that query fails, returns no usable path list, omits our
+file, or reports `masked`/`not-found`, the step is `warned` because the final
+effective value cannot be established.
+
+The drop-in always carries the configured `tmp_size_gib` or, when it is unset,
+its resolved derived value. That is the value our drop-in writes; the final
+effective value after boot is whichever loaded drop-in wins, and the installer
+warns when it cannot establish that set or finds another `Options=` assignment.
+The live remount in this stage-two run is additionally capped at
+`min(resolved, MemTotal)`, explicit values included, because swap is not active
+yet at that point; if the two differ, the `tmp_size` step detail names both. If
+`MemTotal` is below 1 GiB, the installer records `warned` and does not attempt
+the live remount: a zero-GiB cap would remove the tmpfs limit.
+After a completed install, confirm the ceiling systemd reports:
+
+```bash
+systemctl show -p Options tmp.mount
+findmnt -no SIZE,TARGET /tmp
+```
+
+The [design rationale](DESIGN-GUIDE.md#the-tmp-tmpfs-ceiling) explains the
+default rule and why `size=0` and omitting `size` were rejected.
+
 ## Control-plane service MemoryMin floors
 
 The default install writes systemd drop-ins for
@@ -231,7 +278,20 @@ path would replace; resume rows require planned swaps or the exact span. A
 plan with no tail swaps warns `no_tail_swap_span` and continues. The exact
 unreapable recovery is documented in the README and iobench design.
 Every installer-written swap fstab row carries
-`nofail,x-systemd.device-timeout=5s`.
+`nofail,noauto`. After any reboot, verify the activation path with the
+following commands; a healthy system lists every fstab swap row and reports
+`vbpub-swap-activate.service` as active (exited):
+
+```bash
+swapon --show=NAME,TYPE,SIZE,USED,PRIO
+systemctl status vbpub-swap-activate.service --no-pager
+systemctl show swap.target -p ActiveState -p Result
+```
+
+If a source is missing or did not activate, the service journal names it and
+`swap.target` reports a dependency failure. Do not replace the missing source
+with a swapfile in a subvolume; the supported backing is the installer-owned
+swap partition.
 
 | `io_benchmark_profile` | wall time | installer outer timeout |
 |---|---|---|
@@ -351,11 +411,11 @@ these paths differ.
 
 Use this mode when the rollback ISO already created a single-device btrfs
 root with the top-level `/.top` layout. v2 discovers the root type, writes no
-partition table, and does not grow or shrink either the partition or
-filesystem. Schema 1 configurations remain valid and retain their ext4 meaning;
-btrfs requires schema 2. Every other root in IC-M1a is an explicit refusal:
-multi-device btrfs reports `root_multi_device`, and ZFS reports
-`root_fs_unsupported` until IC-M6.
+partition table, and grows the root into the disk tail the installer reserved
+for it (`root: "*"`); it never shrinks it. Schema 1 configurations remain valid
+and retain their ext4 meaning; btrfs requires schema 2. Every other root in
+IC-M1a is an explicit refusal: multi-device btrfs reports `root_multi_device`,
+and ZFS reports `root_fs_unsupported` until IC-M6.
 
 For r1002's CoW area, use `@cow` mounted at `/srv/cow`:
 
@@ -391,6 +451,24 @@ applied by stage two; a `swap_policy: "on"` btrfs host ends up with the planned
 tail swaps active and in `/etc/fstab`, and its root partition and filesystem
 grown to the planned end.
 
+`examples/iso-btrfs-cow.json` is the committed, runnable form of that block. It
+exists because **neither released profile can drive this mode**: `vanilla` and
+`default` are `schema_version` 1, which keeps its legacy ext4 meaning and which
+a btrfs root refuses by name. Drive it with the placeholder flag, because
+`retain_controller_ssh_key: true` with no key refuses outright:
+
+```bash
+./debian-install-v2.py build-customscript \
+  --config examples/iso-btrfs-cow.json --controller-ssh-placeholder
+```
+
+`debian_install_v2/tests/test_user_docs.py::test_committed_examples_load_and_a_btrfs_root_one_is_carried`
+loads every committed example through the strict loader and the btrfs disk-plan
+contract, and builds this one's bundle exactly as above. This file only
+describes the plan; it does not install anything, and the live acceptance for
+this mode is IC-M1c's `r1-vm-iso-btrfs` lane, which is **not yet declared** in
+`run-gate.toml` (see the IC-M1c entry in `TODO.md`).
+
 v2 creates only top-level `@...` children under `/.top` (subvolid 5) on the
 same btrfs backing partition as `/`. Per-volume `nocow` is applied with
 `chattr +C` on the empty subvolume before any file is written. A re-run accepts
@@ -418,12 +496,17 @@ installed ext4 host is a separate later package; `tools/swap-bench-window.sh`
 is unchanged.
 
 With the rollback layer present and a managed running state, a completing
-stage two writes `phase=done` and `stage2_done` before one
+stage two writes `phase=done`, `stage2_done`, and
+`stage2_installer_complete` before one
 `dr-state snapshot --reason host-setup`; the snapshot therefore records a
-completed stage two. Snapshot failure removes the marker and fails the install.
-Layer absence/unmanaged roots are recorded as named skips. The v2 stage
-environments set `DR_STATE=none`; the snapshot call clears it only for that
-command. A re-run after `stage2_done` takes no second snapshot.
+completed stage two. Snapshot failure removes both completion files and fails
+the install. Layer absence/unmanaged roots are recorded as named skips. The v2
+stage environments set `DR_STATE=none`; the snapshot call clears it only for
+that command. A resume takes no second snapshot only when the installer-only
+sentinel exists, or a legacy `stage2_done` is backed by saved
+`phase=done`/`status=success` state or the fixed installer-only
+`/var/lib/vbpub/install-v2-complete` disk-work marker. Never treat a
+caller-written `stage2_done` alone as completion.
 
 The dr first-boot hook/bundle handoff, ISO netcup console option, `/.top` mode
 0700, and the runner's btrfs CoW mount are IC-M1b/c, not this package. Until

@@ -1512,6 +1512,44 @@ Division of labor, spelled out:
 | verdict artifact + PASS/FAIL meaning | assay |
 | WHEN a lane must pass (release policy) | the project's release config (cmru) |
 
+### Private Run-Gate scratch root
+
+Run-Gate's private Git-config overlays use the system temp directory by
+default (normally `/tmp`, or the existing `TMPDIR` choice); if that candidate
+cannot be used, Run-Gate retains its in-repo `.run-gate/tmp` fallback. To
+choose a different runner-side location, create `/mnt/gate-scratch`, bind-mount
+it into the container that runs Run-Gate if applicable, and add this complete
+project `run-gate.toml` (replace the sample lane with your own):
+
+<!-- run-gate-config -->
+```toml
+schema_version = 1
+
+[defaults]
+temp_root = "/mnt/gate-scratch"
+
+[environments.local]
+mode = "host"
+
+[lanes.check]
+kind = "command"
+environment = "local"
+argv = ["true"]
+```
+
+Project `[defaults].temp_root` wins over the same key in the nearest central
+`run-gate.root.toml`. A configured path is a **host/runner-visible directory**,
+not an Assay or lane container path. It must already exist, be a real writable
+directory, and map to a host bind mount when Run-Gate itself runs in a
+container. Otherwise the command exits 2 before the lane; it never falls
+back to `/tmp`. Since it becomes a Docker mount source, it cannot contain
+commas, colons, LF, CR, or NUL. `--dry-run` prints the selected path and file
+source, and `doctor --prune` scans that path and the system temp for old
+Run-Gate scratch.
+This key does not change `state_root`, Assay's `RUN_GATE_TMPDIR`/`TMPDIR`
+split, or command-lane mounts. See
+[the rationale](docs/DESIGN-GUIDE.md#explicit-placement-of-run-gates-own-scratch).
+
 ### Resume, progress, and durable assay state
 
 Every assay invocation receives `--resume`,

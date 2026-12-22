@@ -36,8 +36,11 @@ PYTHONUNBUFFERED = "1"
 
 # --- [deploy.env.shared] : machine facts exposed to templates (S2.6 / S2.7) --
 # REQUIRED for hostdir/secret-file ownership (S6.3/S4.10): the hostdir step
-# resolves CONTAINER_UID/DOCKER_GID from here. All four expand from ciu.env —
-# another reason `ciu env generate` must run first.
+# resolves CONTAINER_UID/DOCKER_GID from here. All four expand from the facts
+# CIU writes into this process environment when it seeds this checkout's
+# generated records — another reason `ciu env generate` must run first.
+# DOCKER_GID is the docker_gid of `[ciu.instance.machine]`, DERIVED by stat of
+# the Docker endpoint in effect (CIU-160); it is not an exported ciu.env key.
 [deploy.env.shared]
 CONTAINER_UID = "$CONTAINER_UID"
 DOCKER_GID = "$DOCKER_GID"

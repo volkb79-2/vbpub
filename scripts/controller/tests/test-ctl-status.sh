@@ -104,6 +104,25 @@ contains "$ROOT/status-pi-verdicts.out" 'REVIEW-BUDGET EXIT=0 OUTCOME=SUCCESS' \
   'status prints a budget-stopped review as stopped'
 contains "$ROOT/status-pi-verdicts.out" 'REVIEW-NO-REPORT EXIT=0 OUTCOME=SUCCESS' \
   'status prints a text-less review beside its pi-impl line'
+# REVIEW-FIXED-TREE is a NOTE, not a red verdict: the reviewer made an easy fix
+# under its own trailer, which the operator allows (2026-12-13). The row must
+# show the fix (so it is not hidden) without reading as a failure (unit 4 step 5).
+printf 'EXIT=0 OUTCOME=SUCCESS\nREVIEW-FIXED-TREE\n' > "$HOME_ROOT/runs/pi-review-fixed.done"
+printf '{"type":"session","id":"pi-session-fixture"}\n' > "$HOME_ROOT/runs/pi-review-fixed.jsonl"
+printf 'deepseek-pi-github2\n' > "$HOME_ROOT/runs/pi-review-fixed.route"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO "$SRC" > "$ROOT/status-pi-fixed.out" 2>&1
+contains "$ROOT/status-pi-fixed.out" 'REVIEW-FIXED-TREE' \
+  'status shows the allowed fix rather than hiding it'
+if grep -qF 'REVIEW-FIXED-TREE EXIT=' "$ROOT/status-pi-fixed.out"; then
+  fail 'an allowed reviewer fix was printed as a RED verdict beside the marker line'
+fi
+# ADJUDICATION-SKIPPED must be visible: an unverified review must not look clear.
+printf 'EXIT=0 OUTCOME=SUCCESS\nADJUDICATION-SKIPPED\n' > "$HOME_ROOT/runs/pi-review-skip.done"
+printf '{"type":"session","id":"pi-session-fixture"}\n' > "$HOME_ROOT/runs/pi-review-skip.jsonl"
+printf 'deepseek-pi-github2\n' > "$HOME_ROOT/runs/pi-review-skip.route"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_REPO=$REPO "$SRC" > "$ROOT/status-pi-skip.out" 2>&1
+contains "$ROOT/status-pi-skip.out" 'ADJUDICATION-SKIPPED' \
+  'status shows that a review could not be adjudicated'
 
 # The fourth verdict, and the no-marker fallback shape: pi-review.sh writes
 # `EXIT=5 OUTCOME=REVIEW-BUDGET` as line 1 when the launch left no marker. The
@@ -189,4 +208,24 @@ contains "$ROOT/status-absent.out" 'runner-a: loop DEAD' \
 # Restore a live queue pid for any later section.
 printf '%s\n' "$$" > "$HOME_ROOT/logs/host-sat-queue/runner-a.pid"
 
-echo 'PASS ctl-status: repo snapshot, queue liveness, streak, pause metadata, attention, pi run stalls, review verdicts, missing config'
+# AGC-48: the runs live where CONTROLLER_RUNS_DIR says, not at $CONTROLLER_HOME/runs. This estate
+# configures it elsewhere, and this section used to print 108-hour-old rows from the home-default
+# while 1,972 current runs sat unread. Each directory gets ONE distinct run, so the listing proves
+# which one was read rather than merely that a row appeared.
+CONFIGURED_RUNS=$ROOT/elsewhere/runs
+mkdir -p "$CONFIGURED_RUNS"
+printf '{"type":"session","id":"configured"}\n' > "$CONFIGURED_RUNS/configured-run.jsonl"
+printf 'deepseek-pi-github2\n' > "$CONFIGURED_RUNS/configured-run.route"
+printf 'EXIT=0 OUTCOME=SUCCESS\n' > "$CONFIGURED_RUNS/configured-run.done"
+printf '{"type":"session","id":"decoy"}\n' > "$HOME_ROOT/runs/decoy-only.jsonl"
+printf 'decoy-route\n' > "$HOME_ROOT/runs/decoy-only.route"
+CONTROLLER_HOME=$HOME_ROOT CONTROLLER_RUNS_DIR=$CONFIGURED_RUNS CONTROLLER_REPO=$REPO \
+  "$SRC" > "$ROOT/status-configured.out" 2>&1
+contains "$ROOT/status-configured.out" 'configured-run' \
+  'a configured CONTROLLER_RUNS_DIR is the one read'
+contains "$ROOT/status-configured.out" 'route=deepseek-pi-github2 EXIT=0 OUTCOME=SUCCESS' \
+  'the configured run keeps its route and settled outcome'
+not_contains "$ROOT/status-configured.out" 'decoy-only' \
+  'the home-default runs dir is NOT read when CONTROLLER_RUNS_DIR is configured'
+
+echo 'PASS ctl-status: repo snapshot, queue liveness, streak, pause metadata, attention, pi run stalls, review verdicts, missing config, configured runs dir'
