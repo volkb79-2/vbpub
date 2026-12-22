@@ -73,6 +73,17 @@ ISO_DIR=$(libraries/cowtree/repo-path iso --repo-root "$REPO_ROOT")
 VM_LAB=$(libraries/cowtree/repo-path vm-lab --project scripts/my-tool --provision --repo-root "$REPO_ROOT")
 ```
 
+After setting an active `MDT_COW_ROOT`, inspect every declared CoW location in one command:
+
+```console
+python -m cowtree survey --repo-paths --repo-root "$REPO_ROOT" --project scripts/debian-rollback --json
+```
+
+The JSON has sorted `entries` with `name`, `path` and `status`, plus `plain_hazards`. A deployment check should
+parse that count and fail when it is non-zero; each `plain` row means the configured target exists but is not a
+btrfs subvolume. The command also reports `missing` (provisionable) and `unreadable` targets. The existing
+`cowtree survey --json` report is unchanged.
+
 From Python, with `cowtree` installed or `libraries/cowtree/src` on `sys.path`:
 
 ```python

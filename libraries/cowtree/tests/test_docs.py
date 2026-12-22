@@ -46,6 +46,10 @@ def test_public_vocabulary_is_documented():
         "repo_paths",
         "repo-path",
         "cowtree path",
+        "--repo-paths",
+        "plain_hazards",
+        "unreadable",
+        "missing",
         "--provision",
         "--repo-root",
         "{project}",
@@ -102,6 +106,7 @@ def test_readme_features_link_to_design_guide_sections():
         "ownership-and-identity",
         "input-derived-space-admission",
         "cli-exit-statuses",
+        "repo-path-survey",
     } <= design_sections
 
 
