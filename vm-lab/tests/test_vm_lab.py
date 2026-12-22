@@ -1141,7 +1141,13 @@ class _FakeInspect:
 
 
 def _state_json(running: bool) -> str:
+    """Fixture for `docker inspect --format '{{json .State}}'`."""
     return json.dumps({"Running": running})
+
+
+def _full_inspect_json(running: bool) -> str:
+    """Fixture for production `docker inspect --format '{{json .}}'`."""
+    return json.dumps({"State": {"Running": running}})
 
 
 def _fake_clock(step: float | None = None):
@@ -1171,7 +1177,7 @@ def _fake_clock(step: float | None = None):
 def test_cleanup_failed_start_removes_a_container_that_never_came_up(monkeypatch, tmp_path):
     """No QMP socket (a placement or network-identity failure): force-stop instead of leaving it running."""
     docker_calls: list[list[str]] = []
-    guest = json.dumps({"State": {"Running": True}})
+    guest = _full_inspect_json(True)
     state = {"running": True}
 
     def fake_docker(argv, **_kwargs):
@@ -1198,6 +1204,8 @@ def test_cleanup_failed_start_removes_a_container_that_never_came_up(monkeypatch
     )
     assert "force-stopped" in result
     assert "no QMP socket" in result
+    assert "guest force-stopped (no QMP socket was available)" in result
+    assert "container absence confirmed by docker rm exited 0" in result
     # a runaway poll would not fail any assertion above, it would just eat the lane container
     assert len(docker_calls) <= 10
 
@@ -1221,7 +1229,7 @@ def test_cleanup_failed_start_force_stops_after_a_graceful_timeout(monkeypatch, 
             state["running"] = False
             return _FakeInspect(0, "")
         if argv[-1] == "{{json .}}":
-            return _FakeInspect(0, json.dumps({"State": {"Running": True}}))
+            return _FakeInspect(0, _full_inspect_json(True))
         return _FakeInspect(0, _state_json(state["running"]))
 
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
@@ -1246,7 +1254,7 @@ def test_cleanup_failed_start_is_still_graceful_when_the_guest_answers(monkeypat
     def fake_docker(argv, **_kwargs):
         docker_calls.append(argv)
         if argv[-1] == "{{json .}}":
-            return _FakeInspect(0, json.dumps({"State": {"Running": True}}))
+            return _FakeInspect(0, _full_inspect_json(True))
         return _FakeInspect(0, _state_json(state["running"]))
 
     def fake_qmp(_path, command, *_a, **_k):
@@ -1280,6 +1288,8 @@ def test_cleanup_failed_start_attempts_removal_when_initial_inspect_is_indetermi
     assert "already absent" not in result
     assert "indeterminate" in result
     assert daemon_error in result
+    assert "container state is indeterminate" in result
+    assert "container absence confirmed by docker rm exited 0" in result
     assert ["docker", "kill", "deb1"] in docker_calls
     assert ["docker", "rm", "deb1"] in docker_calls
 
@@ -1296,7 +1306,7 @@ def test_cleanup_failed_start_attempts_removal_when_post_kill_inspect_is_indeter
             return _FakeInspect(0, "")
         if argv[:2] == ["docker", "inspect"]:
             if argv[-1] == "{{json .}}":
-                return _FakeInspect(0, json.dumps({"State": {"Running": True}}))
+                return _FakeInspect(0, _full_inspect_json(True))
             return _FakeInspect(1, "", daemon_error)
         return _FakeInspect(0, "")
 
@@ -1415,13 +1425,23 @@ def test_cleanup_failed_start_reports_an_initial_stopped_container_removal_error
     def fake_docker(argv, **_kwargs):
         calls.append(argv)
         if argv[:2] == ["docker", "inspect"]:
-            return _FakeInspect(0, _state_json(False))
+            assert argv == [
+                "docker",
+                "inspect",
+                "--type",
+                "container",
+                "deb1",
+                "--format",
+                "{{json .}}",
+            ]
+            return _FakeInspect(0, _full_inspect_json(False))
         if argv[:2] == ["docker", "rm"]:
             return _FakeInspect(1, "", removal_error)
         raise AssertionError(f"unexpected Docker call: {argv}")
 
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker)
     result = vm_lab.cleanup_failed_start("deb1", tmp_path)
+    assert ["docker", "kill", "deb1"] not in calls
     assert ["docker", "rm", "deb1"] in calls
     assert removal_error in result
     assert "removal is indeterminate" in result
@@ -1437,7 +1457,7 @@ def test_cleanup_failed_start_reports_a_graceful_removal_error(monkeypatch, tmp_
         calls.append(argv)
         if argv[:2] == ["docker", "inspect"]:
             if argv[-1] == "{{json .}}":
-                return _FakeInspect(0, json.dumps({"State": {"Running": True}}))
+                return _FakeInspect(0, _full_inspect_json(True))
             return _FakeInspect(0, _state_json(False))
         if argv[:2] == ["docker", "rm"]:
             return _FakeInspect(1, "", removal_error)
@@ -1463,9 +1483,8 @@ def test_cleanup_failed_start_reports_a_force_stop_removal_error(monkeypatch, tm
             state["running"] = False
             return _FakeInspect(0, "")
         if argv[:2] == ["docker", "inspect"]:
-            value = json.dumps({"State": {"Running": state["running"]}})
             if argv[-1] == "{{json .}}":
-                return _FakeInspect(0, value)
+                return _FakeInspect(0, _full_inspect_json(state["running"]))
             return _FakeInspect(0, _state_json(state["running"]))
         if argv[:2] == ["docker", "rm"]:
             return _FakeInspect(1, "", removal_error)
@@ -1476,7 +1495,9 @@ def test_cleanup_failed_start_reports_a_force_stop_removal_error(monkeypatch, tm
     assert ["docker", "kill", "deb1"] in calls
     assert ["docker", "rm", "deb1"] in calls
     assert removal_error in result
+    assert "container cleanup is indeterminate" in result
     assert "removal is indeterminate" in result
+    assert "container absence confirmed" not in result
     assert "stopped container removed" not in result
 
 
@@ -1491,9 +1512,8 @@ def test_cleanup_failed_start_reports_a_force_stop_request_error(monkeypatch, tm
             state["running"] = False
             return _FakeInspect(1, "", kill_error)
         if argv[:2] == ["docker", "inspect"]:
-            value = json.dumps({"State": {"Running": state["running"]}})
             if argv[-1] == "{{json .}}":
-                return _FakeInspect(0, value)
+                return _FakeInspect(0, _full_inspect_json(state["running"]))
             return _FakeInspect(0, _state_json(state["running"]))
         if argv[:2] == ["docker", "rm"]:
             state["running"] = False

@@ -1705,21 +1705,27 @@ def _force_stop_and_remove(
         )
         if inspected is None:
             state_outcome = "indeterminate"
-            state_outcome_text = inspected_outcome
+            state_outcome_text = f"container state is indeterminate; {inspected_outcome}"
             break
         if inspected.returncode:
             if _docker_inspect_reports_container_absence(name, inspected):
                 state_outcome = "absent"
             else:
                 state_outcome = "indeterminate"
-            state_outcome_text = inspected_outcome
+                state_outcome_text = (
+                    f"container state is indeterminate; {inspected_outcome}"
+                )
+            if state_outcome == "absent":
+                state_outcome_text = inspected_outcome
             break
         running, shape_problem = _docker_inspect_running(
             inspected.stdout, state_only=True
         )
         if shape_problem is not None:
             state_outcome = "indeterminate"
-            state_outcome_text = f"{inspected_outcome}; {shape_problem}"
+            state_outcome_text = (
+                f"container state is indeterminate; {inspected_outcome}; {shape_problem}"
+            )
             break
         if running is False:
             state_outcome = "stopped"
@@ -1733,11 +1739,14 @@ def _force_stop_and_remove(
     removed_absent = (
         removed is not None and _docker_inspect_reports_container_absence(name, removed)
     )
-    removal_succeeded = (
-        (removed is not None and removed.returncode == 0)
-        or state_outcome == "absent"
-        or removed_absent
-    )
+    if removed is not None and removed.returncode == 0:
+        removal_evidence = "docker rm exited 0"
+    elif removed_absent:
+        removal_evidence = "docker rm reporting the container absent"
+    elif state_outcome == "absent":
+        removal_evidence = "Docker inspect reporting the container absent"
+    else:
+        removal_evidence = None
     details = [
         f"cleanup reason: {reason}",
         killed_outcome,
@@ -1747,18 +1756,24 @@ def _force_stop_and_remove(
     if graceful_note:
         details.insert(1, f"graceful phase: {graceful_note}")
     detail = "; ".join(details)
-    if removal_succeeded and killed is not None and killed.returncode == 0:
+    if removal_evidence is not None and killed is not None and killed.returncode == 0:
+        stop_summary = (
+            f"guest force-stopped ({graceful_note})"
+            if graceful_note
+            else "guest force-stopped"
+        )
         return (
-            f"guest force-stopped and container absence confirmed ({detail}); "
+            f"{stop_summary}; container absence confirmed by {removal_evidence} ({detail}); "
             "state files preserved"
         )
-    if removal_succeeded:
+    if removal_evidence is not None:
         return (
-            f"container absence confirmed after an unsuccessful docker kill ({detail}); "
+            f"container absence confirmed by {removal_evidence} after an unsuccessful "
+            f"docker kill ({detail}); "
             "state files preserved"
         )
     return (
-        f"container cleanup is indeterminate and removal was not confirmed ({detail}); "
+        f"container cleanup is indeterminate; removal is indeterminate ({detail}); "
         "state files preserved"
     )
 
