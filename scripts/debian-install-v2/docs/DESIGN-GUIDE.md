@@ -637,6 +637,36 @@ caller-written marker beside stage-one's running state run stage two,
 including its snapshot once. When the command is absent or the root is
 unmanaged, v2 records a named skip rather than inventing a snapshot.
 
+The bundle's `completionMarker` is `<state_dir>/customscript_done` and is written
+by the generated command's outermost launcher only after the bootstrap exits
+successfully. Its content is the launch's 32-hex attempt token; consumers must
+compare that token instead of accepting a file by presence. The bundle carries
+an all-zero replacement anchor rather than an attempt identity because a file
+can be saved and submitted repeatedly. Consumer-side materialization replaces
+the anchor immediately before submission; the generated launcher refuses to
+start if that replacement did not happen. This binds the success record to the
+launch when one saved bundle is reused, executions overlap, or a retry's
+bootstrap never starts. A stale copy is removed before the download, so failed
+inspection, fetching, installer execution, or outer cleanup cannot leave a false
+success.
+
+Round-7 saved bundles used a random bundle token. Migration is deliberately
+consumer-side: both new zero-anchor and old random-token bundles are accepted as
+templates and materialized on each new launch. A hoster that executes a legacy
+saved command directly, without materializing it, remains outside this guarantee;
+that file must be regenerated or materialized before use.
+The outer preflight also removes a stale `stage1_done` unless completed-install
+state or markers prove the prior install already finished. Its state predicate
+mirrors `StateStore.load`: corrupt data and every valid JSON value or schema the
+installer refuses are treated as completion evidence and preserve the marker;
+only state the installer accepts as valid and unfinished clears it. The installer
+repeats that removal after its own refusal check for direct callers.
+The stage-two unit does not read this file. Its resume condition is the separate
+in-guest `<state_dir>/stage1_done`, written after stage-two unit setup and
+configured reboot handling finish. For an automatic reboot the `systemd-run`
+timer unit named on stdout must also be active; an explicitly deferred reboot
+leaves the in-guest marker as the manual-resume condition.
+
 For C4's rollback-to-the-pre-v2-initial-state boundary, v2's marker and saved
 done state are inside `/var/lib` and therefore roll back with the OS state.
 The unchanged install guard cannot prevent a replay there; only C4's deletion

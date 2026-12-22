@@ -58,8 +58,37 @@ preview belong to the producer contract; Netcup documents the saved r1002 and
 v1001 adoption commands in its [consumer guide](CONSUMERS.md#install-time-disk-plan-debian-install-v2-partitioning).
 Netcup only expands the provider-neutral
 `{{CONTROLLER_SSH_PUBKEY}}` marker and optionally waits for a declared
-`completionMarker`. A plain image install can therefore complete without any
-temporary controller key.
+`completionMarker`. A marker is usable because its producer writes it after the
+remote work it certifies has finished; a file that also controls whether that
+work runs is not a completion marker. Debian-v2 declares `customscript_done`,
+written by the outer customScript after its bootstrap exits successfully, and
+binds the pathname to a launch-time attempt token. The bundle field is an
+all-zero replacement anchor, not the identity of a launch. Netcup replaces it
+with one fresh 32-hex token immediately before each wizard or file-driven
+submission, monitors with that token, and refuses a generated Debian-v2 marker
+that has no materializable anchor. This makes reuse of one saved bundle mint a
+new attempt; a round-7 bundle's random frozen token is likewise replaced. The
+consumer refuses a present marker whose token belongs to another attempt; a
+pathname check alone cannot bind overlapping executions or a retry that never
+started its launcher. Also, file-driven marker metadata is consumed locally and
+stripped from the provider POST, so a marker cannot be silently dropped while
+the consumer advertises a token-bound contract. Its separate in-guest
+`stage1_done` remains the stage-two unit's resume condition. A plain image
+install can therefore complete without any temporary controller key.
+
+Netcup does not expose a task's launch-time attempt token in its task list.
+Consequently, a `409 server.lock.error` response to an attempt-token-bound
+submission refuses to reattach rather than selecting the newest non-terminal
+task and monitoring it with the rejected request's newly materialized token.
+The refusal sends the operator to the same task list used by presence-only
+reattach (`GET /api/v1/tasks?serverId=<server-id>&limit=50`) and requires
+checking the running or most recently finished image-install task's final state
+before any new submission. A successful task means the host is already
+installed and there is nothing to rerun; a failed task with an uninstalled host
+is the only state in which a new install is appropriate. This deliberately
+gives up convenience reattach for token-bound markers because the provider
+cannot prove task identity; a presence-only marker, which promises no attempt
+identity, retains the legacy best-effort reattach.
 
 ## Generated target and source selection
 
@@ -170,8 +199,17 @@ side effect of an install.
 The local controller key is retained by default so it can be reused for a
 later installation. A producer may declare a generic completion marker; only
 after that marker is observed can `--local-controller-key remove` delete the
-local key. Without the marker, the key remains for diagnosis and reuse. The
-remote key policy is not a Netcup concern.
+local key. Failure to observe it exits 1 and always retains the key, so the
+operator can inspect the host. The marker's meaning is still the producer's:
+Debian-v2's `customscript_done` proves its outer customScript succeeded, not
+that stage two ran. Without the marker, the key remains for diagnosis and reuse.
+The remote key policy is not a Netcup concern.
+
+Ctrl-C is not a terminal provider state, so it cannot supply a completion
+verdict. When a marker was declared, the monitor records it as unobserved and
+the command exits 1 even though the server-side task continues; this is the
+loud-failure rule applied to the only remaining early return. A marker-less
+interrupt has no completion evidence to certify and keeps its prior exit 0.
 
 `netcup.toml` is the one API endpoint configuration source. `install-host.toml`
 contains installer/SSH policy only, and `monitor-task.toml` contains

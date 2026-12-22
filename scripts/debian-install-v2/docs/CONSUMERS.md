@@ -960,13 +960,31 @@ For a hoster custom-command field, first generate the provider-neutral bundle:
 ./debian-install-v2.py build-customscript --config target-host.json
 ```
 
-The JSON result contains the validated config, `customScript` command, and
-completion marker. The command’s bootstrap URL is derived from the selected
-repository branch. A non-default repository must be paired with an explicit
-`--bootstrap-url`; do not let a branch/repository mismatch silently target an
-unrelated endpoint. The generated command downloads and executes the bootstrap
-with Python’s standard-library HTTPS client; a failed or empty download exits
-nonzero before the installer runs.
+The JSON result contains the validated config, `customScript` command,
+`completionMarker`, and an all-zero 32-hex `attemptToken` anchor. It is a saved
+template, not a launch record. Immediately before each submission, call
+`debian_install_v2.customscript.materialize_customscript_attempt(bundle["customScript"])`;
+the returned script and token are one attempt, and the returned marker must
+match `bundle["completionMarker"]`. The generated launcher refuses an
+unmaterialized all-zero anchor. Netcup performs this step inside its submission
+path. For v2 the marker is `<state_dir>/customscript_done`: the materialized
+command clears it before the bootstrap download and writes that attempt token
+into it only after the customScript exits successfully. A consumer must require
+both the file and matching token content. It does not mean stage one or stage
+two completed.
+
+A round-7 bundle's random `attemptToken` is also treated only as a replacement
+anchor by `materialize_customscript_attempt` and by the round-8 Netcup adapter.
+Re-running that saved file through Netcup therefore mints a new attempt token.
+Direct execution of the old frozen file is not retroactively made attempt-safe;
+discard it or materialize it again before launch.
+The stage-two systemd unit separately uses `<state_dir>/stage1_done` as its
+in-guest resume condition. The command’s bootstrap URL is derived from the
+selected repository branch. A non-default repository must be paired with an
+explicit `--bootstrap-url`; do not let a branch/repository mismatch silently
+target an unrelated endpoint. The generated command downloads and executes the
+bootstrap with Python’s standard-library HTTPS client; a failed or empty download
+exits nonzero before the installer runs.
 
 For a Netcup-style replacement of the controller SSH-key marker:
 

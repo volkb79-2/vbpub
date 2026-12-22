@@ -19,6 +19,7 @@ from debian_install_v2.actions import ActionError, HostActions, PlannedAction
 from debian_install_v2.config import Config, ConfigError, load_config
 from debian_install_v2.customscript import build_customscript_bundle
 from debian_install_v2.installer import (
+    CompletedInstallRefusal,
     INSTALL_COMPLETE_MARKER,
     ROLLBACK_STATE_COMMAND,
     STAGE2_INSTALLER_COMPLETE_SENTINEL,
@@ -27,6 +28,10 @@ from debian_install_v2.installer import (
     InstallerError,
 )
 from debian_install_v2.state import StateStore
+from debian_install_v2.templates import (
+    CUSTOMSCRIPT_COMPLETE_MARKER,
+    STAGE1_COMPLETE_MARKER,
+)
 
 
 COW_VOLUME = {"name": "@cow", "mount": "/srv/cow", "nocow": False}
@@ -2365,6 +2370,242 @@ def test_stage2_unit_guard_is_not_the_caller_marker(tmp_path):
         f"ConditionPathExists=!{state_dir}/{STAGE2_INSTALLER_COMPLETE_SENTINEL}",
     ]
     assert f"ConditionPathExists=!{state_dir}/stage2_done" not in unit
+
+
+@pytest.mark.parametrize(
+    "failing_command",
+    [
+        ("/usr/bin/systemctl", "daemon-reload"),
+        ("/usr/bin/systemctl", "enable", "vbpub-bootstrap-stage2.service"),
+    ],
+    ids=("daemon-reload", "enable"),
+)
+def test_stage_one_setup_failure_leaves_no_stage1_done_marker(
+    tmp_path, failing_command,
+):
+    actions = BoundaryActions(
+        errors={failing_command: ActionError("stage2 unit setup failed")},
+    )
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    marker = Path(installer.config.state_dir) / "stage1_done"
+    marker.touch()
+
+    with pytest.raises(ActionError, match="stage2 unit setup failed"):
+        installer._install_stage2()
+
+    assert not marker.exists()
+
+
+def test_failed_retry_clears_stale_stage1_marker_at_stage_one_start(
+    tmp_path, monkeypatch,
+):
+    actions = BoundaryActions()
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    marker = Path(installer.config.state_dir) / "stage1_done"
+    marker.touch()
+
+    def fail_early():
+        raise RuntimeError("early stage-one failure")
+
+    monkeypatch.setattr(installer, "_secure_bootstrap_files", fail_early)
+    with pytest.raises(RuntimeError, match="early stage-one failure"):
+        installer._stage1()
+
+    assert not marker.exists()
+
+
+def test_reboot_scheduling_failure_leaves_no_stage1_done_marker(tmp_path):
+    reboot_argv = (
+        "/usr/bin/systemd-run",
+        "--on-active", "60",
+        "--", "/usr/bin/systemctl", "reboot",
+    )
+    actions = BoundaryActions(
+        errors={reboot_argv: ActionError("reboot scheduling failed")},
+    )
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    marker = Path(installer.config.state_dir) / "stage1_done"
+
+    with pytest.raises(ActionError, match="reboot scheduling failed"):
+        installer._install_stage2_and_reboot()
+
+    assert not marker.exists()
+
+
+def test_marker_cleanup_oserror_does_not_mask_the_original_failure(
+    tmp_path, monkeypatch, caplog,
+):
+    reboot_argv = (
+        "/usr/bin/systemd-run",
+        "--on-active", "60",
+        "--", "/usr/bin/systemctl", "reboot",
+    )
+    actions = BoundaryActions(
+        errors={reboot_argv: ActionError("reboot scheduling failed")},
+    )
+    installer = _btrfs_installer(tmp_path, actions=actions)
+
+    def fail_cleanup():
+        raise OSError("cleanup failed")
+
+    monkeypatch.setattr(installer, "_remove_stage1_complete_marker", fail_cleanup)
+    with pytest.raises(ActionError, match="reboot scheduling failed"):
+        installer._install_stage2_and_reboot()
+
+    assert "could not remove the stage1 completion marker after failure" in caplog.text
+
+
+REBOOT_SCHEDULE_ARGV = (
+    "/usr/bin/systemd-run",
+    "--on-active", "60",
+    "--", "/usr/bin/systemctl", "reboot",
+)
+REBOOT_TIMER = "run-r1234567890abcdef.timer"
+REBOOT_ACTIVE_ARGV = ("/usr/bin/systemctl", "is-active", REBOOT_TIMER)
+
+
+def test_inactive_reboot_timer_fails_while_stage1_marker_is_absent(tmp_path):
+    observed = {}
+
+    def record_and_fail(key, _input):
+        if key == REBOOT_ACTIVE_ARGV:
+            observed["marker_at_is_active"] = marker.exists()
+            raise ActionError("unit is inactive")
+        return False, ""
+
+    actions = BoundaryActions(
+        outputs={REBOOT_SCHEDULE_ARGV: f"Running timer as unit: {REBOOT_TIMER}\n"},
+        dynamic=record_and_fail,
+    )
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    marker = Path(installer.config.state_dir) / STAGE1_COMPLETE_MARKER
+
+    with pytest.raises(ActionError, match="unit is inactive"):
+        installer._install_stage2_and_reboot()
+
+    assert not marker.exists()
+    assert observed == {"marker_at_is_active": False}
+    assert REBOOT_ACTIVE_ARGV in [action.argv for action in actions.planned]
+
+
+def test_dry_run_does_not_probe_timer_status(tmp_path):
+    actions = BoundaryActions()
+    actions.dry_run = True
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    marker = Path(installer.config.state_dir) / STAGE1_COMPLETE_MARKER
+
+    installer._install_stage2_and_reboot()
+
+    assert not [
+        action for action in actions.planned
+        if action.argv[:2] == ("/usr/bin/systemctl", "is-active")
+    ]
+    assert not marker.exists()
+
+
+def test_active_scheduled_reboot_timer_leaves_stage1_marker(tmp_path):
+    actions = BoundaryActions(outputs={
+        REBOOT_SCHEDULE_ARGV: f"Running timer as unit: {REBOOT_TIMER}\n",
+        REBOOT_ACTIVE_ARGV: "active\n",
+    })
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    marker = Path(installer.config.state_dir) / STAGE1_COMPLETE_MARKER
+
+    installer._install_stage2_and_reboot()
+
+    assert marker.exists()
+    assert REBOOT_ACTIVE_ARGV in [action.argv for action in actions.planned]
+
+
+def test_stage1_marker_requires_successful_reboot_verification(tmp_path):
+    actions = BoundaryActions(outputs={
+        REBOOT_SCHEDULE_ARGV: f"Running timer as unit: {REBOOT_TIMER}\n",
+        REBOOT_ACTIVE_ARGV: "active\n",
+    })
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    marker = Path(installer.config.state_dir) / STAGE1_COMPLETE_MARKER
+
+    installer._install_stage2()
+    assert not marker.exists()
+
+    installer._install_stage2_and_reboot()
+    assert marker.exists()
+    assert REBOOT_ACTIVE_ARGV in [action.argv for action in actions.planned]
+
+
+def test_deferred_reboot_writes_stage1_marker_for_manual_resume(tmp_path):
+    actions = BoundaryActions()
+    installer = _btrfs_installer(
+        tmp_path,
+        actions=actions,
+        config_overrides={"never_reboot": True},
+    )
+    marker = Path(installer.config.state_dir) / STAGE1_COMPLETE_MARKER
+
+    installer._install_stage2_and_reboot()
+
+    assert marker.exists()
+    assert not [action for action in actions.planned if action.argv[0] == "/usr/bin/systemd-run"]
+
+
+def test_bundle_completion_marker_is_distinct_from_the_stage_one_unit_condition(tmp_path):
+    actions = BoundaryActions(outputs={
+        REBOOT_SCHEDULE_ARGV: f"Running timer as unit: {REBOOT_TIMER}\n",
+        REBOOT_ACTIVE_ARGV: "active\n",
+    })
+    installer = _btrfs_installer(tmp_path, actions=actions)
+    installer._install_stage2_and_reboot()
+
+    bundle = build_customscript_bundle(installer.config)
+    unit = actions.files["/etc/systemd/system/vbpub-bootstrap-stage2.service"]
+    stage_one_condition = next(
+        line for line in unit.splitlines()
+        if line.startswith("ConditionPathExists=") and not line.startswith("ConditionPathExists=!")
+    )
+    expected_marker = f"{installer.config.state_dir}/{CUSTOMSCRIPT_COMPLETE_MARKER}"
+    assert bundle["completionMarker"] == expected_marker
+    assert stage_one_condition == (
+        f"ConditionPathExists={installer.config.state_dir}/{STAGE1_COMPLETE_MARKER}"
+    )
+    assert not Path(bundle["completionMarker"]).exists()
+    assert Path(bundle["completionMarker"]).name == CUSTOMSCRIPT_COMPLETE_MARKER
+    assert Path(stage_one_condition.split("=", 1)[1]).exists()
+
+
+def test_prepare_fresh_install_clears_stale_marker_before_inspection_can_fail(
+    tmp_path, monkeypatch,
+):
+    installer = _btrfs_installer(tmp_path)
+    marker = Path(installer.config.state_dir) / STAGE1_COMPLETE_MARKER
+    marker.touch()
+
+    def fail_inspection():
+        raise InstallerError("inspection failed")
+
+    monkeypatch.setattr(installer, "inspect", fail_inspection)
+    installer.prepare_fresh_install()
+    with pytest.raises(InstallerError, match="inspection failed"):
+        installer.inspect()
+
+    assert not marker.exists()
+
+
+def test_prepare_fresh_install_preserves_markers_on_completed_refusal(
+    tmp_path, monkeypatch,
+):
+    installer = _btrfs_installer(tmp_path)
+    marker = Path(installer.config.state_dir) / STAGE1_COMPLETE_MARKER
+    marker.touch()
+    completed = tmp_path / "install-v2-complete"
+    completed.touch()
+    monkeypatch.setattr(
+        "debian_install_v2.installer.INSTALL_COMPLETE_MARKER", str(completed),
+    )
+
+    with pytest.raises(CompletedInstallRefusal, match="completion marker"):
+        installer.prepare_fresh_install()
+
+    assert marker.exists()
 
 
 def test_stage_two_unit_full_render_is_golden(tmp_path):

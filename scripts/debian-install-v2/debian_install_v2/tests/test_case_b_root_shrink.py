@@ -54,6 +54,11 @@ RESIZE2FS_OUTPUT = "\n".join([
     "Estimated minimum size of the filesystem: 2000000",
     "",
 ])
+CASE_B_REBOOT_SCHEDULE_ARGV = (
+    "/usr/bin/systemd-run", "--on-active", "60",
+    "--", "/usr/bin/systemctl", "reboot",
+)
+CASE_B_REBOOT_TIMER = "run-r1234567890abcdef.timer"
 
 
 def make_case_b_installer(tmp_path: Path, **config_overrides) -> tuple[Installer, FakeHostActions]:
@@ -79,6 +84,14 @@ def make_case_b_installer(tmp_path: Path, **config_overrides) -> tuple[Installer
     actions.outputs[("/usr/sbin/sfdisk", "--dump", "/dev/vda")] = CASE_B_DUMP
     actions.outputs[("/usr/sbin/dumpe2fs", "-h", "/dev/vda3")] = DUMPE2FS_OUTPUT
     actions.outputs[("/usr/sbin/resize2fs", "-P", "/dev/vda3")] = RESIZE2FS_OUTPUT
+    # Stage one legitimately reaches the delayed-reboot path when automatic
+    # reboot is enabled. A real systemd-run reports the transient timer unit on
+    # the same merged stdout/stderr stream HostActions.run() returns; the strict
+    # production parser must keep seeing that real shape in this shared fake.
+    actions.outputs[CASE_B_REBOOT_SCHEDULE_ARGV] = (
+        f"Running timer as unit: {CASE_B_REBOOT_TIMER}\n"
+    )
+    actions.outputs[("/usr/bin/systemctl", "is-active", CASE_B_REBOOT_TIMER)] = "active\n"
     installer = Installer(config, actions)
     installer._root_used_bytes = lambda: 8 * 1024 ** 3
     StateStore(config.state_dir).save_new(StateStore.new(config))

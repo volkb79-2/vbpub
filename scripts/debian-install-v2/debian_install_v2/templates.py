@@ -1220,17 +1220,30 @@ blockdev --rereadpt "$DISK" 2>/dev/null || true
 """
 
 
-# The stage-two unit's retry guard must not trust stage2_done: that marker is
-# returned to customScript callers, who may write it after stage one and before
-# the reboot-crossing stage two has run. Only the installer writes this sentinel.
+# The stage-two unit's retry guard must not trust stage2_done: customScript
+# callers may write it after stage one and before the reboot-crossing stage two
+# has run. Only the installer writes this sentinel.
 STAGE2_INSTALLER_COMPLETE_SENTINEL = "stage2_installer_complete"
+
+# Left in place by the installer at the end of stage one on both filesystem
+# paths, after stage-two unit setup and configured reboot handling: an automatic
+# delayed reboot leaves it only after its transient timer was observed active,
+# while an explicit defer leaves it as the manual stage-two resume condition.
+# This is an IN-GUEST unit condition, not the caller-facing completion marker.
+STAGE1_COMPLETE_MARKER = "stage1_done"
+
+# Written by the generated customScript's outermost launcher only after the
+# bootstrap process exits successfully. The installer's stage-one resume marker
+# is written earlier and must remain usable if the outer wrapper dies after the
+# child has finished, so the provider-facing consumer uses this separate file.
+CUSTOMSCRIPT_COMPLETE_MARKER = "customscript_done"
 
 STAGE2_SERVICE = """\
 [Unit]
 Description=vbpub debian install stage2
 After=network-online.target local-fs.target
 Wants=network-online.target
-ConditionPathExists={state_dir}/stage1_done
+ConditionPathExists={state_dir}/{stage1_complete_marker}
 ConditionPathExists=!{state_dir}/{installer_complete_sentinel}
 OnFailure={failed_unit}
 
@@ -1243,7 +1256,7 @@ Environment=DR_STATE=none
 # it on sys.path. `python3 -m debian_install_v2...` bypasses that and crashes
 # with ModuleNotFoundError: cli_extended (live v1001 2026-10-06).
 ExecStart={python} {entrypoint} resume --yes
-ExecStartPost=/bin/sh -c 'if [ -e {completion_marker} ]; then exec /usr/bin/rm -f -- /root/.vbpub/firstboot.json /root/.vbpub/firstboot.started; fi'
+ExecStartPost=/bin/sh -c 'if [ -e {stage2_done_marker} ]; then exec /usr/bin/rm -f -- /root/.vbpub/firstboot.json /root/.vbpub/firstboot.started; fi'
 TimeoutStartSec=infinity
 StandardOutput=append:{output}
 StandardError=append:{output}

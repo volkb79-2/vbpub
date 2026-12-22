@@ -100,6 +100,24 @@ def _producer_imports():
         raise
 
 
+def _producer_marker_sources():
+    package_root, added, *_producer_api = _producer_imports()
+    try:
+        from debian_install_v2.config import Config
+        from debian_install_v2.templates import CUSTOMSCRIPT_COMPLETE_MARKER
+
+        return Config, CUSTOMSCRIPT_COMPLETE_MARKER
+    finally:
+        if added:
+            try:
+                sys.path.remove(str(package_root))
+            except ValueError:
+                pass
+
+
+_Config, CUSTOMSCRIPT_COMPLETE_MARKER = _producer_marker_sources()
+
+
 def _embedded_config(custom_script: str, *, host: str, expected_branch: str, load_config, ConfigError):
     try:
         tokens = shlex.split(custom_script)
@@ -153,8 +171,12 @@ def validate_bundle(
             bundle = json.loads(bundle_bytes)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise PreflightError(f"cannot read generated customScript bundle: {exc}") from exc
-        if not isinstance(bundle, dict) or set(bundle) != {"config", "customScript", "completionMarker"}:
-            raise PreflightError("customScript bundle must contain exactly config, customScript and completionMarker")
+        bundle_fields = {"config", "customScript", "completionMarker", "attemptToken"}
+        if not isinstance(bundle, dict) or set(bundle) != bundle_fields:
+            raise PreflightError(
+                "customScript bundle must contain exactly config, customScript, "
+                "completionMarker and attemptToken"
+            )
         if not isinstance(bundle["customScript"], str) or not bundle["customScript"].strip():
             raise PreflightError("customScript bundle has no non-empty customScript string")
         try:
@@ -172,18 +194,18 @@ def validate_bundle(
         )
         if asdict(embedded_config) != asdict(bundle_config):
             raise PreflightError("customScript's embedded config does not match the bundle config")
-        expected_marker = f"{config.state_dir}/stage2_done"
-        if bundle["completionMarker"] != expected_marker:
-            raise PreflightError("customScript completionMarker does not match the validated config")
         try:
             regenerated = build_customscript_bundle(
                 config,
                 repo_branch=repo_branch,
                 controller_ssh_placeholder=True,
                 repo_commit=repo_commit,
+                attempt_token=bundle["attemptToken"],
             )
         except (ConfigError, TypeError, ValueError) as exc:
             raise PreflightError(f"cannot regenerate customScript bundle from source config: {exc}") from exc
+        if bundle["completionMarker"] != regenerated["completionMarker"]:
+            raise PreflightError("customScript completionMarker does not match the validated config")
         # Match runtime.output.primary_json(), which is the producer's actual
         # stdout representation used by build-customscript redirection.
         regenerated_bytes = (json.dumps(regenerated) + "\n").encode("utf-8")
@@ -320,6 +342,7 @@ def _wizard_argv(
     bundle_path: Path,
     run_dir: Path,
     *,
+    completion_marker: str = f"{_Config().state_dir}/{CUSTOMSCRIPT_COMPLETE_MARKER}",
     ssh_key_ids: list[int],
     dry_run: bool = False,
 ) -> list[str]:
@@ -334,7 +357,7 @@ def _wizard_argv(
         "--server-id", str(expected.server_id),
         "--image", str(expected.image_id),
         "--custom-script-file", str(bundle_path),
-        "--completion-marker", "/var/lib/vbpub/bootstrap/stage2_done",
+        "--completion-marker", completion_marker,
         "--local-controller-key", "retain",
         "--ssh-identity-file", str(expected.ssh_key),
         "--ssh-host", expected.ipv4,
@@ -345,7 +368,10 @@ def _wizard_argv(
 
 
 def _current_remote_commit(repo_branch: str) -> str:
-    package_root, added, _ConfigError, _PlanPreviewError, _load_config, _resolve_plan, _build = _producer_imports()
+    (
+        package_root, added, _ConfigError, _PlanPreviewError, _load_config,
+        _resolve_plan, _build,
+    ) = _producer_imports()
     try:
         from debian_install_v2.customscript import REPO_URL_DEFAULT
     finally:
@@ -498,11 +524,50 @@ CUSTOM_SCRIPT_DIGEST_RE = re.compile(
 SENT_SCRIPT_DIGEST_RE = re.compile(
     r"(?m)^\[payload\] sent customScript \(placeholders expanded\) sha256=([0-9a-f]{64}) len=([0-9]+)$"
 )
+ATTEMPT_TOKEN_LINE_RE = re.compile(
+    r"(?m)^\[payload\] completion attempt token=([0-9a-f]{32})$"
+)
 CONTROLLER_KEY_MARKER = "{{CONTROLLER_SSH_PUBKEY}}"
 
 
 def _script_digest(script: str) -> tuple[str, str]:
     return hashlib.sha256(script.encode("utf-8")).hexdigest(), str(len(script))
+
+
+def _producer_materializer():
+    package_root, added, *_producer_api = _producer_imports()
+    try:
+        from debian_install_v2.customscript import materialize_customscript_attempt
+
+        return materialize_customscript_attempt
+    finally:
+        if added:
+            try:
+                sys.path.remove(str(package_root))
+            except ValueError:
+                pass
+
+
+def _materialize_expected_scripts(
+    custom_script: str,
+    sent_script: str,
+    attempt_token: str,
+) -> tuple[str, str]:
+    materialize = _producer_materializer()
+    try:
+        loaded, loaded_marker, loaded_token = materialize(
+            custom_script, attempt_token=attempt_token
+        )
+        sent, sent_marker, sent_token = materialize(
+            sent_script, attempt_token=attempt_token
+        )
+    except ValueError as exc:
+        raise PreflightError(
+            f"bundle has no materializable generated attempt-token contract: {exc}"
+        ) from exc
+    if loaded_marker != sent_marker or loaded_token != sent_token or loaded_token != attempt_token:
+        raise PreflightError("materialized customScript attempt identities disagree")
+    return loaded, sent
 
 
 def _install_host_module():
@@ -540,13 +605,31 @@ class DigestGuard:
     """Checks the digest lines of a running wizard against the reviewed scripts."""
 
     def __init__(self, expected_custom_script: str, expected_sent_script: str) -> None:
+        self.loaded_template = expected_custom_script
+        self.sent_template = expected_sent_script
+        self.loaded_script = expected_custom_script
+        self.sent_script = expected_sent_script
         self.loaded = _script_digest(expected_custom_script)
         self.sent = _script_digest(expected_sent_script)
         self.loaded_seen = 0
         self.sent_seen = 0
+        self.attempt_tokens_seen = 0
 
     def __call__(self, line: str) -> None:
         text = line.rstrip("\r\n")
+        found_token = ATTEMPT_TOKEN_LINE_RE.match(text)
+        if found_token is not None:
+            self.attempt_tokens_seen += 1
+            if self.attempt_tokens_seen != 1:
+                raise PreflightError("submit run printed more than one completion attempt token")
+            self.loaded_script, self.sent_script = _materialize_expected_scripts(
+                self.loaded_template,
+                self.sent_template,
+                found_token.group(1),
+            )
+            self.loaded = _script_digest(self.loaded_script)
+            self.sent = _script_digest(self.sent_script)
+            return
         for regex, expected, name in (
             (CUSTOM_SCRIPT_DIGEST_RE, self.loaded, "loaded"),
             (SENT_SCRIPT_DIGEST_RE, self.sent, "sent"),
@@ -555,8 +638,16 @@ class DigestGuard:
             if found is None:
                 continue
             if name == "loaded":
+                if self.attempt_tokens_seen != 1:
+                    raise PreflightError(
+                        "submit run printed a customScript digest before its attempt token"
+                    )
                 self.loaded_seen += 1
             else:
+                if self.attempt_tokens_seen != 1:
+                    raise PreflightError(
+                        "submit run printed a customScript digest before its attempt token"
+                    )
                 self.sent_seen += 1
             if (found.group(1), found.group(2)) != expected:
                 raise PreflightError(
@@ -564,9 +655,14 @@ class DigestGuard:
                 )
 
     def require_complete(self) -> None:
-        if self.loaded_seen != 1 or self.sent_seen != 1:
+        if (
+            self.attempt_tokens_seen != 1
+            or self.loaded_seen != 1
+            or self.sent_seen != 1
+        ):
             raise PreflightError(
-                "submit run did not print exactly one loaded and one sent customScript digest line"
+                "submit run did not print exactly one attempt token and one loaded/sent "
+                "customScript digest line"
             )
 
 
@@ -586,6 +682,17 @@ def validate_wizard_preview(
     loaded script, and the exact text the POST sends (controller key expanded).
     """
     payload = _provider_payload_from_wizard_output(output)
+    attempt_tokens = ATTEMPT_TOKEN_LINE_RE.findall(output)
+    if len(attempt_tokens) != 1:
+        raise PreflightError(
+            "wizard output did not print exactly one completion attempt token"
+        )
+    attempt_token = attempt_tokens[0]
+    expected_custom_script, expected_sent_custom_script = _materialize_expected_scripts(
+        expected_custom_script,
+        expected_sent_custom_script,
+        attempt_token,
+    )
     shown = payload.get("customScript")
     if isinstance(shown, str) and shown.startswith("***REDACTED customScript"):
         digests = CUSTOM_SCRIPT_DIGEST_RE.findall(output)
@@ -735,6 +842,7 @@ def run_reinstall(
         preview = _stream_wizard(
             _wizard_argv(
                 host, snapshot_path, output_dir,
+                completion_marker=checked.bundle["completionMarker"],
                 ssh_key_ids=ssh_key_ids, dry_run=True,
             ),
             log=log,
@@ -758,6 +866,7 @@ def run_reinstall(
         submitted = _stream_wizard(
             _wizard_argv(
                 host, snapshot_path, output_dir,
+                completion_marker=checked.bundle["completionMarker"],
                 ssh_key_ids=ssh_key_ids, dry_run=False,
             ),
             log=log,

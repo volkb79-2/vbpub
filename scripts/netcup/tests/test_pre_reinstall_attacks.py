@@ -67,7 +67,9 @@ def test_baseline_summary_is_accepted(tmp_path):
 def test_same_length_tamper_with_an_honest_digest_is_refused_by_the_digest_compare(tmp_path):
     preflight, _config, _bundle, payload = _setup(tmp_path)
     script = payload["customScript"]
-    tampered = script[:-1] + ("X" if script[-1] != "X" else "Y")
+    # Keep the generated launcher materializable so this reaches the digest
+    # comparison; replacing the closing shell quote would fail earlier.
+    tampered = script.replace("https://", "httrs://", 1)
     assert len(tampered) == len(script)  # the length check cannot mask the digest check
     with pytest.raises(preflight.PreflightError, match="digest differs"):
         _check(preflight, _wizard_summary(dict(payload, customScript=tampered)), payload)
@@ -115,7 +117,13 @@ def test_missing_sent_digest_line_is_refused(tmp_path):
 
 def test_unredacted_summary_with_a_different_script_is_refused_by_direct_compare(tmp_path):
     preflight, _config, _bundle, payload = _setup(tmp_path)
-    output = "INSTALLATION PARAMETERS SUMMARY\n" + json.dumps(dict(payload, customScript="evil")) + "\n"
+    output = (
+        "INSTALLATION PARAMETERS SUMMARY\n"
+        + json.dumps(dict(payload, customScript="evil"))
+        + "\n[payload] completion attempt token="
+        + "d" * 32
+        + "\n"
+    )
     with pytest.raises(preflight.PreflightError, match="payload mismatch"):
         _check(preflight, output, payload)
 
@@ -409,7 +417,10 @@ def test_yes_run_printing_a_digest_line_twice_is_refused(tmp_path):
         return text + line + "\n" + task
 
     runner, popen, _created = _yes_popen(preflight, bundle, mutate=mutate)
-    with pytest.raises(preflight.PreflightError, match="exactly one loaded and one sent"):
+    with pytest.raises(
+        preflight.PreflightError,
+        match="submit run did not print exactly one attempt token and one loaded/sent",
+    ):
         _run(preflight, config, bundle, tmp_path, runner, popen)
 
 
