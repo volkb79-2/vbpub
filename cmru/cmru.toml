@@ -39,6 +39,16 @@ evidence_paths = [".assay"]
 
 [steps.run-tests]
 quiet = true
+# KI-253: the assay lane captures its command with stdout=subprocess.PIPE
+# (assay/src/assay/runner.py:451) and assay's --progress-heartbeat is a pure
+# time tick (assay/src/assay/cli.py:721), so NOTHING reaches this step's stdout
+# while the lane works. This watchdog therefore bounds the WHOLE lane, not
+# silence. assay.toml declares budget = "50m" and documents the lane's normal
+# need as ~1930 s (~32 min), so the 1800 s default sat BELOW the normal runtime
+# and killed a healthy lane at 86-92% CPU (8.2.2 attempt 5). 55m covers the
+# 50m lane budget plus the drain. Revisit with KI-253's structural fix, which
+# makes the watchdog able to see real progress instead of console lines.
+no_progress_timeout_seconds = 3300
 commands = [
   # SSOT pointer (D-110/D-111): every test definition lives in
   # cmru/run-gate.toml. This release uses the release gate of the standing
