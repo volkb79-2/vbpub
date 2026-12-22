@@ -69,6 +69,36 @@ cd /workspaces/vbpub && CONTROLLER_REMOTE_GATE_HOSTS="v1001 r1002" \
 - Exit 76 `INCONCLUSIVE-OOM` is an OOM kill in the host's gate slice — not a lane FAIL.
   A `BUDGET_EXCEEDED` verdict stays the lane's own code.
 
+### The hosts table a gate actually uses, and how to read a lane's OWN output (measured 2026-12-22)
+
+`remote-gate.py status|collect` need a hosts file. `lib.sh:619` defaults `CONTROLLER_HOSTS_FILE`
+to `$CONTROLLER_HOME/hosts.local.json`, **which does not exist on this cockpit** — so a bare
+`remote-gate.py collect <run>` dies `FileNotFoundError` even though the run is right there in
+`$CONTROLLER_HOME/remote-gates/`. **`remote-gate.sh` itself prints the path it used on a successful
+launch** ("follow with: remote-gate --hosts-file …"), and that is the one to reuse:
+
+```bash
+/home/vscode/vbpub-release-program-20261027/logs/host-sat-hosts.json
+```
+
+For most questions you need NOT collect at all: **`<run-dir>/artifacts.tgz`** (written on the
+controller) and `<run-dir>/lane.log` are enough for the verdict. But on a FAIL they are NOT enough —
+`artifacts.tgz` routinely holds only `verdict-*.json` + `progress-*.jsonl`, the verdict's `evidence`
+can be `[]`, and the lane's "full container logs preserved at /tmp/run-gate/…" path is **inside the
+host's `mdt-cockpit-runner`** (reachable only via `hx.sh <host> docker exec mdt-cockpit-runner …`).
+Note `lane.log` there can be only ~1.5 kB: the full pytest body is NOT retained by default.
+
+**To keep a lane's own files, `--collect-store <rel>`.** It packs the run's store directories BEFORE
+the throwaway checkout is removed (`remote-gate.py:995`, `collect_stores`), which is the only way to
+keep something like pytest-cov's `coverage.json` (written to `ciu/coverage.json`):
+`remote-gate.sh <host> <project> <lane> <sha> --base <ref> --collect-store ciu`.
+`--log-append` is a **cmru** flag and is NOT reachable through `remote-gate.sh`.
+
+**And when a lane reports "first failing test: coverage", do not chase a test of that name**: assay's
+fallback regex (`assay/failure_summary.py`, `^_{2,} (?!coverage:\s)(\S.*?) _{2,}$`, IGNORECASE) matches
+pytest-cov's colon-less header `____ coverage ____` and reports it as a test name. The underlying fact
+is that pytest-cov FAILED the floor; the test name is unavailable until its output is retained.
+
 ### A FINISHED remote run looks DEAD locally — read the HOST, not the run dir (CTL-150)
 
 Learned the expensive way 2026-12-19: a lane that ran to `exit=0` in 27 minutes sat for three
@@ -260,6 +290,38 @@ writes no run records at all, so the run identity does not exist there (AGC-50).
 Exit status: 0 ran and ok; 2 refused before queueing (nothing queued); 3 driver answered
 rejected/failed or disappeared; 4 no answer within `--wait` — the command **stays queued**
 and may still run, so a later `state` observes its effect.
+
+### Steering only lands when a TOOL CALL RETURNS (measured 2026-12-22, L2 run)
+
+`state` reporting `pendingMessageCount: 1` with `isStreaming: true` means the steer is queued
+and **invisible to the model until its current tool call finishes**. A run inside a long call is
+therefore steer-immune, and this is indistinguishable from a stall if you read the counters.
+
+**The `.live` counters are NOT a liveness signal** — the DRIVER writes them, so they move (or
+freeze) independently of model output. `latest_total_tokens` / `assistant_turns` / `toolCalls`
+can sit unchanged for 25 minutes while the model is fine. The real signal is the **event
+stream** (`<run>.jsonl`): filter out every `"command": "get_state"|"get_session_stats"` line —
+your own probes — and read the tail. A last genuine event of
+`tool_execution_start … "timeout":3600` with no matching `tool_execution_end` is a **blocked
+call, not a dead run**.
+
+**The specific trap: `cmd | tail -N` in a long-running bash call.** `tail` cannot exit until its
+writer closes, so a remote-gate client that outlives its lane (its run dir may already hold
+`result.json` while the client lingers) holds the call for its full `timeout`. Measured here: a
+lane had PASSED at 15:37:37Z and the implementer was still blocked on `remote-gate.sh … | tail -25`
+from before that. When the call finally returned, the queued steer was delivered within the same
+sample and the counters jumped `112344 → 126579` / turns `33 → 40`.
+
+Diagnose with, in this order:
+```bash
+scripts/controller/pi-run-ctl.sh --wait 5 <run> state     # note pendingMessageCount + isStreaming
+grep -v '"command": "get_state"\|get_session_stats' "$RUNS/<run>.jsonl" | tail -2
+pgrep -af '<the command from that tool_execution_start>'   # is a client still holding a slot?
+scripts/controller/remote-gate.sh status --occupancy <host>
+```
+A slot shown HELD whose recorded pid is gone is a stale record, not a live lane (the record is
+advisory and compared against the flock). Prefer firing a monitor on **token movement** rather
+than on elapsed time, and never conclude "working" from `.live` alone.
 
 ## 3. Detecting a yield, and what it means
 

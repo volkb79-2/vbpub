@@ -16,6 +16,7 @@ import contextlib
 import hashlib
 import io
 import json
+import signal
 import shutil
 import subprocess
 import tarfile
@@ -29,15 +30,38 @@ from cmru.getpy import render_get_py
 TAG_PREFIX = "demo-v"
 
 
+_PROCESS_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
+
 def render_ns(tmp_path: Path, **kw) -> dict:
-    """Render and exec get.py with its system root at ``tmp_path/system``."""
+    """Render and exec get.py with its system root at ``tmp_path/system``.
+
+    The rendered ``get.py`` INSTALLS ``_cleanup_on_signal`` on SIGINT and SIGTERM at module
+    level, and ``exec`` runs that in THIS process. Left alone it outlives the test, and a later
+    test that asserts a handler scope takes a signal over then fails, because
+    ``cli_extended.procio._SignalScope`` deliberately never replaces a handler the caller
+    installed (CLI-EXT-51). Measured 2026-12-22: omitting this restore made
+    ``test_terminate_as_exit_installs_and_restores_handlers_and_tolerates_other_threads`` fail
+    with ``<function _cleanup_on_signal at ...> is not <function _cleanup_on_signal at ...>``.
+    Restore the dispositions observed at entry so a test can never inherit installer state.
+    """
     params = dict(
         project_name="demo", repo_owner="o", repo_name="r", tag_prefix=TAG_PREFIX,
         install_dir_system=str(tmp_path / "system"), install_dir_user="demo",
     )
     params.update(kw)
+    before = {signum: signal.getsignal(signum) for signum in _PROCESS_SIGNALS}
     ns: dict = {}
-    exec(compile(render_get_py(**params), "<rendered-get.py>", "exec"), ns)
+    try:
+        exec(compile(render_get_py(**params), "<rendered-get.py>", "exec"), ns)
+    finally:
+        # Restore even when the module body raises, so a failing test cannot leave the leak.
+        for signum, handler in before.items():
+            try:
+                signal.signal(signum, handler)
+            except (ValueError, OSError):
+                # A non-main thread cannot set a handler; the corpus never installs from one.
+                pass
     return ns
 
 

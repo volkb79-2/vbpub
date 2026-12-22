@@ -761,6 +761,55 @@ def test_host_proc_cgroup_requires_one_unified_entry():
         tcg_vm.parse_host_cgroup("1:cpu:/docker/x\n2:memory:/docker/x\n")
 
 
+def test_truenas_running_scope_uses_the_systemd_inspector_not_hostproc(monkeypatch):
+    container_id = "a" * 64
+    scope = "/dev.slice/dev-background.slice/docker-" + container_id + ".scope"
+    item = {
+        "Id": container_id,
+        "Config": {"Labels": {
+            tcg_vm.VM_LABEL: tcg_vm.VM_LABEL_VALUE,
+            tcg_vm.STATE_LABEL: "state-sha256",
+        }},
+        "HostConfig": {
+            "CgroupParent": "dev-background.slice",
+            "NanoCpus": tcg_vm.VM_NANO_CPUS,
+            "Memory": tcg_vm.VM_MEMORY_BYTES,
+            "MemorySwap": tcg_vm.VM_MEMORY_BYTES,
+            "NetworkMode": "test-network",
+        },
+        "NetworkSettings": {"Networks": {"test-network": {}}},
+        "State": {"Running": True, "Pid": 4242},
+    }
+    calls = []
+
+    def systemd_scope(inspector: str, observed_id: str) -> str:
+        calls.append(("systemd", inspector, observed_id))
+        return scope
+
+    monkeypatch.setattr(vm_lab, "docker_inspect", lambda _name: item)
+    monkeypatch.setattr(vm_lab, "systemd_scope_path", systemd_scope)
+    monkeypatch.setattr(vm_lab, "cgroup_levels", lambda _inspector, path: [{
+        "path": path,
+        "cpu_max": 2.0,
+        "memory_max": tcg_vm.VM_MEMORY_BYTES,
+    }])
+    monkeypatch.setattr(
+        vm_lab, "host_pid_cgroup",
+        lambda *_args: pytest.fail(
+            "TrueNAS start must not use /hostproc for its scope"
+        ),
+    )
+
+    result = tcg_vm.verify_running_container(
+        "guest", "state-sha256", "test-network", "dev-background.slice",
+        "inspector", "/dev.slice/dev-background.slice",
+    )
+
+    assert calls == [("systemd", "inspector", container_id)]
+    assert result["host_pid"] == 4242
+    assert result["host_cgroup"] == scope
+
+
 def test_failed_start_cleanup_uses_qmp_then_removes_only_stopped_container(monkeypatch, tmp_path):
     (tmp_path / "qmp.sock").touch()
     docker_calls = []
@@ -786,18 +835,43 @@ def test_failed_start_cleanup_uses_qmp_then_removes_only_stopped_container(monke
 
 
 def test_failed_start_cleanup_force_stops_without_qmp_and_preserves_state(monkeypatch, tmp_path):
+    (tmp_path / "disk.raw").write_bytes(b"guest disk")
+    (tmp_path / "state.json").write_text("{}")
     docker_calls = []
+    running = True
 
     def fake_docker_run(argv, **_kwargs):
+        nonlocal running
         docker_calls.append(argv)
-        return SimpleNamespace(returncode=0, stdout=json.dumps({"State": {"Running": True}}), stderr="")
+        if argv[:2] == ["docker", "kill"]:
+            running = False
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if argv[-1] == "{{json .}}":
+            return SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps({"State": {"Running": True}}),
+                stderr="",
+            )
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({"Running": running}),
+            stderr="",
+        )
 
     monkeypatch.setattr(vm_lab, "docker_run", fake_docker_run)
     result = tcg_vm.cleanup_failed_start("tns-test", tmp_path, timeout=1)
     assert "guest force-stopped (no QMP socket was available)" in result
     assert ["docker", "kill", "tns-test"] in docker_calls
+    kill = docker_calls.index(["docker", "kill", "tns-test"])
     assert docker_calls[-1] == ["docker", "rm", "tns-test"]
-    assert all("-f" not in call for call in docker_calls)
+    assert docker_calls.index(["docker", "rm", "tns-test"]) > kill
+    assert all("-f" not in argv for argv in docker_calls)
+    # A runaway poll would pass every assertion above while eating the lane container, so bound the
+    # call count the way vm-lab's own cleanup_failed_start tests do (not to an exact count: a correct
+    # implementation may inspect more than once).
+    assert len(docker_calls) <= 10
+    # "preserves state": the disk and firmware/state files belong to the guest, never to the cleanup.
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["disk.raw", "state.json"]
 
 
 def test_terminate_paused_requires_paused_managed_guest_and_preserves_state(monkeypatch, tmp_path, capsys):
