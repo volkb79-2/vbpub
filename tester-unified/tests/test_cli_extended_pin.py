@@ -76,7 +76,7 @@ def _pin(
     record: str | None = None, resolve: str = "", sha256: str = "",
 ) -> tuple[subprocess.CompletedProcess, Path]:
     project = tmp_path / "tester-unified"
-    project.mkdir()
+    project.mkdir(parents=True, exist_ok=True)
     dockerfile = project / "Dockerfile"
     dockerfile.write_text(
         f"ARG CLI_EXTENDED_WHEEL_SHA256={dockerfile_sha256}\n", encoding="utf-8",

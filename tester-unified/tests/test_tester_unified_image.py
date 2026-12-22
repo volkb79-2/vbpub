@@ -3789,7 +3789,17 @@ def test_zero_release_image_base_and_cli_extended_source_are_explicit():
     assert 'tester_gate_args+=(--image "$preflight_image")' in builder
     assert 'cmru tester-gate "${tester_gate_args[@]}" /bin/true' in builder
     assert '--cli-extended-resolve) cli_extended_resolve=${2:?}; shift 2 ;;' in builder
-    assert 'build_args+=(--build-arg "CLI_EXTENDED_WHEEL_SHA256=$cli_extended_sha256")' in builder
+    # The build args come from the RESOLVED record (KI-250), not from a hand edit of the
+    # Dockerfile ARG: the pin block prints the recorded url + digest, and the digest it
+    # prints is the one the post-build label check compares. The old shape passed
+    # `$cli_extended_sha256` straight to build_args, which only ever carried the
+    # `--cli-extended-resolve latest|local` digest, never the pinned record's.
+    assert 'echo "--build-arg CLI_EXTENDED_WHEEL_URL=${record[0]}"' in builder
+    assert 'echo "--build-arg CLI_EXTENDED_WHEEL_SHA256=${record[1]}"' in builder
+    assert 'echo "EXPECTED_SHA256=${record[1]}"' in builder
+    assert (
+        'EXPECTED_SHA256=*) expected_cli_extended_sha256="${pin_line#EXPECTED_SHA256=}" ;;'
+    ) in builder
     assert '--no-cache) no_cache=1; shift ;;' in builder
     assert "mcr.microsoft.com/devcontainers/python:3.14-trixie" in readme
     assert "mcr.microsoft.com/devcontainers/python:3.14-trixie" in consumers
