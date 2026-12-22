@@ -221,7 +221,7 @@ def test_a_profile_without_a_default_tag_never_probes_docker_for_one(monkeypatch
 
 
 def test_the_truenas_front_has_no_local_tag_fallback():
-    spec = importlib.util.spec_from_file_location("tcg_vm_project_test", REPO / "scripts" / "truenas" / "tcg_vm.py")
+    spec = importlib.util.spec_from_file_location("tcg_vm_project_test", REPO / "truenas" / "unchained" / "tcg_vm.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     assert module.PROFILE.default_image is None

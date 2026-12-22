@@ -174,7 +174,12 @@ the mounted parent and target device/inode, disables recursive submounts, and
 refuses nested mounts. This requires Docker CLI and Engine 25.0.0 or newer.
 CIU records a retry command when consent is absent and can resume it after Git
 has dropped the registration, subject to a bounded checkpoint-time walk of the
-leftover checkout. The same exact discard flag is safe to repeat after an
+leftover checkout. A deregistered leftover is never deleted on the assumption
+that the failed first `rm` already cleaned it: CIU runs the identity-scoped
+`ciu clean` from the shared record's instance id and expected checkout
+first, releases the record's lease only after that clean succeeds, and refuses
+— leaving the checkout on disk — when the record cannot name the instance or
+the clean fails. `rm --dry-run` predicts that clean, or the refusal. The same exact discard flag is safe to repeat after an
 interrupted removal if `ciu clean`
 already removed the protected data. The branch survey exposes ignored entries
 and classifies them as protected, regenerable, or unclassified. A second `rm`

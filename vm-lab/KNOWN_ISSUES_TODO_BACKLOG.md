@@ -79,9 +79,17 @@ Offer the QEMU image through a ciu service instead of a local `docker build`, so
 
 ## VML-BL-11 — TrueNAS docs miss the read-only cgroup and D-Bus mount requirement
 
-**State:** open · **Severity:** low · **Owner:** vm-lab · **Links:** scripts/truenas/docs/CONSUMERS.md, scripts/truenas/docs/DESIGN-GUIDE.md, scripts/truenas/tcg_vm.py
+**State:** closed · **Severity:** low · **Owner:** vm-lab · **Links:** truenas/unchained/docs/CONSUMERS.md, truenas/unchained/docs/DESIGN-GUIDE.md, truenas/unchained/tcg_vm.py
 
-**Problem.** The TrueNAS docs (`scripts/truenas/docs/CONSUMERS.md`, `scripts/truenas/docs/DESIGN-GUIDE.md`) do not mention the read-only cgroup and D-Bus mount requirement that `tcg_vm.py` inherits from vm-lab. No TrueNAS test covers the new scope path, and `host_pid_cgroup` still needs `/hostproc`. **Wanted.** Document the mounts, add a test for the scope path, and decide whether `host_pid_cgroup` keeps the `/hostproc` requirement.
+**Problem.** The TrueNAS docs (`truenas/unchained/docs/CONSUMERS.md`, `truenas/unchained/docs/DESIGN-GUIDE.md`) do not mention the read-only cgroup and D-Bus mount requirement that `tcg_vm.py` inherits from vm-lab. No TrueNAS test covers the new scope path, and `host_pid_cgroup` still needs `/hostproc`. **Wanted.** Document the mounts, add a test for the scope path, and decide whether `host_pid_cgroup` keeps the `/hostproc` requirement.
+
+**Closed 2026-12-13.** TrueNAS documentation now names the single
+`io.vbpub.hostctx=1` inspector, the read-only `/sys/fs/cgroup` and
+`/run/dbus/system_bus_socket` mounts, and the systemd D-Bus scope path.
+`truenas/unchained/tests/test_tcg_vm.py` proves the current TrueNAS verification
+uses that scope and never calls `host_pid_cgroup`. The helper keeps its
+`/hostproc/<pid>/cgroup` contract for explicit callers, but no current TrueNAS
+start path depends on `/hostproc`.
 
 ## VML-BL-12 — Terminate an unresponsive guest
 

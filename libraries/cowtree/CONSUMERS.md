@@ -69,22 +69,48 @@ compression = "zstd"
 From a shell script (no install; `--project` is relative to the repo root):
 
 ```console
-ISO_DIR=$(libraries/cowtree/repo-path iso --repo-root "$REPO_ROOT")
-VM_LAB=$(libraries/cowtree/repo-path vm-lab --project scripts/my-tool --provision --repo-root "$REPO_ROOT")
+ISO_DIR=$(libraries/cowtree/repo-path iso --repo-root "$REPO_ROOT") || exit 1
+VM_LAB=$(libraries/cowtree/repo-path vm-lab --project scripts/my-tool --provision --repo-root "$REPO_ROOT") || exit 1
 ```
+
+Check the status and show stderr; never treat empty stdout as a folder. Status `14` (`inspection`) means the
+configured CoW root or the target **could not be inspected** (permissions, a stale mount, an I/O error): that is
+different from "no CoW area" (which prints the plain folder and exits 0), and it must stop the caller rather
+than fall back, or the data lands in the checkout instead of the configured shared folder. A folder that cannot
+be read can generally not be written either.
+
+After setting an active `MDT_COW_ROOT`, inspect every declared CoW location in one command:
+
+```console
+python -m cowtree survey --repo-paths --repo-root "$REPO_ROOT" --project scripts/debian-rollback --json
+```
+
+The JSON has sorted `entries` with `name`, `path` and `status`, plus `plain_hazards`. A deployment check should
+parse that count and fail when it is non-zero; each `plain` row means the configured target exists but is not a
+btrfs subvolume. The command also reports `missing` (confirmed absent, provisionable) and `unreadable` targets;
+an `unreadable` row carries `error` with the OS error, and a report whose CoW root could not be inspected carries a
+top-level `root_error`, so "cannot look" is never rendered as "nothing there". The existing
+`cowtree survey --json` report is unchanged.
 
 From Python, with `cowtree` installed or `libraries/cowtree/src` on `sys.path`:
 
 ```python
 from cowtree.repo_paths import find_repo_root, load_repo_paths
+from cowtree.errors import InspectionFailed
 
 resolved = load_repo_paths(find_repo_root(__file__)).resolve("vm-lab", project="scripts/my-tool")
 resolved.path   # a pathlib.Path; resolved.mode is "cow" or "plain"
 ```
 
+`mode="plain"` is only ever a *confirmed* answer: no CoW area configured (variable unset, mode `off`, entry
+without `cow`) or a target that is confirmed absent. Wrap the call when you want to report the difference:
+`except InspectionFailed as exc:` gives `exc.path` (the root or the exact target), `exc.errno` and `exc.__cause__`
+(the OS error). Do not catch it and use the plain folder as a fallback: an inspection failure means "I could not
+look", and the plain folder is what the caller was trying to avoid.
+
 A resolve performs no write and is cheap, but each call is a process start: in a hot loop resolve once and cache the
 path. Without `--repo-root` the CLI searches upward from the current directory. A refusal exits with the typed status
-(unknown name or missing project: 2; invalid file: 5; broken `MDT_COW_ROOT`: 3).
+(unknown name or missing project: 2; invalid file: 5; broken `MDT_COW_ROOT`: 3; an inspection failure: 14).
 
 ## Area selection and commands
 

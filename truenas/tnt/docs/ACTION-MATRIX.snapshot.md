@@ -1,4 +1,4 @@
-<!-- Snapshot of scripts/truenas/boot-pool-patch/ACTION-MATRIX.md from branch truenas-restore-iso, taken 2026-10-28 (vbpub@89504a321 base). The canonical copy lives on that branch until it merges; refresh this file from it, do not edit it here. Only host identifiers were genericised. -->
+<!-- Snapshot of truenas/unchained/boot-pool-patch/ACTION-MATRIX.md from branch truenas-restore-iso, taken 2026-10-28 (vbpub@89504a321 base). The canonical copy lives on that branch until it merges; refresh this file from it, do not edit it here. Only host identifiers were genericised. -->
 
 # Storage action matrix (Path A / Path B)
 

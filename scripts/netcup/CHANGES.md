@@ -15,6 +15,23 @@ All notable changes to scripts/netcup are recorded here.
   Ctrl-C during monitoring is also an unobserved marker and exits 1 while the
   task continues server-side; an interrupt with no declared marker keeps its
   prior exit 0 because there is no completion evidence to certify.
+- `remote-gate.py`'s `verdict_of()` answers only for the lane it was ASKED about. The old body returned the
+  last verdict line in the log whatever lane it named, because it accepted a `lane` argument and never read
+  it: a lane log that also carried another lane's verdict line (a seeded store, a spliced lane, a shared log,
+  a sub-lane) certified that other lane's verdict as this one's (NC-68). A line for the requested lane, or
+  for its own shard (`<lane>.shard<K>of<N>`, which the controller wrapper accepts too), counts; a log with no
+  line for the requested lane is UNKNOWN, never another lane's verdict. Last-wins among lines for the SAME
+  lane is unchanged, deliberately. Tests: `tests/test_remote_gate.py::test_verdict_parser_never_answers_with_another_lane_s_verdict`
+  and `::test_verdict_parser_accepts_this_lane_s_own_shard_names`.
+- The host-sat queue records the runner's `exit_code` beside the verdict it belongs to (F6), and refuses to
+  call a record a PASS when the exit code is not 0. `result.json`'s `verdict` used to be read alone, so
+  `verdict: PASS` with `exit_code: 1` was stored as a clean PASS with nothing in the ledger able to contradict
+  it; such a row is now `INFRA:PASS_EXIT_MISMATCH`, logged as a refusal, and the exit code travels with it
+  (`runner/host-sat-queue.sh` `result_verdict()`). `exit_code` is APPENDED as the ledger's ninth column, so
+  rows written before it existed keep their first eight columns; `record()` refuses a row whose field count is
+  wrong, which `printf` would otherwise print as a short row plus a stray line. `.done` gains `exit=<exit_code>`.
+  Tests: `tests/test_host_sat_queue_ledger.py` (row shape, the refusal, and the ordinary PASS/absent states) and
+  `runner/tests/test-queue.sh` (one nine-field row, a field-short row refused).
 - `remote-gate.py collect` applies the same commit binding as the controller
   wrapper: a `PASS` is accepted only when `job.log` contains the runner's whole
   timestamped line `^<UTC timestamp> checkout <path> at <sha>$` for this run's

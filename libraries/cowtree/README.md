@@ -17,7 +17,10 @@ an external owner with `external_ref`; cowtree never reaps external runs.
 Default `gc` scans only the configured CoW area's runs. It does not discover
 plain-mode runs; it logs an INFO line directing operators to `cowtree gc
 --scan DIR`, where `DIR` contains those runs. See the [GC and ownership
-rules](DESIGN-GUIDE.md#ownership-and-identity).
+rules](DESIGN-GUIDE.md#ownership-and-identity). A standard `survey` lists those same
+runs; an empty `runs` list means the runs directory is genuinely absent. If it
+exists but cannot be inspected, `survey` fails with `backend` (exit 6) naming
+the path and the OS error instead of reporting an area with no runs.
 The retained workspace plan is [COW-PLAN-OPUS-2026-10-30.md](docs/COW-PLAN-OPUS-2026-10-30.md).
 
 ## CLI exit statuses
@@ -41,6 +44,7 @@ guide](DESIGN-GUIDE.md#cli-exit-statuses).
 | 11 | `unrepairable` | An overlay entry cannot be repaired from the template |
 | 12 | `level-unavailable` | No provisioning level is usable (or the pinned one is not) |
 | 13 | `key-collision` | `ensure` found the key published with a different content identity |
+| 14 | `inspection` | A configured path could not be inspected, so its existence is unproven |
 
 ZFS uses the reflink backend when block cloning is available; cowtree does not
 provide a native ZFS dataset backend.
@@ -81,16 +85,26 @@ iso_dir = paths.resolve("iso").path                      # Resolved(path, mode, 
 ```
 
 `resolve` answers with the CoW folder (mode `cow`) only when the entry has a `cow`
-location, `MDT_COW_ROOT` is an existing directory on btrfs and that folder exists; in every
-other case it answers with the plain repo path (mode `plain`). A missing
-or empty `MDT_COW_ROOT` is a normal plain host and falls back silently (so does a permission
-error while looking at the root or an OS error such as EACCES on the folder below it, which
-is what another uid sees); a set `MDT_COW_ROOT` that is relative, a symlink, not an existing
+location, `MDT_COW_ROOT` is an existing directory on btrfs and that folder is a btrfs
+subvolume (the read-only inode check is `lstat().st_ino == 256`). A missing
+or empty `MDT_COW_ROOT` is a normal plain host, an entry without `cow` never uses the area, and a
+confirmed absent CoW target (`ENOENT`/`ENOTDIR`) is also a plain fallback (provision it to switch).
+An **inspection error is not an absence**: a permission or I/O error while looking at the root (`EACCES`,
+`ESTALE`, `EIO` ...) raises `InspectionFailed` (status 14) naming `MDT_COW_ROOT` and the root, and the same
+kind of error below the root raises it naming the target, the configured root and the OS error. The distinction
+is the point: "I could not look" must not be answered as "there is no CoW area", because the caller would then
+write into the checkout instead of the configured shared folder. The caller can tell the states apart by the
+exception (none for the plain states), and inspect `errno` and `__cause__` for the OS error. An existing plain
+directory at a declared CoW location is an error too (`PathRefused`, status 5), not a fallback:
+`resolve` names the path and directs the operator to provision after emptying or moving it.
+A set `MDT_COW_ROOT` that is relative, a symlink, not an existing
 directory or not on btrfs raises `RootInvalid` (status 3, naming the filesystem type found). `resolve` performs
 no write at all (no `detect()`, so no `.cowtree/` and no probe); `provision` (CLI
 `--provision`) uses `detect()`, which may create `.cowtree/`, then creates the missing
 parents, the subvolume and sets its compression property (`none` or `zstd`), is
-idempotent, and refuses an existing plain directory at the CoW location.
+idempotent, and refuses an existing plain directory at the CoW location with a repair step:
+use `rmdir` if it is empty, or move its contents elsewhere before provisioning. Cowtree
+never moves or deletes those contents.
 The command is `cowtree path NAME [--project DIR] [--repo-root DIR] [--provision] [--json]`
 (`libraries/cowtree/repo-path` runs it from the source tree). An invalid file is a
 `RepoPathsInvalid` (status 5); an unknown name, a missing project or no file found is a
@@ -100,6 +114,21 @@ repository's own file. Why one config, why this fallback rule: [design
 guide](DESIGN-GUIDE.md#one-config-for-the-shared-paths); the schema and oracle ids:
 [SPEC](SPEC.md#repo-paths); adopting it: [CONSUMERS](CONSUMERS.md#resolve-the-shared-paths-of-a-repository).
 It is separate from the COW-BL-01 declaration of gitignored paths for worktree snapshots.
+
+Run one read-only inventory after configuring a CoW host:
+
+```console
+python -m cowtree survey --repo-paths --repo-root "${REPO_ROOT}" --project scripts/debian-rollback --json
+```
+
+It lists every entry with a `cow` location as `cow`, `missing`, `plain` or `unreadable` and
+ends with the `plain_hazards` count. `plain` means an existing CoW target is not a btrfs
+subvolume; `missing` is a confirmed absence (the case `resolve` answers plain for), while an
+`unreadable` row carries an `error` with the OS error and the report carries `root_error` when
+the root itself could not be inspected, so the report never tells "cannot look" as "absent".
+The JSON shape is stable for scripts: `{"entries":[{"name":"iso","path":"/srv/cow/mdt-cow/vbpub/downloads/iso","status":"cow"}],"plain_hazards":0}`; an unreadable row adds `"error"` and a failed root adds top-level `"root_error"`.
+The root must be active (`COWTREE_MODE=auto` and non-empty `MDT_COW_ROOT`), and `--project`
+is required when the config has a `{project}` entry. See the [survey design](DESIGN-GUIDE.md#repo-path-survey).
 
 ## Shared keyed trees and provisioning levels
 
@@ -179,7 +208,9 @@ cowtree cache survey|gc|verify --root D [--allow-non-tmpfs]
   chmod caveat below applies). `verify(key)` re-hashes the tree and raises
   `tree-invalid` on drift. `survey`, `verify` and `require_complete` are
   read-only: they never create `.locks` or anything else, so they work on a
-  root the caller cannot write.
+  root the caller cannot write. A `COMPLETE` marker that exists but cannot
+  be read is a `backend` failure (exit 6) naming the marker and the OS
+  error; only a genuinely absent or malformed marker means "not published".
 - **Key collisions.** Keys are chosen by the caller; `ensure` trusts them. Use
   a collision-resistant hash (at least 128 bits) over everything that decides
   the content. For a guard, pass `identity="<hash inputs or source revision>"`:
@@ -220,7 +251,12 @@ cowtree cache survey|gc|verify --root D [--allow-non-tmpfs]
   still be a tmpfs (below); scratch and incomplete keys are removed; a key
   whose `<key>/.lease` cannot be locked `LOCK_EX|LOCK_NB` has a live lessee and
   is kept (a lease that is not a regular file keeps it too, and the lock is
-  held until the key is gone); a key idle below the threshold is kept; a key
+  held until the key is gone); a published key whose `.lease` pathname is
+  gone is kept as well, because a lessee can still hold its flock on the
+  now-unlinked inode and a missing pathname is not proof of zero holders;
+  a key whose `COMPLETE` cannot be read is kept, and its result names
+  `COMPLETE` and the OS error (an unreadable marker is indeterminate, not
+  an incomplete build); a key idle below the threshold is kept; a key
   named by **any process's** `/proc/<pid>/mountinfo` row (a bind of it or
   below, or an overlay `lowerdir=`/`upperdir=`/`workdir=`) is kept, and so is
   every key when some process's mountinfo cannot be read; anything else is
