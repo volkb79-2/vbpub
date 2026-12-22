@@ -327,11 +327,31 @@ def make_shared(area: Area, name: str, *, compression: str | None = None) -> str
             os.close(lock_fd)
 
 
+def _runs_directory_state(path: str) -> os.stat_result | None:
+    """The state of *path*: ``None`` only for a confirmed absence. Any other inspection failure raises, because an
+    uninspectable runs directory is not an area with no runs."""
+    try:
+        return os.stat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise BackendFailed("survey-runs", exc.errno, path, getattr(exc, "strerror", None) or str(exc)) from exc
+
+
 def survey(area: Area) -> dict[str, Any]:
     statvfs = os.statvfs(area.root)
     runs: list[dict[str, str]] = []
-    if os.path.isdir(area.runs_dir):
-        with os.scandir(area.runs_dir) as entries:
+    info = _runs_directory_state(area.runs_dir)
+    if info is not None:
+        if not stat.S_ISDIR(info.st_mode):
+            raise BackendFailed("survey-runs", None, area.runs_dir, "is not a directory")
+        try:
+            listing = os.scandir(area.runs_dir)
+        except OSError as exc:
+            raise BackendFailed(
+                "survey-runs", exc.errno, area.runs_dir, getattr(exc, "strerror", None) or str(exc)
+            ) from exc
+        with listing as entries:
             for entry in sorted(entries, key=lambda item: item.name):
                 manifest = _manifest(entry.path) if entry.is_dir(follow_symlinks=False) else None
                 state = "external" if manifest and manifest.get("holder") == "external" else "managed" if manifest else "unknown"
