@@ -1154,8 +1154,12 @@ A tool this estate publishes as a wheel lives on a *versioned* GitHub Release, n
 Declare it with the `.github-release` source kind. `release_tag` and `asset` are `{version}`
 templates; `internal = true` derives the zero age window (ours is adopted at its release, KI-229);
 `label` names the image label a build of it writes, which is what the drift check reads.
+`cmru versions resolve <project> --target github-release.cli-extended` then fills the `resolved`
+tables shown, which are what the build and the drift check read:
 
 ```toml
+schema_version = 1
+
 [versions.targets."github-release.cli-extended"]
 mode = "single"
 constraint = ">=0.8.0,<0.9.0"
@@ -1166,11 +1170,15 @@ release_tag = "cli-extended-v{version}"
 asset = "cli_extended-{version}-py3-none-any.whl"
 internal = true
 label = "org.vbpub.cli-extended.wheel-sha256"
-```
 
-`cmru versions resolve <project> --target github-release.cli-extended` writes this record:
+[versions.targets."github-release.cli-extended".resolved]
+version = "0.8.1"
+resolved_at = "2026-12-22T15:17:55Z"
+age_cutoff = "2026-12-22T15:17:55Z"
+age_window_days = 0
+internal = true
+resolved_regime = "released"
 
-```toml
 [versions.targets."github-release.cli-extended".resolved.sources.github-release]
 version = "0.8.1"
 released_at = "2026-12-18T20:44:10Z"

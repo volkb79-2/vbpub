@@ -141,12 +141,14 @@ def test_every_documented_toml_example_is_current_toml_and_versioned(tmp_path):
     # The consumer document owns the only complete config pair. README and the
     # secret-file example; README and the design guide link to those rather than
     # publishing partial TOML fragments that cannot pass the installed reader.
-    # Its fourth block is the `oci-image-release` push-step excerpt (KI-78); its fifth is
-    # the `bundle.toml` `[archive] name_template` contract-name example (KI-89), which
-    # `test_consumers_bundle_name_template_example_is_the_contract_name` loads with the
-    # shipped archive-template validator.
-    # A sixth block is the `[github] token_source` credential-source example (KI-94).
-    assert block_counts == {"README.md": 0, "DESIGN-GUIDE.md": 0, "CONSUMERS.md": 7}
+    # Its third block is the KI-250 `github-release` wheel target together with the
+    # `resolved` records `cmru versions resolve` writes for it; its fifth is the
+    # `oci-image-release` push-step excerpt (KI-78); its sixth is the `bundle.toml`
+    # `[archive] name_template` contract-name example (KI-89), which
+    # `test_consumers_bundle_name_template_example_is_the_contract_name` loads with
+    # the shipped archive-template validator.
+    # A seventh block is the `[github] token_source` credential-source example (KI-94).
+    assert block_counts == {"README.md": 0, "DESIGN-GUIDE.md": 0, "CONSUMERS.md": 8}
 
 
 def test_post_transaction_rollout_example_loads_with_shipped_reader(tmp_path):
