@@ -604,9 +604,21 @@ if [ "$fail" -ne 0 ]; then
   echo "stderr: $(tr '\n' ' ' <"$WORK/$kill_label.err" 2>/dev/null)"
   echo "fd8: $(tr '\n' ' ' <"$kill_pid_read" 2>/dev/null)"
   echo "fd9: $(tr '\n' ' ' <"$kill_status_read" 2>/dev/null)"
-  echo "start: $([ -s "$start_marker" ] && tr '\n' ' ' <"$start_marker")"
-  echo "term: $([ -s "$term_marker" ] && tr '\n' ' ' <"$term_marker")"
-  echo "exit: $([ -s "$exit_marker" ] && tr '\n' ' ' <"$exit_marker")"
+  if [ -s "$start_marker" ]; then
+    echo "start: $(tr '\n' ' ' <"$start_marker")"
+  else
+    echo "start: <absent>"
+  fi
+  if [ -s "$term_marker" ]; then
+    echo "term: $(tr '\n' ' ' <"$term_marker")"
+  else
+    echo "term: <absent>"
+  fi
+  if [ -s "$exit_marker" ]; then
+    echo "exit: $(tr '\n' ' ' <"$exit_marker")"
+  else
+    echo "exit: <absent>"
+  fi
 fi
 [ "$fail" = 0 ] && echo "test-dr159-trace-writer: OK ($cases cases)"
 exit "$fail"
