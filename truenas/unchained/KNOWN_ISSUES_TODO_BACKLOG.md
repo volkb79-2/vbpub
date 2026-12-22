@@ -217,3 +217,63 @@ apt-cacher-ng container left untouched.
 exist when this entry was written, so the outcome is pending; the controller
 replaces this paragraph with the record's verdict and its pointer, and a BLOCKED
 verdict stays BLOCKED with its measurements rather than becoming an acceptance.
+
+## TN-21 — Path A refuses any 27.0.1 build, and the fresh-install patch path has no 27.0.1 adapter
+
+**Status:** OPEN 2026-12-22; measured on a real guest, not read from code. Severity: Major — these two defects are
+why the live 27.0.1 proof stops at step 4, independent of venue. On the SAME guest, steps 1 (boot), 2 (install),
+3 (API) and Path B (partition + provision, idempotent) all PASSED; steps 4-6 are what these block.
+
+Both were measured on ONE bounded guest on r1002 holding **TrueNAS 27.0.1**, installed and root-shell verified
+(`serial.log` carries `TrueNAS 27.0.1`, `Installation complete`, `reboot`, and ends `root@truenas[/]#`).
+Evidence lines are quoted from `/home/runner/l1-live-r1002/logs/`.
+
+### 1. Path A is gated on the build being literally a "v27 build"
+
+`lane-path-a.log` (18:59:43Z):
+
+```
+A_START=2026-12-22T18:59:43Z
+FAIL: Path A root provisioning is registered only for v27 builds, got '27.0.1'
+PATH_A_EXIT=1
+```
+
+27.0.1 is registered (`supported-builds.json`: `27.0.1` -> `v27-27.0.1` / `v27.0.1` / 19 targets) and Path A has
+exactly one meaning — create the empty 2 GiB managed root — but the lane refuses on a **version-string** test
+rather than on the adapter's applicability. So the newest registered build cannot use Path A at all, while
+`27.0.0-RC.1` can. **Path A is not version-specific in intent; the guard is.**
+
+### 2. No exact fresh-install adapter for 27.0.1, though a fingerprint was accepted
+
+`live-v27-patch-direct.log` (18:53:41Z):
+
+```
+[stage] uploading fingerprinted v27 adapter bundle sha256=e04f784d6f74c7d3de2c1990b51c07bcb17c0555382ee103ec385cb1f761ecc2
+[readonly-inventory] profile=path-a version=27.0.1 direct_pools={'boot-pool': 'ONLINE'} user-data-absent=true ...
+FAIL: remote command failed (1): bash
+no exact v27 fresh-install adapter for 27.0.1
+```
+
+The bundle uploads under a verified fingerprint, then the remote rejects it as "no exact v27 fresh-install
+adapter". This is **TN-19's prediction with a live consequence**: the frozen `adapters/v27/` bundle applies 14 of
+the 19 targets the `v27-rc1` build patches, while 27.0.1's registry entry declares 19 — so the registered build
+and the patch path disagree about what a 27.0.1 install is, and the disagreement is only visible on a real guest.
+
+### What DID work on the same guest (for contrast, same evidence set)
+
+- `lane-path-b-partition.log` **PASS** — reserved `/dev/vda4`, original GPT backed up
+  (`/root/truenas-path-b-backups/truenas-path-b-gpt-20261222T190047Z-0c1d73c5.bin`), boot-pool untouched, no pool created.
+- `lane-path-b-provision-2.log` **PASS** — pool created and middleware-imported, verified ONLINE on `/dev/vda4`,
+  and a **repeat invocation made no changes** (idempotency proven).
+- **Step 3 (API) PASSED — corrected twice, final state from the evidence.** `logs/api-jsonrpc.log` (18:51:36Z,
+  authenticated JSON-RPC over websocket to the same guest) carries `auth.login_ex` → `SUCCESS` (API key),
+  `system.version` → **`"TrueNAS-27.0.1"`**, and `system.info` → `version 27.0.1`, `boottime` matching the
+  install's boot at 18:32:05Z, `uptime 1170.7 s`. That is a reachable, authenticated API on the installed system,
+  so **the API step is PASS, not unevidenced and not failed.**
+  A separate file, `api-rest-version.json` = `404: Not Found`, is NOT a reachability result at all: it is a plain
+  HTTP GET to the **WebSocket** path `/api/current`, which 404s by design. (I first wrote "step 3 NOT evidenced"
+  from that 404, then "UNVERIFIED" after a peer's caution, and both were wrong for the same reason — **a
+  malformed probe is not a negative result, and I had the passing evidence in the same directory and did not
+  read it.**)
+
+
