@@ -4554,7 +4554,13 @@ tag = "v1.2.3"
     ) == 2
     error = capsys.readouterr().err
     assert "targets.oci.node-agent.resolved.internal = true" in error
-    assert "targets.oci.node-agent.oci.internal = false" in error
+    # KI-250 generalised the declaration site from `.oci` to `.oci` or `.github-release`,
+    # so the refusal now NAMES the table to set instead of quoting the old
+    # "disagrees with ...oci.internal = false" wording. Both parametrisations (no
+    # `internal` key at all, and an explicit `internal = false`) collapse into the same
+    # fact: the record claims the zero window and no source table declares it.
+    assert "has no source table declaring it internal" in error
+    assert "targets.oci.node-agent.oci.internal = true" in error
 
 
 def test_recorded_internal_false_exits_two_when_oci_target_is_internal(tmp_path, capsys):
